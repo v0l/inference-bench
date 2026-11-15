@@ -1,6 +1,6 @@
 use crate::app::{AppState, router};
 use crate::config::ServerConfig;
-use crate::manager::{EngineFactory, GpuProbe, ModelSource, NativeFactory, nvidia_smi_probe};
+use crate::manager::{ChildFactory, EngineFactory, GpuProbe, ModelSource, NativeFactory, nvidia_smi_probe};
 use anyhow::{Context, Result};
 use inference_bench_core::specs::{Outcome, SpecStore, SpecsConfig};
 use std::net::SocketAddr;
@@ -67,7 +67,15 @@ impl ListeningLimits {
 
 impl Server {
     pub fn new(config: ServerConfig) -> Self {
-        Self { config: Arc::new(config), factory: Arc::new(NativeFactory), probe: nvidia_smi_probe(), source: None }
+        let factory: Arc<dyn EngineFactory> = match config.engine_process.then(ChildFactory::current_exe) {
+            Some(Ok(f)) => Arc::new(f),
+            Some(Err(e)) => {
+                tracing::error!(error = %e, "cannot run the engine in its own process, running it in this one");
+                Arc::new(NativeFactory)
+            }
+            None => Arc::new(NativeFactory),
+        };
+        Self { config: Arc::new(config), factory, probe: nvidia_smi_probe(), source: None }
     }
 
     pub fn with_model_source(mut self, source: impl ModelSource) -> Self {

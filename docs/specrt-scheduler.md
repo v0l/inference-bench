@@ -253,3 +253,9 @@ stall max), and the vLLM comparison of the same `loadtest` mix (#307).
 ## Structured output
 
 `response_format` accepts `json_object` and `json_schema` (`json_schema.schema`). A schema compiles into the grammar in `specrt::grammar` (type, properties, required, enum, const, items, anyOf/oneOf, single-entry allOf, local `$ref`, additionalProperties). Objects are strict by default, like xgrammar: keys not listed in `properties` are rejected. `additionalProperties: true` (or a schema) allows extra keys, and an object with no `properties` accepts any keys. Properties are emitted in declaration order. Schemas that cannot be compiled are a 400.
+
+## Engine process
+
+Set `engine_process = true` in the server config to run the engine in a child process (the same executable started with `--engine-child`). The child holds the CUDA context and talks to the app over JSON lines on stdin/stdout (`crates/core/src/child.rs`). It sends a heartbeat carrying the engine failure flag, stats and props. When the watchdog trips, the child exits or the heartbeat stops for 10 s, the app kills the child, answers in-flight requests with 503, starts a new child and reloads the model; requests wait for the reload. Restarts are counted in `inference_engine_restarts_total`.
+
+IPC cost, measured with the fake child (`cargo test --release -p inference-bench-core --test child ipc_cost -- --ignored --nocapture`): 0.8 us per token step at batch 1 and 6.0 us at batch 8, 0.004% and 0.03% of a 20 ms decode step (limit 1%).

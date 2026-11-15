@@ -339,6 +339,7 @@ fn run_one(data: &Path, config: TargetConfig, label: String, p: &PromptArgs) -> 
 }
 
 fn main() -> Result<()> {
+    inference_bench_core::child::run_if_engine_child();
     let cli = Cli::parse();
     let data = dir(&cli);
     let _log = logging::init(&cli.log.config())?;

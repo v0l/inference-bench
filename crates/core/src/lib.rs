@@ -2,6 +2,7 @@ pub mod batch;
 pub mod logging;
 pub mod bench;
 pub mod chat;
+pub mod child;
 pub mod conversations;
 pub mod engine;
 pub mod gpu;
