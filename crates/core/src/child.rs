@@ -208,8 +208,24 @@ pub fn specrt_build() -> ChildBuild {
     })
 }
 
+pub const STALL_ARG: &str = "--debug-stall-after-tokens";
+
+static STALL_AFTER: AtomicU64 = AtomicU64::new(0);
+static STALLED: AtomicBool = AtomicBool::new(false);
+
+fn stall_forever() -> ! {
+    STALLED.store(true, Ordering::SeqCst);
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
 pub fn run_if_engine_child() {
-    if std::env::args().nth(1).as_deref() == Some(ENGINE_CHILD_ARG) {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(ENGINE_CHILD_ARG) {
+        if let Some(n) = args.iter().position(|a| a == STALL_ARG).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()) {
+            STALL_AFTER.store(n, Ordering::SeqCst);
+        }
         let _ = crate::logging::init(&crate::logging::LogConfig::default());
         run_child(specrt_build());
     }
@@ -260,6 +276,9 @@ pub fn run_child(build: ChildBuild) -> ! {
         let (probe, beat_ms) = (probe.clone(), beat_ms.clone());
         std::thread::spawn(move || {
             loop {
+                if STALLED.load(Ordering::SeqCst) {
+                    stall_forever();
+                }
                 let (failure, stats, props) = match probe.lock().unwrap().as_ref() {
                     Some(t) => (t.failure(), t.stats(), t.props()),
                     None => (None, None, None),
@@ -306,7 +325,17 @@ pub fn run_child(build: ChildBuild) -> ! {
                     let wanted = request.logprobs.is_some().then_some(sink);
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let request = request.into_request(cancel, wanted)?;
-                        run_job(&main, |t| t.chat(&request, &mut |text| send(&ToParent::Text { id, text: text.to_string() })))
+                        let mut pieces = 0u64;
+                        run_job(&main, |t| {
+                            t.chat(&request, &mut |text| {
+                                pieces += 1;
+                                let limit = STALL_AFTER.load(Ordering::SeqCst);
+                                if limit > 0 && pieces >= limit {
+                                    stall_forever();
+                                }
+                                send(&ToParent::Text { id, text: text.to_string() })
+                            })
+                        })
                     }));
                     finish(id, result, &cancels);
                 });
@@ -350,7 +379,15 @@ impl ChildConfig {
     }
 
     pub fn current_exe() -> std::io::Result<Self> {
-        Ok(Self::new(std::env::current_exe()?, vec![ENGINE_CHILD_ARG.to_string()]))
+        Self::current_exe_stalling(None)
+    }
+
+    pub fn current_exe_stalling(stall_after_tokens: Option<usize>) -> std::io::Result<Self> {
+        let mut args = vec![ENGINE_CHILD_ARG.to_string()];
+        if let Some(n) = stall_after_tokens {
+            args.extend([STALL_ARG.to_string(), n.to_string()]);
+        }
+        Ok(Self::new(std::env::current_exe()?, args))
     }
 }
 

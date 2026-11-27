@@ -52,7 +52,11 @@ impl ChildFactory {
     }
 
     pub fn current_exe() -> std::io::Result<Self> {
-        Ok(Self::new(inference_bench_core::child::ChildConfig::current_exe()?))
+        Self::current_exe_stalling(None)
+    }
+
+    pub fn current_exe_stalling(stall_after_tokens: Option<usize>) -> std::io::Result<Self> {
+        Ok(Self::new(inference_bench_core::child::ChildConfig::current_exe_stalling(stall_after_tokens)?))
     }
 
     fn target(&self, wire: inference_bench_core::child::TargetWire) -> Result<Box<dyn Target>, BackendError> {
