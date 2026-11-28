@@ -78,6 +78,15 @@ The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices
 | 60 | 2.95 | 1.81 | 1.27x | `f4b64` 2.00 | 1.65 |
 | 96 | 6.05 (`_big` 5.17 picked) | 3.49 | 2.46x | | |
 
+In a serving round (`bench --speculative ... 1024 64 <seqs>`, nsys per round cut at `spec_accept`, 28 Nov 2026, GPU1 at its 300 W cap, SM clock 1,880 to 1,965 MHz) the gain is smaller than in isolation, because the card is power capped and the kernels are issue bound. `runtime.wide_heads = false` against true:
+
+| Sequences | `lm_head_mma_narrow` | draft heads, 2 calls | three heads | round |
+|---|---|---|---|---|
+| 8 (24 rows) | 2.98 -> 2.32 ms | `f4b8` 1.74 -> 1.69 ms | 4.71 -> 4.01 ms | 33.31 -> 32.87 ms |
+| 20 (60 rows) | 4.05 -> 2.73 ms | `f4b32` 2.75 -> 2.52 ms | 6.80 -> 5.26 ms | 41.78 -> 40.34 ms |
+
+`bench --ab --rounds 6 --a-set runtime.wide_heads=false qwen3.8-27b-nvfp4.toml <batch> 128`: batch 1 1.011 (103.6 to 104.7 tok/s, A/B IQR 0.05 percent against an A/A median of 1.000), batch 8 1.009 to 1.013 (557.9 to 563.2), batch 16 0.993 to 1.001 (818.5 to 807.9), all three verdicts inside the A/A band; `bench --logits` with the same switch is bit identical over 264 positions.
+
 ## Tests
 
 `crates/specrt/tests/fp4_batch.rs`, `fp8_batch.rs`, `swap_rows.rs` (every swapped variant against the `_narrow` act tile at 2 to 24 rows within 1e-4 of the output scale, nothing written past the live rows), `fp8_gemm.rs`, `fp4_gemv.rs` (random 27B shaped matrices against an f64 product, within 1e-4 of the largest output), `gemm_speed.rs` and `gemm_select_speed.rs` (timing, GPU), `gemm_select.rs` (CPU), `crates/kir/tests/gemm.rs` and the goldens in `crates/kir/tests/golden/gemm/`.
