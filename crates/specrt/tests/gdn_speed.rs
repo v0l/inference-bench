@@ -129,6 +129,14 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
     let exact = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
     let mut act = exact.clone();
     act.linear_attention.as_mut().unwrap().numerics = specrt::spec::Numerics::Act;
+    let mut classes: Vec<(String, Spec)> = vec![("exact".into(), exact.clone()), ("act".into(), act.clone())];
+    if std::env::var_os("SPECRT_GDN_PER_PRODUCT").is_some() {
+        for p in specrt::spec::ChunkProduct::ALL {
+            let mut one = act.clone();
+            one.linear_attention.as_mut().unwrap().act_products = vec![p];
+            classes.push((format!("act-{p:?}").to_lowercase(), one));
+        }
+    }
     let la = exact.linear_attention.clone().unwrap();
     let (kh, vh, d) = (la.key_heads, la.value_heads, la.key_head_dim);
     let ctx = CudaContext::new(0).unwrap();
@@ -149,7 +157,7 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
         let g = unit(data(tokens * vh, 4, -0.1).iter().map(|v| v - 0.05).collect());
         let beta = unit(data(tokens * vh, 5, 1.0).iter().map(|v| v + 0.5).collect());
         let mut exact_out: Vec<Vec<f32>> = Vec::new();
-        for (class, spec) in [("exact", &exact), ("act", &act)] {
+        for (class, spec) in classes.iter().map(|(c, s)| (c.as_str(), s)) {
             let module = Module::generate_kv(spec, 4096, 1, &target).unwrap();
             let loaded = jit.load(&module).unwrap();
             let prep = loaded.function("gdn_chunk_prep").unwrap();

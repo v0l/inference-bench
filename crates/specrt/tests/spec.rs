@@ -405,6 +405,13 @@ fn linear_numerics_defaults_to_exact_round_trips_and_needs_act_quant() {
     let act = Spec::parse(&with(&act_text, "act")).unwrap();
     assert_eq!(act.linear_attention.as_ref().unwrap().numerics, Numerics::Act);
     assert_eq!(Spec::parse(&act.to_toml().unwrap()).unwrap(), act);
+    assert!(!act.to_toml().unwrap().contains("act_products"));
+    let some = Spec::parse(&with(&act_text, "act").replace("numerics = \"act\"\n", "numerics = \"act\"\nact_products = [\"kk\", \"ws\"]\n")).unwrap();
+    assert_eq!(some.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Kk, specrt::spec::ChunkProduct::Ws]);
+    assert_eq!(Spec::parse(&some.to_toml().unwrap()).unwrap(), some);
+    let shape = specrt::codegen::linear_kernel_shape(some.linear_attention.as_ref().unwrap());
+    assert_eq!(shape.chunk_single_bf16, kir::linear::ChunkProducts::KK | kir::linear::ChunkProducts::WS);
+    assert_eq!(specrt::codegen::linear_kernel_shape(plain.linear_attention.as_ref().unwrap()).chunk_single_bf16, kir::linear::ChunkProducts::NONE);
     for exact in ["qwen3.8-27b-exact", "qwen3.8-27b-nvfp4-exact"] {
         let s = Spec::load(&root().join(format!("tests/fixtures/{exact}.toml"))).unwrap();
         assert_eq!(s.linear_attention.unwrap().numerics, Numerics::Exact, "{exact}");

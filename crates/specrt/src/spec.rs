@@ -600,6 +600,43 @@ impl Numerics {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChunkProduct {
+    Kk,
+    Qk,
+    Wy,
+    Ws,
+    Qs,
+    Av,
+    Kv,
+}
+
+impl ChunkProduct {
+    pub const ALL: [ChunkProduct; 7] = [ChunkProduct::Kk, ChunkProduct::Qk, ChunkProduct::Wy, ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Av, ChunkProduct::Kv];
+
+    pub fn all() -> Vec<ChunkProduct> {
+        Self::ALL.to_vec()
+    }
+
+    pub fn is_all(v: &[ChunkProduct]) -> bool {
+        Self::ALL.iter().all(|p| v.contains(p))
+    }
+
+    pub fn kir(self) -> kir::linear::ChunkProducts {
+        use kir::linear::ChunkProducts as P;
+        match self {
+            ChunkProduct::Kk => P::KK,
+            ChunkProduct::Qk => P::QK,
+            ChunkProduct::Wy => P::WY,
+            ChunkProduct::Ws => P::WS,
+            ChunkProduct::Qs => P::QS,
+            ChunkProduct::Av => P::AV,
+            ChunkProduct::Kv => P::KV,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinearAttention {
@@ -617,6 +654,8 @@ pub struct LinearAttention {
     pub gate_sigmoid: bool,
     #[serde(default, skip_serializing_if = "Numerics::is_exact")]
     pub numerics: Numerics,
+    #[serde(default = "ChunkProduct::all", skip_serializing_if = "ChunkProduct::is_all")]
+    pub act_products: Vec<ChunkProduct>,
 }
 
 impl LinearAttention {
@@ -2634,6 +2673,7 @@ impl Spec {
                     fused_interleaved: family.linear.fused_interleaved,
                     gate_sigmoid: family.linear.gate_key.as_deref().and_then(|k| value.get(k).filter(|v| !v.is_null()).or(value.get("hidden_act"))).and_then(|v| v.as_str()) == Some("sigmoid"),
                     numerics: Numerics::Exact,
+                    act_products: ChunkProduct::all(),
                 })
             })();
             if strict { Some(dims?) } else { dims.ok() }

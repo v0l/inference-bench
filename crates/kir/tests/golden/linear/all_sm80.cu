@@ -37,8 +37,19 @@ constexpr int LA_KSPLIT = 4;
 constexpr int LA_KS = LA_D + 1;
 constexpr int LA_AS = LA_CHUNK + 1;
 constexpr int LA_COLS = 32;
-constexpr bool LA_LO = true;
-constexpr int LA_FS = 2;
+constexpr bool LA_LO_KK = true;
+constexpr bool LA_LO_QK = true;
+constexpr bool LA_LO_WY = true;
+constexpr bool LA_LO_WS = true;
+constexpr bool LA_LO_QS = true;
+constexpr bool LA_LO_AV = true;
+constexpr bool LA_LO_KV = true;
+constexpr bool LA_LO_S = LA_LO_WS || LA_LO_QS;
+constexpr bool LA_LO_V = LA_LO_AV || LA_LO_KV;
+constexpr int LA_FS_W = LA_LO_WS ? 2 : 1;
+constexpr int LA_FS_Q = LA_LO_QS ? 2 : 1;
+constexpr int LA_FS_A = LA_LO_AV ? 2 : 1;
+constexpr int LA_FS_K = LA_LO_KV ? 2 : 1;
 constexpr float LA_L2_EPS = 1e-6f;
 static_assert(LA_D % LA_COLS == 0 && LA_D <= 128, "linear head dim");
 static_assert(LA_VH % LA_KH == 0, "linear head groups");
@@ -313,7 +324,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         int m0 = mb * 16;
         int n0 = (idx - mb * (mb + 1)) * 8;
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        mma_split_tile<LA_D / 16, LA_LO>(acc, m0, n0, lane, k_row, k_col);
+        mma_split_tile<LA_D / 16, LA_LO_KK>(acc, m0, n0, lane, k_row, k_col);
 #pragma unroll
         for (int e = 0; e < 4; e++) {
             int i = m0 + g8 + (e >> 1) * 8;
@@ -338,7 +349,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         int m0 = mb * 16;
         int n0 = (idx - mb * (mb + 1)) * 8;
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        mma_split_tile<LA_D / 16, LA_LO>(
+        mma_split_tile<LA_D / 16, LA_LO_QK>(
             acc, m0, n0, lane, [&](int m, int k) { return m < live ? qc[(size_t)m * LA_KH * LA_D + k] : 0.0f; }, k_col);
 #pragma unroll
         for (int e = 0; e < 4; e += 2) {
@@ -346,7 +357,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
             int j = n0 + 2 * t4;
             float v0 = j <= i && i < live ? acc[e] * expf(gs[i] - gs[j]) : 0.0f;
             float v1 = j + 1 <= i && i < live ? acc[e + 1] * expf(gs[i] - gs[j + 1]) : 0.0f;
-            gdn_frag_put<C / 16, LA_LO>((unsigned*)ac, i, j, v0, v1);
+            gdn_frag_put<C / 16, LA_LO_AV>((unsigned*)ac, i, j, v0, v1);
         }
     }
     for (int idx = warp; idx < (C / 16) * (C / 8) - (C / 16) * (C / 16 + 1); idx += WARPS) {
@@ -355,7 +366,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         int m0 = mb * 16;
         int n0 = (2 * mb + 2 + idx - (mb * (C / 8) - mb * (mb + 1))) * 8;
 #pragma unroll
-        for (int e = 0; e < 4; e += 2) gdn_frag_put<C / 16, LA_LO>((unsigned*)ac, m0 + g8 + (e >> 1) * 8, n0 + 2 * t4, 0.0f, 0.0f);
+        for (int e = 0; e < 4; e += 2) gdn_frag_put<C / 16, LA_LO_AV>((unsigned*)ac, m0 + g8 + (e >> 1) * 8, n0 + 2 * t4, 0.0f, 0.0f);
     }
     __syncthreads();
     constexpr int LEAF = 16;
@@ -474,12 +485,12 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
                     gdn_pack2(t_at(m0 + g8 + 8, k), t_at(m0 + g8 + 8, k + 1), th[1], tl[1]);
                     gdn_pack2(t_at(m0 + g8, k + 8), t_at(m0 + g8, k + 9), th[2], tl[2]);
                     gdn_pack2(t_at(m0 + g8 + 8, k + 8), t_at(m0 + g8 + 8, k + 9), th[3], tl[3]);
-                    if (LA_LO) {
+                    if (LA_LO_WY) {
                         mma_bf16(uu[mb], tl[0], tl[1], tl[2], tl[3], uh0, uh1);
                         mma_bf16(uu[mb], th[0], th[1], th[2], th[3], ul0, ul1);
                     }
                     mma_bf16(uu[mb], th[0], th[1], th[2], th[3], uh0, uh1);
-                    if (LA_LO) {
+                    if (LA_LO_WY) {
                         mma_bf16(ww[mb], tl[0], tl[1], tl[2], tl[3], wh0, wh1);
                         mma_bf16(ww[mb], th[0], th[1], th[2], th[3], wl0, wl1);
                     }
@@ -495,7 +506,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
                     size_t at = ((size_t)(t0 + i) * LA_VH + h) * LA_D + d;
                     u[at] = uu[mb][e];
                     u[at + 1] = uu[mb][e + 1];
-                    gdn_frag_put<LA_D / 16, LA_LO>(wp, i, d, ww[mb][e], ww[mb][e + 1]);
+                    gdn_frag_put<LA_D / 16, LA_LO_WS>(wp, i, d, ww[mb][e], ww[mb][e + 1]);
                 }
         }
     }
@@ -508,7 +519,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         int k = (p % (LA_D / 2)) * 2;
         float2 q = t0 + m < tokens ? *(const float2*)(qn + ((size_t)(t0 + m) * LA_KH + kh) * LA_D + k) : make_float2(0.0f, 0.0f);
         float eg = t0 + m < tokens ? expf(gs[m]) : 0.0f;
-        gdn_frag_put<LA_D / 16, LA_LO>(qp, m, k, q.x * eg, q.y * eg);
+        gdn_frag_put<LA_D / 16, LA_LO_QS>(qp, m, k, q.x * eg, q.y * eg);
     }
     for (int p = tid; p < C * LA_D / 2; p += blockDim.x) {
         int d = p % LA_D;
@@ -517,7 +528,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         float v1 = ks[(k + 1) * LA_KS + d] * expf(glast - gs[k + 1]);
         if (t0 + k >= tokens) v0 = 0.0f;
         if (t0 + k + 1 >= tokens) v1 = 0.0f;
-        gdn_frag_put<C / 16, LA_LO>(kp, d, k, v0, v1);
+        gdn_frag_put<C / 16, LA_LO_KV>(kp, d, k, v0, v1);
     }
 }
 
@@ -590,7 +601,7 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
                     unsigned hi, lo;
                     split_hi_lo(sr[j][n][e], hi, lo);
                     sh[col * SP + d] = (unsigned short)hi;
-                    if (LA_LO) sl[col * SP + d] = (unsigned short)lo;
+                    if (LA_LO_S) sl[col * SP + d] = (unsigned short)lo;
                 }
     };
     store_state_planes();
@@ -599,9 +610,9 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
     for (int c = 0; c < chunks; c++) {
         int t0 = c * C;
         size_t ch = (size_t)(c * LA_VH + h);
-        const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-        const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-        const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS * (warp * KC * 32 + lane);
+        const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS_W * (warp * KD * 32 + lane);
+        const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS_Q * (warp * KD * 32 + lane);
+        const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS_A * (warp * KC * 32 + lane);
         const uint4* kp = (const uint4*)kt;
         float decay = expf(gc[ch * C + C - 1]);
         float acc[NT][4];
@@ -609,7 +620,7 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
         for (int n = 0; n < NT; n++)
 #pragma unroll
             for (int e = 0; e < 4; e++) acc[n][e] = 0.0f;
-        gdn_mma_planes<KD, NT, LA_LO>(acc, wp, sh, sl, SP, g, t4);
+        gdn_mma_planes<KD, NT, LA_LO_WS>(acc, wp, sh, sl, SP, g, t4);
         const float* uc = u + ((size_t)t0 * LA_VH + h) * LA_D + c0;
 #pragma unroll
         for (int n = 0; n < NT; n++)
@@ -621,15 +632,15 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
                 unsigned hi, lo;
                 split_hi_lo(v, hi, lo);
                 vh[col * VP + m] = (unsigned short)hi;
-                if (LA_LO) vl[col * VP + m] = (unsigned short)lo;
+                if (LA_LO_V) vl[col * VP + m] = (unsigned short)lo;
             }
 #pragma unroll
         for (int n = 0; n < NT; n++)
 #pragma unroll
             for (int e = 0; e < 4; e++) acc[n][e] = 0.0f;
-        gdn_mma_planes<KD, NT, LA_LO>(acc, qp, sh, sl, SP, g, t4);
+        gdn_mma_planes<KD, NT, LA_LO_QS>(acc, qp, sh, sl, SP, g, t4);
         __syncthreads();
-        gdn_mma_planes<KC, NT, LA_LO>(acc, ap, vh, vl, VP, g, t4);
+        gdn_mma_planes<KC, NT, LA_LO_AV>(acc, ap, vh, vl, VP, g, t4);
 #pragma unroll
         for (int n = 0; n < NT; n++)
 #pragma unroll
@@ -641,13 +652,13 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
 #pragma unroll
         for (int j = 0; j < DPW; j++) {
             if (warp + j * WARPS >= KD) continue;
-            const uint4* kj = kp + ch * (C * LA_D / 4) + LA_FS * ((warp + j * WARPS) * KC * 32 + lane);
+            const uint4* kj = kp + ch * (C * LA_D / 4) + LA_FS_K * ((warp + j * WARPS) * KC * 32 + lane);
             float a2[NT][4];
 #pragma unroll
             for (int n = 0; n < NT; n++)
 #pragma unroll
                 for (int e = 0; e < 4; e++) a2[n][e] = sr[j][n][e] * decay;
-            gdn_mma_planes<KC, NT, LA_LO>(a2, kj, vh, vl, VP, g, t4);
+            gdn_mma_planes<KC, NT, LA_LO_KV>(a2, kj, vh, vl, VP, g, t4);
 #pragma unroll
             for (int n = 0; n < NT; n++)
 #pragma unroll

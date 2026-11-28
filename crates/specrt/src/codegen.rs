@@ -555,7 +555,10 @@ pub fn linear_kernel_shape(la: &crate::spec::LinearAttention) -> kir::linear::Li
         conv_kernel: la.conv_kernel,
         tiled_value_heads: la.v_heads == crate::spec::VHeadOrder::Tiled,
         gate_sigmoid: la.gate_sigmoid,
-        chunk_single_bf16: la.numerics == crate::spec::Numerics::Act,
+        chunk_single_bf16: match la.numerics {
+            crate::spec::Numerics::Exact => kir::linear::ChunkProducts::NONE,
+            crate::spec::Numerics::Act => la.act_products.iter().fold(kir::linear::ChunkProducts::NONE, |m, p| m | p.kir()),
+        },
     }
 }
 
@@ -564,7 +567,7 @@ pub fn linear_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::line
         if spec.speculative().is_none() {
             return Ok(Vec::new());
         }
-        let unused = kir::linear::LinearShape { key_heads: 1, value_heads: 1, head_dim: 16, conv_kernel: 2, tiled_value_heads: false, gate_sigmoid: false, chunk_single_bf16: false };
+        let unused = kir::linear::LinearShape { key_heads: 1, value_heads: 1, head_dim: 16, conv_kernel: 2, tiled_value_heads: false, gate_sigmoid: false, chunk_single_bf16: kir::linear::ChunkProducts::NONE };
         return Ok(vec![kir::linear::LinearKernel::new(target, kir::linear::Family::Draft, unused).map_err(anyhow::Error::msg)?]);
     };
     let shape = linear_kernel_shape(la);
