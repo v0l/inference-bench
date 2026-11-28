@@ -30,6 +30,9 @@ cargo test -p inference-bench-specrt
 
 Read `docs/guides/testing.md`. It has the tiers, every test file, the exact commands, reference data and speed measurement rules.
 
+- Before a branch is reported done, run `scripts/ci-local.sh` (the CI commands: clippy with `-D warnings`, then the nextest CPU suite, no GPU) and paste its summary line. A red CI is fixed in the code or the test, never retried.
+- The specrt CPU only integration tests are modules of one binary, `crates/specrt/tests/cpu/main.rs`: run one file as `cargo test -p inference-bench-specrt --test cpu spec::`.
+
 ## Perf passes
 
 The standard per-architecture speed loop is `docs/guides/perf-pass.md` (`crates/specrt/scripts/perfpass.sh <family>`); results land in `docs/generated/perf/scoreboard.md`.

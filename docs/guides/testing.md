@@ -47,12 +47,25 @@ Without `SPECRT_REF_DIR` the tiny-fixture tests in `linear` (the ten `moe_*` one
 
 ## Tier 1: CPU
 
+Tier 1 is what CI runs, and `scripts/ci-local.sh` runs the same commands on this box with the GPUs hidden: `cargo clippy --locked --workspace --all-targets -- -D warnings`, then `cargo nextest run --locked --workspace --profile ci --fail-fast` (profile in `.config/nextest.toml`: no retries, fail fast). Run it before reporting a branch done:
+
 ```bash
-systemd-run --user --wait --collect -P -q -p MemoryMax=10G --working-directory=$PWD \
-  -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS cargo test -p inference-bench-specrt
+systemd-run --user --wait --collect -P -q -p MemoryMax=14G --working-directory=$PWD \
+  -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E PATH -E HOME scripts/ci-local.sh
 ```
 
-Ignored tests are skipped. `fp4_gemv.rs` is not ignored and opens the GPU, so run it on a box with a card or skip it with `--test` selection.
+Install nextest once with `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`. Extra arguments go to nextest, so `scripts/ci-local.sh -E 'package(inference-bench-ui)'` runs one crate. Ignored tests are skipped. A failing test is fixed, never retried: CI has no retries and no `continue-on-error`.
+
+The specrt CPU only integration tests share one binary, `crates/specrt/tests/cpu/main.rs`, with one module per former file (`tests/cpu/spec.rs`, `codegen.rs`, `vision.rs` and the rest), because 165 separate binaries filled the CI runner's disk. Each test keeps its name under its module path, so select one file with a module filter:
+
+```bash
+cargo test -p inference-bench-specrt --test cpu spec::
+cargo test -p inference-bench-specrt --test cpu -- codegen:: golden::
+```
+
+The GPU and mixed files stay one binary each (`--test linear`, `--test real27b`, and so on). `fp4_gemv.rs` is not ignored and opens the GPU, so run it on a box with a card or skip it with `--test` selection.
+
+Wall clock budgets in CPU tests break on a loaded runner. Assert counts (rows drawn, cache probes, source reads, chunks in flight) or use a virtual clock; a test that truly needs a quiet machine is `#[ignore = "timing: run locally"]` and listed under Known flaky tests below.
 
 The other crates:
 
@@ -116,7 +129,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 
 ### Test files in `crates/specrt/tests/`
 
-"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory.
+"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory. Files with no ignored test live in `tests/cpu/` and run as modules of the `cpu` binary (`--test cpu <file>::`).
 
 | File | Covers | Tier | ign | Env, data | Memory, time |
 |---|---|---|---|---|---|
