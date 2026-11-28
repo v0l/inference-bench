@@ -66,6 +66,8 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 
 The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `ws` alone, so `act` is still off in every checked in spec.
 
+The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in place of the f32 scalar merge move only 4.5e-6 on the synthetic layer but drop the exact path to top-1 1,208 and KL 0.01467 on the real 27B. The inverse stays scalar f32.
+
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 
 ## Attention kernels
@@ -95,7 +97,8 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 
 | Measure | Value | Source |
 |---|---|---|
-| prefill delta-net kernels at 4,096 tokens, exact | 112.8 ms over 48 layers | #1517, 27 Nov 2026 |
+| prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
+| the same, `numerics = "act"` (`ws`, `qs`, `kv`) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
 | decode at 1 x 128k, MTP k = 2 | 77 tok/s | #617 |
