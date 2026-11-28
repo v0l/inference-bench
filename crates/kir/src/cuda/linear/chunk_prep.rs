@@ -83,6 +83,34 @@ const float* vc = mix + (size_t)t0 * LA_CONV_DIM + LA_V_OFF + h * LA_D;
 auto t_at = [&](int m, int k) { return k <= m ? A[m * LA_AS + k] : 0.0f; };
 "##;
 
+const T_FRAGS: &str = r##"constexpr int TP = C * C / 2 / 256;
+constexpr int TPLANE = C * C / 2;
+float tv[TP][2];
+#pragma unroll
+for (int p = 0; p < TP; p++) {
+    int e = tid + p * 256;
+    int m = e / (C / 2);
+    int k = (e % (C / 2)) * 2;
+    tv[p][0] = t_at(m, k);
+    tv[p][1] = t_at(m, k + 1);
+}
+__syncthreads();
+unsigned* tf = (unsigned*)A;
+#pragma unroll
+for (int p = 0; p < TP; p++) {
+    int e = tid + p * 256;
+    int m = e / (C / 2);
+    int k = (e % (C / 2)) * 2;
+    unsigned hi, lo;
+    gdn_pack2(tv[p][0], tv[p][1], hi, lo);
+    int rec = ((m >> 4) * (C / 16) + (k >> 4)) * 32 + (m & 7) * 4 + ((k & 7) >> 1);
+    int reg = ((m >> 3) & 1) + 2 * ((k >> 3) & 1);
+    tf[rec * 4 + reg] = hi;
+    if (LA_LO_WY) tf[TPLANE + rec * 4 + reg] = lo;
+}
+__syncthreads();
+"##;
+
 const WY: &str = r##"constexpr int MB = C / 16;
 unsigned* wp = (unsigned*)w + (size_t)(c * LA_VH + h) * C * LA_D;
 for (int nt = warp; nt < LA_D / 8; nt += WARPS) {
@@ -112,12 +140,10 @@ for (int nt = warp; nt < LA_D / 8; nt += WARPS) {
         gdn_pack2(kb(k + 8), kb(k + 9), wh1, wl1);
 #pragma unroll
         for (int mb = kk; mb < MB; mb++) {
-            int m0 = mb * 16;
-            unsigned th[4], tl[4];
-            gdn_pack2(t_at(m0 + g8, k), t_at(m0 + g8, k + 1), th[0], tl[0]);
-            gdn_pack2(t_at(m0 + g8 + 8, k), t_at(m0 + g8 + 8, k + 1), th[1], tl[1]);
-            gdn_pack2(t_at(m0 + g8, k + 8), t_at(m0 + g8, k + 9), th[2], tl[2]);
-            gdn_pack2(t_at(m0 + g8 + 8, k + 8), t_at(m0 + g8 + 8, k + 9), th[3], tl[3]);
+            uint4 t4h = ((const uint4*)tf)[(mb * MB + kk) * 32 + lane];
+            uint4 t4l = LA_LO_WY ? ((const uint4*)(tf + TPLANE))[(mb * MB + kk) * 32 + lane] : t4h;
+            unsigned th[4] = {t4h.x, t4h.y, t4h.z, t4h.w};
+            unsigned tl[4] = {t4l.x, t4l.y, t4l.z, t4l.w};
             if (LA_LO_WY) {
                 mma_bf16(uu[mb], tl[0], tl[1], tl[2], tl[3], uh0, uh1);
                 mma_bf16(uu[mb], th[0], th[1], th[2], th[3], ul0, ul1);
@@ -179,6 +205,7 @@ pub fn body() -> String {
     o += &tri_leaf(0);
     o += &tri_merge(0);
     o += UNIT_DIAGONAL;
+    o += T_FRAGS;
     o += &format!("{{\n{}}}\n", at(4, WY));
     o += GATES_OUT;
     o += &for_stride("p", "tid", "C * LA_D / 2", "blockDim.x", Q_EXP);
