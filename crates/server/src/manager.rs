@@ -59,6 +59,11 @@ impl ChildFactory {
         Ok(Self::new(inference_bench_core::child::ChildConfig::current_exe_stalling(stall_after_tokens)?))
     }
 
+    pub fn with_watchdog(mut self, watchdog: Option<std::time::Duration>) -> Self {
+        self.config.watchdog = watchdog;
+        self
+    }
+
     fn target(&self, wire: inference_bench_core::child::TargetWire) -> Result<Box<dyn Target>, BackendError> {
         Ok(Box::new(inference_bench_core::child::ChildTarget::new(self.config.clone(), wire)))
     }

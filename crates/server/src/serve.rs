@@ -69,7 +69,7 @@ impl ListeningLimits {
 impl Server {
     pub fn new(config: ServerConfig) -> Self {
         let factory: Arc<dyn EngineFactory> = match config.engine_process.then(|| ChildFactory::current_exe_stalling(config.debug_engine_stall_after_tokens)) {
-            Some(Ok(f)) => Arc::new(f),
+            Some(Ok(f)) => Arc::new(f.with_watchdog((config.watchdog_secs > 0).then(|| std::time::Duration::from_secs(config.watchdog_secs)))),
             Some(Err(e)) => {
                 tracing::error!(error = %e, "cannot run the engine in its own process, running it in this one");
                 Arc::new(NativeFactory)

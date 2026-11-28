@@ -8,11 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn child(heartbeat_timeout: Duration) -> ChildTarget {
+    child_on(heartbeat_timeout, TargetWire::Serving(inference_bench_core::child::ServeWire::from_options(&ServeOptions::default())), None)
+}
+
+fn child_on(heartbeat_timeout: Duration, wire: TargetWire, watchdog: Option<Duration>) -> ChildTarget {
     let mut cfg = ChildConfig::new(env!("CARGO_BIN_EXE_fake-engine-child").into(), Vec::new());
     cfg.heartbeat = Duration::from_millis(50);
     cfg.heartbeat_timeout = heartbeat_timeout;
     cfg.restart_wait = Duration::from_secs(20);
-    let wire = TargetWire::Serving(inference_bench_core::child::ServeWire::from_options(&ServeOptions::default()));
+    cfg.watchdog = watchdog;
     ChildTarget::new(cfg, wire)
 }
 
@@ -69,6 +73,36 @@ fn a_hung_engine_is_killed_and_replaced_and_the_next_request_succeeds() {
     assert_eq!(g.completion_tokens, 2);
     assert_eq!(t.restarts(), 1);
     assert_ne!(t.pid().unwrap(), first);
+}
+
+#[test]
+fn a_stuck_single_sequence_engine_is_killed_and_replaced_and_the_next_request_succeeds() {
+    let mut t = child_on(Duration::from_secs(30), TargetWire::Native { max_ctx: None, runtime: None }, Some(Duration::from_millis(500)));
+    t.load("m").unwrap();
+    let first = t.pid().unwrap();
+    let mut shared = t.share().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut seen = String::new();
+        let r = shared.chat(&chat("stuck", 1), &mut |p| seen.push_str(p));
+        let _ = tx.send((seen, r));
+    });
+    let (seen, r) = rx.recv_timeout(Duration::from_secs(10)).expect("a stuck single-sequence request must come back");
+    assert_eq!(seen, "partial ");
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unavailable, "{e}");
+    assert!(e.message.contains(specrt::serve::HUNG_MARKER), "{e}");
+    assert_eq!(t.chat(&chat("hi", 2), &mut |_| {}).unwrap().completion_tokens, 2);
+    assert_eq!(t.restarts(), 1);
+    assert_ne!(t.pid().unwrap(), first);
+}
+
+#[test]
+fn a_slow_single_sequence_engine_that_keeps_streaming_is_left_alone() {
+    let mut t = child_on(Duration::from_secs(30), TargetWire::Native { max_ctx: None, runtime: None }, Some(Duration::from_millis(300)));
+    t.load("m").unwrap();
+    assert_eq!(t.chat(&chat("slow", 200), &mut |_| {}).unwrap().completion_tokens, 200);
+    assert_eq!(t.restarts(), 0);
 }
 
 #[test]

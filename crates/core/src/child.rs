@@ -443,6 +443,7 @@ pub struct ChildConfig {
     pub restart_attempts: usize,
     pub restart_wait: Duration,
     pub load_timeout: Duration,
+    pub watchdog: Option<Duration>,
 }
 
 impl ChildConfig {
@@ -455,6 +456,7 @@ impl ChildConfig {
             restart_attempts: 3,
             restart_wait: Duration::from_secs(300),
             load_timeout: Duration::from_secs(900),
+            watchdog: None,
         }
     }
 
@@ -501,6 +503,8 @@ struct State {
     stats: Option<Stats>,
     props: Option<Value>,
     last_beat: Instant,
+    last_event: Instant,
+    streaming: bool,
     child_failure: Option<String>,
     exited: bool,
     restarts: u64,
@@ -552,6 +556,8 @@ fn write_line(stdin: &Mutex<ChildStdin>, m: &ToChild) -> std::io::Result<()> {
     s.write_all(&line)?;
     s.flush()
 }
+
+const FIRST_PIECE_ALLOWANCE: u32 = 4;
 
 fn child_args(args: &[String], first: bool) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
@@ -666,29 +672,47 @@ impl Shared {
     }
 
     fn deliver(&self, id: u64, e: Event) {
-        let tx = self.state.lock().unwrap().pending.get(&id).cloned();
+        let tx = {
+            let mut st = self.state.lock().unwrap();
+            st.last_event = Instant::now();
+            st.streaming = true;
+            st.pending.get(&id).cloned()
+        };
         if let Some(tx) = tx {
             let _ = tx.send(e);
         }
     }
 
     fn finish(&self, id: u64, e: Event) {
-        let tx = self.state.lock().unwrap().pending.remove(&id);
+        let tx = {
+            let mut st = self.state.lock().unwrap();
+            st.last_event = Instant::now();
+            st.streaming = false;
+            st.pending.remove(&id)
+        };
         if let Some(tx) = tx {
             let _ = tx.send(e);
         }
     }
 
+    fn single_sequence_watchdog(&self) -> Option<Duration> {
+        let single = matches!(self.setup.lock().unwrap().as_ref().map(|s| &s.target), Some(TargetWire::Native { .. }));
+        self.cfg.watchdog.filter(|_| single)
+    }
+
     fn monitor(self: Arc<Self>) {
         while !self.shutdown.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
+            let watchdog = self.single_sequence_watchdog();
             let reason = {
                 let st = self.state.lock().unwrap();
+                let silent = watchdog.map(|w| if st.streaming { w } else { w * FIRST_PIECE_ALLOWANCE }).filter(|w| !st.pending.is_empty() && st.last_event.elapsed() > *w);
                 match st.phase {
-                    Phase::Ready => match (&st.child_failure, st.exited, st.last_beat.elapsed() > self.cfg.heartbeat_timeout) {
-                        (Some(f), _, _) => Some(f.clone()),
-                        (_, true, _) => Some("the engine process exited".to_string()),
-                        (_, _, true) => Some(format!("{}: the engine process sent no sign of life for {} s", specrt::serve::HUNG_MARKER, self.cfg.heartbeat_timeout.as_secs())),
+                    Phase::Ready => match (&st.child_failure, st.exited, st.last_beat.elapsed() > self.cfg.heartbeat_timeout, silent) {
+                        (Some(f), _, _, _) => Some(f.clone()),
+                        (_, true, _, _) => Some("the engine process exited".to_string()),
+                        (_, _, true, _) => Some(format!("{}: the engine process sent no sign of life for {} s", specrt::serve::HUNG_MARKER, self.cfg.heartbeat_timeout.as_secs())),
+                        (_, _, _, Some(w)) => Some(format!("{}: no output for {:.1} s, the model must be reloaded", specrt::serve::HUNG_MARKER, w.as_secs_f64())),
                         _ => None,
                     },
                     _ => None,
@@ -767,6 +791,10 @@ impl Shared {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
+        if st.pending.is_empty() {
+            st.last_event = Instant::now();
+            st.streaming = false;
+        }
         st.pending.insert(id, tx);
         let stdin = st.proc.as_ref().expect("a ready engine has a process").stdin.clone();
         drop(st);
@@ -798,6 +826,8 @@ impl ChildTarget {
             stats: None,
             props: None,
             last_beat: Instant::now(),
+            last_event: Instant::now(),
+            streaming: false,
             child_failure: None,
             exited: false,
             restarts: 0,

@@ -46,6 +46,12 @@ impl Target for Fake {
                 }
             }
             "crash" => std::process::exit(3),
+            "stuck" => {
+                on_text("partial ");
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
             "freeze" => {
                 unsafe extern "C" {
                     fn raise(sig: i32) -> i32;
