@@ -429,17 +429,18 @@ fn head_batch_probe(t: &kir::Target, n: usize, k: usize, spec: &str) -> (HeadPro
     (HeadProbe { name, grid: (n.div_ceil(batch.rows()) as u32, splits as u32), threads: batch.threads(), smem: batch.smem(), batch: Some(splits as u32) }, src)
 }
 
-#[test]
-#[ignore = "needs an sm_120 GPU; timing only"]
-fn head_gemm_speed() {
+struct HeadRow {
+    rows: usize,
+    label: String,
+    differ: Option<usize>,
+}
+
+fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite: &str, timed: bool) -> Vec<HeadRow> {
     let s = spec("qwen3.8-27b-nvfp4");
     let ctx = CudaContext::new(0).unwrap();
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let shape = specrt::gemm::linear_shape(&s, "lm_head");
     let (n, k) = (shape.n, shape.k);
-    let rows_list: Vec<usize> = list("SPECRT_GEMM_TOKENS", "1,3,12,24,48,60,96").iter().map(|t| t.parse().unwrap()).collect();
-    let tiles = list("SPECRT_HEAD_TILES", "");
-    let batches = list("SPECRT_HEAD_BATCH", "");
     let mut module = Module::generate_kv(&s, 256, 2, &target).unwrap();
     for l in module.source.as_str().lines().filter(|l| l.contains("gemm_tc<") && l.contains(&format!("<{n}, {k},"))) {
         eprintln!("{}", l.trim());
@@ -464,7 +465,7 @@ fn head_gemm_speed() {
         probes.push((format!("f4b {b}"), Box::new(move |m| (m <= most).then(|| head_batch_probe(&t, n, k, &b).0))));
     }
     let mut text = format!("{}\n{extra}", module.source.as_str());
-    for rule in std::env::var("SPECRT_HEAD_REWRITE").unwrap_or_default().split(";;").filter(|r| !r.is_empty()) {
+    for rule in rewrite.split(";;").filter(|r| !r.is_empty()) {
         let (from, to) = rule.split_once("=>").unwrap();
         assert!(text.contains(from), "{from} is not in the source");
         text = text.replace(from, to);
@@ -531,8 +532,14 @@ fn head_gemm_speed() {
     };
     let bf16_bytes = (n * k * 2) as f64;
     let fp4_bytes = (n * k / 2 + n * k / 16) as f64;
-    for &m in &rows_list {
+    let mut table = Vec::new();
+    for &m in rows_list {
         let mut cands: Vec<(String, HeadProbe)> = Vec::new();
+        for (label, p) in &probes {
+            if let Some(p) = p(m) {
+                cands.push((label.clone(), p));
+            }
+        }
         for v in kir::gemm::Variant::MMA {
             let name = format!("lm_head_mma{}", v.suffix());
             let Some(&smem) = module.smem.get(name.as_str()) else { continue };
@@ -549,27 +556,29 @@ fn head_gemm_speed() {
             let splits = shape.splits(&target, n, k);
             cands.push((format!("{name} splits={splits}"), HeadProbe { name, grid: (n.div_ceil(shape.rows()) as u32, splits as u32), threads: shape.threads(), smem: shape.smem(), batch: Some(splits as u32) }));
         }
-        for (label, p) in &probes {
-            if let Some(p) = p(m) {
-                cands.push((label.clone(), p));
-            }
-        }
         let mut reference: [Option<Vec<f32>>; 3] = [None, None, None];
         for (label, p) in &cands {
             run(p, m);
             stream.synchronize().unwrap();
             let got: Vec<f32> = stream.clone_dtoh(&out).unwrap()[..m * n].to_vec();
             let slot = &mut reference[if p.batch == Some(0) { 2 } else { p.batch.is_some() as usize }];
-            let same = match slot {
+            let differ = match slot {
                 None => {
                     *slot = Some(got);
-                    "first".to_string()
+                    None
                 }
-                Some(r) => {
-                    let diff = r.iter().zip(&got).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
-                    if diff == 0 { "bit identical".into() } else { format!("{diff} values differ") }
-                }
+                Some(r) => Some(r.iter().zip(&got).filter(|(a, b)| a.to_bits() != b.to_bits()).count()),
             };
+            let same = match differ {
+                None => "first".to_string(),
+                Some(0) => "bit identical".to_string(),
+                Some(d) => format!("{d} values differ"),
+            };
+            if !timed {
+                eprintln!("head m={m:3} {label:40} {same}");
+                table.push(HeadRow { rows: m, label: label.clone(), differ });
+                continue;
+            }
             for _ in 0..3 {
                 run(p, m);
             }
@@ -588,8 +597,33 @@ fn head_gemm_speed() {
             let us = t[t.len() / 2] as f64;
             let bytes = if p.batch.is_some() { fp4_bytes } else { bf16_bytes };
             eprintln!("head m={m:3} {label:40} {us:8.1} us {:6.0} GB/s {}x{} grid, {same}", bytes / us / 1e3, p.grid.0, p.grid.1);
+            table.push(HeadRow { rows: m, label: label.clone(), differ });
         }
     }
+    table
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU; timing only"]
+fn head_gemm_speed() {
+    let rows: Vec<usize> = list("SPECRT_GEMM_TOKENS", "1,3,12,24,48,60,96").iter().map(|t| t.parse().unwrap()).collect();
+    let rewrite = std::env::var("SPECRT_HEAD_REWRITE").unwrap_or_default();
+    head_sweep(&rows, &list("SPECRT_HEAD_TILES", ""), &list("SPECRT_HEAD_BATCH", ""), &rewrite, true);
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU"]
+fn head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit() {
+    let rows = [1, 3, 8, 16, 24, 48, 60, 64, 96];
+    let old_tile = vec!["64x32x2x2x32x2x1".to_string()];
+    let old_rows: Vec<String> = ["8x4x3x2x4x1", "16x4x3x2x4x1", "32x8x3x1x2x1", "64x8x2x1x1x1"].iter().map(|s| s.to_string()).collect();
+    let table = head_sweep(&rows, &old_tile, &old_rows, "", false);
+    let first: Vec<&HeadRow> = table.iter().filter(|r| r.differ.is_none()).collect();
+    assert!(first.iter().any(|r| r.label.starts_with("tile ")) && first.iter().any(|r| r.label.starts_with("f4b ")), "the old shapes are the references");
+    let checked: Vec<&HeadRow> = table.iter().filter(|r| r.label.starts_with("lm_head_mma_narrow") || r.label.starts_with("mtp_head_f4b")).collect();
+    assert!(checked.len() >= rows.len() * 2, "{}", checked.len());
+    let bad: Vec<String> = checked.iter().filter(|r| r.differ != Some(0)).map(|r| format!("{} at {} rows: {:?}", r.label, r.rows, r.differ)).collect();
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]

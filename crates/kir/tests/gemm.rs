@@ -286,6 +286,46 @@ fn batch_splits_follow_the_target_sm_count() {
 }
 
 #[test]
+fn a_vocabulary_wide_bf16_head_takes_the_wide_tile_and_keeps_the_32_column_fold() {
+    let t = Target::sm_120();
+    let tuning = Tuning::default();
+    let head = GemmShape::new(248320, 5120, Epilogue::Store, false);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, head.n), Tile::NARROW_WIDE);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 34816), Tile::NARROW);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Fp8, head.n), Tile::NARROW);
+    let wide = MmaShape::new(&t, Tile::NARROW_WIDE, head.k, WeightFormat::Bf16, true);
+    assert_eq!((wide.bk, wide.stages, wide.fold_k()), (64, 3, 32));
+    assert!(wide.smem_bytes() <= t.smem_limit);
+    let narrow = MmaShape::new(&t, Tile::NARROW, 34816, WeightFormat::Bf16, true);
+    assert_eq!((narrow.bk, narrow.stages, narrow.fold_k()), (32, 2, 32));
+    let small_smem = Target { smem_limit: 48 * 1024, ..t };
+    let fallback = MmaShape::new(&small_smem, Tile::NARROW_WIDE, head.k, WeightFormat::Bf16, true);
+    assert_eq!((fallback.bk, fallback.stages), (32, 2));
+    let k = KernelInstance::gemm(&t, "lm_head_mma_narrow", head, WeightFormat::Bf16, Tile::NARROW_WIDE, true, false).unwrap();
+    let src = kir::cuda::emit_gemm(&k).unwrap();
+    assert!(src.contains("DecBf16, true, false, 32>"), "{src}");
+    let p = Policy::default();
+    let req = |tokens| Request { linear: "lm_head", shape: head, tokens, weight: WeightFormat::Bf16, split: true };
+    for tokens in [17, 24, 60, 64, 96, 128] {
+        let c = select(&t, &p, &req(tokens)).unwrap();
+        assert_eq!((c.name.as_str(), c.tile), ("lm_head_mma_narrow", Tile::NARROW_WIDE), "{tokens} rows");
+    }
+}
+
+#[test]
+fn a_vocabulary_wide_fp4_head_takes_deep_batch_rows_with_one_block_per_sm() {
+    let t = Target::sm_120();
+    for tokens in [8, 16, 32, 64] {
+        let deep = BatchShape::for_rows(tokens, WeightFormat::Fp4, 248320);
+        assert_eq!((deep.warps, deep.mj, deep.tokens), (8, 4, tokens));
+        assert_eq!(deep.blocks_per_sm(&t), 1);
+        assert_eq!(deep.splits(&t, 248320, 5120), 1);
+        assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp4, 34816), BatchShape::for_tokens(tokens));
+        assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp8, 248320), BatchShape::for_tokens(tokens));
+    }
+}
+
+#[test]
 fn fp4_tile_stages_fit_the_target_shared_memory() {
     let t = Target::sm_120();
     let big = MmaShape::new(&t, Tile::FP4_BIG, 5120, WeightFormat::Fp4, true);
