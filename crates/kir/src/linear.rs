@@ -19,6 +19,27 @@ impl LinearTuning {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StateDtype {
+    #[default]
+    F32,
+    Bf16,
+    F16,
+}
+
+impl StateDtype {
+    pub fn bytes(self) -> usize {
+        match self {
+            StateDtype::F32 => 4,
+            StateDtype::Bf16 | StateDtype::F16 => 2,
+        }
+    }
+
+    pub fn is_f32(self) -> bool {
+        self == StateDtype::F32
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct LinearShape {
     pub key_heads: usize,
@@ -27,6 +48,7 @@ pub struct LinearShape {
     pub conv_kernel: usize,
     pub tiled_value_heads: bool,
     pub gate_sigmoid: bool,
+    pub state: StateDtype,
 }
 
 impl fmt::Debug for LinearShape {
@@ -35,6 +57,9 @@ impl fmt::Debug for LinearShape {
         d.field("key_heads", &self.key_heads).field("value_heads", &self.value_heads).field("head_dim", &self.head_dim).field("conv_kernel", &self.conv_kernel).field("tiled_value_heads", &self.tiled_value_heads);
         if self.gate_sigmoid {
             d.field("gate_sigmoid", &true);
+        }
+        if !self.state.is_f32() {
+            d.field("state", &self.state);
         }
         d.finish()
     }

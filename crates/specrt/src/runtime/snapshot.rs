@@ -62,8 +62,7 @@ impl Drop for PinnedSnapshot {
 impl Runtime {
     fn state_lens(&self) -> Result<(usize, usize)> {
         let gb = self.gdn.as_ref().context("no linear layers")?;
-        let layers = self.spec.linear_layers();
-        Ok((layers * gb.la.conv_dim() * (gb.la.conv_kernel - 1), layers * gb.la.value_heads * gb.la.key_head_dim * gb.la.key_head_dim))
+        Ok((gb.conv_words(), gb.ssm_words()))
     }
 
     fn mtp_len(&self) -> usize {

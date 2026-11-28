@@ -58,6 +58,30 @@ fn the_hybrid_family_declares_checkpointed_delta_state_sized_from_the_config() {
 }
 
 #[test]
+fn a_16_bit_ssm_dtype_halves_the_recurrent_state_and_keeps_conv_f32() {
+    let f32 = hybrid();
+    let la = f32.linear_attention.clone().unwrap();
+    let conv = f32.linear_layers() * la.conv_dim() * (la.conv_kernel - 1) * 4;
+    let ssm = f32.linear_layers() * la.value_heads * la.key_head_dim * la.key_head_dim;
+    for d in [specrt::spec::SsmDtype::Bf16, specrt::spec::SsmDtype::F16] {
+        let mut s = f32.clone();
+        s.runtime.ssm_dtype = d;
+        assert_eq!(state::sequence_bytes(&s), (conv + ssm * 2) as u64);
+        assert_eq!(state::sequence_bytes_per_layer(&s, state::Layers::Linear), ((conv + ssm * 2) / s.linear_layers()) as u64);
+        assert_eq!(ModelAnatomy::new(&s, 0, None).state_bytes_per_seq, (conv + ssm * 2) as u64);
+        assert_ne!(specrt::prefix::namespace(&s, 1, ""), specrt::prefix::namespace(&f32, 1, ""), "snapshots never cross state dtypes");
+        state::validate(&s).unwrap();
+    }
+    let t: specrt::spec::RuntimeOptions = toml::from_str("ssm_dtype = \"bf16\"").unwrap();
+    assert_eq!(t.ssm_dtype, specrt::spec::SsmDtype::Bf16);
+    assert_eq!(specrt::spec::RuntimeOptions::default().ssm_dtype, specrt::spec::SsmDtype::F32);
+    assert!(!toml::to_string(&specrt::spec::RuntimeOptions::default()).unwrap().contains("ssm_dtype"));
+    let mut dense = qwen3();
+    dense.runtime.ssm_dtype = specrt::spec::SsmDtype::Bf16;
+    assert!(state::validate(&dense).unwrap_err().to_string().contains("ssm_dtype"));
+}
+
+#[test]
 fn a_declared_latent_cache_sizes_the_kv_block_and_the_fit() {
     let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
     let s = Spec::parse(&format!("{base}\n{LATENT}")).unwrap();

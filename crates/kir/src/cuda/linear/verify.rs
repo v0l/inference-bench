@@ -1,6 +1,6 @@
-use super::prim::{self, at, delta_update, gated_output, load_state, memory_read, store_state, unroll, window_load, window_shift, window_store};
+use super::prim::{self, at, delta_update, gated_output, load_state, memory_read, store_state, unroll, window_load, window_shift, window_store, St};
 
-pub fn body(out_gate: &str) -> String {
+pub fn body(out_gate: &str, st: St) -> String {
     let mut o = String::new();
     o.push_str(
         "extern \"C\" __global__ void gdn_conv_verify(const float* lin, const float* w, const float* state, float* mix, float* log,
@@ -57,18 +57,19 @@ float window[LA_K];
     o.push_str("}\n\n");
 
     o.push_str(
-        "extern \"C\" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_verify(const float* mix, const float* lin,
+        &"extern \"C\" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_verify(const float* mix, const float* lin,
                                                                           const float* ba, const float* neg_a,
                                                                           const float* dt_bias, const float* norm_w,
                                                                           float* state, float* out, float* klog,
                                                                           float* dlog, float* glog, const int* pend,
                                                                           int slot, int seq_slots, const int* slots,
-                                                                          int rows, int log_rows) {\n",
+                                                                          int rows, int log_rows) {\n"
+            .replace("float* state", &format!("{}* state", st.ty())),
     );
     o.push_str(&verify_smem());
     o.push_str(&at(
         4,
-        "int h = blockIdx.x;
+        &"int h = blockIdx.x;
 int seq = blockIdx.y;
 int owner = slots[seq * rows];
 slot += owner * seq_slots;
@@ -77,14 +78,15 @@ int tid = threadIdx.x;
 int v = tid % LA_D;
 int ks = tid / LA_D;
 float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
-",
+"
+        .replace("float* S", &format!("{}* S", st.ty())),
     ));
-    o.push_str(&load_state(4));
+    o.push_str(&load_state(4, st));
     o.push_str(&hoist(4, "0"));
     o.push_str(&at(4, "int pending = pend[owner];\n"));
     o.push_str(&replay(4, "pending"));
     o.push_str(&at(4, "if (pending > 0) {\n"));
-    o.push_str(&store_state(8));
+    o.push_str(&store_state(8, st));
     o.push_str(&at(4, "}\n"));
     o.push_str(&at(4, "for (int r0 = 0; r0 < rows; r0 += VR) {\n"));
     o.push_str(&at(4, "if (r0 > 0) {\n"));
@@ -104,7 +106,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
 ",
     ));
     o.push_str(&memory_read(8, "s[i]", "m[LA_V_OFF + h * LA_D + v]"));
-    o.push_str(&delta_update(8, false));
+    o.push_str(&delta_update(8, None));
     o.push_str(&at(
         8,
         "if (tid < LA_D) {
@@ -120,15 +122,16 @@ __syncthreads();
     o.push_str("    }\n    }\n}\n\n");
 
     o.push_str(
-        "extern \"C\" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_commit(float* state, const float* klog, const float* dlog,
+        &"extern \"C\" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_commit(float* state, const float* klog, const float* dlog,
                                                                           const float* glog, const int* pend,
                                                                           int seq_slots, const int* slots, int rows,
                                                                           int log_rows) {
-    constexpr int KS = LA_D / LA_KSPLIT;\n",
+    constexpr int KS = LA_D / LA_KSPLIT;\n"
+            .replace("(float* state", &format!("({}* state", st.ty())),
     );
     o.push_str(&at(
         4,
-        "int h = blockIdx.x;
+        &"int h = blockIdx.x;
 int seq = blockIdx.y;
 int layer = blockIdx.z;
 int owner = slots[seq * rows];
@@ -138,11 +141,12 @@ int slot = layer + owner * seq_slots;
 int v = threadIdx.x % LA_D;
 int ks = threadIdx.x / LA_D;
 float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
-",
+"
+        .replace("float* S", &format!("{}* S", st.ty())),
     ));
-    o.push_str(&load_state(4));
+    o.push_str(&load_state(4, st));
     o.push_str(&replay(4, "pending"));
-    o.push_str(&store_state(4));
+    o.push_str(&store_state(4, st));
     o.push_str("}\n\n");
     o.push_str(
         "extern \"C\" __global__ void gdn_defer(int* pend, const int* slots, int rows, const int* accepted, int n, int clear) {

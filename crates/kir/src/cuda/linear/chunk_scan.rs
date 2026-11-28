@@ -1,9 +1,9 @@
-use super::prim::{acc_row, acc_zero, at, chunk_ptrs, mma_planes, nest, split_plane_store, state_tile_load, state_tile_store, store_state_planes, FRAG, FRAG_NE};
+use super::prim::{acc_row, acc_zero, at, chunk_ptrs, mma_planes, nest, split_plane_store, state_tile_load, state_tile_store, store_state_planes, St, FRAG, FRAG_NE};
 
-pub fn body() -> String {
+pub fn body(st: St) -> String {
     let mut o = String::new();
     o.push_str(
-        "extern \"C\" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const float* w, const float* qe, const float* kt,
+        &"extern \"C\" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const float* w, const float* qe, const float* kt,
                                                                            const float* u, const float* aqk, const float* gc,
                                                                            float* state, float* o, int slot, int tokens) {
     constexpr int C = LA_CHUNK;
@@ -26,9 +26,11 @@ pub fn body() -> String {
     int t4 = lane & 3;
     float* st = state + ((size_t)slot * LA_VH + h) * LA_STATE;
     float sr[DPW][NT][4];
-",
+"
+        .replace("float* state", &format!("{}* state", st.ty()))
+        .replace("float* st =", &format!("{}* st =", st.ty())),
     );
-    o.push_str(&state_tile_load(4));
+    o.push_str(&state_tile_load(4, st));
     o.push_str(&store_state_planes(4));
     o.push_str(&at(
         4,
@@ -71,7 +73,7 @@ __syncthreads();
 ",
     ));
     o.push_str("    }\n");
-    o.push_str(&state_tile_store(4));
+    o.push_str(&state_tile_store(4, st));
     o.push_str("}\n");
     let _ = FRAG;
     o
