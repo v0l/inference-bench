@@ -360,6 +360,17 @@ fn head_quant_defaults_to_the_checkpoint_head_round_trips_and_rejects_other_form
     }
 }
 
+#[test]
+fn the_27b_f16_state_spec_differs_from_the_nvfp4_spec_only_in_ssm_dtype() {
+    let base = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap();
+    let mut f = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml")).unwrap();
+    assert_eq!(base.runtime.ssm_dtype, specrt::spec::SsmDtype::F32);
+    assert_eq!(f.runtime.ssm_dtype, specrt::spec::SsmDtype::F16);
+    f.runtime.ssm_dtype = base.runtime.ssm_dtype;
+    f.name = base.name.clone();
+    assert_eq!(f, base);
+}
+
 fn hybrid_text() -> String {
     std::fs::read_to_string(root().join("tests/fixtures/qwen3.8-27b-exact.toml")).unwrap()
 }

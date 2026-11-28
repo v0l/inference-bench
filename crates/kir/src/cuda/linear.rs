@@ -65,7 +65,7 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
         push(&chunk::body(gate, st));
     }
     if has(Family::Verify) {
-        push(&verify::body(gate, st));
+        push(&verify::body(gate, st, first.shape.head_dim.is_multiple_of(32)));
     }
     if has(Family::Draft) {
         push(&draft::body());

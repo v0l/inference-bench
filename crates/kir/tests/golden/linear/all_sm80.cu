@@ -683,25 +683,40 @@ extern "C" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_verify(const 
     float s[KS];
 #pragma unroll
     for (int i = 0; i < KS; i++) s[i] = S[(ks * KS + i) * LA_D + v];
-    for (int r = 0; r < rows && r < 0 + VR; r++) {
-        size_t row = (size_t)seq * rows + r;
-        const float* m = mix + row * LA_CONV_DIM;
-        float qv = tid < LA_D ? m[kh * LA_D + tid] : 0.0f;
-        float kv = tid < LA_D ? m[LA_KEY_DIM + kh * LA_D + tid] : 0.0f;
-        float qss = block_reduce<false>(qv * qv, scratch);
-        float kss = block_reduce<false>(kv * kv, scratch);
-        if (tid < LA_D) {
-            q_rows[r - 0][tid] = l2_q(qv, qss);
-            k_rows[r - 0][tid] = l2_k(kv, kss);
+    __syncthreads();
+    for (int base = 0; base < rows && base < 0 + VR; base += LA_KSPLIT) {
+        constexpr int GW = LA_D / 32;
+        static_assert(2 * LA_KSPLIT * GW <= 32, "verify row norms fit the scratch");
+        int warps = blockDim.x >> 5;
+        int r = base + ks;
+        bool live = r < rows && r < 0 + VR;
+        const float* m = mix + ((size_t)seq * rows + (live ? r : base)) * LA_CONV_DIM;
+        float qv = live ? m[kh * LA_D + v] : 0.0f;
+        float kv = live ? m[LA_KEY_DIM + kh * LA_D + v] : 0.0f;
+        float wq = warp_sum(qv * qv);
+        float wk = warp_sum(kv * kv);
+        if ((tid & 31) == 0) {
+            scratch[tid >> 5] = wq;
+            scratch[warps + (tid >> 5)] = wk;
         }
-        if (tid == 0) {
+        __syncthreads();
+        float qss = 0.0f, kss = 0.0f;
+        for (int i = 0; i < GW; i++) {
+            qss += scratch[ks * GW + i];
+            kss += scratch[warps + ks * GW + i];
+        }
+        if (live) {
+            q_rows[r - 0][v] = l2_q(qv, qss);
+            k_rows[r - 0][v] = l2_k(kv, kss);
+        }
+        if (live && v == 0) {
             float g, beta;
-            gdn_gate(ba + row * LA_BA_ROWS, neg_a, dt_bias, h, g, beta);
+            gdn_gate(ba + ((size_t)seq * rows + r) * LA_BA_ROWS, neg_a, dt_bias, h, g, beta);
             decay_rows[r - 0] = expf(g);
             beta_rows[r - 0] = beta;
         }
+        __syncthreads();
     }
-    __syncthreads();
     int pending = pend[owner];
 #pragma unroll 1
     for (int r = 0; r < pending; r++) {
@@ -722,25 +737,40 @@ extern "C" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_verify(const 
     }
     for (int r0 = 0; r0 < rows; r0 += VR) {
     if (r0 > 0) {
-        for (int r = r0; r < rows && r < r0 + VR; r++) {
-            size_t row = (size_t)seq * rows + r;
-            const float* m = mix + row * LA_CONV_DIM;
-            float qv = tid < LA_D ? m[kh * LA_D + tid] : 0.0f;
-            float kv = tid < LA_D ? m[LA_KEY_DIM + kh * LA_D + tid] : 0.0f;
-            float qss = block_reduce<false>(qv * qv, scratch);
-            float kss = block_reduce<false>(kv * kv, scratch);
-            if (tid < LA_D) {
-                q_rows[r - r0][tid] = l2_q(qv, qss);
-                k_rows[r - r0][tid] = l2_k(kv, kss);
+        __syncthreads();
+        for (int base = r0; base < rows && base < r0 + VR; base += LA_KSPLIT) {
+            constexpr int GW = LA_D / 32;
+            static_assert(2 * LA_KSPLIT * GW <= 32, "verify row norms fit the scratch");
+            int warps = blockDim.x >> 5;
+            int r = base + ks;
+            bool live = r < rows && r < r0 + VR;
+            const float* m = mix + ((size_t)seq * rows + (live ? r : base)) * LA_CONV_DIM;
+            float qv = live ? m[kh * LA_D + v] : 0.0f;
+            float kv = live ? m[LA_KEY_DIM + kh * LA_D + v] : 0.0f;
+            float wq = warp_sum(qv * qv);
+            float wk = warp_sum(kv * kv);
+            if ((tid & 31) == 0) {
+                scratch[tid >> 5] = wq;
+                scratch[warps + (tid >> 5)] = wk;
             }
-            if (tid == 0) {
+            __syncthreads();
+            float qss = 0.0f, kss = 0.0f;
+            for (int i = 0; i < GW; i++) {
+                qss += scratch[ks * GW + i];
+                kss += scratch[warps + ks * GW + i];
+            }
+            if (live) {
+                q_rows[r - r0][v] = l2_q(qv, qss);
+                k_rows[r - r0][v] = l2_k(kv, kss);
+            }
+            if (live && v == 0) {
                 float g, beta;
-                gdn_gate(ba + row * LA_BA_ROWS, neg_a, dt_bias, h, g, beta);
+                gdn_gate(ba + ((size_t)seq * rows + r) * LA_BA_ROWS, neg_a, dt_bias, h, g, beta);
                 decay_rows[r - r0] = expf(g);
                 beta_rows[r - r0] = beta;
             }
+            __syncthreads();
         }
-        __syncthreads();
     }
     for (int r = r0; r < rows && r < r0 + VR; r++) {
         size_t row = (size_t)seq * rows + r;

@@ -1,6 +1,6 @@
 use super::prim::{self, at, delta_update, gated_output, load_state, memory_read, store_state, unroll, window_load, window_shift, window_store, St};
 
-pub fn body(out_gate: &str, st: St) -> String {
+pub fn body(out_gate: &str, st: St, whole_warps: bool) -> String {
     let mut o = String::new();
     o.push_str(
         "extern \"C\" __global__ void gdn_conv_verify(const float* lin, const float* w, const float* state, float* mix, float* log,
@@ -82,7 +82,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
         .replace("float* S", &format!("{}* S", st.ty())),
     ));
     o.push_str(&load_state(4, st));
-    o.push_str(&hoist(4, "0"));
+    o.push_str(&hoist(4, "0", whole_warps));
     o.push_str(&at(4, "int pending = pend[owner];\n"));
     o.push_str(&replay(4, "pending", st));
     o.push_str(&at(4, "if (pending > 0) {\n"));
@@ -90,7 +90,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
     o.push_str(&at(4, "}\n"));
     o.push_str(&at(4, "for (int r0 = 0; r0 < rows; r0 += VR) {\n"));
     o.push_str(&at(4, "if (r0 > 0) {\n"));
-    o.push_str(&hoist(8, "r0"));
+    o.push_str(&hoist(8, "r0", whole_warps));
     o.push_str(&at(4, "}\n"));
     o.push_str(&at(
         4,
@@ -173,7 +173,53 @@ fn verify_smem() -> String {
     .to_string()
 }
 
-fn hoist(n: usize, from: &str) -> String {
+fn hoist(n: usize, from: &str, whole_warps: bool) -> String {
+    if !whole_warps {
+        return hoist_per_row(n, from);
+    }
+    at(
+        n,
+        &format!(
+            "__syncthreads();
+for (int base = {from}; base < rows && base < {from} + VR; base += LA_KSPLIT) {{
+    constexpr int GW = LA_D / 32;
+    static_assert(2 * LA_KSPLIT * GW <= 32, \"verify row norms fit the scratch\");
+    int warps = blockDim.x >> 5;
+    int r = base + ks;
+    bool live = r < rows && r < {from} + VR;
+    const float* m = mix + ((size_t)seq * rows + (live ? r : base)) * LA_CONV_DIM;
+    float qv = live ? m[kh * LA_D + v] : 0.0f;
+    float kv = live ? m[LA_KEY_DIM + kh * LA_D + v] : 0.0f;
+    float wq = warp_sum(qv * qv);
+    float wk = warp_sum(kv * kv);
+    if ((tid & 31) == 0) {{
+        scratch[tid >> 5] = wq;
+        scratch[warps + (tid >> 5)] = wk;
+    }}
+    __syncthreads();
+    float qss = 0.0f, kss = 0.0f;
+    for (int i = 0; i < GW; i++) {{
+        qss += scratch[ks * GW + i];
+        kss += scratch[warps + ks * GW + i];
+    }}
+    if (live) {{
+        q_rows[r - {from}][v] = l2_q(qv, qss);
+        k_rows[r - {from}][v] = l2_k(kv, kss);
+    }}
+    if (live && v == 0) {{
+        float g, beta;
+        gdn_gate(ba + ((size_t)seq * rows + r) * LA_BA_ROWS, neg_a, dt_bias, h, g, beta);
+        decay_rows[r - {from}] = expf(g);
+        beta_rows[r - {from}] = beta;
+    }}
+    __syncthreads();
+}}
+"
+        ),
+    )
+}
+
+fn hoist_per_row(n: usize, from: &str) -> String {
     at(
         n,
         &format!(
