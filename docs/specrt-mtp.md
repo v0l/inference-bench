@@ -519,6 +519,103 @@ rows on the synthetic layer, which is 101% of the copy probe. It reads and write
 per token already, so the 2.5 ms at 32 rows that #1515 asked for needs fewer state bytes (a bf16
 state, step 4 of the issue), not a faster kernel.
 
+## 16-bit delta-net state (#1557)
+
+`[runtime] ssm_dtype = "f16"` (or `"bf16"`) stores the recurrent state in 16 bits. Default `f32`,
+so nothing changes unless a spec asks. `tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml` is the
+27B NVFP4 spec with it on. The conv window, the MTP logs and every computation stay f32: the
+kir lowering only converts on load and store (`prim.rs` `St`, used by `gdn_step`, `gdn_verify`,
+`gdn_commit` and `gdn_chunk_scan`). The state pool, `state::sequence_bytes`, the anatomy and fit,
+snapshots and parking all follow the dtype (75.5 instead of 151 MB per sequence on the 27B,
+conv included 81.4 against 156.9 MB). The prefix cache namespace includes it, so a snapshot
+never crosses dtypes. The option is in the load dialog as "delta-net state type".
+
+The verify kernel keeps the state in registers across the rows of a round and the replay, so with
+a 16-bit state it rounds the register copy after each row and each replayed row. That makes the
+state after a round the same rounding sequence as plain decode, which stores after every token;
+without it MTP and plain decode drift apart. With f16 the speculative and plain greedy outputs
+stay identical on the tiny MTP fixture (8 of 8 prompts, 96 tokens, deferred and eager); bf16
+matches on 7 of 8 and the one difference sits where the plain top two logits are 7e-5 apart.
+
+### Drift against the f32 state
+
+Real 27B NVFP4, GPU1, three runtimes (f32, bf16, f16 state) in lockstep, a 512 token prefill of
+the repo docs then 16,384 teacher forced decode steps over the following text, KL and top-1
+agreement of each step's logits against f32, then 128 free greedy tokens
+(`real27b.rs` `real_27b_16_bit_delta_net_state_drift_over_16k_tokens`, 20 min):
+
+| tokens | bf16 mean KL | bf16 max KL | bf16 top-1 | f16 mean KL | f16 max KL | f16 top-1 |
+|---|---|---|---|---|---|---|
+| 512 to 4,608 | 8.7e-4 | 0.081 | 0.989 | 1.8e-5 | 0.0020 | 0.998 |
+| 4,608 to 8,704 | 2.5e-3 | 0.313 | 0.979 | 9.4e-5 | 0.0099 | 0.996 |
+| 8,704 to 12,800 | 3.8e-3 | 0.308 | 0.976 | 2.1e-4 | 0.0240 | 0.995 |
+| 12,800 to 16,896 | 4.0e-3 | 0.175 | 0.970 | 2.1e-4 | 0.0108 | 0.996 |
+
+Free greedy after 16,896 tokens: both match f32 for the first 6 of 128 tokens, then branch at a
+near tie, as any change of numerics does on long greedy runs. The test's bounds per quarter:
+f16 mean KL at most 1e-3 and top-1 at least 0.99; bf16 mean KL at most 1e-2 and top-1 at least
+0.96. f16 drifts about 20 times less than bf16 for the same bytes (state values sit well inside
+f16's range, so the extra mantissa bits win), which is why the 27B spec uses f16. Tiny fixtures:
+KL 2e-7 (f16) and 1e-5 (bf16) after 1,088 tokens; bf16 on the tiny 27B fixture at 16k tokens,
+mean KL 8e-6, top-1 33 of 33 at each checkpoint (`tests/ssm_dtype.rs`).
+
+### Speed
+
+The same change also reworked the verify kernel's row setup: it normalised q and k of each of
+the round's rows with two block wide reductions per row; now each of the four 128 thread groups
+normalises one row at once with warp sums. The reduction order is unchanged (the old block sum
+added the same four warp sums plus zeros), so the f32 state stays bit identical (mtp 21, linear
+34), and the kernel fell from 128 to 62 registers, two blocks per SM.
+
+Synthetic 27B layers (`tests/gdn_speed.rs`, 48 layers, k = 2, GPU1, probe 1,672 GB/s read and
+1,472 GB/s copy):
+
+| sequences | state | round (replay, store, verify) | verify alone | `gdn_step` | `gdn_commit` |
+|---|---|---|---|---|---|
+| 16 | f32, before | 4.24 ms | 2.89 ms | 3.18 ms | 4.71 ms |
+| 16 | f32 | 3.76 ms | 2.49 ms | 3.17 ms | 3.35 ms |
+| 16 | f16 | 2.81 ms | 1.99 ms | 1.66 ms | 2.31 ms |
+| 32 | f32, before | 8.27 ms | 5.29 ms | 6.49 ms | 9.45 ms |
+| 32 | f32 | 7.59 ms | 4.26 ms | 6.48 ms | 6.71 ms |
+| 32 | f16 | 5.26 ms | 3.46 ms | 3.40 ms | 5.05 ms |
+
+`gdn_step` halves and stays at the copy ceiling (96 to 99%). The verify kernel is not bandwidth
+bound at these sizes (36 to 42% of the read probe with f16): it is limited by the per row
+reductions and barriers, so halving its bytes takes 20 to 30% off, not half.
+
+Real 27B NVFP4 under nsys (`bench --speculative --profile ... 512 256 <batch>`, GPU1), per call
+medians over the full-batch rounds and plain steps:
+
+| | f32 | f16 |
+|---|---|---|
+| `gdn_verify` x 48 per round, 16 sequences | 4.56 ms | 3.83 ms |
+| `gdn_verify` x 48 per round, 32 sequences | 7.65 ms | 6.45 ms |
+| `gdn_step` x 48 per plain step, 16 rows | 2.35 ms | 1.78 ms |
+| `gdn_step` x 48 per plain step, 32 rows | 4.63 ms | 3.16 ms |
+| plain step wall, 32 rows | 32.99 ms | 31.24 ms |
+
+`gdn_step` at 32 rows is 3.16 ms in the model and 3.40 ms on the synthetic layer, so the 2.5 ms
+#1515 asked for is not met. It cannot be with a 16-bit state: one read and one write of 32 x
+75.5 MB is 4.83 GB, 3.28 ms at the 1,472 GB/s copy probe (the f32 floor is 6.56 ms), and the
+kernel already runs at that ceiling. 2.5 ms at 32 rows needs about 12 bits per state value.
+
+`bench --ab --rounds 6 --b-set runtime.ssm_dtype=f16 tests/fixtures/qwen3.8-27b-nvfp4.toml
+<batch> 128` (A is f32, both arms with the new verify kernel):
+
+| batch | A tok/s | B tok/s | A/B ratio medians | verdict |
+|---|---|---|---|---|
+| 1 (MTP) | 96.6 | 97.5 | 1.010, 1.010 | no difference outside the A/A band |
+| 16 (MTP) | 835.5 | 829.2 | 0.992, 0.996 | no difference outside the A/A band |
+| 32 (MTP) | 875.6 | 930.5 | 1.059, 1.064 | PASS B faster (+6.3%) |
+| 16 (plain, `speculative.enabled=false`) | 398.4 | 406.1 | 1.019, 1.019 | no difference outside the A/A band |
+
+At batch 16 with MTP the bench gains nothing measurable although the full-batch round loses
+0.7 ms of verify (38.9 to 38.0 ms in nsys): the bench at 16 includes ramp and drain steps, and
+the f16 arm accepts slightly fewer drafts on the bench prompts (mean acceptance 2.39 against
+2.45 in `bench --speculative`, from greedy paths that branch at near ties), which costs about
+as much as the verify saves. At 32 sequences the state traffic is a larger share of the round
+and f16 wins by 6%.
+
 ## Prompt-lookup drafter: replay result (#405)
 
 `crates/specrt/scripts/lookup_sim.py <tokenizer.json>` replays 50 recorded agent turns (assistant text and tool call arguments from `~/.pi/agent/sessions`, with the preceding 40 messages, tool outputs included, as context) through a host-only n-gram lookup. The turn's own tokens stand in for the target's greedy tokens. A step uses lookup drafts only when they are longer than MTP's expected accepted length (1.43 of 2.43), otherwise it advances at MTP's measured 2.43 tokens per step.

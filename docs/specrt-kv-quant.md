@@ -6,7 +6,7 @@ Plan for #324, in order. Each slice is merged and measured before the next start
 2. int8 and int4/int2 grouped with an f16 residual window (KIVI style).
 3. TurboQuant (randomised Hadamard rotation, Beta-optimal scalar codebooks, QJL residual for keys).
 4. Quality harness (perplexity, needle at 8k to 64k, KL against f16 over 20 prompts) and the defaults table.
-5. Recurrent state in bf16 or fp8 with a 16k drift test.
+5. Recurrent state in bf16 or f16 with a 16k drift test: done in #1557, see `[runtime] ssm_dtype` in `docs/specrt-mtp.md` ("16-bit delta-net state").
 
 ## fp8 KV (slice 1)
 
