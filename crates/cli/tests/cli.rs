@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_inference-bench"))
+    Command::new(std::env::var_os("NEXTEST_BIN_EXE_inference-bench").unwrap_or_else(|| env!("CARGO_BIN_EXE_inference-bench").into()))
 }
 
 fn tmp(name: &str) -> PathBuf {
