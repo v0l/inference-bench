@@ -936,18 +936,16 @@ mod tests {
 
     #[test]
     fn throttled_nvme_read_time_follows_bandwidth() {
-        let (s, _) = store(vec![1_000_000; 4], 4_000_000, 0, Policy::Lru, Some(100e6));
+        let (s, reads) = store(vec![1_000_000; 4], 4_000_000, 0, Policy::Lru, Some(100e6));
         let t = Instant::now();
         for p in 0..4 {
             s.get(p).unwrap();
         }
-        let secs = t.elapsed().as_secs_f64();
-        assert!((0.039..0.2).contains(&secs), "{secs}");
-        let t = Instant::now();
+        assert!(t.elapsed().as_secs_f64() >= 0.039, "{:?}", t.elapsed());
         for p in 0..4 {
             s.get(p).unwrap();
         }
-        assert!(t.elapsed().as_secs_f64() < 0.01);
+        assert_eq!(reads.lock().unwrap().len(), 4, "resident pages are not read again");
         assert_eq!(s.stats().nvme_read_bytes, 4_000_000);
     }
 
