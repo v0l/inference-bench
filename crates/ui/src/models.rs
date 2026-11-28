@@ -75,6 +75,7 @@ pub struct ModelsState {
     pub wgpu_only: bool,
     rows: Vec<PlanRow>,
     pub plan_runs: usize,
+    pub drawn_rows: usize,
 }
 
 impl Default for ModelsState {
@@ -104,6 +105,7 @@ impl Default for ModelsState {
             wgpu_only: false,
             rows: Vec::new(),
             plan_runs: 0,
+            drawn_rows: 0,
         }
     }
 }
@@ -647,6 +649,7 @@ fn discover_pane(app: &mut App, ui: &mut egui::Ui) {
     let mut rows = std::mem::take(&mut app.models.rows);
     let gap = ui.spacing().item_spacing.y;
     let view = ui.clip_rect().expand(300.0);
+    let mut drawn = 0;
     for row in &mut rows {
         let top = ui.cursor().min.y;
         if let Some(h) = row.height
@@ -657,7 +660,9 @@ fn discover_pane(app: &mut App, ui: &mut egui::Ui) {
         }
         repo_row(app, ui, &row.repo, row.plan.as_ref(), &token);
         row.height = Some(ui.cursor().min.y - top - gap);
+        drawn += 1;
     }
+    app.models.drawn_rows = drawn;
     app.models.rows = rows;
     downloads_section(app, ui);
 }
