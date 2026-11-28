@@ -823,7 +823,7 @@ impl Manager {
             (format, None) => tracing::info!(model = %cfg.id, tool_parser = ?format.parser(), "tool parser inferred from the chat template"),
             _ => {}
         }
-        let stats = backends.first().and_then(|b| b.share()).filter(|_| serving.is_some());
+        let stats = backends.first().and_then(|b| b.share());
         tracing::info!(
             model = %cfg.id,
             backend = %backend_label,

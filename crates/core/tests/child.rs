@@ -94,6 +94,7 @@ fn a_stuck_single_sequence_engine_is_killed_and_replaced_and_the_next_request_su
     assert!(e.message.contains(specrt::serve::HUNG_MARKER), "{e}");
     assert_eq!(t.chat(&chat("hi", 2), &mut |_| {}).unwrap().completion_tokens, 2);
     assert_eq!(t.restarts(), 1);
+    assert!(t.metrics().unwrap().contains("inference_engine_restarts_total 1"));
     assert_ne!(t.pid().unwrap(), first);
 }
 

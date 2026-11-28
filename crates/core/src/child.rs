@@ -409,11 +409,11 @@ pub fn run_child(build: ChildBuild) -> ! {
                         run_job(&main, |t| {
                             t.chat(&request, &mut |text| {
                                 pieces += 1;
+                                send(&ToParent::Text { id, text: text.to_string() });
                                 let limit = STALL_AFTER.load(Ordering::SeqCst);
                                 if limit > 0 && pieces >= limit {
                                     stick_engine();
                                 }
-                                send(&ToParent::Text { id, text: text.to_string() })
                             })
                         })
                     }));
@@ -930,7 +930,7 @@ impl Target for ChildTarget {
 
     fn metrics(&self) -> Option<String> {
         let st = self.shared().state.lock().unwrap();
-        let mut text = st.stats.as_ref().map(crate::serving::render)?;
+        let mut text = st.stats.as_ref().map(crate::serving::render).unwrap_or_default();
         text.push_str(&format!(
             "# HELP inference_engine_restarts_total Times the engine process was killed and restarted.\n# TYPE inference_engine_restarts_total counter\ninference_engine_restarts_total {}\n",
             st.restarts
