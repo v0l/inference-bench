@@ -110,4 +110,4 @@ With `quantize_cache` a cold start of a mixed plan drops from 1.28 s to 0.46 s f
 
 ## Tests
 
-`crates/specrt/tests/quant_search.rs`, `quantize_load.rs`, `quantcheck.rs`, `quantize_cache.rs`, `kv_dtype.rs`, `requant.rs` (CPU); `quant_search_gpu.rs`, `quantize_gpu.rs`, `quantcheck_gpu.rs`, `quantize_qwen3.rs`, `head_quant.rs`, `nvfp4.rs`, `nvfp4_quant.rs`, `requant27b.rs` (GPU).
+`crates/specrt/tests/cpu/quant_search.rs`, `quantize_load.rs`, `quantcheck.rs`, `quantize_cache.rs`, `kv_dtype.rs`, `requant.rs` (CPU); `quant_search_gpu.rs`, `quantize_gpu.rs`, `quantcheck_gpu.rs`, `quantize_qwen3.rs`, `head_quant.rs`, `nvfp4.rs`, `nvfp4_quant.rs`, `requant27b.rs` (GPU).

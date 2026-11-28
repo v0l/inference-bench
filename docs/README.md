@@ -54,11 +54,11 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | File | Written by | Read by |
 |---|---|---|
 | [generated/model-coverage.md](generated/model-coverage.md) | `crates/specrt/scripts/model_coverage.sh` (`POPULAR_WRITE=1`) | `crates/specrt/tests/popular_models.rs` |
-| [generated/engine-options.md](generated/engine-options.md) | `crates/specrt/tests/options_doc.rs` (`OPTIONS_WRITE=1`) | the same test |
+| [generated/engine-options.md](generated/engine-options.md) | `crates/specrt/tests/cpu/options_doc.rs` (`OPTIONS_WRITE=1`) | the same test |
 | [generated/qwen27-baseline.md](generated/qwen27-baseline.md) | `crates/specrt/scripts/specrt_baseline.sh` through `baseline_report.py --update-doc` | |
-| [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/baseline_report.rs`, `baseline_report.py` |
+| [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/cpu/baseline_report.rs`, `baseline_report.py` |
 | [generated/perf/scoreboard.md](generated/perf/scoreboard.md) | `crates/specrt/scripts/perfpass.sh` through `perfpass_report.py merge`; the paired A/B claims by hand | |
-| [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/gemm_select.rs` |
+| [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/cpu/gemm_select.rs` |
 | [generated/perf/kernel-static-tables.md](generated/perf/kernel-static-tables.md) | `crates/specrt/scripts/kernel_static.sh` | |
 | [generated/perf/kernel-vs-tables.md](generated/perf/kernel-vs-tables.md), [generated/perf/kernel-vs.json](generated/perf/kernel-vs.json) | `crates/specrt/scripts/kernel_vs.sh`, `kernel_vs.py report` | |
 

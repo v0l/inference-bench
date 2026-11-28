@@ -121,7 +121,7 @@ const KIR_EMITTERS_OUTSIDE_CUDA: &[&str] = &["kir/src/compose.rs", "kir/src/gemv
 
 const KERNEL_TEXT_OUTSIDE_KIR: &[(&str, &str)] = &[
     ("kir/tests/compose.rs", "asserts on emitted text"),
-    ("specrt/tests/codegen.rs", "this guard"),
+    ("specrt/tests/cpu/codegen.rs", "this guard"),
     ("specrt/tests/kir_speed.rs", "the old template text the kir rmsnorm is timed against"),
     ("specrt/tests/prologue_bits.rs", "reference kernels the fused prologue is compared to bit for bit"),
     ("specrt/tests/fixtures/fp4_gemv_reference.cu", "reference GEMV for tests/fp4_gemv.rs"),
@@ -170,7 +170,7 @@ fn kernel_include_offenders(files: &[(String, String)]) -> Vec<String> {
     let includes = |text: &str| text.split("include_str!(").skip(1).any(|rest| rest.split(')').next().is_some_and(|arg| arg.contains(".cu\"") || arg.contains(".wgsl\"") || arg.contains(".cuh\"")));
     files
         .iter()
-        .filter(|(f, text)| f.ends_with(".rs") && !f.starts_with("kir/") && f != "specrt/tests/codegen.rs" && includes(text))
+        .filter(|(f, text)| f.ends_with(".rs") && !f.starts_with("kir/") && f != "specrt/tests/cpu/codegen.rs" && includes(text))
         .map(|(f, _)| f.clone())
         .filter(|f| !KERNEL_INCLUDES_OUTSIDE_KIR.contains(&f.as_str()))
         .collect()

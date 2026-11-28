@@ -82,13 +82,13 @@ Representation changes are declared, never chosen by a pass:
 | fp32 accumulate | `[runtime] gemm_fp32` |
 | rank partials and allreduce | `[tp]` shards |
 
-Two changes are let through by a pass flag instead of the spec (#1398): `gemv_layout` drops the plane rounding in the single row plan, and drops the media splice from the decode head. Tests: `crates/specrt/tests/plan_check.rs`, `compile_plan.rs`, `fusion_plan.rs`, `capture_plan.rs`, `prologue_bits.rs`, `spec_mix.rs`.
+Two changes are let through by a pass flag instead of the spec (#1398): `gemv_layout` drops the plane rounding in the single row plan, and drops the media splice from the decode head. Tests: `crates/specrt/tests/cpu/plan_check.rs`, `compile_plan.rs`, `fusion_plan.rs`, `capture_plan.rs`, `prologue_bits.rs`, `spec_mix.rs`.
 
 ## Greedy versus exhaustive
 
 `fusion_exhaustive.rs` walks every grouping reachable by the merges the engine itself offers (same candidates, legality, library and budget; `Cost` refusals stay open), deduplicated, capped at 200,000 states per section, and scores both on the final grouping with `Engine::cost`. It covers every fixture config and spec at decode 1 token and prefill 512 on sm_120 and sm_80, the compiled single step plans and the klein-4b denoiser (436 plans, #1370).
 
-Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0. The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
+Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0. The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test cpu fusion_exhaustive::print_doc_rows -- --nocapture`.
 
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|

@@ -1,7 +1,4 @@
-#[path = "common/conv_cases.rs"]
-mod conv_cases;
-
-use conv_cases::{case, cases, expected, host_output, max_abs};
+use crate::conv_cases::{case, cases, expected, host_output, max_abs};
 use specrt::vae::graph::{load_plan, plan};
 use specrt::vae::host::HostVae;
 use specrt::vae::{Grid, VaeOp};
