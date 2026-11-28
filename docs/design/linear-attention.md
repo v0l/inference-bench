@@ -46,9 +46,25 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | Value | Chunk products | Allowed |
 |---|---|---|
 | `exact` (default) | hi/lo bf16 split, three MMAs per tile | always; checkpoint configs and the exact specs are always exact |
-| `act` | single bf16 operands, f32 accumulate | only with `act_quant` on |
+| `act` | single bf16 operands, f32 accumulate, on the products in `act_products` | only with `act_quant` on |
 
-`act` cuts the prefill delta-net kernels on the 27B from 112.8 to about 79 ms at 4,096 tokens but misses the vLLM gate on the NVFP4 act spec (top-1 1,207 against 1,217 of 1,280), so no checked in spec uses it (#1517).
+`act_products` names the products `act` rounds, default `["ws", "qs", "kv"]`: `kk` (K K^T), `qk` (masked Q K^T), `wy` (the inverse times v beta and k beta exp(g)), `ws` (scan `w S` and the bf16 state planes), `qs` (scan `q S`), `av` (scan `Aqk v'` and the bf16 `v'` planes), `kv` (state update `k^T v'`). Products left out stay exact. The default is the set that holds the vLLM gate on the NVFP4 act spec; `kk`, `qk`, `wy` and `av` each miss it alone (#1559):
+
+| `act_products` | teacher forced top-1 of 1,280 | KL mean | prep + scan per layer at 4k (synthetic) |
+|---|---|---|---|
+| exact | 1,219 | 0.01327 | 1.34 ms |
+| `kk` | 1,204 | 0.01572 | |
+| `qk` | 1,216 | 0.01422 | |
+| `wy` | 1,216 | 0.01276 | |
+| `ws` | 1,219 | 0.01265 | |
+| `qs` | 1,222 | 0.01292 | |
+| `av` | 1,216 | 0.01479 | |
+| `kv` | 1,225 | 0.01287 | |
+| `ws`, `qs`, `kv` | 1,218 | 0.01286 | 1.01 ms |
+| `ws`, `qs`, `kv`, `wy` | 1,210 | 0.01259 | |
+| all seven | 1,207 | 0.01353 | 0.81 ms |
+
+The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `ws` alone, so `act` is still off in every checked in spec.
 
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 

@@ -406,6 +406,11 @@ fn linear_numerics_defaults_to_exact_round_trips_and_needs_act_quant() {
     assert_eq!(act.linear_attention.as_ref().unwrap().numerics, Numerics::Act);
     assert_eq!(Spec::parse(&act.to_toml().unwrap()).unwrap(), act);
     assert!(!act.to_toml().unwrap().contains("act_products"));
+    assert_eq!(act.linear_attention.as_ref().unwrap().act_products, specrt::spec::ChunkProduct::gate_safe());
+    assert_eq!(
+        specrt::codegen::linear_kernel_shape(act.linear_attention.as_ref().unwrap()).chunk_single_bf16,
+        kir::linear::ChunkProducts::WS | kir::linear::ChunkProducts::QS | kir::linear::ChunkProducts::KV
+    );
     let some = Spec::parse(&with(&act_text, "act").replace("numerics = \"act\"\n", "numerics = \"act\"\nact_products = [\"kk\", \"ws\"]\n")).unwrap();
     assert_eq!(some.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Kk, specrt::spec::ChunkProduct::Ws]);
     assert_eq!(Spec::parse(&some.to_toml().unwrap()).unwrap(), some);

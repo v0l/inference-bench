@@ -133,6 +133,7 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
     if let Ok(sets) = std::env::var("SPECRT_GDN_PRODUCTS") {
         let named = |s: &str| -> Vec<specrt::spec::ChunkProduct> { toml::Value::try_from(s.split('+').collect::<Vec<_>>()).unwrap().try_into().unwrap() };
         let sets: Vec<String> = if sets == "each" { specrt::spec::ChunkProduct::ALL.iter().map(|p| format!("{p:?}").to_lowercase()).collect() } else { sets.split(',').map(str::to_string).collect() };
+        let sets = sets.into_iter().map(|s| if s == "all" { "kk+qk+wy+ws+qs+av+kv".to_string() } else { s });
         for set in sets {
             let mut one = act.clone();
             one.linear_attention.as_mut().unwrap().act_products = named(&set);

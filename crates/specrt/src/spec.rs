@@ -615,12 +615,15 @@ pub enum ChunkProduct {
 impl ChunkProduct {
     pub const ALL: [ChunkProduct; 7] = [ChunkProduct::Kk, ChunkProduct::Qk, ChunkProduct::Wy, ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Av, ChunkProduct::Kv];
 
-    pub fn all() -> Vec<ChunkProduct> {
-        Self::ALL.to_vec()
+    pub fn gate_safe() -> Vec<ChunkProduct> {
+        vec![ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Kv]
     }
 
-    pub fn is_all(v: &[ChunkProduct]) -> bool {
-        Self::ALL.iter().all(|p| v.contains(p))
+    pub fn is_gate_safe(v: &[ChunkProduct]) -> bool {
+        let mut s = v.to_vec();
+        s.sort();
+        s.dedup();
+        s == Self::gate_safe()
     }
 
     pub fn kir(self) -> kir::linear::ChunkProducts {
@@ -654,7 +657,7 @@ pub struct LinearAttention {
     pub gate_sigmoid: bool,
     #[serde(default, skip_serializing_if = "Numerics::is_exact")]
     pub numerics: Numerics,
-    #[serde(default = "ChunkProduct::all", skip_serializing_if = "ChunkProduct::is_all")]
+    #[serde(default = "ChunkProduct::gate_safe", skip_serializing_if = "ChunkProduct::is_gate_safe")]
     pub act_products: Vec<ChunkProduct>,
 }
 
@@ -2673,7 +2676,7 @@ impl Spec {
                     fused_interleaved: family.linear.fused_interleaved,
                     gate_sigmoid: family.linear.gate_key.as_deref().and_then(|k| value.get(k).filter(|v| !v.is_null()).or(value.get("hidden_act"))).and_then(|v| v.as_str()) == Some("sigmoid"),
                     numerics: Numerics::Exact,
-                    act_products: ChunkProduct::all(),
+                    act_products: ChunkProduct::gate_safe(),
                 })
             })();
             if strict { Some(dims?) } else { dims.ok() }

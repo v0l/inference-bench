@@ -51,19 +51,21 @@ fn full_spec() -> Spec {
 }
 
 fn nvfp4_spec() -> Spec {
-    let mut spec = named_spec("SPECRT_27B_NVFP4_SPEC", "qwen3.8-27b-nvfp4");
-    if let (Ok(list), Some(la)) = (std::env::var("SPECRT_27B_ACT_PRODUCTS"), spec.linear_attention.as_mut()) {
-        la.numerics = specrt::spec::Numerics::Act;
-        la.act_products = toml::Value::try_from(list.split(',').collect::<Vec<_>>()).unwrap().try_into().unwrap();
-        eprintln!("numerics act on {:?}", la.act_products);
-    }
-    spec
+    named_spec("SPECRT_27B_NVFP4_SPEC", "qwen3.8-27b-nvfp4")
 }
 
 fn named_spec(var: &str, default: &str) -> Spec {
     let name = std::env::var(var).unwrap_or_else(|_| default.into());
     let path = if name.ends_with(".toml") { Path::new(&name).to_path_buf() } else { Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}.toml")) };
-    Spec::load(&path).unwrap()
+    let mut spec = Spec::load(&path).unwrap();
+    if let (Ok(list), Some(la)) = (std::env::var("SPECRT_27B_ACT_PRODUCTS"), spec.linear_attention.as_mut()) {
+        la.numerics = if list == "exact" { specrt::spec::Numerics::Exact } else { specrt::spec::Numerics::Act };
+        if list != "exact" {
+            la.act_products = toml::Value::try_from(list.split(',').collect::<Vec<_>>()).unwrap().try_into().unwrap();
+        }
+        eprintln!("{name}: numerics {:?} on {:?}", la.numerics, la.act_products);
+    }
+    spec
 }
 
 fn ids(v: &serde_json::Value) -> Vec<u32> {
