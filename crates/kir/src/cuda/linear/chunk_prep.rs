@@ -1,4 +1,4 @@
-use super::prim::{at, for_stride, kernel, lower_tiles, tri_leaf, tri_merge, upper_tiles};
+use super::prim::{at, for_stride, kernel, tri_leaf, tri_merge, upper_tiles};
 
 const HEADER: &str = r##"extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float* qn, const float* kn, const float* mix,
                                                                  const float* g, const float* beta, float* w,
@@ -41,9 +41,7 @@ auto k_row = [&](int m, int k) { return ks[m * LA_KS + k]; };
 auto k_col = [&](int k, int n) { return ks[n * LA_KS + k]; };
 "##;
 
-const KK: &str = r##"float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-mma_split_tile<LA_D / 16, LA_LO_KK>(acc, m0, n0, lane, k_row, k_col);
-#pragma unroll
+const KK_OUT: &str = r##"#pragma unroll
 for (int e = 0; e < 4; e++) {
     int i = m0 + g8 + (e >> 1) * 8;
     int j = n0 + 2 * t4 + (e & 1);
@@ -60,10 +58,7 @@ float* ac = aqk + (size_t)(c * LA_VH + h) * C * C;
 int live = min(C, tokens - t0);
 "##;
 
-const QK: &str = r##"float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-mma_split_tile<LA_D / 16, LA_LO_QK>(
-    acc, m0, n0, lane, [&](int m, int k) { return m < live ? qc[(size_t)m * LA_KH * LA_D + k] : 0.0f; }, k_col);
-#pragma unroll
+const QK_OUT: &str = r##"#pragma unroll
 for (int e = 0; e < 4; e += 2) {
     int i = m0 + g8 + (e >> 1) * 8;
     int j = n0 + 2 * t4;
@@ -72,6 +67,41 @@ for (int e = 0; e < 4; e += 2) {
     gdn_frag_put<C / 16, LA_LO_AV>((unsigned*)ac, i, j, v0, v1);
 }
 "##;
+
+fn row_tiles(a_at: &str, lo: &str, out: &str) -> String {
+    let head = format!(
+        r##"{{
+    int mb = warp >> 1;
+    int m0 = mb * 16;
+    unsigned ah[LA_D / 16][4], al[LA_D / 16][4];
+    auto a_at = {a_at};
+#pragma unroll
+    for (int kk = 0; kk < LA_D / 16; kk++) {{
+        int k = kk * 16 + 2 * t4;
+        gdn_pack2(a_at(m0 + g8, k), a_at(m0 + g8, k + 1), ah[kk][0], al[kk][0]);
+        gdn_pack2(a_at(m0 + g8 + 8, k), a_at(m0 + g8 + 8, k + 1), ah[kk][1], al[kk][1]);
+        gdn_pack2(a_at(m0 + g8, k + 8), a_at(m0 + g8, k + 9), ah[kk][2], al[kk][2]);
+        gdn_pack2(a_at(m0 + g8 + 8, k + 8), a_at(m0 + g8 + 8, k + 9), ah[kk][3], al[kk][3]);
+    }}
+    for (int nt = (warp & 1) * (mb + 1); nt < ((warp & 1) + 1) * (mb + 1); nt++) {{
+        int n0 = nt * 8;
+        float acc[4] = {{0.0f, 0.0f, 0.0f, 0.0f}};
+#pragma unroll
+        for (int kk = 0; kk < LA_D / 16; kk++) {{
+            int k = kk * 16 + 2 * t4;
+            unsigned bh0, bl0, bh1, bl1;
+            gdn_pack2(k_col(k, n0 + g8), k_col(k + 1, n0 + g8), bh0, bl0);
+            gdn_pack2(k_col(k + 8, n0 + g8), k_col(k + 9, n0 + g8), bh1, bl1);
+            if ({lo}) {{
+                mma_bf16(acc, al[kk][0], al[kk][1], al[kk][2], al[kk][3], bh0, bh1);
+                mma_bf16(acc, ah[kk][0], ah[kk][1], ah[kk][2], ah[kk][3], bl0, bl1);
+            }}
+            mma_bf16(acc, ah[kk][0], ah[kk][1], ah[kk][2], ah[kk][3], bh0, bh1);
+        }}
+"##
+    );
+    format!("{head}{}    }}\n}}\n", at(8, out))
+}
 
 const QK_UPPER: &str = r##"#pragma unroll
 for (int e = 0; e < 4; e += 2) gdn_frag_put<C / 16, LA_LO_AV>((unsigned*)ac, m0 + g8 + (e >> 1) * 8, n0 + 2 * t4, 0.0f, 0.0f);
@@ -196,10 +226,10 @@ pub fn body() -> String {
     let mut o = String::from(SETUP);
     o += &for_stride("i", "tid", "C * LA_D", "blockDim.x", LOAD_K);
     o += CUMSUM;
-    o += &lower_tiles(KK);
+    o += &row_tiles("k_row", "LA_LO_KK", KK_OUT);
     o += &upper_tiles(KK_UPPER);
     o += QK_SETUP;
-    o += &lower_tiles(QK);
+    o += &row_tiles("[&](int m, int k) { return m < live ? qc[(size_t)m * LA_KH * LA_D + k] : 0.0f; }", "LA_LO_QK", QK_OUT);
     o += &upper_tiles(QK_UPPER);
     o += "__syncthreads();\n";
     o += &tri_leaf(0);
