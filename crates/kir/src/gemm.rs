@@ -1024,11 +1024,13 @@ fn picks() -> &'static std::sync::RwLock<std::collections::HashMap<String, Strin
     PICKS.get_or_init(Default::default)
 }
 
+pub const TUNE_KEY_VERSION: &str = "carveout-by-smem";
+
 pub fn pick_key(t: &Target, policy: &Policy, r: &Request, bucket: usize, candidates: &[Choice]) -> String {
     let p = policy;
     let kernels: Vec<KernelInstance> = candidates.iter().filter_map(|c| c.kernel.clone()).collect();
     format!(
-        "{} | {:?} fp8_weights={:?} fp8_act={} fp4_act={} swap={} | {:?} {:?} split={} rows={bucket} | {}",
+        "{} | {:?} fp8_weights={:?} fp8_act={} fp4_act={} swap={} | {:?} {:?} split={} rows={bucket} | {} | {TUNE_KEY_VERSION}",
         t.describe(),
         p.tuning,
         p.fp8_weights,
