@@ -51,6 +51,27 @@ impl std::ops::BitOr for ChunkProducts {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StateDtype {
+    #[default]
+    F32,
+    Bf16,
+    F16,
+}
+
+impl StateDtype {
+    pub fn bytes(self) -> usize {
+        match self {
+            StateDtype::F32 => 4,
+            StateDtype::Bf16 | StateDtype::F16 => 2,
+        }
+    }
+
+    pub fn is_f32(self) -> bool {
+        self == StateDtype::F32
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct LinearShape {
     pub key_heads: usize,
@@ -60,6 +81,7 @@ pub struct LinearShape {
     pub tiled_value_heads: bool,
     pub gate_sigmoid: bool,
     pub chunk_single_bf16: ChunkProducts,
+    pub state: StateDtype,
 }
 
 impl fmt::Debug for LinearShape {
@@ -73,6 +95,9 @@ impl fmt::Debug for LinearShape {
             d.field("chunk_single_bf16", &true);
         } else if !self.chunk_single_bf16.is_none() {
             d.field("chunk_single_bf16", &self.chunk_single_bf16.0);
+        }
+        if !self.state.is_f32() {
+            d.field("state", &self.state);
         }
         d.finish()
     }

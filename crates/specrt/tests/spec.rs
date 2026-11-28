@@ -360,6 +360,17 @@ fn head_quant_defaults_to_the_checkpoint_head_round_trips_and_rejects_other_form
     }
 }
 
+#[test]
+fn the_27b_f16_state_spec_differs_from_the_nvfp4_spec_only_in_ssm_dtype() {
+    let base = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap();
+    let mut f = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml")).unwrap();
+    assert_eq!(base.runtime.ssm_dtype, specrt::spec::SsmDtype::F32);
+    assert_eq!(f.runtime.ssm_dtype, specrt::spec::SsmDtype::F16);
+    f.runtime.ssm_dtype = base.runtime.ssm_dtype;
+    f.name = base.name.clone();
+    assert_eq!(f, base);
+}
+
 fn hybrid_text() -> String {
     std::fs::read_to_string(root().join("tests/fixtures/qwen3.8-27b-exact.toml")).unwrap()
 }
@@ -406,17 +417,15 @@ fn linear_numerics_defaults_to_exact_round_trips_and_needs_act_quant() {
     assert_eq!(act.linear_attention.as_ref().unwrap().numerics, Numerics::Act);
     assert_eq!(Spec::parse(&act.to_toml().unwrap()).unwrap(), act);
     assert!(!act.to_toml().unwrap().contains("act_products"));
-    assert_eq!(act.linear_attention.as_ref().unwrap().act_products, specrt::spec::ChunkProduct::gate_safe());
-    assert_eq!(
-        specrt::codegen::linear_kernel_shape(act.linear_attention.as_ref().unwrap()).chunk_single_bf16,
-        kir::linear::ChunkProducts::WS | kir::linear::ChunkProducts::QS | kir::linear::ChunkProducts::KV
-    );
+    let shape_of = |s: &Spec| specrt::codegen::linear_kernel_shape(s.linear_attention.as_ref().unwrap(), s.runtime.ssm_dtype).chunk_single_bf16;
+    assert_eq!(act.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Ws, specrt::spec::ChunkProduct::Qs]);
+    assert_eq!(shape_of(&act), kir::linear::ChunkProducts::WS | kir::linear::ChunkProducts::QS);
+    assert!(!shape_of(&act).has(kir::linear::ChunkProducts::KV));
     let some = Spec::parse(&with(&act_text, "act").replace("numerics = \"act\"\n", "numerics = \"act\"\nact_products = [\"kk\", \"ws\"]\n")).unwrap();
     assert_eq!(some.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Kk, specrt::spec::ChunkProduct::Ws]);
     assert_eq!(Spec::parse(&some.to_toml().unwrap()).unwrap(), some);
-    let shape = specrt::codegen::linear_kernel_shape(some.linear_attention.as_ref().unwrap());
-    assert_eq!(shape.chunk_single_bf16, kir::linear::ChunkProducts::KK | kir::linear::ChunkProducts::WS);
-    assert_eq!(specrt::codegen::linear_kernel_shape(plain.linear_attention.as_ref().unwrap()).chunk_single_bf16, kir::linear::ChunkProducts::NONE);
+    assert_eq!(shape_of(&some), kir::linear::ChunkProducts::KK | kir::linear::ChunkProducts::WS);
+    assert_eq!(shape_of(&plain), kir::linear::ChunkProducts::NONE);
     for exact in ["qwen3.8-27b-exact", "qwen3.8-27b-nvfp4-exact"] {
         let s = Spec::load(&root().join(format!("tests/fixtures/{exact}.toml"))).unwrap();
         assert_eq!(s.linear_attention.unwrap().numerics, Numerics::Exact, "{exact}");

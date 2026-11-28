@@ -739,6 +739,7 @@ impl DeviceLayer {
 
 struct GdnBuffers {
     la: LinearAttention,
+    ssm_dtype: crate::spec::SsmDtype,
     conv_pool: StatePool,
     ssm_pool: StatePool,
     conv_state: ManuallyDrop<CudaSlice<f32>>,
@@ -773,11 +774,12 @@ impl GdnBuffers {
         slots: usize,
         chunk: usize,
         tuning: LinearTuning,
+        ssm_dtype: crate::spec::SsmDtype,
     ) -> Result<Self> {
         let d = la.key_head_dim;
         let la_chunk = tuning.chunk;
         let conv_pool = StatePool::new(ctx, layers * la.conv_dim() * (la.conv_kernel - 1) * 4, slots)?;
-        let ssm_pool = StatePool::new(ctx, layers * la.value_heads * d * d * 4, slots)?;
+        let ssm_pool = StatePool::new(ctx, layers * la.value_heads * d * d * ssm_dtype.bytes(), slots)?;
         let conv_state = ManuallyDrop::new(conv_pool.slice(stream));
         let ssm_state = ManuallyDrop::new(ssm_pool.slice(stream));
         let chunks = chunk.div_ceil(la_chunk);
@@ -785,6 +787,7 @@ impl GdnBuffers {
         let zeros = |n: usize| stream.alloc_zeros::<f32>(n);
         Ok(GdnBuffers {
             la: la.clone(),
+            ssm_dtype,
             conv_pool,
             ssm_pool,
             conv_state,
@@ -809,6 +812,31 @@ impl GdnBuffers {
             o: zeros(chunk * la.value_dim())?,
             planes: Planes::new(stream, chunk * la.value_dim())?,
         })
+    }
+}
+
+impl GdnBuffers {
+    fn ssm_words(&self) -> usize {
+        self.ssm_pool.stride_bytes() / 4
+    }
+
+    fn conv_words(&self) -> usize {
+        self.conv_pool.stride_bytes() / 4
+    }
+
+    fn ssm_floats(&self, words: Vec<f32>) -> Vec<f32> {
+        let to = |h: u16| match self.ssm_dtype {
+            crate::spec::SsmDtype::F32 => unreachable!(),
+            crate::spec::SsmDtype::Bf16 => crate::weights::bf16_to_f32(h),
+            crate::spec::SsmDtype::F16 => crate::weights::f16_to_f32(h),
+        };
+        if self.ssm_dtype.is_f32() {
+            return words;
+        }
+        words.iter().flat_map(|w| {
+            let b = w.to_bits();
+            [to(b as u16), to((b >> 16) as u16)]
+        }).collect()
     }
 }
 
@@ -1348,7 +1376,7 @@ impl Runtime {
             dummy_u8: stream.alloc_zeros(8)?,
         };
         let gdn = match &spec.linear_attention {
-            Some(la) => Some(GdnBuffers::new(&ctx, &stream, la, spec.linear_layers(), layout.slots + 1, chunk, linear_tuning)?),
+            Some(la) => Some(GdnBuffers::new(&ctx, &stream, la, spec.linear_layers(), layout.slots + 1, chunk, linear_tuning, spec.runtime.ssm_dtype)?),
             None => None,
         };
         ensure!(use_mma || gdn.is_none(), "linear attention needs the tensor core path (sm_80 or newer)");
@@ -2934,10 +2962,9 @@ impl Runtime {
         if let Some(gb) = self.gdn.as_ref() {
             ensure!(gb.ssm_pool.is_live(seq), "recurrent state of slot {seq} is not allocated");
         }
-        let slots = self.spec.linear_layers();
         let Some(gb) = self.gdn.as_mut() else { return Ok(()) };
-        let conv = slots * gb.la.conv_dim() * (gb.la.conv_kernel - 1);
-        let ssm = slots * gb.la.value_heads * gb.la.key_head_dim * gb.la.key_head_dim;
+        let conv = gb.conv_words();
+        let ssm = gb.ssm_words();
         self.stream.memset_zeros(&mut gb.conv_state.slice_mut(seq * conv..(seq + 1) * conv))?;
         self.stream.memset_zeros(&mut gb.ssm_state.slice_mut(seq * ssm..(seq + 1) * ssm))?;
         Ok(())
@@ -3082,12 +3109,11 @@ impl Runtime {
     pub fn linear_states(&self) -> Result<LinearStates> {
         self.settle_all()?;
         let gb = self.gdn.as_ref().context("no linear layers")?;
-        let layers = self.spec.linear_layers();
-        let conv = self.slots * layers * gb.la.conv_dim() * (gb.la.conv_kernel - 1);
-        let ssm = self.slots * layers * gb.la.value_heads * gb.la.key_head_dim * gb.la.key_head_dim;
+        let conv = self.slots * gb.conv_words();
+        let ssm = self.slots * gb.ssm_words();
         Ok(LinearStates {
             conv: self.stream.clone_dtoh(&gb.conv_state.slice(..conv))?,
-            state: self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?,
+            state: gb.ssm_floats(self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?),
         })
     }
 

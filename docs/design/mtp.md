@@ -39,6 +39,10 @@ The 27B's delta-net state is 151 MB per sequence, so there is no snapshot ring. 
 
 Greedy speculative output equals plain greedy as long as the verify GEMMs pick the same kernels as plain decode. Above 8 rows act quant is allowed and past 16 rows the tile and K step change, so a near tie can flip a token (correct to float tolerance).
 
+With a 16-bit state (`[runtime] ssm_dtype`, see [linear-attention.md](linear-attention.md)) `gdn_verify` rounds its register copy after each verified and each replayed row, so a round follows the same rounding sequence as plain decode, which stores every token. Speculative greedy then equals plain greedy on the same state: f16 on 8 of 8 tiny prompts, bf16 on 7 of 8 with the one difference at a near tie (top two logits 7e-5 apart). On the 27B bench prompts the f16 state lowers mean acceptance slightly (2.39 against 2.45 in `bench --speculative ... 512 256 16`), because long greedy paths branch at near ties; at batch 16 that cancels the verify time saved, at batch 32 f16 is 6.3% faster.
+
+The verify kernel normalises q and k of up to four rows at once, one row per 128 thread group with warp sums, in the same reduction order as before, so the f32 state stays bit identical. It runs at 62 registers, two blocks per SM; at 16 sequences the synthetic round fell from 4.24 to 3.76 ms with f32.
+
 ## Measured state
 
 27B NVFP4, k = 2, desktop GPU1, 20 prompts, 128 greedy tokens:

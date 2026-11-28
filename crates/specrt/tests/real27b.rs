@@ -500,6 +500,95 @@ fn needle_at(tokens: usize, depth: f64) {
 }
 
 #[test]
+#[ignore = "needs about 75 GB of free GPU memory, the NVFP4 27B and about 15 minutes"]
+fn real_27b_16_bit_delta_net_state_drift_over_16k_tokens() {
+    use specrt::runtime::{DecodeRow, Layout, Sampling};
+    use specrt::spec::SsmDtype;
+    let mut base = nvfp4_spec();
+    base.mtp = None;
+    let tok = specrt::engine::without_truncation(tokenizers::Tokenizer::from_file(specrt::weights::find_in_snapshot(&base.repo, "tokenizer.json").unwrap()).unwrap()).unwrap();
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&docs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+    names.sort();
+    let text: String = names.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>().join("\n\n");
+    let (prompt_len, steps, free) = (512, 16384, 128);
+    let all: Vec<u32> = tok.encode(text, false).unwrap().get_ids()[..prompt_len + steps + 1].to_vec();
+    let max_ctx = prompt_len + steps + free + 16;
+    let pages = max_ctx.div_ceil(specrt::codegen::PAGE);
+    let layout = Layout { max_ctx, slots: 1, kv_blocks: pages, prefill_chunk: 4096, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
+    let arms: Vec<SsmDtype> = std::env::var("SPECRT_SSM_DTYPES").unwrap_or("bf16,f16".into()).split(',').map(|v| serde_json::from_value(serde_json::json!(v)).unwrap()).collect();
+    let mut rts: Vec<(SsmDtype, Runtime, specrt::runtime::Stepper)> = std::iter::once(SsmDtype::F32)
+        .chain(arms.iter().copied())
+        .map(|d| {
+            let mut s = base.clone();
+            s.runtime.ssm_dtype = d;
+            let mut rt = Runtime::load_layout(&s, layout).unwrap();
+            rt.set_block_table(0, &(0..pages as u32).collect::<Vec<_>>()).unwrap();
+            let st = rt.stepper().unwrap();
+            eprintln!("loaded {d:?}: state {:.1} MB per sequence", rt.state_slot_bytes() as f64 / 1e6);
+            (d, rt, st)
+        })
+        .collect();
+    let vocab = base.dims.vocab;
+    for (_, rt, st) in rts.iter_mut() {
+        rt.prefill_slot(st, 0, &all[..prompt_len], 0, None).unwrap();
+    }
+    let quarters = 4;
+    let mut sums = vec![vec![(0.0f64, 0.0f64, 0usize); quarters]; arms.len()];
+    let started = std::time::Instant::now();
+    for i in 0..steps {
+        let pos = prompt_len + i;
+        let token = all[pos];
+        let mut logits = Vec::new();
+        for (_, rt, st) in rts.iter_mut() {
+            rt.decode(st, &[DecodeRow { slot: 0, token, pos, sampling: Sampling::GREEDY, step: i as u32 }]).unwrap();
+            logits.push(rt.step_logits(st, 0, 1).unwrap());
+        }
+        for (a, got) in logits[1..].iter().enumerate() {
+            let d = mean_kl(&logits[0], got, vocab);
+            let q = &mut sums[a][i * quarters / steps];
+            q.0 += d;
+            q.1 = q.1.max(d);
+            q.2 += (argmax(&logits[0]) == argmax(got)) as usize;
+        }
+        if i % 4096 == 4095 {
+            eprintln!("{} tokens in {:.0} s", i + 1, started.elapsed().as_secs_f64());
+        }
+    }
+    let mut runs: Vec<Vec<u32>> = vec![Vec::new(); rts.len()];
+    for (r, (_, rt, st)) in rts.iter_mut().enumerate() {
+        let mut token = all[prompt_len + steps];
+        for j in 0..free {
+            let pos = prompt_len + steps + j;
+            token = rt.decode(st, &[DecodeRow { slot: 0, token, pos, sampling: Sampling::GREEDY, step: j as u32 }]).unwrap()[0];
+            runs[r].push(token);
+        }
+    }
+    let per = steps / quarters;
+    for (a, d) in arms.iter().enumerate() {
+        let same = runs[0].iter().zip(&runs[a + 1]).take_while(|(x, y)| x == y).count();
+        for (q, (sum, max, agree)) in sums[a].iter().enumerate() {
+            eprintln!(
+                "{d:?} against f32, tokens {}..{}: mean kl {:.2e}, max kl {:.2e}, top1 agreement {:.4}",
+                prompt_len + q * per,
+                prompt_len + (q + 1) * per,
+                sum / per as f64,
+                max,
+                *agree as f64 / per as f64
+            );
+        }
+        eprintln!("{d:?} against f32: free greedy after {} tokens identical for {same} of {free}", prompt_len + steps);
+    }
+    for (a, d) in arms.iter().enumerate() {
+        let (kl_bound, agree_bound) = if *d == SsmDtype::F16 { (1e-3, 0.99) } else { (1e-2, 0.96) };
+        for (q, (sum, _, agree)) in sums[a].iter().enumerate() {
+            assert!(sum / per as f64 <= kl_bound, "{d:?} quarter {q}: mean kl {}", sum / per as f64);
+            assert!(*agree as f64 / per as f64 >= agree_bound, "{d:?} quarter {q}: top1 agreement {}", *agree as f64 / per as f64);
+        }
+    }
+}
+
+#[test]
 #[ignore = "needs a free 96 GB GPU, the NVFP4 27B and about 15 minutes; run under flock /tmp/gpu27.lock"]
 fn real_27b_finds_a_needle_at_500k_with_yarn_extension() {
     needle_at(500_000, 0.35);

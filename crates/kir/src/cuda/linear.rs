@@ -48,6 +48,10 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
         push(&common());
     }
     let gate = if first.shape.gate_sigmoid { "la_sigmoid" } else { "silu" };
+    let st = prim::St(first.shape.state);
+    if kernels.iter().any(|k| k.family.uses_shape()) && !st.helpers().is_empty() {
+        push(st.helpers());
+    }
     if first.shape.gate_sigmoid {
         push("__device__ __forceinline__ float la_sigmoid(float x) {\n    return 1.0f / (1.0f + expf(-x));\n}\n");
     }
@@ -55,13 +59,13 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
         push(&conv::body());
     }
     if has(Family::Step) {
-        push(&step::body(gate));
+        push(&step::body(gate, st));
     }
     if has(Family::Chunk) {
-        push(&chunk::body(gate));
+        push(&chunk::body(gate, st));
     }
     if has(Family::Verify) {
-        push(&verify::body(gate));
+        push(&verify::body(gate, st, first.shape.head_dim.is_multiple_of(32)));
     }
     if has(Family::Draft) {
         push(&draft::body());

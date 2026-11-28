@@ -180,12 +180,18 @@ impl State {
         (0..self.layer_count(spec)).map(|i| self.token_layer_bytes(spec, i, planes)).sum::<usize>() * crate::codegen::PAGE
     }
 
-    pub fn sequence_bytes(&self, spec: &Spec) -> usize {
-        let size = match self.dtype {
+    pub fn element_bytes(&self, spec: &Spec) -> usize {
+        if self.name == "ssm" && self.layers == Layers::Linear && spec.linear_attention.is_some() && spec.mixer.is_none() {
+            return spec.runtime.ssm_dtype.bytes();
+        }
+        match self.dtype {
             Dtype::Bf16 => 2,
             Dtype::F32 => 4,
-        };
-        self.layer_count(spec) * self.elements(spec).unwrap_or(0) * size
+        }
+    }
+
+    pub fn sequence_bytes(&self, spec: &Spec) -> usize {
+        self.layer_count(spec) * self.elements(spec).unwrap_or(0) * self.element_bytes(spec)
     }
 }
 
@@ -218,11 +224,7 @@ pub fn sequence_bytes(spec: &Spec) -> u64 {
 }
 
 pub fn sequence_bytes_per_layer(spec: &Spec, layers: Layers) -> u64 {
-    let size = |s: &State| match s.dtype {
-        Dtype::Bf16 => 2,
-        Dtype::F32 => 4,
-    };
-    sequence(spec).filter(|s| s.layers == layers).map(|s| (s.elements(spec).unwrap_or(0) * size(s)) as u64).sum()
+    sequence(spec).filter(|s| s.layers == layers).map(|s| (s.elements(spec).unwrap_or(0) * s.element_bytes(spec)) as u64).sum()
 }
 
 pub fn validate(spec: &Spec) -> Result<()> {
@@ -238,6 +240,10 @@ pub fn validate(spec: &Spec) -> Result<()> {
     }
     ensure!(positional(spec).count() <= 8, "at most eight per token [[state]] caches are supported");
     ensure!(!spec.runtime.kv_dtype.is_fp8() || is_stock(&spec.state), "fp8 KV needs the stock k and v states");
+    ensure!(
+        spec.runtime.ssm_dtype.is_f32() || (spec.linear_attention.is_some() && spec.mixer.is_none()),
+        "[runtime] ssm_dtype applies to delta-net layers only, and this model has none"
+    );
     for (i, s) in spec.state.iter().enumerate() {
         let at = format!("[[state]] {:?}", s.name);
         ensure!(!s.name.is_empty() && spec.state[..i].iter().all(|o| o.name != s.name), "{at} has an empty or repeated name");

@@ -547,7 +547,7 @@ pub fn prelude_kernels(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Res
     Ok(out)
 }
 
-pub fn linear_kernel_shape(la: &crate::spec::LinearAttention) -> kir::linear::LinearShape {
+pub fn linear_kernel_shape(la: &crate::spec::LinearAttention, state: crate::spec::SsmDtype) -> kir::linear::LinearShape {
     kir::linear::LinearShape {
         key_heads: la.key_heads,
         value_heads: la.value_heads,
@@ -559,6 +559,7 @@ pub fn linear_kernel_shape(la: &crate::spec::LinearAttention) -> kir::linear::Li
             crate::spec::Numerics::Exact => kir::linear::ChunkProducts::NONE,
             crate::spec::Numerics::Act => la.act_products.iter().fold(kir::linear::ChunkProducts::NONE, |m, p| m | p.kir()),
         },
+        state: state.kir(),
     }
 }
 
@@ -567,10 +568,10 @@ pub fn linear_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::line
         if spec.speculative().is_none() {
             return Ok(Vec::new());
         }
-        let unused = kir::linear::LinearShape { key_heads: 1, value_heads: 1, head_dim: 16, conv_kernel: 2, tiled_value_heads: false, gate_sigmoid: false, chunk_single_bf16: kir::linear::ChunkProducts::NONE };
+        let unused = kir::linear::LinearShape { key_heads: 1, value_heads: 1, head_dim: 16, conv_kernel: 2, tiled_value_heads: false, gate_sigmoid: false, chunk_single_bf16: kir::linear::ChunkProducts::NONE, state: kir::linear::StateDtype::F32 };
         return Ok(vec![kir::linear::LinearKernel::new(target, kir::linear::Family::Draft, unused).map_err(anyhow::Error::msg)?]);
     };
-    let shape = linear_kernel_shape(la);
+    let shape = linear_kernel_shape(la, spec.runtime.ssm_dtype);
     let mut out = Vec::new();
     for f in kir::linear::Family::ALL {
         let needed = match f {

@@ -82,6 +82,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.vision.max_batch` |  | int, 1 to 64 | Images encoded together in one pass of the image encoder. |
 | `runtime.vision.pan_and_scan` |  | bool | For tiled image models, also read crops of wide or tall images so small details survive the downscale. Costs one more tile of tokens per crop. |
 | `runtime.kv_dtype` | `"f16"` | f16, fp8 | Precision of the KV cache. fp8 stores one byte per value with a scale per head and token, halving KV memory and attention reads against f16. |
+| `runtime.ssm_dtype` |  | f32, bf16, f16 | Precision of the delta-net recurrent state kept per sequence. bf16 or f16 halve its memory and the bytes each decode step and speculative round reads and writes, at a small drift from the f32 state over long contexts. |
 | `runtime.rope_extension.type` |  | yarn | How the context is stretched past what the model was trained on. YaRN changes short context numerics slightly, so leave it off unless you need the length. |
 | `runtime.rope_extension.factor` |  | int, 1 to 16 | Multiplies the model's own maximum context, so 4 takes 262144 tokens to 1048576. 1 or auto keeps the trained length. |
 | `runtime.requant.lin_in` |  | fp8_channel, nvfp4_g16 | Reformat the delta-net input projections at load. Auto keeps the checkpoint format. |

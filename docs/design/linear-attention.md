@@ -48,7 +48,7 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | `exact` (default) | hi/lo bf16 split, three MMAs per tile | always; checkpoint configs and the exact specs are always exact |
 | `act` | single bf16 operands, f32 accumulate, on the products in `act_products` | only with `act_quant` on |
 
-`act_products` names the products `act` rounds, default `["ws", "qs", "kv"]`: `kk` (K K^T), `qk` (masked Q K^T), `wy` (the inverse times v beta and k beta exp(g)), `ws` (scan `w S` and the bf16 state planes), `qs` (scan `q S`), `av` (scan `Aqk v'` and the bf16 `v'` planes), `kv` (state update `k^T v'`). Products left out stay exact. The default is the set that holds the vLLM gate on the NVFP4 act spec; `kk`, `qk`, `wy` and `av` each miss it alone (#1559):
+`act_products` names the products `act` rounds, default `["ws", "qs"]`: `kk` (K K^T), `qk` (masked Q K^T), `wy` (the inverse times v beta and k beta exp(g)), `ws` (scan `w S` and the bf16 state planes), `qs` (scan `q S`), `av` (scan `Aqk v'` and the bf16 `v'` planes), `kv` (state update `k^T v'`). Products left out stay exact. The default keeps only the scan products whose error does not carry into the state; `kv` (the state update) passes the gate alone but stays exact so the rounding never accumulates across chunks. `kk`, `qk`, `wy` and `av` each miss the vLLM gate on the NVFP4 act spec alone (#1559):
 
 | `act_products` | teacher forced top-1 of 1,280 | KL mean | prep + scan per layer at 4k (synthetic) |
 |---|---|---|---|
@@ -69,6 +69,35 @@ The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `
 The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in place of the f32 scalar merge move only 4.5e-6 on the synthetic layer but drop the exact path to top-1 1,208 and KL 0.01467 on the real 27B. The inverse stays scalar f32.
 
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
+
+### State dtype
+
+`[runtime] ssm_dtype` (default `f32`; `f16` or `bf16`, also "delta-net state type" in the load dialog) stores the recurrent state in 16 bits. All arithmetic stays f32; the kir lowering only converts on load and store (`prim.rs` `St`) in `gdn_step`, `gdn_verify`, `gdn_commit` and `gdn_chunk_scan`. The conv window and the MTP logs stay f32. The state pool, `state::sequence_bytes`, the fit, snapshots and parking follow the dtype: on the 27B the state is 75.5 MB per sequence instead of 151 MB (81.4 against 156.9 MB with the conv window). The prefix cache namespace includes the dtype. `tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml` is the 27B NVFP4 spec with `f16`.
+
+Drift against the f32 state on the real 27B NVFP4: 512 prompt tokens, then 16,384 teacher forced decode steps (`real27b.rs` `real_27b_16_bit_delta_net_state_drift_over_16k_tokens`):
+
+| tokens | f16 mean KL | f16 top-1 | bf16 mean KL | bf16 top-1 |
+|---|---|---|---|---|
+| 512 to 4,608 | 1.8e-5 | 0.998 | 8.7e-4 | 0.989 |
+| 4,608 to 8,704 | 9.4e-5 | 0.996 | 2.5e-3 | 0.979 |
+| 8,704 to 12,800 | 2.1e-4 | 0.995 | 3.8e-3 | 0.976 |
+| 12,800 to 16,896 | 2.1e-4 | 0.996 | 4.0e-3 | 0.970 |
+
+The test bounds each quarter at mean KL 1e-3 and top-1 0.99 for f16, 1e-2 and 0.96 for bf16. Free greedy after 16.9k tokens matches f32 for 6 of 128 tokens with either dtype, then branches at a near tie. f16 drifts about 20 times less than bf16 for the same bytes, so use f16.
+
+Turn it on for MTP batches of 32 sequences or more, where it wins (below). At batch 16 and under the gain is inside the noise. Leave it off when matching an f32 reference.
+
+Speed with f16 against f32 (GPU1):
+
+| Measure | f32 | f16 |
+|---|---|---|
+| `gdn_step` x 48 at 32 rows, synthetic layer | 6.48 ms | 3.40 ms |
+| `gdn_step` x 48 at 32 rows, in the 27B | 4.63 ms | 3.16 ms |
+| `gdn_verify` x 48 per MTP round at 32 sequences, in the 27B | 7.65 ms | 6.45 ms |
+| `bench --ab --rounds 6` MTP batch 32 | 875.6 tok/s | 930.5 tok/s (+6.3%, PASS) |
+| `bench --ab --rounds 6` MTP batch 16 | 835.5 tok/s | 829.2 tok/s (no difference) |
+
+`gdn_step` runs at the copy ceiling, so 16 bits cannot reach 2.5 ms at 32 rows: one read and one write of 32 x 75.5 MB is 3.28 ms at the 1,472 GB/s copy probe. `gdn_verify` is bound by its per row reductions and barriers, so halving its bytes saves 15 to 30 percent, not half.
 
 ## Attention kernels
 
@@ -108,4 +137,4 @@ At 12 x 32k the round is bound by weights, bf16 KV and the recurrent state: abou
 
 ## Tests
 
-`crates/specrt/tests/linear.rs` (tiny Qwen3.5 fixtures against transformers: decode, chunked prefill, state hand off, 1e-3 activations and 1e-4 states), `tiny27b.rs` (chunked against recurrent over 16k), `decode_attention.rs` (the kernel against f64 across splits, lengths 1 to 16,397, verify groups, the 122B GQA 32/2 shape), `gdn_speed.rs` and `flash_speed.rs` (timing), `yarn.rs` (tables against `tests/fixtures/yarn_reference.json`, 1M positions on GPU), `real27b.rs` needle tests at 500k and 1M. References: `crates/specrt/scripts/reference.py tiny <fixture> <dir> [256]`, see [../guides/testing.md](../guides/testing.md).
+`crates/specrt/tests/linear.rs` (tiny Qwen3.5 fixtures against transformers: decode, chunked prefill, state hand off, 1e-3 activations and 1e-4 states), `ssm_dtype.rs` (16-bit state against f32, snapshots, MTP identity, 16k on the tiny 27B fixture), `tiny27b.rs` (chunked against recurrent over 16k), `decode_attention.rs` (the kernel against f64 across splits, lengths 1 to 16,397, verify groups, the 122B GQA 32/2 shape), `gdn_speed.rs` and `flash_speed.rs` (timing), `yarn.rs` (tables against `tests/fixtures/yarn_reference.json`, 1M positions on GPU), `real27b.rs` needle tests at 500k and 1M. References: `crates/specrt/scripts/reference.py tiny <fixture> <dir> [256]`, see [../guides/testing.md](../guides/testing.md).

@@ -25,6 +25,28 @@ fn time_ms(ctx: &std::sync::Arc<CudaContext>, stream: &std::sync::Arc<cudarc::dr
     times[5]
 }
 
+fn state_data(len: usize, seed: u32, scale: f32, dtype: specrt::spec::SsmDtype) -> Vec<f32> {
+    let v = data(len, seed, scale);
+    let half = |x: f32| match dtype {
+        specrt::spec::SsmDtype::F16 => half_bits(x),
+        _ => (x.to_bits() >> 16) as u16,
+    };
+    if dtype.is_f32() {
+        return v;
+    }
+    v.chunks(2).map(|p| f32::from_bits(half(p[0]) as u32 | (half(p[1]) as u32) << 16)).collect()
+}
+
+fn half_bits(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    if e <= 0 {
+        return sign;
+    }
+    sign | ((e as u16) << 10) | ((b >> 13) & 0x3ff) as u16
+}
+
 fn check_against_baseline(tokens: usize, name: &str, host: &[f32]) -> String {
     let hash = host.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3));
     let Ok(dir) = std::env::var("SPECRT_GDN_BASELINE") else { return format!("{hash:016x}") };
@@ -44,7 +66,15 @@ fn check_against_baseline(tokens: usize, name: &str, host: &[f32]) -> String {
 #[test]
 #[ignore = "needs a CUDA GPU with NVRTC"]
 fn gdn_recurrent_state_kernels_speed_on_27b_shaped_layers() {
-    let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    let dtypes: Vec<specrt::spec::SsmDtype> = std::env::var("SPECRT_GDN_STATE").unwrap_or("f32,bf16".into()).split(',').map(|v| serde_json::from_value(serde_json::json!(v)).unwrap()).collect();
+    for dtype in dtypes {
+        gdn_state_speed(dtype);
+    }
+}
+
+fn gdn_state_speed(dtype: specrt::spec::SsmDtype) {
+    let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    spec.runtime.ssm_dtype = dtype;
     let la = spec.linear_attention.clone().unwrap();
     let (vh, d) = (la.value_heads, la.key_head_dim);
     let layers = spec.linear_layers();
@@ -65,11 +95,16 @@ fn gdn_recurrent_state_kernels_speed_on_27b_shaped_layers() {
     let neg_a = unit(data(vh, 6, 1.0).iter().map(|v| -0.5 - v.abs()).collect());
     let dt_bias = unit(data(vh, 7, 0.2));
     let norm_w = unit(data(d, 8, 0.4).iter().map(|v| v + 1.0).collect());
-    eprintln!("probe read {:.0} GB/s copy {:.0} GB/s, {layers} layers, k+1 = {k1}", wall.read_gbs, wall.copy_gbs);
+    eprintln!("state {dtype:?}: probe read {:.0} GB/s copy {:.0} GB/s, {layers} layers, k+1 = {k1}", wall.read_gbs, wall.copy_gbs);
+    for (name, f) in [("gdn_verify", &verify), ("gdn_commit", &commit), ("gdn_step", &step)] {
+        let blocks = f.occupancy_max_active_blocks_per_multiprocessor(threads, 0, None).unwrap();
+        let local = f.get_attribute(cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap();
+        eprintln!("  {name}: {} registers, {local} B local, {blocks} blocks of {threads} threads per SM", f.num_regs().unwrap());
+    }
     let seqs: Vec<usize> = std::env::var("SPECRT_GDN_SEQS").unwrap_or("1,8,16,32".into()).split(',').map(|v| v.parse().unwrap()).collect();
     for nseq in seqs {
         let rows = nseq * k1;
-        let state = unit(data(nseq * state_seq, 9, 0.02));
+        let state = unit(state_data(nseq * state_seq, 9, 0.02, dtype));
         let mix = unit(data(rows * la.conv_dim(), 3, 1.0));
         let lin = unit(data(rows * la.in_proj_rows(), 10, 1.0));
         let ba = unit(data(rows * la.ba_rows(), 11, 1.0));
@@ -104,7 +139,7 @@ fn gdn_recurrent_state_kernels_speed_on_27b_shaped_layers() {
                 unsafe { b.launch(LaunchConfig { grid_dim: (vh as u32, nseq as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
             }
         };
-        let bytes = (nseq * state_seq * 4) as f64;
+        let bytes = (nseq * state_seq * dtype.bytes()) as f64;
         let v = time_ms(&ctx, &stream, &|| run_verify(&none));
         let f = time_ms(&ctx, &stream, &|| run_verify(&pend));
         let c = time_ms(&ctx, &stream, &run_commit);

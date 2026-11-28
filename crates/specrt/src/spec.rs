@@ -126,6 +126,33 @@ impl KvDtype {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum SsmDtype {
+    #[default]
+    F32,
+    Bf16,
+    F16,
+}
+
+impl SsmDtype {
+    pub fn is_f32(&self) -> bool {
+        *self == SsmDtype::F32
+    }
+
+    pub fn kir(self) -> kir::linear::StateDtype {
+        match self {
+            SsmDtype::F32 => kir::linear::StateDtype::F32,
+            SsmDtype::Bf16 => kir::linear::StateDtype::Bf16,
+            SsmDtype::F16 => kir::linear::StateDtype::F16,
+        }
+    }
+
+    pub fn bytes(self) -> usize {
+        self.kir().bytes()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TileChoice {
     #[default]
     Auto,
@@ -193,6 +220,8 @@ pub struct RuntimeOptions {
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub swap_rows: bool,
     pub kv_dtype: KvDtype,
+    #[serde(skip_serializing_if = "SsmDtype::is_f32")]
+    pub ssm_dtype: SsmDtype,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kv_f16_layers: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -483,7 +512,7 @@ impl PrefixCacheOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
-        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, kv_dtype: KvDtype::F16, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
+        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
     }
 }
 
@@ -616,7 +645,7 @@ impl ChunkProduct {
     pub const ALL: [ChunkProduct; 7] = [ChunkProduct::Kk, ChunkProduct::Qk, ChunkProduct::Wy, ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Av, ChunkProduct::Kv];
 
     pub fn gate_safe() -> Vec<ChunkProduct> {
-        vec![ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Kv]
+        vec![ChunkProduct::Ws, ChunkProduct::Qs]
     }
 
     pub fn is_gate_safe(v: &[ChunkProduct]) -> bool {
