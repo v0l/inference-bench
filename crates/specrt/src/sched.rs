@@ -95,7 +95,7 @@ impl BlockPool {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StageMetric {
     pub name: String,
     pub device: usize,
@@ -106,7 +106,7 @@ pub struct StageMetric {
     pub tokens: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChainMetrics {
     pub stages: Vec<StageMetric>,
     pub hops: u64,

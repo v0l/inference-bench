@@ -46,9 +46,28 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | Value | Chunk products | Allowed |
 |---|---|---|
 | `exact` (default) | hi/lo bf16 split, three MMAs per tile | always; checkpoint configs and the exact specs are always exact |
-| `act` | single bf16 operands, f32 accumulate | only with `act_quant` on |
+| `act` | single bf16 operands, f32 accumulate, on the products in `act_products` | only with `act_quant` on |
 
-`act` cuts the prefill delta-net kernels on the 27B from 112.8 to about 79 ms at 4,096 tokens but misses the vLLM gate on the NVFP4 act spec (top-1 1,207 against 1,217 of 1,280), so no checked in spec uses it (#1517).
+`act_products` names the products `act` rounds, default `["ws", "qs"]`: `kk` (K K^T), `qk` (masked Q K^T), `wy` (the inverse times v beta and k beta exp(g)), `ws` (scan `w S` and the bf16 state planes), `qs` (scan `q S`), `av` (scan `Aqk v'` and the bf16 `v'` planes), `kv` (state update `k^T v'`). Products left out stay exact. The default keeps only the scan products whose error does not carry into the state; `kv` (the state update) passes the gate alone but stays exact so the rounding never accumulates across chunks. `kk`, `qk`, `wy` and `av` each miss the vLLM gate on the NVFP4 act spec alone (#1559):
+
+| `act_products` | teacher forced top-1 of 1,280 | KL mean | prep + scan per layer at 4k (synthetic) |
+|---|---|---|---|
+| exact | 1,219 | 0.01327 | 1.34 ms |
+| `kk` | 1,204 | 0.01572 | |
+| `qk` | 1,216 | 0.01422 | |
+| `wy` | 1,216 | 0.01276 | |
+| `ws` | 1,219 | 0.01265 | |
+| `qs` | 1,222 | 0.01292 | |
+| `av` | 1,216 | 0.01479 | |
+| `kv` | 1,225 | 0.01287 | |
+| `ws`, `qs` (default) | 1,221 | 0.01288 | |
+| `ws`, `qs`, `kv` | 1,218 | 0.01286 | 1.01 ms |
+| `ws`, `qs`, `kv`, `wy` | 1,210 | 0.01259 | |
+| all seven | 1,207 | 0.01353 | 0.81 ms |
+
+The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `ws` alone, so `act` is still off in every checked in spec.
+
+The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in place of the f32 scalar merge move only 4.5e-6 on the synthetic layer but drop the exact path to top-1 1,208 and KL 0.01467 on the real 27B. The inverse stays scalar f32.
 
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 
@@ -108,7 +127,8 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 
 | Measure | Value | Source |
 |---|---|---|
-| prefill delta-net kernels at 4,096 tokens, exact | 112.8 ms over 48 layers | #1517, 27 Nov 2026 |
+| prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
+| the same, `numerics = "act"` with `ws`, `qs`, `kv` (before `kv` left the default) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
 | decode at 1 x 128k, MTP k = 2 | 77 tok/s | #617 |

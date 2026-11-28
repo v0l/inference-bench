@@ -1283,13 +1283,7 @@ impl Runtime {
         for &name in &module.kernels {
             let f = loaded.function(name)?;
             if let Some(&bytes) = module.smem.get(name) {
-                use cudarc::driver::sys::CUfunction_attribute as A;
-                f.set_attribute(A::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100)?;
-                f.set_attribute(
-                    A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                    bytes as i32,
-                )
-                .with_context(|| format!("{name}: {bytes} bytes of shared memory"))?;
+                crate::jit::set_smem(&f, bytes).with_context(|| format!("{name}: {bytes} bytes of shared memory"))?;
             }
             kernels.insert(name, f);
         }

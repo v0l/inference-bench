@@ -236,14 +236,14 @@ pub fn state_tile_store(n: usize, st: St) -> String {
     nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{}\n", st.st("st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)]", "sr[j][n][e]")))
 }
 
-pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, col: &str, value: &str) -> String {
+pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, col: &str, value: &str, keep_lo: &str) -> String {
     at(
         n,
         &format!(
             "unsigned hi, lo;
 split_hi_lo({value}, hi, lo);
 {hi}[{col} * {pitch} + {row}] = (unsigned short)hi;
-if (LA_LO) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
+if ({keep_lo}) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
 "
         ),
     )
@@ -251,7 +251,7 @@ if (LA_LO) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
 
 pub fn store_state_planes(n: usize) -> String {
     let mut o = at(n, "auto store_state_planes = [&]() {\n");
-    let body = format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{FRAG_COL}\n{}", split_plane_store(0, "sh", "sl", "SP", "d", "col", "sr[j][n][e]"));
+    let body = format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{FRAG_COL}\n{}", split_plane_store(0, "sh", "sl", "SP", "d", "col", "sr[j][n][e]", "LA_LO_S"));
     o += &nest(n + 4, &FRAG, &body);
     o += &at(n, "};\n");
     o
@@ -270,9 +270,9 @@ pub fn chunk_ptrs(n: usize) -> String {
         n,
         "int t0 = c * C;
 size_t ch = (size_t)(c * LA_VH + h);
-const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS * (warp * KC * 32 + lane);
+const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS_W * (warp * KD * 32 + lane);
+const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS_Q * (warp * KD * 32 + lane);
+const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS_A * (warp * KC * 32 + lane);
 const uint4* kp = (const uint4*)kt;
 float decay = expf(gc[ch * C + C - 1]);
 float acc[NT][4];
@@ -280,8 +280,8 @@ float acc[NT][4];
     )
 }
 
-pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str) -> String {
-    at(n, &format!("gdn_mma_planes<{k}, NT, LA_LO>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
+pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str, exact: &str) -> String {
+    at(n, &format!("gdn_mma_planes<{k}, NT, {exact}>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
 }
 
 pub fn kernel(header: &str, body: &str) -> String {
@@ -295,16 +295,6 @@ pub fn for_stride(var: &str, init: &str, bound: &str, step: &str, body: &str) ->
     } else {
         format!("{head} {}\n", body.trim())
     }
-}
-
-pub fn lower_tiles(body: &str) -> String {
-    let head = "for (int idx = warp; idx < (C / 16) * (C / 16 + 1); idx += WARPS) {
-    int mb = 0;
-    while ((mb + 1) * (mb + 2) <= idx) mb++;
-    int m0 = mb * 16;
-    int n0 = (idx - mb * (mb + 1)) * 8;
-";
-    format!("{head}{}}}\n", at(4, body))
 }
 
 pub fn upper_tiles(body: &str) -> String {

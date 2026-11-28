@@ -163,6 +163,8 @@ pub struct ServerConfig {
     pub min_stall_chunk_tokens: Option<usize>,
     pub tp: Option<usize>,
     pub watchdog_secs: u64,
+    pub engine_process: bool,
+    pub debug_engine_stall_after_tokens: Option<usize>,
     pub reload_failed_models: bool,
     pub runtime: Option<inference_bench_core::specrt_serve::RuntimeOptions>,
     pub speculative: inference_bench_core::specrt_serve::SpeculativeOptions,
@@ -289,6 +291,8 @@ impl Default for ServerConfig {
             min_stall_chunk_tokens: None,
             tp: None,
             watchdog_secs: 60,
+            engine_process: false,
+            debug_engine_stall_after_tokens: None,
             reload_failed_models: true,
             runtime: None,            speculative: Default::default(),
             placement: Default::default(),
@@ -600,6 +604,12 @@ python = "python3"
         assert!(!u.auto_update);
         assert_eq!(u.url(), "http://mirror/repos/v0l/inference-bench/commits/refs/tags/v0.2.0");
         assert!(ServerConfig::parse("[specs]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn the_engine_process_is_a_config_switch_and_off_by_default() {
+        assert!(!ServerConfig::parse("[[models]]\nid='m'").unwrap().engine_process);
+        assert!(ServerConfig::parse("engine_process = true\n[[models]]\nid='m'").unwrap().engine_process);
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod batch;
 pub mod logging;
 pub mod bench;
 pub mod chat;
+pub mod child;
 pub mod cluster;
 pub mod conversations;
 pub mod discover;

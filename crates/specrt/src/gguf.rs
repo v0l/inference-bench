@@ -709,6 +709,7 @@ impl Gguf {
             fused_interleaved: false,
             gate_sigmoid: false,
             numerics: crate::spec::Numerics::Exact,
+            act_products: crate::spec::ChunkProduct::gate_safe(),
         };
         Ok((Some(la), pattern))
     }

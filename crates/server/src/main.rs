@@ -12,6 +12,7 @@ struct Cli {
 }
 
 fn main() -> anyhow::Result<()> {
+    inference_bench_core::child::run_if_engine_child();
     let cli = Cli::parse();
     cli.serve.run(&cli.log)
 }

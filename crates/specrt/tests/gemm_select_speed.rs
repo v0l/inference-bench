@@ -115,8 +115,7 @@ impl Gpu {
             .entry(name.to_string())
             .or_insert_with(|| {
                 let f = self.loaded.function(name).unwrap();
-                use cudarc::driver::sys::CUfunction_attribute as A;
-                f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
+                specrt::jit::set_smem(&f, smem).unwrap();
                 f
             })
             .clone()
@@ -312,7 +311,9 @@ fn sweep(model: &'static str, spec: &Spec, ctx: &Arc<CudaContext>, rows: &mut Ve
     let g = Gpu { ctx: ctx.clone(), stream: stream.clone(), target, loaded, module, funcs: Default::default() };
     let tokens_list = list("SPECRT_SWEEP_TOKENS", TOKENS);
     let most = *tokens_list.iter().max().unwrap();
-    for linear in LINEARS {
+    let only = std::env::var("SPECRT_SWEEP_LINEARS").ok();
+    let kernels = std::env::var("SPECRT_SWEEP_KERNELS").ok();
+    for linear in LINEARS.into_iter().filter(|l| only.as_deref().is_none_or(|o| o.split(',').any(|x| x == *l))) {
         let s = specrt::gemm::linear_shape(spec, linear);
         let (n, k) = (s.n, s.k);
         let part = kir::gemm::batch_part_len(&g.target, n, k);
@@ -342,7 +343,7 @@ fn sweep(model: &'static str, spec: &Spec, ctx: &Arc<CudaContext>, rows: &mut Ve
                         rows.push(Row { model, linear, weight: kind_label(kind), tokens, kernel, us });
                     }
                 }
-                for c in specrt::gemm::candidates(spec, &g.target, linear, tokens, kind) {
+                for c in specrt::gemm::candidates(spec, &g.target, linear, tokens, kind).into_iter().filter(|c| kernels.as_deref().is_none_or(|o| o.split(',').any(|x| c.name.contains(x)))) {
                     let us = time_chain(&g, copies, |i| launch_choice(&g, spec, &c, &ws[i], &d, n, k, tokens));
                     eprintln!("{model} {linear} {} m={tokens} {}: {us:.1} us", kind_label(kind), c.name);
                     rows.push(Row { model, linear, weight: kind_label(kind), tokens, kernel: c.name.clone(), us });
@@ -392,7 +393,8 @@ fn gemm_family_sweep_at_decode_row_counts() {
         ("4b", four_b(true), four_b(false)),
     ];
     let mut rows = Vec::new();
-    for (model, act, _) in &specs {
+    let models = std::env::var("SPECRT_SWEEP_MODELS").ok();
+    for (model, act, _) in specs.iter().filter(|(m, ..)| models.as_deref().is_none_or(|o| o.split(',').any(|x| x == *m))) {
         sweep(model, act, &ctx, &mut rows);
     }
     let target = specrt::codegen::cuda_target(&ctx).unwrap();

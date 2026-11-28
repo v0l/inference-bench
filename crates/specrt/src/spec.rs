@@ -631,6 +631,46 @@ impl Numerics {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChunkProduct {
+    Kk,
+    Qk,
+    Wy,
+    Ws,
+    Qs,
+    Av,
+    Kv,
+}
+
+impl ChunkProduct {
+    pub const ALL: [ChunkProduct; 7] = [ChunkProduct::Kk, ChunkProduct::Qk, ChunkProduct::Wy, ChunkProduct::Ws, ChunkProduct::Qs, ChunkProduct::Av, ChunkProduct::Kv];
+
+    pub fn gate_safe() -> Vec<ChunkProduct> {
+        vec![ChunkProduct::Ws, ChunkProduct::Qs]
+    }
+
+    pub fn is_gate_safe(v: &[ChunkProduct]) -> bool {
+        let mut s = v.to_vec();
+        s.sort();
+        s.dedup();
+        s == Self::gate_safe()
+    }
+
+    pub fn kir(self) -> kir::linear::ChunkProducts {
+        use kir::linear::ChunkProducts as P;
+        match self {
+            ChunkProduct::Kk => P::KK,
+            ChunkProduct::Qk => P::QK,
+            ChunkProduct::Wy => P::WY,
+            ChunkProduct::Ws => P::WS,
+            ChunkProduct::Qs => P::QS,
+            ChunkProduct::Av => P::AV,
+            ChunkProduct::Kv => P::KV,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinearAttention {
@@ -648,6 +688,8 @@ pub struct LinearAttention {
     pub gate_sigmoid: bool,
     #[serde(default, skip_serializing_if = "Numerics::is_exact")]
     pub numerics: Numerics,
+    #[serde(default = "ChunkProduct::gate_safe", skip_serializing_if = "ChunkProduct::is_gate_safe")]
+    pub act_products: Vec<ChunkProduct>,
 }
 
 impl LinearAttention {
@@ -2665,6 +2707,7 @@ impl Spec {
                     fused_interleaved: family.linear.fused_interleaved,
                     gate_sigmoid: family.linear.gate_key.as_deref().and_then(|k| value.get(k).filter(|v| !v.is_null()).or(value.get("hidden_act"))).and_then(|v| v.as_str()) == Some("sigmoid"),
                     numerics: Numerics::Exact,
+                    act_products: ChunkProduct::gate_safe(),
                 })
             })();
             if strict { Some(dims?) } else { dims.ok() }
