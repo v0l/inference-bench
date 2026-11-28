@@ -3532,6 +3532,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "cudarc",
  "dirs",
  "image",
  "inference-bench-specrt",

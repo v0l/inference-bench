@@ -220,6 +220,42 @@ fn stall_forever() -> ! {
     }
 }
 
+const SPIN_KERNEL: &str = r#"extern "C" __global__ void spin_forever(volatile int* flag) {
+    extern __shared__ int hold[];
+    hold[threadIdx.x] = 0;
+    while (flag[0] == 0) { hold[threadIdx.x] += 1; }
+}"#;
+
+fn launch_stuck_kernel() -> Result<(), cudarc::driver::DriverError> {
+    use cudarc::driver::sys::CUdevice_attribute as A;
+    use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+    let ctx = CudaContext::new(0)?;
+    let ptx = cudarc::nvrtc::compile_ptx(SPIN_KERNEL).map_err(|_| cudarc::driver::DriverError(cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_PTX))?;
+    let f = ctx.load_module(ptx)?.load_function("spin_forever")?;
+    let shared = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)? as u32;
+    f.set_attribute(cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared as i32)?;
+    let sms = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as u32;
+    let stream = ctx.new_stream()?;
+    let flag = stream.alloc_zeros::<i32>(1)?;
+    let cfg = LaunchConfig { grid_dim: (sms * 4, 1, 1), block_dim: (1024, 1, 1), shared_mem_bytes: shared };
+    unsafe { stream.launch_builder(&f).arg(&flag).launch(cfg)? };
+    std::mem::forget(flag);
+    std::mem::forget(stream);
+    tracing::warn!(sms, shared, "debug hook: launched a CUDA kernel that never finishes");
+    Ok(())
+}
+
+fn stick_engine() {
+    static LAUNCHED: AtomicBool = AtomicBool::new(false);
+    if LAUNCHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Err(e) = launch_stuck_kernel() {
+        tracing::warn!(error = ?e, "debug hook: no stuck kernel, stalling the child instead");
+        stall_forever();
+    }
+}
+
 pub fn run_if_engine_child() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(ENGINE_CHILD_ARG) {
@@ -331,7 +367,7 @@ pub fn run_child(build: ChildBuild) -> ! {
                                 pieces += 1;
                                 let limit = STALL_AFTER.load(Ordering::SeqCst);
                                 if limit > 0 && pieces >= limit {
-                                    stall_forever();
+                                    stick_engine();
                                 }
                                 send(&ToParent::Text { id, text: text.to_string() })
                             })
@@ -473,10 +509,24 @@ fn write_line(stdin: &Mutex<ChildStdin>, m: &ToChild) -> std::io::Result<()> {
     s.flush()
 }
 
+fn child_args(args: &[String], first: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == STALL_ARG && !first {
+            it.next();
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
 impl Shared {
     fn start(self: &Arc<Self>, setup: &Setup) -> Result<(), BackendError> {
         let mut command = Command::new(&self.cfg.program);
-        command.args(&self.cfg.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let first = self.state.lock().unwrap().epoch == 0;
+        command.args(child_args(&self.cfg.args, first)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         let mut child = command.spawn().map_err(|e| BackendError::failed(format!("cannot start the engine process {}: {e}", self.cfg.program.display())))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped stdin")));
@@ -837,6 +887,13 @@ impl Target for ChildTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_child_gets_the_stall_hook() {
+        let args = ChildConfig::current_exe_stalling(Some(3)).unwrap().args;
+        assert_eq!(child_args(&args, true), vec![ENGINE_CHILD_ARG, STALL_ARG, "3"]);
+        assert_eq!(child_args(&args, false), vec![ENGINE_CHILD_ARG]);
+    }
 
     #[test]
     fn a_chat_request_survives_the_wire() {
