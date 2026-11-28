@@ -322,6 +322,9 @@ fn a_vocabulary_wide_fp4_head_takes_deep_batch_rows_with_one_block_per_sm() {
         assert_eq!(deep.splits(&t, 248320, 5120), 1);
         assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp4, 34816), BatchShape::for_tokens(tokens));
         assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp8, 248320), BatchShape::for_tokens(tokens));
+        let off = Tuning { wide_heads: false, ..Tuning::default() };
+        assert_eq!(off.batch(tokens, WeightFormat::Fp4, 248320), BatchShape::for_tokens(tokens));
+        assert_eq!(off.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 248320), Tile::NARROW);
     }
 }
 

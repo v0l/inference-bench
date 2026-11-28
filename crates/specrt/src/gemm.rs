@@ -73,6 +73,7 @@ pub fn tuning(opts: &RuntimeOptions) -> Tuning {
         fp4_big: opts.fp4_tile.map(Tile::from_array),
         fp8_huge: opts.fp8_tile.map(Tile::from_array),
         fp4_stages: opts.fp4_stages,
+        wide_heads: opts.wide_heads,
     }
 }
 
@@ -540,7 +541,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         set.tiles(t, name, shape, wf, true, false, &tuning)?;
         if wf == WeightFormat::Fp4 {
             for tokens in BATCH_VARIANTS {
-                set.push(KernelInstance::batch(t, &format!("mtp_head_f4b{tokens}"), shape, WeightFormat::Fp4, tokens))?;
+                set.push(KernelInstance::batch_shaped(t, &format!("mtp_head_f4b{tokens}"), shape, WeightFormat::Fp4, tuning.batch(tokens, WeightFormat::Fp4, shape.n)))?;
             }
             set.push(KernelInstance::batch_reduce(t, "mtp_head_f4b_reduce", shape, WeightFormat::Fp4))?;
         }

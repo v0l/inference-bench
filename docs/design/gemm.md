@@ -30,6 +30,7 @@ Tiles, stages and splits are formulas over the target: `MmaShape::new` (bk and s
 | `gemm_fp32` | false | the fp32 tile GEMM and scalar attention (also on pre Ampere) |
 | `gemm_select` | `measured` | see below |
 | `swap_rows` | true | on specs that quantise activations, add the `Swap` kernels as candidates and quantise activations from 2 rows instead of 9; false keeps the previous candidates and the 9 row threshold |
+| `wide_heads` | true | the vocabulary wide tile and row shapes below (`Tuning::wide_heads`); false keeps the 64 x 32 bf16 tile and the 4 warp `f4b` rows, same bits |
 
 ## Choosing a family per row count
 
@@ -58,6 +59,24 @@ The rule is measured because no formula fits the sweep within 5 percent (the han
 `swap_rows`, same harness, `--a-set runtime.swap_rows=false`, 27B NVFP4 (#1514): batch 1 1.062 (99.6 to 105.8 tok/s), batch 4 0.983 to 0.989, batch 8 0.991 to 0.998, both inside the A/A band. In isolation with L2 cold the swapped kernels win at 3 to 24 rows (NVFP4 `gate_up` at 3 rows 71.3 against 99.8 us, `down` 37.5 against 55.4), but in a serving round the card sits at its 300 W cap with the SM clock at 1,500 to 1,700 MHz, and the swapped fp4 kernel, which issues more instructions per byte than the cp.async tiles, becomes instruction bound (`gate_up_f4s24` 119 against `f4a_narrow` 97 us at 8 sequences). That is why batch 4 and 8 gain nothing; #1560 tracks it. The FP8 swapped kernels keep their gain at 3 rows under the cap. Profile a round with `crates/specrt/scripts/nsys1514.sh`.
 
 Kernel level on the 27B NVFP4 (quiet GPU1, #441): `gate_up` `_f4a_big` at 1,024 tokens 0.494 ms isolated (738 TFLOP/s), 603 us minimum in the model against vLLM's 504 us. The remaining gap is load issue and the per tile `__syncthreads` inside the mma warps; producer warp and TMA mainloops were slower (#1162 tracks a TMA mainloop with warp specialisation).
+
+## Vocabulary heads
+
+The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices (248,320 x 5,120 on the 27B) and run on the same families as the layers, with two shape rules for matrices that wide:
+
+- Above 16 rows the bf16 head takes `_narrow`. When n is at least `NARROW_WIDE_MIN_N` (65,536) the bf16 `_narrow` tile is `Tile::NARROW_WIDE` (64 x 128, 8 warps) and `MmaShape::new` gives a tile wider than tall a 64 column k step with as many stages as fit (3 in 99 KB), so 48 KB of weights per block are in flight instead of 8 KB. The hi and lo partial sums still fold into the accumulator every 32 columns (`gemm_tc`'s `GK`, `MmaShape::fold_k`), so the output is bit identical to the 64 x 32 tile. A 64 x 32 tile at bk 32 has 4 blocks per SM resident and only 32 KB of loads in flight per SM, which is why it ran at 0.9 TB/s at any row count. The wide tile covers 64 rows, so the head takes it up to 128 rows.
+- `BatchShape::for_rows` gives an NVFP4 matrix with at least `DEEP_MIN_N` (131,072) rows 8 warps of 4 row tiles (512 weight rows per block, one block per SM by `MAX_ROWS_PER_SM`), and `gemv_f4b` loads weights with `.L2::128B`. No split K at that width, so the bits match the 4 warp shape. Above 8 tokens `gemv_f4b` is issue bound (two bf16 mma per weight fragment per 8 tokens), so `f4b32` stays near 0.8 ms.
+
+`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms bf16 and 0.36 ms NVFP4 at 1,792 GB/s:
+
+| Rows | `lm_head_mma_narrow` before | after | after, of floor | `mtp_head_f4b*` before | after |
+|---|---|---|---|---|---|
+| 3 | 2.77 ms (`_tiny` 1.58 picked) | 1.67 | `_tiny` 1.11x | `f4b8` 0.68 ms | 0.47 ms, 1,520 GB/s |
+| 16 | 2.81 | 1.69 | `_tiny` 1.12x | `f4b16` 0.76 | 0.58 |
+| 24 | 2.84 | 1.71 | 1.20x | `f4b32` 1.09 | 0.84 |
+| 48 | 2.90 | 1.77 | 1.25x | `f4b64` 1.96 | 1.61 |
+| 60 | 2.95 | 1.81 | 1.27x | `f4b64` 2.00 | 1.65 |
+| 96 | 6.05 (`_big` 5.17 picked) | 3.49 | 2.46x | | |
 
 ## Tests
 
