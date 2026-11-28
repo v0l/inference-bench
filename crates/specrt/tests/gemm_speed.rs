@@ -397,6 +397,201 @@ fn fp4_probe(linear: &str) {
     }
 }
 
+struct HeadProbe {
+    name: String,
+    grid: (u32, u32),
+    threads: u32,
+    smem: u32,
+    batch: Option<u32>,
+}
+
+fn head_tile_probe(t: &kir::Target, n: usize, k: usize, tokens: usize, spec: &str) -> (HeadProbe, String) {
+    let v: Vec<usize> = spec.split('x').map(|x| x.parse().unwrap()).collect();
+    let tile = Tile { bm: v[0], bn: v[1], wm: v[2], wn: v[3] };
+    let m = kir::gemm::MmaShape { tile, bk: v[4], stages: v[5], split: v.get(6).is_some_and(|&s| s == 1), wf: kir::gemm::WeightFormat::Bf16 };
+    let name = format!("probe_tc_{}", spec.replace('x', "_"));
+    let shape = kir::gemm::GemmShape::new(n, k, kir::gemm::Epilogue::Store, false);
+    let kind = kir::gemm::Kind::Tile { shape, wf: kir::gemm::WeightFormat::Bf16, main: kir::gemm::Mainloop::Mma(m), token_major: false };
+    let inst = kir::gemm::KernelInstance { name: name.clone(), target: *t, kind, threads: tile.threads(), smem_bytes: m.smem_bytes() };
+    let src = kir::cuda::emit_gemm(&inst).unwrap();
+    (HeadProbe { name, grid: (n.div_ceil(tile.bn) as u32, tokens.div_ceil(tile.bm) as u32), threads: tile.threads(), smem: m.smem_bytes(), batch: None }, src)
+}
+
+fn head_batch_probe(t: &kir::Target, n: usize, k: usize, spec: &str) -> (HeadProbe, String) {
+    let v: Vec<usize> = spec.split('x').map(|x| x.parse().unwrap()).collect();
+    let batch = kir::gemm::BatchShape { tokens: v[0], warps: v[1], stages: v[2], mj: v[3] };
+    let splits = v.get(5).copied().unwrap_or_else(|| batch.splits(t, n, k));
+    let name = format!("probe_f4b_{}", spec.replace('x', "_"));
+    let shape = kir::gemm::GemmShape::new(n, k, kir::gemm::Epilogue::Store, false);
+    let kind = kir::gemm::Kind::Batch { shape, wf: kir::gemm::WeightFormat::Fp4, batch, blocks_per_sm: v[4] };
+    let inst = kir::gemm::KernelInstance { name: name.clone(), target: *t, kind, threads: batch.threads(), smem_bytes: batch.smem() };
+    let src = kir::cuda::emit_gemm(&inst).unwrap();
+    (HeadProbe { name, grid: (n.div_ceil(batch.rows()) as u32, splits as u32), threads: batch.threads(), smem: batch.smem(), batch: Some(splits as u32) }, src)
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU; timing only"]
+fn head_gemm_speed() {
+    let s = spec("qwen3.8-27b-nvfp4");
+    let ctx = CudaContext::new(0).unwrap();
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let shape = specrt::gemm::linear_shape(&s, "lm_head");
+    let (n, k) = (shape.n, shape.k);
+    let rows_list: Vec<usize> = list("SPECRT_GEMM_TOKENS", "1,3,12,24,48,60,96").iter().map(|t| t.parse().unwrap()).collect();
+    let tiles = list("SPECRT_HEAD_TILES", "");
+    let batches = list("SPECRT_HEAD_BATCH", "");
+    let mut module = Module::generate_kv(&s, 256, 2, &target).unwrap();
+    for l in module.source.as_str().lines().filter(|l| l.contains("gemm_tc<") && l.contains(&format!("<{n}, {k},"))) {
+        eprintln!("{}", l.trim());
+    }
+    let mut extra = String::new();
+    let mut probes: Vec<(String, Box<dyn Fn(usize) -> Option<HeadProbe>>)> = Vec::new();
+    for t in tiles.iter().filter(|t| !t.is_empty()) {
+        let (p, src) = head_tile_probe(&target, n, k, 1, t);
+        if p.smem > target.smem_limit {
+            eprintln!("tile {t}: {} bytes of shared memory, skipped", p.smem);
+            continue;
+        }
+        extra.push_str(&src);
+        let (t, tg) = (t.clone(), target);
+        probes.push((format!("tile {t}"), Box::new(move |m| Some(head_tile_probe(&tg, n, k, m, &t).0))));
+    }
+    for b in batches.iter().filter(|b| !b.is_empty()) {
+        let (_, src) = head_batch_probe(&target, n, k, b);
+        extra.push_str(&src);
+        let (b, t) = (b.clone(), target);
+        let most: usize = b.split('x').next().unwrap().parse().unwrap();
+        probes.push((format!("f4b {b}"), Box::new(move |m| (m <= most).then(|| head_batch_probe(&t, n, k, &b).0))));
+    }
+    let mut text = format!("{}\n{extra}", module.source.as_str());
+    for rule in std::env::var("SPECRT_HEAD_REWRITE").unwrap_or_default().split(";;").filter(|r| !r.is_empty()) {
+        let (from, to) = rule.split_once("=>").unwrap();
+        assert!(text.contains(from), "{from} is not in the source");
+        text = text.replace(from, to);
+    }
+    module.source = kir::KirSource::test_text(text);
+    let jit = Jit::new(ctx.clone(), std::env::temp_dir().join("specrt-head-speed")).unwrap();
+    let loaded = jit.load(&module).unwrap();
+    let stream = ctx.default_stream();
+    let most = *rows_list.iter().max().unwrap();
+    let wb: Vec<u16> = (0..n * k).map(|i| specrt::weights::f32_to_bf16((((i as u32).wrapping_mul(2654435761) >> 20) as f32 - 2048.0) / 8192.0)).collect();
+    let w16 = stream.clone_htod(&wb).unwrap();
+    drop(wb);
+    let packed = stream.clone_htod(&noise(n * k / 2, 5, 0xff, 0)).unwrap();
+    let mut sc = (1.0f32 / 3000.0).to_le_bytes().to_vec();
+    sc.extend(1.0f32.to_le_bytes());
+    sc.resize(specrt::nvfp4::SCALE_HEADER, 0);
+    sc.extend(noise(n * k / 16, 7, 0x0f, 0x30));
+    let scales = stream.clone_htod(&sc).unwrap();
+    let xh: Vec<u16> = (0..most * k).map(|i| specrt::weights::f32_to_bf16(((i * 7919 % 4093) as f32 - 2046.0) / 1024.0)).collect();
+    let xh = stream.clone_htod(&xh).unwrap();
+    let xl = stream.alloc_zeros::<u16>(most * k).unwrap();
+    let out = stream.alloc_zeros::<f32>(most * n).unwrap();
+    let dummy = stream.alloc_zeros::<f32>(1).unwrap();
+    let d16 = stream.alloc_zeros::<u16>(1).unwrap();
+    let part_len = (1..=8).map(|s| s * n * most).max().unwrap();
+    let part = stream.alloc_zeros::<f32>(part_len).unwrap();
+    let ev = || {
+        let e = ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)).unwrap();
+        e.record(&stream).unwrap();
+        e
+    };
+    let func = |name: &str, smem: u32| {
+        let f = loaded.function(name).unwrap();
+        use cudarc::driver::sys::CUfunction_attribute as A;
+        f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
+        f
+    };
+    let reduce = func("mtp_head_f4b_reduce", 0);
+    let run = |p: &HeadProbe, m: usize| {
+        let f = func(&p.name, p.smem);
+        let tokens_i = m as i32;
+        let s_i = p.batch.unwrap_or(1) as i32;
+        let mut b = stream.launch_builder(&f);
+        match p.batch {
+            None => {
+                b.arg(&w16).arg(&dummy).arg(&dummy).arg(&xh).arg(&xl).arg(&out).arg(&d16).arg(&d16).arg(&tokens_i);
+            }
+            Some(0) => {
+                b.arg(&packed).arg(&scales).arg(&dummy).arg(&xh).arg(&xl).arg(&out).arg(&d16).arg(&d16).arg(&tokens_i);
+            }
+            Some(_) => {
+                b.arg(&packed).arg(&scales).arg(&xh).arg(&xl).arg(&out).arg(&d16).arg(&d16).arg(&part).arg(&tokens_i).arg(&s_i);
+            }
+        }
+        let config = LaunchConfig { grid_dim: (p.grid.0, p.grid.1, 1), block_dim: (p.threads, 1, 1), shared_mem_bytes: p.smem };
+        unsafe { b.launch(config) }.unwrap();
+        if let Some(splits) = p.batch.filter(|&s| s > 1) {
+            let (tokens_i, s_i) = (m as i32, splits as i32);
+            let mut b = stream.launch_builder(&reduce);
+            b.arg(&part).arg(&out).arg(&d16).arg(&d16).arg(&tokens_i).arg(&s_i);
+            let blocks = (m * n).div_ceil(specrt::codegen::BATCH_REDUCE_BLOCK) as u32;
+            unsafe { b.launch(LaunchConfig { grid_dim: (blocks, 1, 1), block_dim: (specrt::codegen::BATCH_REDUCE_BLOCK as u32, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        }
+    };
+    let bf16_bytes = (n * k * 2) as f64;
+    let fp4_bytes = (n * k / 2 + n * k / 16) as f64;
+    for &m in &rows_list {
+        let mut cands: Vec<(String, HeadProbe)> = Vec::new();
+        for v in kir::gemm::Variant::MMA {
+            let name = format!("lm_head_mma{}", v.suffix());
+            let Some(&smem) = module.smem.get(name.as_str()) else { continue };
+            let tile = specrt::gemm::select(&s, &target, "lm_head", if v == kir::gemm::Variant::Tiny { 1 } else { m }, specrt::gemm::WeightKind::Bf16).ok().filter(|c| c.name == name).map(|c| c.tile).unwrap_or_else(|| kir::gemm::Tuning::default().mma_tile(&target, v, kir::gemm::WeightFormat::Bf16, n));
+            cands.push((name.clone(), HeadProbe { name, grid: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32), threads: tile.threads(), smem, batch: None }));
+            let name = format!("mtp_head_f4w{}", v.suffix());
+            let Some(&smem) = module.smem.get(name.as_str()) else { continue };
+            let tile = kir::gemm::Tuning::default().tile(v);
+            cands.push((name.clone(), HeadProbe { name, grid: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32), threads: tile.threads(), smem, batch: Some(0) }));
+        }
+        for tokens in kir::gemm::BATCH_VARIANTS.into_iter().filter(|&t| t >= m) {
+            let name = format!("mtp_head_f4b{tokens}");
+            let shape = specrt::codegen::select(&s, &target, "mtp_head", tokens, specrt::gemm::WeightKind::Fp4).unwrap().kernel.and_then(|k| k.batch_shape()).filter(|b| b.tokens == tokens).unwrap_or_else(|| kir::gemm::BatchShape::for_rows(tokens, kir::gemm::WeightFormat::Fp4, n));
+            let splits = shape.splits(&target, n, k);
+            cands.push((format!("{name} splits={splits}"), HeadProbe { name, grid: (n.div_ceil(shape.rows()) as u32, splits as u32), threads: shape.threads(), smem: shape.smem(), batch: Some(splits as u32) }));
+        }
+        for (label, p) in &probes {
+            if let Some(p) = p(m) {
+                cands.push((label.clone(), p));
+            }
+        }
+        let mut reference: [Option<Vec<f32>>; 3] = [None, None, None];
+        for (label, p) in &cands {
+            run(p, m);
+            stream.synchronize().unwrap();
+            let got: Vec<f32> = stream.clone_dtoh(&out).unwrap()[..m * n].to_vec();
+            let slot = &mut reference[if p.batch == Some(0) { 2 } else { p.batch.is_some() as usize }];
+            let same = match slot {
+                None => {
+                    *slot = Some(got);
+                    "first".to_string()
+                }
+                Some(r) => {
+                    let diff = r.iter().zip(&got).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+                    if diff == 0 { "bit identical".into() } else { format!("{diff} values differ") }
+                }
+            };
+            for _ in 0..3 {
+                run(p, m);
+            }
+            let mut t: Vec<f32> = (0..9)
+                .map(|_| {
+                    let a = ev();
+                    for _ in 0..4 {
+                        run(p, m);
+                    }
+                    let b = ev();
+                    stream.synchronize().unwrap();
+                    a.elapsed_ms(&b).unwrap() * 1e3 / 4.0
+                })
+                .collect();
+            t.sort_by(f32::total_cmp);
+            let us = t[t.len() / 2] as f64;
+            let bytes = if p.batch.is_some() { fp4_bytes } else { bf16_bytes };
+            eprintln!("head m={m:3} {label:40} {us:8.1} us {:6.0} GB/s {}x{} grid, {same}", bytes / us / 1e3, p.grid.0, p.grid.1);
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs an sm_120 GPU; timing only"]
 fn prefill_gemm_fp4_in_model_probe() {

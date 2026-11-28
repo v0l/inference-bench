@@ -97,7 +97,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
     let (name, threads) = (&k.name, k.threads);
     Ok(match k.kind {
         Kind::Tile { shape, wf, main: Mainloop::Mma(m), token_major } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const void* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_tc<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {bk}, {stages}, {epi}, {bias}, {dec}, {split}, {token_major}>(w, s, b, xh, xl, out, oh, ol, tokens);\n}}\n\n",
+            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const void* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_tc<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {bk}, {stages}, {epi}, {bias}, {dec}, {split}, {token_major}{fold}>(w, s, b, xh, xl, out, oh, ol, tokens);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             bm = m.tile.bm,
@@ -110,6 +110,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             bias = shape.bias,
             dec = wf.decoder(),
             split = m.split,
+            fold = if m.fold_k() == m.bk { String::new() } else { format!(", {}", m.fold_k()) },
         ),
         Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => unreachable!("validate refuses DequantF16 on CUDA"),
         Kind::Fp8Act { shape, tile, stages, scale } => format!(
