@@ -3696,6 +3696,7 @@ dependencies = [
  "dirs",
  "getrandom 0.3.4",
  "image",
+ "inference-bench-kir",
  "inference-bench-specrt",
  "serde",
  "serde_json",

@@ -13,8 +13,10 @@ mod weight_quant;
 mod dequant;
 mod duplex;
 mod mel;
+mod debug;
 pub(crate) mod topk;
 
+pub use debug::emit_spin_forever;
 pub use bandwidth::emit_bandwidth;
 pub use weight_quant::{emit_scale_search, emit_weight_quant};
 pub use dequant::emit_block_dequant;
