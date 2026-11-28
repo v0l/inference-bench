@@ -112,6 +112,7 @@ fn scales_arg<'a>(b: &mut cudarc::driver::LaunchArgs<'a>, d: &'a Bufs, fp4: bool
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(g: &Gpu, spec: &Spec, c: &KernelChoice, w: &Weights, d: &Bufs, out: &(CudaSlice<f32>, CudaSlice<u16>, CudaSlice<u16>), n: usize, k: usize, tokens: usize) {
     quantise(g, spec, c, w, d, k, tokens);
     let fp4 = matches!(w, Weights::Fp4 { .. });
