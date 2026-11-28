@@ -134,6 +134,7 @@ fn weight_args<'a>(b: &mut cudarc::driver::LaunchArgs<'a>, w: &'a Weights) {
     };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_choice(g: &Gpu, spec: &Spec, c: &KernelChoice, w: &Weights, d: &Bufs, n: usize, k: usize, tokens: usize) {
     let s = &g.stream;
     let tokens_i = tokens as i32;

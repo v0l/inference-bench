@@ -927,8 +927,7 @@ fn server_tab_painted_text(width: f32, name: &str, gpus: usize) -> Vec<(String, 
     pump_until(&mut h, 10, "load", |a| a.loaded().is_some());
     h.run();
     h.step();
-    let found = PAINTED_TEXT.lock().unwrap().clone();
-    found
+    PAINTED_TEXT.lock().unwrap().clone()
 }
 
 #[test]
@@ -2088,6 +2087,7 @@ fn open_dialog(name: &str) -> Harness<'static, App> {
     h
 }
 
+#[test]
 fn token_counts_have_thousands_separators_and_long_names_shorten_in_the_middle() {
     assert_eq!(crate::load::tokens(0), "0");
     assert_eq!(crate::load::tokens(999), "999");
@@ -2674,7 +2674,8 @@ fn the_rope_box_and_both_kv_rows_fit_desktop_and_phone_widths() {
         h.state_mut().library[0] = m.clone();
         h.state_mut().open_load_dialog(&m);
         h.run();
-        let steps: [(&str, fn(&mut crate::load::LoadDialog)); 4] = [
+        type Step = fn(&mut crate::load::LoadDialog);
+        let steps: [(&str, Step); 4] = [
             ("rope-off", |_| {}),
             ("rope-on4", |d| d.set_extension(Some(4))),
             ("kv-locked", |d| d.set_extension(None)),

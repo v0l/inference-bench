@@ -3337,7 +3337,7 @@ impl Spec {
                 }
             }
         }
-        for (w, _how) in &p.scratch {
+        for w in p.scratch.keys() {
             let _ = w;
         }
         Ok(())
@@ -3460,7 +3460,7 @@ impl Spec {
         ensure!(r.blocks(self.layers.count) <= MAX_RESIDUAL_BLOCKS, "[block_residual] keeps {} blocks, more than the {MAX_RESIDUAL_BLOCKS} the kernel holds", r.blocks(self.layers.count));
         ensure!(self.hyper.is_none() && self.gated_residual.is_none() && !self.uses_branch() && !self.layers.split && self.norm.pre, "[block_residual] replaces the plain pre-norm residual and takes no hyper, gated, sandwich, scaled or split layers");
         ensure!(self.speculative().is_none(), "[block_residual] cannot be combined with [mtp] yet");
-        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && m.shared_gate == false), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
+        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && !m.shared_gate), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
         Ok(())
     }
 

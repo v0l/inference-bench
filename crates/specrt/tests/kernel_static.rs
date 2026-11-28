@@ -285,7 +285,7 @@ fn route_logits_compiles_without_arch_features() {
         let plain = specrt::jit::cubin_for(&m.source, "sm_120", 1);
         if let Err(e) = plain {
             assert!(!format!("{e:#}").contains("moe_route_logits"), "{name} sm_120: {e:#}");
-            eprintln!("{name} plain sm_120 fails for other reasons: {}", format!("{e:#}").lines().filter(|l| l.contains("error")).next().unwrap_or(""));
+            eprintln!("{name} plain sm_120 fails for other reasons: {}", format!("{e:#}").lines().find(|l| l.contains("error")).unwrap_or(""));
         } else {
             eprintln!("{name} plain sm_120 builds");
         }

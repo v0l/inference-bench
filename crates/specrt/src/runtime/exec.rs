@@ -357,13 +357,12 @@ impl Runtime {
             let rows = crate::codegen::flash_rows(a.head_dim, self.kv_planes);
             let tokens = run.n as i32;
             let splits = crate::codegen::decode_splits(self.max_ctx) as i32;
-            let config = if run.bb.is_none() {
-                b.arg(&tokens);
-                LaunchConfig { grid_dim: (grid(run.n, rows), a.heads as u32, 1), block_dim: (rows as u32 * 2, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
-            } else {
-                let bb = run.bb.expect("tile decode runs on batch buffers");
+            let config = if let Some(bb) = run.bb {
                 b.arg(&bb.part_acc).arg(&bb.part_ml).arg(&splits);
                 LaunchConfig { grid_dim: (a.kv_heads as u32, run.n as u32, splits as u32), block_dim: (128, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
+            } else {
+                b.arg(&tokens);
+                LaunchConfig { grid_dim: (grid(run.n, rows), a.heads as u32, 1), block_dim: (rows as u32 * 2, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
             };
             unsafe { b.launch(config) }?;
             if let Some(bb) = run.bb {

@@ -942,7 +942,7 @@ mod tests {
             s.get(p).unwrap();
         }
         let secs = t.elapsed().as_secs_f64();
-        assert!(secs >= 0.039 && secs < 0.2, "{secs}");
+        assert!((0.039..0.2).contains(&secs), "{secs}");
         let t = Instant::now();
         for p in 0..4 {
             s.get(p).unwrap();

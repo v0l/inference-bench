@@ -657,7 +657,7 @@ impl Engine<'_> {
     }
 
     fn anchor(&self, g: &BTreeSet<usize>) -> Option<usize> {
-        g.iter().copied().filter(|&u| self.units[u].anchored()).last()
+        g.iter().copied().rfind(|&u| self.units[u].anchored())
     }
 
     fn served(groups: &[BTreeSet<usize>], v: &Value, reader: usize) -> bool {
@@ -763,7 +763,7 @@ impl Engine<'_> {
             })
             .sum();
         let verdict = self.prologue_legal(edges, a, &consumers);
-        let verdict = verdict.and_then(|()| if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
+        let verdict = verdict.and(if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
         Some(Candidate { decision: self.decision(Rule::Prologue, g1, &cs, saving, penalty, verdict), apply: Apply::Prologue { producer: a, consumers } })
     }
 
@@ -902,7 +902,7 @@ impl Engine<'_> {
             _ => 0,
         };
         let verdict = self.pair_legal(edges, a, b, rule, &merged, held);
-        let verdict = verdict.and_then(|()| if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
+        let verdict = verdict.and(if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
         Candidate { decision: self.decision(rule, g1, &[g2], saving, penalty, verdict), apply: Apply::Pair { producer: a, consumer: b } }
     }
 
