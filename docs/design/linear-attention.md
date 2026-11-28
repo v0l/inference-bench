@@ -60,6 +60,7 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | `qs` | 1,222 | 0.01292 | |
 | `av` | 1,216 | 0.01479 | |
 | `kv` | 1,225 | 0.01287 | |
+| `ws`, `qs` (default) | 1,221 | 0.01288 | 0.98 ms |
 | `ws`, `qs`, `kv` | 1,218 | 0.01286 | 1.01 ms |
 | `ws`, `qs`, `kv`, `wy` | 1,210 | 0.01259 | |
 | all seven | 1,207 | 0.01353 | 0.81 ms |
@@ -127,7 +128,7 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 | Measure | Value | Source |
 |---|---|---|
 | prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
-| the same, `numerics = "act"` (`ws`, `qs`, `kv`) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
+| the same, `numerics = "act"` with `ws`, `qs`, `kv` (before `kv` left the default) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
 | decode at 1 x 128k, MTP k = 2 | 77 tok/s | #617 |
