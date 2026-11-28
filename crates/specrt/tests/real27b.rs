@@ -51,7 +51,13 @@ fn full_spec() -> Spec {
 }
 
 fn nvfp4_spec() -> Spec {
-    named_spec("SPECRT_27B_NVFP4_SPEC", "qwen3.8-27b-nvfp4")
+    let mut spec = named_spec("SPECRT_27B_NVFP4_SPEC", "qwen3.8-27b-nvfp4");
+    if let (Ok(list), Some(la)) = (std::env::var("SPECRT_27B_ACT_PRODUCTS"), spec.linear_attention.as_mut()) {
+        la.numerics = specrt::spec::Numerics::Act;
+        la.act_products = toml::Value::try_from(list.split(',').collect::<Vec<_>>()).unwrap().try_into().unwrap();
+        eprintln!("numerics act on {:?}", la.act_products);
+    }
+    spec
 }
 
 fn named_spec(var: &str, default: &str) -> Spec {

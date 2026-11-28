@@ -130,11 +130,13 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
     let mut act = exact.clone();
     act.linear_attention.as_mut().unwrap().numerics = specrt::spec::Numerics::Act;
     let mut classes: Vec<(String, Spec)> = vec![("exact".into(), exact.clone()), ("act".into(), act.clone())];
-    if std::env::var_os("SPECRT_GDN_PER_PRODUCT").is_some() {
-        for p in specrt::spec::ChunkProduct::ALL {
+    if let Ok(sets) = std::env::var("SPECRT_GDN_PRODUCTS") {
+        let named = |s: &str| -> Vec<specrt::spec::ChunkProduct> { toml::Value::try_from(s.split('+').collect::<Vec<_>>()).unwrap().try_into().unwrap() };
+        let sets: Vec<String> = if sets == "each" { specrt::spec::ChunkProduct::ALL.iter().map(|p| format!("{p:?}").to_lowercase()).collect() } else { sets.split(',').map(str::to_string).collect() };
+        for set in sets {
             let mut one = act.clone();
-            one.linear_attention.as_mut().unwrap().act_products = vec![p];
-            classes.push((format!("act-{p:?}").to_lowercase(), one));
+            one.linear_attention.as_mut().unwrap().act_products = named(&set);
+            classes.push((format!("act-{set}"), one));
         }
     }
     let la = exact.linear_attention.clone().unwrap();
