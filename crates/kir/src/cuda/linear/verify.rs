@@ -84,7 +84,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
     o.push_str(&load_state(4, st));
     o.push_str(&hoist(4, "0"));
     o.push_str(&at(4, "int pending = pend[owner];\n"));
-    o.push_str(&replay(4, "pending"));
+    o.push_str(&replay(4, "pending", st));
     o.push_str(&at(4, "if (pending > 0) {\n"));
     o.push_str(&store_state(8, st));
     o.push_str(&at(4, "}\n"));
@@ -106,7 +106,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
 ",
     ));
     o.push_str(&memory_read(8, "s[i]", "m[LA_V_OFF + h * LA_D + v]"));
-    o.push_str(&delta_update(8, None));
+    o.push_str(&delta_update(8, st, false));
     o.push_str(&at(
         8,
         "if (tid < LA_D) {
@@ -145,7 +145,7 @@ float* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;
         .replace("float* S", &format!("{}* S", st.ty())),
     ));
     o.push_str(&load_state(4, st));
-    o.push_str(&replay(4, "pending"));
+    o.push_str(&replay(4, "pending", st));
     o.push_str(&store_state(4, st));
     o.push_str("}\n\n");
     o.push_str(
@@ -201,7 +201,7 @@ __syncthreads();
     )
 }
 
-fn replay(n: usize, count: &str) -> String {
+fn replay(n: usize, count: &str, st: St) -> String {
     let mut o = at(
         n,
         &format!(
@@ -214,7 +214,7 @@ for (int r = 0; r < {count}; r++) {{
 "
         ),
     );
-    o.push_str(&prim::unroll_block(n + 4, "int i = 0; i < KS; i++", "int k = ks * KS + i;\ns[i] = __fmul_rn(s[i], decay);\ns[i] = __fmaf_rn(kr[k], d, s[i]);\n"));
+    o.push_str(&prim::unroll_block(n + 4, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\ns[i] = __fmul_rn(s[i], decay);\ns[i] = __fmaf_rn(kr[k], d, s[i]);\n{}", st.round("s[i]"))));
     o.push_str(&at(n, "}\n"));
     o
 }

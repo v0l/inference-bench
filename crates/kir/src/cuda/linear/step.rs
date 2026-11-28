@@ -31,7 +31,7 @@ int ks = tid / LA_D;
     o.push_str(&gate(4, "ba"));
     o.push_str(&at(4, &format!("{}* S = state + ((size_t)slot * LA_VH + h) * LA_STATE;\nfloat s[KS];\n", st.ty())));
     o.push_str(&memory_read(4, &st.ld("S[k * LA_D + v]"), "mix[LA_V_OFF + h * LA_D + v]"));
-    o.push_str(&delta_update(4, Some(st)));
+    o.push_str(&delta_update(4, st, true));
     o.push_str(&at(4, "__syncthreads();\n"));
     o.push_str(&gated_output(4, "out[h * LA_D + v]", "lin[LA_Z_OFF + h * LA_D + v]", out_gate));
     o.push_str("}\n\n");

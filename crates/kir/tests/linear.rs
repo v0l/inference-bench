@@ -101,7 +101,7 @@ fn a_16_bit_state_types_every_state_pointer_and_converts_every_access() {
             assert!(s[at..end].contains("la_state_t* state"), "{k} {state:?}");
         }
         assert!(!s.contains("float* S =") && !s.contains("float* st ="));
-        assert_eq!(s.matches("la_ld(").count(), 5, "{state:?}");
+        assert_eq!(s.matches("la_ld(").count(), 8, "{state:?}");
         assert_eq!(s.matches("= la_st(").count(), 4, "{state:?}");
     }
 }

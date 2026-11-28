@@ -16,6 +16,10 @@ impl St {
         if self.0.is_f32() { format!("{dst} = {v};") } else { format!("{dst} = la_st({v});") }
     }
 
+    pub fn round(self, v: &str) -> String {
+        if self.0.is_f32() { String::new() } else { format!("{v} = la_ld(la_st({v}));\n") }
+    }
+
     pub fn helpers(self) -> &'static str {
         match self.0 {
             StateDtype::F32 => "",
@@ -171,13 +175,14 @@ if (ks == 0) {
     o
 }
 
-pub fn delta_update(n: usize, store: Option<St>) -> String {
+pub fn delta_update(n: usize, st: St, store: bool) -> String {
     let mut o = at(n, "float d = delta_s[v];\nacc = 0.0f;\n");
-    let st = match store {
-        Some(t) => format!("s[i] = __fmaf_rn(k_s[k], d, s[i]);\n{}\n", t.st("S[k * LA_D + v]", "s[i]")),
-        None => "s[i] = __fmaf_rn(k_s[k], d, s[i]);\n".to_string(),
+    let body = if store {
+        format!("s[i] = __fmaf_rn(k_s[k], d, s[i]);\n{}\nacc = __fmaf_rn(s[i], q_s[k], acc);\n", st.st("S[k * LA_D + v]", "s[i]"))
+    } else {
+        format!("s[i] = __fmaf_rn(k_s[k], d, s[i]);\nacc = __fmaf_rn(s[i], q_s[k], acc);\n{}", st.round("s[i]"))
     };
-    o += &unroll_block(n, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\n{st}acc = __fmaf_rn(s[i], q_s[k], acc);\n"));
+    o += &unroll_block(n, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\n{body}"));
     o
 }
 
