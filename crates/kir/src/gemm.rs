@@ -52,10 +52,6 @@ const BF16_FOLD_K: usize = 32;
 const WIDE_BK: usize = 64;
 const WIDE_STAGES: usize = 3;
 const NARROW_WIDE_MIN_N: usize = 65536;
-const DEEP_MIN_N: usize = 131072;
-const MAX_ROWS_PER_SM: usize = 512;
-const DEEP_WARPS: usize = 8;
-const DEEP_MJ: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WeightFormat {
@@ -241,9 +237,6 @@ impl Default for Tuning {
 }
 
 impl Tuning {
-    pub fn batch(&self, tokens: usize, wf: WeightFormat, n: usize) -> BatchShape {
-        if self.wide_heads { BatchShape::for_rows(tokens, wf, n) } else { BatchShape::for_tokens(tokens) }
-    }
     pub fn tile(&self, v: Variant) -> Tile {
         match v {
             Variant::Small => Tile::SMALL,
@@ -338,11 +331,6 @@ impl BatchShape {
         }
     }
 
-    pub fn for_rows(tokens: usize, wf: WeightFormat, n: usize) -> BatchShape {
-        let base = BatchShape::for_tokens(tokens);
-        if wf == WeightFormat::Fp4 && n >= DEEP_MIN_N { BatchShape { warps: DEEP_WARPS, mj: DEEP_MJ, ..base } } else { base }
-    }
-
     pub fn for_ggml(tokens: usize) -> BatchShape {
         let tokens = BATCH_VARIANTS.iter().copied().find(|&v| v >= tokens).unwrap_or(GGB_MIN_TOKENS).min(GGB_MIN_TOKENS);
         BatchShape { tokens, warps: GGML_WARPS, stages: 3, mj: 1 }
@@ -368,8 +356,7 @@ impl BatchShape {
     }
 
     pub fn blocks_per_sm(&self, t: &Target) -> usize {
-        let by_smem = t.smem_per_sm() as usize / (self.smem() as usize + t.smem_reserved_per_block() as usize);
-        by_smem.min(MAX_ROWS_PER_SM / self.rows()).clamp(1, MAX_BLOCKS_PER_SM)
+        (t.smem_per_sm() as usize / (self.smem() as usize + t.smem_reserved_per_block() as usize)).clamp(1, MAX_BLOCKS_PER_SM)
     }
 
     pub fn splits(&self, t: &Target, n: usize, k: usize) -> usize {
@@ -382,7 +369,7 @@ impl BatchShape {
 }
 
 pub fn batch_part_len(t: &Target, n: usize, k: usize) -> usize {
-    let batch = BATCH_VARIANTS.iter().flat_map(|&v| [BatchShape::for_tokens(v), BatchShape::for_rows(v, WeightFormat::Fp4, n)]).map(|s| s.splits(t, n, k) * n * s.tokens);
+    let batch = BATCH_VARIANTS.iter().map(|&v| BatchShape::for_tokens(v)).map(|s| s.splits(t, n, k) * n * s.tokens);
     let swap = SWAP_VARIANTS.iter().map(|&v| SwapShape::for_tokens(v)).map(|s| s.splits(t, n, k) * n * s.tokens);
     batch.chain(swap).max().unwrap_or(0)
 }
@@ -574,7 +561,7 @@ impl KernelInstance {
     }
 
     pub fn batch(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, tokens: usize) -> Result<KernelInstance, GemmError> {
-        KernelInstance::batch_shaped(t, name, shape, wf, BatchShape::for_rows(tokens, wf, shape.n))
+        KernelInstance::batch_shaped(t, name, shape, wf, BatchShape::for_tokens(tokens))
     }
 
     pub fn batch_shaped(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, batch: BatchShape) -> Result<KernelInstance, GemmError> {
@@ -905,10 +892,10 @@ fn fp4_act_choice(t: &Target, policy: &Policy, r: &Request, variant: Variant) ->
     Ok(Choice { quant: Some("quant_rows_fp4"), ..plain(r, name, GemmPath::F4a, tile, Some(k)) })
 }
 
-fn batch_choice(t: &Target, tuning: &Tuning, r: &Request, rows: usize, tile: Tile) -> Result<Choice, GemmError> {
+fn batch_choice(t: &Target, r: &Request, rows: usize, tile: Tile) -> Result<Choice, GemmError> {
     let (stem, path) = if r.weight == WeightFormat::Fp8 { ("f8b", GemmPath::F8b) } else { ("f4b", GemmPath::F4b) };
     let name = format!("{}_{stem}{}", r.linear, batch_suffix(rows));
-    let k = KernelInstance::batch_shaped(t, &name, r.shape, r.weight, tuning.batch(rows, r.weight, r.shape.n))?;
+    let k = KernelInstance::batch(t, &name, r.shape, r.weight, rows)?;
     Ok(Choice { reduce: Some(format!("{}_{stem}_reduce", r.linear)), ..plain(r, name, path, tile, Some(k)) })
 }
 
@@ -969,7 +956,7 @@ pub fn candidates(t: &Target, policy: &Policy, r: &Request) -> Vec<Choice> {
     }
     let batch = r.tokens <= BATCH_MAX_TOKENS && (r.weight == WeightFormat::Fp4 || BATCH_LINEARS.contains(&r.linear));
     if batch {
-        out.extend(BATCH_VARIANTS.into_iter().filter(|&v| v >= r.tokens).filter_map(|v| batch_choice(t, &policy.tuning, r, v, Tile::TINY).ok()));
+        out.extend(BATCH_VARIANTS.into_iter().filter(|&v| v >= r.tokens).filter_map(|v| batch_choice(t, r, v, Tile::TINY).ok()));
     }
     out.extend(Variant::MMA.into_iter().filter_map(|v| weight_tile_choice(t, policy, r, v).ok()));
     out
@@ -1187,12 +1174,12 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
         }
         WeightFormat::Fp8 if f8b => {
             let name = format!("{}_f8b{}", r.linear, batch_suffix(r.tokens));
-            let k = KernelInstance::batch_shaped(t, &name, r.shape, WeightFormat::Fp8, tuning.batch(r.tokens, WeightFormat::Fp8, r.shape.n))?;
+            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp8, r.tokens)?;
             Choice { reduce: Some(format!("{}_f8b_reduce", r.linear)), ..plain(name, GemmPath::F8b, tile, Some(k)) }
         }
         WeightFormat::Fp4 if f4b => {
             let name = format!("{}_f4b{}", r.linear, batch_suffix(r.tokens));
-            let k = KernelInstance::batch_shaped(t, &name, r.shape, WeightFormat::Fp4, tuning.batch(r.tokens, WeightFormat::Fp4, r.shape.n))?;
+            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp4, r.tokens)?;
             Choice { reduce: Some(format!("{}_f4b_reduce", r.linear)), ..plain(name, GemmPath::F4b, tile, Some(k)) }
         }
         WeightFormat::Fp4 => {

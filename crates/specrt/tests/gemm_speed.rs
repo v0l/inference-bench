@@ -552,7 +552,7 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
         }
         for tokens in kir::gemm::BATCH_VARIANTS.into_iter().filter(|&t| t >= m) {
             let name = format!("mtp_head_f4b{tokens}");
-            let shape = specrt::codegen::select(&s, &target, "mtp_head", tokens, specrt::gemm::WeightKind::Fp4).unwrap().kernel.and_then(|k| k.batch_shape()).filter(|b| b.tokens == tokens).unwrap_or_else(|| kir::gemm::BatchShape::for_rows(tokens, kir::gemm::WeightFormat::Fp4, n));
+            let shape = specrt::codegen::select(&s, &target, "mtp_head", tokens, specrt::gemm::WeightKind::Fp4).unwrap().kernel.and_then(|k| k.batch_shape()).filter(|b| b.tokens == tokens).unwrap_or_else(|| kir::gemm::BatchShape::for_tokens(tokens));
             let splits = shape.splits(&target, n, k);
             cands.push((format!("{name} splits={splits}"), HeadProbe { name, grid: (n.div_ceil(shape.rows()) as u32, splits as u32), threads: shape.threads(), smem: shape.smem(), batch: Some(splits as u32) }));
         }

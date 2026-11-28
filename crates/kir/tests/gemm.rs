@@ -313,19 +313,10 @@ fn a_vocabulary_wide_bf16_head_takes_the_wide_tile_and_keeps_the_32_column_fold(
 }
 
 #[test]
-fn a_vocabulary_wide_fp4_head_takes_deep_batch_rows_with_one_block_per_sm() {
+fn wide_heads_off_keeps_the_narrow_bf16_tile() {
     let t = Target::sm_120();
-    for tokens in [8, 16, 32, 64] {
-        let deep = BatchShape::for_rows(tokens, WeightFormat::Fp4, 248320);
-        assert_eq!((deep.warps, deep.mj, deep.tokens), (8, 4, tokens));
-        assert_eq!(deep.blocks_per_sm(&t), 1);
-        assert_eq!(deep.splits(&t, 248320, 5120), 1);
-        assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp4, 34816), BatchShape::for_tokens(tokens));
-        assert_eq!(BatchShape::for_rows(tokens, WeightFormat::Fp8, 248320), BatchShape::for_tokens(tokens));
-        let off = Tuning { wide_heads: false, ..Tuning::default() };
-        assert_eq!(off.batch(tokens, WeightFormat::Fp4, 248320), BatchShape::for_tokens(tokens));
-        assert_eq!(off.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 248320), Tile::NARROW);
-    }
+    let off = Tuning { wide_heads: false, ..Tuning::default() };
+    assert_eq!(off.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 248320), Tile::NARROW);
 }
 
 #[test]
