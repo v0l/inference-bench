@@ -243,7 +243,7 @@ pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, c
             "unsigned hi, lo;
 split_hi_lo({value}, hi, lo);
 {hi}[{col} * {pitch} + {row}] = (unsigned short)hi;
-{lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
+if (LA_LO) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
 "
         ),
     )
@@ -270,9 +270,9 @@ pub fn chunk_ptrs(n: usize) -> String {
         n,
         "int t0 = c * C;
 size_t ch = (size_t)(c * LA_VH + h);
-const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + 2 * (warp * KD * 32 + lane);
-const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + 2 * (warp * KD * 32 + lane);
-const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + 2 * (warp * KC * 32 + lane);
+const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
+const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
+const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS * (warp * KC * 32 + lane);
 const uint4* kp = (const uint4*)kt;
 float decay = expf(gc[ch * C + C - 1]);
 float acc[NT][4];
@@ -281,7 +281,7 @@ float acc[NT][4];
 }
 
 pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str) -> String {
-    at(n, &format!("gdn_mma_planes<{k}, NT>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
+    at(n, &format!("gdn_mma_planes<{k}, NT, LA_LO>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
 }
 
 pub fn kernel(header: &str, body: &str) -> String {
@@ -297,13 +297,23 @@ pub fn for_stride(var: &str, init: &str, bound: &str, step: &str, body: &str) ->
     }
 }
 
-pub fn warp_tiles(rows: &str, cols: &str, body: &str) -> String {
-    let head = format!(
-        "for (int tile = warp; tile < ({rows} / 16) * ({cols} / 8); tile += WARPS) {{
-    int m0 = (tile / ({cols} / 8)) * 16;
-    int n0 = (tile % ({cols} / 8)) * 8;
-"
-    );
+pub fn lower_tiles(body: &str) -> String {
+    let head = "for (int idx = warp; idx < (C / 16) * (C / 16 + 1); idx += WARPS) {
+    int mb = 0;
+    while ((mb + 1) * (mb + 2) <= idx) mb++;
+    int m0 = mb * 16;
+    int n0 = (idx - mb * (mb + 1)) * 8;
+";
+    format!("{head}{}}}\n", at(4, body))
+}
+
+pub fn upper_tiles(body: &str) -> String {
+    let head = "for (int idx = warp; idx < (C / 16) * (C / 8) - (C / 16) * (C / 16 + 1); idx += WARPS) {
+    int mb = 0;
+    while ((mb + 1) * (C / 8) - (mb + 1) * (mb + 2) <= idx) mb++;
+    int m0 = mb * 16;
+    int n0 = (2 * mb + 2 + idx - (mb * (C / 8) - mb * (mb + 1))) * 8;
+";
     format!("{head}{}}}\n", at(4, body))
 }
 
@@ -311,18 +321,21 @@ pub fn tri_leaf(n: usize) -> String {
     at(
         n,
         "constexpr int LEAF = 16;
-for (int i = 1; i < LEAF; i++) {
-    int b = (tid / LEAF) * LEAF;
-    int j = tid % LEAF;
-    float next = 0.0f;
-    if (tid < C && j < i) {
-        next = A[(b + i) * LA_AS + b + j];
-        for (int m = j + 1; m < i; m++) next += A[(b + i) * LA_AS + b + m] * A[(b + m) * LA_AS + b + j];
+if (tid < C) {
+    for (int i = 1; i < LEAF; i++) {
+        int b = (tid / LEAF) * LEAF;
+        int j = tid % LEAF;
+        float next = 0.0f;
+        if (j < i) {
+            next = A[(b + i) * LA_AS + b + j];
+            for (int m = j + 1; m < i; m++) next += A[(b + i) * LA_AS + b + m] * A[(b + m) * LA_AS + b + j];
+        }
+        __syncwarp();
+        if (j < i) A[(b + i) * LA_AS + b + j] = next;
+        __syncwarp();
     }
-    __syncthreads();
-    if (tid < C && j < i) A[(b + i) * LA_AS + b + j] = next;
-    __syncthreads();
 }
+__syncthreads();
 ",
     )
 }

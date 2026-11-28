@@ -217,6 +217,8 @@ pub struct RuntimeOptions {
     pub gemm_fp32: bool,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub chunked_scan: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub swap_rows: bool,
     pub kv_dtype: KvDtype,
     #[serde(skip_serializing_if = "SsmDtype::is_f32")]
     pub ssm_dtype: SsmDtype,
@@ -510,7 +512,7 @@ impl PrefixCacheOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
-        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
+        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
     }
 }
 
@@ -613,6 +615,20 @@ impl VHeadOrder {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Numerics {
+    #[default]
+    Exact,
+    Act,
+}
+
+impl Numerics {
+    pub fn is_exact(&self) -> bool {
+        *self == Numerics::Exact
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinearAttention {
@@ -628,6 +644,8 @@ pub struct LinearAttention {
     pub fused_interleaved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gate_sigmoid: bool,
+    #[serde(default, skip_serializing_if = "Numerics::is_exact")]
+    pub numerics: Numerics,
 }
 
 impl LinearAttention {
@@ -2331,6 +2349,9 @@ impl Spec {
         let mut spec = Self::from_hf_config_serving(json)?;
         spec.act_quant = ActQuant::None;
         spec.mlp.act_quant = ActQuant::None;
+        if let Some(la) = spec.linear_attention.as_mut() {
+            la.numerics = Numerics::Exact;
+        }
         spec.mlp.up_act_planes = 1;
         spec.mlp.down_act_planes = 1;
         Ok(spec)
@@ -2641,6 +2662,7 @@ impl Spec {
                     v_heads: VHeadOrder::Grouped,
                     fused_interleaved: family.linear.fused_interleaved,
                     gate_sigmoid: family.linear.gate_key.as_deref().and_then(|k| value.get(k).filter(|v| !v.is_null()).or(value.get("hidden_act"))).and_then(|v| v.as_str()) == Some("sigmoid"),
+                    numerics: Numerics::Exact,
                 })
             })();
             if strict { Some(dims?) } else { dims.ok() }
@@ -2892,6 +2914,12 @@ impl Spec {
             ActQuant::None => {}
             ActQuant::Fp8 => ensure!(self.quant.is_fp8(), "act_quant = \"fp8\" needs fp8 weights (quant = \"fp8_block128\" or \"fp8_channel\")"),
             ActQuant::Fp4 => bail!("act_quant = \"fp4\" is for [mlp] only (act_quant at the top is \"none\" or \"fp8\")"),
+        }
+        if let Some(la) = &self.linear_attention {
+            ensure!(
+                la.numerics.is_exact() || self.act_quant != ActQuant::None,
+                "[linear_attention] numerics = \"act\" needs act_quant on: it rounds the chunk products to the activation quantisation envelope"
+            );
         }
         match self.mlp.act_quant {
             ActQuant::None => {}
@@ -3732,7 +3760,7 @@ impl Spec {
         }
         let safe = self.default_kv_f16_layers(context);
         if raw < safe {
-            return Some((false, format!("fp8 KV: {split}. Past {FP8_KV_VERIFIED_CONTEXT} tokens fewer than {safe} f16 layers drift from f16 and can derail long generations; leave f16 kv layers on auto or use f16 (docs/specrt-kv-quant.md).")));
+            return Some((false, format!("fp8 KV: {split}. Past {FP8_KV_VERIFIED_CONTEXT} tokens fewer than {safe} f16 layers drift from f16 and can derail long generations; leave f16 kv layers on auto or use f16 (docs/design/quantisation.md).")));
         }
         let note = if context > FP8_KV_LONG_VERIFIED_CONTEXT { format!(", verified to {FP8_KV_LONG_VERIFIED_CONTEXT} tokens") } else { String::new() };
         Some((true, format!("fp8 KV past {FP8_KV_VERIFIED_CONTEXT} tokens: {split}{note}.")))

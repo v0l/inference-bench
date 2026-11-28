@@ -317,6 +317,88 @@ fn speculative_greedy_with_act_quant_equals_its_plain_greedy() {
     assert_eq!(got, want);
 }
 
+fn act_numerics_spec() -> Spec {
+    let mut s = act_spec();
+    s.linear_attention.as_mut().unwrap().numerics = specrt::spec::Numerics::Act;
+    s.validate().unwrap();
+    s
+}
+
+fn act_envelope(s: &Spec) -> (f64, f64, f64, f64) {
+    let seq = ids(&meta("tiny27b-text.json")["tokens"]);
+    let weight_only = floats("tiny27b-text.logits.bin");
+    let act_ref = floats("tiny27b-text-act.logits.bin");
+    let vocab = s.dims.vocab;
+    let ours = Runtime::load(s, 256).unwrap().prompt_logits(&seq).unwrap();
+    (mean_kl(&weight_only, &ours, vocab), top1(&weight_only, &ours, vocab), mean_kl(&weight_only, &act_ref, vocab), top1(&weight_only, &act_ref, vocab))
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn act_numerics_delta_net_stays_inside_the_act_envelope_and_speculates_like_plain_greedy() {
+    let (kl, agree, ref_kl, ref_top1) = act_envelope(&act_numerics_spec());
+    let (exact_kl, exact_agree, _, _) = act_envelope(&act_spec());
+    eprintln!("numerics act: KL {kl:e} top-1 {agree}; numerics exact: KL {exact_kl:e} top-1 {exact_agree}; act reference KL {ref_kl:e} top-1 {ref_top1}");
+    assert!(kl <= 1.5 * ref_kl + 1e-6, "KL {kl} against the act reference's {ref_kl}");
+    assert!(agree + 0.05 >= ref_top1, "top-1 {agree} against {ref_top1}");
+    let mut s = with_drafts(act_numerics_spec(), 2);
+    s.runtime.gemm_select = specrt::spec::GemmSelect::Fixed;
+    let ps = speculation_prompts();
+    let want = plain_greedy(&s, &ps);
+    let (got, _) = speculative_greedy(&s, &ps, None);
+    assert_eq!(got, want);
+}
+
+fn chunked_and_recurrent_states(s: &Spec, lens: &[usize]) -> Vec<(Vec<f32>, Vec<f32>)> {
+    let max = *lens.iter().max().unwrap();
+    let tokens: Vec<u32> = (0..max as u32).map(|i| (i.wrapping_mul(2654435761) >> 7) % s.dims.vocab as u32).collect();
+    let mut rt = Runtime::load(s, max + 64).unwrap();
+    lens.iter()
+        .map(|&n| {
+            rt.prompt_logits(&tokens[..n]).unwrap();
+            let chunked = rt.linear_states().unwrap().state;
+            rt.trace_decode(&tokens[..n]).unwrap();
+            (chunked, rt.linear_states().unwrap().state)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn act_numerics_chunked_state_does_not_drift_from_the_recurrent_state_over_16k() {
+    let lens = [1024, 4096, 16384];
+    let exact = chunked_and_recurrent_states(&act_spec(), &lens);
+    let act = chunked_and_recurrent_states(&act_numerics_spec(), &lens);
+    let rms = |a: &[f32], b: &[f32]| (a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum::<f64>() / b.iter().map(|y| (*y as f64).powi(2)).sum::<f64>()).sqrt();
+    let mut gaps = Vec::new();
+    for (i, n) in lens.iter().enumerate() {
+        let scale = exact[i].1.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let classes = max_abs(&act[i].0, &exact[i].0);
+        let (exact_gap, act_gap) = (max_abs(&exact[i].0, &exact[i].1), max_abs(&act[i].0, &act[i].1));
+        let (exact_rms, act_rms) = (rms(&exact[i].0, &exact[i].1), rms(&act[i].0, &act[i].1));
+        eprintln!(
+            "{n} tokens: chunked act against chunked exact {classes:e} (relative rms {:e}); chunked against recurrent: exact {exact_gap:e} (rms {exact_rms:e}), act {act_gap:e} (rms {act_rms:e}); state max {scale}",
+            rms(&act[i].0, &exact[i].0)
+        );
+        assert!(act_gap <= 1.5 * exact_gap, "{n}: act {act_gap} against exact {exact_gap}");
+        assert!(act_rms <= 1.5 * exact_rms, "{n}: act rms {act_rms} against exact {exact_rms}");
+        gaps.push(act_rms);
+    }
+    assert!(gaps[2] <= 1.5 * gaps[0], "numerics act drift grows with length: {gaps:?}");
+    let mut weight_act = weight_spec();
+    weight_act.linear_attention.as_mut().unwrap().numerics = specrt::spec::Numerics::Act;
+    let pure = chunked_and_recurrent_states(&weight_act, &lens);
+    let pure_exact = chunked_and_recurrent_states(&weight_spec(), &lens);
+    let mut pure_gaps = Vec::new();
+    for (i, n) in lens.iter().enumerate() {
+        let (e, a) = (rms(&pure_exact[i].0, &pure_exact[i].1), rms(&pure[i].0, &pure[i].1));
+        eprintln!("weight-only {n} tokens: chunked against recurrent relative rms: exact {e:e}, act {a:e}");
+        assert!(a <= 2e-2, "{n}: weight-only act state gap {a}");
+        pure_gaps.push(a);
+    }
+    assert!(pure_gaps[2] <= 2.0 * pure_gaps[0], "weight-only act drift grows with length: {pure_gaps:?}");
+}
+
 fn vision_case(rt: &mut Runtime, case: &str) {
     let m = meta(&format!("tiny27b-vision-{case}.json"));
     let patch_dim = m["patch_dim"].as_u64().unwrap() as usize;

@@ -68,7 +68,7 @@ fn selection_on_sm120_is_pinned_for_the_27b_4b_and_0_6b() {
         std::fs::write(&path, &got).unwrap();
     }
     let want = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{} is missing, run with GOLDEN_UPDATE=1", path.display()));
-    assert_eq!(want, got, "the sm_120 gemm selection changed; check docs/perf/gemm-select.md and rerun with GOLDEN_UPDATE=1");
+    assert_eq!(want, got, "the sm_120 gemm selection changed; check docs/design/gemm.md and rerun with GOLDEN_UPDATE=1");
 }
 
 #[test]
@@ -88,18 +88,37 @@ fn exact_specs_never_select_an_act_quant_path() {
 }
 
 #[test]
-fn single_row_batches_stay_weight_only_on_act_quant_specs() {
+fn single_row_decode_stays_weight_only_on_act_quant_specs() {
     let t = kir::Target::sm_120();
     for (model, _, spec) in specs().into_iter().filter(|s| s.1 == "act") {
         for linear in LINEARS {
             for kind in kinds(&spec, linear) {
-                for n in 1..=8 {
-                    let c = specrt::gemm::select(&spec, &t, linear, n, kind).unwrap();
-                    assert!(c.quant.is_none(), "{model} {linear} {n} rows took {}", c.name);
+                let c = specrt::gemm::select(&spec, &t, linear, 1, kind).unwrap();
+                assert!(c.quant.is_none(), "{model} {linear} 1 row took {}", c.name);
+                assert!(specrt::gemm::eligible(&spec, &t, linear, 1, kind, true).iter().all(|c| c.quant.is_none()), "{model} {linear}");
+            }
+        }
+    }
+}
+
+#[test]
+fn swap_rows_off_keeps_the_previous_candidates_and_the_nine_row_act_threshold() {
+    let t = kir::Target::sm_120();
+    let mut spec = fixture("qwen3.8-27b-nvfp4");
+    spec.runtime.swap_rows = false;
+    for linear in LINEARS {
+        for kind in kinds(&spec, linear) {
+            for n in TOKENS {
+                let all = specrt::gemm::eligible(&spec, &t, linear, n, kind, true);
+                assert!(all.iter().all(|c| !c.path.swapped()), "{linear} {n}");
+                if n <= 8 {
+                    assert!(all.iter().all(|c| c.quant.is_none()), "{linear} {n}");
                 }
             }
         }
     }
+    let kernels = specrt::gemm::gemm_kernels(&spec, &t).unwrap();
+    assert!(kernels.kernels.iter().all(|k| k.swap_shape().is_none()));
 }
 
 #[test]
@@ -114,7 +133,7 @@ fn fixed_keeps_the_old_thresholds() {
 }
 
 fn sweep() -> BTreeMap<(String, String, String, usize), BTreeMap<String, f64>> {
-    let text = std::fs::read_to_string(root().join("../../docs/perf/gemm-select/sweep-sm120.tsv")).unwrap();
+    let text = std::fs::read_to_string(root().join("../../docs/generated/perf/gemm-select-sweep-sm120.tsv")).unwrap();
     let mut out: BTreeMap<_, BTreeMap<String, f64>> = BTreeMap::new();
     for line in text.lines().skip(1) {
         let p: Vec<&str> = line.split('\t').collect();
@@ -127,7 +146,7 @@ fn sweep() -> BTreeMap<(String, String, String, usize), BTreeMap<String, f64>> {
 }
 
 fn sweep_targets() -> PathBuf {
-    root().join("../../docs/perf/gemm-select/sweep-sm120.tsv")
+    root().join("../../docs/generated/perf/gemm-select-sweep-sm120.tsv")
 }
 
 #[test]
