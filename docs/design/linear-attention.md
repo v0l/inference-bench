@@ -60,7 +60,7 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | `qs` | 1,222 | 0.01292 | |
 | `av` | 1,216 | 0.01479 | |
 | `kv` | 1,225 | 0.01287 | |
-| `ws`, `qs` (default) | 1,221 | 0.01288 | 0.98 ms |
+| `ws`, `qs` (default) | 1,221 | 0.01288 | |
 | `ws`, `qs`, `kv` | 1,218 | 0.01286 | 1.01 ms |
 | `ws`, `qs`, `kv`, `wy` | 1,210 | 0.01259 | |
 | all seven | 1,207 | 0.01353 | 0.81 ms |
