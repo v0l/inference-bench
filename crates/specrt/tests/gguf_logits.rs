@@ -36,8 +36,10 @@ fn run(file: &str) -> Outcome {
     let stem = file.trim_end_matches(".gguf").trim_start_matches("Qwen3-0.6B-");
     let reference: Vec<f32> = std::fs::read(dir().join(format!("q3-{stem}.logits.bin")))
         .unwrap()
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
         .collect();
     let greedy: Vec<u32> = std::fs::read_to_string(dir().join(format!("q3-{stem}.greedy.txt"))).unwrap().lines().map(|l| l.parse().unwrap()).collect();
     let spec = Spec::from_gguf_file(&dir().join(file)).unwrap();
@@ -92,6 +94,59 @@ fn the_engine_chats_with_a_gguf_file_using_its_own_tokenizer_and_template() {
     assert!(reply.completion_tokens < 32, "stops at the template end of turn");
 }
 
+struct RealIq {
+    mean_kl: f64,
+    max_kl: f64,
+    top1: usize,
+    positions: usize,
+    greedy_prefix: usize,
+    greedy_total: usize,
+}
+
+fn real_iq(file: &str, reference: &str) -> Option<RealIq> {
+    let model = dir().join(file);
+    let refs = dir().join(reference);
+    if !model.exists() || !refs.exists() {
+        eprintln!("skipping {file}: needs {} and llama.cpp references in {} (scripts/iq_real_reference.sh)", model.display(), refs.display());
+        return None;
+    }
+    let spec = Spec::from_gguf_file(&model).unwrap();
+    let mut rt = Runtime::load(&spec, 256).unwrap();
+    let (mut kls, mut top1, mut positions, mut prefix, mut total) = (Vec::new(), 0, 0, 0, 0);
+    for p in 0..20 {
+        let prompt: Vec<u32> = std::fs::read_to_string(refs.join(format!("p{p}.prompt.txt"))).unwrap().split_whitespace().map(|t| t.parse().unwrap()).collect();
+        let logits: Vec<f32> = std::fs::read(refs.join(format!("p{p}.logits.bin"))).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let greedy: Vec<u32> = std::fs::read_to_string(refs.join(format!("p{p}.greedy.txt"))).unwrap().lines().map(|l| l.parse().unwrap()).collect();
+        let ours = rt.prompt_logits(&prompt).unwrap();
+        for r in 0..prompt.len() {
+            let (a, b) = (&logits[r * VOCAB..(r + 1) * VOCAB], &ours[r * VOCAB..(r + 1) * VOCAB]);
+            kls.push(kl(a, b));
+            top1 += (argmax(a) == argmax(b)) as usize;
+            positions += 1;
+        }
+        let out = rt.generate(&prompt, greedy.len(), Sampling::GREEDY).unwrap();
+        prefix += out.tokens.iter().zip(&greedy).take_while(|(a, b)| a == b).count();
+        total += greedy.len();
+    }
+    let o = RealIq { mean_kl: kls.iter().sum::<f64>() / kls.len() as f64, max_kl: kls.iter().copied().fold(0.0, f64::max), top1, positions, greedy_prefix: prefix, greedy_total: total };
+    eprintln!("{file}: mean KL {:.3e} max KL {:.3e} top1 {}/{} greedy prefix {}/{}", o.mean_kl, o.max_kl, o.top1, o.positions, o.greedy_prefix, o.greedy_total);
+    Some(o)
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU, the unsloth Qwen3-0.6B IQ GGUF files as real-*.gguf and llama.cpp references real-* in ~/.cache/specrt-gguf (scripts/iq_real_reference.sh)"]
+fn real_qwen3_iq_files_agree_with_llama_cpp_on_20_prompts() {
+    let bounds = [("IQ4_XS", 1.4e-2, 0.11, 135, 440), ("IQ4_NL", 1.4e-2, 0.2, 135, 395), ("UD-IQ3_XXS", 1.1e-2, 0.17, 144, 455), ("UD-IQ2_XXS", 0.14, 1.9, 132, 310)];
+    let mut failed = Vec::new();
+    for (q, mean_bound, max_bound, top1_min, prefix_min) in bounds {
+        let Some(o) = real_iq(&format!("real-Qwen3-0.6B-{q}.gguf"), &format!("real-{q}")) else { continue };
+        if o.mean_kl > mean_bound || o.max_kl > max_bound || o.top1 < top1_min || o.greedy_prefix < prefix_min {
+            failed.push(format!("{q}: mean KL {} max KL {} top1 {} prefix {}", o.mean_kl, o.max_kl, o.top1, o.greedy_prefix));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 const ENGINE_KL_MEAN: f64 = 5e-2;
 const ENGINE_KL_MAX: f64 = 0.5;
 const ENGINE_TOP1: usize = 16;
@@ -118,6 +173,46 @@ fn qwen3_bf16_gguf_logits_match_llama_cpp_closely() {
     let o = run("Qwen3-0.6B-BF16.gguf");
     assert!(o.mean_kl <= 1e-3 && o.max_kl <= 5e-3, "mean KL {} max KL {}", o.mean_kl, o.max_kl);
     assert_eq!(o.top1, PROMPT.len());
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and Qwen3-0.6B-IQ*.gguf in ~/.cache/specrt-gguf"]
+fn qwen3_iq_native_kernels_match_the_same_weights_dequantised_to_bf16() {
+    // Bounds are 1.5x the mean and max KL measured on the engine against the same weights dequantised to bf16.
+    let bounds = [("IQ4_NL", 7e-5, 3.1e-4), ("IQ4_XS", 7e-5, 1.7e-4), ("IQ3_S", 9e-5, 2.6e-4), ("IQ3_XXS", 7e-5, 3e-4), ("IQ2_S", 2.3e-4, 5.9e-4), ("IQ2_XS", 3.9e-4, 1.1e-3), ("IQ2_XXS", 7.5e-3, 3.5e-2), ("IQ1_S", 2.2e-1, 2.1), ("IQ1_M", 9.4e-2, 7.4e-1)];
+    let mut failed = Vec::new();
+    for (q, mean_bound, max_bound) in bounds {
+        let (mean, max, _) = native_against_bf16(&format!("Qwen3-0.6B-{q}.gguf"));
+        if mean > mean_bound || max > max_bound {
+            failed.push(format!("{q}: mean {mean} max {max}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU, Qwen3-0.6B-IQ*.gguf (llama-quantize with an imatrix) and llama.cpp reference logits q3-IQ*.logits.bin in ~/.cache/specrt-gguf"]
+fn qwen3_iq_gguf_logits_stay_within_the_kl_bound_of_llama_cpp() {
+    // Bounds are 1.5x the mean and max KL measured against llama.cpp (Qwen3-0.6B, llama-quantize --pure with an imatrix, token embedding and output at q8_0), see docs/design/gguf.md.
+    let bounds = [
+        ("IQ4_NL", 1.5e-2, 2.2e-1),
+        ("IQ4_XS", 3.1e-2, 3.2e-1),
+        ("IQ3_S", 9.5e-3, 2.7e-2),
+        ("IQ3_XXS", 1.8e-2, 1.04e-1),
+        ("IQ2_S", 2.6e-2, 7e-2),
+        ("IQ2_XS", 6.9e-2, 2.7e-1),
+        ("IQ2_XXS", 0.6, 3.7),
+        ("IQ1_S", 3.6, 9.3),
+        ("IQ1_M", 3.2, 10.5),
+    ];
+    let mut failed = Vec::new();
+    for (q, mean_bound, max_bound) in bounds {
+        let o = run(&format!("Qwen3-0.6B-{q}.gguf"));
+        if o.mean_kl > mean_bound || o.max_kl > max_bound {
+            failed.push(format!("{q}: mean KL {} max KL {} top1 {}", o.mean_kl, o.max_kl, o.top1));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]

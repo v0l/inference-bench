@@ -1,18 +1,29 @@
+#![allow(deprecated, clippy::too_many_arguments)]
+
+mod working;
 mod chat;
 mod breakdown;
 mod table;
 mod block;
 mod detail;
+mod duplex;
 mod engine;
+mod fmt;
+mod hardware;
+mod imagegen;
+mod videogen;
 mod strip;
 mod job;
 mod load;
+mod loadedlist;
+mod tiers;
 mod running;
 mod modelbar;
 mod models;
 mod logs;
 mod server;
 mod serving;
+mod sessions;
 mod settings;
 mod shell;
 mod specs;
@@ -33,6 +44,7 @@ pub enum Tab {
     Chat,
     Models,
     Server,
+    Hardware,
     Settings,
 }
 
@@ -61,29 +73,37 @@ pub struct App {
     pub chat: chat::ChatState,
     pub models: models::ModelsState,
     pub server: server::ServerState,
+    pub hardware: hardware::HardwareState,
     pub logs: inference_bench_core::logging::LogBuffer,
     pub logs_ui: logs::LogsState,
     pub settings_ui: settings::SettingsState,
     pub specs: specs::SpecsUpdater,
     pub load: Option<load::LoadDialog>,
+    pub image_load: Option<imagegen::ImageLoad>,
+    pub duplex_load: Option<duplex::DuplexLoad>,
+    pub generate: imagegen::GenerateState,
+    pub generate_video: videogen::VideoState,
     pub picker_query: String,
+    pub chat_model: Option<String>,
 }
 
 impl App {
     pub fn new(dir: PathBuf, wake: Wake, ctx: &egui::Context) -> Self {
         let mut app = Self::bare(dir, wake, ctx);
         app.specs.auto = true;
+        app.hardware.auto = true;
         app.rescan();
         app
     }
 
     pub fn bare(dir: PathBuf, wake: Wake, ctx: &egui::Context) -> Self {
         let settings = Settings::load(&dir);
+        let hardware_slot = inference_bench_core::cluster::ClusterSlot::default();
         Self {
             tab: Tab::Chat,
             library: Vec::new(),
             scan: Pending::default(),
-            engine: Engine::spawn(wake.clone()),
+            engine: engine_for(&hardware_slot, wake.clone(), &dir),
             loading: None,
             load_progress: None,
             gpu: Vec::new(),
@@ -91,8 +111,9 @@ impl App {
             gpu_at: None,
             notice: None,
             chat: chat::ChatState::new(ctx),
-            models: models::ModelsState::default(),
+            models: models::ModelsState::with_info_dir(dir.join("repo-info")),
             server: server::ServerState::default(),
+            hardware: hardware::HardwareState::with_slot(hardware_slot.clone()),
             logs: inference_bench_core::logging::LogBuffer::new(5000),
             logs_ui: logs::LogsState::default(),
             settings_ui: settings::SettingsState::default(),
@@ -102,7 +123,12 @@ impl App {
                 s
             },
             load: None,
+            image_load: None,
+            duplex_load: None,
+            generate: imagegen::GenerateState::default(),
+            generate_video: videogen::VideoState::default(),
             picker_query: String::new(),
+            chat_model: None,
             settings,
             wake,
             dir,
@@ -114,16 +140,69 @@ impl App {
         self.scan.start(job::spawn(&self.wake, move || inference_bench_core::library::scan(&sources)));
     }
 
+    pub fn landing(&self, l: &inference_bench_core::engine::Loaded) -> Option<inference_bench_core::inventory::Landing> {
+        let mut planned = l.engine.solved.as_deref().map(inference_bench_core::inventory::planned_names).unwrap_or_default();
+        if let Some(d) = l.engine.overrides.get(specrt::media::DEVICE_KEY).and_then(|v| v.as_u64()) {
+            planned.extend(self.inventory().local().filter(|c| c.ordinal == Some(d as usize)).map(|c| c.name.clone()));
+        }
+        self.inventory().where_landed(&l.landed, &planned)
+    }
+
     pub fn loaded(&self) -> Option<inference_bench_core::engine::Loaded> {
-        self.engine.loaded()
+        let all = self.engine.loaded_all();
+        let chosen = self.chat_model.as_ref().and_then(|m| all.iter().find(|l| &l.display == m).cloned());
+        chosen.or_else(|| all.into_iter().next())
+    }
+
+    pub fn loaded_all(&self) -> Vec<inference_bench_core::engine::Loaded> {
+        self.engine.loaded_all()
+    }
+
+    pub fn max_loaded(&self) -> usize {
+        self.settings.server.max_loaded_models.max(1)
+    }
+
+    pub fn alongside_blocked(&self) -> Option<String> {
+        let n = self.engine.loaded_all().len();
+        (n >= self.max_loaded()).then(|| format!("{n} of {} allowed models are loaded: unload one, or raise the limit on the Server tab", self.max_loaded()))
+    }
+
+    pub fn inventory(&self) -> inference_bench_core::inventory::Inventory {
+        let peers: Vec<specrt::cluster::Peer> = self.hardware.peers.values().cloned().collect();
+        inference_bench_core::inventory::inventory(self.hardware.machine.as_ref(), &self.gpu, &peers, &self.settings.cluster)
+    }
+
+    pub fn free_gpu_list(&self) -> Vec<u64> {
+        self.inventory().free_local()
     }
 
     pub fn free_gpu_bytes(&self) -> Option<u64> {
-        self.gpu.first().map(|g| g.total_bytes.saturating_sub(g.used_bytes))
+        let list = self.free_gpu_list();
+        (!list.is_empty()).then(|| list.iter().sum())
     }
 
     pub fn open_load_dialog(&mut self, model: &LocalModel) {
-        self.load = Some(load::LoadDialog::open(self, model));
+        self.duplex_load = None;
+        if let Some(info) = imagegen::is_image(model) {
+            self.load = None;
+            self.image_load = Some(imagegen::ImageLoad::open(self, model, info));
+        } else if duplex::is_duplex(model) {
+            self.load = None;
+            self.image_load = None;
+            self.duplex_load = Some(duplex::DuplexLoad::open(self, model));
+        } else {
+            self.image_load = None;
+            self.load = Some(load::LoadDialog::open(self, model));
+        }
+        self.models.preselect.retain(|p| p.model != model.name);
+    }
+
+    pub fn generating(&self) -> bool {
+        self.loaded().is_some_and(|l| matches!(l.kind, specrt::media::ModelKind::Image | specrt::media::ModelKind::Video))
+    }
+
+    pub fn speaking(&self) -> bool {
+        self.loaded().is_some_and(|l| l.kind == specrt::media::ModelKind::Duplex)
     }
 
     pub fn load_model(&mut self, model: &LocalModel) {
@@ -142,7 +221,15 @@ impl App {
     }
 
     pub fn load_model_named(&mut self, model: &LocalModel, ctx: usize, seqs: usize, kv_cache_bytes: Option<u64>, served_names: Vec<String>, engine: specrt::options::EngineChoice) {
+        self.load_model_placed(model, ctx, seqs, kv_cache_bytes, served_names, engine, false);
+    }
+
+    pub fn load_model_placed(&mut self, model: &LocalModel, ctx: usize, seqs: usize, kv_cache_bytes: Option<u64>, served_names: Vec<String>, engine: specrt::options::EngineChoice, alongside: bool) {
+        self.hardware.release();
+        self.chat_model = Some(model.name.clone());
+        self.engine.set_max_loaded(self.max_loaded());
         self.engine.send(Command::Load {
+            alongside,
             model_id: model.model_id(inference_bench_core::target::NATIVE),
             display: model.name.clone(),
             max_ctx: Some(ctx),
@@ -154,7 +241,13 @@ impl App {
     }
 
     pub fn unload(&mut self) {
-        self.engine.send(Command::Unload);
+        self.hardware.release();
+        self.engine.send(Command::Unload { model: None });
+    }
+
+    pub fn unload_model(&mut self, display: &str) {
+        self.hardware.release();
+        self.engine.send(Command::Unload { model: Some(display.to_string()) });
     }
 
     fn pump(&mut self) {
@@ -182,7 +275,12 @@ impl App {
                     self.loading = None;
                     self.load_progress = None;
                     self.chat.load_error = None;
-                    self.notice = Some((true, format!("{} loaded in {:.1} s", l.display, l.load_secs)));
+                    let landing = self.landing(&l);
+                    self.notice = Some(match landing {
+                        Some(w) if !w.matches_plan => (false, format!("{} loaded in {:.1} s but is {}, not where the load dialog planned it", l.display, l.load_secs, w.text)),
+                        Some(w) => (true, format!("{} loaded in {:.1} s, {}", l.display, l.load_secs, w.text)),
+                        None => (true, format!("{} loaded in {:.1} s", l.display, l.load_secs)),
+                    });
                 }
                 EngineEvent::LoadFailed(e) => {
                     self.loading = None;
@@ -202,7 +300,7 @@ impl App {
             self.gpu_poll.start(job::spawn(&self.wake, inference_bench_core::gpu::sample));
         }
         self.chat.agent.poll();
-        self.models.pump(&mut self.notice);
+        self.models.pump(&self.wake, &self.settings.hf_token, &mut self.notice);
         if self.specs.pump(&self.wake, &self.dir, &self.settings, &mut self.notice) {
             self.rescan();
         }
@@ -223,6 +321,7 @@ impl eframe::App for App {
             self.rescan();
         }
         let animating = self.chat.streaming()
+            || self.generate.busy()
             || self.loading.is_some()
             || self.models.downloading()
             || self.specs.busy()
@@ -232,6 +331,16 @@ impl eframe::App for App {
         agent_ui::serve(self, &root.ctx().clone());
         shell::draw(self, root);
     }
+}
+
+fn engine_for(slot: &inference_bench_core::cluster::ClusterSlot, wake: Wake, dir: &std::path::Path) -> Engine {
+    let sessions = inference_bench_server::ServerConfig::load(&server::config_path(dir)).ok().map(|c| c.sessions).filter(|s| s.enabled);
+    let inner = inference_bench_core::cluster::serving_factory(slot.clone());
+    let serving: inference_bench_core::engine::ServingFactory = Arc::new(move |mut opts| {
+        opts.sessions = sessions.clone();
+        inner(opts)
+    });
+    Engine::with_factories(wake, inference_bench_core::native::specrt_factory(), serving)
 }
 
 fn wake_for(ctx: &egui::Context) -> Wake {
@@ -246,9 +355,11 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args.first().map(PathBuf::from).unwrap_or_else(store::data_dir);
     let buffer = inference_bench_core::logging::LogBuffer::new(5000);
-    let mut log = inference_bench_core::logging::LogConfig::default();
-    log.buffer = Some(buffer.clone());
-    log.file = Some(inference_bench_core::logging::FileLog::in_dir(inference_bench_core::logging::default_log_dir()));
+    let log = inference_bench_core::logging::LogConfig {
+        buffer: Some(buffer.clone()),
+        file: Some(inference_bench_core::logging::FileLog::in_dir(inference_bench_core::logging::default_log_dir())),
+        ..Default::default()
+    };
     let _log_guard = inference_bench_core::logging::init(&log).ok();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -274,3 +385,9 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_images;
+#[cfg(test)]
+mod tests_video;
+#[cfg(test)]
+mod tests_duplex;

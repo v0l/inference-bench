@@ -4,11 +4,9 @@ use eframe::egui;
 use egui_bench::prelude::*;
 use inference_bench_core::hf::{Hub, ModelTree, model_tree_now};
 use inference_bench_core::library::{Format, LocalModel, Lineage, Relation, human_size};
-use serde_json::Value;
 use specrt::anatomy::{LayerKind, ModelAnatomy};
 use specrt::spec::Spec;
 use specrt::structure::Structure;
-use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -50,52 +48,23 @@ impl View {
     }
 
     pub fn load(m: &LocalModel) -> Result<View, String> {
-        match m.format {
-            Format::Gguf => {
-                let g = specrt::gguf::Gguf::open(&m.path).map_err(|e| format!("{e:#}"))?;
-                let mut spec = g.spec().map_err(|e| format!("{e:#}"))?;
-                spec.name = m.name.clone();
-                Ok(View::new(&m.name, spec, Source::GgufMetadata, 0, m.context_length.map(|c| c as usize)))
-            }
-            Format::Spec => {
-                let mut spec = Spec::load(&m.path).map_err(|e| format!("{e:#}"))?;
-                let cfg = m.files.first().and_then(|f| f.parent()).map(|d| d.join("config.json"));
-                if let Some(text) = cfg.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
-                    let _ = spec.complete_from_checkpoint_config(&text);
-                }
-                let (mtp, ctx) = cfg.as_deref().map(config_extras).unwrap_or((0, None));
-                let view = View::new(&m.name, spec, Source::SpecToml, mtp, ctx.or(m.context_length.map(|c| c as usize)));
-                Ok(with_header(view, m))
-            }
-            Format::Safetensors => {
-                let path = m.path.join("config.json");
-                let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut spec = Spec::describe_hf_config(&text).map_err(|e| format!("{e:#}"))?;
-                spec.name = m.name.clone();
-                spec.vision = specrt::vision::Vision::from_hf_config(&text).ok().flatten();
-                let (mtp, ctx) = config_extras(&path);
-                let mut view = View::new(&m.name, spec, Source::HfConfig, mtp, ctx.or(m.context_length.map(|c| c as usize)));
-                view.unread = specrt::spec::unread_hf_keys(&text);
-                Ok(with_header(view, m))
-            }
-        }
+        Self::from_described(m, inference_bench_core::fit::describe(m)?)
     }
-}
 
-fn with_header(view: View, m: &LocalModel) -> View {
-    match Structure::read(&m.files) {
-        Ok(structure) => view.with_structure(structure),
-        Err(_) => view,
+    pub fn served(m: &LocalModel) -> Result<View, String> {
+        let mut d = inference_bench_core::fit::describe(m)?;
+        inference_bench_core::fit::as_served(m, &mut d);
+        Self::from_described(m, d)
     }
-}
 
-fn config_extras(path: &Path) -> (usize, Option<usize>) {
-    let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-        return (0, None);
-    };
-    let text = v.get("text_config").filter(|t| t.is_object()).unwrap_or(&v);
-    let mtp = text["mtp_num_hidden_layers"].as_u64().unwrap_or(0) as usize;
-    (mtp, text["max_position_embeddings"].as_u64().map(|c| c as usize))
+    fn from_described(m: &LocalModel, d: inference_bench_core::fit::Described) -> Result<View, String> {
+        let source = match m.format {
+            Format::Gguf => Source::GgufMetadata,
+            Format::Spec => Source::SpecToml,
+            Format::Safetensors => Source::HfConfig,
+        };
+        Ok(View { name: m.name.clone(), spec: d.spec, anatomy: d.anatomy, source, structure: d.structure, unread: d.unread })
+    }
 }
 
 pub struct Detail {
@@ -220,7 +189,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     let back = header(app, &mut detail, ui);
     if !back {
         pump_tree(app, &mut detail);
-        let free = app.gpu.first().map(|g| g.total_bytes.saturating_sub(g.used_bytes));
+        let free = app.free_gpu_bytes();
         let mut act = TreeAction::default();
         let running = app.engine.loaded().filter(|l| l.display == detail.model);
         body(&mut detail, &app.library, ui, free, &mut act, running.as_ref());
@@ -311,7 +280,7 @@ fn tree_section(detail: &Detail, library: &[LocalModel], ui: &mut egui::Ui, act:
     }
     section(ui, "model tree", "where this model comes from, and what else you downloaded from its base", |ui| {
         match &detail.tree {
-            None => note(ui, "looking up the base model", LEGEND),
+            None => crate::working::working(ui, "looking up the base model"),
             Some(Err(e)) => status(ui, false, e),
             Some(Ok(t)) => {
                 for (n, row) in lineage_rows(&t.chain, &t.relations, library).iter().enumerate() {
@@ -362,7 +331,7 @@ fn body(detail: &mut Detail, library: &[LocalModel], ui: &mut egui::Ui, free: Op
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         if let Some(l) = running {
-            crate::running::draw(ui, l);
+            crate::running::draw(ui, l, false);
         }
         tree_section(detail, library, ui, act);
         content(detail, ui, free);
@@ -478,24 +447,15 @@ fn tower_note(c: &specrt::vision::VisionConfig) -> String {
         c.spatial_merge_size,
         c.spatial_merge_size,
         c.out_hidden_size,
-        human_count(specrt::vision_encoder::tower_params(c))
+        crate::fmt::count(specrt::vision_encoder::tower_params(c))
     )
-}
-
-fn human_count(n: u64) -> String {
-    match n {
-        1_000_000_000.. => format!("{:.2} B", n as f64 / 1e9),
-        1_000_000.. => format!("{:.1} M", n as f64 / 1e6),
-        1_000.. => format!("{:.1} K", n as f64 / 1e3),
-        _ => n.to_string(),
-    }
 }
 
 fn tower(ui: &mut egui::Ui, c: &specrt::vision::VisionConfig) {
     let parts = specrt::vision_encoder::tower_parts(c);
     for p in &parts {
         let times = if p.count > 1 { format!("{} x ", p.count) } else { String::new() };
-        Line::new().legend(&p.name).gap(10.0).value(format!("{times}{}", human_count(p.params))).show(ui);
+        Line::new().legend(&p.name).gap(10.0).value(format!("{times}{}", crate::fmt::count(p.params))).show(ui);
     }
     let ops = specrt::vision_encoder::plan(c);
     let labels: Vec<String> = ops.iter().take(9).map(|o| o.label()).collect();
@@ -530,7 +490,8 @@ fn layers_note(a: &ModelAnatomy, window: Option<usize>) -> String {
 mod tests {
     use super::*;
     use inference_bench_core::library::{hub_dir, scan_hub};
-    use std::path::PathBuf;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures")
@@ -550,6 +511,7 @@ mod tests {
             files: vec![],
             support: vec![],
             origin: None,
+            spec_source: None,
             vision: false,
             lineage: None,
         }
@@ -574,10 +536,7 @@ mod tests {
     }
 
     fn hub_models() -> Vec<LocalModel> {
-        let mut hubs = vec![hub_dir()];
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            hubs.push(home.join("spark/huggingface/hub"));
-        }
+        let hubs = vec![hub_dir()];
         hubs.iter().flat_map(|h| scan_hub(h)).filter(|m| m.format == Format::Safetensors).collect()
     }
 
@@ -632,6 +591,39 @@ mod tests {
         let entries = crate::table::entries(&view);
         assert!(entries.iter().any(|e| e.field == "intermediate" && e.value == "unknown"));
     }
+
+    #[test]
+    fn the_glm5_3_flash_config_opens_with_what_the_config_states_and_unknown_where_it_is_silent() {
+        let models = fixture_models();
+        let m = models.iter().find(|m| m.name == "glm5.3-flash").unwrap();
+        let view = Detail::open(m).view.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(view.spec.rope.theta, None);
+        assert_eq!(view.anatomy.count(LayerKind::DeltaNet), 34, "every linear_attention layer");
+        assert_eq!(view.anatomy.count(LayerKind::Attention), 11, "every deepseek_sparse_attention layer");
+        let entries = crate::table::entries(&view);
+        let at = |f: &str| entries.iter().find(|e| e.field == f).map(|e| e.value.clone());
+        assert_eq!(at("theta").as_deref(), Some("unknown"));
+        assert_eq!(at("head_dim").as_deref(), Some("64"));
+        assert_eq!(at("conv_kernel").as_deref(), Some("4"), "read from linear_attn_config");
+        assert_eq!(at("experts").as_deref(), Some("288"), "read from n_routed_experts");
+        assert_eq!(at("mtp").as_deref().map(|v| v.starts_with("1 layer")), Some(true), "num_nextn_predict_layers");
+        let view = with_config_field(m, "max_position_embeddings", serde_json::json!(8192));
+        assert_eq!(view.anatomy.max_context, 8192);
+    }
+
+    fn with_config_field(m: &LocalModel, key: &str, value: Value) -> View {
+        let json = std::fs::read_to_string(m.path.join("config.json")).unwrap();
+        let mut v: Value = serde_json::from_str(&json).unwrap();
+        if v.get("text_config").is_some_and(|t| t.is_object()) {
+            v["text_config"][key] = value;
+        } else {
+            v.as_object_mut().unwrap().insert(key.to_string(), value);
+        }
+        let dir = std::env::temp_dir().join(format!("ib-detail-glmfield-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), v.to_string()).unwrap();
+        Detail::open(&local("glm5.3-flash", &dir)).view.unwrap_or_else(|e| panic!("{e}"))
+    }
 }
 
 fn block_section(ui: &mut egui::Ui, view: &View, _kind: LayerKind, layer: Option<usize>, layer_for_block: usize, diagram: &mut Diagram) {
@@ -668,6 +660,7 @@ fn block_section(ui: &mut egui::Ui, view: &View, _kind: LayerKind, layer: Option
 #[cfg(test)]
 mod note_tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn the_layer_note_counts_sliding_layers_with_the_window() {

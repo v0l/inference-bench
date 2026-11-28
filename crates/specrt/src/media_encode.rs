@@ -12,8 +12,13 @@ pub trait EncodeImages: Send + Sync {
 
 impl EncodeImages for crate::vision_encoder::VisionEncoder {
     fn encode_images(&self, items: &[&Patches]) -> Result<Vec<Vec<f32>>> {
-        self.encode_batch(items)
+        self.encode_packed(items)
     }
+}
+
+fn unpack(packed: &[f32], levels: usize) -> impl Iterator<Item = &[f32]> {
+    let part = packed.len() / (1 + levels);
+    (0..=levels).map(move |k| &packed[k * part..(k + 1) * part])
 }
 
 pub struct EmbedCache {
@@ -77,8 +82,10 @@ pub struct MediaEncoder {
     encoder: Box<dyn EncodeImages>,
     tokens: VisionTokens,
     merge: usize,
+    tile_tokens: usize,
     max_batch: usize,
     max_patches: usize,
+    levels: usize,
     cache: Mutex<EmbedCache>,
     stats: Mutex<EncodeStats>,
     gpu: Mutex<()>,
@@ -91,16 +98,27 @@ pub struct MediaRequest<'a> {
 
 impl MediaEncoder {
     pub fn new(encoder: Box<dyn EncodeImages>, tokens: VisionTokens, merge: usize, opts: crate::spec::VisionOptions) -> Self {
+        Self::with_tiles(encoder, tokens, merge, 0, opts)
+    }
+
+    pub fn with_tiles(encoder: Box<dyn EncodeImages>, tokens: VisionTokens, merge: usize, tile_tokens: usize, opts: crate::spec::VisionOptions) -> Self {
         MediaEncoder {
             encoder,
             tokens,
             merge,
+            tile_tokens,
             max_batch: opts.max_batch.max(1),
             max_patches: BATCH_PATCHES,
+            levels: 0,
             cache: Mutex::new(EmbedCache::new(opts.cache_mb)),
             stats: Mutex::new(EncodeStats::default()),
             gpu: Mutex::new(()),
         }
+    }
+
+    pub fn with_deepstack_levels(mut self, levels: usize) -> Self {
+        self.levels = levels;
+        self
     }
 
     pub fn stats(&self) -> EncodeStats {
@@ -121,7 +139,11 @@ impl MediaEncoder {
             .map(|r| {
                 let processed: Vec<crate::vision::Processed> = r.media.iter().map(|m| m.processed.clone()).collect();
                 let hashes: Vec<[u8; 32]> = r.media.iter().map(|m| m.hash).collect();
-                crate::vision::plan_media(r.prompt, &self.tokens, self.merge, &processed, &hashes)
+                if self.tile_tokens > 0 {
+                    crate::vision::plan_tiles(r.prompt, &self.tokens, self.tile_tokens, &processed, &hashes)
+                } else {
+                    crate::vision::plan_media(r.prompt, &self.tokens, self.merge, &processed, &hashes)
+                }
             })
             .collect();
         let mut found: HashMap<[u8; 32], Arc<Vec<f32>>> = HashMap::new();
@@ -183,13 +205,20 @@ impl MediaEncoder {
             .map(|(layout, r)| {
                 let mut plan = layout?;
                 let mut embeds = Vec::new();
+                let mut deepstack: Vec<Vec<f32>> = vec![Vec::new(); self.levels];
                 for m in r.media {
                     if let Some(e) = failed.get(&m.hash) {
                         anyhow::bail!("{e}");
                     }
-                    embeds.extend_from_slice(found.get(&m.hash).context("media item was not encoded")?);
+                    let packed = found.get(&m.hash).context("media item was not encoded")?;
+                    let mut parts = unpack(packed, self.levels);
+                    embeds.extend_from_slice(parts.next().expect("a packed item has its main rows"));
+                    for (level, part) in deepstack.iter_mut().zip(parts) {
+                        level.extend_from_slice(part);
+                    }
                 }
                 plan.embeds = Arc::new(embeds);
+                plan.deepstack = deepstack.into_iter().map(Arc::new).collect();
                 Ok(plan)
             })
             .collect()
@@ -234,7 +263,7 @@ mod tests {
     }
 
     fn image(seed: f32, hash: u8) -> MediaInput {
-        MediaInput { processed: Processed::Image(Patches { grid: [1, 4, 4], data: vec![seed; 16] }), hash: [hash; 32] }
+        MediaInput { processed: Processed::Image(Patches { grid: [1, 4, 4], data: vec![seed; 16], layout: [0, 0] }), hash: [hash; 32] }
     }
 
     fn encoder(count: Arc<AtomicUsize>, cache_mb: usize) -> MediaEncoder {

@@ -128,13 +128,19 @@ pub struct ServerConfig {
     pub queue_depth: usize,
     pub retry_after_secs: u64,
     pub idle_unload_secs: Option<u64>,
+    pub lazy_load: bool,
+    pub any_model_name: bool,
+    pub min_free_vram_mib: Option<u64>,
+    pub before_load: Option<String>,
     pub max_loaded_models: usize,
     pub prefix_cache_share_across_keys: bool,
+    pub sessions: inference_bench_core::specrt_serve::SessionOptions,
     pub vram_budget_bytes: Option<u64>,
     pub default_max_tokens: Option<usize>,
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
     pub min_p: Option<f32>,
+    pub temperature: Option<f32>,
     pub shutdown_grace_secs: u64,
     pub access_log: Option<PathBuf>,
     pub log_prompts: bool,
@@ -142,9 +148,20 @@ pub struct ServerConfig {
     pub max_num_seqs: Option<usize>,
     pub max_model_len: Option<usize>,
     pub kv_cache_gb: Option<f64>,
+    pub grammar_cache: Option<usize>,
     pub max_batched_tokens: Option<usize>,
     pub itl_target_ms: Option<u64>,
+    pub step_cost: Option<f64>,
     pub whole_prompt_tokens: Option<usize>,
+    pub min_prefill_tokens: Option<usize>,
+    pub swap_space_gb: Option<f64>,
+    pub admit_lookahead: Option<usize>,
+    pub prefill_burst_tokens: Option<usize>,
+    pub max_long_in_flight: Option<usize>,
+    pub max_overtakes: Option<usize>,
+    pub stall_budget_ms: Option<u64>,
+    pub min_stall_chunk_tokens: Option<usize>,
+    pub tp: Option<usize>,
     pub watchdog_secs: u64,
     pub engine_process: bool,
     pub debug_engine_stall_after_tokens: Option<usize>,
@@ -160,6 +177,65 @@ pub struct ServerConfig {
     pub reasoning_wrapup: String,
     pub anthropic_thinking_on_request: bool,
     pub media: inference_bench_core::media::MediaLimits,
+    pub images: ImagesSection,
+    #[serde(default)]
+    pub duplex: DuplexSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DuplexSection {
+    pub sessions_per_gpu: usize,
+    pub queue_depth: usize,
+    pub keep_idle_secs: u64,
+    pub max_ctx: usize,
+    pub max_input_frames: usize,
+    pub snapshot_dir: Option<PathBuf>,
+    pub max_voices: usize,
+    pub max_voice_seconds: f64,
+    pub allow_replay: bool,
+}
+
+impl Default for DuplexSection {
+    fn default() -> Self {
+        Self { sessions_per_gpu: 4, queue_depth: 0, keep_idle_secs: 0, max_ctx: 8192, max_input_frames: 8, snapshot_dir: None, max_voices: 64, max_voice_seconds: 60.0, allow_replay: false }
+    }
+}
+
+impl DuplexSection {
+    pub fn service_options(&self) -> inference_bench_core::specrt_duplex::service::ServiceOptions {
+        let dir = self.snapshot_dir.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("inference-bench-duplex-{}", std::process::id())));
+        inference_bench_core::specrt_duplex::service::ServiceOptions {
+            slots: self.sessions_per_gpu.max(1),
+            max_ctx: self.max_ctx,
+            max_queue: self.max_input_frames.max(1),
+            store_dir: (self.keep_idle_secs > 0).then_some(dir),
+            keep_idle_secs: self.keep_idle_secs,
+            graphs: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImagesSection {
+    pub jobs_per_gpu: usize,
+    pub queue_depth: usize,
+    pub file_dir: Option<PathBuf>,
+    pub file_ttl_secs: u64,
+    pub partial_images: usize,
+}
+
+impl Default for ImagesSection {
+    fn default() -> Self {
+        Self { jobs_per_gpu: 1, queue_depth: 4, file_dir: None, file_ttl_secs: 3600, partial_images: 0 }
+    }
+}
+
+impl ImagesSection {
+    pub fn dir(&self) -> PathBuf {
+        self.file_dir.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("inference-bench-images-{}", std::process::id())))
+    }
 }
 
 impl Default for ServerConfig {
@@ -180,13 +256,19 @@ impl Default for ServerConfig {
             queue_depth: 16,
             retry_after_secs: 1,
             idle_unload_secs: None,
+            lazy_load: false,
+            any_model_name: false,
+            min_free_vram_mib: None,
+            before_load: None,
             max_loaded_models: 1,
             prefix_cache_share_across_keys: false,
+            sessions: Default::default(),
             vram_budget_bytes: None,
             default_max_tokens: None,
             top_k: None,
             top_p: None,
             min_p: None,
+            temperature: None,
             shutdown_grace_secs: 30,
             access_log: None,
             log_prompts: false,
@@ -194,9 +276,20 @@ impl Default for ServerConfig {
             max_num_seqs: None,
             max_model_len: None,
             kv_cache_gb: None,
+            grammar_cache: None,
             max_batched_tokens: None,
             itl_target_ms: None,
+            step_cost: None,
             whole_prompt_tokens: None,
+            min_prefill_tokens: None,
+            swap_space_gb: None,
+            admit_lookahead: None,
+            prefill_burst_tokens: None,
+            max_long_in_flight: None,
+            max_overtakes: None,
+            stall_budget_ms: None,
+            min_stall_chunk_tokens: None,
+            tp: None,
             watchdog_secs: 60,
             engine_process: false,
             debug_engine_stall_after_tokens: None,
@@ -211,6 +304,8 @@ impl Default for ServerConfig {
             reasoning_wrapup: "\n\nI have thought about this long enough and will answer now.\n".into(),
             anthropic_thinking_on_request: true,
             media: Default::default(),
+            images: Default::default(),
+            duplex: Default::default(),
         }
     }
 }
@@ -218,9 +313,20 @@ impl Default for ServerConfig {
 impl ServerConfig {
     pub fn with_thinking(mut self, thinking: inference_bench_core::specrt_chat::Thinking) -> Self {
         if self.reasoning_parser.is_none() && thinking == inference_bench_core::specrt_chat::Thinking::OpensInPrompt {
-            self.reasoning_parser = Some("qwen3".into());
+            self.reasoning_parser = Some("think_tags".into());
         }
         self
+    }
+
+    pub fn with_tools(mut self, tools: inference_bench_core::specrt_chat::ToolFormat) -> Self {
+        if self.tool_parser.is_none() {
+            self.tool_parser = tools.parser().map(String::from);
+        }
+        self
+    }
+
+    pub fn tool_parser_for(&self, tools: inference_bench_core::specrt_chat::ToolFormat) -> Option<String> {
+        self.tool_parser.clone().or_else(|| tools.parser().map(String::from))
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -236,7 +342,17 @@ impl ServerConfig {
         Ok(config)
     }
 
+    pub fn canonical_parser_ids(&mut self) {
+        let table: toml::Table = toml::from_str(include_str!("../parser_ids.toml")).expect("parser_ids.toml is valid");
+        for (field, value) in [("tool_parser", &mut self.tool_parser), ("reasoning_parser", &mut self.reasoning_parser)] {
+            let Some(new) = value.as_deref().and_then(|old| table.get(field)?.get(old)?.as_str()) else { continue };
+            tracing::warn!(field, old = ?value, new, "this parser id is renamed, update the config");
+            *value = Some(new.to_string());
+        }
+    }
+
     fn migrate(&mut self) {
+        self.canonical_parser_ids();
         match self.default_backend.take().as_ref().map(legacy_native_ctx) {
             Some(Ok(max_ctx)) => self.max_ctx = self.max_ctx.or(max_ctx),
             Some(Err(kind)) => tracing::warn!(%kind, "default_backend is no longer used: the server runs models on the native engine"),
@@ -285,8 +401,10 @@ impl ServerConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        anyhow::ensure!(self.media.max_image_bytes > 0 && self.media.max_video_bytes > 0, "media byte limits must be positive");
+        anyhow::ensure!(self.media.max_image_bytes > 0 && self.media.max_video_bytes > 0 && self.media.max_audio_bytes > 0, "media byte limits must be positive");
         anyhow::ensure!(self.max_concurrent >= 1, "max_concurrent must be at least 1");
+        anyhow::ensure!(self.duplex.sessions_per_gpu >= 1, "duplex.sessions_per_gpu must be at least 1");
+        anyhow::ensure!(self.duplex.max_ctx >= 64, "duplex.max_ctx must be at least 64");
         for (i, m) in self.models.iter().enumerate() {
             for name in &m.served_names {
                 let taken = self.models.iter().enumerate().any(|(j, o)| o.id == *name || (j != i && o.served_names.contains(name)));
@@ -299,16 +417,17 @@ impl ServerConfig {
         anyhow::ensure!(self.kv_cache_gb.is_none_or(|g| g > 0.0), "kv_cache_gb must be positive");
         anyhow::ensure!(self.max_loaded_models >= 1, "max_loaded_models must be at least 1");
         if let Some(p) = &self.tool_parser {
-            anyhow::ensure!(matches!(p.as_str(), "qwen3_coder" | "qwen3_xml" | "hermes"), "tool_parser {p} is not supported: use qwen3_coder or hermes");
+            anyhow::ensure!(matches!(p.as_str(), "xml_function" | "qwen3_xml" | "hermes" | "tool_call_list" | "bare_json" | "functools_list" | "harmony"), "tool_parser {p} is not supported: use xml_function, hermes, tool_call_list, bare_json, functools_list or harmony");
         }
         if let Some(p) = &self.reasoning_parser {
-            anyhow::ensure!(p == "qwen3", "reasoning_parser {p} is not supported: use qwen3");
+            anyhow::ensure!(p == "think_tags", "reasoning_parser {p} is not supported: use think_tags");
         }
         let mut seen = std::collections::HashSet::new();
         for m in &self.models {
             anyhow::ensure!(!m.id.is_empty(), "a model has an empty id");
             anyhow::ensure!(seen.insert(&m.id), "model {} is listed twice", m.id);
         }
+        self.sessions.validate()?;
         if let Some(r) = &self.runtime {
             r.prefix_cache.validate()?;
             anyhow::ensure!(r.rope_extension.is_none_or(|e| e.factor >= 1), "[runtime] rope_extension factor must be at least 1");
@@ -337,12 +456,25 @@ impl ServerConfig {
             kv_cache_tokens: None,
             max_batched_tokens: self.max_batched_tokens.unwrap_or(d.max_batched_tokens),
             itl_target: self.itl_target_ms.map(std::time::Duration::from_millis).unwrap_or(d.itl_target),
+            step_cost: self.step_cost.unwrap_or(d.step_cost),
             whole_prompt_tokens: self.whole_prompt_tokens.unwrap_or(d.whole_prompt_tokens),
+            min_prefill_tokens: self.min_prefill_tokens.unwrap_or(d.min_prefill_tokens),
+            swap_space_gb: self.swap_space_gb.unwrap_or(d.swap_space_gb),
+            admit_lookahead: self.admit_lookahead.unwrap_or(d.admit_lookahead),
+            prefill_burst_tokens: self.prefill_burst_tokens.unwrap_or(d.prefill_burst_tokens),
+            max_long_in_flight: self.max_long_in_flight.unwrap_or(d.max_long_in_flight),
+            max_overtakes: self.max_overtakes.unwrap_or(d.max_overtakes),
+            stall_budget: self.stall_budget_ms.map(std::time::Duration::from_millis).unwrap_or(d.stall_budget),
+            min_stall_chunk_tokens: self.min_stall_chunk_tokens.unwrap_or(d.min_stall_chunk_tokens),
             runtime: self.runtime.clone(),
             speculative: self.speculative,
             placement: Some(self.placement.clone()),
             progress: None,
             watchdog: (self.watchdog_secs > 0).then(|| std::time::Duration::from_secs(self.watchdog_secs)),
+            sessions: Some(self.sessions.clone()),
+            tp: self.tp.unwrap_or(d.tp),
+            grammar_cache: self.grammar_cache.unwrap_or(d.grammar_cache),
+            solved: None,
         })
     }
 
@@ -363,6 +495,27 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_parser_is_inferred_from_the_template_unless_configured() {
+        use inference_bench_core::specrt_chat::ToolFormat;
+        let inferred = ServerConfig::default().with_tools(ToolFormat::XmlFunction);
+        assert_eq!(inferred.tool_parser.as_deref(), Some("xml_function"));
+        assert_eq!(ServerConfig::default().with_tools(ToolFormat::Hermes).tool_parser.as_deref(), Some("hermes"));
+        assert_eq!(ServerConfig::default().with_tools(ToolFormat::Unparsed).tool_parser, None);
+        let explicit = ServerConfig { tool_parser: Some("hermes".into()), ..ServerConfig::default() };
+        assert_eq!(explicit.with_tools(ToolFormat::XmlFunction).tool_parser.as_deref(), Some("hermes"));
+    }
+
+    #[test]
+    fn renamed_parser_ids_in_an_old_config_still_load() {
+        let old = ServerConfig::parse("tool_parser = 'qwen3_coder'\nreasoning_parser = 'qwen3'\n").unwrap();
+        let new = ServerConfig::parse("tool_parser = 'xml_function'\nreasoning_parser = 'think_tags'\n").unwrap();
+        assert_eq!(old.tool_parser.as_deref(), Some("xml_function"));
+        assert_eq!(old.reasoning_parser.as_deref(), Some("think_tags"));
+        assert_eq!(old.tool_parser, new.tool_parser);
+        assert!(ServerConfig::parse("tool_parser = 'nope'\n").is_err());
+    }
 
     #[test]
     fn parses_models_and_limits() {
@@ -462,13 +615,14 @@ python = "python3"
     #[test]
     fn serving_options_come_from_the_config_and_raise_concurrency() {
         let c = ServerConfig::parse(
-            "max_num_seqs = 32\nmax_model_len = 262144\nkv_cache_gb = 7\nmax_batched_tokens = 16384\nitl_target_ms = 80\n[[models]]\nid='m'",
+            "max_num_seqs = 32\nmax_model_len = 262144\nkv_cache_gb = 7\nmax_batched_tokens = 16384\nitl_target_ms = 80\nstep_cost = 2.5\n[[models]]\nid='m'",
         )
         .unwrap();
         let o = c.serve_options(&c.models[0]).unwrap();
         assert_eq!((o.max_num_seqs, o.max_model_len, o.max_batched_tokens), (32, Some(262144), 16384));
         assert_eq!(o.kv_cache_bytes, Some(7 << 30));
         assert_eq!(o.itl_target, std::time::Duration::from_millis(80));
+        assert_eq!(o.step_cost, 2.5);
         assert_eq!(c.concurrency(), 32);
         let plain = ServerConfig::parse("max_ctx = 4096\n[[models]]\nid='m'").unwrap();
         assert!(plain.serve_options(&plain.models[0]).is_none());
@@ -484,7 +638,9 @@ python = "python3"
         use inference_bench_core::specrt_serve::SpeculativeOptions;
         let c = ServerConfig::parse("max_num_seqs = 4\n[speculative]\ndraft_tokens = 3\nmax_batch = 2\n[[models]]\nid='m'").unwrap();
         let o = c.serve_options(&c.models[0]).unwrap();
-        assert_eq!(o.speculative, SpeculativeOptions { enabled: None, draft_tokens: Some(3), max_batch: Some(2), head_quant: None });
+        assert_eq!(o.speculative, SpeculativeOptions { enabled: None, draft_tokens: Some(inference_bench_core::specrt_serve::DraftTokens::Fixed(3)), max_batch: Some(2), head_quant: None });
+        let auto = ServerConfig::parse("max_num_seqs = 4\n[speculative]\ndraft_tokens = \"auto\"\n[[models]]\nid='m'").unwrap();
+        assert_eq!(auto.serve_options(&auto.models[0]).unwrap().speculative.draft_tokens, Some(inference_bench_core::specrt_serve::DraftTokens::Auto));
         let off = ServerConfig::parse("max_num_seqs = 4\n[speculative]\nenabled = false\n[[models]]\nid='m'").unwrap();
         assert_eq!(off.serve_options(&off.models[0]).unwrap().speculative.enabled, Some(false));
         let plain = ServerConfig::parse("max_num_seqs = 4\n[[models]]\nid='m'").unwrap();
@@ -493,11 +649,49 @@ python = "python3"
     }
 
     #[test]
+    fn a_placement_with_a_tensor_parallel_group_is_refused_with_the_stage_and_tp() {
+        let c = ServerConfig::parse(
+            "max_num_seqs = 4\n[placement]\ncontext = 8192\nslots = 4\n[[placement.devices]]\nname='g0'\nhost='box'\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\n[[placement.devices]]\nname='g1'\nhost='box'\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\n[[models]]\nid='m'",
+        )
+        .unwrap();
+        let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/qwen3.8-27b-exact.toml");
+        let spec = inference_bench_core::specrt_spec::Spec::load(&spec_path).unwrap();
+        let placement = c.serve_options(&c.models[0]).unwrap().placement.unwrap();
+        let err = placement.place(&spec).unwrap().ensure_runnable().unwrap_err().to_string();
+        assert!(err.contains("stage 0") && err.contains("tp 2"), "{err}");
+    }
+
+    #[test]
+    fn server_toml_devices_are_solved_to_tp2_before_the_engine_loads() {
+        let c = ServerConfig::parse(
+            "max_num_seqs = 4\n[[placement.devices]]\nname='box/gpu0'\nhost='box'\nordinal=0\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\npeer={latency_ms=0.01,bandwidth_gbs=50}\n[[placement.devices]]\nname='box/gpu1'\nhost='box'\nordinal=1\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\npeer={latency_ms=0.01,bandwidth_gbs=50}\n[[models]]\nid='m'",
+        )
+        .unwrap();
+        let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/qwen3.8-27b-nvfp4.toml");
+        let spec = inference_bench_core::specrt_spec::Spec::load(&spec_path).unwrap();
+        let opts = c.serve_options(&c.models[0]).unwrap();
+        let solved = inference_bench_core::specrt_solve::for_options(&spec, &opts).unwrap().unwrap();
+        assert_eq!((solved.tp, solved.slots), (2, 4), "{}", solved.strategy);
+        let served = inference_bench_core::specrt_serve::ServeOptions::from_solved(&solved, opts).unwrap();
+        assert_eq!(served.solved.as_deref(), Some(&solved));
+    }
+
+    #[test]
+    fn the_offload_table_reaches_the_serving_options() {
+        use inference_bench_core::specrt_serve::RuntimeOptions;
+        let c = ServerConfig::parse("max_num_seqs = 4\n[runtime.offload]\nvram_budget = 12000000000\nhost_budget = 64000000000\nnvme_path = \"/tmp/w\"\nprefetch_depth = 2\npolicy = \"frequency\"\n[[models]]\nid='m'").unwrap();
+        let r: RuntimeOptions = c.serve_options(&c.models[0]).unwrap().runtime.unwrap();
+        assert_eq!((r.offload.vram_budget, r.offload.host_budget, r.offload.prefetch_depth), (12_000_000_000, 64_000_000_000, 2));
+        assert_eq!(r.offload.nvme_path.as_deref(), Some("/tmp/w"));
+        assert!(r.offload.enabled());
+    }
+
+    #[test]
     fn the_runtime_table_reaches_the_serving_options_with_defaults_for_missing_keys() {
         use inference_bench_core::specrt_serve::{RuntimeOptions, TileChoice};
-        let c = ServerConfig::parse("max_num_seqs = 4\n[runtime]\ngraphs = false\ntile = \"narrow\"\ncache_dir = \"/tmp/ptx\"\n[[models]]\nid='m'").unwrap();
+        let c = ServerConfig::parse("max_num_seqs = 4\n[runtime]\ngraphs = false\npdl = true\ntile = \"narrow\"\ncache_dir = \"/tmp/ptx\"\n[[models]]\nid='m'").unwrap();
         let r = c.serve_options(&c.models[0]).unwrap().runtime.unwrap();
-        assert_eq!(r, RuntimeOptions { graphs: false, tile: TileChoice::Narrow, cache_dir: Some("/tmp/ptx".into()), ..RuntimeOptions::default() });
+        assert_eq!(r, RuntimeOptions { graphs: false, pdl: true, tile: TileChoice::Narrow, cache_dir: Some("/tmp/ptx".into()), ..RuntimeOptions::default() });
         assert!(r.fuse && !r.gemm_fp32);
         let plain = ServerConfig::parse("max_num_seqs = 4\n[[models]]\nid='m'").unwrap();
         assert_eq!(plain.serve_options(&plain.models[0]).unwrap().runtime, None);

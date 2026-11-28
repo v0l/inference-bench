@@ -434,3 +434,147 @@ fn repairs_are_counted() {
     let after: u64 = repair_counts().iter().map(|(_, n)| n).sum();
     assert!(after > before);
 }
+
+fn raw_outputs(format: RawFormat, text: &str) -> (Parsed, Streamed) {
+    let run = |chunks: Vec<&str>| {
+        let mut p = OutputParser::new(&weather_tools(), true, false).raw_json(format);
+        let mut s = Streamed::default();
+        let mut deltas = Vec::new();
+        for c in &chunks {
+            deltas.extend(p.feed(c));
+        }
+        deltas.extend(p.finish());
+        for d in deltas {
+            match d {
+                Delta::Content(t) => s.content.push_str(&t),
+                Delta::Reasoning(t) => s.reasoning.push_str(&t),
+                Delta::Call { id, name, .. } => s.calls.push((id, name, String::new())),
+                Delta::Args { index, arguments } => s.calls[index].2.push_str(&arguments),
+            }
+        }
+        (p.result(), s)
+    };
+    let (whole, _) = run(vec![text]);
+    let (chunked, streamed) = run(by_char(text));
+    assert_eq!(calls(&whole), calls(&chunked));
+    (whole, streamed)
+}
+
+#[test]
+fn tag_then_json_list_parse() {
+    let text = "<|tool_call|>[{\"name\": \"get_current_weather\", \"arguments\": {\"city\": \"Dallas\", \"state\": \"TX\"}}, {\"name\": \"calculate_area\", \"arguments\": {\"shape\": \"circle\"}}]";
+    let (p, s) = raw_outputs(RawFormat::TagList, text);
+    assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas", "state": "TX"}"#), ("calculate_area", r#"{"shape": "circle"}"#)]);
+    assert_eq!(p.content, None);
+    assert_eq!(s.calls.len(), 2);
+    assert_eq!(s.content, "");
+}
+
+#[test]
+fn bare_json_bare_json_parses_parameters() {
+    let text = "{\"name\": \"get_current_weather\", \"parameters\": {\"city\": \"Dallas\", \"state\": \"TX\"}}";
+    let (p, s) = raw_outputs(RawFormat::BareJson, text);
+    assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas", "state": "TX"}"#)]);
+    assert_eq!(s.calls.len(), 1);
+    assert_eq!(s.content, "");
+}
+
+#[test]
+fn bare_json_semicolon_separated_calls_parse() {
+    let text = "{\"name\": \"get_current_weather\", \"parameters\": {\"city\": \"A\"}}; {\"name\": \"calculate_area\", \"parameters\": {}}";
+    let (p, _) = raw_outputs(RawFormat::BareJson, text);
+    assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "A"}"#), ("calculate_area", "{}")]);
+}
+
+#[test]
+fn bare_json_plain_text_streams_as_content() {
+    let (p, s) = raw_outputs(RawFormat::BareJson, "It is sunny in Dallas.");
+    assert!(p.tool_calls.is_empty());
+    assert_eq!(p.content.as_deref(), Some("It is sunny in Dallas."));
+    assert_eq!(s.content, "It is sunny in Dallas.");
+}
+
+#[test]
+fn bare_json_invalid_or_unknown_json_stays_text() {
+    for text in ["{\"name\": \"nope\", \"parameters\": {}}", "{not json", "<|python_tag|>brave_search.call(query=\"x\")"] {
+        let (p, s) = raw_outputs(RawFormat::BareJson, text);
+        assert!(p.tool_calls.is_empty(), "{text}");
+        assert_eq!(s.content, text);
+    }
+}
+
+#[test]
+fn functools_list_parse() {
+    let text = "functools[{\"name\": \"get_current_weather\", \"arguments\": {\"city\": \"Dallas\", \"state\": \"TX\"}}]";
+    let (p, _) = raw_outputs(RawFormat::NamedList, text);
+    assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas", "state": "TX"}"#)]);
+}
+
+#[test]
+fn key_value_calls_parse_key_value_pairs_with_schema_types() {
+    let text = "Checking.<tool_call>get_current_weather\n<arg_key>city</arg_key>\n<arg_value>Dallas</arg_value>\n<arg_key>state</arg_key>\n<arg_value>TX</arg_value>\n</tool_call>";
+    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("xml_kv"));
+    let mut deltas = p.feed(&text[..20]);
+    deltas.extend(p.feed(&text[20..]));
+    deltas.extend(p.finish());
+    let parsed = p.result();
+    assert_eq!(calls(&parsed), [("get_current_weather", r#"{"city": "Dallas", "state": "TX"}"#)]);
+    assert_eq!(parsed.content.as_deref(), Some("Checking."));
+}
+
+#[test]
+fn raw_parsers_are_chosen_by_name() {
+    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("bare_json"));
+    p.feed("{\"name\": \"calculate_area\", \"parameters\": {}}");
+    p.finish();
+    assert_eq!(calls(&p.result()), [("calculate_area", "{}")]);
+}
+
+fn harmony_parse(tools: &[Value], text: &str, chunk: usize) -> (Vec<Delta>, Parsed) {
+    let mut p = OutputParser::new(tools, true, false).harmony();
+    let mut deltas = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    for c in chars.chunks(chunk) {
+        deltas.extend(p.feed(&c.iter().collect::<String>()));
+    }
+    deltas.extend(p.finish());
+    (deltas, p.result())
+}
+
+const HARMONY_FINAL: &str = "<|channel|>analysis<|message|>User wants hi.<|end|><|start|>assistant<|channel|>final<|message|>Hello there<|return|>";
+const HARMONY_CALL: &str = "<|channel|>analysis<|message|>Need weather.<|end|><|start|>assistant<|channel|>commentary to=functions.get_current_weather <|constrain|>json<|message|>{\"city\":\"Dallas\",\"state\":\"TX\"}<|call|>";
+
+#[test]
+fn harmony_channels_split_into_reasoning_and_content() {
+    for chunk in [1, 3, 1000] {
+        let (_, p) = harmony_parse(&[], HARMONY_FINAL, chunk);
+        assert_eq!(p.reasoning.as_deref(), Some("User wants hi."), "chunk {chunk}");
+        assert_eq!(p.content.as_deref(), Some("Hello there"), "chunk {chunk}");
+        assert!(p.tool_calls.is_empty());
+    }
+}
+
+#[test]
+fn harmony_commentary_recipient_is_a_tool_call() {
+    for chunk in [1, 5, 1000] {
+        let (deltas, p) = harmony_parse(&weather_tools(), HARMONY_CALL, chunk);
+        assert_eq!(calls(&p), [("get_current_weather", r#"{"city":"Dallas","state":"TX"}"#)], "chunk {chunk}");
+        assert_eq!(p.reasoning.as_deref(), Some("Need weather."));
+        assert_eq!(p.content, None);
+        assert!(deltas.iter().any(|d| matches!(d, Delta::Call { name, .. } if name == "get_current_weather")));
+    }
+}
+
+#[test]
+fn harmony_commentary_preamble_stays_content() {
+    let text = "<|channel|>commentary<|message|>Checking.<|end|><|start|>assistant<|channel|>commentary to=functions.calculate_area<|message|>{}<|call|>";
+    let (_, p) = harmony_parse(&weather_tools(), text, 4);
+    assert_eq!(p.content.as_deref(), Some("Checking."));
+    assert_eq!(calls(&p), [("calculate_area", "{}")]);
+}
+
+#[test]
+fn harmony_unterminated_final_message_is_kept() {
+    let (_, p) = harmony_parse(&[], "<|channel|>final<|message|>partial", 2);
+    assert_eq!(p.content.as_deref(), Some("partial"));
+}

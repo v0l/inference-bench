@@ -12,8 +12,10 @@ pub struct Script {
     pub first_delay_ms: u64,
     pub usage: Option<(u64, u64)>,
     pub fail_status: Option<(u16, String)>,
+    pub offload: Option<(specrt::offload::OffloadPlan, specrt::offload::OffloadStats)>,
     pub vision: bool,
     pub files: Arc<Mutex<Vec<FakeFile>>>,
+    pub sessions: Arc<Mutex<Option<Arc<specrt::sessions::Shared>>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +164,7 @@ pub struct ScriptedModel {
     script: Script,
     pub vision: bool,
     pub thinking: specrt::chat::Thinking,
+    pub tools: specrt::chat::ToolFormat,
     pub templates: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
@@ -185,13 +188,17 @@ impl ScriptedModel {
     }
 
     pub fn factory_probed(script: Script, thinking: specrt::chat::Thinking) -> (crate::native::Factory, Arc<Mutex<Vec<serde_json::Value>>>) {
+        Self::factory_with_tools(script, thinking, Default::default())
+    }
+
+    pub fn factory_with_tools(script: Script, thinking: specrt::chat::Thinking, tools: specrt::chat::ToolFormat) -> (crate::native::Factory, Arc<Mutex<Vec<serde_json::Value>>>) {
         let templates = Arc::new(Mutex::new(Vec::new()));
         let seen = templates.clone();
         let factory: crate::native::Factory = Arc::new(move |model, _| {
             if !script.models.iter().any(|m| m == model) {
                 anyhow::bail!("no config.json for {model} under the fake hub");
             }
-            Ok(Box::new(ScriptedModel { script: script.clone(), vision: script.vision, thinking, templates: seen.clone() }) as Box<dyn crate::native::Model>)
+            Ok(Box::new(ScriptedModel { script: script.clone(), vision: script.vision, thinking, tools, templates: seen.clone() }) as Box<dyn crate::native::Model>)
         });
         (factory, templates)
     }
@@ -254,6 +261,10 @@ impl crate::native::Model for ScriptedModel {
 
     fn thinking(&self) -> specrt::chat::Thinking {
         self.thinking
+    }
+
+    fn tool_format(&self) -> specrt::chat::ToolFormat {
+        self.tools
     }
 
     fn chat_media(
@@ -396,7 +407,15 @@ impl crate::target::Target for ScriptedServing {
         for v in c.itl.lock().unwrap().iter() {
             s.inter_token_secs.observe(*v);
         }
+        if let Some((plan, stats)) = &self.script.offload {
+            s.offload_plan = Some(plan.clone());
+            s.offload = Some(*stats);
+        }
         Some(s)
+    }
+
+    fn sessions(&self) -> Option<Arc<specrt::sessions::Shared>> {
+        self.script.sessions.lock().unwrap().clone()
     }
 
     fn metrics(&self) -> Option<String> {
@@ -405,5 +424,148 @@ impl crate::target::Target for ScriptedServing {
 }
 
 pub fn engine(wake: crate::engine::Wake, script: Script) -> crate::engine::Engine {
-    crate::engine::Engine::with_factories(wake, ScriptedModel::factory(script.clone()), ScriptedServing::factory(script))
+    crate::engine::Engine::with_factories_sampled(wake, ScriptedModel::factory(script.clone()), ScriptedServing::factory(script), crate::engine::no_gpu_sampler())
+}
+
+pub fn tiny_pipeline() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-flux2-klein")
+}
+
+pub fn tiny_video_pipeline() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-wan21")
+}
+
+pub fn tiny_haru() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/haru/tiny")
+}
+
+pub struct EchoDuplex {
+    next: u64,
+    samples: usize,
+}
+
+impl specrt::duplex::clock::FrameEngine for EchoDuplex {
+    fn step(&mut self, frames: &[(u64, Vec<f32>)]) -> anyhow::Result<Vec<(u64, specrt::duplex::clock::Out)>> {
+        Ok(frames.iter().map(|(id, f)| (*id, specrt::duplex::clock::Out { audio: f.iter().map(|v| v * 0.5).collect(), token: Some(1), text: "a ".into(), index: 1, late: false, done: false, error: None, input: None })).collect())
+    }
+
+    fn start(&mut self, _: specrt::duplex::clock::StartRequest) -> anyhow::Result<(u64, specrt::duplex::clock::Out)> {
+        self.next += 1;
+        Ok((self.next, specrt::duplex::clock::Out { audio: vec![0.0; self.samples], token: Some(0), text: String::new(), index: 0, late: false, done: false, error: None, input: None }))
+    }
+}
+
+pub fn echo_duplex_loader(loads: Arc<std::sync::atomic::AtomicUsize>) -> crate::native::DuplexLoader {
+    Arc::new(move |dir, opts, device| {
+        let text = std::fs::read_to_string(dir.join("config.json"))?;
+        let d = specrt::spec::Spec::from_hf_config_duplex(&text)?.duplex.unwrap();
+        loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (samples, rate, slots, max_ctx) = (d.frame_samples, d.sample_rate, opts.slots, opts.max_ctx);
+        specrt::duplex::service::Service::spawn(Duration::from_secs_f64(d.frame_seconds()), samples, 8, move || {
+            let info = specrt::duplex::service::ServiceInfo { name: "echo".into(), sample_rate: rate, frame_samples: samples, slots, max_ctx, device, snapshots: false };
+            Ok((Box::new(EchoDuplex { next: 0, samples }) as Box<dyn specrt::duplex::clock::FrameEngine>, info))
+        })
+    })
+}
+
+pub struct FakeImage {
+    pub info: specrt::media::MediaInfo,
+    pub step_ms: u64,
+    pub runs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FakeImage {
+    pub fn factory(step_ms: u64, runs: Arc<std::sync::atomic::AtomicUsize>, text: Option<crate::native::Factory>) -> crate::native::Factory {
+        Arc::new(move |model, ctx| {
+            if specrt::media::resolve_dir(model).is_some() {
+                let info = specrt::media::info(std::path::Path::new(model))?;
+                return Ok(Box::new(FakeImage { info, step_ms, runs: runs.clone() }) as Box<dyn crate::native::Model>);
+            }
+            match &text {
+                Some(f) => f(model, ctx),
+                None => anyhow::bail!("no model_index.json for {model}"),
+            }
+        })
+    }
+
+    pub fn pixels(seed: u64, width: usize, height: usize) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..width * height * 3)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 56) as u8
+            })
+            .collect()
+    }
+}
+
+impl crate::native::Model for FakeImage {
+    fn generate(&mut self, _: &str, _: usize, _: specrt::runtime::Sampling) -> anyhow::Result<specrt::engine::Reply> {
+        anyhow::bail!(specrt::media::InvalidJob("this is an image model".into()))
+    }
+
+    fn chat(&mut self, _: &[serde_json::Value], _: Option<&serde_json::Value>, _: usize, _: specrt::runtime::Sampling, _: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<specrt::engine::Reply> {
+        anyhow::bail!(specrt::media::InvalidJob("this is an image model: send it to /v1/images/generations, not a text route".into()))
+    }
+
+    fn logits(&mut self, _: &str) -> anyhow::Result<specrt::engine::PromptLogits> {
+        anyhow::bail!("an image model has no logits")
+    }
+
+    fn media_info(&self) -> Option<specrt::media::MediaInfo> {
+        Some(self.info.clone())
+    }
+
+    fn generate_media(&mut self, job: &specrt::media::MediaJob, on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> anyhow::Result<specrt::media::MediaOutput> {
+        self.info.check(job)?;
+        self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let steps = job.steps.unwrap_or(self.info.default_steps);
+        let mut out = specrt::media::MediaOutput::default();
+        if job.kind == specrt::media::ModelKind::Video {
+            for step in 1..=steps {
+                thread::sleep(Duration::from_millis(self.step_ms));
+                if !on_event(specrt::media::MediaEvent::Progress { image: 0, step, steps }) {
+                    return Err(specrt::generate::Cancelled.into());
+                }
+            }
+            let total = job.frames.unwrap_or(self.info.default_frames);
+            let frames: Vec<specrt::media::Picture> = (0..total).map(|f| specrt::media::Picture { width: job.width, height: job.height, rgb: Self::pixels(job.seed ^ f as u64, job.width, job.height), seed: job.seed }).collect();
+            for done in 1..=total {
+                if !on_event(specrt::media::MediaEvent::Frames { done, total }) {
+                    return Err(specrt::generate::Cancelled.into());
+                }
+            }
+            let fps = job.fps.unwrap_or(self.info.fps);
+            let rgb: Vec<Vec<u8>> = frames.iter().map(|p| p.rgb.clone()).collect();
+            out.mp4 = Some(specrt::mp4::encode(&rgb, job.width, job.height, fps)?.mp4());
+            out.fps = fps;
+            out.images = frames.first().cloned().into_iter().collect();
+            out.frames = Some(vec![frames]);
+            out.steps = steps;
+            out.step_secs = started.elapsed().as_secs_f64();
+            out.total_secs = out.step_secs;
+            return Ok(out);
+        }
+        for i in 0..job.n {
+            let seed = job.seed.wrapping_add(i as u64);
+            for step in 1..=steps {
+                thread::sleep(Duration::from_millis(self.step_ms));
+                if !on_event(specrt::media::MediaEvent::Progress { image: i, step, steps }) {
+                    return Err(specrt::generate::Cancelled.into());
+                }
+                if job.preview_every.is_some_and(|k| k > 0 && step % k == 0) {
+                    let (w, h) = (job.width.div_ceil(4), job.height.div_ceil(4));
+                    on_event(specrt::media::MediaEvent::Preview { image: i, step, picture: specrt::media::Picture { width: w, height: h, rgb: Self::pixels(seed ^ step as u64, w, h), seed } });
+                }
+            }
+            out.images.push(specrt::media::Picture { width: job.width, height: job.height, rgb: Self::pixels(seed, job.width, job.height), seed });
+            out.steps += steps;
+        }
+        out.step_secs = started.elapsed().as_secs_f64();
+        out.total_secs = out.step_secs;
+        Ok(out)
+    }
 }

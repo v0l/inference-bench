@@ -12,6 +12,7 @@ pub struct Coordinator {
     base: PlacementConfig,
     key: Vec<u8>,
     timeout: Duration,
+    link: crate::rdma::LinkOptions,
     members: Membership,
     browser: Option<Browser>,
     epoch: Instant,
@@ -23,6 +24,10 @@ pub struct Coordinator {
 }
 
 impl Coordinator {
+    pub fn set_link(&mut self, link: crate::rdma::LinkOptions) {
+        self.link = link;
+    }
+
     pub fn new(spec: &Spec, base: PlacementConfig, key: Vec<u8>, timeout: Duration, member_ttl: Duration) -> Result<Coordinator> {
         let browser = match base.discovery {
             crate::placement::Discovery::Mdns => Some(Browser::start_on(base.mdns_port, base.mdns_interface.as_deref())?),
@@ -34,6 +39,7 @@ impl Coordinator {
             base,
             key,
             timeout,
+            link: crate::rdma::LinkOptions::default(),
             members,
             browser,
             epoch: Instant::now(),
@@ -77,6 +83,19 @@ impl Coordinator {
     fn stage_addresses(&self) -> Vec<Option<String>> {
         let Some(p) = &self.placement else { return Vec::new() };
         p.stages.iter().map(|s| self.members.members().iter().find(|m| m.device.name == s.device_name).and_then(|m| m.address.clone())).collect()
+    }
+
+    pub fn stage_names(&self) -> Vec<String> {
+        self.placement.as_ref().map(|p| p.stages.iter().map(|s| s.device_name.clone()).collect()).unwrap_or_default()
+    }
+
+    pub fn stage_names_and_addresses(&self) -> Vec<(String, String)> {
+        let Some(p) = &self.placement else { return Vec::new() };
+        p.stages
+            .iter()
+            .zip(self.stage_addresses())
+            .filter_map(|(s, a)| a.map(|a| (s.device_name.clone(), a)))
+            .collect()
     }
 
     pub fn last_error(&self) -> Option<&str> {
@@ -144,11 +163,10 @@ impl Coordinator {
                 Event::Join { device, address, .. } => Event::Join { device, address, now_ms: self.now_ms() },
                 other => other,
             };
-            if let Event::Leave { name } = &e {
-                if !self.members.names().contains(&name.as_str()) {
+            if let Event::Leave { name } = &e
+                && !self.members.names().contains(&name.as_str()) {
                     continue;
                 }
-            }
             if self.apply(e).is_some() {
                 handled += 1;
             }
@@ -166,7 +184,7 @@ impl Coordinator {
             addrs.push(addr);
             ranges.push((s.start, s.end));
         }
-        self.chain = Some(Chain::connect_assigned(&addrs, &ranges, &self.key, self.timeout)?);
+        self.chain = Some(Chain::connect_assigned_with(&addrs, &ranges, &self.key, self.timeout, &self.link)?);
         Ok(())
     }
 

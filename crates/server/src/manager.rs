@@ -94,10 +94,51 @@ pub struct SourceModel {
     pub id: String,
     pub aliases: Vec<String>,
     pub slots: Option<usize>,
+    pub kind: inference_bench_core::specrt_media::ModelKind,
 }
 
 pub trait ModelSource: Send + Sync + 'static {
     fn loaded(&self) -> Vec<SourceModel>;
+
+    fn suspended(&self) -> Vec<SourceModel> {
+        Vec::new()
+    }
+
+    fn tool_format(&self, id: &str) -> inference_bench_core::specrt_chat::ToolFormat {
+        let _ = id;
+        Default::default()
+    }
+
+    fn suspend(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
+
+    fn resume(&self, id: &str) -> Result<(), BackendError> {
+        let _ = id;
+        Ok(())
+    }
+
+    fn duplex(&self, id: &str) -> Option<Arc<inference_bench_core::specrt_duplex::service::Service>> {
+        let _ = id;
+        None
+    }
+
+    fn transcriber(&self, id: &str) -> Option<Arc<inference_bench_core::specrt_speech::service::Service>> {
+        let _ = id;
+        None
+    }
+
+    fn speaker(&self, id: &str) -> Option<Arc<inference_bench_core::specrt_speech::tts::service::Service>> {
+        let _ = id;
+        None
+    }
+}
+
+pub type TotalProbe = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+pub fn nvidia_smi_total() -> TotalProbe {
+    Arc::new(crate::gpu::smi_total_bytes)
 }
 
 pub fn nvidia_smi_probe() -> GpuProbe {
@@ -114,6 +155,24 @@ pub struct LoadedModel {
     pool: Mutex<Vec<Box<dyn Target>>>,
     sem: Arc<Semaphore>,
     stats: Mutex<Option<Box<dyn Target>>>,
+    pub tools: inference_bench_core::specrt_chat::ToolFormat,
+    pub kind: inference_bench_core::specrt_media::ModelKind,
+    pub duplex: Option<Arc<inference_bench_core::specrt_duplex::service::Service>>,
+    pub transcriber: Option<Arc<inference_bench_core::specrt_speech::service::Service>>,
+    pub speaker: Option<Arc<inference_bench_core::specrt_speech::tts::service::Service>>,
+}
+
+pub struct InUse {
+    model: Option<Arc<LoadedModel>>,
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        if let Some(m) = self.model.take() {
+            *m.last_used.lock().unwrap() = Instant::now();
+            m.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl LoadedModel {
@@ -192,12 +251,19 @@ pub struct ModelStatus {
     pub idle_secs: Option<f64>,
     pub loading: Option<LoadingStatus>,
     pub failed: Option<String>,
+    pub kind: inference_bench_core::specrt_media::ModelKind,
+}
+
+fn remapped(requested: &str, cfg: ModelConfig) -> ModelConfig {
+    tracing::debug!(requested = %requested, served = %cfg.id, "answering an unknown model name with the only loaded model");
+    cfg
 }
 
 pub struct Manager {
     config: Arc<ServerConfig>,
     factory: Arc<dyn EngineFactory>,
     probe: GpuProbe,
+    total: TotalProbe,
     metrics: Arc<Metrics>,
     loaded: Mutex<HashMap<String, Arc<LoadedModel>>>,
     loading: Arc<Mutex<HashMap<String, LoadState>>>,
@@ -211,10 +277,11 @@ impl Manager {
         config: Arc<ServerConfig>,
         factory: Arc<dyn EngineFactory>,
         probe: GpuProbe,
+        total: TotalProbe,
         metrics: Arc<Metrics>,
         source: Option<Arc<dyn ModelSource>>,
     ) -> Self {
-        Self { config, factory, probe, metrics, loaded: Mutex::default(), loading: Default::default(), load_lock: Default::default(), source, failed: Default::default() }
+        Self { config, factory, probe, total, metrics, loaded: Mutex::default(), loading: Default::default(), load_lock: Default::default(), source, failed: Default::default() }
     }
 
     pub fn failure_of(&self, id: &str) -> Option<String> {
@@ -252,19 +319,73 @@ impl Manager {
         (self.probe)()
     }
 
+    pub async fn gate_load(&self, id: &str) -> Result<(), ApiError> {
+        if let Some(min) = self.config.min_free_vram_mib
+            && let Some(free) = self.gpu_free()
+                && free < min << 20 {
+                    tracing::warn!(model = %id, free_mib = free >> 20, min_free_mib = min, "not loading: the GPU is busy");
+                    let mut e = ApiError::unavailable(format!(
+                        "the GPU has {} MiB free and {} MiB are required to load {id}; retry when the other job is done",
+                        free >> 20,
+                        min
+                    ));
+                    e.retry_after = Some(self.config.retry_after_secs.max(1));
+                    return Err(e);
+                }
+        if let Some(command) = self.config.before_load.clone() {
+            let id = id.to_string();
+            let status = tokio::task::spawn_blocking(move || {
+                std::process::Command::new("sh").arg("-c").arg(&command).env("INFERENCE_BENCH_MODEL", &id).status()
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("before_load task failed: {e}")))?;
+            match status {
+                Ok(s) if s.success() => {}
+                Ok(s) => return Err(ApiError::unavailable(format!("before_load command failed: {s}"))),
+                Err(e) => return Err(ApiError::unavailable(format!("before_load command did not run: {e}"))),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn gpu_free(&self) -> Option<u64> {
+        let total = (self.total)()?;
+        Some(total.saturating_sub((self.probe)()?))
+    }
+
+    fn source_models(&self) -> Vec<SourceModel> {
+        match &self.source {
+            Some(s) => {
+                let mut all = s.loaded();
+                all.extend(s.suspended());
+                all
+            }
+            None => Vec::new(),
+        }
+    }
+
     pub fn resolve(&self, id: &str) -> Result<ModelConfig, ApiError> {
+        self.resolve_named(id).map(|(cfg, _)| cfg)
+    }
+
+    pub fn resolve_named(&self, id: &str) -> Result<(ModelConfig, bool), ApiError> {
         if let Some(source) = &self.source {
-            return match source.loaded().into_iter().find(|m| m.id == id || m.aliases.iter().any(|a| a == id)) {
-                Some(m) => Ok(ModelConfig { id: m.id, ..ModelConfig::default() }),
-                None => Err(ApiError::model_not_found(id)),
+            if let Some(m) = self.source_models().into_iter().find(|m| m.id == id || m.aliases.iter().any(|a| a == id)) {
+                return Ok((ModelConfig { id: m.id, ..ModelConfig::default() }, false));
+            }
+            let loaded = source.loaded();
+            return match loaded.as_slice() {
+                [only] if self.config.any_model_name => Ok((remapped(id, ModelConfig { id: only.id.clone(), ..ModelConfig::default() }), true)),
+                _ => Err(ApiError::model_not_found(id)),
             };
         }
         if let Some(m) = self.config.model(id) {
-            return Ok(m.clone());
+            return Ok((m.clone(), false));
         }
-        match self.config.models.is_empty() {
-            true => Ok(ModelConfig { id: id.to_string(), ..ModelConfig::default() }),
-            false => Err(ApiError::model_not_found(id)),
+        match self.config.models.as_slice() {
+            [] => Ok((ModelConfig { id: id.to_string(), ..ModelConfig::default() }, false)),
+            [only] if self.config.any_model_name => Ok((remapped(id, only.clone()), true)),
+            _ => Err(ApiError::model_not_found(id)),
         }
     }
 
@@ -280,8 +401,8 @@ impl Manager {
     }
 
     pub fn default_model(&self) -> Option<String> {
-        if let Some(source) = &self.source {
-            return source.loaded().into_iter().next().map(|m| m.id);
+        if self.source.is_some() {
+            return self.source_models().into_iter().next().map(|m| m.id);
         }
         self.config
             .default_model
@@ -315,10 +436,29 @@ impl Manager {
         v
     }
 
+    pub fn tool_format(&self, id: &str) -> inference_bench_core::specrt_chat::ToolFormat {
+        if let Some(source) = &self.source {
+            return source.tool_format(id);
+        }
+        self.loaded.lock().unwrap().get(id).map(|m| m.tools).unwrap_or_default()
+    }
+
     pub fn props(&self, id: &str) -> Option<serde_json::Value> {
         let loaded = self.loaded.lock().unwrap();
         let m = loaded.get(id)?;
         m.stats.lock().unwrap().as_ref().and_then(|t| t.props())
+    }
+
+    pub fn sessions_of(&self, id: &str) -> Option<std::sync::Arc<inference_bench_core::specrt_sessions::Shared>> {
+        let loaded = self.loaded.lock().unwrap();
+        let m = loaded.get(id)?;
+        m.stats.lock().unwrap().as_ref().and_then(|t| t.sessions())
+    }
+
+    pub fn sessions_all(&self) -> Vec<(String, std::sync::Arc<inference_bench_core::specrt_sessions::Shared>)> {
+        let mut ids: Vec<String> = self.loaded.lock().unwrap().keys().cloned().collect();
+        ids.sort();
+        ids.into_iter().filter_map(|id| self.sessions_of(&id).map(|s| (id, s))).collect()
     }
 
     pub fn active_of(&self, id: &str) -> usize {
@@ -328,13 +468,137 @@ impl Manager {
     pub fn engine_metrics(&self) -> String {
         let mut models: Vec<Arc<LoadedModel>> = self.loaded.lock().unwrap().values().cloned().collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
-        models.iter().filter_map(|m| m.stats.lock().unwrap().as_ref().and_then(|t| t.metrics())).collect()
+        models
+            .iter()
+            .filter_map(|m| m.stats.lock().unwrap().as_ref().and_then(|t| t.metrics()).map(|t| crate::metrics::label_vllm(&t, &m.id)))
+            .collect()
+    }
+
+    fn kind_on_disk(&self, m: &ModelConfig) -> inference_bench_core::specrt_media::ModelKind {
+        use inference_bench_core::specrt_media as media;
+        if inference_bench_core::specrt_duplex::service::resolve_dir(&self.config.specs.resolve(m.upstream_name())).is_some() {
+            return media::ModelKind::Duplex;
+        }
+        if inference_bench_core::specrt_speech::service::resolve_dir(&self.config.specs.resolve(m.upstream_name())).is_some() {
+            return media::ModelKind::Transcription;
+        }
+        if inference_bench_core::specrt_speech::tts::service::resolve_dir(&self.config.specs.resolve(m.upstream_name())).is_some() {
+            return media::ModelKind::Speech;
+        }
+        media::resolve_dir(m.upstream_name()).and_then(|d| media::info(&d).ok()).map(|i| i.kind).unwrap_or_default()
+    }
+
+    pub async fn duplex(&self, id: &str) -> Result<(String, Arc<inference_bench_core::specrt_duplex::service::Service>, InUse), ApiError> {
+        let cfg = self.resolve(id)?;
+        if let Some(source) = self.source.clone() {
+            self.resume_source(&cfg.id).await?;
+            let service = source.duplex(&cfg.id).ok_or_else(|| ApiError::bad_request(format!("model {} is not a duplex speech model; /v1/duplex needs one", cfg.id)))?;
+            return Ok((cfg.id, service, InUse { model: None }));
+        }
+        if let Some(reason) = self.settle_failure(&cfg.id) {
+            if !self.config.reload_failed_models {
+                return Err(ApiError::unavailable(format!("model {} failed: {reason}", cfg.id)));
+            }
+            self.failed.lock().unwrap().remove(&cfg.id);
+        }
+        let model = match self.get(&cfg.id) {
+            Some(m) => m,
+            None => self.load(&cfg).await?,
+        };
+        let held = InUse { model: Some(model.clone()) };
+        let service = model.duplex.clone().ok_or_else(|| ApiError::bad_request(format!("model {} is a {} model; /v1/duplex needs a duplex speech model", cfg.id, model.kind.label())))?;
+        Ok((cfg.id, service, held))
+    }
+
+    pub fn loaded_transcribers(&self) -> Vec<(String, Arc<inference_bench_core::specrt_speech::service::Service>)> {
+        if let Some(source) = &self.source {
+            return source.loaded().into_iter().filter_map(|m| source.transcriber(&m.id).map(|s| (m.id, s))).collect();
+        }
+        let mut out: Vec<_> = self.loaded.lock().unwrap().values().filter_map(|m| m.transcriber.clone().map(|s| (m.id.clone(), s))).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    pub fn transcription_ids(&self) -> Vec<String> {
+        self.status().into_iter().filter(|m| m.kind == inference_bench_core::specrt_media::ModelKind::Transcription).map(|m| m.id).collect()
+    }
+
+    pub async fn transcriber(&self, id: &str) -> Result<(String, Arc<inference_bench_core::specrt_speech::service::Service>, InUse), ApiError> {
+        let cfg = self.resolve(id)?;
+        if let Some(source) = self.source.clone() {
+            self.resume_source(&cfg.id).await?;
+            let service = source.transcriber(&cfg.id).ok_or_else(|| ApiError::bad_request(format!("model {} is not a speech to text model; /v1/audio/transcriptions needs one", cfg.id)))?;
+            return Ok((cfg.id, service, InUse { model: None }));
+        }
+        if let Some(reason) = self.settle_failure(&cfg.id) {
+            if !self.config.reload_failed_models {
+                return Err(ApiError::unavailable(format!("model {} failed: {reason}", cfg.id)));
+            }
+            self.failed.lock().unwrap().remove(&cfg.id);
+        }
+        let model = match self.get(&cfg.id) {
+            Some(m) => m,
+            None => self.load(&cfg).await?,
+        };
+        let held = InUse { model: Some(model.clone()) };
+        let service = model.transcriber.clone().ok_or_else(|| ApiError::bad_request(format!("model {} is a {} model; /v1/audio/transcriptions needs a speech to text model", cfg.id, model.kind.label())))?;
+        Ok((cfg.id, service, held))
+    }
+
+    pub fn loaded_speakers(&self) -> Vec<(String, Arc<inference_bench_core::specrt_speech::tts::service::Service>)> {
+        if let Some(source) = &self.source {
+            return source.loaded().into_iter().filter_map(|m| source.speaker(&m.id).map(|s| (m.id, s))).collect();
+        }
+        let mut out: Vec<_> = self.loaded.lock().unwrap().values().filter_map(|m| m.speaker.clone().map(|s| (m.id.clone(), s))).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    pub fn speech_ids(&self) -> Vec<String> {
+        self.status().into_iter().filter(|m| m.kind == inference_bench_core::specrt_media::ModelKind::Speech).map(|m| m.id).collect()
+    }
+
+    pub async fn speaker(&self, id: &str) -> Result<(String, Arc<inference_bench_core::specrt_speech::tts::service::Service>, InUse), ApiError> {
+        let cfg = self.resolve(id)?;
+        if let Some(source) = self.source.clone() {
+            self.resume_source(&cfg.id).await?;
+            let service = source.speaker(&cfg.id).ok_or_else(|| ApiError::bad_request(format!("model {} is not a text to speech model; /v1/audio/speech needs one", cfg.id)))?;
+            return Ok((cfg.id, service, InUse { model: None }));
+        }
+        if let Some(reason) = self.settle_failure(&cfg.id) {
+            if !self.config.reload_failed_models {
+                return Err(ApiError::unavailable(format!("model {} failed: {reason}", cfg.id)));
+            }
+            self.failed.lock().unwrap().remove(&cfg.id);
+        }
+        let model = match self.get(&cfg.id) {
+            Some(m) => m,
+            None => self.load(&cfg).await?,
+        };
+        let held = InUse { model: Some(model.clone()) };
+        let service = model.speaker.clone().ok_or_else(|| ApiError::bad_request(format!("model {} is a {} model; /v1/audio/speech needs a text to speech model", cfg.id, model.kind.label())))?;
+        Ok((cfg.id, service, held))
     }
 
     pub fn status(&self) -> Vec<ModelStatus> {
         let loaded = self.loaded.lock().unwrap();
         if let Some(source) = &self.source {
-            return source
+            let suspended = source.suspended();
+            let mut out: Vec<ModelStatus> = suspended
+                .into_iter()
+                .map(|m| ModelStatus {
+                    id: m.id.clone(),
+                    backend: "engine".to_string(),
+                    loaded: false,
+                    vram_bytes: 0,
+                    active_requests: 0,
+                    idle_secs: None,
+                    loading: self.loading_of(&m.id),
+                    failed: self.failed.lock().unwrap().get(&m.id).cloned(),
+                    kind: m.kind,
+                })
+                .collect();
+            out.extend(source
                 .loaded()
                 .into_iter()
                 .map(|m| {
@@ -350,9 +614,10 @@ impl Manager {
                         idle_secs: l.map(|l| l.idle_for().as_secs_f64()),
                         loading,
                         failed,
+                        kind: m.kind,
                     }
-                })
-                .collect();
+                }));
+            return out;
         }
         let mut out: Vec<ModelStatus> = self
             .config
@@ -369,6 +634,7 @@ impl Manager {
                     idle_secs: l.map(|l| l.idle_for().as_secs_f64()),
                     loading: self.loading_of(&m.id),
                     failed: self.failed.lock().unwrap().get(&m.id).cloned().or_else(|| l.and_then(|l| l.failure())),
+                    kind: l.map(|l| l.kind).unwrap_or_else(|| self.kind_on_disk(m)),
                 }
             })
             .collect();
@@ -383,6 +649,7 @@ impl Manager {
                     idle_secs: Some(l.idle_for().as_secs_f64()),
                     loading: None,
                     failed: l.failure(),
+                    kind: l.kind,
                 });
             }
         }
@@ -397,6 +664,7 @@ impl Manager {
             }
             self.failed.lock().unwrap().remove(&cfg.id);
         }
+        self.resume_source(&cfg.id).await?;
         let model = match self.get(&cfg.id) {
             Some(m) => m,
             None => self.load(&cfg).await?,
@@ -416,7 +684,29 @@ impl Manager {
         Ok(lease)
     }
 
+    async fn resume_source(&self, id: &str) -> Result<(), ApiError> {
+        let Some(source) = self.source.clone() else { return Ok(()) };
+        let Some(parked) = source.suspended().into_iter().find(|m| m.id == id || m.aliases.iter().any(|a| a == id)) else {
+            return Ok(());
+        };
+        let _guard = self.load_lock.lock().await;
+        if source.suspended().iter().all(|m| m.id != parked.id) {
+            return Ok(());
+        }
+        self.gate_load(id).await?;
+        let started = Instant::now();
+        let source_in = source.clone();
+        let parked_id = parked.id.clone();
+        tokio::task::spawn_blocking(move || source_in.resume(&parked_id))
+            .await
+            .map_err(|e| ApiError::internal(format!("resume task failed: {e}")))??;
+        tracing::info!(model = %id, load_secs = started.elapsed().as_secs_f64(), "model resumed");
+        self.metrics.model_loaded(id);
+        Ok(())
+    }
+
     pub async fn preload(&self, cfg: &ModelConfig) -> Result<(), ApiError> {
+        self.resume_source(&cfg.id).await?;
         let model = self.load(cfg).await?;
         model.active.fetch_sub(1, Ordering::SeqCst);
         Ok(())
@@ -433,11 +723,25 @@ impl Manager {
             self.settle_failure(&cfg.id);
             self.failed.lock().unwrap().remove(&cfg.id);
         }
-        self.make_room(cfg)?;
+        if self.source.is_none() {
+            self.gate_load(&cfg.id).await?;
+        }
+        if self.source.is_none() {
+            self.make_room(cfg)?;
+        }
         let max_ctx = self.config.max_ctx_for(cfg);
-        let serving = self.config.serve_options(cfg);
+        let upstream = match &self.source {
+            Some(_) => cfg.id.clone(),
+            None => self.config.specs.resolve(cfg.upstream_name()),
+        };
+        let is_duplex = inference_bench_core::specrt_duplex::service::resolve_dir(&upstream).is_some() || inference_bench_core::specrt_speech::service::resolve_dir(&upstream).is_some() || inference_bench_core::specrt_speech::tts::service::resolve_dir(&upstream).is_some();
+        let serving = if is_duplex { None } else { self.config.serve_options(cfg) };
+        let duplex_options = self.config.duplex.service_options();
         let runtime = self.config.runtime.clone();
-        let name = self.config.specs.resolve(cfg.upstream_name());
+        let name = match &self.source {
+            Some(_) => cfg.id.clone(),
+            None => self.config.specs.resolve(cfg.upstream_name()),
+        };
         let spec_hash = crate::config::spec_hash_of(&name);
         let vram_before = (self.probe)();
         let started = Instant::now();
@@ -469,6 +773,7 @@ impl Manager {
                     None => factory.build_with(max_ctx, runtime)?,
                 };
                 b.set_progress(Some(sink));
+                b.set_duplex(duplex_options);
                 b.load(&name)?;
                 let mut backends = Vec::new();
                 if let Some(opts) = &serving_in {
@@ -503,6 +808,16 @@ impl Manager {
         };
         let vram = if measured > 0 { measured } else { cfg.vram_bytes.unwrap_or(0) };
         let backend_label = backends.first().map(|b| b.name().to_string()).unwrap_or_default();
+        let tools = backends.first().map(|b| b.capabilities().tools).unwrap_or_default();
+        let kind = backends.first().map(|b| b.capabilities().kind).unwrap_or_default();
+        let duplex = backends.first().and_then(|b| b.duplex());
+        let transcriber = backends.first().and_then(|b| b.transcriber());
+        let speaker = backends.first().and_then(|b| b.speaker());
+        match (tools, &self.config.tool_parser) {
+            (inference_bench_core::specrt_chat::ToolFormat::Unparsed, None) => tracing::warn!(model = %cfg.id, "the chat template has a tool format this server cannot parse: tool calls will come back as raw text"),
+            (format, None) => tracing::info!(model = %cfg.id, tool_parser = ?format.parser(), "tool parser inferred from the chat template"),
+            _ => {}
+        }
         let stats = backends.first().and_then(|b| b.share()).filter(|_| serving.is_some());
         tracing::info!(
             model = %cfg.id,
@@ -525,6 +840,11 @@ impl Manager {
             sem: Arc::new(Semaphore::new(backends.len())),
             pool: Mutex::new(backends),
             stats: Mutex::new(stats),
+            tools,
+            kind,
+            duplex,
+            transcriber,
+            speaker,
         });
         self.loaded.lock().unwrap().insert(cfg.id.clone(), model.clone());
         Ok(model)
@@ -584,7 +904,29 @@ impl Manager {
     }
 
     pub fn is_loaded(&self, id: &str) -> bool {
+        if let Some(source) = &self.source {
+            return source.loaded().iter().any(|m| m.id == id || m.aliases.iter().any(|a| a == id));
+        }
         self.loaded.lock().unwrap().contains_key(id)
+    }
+
+    pub fn release(&self, id: &str) -> bool {
+        let freed = self.unload(id);
+        match &self.source {
+            Some(source) if !self.is_busy(id) => {
+                let had = source.suspend(id);
+                self.loaded.lock().unwrap().remove(id);
+                had || freed
+            }
+            _ => freed,
+        }
+    }
+
+    pub fn is_suspended(&self, id: &str) -> bool {
+        match &self.source {
+            Some(s) => s.suspended().iter().any(|m| m.id == id || m.aliases.iter().any(|a| a == id)),
+            None => false,
+        }
     }
 
     pub fn is_busy(&self, id: &str) -> bool {
@@ -600,7 +942,7 @@ impl Manager {
             .filter(|m| m.active() == 0 && m.idle_for() >= idle)
             .map(|m| m.id.clone())
             .collect();
-        stale.iter().filter(|id| self.unload(id)).count()
+        stale.iter().filter(|id| self.release(id)).count()
     }
 
     pub fn unload_all(&self) {

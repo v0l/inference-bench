@@ -69,9 +69,10 @@ impl Default for ServerState {
 }
 
 impl ServerState {
-    fn launch(&self, engine: Handle, bind: String, key: &str) -> anyhow::Result<ServerHandle> {
+    fn launch(&self, engine: Handle, bind: String, key: &str, any_model_name: bool) -> anyhow::Result<ServerHandle> {
         let mut config = ServerConfig {
             bind,
+            any_model_name,
             shutdown_grace_secs: 2,
             max_num_seqs: Some(inference_bench_core::engine::MAX_PARALLEL),
             specs: inference_bench_server::config::SpecsSection { auto_update: false, ..Default::default() },
@@ -88,9 +89,9 @@ impl ServerState {
         self.runtime.block_on(Server::new(config).with_factory(factory).with_model_source(source).with_gpu_probe(std::sync::Arc::new(|| None)).start())
     }
 
-    pub fn start(&mut self, engine: Handle, port: u16, key: &str, lan: bool) {
+    pub fn start(&mut self, engine: Handle, port: u16, key: &str, lan: bool, any_model_name: bool) {
         let bind = format!("{}:{port}", if lan { "0.0.0.0" } else { "127.0.0.1" });
-        match self.launch(engine, bind, key) {
+        match self.launch(engine, bind, key, any_model_name) {
             Ok(h) => {
                 self.running = Some(h);
                 self.error = None;
@@ -101,7 +102,7 @@ impl ServerState {
 
     pub fn ensure_agent_endpoint(&mut self, engine: Handle) -> Result<String, String> {
         if self.agent.is_none() {
-            let h = self.launch(engine, "127.0.0.1:0".into(), "").map_err(|e| format!("agent endpoint: {e:#}"))?;
+            let h = self.launch(engine, "127.0.0.1:0".into(), "", false).map_err(|e| format!("agent endpoint: {e:#}"))?;
             self.agent = Some(h);
         }
         Ok(format!("{}/v1", self.agent.as_ref().map(|h| h.url()).unwrap_or_default()))
@@ -143,6 +144,10 @@ pub fn request_lines(logs: &LogBuffer) -> Vec<RequestLine> {
         .collect()
 }
 
+fn served_names(app: &App) -> String {
+    app.loaded_all().into_iter().map(|l| l.display).collect::<Vec<_>>().join(", ")
+}
+
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     app.server.refresh_placement(&app.dir.clone());
     page(ui, "server", |ui| {
@@ -168,7 +173,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                         ui.horizontal(|ui| {
                             let line = Line::new().legend("address").measured(base.clone());
                             let line = match l {
-                                Some(l) => line.gap(14.0).legend("model").value(l.display.clone()),
+                                Some(_) => line.gap(14.0).legend("model").value(served_names(app)),
                                 None => line.gap(14.0).note("nothing loaded: select a model in the bar above"),
                             };
                             ui.allocate_ui(egui::vec2((ui.available_width() - 90.0).max(120.0), 0.0), |ui| {
@@ -182,7 +187,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     (None, l) => {
                         Line::new().legend("address").note("not listening").show(ui);
                         match l {
-                            Some(l) => Line::new().legend("serving").value(l.display.clone()).show(ui),
+                            Some(_) => Line::new().legend("serving").value(served_names(app)).show(ui),
                             None => Line::new().legend("serving").note("nothing loaded: select a model in the bar above").show(ui),
                         };
                     }
@@ -198,15 +203,22 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                             && let Some(p) = port
                         {
                             app.settings.server.port = p;
-                            app.server.start(app.engine.handle(), p, &app.settings.server.api_key, app.settings.server.lan);
+                            app.server.start(app.engine.handle(), p, &app.settings.server.api_key, app.settings.server.lan, app.settings.server.any_model_name);
                         }
                     }
                 });
                 if let Some(e) = &app.server.error {
                     status(ui, false, e);
                 }
-                if let Some(f) = app.engine.handle().failure() {
+                if let Some(f) = loaded.as_ref().and_then(|l| app.engine.handle().failure_of(&l.display)) {
                     status(ui, false, &format!("model failed: {f}. Load it again from the model bar"));
+                }
+                if let Some(w) = loaded.as_ref().and_then(|l| app.landing(l)) {
+                    if w.matches_plan {
+                        Line::new().legend("gpus").value(w.text).show(ui);
+                    } else {
+                        status(ui, false, &format!("{}, not where the load dialog planned it", w.text));
+                    }
                 }
             },
         );
@@ -218,14 +230,32 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 secret(ui, &mut app.settings.server.api_key);
             });
             switch(ui, "allow other machines", &mut app.settings.server.lan, "listen on all interfaces", "Off keeps it on 127.0.0.1.");
+            row(ui, "max loaded models", |ui| {
+                let mut n = app.settings.server.max_loaded_models;
+                if ui.add(egui::DragValue::new(&mut n).range(1..=8)).changed() {
+                    app.settings.server.max_loaded_models = n.max(1);
+                    app.engine.set_max_loaded(n);
+                    app.save_settings();
+                }
+                hint(ui, "1 swaps models on load. Higher keeps several loaded if they fit in memory.");
+            });
+            let mut any = app.settings.server.any_model_name;
+            if switch(ui, "answer to any model name", &mut any, "Answer to any model name when one model is loaded", "Callers keep working when you switch models. With none or several loaded, unknown names still fail.") {
+                app.settings.server.any_model_name = any;
+                app.save_settings();
+            }
         });
         if let Some(p) = app.server.placement.clone() {
             placement_section(ui, &p);
         }
+        crate::loadedlist::draw(app, ui);
         if let Some(l) = &loaded {
-            crate::running::draw(ui, l);
+            crate::running::draw(ui, l, app.loaded_all().len() > 1);
         }
+        crate::tiers::draw(app, ui);
+        crate::hardware::pipeline_section(app, ui);
         crate::serving::draw(app, ui);
+        crate::sessions::draw(app, ui);
         let log = request_lines(&app.logs);
         let mut pane = app.server.pane;
         segments(ui, &mut pane, &[(Pane::Requests, "requests", Some(log.len())), (Pane::Logs, "logs", None)]);
@@ -237,6 +267,14 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         section(ui, "request log", "newest first", |ui| {
             if log.is_empty() {
                 note(ui, "no requests yet", LEGEND);
+                return;
+            }
+            if ui.available_width() < 540.0 {
+                for e in &log {
+                    let tint = if e.status < 400 { OK } else { FAULT };
+                    Line::new().legend(&e.time).gap(8.0).set(e.status.to_string()).tint(tint).gap(8.0).measured(format!("{} ms", e.ms)).wrapped(ui);
+                    Line::new().value(e.request.clone()).wrapped(ui);
+                }
                 return;
             }
             let cols: [(&str, f32); 4] = [("time", 90.0), ("request", 280.0), ("status", 70.0), ("ms", 80.0)];
@@ -256,7 +294,7 @@ fn placement_section(ui: &mut egui::Ui, placement: &Result<PlacementConfig, Stri
     section(ui, "placement", "read only: edit server.toml in the data folder and restart the server", |ui| match placement {
         Err(e) => status(ui, false, e),
         Ok(p) => {
-            note(ui, format!("objective {}, context {}, {} slots", format!("{:?}", p.objective).to_lowercase(), p.context, p.slots), VALUE);
+            note(ui, format!("objective {}, context {} per slot, {} slots", format!("{:?}", p.objective).to_lowercase(), p.context, p.slots), VALUE);
             for d in &p.devices {
                 let place = d.address.as_ref().map_or("on this machine".to_string(), |a| format!("at {a}"));
                 note(ui, format!("{} {:.0} GiB {place}", d.name, d.memory_gib), VALUE);

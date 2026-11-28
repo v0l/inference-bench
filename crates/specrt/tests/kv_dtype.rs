@@ -29,21 +29,42 @@ fn kl(reference: &[f32], got: &[f32]) -> f64 {
 #[test]
 fn fp8_kv_stores_one_byte_per_value_plus_a_scale_per_row() {
     let f16 = spec_for("tiny-qwen3.5-hd256", KvDtype::F16);
-    let fp8 = spec_for("tiny-qwen3.5-hd256", KvDtype::Fp8);
+    let mut fp8 = spec_for("tiny-qwen3.5-hd256", KvDtype::Fp8);
+    fp8.runtime.kv_f16_layers = Some(0);
     let rows = 2 * fp8.kv_layers() * fp8.attention.kv_heads * specrt::codegen::PAGE;
     assert_eq!(kv_block_bytes(&f16, 1), rows * fp8.attention.head_dim * 2);
     assert_eq!(kv_block_bytes(&fp8, 1), rows * (fp8.attention.head_dim + 4));
     let real = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
     let mut real8 = real.clone();
     real8.runtime.kv_dtype = KvDtype::Fp8;
+    real8.runtime.kv_f16_layers = Some(0);
     let per_token = |s: &Spec| kv_block_bytes(s, 1) / specrt::codegen::PAGE;
     assert!(per_token(&real8) * 100 < per_token(&real) * 52, "{} vs {}", per_token(&real8), per_token(&real));
+}
+
+#[test]
+fn mixed_kv_keeps_the_early_layers_f16_and_defaults_to_half() {
+    let real = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
+    let per_token = |s: &Spec| kv_block_bytes(s, 1) / specrt::codegen::PAGE;
+    let mut f16 = real.clone();
+    f16.runtime.kv_dtype = KvDtype::F16;
+    let mut mixed = real.clone();
+    mixed.runtime.kv_dtype = KvDtype::Fp8;
+    assert_eq!(mixed.kv_f16_layers(), 8);
+    assert_eq!(f16.kv_f16_layers(), 0);
+    let (raw, q) = (per_token(&f16), per_token(&mixed));
+    assert!(q * 100 > raw * 70 && q * 100 < raw * 80, "{q} vs {raw}");
+    let mut all_raw = mixed.clone();
+    all_raw.runtime.kv_f16_layers = Some(all_raw.kv_layers());
+    assert_eq!(per_token(&all_raw), raw);
 }
 
 #[test]
 fn kv_dtype_reads_from_the_runtime_table() {
     let t: specrt::spec::RuntimeOptions = toml::from_str("kv_dtype = \"fp8\"").unwrap();
     assert_eq!(t.kv_dtype, KvDtype::Fp8);
+    let t: specrt::spec::RuntimeOptions = toml::from_str("kv_dtype = \"fp8\"\nkv_f16_layers = 3").unwrap();
+    assert_eq!(t.kv_f16_layers, Some(3));
     assert_eq!(specrt::spec::RuntimeOptions::default().kv_dtype, KvDtype::F16);
 }
 
@@ -83,4 +104,78 @@ fn head_dim_256_fp8_kv_logits_stay_within_the_documented_kl_of_f16() {
 fn tiny_fp8_kv_logits_stay_close_at_4096_tokens() {
     fp8_logits_track_f16("tiny-qwen3.5", 4096);
     fp8_logits_track_f16("tiny-qwen3.5-hd256", 4096);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn mixed_kv_logits_track_f16_at_4096_tokens() {
+    for f16_layers in [0usize, 1, 2] {
+        let prompt: Vec<u32> = (0..4096u32).map(|i| (i * 37 + 11) % 1024).collect();
+        let pages = 4608usize.div_ceil(specrt::codegen::PAGE) as u32;
+        let run = |kv: KvDtype| {
+            let mut s = spec_for("tiny-qwen3.5-27b", kv);
+            s.runtime.kv_f16_layers = Some(f16_layers);
+            let layout = Layout { prefill_chunk: 128, kv_planes: 1, ..Layout::contiguous(4608, 1) };
+            let mut rt = Runtime::load_layout(&s, layout).unwrap();
+            rt.set_block_table(0, &(0..pages).collect::<Vec<_>>()).unwrap();
+            rt.prompt_logits(&prompt).unwrap()
+        };
+        let d = kl(&run(KvDtype::F16), &run(KvDtype::Fp8));
+        eprintln!("f16 layers {f16_layers}: kl {d:.6}");
+        assert!(d < 0.02, "kl {d}");
+    }
+}
+
+#[test]
+fn fp8_kv_keeps_half_the_layers_f16_up_to_32k_and_three_quarters_above() {
+    use specrt::spec::FP8_KV_VERIFIED_CONTEXT;
+    let mut s = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
+    s.runtime.kv_dtype = KvDtype::Fp8;
+    assert_eq!(s.for_kv_context(8192).kv_f16_layers(), 8);
+    assert_eq!(s.for_kv_context(FP8_KV_VERIFIED_CONTEXT).kv_f16_layers(), 8);
+    assert_eq!(s.for_kv_context(FP8_KV_VERIFIED_CONTEXT + 1).kv_f16_layers(), 12);
+    assert_eq!(s.for_kv_context(262144).kv_f16_layers(), 12);
+    let per_token = |s: &Spec| kv_block_bytes(s, 1);
+    let mut f16 = s.clone();
+    f16.runtime.kv_dtype = KvDtype::F16;
+    let long = per_token(&s.for_kv_context(262144)) as f64 / per_token(&f16) as f64;
+    assert!(long > 0.85 && long < 0.9, "{long}");
+}
+
+#[test]
+fn an_explicit_kv_f16_layers_wins_over_the_context_default() {
+    let mut s = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
+    s.runtime.kv_dtype = KvDtype::Fp8;
+    s.runtime.kv_f16_layers = Some(4);
+    assert_eq!(s.for_kv_context(262144).kv_f16_layers(), 4);
+    let (ok, note) = s.kv_context_note(262144).unwrap();
+    assert!(!ok && note.contains("4 of 16") && note.contains("fewer than 12"), "{note}");
+    s.runtime.kv_f16_layers = Some(14);
+    assert_eq!(s.for_kv_context(8192).kv_f16_layers(), 14);
+    assert!(s.kv_context_note(262144).unwrap().0);
+}
+
+#[test]
+fn the_kv_note_shows_the_effective_split_and_f16_has_none() {
+    let mut s = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
+    assert!(s.kv_context_note(262144).is_none());
+    s.runtime.kv_dtype = KvDtype::Fp8;
+    let (ok, short) = s.kv_context_note(32768).unwrap();
+    assert!(ok && short.contains("8 of 16") && short.contains("0.74x"), "{short}");
+    let (ok, long) = s.kv_context_note(150000).unwrap();
+    assert!(ok && long.contains("12 of 16") && long.contains("0.86x") && long.contains("past 32768"), "{long}");
+    assert!(s.kv_context_note(262144).unwrap().1.contains("verified to 163840"));
+}
+
+#[test]
+fn serving_resolves_the_kv_split_from_the_served_context() {
+    let mut s = Spec::load(&fixture_dir("qwen3.8-27b-exact.toml")).unwrap();
+    s.runtime.kv_dtype = KvDtype::Fp8;
+    let rt = specrt::spec::RuntimeOptions { kv_dtype: KvDtype::Fp8, ..Default::default() };
+    let opts = specrt::serve::ServeOptions { runtime: Some(rt), ..Default::default() };
+    let (spec, opts) = opts.for_kv_context(&s, 150000);
+    assert_eq!(spec.kv_f16_layers(), 12);
+    assert_eq!(opts.runtime.unwrap().kv_f16_layers, Some(12));
+    let (short, _) = specrt::serve::ServeOptions::default().for_kv_context(&s, 4096);
+    assert_eq!(short.kv_f16_layers(), 8);
 }

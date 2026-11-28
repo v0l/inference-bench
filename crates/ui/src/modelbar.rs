@@ -51,6 +51,8 @@ pub fn progress_text(p: &crate::LoadProgress) -> String {
     if p.stage == "reading weights" {
         let rate = if secs > 0.2 && p.done > 0 { format!("  {:.1} GB/s", p.done as f64 / secs / 1e9) } else { String::new() };
         format!("{}  {:.1} / {:.1} GB{rate}", p.stage, p.done as f64 / 1e9, p.total as f64 / 1e9)
+    } else if p.stage == "downloading the CUDA compiler" {
+        format!("{}  {:.0} / {:.0} MB", p.stage, p.done as f64 / 1e6, p.total as f64 / 1e6)
     } else {
         p.stage.clone()
     }
@@ -62,14 +64,20 @@ pub fn progress_fraction(p: &crate::LoadProgress) -> f32 {
 
 pub fn load_bar(ui: &mut egui::Ui, p: &crate::LoadProgress, width: f32) {
     let text = progress_text(p);
-    ui.add(egui::ProgressBar::new(progress_fraction(p)).desired_width(width).text(text));
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let total = (p.total > 0).then_some(1.0);
+        progress(ui, "", progress_fraction(p), total, "");
+        Line::new().value(text).size(10.5).elided(ui);
+    });
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui, busy: bool, right: impl FnOnce(&mut egui::Ui)) {
     let loaded = app.loaded();
     let loading = app.loading.clone();
     let failed = app.chat.load_error.is_some().then(|| app.chat.attempted.clone()).filter(|m| !m.is_empty());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         match (&loading, &loaded, &failed) {
             (Some(name), _, _) => {
@@ -82,7 +90,21 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, busy: bool, right: impl FnOnce(&mu
             (None, Some(l), _) => {
                 lamp(ui, if busy { "generating" } else { "ready" }, true, false);
                 chip(ui, &l.display, READOUT, true);
-                chip(ui, &format!("{} ctx", l.ctx), READOUT, false);
+                match l.kind {
+                    specrt::media::ModelKind::Text => {
+                        chip(ui, &format!("{} ctx", l.ctx), READOUT, false);
+                    }
+                    kind => {
+                        chip(ui, kind.label(), TRACE, false);
+                    }
+                }
+                for other in app.loaded_all().into_iter().filter(|o| o.display != l.display) {
+                    let key = ui.add(Key::new(other.display.clone()).outline(VALUE).id_salt(("switch", other.model_id.clone())));
+                    let key = key.on_hover_text(format!("chat with {} and show its stats", other.display));
+                    if key.clicked() {
+                        app.chat_model = Some(other.display);
+                    }
+                }
             }
             (None, None, Some(name)) => {
                 lamp(ui, "failed", false, true);
@@ -97,13 +119,27 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, busy: bool, right: impl FnOnce(&mu
         if loading.is_some() {
             ui.add(Key::new("loading").outline(READOUT).enabled(false).min_width(100.0));
         } else if loaded.is_some() && ui.add(Key::new("unload").outline(FAULT).min_width(100.0)).clicked() {
-            app.unload();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            right(ui);
-            if let Some(g) = app.gpu.first() {
-                Line::new().legend("vram").measured(format!("{} / {}", human_size(g.used_bytes), human_size(g.total_bytes))).size(11.0).show(ui);
+            match app.loaded_all().len() {
+                0 | 1 => app.unload(),
+                _ => app.unload_model(&loaded.as_ref().map(|l| l.display.clone()).unwrap_or_default()),
             }
+        }
+        let vram = inference_bench_core::gpu::used_total(&app.gpu).map(|(used, total)| {
+            let legend = if app.gpu.len() > 1 { format!("vram x{}", app.gpu.len()) } else { "vram".into() };
+            (legend, format!("{} / {}", human_size(used), human_size(total)))
         });
+        if ui.available_width() > 400.0 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                right(ui);
+                if let Some((legend, text)) = &vram {
+                    Line::new().legend(legend).measured(text).size(11.0).show(ui);
+                }
+            });
+        } else {
+            right(ui);
+            if let Some((legend, text)) = &vram {
+                Line::new().legend(legend).measured(text).size(11.0).show(ui);
+            }
+        }
     });
 }

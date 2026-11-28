@@ -94,11 +94,65 @@ pub fn quantize(w: &[f32], cols: usize, global: f32) -> (Vec<u8>, Vec<u8>) {
         for (i, v) in group.iter().enumerate() {
             let q = if s > 0.0 { f32_to_e2m1(v / s) } else { 0 };
             let at = g * GROUP + i;
-            packed[at / 2] |= if at % 2 == 0 { q } else { q << 4 };
+            packed[at / 2] |= if at.is_multiple_of(2) { q } else { q << 4 };
         }
     }
     debug_assert!(w.len().is_multiple_of(cols));
     (packed, scales)
+}
+
+pub struct DeviceFp4 {
+    pub packed: cudarc::driver::CudaSlice<u8>,
+    pub scales: cudarc::driver::CudaSlice<u8>,
+}
+
+pub fn quantize_on_device(
+    stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    cache_dir: &std::path::Path,
+    w: &[u16],
+    cols: usize,
+) -> Result<DeviceFp4> {
+    quantize_rows_on_device(stream, cache_dir, w, cols, 0..w.len() / cols.max(1))
+}
+
+pub fn quantize_rows_on_device(
+    stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    cache_dir: &std::path::Path,
+    w: &[u16],
+    cols: usize,
+    rows: std::ops::Range<usize>,
+) -> Result<DeviceFp4> {
+    use cudarc::driver::{LaunchConfig, PushKernelArg};
+    ensure!(cols.is_multiple_of(GROUP) && w.len().is_multiple_of(cols), "nvfp4 rows must be a multiple of {GROUP} wide");
+    ensure!(rows.start <= rows.end && rows.end * cols <= w.len(), "rows {rows:?} past the {} row matrix", w.len() / cols);
+    let ctx = stream.context();
+    let target = crate::codegen::cuda_target(ctx)?;
+    let quant = kir::weight_quant::WeightQuant::nvfp4(&target).map_err(anyhow::Error::msg)?;
+    let module = crate::codegen::Module {
+        source: kir::cuda::emit_weight_quant(&quant).map_err(anyhow::Error::msg)?,
+        kernels: kir::weight_quant::KERNELS.to_vec(),
+        smem: std::collections::BTreeMap::new(),
+        arch_features: false,
+        kir_hash: quant.hash(),
+    };
+    let loaded = crate::jit::Jit::new(ctx.clone(), cache_dir.to_path_buf())?.load(&module)?;
+    let amax_kernel = loaded.function(kir::weight_quant::AMAX)?;
+    let quant_kernel = loaded.function(kir::weight_quant::QUANTIZE)?;
+    let dev_w = stream.clone_htod(w)?;
+    let mut amax = stream.alloc_zeros::<u32>(1)?;
+    let len = rows.len() * cols;
+    let groups = len / GROUP;
+    let mut packed = stream.alloc_zeros::<u8>(len / 2)?;
+    let mut scales = stream.alloc_zeros::<u8>(SCALE_HEADER + groups)?;
+    let n = w.len() as u64;
+    let launch = |l: kir::weight_quant::Launch| LaunchConfig { grid_dim: (l.grid, 1, 1), block_dim: (l.threads, 1, 1), shared_mem_bytes: 0 };
+    let amax_cfg = launch(quant.amax_launch());
+    unsafe { stream.launch_builder(&amax_kernel).arg(&dev_w).arg(&n).arg(&mut amax).launch(amax_cfg) }?;
+    let g = groups as u64;
+    let cfg = launch(quant.quant_launch(groups));
+    let part = dev_w.slice(rows.start * cols..rows.end * cols);
+    unsafe { stream.launch_builder(&quant_kernel).arg(&part).arg(&g).arg(&amax).arg(&mut packed).arg(&mut scales).launch(cfg) }?;
+    Ok(DeviceFp4 { packed, scales })
 }
 
 #[cfg(test)]

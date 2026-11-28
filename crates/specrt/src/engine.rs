@@ -45,6 +45,7 @@ pub fn apply_rope_extension(spec: &Spec) -> Result<Spec> {
         high_freq_factor: None,
         original_max_positions: Some(native as f64),
         yarn: Some(crate::spec::Yarn { beta_fast: 32.0, beta_slow: 1.0, attention_factor: crate::spec::yarn_mscale(factor, 1.0), truncate: true }),
+        longrope: None,
     });
     Ok(s)
 }
@@ -83,6 +84,9 @@ pub fn resolve_spec(model: &str) -> Result<Spec> {
         .with_context(|| model.to_string())?;
     spec.repo = model.to_string();
     spec.name = model.rsplit('/').next().unwrap_or(model).to_lowercase();
+    if spec.mtp.is_some() && let Ok(ck) = crate::weights::Checkpoint::for_repo(model) {
+        ck.renamed(&spec.tensors).drop_absent_mtp(&mut spec);
+    }
     Ok(spec)
 }
 
@@ -101,6 +105,7 @@ const END_OF_TURN: [&str; 6] =
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SamplingDefaults {
+    pub temperature: Option<f32>,
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
     pub min_p: Option<f32>,
@@ -112,6 +117,10 @@ impl SamplingDefaults {
     pub fn from_generation_config(text: Option<&str>) -> Self {
         let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return Self::default() };
         SamplingDefaults {
+            temperature: match v["do_sample"].as_bool() {
+                Some(false) => Some(0.0),
+                _ => v["temperature"].as_f64().map(|n| n as f32),
+            },
             top_k: v["top_k"].as_u64().map(|n| n as u32),
             top_p: v["top_p"].as_f64().map(|n| n as f32),
             min_p: v["min_p"].as_f64().map(|n| n as f32),
@@ -198,6 +207,7 @@ pub(crate) struct Assets {
     pub stop: Vec<u32>,
     pub sampling: SamplingDefaults,
     pub media: Option<crate::vision::MediaAssets>,
+    pub config_has_vision: bool,
 }
 
 pub fn without_truncation(mut tokenizer: Tokenizer) -> Result<Tokenizer> {
@@ -217,11 +227,14 @@ impl Assets {
         };
         let gen_cfg = g.generation_config_json();
         let stop = stop_ids(Some(&gen_cfg), tok_cfg.as_deref(), &|t| tokenizer.token_to_id(t));
-        Ok(Assets { spec, tokenizer, chat, stop, sampling: SamplingDefaults::default(), media: None })
+        Ok(Assets { spec, tokenizer, chat, stop, sampling: SamplingDefaults::default(), media: None, config_has_vision: false })
     }
 
     pub fn load(model: &str) -> Result<Self> {
-        let spec = resolve_spec(model)?;
+        Self::for_spec(model, resolve_spec(model)?)
+    }
+
+    pub fn for_spec(model: &str, spec: Spec) -> Result<Self> {
         if model.ends_with(".gguf") {
             return Self::from_gguf(spec);
         }
@@ -245,7 +258,8 @@ impl Assets {
             &|t| tokenizer.token_to_id(t),
         );
         let media = media_assets(&spec, &tokenizer)?;
-        Ok(Assets { spec, tokenizer, chat, stop, sampling, media })
+        let config_has_vision = read("config.json").and_then(|c| serde_json::from_str::<Value>(&c).ok()).is_some_and(|c| c.get("vision_config").is_some_and(|v| v.is_object()));
+        Ok(Assets { spec, tokenizer, chat, stop, sampling, media, config_has_vision })
     }
 
     pub fn tokens(&self, text: &str) -> Result<Vec<u32>> {
@@ -277,7 +291,7 @@ impl Assets {
 }
 
 fn ensure_media(ok: bool) -> Result<()> {
-    if ok { Ok(()) } else { bail!("the model does not accept image or video input: its config has no vision_config") }
+    if ok { Ok(()) } else { bail!("the model does not accept image or video input") }
 }
 
 pub fn strip_media_urls(messages: &[Value]) -> Vec<Value> {
@@ -303,6 +317,27 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
     use crate::vision::{MediaAssets, MediaTokens, Preprocessor};
     let Some(vision) = &spec.vision else { return Ok(None) };
     let read = |f: &str| find_in_snapshot(&spec.repo, f).ok().and_then(|p| std::fs::read_to_string(p).ok());
+    if vision.config.tile_grid() {
+        let Some(image) = read("preprocessor_config.json") else { return Ok(None) };
+        let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
+        let config = crate::vision::TileConfig::from_json(&image)?;
+        let pan_and_scan = spec.runtime.vision.pan_and_scan.then(|| config.pan_and_scan());
+        let tokens = MediaTokens {
+            image: text(vision.tokens.image)?,
+            video: String::new(),
+            start: text(vision.tokens.start)?,
+            end: text(vision.tokens.end)?,
+            placeholder: vision.config.placeholder.clone(),
+            wrap: vision.config.wrap.clone(),
+            tile_tokens: vision.config.tokens_per_tile(),
+            grid: match vision.config.grid_tokens.as_slice() {
+                [x, y, g] => Some(crate::vision::GridTokens { tile_x: x.clone(), tile_y: y.clone(), global: g.clone() }),
+                _ => None,
+            },
+        };
+        let tiles = crate::vision::TileAssets { config, patch: vision.config.patch_size, pan_and_scan, canvas: vision.config.tiled() };
+        return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: Some(tiles) }));
+    }
     let (Some(image), Some(video)) = (read("preprocessor_config.json"), read("video_preprocessor_config.json")) else { return Ok(None) };
     let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
     let tokens = MediaTokens {
@@ -310,8 +345,9 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
         video: text(vision.tokens.video)?,
         start: text(vision.tokens.start)?,
         end: text(vision.tokens.end)?,
+        ..MediaTokens::default()
     };
-    Ok(Some(MediaAssets { image: Preprocessor::from_json(&image)?, video: Preprocessor::from_json(&video)?, tokens, ids: vision.tokens.clone() }))
+    Ok(Some(MediaAssets { image: Preprocessor::from_json(&image)?, video: Preprocessor::from_json(&video)?, tokens, ids: vision.tokens.clone(), tiles: None }))
 }
 
 pub fn render_prompt(chat: Option<&ChatTemplate>, messages: &[Value], template: Option<&Value>) -> Result<String> {
@@ -332,6 +368,7 @@ impl Device {
         match spec.runtime.backend {
             BackendChoice::Cuda => Ok(Device::Cuda(Runtime::load(spec, max_ctx)?)),
             BackendChoice::Wgpu => Self::wgpu(spec, max_ctx),
+            BackendChoice::Auto if !crate::hardware::cuda_present() => Self::wgpu(spec, max_ctx),
             BackendChoice::Auto => match Runtime::load(spec, max_ctx) {
                 Ok(rt) => Ok(Device::Cuda(rt)),
                 Err(cuda) => Self::wgpu(spec, max_ctx).map_err(|wgpu| cuda.context(format!("wgpu fallback failed too: {wgpu:#}"))),
@@ -425,12 +462,13 @@ impl Engine {
     }
 
     pub fn load_with(model: &str, max_ctx: Option<usize>, runtime: Option<&crate::spec::RuntimeOptions>) -> Result<Self> {
-        let Assets { mut spec, tokenizer, chat, stop, sampling, media } = Assets::load(model)?;
+        let Assets { mut spec, tokenizer, chat, stop, sampling, media, .. } = Assets::load(model)?;
         if let Some(r) = runtime {
             spec.runtime = r.clone();
         }
         let model_max = model_max_context(&spec);
         let max_ctx = limit_context(max_ctx.unwrap_or(DEFAULT_CTX), model_max)?;
+        let spec = spec.for_kv_context(max_ctx);
         tracing::info!(model, spec = %spec.name, max_ctx, "loading model");
         let runtime = Device::load(&spec, max_ctx)?;
         Ok(Self { spec, tokenizer, chat, runtime, max_ctx, stop, sampling, media })
@@ -444,6 +482,10 @@ impl Engine {
         self.sampling
     }
 
+    pub fn tool_format(&self) -> crate::chat::ToolFormat {
+        self.chat.as_ref().map(|c| c.tool_format()).unwrap_or_default()
+    }
+
     pub fn thinking(&self) -> crate::chat::Thinking {
         self.chat.as_ref().map(|c| c.thinking()).unwrap_or_default()
     }
@@ -452,7 +494,7 @@ impl Engine {
         self.max_ctx
     }
 
-    fn tokens(&self, text: &str) -> Result<Vec<u32>> {
+    pub fn tokens(&self, text: &str) -> Result<Vec<u32>> {
         let enc =
             self.tokenizer.encode(text, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
         Ok(enc.get_ids().to_vec())
@@ -508,10 +550,11 @@ impl Engine {
         let mut so_far: Vec<u32> = Vec::new();
         let mut sent = String::new();
         let tokenizer = &self.tokenizer;
+        let skip = self.chat.as_ref().is_none_or(|c| c.skips_special_tokens());
         let stop: &[u32] = if streaming { &self.stop } else { &[] };
         let g = self.runtime.generate_with(&ids, max_tokens, sampling, stop, streaming, &mut |fresh| {
             so_far.extend_from_slice(fresh);
-            match tokenizer.decode(&so_far, true) {
+            match tokenizer.decode(&so_far, skip) {
                 Ok(text)
                     if text.len() > sent.len()
                         && text.starts_with(&sent)
@@ -525,7 +568,7 @@ impl Engine {
             }
         })?;
         let text =
-            self.tokenizer.decode(&g.tokens, true).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
+            self.tokenizer.decode(&g.tokens, skip).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
         if text.len() > sent.len() && text.starts_with(&sent) {
             on_text(&text[sent.len()..]);
         }
@@ -575,6 +618,43 @@ impl Engine {
     }
 }
 
+pub struct MediaPrompt {
+    pub ids: Vec<u32>,
+    pub media: Vec<crate::sched::MediaInput>,
+    pub vision_tokens: usize,
+}
+
+pub fn encode_media_prompt(model: &str, messages: &[Value], template: Option<&Value>, items: &[crate::vision::MediaItem]) -> Result<MediaPrompt> {
+    encode_media_prompt_with(resolve_spec(model)?, messages, template, items)
+}
+
+pub fn encode_media_prompt_with(spec: Spec, messages: &[Value], template: Option<&Value>, items: &[crate::vision::MediaItem]) -> Result<MediaPrompt> {
+    let assets = Assets::for_spec(&spec.repo.clone(), spec)?;
+    let (ids, media, vision_tokens) = assets.encode_media_messages(messages, template, items, Default::default())?;
+    Ok(MediaPrompt { ids, media, vision_tokens })
+}
+
+pub struct MediaPromptAssets {
+    tokenizer: Tokenizer,
+    media: crate::vision::MediaAssets,
+}
+
+impl MediaPromptAssets {
+    pub fn encode(&self, templated: &str, items: &[crate::vision::MediaItem]) -> Result<(Vec<u32>, Vec<crate::sched::MediaInput>, usize)> {
+        let processed = self.media.process(items, Default::default())?;
+        let ids = self.tokenizer.encode(self.media.expand(templated, &processed)?, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?.get_ids().to_vec();
+        let vision = ids.iter().filter(|&&t| t == self.media.ids.image || t == self.media.ids.video).count();
+        let inputs = processed.into_iter().zip(items).map(|(processed, item)| crate::sched::MediaInput { processed, hash: item.hash }).collect();
+        Ok((ids, inputs, vision))
+    }
+}
+
+pub fn media_prompt_assets(spec: &Spec) -> Result<MediaPromptAssets> {
+    let tokenizer = without_truncation(Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?)?;
+    let media = media_assets(spec, &tokenizer)?.context("the model has no vision_config or preprocessor configs")?;
+    Ok(MediaPromptAssets { tokenizer, media })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,8 +678,15 @@ mod tests {
     #[test]
     fn sampling_defaults_come_from_generation_config() {
         let d = SamplingDefaults::from_generation_config(Some(r#"{"top_k": 20, "top_p": 0.95, "temperature": 1.0}"#));
-        assert_eq!(d, SamplingDefaults { top_k: Some(20), top_p: Some(0.95), ..Default::default() });
+        assert_eq!(d, SamplingDefaults { top_k: Some(20), top_p: Some(0.95), temperature: Some(1.0), ..Default::default() });
         assert_eq!(SamplingDefaults::from_generation_config(None), SamplingDefaults::default());
+    }
+
+    #[test]
+    fn a_generation_config_without_sampling_is_greedy() {
+        let d = SamplingDefaults::from_generation_config(Some(r#"{"do_sample": false, "temperature": 0.6}"#));
+        assert_eq!(d.temperature, Some(0.0));
+        assert_eq!(SamplingDefaults::from_generation_config(Some("{}")).temperature, None);
     }
 
     #[test]
@@ -673,37 +760,4 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/qwen3-0.6b.toml");
         assert_eq!(resolve_spec(path).unwrap().repo, "Qwen/Qwen3-0.6B");
     }
-}
-
-pub struct MediaPrompt {
-    pub ids: Vec<u32>,
-    pub media: Vec<crate::sched::MediaInput>,
-    pub vision_tokens: usize,
-}
-
-pub fn encode_media_prompt(model: &str, messages: &[Value], template: Option<&Value>, items: &[crate::vision::MediaItem]) -> Result<MediaPrompt> {
-    let assets = Assets::load(model)?;
-    let (ids, media, vision_tokens) = assets.encode_media_messages(messages, template, items, Default::default())?;
-    Ok(MediaPrompt { ids, media, vision_tokens })
-}
-
-pub struct MediaPromptAssets {
-    tokenizer: Tokenizer,
-    media: crate::vision::MediaAssets,
-}
-
-impl MediaPromptAssets {
-    pub fn encode(&self, templated: &str, items: &[crate::vision::MediaItem]) -> Result<(Vec<u32>, Vec<crate::sched::MediaInput>, usize)> {
-        let processed = self.media.process(items, Default::default())?;
-        let ids = self.tokenizer.encode(self.media.expand(templated, &processed)?, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?.get_ids().to_vec();
-        let vision = ids.iter().filter(|&&t| t == self.media.ids.image || t == self.media.ids.video).count();
-        let inputs = processed.into_iter().zip(items).map(|(processed, item)| crate::sched::MediaInput { processed, hash: item.hash }).collect();
-        Ok((ids, inputs, vision))
-    }
-}
-
-pub fn media_prompt_assets(spec: &Spec) -> Result<MediaPromptAssets> {
-    let tokenizer = without_truncation(Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?)?;
-    let media = media_assets(spec, &tokenizer)?.context("the model has no vision_config or preprocessor configs")?;
-    Ok(MediaPromptAssets { tokenizer, media })
 }

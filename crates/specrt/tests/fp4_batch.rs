@@ -1,6 +1,6 @@
 use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
 use specrt::codegen::{
-    F4B_REDUCE_BLOCK, F4B_VARIANTS, Module, Tile, f4b_part_len, f4b_shape, f4b_tokens, f4w_smem,
+    BATCH_REDUCE_BLOCK as F4B_REDUCE_BLOCK, BATCH_VARIANTS as F4B_VARIANTS, BatchShape, Module, Tile,
 };
 use specrt::jit::Jit;
 use specrt::nvfp4::{SCALE_HEADER, e2m1_to_f32};
@@ -46,7 +46,7 @@ impl Matrix {
 
     fn weight(&self, r: usize, c: usize) -> f64 {
         let b = self.packed[(r * self.cols + c) / 2];
-        let nibble = if c % 2 == 0 { b & 15 } else { b >> 4 };
+        let nibble = if c.is_multiple_of(2) { b & 15 } else { b >> 4 };
         let s = e4m3_to_f32(self.scales[(r * self.cols + c) / 16]);
         (e2m1_to_f32(nibble) * s) as f64 * self.inv_global as f64
     }
@@ -78,7 +78,7 @@ struct Gpu {
     batch: Vec<CudaFunction>,
     reduce: CudaFunction,
     tiny_smem: u32,
-    sms: usize,
+    target: kir::Target,
 }
 
 fn gpu(linear: &str) -> Gpu {
@@ -88,16 +88,16 @@ fn gpu(linear: &str) -> Gpu {
     let jit = Jit::new(ctx.clone(), specrt::jit::default_cache_dir()).unwrap();
     let loaded = jit.load(&module).unwrap();
     let f = |name: &str| loaded.function(name).unwrap();
-    let tiny_smem = f4w_smem(Tile::tiny());
+    let tiny_smem = module.smem[format!("{linear}_f4w_tiny").as_str()];
     let tiny = f(&format!("{linear}_f4w_tiny"));
     let batch: Vec<_> = F4B_VARIANTS.iter().map(|t| f(&format!("{linear}_f4b{t}"))).collect();
     use cudarc::driver::sys::CUfunction_attribute as A;
     tiny.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, tiny_smem as i32).unwrap();
-    for (b, &t) in batch.iter().zip(F4B_VARIANTS) {
-        b.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, f4b_shape(t).smem() as i32).unwrap();
+    for (b, &t) in batch.iter().zip(F4B_VARIANTS.iter()) {
+        b.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, BatchShape::for_tokens(t).smem() as i32).unwrap();
     }
-    let sms = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).unwrap();
-    Gpu { stream: ctx.default_stream(), tiny, batch, reduce: f(&format!("{linear}_f4b_reduce")), tiny_smem, sms: sms as usize }
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    Gpu { stream: ctx.default_stream(), tiny, batch, reduce: f(&format!("{linear}_f4b_reduce")), tiny_smem, target }
 }
 
 struct Run {
@@ -151,7 +151,7 @@ fn read(g: &Gpu, d: &Device, act: bool, n: usize) -> Vec<f32> {
 }
 
 fn run_tiny(g: &Gpu, d: &mut Device, rows: usize, tokens: usize, act: bool) -> Run {
-    let t = Tile::tiny();
+    let t = Tile::TINY;
     let n = tokens as i32;
     let config = LaunchConfig {
         grid_dim: (rows.div_ceil(t.bn) as u32, tokens.div_ceil(t.bm) as u32, 1),
@@ -168,8 +168,8 @@ fn run_tiny(g: &Gpu, d: &mut Device, rows: usize, tokens: usize, act: bool) -> R
 }
 
 fn run_batch(g: &Gpu, d: &mut Device, rows: usize, cols: usize, tokens: usize, act: bool) -> Run {
-    let shape = f4b_shape(tokens);
-    let splits = shape.splits(rows, cols, g.sms);
+    let shape = BatchShape::for_tokens(tokens);
+    let splits = shape.splits(&g.target, rows, cols);
     let (n, s) = (tokens as i32, splits as i32);
     let config = LaunchConfig {
         grid_dim: (rows.div_ceil(shape.rows()) as u32, splits as u32, 1),
@@ -182,7 +182,7 @@ fn run_batch(g: &Gpu, d: &mut Device, rows: usize, cols: usize, tokens: usize, a
         block_dim: (F4B_REDUCE_BLOCK as u32, 1, 1),
         shared_mem_bytes: 0,
     };
-    let kernel = &g.batch[F4B_VARIANTS.iter().position(|&v| v == f4b_tokens(tokens)).unwrap()];
+    let kernel = &g.batch[F4B_VARIANTS.iter().position(|&v| v == BatchShape::for_tokens(tokens).tokens).unwrap()];
     let micros = time(g, d, |d| {
         let mut b = g.stream.launch_builder(kernel);
         b.arg(&d.w).arg(&d.s).arg(&d.hi).arg(&d.lo).arg(&d.out).arg(&d.oh).arg(&d.ol).arg(&d.part).arg(&n).arg(&s);
@@ -220,7 +220,7 @@ fn compare(linear: &str, rows: usize, cols: usize, batches: &[usize]) {
     let exact = cpu(&m, &x, most);
     let g = gpu(linear);
     let act = linear == "gate_up";
-    let part = f4b_part_len(rows, cols, g.sms);
+    let part = kir::gemm::batch_part_len(&g.target, rows, cols);
     let mut d = Device {
         w: g.stream.clone_htod(&m.packed).unwrap(),
         s: g.stream.clone_htod(&m.device_scales()).unwrap(),
@@ -265,4 +265,10 @@ fn batched_fp4_down_matches_the_tile_path_on_a_random_27b_matrix() {
 #[ignore = "needs an sm_120 GPU"]
 fn batched_fp4_gate_up_matches_the_tile_path_on_a_random_27b_matrix() {
     compare("gate_up", 34816, 5120, &[2, 4, 8, 16, 17, 24, 32, 33, 48, 64]);
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU"]
+fn batched_fp4_mtp_head_matches_the_tile_path_on_a_random_27b_matrix() {
+    compare("mtp_head", 248320, 5120, &[4, 12]);
 }

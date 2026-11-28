@@ -1,14 +1,46 @@
 use crate::engine::Assets;
 use crate::runtime::{Layout, Runtime, Sampling, kv_block_bytes};
 use crate::sched::{self, ChainMetrics, Config, Event, Executor, Finish, GpuExecutor, PipelineExecutor, Scheduler, SeqId};
-use crate::spec::Spec;
+use crate::spec::{PrefixCacheOptions, Spec};
 pub use crate::spec::{RuntimeOptions, TileChoice};
+pub use crate::sessions::SessionOptions;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftTokens {
+    Auto,
+    Fixed(usize),
+}
+
+impl serde::Serialize for DraftTokens {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            DraftTokens::Auto => s.serialize_str("auto"),
+            DraftTokens::Fixed(n) => s.serialize_u64(*n as u64),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DraftTokens {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Count(usize),
+            Word(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Count(n) => Ok(DraftTokens::Fixed(n)),
+            Raw::Word(w) if w == "auto" => Ok(DraftTokens::Auto),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!("draft_tokens is \"auto\" or a number, not {w:?}"))),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpeculativeOptions {
     pub enabled: Option<bool>,
-    pub draft_tokens: Option<usize>,
+    pub draft_tokens: Option<DraftTokens>,
     pub max_batch: Option<usize>,
     pub head_quant: Option<crate::spec::Quant>,
 }
@@ -16,14 +48,18 @@ pub struct SpeculativeOptions {
 impl SpeculativeOptions {
     pub fn apply(&self, spec: &mut Spec) -> Result<()> {
         let Some(m) = spec.mtp.as_mut() else {
+            if let Some(why) = spec.refused_part("mtp").filter(|_| self.enabled == Some(true)) {
+                anyhow::bail!("[speculative] enabled = true but {} refuses its MTP layer: {why}", spec.name);
+            }
             anyhow::ensure!(self.enabled != Some(true), "[speculative] enabled = true but {} has no [mtp] layer", spec.name);
             return Ok(());
         };
         if let Some(on) = self.enabled {
             m.speculate = on;
         }
-        if let Some(k) = self.draft_tokens {
-            m.draft_tokens = k;
+        match self.draft_tokens {
+            Some(DraftTokens::Auto) | None => m.draft_tokens = crate::spec::MAX_DRAFT_TOKENS,
+            Some(DraftTokens::Fixed(k)) => m.draft_tokens = k,
         }
         if self.max_batch.is_some() {
             m.max_batch = self.max_batch;
@@ -51,12 +87,25 @@ pub struct ServeOptions {
     pub kv_cache_tokens: Option<usize>,
     pub max_batched_tokens: usize,
     pub itl_target: Duration,
+    pub step_cost: f64,
     pub whole_prompt_tokens: usize,
+    pub min_prefill_tokens: usize,
+    pub swap_space_gb: f64,
+    pub admit_lookahead: usize,
+    pub prefill_burst_tokens: usize,
+    pub max_long_in_flight: usize,
+    pub max_overtakes: usize,
+    pub stall_budget: Duration,
+    pub min_stall_chunk_tokens: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
     pub placement: Option<crate::placement::PlacementConfig>,
     pub progress: Option<crate::progress::Sink>,
     pub watchdog: Option<Duration>,
+    pub sessions: Option<crate::sessions::SessionOptions>,
+    pub tp: usize,
+    pub grammar_cache: usize,
+    pub solved: Option<Box<crate::solve::Solved>>,
 }
 
 impl Default for ServeOptions {
@@ -67,18 +116,50 @@ impl Default for ServeOptions {
             kv_cache_bytes: None,
             kv_cache_tokens: None,
             max_batched_tokens: 8192,
-            itl_target: Duration::from_millis(100),
-            whole_prompt_tokens: 4096,
+            itl_target: Duration::ZERO,
+            step_cost: 3.0,
+            whole_prompt_tokens: 1024,
+            min_prefill_tokens: 512,
+            swap_space_gb: 0.0,
+            admit_lookahead: 0,
+            prefill_burst_tokens: 16384,
+            max_long_in_flight: 4,
+            max_overtakes: 32,
+            stall_budget: Duration::ZERO,
+            min_stall_chunk_tokens: 0,
             runtime: None,
             speculative: SpeculativeOptions::default(),
             placement: None,
             progress: None,
             watchdog: Some(Duration::from_secs(60)),
+            sessions: None,
+            tp: 1,
+            grammar_cache: 32,
+            solved: None,
         }
     }
 }
 
 impl ServeOptions {
+    pub fn from_solved(solved: &crate::solve::Solved, base: ServeOptions) -> Result<ServeOptions> {
+        let mut opts = crate::options::apply_sparse(&solved.options, base)?;
+        opts.max_model_len = Some(solved.context);
+        opts.max_num_seqs = solved.slots;
+        opts.kv_cache_bytes = Some(solved.kv_pool_bytes);
+        opts.kv_cache_tokens = None;
+        opts.tp = solved.tp;
+        opts.solved = Some(Box::new(solved.clone()));
+        Ok(opts)
+    }
+
+    pub fn for_kv_context(&self, spec: &Spec, context: usize) -> (Spec, ServeOptions) {
+        let mut opts = self.clone();
+        if let Some(r) = opts.runtime.as_mut() {
+            *r = Spec { runtime: r.clone(), ..spec.clone() }.for_kv_context(context).runtime;
+        }
+        (spec.for_kv_context(context), opts)
+    }
+
     pub fn model_len(&self, spec: &Spec) -> Result<usize> {
         let model_max = match &self.runtime {
             Some(r) if r.rope_extension != spec.runtime.rope_extension => {
@@ -95,11 +176,20 @@ impl ServeOptions {
     }
 
     pub fn check_pool(&self, spec: &Spec) -> Result<()> {
-        let layout = self.layout(spec);
+        let mut resolved = spec.clone();
+        if let Some(r) = &self.runtime {
+            resolved.runtime = r.clone();
+        }
+        let layout = self.layout(&resolved);
         if layout.kv_blocks == 0 {
             return Ok(());
         }
         check_pool_tokens(layout.kv_blocks * crate::codegen::PAGE, layout.max_ctx)
+    }
+
+    pub fn stage_kv_bytes(&self, spec: &Spec, placement: &crate::placement::Placement) -> Vec<u64> {
+        let blocks = self.layout(spec).kv_blocks;
+        placement.stages.iter().map(|s| (blocks * kv_block_bytes(&spec.stage(s.start, s.end), 1)) as u64).collect()
     }
 
     pub fn layout(&self, spec: &Spec) -> Layout {
@@ -124,6 +214,8 @@ pub fn check_pool_tokens(pool_tokens: usize, max_model_len: usize) -> Result<()>
 pub const LATENCY_BUCKETS: [f64; 14] =
     [0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.5, 10.0];
 pub const COUNT_BUCKETS: [f64; 12] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 256.0, 1024.0, 4096.0, 8192.0, 16384.0];
+pub const WAIT_BUCKETS: [f64; 16] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+pub const TOKEN_BUCKETS: [f64; 14] = [0.0, 16.0, 64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0, 65536.0, 131072.0, 262144.0];
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Histogram {
@@ -184,10 +276,15 @@ pub struct Stats {
     pub running: usize,
     pub waiting: usize,
     pub kv_blocks_used: usize,
+    pub kv_blocks_cached: usize,
     pub kv_blocks_total: usize,
     pub kv_block_tokens: usize,
     pub kv_block_bytes: usize,
     pub preemptions: u64,
+    pub swap_preemptions: u64,
+    pub swapped_bytes_total: u64,
+    pub swap_secs: f64,
+    pub reprefilled_tokens: u64,
     pub spec_drafted: u64,
     pub spec_accepted: u64,
     pub steps: u64,
@@ -202,7 +299,18 @@ pub struct Stats {
     pub decode_batch: Histogram,
     pub prefill_tokens_per_step: Histogram,
     pub step_secs: Histogram,
+    pub free_slots: usize,
+    pub long_prompts_in_flight: usize,
+    pub admission_blocked_steps: [u64; 6],
+    pub admission_wait_secs: [Histogram; 7],
+    pub prefill_wait_secs: Histogram,
+    pub prefill_secs: Histogram,
+    pub prompt_tokens: Histogram,
+    pub cached_prompt_tokens: Histogram,
     pub chain: Option<ChainMetrics>,
+    pub sessions: Option<crate::sessions::Stats>,
+    pub offload: Option<crate::offload::OffloadStats>,
+    pub offload_plan: Option<crate::offload::OffloadPlan>,
 }
 
 impl Default for Stats {
@@ -211,10 +319,15 @@ impl Default for Stats {
             running: 0,
             waiting: 0,
             kv_blocks_used: 0,
+            kv_blocks_cached: 0,
             kv_blocks_total: 0,
             kv_block_tokens: crate::codegen::PAGE,
             kv_block_bytes: 0,
             preemptions: 0,
+            swap_preemptions: 0,
+            swapped_bytes_total: 0,
+            swap_secs: 0.0,
+            reprefilled_tokens: 0,
             spec_drafted: 0,
             spec_accepted: 0,
             steps: 0,
@@ -229,14 +342,36 @@ impl Default for Stats {
             decode_batch: Histogram::new(&COUNT_BUCKETS),
             prefill_tokens_per_step: Histogram::new(&COUNT_BUCKETS),
             step_secs: Histogram::new(&LATENCY_BUCKETS),
+            free_slots: 0,
+            long_prompts_in_flight: 0,
+            admission_blocked_steps: [0; 6],
+            admission_wait_secs: std::array::from_fn(|_| Histogram::new(&WAIT_BUCKETS)),
+            prefill_wait_secs: Histogram::new(&WAIT_BUCKETS),
+            prefill_secs: Histogram::new(&WAIT_BUCKETS),
+            prompt_tokens: Histogram::new(&TOKEN_BUCKETS),
+            cached_prompt_tokens: Histogram::new(&TOKEN_BUCKETS),
             chain: None,
+            sessions: None,
+            offload: None,
+            offload_plan: None,
         }
+    }
+}
+
+impl Stats {
+    pub fn admission_wait(&self, held_by: Option<sched::Blocked>) -> &Histogram {
+        &self.admission_wait_secs[held_by.map_or(6, |b| b as usize)]
+    }
+
+    fn admission_wait_mut(&mut self, held_by: Option<sched::Blocked>) -> &mut Histogram {
+        &mut self.admission_wait_secs[held_by.map_or(6, |b| b as usize)]
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeqEvent {
-    Started { queued: Duration },
+    Started { queued: Duration, admission: Duration, held_by: Option<sched::Blocked> },
+    Prefilled { prefill: Duration },
     Token(u32),
     Preempted,
     Finished { finish: Finish, prompt_tokens: usize, completion_tokens: usize, cached_tokens: usize },
@@ -293,6 +428,7 @@ pub struct Core {
     failure: Arc<Mutex<Option<String>>>,
     inflight: Inflight,
     stopping: Arc<AtomicBool>,
+    sessions: Option<Arc<crate::sessions::Shared>>,
 }
 
 fn watch(pulse: Arc<Pulse>, limit: Duration, failure: Arc<Mutex<Option<String>>>, inflight: Inflight, stopping: Arc<AtomicBool>) {
@@ -316,14 +452,24 @@ fn watch(pulse: Arc<Pulse>, limit: Duration, failure: Arc<Mutex<Option<String>>>
 impl Core {
     pub fn start(spec: &Spec, opts: ServeOptions) -> Result<Arc<Core>> {
         let max_model_len = opts.model_len(spec)?;
+        let (spec, opts) = opts.for_kv_context(spec, max_model_len);
+        let spec = &spec;
+        let effective = opts.runtime.as_ref().map_or_else(|| spec.clone(), |r| Spec { runtime: r.clone(), ..spec.clone() });
+        match effective.kv_context_note(max_model_len) {
+            Some((false, w)) => tracing::warn!(spec = %spec.name, "{w}"),
+            Some((true, n)) => tracing::info!(spec = %spec.name, "{n}"),
+            None => {}
+        }
         anyhow::ensure!(opts.max_num_seqs >= 1, "max_num_seqs must be at least 1");
         opts.check_pool(spec)?;
         let kv_block = kv_block_bytes(spec, 1);
         let watchdog = opts.watchdog;
         let spec = spec.clone();
-        Core::spawn(max_model_len, kv_block, watchdog, move |ready, inbox, stats, pulse| {
+        let sessions = open_sessions(&spec, &opts)?;
+        let shared = sessions.clone();
+        Core::spawn(max_model_len, kv_block, watchdog, sessions, move |ready, inbox, stats, pulse| {
             let sink = opts.progress.clone();
-            let _ = crate::progress::with_sink(sink, || start_engine(&spec, opts, ready, inbox, stats, pulse));
+            let _ = crate::progress::with_sink(sink, || start_engine(&spec, opts, shared, ready, inbox, stats, pulse));
         })
     }
 
@@ -331,6 +477,7 @@ impl Core {
         max_model_len: usize,
         kv_block_bytes: usize,
         watchdog: Option<Duration>,
+        sessions: Option<Arc<crate::sessions::Shared>>,
         engine: impl FnOnce(Sender<Result<bool>>, Receiver<Job>, Arc<Mutex<Stats>>, Arc<Pulse>) + Send + 'static,
     ) -> Result<Arc<Core>> {
         let (jobs, inbox) = channel::<Job>();
@@ -360,6 +507,7 @@ impl Core {
             failure,
             inflight,
             stopping,
+            sessions,
         }))
     }
 
@@ -376,7 +524,13 @@ impl Core {
     }
 
     pub fn stats(&self) -> Stats {
-        self.stats.lock().unwrap().clone()
+        let mut s = self.stats.lock().unwrap().clone();
+        s.sessions = self.sessions.as_ref().map(|x| x.stats());
+        s
+    }
+
+    pub fn sessions(&self) -> Option<Arc<crate::sessions::Shared>> {
+        self.sessions.clone()
     }
 
     pub fn submit(&self, job: Job) -> Result<()> {
@@ -411,7 +565,26 @@ impl Drop for Core {
     }
 }
 
-fn start_engine(spec: &Spec, opts: ServeOptions, ready: Sender<Result<bool>>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) -> Result<()> {
+fn open_sessions(spec: &Spec, opts: &ServeOptions) -> Result<Option<Arc<crate::sessions::Shared>>> {
+    let Some(o) = opts.sessions.clone().filter(|o| o.enabled) else { return Ok(None) };
+    o.validate()?;
+    let mut resolved = spec.clone();
+    if let Some(r) = &opts.runtime {
+        resolved.runtime = r.clone();
+    }
+    opts.speculative.apply(&mut resolved)?;
+    let planes = if resolved.runtime.kv_dtype.is_fp8() { 1 } else { 2 };
+    let root = if o.dir.is_empty() { crate::sessions::default_dir() } else { std::path::PathBuf::from(&o.dir) };
+    let store = crate::sessions::SessionStore::open(&root, crate::sessions::compat_for(&resolved, planes))?;
+    let mut o = o;
+    if o.max_bytes == 0 {
+        o.max_bytes = crate::sessions::free_space_budget(crate::sessions::available_bytes(store.dir()) + store.total_bytes(), 20);
+    }
+    store.expire(crate::sessions::now_seconds(), o.ttl_seconds());
+    Ok(Some(Arc::new(crate::sessions::Shared::new(store, o))))
+}
+
+fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::sessions::Shared>>, ready: Sender<Result<bool>>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) -> Result<()> {
     if opts.placement.as_ref().is_some_and(|p| p.remote.is_some()) {
         match build_remote(spec, &opts) {
             Ok(mut sched) => {
@@ -424,56 +597,108 @@ fn start_engine(spec: &Spec, opts: ServeOptions, ready: Sender<Result<bool>>, in
         }
         return Ok(());
     }
-    let planned = (|| -> Result<_> {
-        Ok(match &opts.placement {
-            Some(p) if !p.devices.is_empty() => {
-                let mut resolved = spec.clone();
-                opts.speculative.apply(&mut resolved)?;
-                let placed = p.place(&resolved)?;
-                (placed.stages.len() > 1).then_some((placed, p.micro_batch_in_process()))
-            }
-            _ => None,
-        })
-    })();
-    let pipelined = match planned {
-        Ok(p) => p,
+    let solved = match crate::solve::for_options(spec, &opts) {
+        Ok(s) => s,
         Err(e) => {
             let _ = ready.send(Err(e.context("[placement]")));
             return Ok(());
         }
     };
-    match pipelined {
-        Some((placement, micro_batch)) => match build_pipeline(spec, &opts, &placement, micro_batch) {
+    let Some(solved) = solved.map(Box::new) else {
+        match build(spec, opts, 0) {
             Ok(mut sched) => {
-                let _ = ready.send(Ok(false));
-                run(&mut sched, inbox, stats, pulse);
-            }
-            Err(e) => {
-                let _ = ready.send(Err(e));
-            }
-        },
-        None => match build(spec, opts) {
-            Ok(mut sched) => {
+                if let Some(shared) = sessions {
+                    sched.enable_sessions(shared);
+                }
                 let _ = ready.send(Ok(sched.exec.rt.has_vision()));
                 run(&mut sched, inbox, stats, pulse);
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
             }
-        },
+        }
+        return Ok(());
+    };
+    tracing::info!(plan = %solved.log_line(), "solved placement");
+    tracing::debug!(solved = %serde_json::to_string(&*solved).unwrap_or_default(), "solved placement");
+    if solved.tp > 1 {
+        match build_tp(spec, &opts, &solved) {
+            Ok(mut sched) => {
+                let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
+                run(&mut sched, inbox, stats, pulse);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(e));
+            }
+        }
+        return Ok(());
+    }
+    if solved.spans() {
+        let micro_batch = opts.placement.as_ref().map_or(0, |p| p.micro_batch_in_process());
+        match build_pipeline(spec, &opts, &solved.placement, micro_batch) {
+            Ok(mut sched) => {
+                let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
+                run(&mut sched, inbox, stats, pulse);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(e));
+            }
+        }
+        return Ok(());
+    }
+    let device = solved.single_device();
+    match build(spec, opts, device) {
+        Ok(mut sched) => {
+            if let Some(shared) = sessions {
+                sched.enable_sessions(shared);
+            }
+            let _ = ready.send(Ok(sched.exec.rt.has_vision()));
+            run(&mut sched, inbox, stats, pulse);
+        }
+        Err(e) => {
+            let _ = ready.send(Err(e));
+        }
     }
     Ok(())
 }
 
 fn serving_config(spec: &Spec, opts: &ServeOptions) -> Config {
+    let mut prefix_cache = spec.runtime.prefix_cache;
+    if prefix_cache.enabled {
+        let mem_available = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1);
+        prefix_cache.max_snapshots = auto_snapshots(prefix_cache.max_snapshots, opts.max_num_seqs, slot_state_bytes(spec), mem_available);
+        tracing::info!(spec = %spec.name, max_snapshots = prefix_cache.max_snapshots, max_num_seqs = opts.max_num_seqs, "prefix cache snapshot budget");
+    }
     Config {
         max_num_seqs: opts.max_num_seqs,
         max_batched_tokens: opts.max_batched_tokens,
         itl_target: opts.itl_target,
+        step_cost: opts.step_cost,
         whole_prompt_tokens: opts.whole_prompt_tokens,
-        prefix_cache: spec.runtime.prefix_cache,
+        min_prefill_tokens: opts.min_prefill_tokens,
+        swap_space_bytes: (opts.swap_space_gb * (1u64 << 30) as f64) as u64,
+        admit_lookahead: opts.admit_lookahead,
+        prefill_burst_tokens: opts.prefill_burst_tokens,
+        max_long_in_flight: opts.max_long_in_flight,
+        max_overtakes: opts.max_overtakes,
+        stall_budget: opts.stall_budget,
+        min_stall_chunk: opts.min_stall_chunk_tokens,
+        adaptive_drafts: !matches!(opts.speculative.draft_tokens, Some(DraftTokens::Fixed(_))),
+        prefix_cache,
         ..Config::default()
     }
+}
+
+pub fn auto_snapshots(configured: usize, seqs: usize, snapshot_bytes: u64, mem_available: u64) -> usize {
+    if configured != PrefixCacheOptions::default().max_snapshots || snapshot_bytes == 0 {
+        return configured;
+    }
+    let wanted = configured.max(seqs * 4);
+    if mem_available == 0 {
+        return wanted;
+    }
+    let affordable = (mem_available / 4 / snapshot_bytes) as usize;
+    wanted.min(affordable)
 }
 
 fn build_pipeline(spec: &Spec, opts: &ServeOptions, placement: &crate::placement::Placement, micro_batch: usize) -> Result<Scheduler<PipelineExecutor>> {
@@ -492,7 +717,7 @@ fn build_pipeline(spec: &Spec, opts: &ServeOptions, placement: &crate::placement
     let layout = opts.layout(spec);
     let mut pipe = crate::pipeline::Pipeline::load(spec, placement, layout, crate::pipeline::Hop::Direct)?;
     pipe.set_micro_batch(micro_batch);
-    tracing::info!(spec = %spec.name, stages = pipe.stages(), kv_blocks = pipe.kv_blocks(), "pipelined serving layout");
+    tracing::info!(spec = %spec.name, stages = pipe.stages(), kv_blocks = pipe.kv_blocks(), stage_kv_bytes = ?opts.stage_kv_bytes(spec, placement), "pipelined serving layout");
     let mut cfg = serving_config(spec, opts);
     cfg.prefix_cache.enabled = false;
     Ok(Scheduler::new(PipelineExecutor::new(pipe), cfg))
@@ -504,13 +729,14 @@ fn build_remote(spec: &Spec, opts: &ServeOptions) -> Result<Scheduler<crate::rem
     spec.mtp = None;
     let placement = opts.placement.as_ref().context("remote serving needs [placement]")?;
     let remote = placement.remote.as_ref().context("remote serving needs [placement.remote]")?;
-    let coordinator = crate::coordinator::Coordinator::new(
+    let mut coordinator = crate::coordinator::Coordinator::new(
         &spec,
         placement.clone(),
         remote.key()?,
         Duration::from_millis(remote.timeout_ms),
         Duration::from_millis(remote.member_ttl_ms),
     )?;
+    coordinator.set_link(remote.link());
     let layout = opts.layout(&spec);
     let mut exec = crate::remote::ChainExecutor::new(coordinator, layout.max_ctx, layout.slots, layout.prefill_chunk);
     exec.set_micro_batch(placement.micro_batch_for_remote());
@@ -522,7 +748,32 @@ fn build_remote(spec: &Spec, opts: &ServeOptions) -> Result<Scheduler<crate::rem
     Ok(Scheduler::new(exec, cfg))
 }
 
-fn build(spec: &Spec, opts: ServeOptions) -> Result<Scheduler<GpuExecutor>> {
+fn build_tp(spec: &Spec, opts: &ServeOptions, solved: &crate::solve::Solved) -> Result<Scheduler<crate::tp_exec::TpExecutor>> {
+    let mut spec = spec.clone();
+    if let Some(r) = &opts.runtime {
+        spec.runtime = r.clone();
+    }
+    opts.speculative.apply(&mut spec)?;
+    let spec = &spec;
+    let rank_spec = crate::tp::rank_spec(spec, opts.tp)?;
+    let mut layout = opts.layout(&rank_spec);
+    if let Some(bytes) = opts.kv_cache_bytes {
+        layout.kv_blocks = ((bytes as usize / opts.tp) / kv_block_bytes(&rank_spec, 1)).max(1);
+    }
+    let devices = solved.ordinals();
+    anyhow::ensure!(devices.len() == opts.tp, "the solved plan has tp {} on {} devices", opts.tp, devices.len());
+    let exec = crate::tp_exec::TpExecutor::load(spec, layout, &devices)?;
+    check_pool_tokens(exec.kv_blocks() * crate::codegen::PAGE, layout.max_ctx)?;
+    tracing::info!(spec = %spec.name, tp = opts.tp, devices = ?devices, max_model_len = layout.max_ctx, max_num_seqs = layout.slots, kv_blocks = exec.kv_blocks(), "tensor parallel serving layout");
+    let cfg = serving_config(spec, opts);
+    Ok(Scheduler::new(exec, cfg))
+}
+
+pub fn scheduler(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
+    build(spec, opts, device)
+}
+
+fn build(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
     let mut spec = spec.clone();
     if let Some(r) = &opts.runtime {
         spec.runtime = r.clone();
@@ -530,7 +781,7 @@ fn build(spec: &Spec, opts: ServeOptions) -> Result<Scheduler<GpuExecutor>> {
     opts.speculative.apply(&mut spec)?;
     let spec = &spec;
     let layout = opts.layout(spec);
-    let rt = Runtime::load_layout(spec, layout)?;
+    let rt = Runtime::load_stage(spec, layout, crate::runtime::StageRange { device, ..crate::runtime::StageRange::whole(spec) })?;
     check_pool_tokens(rt.kv_blocks() * crate::codegen::PAGE, layout.max_ctx)?;
     let block = kv_block_bytes(spec, 1) as u64;
     tracing::info!(
@@ -551,14 +802,7 @@ fn build(spec: &Spec, opts: ServeOptions) -> Result<Scheduler<GpuExecutor>> {
 }
 
 pub fn slot_state_bytes(spec: &Spec) -> u64 {
-    match &spec.linear_attention {
-        Some(la) => {
-            let ssm = la.value_heads * la.key_head_dim * la.key_head_dim;
-            let conv = la.conv_dim() * (la.conv_kernel - 1);
-            (spec.linear_layers() * (ssm + conv) * 4) as u64
-        }
-        None => 0,
-    }
+    crate::state::sequence_bytes(spec)
 }
 
 struct Encoded {
@@ -737,8 +981,8 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
         if !open && live.is_empty() && encoding(&lane) == 0 {
             break;
         }
-        if let Some(reason) = sched.exec.refresh() {
-            if !live.is_empty() {
+        if let Some(reason) = sched.exec.refresh()
+            && !live.is_empty() {
                 tracing::error!(%reason, "stage chain changed, failing in-flight requests");
                 let mut drop_events = Vec::new();
                 for id in live.keys().copied().collect::<Vec<_>>() {
@@ -749,7 +993,9 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
                 }
                 continue;
             }
-        }
+        pulse.enter();
+        sched.tick_sessions();
+        pulse.leave();
         let started = Instant::now();
         pulse.enter();
         let report = if sched.idle() { Ok(None) } else { sched.step(&mut events).map(Some) };
@@ -791,9 +1037,15 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
         }
         for e in events {
             let (id, ev) = match e {
-                Event::Started { id, queued } => {
+                Event::Started { id, queued, admission, held_by } => {
                     s.queue_secs.observe(queued.as_secs_f64());
-                    (id, SeqEvent::Started { queued })
+                    s.admission_wait_mut(held_by).observe(admission.as_secs_f64());
+                    s.prefill_wait_secs.observe(queued.saturating_sub(admission).as_secs_f64());
+                    (id, SeqEvent::Started { queued, admission, held_by })
+                }
+                Event::Prefilled { id, prefill } => {
+                    s.prefill_secs.observe(prefill.as_secs_f64());
+                    (id, SeqEvent::Prefilled { prefill })
                 }
                 Event::Token { id, token } => {
                     s.generated_tokens += 1;
@@ -808,6 +1060,10 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
                 Event::Preempted { id } => (id, SeqEvent::Preempted),
                 Event::Logprob { id, logprob } => (id, SeqEvent::Logprob(logprob)),
                 Event::Finished { id, finish, prompt_tokens, completion_tokens, cached_tokens } => {
+                    if finish != Finish::Cancelled || completion_tokens > 0 {
+                        s.prompt_tokens.observe(prompt_tokens as f64);
+                        s.cached_prompt_tokens.observe(cached_tokens as f64);
+                    }
                     (id, SeqEvent::Finished { finish, prompt_tokens, completion_tokens, cached_tokens })
                 }
             };
@@ -821,9 +1077,19 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
         }
         s.running = sched.running();
         s.waiting = sched.waiting() + encoding(&lane);
-        s.kv_blocks_used = sched.blocks_used();
+        s.free_slots = sched.free_slots();
+        s.long_prompts_in_flight = sched.long_prompts_in_flight();
+        s.admission_blocked_steps = sched.blocked_steps();
+        s.kv_blocks_used = sched.blocks_live();
+        s.kv_blocks_cached = sched.blocks_cached();
         s.preemptions = sched.preemptions();
+        s.swap_preemptions = sched.swapped_out();
+        s.swapped_bytes_total = sched.swapped_bytes_total();
+        s.swap_secs = sched.swap_secs();
+        s.reprefilled_tokens = sched.recomputed_tokens();
         s.chain = sched.chain_metrics();
+        s.offload = sched.offload_stats();
+        s.offload_plan = sched.offload_plan();
         let p = sched.prefix_stats();
         s.prefix_queries = p.queries;
         s.prefix_hits = p.hits;
@@ -841,6 +1107,10 @@ pub struct Completion {
     pub completion_tokens: usize,
     pub finish: Option<Finish>,
     pub queue_secs: f64,
+    pub admission_secs: f64,
+    pub prefill_wait_secs: f64,
+    pub held_by: Option<sched::Blocked>,
+    pub prefill_secs: f64,
     pub ttft_secs: f64,
     pub decode_secs: f64,
     pub preemptions: usize,
@@ -859,11 +1129,48 @@ pub struct Serving {
     core: Arc<Core>,
     assets: Arc<Assets>,
     tokens: Arc<std::sync::OnceLock<Arc<crate::grammar::TokenTable>>>,
+    grammars: Arc<Mutex<GrammarCache>>,
+}
+
+pub struct GrammarCache {
+    cap: usize,
+    order: Vec<(String, Arc<crate::grammar::Grammar>)>,
+}
+
+impl GrammarCache {
+    pub fn new(cap: usize) -> Self {
+        GrammarCache { cap, order: Vec::new() }
+    }
+
+    pub fn get_or_build(&mut self, key: String, build: impl FnOnce() -> Arc<crate::grammar::Grammar>) -> Arc<crate::grammar::Grammar> {
+        if let Some(i) = self.order.iter().position(|(k, _)| *k == key) {
+            let hit = self.order.remove(i);
+            let g = hit.1.clone();
+            self.order.push(hit);
+            return g;
+        }
+        let g = build();
+        if self.cap > 0 {
+            if self.order.len() >= self.cap {
+                self.order.remove(0);
+            }
+            self.order.push((key, g.clone()));
+        }
+        g
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
 }
 
 impl Clone for Serving {
     fn clone(&self) -> Self {
-        Serving { core: self.core.clone(), assets: self.assets.clone(), tokens: self.tokens.clone() }
+        Serving { core: self.core.clone(), assets: self.assets.clone(), tokens: self.tokens.clone(), grammars: self.grammars.clone() }
     }
 }
 
@@ -876,6 +1183,10 @@ impl Serving {
         self.assets.chat.as_ref().map(|c| c.thinking()).unwrap_or_default()
     }
 
+    pub fn tool_format(&self) -> crate::chat::ToolFormat {
+        self.assets.chat.as_ref().map(|c| c.tool_format()).unwrap_or_default()
+    }
+
     pub fn props(&self) -> serde_json::Value {
         use serde_json::json;
         let d = self.assets.sampling;
@@ -886,16 +1197,18 @@ impl Serving {
             "eos_token": chat.map(|c| c.eos_token()).unwrap_or(""),
             "chat_template_caps": chat.map(|c| c.capabilities()).unwrap_or_else(|| json!({})),
             "thinking": format!("{:?}", self.thinking()),
+            "tool_format": format!("{:?}", self.tool_format()),
             "n_ctx": self.max_model_len(),
-            "generation": {"top_k": d.top_k, "top_p": d.top_p, "min_p": d.min_p, "max_new_tokens": d.max_new_tokens},
+            "generation": {"temperature": d.temperature, "top_k": d.top_k, "top_p": d.top_p, "min_p": d.min_p, "max_new_tokens": d.max_new_tokens},
             "vision": self.accepts_media(),
         })
     }
 
     pub fn load(model: &str, opts: ServeOptions) -> Result<Self> {
         let assets = Assets::load(model)?;
+        let grammars = Arc::new(Mutex::new(GrammarCache::new(opts.grammar_cache)));
         let core = Core::start(&assets.spec, opts)?;
-        Ok(Serving { core, assets: Arc::new(assets), tokens: Default::default() })
+        Ok(Serving { core, assets: Arc::new(assets), tokens: Default::default(), grammars })
     }
 
     pub fn spec(&self) -> &Spec {
@@ -904,6 +1217,10 @@ impl Serving {
 
     pub fn stats(&self) -> Stats {
         self.core.stats()
+    }
+
+    pub fn sessions(&self) -> Option<Arc<crate::sessions::Shared>> {
+        self.core.sessions()
     }
 
     pub fn max_model_len(&self) -> usize {
@@ -920,6 +1237,17 @@ impl Serving {
 
     pub fn tokens(&self, text: &str) -> Result<Vec<u32>> {
         self.assets.tokens(text)
+    }
+
+    pub fn media_refusal(&self) -> Option<String> {
+        if self.accepts_media() {
+            return None;
+        }
+        Some(match (&self.assets.spec.vision, &self.assets.media) {
+            (None, _) => no_vision_reason(self.assets.config_has_vision).to_string(),
+            (Some(_), None) => "the engine did not load the image preprocessing assets (the preprocessor configs are missing)".to_string(),
+            (Some(_), Some(_)) => "the engine did not load a vision encoder (the checkpoint has no vision tensors)".to_string(),
+        })
     }
 
     pub fn accepts_media(&self) -> bool {
@@ -967,7 +1295,8 @@ impl Serving {
 
     pub fn grammar(&self, schema: &crate::grammar::Schema) -> Arc<crate::grammar::Grammar> {
         let table = self.tokens.get_or_init(|| Arc::new(crate::grammar::TokenTable::from_tokenizer(&self.assets.tokenizer))).clone();
-        schema.build(table, self.assets.spec.dims.vocab, self.assets.stop.clone())
+        let build = || schema.build(table, self.assets.spec.dims.vocab, self.assets.stop.clone());
+        self.grammars.lock().unwrap().get_or_build(schema.key(), build)
     }
 
     pub fn token_text(&self, id: u32) -> (String, Vec<u8>) {
@@ -1007,6 +1336,7 @@ impl Serving {
         let request = sched::Request { prompt, max_tokens, sampling, stop, salt, media, grammar };
         self.core.submit(Job { request, events: tx, cancel: cancel.clone() })?;
         let tokenizer = &self.assets.tokenizer;
+        let skip = self.assets.chat.as_ref().is_none_or(|c| c.skips_special_tokens());
         let mut out = Completion::default();
         let mut ids: Vec<u32> = Vec::new();
         let mut sent = String::new();
@@ -1014,7 +1344,13 @@ impl Serving {
         loop {
             let ev = rx.recv().map_err(|_| anyhow::anyhow!("the serving engine has stopped"))?;
             match ev {
-                SeqEvent::Started { queued } => out.queue_secs = queued.as_secs_f64(),
+                SeqEvent::Started { queued, admission, held_by } => {
+                    out.queue_secs = queued.as_secs_f64();
+                    out.admission_secs = admission.as_secs_f64();
+                    out.prefill_wait_secs = queued.saturating_sub(admission).as_secs_f64();
+                    out.held_by = held_by;
+                }
+                SeqEvent::Prefilled { prefill } => out.prefill_secs = prefill.as_secs_f64(),
                 SeqEvent::Preempted => out.preemptions += 1,
                 SeqEvent::Token(t) => {
                     if out.preemptions > 0 && ids.len() > out.completion_tokens {
@@ -1022,7 +1358,7 @@ impl Serving {
                     }
                     first.get_or_insert_with(Instant::now);
                     ids.push(t);
-                    if let Ok(text) = tokenizer.decode(&ids, true)
+                    if let Ok(text) = tokenizer.decode(&ids, skip)
                         && text.len() > sent.len()
                         && text.starts_with(&sent)
                         && !text.ends_with('\u{fffd}')
@@ -1050,7 +1386,7 @@ impl Serving {
         }
         out.logprobs.truncate(out.completion_tokens);
         ids.truncate(out.completion_tokens);
-        let text = tokenizer.decode(&ids, true).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
+        let text = tokenizer.decode(&ids, skip).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
         if text.len() > sent.len() && text.starts_with(&sent) {
             on_text(&text[sent.len()..]);
         }
@@ -1059,6 +1395,48 @@ impl Serving {
         out.ttft_secs = first.duration_since(started).as_secs_f64();
         out.decode_secs = first.elapsed().as_secs_f64();
         Ok(out)
+    }
+}
+
+fn no_vision_reason(config_has_vision: bool) -> &'static str {
+    if config_has_vision { "the engine serves this model as text only: its vision tower is not supported yet" } else { "this model's config has no vision_config" }
+}
+
+#[cfg(test)]
+mod media_refusal_tests {
+    #[test]
+    fn a_vision_tower_the_family_does_not_read_is_named_as_text_only_not_missing() {
+        assert!(super::no_vision_reason(true).contains("text only"));
+        assert!(!super::no_vision_reason(true).contains("no vision_config"));
+        assert!(super::no_vision_reason(false).contains("no vision_config"));
+    }
+
+    #[test]
+    fn a_family_that_ignores_its_vision_tower_refuses_images_as_text_only() {
+        let json = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/glm5.3-flash.config.json")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(config["vision_config"].is_object(), "the checkpoint ships a vision tower");
+        assert!(crate::spec::Spec::from_hf_config_serving(&json).unwrap().vision.is_none());
+        assert!(crate::vision::Vision::from_hf_config(&json).unwrap().is_none(), "so the engine reads no tower and accepts no media");
+        assert!(super::no_vision_reason(config["vision_config"].is_object()).contains("text only"));
+    }
+}
+
+#[cfg(test)]
+mod snapshot_budget_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_scales_with_seqs_and_is_capped_by_host_memory_and_an_explicit_value_wins() {
+        let snap = 157u64 << 20;
+        let gb = 1u64 << 30;
+        assert_eq!(auto_snapshots(32, 8, snap, 60 * gb), 32);
+        assert_eq!(auto_snapshots(32, 37, snap, 100 * gb), 148);
+        assert_eq!(auto_snapshots(32, 37, snap, 60 * gb), 97);
+        assert_eq!(auto_snapshots(32, 37, snap, 8 * gb), 13);
+        assert_eq!(auto_snapshots(32, 37, snap, 0), 148);
+        assert_eq!(auto_snapshots(7, 37, snap, 60 * gb), 7);
+        assert_eq!(auto_snapshots(0, 37, snap, 60 * gb), 0);
     }
 }
 
@@ -1073,7 +1451,7 @@ mod watchdog_tests {
     }
 
     fn hanging_core(watchdog: Option<Duration>, release: Arc<AtomicBool>) -> Arc<Core> {
-        Core::spawn(512, 1, watchdog, move |ready, inbox, _stats, pulse| {
+        Core::spawn(512, 1, watchdog, None, move |ready, inbox, _stats, pulse| {
             let _ = ready.send(Ok(false));
             let Ok(_job) = inbox.recv() else { return };
             pulse.enter();
@@ -1139,7 +1517,7 @@ mod watchdog_tests {
         let (mut j, rx) = job();
         j.cancel = Arc::new(AtomicBool::new(cancelled));
         j.request.media = vec![sched::MediaInput {
-            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 80, 60], data: Vec::new() }),
+            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 80, 60], data: Vec::new(), layout: [0, 0] }),
             hash: [7; 32],
         }];
         (j, rx)
@@ -1233,7 +1611,7 @@ mod watchdog_tests {
         image.request.prompt = vec![1, 11, 9, 9, 9, 9, 12, 2];
         image.request.max_tokens = 4;
         image.request.media = vec![sched::MediaInput {
-            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 4, 4], data: vec![0.0; 16] }),
+            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 4, 4], data: vec![0.0; 16], layout: [0, 0] }),
             hash: [3; 32],
         }];
         tx.send(image).unwrap();
@@ -1320,5 +1698,86 @@ mod histogram_tests {
         assert_eq!(window.total, 2);
         assert!(window.quantile(0.5).unwrap() > 1.0);
         assert_eq!(h.since(&h).quantile(0.5), None);
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use crate::options::Profile;
+    use crate::placement::{DeviceConfig, LinkConfig};
+    use crate::solve::{PlacementRequest, Target, solve};
+
+    fn spec() -> Spec {
+        Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap()
+    }
+
+    fn device(i: usize, gib: f64) -> DeviceConfig {
+        DeviceConfig { name: format!("box/gpu{i}"), memory_gib: gib, bandwidth_gbs: 1792.0, tflops: 500.0, ordinal: Some(i), address: None, reserve_gib: Some(0.0), link: LinkConfig::default(), offload: None, host: Some("box".into()), peer: None, wgpu: false }
+    }
+
+    fn solved(mode: Profile, devices: &[DeviceConfig]) -> crate::solve::Solved {
+        let spec = spec();
+        solve(&PlacementRequest { mode, target: Target::default(), pins: Default::default(), devices, spec: &spec }).unwrap()
+    }
+
+    #[test]
+    fn serve_options_come_from_a_solved_plan_alone_without_a_placement_config() {
+        let s = solved(Profile::MaxPerformance, &[device(0, 86.0), device(1, 86.0)]);
+        let opts = ServeOptions::from_solved(&s, ServeOptions::default()).unwrap();
+        assert!(opts.placement.is_none());
+        assert_eq!(opts.tp, s.tp);
+        assert_eq!(opts.max_num_seqs, s.slots);
+        assert_eq!(opts.max_model_len, Some(s.context));
+        assert_eq!(opts.kv_cache_bytes, Some(s.kv_pool_bytes));
+        assert_eq!(opts.runtime.as_ref().unwrap().kv_dtype, s.kv_dtype);
+        assert_eq!(opts.solved.as_deref(), Some(&s));
+    }
+
+    #[test]
+    fn a_pipeline_solved_plan_sizes_each_stage_kv_from_its_own_layers_within_the_pool() {
+        let mut s = spec();
+        s.attention.kv_heads = 3;
+        let devices = [device(0, 12.0), device(1, 12.0)];
+        let plan = solve(&PlacementRequest { mode: Profile::MaxPerformance, target: Target::default(), pins: Default::default(), devices: &devices, spec: &s }).unwrap();
+        assert_eq!(plan.placement.stages.len(), 2);
+        let opts = ServeOptions::from_solved(&plan, ServeOptions::default()).unwrap();
+        let mut resolved = s.clone();
+        resolved.runtime = opts.runtime.clone().unwrap();
+        let per_stage = opts.stage_kv_bytes(&resolved, &plan.placement);
+        assert!(per_stage.iter().sum::<u64>() <= plan.kv_pool_bytes, "{per_stage:?} against {}", plan.kv_pool_bytes);
+        for (bytes, stage) in per_stage.iter().zip(&plan.placement.stages) {
+            let block = kv_block_bytes(&resolved.stage(stage.start, stage.end), 1) as u64;
+            assert!(*bytes <= stage.kv_bytes + block, "stage {}..{}: {bytes} against planned {}", stage.start, stage.end, stage.kv_bytes);
+        }
+    }
+
+    #[test]
+    fn a_stage_holds_the_f16_kv_layers_that_fall_inside_its_range() {
+        let mut s = spec();
+        s.mtp = None;
+        s.runtime.kv_dtype = crate::spec::KvDtype::Fp8;
+        s.runtime.kv_f16_layers = Some(10);
+        let whole = kv_block_bytes(&s, 1);
+        let parts: usize = [(0, 36), (36, 64)].iter().map(|&(a, b)| kv_block_bytes(&s.stage(a, b), 1)).sum();
+        assert_eq!(whole, parts);
+    }
+
+    #[test]
+    fn the_grammar_cache_keeps_the_most_recent_schemas() {
+        let table = Arc::new(crate::grammar::TokenTable::new(vec![Vec::new(), b"{".to_vec()]));
+        let build = || crate::grammar::Grammar::json_object(table.clone(), 2, vec![0]);
+        let mut cache = GrammarCache::new(2);
+        let a = cache.get_or_build("a".into(), build);
+        cache.get_or_build("b".into(), build);
+        assert!(Arc::ptr_eq(&a, &cache.get_or_build("a".into(), build)));
+        cache.get_or_build("c".into(), build);
+        assert_eq!(cache.len(), 2);
+        let again = cache.get_or_build("b".into(), build);
+        assert!(!Arc::ptr_eq(&a, &again));
+        assert!(Arc::ptr_eq(&a, &cache.get_or_build("a".into(), build)) || cache.len() == 2);
+        let mut off = GrammarCache::new(0);
+        off.get_or_build("a".into(), build);
+        assert!(off.is_empty());
     }
 }

@@ -102,8 +102,10 @@ mod tests {
             first_delay_ms: 10,
             usage: Some((10, 3)),
             fail_status: None,
+            offload: None,
             vision: false,
             files: Default::default(),
+            sessions: Default::default(),
         }
     }
 

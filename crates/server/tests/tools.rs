@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 
-const AGENT: &str = "tool_parser = 'qwen3_coder'\nreasoning_parser = 'qwen3'\n[chat_template_kwargs]\nreasoning_effort = 'medium'\n[[models]]\nid='m'\n";
+const AGENT: &str = "tool_parser = 'xml_function'\nreasoning_parser = 'think_tags'\n[chat_template_kwargs]\nreasoning_effort = 'medium'\n[[models]]\nid='m'\n";
 
 fn pieces(text: &[&str]) -> Shape {
     Shape { pieces: text.iter().map(|s| s.to_string()).collect(), token_delay_ms: 0, ..Shape::default() }
@@ -216,6 +216,7 @@ fn app_mode_returns_reasoning_content_for_a_template_that_opens_the_think_block(
     let v = ask(&rig, json!({}));
     let m = &v["choices"][0]["message"];
     assert_eq!((m["reasoning_content"].as_str(), m["content"].as_str()), (Some("plan"), Some("answer")));
+    assert_eq!(m["reasoning"], "plan");
     assert_ne!(rig.stats.requests.lock().unwrap()[0].template_vars["enable_thinking"], false);
     rig.stop();
 }
@@ -224,7 +225,8 @@ fn app_mode_returns_reasoning_content_for_a_template_that_opens_the_think_block(
 fn app_mode_streams_reasoning_deltas_before_the_content() {
     let rig = start(app_mode(inference_bench_core::specrt_chat::Thinking::OpensInPrompt), pieces(&["plan", "</think>", "answer"]));
     let (_, body, _) = rig.post("/v1/chat/completions", None, json!({"model": "m", "stream": true, "messages": [{"role": "user", "content": "hi"}]}));
-    let reasoning = body.find("\"reasoning\":\"plan\"").expect(&body);
+    let reasoning = body.find("\"reasoning_content\":\"plan\"").expect(&body);
+    assert!(!body.contains("\"reasoning\":"), "{body}");
     let content = body.find("\"content\":\"answer\"").expect(&body);
     assert!(reasoning < content, "{body}");
     rig.stop();
@@ -250,5 +252,26 @@ fn app_mode_leaves_a_model_without_thinking_alone() {
     let v = ask(&rig, json!({}));
     assert_eq!(v["choices"][0]["message"]["content"], "<think>x</think>y");
     assert_eq!(rig.stats.requests.lock().unwrap()[0].template_vars["enable_thinking"], false);
+    rig.stop();
+}
+
+#[test]
+fn required_and_named_tool_choice_are_checked_and_reach_the_engine() {
+    let rig = start(config(AGENT), Shape { batched: true, ..pieces(&["<tool_call>\n<function=get_weather>\n</function>\n</tool_call>"]) });
+    let mut body = agent_body(false);
+    for choice in [json!("required"), json!({"type": "function", "function": {"name": "get_weather"}})] {
+        body["tool_choice"] = choice;
+        let (status, text, _) = rig.post("/v1/chat/completions", None, body.clone());
+        assert_eq!(status, 200, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "get_weather");
+    }
+    body["tool_choice"] = json!({"type": "function", "function": {"name": "missing"}});
+    let (status, text, _) = rig.post("/v1/chat/completions", None, body.clone());
+    assert_eq!(status, 400, "{text}");
+    assert!(text.contains("missing"), "{text}");
+    body["tool_choice"] = json!("sometimes");
+    let (status, _, _) = rig.post("/v1/chat/completions", None, body);
+    assert_eq!(status, 400);
     rig.stop();
 }

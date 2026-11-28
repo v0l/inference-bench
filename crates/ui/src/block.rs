@@ -72,7 +72,7 @@ fn mixer_modules<'a>(layer: &'a Layer, mlp: Option<&str>) -> Vec<&'a str> {
 
 fn rope_text(spec: &Spec, head_dim: usize) -> String {
     let scaling = match &spec.rope.scaling {
-        Some(s) => format!(", {} x {}", match s.kind { RopeScalingKind::Linear => "linear", RopeScalingKind::Llama3 => "llama3", RopeScalingKind::Yarn => "yarn" }, s.factor),
+        Some(s) => format!(", {} x {}", match s.kind { RopeScalingKind::Linear => "linear", RopeScalingKind::Banded => "banded", RopeScalingKind::Yarn => "yarn", RopeScalingKind::Longrope => "longrope" }, s.factor),
         None => String::new(),
     };
     format!("theta {}, {} of {head_dim} dims{scaling}", theta_text(spec.rope.theta), spec.rotary_dim().min(head_dim))
@@ -139,6 +139,7 @@ fn mlp_rows(layer: &Layer, module: &str, spec: &Spec) -> Vec<Row> {
     let act = match spec.mlp.activation {
         Activation::Swiglu => "swiglu",
         Activation::Geglu => "geglu",
+        Activation::Mapped => "mapped",
     };
     if routed {
         let shared: Vec<&Group> = groups.iter().copied().filter(|g| g.path.contains("shared")).collect();
@@ -226,8 +227,9 @@ pub fn total_height(rows: &[Row]) -> f32 {
     rows.iter().map(row_height).sum::<f32>() + GAP * rows.len().saturating_sub(1) as f32 + 4.0
 }
 
-pub fn theta_text(theta: f64) -> String {
-    match theta {
+pub fn theta_text(theta: Option<f64>) -> String {
+    let Some(t) = theta else { return "unknown".to_string() };
+    match t {
         t if t >= 1e6 && (t / 1e6).fract() == 0.0 => format!("{}M", t / 1e6),
         t if t >= 1e3 && (t / 1e3).fract() == 0.0 => format!("{}k", t / 1e3),
         t => format!("{t}"),
@@ -264,7 +266,6 @@ fn paint_node(ui: &egui::Ui, rect: Rect, n: &Node, tint: Color32) {
 }
 
 pub fn draw(ui: &mut egui::Ui, rows: &[Row]) {
-    let rows = rows;
     let width = ui.available_width().min(720.0);
     let (area, _) = ui.allocate_exact_size(vec2(width, total_height(rows)), Sense::hover());
     let skip_x = area.left() + 8.0;
@@ -426,7 +427,7 @@ mod tests {
 
     #[test]
     fn the_rope_label_has_no_strikethrough_and_a_compact_theta() {
-        assert_eq!(theta_text(10_000_000.0), "10M");
+        assert_eq!(theta_text(Some(10_000_000.0)), "10M");
         let job = shape_job("theta 10M, 64 of 256 dims", 300.0);
         assert!(!job.sections.is_empty());
         for s in &job.sections {

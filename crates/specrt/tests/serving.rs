@@ -11,6 +11,7 @@ fn spec_for(dir: &str) -> Spec {
     let mut spec = Spec::from_hf_config(&json).unwrap();
     spec.name = dir.into();
     spec.repo = fixture_dir(dir).display().to_string();
+    spec.runtime.split_activations = Some(true);
     spec
 }
 
@@ -130,6 +131,29 @@ fn stepped_spec_matches_single(s: &Spec) {
     assert_eq!(stepped_greedy(s, &prompts, 24, 128), expected);
 }
 
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn tiny_single_plane_default_step_decode_diverges_from_single_only_at_near_ties() {
+    let mut s = spec_for("tiny-qwen3.5");
+    s.runtime.split_activations = None;
+    assert!(!s.split_activations());
+    let prompts = mixed_prompts();
+    let want = single_greedy(&s, &prompts, 24);
+    let mut rt = Runtime::load(&s, 512).unwrap();
+    let vocab = s.dims.vocab;
+    for chunk in [37, 128] {
+        let got = stepped_greedy(&s, &prompts, 24, chunk);
+        for (i, p) in prompts.iter().enumerate() {
+            let Some(d) = got[i].iter().zip(&want[i]).position(|(a, b)| a != b) else { continue };
+            let ctx: Vec<u32> = p.iter().chain(&want[i][..d]).copied().collect();
+            let logits = rt.prompt_logits(&ctx).unwrap();
+            let row = &logits[logits.len() - vocab..];
+            let gap = (row[want[i][d] as usize] - row[got[i][d] as usize]).abs();
+            assert!(gap < 0.05, "prompt {i} chunk {chunk} diverged at {d} with a top-2 gap of {gap}");
+        }
+    }
+}
+
 fn head_quant_spec(dir: &str, head: specrt::spec::Quant) -> Spec {
     let mut s = spec_for(dir);
     s.head_quant = Some(head);
@@ -225,7 +249,7 @@ fn scheduled_spec_matches_single(s: &Spec) {
     let want: Vec<Vec<u32>> =
         prompts.iter().zip(&new).map(|(p, &n)| single.generate(p, n, Sampling::GREEDY).unwrap().tokens).collect();
     drop(single);
-    let layout = Layout { max_ctx: 512, slots: 16, kv_blocks: 120, prefill_chunk: 256, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
+    let layout = Layout { max_ctx: 512, slots: 16, kv_blocks: 48, prefill_chunk: 256, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
     let exec = GpuExecutor::new(Runtime::load_layout(&s, layout).unwrap()).unwrap();
     let cfg = Config { max_num_seqs: 16, max_batched_tokens: 300, reserve_blocks: Some(1), ..Config::default() };
     let mut sched = Scheduler::new(exec, cfg);
@@ -245,11 +269,11 @@ fn scheduled_spec_matches_single(s: &Spec) {
             }
         }
     }
-    assert!(sched.preemptions() > 0, "the pool of 120 blocks was meant to run out");
+    assert!(sched.preemptions() > 0, "the pool of 48 blocks was meant to run out");
     assert!(most > 8, "decode batches stayed at {most} rows");
     assert_eq!(sched.blocks_used(), 0);
     assert_eq!(sched.exec.rt.state_live_slots(), 1);
-    assert_eq!(sched.exec.rt.state_mapped_bytes() > 0, true);
+    assert!(sched.exec.rt.state_mapped_bytes() > 0);
     for (i, id) in ids.iter().enumerate() {
         assert_eq!(got[id], want[i], "sequence {i}");
     }
@@ -344,18 +368,27 @@ fn serving_kv_is_one_f16_copy_per_token() {
     let layout = Layout::serving(&real, 131072, 32, Some(7 << 30));
     assert_eq!((layout.kv_planes, layout.kv_blocks), (1, (7 << 30) / (68 * 1024 * 16)));
     assert_eq!(Layout::serving(&real, 131072, 32, None).kv_blocks, 0, "0 sizes the pool from free memory");
+    let state = specrt::serve::slot_state_bytes(&real) as usize;
+    let few = Layout::serving(&real, 131072, 8, None).kv_headroom;
+    let many = Layout::serving(&real, 131072, 12, None).kv_headroom;
+    assert_eq!(many - few, 4 * state, "auto-sized pool leaves recurrent state for every slot");
 }
 
 fn prefix_cached_scheduler_matches_single(dir: &str) {
     use specrt::sched::{Config, Event, GpuExecutor, Request, Scheduler};
     use specrt::spec::PrefixCacheOptions;
     let s = spec_for(dir);
-    let shared: Vec<u32> = (0..160u32).map(|i| (i * 29 + 7) % 1024).collect();
+    let vocab = s.dims.vocab as u32;
+    let shared: Vec<u32> = (0..160u32).map(|i| (i * 29 + 7) % vocab).collect();
     let prompts: Vec<Vec<u32>> = (0..24u32)
-        .map(|q| [shared.clone(), (0..(5 + q * 11 % 90)).map(|i| (i * 13 + q * 97 + 1) % 1024).collect::<Vec<u32>>()].concat())
+        .map(|q| [shared.clone(), (0..(5 + q * 11 % 90)).map(|i| (i * 13 + q * 97 + 1) % vocab).collect::<Vec<u32>>()].concat())
         .collect();
     let mut single = Runtime::load(&s, 512).unwrap();
-    let want: Vec<Vec<u32>> = prompts.iter().map(|p| single.generate(p, 20, Sampling::GREEDY).unwrap().tokens).collect();
+    let want: Vec<Vec<u32>> = if s.mixer.is_some() {
+        prompts.iter().map(|p| single.generate_batch(std::slice::from_ref(p), 20).unwrap().tokens.remove(0)).collect()
+    } else {
+        prompts.iter().map(|p| single.generate(p, 20, Sampling::GREEDY).unwrap().tokens).collect()
+    };
     drop(single);
     let layout = Layout { max_ctx: 512, slots: 6, kv_blocks: 90, prefill_chunk: 256, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
     let exec = GpuExecutor::new(Runtime::load_layout(&s, layout).unwrap()).unwrap();
@@ -390,6 +423,12 @@ fn prefix_cached_scheduler_matches_single(dir: &str) {
 #[ignore = "needs a CUDA GPU"]
 fn tiny_prefix_cached_scheduling_matches_single_sequence_greedy() {
     prefix_cached_scheduler_matches_single("tiny-qwen3.5");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn tiny_granite_hybrid_prefix_cache_hits_reuse_the_checkpointed_mamba_states() {
+    prefix_cached_scheduler_matches_single("tiny-granitehybrid");
 }
 
 #[test]
@@ -635,4 +674,136 @@ fn tiny_json_schema_grammar_output_validates_over_many_seeds() {
         }
     }
     assert!(checked >= 8, "only {checked} constrained requests finished");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn auto_sized_pool_admits_and_decodes_more_slots_than_the_old_resident_cap() {
+    use specrt::sched::{Config, Event, GpuExecutor, Request, Scheduler};
+    let mut s = spec_for("tiny-qwen3.5-27b");
+    s.mtp = None;
+    let slots = 12;
+    let layout = Layout::serving(&s, 512, slots, None);
+    assert_eq!(layout.kv_blocks, 0);
+    let exec = GpuExecutor::new(Runtime::load_layout(&s, layout).unwrap()).unwrap();
+    let mut sched = Scheduler::new(exec, Config { max_num_seqs: slots, ..Config::default() });
+    for q in 0..slots as u32 {
+        let prompt = (0..40u32).map(|i| (i * 13 + q * 97 + 1) % 1024).collect();
+        sched.submit(Request { prompt, max_tokens: 24, sampling: Sampling::GREEDY, stop: vec![], salt: String::new(), media: Vec::new(), grammar: None }).unwrap();
+    }
+    let (mut most_running, mut most_rows, mut finished) = (0, 0, 0);
+    while !sched.idle() {
+        let mut events = Vec::new();
+        let r = sched.step(&mut events).unwrap();
+        most_running = most_running.max(sched.running());
+        most_rows = most_rows.max(r.decode_rows);
+        finished += events.iter().filter(|e| matches!(e, Event::Finished { .. })).count();
+    }
+    assert_eq!(most_running, slots, "only {most_running} of {slots} sequences were admitted at once");
+    assert_eq!(most_rows, slots, "decode batches peaked at {most_rows} rows");
+    assert_eq!(finished, slots);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_contiguous_layout_without_set_block_table_maps_every_page_to_its_own_block() {
+    let s = spec_for("tiny-qwen3.5");
+    let prompt: Vec<u32> = (0..70u32).map(|i| (i * 37 + 11) % 1024).collect();
+    let mut loaded = Runtime::load(&s, 512).unwrap();
+    let want = loaded.prompt_logits(&prompt).unwrap();
+    drop(loaded);
+    let mut bare = Runtime::load_layout(&s, Layout::contiguous(512, 1)).unwrap();
+    let got = bare.prompt_logits(&prompt).unwrap();
+    assert!(max_abs(&got, &want) <= 1e-5, "{}", max_abs(&got, &want));
+}
+
+fn parked_run(s: &Spec, park_after: Option<usize>) -> Vec<Vec<f32>> {
+    let prompt: Vec<u32> = (0..150u32).map(|i| (i * 11 + 5) % 1024).collect();
+    let other: Vec<u32> = (0..90u32).map(|i| (i * 3 + 17) % 1024).collect();
+    let pages = 512usize.div_ceil(specrt::codegen::PAGE);
+    let slots = 3;
+    let layout = Layout { max_ctx: 512, slots, kv_blocks: slots * pages, prefill_chunk: 192, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
+    let mut rt = Runtime::load_layout(s, layout).unwrap();
+    let pool = shuffled((slots * pages) as u32, 9);
+    let mut blocks: Vec<u32> = pool[..pages].to_vec();
+    let mut slot = 2;
+    let mut st = rt.stepper().unwrap();
+    rt.acquire_state(slot).unwrap();
+    rt.set_block_table(slot, &blocks).unwrap();
+    let mut token = rt.prefill_slot(&mut st, slot, &prompt, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap();
+    let mut logits = Vec::new();
+    for step in 0..8usize {
+        if park_after == Some(step) {
+            let held = blocks_for_tokens(prompt.len() + step);
+            let host = rt.park(slot, &blocks[..held]).unwrap();
+            rt.release_state(slot);
+            rt.acquire_state(1).unwrap();
+            rt.set_block_table(1, &blocks).unwrap();
+            rt.prefill_slot(&mut st, 1, &other, 0, Some((Sampling::GREEDY, 0))).unwrap();
+            rt.release_state(1);
+            slot = 0;
+            blocks = pool[pages..2 * pages].to_vec();
+            rt.acquire_state(slot).unwrap();
+            rt.set_block_table(slot, &blocks).unwrap();
+            rt.resume(slot, &blocks[..held], &host).unwrap();
+        }
+        let row = DecodeRow { slot, token, pos: prompt.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
+        token = rt.decode(&mut st, &[row]).unwrap()[0];
+        logits.push(rt.step_logits(&st, 0, 1).unwrap());
+    }
+    logits
+}
+
+fn blocks_for_tokens(tokens: usize) -> usize {
+    specrt::sched::blocks_for(tokens)
+}
+
+fn park_resume_is_bit_identical(dir: &str) {
+    let s = spec_for(dir);
+    let straight = parked_run(&s, None);
+    for at in [0, 3, 7] {
+        assert_eq!(parked_run(&s, Some(at)), straight, "park after {at} decode steps");
+    }
+    let swap_dir = std::env::temp_dir().join(format!("specrt-swap-{dir}-{}", std::process::id()));
+    let mut on_disk = s.clone();
+    on_disk.runtime.offload.nvme_path = Some(swap_dir.to_string_lossy().into_owned());
+    for at in [0, 3, 7] {
+        assert_eq!(parked_run(&on_disk, Some(at)), straight, "disk swap after {at} decode steps");
+    }
+    assert_eq!(std::fs::read_dir(&swap_dir).unwrap().count(), 0, "swap files are removed once resumed");
+    let _ = std::fs::remove_dir_all(&swap_dir);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn tiny_hybrid_park_then_resume_gives_bit_identical_logits() {
+    park_resume_is_bit_identical("tiny-qwen3.5");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn tiny_mtp_park_then_resume_gives_bit_identical_logits() {
+    park_resume_is_bit_identical("tiny-qwen3.5-mtp");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn repeated_parking_leaves_no_pinned_memory_behind() {
+    let s = spec_for("tiny-qwen3.5");
+    let pages = 512usize.div_ceil(specrt::codegen::PAGE);
+    let layout = Layout { max_ctx: 512, slots: 2, kv_blocks: 2 * pages, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
+    let mut rt = Runtime::load_layout(&s, layout).unwrap();
+    let blocks: Vec<u32> = (0..8).collect();
+    rt.acquire_state(0).unwrap();
+    rt.set_block_table(0, &blocks).unwrap();
+    for _ in 0..200 {
+        let host = rt.park(0, &blocks).unwrap();
+        assert_eq!(host.bytes, rt.swap_bytes(blocks.len()));
+        rt.resume(0, &blocks, &host).unwrap();
+    }
+    assert_eq!(rt.host_pool().used(), 0);
+    let held: Vec<_> = (0..3).map(|_| rt.park(0, &blocks).unwrap()).collect();
+    assert!(rt.host_pool().used() > 0);
+    drop(held);
+    assert_eq!(rt.host_pool().used(), 0);
 }

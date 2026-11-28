@@ -7,11 +7,19 @@ pub struct ServerSettings {
     pub port: u16,
     pub api_key: String,
     pub lan: bool,
+    #[serde(default)]
+    pub any_model_name: bool,
+    #[serde(default = "default_max_loaded")]
+    pub max_loaded_models: usize,
+}
+
+fn default_max_loaded() -> usize {
+    1
 }
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { port: 1234, api_key: String::new(), lan: false }
+        Self { port: 1234, api_key: String::new(), lan: false, any_model_name: false, max_loaded_models: 1 }
     }
 }
 
@@ -51,6 +59,66 @@ pub struct Settings {
     pub specs_tag: String,
     #[serde(default = "default_specs_hours")]
     pub specs_update_hours: u64,
+    #[serde(default)]
+    pub cluster: ClusterSettings,
+    #[serde(default)]
+    pub model_image: BTreeMap<String, ImageDefaults>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageDefaults {
+    pub size: String,
+    pub steps: usize,
+    pub guidance: f32,
+    pub offload_text_encoder: bool,
+}
+
+impl ImageDefaults {
+    pub fn from_info(info: &specrt::media::MediaInfo) -> Self {
+        Self { size: info.default_size.clone(), steps: info.default_steps, guidance: info.default_guidance, offload_text_encoder: true }
+    }
+}
+
+impl Default for ImageDefaults {
+    fn default() -> Self {
+        Self { size: "1024x1024".into(), steps: 4, guidance: 1.0, offload_text_encoder: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClusterSettings {
+    pub share: bool,
+    pub name: String,
+    pub interface: String,
+    pub paired: std::collections::BTreeSet<String>,
+    pub mdns_port: u16,
+    pub link_latency_ms: f64,
+    pub link_bandwidth_gbs: f64,
+    pub objective: specrt::placement::Objective,
+    pub disabled_gpus: std::collections::BTreeSet<String>,
+    pub peers_in_use: std::collections::BTreeSet<String>,
+}
+
+impl Default for ClusterSettings {
+    fn default() -> Self {
+        Self { share: false, name: String::new(), interface: String::new(), paired: Default::default(), mdns_port: 5353, link_latency_ms: 0.3, link_bandwidth_gbs: 1.1, objective: specrt::placement::Objective::Latency, disabled_gpus: Default::default(), peers_in_use: Default::default() }
+    }
+}
+
+impl ClusterSettings {
+    pub fn interface(&self) -> Option<&str> {
+        Some(self.interface.trim()).filter(|i| !i.is_empty())
+    }
+
+    pub fn own_name(&self) -> String {
+        Some(self.name.trim()).filter(|n| !n.is_empty()).map_or_else(specrt::hardware::host_name, str::to_string)
+    }
+
+    pub fn network_link(&self) -> specrt::placement::LinkConfig {
+        specrt::placement::LinkConfig { latency_ms: self.link_latency_ms, bandwidth_gbs: self.link_bandwidth_gbs }
+    }
 }
 
 fn yes() -> bool {
@@ -97,6 +165,8 @@ impl Default for Settings {
             specs_branch: default_specs_branch(),
             specs_tag: String::new(),
             specs_update_hours: default_specs_hours(),
+            cluster: ClusterSettings::default(),
+            model_image: BTreeMap::new(),
         }
     }
 }
@@ -124,7 +194,7 @@ impl Settings {
     }
 
     pub fn engine_for(&self, model: &str) -> specrt::options::EngineChoice {
-        self.model_engine.get(model).cloned().unwrap_or_else(|| specrt::options::EngineChoice { profile: self.default_profile, overrides: Default::default() })
+        self.model_engine.get(model).cloned().unwrap_or_else(|| specrt::options::EngineChoice { profile: self.default_profile, overrides: Default::default(), solved: None })
     }
 
     pub fn kv_gb_for(&self, model: &str) -> Option<f64> {
@@ -172,8 +242,7 @@ mod tests {
     #[test]
     fn settings_round_trip_and_keys_are_private() {
         let dir = temp("a");
-        let mut s = Settings::default();
-        s.hf_token = "hf_secret".into();
+        let s = Settings { hf_token: "hf_secret".into(), ..Settings::default() };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
         #[cfg(unix)]
@@ -232,6 +301,17 @@ mod tests {
         let dir = temp("c");
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).ctx_for("Qwen3-0.6B"), 32768);
+    }
+
+    #[test]
+    fn sharing_is_off_by_default_and_an_old_file_keeps_it_off() {
+        assert!(!Settings::default().cluster.share);
+        let s = Settings::parse(r#"{"default_ctx": 4096}"#);
+        assert!(!s.cluster.share);
+        assert_eq!(s.cluster.interface(), None);
+        let on = Settings::parse(r#"{"cluster": {"share": true, "interface": "eth0"}}"#);
+        assert!(on.cluster.share);
+        assert_eq!((on.cluster.interface(), on.cluster.mdns_port), (Some("eth0"), 5353));
     }
 
     #[test]

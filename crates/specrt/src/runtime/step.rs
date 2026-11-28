@@ -1,7 +1,7 @@
 use super::{BatchBuffers, Runtime, Sampling, cfg};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
-use cudarc::driver::{CudaGraph, CudaSlice, PushKernelArg};
+use cudarc::driver::{CudaGraph, CudaSlice};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,6 +45,7 @@ pub struct Stepper {
     masks: Vec<Option<Mask>>,
     first_mask: Option<Mask>,
     graphs: HashMap<usize, CudaGraph>,
+    capture_secs: Vec<(usize, f64)>,
     use_graphs: bool,
 }
 
@@ -66,11 +67,39 @@ impl Stepper {
         if self.use_graphs { pad_rows(live) } else { live }
     }
 
+    pub fn capture_secs(&self) -> &[(usize, f64)] {
+        &self.capture_secs
+    }
+
     pub fn captured_sizes(&self) -> Vec<usize> {
         let mut sizes: Vec<usize> = self.graphs.keys().copied().collect();
         sizes.sort();
         sizes
     }
+
+    pub fn row_logits(&self) -> &CudaSlice<f32> {
+        &self.bb.logits
+    }
+
+    pub fn row_tokens(&self) -> &CudaSlice<i32> {
+        &self.bb.tokens
+    }
+
+    pub fn row_slots(&self) -> &CudaSlice<i32> {
+        &self.bb.slots
+    }
+
+    pub fn row_params(&self) -> &CudaSlice<i32> {
+        &self.params
+    }
+
+    pub fn params_mut(&mut self) -> &mut CudaSlice<i32> {
+        &mut self.params
+    }
+}
+
+pub fn sample_params(sampling: Sampling, step: u32) -> [i32; 6] {
+    params(sampling, step)
 }
 
 pub(super) fn params(sampling: Sampling, step: u32) -> [i32; 6] {
@@ -87,7 +116,7 @@ pub(super) fn params(sampling: Sampling, step: u32) -> [i32; 6] {
 impl Runtime {
     pub fn stepper(&self) -> Result<Stepper> {
         let rows = row_capacity(self.slots) + 1;
-        let parts = rows * self.spec.attention.heads * crate::codegen::BATCH_DECODE_SPLITS;
+        let parts = rows * self.spec.attention.heads * crate::codegen::decode_splits(self.max_ctx);
         let bb = BatchBuffers {
             tokens: self.stream.alloc_zeros(rows)?,
             logits: self.stream.alloc_zeros(rows * self.spec.dims.vocab)?,
@@ -106,6 +135,7 @@ impl Runtime {
             masks: Vec::new(),
             first_mask: None,
             graphs: HashMap::new(),
+            capture_secs: Vec::new(),
             use_graphs: self.spec.runtime.graphs,
         })
     }
@@ -141,7 +171,7 @@ impl Runtime {
         let Some((sampling, step)) = sample else { return Ok(None) };
         self.stream.memcpy_htod(&params(sampling, step), &mut st.params.slice_mut(..6))?;
         self.apply_masks(st, 1, 0, MaskTarget::Prefill)?;
-        let mut b = self.stream.launch_builder(self.kernel("sample_rows"));
+        let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&self.buf.logits).arg(&st.bb.tokens).arg(&st.params);
         unsafe { b.launch(cfg(1, 1024)) }?;
         let token = self.stream.clone_dtoh(&st.bb.tokens.slice(..1))?;
@@ -169,7 +199,7 @@ impl Runtime {
             flags[row] = 1;
         }
         self.stream.memcpy_htod(&flags, &mut st.mask_flags.slice_mut(..rows))?;
-        let mut b = self.stream.launch_builder(self.kernel("apply_mask"));
+        let mut b = self.launcher(self.kernel("apply_mask"));
         let w = words as i32;
         let logits = if target == MaskTarget::Prefill { &self.buf.logits } else { &st.bb.logits };
         b.arg(logits).arg(&st.mask_bits).arg(&st.mask_flags).arg(&w);
@@ -180,7 +210,7 @@ impl Runtime {
 
     fn decode_and_sample(&self, st: &Stepper, n: usize) -> Result<()> {
         self.decode_rows(&st.bb, n)?;
-        let mut b = self.stream.launch_builder(self.kernel("sample_rows"));
+        let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
         unsafe { b.launch(cfg(n as u32, 1024)) }?;
         Ok(())
@@ -194,11 +224,72 @@ impl Runtime {
         graph.context("empty decode graph")
     }
 
+    pub fn stage_rows(&mut self, st: &mut Stepper, rows: &[DecodeRow], pad_to: usize) -> Result<usize> {
+        ensure!(self.use_mma, "serving needs the tensor core path");
+        let live = rows.len();
+        ensure!(live >= 1 && live <= self.slots && pad_to >= live && pad_to < st.bb.tokens.len(), "{live} rows padded to {pad_to} for {} slots", self.slots);
+        ensure!(rows.iter().all(|r| r.slot < self.slots && r.pos < self.max_ctx), "decode row out of range");
+        self.settle(rows.iter().map(|r| r.slot))?;
+        let n = pad_to;
+        let pad = DecodeRow { slot: self.slots, token: 0, pos: 0, sampling: Sampling::GREEDY, step: 0 };
+        let padded: Vec<DecodeRow> = rows.iter().copied().chain(std::iter::repeat(pad)).take(n).collect();
+        let tokens: Vec<i32> = padded.iter().map(|r| r.token as i32).collect();
+        let pos: Vec<i32> = padded.iter().map(|r| r.pos as i32).collect();
+        let slots: Vec<i32> = padded.iter().map(|r| r.slot as i32).collect();
+        let p: Vec<i32> = padded.iter().flat_map(|r| params(r.sampling, r.step)).collect();
+        self.stream.memcpy_htod(&tokens, &mut st.bb.tokens.slice_mut(..n))?;
+        self.stream.memcpy_htod(&pos, &mut st.bb.pos.slice_mut(..n))?;
+        self.stream.memcpy_htod(&slots, &mut st.bb.slots.slice_mut(..n))?;
+        self.stream.memcpy_htod(&p, &mut st.params.slice_mut(..6 * n))?;
+        Ok(n)
+    }
+
+    pub fn forward_rows(&self, st: &Stepper, n: usize) -> Result<()> {
+        self.decode_rows(&st.bb, n)
+    }
+
+    pub fn forward_rows_traced(&self, st: &Stepper, n: usize, layers: &[usize], out: &CudaSlice<f32>) -> Result<()> {
+        use crate::executor::{PlanBackend, run_ops};
+        let per = n * self.spec.dims.hidden;
+        ensure!(out.len() >= (layers.len() + 1) * per, "a layer trace of {} floats for {} rows", out.len(), n);
+        ensure!(layers.iter().all(|&l| l < self.spec.layers.count), "trace layers {layers:?} past the last layer");
+        let plan = &self.plans.decode;
+        let run = super::exec::Run { n, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..n, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        let keep = |slot: usize| self.copy_rows(&self.pre.x.slice(..per), &out.slice(slot * per..(slot + 1) * per), per);
+        run_ops(self, &plan.head, None, &run)?;
+        keep(0)?;
+        for i in 0..self.spec.layers.count {
+            let be: &dyn PlanBackend<super::exec::Run<'_>> = self;
+            be.enter_layer(i)?;
+            run_ops(self, plan.layer_for(be.block(i), be.sparse(i), be.tail(i)), Some(i), &run)?;
+            run_ops(self, &plan.per_layer, Some(i), &run)?;
+            be.leave_layer(i)?;
+            for (k, _) in layers.iter().enumerate().filter(|(_, l)| **l == i) {
+                keep(k + 1)?;
+            }
+        }
+        run_ops(self, &plan.tail, None, &run)
+    }
+
+    pub fn sample_staged(&self, st: &Stepper, n: usize) -> Result<()> {
+        let mut b = self.launcher(self.kernel("sample_rows"));
+        b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
+        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        Ok(())
+    }
+
+    pub fn prompt_logits_to_row(&self, st: &mut Stepper, row: usize) -> Result<()> {
+        let vocab = self.spec.dims.vocab;
+        self.stream.memcpy_dtod(&self.buf.logits.slice(..vocab), &mut st.bb.logits.slice_mut(row * vocab..(row + 1) * vocab))?;
+        Ok(())
+    }
+
     pub fn decode(&mut self, st: &mut Stepper, rows: &[DecodeRow]) -> Result<Vec<u32>> {
         ensure!(self.use_mma, "serving needs the tensor core path");
         let live = rows.len();
         ensure!(live >= 1 && live <= self.slots, "{live} decode rows for {} slots", self.slots);
         ensure!(rows.iter().all(|r| r.slot < self.slots && r.pos < self.max_ctx), "decode row out of range");
+        self.settle(rows.iter().map(|r| r.slot))?;
         let n = st.rows_for(live);
         let pad = DecodeRow { slot: self.slots, token: 0, pos: 0, sampling: Sampling::GREEDY, step: 0 };
         let padded: Vec<DecodeRow> = rows.iter().copied().chain(std::iter::repeat(pad)).take(n).collect();
@@ -213,13 +304,18 @@ impl Runtime {
         if st.has_row_masks() {
             self.decode_rows(&st.bb, n)?;
             self.apply_masks(st, n, 0, MaskTarget::Decode)?;
-            let mut b = self.stream.launch_builder(self.kernel("sample_rows"));
+            let mut b = self.launcher(self.kernel("sample_rows"));
             b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
             unsafe { b.launch(cfg(n as u32, 1024)) }?;
         } else if st.use_graphs {
             if !st.graphs.contains_key(&n) {
+                let started = std::time::Instant::now();
                 let graph = self.capture_decode(st, n)?;
                 graph.upload()?;
+                self.stream.synchronize()?;
+                let secs = started.elapsed().as_secs_f64();
+                tracing::info!(rows = n, capture_secs = secs, "decode graph captured");
+                st.capture_secs.push((n, secs));
                 st.graphs.insert(n, graph);
             }
             st.graphs[&n].launch()?;

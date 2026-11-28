@@ -53,11 +53,11 @@ fn u32_buf(w: &Wgpu, v: &[u32]) -> Buffer {
 }
 
 fn read_f32(w: &Wgpu, b: &Buffer, n: usize) -> Vec<f32> {
-    w.download(b, 0, n as u64 * 4).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    w.download(b, 0, n as u64 * 4).unwrap().as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 fn read_u32(w: &Wgpu, b: &Buffer, n: usize) -> Vec<u32> {
-    w.download(b, 0, n as u64 * 4).unwrap().chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+    w.download(b, 0, n as u64 * 4).unwrap().as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
 fn half(v: f32) -> [u8; 2] {
@@ -85,7 +85,7 @@ fn random_blocks(kind: GgmlType, rows: usize, cols: usize, rng: &mut Lcg) -> Vec
             b[at..at + 2].copy_from_slice(&d);
         }
         if matches!(kind, GgmlType::Q8_0) {
-            for chunk in b.chunks_exact_mut(34) {
+            for chunk in b.as_chunks_mut::<34>().0.iter_mut() {
                 chunk[..2].copy_from_slice(&half(rng.unit() * 0.1 + 0.11));
             }
         }
@@ -96,8 +96,8 @@ fn random_blocks(kind: GgmlType, rows: usize, cols: usize, rng: &mut Lcg) -> Vec
 
 fn dequant_on_gpu(w: &mut Wgpu, rows: &DeviceRows) -> Vec<f32> {
     let nrows = rows.rows.len();
-    let data = w.alloc(rows.data.len() as u64).unwrap();
-    w.upload(&data, 0, &rows.data);
+    let data = w.alloc(rows.len_bytes() as u64).unwrap();
+    w.upload(&data, 0, rows.data().as_ref());
     let table = u32_buf(w, &rows.rows);
     let out = w.alloc((nrows * rows.cols * 4) as u64).unwrap();
     let items = nrows * rows.cols;
@@ -191,13 +191,22 @@ fn close(got: &[f32], want: &[f32], tol: f32, what: &str) {
 
 fn run_linear(w: &mut Wgpu, rows: &DeviceRows, x: &[f32], tokens: usize, accumulate: Option<&[f32]>) -> Vec<f32> {
     let nrows = rows.rows.len();
-    let data = w.alloc(rows.data.len() as u64).unwrap();
-    w.upload(&data, 0, &rows.data);
+    let data = w.alloc(rows.len_bytes() as u64).unwrap();
+    w.upload(&data, 0, rows.data().as_ref());
     let table = u32_buf(w, &rows.rows);
     let xb = f32_buf(w, x);
     let yb = f32_buf(w, &accumulate.map_or_else(|| vec![0.0; tokens * nrows], |a| a.to_vec()));
-    let (name, tt) = if tokens == 1 { ("linear", 1) } else { ("linear_t8", wgsl::LINEAR_TOKENS) };
-    let grid = [nrows as u32, 1, tokens.div_ceil(tt) as u32];
+    let (name, grid) = if tokens == 1 {
+        if specrt::backends::Backend::limits(w).subgroup_size == 32 {
+            (wgsl::sg_kernel_for(&rows.rows), [(nrows as u32).div_ceil(wgsl::SG_ROWS), 1, 1])
+        } else {
+            ("linear", [nrows as u32, 1, tokens as u32])
+        }
+    } else if tokens >= wgsl::TILE_MIN_TOKENS {
+        (if specrt::backends::Backend::limits(w).coop_matrix { wgsl::coop_kernel_for(&rows.rows) } else { "linear_tile" }, [nrows.div_ceil(wgsl::TILE_ROWS) as u32, 1, tokens.div_ceil(wgsl::TILE_TOKENS) as u32])
+    } else {
+        ("linear_t8", [nrows as u32, 1, tokens.div_ceil(wgsl::LINEAR_TOKENS) as u32])
+    };
     let params = [nrows as u32, rows.cols as u32, tokens as u32, 0, 0, accumulate.is_some() as u32, 0, 0];
     go(w, name, &[&xb, &yb, &data, &table], params, grid);
     read_f32(w, &yb, tokens * nrows)
@@ -208,11 +217,11 @@ fn linear_case(kind: GgmlType, tokens: usize) {
     let mut w = setup(&spec(), 64);
     let (nrows, cols) = (37, 512);
     let mut rng = Lcg(11);
+    let data = if kind == GgmlType::Bf16 { Vec::new() } else { random_blocks(kind, nrows, cols, &mut rng) };
     let packed = if kind == GgmlType::Bf16 {
         let v: Vec<u16> = (0..nrows * cols).map(|_| specrt::weights::f32_to_bf16(rng.unit())).collect();
         DeviceRows::from_bf16(&v, cols).unwrap()
     } else {
-        let data = random_blocks(kind, nrows, cols, &mut rng);
         DeviceRows::pack(kind, &data, nrows, cols).unwrap()
     };
     let x: Vec<f32> = (0..tokens * cols).map(|_| rng.unit()).collect();
@@ -223,10 +232,10 @@ fn linear_case(kind: GgmlType, tokens: usize) {
             want[t * nrows + r] = (0..cols).map(|c| weights[r][c] as f64 * x[t * cols + c] as f64).sum::<f64>() as f32;
         }
     }
-    close(&run_linear(&mut w, &packed, &x, tokens, None), &want, 2e-4, "linear");
+    close(&run_linear(&mut w, &packed, &x, tokens, None), &want, 2e-4, &format!("linear {tokens}"));
     let base: Vec<f32> = (0..tokens * nrows).map(|_| rng.unit()).collect();
     let plus: Vec<f32> = want.iter().zip(&base).map(|(a, b)| a + b).collect();
-    close(&run_linear(&mut w, &packed, &x, tokens, Some(&base)), &plus, 2e-4, "linear accumulate");
+    close(&run_linear(&mut w, &packed, &x, tokens, Some(&base)), &plus, 2e-4, &format!("linear accumulate {tokens}"));
 }
 
 #[test]
@@ -234,6 +243,7 @@ fn linear_case(kind: GgmlType, tokens: usize) {
 fn linear_matches_a_cpu_matmul_for_bf16_at_one_and_many_tokens() {
     linear_case(GgmlType::Bf16, 1);
     linear_case(GgmlType::Bf16, 11);
+    linear_case(GgmlType::Bf16, 70);
 }
 
 #[test]
@@ -243,6 +253,11 @@ fn linear_matches_a_cpu_matmul_for_q8_0_and_q4_k() {
     linear_case(GgmlType::Q8_0, 9);
     linear_case(GgmlType::Q4K, 1);
     linear_case(GgmlType::Q4K, 9);
+    linear_case(GgmlType::Q6K, 1);
+    linear_case(GgmlType::Q6K, 9);
+    linear_case(GgmlType::Q5K, 1);
+    linear_case(GgmlType::Q4K, 100);
+    linear_case(GgmlType::Q8_0, 33);
 }
 
 #[test]
@@ -291,7 +306,7 @@ fn swiglu_matches_a_cpu_reference() {
 }
 
 fn rope_inv_freq(s: &Spec, i: usize) -> f64 {
-    1.0 / s.rope.theta.powf(2.0 * i as f64 / s.rotary_dim() as f64)
+    1.0 / s.theta().powf(2.0 * i as f64 / s.rotary_dim() as f64)
 }
 
 #[test]
@@ -348,13 +363,22 @@ fn rope_with_qk_norm_and_the_kv_write_match_a_cpu_reference() {
 #[test]
 #[ignore = "needs a GPU adapter"]
 fn causal_attention_matches_a_cpu_softmax_reference() {
+    causal_attention_case(200, 3);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn causal_attention_matches_a_cpu_reference_over_several_query_blocks_and_partial_key_tiles() {
+    causal_attention_case(37, 83);
+}
+
+fn causal_attention_case(pos0: usize, rows: usize) {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let s = spec();
     let ctx = 300;
     let mut w = setup(&s, ctx);
     let a = &s.attention;
     let hd = a.head_dim;
-    let (pos0, rows) = (200, 3);
     let row_len = s.qkv_rows();
     let mut rng = Lcg(33);
     let qkv: Vec<f32> = (0..rows * row_len).map(|_| rng.unit()).collect();
@@ -363,7 +387,13 @@ fn causal_attention_matches_a_cpu_softmax_reference() {
     let vcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
     let (qb, kc, vc) = (f32_buf(&w, &qkv), f32_buf(&w, &kcache), f32_buf(&w, &vcache));
     let ob = f32_buf(&w, &vec![0.0; rows * a.heads * hd]);
-    go(&mut w, "attention", &[&qb, &kc, &vc, &ob], [pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [a.heads as u32, rows as u32, 1]);
+    if specrt::backends::Backend::limits(&w).coop_matrix {
+        go(&mut w, "flash_coop", &[&qb, &kc, &vc, &ob], [pos0 as u32, rows as u32, 0, 0, 0, 0, 0, 0], [a.heads as u32, (rows as u32).div_ceil(wgsl::FLASH_COOP_QUERIES), 1]);
+    } else if specrt::backends::Backend::limits(&w).subgroup_size == 32 {
+        go(&mut w, "flash", &[&qb, &kc, &vc, &ob], [pos0 as u32, rows as u32, 0, 0, 0, 0, 0, 0], [a.heads as u32, (rows as u32).div_ceil(wgsl::FLASH_TOKENS), 1]);
+    } else {
+        go(&mut w, "attention", &[&qb, &kc, &vc, &ob], [pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [a.heads as u32, rows as u32, 1]);
+    }
     let got = read_f32(&w, &ob, rows * a.heads * hd);
     let mut want = vec![0f32; rows * a.heads * hd];
     for t in 0..rows {
@@ -410,6 +440,13 @@ fn argmax_picks_the_greedy_token_and_gumbel_sampling_is_seeded() {
 }
 
 #[test]
+fn iq_quant_ggufs_are_refused_on_wgpu_with_a_named_reason() {
+    let mut s = spec();
+    s.iq_quants = true;
+    assert_eq!(wgsl::unsupported(&s).as_deref(), Some("IQ quant types need the CUDA engine"));
+}
+
+#[test]
 fn unsupported_features_are_named() {
     let s = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4-exact.toml")).unwrap();
     let why = wgsl::unsupported(&s).unwrap();
@@ -422,6 +459,65 @@ fn generated_wgsl_has_no_unfilled_slots() {
     for k in wgsl::generate(&spec(), 128, &kir::Target::wgpu_baseline()).unwrap() {
         assert!(!k.source.contains("{{"), "{} has an unfilled slot", k.name);
     }
+}
+
+#[test]
+fn the_kir_dequant_gemm_needs_shader_f16_and_is_built_from_the_same_builder() {
+    let plain = wgsl::generate(&spec(), 128, &kir::Target::wgpu_baseline()).unwrap();
+    assert!(!plain.iter().any(|k| k.name == "qkv_mma"));
+    let f16 = kir::Target::wgpu_baseline().with_feature(kir::Feature::ShaderF16);
+    let with = wgsl::generate(&spec(), 128, &f16).unwrap();
+    let qkv = with.iter().find(|k| k.name == "qkv_mma").expect("qkv_mma on a ShaderF16 target");
+    assert!(qkv.source.starts_with("enable f16;"));
+    let report = specrt::codegen::kernels_report(&spec(), &f16).unwrap();
+    assert!(report.contains("== family DequantF16"), "{report}");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml");
+    let nvfp4 = Spec::load(&path).unwrap();
+    let report = specrt::codegen::kernels_report(&nvfp4, &f16).unwrap();
+    assert!(report.contains("gate_up_f4w ("), "{report}");
+    for block in ["BatchRowsMma", "BlockScaledFp4Mma", "Fp8ActMma", "Fp4Gemv"] {
+        assert!(report.contains(&format!("block {block} ")), "{block} not refused by name");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter with shader-f16"]
+fn kir_dequant_gemm_matches_a_cpu_matmul() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = device();
+    let target = specrt::backends::Backend::limits(&w).target();
+    if !target.has(kir::Feature::ShaderF16) {
+        eprintln!("adapter has no shader-f16, skipped");
+        return;
+    }
+    let s = spec();
+    w.compile(&wgsl::generate(&s, 64, &target).unwrap()).unwrap();
+    let shape = specrt::codegen::linear_shape(&s, "qkv");
+    let (n, k, tokens) = (shape.n, shape.k, 5usize);
+    let mut rng = Lcg(5);
+    let wv: Vec<u16> = (0..n * k).map(|_| specrt::weights::f32_to_bf16(rng.unit() * 0.1)).collect();
+    let x: Vec<f32> = (0..tokens * k).map(|_| rng.unit()).collect();
+    let words: Vec<u32> = wv.chunks(2).map(|p| p[0] as u32 | (p[1] as u32) << 16).collect();
+    let wb = u32_buf(&w, &words);
+    let sb = u32_buf(&w, &[0]);
+    let bias = f32_buf(&w, &[0.0]);
+    let xb = f32_buf(&w, &x);
+    let out = f32_buf(&w, &vec![0.0; tokens * n]);
+    let t = kir::gemm::DEQUANT_TILE;
+    go(&mut w, "qkv_mma", &[&wb, &sb, &bias, &xb, &out], [tokens as u32, 0, 0, 0, 0, 0, 0, 0], [(n as u32).div_ceil(t), (tokens as u32).div_ceil(t), 1]);
+    let got = read_f32(&w, &out, tokens * n);
+    let f16 = |v: f32| {
+        let b = v.to_bits();
+        let r = (b + 0x0fff + ((b >> 13) & 1)) & !0x1fff;
+        f32::from_bits(r)
+    };
+    let want: Vec<f32> = (0..tokens * n)
+        .map(|i| {
+            let (m, r) = (i / n, i % n);
+            (0..k).map(|c| f16(specrt::weights::bf16_to_f32(wv[r * k + c])) as f64 * f16(x[m * k + c]) as f64).sum::<f64>() as f32
+        })
+        .collect();
+    close(&got, &want, 1e-3, "kir dequant gemm");
 }
 
 const PROMPT: [u32; 18] = [785, 6722, 315, 9625, 374, 12095, 13, 9645, 264, 2805, 32794, 911, 279, 9396, 323, 279, 9759, 13];
@@ -451,7 +547,7 @@ fn cuda_reference(spec: &Spec, greedy: usize) -> (Vec<f32>, Vec<u32>) {
     let logits_path = dir.join(format!("{id}.{}.logits.bin", spec.name));
     let tokens_path = dir.join(format!("{id}.{}.tokens.txt", spec.name));
     if let (Ok(l), Ok(t)) = (std::fs::read(&logits_path), std::fs::read_to_string(&tokens_path)) {
-        let logits = l.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let logits = l.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let tokens: Vec<u32> = t.lines().map(|x| x.parse().unwrap()).collect();
         if tokens.len() >= greedy {
             return (logits, tokens);
@@ -494,6 +590,29 @@ fn qwen3_bf16_logits_match_cuda_and_greedy_64_tokens_are_equal() {
 }
 
 #[test]
+#[ignore = "needs a GPU adapter, Qwen3-0.6B in the HF cache and the CUDA reference tokens in ~/.cache/specrt-wgpu-ref"]
+fn two_wgpu_stages_split_at_layer_14_give_the_cuda_greedy_text() {
+    use specrt::backends::dense::{Dense, StageInput, StageOutput};
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let (_, cuda_tokens) = cuda_reference(&s, 64);
+    let mut first = Dense::load_stage(device(), &s, 256, 1, 0, 14).unwrap();
+    let mut last = Dense::load_stage(device(), &s, 256, 1, 14, 28).unwrap();
+    let step = |first: &mut Dense<Wgpu>, last: &mut Dense<Wgpu>, pos: usize, tokens: &[u32], decode: bool| -> u32 {
+        let StageOutput::Hidden(h) = first.stage_forward(0, pos, StageInput::Tokens(tokens), decode, false).unwrap() else { panic!("the first stage returns hidden rows") };
+        let StageOutput::Token(t) = last.stage_forward(0, pos, StageInput::Hidden(&h), decode, true).unwrap() else { panic!("the last stage returns a token") };
+        t
+    };
+    let mut got = vec![step(&mut first, &mut last, 0, &PROMPT, false)];
+    while got.len() < 64 {
+        let pos = PROMPT.len() + got.len() - 1;
+        let next = step(&mut first, &mut last, pos, &[*got.last().unwrap()], true);
+        got.push(next);
+    }
+    assert_eq!(got, cuda_tokens[..64], "staged wgpu greedy text differs from CUDA");
+}
+
+#[test]
 #[ignore = "needs a GPU adapter, the CUDA backend and the Qwen3-0.6B Q4_K_M GGUF in ~/.cache/specrt-gguf"]
 fn qwen3_q4_k_m_gguf_logits_match_cuda_within_the_kl_bound() {
     let s = Spec::from_gguf_file(&gguf_dir().join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap();
@@ -532,11 +651,11 @@ fn the_live_target_matches_the_adapter_features() {
     let w = device();
     let info = w.info();
     let target = specrt::backends::Backend::limits(&w).target();
-    let adapter_has = info.subgroup_min_size > 0 && info.subgroup_min_size == info.subgroup_max_size;
+    let adapter_has = info.subgroup_min_size > 0 && (info.subgroup_min_size == info.subgroup_max_size || (info.subgroup_min_size <= 32 && info.subgroup_max_size >= 32));
     eprintln!("subgroup size {}..{} target subgroups {}", info.subgroup_min_size, info.subgroup_max_size, target.has(kir::Feature::Subgroups));
     if target.has(kir::Feature::Subgroups) {
         assert!(adapter_has);
-        assert_eq!(target.warp_size, info.subgroup_min_size);
+        assert!(target.warp_size == info.subgroup_min_size || target.warp_size == 32);
     } else {
         assert_eq!(target.warp_size, 1);
     }
@@ -571,4 +690,89 @@ fn rmsnorm_without_subgroups_matches_a_cpu_reference_on_the_same_adapter() {
         want.extend(row.iter().zip(&weight).map(|(v, w)| (*w as f64 * (*v as f64 * inv)) as f32));
     }
     close(&read_f32(&w, &ob, rows * h), &want, 1e-5, "rmsnorm tree");
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; prints linear_coop time per dispatch for llama.cpp comparison"]
+fn linear_coop_time_per_dispatch() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = setup(&spec(), 64);
+    if !specrt::backends::Backend::limits(&w).coop_matrix {
+        return;
+    }
+    let tokens = 512usize;
+    let mut rng = Lcg(5);
+    for kind in [GgmlType::Bf16, GgmlType::Q4K, GgmlType::Q6K] {
+        for (nrows, cols) in [(4096usize, 1024usize), (6144, 1024), (1024, 3072), (18944, 3584), (4096, 14336)] {
+            let data = if kind == GgmlType::Bf16 { Vec::new() } else { random_blocks(kind, nrows, cols, &mut rng) };
+            let packed = if kind == GgmlType::Bf16 {
+                let v: Vec<u16> = (0..nrows * cols).map(|_| specrt::weights::f32_to_bf16(rng.unit())).collect();
+                DeviceRows::from_bf16(&v, cols).unwrap()
+            } else {
+                DeviceRows::pack(kind, &data, nrows, cols).unwrap()
+            };
+            let bytes = packed.len_bytes() as f64;
+            let wd = w.alloc(packed.len_bytes() as u64).unwrap();
+            w.upload(&wd, 0, packed.data().as_ref());
+            let table = u32_buf(&w, &packed.rows);
+            let x: Vec<f32> = (0..tokens * cols).map(|_| rng.unit()).collect();
+            let xb = f32_buf(&w, &x);
+            let yb = f32_buf(&w, &vec![0.0; tokens * nrows]);
+            let params = [nrows as u32, cols as u32, tokens as u32, 0, 0, 0, 0, 0];
+            let grid = [nrows.div_ceil(kir::wgsl::COOP_ROWS as usize) as u32, 1, tokens.div_ceil(kir::wgsl::COOP_TOKENS as usize) as u32];
+            for _ in 0..3 {
+                w.dispatch("linear_coop", &[&xb, &yb, &wd, &table], params, grid).unwrap();
+            }
+            w.submit().unwrap();
+            let reps = 30;
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                w.dispatch("linear_coop", &[&xb, &yb, &wd, &table], params, grid).unwrap();
+            }
+            w.submit().unwrap();
+            let s = t.elapsed().as_secs_f64() / reps as f64;
+            let flops = 2.0 * tokens as f64 * nrows as f64 * cols as f64;
+            println!("coop {:5} m={nrows} n={tokens} k={cols}: {:.3} ms {:.2} TFLOP/s {:.1} GB/s weights", kind.name(), s * 1e3, flops / s / 1e12, bytes / s / 1e9);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; prints linear_sg time per dispatch"]
+fn linear_sg_time_per_dispatch() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = setup(&spec(), 64);
+    let mut rng = Lcg(7);
+    for kind in [GgmlType::Bf16, GgmlType::Q4K, GgmlType::Q6K] {
+        for (nrows, cols) in [(4608usize, 3584usize), (18944, 3584), (3584, 18944)] {
+            let data = if kind == GgmlType::Bf16 { Vec::new() } else { random_blocks(kind, nrows, cols, &mut rng) };
+            let packed = if kind == GgmlType::Bf16 {
+                let v: Vec<u16> = (0..nrows * cols).map(|_| specrt::weights::f32_to_bf16(rng.unit())).collect();
+                DeviceRows::from_bf16(&v, cols).unwrap()
+            } else {
+                DeviceRows::pack(kind, &data, nrows, cols).unwrap()
+            };
+            let bytes = packed.len_bytes() as f64;
+            let wd = w.alloc(packed.len_bytes() as u64).unwrap();
+            w.upload(&wd, 0, packed.data().as_ref());
+            let table = u32_buf(&w, &packed.rows);
+            let x: Vec<f32> = (0..cols).map(|_| rng.unit()).collect();
+            let xb = f32_buf(&w, &x);
+            let yb = f32_buf(&w, &vec![0.0; nrows]);
+            let params = [nrows as u32, cols as u32, 1, 0, 0, 0, 0, 0];
+            let grid = [(nrows as u32).div_ceil(wgsl::SG_ROWS), 1, 1];
+            for _ in 0..3 {
+                w.dispatch(wgsl::sg_kernel_for(&packed.rows), &[&xb, &yb, &wd, &table], params, grid).unwrap();
+            }
+            w.submit().unwrap();
+            let reps = 100;
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                w.dispatch(wgsl::sg_kernel_for(&packed.rows), &[&xb, &yb, &wd, &table], params, grid).unwrap();
+            }
+            w.submit().unwrap();
+            let s = t.elapsed().as_secs_f64() / reps as f64;
+            println!("sg {:5} m={nrows} k={cols}: {:.3} ms {:.1} GB/s weights", kind.name(), s * 1e3, bytes / s / 1e9);
+        }
+    }
 }

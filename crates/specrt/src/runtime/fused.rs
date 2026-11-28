@@ -1,7 +1,7 @@
 use super::step::{DecodeRow, MaskTarget, Stepper, params};
 use super::{DeviceMixer, GemmOut, Runtime, Sampling, cfg, grid};
 use anyhow::{Result, ensure};
-use cudarc::driver::{LaunchConfig, PushKernelArg};
+use cudarc::driver::LaunchConfig;
 
 pub struct PrefillPart<'a> {
     pub slot: usize,
@@ -18,6 +18,8 @@ impl Runtime {
         part: PrefillPart<'_>,
     ) -> Result<(Vec<u32>, Option<u32>)> {
         ensure!(self.use_mma, "serving needs the tensor core path");
+        ensure!(self.comm.is_none(), "a tensor parallel rank runs decode and prefill as separate steps");
+        ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split, "a described mixer, hyper-connections, a gated residual or mlp-only layer runs prefill and decode as separate steps");
         let nd = rows.len();
         let np = part.tokens.len();
         let n = nd + np;
@@ -30,6 +32,7 @@ impl Runtime {
         if part.start == 0 {
             self.reset_slot(part.slot)?;
         }
+        self.settle(rows.iter().map(|r| r.slot).chain([part.slot]))?;
         let ids: Vec<i32> =
             rows.iter().map(|r| r.token as i32).chain(part.tokens.iter().map(|&t| t as i32)).collect();
         let pos: Vec<i32> = rows.iter().map(|r| r.pos as i32).collect();
@@ -50,7 +53,7 @@ impl Runtime {
         ran?;
         let out_rows = nd + usize::from(sampled);
         self.apply_masks(st, out_rows, nd, MaskTarget::Fused)?;
-        let mut b = self.stream.launch_builder(self.kernel("sample_rows"));
+        let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
         unsafe { b.launch(cfg(out_rows as u32, 1024)) }?;
         let out = self.stream.clone_dtoh(&st.bb.tokens.slice(..out_rows))?;
@@ -64,7 +67,7 @@ impl Runtime {
         let n = nd + np;
         let pre = &self.pre;
         let bb = &st.bb;
-        let mut b = self.stream.launch_builder(self.kernel("embed"));
+        let mut b = self.launcher(self.kernel("embed"));
         b.arg(&self.embed).arg(&pre.tokens).arg(&pre.x);
         let config = LaunchConfig {
             grid_dim: (grid(hidden, 256), n as u32, 1),
@@ -73,9 +76,11 @@ impl Runtime {
         };
         unsafe { b.launch(config) }?;
         self.splice_media(self.seq as usize, start, np, nd)?;
-        for layer in &self.layers {
+        for (i, layer) in self.layers.iter().enumerate() {
+            self.enter_layer(i)?;
             self.rms_split(&pre.x.as_view(), &layer.ln1, &pre.xn_planes, n)?;
             match &layer.mixer {
+                DeviceMixer::Described(_) | DeviceMixer::None => unreachable!("a described mixer is refused above"),
                 DeviceMixer::Linear(g) => {
                     let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
                     let la = &gb.la;
@@ -95,12 +100,14 @@ impl Runtime {
                         s.qkv_rows(),
                         n,
                     )?;
-                    self.attn_decode_rows(l, bb, nd)?;
+                    self.attn_decode_rows(l, bb, nd, 1)?;
                     self.attn_prefill_rows(l, np, nd)?;
-                    self.tc("o", &l.o, None, pre.attn_planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
+                    self.tc("o", &l.o, l.o_bias.as_ref(), pre.attn_planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
                 }
             }
-            self.mlp_prefill(layer, n)?;
+            self.mlp_rows(layer, n)?;
+            self.add_deepstack(i, self.seq as usize, start, np, nd)?;
+            self.leave_layer(i)?;
         }
         let (hi, lo) = (pre.xn_planes.hi.as_view(), pre.xn_planes.lo.as_view());
         self.rms_split_into(&pre.x.as_view(), &self.norm, &hi, &lo, nd)?;

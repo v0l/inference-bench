@@ -12,7 +12,25 @@ pub enum Feature {
     Tma,
     Subgroups,
     ShaderF16,
+    Fp8Mma,
+    BlockScaledFp4,
+    CoopMatrix,
 }
+
+const FEATURES: [Feature; 9] = [
+    Feature::WarpShuffle,
+    Feature::CpAsync,
+    Feature::Mma16816,
+    Feature::Tma,
+    Feature::Subgroups,
+    Feature::ShaderF16,
+    Feature::Fp8Mma,
+    Feature::BlockScaledFp4,
+    Feature::CoopMatrix,
+];
+
+const SMEM_RESERVED_PER_BLOCK: u32 = 1024;
+const CUDA_MAX_REGS: u32 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -26,6 +44,7 @@ pub struct Target {
     pub features: u32,
     pub graphs: bool,
     pub pdl: bool,
+    pub max_regs: u32,
 }
 
 fn bit(f: Feature) -> u32 {
@@ -39,8 +58,14 @@ impl Target {
         if cc >= 80 {
             features |= bit(Feature::CpAsync) | bit(Feature::Mma16816) | bit(Feature::ShaderF16);
         }
+        if cc >= 89 {
+            features |= bit(Feature::Fp8Mma);
+        }
         if cc >= 90 {
             features |= bit(Feature::Tma);
+        }
+        if cc_major == 12 {
+            features |= bit(Feature::BlockScaledFp4);
         }
         Target {
             language: Language::Cuda,
@@ -53,6 +78,7 @@ impl Target {
             features,
             graphs: true,
             pdl: cc >= 90,
+            max_regs: CUDA_MAX_REGS,
         }
     }
 
@@ -76,6 +102,7 @@ impl Target {
             features: 0,
             graphs: false,
             pdl: false,
+            max_regs: u32::MAX,
         }
     }
 
@@ -87,10 +114,15 @@ impl Target {
         match name {
             "sm_120" => Some(Target::sm_120()),
             "sm_80" => Some(Target::sm_80()),
-            "wgpu" => Some(Target::wgpu_baseline().with_subgroups(32)),
+            "wgpu" => Some(Target::wgpu_baseline().with_subgroups(32).with_feature(Feature::ShaderF16)),
             "wgpu-nosubgroups" => Some(Target::wgpu_baseline()),
             _ => None,
         }
+    }
+
+    pub fn without_feature(mut self, f: Feature) -> Target {
+        self.features &= !bit(f);
+        self
     }
 
     pub fn with_feature(mut self, f: Feature) -> Target {
@@ -107,15 +139,16 @@ impl Target {
         self.features & bit(f) != 0
     }
 
+    pub fn smem_per_sm(&self) -> u32 {
+        self.smem_limit + SMEM_RESERVED_PER_BLOCK
+    }
+
+    pub fn smem_reserved_per_block(&self) -> u32 {
+        SMEM_RESERVED_PER_BLOCK
+    }
+
     pub fn describe(&self) -> String {
-        let features: Vec<String> = [
-            Feature::WarpShuffle,
-            Feature::CpAsync,
-            Feature::Mma16816,
-            Feature::Tma,
-            Feature::Subgroups,
-            Feature::ShaderF16,
-        ]
+        let features: Vec<String> = FEATURES
         .into_iter()
         .filter(|f| self.has(*f))
         .map(|f| format!("{f:?}"))

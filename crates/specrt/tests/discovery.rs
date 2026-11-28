@@ -34,6 +34,7 @@ impl StageHandler for Fake {
                 let sum: u32 = match &input {
                     Input::Tokens(t) => t.iter().sum(),
                     Input::Hidden { data, .. } => data.len() as u32,
+                    Input::Direct { .. } => 0,
                 };
                 if self.last {
                     Message::Token { token: sum, compute_us: 1 }
@@ -45,6 +46,7 @@ impl StageHandler for Fake {
                 let sum: u32 = match &input {
                     Input::Tokens(t) => t.iter().sum(),
                     Input::Hidden { data, .. } => data.len() as u32,
+                    Input::Direct { .. } => 0,
                 };
                 if self.last {
                     Message::Tokens { tokens: slots.iter().map(|s| sum + s).collect(), compute_us: 1 }
@@ -74,6 +76,9 @@ fn device(name: &str, address: Option<String>) -> DeviceConfig {
         reserve_gib: Some(0.0),
         link: LinkConfig::default(),
         offload: None,
+        host: None,
+        peer: None,
+        wgpu: false,
     }
 }
 
@@ -110,11 +115,10 @@ fn multicast_works(port: u16) -> bool {
     let Ok(_announce) = Announcer::start(&d, "127.0.0.1:9".parse().unwrap(), port) else { return false };
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
-        if let Ok(Event::Join { device, .. }) = browser.events().recv_timeout(Duration::from_millis(200)) {
-            if device.name == "probe" {
+        if let Ok(Event::Join { device, .. }) = browser.events().recv_timeout(Duration::from_millis(200))
+            && device.name == "probe" {
                 return true;
             }
-        }
     }
     false
 }
@@ -241,14 +245,14 @@ fn tiny_spec() -> Spec {
 
 struct Node {
     server: StageServer,
-    announcer: Option<Announcer>,
+    _announcer: Option<Announcer>,
 }
 
 fn node(spec: &Spec, name: &str, bind: &str, announce_port: Option<u16>) -> Node {
-    let stage = Arc::new(specrt::stage::RuntimeStage::unloaded(spec, 512, 1));
+    let stage = Arc::new(specrt::stage::RuntimeStage::unloaded_on(spec, 512, 1, 0));
     let server = StageServer::start(bind, KEY, stage).unwrap();
     let announcer = announce_port.map(|p| Announcer::start(&device(name, None), server.addr(), p).unwrap());
-    Node { server, announcer }
+    Node { server, _announcer: announcer }
 }
 
 #[test]
@@ -335,4 +339,50 @@ fn mdns_bound_to_a_missing_interface_never_sees_a_stage_on_another_one() {
             assert_ne!(device.name, "bound-b", "a browser bound to another interface saw the stage");
         }
     }
+}
+
+#[test]
+fn two_app_instances_see_each_other_with_all_gpus_and_busy_state() {
+    use specrt::cluster::{ANNOUNCEMENT_VERSION, Peer, PeerGpu};
+    use specrt::discovery::{PeerAnnouncer, PeerBrowser, PeerEvent};
+    let port = 15490;
+    if !multicast_works(port) {
+        eprintln!("multicast is not available here, skipping");
+        return;
+    }
+    let gpu = |host: &str, i: usize| {
+        let mut d = device(&specrt::hardware::device_name(host, i), None);
+        d.ordinal = Some(i);
+        d.reserve_gib = None;
+        PeerGpu { device: d, gpu_name: "NVIDIA RTX PRO 6000".into(), backend: specrt::hardware::GpuBackend::Cuda }
+    };
+    let peer = |host: &str, busy: bool| Peer {
+        version: ANNOUNCEMENT_VERSION,
+        host: host.into(),
+        app_version: Some("test".into()),
+        busy,
+        serving: busy.then(|| "Qwen3-0.6B".to_string()),
+        control: None,
+        gpus: vec![gpu(host, 0), gpu(host, 1)],
+    };
+    let browser = PeerBrowser::start(port + 1, None).unwrap();
+    let a = PeerAnnouncer::start(&peer("app-a", false), "127.0.0.1:7801".parse().unwrap(), port + 1, None).unwrap();
+    let b = PeerAnnouncer::start(&peer("app-b", true), "127.0.0.1:7802".parse().unwrap(), port + 1, None).unwrap();
+    let mut seen = std::collections::BTreeMap::new();
+    until("both peers", || {
+        if let Ok(PeerEvent::Up(p)) = browser.events().recv_timeout(Duration::from_millis(200)) {
+            seen.insert(p.host.clone(), p);
+        }
+        (seen.len() == 2).then_some(())
+    });
+    assert_eq!(seen["app-a"].gpus.len(), 2);
+    assert!(!seen["app-a"].busy && seen["app-b"].busy);
+    assert_eq!(seen["app-b"].serving.as_deref(), Some("Qwen3-0.6B"));
+    assert_eq!(seen["app-b"].control.as_deref(), Some("127.0.0.1:7802"));
+    drop(a);
+    until("a leaves", || match browser.events().recv_timeout(Duration::from_millis(200)) {
+        Ok(PeerEvent::Down { host }) if host == "app-a" => Some(()),
+        _ => None,
+    });
+    drop(b);
 }

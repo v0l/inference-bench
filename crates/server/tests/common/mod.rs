@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use inference_bench_core::target::{Target, Capabilities, Request};
 use inference_bench_core::chat::ChatRequest;
 use inference_bench_core::result::{BackendError, ErrorKind, Generation};
@@ -17,7 +18,9 @@ pub struct Stats {
     pub requests: Mutex<Vec<ChatRequest>>,
     pub loaded_names: Mutex<Vec<String>>,
     pub hung: AtomicBool,
+    pub refusal: Mutex<Option<String>>,
     pub consumed: AtomicUsize,
+    pub sessions: Mutex<Option<Arc<inference_bench_core::specrt_sessions::Shared>>>,
 }
 
 pub struct Fake {
@@ -59,6 +62,14 @@ impl Target for Fake {
 
     fn share(&self) -> Option<Box<dyn Target>> {
         Some(Box::new(Fake { tokens: self.tokens, first_delay_ms: self.first_delay_ms, token_delay_ms: self.token_delay_ms, pieces: self.pieces.clone(), vision: self.vision, batched: self.batched, stats: self.stats.clone() }))
+    }
+
+    fn sessions(&self) -> Option<Arc<inference_bench_core::specrt_sessions::Shared>> {
+        self.stats.sessions.lock().unwrap().clone()
+    }
+
+    fn media_refusal(&self) -> Option<String> {
+        self.stats.refusal.lock().unwrap().clone()
     }
 
     fn failure(&self) -> Option<String> {
@@ -121,6 +132,10 @@ impl Fake {
             completion_tokens,
             ttft_secs: ttft,
             prefill_secs: ttft,
+            queue_secs: 0.0,
+            admission_secs: 0.0,
+            prefill_wait_secs: 0.0,
+            held_by: None,
             decode_secs: started.elapsed().as_secs_f64() - ttft,
             peak_memory_bytes: None,
         })
@@ -175,6 +190,37 @@ pub fn start(config: ServerConfig, shape: Shape) -> Rig {
     start_with(config, factory, stats)
 }
 
+pub fn start_probed(config: ServerConfig, shape: Shape, free_mib: Arc<std::sync::atomic::AtomicU64>) -> Rig {
+    let stats = Arc::new(Stats::default());
+    let s = stats.clone();
+    let factory = move |_: Option<usize>| -> Result<Box<dyn Target>, BackendError> {
+        Ok(Box::new(Fake {
+            tokens: shape.tokens,
+            first_delay_ms: shape.first_delay_ms,
+            token_delay_ms: shape.token_delay_ms,
+            pieces: shape.pieces.clone(),
+            vision: shape.vision,
+            batched: shape.batched,
+            stats: s.clone(),
+        }))
+    };
+    init_logs();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+    const TOTAL_MIB: u64 = 100_000;
+    let used = free_mib.clone();
+    let handle = rt
+        .block_on(
+            Server::new(config)
+                .with_factory(factory)
+                .with_gpu_total(Arc::new(|| Some(TOTAL_MIB << 20)))
+                .with_gpu_probe(Arc::new(move || Some((TOTAL_MIB - used.load(Ordering::SeqCst)) << 20)))
+                .start(),
+        )
+        .unwrap();
+    let url = handle.url();
+    Rig { rt, handle: Some(handle), stats, url }
+}
+
 pub fn start_with(config: ServerConfig, factory: impl inference_bench_server::EngineFactory, stats: Arc<Stats>) -> Rig {
     init_logs();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
@@ -200,6 +246,20 @@ impl Rig {
             req = req.header("Authorization", &format!("Bearer {k}"));
         }
         collect(req.send_json(&body))
+    }
+
+    pub fn get_bytes(&self, path: &str) -> (u16, Vec<u8>, Vec<(String, String)>) {
+        match agent().get(format!("{}{path}", self.url)).call() {
+            Ok(mut r) => {
+                let headers = r.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
+                (r.status().as_u16(), r.body_mut().read_to_vec().unwrap(), headers)
+            }
+            Err(e) => panic!("GET {path}: {e}"),
+        }
+    }
+
+    pub fn delete(&self, path: &str) -> (u16, String, Vec<(String, String)>) {
+        collect(agent().delete(format!("{}{path}", self.url)).call())
     }
 
     pub fn raw_post(&self, path: &str, body: &str) -> TcpStream {

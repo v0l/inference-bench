@@ -1,3 +1,4 @@
+use crate::capabilities::Usage;
 use crate::config::ServerConfig;
 use crate::error::ApiError;
 use crate::landing::{self, ApiRoute, routes_json};
@@ -11,7 +12,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream, StreamExt};
 use inference_bench_core::chat::{ChatRequest, Message, Role, Sampling, TokenLogprob};
@@ -38,6 +39,9 @@ pub struct AppState {
     running: AtomicUsize,
     access_log: Option<Mutex<std::fs::File>>,
     pub started: Instant,
+    pub images: Arc<crate::images::Gate>,
+    pub videos: crate::videos::Jobs,
+    pub duplex: crate::duplex::State,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
         config: Arc<ServerConfig>,
         factory: Arc<dyn EngineFactory>,
         probe: GpuProbe,
+        total: crate::manager::TotalProbe,
         source: Option<Arc<dyn ModelSource>>,
     ) -> anyhow::Result<Arc<Self>> {
         let metrics = Arc::new(Metrics::default());
@@ -58,14 +63,17 @@ impl AppState {
             None => None,
         };
         Ok(Arc::new(Self {
-            manager: Arc::new(Manager::new(config.clone(), factory, probe, metrics.clone(), source)),
+            manager: Arc::new(Manager::new(config.clone(), factory, probe, total, metrics.clone(), source)),
             keys: config.resolved_keys(),
             metrics,
-            config,
             admitted: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
             access_log,
             started: Instant::now(),
+            images: Arc::new(crate::images::Gate::new(config.images.jobs_per_gpu, config.images.queue_depth)),
+            videos: crate::videos::Jobs::default(),
+            duplex: crate::duplex::State::default(),
+            config,
         }))
     }
 
@@ -78,7 +86,14 @@ impl AppState {
             loaded_models: self.manager.loaded_snapshot(),
             gpu_used_bytes: self.manager.gpu_used(),
             engine: self.manager.engine_metrics(),
+            image_queue: self.images.waiting(),
+            image_running: self.images.running(),
+            duplex_sessions: self.duplex.open(),
         }
+    }
+
+    pub fn admitted_now(&self) -> usize {
+        self.admitted.load(Ordering::SeqCst)
     }
 
     pub fn auth_required(&self) -> bool {
@@ -104,7 +119,7 @@ impl AppState {
         Ok(Admission { state: self.clone(), running: false })
     }
 
-    fn write_access(&self, line: Value) {
+    pub(crate) fn write_access(&self, line: Value) {
         if let Some(f) = &self.access_log {
             let mut f = f.lock().unwrap();
             let _ = writeln!(f, "{line}");
@@ -150,8 +165,15 @@ fn api_routes() -> Vec<(ApiRoute, MethodRouter<Arc<AppState>>)> {
         (r("GET", "/health", "Liveness, uptime and loaded models"), get(health)),
         (r("GET", "/metrics", "Prometheus metrics"), get(metrics)),
         (r("GET", "/v1/models", "List models (OpenAI)"), get(list_models)),
+        (r("GET", "/v1/capabilities", "Routes, the request fields each accepts, and loaded and loadable models with spec features"), get(capabilities)),
         (r("POST", "/v1/chat/completions", "Chat completions, streaming, tools"), post(chat_completions)),
         (r("POST", "/v1/completions", "Text completions"), post(completions)),
+        (r("POST", "/v1/images/generations", "Image generation (OpenAI), b64_json or url, stream for step progress"), post(crate::images::generations)),
+        (r("GET", "/v1/images/files/{name}", "A generated image served for a short time after a url response"), get(crate::images::file)),
+        (r("POST", "/v1/videos", "Video generation (OpenAI Videos), an async job: poll it, then fetch the MP4"), post(crate::videos::create)),
+        (r("GET", "/v1/videos/{id}", "A video job's status, progress by step and decoded frame"), get(crate::videos::get_one)),
+        (r("DELETE", "/v1/videos/{id}", "Cancel a running video job or delete a finished one"), delete(crate::videos::delete)),
+        (r("GET", "/v1/videos/{id}/content", "The finished video as H.264 MP4"), get(crate::videos::content)),
         (r("POST", "/v1/messages", "Anthropic Messages, streaming, tools, thinking"), post(crate::dialects::messages)),
         (r("POST", "/v1/responses", "OpenAI Responses (stateless), streaming, function tools"), post(crate::dialects::responses)),
         (r("POST", "/v1/messages/count_tokens", "Anthropic token estimate"), post(crate::dialects::count_tokens)),
@@ -159,20 +181,45 @@ fn api_routes() -> Vec<(ApiRoute, MethodRouter<Arc<AppState>>)> {
         (r("GET", "/slots", "llama.cpp style slot list"), get(crate::dialects::slots)),
         (r("POST", "/v1/embeddings", "Embeddings (not supported yet)"), post(embeddings)),
         (r("POST", "/v1/bench", "Run a timed generation"), post(bench)),
+        (r("GET", "/v1/duplex", "Full duplex speech websocket: a JSON start, then PCM16 mono frames both ways with text, said, late and error events"), get(crate::duplex::native)),
+        (r("POST", "/v1/duplex/voices", "Upload a voice reference (base64 PCM16 or WAV) for duplex sessions, returns its id"), post(crate::duplex::upload_voice)),
+        (r("POST", "/v1/audio/transcriptions", "Speech to text (OpenAI): multipart file (WAV PCM16 or float, any rate, mono or stereo), json, text or verbose_json"), post(crate::audio::transcriptions)),
+        (r("GET", "/v1/audio/models", "Speech to text models, with label, size_mb, installed and default"), get(crate::audio::models)),
+        (r("POST", "/v1/audio/speech", "Text to speech (OpenAI): JSON input and voice; pcm streams audio/L16 frame by frame, anything else answers one audio/wav"), post(crate::audio::speech)),
+        (r("GET", "/v1/audio/voices", "Voices of the text to speech model: id, label, installed"), get(crate::audio::voices)),
+        (r("GET", "/v1/audio/status", "Where speech models run: device, reading_on, speaking_on"), get(crate::audio::status)),
+        (r("GET", "/v1/realtime", "OpenAI Realtime subset over websocket for duplex models: session.update, input_audio_buffer.append, output audio and transcript deltas; turn events do not apply"), get(crate::duplex::realtime)),
+        (r("POST", "/load", "Load the default model, or ?model=ID"), post(load_default)),
+        (r("POST", "/unload", "Unload to free the GPU: 409 while busy, ?wait waits for requests to finish"), post(unload_default)),
         (r("GET", "/admin/models", "Model status and VRAM"), get(admin_models)),
         (r("POST", "/admin/models/{id}/load", "Load a model"), post(admin_load)),
         (r("POST", "/admin/models/{id}/unload", "Unload a model"), post(admin_unload)),
+        (r("GET", "/admin/sessions", "Idle session snapshots on disk and sessions held on the GPU"), get(admin_sessions)),
+        (r("DELETE", "/admin/sessions/{id}", "Delete a session snapshot"), delete(admin_session_delete)),
+        (r("POST", "/admin/sessions/{id}/save", "Write a resident session to disk now"), post(admin_session_save)),
+        (r("POST", "/admin/sessions/{id}/restore", "Verify a snapshot, it is restored by the next request that continues it"), post(admin_session_restore)),
+        (r("POST", "/admin/sessions/{id}/strip", "Keep the tokens, drop the KV payload"), post(admin_session_strip)),
         (r("GET", "/admin/specs", "Model spec layers and update state"), get(admin_specs)),
     ]
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
     let mut app = Router::new();
+    let mut merged: Vec<(&'static str, MethodRouter<Arc<AppState>>)> = Vec::new();
     for (route, handler) in api_routes() {
-        app = app.route(route.path, handler);
+        match merged.iter_mut().find(|(p, _)| *p == route.path) {
+            Some((_, h)) => *h = std::mem::take(h).merge(handler),
+            None => merged.push((route.path, handler)),
+        }
+    }
+    for (path, handler) in merged {
+        let handler = match path {
+            "/v1/audio/transcriptions" => handler.layer(axum::extract::DefaultBodyLimit::max(state.config.media.audio_body_limit())),
+            _ => handler.layer(axum::extract::DefaultBodyLimit::max(state.config.media.request_body_limit())),
+        };
+        app = app.route(path, handler);
     }
     let mut app = app
-        .layer(axum::extract::DefaultBodyLimit::max(state.config.media.request_body_limit()))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .layer(middleware::from_fn_with_state(state.clone(), request_scope))
         .with_state(state.clone());
@@ -200,7 +247,10 @@ fn new_request_id() -> String {
     format!("req-{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
 }
 
-async fn request_scope(State(state): State<Arc<AppState>>, req: Request<Body>, next: Next) -> Response {
+#[derive(Clone, Debug)]
+pub struct RequestId(pub String);
+
+async fn request_scope(State(state): State<Arc<AppState>>, mut req: Request<Body>, next: Next) -> Response {
     let incoming = req
         .headers()
         .get(REQUEST_ID_HEADER)
@@ -208,6 +258,7 @@ async fn request_scope(State(state): State<Arc<AppState>>, req: Request<Body>, n
         .filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_graphic()))
         .map(String::from);
     let request_id = incoming.unwrap_or_else(new_request_id);
+    req.extensions_mut().insert(RequestId(request_id.clone()));
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
     let span = tracing::info_span!(
@@ -252,6 +303,10 @@ fn endpoint_label(path: &str) -> &'static str {
         "/v1/models" => "models",
         "/v1/chat/completions" => "chat_completions",
         "/v1/completions" => "completions",
+        "/v1/images/generations" => "images_generations",
+        p if p.starts_with("/v1/images/files/") => "images_files",
+        "/v1/videos" => "videos",
+        p if p.starts_with("/v1/videos/") => "videos_job",
         "/v1/messages" => "messages",
         "/v1/messages/count_tokens" => "count_tokens",
         "/v1/responses" => "responses",
@@ -259,6 +314,14 @@ fn endpoint_label(path: &str) -> &'static str {
         "/slots" => "slots",
         "/v1/embeddings" => "embeddings",
         "/v1/bench" => "bench",
+        "/v1/duplex" => "duplex",
+        "/v1/duplex/voices" => "duplex_voices",
+        "/v1/realtime" => "realtime",
+        "/v1/audio/transcriptions" => "audio_transcriptions",
+        "/v1/audio/speech" => "audio_speech",
+        "/v1/audio/voices" => "audio_voices",
+        "/v1/audio/models" => "audio_models",
+        "/v1/audio/status" => "audio_status",
         p if p.starts_with("/admin/") => "admin",
         _ => "other",
     }
@@ -346,9 +409,62 @@ async fn landing(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     }
 }
 
-async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let routes: Vec<ApiRoute> = api_routes().into_iter().map(|(r, _)| r).collect();
+    let status = state.manager.status();
+    let loaded_ids: Vec<String> = status.iter().filter(|m| m.loaded).map(|m| m.id.clone()).collect();
+    let models = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            status
+                .into_iter()
+                .map(|m| {
+                    let cfg = state.config.models.iter().find(|c| c.id == m.id);
+                    let described = cfg.map(|c| crate::capabilities::model_features(&state.config.specs.resolve(c.upstream_name())));
+                    let (features, error) = match described {
+                        Some(Ok(f)) => (serde_json::to_value(f).unwrap_or(Value::Null), Value::Null),
+                        Some(Err(e)) => (Value::Null, json!(e)),
+                        None => (Value::Null, Value::Null),
+                    };
+                    json!({
+                        "id": m.id,
+                        "state": if m.loaded { "loaded" } else if m.loading.is_some() { "loading" } else { "loadable" },
+                        "type": m.kind.label(),
+                        "loaded": m.loaded,
+                        "max_ctx": cfg.and_then(|c| c.max_ctx),
+                        "vram_bytes": m.vram_bytes,
+                        "features": features,
+                        "error": error,
+                    })
+                })
+                .collect::<Vec<_>>()
+        }
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({
-        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "auth_required": state.auth_required(),
+        "parallel_requests": state.config.concurrency(),
+        "limits": {"max_audio_bytes": state.config.media.max_audio_bytes, "media_jobs": state.config.images.jobs_per_gpu, "media_queue_depth": state.config.images.queue_depth},
+        "routes": crate::capabilities::routes_with_fields(&routes),
+        "loaded": loaded_ids,
+        "models": models,
+    }))
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let status = state.manager.status();
+    let unloaded: Vec<String> = status.iter().filter(|m| !m.loaded && m.loading.is_none()).map(|m| m.id.clone()).collect();
+    let state_word = match (state.manager.loading_snapshot().is_empty(), status.iter().any(|m| m.loaded), unloaded.is_empty()) {
+        (false, _, _) => "loading",
+        (true, true, _) => "ok",
+        (true, false, false) => "unloaded",
+        (true, false, true) => "ok",
+    };
+    Json(json!({
+        "status": state_word,
+        "unloaded_models": unloaded,
         "uptime_secs": state.started.elapsed().as_secs(),
         "loaded_models": state.manager.loaded_snapshot().into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
         "loading": state.manager.loading_snapshot().into_iter().map(|(id, l)| json!({"id": id, "stage": l.stage, "done": l.done, "total": l.total, "elapsed_secs": l.elapsed_secs, "bytes_per_sec": l.bytes_per_sec})).collect::<Vec<_>>(),
@@ -372,9 +488,58 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Json<Value> {
         .manager
         .status()
         .into_iter()
-        .map(|m| json!({"id": m.id, "object": "model", "created": 0, "owned_by": "inference-bench", "loaded": m.loaded}))
+        .map(|m| json!({"id": m.id, "object": "model", "created": 0, "owned_by": "inference-bench", "type": m.kind.label(), "loaded": m.loaded, "status": if m.loaded { "loaded" } else if m.loading.is_some() { "loading" } else { "unloaded" }}))
         .collect();
     Json(json!({"object": "list", "data": data}))
+}
+
+fn find_session(state: &AppState, id: &str) -> Result<(String, Arc<inference_bench_core::specrt_sessions::Shared>), ApiError> {
+    let all = state.manager.sessions_all();
+    if let Some(found) = all.into_iter().find(|(_, s)| s.store.list().iter().any(|e| e.id == id) || s.resident.lock().unwrap().iter().any(|r| r.id == id)) {
+        return Ok(found);
+    }
+    Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", format!("no session {id}")))
+}
+
+async fn admin_sessions(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let ttl_for = |s: &inference_bench_core::specrt_sessions::Shared| s.options.ttl_seconds();
+    let mut data = Vec::new();
+    for (model, s) in state.manager.sessions_all() {
+        let ttl = ttl_for(&s);
+        for e in s.store.list() {
+            data.push(json!({"id": e.id, "model": model, "state": if e.stripped { "stripped" } else { "disk" }, "tokens": e.tokens, "bytes": e.bytes, "created": e.created, "last_used": e.last_used, "expires": e.expires(ttl)}));
+        }
+        for r in s.resident.lock().unwrap().iter() {
+            data.push(json!({"id": r.id, "model": model, "state": "resident", "tokens": r.tokens, "bytes": 0, "last_used": r.last_used, "expires": Value::Null}));
+        }
+    }
+    Json(json!({"object": "list", "data": data}))
+}
+
+async fn admin_session_delete(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (_, s) = find_session(&state, &id)?;
+    s.store.delete(&id).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", format!("{e:#}")))?;
+    Ok(Json(json!({"id": id, "deleted": true})))
+}
+
+async fn admin_session_save(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (_, s) = find_session(&state, &id)?;
+    if !s.request_save(&id) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "conflict", format!("session {id} is not held on the GPU")));
+    }
+    Ok(Json(json!({"id": id, "queued": true})))
+}
+
+async fn admin_session_restore(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (_, s) = find_session(&state, &id)?;
+    let e = s.store.verify(&id).map_err(|e| ApiError::new(StatusCode::CONFLICT, "conflict", format!("{e:#}")))?;
+    Ok(Json(json!({"id": id, "verified": true, "tokens": e.tokens, "stripped": e.stripped})))
+}
+
+async fn admin_session_strip(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (_, s) = find_session(&state, &id)?;
+    let e = s.store.strip(&id, inference_bench_core::specrt_sessions::now_seconds()).map_err(|e| ApiError::new(StatusCode::CONFLICT, "conflict", format!("{e:#}")))?;
+    Ok(Json(json!({"id": id, "stripped": true, "bytes": e.bytes})))
 }
 
 async fn admin_specs(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -404,6 +569,47 @@ async fn admin_models(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"models": state.manager.status()}))
 }
 
+#[derive(serde::Deserialize, Default)]
+struct ModelQuery {
+    model: Option<String>,
+    wait: Option<String>,
+}
+
+impl ModelQuery {
+    fn waits(&self) -> bool {
+        self.wait.as_deref().is_some_and(|w| !matches!(w, "0" | "false" | "no"))
+    }
+}
+
+async fn load_default(State(state): State<Arc<AppState>>, axum::extract::Query(q): axum::extract::Query<ModelQuery>) -> Result<Json<Value>, ApiError> {
+    let id = state.manager.requested_model(q.model.as_deref())?;
+    admin_load(State(state), Path(id)).await
+}
+
+async fn unload_default(State(state): State<Arc<AppState>>, axum::extract::Query(q): axum::extract::Query<ModelQuery>) -> Result<Json<Value>, ApiError> {
+    let waits = q.waits();
+    let id = state.manager.requested_model(q.model.as_deref())?;
+    release_model(&state, &id, waits).await
+}
+
+const UNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+async fn release_model(state: &Arc<AppState>, id: &str, wait: bool) -> Result<Json<Value>, ApiError> {
+    let cfg = state.manager.resolve(id)?;
+    let deadline = Instant::now() + UNLOAD_WAIT;
+    while state.manager.is_busy(&cfg.id) || state.admitted_now() > 0 {
+        if !wait {
+            return Err(ApiError::new(StatusCode::CONFLICT, "conflict", format!("{id} has requests in flight")));
+        }
+        if Instant::now() > deadline {
+            return Err(ApiError::new(StatusCode::CONFLICT, "conflict", format!("{id} still has requests in flight after {} s", UNLOAD_WAIT.as_secs())));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    state.manager.release(&cfg.id);
+    Ok(Json(json!({"id": cfg.id, "loaded": state.manager.is_loaded(&cfg.id), "status": "unloaded"})))
+}
+
 async fn admin_load(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let cfg = state.manager.resolve(&id)?;
     if !state.manager.is_loaded(&id) {
@@ -412,13 +618,8 @@ async fn admin_load(State(state): State<Arc<AppState>>, Path(id): Path<String>) 
     Ok(Json(json!({"id": id, "loaded": true})))
 }
 
-async fn admin_unload(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
-    state.manager.resolve(&id)?;
-    if state.manager.is_busy(&id) {
-        return Err(ApiError::new(StatusCode::CONFLICT, "conflict", format!("{id} has requests in flight")));
-    }
-    let unloaded = state.manager.unload(&id);
-    Ok(Json(json!({"id": id, "loaded": !unloaded && state.manager.is_loaded(&id)})))
+async fn admin_unload(State(state): State<Arc<AppState>>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<ModelQuery>) -> Result<Json<Value>, ApiError> {
+    release_model(&state, &id, q.waits()).await
 }
 
 async fn embeddings() -> ApiError {
@@ -431,6 +632,7 @@ async fn embeddings() -> ApiError {
 
 pub(crate) struct Params {
     pub(crate) model: String,
+    pub(crate) shown_model: String,
     messages: Vec<Message>,
     openai_messages: Option<Vec<Value>>,
     template_vars: Value,
@@ -458,17 +660,16 @@ pub(crate) struct OutputMode {
     tools: Vec<Value>,
     tool_parsing: bool,
     reasoning: bool,
-    hermes: bool,
+    parser: Option<String>,
 }
 
 impl OutputMode {
     pub(crate) fn parses(&self) -> bool {
-        self.tool_parsing || self.reasoning
+        self.tool_parsing || self.reasoning || self.parser.as_deref() == Some("harmony")
     }
 
     pub(crate) fn parser(&self) -> OutputParser {
-        let p = OutputParser::new(&self.tools, self.tool_parsing, self.reasoning);
-        if self.hermes { p.hermes() } else { p }
+        OutputParser::new(&self.tools, self.tool_parsing, self.reasoning).for_parser(self.parser.as_deref())
     }
 }
 
@@ -485,25 +686,16 @@ fn stop_strings(body: &Value) -> Result<Vec<String>, ApiError> {
     }
 }
 
-const HANDLED_FIELDS: &[&str] = &[
-    "model", "messages", "prompt", "prompts", "repeat", "max_tokens", "max_completion_tokens", "temperature", "top_p", "top_k", "min_p", "seed", "stop", "stream",
-    "stream_options", "ignore_eos", "tools", "tool_choice", "chat_template_kwargs", "reasoning_effort", "cache_salt", "n", "logprobs",
-    "top_logprobs", "reasoning", "reasoning_budget_tokens", "thinking_budget_tokens",
-];
-
-const NEUTRAL_FIELDS: &[&str] = &["user", "parallel_tool_calls", "store", "metadata"];
-
 fn reject_unsupported_fields(body: &Value) -> Result<(), ApiError> {
     let Some(obj) = body.as_object() else { return Ok(()) };
     for (key, value) in obj {
         let key = key.as_str();
-        let known = HANDLED_FIELDS.contains(&key) || NEUTRAL_FIELDS.contains(&key);
-        let ok = known
-            || match key {
-                "response_format" => inference_bench_core::specrt_grammar::parse_response_format(value).is_ok(),
-                "frequency_penalty" | "presence_penalty" => value.is_null() || value.as_f64() == Some(0.0),
-                _ => false,
-            };
+        let ok = match crate::capabilities::lookup(key).map(|f| f.usage) {
+            Some(Usage::Read | Usage::Ignored) => true,
+            Some(Usage::Validated) => inference_bench_core::specrt_grammar::parse_response_format(value).is_ok(),
+            Some(Usage::ZeroOnly) => value.is_null() || value.as_f64() == Some(0.0),
+            None => false,
+        };
         if !ok {
             let why = match key {
                 "response_format" => {
@@ -584,7 +776,7 @@ fn think_cap(state: &AppState, body: &Value, reasoning: bool, max_tokens: usize)
     Some(ThinkCap { budget: budget.max(1), wrapup: state.config.reasoning_wrapup.clone() })
 }
 
-fn chat_setup(state: &AppState, body: &Value) -> Result<(Value, OutputMode), ApiError> {
+fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, OutputMode), ApiError> {
     let mut vars = toml_json(&state.config.chat_template_kwargs);
     let user = match &body["chat_template_kwargs"] {
         Value::Object(o) => o.clone(),
@@ -614,19 +806,35 @@ fn chat_setup(state: &AppState, body: &Value) -> Result<(Value, OutputMode), Api
     }
     let choice = match &body["tool_choice"] {
         Value::Null => "auto",
-        Value::String(s) if s == "auto" || s == "none" => s.as_str(),
-        _ => return Err(ApiError::bad_request("tool_choice must be auto or none: required and named tool choice are not supported")),
+        Value::String(s) if s == "none" => "none",
+        _ => "auto",
     };
     if !tools.is_empty() {
         vars["tools"] = Value::Array(tools.clone());
     }
+    let tool_parser = state.config.tool_parser_for(state.manager.tool_format(model));
     let output = OutputMode {
-        tool_parsing: state.config.tool_parser.is_some() && !tools.is_empty() && choice == "auto",
+        tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
         reasoning: state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false),
-        hermes: state.config.tool_parser.as_deref() == Some("hermes"),
+        parser: tool_parser,
         tools,
     };
     Ok((vars, output))
+}
+
+fn forced_tool_schema(state: &AppState, body: &Value, model: &str, output: &OutputMode) -> Result<Option<inference_bench_core::specrt_grammar::Schema>, ApiError> {
+    let choice = &body["tool_choice"];
+    if !(choice == "required" || choice.is_object()) {
+        inference_bench_core::specrt_grammar::parse_tool_choice(choice, &output.tools, true).map_err(ApiError::bad_request)?;
+        return Ok(None);
+    }
+    let id = state.manager.resolve(model)?.id;
+    let xml = match state.config.tool_parser_for(state.manager.tool_format(&id)).as_deref() {
+        Some("xml_function") => true,
+        Some("hermes") => false,
+        _ => return Err(ApiError::bad_request("tool_choice required or named needs a model whose chat template has a known tool call format")),
+    };
+    inference_bench_core::specrt_grammar::parse_tool_choice(choice, &output.tools, xml).map_err(|e| ApiError::bad_request(format!("tool_choice: {e}")))
 }
 
 fn parse_params(state: &AppState, body: &Value, chat: bool) -> Result<Params, ApiError> {
@@ -643,8 +851,10 @@ fn parse_params(state: &AppState, body: &Value, chat: bool) -> Result<Params, Ap
         return Err(ApiError::bad_request("max_tokens must be at least 1"));
     }
     let defaults = Sampling::default();
+    let temperature = body["temperature"].as_f64().map(|t| t as f32).or(state.config.temperature);
     let sampling = Sampling {
-        temperature: body["temperature"].as_f64().map(|t| t as f32).unwrap_or(0.0),
+        temperature: temperature.unwrap_or(0.0),
+        explicit_temperature: temperature.is_some(),
         top_p: body["top_p"].as_f64().map(|t| t as f32).or(state.config.top_p).or(defaults.top_p),
         top_k: body["top_k"].as_u64().map(|t| t as u32).or(state.config.top_k).or(defaults.top_k),
         min_p: body["min_p"].as_f64().map(|t| t as f32).or(state.config.min_p).or(defaults.min_p),
@@ -652,11 +862,19 @@ fn parse_params(state: &AppState, body: &Value, chat: bool) -> Result<Params, Ap
         max_tokens,
     };
     let (template_vars, output) = match chat {
-        true => chat_setup(state, body)?,
+        true => chat_setup(state, body, &state.manager.resolve(&model)?.id)?,
         false => (Value::Null, OutputMode::default()),
     };
     let think = think_cap(state, body, output.reasoning, max_tokens);
+    let forced = match chat {
+        true => forced_tool_schema(state, body, &model, &output)?,
+        false => None,
+    };
+    if forced.is_some() && !body["response_format"].is_null() && body["response_format"]["type"] != "text" {
+        return Err(ApiError::bad_request("tool_choice required or named cannot be combined with response_format"));
+    }
     Ok(Params {
+        shown_model: model.clone(),
         model,
         messages,
         openai_messages: chat.then(|| body["messages"].as_array().cloned().unwrap_or_default()),
@@ -670,7 +888,10 @@ fn parse_params(state: &AppState, body: &Value, chat: bool) -> Result<Params, Ap
         ignore_eos: body["ignore_eos"].as_bool().unwrap_or(false),
         n: choice_count(body)?,
         logprobs: logprob_request(body, chat)?,
-        response_format: inference_bench_core::specrt_grammar::parse_response_format(&body["response_format"]).map_err(|e| ApiError::bad_request(format!("response_format: {e}")))?,
+        response_format: match forced {
+            Some(f) => Some(f),
+            None => inference_bench_core::specrt_grammar::parse_response_format(&body["response_format"]).map_err(|e| ApiError::bad_request(format!("response_format: {e}")))?,
+        },
         think,
     })
 }
@@ -719,6 +940,12 @@ pub(crate) enum Gen {
 }
 
 pub(crate) struct CancelOnDrop(Arc<AtomicBool>);
+
+impl CancelOnDrop {
+    pub(crate) fn new(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+}
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -772,7 +999,8 @@ fn start_generation(
             admission.start();
             let caps = lease.backend().capabilities();
             let refusal = if !request.media.is_empty() && !caps.vision {
-                Some(format!("model {model} does not accept image or video input: its config has no vision_config"))
+                let why = lease.backend().media_refusal().unwrap_or_else(|| "this model's config has no vision_config".to_string());
+                Some(format!("model {model} does not accept image or video input: {why}"))
             } else if needs_batched && !caps.batched {
                 Some(format!("n > 1 needs the batched engine: load {model} with more than one parallel request (max_num_seqs above 1)"))
             } else if request.logprobs.is_some() && !caps.logprobs {
@@ -910,6 +1138,7 @@ fn record_generation(state: &AppState, model: &str, g: &Generation, max_tokens: 
     span.record("ttft_ms", g.ttft_secs * 1000.0);
     span.record("decode_tok_s", decode_rate(g));
     span.record("finish_reason", reason);
+    state.metrics.finished(model, reason);
     state.metrics.generation(
         model,
         g.prompt_tokens,
@@ -922,6 +1151,8 @@ fn record_generation(state: &AppState, model: &str, g: &Generation, max_tokens: 
         prompt_tokens = g.prompt_tokens,
         completion_tokens = g.completion_tokens,
         ttft_ms = g.ttft_secs * 1000.0,
+        queue_ms = g.queue_secs * 1000.0,
+        admission_ms = g.admission_secs * 1000.0,
         decode_tok_s = decode_rate(g),
         finish_reason = reason,
         "generation finished"
@@ -1005,8 +1236,17 @@ pub fn cache_salt(headers: &HeaderMap, body_salt: &str, shared: bool) -> String 
 }
 
 pub(crate) async fn prepare(state: Arc<AppState>, body: Value, chat: bool, salt: String) -> Result<Prepared, ApiError> {
+    if chat && body["tools"].as_array().is_some_and(|t| !t.is_empty()) {
+        let cfg = state.manager.resolve(&state.manager.requested_model(body["model"].as_str())?)?;
+        if !state.manager.is_loaded(&cfg.id) {
+            state.manager.preload(&cfg).await?;
+        }
+    }
     let mut p = parse_params(&state, &body, chat)?;
-    p.model = state.manager.resolve(&p.model)?.id;
+    let requested = p.model.clone();
+    let (cfg, remapped) = state.manager.resolve_named(&requested)?;
+    p.model = cfg.id;
+    p.shown_model = if remapped { requested } else { p.model.clone() };
     let max_tokens = p.sampling.max_tokens;
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancel.clone());
@@ -1039,8 +1279,10 @@ pub(crate) async fn prepare(state: Arc<AppState>, body: Value, chat: bool, salt:
     let mut receivers = Vec::with_capacity(p.n);
     for i in 0..p.n {
         let mut one = request.clone();
-        if i > 0 {
-            one.sampling.seed = Some(request.sampling.seed.unwrap_or(0).wrapping_add(i as u64));
+        if i > 0
+            && let Some(seed) = request.sampling.seed
+        {
+            one.sampling.seed = Some(seed.wrapping_add(i as u64));
         }
         receivers.push(start_generation(&state, p.model.clone(), one, max_tokens, p.stop.clone(), p.n > 1, p.think.clone())?);
     }
@@ -1058,7 +1300,7 @@ async fn generate_endpoint(state: Arc<AppState>, body: Value, chat: bool, salt: 
     let Prepared { p, receivers, guard, max_tokens } = prepare(state, body, chat, salt).await?;
     let id = format!("{}-{}", if chat { "chatcmpl" } else { "cmpl" }, &uuid::Uuid::new_v4().simple().to_string()[..24]);
     if p.stream {
-        let events = sse_events(receivers, guard, id, p.model, max_tokens, chat, p.include_usage, p.output);
+        let events = sse_events(receivers, guard, id, p.shown_model, max_tokens, chat, p.include_usage, p.output);
         return Ok(Sse::new(events).keep_alive(KeepAlive::default()).into_response());
     }
     let mut done = Vec::with_capacity(p.n);
@@ -1083,7 +1325,7 @@ async fn generate_endpoint(state: Arc<AppState>, body: Value, chat: bool, salt: 
         .collect();
     let total = merged_usage(done.iter().map(|c| &c.generation));
     let body = json!({
-        "id": id, "object": if chat { "chat.completion" } else { "text_completion" }, "created": created, "model": p.model,
+        "id": id, "object": if chat { "chat.completion" } else { "text_completion" }, "created": created, "model": p.shown_model,
         "choices": choices,
         "usage": total,
     });
@@ -1155,7 +1397,7 @@ fn chat_message(text: &str, output: &OutputMode, reason: &'static str) -> (Value
 fn delta_json(d: &Delta) -> Value {
     match d {
         Delta::Content(t) => json!({"content": t}),
-        Delta::Reasoning(t) => json!({"reasoning": t, "reasoning_content": t}),
+        Delta::Reasoning(t) => json!({"reasoning_content": t}),
         Delta::Call { index, id, name } => {
             json!({"tool_calls": [{"index": index, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]})
         }

@@ -1,0 +1,113 @@
+excluded = [
+  "openai-community/gpt2",
+  "openai-community/gpt2-large",
+  "distilbert/distilgpt2",
+  "facebook/opt-125m",
+  "EleutherAI/pythia-160m",
+  "bigscience/bloomz-560m",
+]
+
+[parked."model_type llada"]
+issue = 1336
+reason = "masked diffusion LM: every step re-runs the whole block bidirectionally, so no KV reuse and a separate scheduler loop; not on the main-lab list and vLLM does not serve it. The forward pass is the llama family with a non-causal mask"
+
+[issues]
+"chat template: syntax error: unknown statement generation" = 1193
+"chat template: syntax error: unknown statement break" = 1193
+"model_type gemma4" = 1194
+"model_type gemma4_unified" = 1194
+"Gemma 4 per-layer input embeddings (hidden_size_per_layer_input) are not supported yet" = 1239
+"vision_config not read" = 1237
+"vision_config and audio_config not read" = 1237
+"model_type gpt2" = 1195
+"model_type qwen3_vl" = 1197
+"model_type qwen3_vl_moe" = 1197
+"model_type qwen2_5_vl" = 1197
+"model_type qwen2_vl" = 1197
+"model_type florence2" = 1198
+"model_type deepseek_v32" = 1199
+"model_type deepseek_v3" = 1199
+"model_type glm4_moe_lite" = 1199
+"model_type kimi_k25" = 1199
+"awq 4bit weights" = 1200
+"gptq 4bit weights" = 1200
+"compressed-tensors pack-quantized w4i-group weights" = 1200
+"compressed-tensors pack-quantized w4i-channel, pack-quantized w4i-group, pack-quantized w8i-group weights" = 1200
+"compressed-tensors pack-quantized w4i-group, pack-quantized w8i-group weights" = 1200
+"model_type deepseek_v4" = 1201
+"model_type deepseek_v41" = 1201
+"model_type unlimited_ocr" = 1202
+"model_type unlimited-ocr" = 1202
+"model_type deepseek_vl_v2" = 1202
+"model_type opt" = 1203
+"model_type gpt_neox" = 1203
+"model_type gemma2" = 1319
+"model_type bloom" = 1203
+"GGUF tensor and metadata names for families that already load from safetensors" = 1204
+"model_type lfm2_moe" = 1205
+"model_type lfm3" = 1205
+"[mixer] is set but the pattern has no linear layer" = 1206
+"config.json has no num_hidden_layers" = 1206
+"quantisation declared only in hf_quant_config.json" = 1206
+"layer N mlp.gate_proj is in two groups" = 1207
+"fp8 weights need hidden, intermediate, head_dim and the linear value dim to be multiples of N" = 1207
+"nvfp4_g16 is supported for [mlp] quant only" = 1207
+"nvfp4_g16 needs hidden and intermediate to be multiples of N" = 1207
+"mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are)" = 1207
+"model_type moondream1" = 1208
+"model_type smolvlm" = 1208
+"model_type internvl_chat" = 1208
+"model_type minicpmv4_7 (wraps qwen3_5_moe_text, which specrt runs)" = 1208
+"model_type llava" = 1208
+"model_type mistral3 (wraps qwen3, which specrt runs)" = 1208
+"model_type spark2_5" = 1209
+"model_type inkling2_loop" = 1210
+"model_type inkling_mm_model" = 1210
+"model_type k2_horizon" = 1211
+"GGUF architecture dflash" = 1212
+"GGUF types" = 1213
+"config.json has no vocab_size" = 1213
+"config.json has no num_attention_heads" = 1213
+"model_type kimi_k3" = 1214
+"model_type kimi_k31" = 1214
+"Kimi K3.1 sparse attention (dsa_config) on the MLA layers is not supported yet (#1361)" = 1361
+"model_type gemma3n" = 1341
+"Gemma 3n AltUp residual streams (altup_num_inputs) are not supported yet" = 1341
+"model_type llada" = 1336
+"modelopt_fp4 weights" = 1320
+"modelopt FP8 weights" = 1320
+"layer N mixer.experts.N.down_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel)" = 1321
+"layer N mixer.experts.N.up_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel)" = 1321
+"model_type glm5_next" = 1179
+"model_type kimi_linear" = 1287
+"model_type kimi_k2" = 1288
+"model_type hy_v4_flash" = 1289
+"model_type hy_v3" = 1290
+"model_type hunyuan_v1_moe" = 1291
+"model_type hy_v4" = 1292
+"model_type hunyuan_v1_dense" = 1293
+"model_type hy_v4_vl" = 1294
+"model_type hunyuan" = 1295
+"model_type mimo_v2" = 1296
+"model_type mimo" = 1297
+"model_type minimax_m3_vl" = 1298
+"model_type minimax_m2" = 1299
+"model_type minimax_m1" = 1300
+"model_type qwen_drive" = 1301
+"model_type mistral3" = 1302
+"model_type mistral3 (wraps mistral, which specrt runs)" = 1303
+"model_type mistral_large4" = 1304
+"model_type inkling2" = 1305
+"no_rope_layers names 0 layers but num_hidden_layers is 48" = 1306
+"model_type nemotron_h_omni" = 1307
+"model_type nemotron_labs_diffusion" = 1308
+"model_type NemotronH_Nano_Omni_Reasoning_V3" = 1309
+"model_type nemotron_h_puzzle" = 1310
+"model_type dory" = 1311
+"model_type nemotron-nas" = 1312
+"model_type nemotron_labs_audex" = 1313
+"model_type nemotron_labs_diffusion_vlm" = 1314
+"model_type bailing_hybrid" = 1315
+"model_type bailing_moe_v3_vl" = 1316
+"model_type sing_probe_attn" = 1317
+"model_type beam" = 1318

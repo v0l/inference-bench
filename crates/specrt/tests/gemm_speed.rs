@@ -24,7 +24,7 @@ fn variants(module: &Module) -> Vec<(String, Module)> {
         .into_iter()
         .map(|g| {
             let mut m = module.clone();
-            m.source = m.source.replace(base, &format!("constexpr int RASTER_GROUP = {g};"));
+            m.source = kir::KirSource::test_text(m.source.replace(base, &format!("constexpr int RASTER_GROUP = {g};")));
             (format!("group {g}"), m)
         })
         .collect()
@@ -61,8 +61,9 @@ fn time_fp4(spec_name: &str) {
         .map(|(name, s, template)| {
             let mut module = Module::generate(&s, 256).unwrap();
             if let Some(t) = template {
-                assert!(module.source.contains(specrt::codegen::FP4_ACT_TEMPLATE));
-                module.source = module.source.replace(specrt::codegen::FP4_ACT_TEMPLATE, &t);
+                let act = kir::cuda::fp4_act_source();
+                assert!(module.source.contains(&act));
+                module.source = kir::KirSource::test_text(module.source.replace(&act, &t));
             }
             let loaded = jit.load(&module).unwrap();
             (name, s, module, loaded)
@@ -78,7 +79,7 @@ fn time_fp4(spec_name: &str) {
                 let f = l.function(&kernel).unwrap();
                 use cudarc::driver::sys::CUfunction_attribute as A;
                 f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
-                (f, Tile::fp4_variant("_big", &s.runtime), smem)
+                (f, specrt::gemm::variant_tile(s, "_f4a_big"), smem)
             })
             .collect();
         for m in list("SPECRT_GEMM_TOKENS", "1024,4096").iter().map(|t| t.parse::<usize>().unwrap()) {
@@ -144,7 +145,12 @@ fn time_fp4(spec_name: &str) {
 }
 
 fn time(spec_name: &str, kernel_of: &dyn Fn(&str) -> (String, Tile), fp4: bool) {
-    let spec = spec(spec_name);
+    let mut spec = spec(spec_name);
+    let f8_tile = std::env::var("SPECRT_F8_TILE").ok().map(|t| {
+        let v: Vec<usize> = t.split('x').map(|x| x.parse().unwrap()).collect();
+        [v[0], v[1], v[2], v[3]]
+    });
+    spec.runtime.fp8_tile = f8_tile;
     let ctx = CudaContext::new(0).unwrap();
     let dir = std::env::temp_dir().join(format!("specrt-gemm-speed-{}", std::process::id()));
     let jit = Jit::new(ctx.clone(), dir).unwrap();
@@ -155,7 +161,10 @@ fn time(spec_name: &str, kernel_of: &dyn Fn(&str) -> (String, Tile), fp4: bool) 
     let linears: &[&str] = if fp4 { &["gate_up", "down"] } else { &["gate_up", "down", "lin_in"] };
     for &linear in linears {
         let (n, k, _, _) = specrt::codegen::linear_dims(&spec, linear);
-        let (kernel, tile) = kernel_of(linear);
+        let (kernel, mut tile) = kernel_of(linear);
+        if let Some(t) = f8_tile.filter(|_| kernel.ends_with("_huge")) {
+            tile = Tile::from_array(t);
+        }
         let smem = module.smem[kernel.as_str()];
         let fs: Vec<CudaFunction> = loaded
             .iter()
@@ -279,12 +288,13 @@ fn fp4_probe(linear: &str) {
     let stream = ctx.default_stream();
     let module = Module::generate(&s, 256).unwrap();
     let loaded = jit.load(&module).unwrap();
-    let kernel = format!("{linear}_f4a_big");
+    let suffix = std::env::var("SPECRT_GEMM_SUFFIX").unwrap_or("_big".into());
+    let kernel = format!("{linear}_f4a{suffix}");
     let smem = module.smem[kernel.as_str()];
     let f = loaded.function(&kernel).unwrap();
     use cudarc::driver::sys::CUfunction_attribute as A;
     f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
-    let tile = Tile::fp4_variant("_big", &s.runtime);
+    let tile = specrt::gemm::variant_tile(&s, &if suffix == "_big" { "_f4a_big".to_string() } else { suffix.clone() });
     let (n, k, _, _) = specrt::codegen::linear_dims(&s, linear);
     let copies = 4usize;
     let mut flush = stream.alloc_zeros::<u8>(512 << 20).unwrap();
@@ -315,7 +325,7 @@ fn fp4_probe(linear: &str) {
                 .map(|_| {
                     let mut hdr = vec![0u8; 16];
                     hdr[..4].copy_from_slice(&(1.0f32 / wg).to_le_bytes());
-                    hdr[4..8].copy_from_slice(&(xg as f32).to_le_bytes());
+                    hdr[4..8].copy_from_slice(&xg.to_le_bytes());
                     hdr.extend(&wsc);
                     (stream.clone_htod(&wq).unwrap(), stream.clone_htod(&hdr).unwrap())
                 })
@@ -377,9 +387,10 @@ fn fp4_probe(linear: &str) {
                 t.sort_by(f32::total_cmp);
                 let ms = t[t.len() / 2];
                 eprintln!(
-                    "{kernel} m={m} {data:7} {name:22}: median {ms:.3} ms, min {:.3} ms, {:.0} TFLOP/s",
+                    "{kernel} m={m} {data:7} {name:22}: median {ms:.3} ms, min {:.3} ms, {:.1} TFLOP/s, {:.0} GB/s weights",
                     t[0],
-                    flops / ms as f64 / 1e9
+                    flops / ms as f64 / 1e9,
+                    (n * k / 2 + n * k / 16) as f64 / ms as f64 / 1e6
                 );
             }
         }
@@ -404,7 +415,7 @@ fn prefill_gemm_speed_fp8_block() {
 fn prefill_gemm_speed_fp8_channel_and_fp4() {
     let s = spec("qwen3.8-27b-nvfp4");
     time("qwen3.8-27b-nvfp4", &|l| (format!("{l}_f8_huge"), Tile::FP8_HUGE), false);
-    time("qwen3.8-27b-nvfp4", &|l| (format!("{l}_f4a_big"), Tile::fp4_variant("_big", &s.runtime)), true);
+    time("qwen3.8-27b-nvfp4", &|l| (format!("{l}_f4a_big"), specrt::gemm::variant_tile(&s, "_f4a_big")), true);
 }
 
 #[test]

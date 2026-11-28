@@ -19,6 +19,88 @@ fn cache_key_covers_source_arch_and_options() {
 }
 
 #[test]
+fn cache_key_changes_with_nvrtc_and_driver_versions() {
+    use specrt::jit::{ToolVersions, versioned_key};
+    let opts = vec!["--std=c++17".to_string()];
+    let base = ToolVersions { nvrtc: (13, 2), driver: 13000 };
+    let key = versioned_key("src", "compute_121", &opts, base);
+    assert_eq!(key, versioned_key("src", "compute_121", &opts, base));
+    assert_ne!(key, versioned_key("src", "compute_121", &opts, ToolVersions { nvrtc: (13, 5), ..base }));
+    assert_ne!(key, versioned_key("src", "compute_121", &opts, ToolVersions { driver: 13010, ..base }));
+}
+
+#[test]
+fn eviction_removes_oldest_files_until_under_the_bound() {
+    use specrt::jit::evict_oldest;
+    let dir = std::env::temp_dir().join(format!("specrt-evict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = std::time::SystemTime::now();
+    for (i, name) in ["a.cubin", "b.ptx", "c.cubin", "d.cubin"].iter().enumerate() {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![0u8; 100]).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(now - std::time::Duration::from_secs(1000 - i as u64 * 100)).unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), vec![0u8; 500]).unwrap();
+    let removed = evict_oldest(&dir, 250, Some(&dir.join("d.cubin")));
+    assert_eq!(removed, 200);
+    assert!(!dir.join("a.cubin").exists() && !dir.join("b.ptx").exists());
+    assert!(dir.join("c.cubin").exists() && dir.join("d.cubin").exists() && dir.join("notes.txt").exists());
+    assert_eq!(evict_oldest(&dir, 0, Some(&dir.join("d.cubin"))), 100);
+    assert!(dir.join("d.cubin").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with NVRTC"]
+fn second_load_reads_the_cubin_without_nvrtc() {
+    let dir = std::env::temp_dir().join(format!("specrt-jit-cubin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ctx = cudarc::driver::CudaContext::new(0).unwrap();
+    let jit = Jit::new(ctx, dir.clone()).unwrap();
+    let module = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
+    let first = jit.load(&module).unwrap();
+    assert!(!first.cache_hit && first.binary);
+    assert!(dir.join(format!("{}.cubin", first.key)).exists());
+    let second = jit.load(&module).unwrap();
+    assert!(second.cache_hit && second.binary);
+    assert!(second.compile_secs < 0.05, "read took {}", second.compile_secs);
+    for name in &module.kernels {
+        second.function(name).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn nvfp4_27b() -> Spec {
+    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap()
+}
+
+#[test]
+fn draft_tokens_do_not_change_the_module() {
+    let target = specrt::codegen::default_target();
+    let a = nvfp4_27b();
+    let mut b = a.clone();
+    b.mtp.as_mut().unwrap().draft_tokens = 3;
+    let ma = Module::generate_kv(&a, 8192, 1, &target).unwrap();
+    let mb = Module::generate_kv(&b, 8192, 1, &target).unwrap();
+    assert_eq!(ma.kir_hash, mb.kir_hash);
+    assert_eq!(ma.source, mb.source);
+}
+
+#[test]
+fn warmup_resolves_the_spec_the_server_loads() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml");
+    let raw = Spec::load(&path).unwrap();
+    let resolved = specrt::engine::resolve_spec(path.to_str().unwrap()).unwrap();
+    let target = specrt::codegen::default_target();
+    let served = Module::generate_kv(&resolved, 8192, 1, &target).unwrap();
+    let warmed = Module::generate_kv(&specrt::runtime::warmup_spec(&raw).unwrap(), 8192, 1, &target).unwrap();
+    assert_eq!(served.kir_hash, warmed.kir_hash);
+    assert_eq!(served.source, warmed.source);
+}
+
+#[test]
 fn the_gguf_module_renders_the_ggml_kernels() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3-0.6b-gguf.toml");
     let module = Module::generate(&Spec::load(&path).unwrap(), 256).unwrap();
@@ -39,8 +121,13 @@ fn compiles_and_caches_both_models() {
     let jit = Jit::new(ctx, dir.clone()).unwrap();
     for file in ["qwen3-0.6b.toml", "qwen2.5-0.5b.toml"] {
         let module = Module::generate(&spec(file), 256).unwrap();
+        let started = std::time::Instant::now();
         let first = jit.load(&module).unwrap();
+        let wall = started.elapsed().as_secs_f64();
         assert!(!first.cache_hit);
+        assert!(first.compile_secs > 0.0 && first.module_secs > 0.0);
+        let sum = first.compile_secs + first.module_secs;
+        assert!((sum - wall).abs() <= 0.1 * wall, "split {sum} vs wall {wall}");
         let second = jit.load(&module).unwrap();
         assert!(second.cache_hit);
         for name in &module.kernels {

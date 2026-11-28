@@ -123,10 +123,19 @@ fn llama3_rope_scaling_is_parsed() {
     );
     let spec = Spec::from_hf_config(&json).unwrap();
     let s = spec.rope.scaling.clone().unwrap();
-    assert_eq!(s.kind, specrt::spec::RopeScalingKind::Llama3);
+    assert_eq!(s.kind, specrt::spec::RopeScalingKind::Banded);
     assert_eq!(s.factor, 8.0);
     assert_eq!(s.original_max_positions, Some(8192.0));
     assert_eq!(Spec::parse(&spec.to_toml().unwrap()).unwrap(), spec);
+}
+
+#[test]
+fn an_old_llama3_rope_scaling_kind_in_a_spec_still_loads_as_banded() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("specs/llama-3.2-1b.toml")).unwrap();
+    assert!(text.contains("kind = \"banded\""));
+    let old = text.replace("kind = \"banded\"", "kind = \"llama3\"");
+    assert_eq!(Spec::parse(&old).unwrap(), Spec::parse(&text).unwrap());
 }
 
 #[test]
@@ -160,6 +169,7 @@ fn matches_hf(spec_file: &str, fixture: &str) {
     let mut from_hf = derived(fixture);
     from_hf.name = spec.name.clone();
     from_hf.repo = spec.repo.clone();
+    from_hf.plain_activations = false;
     assert_eq!(spec, from_hf);
 }
 
@@ -174,13 +184,20 @@ fn mistral_f16_spec_matches_hf_config() {
 }
 
 #[test]
-fn gemma_and_phi3_stay_unsupported_with_the_model_type_in_the_error() {
-    for model_type in ["gemma2", "gemma3_text", "phi3"] {
+fn gemma2_and_unknown_types_stay_unsupported_with_the_model_type_in_the_error() {
+    for model_type in ["gemma2", "not_a_model"] {
         let json =
             fixture_with("\"model_type\": \"qwen3\"", &format!("\"model_type\": \"{model_type}\""));
         let e = Spec::from_hf_config(&json).unwrap_err().to_string();
         assert_eq!(e, format!("model_type {model_type} is not supported"));
     }
+}
+
+#[test]
+fn gemma3_is_supported() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/tiny-gemma3/config.json")).unwrap();
+    let spec = Spec::from_hf_config(&json).unwrap();
+    assert!(spec.norm.sandwich);
 }
 
 #[test]
@@ -198,7 +215,7 @@ fn the_embedded_snapshot_equals_the_specs_folder() {
     assert_eq!(embedded, on_disk);
     assert!(embedded.len() >= 7);
     for (name, text) in EMBEDDED {
-        assert!(Spec::parse(text).is_ok(), "{name}");
+        assert!(matches!(check(text), Ok(Checked::Ready(_) | Checked::Family(_) | Checked::Kernel(_))), "{name}");
     }
 }
 
@@ -226,6 +243,7 @@ fn qwen38_27b_config_parses_into_a_hybrid_spec_and_round_trips() {
     spec.name = file.name.clone();
     spec.repo = file.repo.clone();
     spec.min_engine = file.min_engine;
+    spec.plain_activations = file.plain_activations;
     assert_eq!(file, spec);
     assert_eq!(file.min_engine, 7);
     assert_eq!(file.mtp, Some(specrt::spec::Mtp::new(1)));
@@ -254,6 +272,7 @@ fn compressed_tensors_nvfp4_checkpoint_derives_fp8_channel_with_nvfp4_mlps_until
     serving.name = served.name.clone();
     serving.repo = served.repo.clone();
     serving.min_engine = served.min_engine;
+    serving.plain_activations = served.plain_activations;
     serving.runtime = served.runtime.clone();
     assert_eq!(served, serving);
     spec.rope.mrope = None;
@@ -261,6 +280,7 @@ fn compressed_tensors_nvfp4_checkpoint_derives_fp8_channel_with_nvfp4_mlps_until
     spec.name = file.name.clone();
     spec.repo = file.repo.clone();
     spec.min_engine = file.min_engine;
+    spec.plain_activations = file.plain_activations;
     spec.runtime = file.runtime.clone();
     assert_eq!(file, spec);
     assert_eq!(file.min_engine, 7);
@@ -311,30 +331,6 @@ fn mlp_quant_needs_fp8_channel_projections_and_a_layer_inside_the_count() {
 }
 
 #[test]
-fn deprecated_env_overrides_still_switch_the_resolved_spec() {
-    use specrt::spec::{ActQuant, TileChoice};
-    let plain = Spec::parse(&nvfp4_text()).unwrap();
-    assert_eq!(plain.with_env_overrides(), plain);
-    unsafe {
-        std::env::set_var("SPECRT_FP4_ACT", "1");
-        std::env::set_var("SPECRT_FP8_ACT", "1");
-        std::env::set_var("SPECRT_NO_GRAPH", "1");
-        std::env::set_var("SPECRT_TILE", "narrow");
-    }
-    let r = plain.with_env_overrides();
-    unsafe {
-        for v in ["SPECRT_FP4_ACT", "SPECRT_FP8_ACT", "SPECRT_NO_GRAPH", "SPECRT_TILE"] {
-            std::env::remove_var(v);
-        }
-    }
-    assert_eq!((r.act_quant, r.mlp.act_quant), (ActQuant::Fp8, ActQuant::Fp4));
-    assert!(!r.runtime.graphs);
-    assert_eq!(r.runtime.tile, TileChoice::Narrow);
-    assert!(r.runtime.fuse);
-    r.validate().unwrap();
-}
-
-#[test]
 fn head_quant_defaults_to_the_checkpoint_head_round_trips_and_rejects_other_formats() {
     let text = nvfp4_text();
     let plain = Spec::parse(&text).unwrap();
@@ -362,6 +358,17 @@ fn head_quant_defaults_to_the_checkpoint_head_round_trips_and_rejects_other_form
         f.head_quant = None;
         assert_eq!(f, plain, "{file} differs from the base spec only in head_quant");
     }
+}
+
+#[test]
+fn the_27b_f16_state_spec_differs_from_the_nvfp4_spec_only_in_ssm_dtype() {
+    let base = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap();
+    let mut f = Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml")).unwrap();
+    assert_eq!(base.runtime.ssm_dtype, specrt::spec::SsmDtype::F32);
+    assert_eq!(f.runtime.ssm_dtype, specrt::spec::SsmDtype::F16);
+    f.runtime.ssm_dtype = base.runtime.ssm_dtype;
+    f.name = base.name.clone();
+    assert_eq!(f, base);
 }
 
 fn hybrid_text() -> String {
@@ -395,6 +402,39 @@ fn act_quant_fields_default_to_none_round_trip_and_match_the_act_fixtures() {
 }
 
 #[test]
+fn linear_numerics_defaults_to_exact_round_trips_and_needs_act_quant() {
+    use specrt::spec::Numerics;
+    let plain = Spec::parse(&nvfp4_text()).unwrap();
+    assert_eq!(plain.linear_attention.as_ref().unwrap().numerics, Numerics::Exact);
+    assert!(!plain.to_toml().unwrap().contains("numerics"));
+    let with = |text: &str, v: &str| text.replace("conv_kernel = 4\n", &format!("conv_kernel = 4\nnumerics = {v:?}\n"));
+    let e = format!("{:#}", Spec::parse(&with(&nvfp4_text(), "act")).unwrap_err());
+    assert!(e.contains("numerics") && e.contains("act_quant"), "{e}");
+    let e = format!("{:#}", Spec::parse(&with(&nvfp4_text(), "fast")).unwrap_err());
+    assert!(e.contains("fast"), "{e}");
+    let act_text = std::fs::read_to_string(root().join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap();
+    let act = Spec::parse(&with(&act_text, "act")).unwrap();
+    assert_eq!(act.linear_attention.as_ref().unwrap().numerics, Numerics::Act);
+    assert_eq!(Spec::parse(&act.to_toml().unwrap()).unwrap(), act);
+    assert!(!act.to_toml().unwrap().contains("act_products"));
+    let shape_of = |s: &Spec| specrt::codegen::linear_kernel_shape(s.linear_attention.as_ref().unwrap(), s.runtime.ssm_dtype).chunk_single_bf16;
+    assert_eq!(act.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Ws, specrt::spec::ChunkProduct::Qs]);
+    assert_eq!(shape_of(&act), kir::linear::ChunkProducts::WS | kir::linear::ChunkProducts::QS);
+    assert!(!shape_of(&act).has(kir::linear::ChunkProducts::KV));
+    let some = Spec::parse(&with(&act_text, "act").replace("numerics = \"act\"\n", "numerics = \"act\"\nact_products = [\"kk\", \"ws\"]\n")).unwrap();
+    assert_eq!(some.linear_attention.as_ref().unwrap().act_products, [specrt::spec::ChunkProduct::Kk, specrt::spec::ChunkProduct::Ws]);
+    assert_eq!(Spec::parse(&some.to_toml().unwrap()).unwrap(), some);
+    assert_eq!(shape_of(&some), kir::linear::ChunkProducts::KK | kir::linear::ChunkProducts::WS);
+    assert_eq!(shape_of(&plain), kir::linear::ChunkProducts::NONE);
+    for exact in ["qwen3.8-27b-exact", "qwen3.8-27b-nvfp4-exact"] {
+        let s = Spec::load(&root().join(format!("tests/fixtures/{exact}.toml"))).unwrap();
+        assert_eq!(s.linear_attention.unwrap().numerics, Numerics::Exact, "{exact}");
+    }
+    let derived = derived("qwen3.8-27b.config.json");
+    assert_eq!(derived.linear_attention.unwrap().numerics, Numerics::Exact);
+}
+
+#[test]
 fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
     let text = nvfp4_text();
     let top = |v: &str| text.replace("quant = \"fp8_channel\"\n", &format!("quant = \"fp8_channel\"\nact_quant = {v:?}\n"));
@@ -415,6 +455,16 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
     assert!(e.contains("needs fp8 weights"), "{e}");
     let e = format!("{:#}", Spec::parse(&hybrid_text().replace("activation = \"swiglu\"", "activation = \"swiglu\"\nact_quant = \"fp4\"")).unwrap_err());
     assert!(e.contains("nvfp4_g16"), "{e}");
+}
+
+#[test]
+fn offload_table_parses_round_trips_and_defaults_off() {
+    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    assert!(!Spec::parse(&base).unwrap().runtime.offload.enabled());
+    let s = Spec::parse(&format!("{base}\n[runtime.offload]\nvram_budget = 100\nprefetch_depth = 2\npolicy = \"frequency\"\n")).unwrap();
+    assert_eq!((s.runtime.offload.vram_budget, s.runtime.offload.prefetch_depth), (100, 2));
+    assert_eq!(Spec::parse(&s.to_toml().unwrap()).unwrap(), s);
+    assert!(Spec::parse(&format!("{base}\n[runtime.offload]\nbogus = 1\n")).is_err());
 }
 
 #[test]
@@ -458,7 +508,7 @@ fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     let vision = Spec::parse(&format!("{base}\n[runtime.vision]\nprecision = \"exact\"\ncache_mb = 64\nmax_batch = 2\n")).unwrap();
     assert_eq!(
         vision.runtime.vision,
-        specrt::spec::VisionOptions { precision: specrt::vision_encoder::VisionPrecision::Exact, cache_mb: 64, max_batch: 2 }
+        specrt::spec::VisionOptions { precision: specrt::vision_encoder::VisionPrecision::Exact, cache_mb: 64, max_batch: 2, pan_and_scan: false }
     );
     assert_eq!(Spec::parse(&vision.to_toml().unwrap()).unwrap(), vision);
     assert!(format!("{:#}", Spec::parse(&format!("{base}\n[runtime.vision]\nprecision = \"half\"\n")).unwrap_err()).contains("half"));
@@ -551,14 +601,26 @@ fn mtp_block_defaults_to_two_draft_tokens_and_rejects_what_cannot_run() {
 }
 
 #[test]
-fn moe_configs_without_an_intermediate_size_are_described_but_refused_for_serving() {
+fn the_35b_fp8_moe_config_is_runnable_with_mtp_and_block_fp8_experts() {
     let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3.6-35b-a3b-fp8.config.json")).unwrap();
-    let e = Spec::from_hf_config(&json).unwrap_err().to_string();
-    assert!(e.contains("mixture-of-experts"), "{e}");
+    let served = Spec::from_hf_config(&json).unwrap();
+    assert!(served.quant.is_fp8() && served.moe.is_some() && served.speculative().is_some());
+    served.runnable().unwrap();
     let spec = Spec::describe_hf_config(&json).unwrap();
     assert_eq!(spec.dims.intermediate, 0);
     let moe = spec.moe.unwrap();
     assert_eq!((moe.experts, moe.active, moe.expert_intermediate, moe.shared_intermediate), (256, Some(8), 512, 512));
+}
+
+#[test]
+fn a_per_layer_intermediate_size_list_does_not_fail_to_parse() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3-0.6b.config.json")).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let n = v["num_hidden_layers"].as_u64().unwrap() as usize;
+    let size = v["intermediate_size"].clone();
+    v["intermediate_size"] = serde_json::Value::Array(vec![size.clone(); n]);
+    let spec = Spec::from_hf_config(&v.to_string()).unwrap();
+    assert_eq!(spec.dims.intermediate as u64, size.as_u64().unwrap());
 }
 
 #[test]
@@ -576,7 +638,7 @@ fn a_config_of_a_family_the_engine_has_not_seen_is_still_described() {
     let spec = Spec::describe_hf_config(&json).unwrap();
     assert_eq!((spec.dims.hidden, spec.layers.count, spec.attention.heads, spec.attention.head_dim), (5376, 60, 32, 256));
     assert_eq!(spec.mlp.activation, Activation::Geglu);
-    assert!(Spec::from_hf_config(&json).is_err());
+    assert!(Spec::from_hf_config(&json).is_ok());
 }
 
 #[test]
@@ -633,4 +695,178 @@ fn mtp_head_quant_defaults_to_the_target_head_and_validates() {
     let mut bad = s;
     bad.mtp.as_mut().unwrap().head_quant = Some(Quant::Q8);
     assert!(bad.validate().unwrap_err().to_string().contains("[mtp] head_quant"));
+}
+
+fn core_fixture(name: &str) -> String {
+    std::fs::read_to_string(root().join("../core/tests/fixtures/hf").join(name)).unwrap()
+}
+
+fn kinds(json: &str) -> std::collections::BTreeMap<(usize, String), Quant> {
+    specrt::spec::module_quants(json).unwrap().into_iter().map(|(l, m, q)| ((l, m), q)).collect()
+}
+
+#[test]
+fn compressed_tensors_regex_targets_resolve_to_per_layer_dtypes() {
+    let json = core_fixture("primitive-ai-config.json");
+    let refusal = Spec::from_hf_config_serving(&json).unwrap_err().to_string();
+    assert!(refusal.contains("layer 8 linear_attn.in_proj_qkv") && refusal.contains("Nvfp4G16"), "{refusal}");
+    let k = kinds(&json);
+    let at = |l: usize, m: &str| k.get(&(l, m.to_string())).copied();
+    assert_eq!(at(3, "self_attn.q_proj"), Some(Quant::Fp8Channel));
+    assert_eq!(at(5, "linear_attn.in_proj_qkv"), Some(Quant::Fp8Channel));
+    assert_eq!(at(9, "linear_attn.in_proj_qkv"), Some(Quant::Nvfp4G16));
+    assert_eq!(at(9, "linear_attn.out_proj"), Some(Quant::Fp8Channel));
+    assert_eq!(at(0, "mlp.up_proj"), Some(Quant::Nvfp4G16));
+    assert_eq!(at(0, "linear_attn.in_proj_a"), None);
+}
+
+#[test]
+fn modelopt_mixed_config_maps_quant_algos_to_the_same_kernels() {
+    let json = core_fixture("darkstar-config.json");
+    let spec = Spec::from_hf_config_serving(&json).unwrap();
+    assert_eq!(spec.quant, Quant::Fp8Channel);
+    assert_eq!((spec.mlp.quant, spec.mlp.quant_until), (Some(Quant::Nvfp4G16), None));
+    assert_eq!(spec.mlp.act_quant, specrt::spec::ActQuant::None);
+    let k = kinds(&json);
+    assert_eq!(k[&(0, "linear_attn.out_proj".to_string())], Quant::Fp8Channel);
+    assert_eq!(k[&(63, "self_attn.o_proj".to_string())], Quant::Fp8Channel);
+    assert_eq!(k[&(63, "mlp.down_proj".to_string())], Quant::Nvfp4G16);
+    let nvfp4 = Spec::from_hf_config_serving(&core_fixture("nvfp4-qwen3.8-27b-config.json")).unwrap();
+    assert_eq!((nvfp4.quant, nvfp4.mlp.quant), (Quant::Fp8Channel, Some(Quant::Nvfp4G16)));
+}
+
+#[test]
+fn glm5_3_flash_serves_text_with_its_glm_keys() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/glm5.3-flash.config.json")).unwrap();
+    let spec = Spec::describe_hf_config(&json).unwrap();
+    assert_eq!(spec.rope.theta, None, "glm5.3 has no rope_theta");
+    assert_eq!(spec.layers.pattern.len(), 45, "the 3-then-1 rhythm has no period that divides 45");
+    assert!(spec.layers.pattern.iter().enumerate().all(|(i, b)| if i % 4 == 3 { *b == Block::Full } else { b.is_linear() }), "deepseek_sparse_attention is full, linear_attention is linear");
+    assert_eq!(spec.speculative().map(|m| m.layers), Some(1), "num_nextn_predict_layers");
+    let mut no_theta = derived("qwen3-0.6b.config.json");
+    no_theta.rope.theta = None;
+    assert!(no_theta.runnable().unwrap_err().to_string().contains("rope theta is required to run"));
+    let served = Spec::from_hf_config_serving(&json).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!((spec.quant, spec.mlp.quant), (served.quant, served.mlp.quant), "the describe path reads the quant map as the engine does");
+    let (described, engine) = (specrt::anatomy::ModelAnatomy::new(&spec, 0, None).total_bytes, specrt::anatomy::ModelAnatomy::new(&served, 0, None).total_bytes);
+    assert!(described < 250_000_000_000 && described.abs_diff(engine) * 100 < engine, "described {described} engine {engine}");
+    served.runnable().unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(served.name, "glm5_next");
+    assert_eq!(served.hyper.as_ref().map(|h| (h.streams, h.sinkhorn_iters, h.sites.len())), Some((4, 20, 2)), "hc_mult streams around attention and MLP");
+    assert!(served.rope.nope_layers.len() == 45 && served.theta() == 10_000.0, "qk_rope_head_dim 0: no layer rotates, the theta is the nope_all placeholder");
+    assert!(served.attention.node.iter().filter_map(|n| n.kernel.as_deref()).all(|k| !k.contains("rope")), "no rope nodes");
+    assert_eq!(served.attention.kind, specrt::spec::AttentionKind::Dsa);
+    assert_eq!(served.attention.indexer.as_ref().map(|i| (i.heads, i.head_dim, i.topk, i.kpool)), Some((32, 128, 2048, 4)));
+    assert_eq!(spec.linear_attention.as_ref().map(|l| (l.kind, l.key_heads, l.key_head_dim, l.conv_kernel)), Some((LinearKind::Kda, 64, 128, 4)));
+    let mixer = served.mixer.as_ref().expect("KDA layers run as a described [mixer]");
+    assert!(mixer.node.iter().any(|n| n.kernel.as_deref() == Some("kda_recurrence")));
+    assert_eq!((mixer.params["kda_heads"], mixer.params["kda_head_dim"], mixer.params["kda_taps"]), (64.0, 128.0, 4.0));
+    assert_eq!(served.layers.pattern.iter().filter(|b| **b == Block::Full).count(), 11);
+    let moe = served.moe.as_ref().unwrap();
+    assert_eq!((moe.experts, moe.active, moe.expert_intermediate, moe.shared_intermediate), (288, Some(8), 2048, 2048));
+    assert_eq!((moe.dense_layers.clone(), moe.shared_gate, moe.routed_scale), (vec![0, 1, 2], false, 2.5));
+    assert!(!served.norm.unit_offset);
+    assert!(served.mtp.is_none(), "the MTP layer is described but not served: [mixer] with [mtp] is not supported yet");
+    assert!(served.vision.is_none(), "text only: the vision tower is not read");
+    assert_eq!(served.quant_map.0.len(), 494);
+    let text_only = specrt::vision::Vision::from_hf_config(&json).unwrap();
+    assert!(text_only.is_none(), "the family ignores vision_config, so images are refused at request time");
+}
+
+#[test]
+fn glm4_5_air_reads_partial_rotary_sigmoid_routing_shared_expert_and_mtp_layer() {
+    let spec = derived("glm4.5-air.config.json");
+    assert_eq!((spec.attention.head_dim, spec.rotary_dim()), (128, 64));
+    assert!(spec.attention.qkv_bias && !spec.attention.qk_norm);
+    let moe = spec.moe.as_ref().unwrap();
+    assert_eq!((moe.experts, moe.top_k(), moe.expert_intermediate, moe.shared_slots()), (128, 8, 1408, 1));
+    assert_eq!((moe.router, moe.score_bias, moe.norm_topk, moe.shared_gate, moe.groups), (specrt::spec::RouterAct::Sigmoid, true, true, false, 0));
+    assert_eq!(moe.dense_layers, vec![0]);
+    assert_eq!(spec.dims.intermediate, 10944);
+    assert_eq!(spec.layers.count, 46);
+    spec.runnable().unwrap();
+}
+
+#[test]
+fn glm4_5_air_nvfp4_serves_the_narrow_dense_layer_in_bf16_and_the_experts_in_fp4() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/popular/Firworks__GLM-4.5-Air-nvfp4/config.json")).unwrap();
+    let spec = Spec::from_hf_config_serving(&json).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!((spec.quant, spec.mlp.quant), (Quant::Bf16, Some(Quant::Nvfp4G16)));
+    assert_eq!(spec.dims.intermediate, 10944);
+    assert_eq!(spec.mlp_quant(0), Quant::Bf16, "10944 is not a multiple of 256, so the dense layer runs bf16");
+    assert!((1..46).all(|l| spec.mlp_quant(l) == Quant::Nvfp4G16));
+    spec.runnable().unwrap();
+    specrt::codegen::Module::generate(&spec, 2048).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut wide = spec.clone();
+    wide.dims.intermediate = 11008;
+    assert_eq!(wide.mlp_quant(0), Quant::Nvfp4G16);
+}
+
+#[test]
+fn a_plain_attention_mtp_block_validates_only_with_a_layout() {
+    let mut s = derived("glm4.5-air.config.json");
+    assert!(s.linear_attention.is_none() && !s.attention.output_gate);
+    let m = s.mtp.clone().expect("the family names the nextn tensors");
+    assert!(m.layout.is_some());
+    s.validate().unwrap();
+    s.mtp.as_mut().unwrap().layout = None;
+    let err = s.validate().unwrap_err().to_string();
+    assert!(err.contains("[mtp.layout]"), "{err}");
+    let mut bad = derived("glm4.5-air.config.json");
+    bad.mtp.as_mut().unwrap().layout.as_mut().unwrap().fc = "fc".into();
+    assert!(bad.validate().unwrap_err().to_string().contains(".weight"));
+    let mut again = derived("glm4.5-air.config.json");
+    again.mtp.as_mut().unwrap().layout.as_mut().unwrap().norm = String::new();
+    assert!(again.validate().is_err());
+    let round = Spec::parse(&derived("glm4.5-air.config.json").to_toml().unwrap()).unwrap();
+    assert_eq!(round.mtp_layout().layer, "model.layers.46");
+}
+
+#[test]
+fn llama4_scout_is_served_through_its_family_spec() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/llama4-scout.config.json")).unwrap();
+    let spec = Spec::from_hf_config_serving(&json).unwrap();
+    assert_eq!(spec.layers.count, 48);
+    assert_eq!(spec.moe.as_ref().unwrap().experts, 16);
+    spec.runnable().unwrap();
+}
+
+#[test]
+fn qwen3_next_nvfp4_config_reads_fp4_experts_and_fused_linear_projections() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3-next-80b-nvfp4.config.json")).unwrap();
+    let spec = Spec::from_hf_config_serving(&json).unwrap();
+    assert_eq!(spec.quant, Quant::Bf16);
+    assert_eq!(spec.mlp.quant, Some(Quant::Nvfp4G16));
+    assert_eq!(spec.mlp.act_quant, specrt::spec::ActQuant::Fp4);
+    let la = spec.linear_attention.as_ref().unwrap();
+    assert!(la.fused_interleaved);
+    assert_eq!((la.key_heads, la.value_heads), (16, 32));
+    let tensors = specrt::plan::Weight::LinIn.tensors(&spec);
+    assert_eq!(tensors, vec!["linear_attn.in_proj_qkvz.weight".to_string()]);
+    assert_eq!(specrt::plan::Weight::LinBa.tensors(&spec), vec!["linear_attn.in_proj_ba.weight".to_string()]);
+}
+
+#[test]
+fn the_quantize_keep_list_comes_from_the_family_and_keeps_edges_embeddings_heads_routers_and_norms() {
+    let spec = derived("qwen3-0.6b.config.json");
+    let keep = &spec.quant_keep;
+    assert_eq!(keep, &specrt::spec::QuantKeep::default());
+    let layers = spec.layers.count;
+    assert_eq!(layers, 28);
+    assert!(keep.keeps_layer(0, layers) && keep.keeps_layer(1, layers));
+    assert!(!keep.keeps_layer(2, layers) && !keep.keeps_layer(25, layers));
+    assert!(keep.keeps_layer(26, layers) && keep.keeps_layer(27, layers));
+    for name in ["model.embed_tokens.weight", "lm_head.weight", "model.norm.weight", "model.layers.9.input_layernorm.weight", "model.layers.9.mlp.gate.weight", "model.layers.9.mlp.shared_expert_gate.weight"] {
+        assert!(keep.keeps(Some(9), layers, name), "{name} should stay bf16");
+    }
+    for name in ["model.layers.9.self_attn.q_proj.weight", "model.layers.9.mlp.gate_proj.weight", "model.layers.9.mlp.experts.3.down_proj.weight"] {
+        assert!(!keep.keeps(Some(9), layers, name), "{name} should be quantised");
+    }
+    assert!(keep.keeps(None, layers, "model.layers.9.self_attn.q_proj.weight"));
+    let mut marked = keep.clone();
+    marked.sensitive.push("self_attn.v_proj".into());
+    assert!(marked.keeps(Some(9), layers, "model.layers.9.self_attn.v_proj.weight"));
+    let text = spec.to_toml().unwrap();
+    assert!(!text.contains("quant_keep"), "the default keep list is not written into a spec");
+    assert_eq!(Spec::parse(&text).unwrap().quant_keep, *keep);
 }

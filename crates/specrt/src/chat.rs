@@ -10,10 +10,40 @@ pub enum Thinking {
     OpensInPrompt,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ToolFormat {
+    #[default]
+    None,
+    XmlFunction,
+    Hermes,
+    ToolCallList,
+    BareJson,
+    FunctionsList,
+    Harmony,
+    Unparsed,
+    KeyValueXml,
+}
+
+impl ToolFormat {
+    pub fn parser(self) -> Option<&'static str> {
+        match self {
+            ToolFormat::XmlFunction => Some("xml_function"),
+            ToolFormat::KeyValueXml => Some("xml_kv"),
+            ToolFormat::Hermes => Some("hermes"),
+            ToolFormat::ToolCallList => Some("tool_call_list"),
+            ToolFormat::BareJson => Some("bare_json"),
+            ToolFormat::FunctionsList => Some("functools_list"),
+            ToolFormat::Harmony => Some("harmony"),
+            ToolFormat::None | ToolFormat::Unparsed => None,
+        }
+    }
+}
+
 pub struct ChatTemplate {
     source: String,
     bos_token: String,
     eos_token: String,
+    now: Option<i64>,
 }
 
 fn token_text(v: &Value) -> String {
@@ -51,7 +81,17 @@ impl ChatTemplate {
             source,
             bos_token: token_text(&config["bos_token"]),
             eos_token: token_text(&config["eos_token"]),
+            now: None,
         }))
+    }
+
+    pub fn with_now(mut self, unix_secs: i64) -> Self {
+        self.now = Some(unix_secs);
+        self
+    }
+
+    pub fn skips_special_tokens(&self) -> bool {
+        self.tool_format() != ToolFormat::Harmony
     }
 
     pub fn source(&self) -> &str {
@@ -108,6 +148,29 @@ impl ChatTemplate {
         }
     }
 
+    pub fn tool_format(&self) -> ToolFormat {
+        let s = &self.source;
+        if s.contains("<|channel|>") && s.contains("<|start|>") {
+            ToolFormat::Harmony
+        } else if s.contains("<function=") && s.contains("<parameter=") {
+            ToolFormat::XmlFunction
+        } else if s.contains("<arg_key>") && s.contains("<tool_call>") {
+            ToolFormat::KeyValueXml
+        } else if s.contains("<tool_call>") {
+            ToolFormat::Hermes
+        } else if s.contains("<|tool_call|>") {
+            ToolFormat::ToolCallList
+        } else if s.contains("\"parameters\": dictionary of argument name") {
+            ToolFormat::BareJson
+        } else if s.contains("<|tool|>") {
+            ToolFormat::FunctionsList
+        } else if s.contains("tools") || s.contains("tool_calls") {
+            ToolFormat::Unparsed
+        } else {
+            ToolFormat::None
+        }
+    }
+
     fn iterates_content(&self) -> bool {
         ["content is iterable", "in message.content", "in message['content']"].iter().any(|p| self.source.contains(p))
     }
@@ -126,15 +189,28 @@ impl ChatTemplate {
         env.set_trim_blocks(true);
         env.set_lstrip_blocks(true);
         env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+        let now = self.now;
+        env.add_function("strftime_now", move |format: String| -> String { strftime_at(&format, now.unwrap_or_else(unix_now)) });
         env.add_function("raise_exception", |msg: String| -> Result<String, minijinja::Error> {
             Err(minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg))
         });
-        env.add_filter("tojson", |v: minijinja::Value| -> Result<minijinja::Value, minijinja::Error> {
+        env.add_filter("tojson", |v: minijinja::Value, _options: minijinja::value::Kwargs| -> Result<minijinja::Value, minijinja::Error> {
             let json = serde_json::to_value(&v)
                 .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
             Ok(minijinja::Value::from_safe_string(py_json(&json)))
         });
-        env.add_template("chat", &self.source).map_err(|e| anyhow!("chat template: {e}"))?;
+        env.add_filter("string", |v: minijinja::Value| -> Result<minijinja::Value, minijinja::Error> {
+            use minijinja::value::ValueKind;
+            if !matches!(v.kind(), ValueKind::Map | ValueKind::Seq) {
+                return Ok(minijinja::Value::from(v.to_string()));
+            }
+            let json = serde_json::to_value(&v)
+                .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
+            let mut out = String::new();
+            write_py_repr(&json, &mut out);
+            Ok(minijinja::Value::from(out))
+        });
+        env.add_template_owned("chat", generation_blocks_as_ifs(&self.source).into_owned()).map_err(|e| anyhow!("chat template: {e}"))?;
         let base = context! {
             messages => messages,
             add_generation_prompt => true,
@@ -144,6 +220,45 @@ impl ChatTemplate {
         let ctx = context! { ..minijinja::Value::from_serialize(vars), ..base };
         env.get_template("chat").and_then(|t| t.render(ctx)).map_err(|e| anyhow!("chat template: {e}"))
     }
+}
+
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+fn generation_blocks_as_ifs(source: &str) -> std::borrow::Cow<'_, str> {
+    static TAG: std::sync::LazyLock<fancy_regex::Regex> =
+        std::sync::LazyLock::new(|| fancy_regex::Regex::new(r"\{%([-+]?)\s*(end)?generation\s*([-+]?)%\}").unwrap());
+    TAG.replace_all(source, |caps: &fancy_regex::Captures| {
+        let keyword = if caps.get(2).is_some() { "endif" } else { "if true" };
+        format!("{{%{} {keyword} {}%}}", &caps[1], &caps[3])
+    })
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn strftime_at(format: &str, secs: i64) -> String {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format
+        .replace("%B", MONTHS[month as usize - 1])
+        .replace("%b", &MONTHS[month as usize - 1][..3])
+        .replace("%Y", &format!("{year:04}"))
+        .replace("%m", &format!("{month:02}"))
+        .replace("%d", &format!("{day:02}"))
+        .replace("%H", &format!("{:02}", rem / 3600))
+        .replace("%M", &format!("{:02}", rem % 3600 / 60))
+        .replace("%S", &format!("{:02}", rem % 60))
 }
 
 fn text_parts(content: &Value) -> Option<Vec<String>> {
@@ -164,6 +279,7 @@ fn prepare(messages: &[Value], vars: &Value, iterates_content: bool) -> (Vec<Val
             }
             if role == "assistant" && m.get("reasoning").is_some_and(|r| !r.is_null()) {
                 m["reasoning_content"] = m["reasoning"].clone();
+                m["thinking"] = m["reasoning"].clone();
             } else if let Some(o) = m.as_object_mut() {
                 o.remove("reasoning_content");
             }
@@ -207,6 +323,54 @@ fn prepare(messages: &[Value], vars: &Value, iterates_content: bool) -> (Vec<Val
         }
     }
     (messages, vars)
+}
+
+fn write_py_repr(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("None"),
+        Value::Bool(b) => out.push_str(if *b { "True" } else { "False" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+            out.push(quote);
+            for c in s.chars() {
+                match c {
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if c == quote => {
+                        out.push('\\');
+                        out.push(c);
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push(quote);
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py_repr(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py_repr(&Value::String(k.clone()), out);
+                out.push_str(": ");
+                write_py_repr(item, out);
+            }
+            out.push('}');
+        }
+    }
 }
 
 pub fn py_json(v: &Value) -> String {

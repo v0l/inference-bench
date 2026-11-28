@@ -51,12 +51,39 @@ impl<T> Ring<T> {
     }
 }
 
+pub const MIN_RATE_TOKENS: u64 = 256;
+
+pub fn prefill_rate(new_tokens: u64, prefill_secs: f64) -> f64 {
+    match new_tokens >= MIN_RATE_TOKENS && prefill_secs > 0.0 {
+        true => new_tokens as f64 / prefill_secs,
+        false => 0.0,
+    }
+}
+
+pub fn host_busy(load: f64, cores: usize) -> bool {
+    load > 0.9 * cores as f64
+}
+
+pub fn host_load() -> Option<(f64, usize)> {
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let load = text.split_whitespace().next()?.parse().ok()?;
+    let cores = std::thread::available_parallelism().ok()?.get();
+    Some((load, cores))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestRecord {
     pub at: DateTime<Utc>,
     pub ttft_secs: f64,
+    pub queue_secs: f64,
+    pub admission_secs: f64,
+    pub prefill_wait_secs: f64,
+    pub held_by: Option<String>,
+    pub prefill_secs: f64,
     pub prompt_tokens: u64,
+    pub cached_tokens: u64,
     pub completion_tokens: u64,
+    pub prefill_tok_s: f64,
     pub decode_tok_s: f64,
 }
 
@@ -165,7 +192,22 @@ impl Tracked {
             false => 0.0,
         };
         let ttft_secs = self.first.map_or(g.ttft_secs, |f| f.duration_since(self.started).as_secs_f64());
-        m.recent.push(RequestRecord { at: Utc::now(), ttft_secs, prompt_tokens: g.prompt_tokens, completion_tokens: g.completion_tokens, decode_tok_s });
+        let cached_tokens = g.cached_tokens.min(g.prompt_tokens);
+        let prefill_tok_s = prefill_rate(g.prompt_tokens - cached_tokens, g.prefill_secs);
+        m.recent.push(RequestRecord {
+            at: Utc::now(),
+            ttft_secs,
+            queue_secs: g.queue_secs,
+            admission_secs: g.admission_secs,
+            prefill_wait_secs: g.prefill_wait_secs,
+            held_by: g.held_by.clone(),
+            prefill_secs: g.prefill_secs,
+            prompt_tokens: g.prompt_tokens,
+            cached_tokens,
+            completion_tokens: g.completion_tokens,
+            prefill_tok_s,
+            decode_tok_s,
+        });
     }
 }
 
@@ -217,6 +259,7 @@ pub struct Point {
     pub kv_used_bytes: f64,
     pub kv_total_bytes: f64,
     pub requests: u64,
+    pub stream_bytes_s: f64,
 }
 
 pub struct History {
@@ -238,6 +281,11 @@ impl History {
             let dt = now.duration_since(*at).as_secs_f64().max(1e-3);
             p.gen_tok_s = r.generated.saturating_sub(prev.generated) as f64 / dt;
             p.prefill_tok_s = r.prefilled.saturating_sub(prev.prefilled) as f64 / dt;
+            let streamed = |r: &Reading| r.serving.as_ref().and_then(|s| s.offload).map_or(0, |o| o.host_to_vram_bytes + o.nvme_read_bytes);
+            p.stream_bytes_s = streamed(&r).saturating_sub(streamed(prev)) as f64 / dt;
+        }
+        if self.marks.is_empty() {
+            self.marks.push_back((now, Histogram::new(&r.ttft.bounds), Histogram::new(&r.itl.bounds)));
         }
         self.marks.push_back((now, r.ttft.clone(), r.itl.clone()));
         while self.marks.len() > 1 && now.duration_since(self.marks[1].0) >= LATENCY_WINDOW {
@@ -399,6 +447,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_finished_before_the_first_sample_still_reports_ttft() {
+        let meter = Arc::new(Meter::default());
+        let mut t = meter.begin(Instant::now());
+        std::thread::sleep(Duration::from_millis(30));
+        t.piece();
+        t.finish(&Generation { prompt_tokens: 5, completion_tokens: 1, ..Generation::default() });
+        let mut h = History::new(900);
+        h.push(Instant::now(), meter.read(4, None));
+        assert!(h.last().unwrap().ttft_p50 >= 0.025, "{:?}", h.last());
+    }
+
+    #[test]
     fn a_meter_counts_tokens_prompt_and_per_request_records() {
         let meter = Arc::new(Meter::default());
         let queued = meter.submitted();
@@ -413,6 +473,69 @@ mod tests {
         let rec = meter.recent();
         assert_eq!((rec[0].prompt_tokens, rec[0].completion_tokens), (9, 3));
         assert_eq!(rec[0].decode_tok_s, 10.0);
+    }
+
+    #[test]
+    fn prefill_rate_counts_uncached_tokens_over_prefill_time() {
+        let meter = Arc::new(Meter::default());
+        let finish = |g: Generation| {
+            let t = meter.begin(meter.submitted());
+            t.finish(&g);
+        };
+        finish(Generation { prompt_tokens: 1000, cached_tokens: 200, completion_tokens: 2, ttft_secs: 0.5, prefill_secs: 0.4, ..Generation::default() });
+        finish(Generation { prompt_tokens: 1000, completion_tokens: 2, ttft_secs: 0.9, prefill_secs: 0.9, queue_secs: 0.0, ..Generation::default() });
+        finish(Generation { prompt_tokens: 64, cached_tokens: 64, completion_tokens: 2, prefill_secs: 0.01, ..Generation::default() });
+        let rec = meter.recent();
+        assert_eq!((rec[0].cached_tokens, rec[0].prefill_tok_s), (200, 2000.0));
+        assert!((rec[1].prefill_tok_s - 1000.0 / 0.9).abs() < 1e-6);
+        assert_eq!((rec[2].cached_tokens, rec[2].prefill_tok_s), (64, 0.0));
+    }
+
+    #[test]
+    fn a_nearly_cached_prompt_shows_no_rate_from_step_latency() {
+        let meter = Arc::new(Meter::default());
+        let t = meter.begin(meter.submitted());
+        t.finish(&Generation { prompt_tokens: 1000, cached_tokens: 995, completion_tokens: 2, ttft_secs: 0.19, prefill_secs: 0.19, ..Generation::default() });
+        let rec = meter.recent();
+        assert_eq!((rec[0].prefill_tok_s, rec[0].prompt_tokens - rec[0].cached_tokens), (0.0, 5));
+    }
+
+    #[test]
+    fn a_cold_5k_prompt_uses_the_measured_prefill_time() {
+        let meter = Arc::new(Meter::default());
+        let t = meter.begin(meter.submitted());
+        t.finish(&Generation { prompt_tokens: 5000, completion_tokens: 2, ttft_secs: 1.0, prefill_secs: 0.93, queue_secs: 0.05, ..Generation::default() });
+        let rec = meter.recent();
+        assert_eq!(rec[0].prefill_tok_s.round(), 5376.0);
+        assert_eq!(rec[0].queue_secs, 0.05);
+    }
+
+    #[test]
+    fn a_request_that_waited_keeps_the_queue_apart_from_prefill() {
+        let meter = Arc::new(Meter::default());
+        let t = meter.begin(meter.submitted());
+        t.finish(&Generation { prompt_tokens: 1000, completion_tokens: 2, ttft_secs: 3.71, prefill_secs: 0.2, queue_secs: 3.5, ..Generation::default() });
+        let rec = meter.recent();
+        assert_eq!((rec[0].queue_secs, rec[0].prefill_tok_s), (3.5, 5000.0));
+    }
+
+    #[test]
+    fn a_request_record_keeps_the_admission_wait_prefill_wait_and_reason() {
+        let meter = Arc::new(Meter::default());
+        let t = meter.begin(meter.submitted());
+        t.finish(&Generation { prompt_tokens: 1000, completion_tokens: 2, ttft_secs: 8.7, prefill_secs: 0.8, queue_secs: 7.9, admission_secs: 7.4, prefill_wait_secs: 0.5, held_by: Some("kv".into()), ..Generation::default() });
+        let rec = meter.recent();
+        assert_eq!((rec[0].admission_secs, rec[0].prefill_wait_secs, rec[0].held_by.as_deref()), (7.4, 0.5, Some("kv")));
+        let old: Generation = serde_json::from_str(r#"{"text":"","prompt_tokens":1,"completion_tokens":1,"ttft_secs":0.1,"prefill_secs":0.1,"decode_secs":0.1,"peak_memory_bytes":null}"#).unwrap();
+        assert_eq!((old.admission_secs, old.prefill_wait_secs, old.held_by), (0.0, 0.0, None));
+    }
+
+    #[test]
+    fn the_host_is_busy_above_90_percent_of_the_cores() {
+        assert!(!host_busy(14.4, 16));
+        assert!(host_busy(14.5, 16));
+        assert!(host_busy(49.0, 16));
+        assert!(!host_busy(0.0, 16));
     }
 
     #[test]

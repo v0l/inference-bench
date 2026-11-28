@@ -11,9 +11,13 @@ pub struct Capabilities {
     #[serde(default)]
     pub thinking: specrt::chat::Thinking,
     #[serde(default)]
+    pub tools: specrt::chat::ToolFormat,
+    #[serde(default)]
     pub logprobs: bool,
     #[serde(default)]
     pub batched: bool,
+    #[serde(default)]
+    pub kind: specrt::media::ModelKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +42,7 @@ impl Logits {
         let bytes = std::fs::read(path)
             .map_err(|e| BackendError::failed(format!("{}: {e}", path.display())))?;
         let values: Vec<f32> =
-            bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         if values.len() != tokens.len() * vocab {
             return Err(BackendError::failed(format!(
                 "logits file has {} values, expected {} x {}",
@@ -99,12 +103,46 @@ pub trait Target: Send {
         None
     }
 
+    fn sessions(&self) -> Option<std::sync::Arc<specrt::sessions::Shared>> {
+        None
+    }
+
+    fn media_refusal(&self) -> Option<String> {
+        None
+    }
+
+    fn requires_serving(&self) -> bool {
+        false
+    }
+
     fn props(&self) -> Option<serde_json::Value> {
         None
     }
 
     fn failure(&self) -> Option<String> {
         None
+    }
+
+    fn media_info(&self) -> Option<specrt::media::MediaInfo> {
+        None
+    }
+
+    fn duplex(&self) -> Option<std::sync::Arc<specrt::duplex::service::Service>> {
+        None
+    }
+
+    fn set_duplex(&mut self, _options: specrt::duplex::service::ServiceOptions) {}
+
+    fn transcriber(&self) -> Option<std::sync::Arc<specrt::speech::service::Service>> {
+        None
+    }
+
+    fn speaker(&self) -> Option<std::sync::Arc<specrt::speech::tts::service::Service>> {
+        None
+    }
+
+    fn generate_media(&mut self, _job: &specrt::media::MediaJob, _on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> Result<specrt::media::MediaOutput, BackendError> {
+        Err(BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("{} generates text only; image and video jobs need an image or video model", self.name())))
     }
 }
 

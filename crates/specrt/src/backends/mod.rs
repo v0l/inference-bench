@@ -14,12 +14,16 @@ pub struct DeviceLimits {
     pub max_workgroup_invocations: u32,
     pub max_workgroup_storage: u32,
     pub subgroup_size: u32,
+    pub shader_f16: bool,
+    pub coop_matrix: bool,
 }
 
 impl DeviceLimits {
     pub fn target(&self) -> kir::Target {
         let t = kir::Target::wgpu(self.max_workgroup_invocations, self.max_workgroup_storage);
-        if self.subgroup_size > 0 { t.with_subgroups(self.subgroup_size) } else { t }
+        let t = if self.subgroup_size > 0 { t.with_subgroups(self.subgroup_size) } else { t };
+        let t = if self.shader_f16 { t.with_feature(kir::Feature::ShaderF16) } else { t };
+        if self.coop_matrix { t.with_feature(kir::Feature::CoopMatrix) } else { t }
     }
 }
 
@@ -30,6 +34,16 @@ pub trait Backend {
     fn limits(&self) -> DeviceLimits;
     fn alloc(&self, bytes: u64) -> Result<Self::Buffer>;
     fn upload(&self, buffer: &Self::Buffer, offset: u64, data: &[u8]);
+    fn alloc_filled(&self, parts: &[&[u8]]) -> Result<Self::Buffer> {
+        let bytes = parts.iter().map(|p| p.len() as u64).sum();
+        let buffer = self.alloc(bytes)?;
+        let mut at = 0u64;
+        for part in parts {
+            self.upload(&buffer, at, part);
+            at += part.len() as u64;
+        }
+        Ok(buffer)
+    }
     fn download(&self, buffer: &Self::Buffer, offset: u64, len: u64) -> Result<Vec<u8>>;
     fn compile(&mut self, kernels: &[WgslKernel]) -> Result<()>;
     fn dispatch(&mut self, kernel: &str, buffers: &[&Self::Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()>;

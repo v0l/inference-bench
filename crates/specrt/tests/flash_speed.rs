@@ -15,7 +15,11 @@ fn pattern(len: usize, seed: u32) -> Vec<u16> {
 #[test]
 #[ignore = "needs a CUDA GPU with NVRTC"]
 fn flash_mma_prefill_attention_speed() {
-    let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(std::env::var("SPECRT_FLASH_SPEC").unwrap_or_else(|_| "tests/fixtures/qwen3.8-27b.toml".into()))).unwrap();
+    let fp8 = std::env::var("SPECRT_FLASH_FP8").is_ok();
+    if fp8 {
+        spec.runtime.kv_dtype = specrt::spec::KvDtype::Fp8;
+    }
     let a = &spec.attention;
     let ctx = CudaContext::new(0).unwrap();
     let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-flash-speed-{}", std::process::id()))).unwrap();
@@ -44,26 +48,26 @@ fn flash_mma_prefill_attention_speed() {
         let pos = stream.clone_htod(&[base as i32]).unwrap();
         for bk in list("SPECRT_FLASH_BK", &specrt::codegen::flash_keys(a.head_dim, 1).to_string()) {
             for stages in list("SPECRT_FLASH_STAGES", &specrt::codegen::flash_stages(a.head_dim, 1).to_string()) {
-                for warps in list("SPECRT_FLASH_WARPS", &(specrt::codegen::flash_rows(a.head_dim) / 16).to_string()) {
+                for warps in list("SPECRT_FLASH_WARPS", &(specrt::codegen::flash_rows(a.head_dim, 1) / 16).to_string()) {
                     let mut m = module.clone();
-                    m.source = m
+                    m.source = kir::KirSource::test_text(m
                         .source
                         .replace(&base_text, &format!("constexpr int FM_BK = {bk};"))
                         .replace(&format!("constexpr int FM_STAGES = {};", specrt::codegen::flash_stages(a.head_dim, 1)), &format!("constexpr int FM_STAGES = {stages};"))
-                        .replace(&format!("constexpr int FM_WARPS = {};", specrt::codegen::flash_rows(a.head_dim) / 16), &format!("constexpr int FM_WARPS = {warps};"));
+                        .replace(&format!("constexpr int FM_WARPS = {};", specrt::codegen::flash_rows(a.head_dim, 1) / 16), &format!("constexpr int FM_WARPS = {warps};")));
                     if std::env::var("SPECRT_FLASH_NOLOAD").is_ok() {
                         let patched = m.source.replace("cp_async16_zfill(dst, src + c * 8, tk < key_end);", "(void)dst; (void)src;");
-                        assert_ne!(patched, m.source);
-                        m.source = patched;
+                        assert_ne!(patched, m.source.as_str());
+                        m.source = kir::KirSource::test_text(patched);
                     }
-                    let smem = (stages * 2 * bk * a.head_dim * 2).max(warps * 16 * a.head_dim * 2) as u32;
+                    let smem = if fp8 { module.smem["flash_mma"] } else { (stages * 2 * bk * a.head_dim * 2).max(warps * 16 * a.head_dim * 2) as u32 };
                     let loaded = jit.load(&m).unwrap();
                     let f = loaded.function("flash_mma").unwrap();
                     use cudarc::driver::sys::CUfunction_attribute as A;
                     f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
                     let launch = || {
                         let mut b = stream.launch_builder(&f);
-                        b.arg(&qkv).arg(&q_norm).arg(&k).arg(&v).arg(&table).arg(&pos).arg(&layer).arg(&hi).arg(&lo).arg(&ntok).arg(&mm_meta).arg(&mm_table).arg(&slot);
+                        b.arg(&qkv).arg(&q_norm).arg(&k).arg(&v).arg(&table).arg(&pos).arg(&layer).arg(&hi).arg(&lo).arg(&ntok).arg(&mm_meta).arg(&mm_table).arg(&1i32).arg(&slot).arg(&0i32).arg(&mm_meta).arg(&i32::MAX);
                         let config = LaunchConfig {
                             grid_dim: (tokens.div_ceil(warps * 16) as u32, a.heads as u32, 1),
                             block_dim: (warps as u32 * 32, 1, 1),

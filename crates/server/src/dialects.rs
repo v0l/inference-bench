@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 pub(crate) enum Piece {
     Content(String),
     Reasoning(String),
-    Call { index: usize, id: String, name: String },
-    Args { index: usize, arguments: String },
+    Call { id: String, name: String },
+    Args { arguments: String },
     Finished { generation: Generation, reason: &'static str, stopped: bool },
     Failed(ApiError),
 }
@@ -37,8 +37,8 @@ fn from_delta(d: Delta) -> Piece {
     match d {
         Delta::Content(t) => Piece::Content(t),
         Delta::Reasoning(t) => Piece::Reasoning(t),
-        Delta::Call { index, id, name } => Piece::Call { index, id, name },
-        Delta::Args { index, arguments } => Piece::Args { index, arguments },
+        Delta::Call { id, name, .. } => Piece::Call { id, name },
+        Delta::Args { arguments, .. } => Piece::Args { arguments },
     }
 }
 
@@ -420,7 +420,7 @@ async fn run_messages(state: Arc<AppState>, headers: HeaderMap, body: Value) -> 
     let salt = cache_salt(&headers, "", state_shares_keys(&state));
     let Prepared { p, mut receivers, guard, max_tokens } = prepare(state, chat, true, salt).await?;
     let rx = receivers.remove(0);
-    let mut events = MessageEvents { id: new_id("msg"), model: p.model.clone(), index: 0, open: Open::None, stops: p.stop.clone() };
+    let mut events = MessageEvents { id: new_id("msg"), model: p.shown_model.clone(), index: 0, open: Open::None, stops: p.stop.clone() };
     if p.stream {
         let parser = p.output.parses().then(|| p.output.parser());
         let opening = events.start();
@@ -449,7 +449,7 @@ async fn run_messages(state: Arc<AppState>, headers: HeaderMap, body: Value) -> 
     let stop = anthropic_stop_reason(reason, done.stopped);
     let sequence = if stop == "stop_sequence" { only_stop(&p.stop) } else { Value::Null };
     Ok(Json(json!({
-        "id": events.id, "type": "message", "role": "assistant", "model": p.model, "content": content,
+        "id": events.id, "type": "message", "role": "assistant", "model": p.shown_model, "content": content,
         "stop_reason": stop, "stop_sequence": sequence, "usage": anthropic_usage(&done.generation),
     }))
     .into_response())
@@ -779,7 +779,7 @@ pub(crate) async fn responses(State(state): State<Arc<AppState>>, headers: Heade
     let salt = cache_salt(&headers, "", state_shares_keys(&state));
     let Prepared { p, mut receivers, guard, max_tokens } = prepare(state, chat, true, salt).await?;
     let rx = receivers.remove(0);
-    let mut events = ResponseEvents { id: new_id("resp"), model: p.model.clone(), created: now(), sequence: 0, current: Current::None, output: Vec::new() };
+    let mut events = ResponseEvents { id: new_id("resp"), model: p.shown_model.clone(), created: now(), sequence: 0, current: Current::None, output: Vec::new() };
     if p.stream {
         let parser = p.output.parses().then(|| p.output.parser());
         let head = stream::iter(events.start().into_iter().map(|(n, v)| sse(&n, &v)));
@@ -804,7 +804,7 @@ pub(crate) async fn responses(State(state): State<Arc<AppState>>, headers: Heade
         output.push(call_item(&new_id("fc"), &c.id, &c.name, &c.arguments, "completed"));
     }
     let (status, why) = responses_status(reason);
-    Ok(Json(response_object(&events.id, &p.model, events.created, status, output, response_usage(&done.generation), why)).into_response())
+    Ok(Json(response_object(&events.id, &p.shown_model, events.created, status, output, response_usage(&done.generation), why)).into_response())
 }
 
 fn slot_model(state: &AppState, query: &HashMap<String, String>) -> Option<String> {
@@ -819,7 +819,11 @@ pub(crate) async fn props(State(state): State<Arc<AppState>>, Query(query): Quer
     let engine = engine.unwrap_or_else(|| json!({}));
     let defaults = &engine["generation"];
     let n_ctx = engine["n_ctx"].as_u64().or(state.config.max_model_len.map(|n| n as u64));
+    let tool_format = state.manager.tool_format(&id);
     Ok(Json(json!({
+        "tool_parser": state.config.tool_parser_for(tool_format),
+        "tool_format": format!("{tool_format:?}"),
+        "reasoning_parser": state.config.reasoning_parser,
         "model_alias": id,
         "model_path": state.config.model(&id).and_then(|m| m.model.clone()),
         "total_slots": state.config.concurrency(),
@@ -832,6 +836,7 @@ pub(crate) async fn props(State(state): State<Arc<AppState>>, Query(query): Quer
             "n_ctx": n_ctx,
             "n_predict": state.config.default_max_tokens.map(|n| n as i64).unwrap_or(-1),
             "params": {
+                "temperature": state.config.temperature.map(Value::from).unwrap_or_else(|| defaults["temperature"].clone()),
                 "top_k": state.config.top_k.map(Value::from).unwrap_or_else(|| defaults["top_k"].clone()),
                 "top_p": state.config.top_p.map(Value::from).unwrap_or_else(|| defaults["top_p"].clone()),
                 "min_p": state.config.min_p.map(Value::from).unwrap_or_else(|| defaults["min_p"].clone()),

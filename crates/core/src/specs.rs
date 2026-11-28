@@ -108,6 +108,16 @@ impl Changes {
         self.added.is_empty() && self.updated.is_empty() && self.removed.is_empty()
     }
 
+    pub fn brief(&self) -> String {
+        let mut parts = Vec::new();
+        for (label, names) in [("added", &self.added), ("updated", &self.updated), ("removed", &self.removed), ("skipped", &self.skipped.iter().map(|(n, _)| n.clone()).collect())] {
+            if !names.is_empty() {
+                parts.push(format!("{} {label}", names.len()));
+            }
+        }
+        if parts.is_empty() { "no changes".into() } else { parts.join(", ") }
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         for (label, names) in [("added", &self.added), ("updated", &self.updated), ("removed", &self.removed)] {
@@ -135,6 +145,13 @@ impl Outcome {
             Outcome::Disabled => "automatic spec updates are off".into(),
             Outcome::Unchanged => "specs are up to date".into(),
             Outcome::Updated(c) => format!("specs updated: {}", c.summary()),
+        }
+    }
+
+    pub fn describe_brief(&self) -> String {
+        match self {
+            Outcome::Updated(c) => format!("specs updated: {}", c.brief()),
+            other => other.describe(),
         }
     }
 }
@@ -207,7 +224,7 @@ fn read_listed(path: &Path, dir: &SpecDir) -> Option<Listed> {
     let table: toml::Table = toml::from_str(&text).ok()?;
     let name = table.get("name").and_then(|v| v.as_str())?.to_string();
     let problem = match check(&text) {
-        Ok(Checked::Ready(_)) => None,
+        Ok(Checked::Ready(_) | Checked::Family(_) | Checked::Kernel(_)) => None,
         Ok(Checked::NeedsNewer { min_engine, .. }) => Some(needs_newer_note(min_engine)),
         Err(e) => Some(format!("spec does not parse: {e}")),
     };
@@ -260,7 +277,69 @@ pub fn layers(store: &SpecStore, folders: &[PathBuf], checkout: &[PathBuf]) -> V
 }
 
 pub fn standard_layers(data: &Path, folders: &[PathBuf]) -> Vec<SpecDir> {
-    layers(&SpecStore::new(data), folders, &checkout_dirs())
+    let out = layers(&SpecStore::new(data), folders, &checkout_dirs());
+    install_families(&out);
+    out
+}
+
+fn family_texts(layers: &[SpecDir]) -> Vec<(String, SpecOrigin)> {
+    let mut out = Vec::new();
+    for layer in layers {
+        for path in toml_files(&layer.path) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            if toml::from_str::<toml::Table>(&text).is_ok_and(|t| specrt::family::is_family(&t)) {
+                out.push((text, layer.origin.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn kernel_texts(layers: &[SpecDir]) -> Vec<String> {
+    let mut out = Vec::new();
+    for layer in layers {
+        for path in toml_files(&layer.path) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            if toml::from_str::<toml::Table>(&text).is_ok_and(|t| specrt::family::is_kernel(&t)) {
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
+pub fn install_families(layers: &[SpecDir]) {
+    let texts = family_texts(layers);
+    match specrt::family::Registry::from_texts(texts.iter().map(|(t, _)| t.as_str())) {
+        Ok(registry) => specrt::family::install(registry),
+        Err(e) => tracing::warn!(error = %e, "family specs do not parse, using the embedded families"),
+    }
+    let kernels = kernel_texts(layers);
+    match specrt::kir_kernel::Registry::from_texts(kernels.iter().map(String::as_str)) {
+        Ok(registry) => specrt::kir_kernel::Registry::install(registry),
+        Err(e) => tracing::warn!(error = %e, "kernel descriptions do not parse, using the embedded ones"),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FamilySource {
+    pub family: String,
+    pub origin: SpecOrigin,
+}
+
+pub fn family_source(layers: &[SpecDir], model_type: Option<&str>, gguf_arch: Option<&str>) -> Option<FamilySource> {
+    let texts = family_texts(layers);
+    let registry = specrt::family::Registry::from_texts(texts.iter().map(|(t, _)| t.as_str())).ok()?;
+    let family = match (model_type, gguf_arch) {
+        (Some(t), _) => registry.for_model_type(t),
+        (None, Some(a)) => registry.for_gguf(a),
+        _ => None,
+    }?;
+    let origin = texts
+        .into_iter()
+        .find(|(t, _)| toml::from_str::<toml::Table>(t).ok().and_then(|t| t.get("name").and_then(|n| n.as_str().map(String::from))).as_deref() == Some(family.name.as_str()))
+        .map(|(_, o)| o)?;
+    Some(FamilySource { family: family.name.clone(), origin })
 }
 
 fn plain_toml(name: &str) -> bool {

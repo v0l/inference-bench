@@ -7,6 +7,7 @@ pub enum LayerKind {
     Attention,
     SlidingAttention,
     DeltaNet,
+    Mlp,
 }
 
 impl LayerKind {
@@ -15,6 +16,7 @@ impl LayerKind {
             LayerKind::Attention => "full attention",
             LayerKind::SlidingAttention => "sliding attention",
             LayerKind::DeltaNet => "gated delta-net",
+            LayerKind::Mlp => "mlp only",
         }
     }
 }
@@ -135,13 +137,46 @@ struct Counts {
 fn attention_counts(spec: &Spec) -> Counts {
     let h = spec.dims.hidden as u64;
     let a = &spec.attention;
-    let bias = if a.qkv_bias { (spec.qkv_rows() + spec.dims.hidden) as u64 } else { 0 };
-    let norms = if a.qk_norm { 2 * a.head_dim as u64 } else { 0 };
-    Counts { quantised: spec.qkv_rows() as u64 * h + h * spec.q_dim() as u64, plain: bias + norms }
+    let bias = if a.qkv_bias { (spec.qkv_rows() + spec.dims.hidden) as u64 } else if a.o_bias { spec.dims.hidden as u64 } else { 0 };
+    let norms = match (a.qk_norm, a.qk_norm_full) {
+        (true, true) => (spec.q_dim() + spec.kv_dim()) as u64,
+        (true, false) if !a.qk_norm_unit => 2 * a.head_dim as u64,
+        _ => 0,
+    };
+    let mut extra = Vec::new();
+    for b in a.node.iter().flat_map(|n| n.bind.values()) {
+        if let crate::graph::Bind::Weight { weight, len } = b
+            && !extra.iter().any(|(w, _)| w == weight)
+        {
+            extra.push((weight.clone(), spec.weight_len(len).unwrap_or(0) as u64));
+        }
+    }
+    let extra: u64 = extra.iter().map(|(_, n)| n).sum();
+    Counts { quantised: spec.qkv_rows() as u64 * h + h * spec.o_dim() as u64, plain: bias + norms + extra }
+}
+
+fn mixer_counts(spec: &Spec, m: &crate::spec::Mixer) -> Counts {
+    let h = spec.dims.hidden as u64;
+    let dim = |s: &str| spec.weight_len(s).unwrap_or(0) as u64;
+    let projections: u64 = m.projection.iter().filter(|p| p.present_in(Block::Linear)).map(|p| dim(&p.rows) * h).sum();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut plain = 0;
+    for b in m.node.iter().flat_map(|n| n.bind.values()) {
+        if let crate::graph::Bind::Weight { weight, len } = b
+            && !seen.contains(&weight.as_str())
+        {
+            seen.push(weight);
+            plain += dim(len);
+        }
+    }
+    Counts { quantised: projections + h * dim(&m.out_cols), plain }
 }
 
 fn delta_counts(spec: &Spec) -> Counts {
     let h = spec.dims.hidden as u64;
+    if let Some(m) = &spec.mixer {
+        return mixer_counts(spec, m);
+    }
     let Some(la) = &spec.linear_attention else { return Counts { quantised: 0, plain: 0 } };
     let value = la.value_dim() as u64;
     let conv = la.conv_dim() as u64;
@@ -165,16 +200,23 @@ impl MlpParts {
         self.dense + self.routed + self.shared + self.router
     }
 
-    fn bytes(&self, q: Quant) -> u64 {
-        quant_bytes(self.dense, q) + quant_bytes(self.routed, q) + quant_bytes(self.shared, q) + 2 * self.router
+    fn bytes(&self, q: Quant, experts: Quant) -> u64 {
+        quant_bytes(self.dense, q) + quant_bytes(self.routed, experts) + quant_bytes(self.shared, experts) + 2 * self.router
     }
 
     fn active(&self) -> u64 {
         self.dense + self.active_routed + self.shared + self.router
     }
 
-    fn active_bytes(&self, q: Quant) -> u64 {
-        quant_bytes(self.dense, q) + quant_bytes(self.active_routed, q) + quant_bytes(self.shared, q) + 2 * self.router
+    fn active_bytes(&self, q: Quant, experts: Quant) -> u64 {
+        quant_bytes(self.dense, q) + quant_bytes(self.active_routed, experts) + quant_bytes(self.shared, experts) + 2 * self.router
+    }
+}
+
+pub fn expert_quant(spec: &Spec, q: Quant) -> Quant {
+    match &spec.moe {
+        Some(m) if matches!(q, Quant::Gguf | Quant::Q8) && !m.quantized_experts => Quant::Bf16,
+        _ => q,
     }
 }
 
@@ -182,37 +224,47 @@ fn mlp_parts(spec: &Spec, index: usize, force_moe: bool) -> MlpParts {
     let h = spec.dims.hidden as u64;
     match &spec.moe {
         Some(m) if force_moe || m.is_sparse(index) => {
-            let routed = 3 * h * m.expert_intermediate as u64 * m.experts as u64;
+            let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
+            let routed = matrices * h * m.expert_intermediate as u64 * m.experts as u64;
             let per_token = m.active.unwrap_or(m.experts).min(m.experts) as u64;
             MlpParts {
-                dense: 0,
+                dense: if m.parallel_dense { (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h } else { 0 },
                 routed,
-                shared: 3 * h * m.shared_intermediate as u64,
-                router: h * m.experts as u64 + if m.shared_intermediate > 0 { h } else { 0 },
+                shared: matrices * h * m.shared_intermediate as u64,
+                router: h * m.experts as u64 + if m.shared_intermediate > 0 && m.shared_gate { h } else { 0 },
                 active_routed: routed / m.experts.max(1) as u64 * per_token,
             }
         }
-        _ => MlpParts { dense: 3 * h * spec.dims.intermediate as u64, routed: 0, shared: 0, router: 0, active_routed: 0 },
+        _ => MlpParts { dense: (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h, routed: 0, shared: 0, router: 0, active_routed: 0 },
     }
 }
 
 fn layer(spec: &Spec, index: usize) -> LayerInfo {
     let kind = match spec.block(index) {
         Block::Linear => LayerKind::DeltaNet,
-        Block::Sliding => LayerKind::SlidingAttention,
+        Block::Mlp => LayerKind::Mlp,
+        Block::Sliding | Block::Compressed | Block::Indexed => LayerKind::SlidingAttention,
         _ => LayerKind::Attention,
     };
     let mixer = match kind {
+        _ if !spec.has_mixer(index) => Counts { quantised: 0, plain: 0 },
         LayerKind::Attention | LayerKind::SlidingAttention => attention_counts(spec),
         LayerKind::DeltaNet => delta_counts(spec),
+        LayerKind::Mlp => Counts { quantised: 0, plain: 0 },
     };
-    let mixer_quant = spec.quant;
-    let mlp_quant = spec.mlp_quant(index);
-    let parts = mlp_parts(spec, index, false);
+    let quantized = spec.quantized_at_load();
+    let mixer_quant = if quantized && kind != LayerKind::DeltaNet { spec.linear_quant("qkv", index) } else if quantized { spec.linear_quant("lin_in", index) } else { spec.quant };
+    let mlp_quant = match spec.moe.as_ref() {
+        _ if !quantized => spec.mlp_quant(index),
+        Some(m) if m.is_sparse(index) => spec.expert_quant(index),
+        _ => spec.served_mlp_quant(index),
+    };
+    let parts = if spec.has_mlp(index) { mlp_parts(spec, index, false) } else { MlpParts { dense: 0, routed: 0, shared: 0, router: 0, active_routed: 0 } };
     let mlp = parts.total();
-    let norm_params = 2 * spec.dims.hidden as u64;
+    let norm_params = if spec.layers.split { 1 } else { 2 } * spec.dims.hidden as u64;
     let mixer_params = mixer.quantised + mixer.plain;
-    let fixed = quant_bytes(mixer.quantised, mixer_quant) + 2 * mixer.plain + 2 * norm_params;
+    let (residual_params, residual_bytes) = residual_counts(spec, index);
+    let fixed = quant_bytes(mixer.quantised, mixer_quant) + 2 * mixer.plain + 2 * norm_params + residual_bytes;
     LayerInfo {
         index,
         kind,
@@ -224,12 +276,27 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         router_params: parts.router,
         routed_params: parts.routed,
         shared_params: parts.shared,
-        active_params: mixer_params + parts.active() + norm_params,
-        active_bytes: fixed + parts.active_bytes(mlp_quant),
+        active_params: mixer_params + parts.active() + norm_params + residual_params,
+        active_bytes: fixed + parts.active_bytes(mlp_quant, expert_quant(spec, mlp_quant)),
         norm_params,
-        params: mixer_params + mlp + norm_params,
-        bytes: fixed + parts.bytes(mlp_quant),
+        params: mixer_params + mlp + norm_params + residual_params,
+        bytes: fixed + parts.bytes(mlp_quant, expert_quant(spec, mlp_quant)),
     }
+}
+
+fn residual_counts(spec: &Spec, index: usize) -> (u64, u64) {
+    let len = |w: &str| spec.weight_len(w).unwrap_or(0) as u64;
+    let gated: u64 = spec.gated_residual().map_or(0, |h| h.weights(crate::spec::GatedStage::Pre).iter().map(|(_, l)| len(l)).sum::<u64>() * h.sites.len() as u64);
+    let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(index).is_some()) else { return (gated, 2 * gated) };
+    let table_width = if spec.quant == Quant::Bf16 && spec.mlp.quant.is_none() { 2 } else { 1 };
+    let mut params = gated;
+    let mut bytes = 2 * gated;
+    for (_, l) in p.weights() {
+        let n = len(&l);
+        params += n;
+        bytes += n * if n > 1 << 24 { table_width } else { 2 };
+    }
+    (params, bytes)
 }
 
 fn mtp_counts(spec: &Spec, count: usize) -> (u64, u64) {
@@ -243,7 +310,7 @@ fn mtp_counts(spec: &Spec, count: usize) -> (u64, u64) {
     let norms = 5 * h;
     let fc = 2 * h * h;
     let params = attn.quantised + attn.plain + mlp + norms + fc;
-    let bytes = quant_bytes(attn.quantised, spec.quant) + 2 * attn.plain + parts.bytes(spec.quant) + 2 * norms + 2 * fc;
+    let bytes = quant_bytes(attn.quantised, spec.quant) + 2 * attn.plain + parts.bytes(spec.quant, expert_quant(spec, spec.quant)) + 2 * norms + 2 * fc;
     (params * count as u64, bytes * count as u64)
 }
 
@@ -271,7 +338,7 @@ impl ModelAnatomy {
         let mixer_bytes = |delta: bool| -> u64 {
             layers
                 .iter()
-                .filter(|l| (l.kind == LayerKind::DeltaNet) == delta)
+                .filter(|l| (l.kind == LayerKind::DeltaNet) == delta && l.mixer_params > 0)
                 .map(|l| {
                     let c = if delta { delta_counts(spec) } else { attention_counts(spec) };
                     quant_bytes(c.quantised, l.mixer_quant) + 2 * c.plain
@@ -298,6 +365,10 @@ impl ModelAnatomy {
             components.push(Component { name: "router", params: router_total, bytes: router_bytes });
         }
         components.push(Component { name: "norms", params: norm_total, bytes: norm_bytes });
+        let residual: (u64, u64) = (0..spec.layers.count).map(|i| residual_counts(spec, i)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        if residual.0 > 0 {
+            components.push(Component { name: "residual streams and prelude", params: residual.0, bytes: residual.1 });
+        }
         components.push(Component { name: "lm_head", params: head_params, bytes: head_bytes });
         if mtp_params > 0 {
             components.push(Component { name: "mtp", params: mtp_params, bytes: mtp_bytes });
@@ -322,14 +393,7 @@ impl ModelAnatomy {
         });
 
         let kv_bytes_per_token = (crate::runtime::kv_block_bytes(spec, 1) / crate::codegen::PAGE) as u64;
-        let state_bytes_per_seq = match &spec.linear_attention {
-            Some(la) => {
-                let ssm = la.value_heads * la.key_head_dim * la.key_head_dim;
-                let conv = la.conv_dim() * (la.conv_kernel - 1);
-                (spec.linear_layers() * (ssm + conv) * 4) as u64
-            }
-            None => 0,
-        };
+        let state_bytes_per_seq = crate::state::sequence_bytes(spec);
 
         ModelAnatomy {
             name: spec.name.clone(),
@@ -389,6 +453,7 @@ impl ModelAnatomy {
                 LayerKind::Attention => 'A',
                 LayerKind::SlidingAttention => 'S',
                 LayerKind::DeltaNet => 'D',
+                LayerKind::Mlp => 'M',
             })
             .collect()
     }

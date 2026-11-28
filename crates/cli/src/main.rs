@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, bail};
+#![allow(clippy::large_enum_variant)]
+
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use inference_bench_core::target::{NATIVE, Request, TargetConfig};
 use inference_bench_core::logging::{self, LogArgs};
@@ -7,6 +9,12 @@ use inference_bench_core::matrix::{MatrixSpec, run_matrix, run_model};
 use inference_bench_core::result::RunResult;
 use inference_bench_core::specs;
 use inference_bench_core::store;
+#[cfg(unix)]
+mod duplex;
+#[cfg(unix)]
+mod hostcmd;
+mod launch;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -95,10 +103,80 @@ struct PromptArgs {
     no_save: bool,
 }
 
+#[derive(Args, Clone)]
+struct ConnectArgs {
+    #[arg(help = "claude-code, codex, opencode, pi or agentbench; all of them when omitted")]
+    app: Option<String>,
+    #[arg(long, help = "Server address (default: the launched server, else http://127.0.0.1:8080)")]
+    url: Option<String>,
+    #[arg(long, env = "INFERENCE_BENCH_API_KEY", help = "API key (default: the launched server's)")]
+    api_key: Option<String>,
+    #[arg(long, help = "Model to name in the config (default: the first the server lists)")]
+    model: Option<String>,
+    #[arg(long, help = "Write the config file instead of printing it, merging into what is there")]
+    write: bool,
+    #[arg(long, help = "Config file to write, for one app")]
+    path: Option<PathBuf>,
+    #[arg(long, help = "Send one prompt and one tool call the way the app does, and report pass or fail")]
+    check: bool,
+    #[arg(long, value_enum, default_value = "text")]
+    output: launch::Output,
+}
+
+fn connect_command(data: &Path, a: &ConnectArgs) -> Result<()> {
+    use inference_bench_server::connect::{self, App, Endpoint};
+    let apps: Vec<App> = match &a.app {
+        Some(name) => vec![App::parse(name).with_context(|| format!("{name:?} is not one of claude-code, codex, opencode, pi, agentbench"))?],
+        None => App::ALL.to_vec(),
+    };
+    let state = launch::State::read(data).filter(|s| s.alive());
+    let url = a.url.clone().or_else(|| state.as_ref().and_then(|s| s.urls.first().cloned())).unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    let key = a.api_key.clone().or_else(|| state.as_ref().and_then(|s| s.api_key.clone()));
+    let model = match &a.model {
+        Some(m) => m.clone(),
+        None => connect::first_model(&url, key.as_deref())?,
+    };
+    let endpoint = Endpoint { url, key, model };
+    let home = dirs_home();
+    let mut reports = Vec::new();
+    for app in &apps {
+        if a.check {
+            reports.push(connect::check(*app, &endpoint));
+        } else if a.write {
+            let path = a.path.clone().or_else(|| app.default_path(&home)).with_context(|| format!("{} has no config file to write, run without --write", app.name()))?;
+            connect::write(*app, &endpoint, &path)?;
+            println!("wrote {}", path.display());
+        } else if a.output == launch::Output::Text {
+            println!("# {}\n{}", app.name(), connect::render(*app, &endpoint));
+        }
+    }
+    if a.check {
+        match a.output {
+            launch::Output::Json => println!("{}", serde_json::to_string_pretty(&reports)?),
+            launch::Output::Text => reports.iter().for_each(|r| print!("{}", r.describe())),
+        }
+        if reports.iter().any(|r| !r.passed) {
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     #[command(alias = "server", about = "Serve an OpenAI-compatible HTTP API")]
     Serve(inference_bench_server::cli::ServeArgs),
+    #[command(about = "Set up, serve and print the addresses in one command: --plan, --status, --stop, --output json")]
+    Launch(launch::LaunchArgs),
+    #[command(about = "Point Claude Code, Codex, OpenCode, pi or agentbench at a running server; --check tries a prompt and a tool call")]
+    Connect(ConnectArgs),
+    #[cfg(unix)]
+    #[command(about = "Stream a WAV through a duplex speech model in real time and write the reply WAV with per frame latency")]
+    Duplex(duplex::DuplexArgs),
     #[command(about = "Run a model on the native engine and report its speed")]
     Run {
         #[command(flatten)]
@@ -174,6 +252,10 @@ enum Cmd {
         seed: u64,
         #[arg(long, help = "Send chat requests with media instead of text prompts: images:N or video:FILE")]
         media: Option<String>,
+        #[arg(long, default_value_t = 0, help = "Conversations whose prompts share a leading context; 0 makes every prompt unique")]
+        prefixes: usize,
+        #[arg(long, default_value_t = 0.8, help = "Share of each prompt that is its conversation's shared context, with --prefixes")]
+        prefix_share: f64,
         #[arg(long, help = "Print the report as JSON")]
         json: bool,
     },
@@ -187,8 +269,19 @@ enum Cmd {
         context: Option<usize>,
         #[arg(long, help = "Override [placement] slots")]
         slots: Option<usize>,
-        #[arg(long, help = "latency or throughput")]
+        #[arg(long, help = "latency or throughput; both are printed when omitted")]
         objective: Option<String>,
+        #[arg(long, help = "Measure peer-to-peer links between local GPUs and the network round trip to devices with an address")]
+        probe: bool,
+    },
+    #[command(about = "Build the spec for a model the way the app does (config.json through Spec::from_hf_config_serving), print its per-layer dtypes and optionally save it")]
+    Spec {
+        #[arg(long, help = "HF repo, checkpoint directory or spec path")]
+        model: String,
+        #[arg(long, help = "Write the derived spec TOML here")]
+        out: Option<PathBuf>,
+        #[arg(long, help = "Fail unless the activation quantisation is none, fp8 or fp4")]
+        expect_act_quant: Option<String>,
     },
     #[command(about = "Print the IR and emitted source of the kernels a spec builds, for the live device or a named target")]
     Kernels {
@@ -196,6 +289,60 @@ enum Cmd {
         spec: String,
         #[arg(long, help = "sm_120, sm_80, wgpu or wgpu-nosubgroups; the live CUDA device when omitted")]
         target: Option<String>,
+        #[arg(long, help = "Print bytes read and written and launches per op for each layer kind instead of the kernels")]
+        plan: bool,
+        #[arg(long, help = "With --plan: print the fusion groups the cost model and legality checks pick, and why each other pair stays apart (dry run)")]
+        fusion: bool,
+        #[arg(long, help = "With --plan: count the single stream decode plan the compiler passes produce, the one the runtime launches; with --fusion too, print the groups and refusals of the passes that built it")]
+        compiled: bool,
+        #[arg(long, default_value_t = 1, help = "Tokens in the step the plan report counts")]
+        tokens: usize,
+        #[arg(long, help = "Context per sequence the attention reads; the token count when omitted")]
+        context: Option<usize>,
+        #[arg(long, default_value = "decode", help = "prefill, decode or verify")]
+        phase: String,
+        #[arg(long, help = "With --plan: count a non decoder graph instead; denoiser reads --spec as a diffusers pipeline folder or a transformer config.json, vae as a diffusers pipeline or vae folder, codec as a model config.json with a codec section, head as a model config.json with a [head] family section (--tokens is the session count)")]
+        graph: Option<String>,
+        #[arg(long, default_value = "1024x1024", help = "With --graph denoiser or vae: image size in pixels, WIDTHxHEIGHT")]
+        size: String,
+        #[arg(long, default_value_t = 512, help = "With --graph denoiser: text tokens")]
+        text: usize,
+        #[arg(long, default_value_t = 1, help = "With --graph vae: latent frames of a video vae; with --graph codec: latent frames per call")]
+        frames: usize,
+    },
+    #[command(about = "Compile and cache the kernels of a spec without loading weights")]
+    Warmup {
+        #[arg(long, help = "Spec name or path")]
+        spec: String,
+        #[arg(long, default_value_t = 4096, help = "Context length the server will run with")]
+        max_ctx: usize,
+        #[arg(long, default_value_t = 8, help = "Sequence slots the server will run with")]
+        slots: usize,
+    },
+    #[cfg(unix)]
+    #[command(about = "Share this machine's GPUs with other inference-bench apps, headless; `host pair` prints a pairing code")]
+    Host(hostcmd::HostArgs),
+    #[command(about = "Check this machine and a model before loading: GPU, driver, NVRTC, JIT cache, weights and memory. Exit 0 ok, 1 warnings, 2 problems")]
+    Doctor {
+        #[arg(help = "Spec name or path, HF repo or checkpoint directory")]
+        model: Option<String>,
+        #[arg(long, help = "Print the report as JSON")]
+        json: bool,
+    },
+    #[command(about = "Measure what quantising each layer costs in logits KL on a fixed prompt set and write a small per layer recipe (<model>.quantrecipe.toml)")]
+    Quantcheck {
+        #[arg(help = "Spec name or path, HF repo or checkpoint directory of a bf16 model")]
+        model: String,
+        #[arg(long, value_delimiter = ',', default_value = "nvfp4,fp8", help = "Formats to try: nvfp4 (nvfp4_g16), fp8 (fp8_channel)")]
+        formats: Vec<String>,
+        #[arg(long, value_delimiter = ',', default_value = "0.02", help = "Mean KL budget of the whole model against bf16; several values write one recipe each")]
+        kl: Vec<f64>,
+        #[arg(long, help = "Most GB of weights on the device")]
+        budget_gb: Option<f64>,
+        #[arg(long, help = "Recipe path; <model>.quantrecipe.toml when omitted (a KL suffix is added for several budgets)")]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = 512)]
+        max_ctx: usize,
     },
     #[command(about = "Spec files: where each comes from, and updates from GitHub")]
     Specs {
@@ -237,35 +384,317 @@ fn specs_command(data: &Path, cmd: &SpecsCmd) -> Result<()> {
     Ok(())
 }
 
-fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, slots: Option<usize>, objective: Option<&str>) -> Result<()> {
+fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, slots: Option<usize>, objective: Option<&str>, probe: bool) -> Result<()> {
     use inference_bench_core::specrt_placement::Objective;
     let path = resolve_spec_names(data, spec);
     let spec = inference_bench_core::specrt_spec::Spec::load(Path::new(&path))?;
-    let mut placement = inference_bench_server::ServerConfig::load(config)?.placement;
+    let server = inference_bench_server::ServerConfig::load(config)?;
+    let mut spec = spec;
+    if let Some(r) = &server.runtime {
+        spec.runtime = r.clone();
+    }
+    let mut placement = server.placement.clone();
+    if placement.kv_pool_bytes.is_none() {
+        placement.kv_pool_bytes = server.kv_cache_gb.map(|g| (g * (1u64 << 30) as f64) as u64);
+    }
     if let Some(c) = context {
         placement.context = c;
     }
     if let Some(s) = slots {
         placement.slots = s;
     }
-    match objective {
-        Some("latency") => placement.objective = Objective::Latency,
-        Some("throughput") => placement.objective = Objective::Throughput,
+    let objectives = match objective {
+        Some("latency") => vec![Objective::Latency],
+        Some("throughput") => vec![Objective::Throughput],
         Some(other) => bail!("objective {other:?} is not latency or throughput"),
-        None => {}
+        None => vec![Objective::Latency, Objective::Throughput],
+    };
+    if probe {
+        probe_links(&mut placement);
     }
-    print!("{}", placement.place(&spec)?.render());
+    for objective in objectives {
+        placement.objective = objective;
+        print!("{}", placement.place(&spec)?.render());
+    }
+    if !placement.devices.is_empty() {
+        for mode in [specrt::options::Profile::MaxPerformance, specrt::options::Profile::LowMemory] {
+            let target = specrt::solve::Target { context, memory: None, slots };
+            let request = specrt::solve::PlacementRequest { mode, target, pins: Default::default(), devices: &placement.devices, spec: &spec };
+            match specrt::solve::solve(&request) {
+                Ok(solved) => println!("{mode:?}: {}", solved.log_line()),
+                Err(e) => println!("{mode:?}: {e:#}"),
+            }
+        }
+    }
     Ok(())
 }
 
-fn kernels_command(data: &Path, spec: &str, target: Option<&str>) -> Result<()> {
+fn probe_links(placement: &mut inference_bench_core::specrt_placement::PlacementConfig) {
+    match specrt::link::probe_local() {
+        Ok(probes) => {
+            for p in &probes {
+                println!("probe GPU {}-{}: {} {:.1} GB/s, {:.3} ms", p.a, p.b, if p.p2p { "p2p" } else { "host staged" }, p.bandwidth_gbs, p.latency_ms);
+            }
+            placement.apply_peer_probes(&probes);
+        }
+        Err(e) => println!("no local GPU probe: {e}"),
+    }
+    let Some(remote) = placement.remote.clone() else { return };
+    let Ok(key) = remote.key() else { return };
+    let mut rtts = Vec::new();
+    for d in &placement.devices {
+        let Some(addr) = &d.address else { continue };
+        let timeout = std::time::Duration::from_millis(remote.timeout_ms);
+        let rtt = specrt::wire::StageClient::connect(addr, &key, timeout).and_then(|mut c| {
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                samples.push(c.ping()?.as_secs_f64() * 1e3);
+            }
+            samples.sort_by(f64::total_cmp);
+            Ok(samples[samples.len() / 2])
+        });
+        match rtt {
+            Ok(ms) => {
+                println!("probe {} at {addr}: round trip {ms:.3} ms", d.name);
+                rtts.push((addr.clone(), ms));
+            }
+            Err(e) => println!("probe {} at {addr}: {e:#}", d.name),
+        }
+    }
+    placement.apply_network_rtts(&rtts);
+}
+
+fn kernels_command(data: &Path, spec: &str, target: Option<&str>, plan: Option<(&str, usize, Option<usize>)>, fusion: bool, compiled: bool) -> Result<()> {
     let path = resolve_spec_names(data, spec);
     let spec = specrt::spec::Spec::load(Path::new(&path))?;
     let target = match target {
         Some(name) => kir::Target::named(name).with_context(|| format!("target {name:?} is not sm_120, sm_80, wgpu or wgpu-nosubgroups"))?,
+        None if plan.is_some() => specrt::codegen::default_target(),
         None => specrt::codegen::live_target()?,
     };
+    if let Some((phase, tokens, context)) = plan {
+        let phase = match phase {
+            "prefill" => specrt::plan::Phase::Prefill,
+            "decode" => specrt::plan::Phase::Decode,
+            "verify" => specrt::plan::Phase::Verify,
+            other => bail!("phase {other:?} is not prefill, decode or verify"),
+        };
+        let count = specrt::signature::Count::new(phase, tokens, context.unwrap_or(tokens));
+        if compiled {
+            let (single, fused) = specrt::compile::single_traced(&spec, &target, count.context.max(1))?;
+            if fusion {
+                print!("{}", fused.render());
+                return Ok(());
+            }
+            print!("{}", specrt::signature::compiled_report(&spec, &single, count, &target)?.render());
+            return Ok(());
+        }
+        if fusion {
+            let built = specrt::plan::Plan::build(&spec, phase, target.language == kir::Language::Cuda);
+            let costs = specrt::fusion::Costs::for_target(&target);
+            print!("{}", specrt::fusion::fusion_report(&spec, &built, count, &target, &costs)?.render());
+            return Ok(());
+        }
+        print!("{}", specrt::signature::plan_report(&spec, phase, count, &target)?.render());
+        return Ok(());
+    }
     print!("{}", specrt::codegen::kernels_report(&spec, &target)?);
+    Ok(())
+}
+
+fn denoiser_command(path: &Path, size: &str, text: usize, frames: usize, fusion: bool) -> Result<()> {
+    use specrt::denoiser::{self, DenoiserGraph, DenoiserSpec};
+    let (spec, graph) = if path.is_dir() { (DenoiserSpec::from_pipeline(path)?, DenoiserGraph::for_pipeline(path)?) } else { (DenoiserSpec::from_transformer_config(&std::fs::read_to_string(path)?, 2)?, DenoiserGraph::embedded()) };
+    let (w, h) = size.split_once('x').context("--size is WIDTHxHEIGHT")?;
+    let (w, h): (usize, usize) = (w.parse()?, h.parse()?);
+    let p = if path.is_dir() { Some(specrt::sampler::Pipeline::from_dir(path)?) } else { None };
+    let scale = p.as_ref().and_then(|p| p.values.get("vae_scale").copied()).unwrap_or(8.0) as usize;
+    let step = scale * spec.size("latent_patch")?;
+    ensure!(w % step == 0 && h % step == 0, "--size must be a multiple of {step} pixels");
+    let ts = p.as_ref().and_then(|p| p.values.get("temporal_scale").copied()).unwrap_or(1.0) as usize;
+    let video = graph.positions == "frames";
+    ensure!(video || frames <= 1, "--frames is for a video denoiser");
+    let latent_frames = if video { frames.max(1).saturating_sub(1) / ts.max(1) + 1 } else { 1 };
+    let (ph, pw) = (h / step, w / step);
+    let image = latent_frames * ph * pw;
+    let plan = graph.plan()?;
+    denoiser::validate(graph, &spec, &plan)?;
+    let count = denoiser::count(image, text);
+    print!("{}", denoiser::report(graph, &spec, &plan, count)?.render());
+    if video {
+        let shapes = denoiser::Shapes { image, text, patch_h: ph, patch_w: pw, frames: latent_frames };
+        let one = specrt::denoiser_cuda::arena_bytes(graph, &spec, &shapes, 1)?;
+        let two = specrt::denoiser_cuda::arena_bytes(graph, &spec, &shapes, 2)?;
+        let (blocks, peak) = specrt::denoiser_cuda::block_peak(graph, &spec, &shapes, 1)?;
+        println!("\nvideo {frames} frames -> {latent_frames} latent frames of {ph}x{pw} patches = {image} tokens, text {text}");
+        println!("denoiser activations: {:.2} GB one sequence, {:.2} GB with guidance batched; largest per block buffers {:.2} GB over {blocks} blocks", one as f64 / 1e9, two as f64 / 1e9, peak as f64 / 1e9);
+    }
+    if fusion {
+        let costs = specrt::fusion::Costs::for_target(&kir::Target::sm_120()).with_compute(400.0, 1600.0);
+        for s in specrt::fusion::denoiser_fusion(graph, &spec, &plan, count, &costs, false)? {
+            println!("\n== {} (x{}) launches {} -> {}", s.name, s.repeats, s.launches_before, s.launches_after);
+            for g in &s.groups {
+                println!("  group [{}] launches {}", g.units.join(" + "), g.launches);
+            }
+            for d in s.rejected.iter().filter(|d| d.rule == specrt::fusion::Rule::Prologue) {
+                println!("  kept apart {}", d.describe());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn head_kernels_command(path: &Path, target: Option<&str>, sessions: usize) -> Result<()> {
+    let file = if path.is_dir() { path.join("config.json") } else { path.to_path_buf() };
+    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).with_context(|| file.display().to_string())?)?;
+    let head = specrt::flow_head::FlowHead::from_config(&config, None)?;
+    let target = match target {
+        Some(name) => kir::Target::named(name).with_context(|| format!("target {name:?} is not sm_120, sm_80, wgpu or wgpu-nosubgroups"))?,
+        None => specrt::codegen::default_target(),
+    };
+    print!("{}", head.report(sessions.max(1), &target)?.render());
+    Ok(())
+}
+
+fn codec_kernels_command(path: &Path, target: Option<&str>, frames: usize, sessions: usize) -> Result<()> {
+    let file = if path.is_dir() { path.join("config.json") } else { path.to_path_buf() };
+    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).with_context(|| file.display().to_string())?)?;
+    let plan = specrt::codec::graph::plan(&config)?;
+    let target = match target {
+        Some(name) => kir::Target::named(name).with_context(|| format!("target {name:?} is not sm_120, sm_80, wgpu or wgpu-nosubgroups"))?,
+        None => specrt::codegen::default_target(),
+    };
+    let frames = frames.max(1);
+    for (name, stack, steps) in [("encoder", &plan.encoder, frames * plan.frame_samples), ("decoder", &plan.decoder, frames)] {
+        if stack.empty() {
+            println!("== codec {} has no {name}\n", plan.graph);
+            continue;
+        }
+        let p = specrt::codec::compile::plan(stack, steps, sessions.max(1))?;
+        let kernels = p.kernels(&target)?;
+        println!("== codec {} {name}, {frames} frame(s), {} session(s), {} weights, {} conv kernels", plan.graph, sessions.max(1), stack.params(), kernels.len());
+        print!("{}", specrt::codec::compile::report(stack, &p, sessions.max(1)));
+        let (r, w): (u64, u64) = p.launches.iter().map(|l| l.bytes(sessions.max(1))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        println!("per frame: {} launches, {:.2} MB read, {:.2} MB written\n", p.launches.len(), r as f64 / 1e6 / frames as f64, w as f64 / 1e6 / frames as f64);
+    }
+    Ok(())
+}
+
+fn vae_kernels_command(dir: &Path, target: Option<&str>, size: &str, frames: usize, fusion: bool, compiled: bool) -> Result<()> {
+    use specrt::vae::compile::{Dims, compile, fusion_report, plan_report};
+    let dir = if dir.join("vae").join("config.json").exists() { dir.join("vae") } else { dir.to_path_buf() };
+    let plan = specrt::vae::graph::load_plan(&dir)?;
+    let target = match target {
+        Some(name) => kir::Target::named(name).with_context(|| format!("target {name:?} is not sm_120, sm_80, wgpu or wgpu-nosubgroups"))?,
+        None => specrt::codegen::default_target(),
+    };
+    let (w, h) = size.split_once('x').with_context(|| format!("size {size:?} is not WIDTHxHEIGHT"))?;
+    let (w, h): (usize, usize) = (w.parse()?, h.parse()?);
+    let scale = plan.spatial_scale();
+    ensure!(w % scale == 0 && h % scale == 0, "the vae scales by {scale}, {w}x{h} does not divide");
+    let latent = Dims { t: 1, h: h / scale, w: w / scale };
+    for first in if plan.temporal { vec![true, false] } else { vec![true] } {
+        let c = compile(&plan, latent, &target, compiled, first)?;
+        if plan.temporal {
+            println!("== {} latent frame", if first { "first" } else { "steady" });
+        }
+        if fusion {
+            let fused = compile(&plan, latent, &target, true, first)?;
+            print!("{}", fusion_report(&fused.fusion, fused.lowered.count, &target).render());
+        } else {
+            print!("{}", plan_report(&c.lowered, &c.shapes));
+        }
+        println!("arena peak {} bytes at step {}, allocated {} bytes, {} launches", c.arena.peak, c.arena.at, c.arena.size, c.fusion.launches_after);
+    }
+    if plan.temporal {
+        println!("latent frames {frames} decode to {} frames", plan.output_frames(frames));
+    }
+    Ok(())
+}
+
+fn warmup_command(data: &Path, spec: &str, max_ctx: usize, slots: usize) -> Result<()> {
+    let path = resolve_spec_names(data, spec);
+    let spec = specrt::engine::resolve_spec(&path)?;
+    let w = specrt::runtime::warmup(&spec, max_ctx, slots)?;
+    println!("{} {} ({}) nvrtc {:.2} s, driver load {:.2} s, cache {}", if w.cache_hit { "cached" } else { "compiled" }, w.key, if w.binary { "cubin" } else { "ptx" }, w.compile_secs, w.module_secs, w.cache_dir.display());
+    Ok(())
+}
+
+fn quantcheck_command(data: &Path, model: &str, formats: &[String], kl: &[f64], budget_gb: Option<f64>, out: Option<&Path>, max_ctx: usize) -> Result<()> {
+    use specrt::quantcheck::{Budget, Options, default_path};
+    use specrt::spec::Quant;
+    let spec = specrt::engine::resolve_spec(&resolve_spec_names(data, model))?;
+    let formats = formats
+        .iter()
+        .map(|f| match f.as_str() {
+            "nvfp4" | "nvfp4_g16" => Ok(Quant::Nvfp4G16),
+            "fp8" | "fp8_channel" => Ok(Quant::Fp8Channel),
+            other => bail!("--formats {other:?} is not nvfp4 or fp8"),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(!kl.is_empty() && kl.iter().all(|k| *k >= 0.0), "--kl needs one or more budgets of zero or more");
+    let bytes = budget_gb.map(|g| (g * 1e9) as u64);
+    let opts = Options { formats, budgets: kl.iter().map(|&k| Budget { kl: k, bytes }).collect(), max_ctx, tokens: None };
+    let report = specrt::quantcheck::run(&spec, &opts, &mut |line| println!("{line}"))?;
+    let gb = |b: u64| b as f64 / 1e9;
+    let base = out.map(Path::to_path_buf).unwrap_or_else(|| default_path(&spec));
+    for recipe in &report.recipes {
+        let path = if report.recipes.len() == 1 { base.clone() } else { base.with_extension(format!("kl{}.toml", recipe.kl_budget)) };
+        recipe.save(&path)?;
+        let check = recipe.check.unwrap_or_default();
+        let counts: Vec<String> = recipe.counts().iter().map(|(q, n)| format!("{n} {q:?}")).collect();
+        println!(
+            "recipe {} (KL budget {}): {} layers, weights {:.3} GB against {:.3} GB bf16, saves {:.3} GB; whole model mean KL {:.5}, max KL {:.4}, top-1 {:.1}%",
+            path.display(),
+            recipe.kl_budget,
+            counts.join(", "),
+            gb(recipe.bytes),
+            gb(recipe.bf16_bytes),
+            gb(recipe.bf16_bytes.saturating_sub(recipe.bytes)),
+            check.mean_kl,
+            check.max_kl,
+            100.0 * check.top1
+        );
+    }
+    for (q, m, bytes) in &report.blanket {
+        println!("blanket {q:?} (keep list edges bf16): weights {:.3} GB, mean KL {:.5}, max KL {:.4}, top-1 {:.1}%", gb(*bytes), m.mean_kl, m.max_kl, 100.0 * m.top1);
+    }
+    println!("quantcheck took {:.1} s over {} probes", report.secs, report.probes.len());
+    Ok(())
+}
+
+fn spec_command(model: &str, out: Option<&Path>, expect_act_quant: Option<&str>) -> Result<()> {
+    use specrt::spec::ActQuant;
+    let spec = specrt::engine::resolve_spec(model)?;
+    let name = |a: ActQuant| match a {
+        ActQuant::None => "none",
+        ActQuant::Fp8 => "fp8",
+        ActQuant::Fp4 => "fp4",
+    };
+    println!("spec {} repo {}", spec.name, spec.repo);
+    println!("act_quant {} mlp.act_quant {} head_quant {:?}", name(spec.act_quant), name(spec.mlp.act_quant), spec.lm_head_quant());
+    println!("weights quant {:?}", spec.quant);
+    let mut runs: Vec<(usize, usize, specrt::spec::Quant)> = Vec::new();
+    for layer in 0..spec.layers.count {
+        let q = spec.mlp_quant(layer);
+        match runs.last_mut() {
+            Some((_, end, last)) if *last == q => *end = layer,
+            _ => runs.push((layer, layer, q)),
+        }
+    }
+    for (start, end, q) in runs {
+        println!("layers {start}..={end} attention {:?} mlp {:?}", spec.quant, q);
+    }
+    if let Some(want) = expect_act_quant {
+        let got = [name(spec.act_quant), name(spec.mlp.act_quant)];
+        if got.iter().any(|g| *g != want) {
+            bail!("expected act_quant {want}, derived {} / {}", got[0], got[1]);
+        }
+    }
+    if let Some(path) = out {
+        std::fs::write(path, spec.to_toml()?)?;
+        println!("wrote {}", path.display());
+    }
     Ok(())
 }
 
@@ -348,6 +777,10 @@ fn main() -> Result<()> {
     }
     match &cli.cmd {
         Cmd::Serve(_) => unreachable!(),
+        Cmd::Launch(args) => launch::run(args, &data)?,
+        #[cfg(unix)]
+        Cmd::Duplex(args) => duplex::run(args)?,
+        Cmd::Connect(args) => connect_command(&data, args)?,
         Cmd::Run { engine, prompt } => {
             let mut prompt = prompt.clone();
             prompt.model = resolve_spec_names(&data, &prompt.model);
@@ -423,7 +856,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Results { json } => print_results(&store::load_all(&data), *json)?,
-        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, json } => {
+        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, prefixes, prefix_share, json } => {
             use inference_bench_core::loadtest::{LengthMix, LoadConfig, MediaLoad, run};
             let media = media.as_deref().map(MediaLoad::parse).transpose().map_err(anyhow::Error::msg)?;
             let mut mix = LengthMix::parse(mix).map_err(anyhow::Error::msg)?;
@@ -446,6 +879,8 @@ fn main() -> Result<()> {
                 seed: *seed,
                 sample_every: std::time::Duration::from_secs(1),
                 media,
+                prefixes: *prefixes,
+                prefix_share: *prefix_share,
             };
             let quiet = *json;
             let report = run(&cfg, &mut |i, o| {
@@ -467,9 +902,38 @@ fn main() -> Result<()> {
                 false => println!("{}", report.describe()),
             }
         }
+        #[cfg(unix)]
+        Cmd::Host(args) => hostcmd::run(args, &data)?,
         Cmd::Specs { cmd } => specs_command(&data, cmd)?,
-        Cmd::Kernels { spec, target } => kernels_command(&data, spec, target.as_deref())?,
-        Cmd::Plan { spec, config, context, slots, objective } => plan_command(&data, spec, config, *context, *slots, objective.as_deref())?,
+        Cmd::Doctor { model, json } => {
+            let model = model.as_deref().map(|m| resolve_spec_names(&data, m));
+            let report = inference_bench_core::doctor::report(&inference_bench_core::doctor::Environment::detect(), model.as_deref());
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&report)?),
+                false => print!("{}", inference_bench_core::doctor::describe(&report)),
+            }
+            std::process::exit(report["exit"].as_i64().unwrap_or(2) as i32);
+        }
+        Cmd::Spec { model, out, expect_act_quant } => spec_command(model, out.as_deref(), expect_act_quant.as_deref())?,
+        Cmd::Quantcheck { model, formats, kl, budget_gb, out, max_ctx } => quantcheck_command(&data, model, formats, kl, *budget_gb, out.as_deref(), *max_ctx)?,
+        Cmd::Warmup { spec, max_ctx, slots } => warmup_command(&data, spec, *max_ctx, *slots)?,
+        Cmd::Kernels { spec, target, plan, fusion, compiled, tokens, context, phase, graph, size, text, frames } => {
+            if (*fusion || *compiled) && !*plan {
+                bail!("--fusion and --compiled need --plan");
+            }
+            if let Some(g) = graph {
+                ensure!(*plan, "--graph needs --plan");
+                match g.as_str() {
+                    "denoiser" => return denoiser_command(Path::new(spec), size, *text, *frames, *fusion),
+                    "vae" => return vae_kernels_command(Path::new(spec), target.as_deref(), size, *frames, *fusion, *compiled),
+                    "codec" => return codec_kernels_command(Path::new(spec), target.as_deref(), *frames, *tokens),
+                    "head" => return head_kernels_command(Path::new(spec), target.as_deref(), *tokens),
+                    other => bail!("--graph {other:?} is not denoiser, vae, codec or head"),
+                }
+            }
+            kernels_command(&data, spec, target.as_deref(), plan.then_some((phase.as_str(), *tokens, *context)), *fusion, *compiled)?
+        }
+        Cmd::Plan { spec, config, context, slots, objective, probe } => plan_command(&data, spec, config, *context, *slots, objective.as_deref(), *probe)?,
     }
     Ok(())
 }

@@ -82,7 +82,7 @@ fn emitters_refuse_the_wrong_language() {
 fn a_block_the_target_cannot_run_is_refused() {
     let mut k = norm(&Target::wgpu_baseline());
     k.body = match k.body {
-        kir::Body::RmsNorm { width, eps, .. } => kir::Body::RmsNorm { width, eps, sum: BlockSum::Subgroup },
+        kir::Body::RmsNorm { width, eps, offset, .. } => kir::Body::RmsNorm { width, eps, offset, sum: BlockSum::Subgroup },
         b => b,
     };
     let err = k.validate().unwrap_err();
@@ -90,7 +90,7 @@ fn a_block_the_target_cannot_run_is_refused() {
     assert!(!Target::wgpu_baseline().has(Feature::Subgroups));
     let mut cuda = norm(&Target::sm_120());
     cuda.body = match cuda.body {
-        kir::Body::RmsNorm { width, eps, .. } => kir::Body::RmsNorm { width, eps, sum: BlockSum::SharedTree },
+        kir::Body::RmsNorm { width, eps, offset, .. } => kir::Body::RmsNorm { width, eps, offset, sum: BlockSum::SharedTree },
         b => b,
     };
     assert!(cuda.validate().unwrap_err().contains("cannot run"));
@@ -166,7 +166,7 @@ fn language_matches_target() {
     assert_eq!(Target::wgpu_baseline().language, Language::Wgsl);
 }
 
-const PINNED_SM120_NORM: &str = "69f260464aee0790";
+const PINNED_SM120_NORM: &str = "58cb4e607bffc152";
 
 mod layouts {
     use kir::layout::{Dialect, Layout, leaf, tuple};
@@ -234,4 +234,115 @@ mod layouts {
         let l = Layout::new(tuple(vec![leaf(4), tuple(vec![leaf(2), leaf(3)])]), tuple(vec![leaf(1), tuple(vec![leaf(12), leaf(4)])])).unwrap();
         assert_eq!(l.expr(&["a", "b"], Dialect::Cuda).unwrap(), "a + (b % 2) * 12 + (b / 2) * 4");
     }
+
+    #[test]
+    fn term_offsets_join_and_cast() {
+        let cuda = Dialect::Cuda;
+        let wgsl = Dialect::Wgsl;
+        assert_eq!(kir::layout::offset(cuda, &[kir::layout::Term::one("a")]), "a");
+        assert_eq!(kir::layout::offset(wgsl, &[kir::layout::Term::one("a")]), "au");
+        assert_eq!(kir::layout::offset(cuda, &[kir::layout::Term::by(3, "a"), kir::layout::Term::one("b")]), "3 * a + b");
+        assert_eq!(kir::layout::offset(wgsl, &[kir::layout::Term::by(3, "a"), kir::layout::Term::one("b")]), "3u * au + bu");
+        assert_eq!(kir::layout::offset(cuda, &[kir::layout::Term::times("a", 3)]), "a * 3");
+    }
+
+    #[test]
+    fn named_picks_the_constant_over_the_number() {
+        assert_eq!(kir::layout::named(16, &[(16, "PAGE"), (256, "HEAD_DIM")]), "PAGE");
+        assert_eq!(kir::layout::named(300, &[(16, "PAGE")]), "300");
+    }
+
+    #[test]
+    fn addr_chain_nests_horner_style() {
+        let cuda = Dialect::Cuda;
+        assert_eq!(kir::layout::addr_chain(cuda, "a", &[("2", "b")]), "((size_t)a * 2 + b)");
+        assert_eq!(kir::layout::addr_chain(cuda, "a", &[("2", "b"), ("3", "c")]), "(((size_t)a * 2 + b) * 3 + c)");
+        assert_eq!(kir::layout::addr_chain(Dialect::Wgsl, "a", &[("2", "b")]), "(a * 2u + bu)");
+    }
+
+    #[test]
+    fn addr_regions_split_a_layer_range() {
+        let got = kir::layout::addr_regions(Dialect::Cuda, "KV_F16_LAYERS", "KV_RAW_LAYER_BYTES", "KV_Q_LAYER_BYTES", "layer", 0);
+        assert_eq!(
+            got,
+            "layer < KV_F16_LAYERS ? (size_t)layer * KV_RAW_LAYER_BYTES\n: KV_F16_LAYERS * KV_RAW_LAYER_BYTES + (size_t)(layer - KV_F16_LAYERS) * KV_Q_LAYER_BYTES"
+        );
+    }
+}
+
+#[test]
+fn offset_norm_adds_the_offset_to_the_weight() {
+    let k = Kernel::rmsnorm_offset(&Target::sm_120(), 128, 1e-6, 1.0, 256).unwrap();
+    let src = kir::cuda::emit_kernel(&k).unwrap();
+    assert!(src.contains("(weight[i] + 1e0f)"), "{src}");
+    let plain = kir::cuda::emit_kernel(&norm(&Target::sm_120())).unwrap();
+    assert!(!plain.contains("+ 1e0f"));
+}
+
+#[test]
+fn residual_add_and_norm_fuse_into_one_kernel() {
+    let k = Kernel::add_rmsnorm(&Target::sm_120(), 128, 1e-6, 0.0, 256).unwrap();
+    let src = kir::cuda::emit_module(&[k]).unwrap();
+    assert!(src.contains("add_rmsnorm"));
+    assert!(src.contains("x[base + i] + delta[base + i]"));
+    assert!(src.contains("sum[base + i] = v"));
+}
+
+#[test]
+fn soft_cap_and_scale_are_generic_pointwise_primitives() {
+    let t = Target::sm_120();
+    let cap = Kernel::pointwise(&t, "softcap", 64, kir::Pointwise::SoftCap(30.0), 256).unwrap();
+    assert!(kir::cuda::emit_kernel(&cap).unwrap().contains("3e1f * tanhf(v / 3e1f)"));
+    let scale = Kernel::pointwise(&t, "embed_scale", 64, kir::Pointwise::Scale(8.0), 256).unwrap();
+    assert!(kir::cuda::emit_kernel(&scale).unwrap().contains("v * 8e0f"));
+    assert!(Kernel::pointwise(&t, "bad", 64, kir::Pointwise::SoftCap(0.0), 256).is_err());
+}
+
+#[test]
+fn add_is_a_generic_elementwise_primitive() {
+    let k = Kernel::add(&Target::sm_120(), "residual_add", 128, 256).unwrap();
+    assert!(kir::cuda::emit_kernel(&k).unwrap().contains("out[base + i] = x[base + i] + delta[base + i]"));
+}
+
+#[test]
+fn the_new_light_primitives_are_refused_on_wgpu_with_a_clear_error() {
+    let t = Target::wgpu_baseline();
+    for k in [
+        Kernel::add(&t, "residual_add", 128, 256).unwrap(),
+        Kernel::add_rmsnorm(&t, 128, 1e-6, 0.0, 256).unwrap(),
+        Kernel::pointwise(&t, "softcap", 128, kir::Pointwise::SoftCap(30.0), 256).unwrap(),
+    ] {
+        let err = kir::wgsl::emit_kernel(&k).unwrap_err();
+        assert!(err.contains("no WGSL emitter"), "{err}");
+    }
+}
+
+#[test]
+fn norm_add_adds_the_normed_delta_to_the_residual() {
+    let k = Kernel::norm_add(&Target::sm_120(), 128, 1e-6, 0.0, 256).unwrap();
+    let src = kir::cuda::emit_module(std::slice::from_ref(&k)).unwrap();
+    assert!(src.contains("out[base + i] = resid[base + i] + weight[i] * (delta[base + i] * inv)"), "{src}");
+    assert!(kir::wgsl::emit_kernel(&Kernel::norm_add(&Target::wgpu_baseline(), 128, 1e-6, 0.0, 256).unwrap()).unwrap_err().contains("no WGSL emitter"));
+}
+
+#[test]
+fn fill_writes_a_constant() {
+    let k = Kernel::pointwise(&Target::sm_120(), "clear", 64, kir::Pointwise::Fill(0.0), 256).unwrap();
+    assert!(kir::cuda::emit_kernel(&k).unwrap().contains("out[i] = 0e0f;"));
+}
+
+#[test]
+fn add_scaled_scales_the_delta() {
+    let k = Kernel::add_scaled(&Target::sm_120(), "scaled_add", 128, 0.22, 256).unwrap();
+    let src = kir::cuda::emit_kernel(&k).unwrap();
+    assert!(src.contains("out[base + i] = x[base + i] + 2.2e-1f * delta[base + i]"), "{src}");
+}
+
+#[test]
+fn a_segment_norm_normalises_a_slice_of_each_row_in_place() {
+    let k = Kernel::rmsnorm_segment(&Target::sm_120(), "q_norm_full", 64, 192, 0, 1e-6, 256).unwrap();
+    let src = kir::cuda::emit_module(&[k]).unwrap();
+    assert!(src.contains("size_t base = (size_t)blockIdx.x * 192 + 0;"), "{src}");
+    assert!(src.contains("out[base + i] = weight[i] * (x[base + i] * inv)"), "{src}");
+    assert!(Kernel::rmsnorm_segment(&Target::sm_120(), "bad", 64, 100, 64, 1e-6, 256).is_err());
 }

@@ -28,11 +28,24 @@ pub struct ServeWire {
     pub kv_cache_tokens: Option<usize>,
     pub max_batched_tokens: usize,
     pub itl_target_ms: u64,
+    pub step_cost: f64,
     pub whole_prompt_tokens: usize,
+    pub min_prefill_tokens: usize,
+    pub swap_space_gb: f64,
+    pub admit_lookahead: usize,
+    pub prefill_burst_tokens: usize,
+    pub max_long_in_flight: usize,
+    pub max_overtakes: usize,
+    pub stall_budget_ms: u64,
+    pub min_stall_chunk_tokens: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
     pub placement: Option<specrt::placement::PlacementConfig>,
     pub watchdog_ms: Option<u64>,
+    pub sessions: Option<specrt::sessions::SessionOptions>,
+    pub tp: usize,
+    pub grammar_cache: usize,
+    pub solved: Option<Box<specrt::solve::Solved>>,
 }
 
 impl ServeWire {
@@ -44,11 +57,24 @@ impl ServeWire {
             kv_cache_tokens: o.kv_cache_tokens,
             max_batched_tokens: o.max_batched_tokens,
             itl_target_ms: o.itl_target.as_millis() as u64,
+            step_cost: o.step_cost,
             whole_prompt_tokens: o.whole_prompt_tokens,
+            min_prefill_tokens: o.min_prefill_tokens,
+            swap_space_gb: o.swap_space_gb,
+            admit_lookahead: o.admit_lookahead,
+            prefill_burst_tokens: o.prefill_burst_tokens,
+            max_long_in_flight: o.max_long_in_flight,
+            max_overtakes: o.max_overtakes,
+            stall_budget_ms: o.stall_budget.as_millis() as u64,
+            min_stall_chunk_tokens: o.min_stall_chunk_tokens,
             runtime: o.runtime.clone(),
             speculative: o.speculative,
             placement: o.placement.clone(),
             watchdog_ms: o.watchdog.map(|d| d.as_millis() as u64),
+            sessions: o.sessions.clone(),
+            tp: o.tp,
+            grammar_cache: o.grammar_cache,
+            solved: o.solved.clone(),
         }
     }
 
@@ -60,12 +86,25 @@ impl ServeWire {
             kv_cache_tokens: self.kv_cache_tokens,
             max_batched_tokens: self.max_batched_tokens,
             itl_target: Duration::from_millis(self.itl_target_ms),
+            step_cost: self.step_cost,
             whole_prompt_tokens: self.whole_prompt_tokens,
+            min_prefill_tokens: self.min_prefill_tokens,
+            swap_space_gb: self.swap_space_gb,
+            admit_lookahead: self.admit_lookahead,
+            prefill_burst_tokens: self.prefill_burst_tokens,
+            max_long_in_flight: self.max_long_in_flight,
+            max_overtakes: self.max_overtakes,
+            stall_budget: Duration::from_millis(self.stall_budget_ms),
+            min_stall_chunk_tokens: self.min_stall_chunk_tokens,
             runtime: self.runtime.clone(),
             speculative: self.speculative,
             placement: self.placement.clone(),
             progress: None,
             watchdog: self.watchdog_ms.map(Duration::from_millis),
+            sessions: self.sessions.clone(),
+            tp: self.tp,
+            grammar_cache: self.grammar_cache,
+            solved: self.solved.clone(),
         }
     }
 }
@@ -86,6 +125,7 @@ struct MediaWire {
 enum SchemaWire {
     Object,
     Json(Value),
+    Tools { xml: bool, tools: Vec<Value>, only: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +167,7 @@ impl ChatWire {
             response_format: r.response_format.as_ref().map(|s| match s {
                 Schema::Object => SchemaWire::Object,
                 Schema::Json(v) => SchemaWire::Json(v.clone()),
+                Schema::Tools { xml, tools, only } => SchemaWire::Tools { xml: *xml, tools: tools.clone(), only: only.clone() },
             }),
             continuation: r.continuation.clone(),
         }
@@ -155,6 +196,7 @@ impl ChatWire {
         r.response_format = self.response_format.map(|s| match s {
             SchemaWire::Object => Schema::Object,
             SchemaWire::Json(v) => Schema::Json(v),
+            SchemaWire::Tools { xml, tools, only } => Schema::Tools { xml, tools, only },
         });
         r.continuation = self.continuation;
         r.cancel = Some(cancel);
@@ -188,6 +230,7 @@ fn stage_code(s: Stage) -> u8 {
         Stage::Kernels => 0,
         Stage::Weights => 1,
         Stage::KvCache => 2,
+        Stage::CudaCompiler => 3,
     }
 }
 
@@ -195,6 +238,7 @@ fn stage_of(code: u8) -> Stage {
     match code {
         0 => Stage::Kernels,
         1 => Stage::Weights,
+        3 => Stage::CudaCompiler,
         _ => Stage::KvCache,
     }
 }
@@ -914,7 +958,7 @@ mod tests {
 
     #[test]
     fn serving_options_survive_the_wire() {
-        let opts = ServeOptions { max_num_seqs: 4, kv_cache_bytes: Some(7), watchdog: Some(Duration::from_secs(9)), ..ServeOptions::default() };
+        let opts = ServeOptions { max_num_seqs: 4, kv_cache_bytes: Some(7), watchdog: Some(Duration::from_secs(9)), step_cost: 1.5, swap_space_gb: 2.0, admit_lookahead: 8, max_overtakes: 3, stall_budget: Duration::from_millis(40), tp: 2, grammar_cache: 9, sessions: Some(Default::default()), ..ServeOptions::default() };
         let json = serde_json::to_string(&TargetWire::Serving(ServeWire::from_options(&opts))).unwrap();
         let TargetWire::Serving(w) = serde_json::from_str(&json).unwrap() else { panic!() };
         assert_eq!(w.options(), opts);

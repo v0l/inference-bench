@@ -2,6 +2,7 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -32,6 +33,51 @@ fn a_served_name_from_server_toml_resolves_to_its_model_and_is_not_listed() {
     assert!(!body.contains("qwen3.8-27b"), "{body}");
     rig.stop();
     assert!(inference_bench_server::ServerConfig::parse("[[models]]\nid='m'\nserved_names=['n']\n[[models]]\nid='n'").is_err());
+}
+
+fn chat_tab_loop_body() -> Value {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/chat-tab-thinking-off-loop.json")).unwrap();
+    let mut body = json!({"model": "m", "max_tokens": 2, "stream": false});
+    for key in ["chat_template_kwargs", "tools", "messages"] {
+        body[key] = fixture[key].clone();
+    }
+    body
+}
+
+fn model_defaults() -> inference_bench_core::specrt_engine::SamplingDefaults {
+    inference_bench_core::specrt_engine::SamplingDefaults { temperature: Some(1.0), top_k: Some(20), top_p: Some(0.95), ..Default::default() }
+}
+
+#[test]
+fn the_chat_tab_loop_request_samples_at_the_model_temperature_with_a_fresh_seed() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    for _ in 0..4 {
+        let (status, body, _) = rig.post("/v1/chat/completions", None, chat_tab_loop_body());
+        assert_eq!(status, 200, "{body}");
+    }
+    let requests = rig.stats.requests.lock().unwrap();
+    let resolved: Vec<_> = requests.iter().map(|r| r.sampling.resolve(model_defaults())).collect();
+    assert!(resolved.iter().all(|s| s.temperature == 1.0), "{resolved:?}");
+    let seeds: std::collections::HashSet<u32> = resolved.iter().map(|s| s.seed).collect();
+    assert!(seeds.len() > 1, "the same body sampled with seed {seeds:?} every time");
+    drop(requests);
+    rig.stop();
+}
+
+#[test]
+fn an_explicit_temperature_or_the_server_config_overrides_the_model() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    let mut greedy = chat_tab_loop_body();
+    greedy["temperature"] = json!(0);
+    rig.post("/v1/chat/completions", None, greedy);
+    let first = rig.stats.requests.lock().unwrap().last().unwrap().sampling.resolve(model_defaults());
+    assert_eq!(first.temperature, 0.0);
+    rig.stop();
+    let rig = start(config("temperature = 0.6\n[[models]]\nid='m'"), Shape::default());
+    rig.post("/v1/chat/completions", None, chat_tab_loop_body());
+    let set = rig.stats.requests.lock().unwrap().last().unwrap().sampling.resolve(model_defaults());
+    assert_eq!(set.temperature, 0.6);
+    rig.stop();
 }
 
 #[test]
@@ -398,7 +444,8 @@ fn streaming_sends_several_chunks_spread_over_time_before_done() {
     let total = started.elapsed();
     let chunks = seen.matches("\"content\":\"w").count();
     assert!(chunks >= 6, "{chunks} content chunks in {seen}");
-    assert!(first_content.unwrap() < total / 2, "first {:?} total {total:?}", first_content);
+    let spread = total - first_content.unwrap();
+    assert!(spread >= Duration::from_millis(300), "first {:?} total {total:?}", first_content);
     rig.stop();
 }
 
@@ -501,6 +548,17 @@ fn image_chat(url: &str) -> Value {
 }
 
 const PIXEL: &str = "data:image/png;base64,iVBORw0KGgo=";
+
+#[test]
+fn the_image_refusal_names_the_reason_the_engine_gives_not_the_config() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    *rig.stats.refusal.lock().unwrap() = Some("the engine did not load a vision encoder (no GPU had room for it)".into());
+    let (status, body, _) = rig.post("/v1/chat/completions", None, image_chat(PIXEL));
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("no GPU had room for it"), "{body}");
+    assert!(!body.contains("vision_config"), "{body}");
+    rig.stop();
+}
 
 #[test]
 fn image_input_to_a_model_without_vision_is_a_400() {
@@ -799,5 +857,261 @@ fn logprobs_on_a_single_sequence_engine_are_a_400() {
     body["logprobs"] = json!(true);
     let (status, text, _) = rig.post("/v1/chat/completions", None, body);
     assert_eq!(status, 400, "{text}");
+    rig.stop();
+}
+
+#[test]
+fn a_busy_gpu_refuses_a_load_with_503_and_retry_after_until_memory_is_free() {
+    let free = Arc::new(std::sync::atomic::AtomicU64::new(500));
+    let rig = start_probed(config("min_free_vram_mib = 4000\nretry_after_secs = 7\n[[models]]\nid='m'"), Shape::default(), free.clone());
+    let (status, body, headers) = rig.post("/v1/chat/completions", None, chat("m", false));
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(header(&headers, "retry-after"), Some("7"));
+    assert!(body.contains("500 MiB free"), "{body}");
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.post("/load", None, json!({})).0, 503);
+    free.store(8000, Ordering::SeqCst);
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 1);
+    free.store(10, Ordering::SeqCst);
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200, "a loaded model keeps serving");
+    rig.stop();
+}
+
+#[test]
+fn unload_and_load_endpoints_give_the_gpu_back_and_report_unloaded() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    assert_eq!(rig.post("/load", None, json!({})).0, 200);
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 1);
+    let health: Value = serde_json::from_str(&rig.get("/health", None).1).unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(rig.post("/unload", None, json!({})).0, 200);
+    let health: Value = serde_json::from_str(&rig.get("/health", None).1).unwrap();
+    assert_eq!(health["status"], "unloaded");
+    assert_eq!(health["unloaded_models"][0], "m");
+    let models: Value = serde_json::from_str(&rig.get("/v1/models", None).1).unwrap();
+    assert_eq!(models["data"][0]["status"], "unloaded");
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 2);
+    rig.stop();
+}
+
+#[test]
+fn unload_is_409_while_busy_and_waits_when_asked() {
+    let shape = Shape { tokens: 30, token_delay_ms: 20, ..Shape::default() };
+    let rig = start(config("[[models]]\nid='m'"), shape);
+    let body = json!({"model": "m", "messages": [{"role": "user", "content": "go"}], "max_tokens": 30, "stream": true});
+    let mut s = rig.raw_post("/v1/chat/completions", &body.to_string());
+    assert!(read_until(&mut s, "w1 ").contains("w1 "));
+    assert_eq!(rig.post("/unload", None, json!({})).0, 409);
+    let (status, body, _) = rig.post("/unload?wait=1", None, json!({}));
+    assert_eq!(status, 200, "{body}");
+    assert!(read_until(&mut s, "[DONE]").contains("[DONE]"));
+    let health: Value = serde_json::from_str(&rig.get("/health", None).1).unwrap();
+    assert_eq!(health["status"], "unloaded");
+    rig.stop();
+}
+
+#[test]
+fn lazy_load_skips_the_preload_until_the_first_request() {
+    let rig = start(config("lazy_load = true\n[[models]]\nid='m'\npreload = true"), Shape::default());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 1);
+    rig.stop();
+}
+
+#[test]
+fn eager_preload_loads_at_start() {
+    let rig = start(config("[[models]]\nid='m'\npreload = true"), Shape::default());
+    wait_for("preload", || rig.stats.loads.load(Ordering::SeqCst) == 1);
+    rig.stop();
+}
+
+#[test]
+fn before_load_runs_first_and_a_failure_refuses_the_load() {
+    let marker = std::env::temp_dir().join(format!("ib-before-load-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let rig = start(config(&format!("before_load = \"touch {}\"\n[[models]]\nid='m'", marker.display())), Shape::default());
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    assert!(marker.exists());
+    rig.stop();
+    let rig = start(config("before_load = \"exit 3\"\n[[models]]\nid='m'"), Shape::default());
+    let (status, body, _) = rig.post("/v1/chat/completions", None, chat("m", false));
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(rig.stats.loads.load(Ordering::SeqCst), 0);
+    rig.stop();
+}
+
+#[test]
+fn metrics_carry_vllm_names_beside_our_own() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    let text = rig.metrics();
+    for name in [
+        "vllm:num_requests_running{engine=\"0\",model_name=\"m\"}",
+        "vllm:num_requests_waiting",
+        "vllm:prompt_tokens_total{engine=\"0\",model_name=\"m\"}",
+        "vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"}",
+        "vllm:request_success_total{engine=\"0\",finished_reason=\"length\",model_name=\"m\"} 1",
+        "vllm:time_to_first_token_seconds_bucket",
+        "vllm:time_to_first_token_seconds_count",
+        "inference_ttft_seconds_count",
+    ] {
+        assert!(text.contains(name), "{name} missing from\n{text}");
+    }
+    rig.stop();
+}
+
+fn session_rig(tag: &str) -> (Rig, Arc<inference_bench_core::specrt_sessions::Shared>, String, String) {
+    use inference_bench_core::specrt_sessions::*;
+    let dir = std::env::temp_dir().join(format!("api-sessions-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let compat = Compat { model_hash: [1; 32], spec_hash: [2; 32], kv_dtype: 0, layers: 1, block_size: 16 };
+    let shared = Arc::new(Shared::new(SessionStore::open(&dir, compat).unwrap(), SessionOptions { enabled: true, ..Default::default() }));
+    let session = Session { scope: [0; 32], tokens: (0..5000).collect(), sections: vec![vec![0; 32], vec![1; 100], vec![2; 100], vec![]] };
+    let on_disk = shared.store.write(&session, now_seconds()).unwrap().id;
+    shared.resident.lock().unwrap().push(Resident { id: "resident-1".into(), tokens: 6000, last_used: now_seconds() });
+    let rig = start(config("max_num_seqs = 2\n[[models]]\nid='m'"), Shape::default());
+    *rig.stats.sessions.lock().unwrap() = Some(shared.clone());
+    assert_eq!(rig.post("/admin/models/m/load", None, json!({})).0, 200);
+    (rig, shared, on_disk, dir.display().to_string())
+}
+
+#[test]
+fn admin_sessions_list_restore_strip_and_delete() {
+    let (rig, shared, id, _) = session_rig("ops");
+    let (code, body, _) = rig.get("/admin/sessions", None);
+    assert_eq!(code, 200);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    let rows = list["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let disk = rows.iter().find(|r| r["id"] == id.as_str()).unwrap();
+    assert_eq!((disk["state"].as_str(), disk["tokens"].as_u64(), disk["model"].as_str()), (Some("disk"), Some(5000), Some("m")));
+    assert!(disk["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(disk["expires"].as_u64().unwrap() - disk["last_used"].as_u64().unwrap(), 8 * 3600);
+    assert_eq!(rows.iter().find(|r| r["id"] == "resident-1").unwrap()["state"], "resident");
+
+    let (code, body, _) = rig.post(&format!("/admin/sessions/{id}/restore"), None, json!({}));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["verified"], true);
+
+    assert_eq!(rig.post("/admin/sessions/resident-1/save", None, json!({})).0, 200);
+    assert_eq!(shared.force.lock().unwrap().as_slice(), ["resident-1".to_string()]);
+    assert_eq!(rig.post(&format!("/admin/sessions/{id}/save"), None, json!({})).0, 409);
+
+    let (code, _, _) = rig.post(&format!("/admin/sessions/{id}/strip"), None, json!({}));
+    assert_eq!(code, 200);
+    let rows: Value = serde_json::from_str(&rig.get("/admin/sessions", None).1).unwrap();
+    let stripped = rows["data"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap().clone();
+    assert_eq!((stripped["state"].as_str(), stripped["tokens"].as_u64()), (Some("stripped"), Some(5000)));
+    assert_eq!(rig.post(&format!("/admin/sessions/{id}/restore"), None, json!({})).0, 409);
+
+    let req = agent().delete(format!("{}/admin/sessions/{id}", rig.url));
+    assert_eq!(req.call().unwrap().status().as_u16(), 200);
+    assert!(shared.store.list().is_empty());
+    assert_eq!(rig.post("/admin/sessions/zzz/restore", None, json!({})).0, 404);
+    rig.stop();
+}
+
+#[test]
+fn a_corrupt_snapshot_is_dropped_when_a_restore_is_requested() {
+    let (rig, shared, id, dir) = session_rig("corrupt");
+    let path = std::fs::read_dir(shared.store.dir()).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "kvs")).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() - 40;
+    bytes[at] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(rig.post(&format!("/admin/sessions/{id}/restore"), None, json!({})).0, 409);
+    assert!(!path.exists(), "{dir}");
+    rig.stop();
+}
+
+#[test]
+fn session_routes_need_the_api_key_like_other_admin_routes() {
+    let rig = start(config("api_keys = ['k']\n[[models]]\nid='m'"), Shape::default());
+    assert_eq!(rig.get("/admin/sessions", None).0, 401);
+    assert_eq!(rig.get("/admin/sessions", Some("k")).0, 200);
+    rig.stop();
+}
+
+#[test]
+fn the_sessions_table_reaches_the_serving_options_and_defaults_to_off() {
+    let c = inference_bench_server::ServerConfig::parse("max_num_seqs = 4\n[sessions]\nenabled = true\nidle_seconds = 60\nttl_hours = 2\nmin_tokens = 128\n[[models]]\nid='m'").unwrap();
+    let o = c.serve_options(&c.models[0]).unwrap().sessions.unwrap();
+    assert_eq!((o.enabled, o.idle_seconds, o.ttl_hours, o.min_tokens), (true, 60, 2, 128));
+    let d = inference_bench_server::ServerConfig::parse("max_num_seqs = 4\n[[models]]\nid='m'").unwrap();
+    let o = d.serve_options(&d.models[0]).unwrap().sessions.unwrap();
+    assert_eq!((o.enabled, o.idle_seconds, o.ttl_hours, o.min_tokens), (false, 300, 8, 4096));
+    assert!(inference_bench_server::ServerConfig::parse("[sessions]\nidle_seconds = 0").is_err());
+}
+
+#[test]
+fn purge_sessions_deletes_every_snapshot_under_the_configured_dir() {
+    use inference_bench_core::specrt_sessions::*;
+    let dir = std::env::temp_dir().join(format!("api-purge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let compat = Compat { model_hash: [1; 32], spec_hash: [2; 32], kv_dtype: 0, layers: 1, block_size: 16 };
+    let store = SessionStore::open(&dir, compat).unwrap();
+    for n in [100u32, 101] {
+        store.write(&Session { scope: [0; 32], tokens: (0..n).collect(), sections: vec![vec![]; 4] }, 0).unwrap();
+    }
+    let cfg = dir.join("server.toml");
+    std::fs::write(&cfg, format!("[sessions]\ndir = '{}'\n", dir.display())).unwrap();
+    let args = inference_bench_server::cli::ServeArgs { config: Some(cfg), purge_sessions: true, ..Default::default() };
+    assert_eq!(args.purge().unwrap(), 2);
+    assert!(SessionStore::open(&dir, store.compat().clone()).unwrap().list().is_empty());
+}
+
+#[test]
+fn capabilities_lists_routes_fields_and_models() {
+    let rig = start(config("[[models]]\nid='a'\nmax_ctx=4096\n[[models]]\nid='b'"), Shape::default());
+    let (status, body, _) = rig.get("/v1/capabilities", None);
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let routes = v["routes"].as_array().unwrap();
+    let chat = routes.iter().find(|r| r["path"] == "/v1/chat/completions").unwrap();
+    let fields: Vec<&str> = chat["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    for want in ["model", "messages", "tools", "response_format", "logprobs"] {
+        assert!(fields.contains(&want), "{want} missing from {fields:?}");
+    }
+    assert!(!fields.contains(&"prompt"));
+    assert!(routes.iter().any(|r| r["path"] == "/v1/capabilities"));
+    let ids: Vec<&str> = v["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(v["models"][0]["max_ctx"], 4096);
+    rig.stop();
+}
+
+#[test]
+fn every_manifest_field_is_accepted_by_the_handler_and_an_unlisted_one_is_refused() {
+    let rig = start(config("[[models]]\nid='m'"), Shape::default());
+    let (_, body, _) = rig.get("/v1/capabilities", None);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let chat_route = v["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/v1/chat/completions").unwrap();
+    let skipped = ["messages", "model", "stream", "tools", "tool_choice", "n", "logprobs", "top_logprobs", "response_format", "reasoning", "stream_options", "stop"];
+    for f in chat_route["fields"].as_array().unwrap() {
+        let name = f["name"].as_str().unwrap();
+        let value = match f["status"].as_str().unwrap() {
+            "zero_only" => json!(0),
+            _ if skipped.contains(&name) => continue,
+            _ => match f["type"].as_str().unwrap() {
+                "integer" => json!(1),
+                "number" => json!(0.5),
+                "boolean" => json!(false),
+                "object" => json!({}),
+                _ => json!("x"),
+            },
+        };
+        let mut body = chat("m", false);
+        body[name] = value;
+        let (status, text, _) = rig.post("/v1/chat/completions", None, body);
+        assert_eq!(status, 200, "{name}: {text}");
+    }
+    let mut body = chat("m", false);
+    body["not_a_field"] = json!(1);
+    let (status, _, _) = rig.post("/v1/chat/completions", None, body);
+    assert_eq!(status, 400);
     rig.stop();
 }

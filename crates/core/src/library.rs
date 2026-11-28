@@ -141,6 +141,7 @@ pub struct LocalModel {
     pub files: Vec<PathBuf>,
     pub support: Vec<Support>,
     pub origin: Option<SpecOrigin>,
+    pub spec_source: Option<String>,
     pub vision: bool,
     pub lineage: Option<Lineage>,
 }
@@ -158,6 +159,8 @@ impl LocalModel {
         match (backend, self.format) {
             ("specrt", Format::Spec) => self.path.display().to_string(),
             ("specrt" | "llama.cpp", Format::Gguf) => self.path.display().to_string(),
+            ("specrt", _) if self.repo.is_empty() && specrt::media::is_pipeline(&self.path) => self.path.display().to_string(),
+            ("specrt", Format::Safetensors) if self.repo.is_empty() && (is_duplex(self) || is_transcription(self) || is_speaker(self)) => self.path.display().to_string(),
             ("specrt" | "vllm", _) if !self.repo.is_empty() => self.repo.clone(),
             _ => self.name.clone(),
         }
@@ -234,14 +237,36 @@ fn is_text_generation(arch: &str) -> bool {
 }
 
 pub fn specrt_support(config: &Value) -> Support {
-    match specrt::spec::Spec::from_hf_config(&config.to_string()) {
+    let text = config.to_string();
+    match specrt::spec::Spec::from_hf_config(&text) {
         Ok(spec) => Support {
             backend: "specrt",
             supported: true,
             reason: format!("{} on CUDA", describe_spec(&spec)),
         },
-        Err(e) => Support::no("specrt", e.root_cause().to_string()),
+        Err(e) => match specrt::spec::Spec::from_hf_config_duplex(&text) {
+            Ok(spec) => Support::yes("specrt", &format!("full duplex speech, {} family, served on /v1/duplex on CUDA", spec.name)),
+            Err(_) => match specrt::spec::Spec::from_hf_config_speech(&text) {
+                Ok(spec) if spec.speech_decode.is_some() => Support::yes("specrt", &format!("speech to text, {} family, served on /v1/audio/transcriptions on CUDA or the CPU", spec.name)),
+                _ => match specrt::spec::Spec::from_hf_config_tts(&text) {
+                    Ok(spec) => Support::yes("specrt", &format!("text to speech, {} family, served on /v1/audio/speech on CUDA or the CPU", spec.name)),
+                    Err(_) => Support::no("specrt", e.root_cause().to_string()),
+                },
+            },
+        },
     }
+}
+
+pub fn is_transcription(model: &LocalModel) -> bool {
+    model.format == Format::Safetensors && std::fs::read_to_string(model.path.join("config.json")).is_ok_and(|t| specrt::speech::service::is_speech_config(&t))
+}
+
+pub fn is_speaker(model: &LocalModel) -> bool {
+    model.format == Format::Safetensors && std::fs::read_to_string(model.path.join("config.json")).is_ok_and(|t| specrt::speech::tts::is_tts_config(&t))
+}
+
+pub fn is_duplex(model: &LocalModel) -> bool {
+    model.format == Format::Safetensors && std::fs::read_to_string(model.path.join("config.json")).is_ok_and(|t| specrt::duplex::service::is_duplex_config(&t))
 }
 
 pub fn specrt_wgpu_support(config: &Value) -> Support {
@@ -335,7 +360,7 @@ fn dir_size(files: &[PathBuf]) -> u64 {
     files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
 
-fn gguf_quant(file_type: Option<u32>, file_name: &str) -> String {
+pub fn gguf_quant(file_type: Option<u32>, file_name: &str) -> String {
     let named = match file_type {
         Some(0) => "F32",
         Some(1) => "F16",
@@ -418,8 +443,8 @@ fn read_value(r: &mut impl Read, kind: u32) -> Option<Scalar> {
     Some(match kind {
         0 | 1 | 7 => Scalar::Num(fixed(r, 1)?),
         2 | 3 => Scalar::Num(fixed(r, 2)?),
-        4 | 5 | 6 => Scalar::Num(fixed(r, 4)?),
-        10 | 11 | 12 => Scalar::Num(fixed(r, 8)?),
+        4..=6 => Scalar::Num(fixed(r, 4)?),
+        10..=12 => Scalar::Num(fixed(r, 8)?),
         8 => Scalar::Text(read_string(r)?),
         9 => {
             let inner = read_u32(r)?;
@@ -481,7 +506,7 @@ pub fn read_gguf_header(path: &Path) -> Option<GgufHeader> {
     Some(header)
 }
 
-fn shard_key(file: &str) -> (String, bool) {
+pub fn shard_key(file: &str) -> (String, bool) {
     let stem = file.trim_end_matches(".gguf");
     if let Some(i) = stem.rfind("-of-")
         && let Some(j) = stem[..i].rfind('-')
@@ -527,6 +552,7 @@ fn gguf_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>)
             architecture: h.architecture,
             files: shards,
             origin: None,
+            spec_source: None,
             vision: false,
             lineage: lineage.clone(),
         });
@@ -553,7 +579,46 @@ fn collect(dir: &Path, depth: usize, keep: &mut dyn FnMut(&Path) -> bool, out: &
     }
 }
 
+fn pipeline_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("model_index.json")).ok()?).ok()?;
+    let class = index["_class_name"].as_str()?.to_string();
+    let mut files = Vec::new();
+    collect(dir, 1, &mut |p| p.extension().is_some_and(|e| e == "safetensors"), &mut files);
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let support = match specrt::media::info(dir) {
+        Ok(i) => Support::yes("specrt", &format!("{} pipeline, {} family on CUDA", i.kind.label(), i.family)),
+        Err(e) => Support::no("specrt", e.root_cause().to_string()),
+    };
+    let name = match repo.is_empty() {
+        true => dir.file_name()?.to_string_lossy().into_owned(),
+        false => repo.to_string(),
+    };
+    Some(LocalModel {
+        name,
+        repo: repo.to_string(),
+        path: dir.to_path_buf(),
+        root: root.to_path_buf(),
+        format: Format::Safetensors,
+        size_bytes: dir_size(&files),
+        support: vec![support, Support::no("llama.cpp", "diffusers pipelines are specrt only"), Support::no("vllm", "diffusers pipelines are specrt only")],
+        architecture: class,
+        quant: "BF16".into(),
+        context_length: None,
+        files,
+        origin: None,
+        spec_source: None,
+        vision: false,
+        lineage: None,
+    })
+}
+
 fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
+    if dir.join("model_index.json").is_file() {
+        return pipeline_model(dir, repo, root);
+    }
     let text = std::fs::read_to_string(dir.join("config.json")).ok()?;
     let config: Value = serde_json::from_str(&text).ok()?;
     let mut files = Vec::new();
@@ -602,6 +667,7 @@ fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> 
         context_length: cfg["max_position_embeddings"].as_u64(),
         files,
         origin: None,
+        spec_source: None,
         vision: config_has_vision(&config),
         lineage,
     })
@@ -641,11 +707,27 @@ pub fn scan_hub(hub: &Path) -> Vec<LocalModel> {
     found
 }
 
+pub fn local_model_at(path: &Path) -> Option<LocalModel> {
+    let parent = path.parent().unwrap_or(path);
+    if path.extension().is_some_and(|e| e == "toml") {
+        return scan_specs(parent, &hub_dir()).into_iter().find(|m| m.path == path);
+    }
+    if path.is_dir() {
+        if let Some(m) = safetensors_model(path, "", parent) {
+            return Some(m);
+        }
+        return scan_folder(path).into_iter().next();
+    }
+    scan_folder(parent).into_iter().find(|m| m.path == path)
+}
+
 pub fn scan_folder(folder: &Path) -> Vec<LocalModel> {
     let mut found = Vec::new();
     gguf_models(folder, "", folder, &mut found);
     let mut configs = Vec::new();
-    collect(folder, 3, &mut |p| p.file_name().is_some_and(|n| n == "config.json"), &mut configs);
+    collect(folder, 3, &mut |p| p.file_name().is_some_and(|n| n == "config.json" || n == "model_index.json"), &mut configs);
+    let pipelines: Vec<PathBuf> = configs.iter().filter(|c| c.file_name().is_some_and(|n| n == "model_index.json")).filter_map(|c| c.parent().map(Path::to_path_buf)).collect();
+    configs.retain(|c| c.file_name().is_some_and(|n| n == "model_index.json") || !pipelines.iter().any(|p| c.starts_with(p)));
     for c in configs {
         if let Some(m) = c.parent().and_then(|d| safetensors_model(d, "", folder)) {
             found.push(m);
@@ -691,12 +773,17 @@ fn spec_model(listed: &specs::Listed, hub: &Path) -> LocalModel {
         vision: files.first().and_then(|f| f.parent()).and_then(|d| std::fs::read_to_string(d.join("config.json")).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|c| config_has_vision(&c)),
         files,
         origin: Some(listed.origin.clone()),
+        spec_source: None,
         lineage: None,
     }
 }
 
 pub fn spec_models(layers: &[SpecDir], hub: &Path) -> Vec<LocalModel> {
-    specs::list(layers).iter().map(|l| spec_model(l, hub)).collect()
+    specs::list(layers)
+        .iter()
+        .filter(|l| !specrt::family::is_family(&l.table) && !specrt::family::is_kernel(&l.table))
+        .map(|l| spec_model(l, hub))
+        .collect()
 }
 
 pub fn scan_specs(dir: &Path, hub: &Path) -> Vec<LocalModel> {
@@ -716,11 +803,44 @@ impl Sources {
     }
 }
 
+fn describe_source(model: &LocalModel, layers: &[SpecDir], overrides: &[(String, String)]) -> Option<String> {
+    let (model_type, gguf_arch) = match model.format {
+        Format::Safetensors => {
+            let config: Value = serde_json::from_str(&std::fs::read_to_string(model.path.join("config.json")).ok()?).ok()?;
+            (Some(config["model_type"].as_str()?.to_string()), None)
+        }
+        Format::Gguf => (None, Some(model.architecture.clone())),
+        Format::Spec => return None,
+    };
+    let key = model_type.clone().or(gguf_arch.clone()).unwrap_or_default();
+    let mut text = match specs::family_source(layers, model_type.as_deref(), gguf_arch.as_deref()) {
+        Some(f) => format!("{} family, {}", f.family, f.origin.label()),
+        None => format!("no family spec for model_type {key}: check for spec updates"),
+    };
+    let names: Vec<&str> = overrides.iter().filter(|(repo, _)| !repo.is_empty() && *repo == model.repo).map(|(_, n)| n.as_str()).collect();
+    if !names.is_empty() {
+        text.push_str(&format!(" + override {}", names.join(", ")));
+    }
+    Some(text)
+}
+
 pub fn scan(sources: &Sources) -> Vec<LocalModel> {
     let mut all = scan_hub(&sources.hub);
+    let overrides: Vec<(String, String)> = specs::list(&sources.specs)
+        .iter()
+        .filter(|l| !specrt::family::is_family(&l.table) && !specrt::family::is_kernel(&l.table))
+        .map(|l| (l.table.get("repo").and_then(|r| r.as_str()).unwrap_or("").to_string(), l.name.clone()))
+        .collect();
+    for m in &mut all {
+        m.spec_source = describe_source(m, &sources.specs, &overrides);
+    }
     all.extend(spec_models(&sources.specs, &sources.hub));
     for folder in &sources.folders {
-        all.extend(scan_folder(folder));
+        let mut found = scan_folder(folder);
+        for m in &mut found {
+            m.spec_source = describe_source(m, &sources.specs, &overrides);
+        }
+        all.extend(found);
     }
     let mut seen = std::collections::HashSet::new();
     all.retain(|m| seen.insert(m.path.clone()));
@@ -810,6 +930,19 @@ mod tests {
         std::fs::write(snap.join("config.json"), config).unwrap();
         std::fs::write(snap.join("model.safetensors"), vec![0u8; 2048]).unwrap();
         snap
+    }
+
+    #[test]
+    fn a_diffusers_pipeline_folder_is_one_image_model_named_by_its_family() {
+        let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-flux2-klein");
+        let found = scan_folder(&tiny);
+        assert_eq!(found.len(), 1, "{:?}", found.iter().map(|m| &m.path).collect::<Vec<_>>());
+        let m = &found[0];
+        assert_eq!(m.architecture, "Flux2KleinPipeline");
+        let s = m.support_for("specrt").unwrap();
+        assert!(s.supported && s.reason.contains("image pipeline") && s.reason.contains("flux2_klein"), "{s:?}");
+        assert!(m.files.len() >= 3);
+        assert_eq!(m.model_id("specrt"), tiny.display().to_string(), "a pipeline folder outside the hub loads by its path");
     }
 
     #[test]
@@ -916,14 +1049,40 @@ mod tests {
 
     #[test]
     fn every_config_the_engine_tests_load_is_supported_by_the_library() {
-        let engine_refuses = ["qwen3.6-35b-a3b-fp8.config.json", "gemma4-31b.config.json"];
+        let engine_refuses: [&str; 0] = [];
         let fixtures = engine_config_fixtures();
         assert!(fixtures.len() >= 12, "{} fixtures", fixtures.len());
         for (name, config) in &fixtures {
-            let engine = specrt::spec::Spec::from_hf_config(&config.to_string());
+            let engine = specrt::spec::Spec::from_hf_config(&config.to_string()).or_else(|_| specrt::spec::Spec::from_hf_config_duplex(&config.to_string())).or_else(|e| match specrt::speech::service::is_speech_config(&config.to_string()) {
+                true => specrt::spec::Spec::from_hf_config_speech(&config.to_string()),
+                false => Err(e),
+            }).or_else(|e| match specrt::speech::tts::is_tts_config(&config.to_string()) {
+                true => specrt::spec::Spec::from_hf_config_tts(&config.to_string()),
+                false => Err(e),
+            });
             let s = specrt_support(config);
             assert_eq!(s.supported, engine.is_ok(), "{name}: library says {:?}, engine says {:?}", s, engine.err());
             assert_eq!(s.supported, !engine_refuses.contains(&name.as_str()), "{name}: {}", s.reason);
+        }
+    }
+
+    #[test]
+    fn each_dense_family_config_is_supported_through_its_family_spec() {
+        let registry = specrt::family::Registry::embedded();
+        for (file, model_type) in [
+            ("phi3-mini.config.json", "phi3"),
+            ("phi4-mini.config.json", "phi3"),
+            ("olmo2-1b.config.json", "olmo2"),
+            ("granite-3.3-2b.config.json", "granite"),
+            ("smollm3-3b.config.json", "smollm3"),
+            ("tinymistral-248m.config.json", "mistral"),
+        ] {
+            let config: Value = serde_json::from_str(&fixture(file)).unwrap();
+            let family = registry.for_model_type(model_type).unwrap_or_else(|| panic!("no family spec for {model_type}"));
+            assert!(family.matches.model_types.iter().any(|m| m == model_type), "{file}");
+            let s = specrt_support(&config);
+            assert!(s.supported && s.reason.contains("dense decoder"), "{file}: {}", s.reason);
+            assert!(specrt_wgpu_support(&config).supported == specrt::wgsl::unsupported(&specrt::spec::Spec::from_hf_config(&config.to_string()).unwrap()).is_none(), "{file}");
         }
     }
 
@@ -933,6 +1092,48 @@ mod tests {
         config["quantization_config"] = serde_json::json!({"quant_method": "gptq", "bits": 4});
         let s = specrt_support(&config);
         assert!(!s.supported && s.reason.contains("quantization") && s.reason.contains("gptq"), "{}", s.reason);
+    }
+
+    #[test]
+    fn whisper_is_supported_as_a_transcription_model_from_the_engine_spec() {
+        let speech = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech");
+        for name in ["whisper-tiny.en.config.json", "whisper-base.config.json", "whisper-large-v3-turbo.config.json"] {
+            let config: Value = serde_json::from_str(&std::fs::read_to_string(speech.join(name)).unwrap()).unwrap();
+            let s = specrt_support(&config);
+            assert_eq!(s.supported, specrt::spec::Spec::from_hf_config_speech(&config.to_string()).is_ok(), "{name}");
+            assert!(s.supported && s.reason.contains("/v1/audio/transcriptions"), "{name}: {}", s.reason);
+            assert!(specrt::spec::Spec::from_hf_config(&config.to_string()).is_err(), "{name}: text chat stays refused");
+        }
+        let tiny = local_model_at(&speech.join("tiny-whisper")).unwrap();
+        assert!(is_transcription(&tiny) && tiny.support_for("specrt").unwrap().supported);
+        assert_eq!(tiny.model_id("specrt"), tiny.path.display().to_string(), "a local speech folder loads by its path");
+    }
+
+    #[test]
+    fn phonon_is_reported_as_text_to_speech_from_the_engine_spec() {
+        let speech = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech");
+        for path in [speech.join("phonon-31m-en.hub-92741c5.config.json"), speech.join("tiny-phonon/config.json")] {
+            let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let s = specrt_support(&config);
+            assert_eq!(s.supported, specrt::spec::Spec::from_hf_config_tts(&config.to_string()).is_ok(), "{}", path.display());
+            assert!(s.supported && s.reason.contains("text to speech") && s.reason.contains("/v1/audio/speech"), "{}: {}", path.display(), s.reason);
+            assert!(specrt::spec::Spec::from_hf_config(&config.to_string()).is_err(), "text chat stays refused");
+            assert!(!specrt_wgpu_support(&config).supported);
+        }
+    }
+
+    #[test]
+    fn haru_is_supported_as_a_duplex_model_and_refused_on_wgpu() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/haru/haru-4b.config.json");
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let s = specrt_support(&config);
+        assert!(s.supported && s.reason.contains("duplex"), "{}", s.reason);
+        assert!(specrt::spec::Spec::from_hf_config(&config.to_string()).is_err(), "text chat stays refused");
+        assert!(specrt::spec::Spec::from_hf_config_duplex(&config.to_string()).is_ok());
+        assert!(!specrt_wgpu_support(&config).supported);
+        let tiny = local_model_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/haru/tiny")).unwrap();
+        assert!(is_duplex(&tiny) && tiny.support_for("specrt").unwrap().supported);
+        assert_eq!(tiny.model_id("specrt"), tiny.path.display().to_string(), "a local duplex folder loads by its path");
     }
 
     #[test]
@@ -977,15 +1178,31 @@ mod tests {
             )
         };
         std::fs::write(snap.join("Tiny-Q4_K_M.gguf"), file(12, &vec![0u8; 256 * 144])).unwrap();
-        std::fs::write(snap.join("Tiny-Q4_0.gguf"), file(2, &vec![0u8; 256 * 8 * 18])).unwrap();
+        std::fs::write(snap.join("Tiny-Q2_K.gguf"), file(10, &vec![0u8; 256 * 256 / 256 * 84])).unwrap();
         let models = scan_hub(&hub);
         let find = |q: &str| models.iter().find(|m| m.path.to_string_lossy().contains(q)).unwrap();
         let good = find("Q4_K_M");
         let s = good.support_for("specrt").unwrap();
         assert!(s.supported && s.reason.contains("Q4_K"), "{}", s.reason);
         assert_eq!(good.model_id("specrt"), good.path.display().to_string());
-        let bad = find("Q4_0").support_for("specrt").unwrap();
-        assert!(!bad.supported && bad.reason.contains("Q4_0") && bad.reason.contains("not supported"), "{}", bad.reason);
+        let bad = find("Q2_K").support_for("specrt").unwrap();
+        assert!(!bad.supported && bad.reason.contains("Q2_K") && bad.reason.contains("not supported"), "{}", bad.reason);
+    }
+
+    #[test]
+    fn a_qwen35_gguf_is_supported_by_specrt_because_the_engine_reads_it() {
+        let hub = temp("specrt-qwen35-gguf");
+        let snap = hub.join("models--acme--Tiny-Qwen3.8-GGUF/snapshots/abc");
+        std::fs::create_dir_all(&snap).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/qwen35-gguf");
+        for file in ["tiny-mtp-Q8_0.gguf", "tiny-mtp-Q4_K_M.gguf", "tiny-mtp-Q4_0.gguf"] {
+            std::fs::copy(fixtures.join(file), snap.join(file.replace("tiny-mtp", "Tiny-Qwen3.8"))).unwrap();
+        }
+        for m in scan_hub(&hub) {
+            let s = m.support_for("specrt").unwrap();
+            assert!(s.supported, "{}: {}", m.path.display(), s.reason);
+            assert_eq!(m.architecture, "qwen35");
+        }
     }
 
     #[test]
@@ -1045,6 +1262,21 @@ mod tests {
         assert!(!deletable(embedded));
         assert!(delete(embedded).is_err());
         assert!(embedded.path.exists());
+    }
+
+    #[test]
+    fn every_library_entry_names_its_family_spec_or_says_there_is_none() {
+        let hub = temp("famhub");
+        hf_model(&hub, "Qwen/Qwen3-0.6B", &fixture("qwen3-0.6b.config.json"));
+        hf_model(&hub, "acme/Weird", r#"{"architectures":["WeirdForCausalLM"],"model_type":"weird"}"#);
+        let data = temp("famdata");
+        let sources = Sources { hub, folders: vec![], specs: specs::layers(&specs::SpecStore::new(&data), &[], &[]) };
+        let all = scan(&sources);
+        let qwen = all.iter().find(|m| m.repo == "Qwen/Qwen3-0.6B" && m.format == Format::Safetensors).unwrap();
+        let text = qwen.spec_source.clone().unwrap();
+        assert!(text.starts_with("qwen3 family, embedded in inference-bench") && text.contains("+ override qwen3-0.6b"), "{text}");
+        let weird = all.iter().find(|m| m.repo == "acme/Weird").unwrap();
+        assert_eq!(weird.spec_source.as_deref(), Some("no family spec for model_type weird: check for spec updates"));
     }
 
     #[test]

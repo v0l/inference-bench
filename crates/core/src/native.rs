@@ -36,6 +36,10 @@ pub trait Model {
         Default::default()
     }
 
+    fn tool_format(&self) -> specrt::chat::ToolFormat {
+        Default::default()
+    }
+
     fn chat_media(
         &mut self,
         _messages: &[Value],
@@ -47,6 +51,42 @@ pub trait Model {
         _on_text: &mut dyn FnMut(&str) -> bool,
     ) -> anyhow::Result<(Reply, usize)> {
         anyhow::bail!("the model does not accept image or video input")
+    }
+
+    fn media_info(&self) -> Option<specrt::media::MediaInfo> {
+        None
+    }
+
+    fn generate_media(&mut self, _job: &specrt::media::MediaJob, _on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> anyhow::Result<specrt::media::MediaOutput> {
+        anyhow::bail!(specrt::media::InvalidJob("this is a text model; image and video jobs need an image or video model".into()))
+    }
+}
+
+pub struct MediaModel(pub specrt::media::ImageModel);
+
+fn not_text(kind: specrt::media::ModelKind) -> anyhow::Error {
+    anyhow::anyhow!(specrt::media::InvalidJob(format!("this is an {} model: send it to /v1/images/generations, not a text route", kind.label())))
+}
+
+impl Model for MediaModel {
+    fn generate(&mut self, _: &str, _: usize, _: Sampling) -> anyhow::Result<Reply> {
+        Err(not_text(self.0.info.kind))
+    }
+
+    fn chat(&mut self, _: &[Value], _: Option<&Value>, _: usize, _: Sampling, _: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<Reply> {
+        Err(not_text(self.0.info.kind))
+    }
+
+    fn logits(&mut self, _: &str) -> anyhow::Result<PromptLogits> {
+        Err(not_text(self.0.info.kind))
+    }
+
+    fn media_info(&self) -> Option<specrt::media::MediaInfo> {
+        Some(self.0.info.clone())
+    }
+
+    fn generate_media(&mut self, job: &specrt::media::MediaJob, on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> anyhow::Result<specrt::media::MediaOutput> {
+        self.0.run(job, on_event)
     }
 }
 
@@ -82,6 +122,10 @@ impl Model for specrt::Engine {
         specrt::Engine::thinking(self)
     }
 
+    fn tool_format(&self) -> specrt::chat::ToolFormat {
+        specrt::Engine::tool_format(self)
+    }
+
     fn chat_media(
         &mut self,
         messages: &[Value],
@@ -97,13 +141,35 @@ impl Model for specrt::Engine {
 }
 
 pub type Factory = Arc<dyn Fn(&str, Option<usize>) -> anyhow::Result<Box<dyn Model>> + Send + Sync>;
+pub type DuplexLoader = Arc<dyn Fn(&std::path::Path, specrt::duplex::service::ServiceOptions, usize) -> anyhow::Result<Arc<specrt::duplex::service::Service>> + Send + Sync>;
+
+pub fn specrt_duplex_loader() -> DuplexLoader {
+    Arc::new(|dir, opts, device| specrt::duplex::service::Service::load(dir, opts, device))
+}
+
+pub type SpeechLoader = Arc<dyn Fn(&std::path::Path, usize) -> anyhow::Result<Arc<specrt::speech::service::Service>> + Send + Sync>;
+
+pub fn specrt_speech_loader() -> SpeechLoader {
+    Arc::new(|dir, device| specrt::speech::service::Service::load(dir, device))
+}
+
+pub type SpeakerLoader = Arc<dyn Fn(&std::path::Path, usize) -> anyhow::Result<Arc<specrt::speech::tts::service::Service>> + Send + Sync>;
+
+pub fn specrt_speaker_loader() -> SpeakerLoader {
+    Arc::new(|dir, device| specrt::speech::tts::service::Service::load(dir, device))
+}
 
 pub fn specrt_factory() -> Factory {
     specrt_factory_with(None)
 }
 
 pub fn specrt_factory_with(runtime: Option<specrt::spec::RuntimeOptions>) -> Factory {
-    Arc::new(move |model, max_ctx| Ok(Box::new(specrt::Engine::load_with(model, max_ctx, runtime.as_ref())?) as Box<dyn Model>))
+    Arc::new(move |model, max_ctx| {
+        if specrt::media::resolve_dir(model).is_some() {
+            return Ok(Box::new(MediaModel(specrt::media::ImageModel::load(model, runtime.as_ref())?)) as Box<dyn Model>);
+        }
+        Ok(Box::new(specrt::Engine::load_with(model, max_ctx, runtime.as_ref())?) as Box<dyn Model>)
+    })
 }
 
 type Job = Box<dyn FnOnce(&mut dyn Model) + Send>;
@@ -129,7 +195,17 @@ pub struct Native {
     worker: Option<Worker>,
     vision: bool,
     thinking: specrt::chat::Thinking,
+    tools: specrt::chat::ToolFormat,
     progress: Option<specrt::progress::Sink>,
+    media: Option<specrt::media::MediaInfo>,
+    device: Option<usize>,
+    duplex: Option<Arc<specrt::duplex::service::Service>>,
+    duplex_options: specrt::duplex::service::ServiceOptions,
+    duplex_loader: DuplexLoader,
+    speech: Option<Arc<specrt::speech::service::Service>>,
+    speech_loader: SpeechLoader,
+    speaker: Option<Arc<specrt::speech::tts::service::Service>>,
+    speaker_loader: SpeakerLoader,
 }
 
 impl Native {
@@ -142,7 +218,27 @@ impl Native {
     }
 
     pub fn with_factory(max_ctx: Option<usize>, factory: Factory) -> Self {
-        Self { max_ctx, factory, worker: None, vision: false, thinking: Default::default(), progress: None }
+        Self { max_ctx, factory, worker: None, vision: false, thinking: Default::default(), tools: Default::default(), progress: None, media: None, device: None, duplex: None, duplex_options: Default::default(), duplex_loader: specrt_duplex_loader(), speech: None, speech_loader: specrt_speech_loader(), speaker: None, speaker_loader: specrt_speaker_loader() }
+    }
+
+    pub fn with_speaker_loader(mut self, loader: SpeakerLoader) -> Self {
+        self.speaker_loader = loader;
+        self
+    }
+
+    pub fn with_speech_loader(mut self, loader: SpeechLoader) -> Self {
+        self.speech_loader = loader;
+        self
+    }
+
+    pub fn with_duplex_loader(mut self, loader: DuplexLoader) -> Self {
+        self.duplex_loader = loader;
+        self
+    }
+
+    pub fn on_device(mut self, device: Option<usize>) -> Self {
+        self.device = device;
+        self
     }
 
     fn send(&mut self, job: Job) -> Result<(), BackendError> {
@@ -176,6 +272,18 @@ impl Native {
     }
 }
 
+fn not_duplex_text() -> BackendError {
+    BackendError::new(ErrorKind::InvalidRequest, "this is a duplex speech model: open a session on the /v1/duplex websocket, not a text route")
+}
+
+fn not_speech_text() -> BackendError {
+    BackendError::new(ErrorKind::InvalidRequest, "this is a speech to text model: post audio to /v1/audio/transcriptions, not a text route")
+}
+
+fn not_speaker_text() -> BackendError {
+    BackendError::new(ErrorKind::InvalidRequest, "this is a text to speech model: post text to /v1/audio/speech, not a text route")
+}
+
 fn panic_text(payload: &(dyn Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
@@ -186,6 +294,12 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 
 pub fn engine_error(err: &anyhow::Error) -> BackendError {
     let message = format!("{err:#}");
+    if err.downcast_ref::<specrt::media::InvalidJob>().is_some() {
+        return BackendError::new(ErrorKind::InvalidRequest, message);
+    }
+    if err.downcast_ref::<specrt::generate::Cancelled>().is_some() {
+        return BackendError::new(ErrorKind::Cancelled, message);
+    }
     let lower = message.to_lowercase();
     if lower.contains("out_of_memory") || lower.contains("out of memory") {
         return BackendError::failed(format!("the GPU ran out of memory: {message}"));
@@ -213,6 +327,10 @@ fn generation(r: Reply) -> Generation {
         completion_tokens: r.completion_tokens as u64,
         ttft_secs: r.prefill_secs,
         prefill_secs: r.prefill_secs,
+        queue_secs: 0.0,
+        admission_secs: 0.0,
+        prefill_wait_secs: 0.0,
+        held_by: None,
         decode_secs: r.decode_secs,
         peak_memory_bytes: Some(r.peak_device_bytes),
     }
@@ -223,11 +341,12 @@ fn run_engine(
     max_ctx: Option<usize>,
     factory: Factory,
     progress: Option<specrt::progress::Sink>,
-    loaded: Sender<Result<(bool, specrt::chat::Thinking), BackendError>>,
+    device: Option<usize>,
+    loaded: Sender<Result<Opened, BackendError>>,
     jobs: std::sync::mpsc::Receiver<Job>,
     panic: Arc<Mutex<Option<String>>>,
 ) {
-    let mut engine = match catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || factory(&model, max_ctx)))) {
+    let mut engine = match catch_unwind(AssertUnwindSafe(|| specrt::media::with_device(device, || specrt::progress::with_sink(progress, || factory(&model, max_ctx))))) {
         Ok(Ok(e)) => e,
         Ok(Err(e)) => {
             let _ = loaded.send(Err(engine_error(&e)));
@@ -240,7 +359,7 @@ fn run_engine(
             return;
         }
     };
-    let _ = loaded.send(Ok((engine.accepts_media(), engine.thinking())));
+    let _ = loaded.send(Ok((engine.accepts_media(), engine.thinking(), engine.tool_format(), engine.media_info())));
     while let Ok(job) = jobs.recv() {
         if let Err(p) = catch_unwind(AssertUnwindSafe(|| job(engine.as_mut()))) {
             let why = panic_text(p.as_ref());
@@ -257,13 +376,73 @@ enum Streamed {
     Done(Result<Generation, BackendError>),
 }
 
+type Opened = (bool, specrt::chat::Thinking, specrt::chat::ToolFormat, Option<specrt::media::MediaInfo>);
+
+enum MediaStreamed {
+    Event(specrt::media::MediaEvent, Sender<bool>),
+    Done(Result<specrt::media::MediaOutput, BackendError>),
+}
+
 impl Target for Native {
     fn name(&self) -> &str {
         "specrt"
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { streaming: true, logits: true, memory: true, vision: self.vision, thinking: self.thinking, ..Capabilities::default() }
+        if self.duplex.is_some() {
+            return Capabilities { streaming: true, kind: specrt::media::ModelKind::Duplex, ..Capabilities::default() };
+        }
+        if self.speech.is_some() {
+            return Capabilities { kind: specrt::media::ModelKind::Transcription, ..Capabilities::default() };
+        }
+        if self.speaker.is_some() {
+            return Capabilities { streaming: true, kind: specrt::media::ModelKind::Speech, ..Capabilities::default() };
+        }
+        Capabilities { streaming: true, logits: true, memory: true, vision: self.vision, thinking: self.thinking, tools: self.tools, kind: self.media.as_ref().map(|m| m.kind).unwrap_or_default(), ..Capabilities::default() }
+    }
+
+    fn duplex(&self) -> Option<Arc<specrt::duplex::service::Service>> {
+        self.duplex.clone()
+    }
+
+    fn transcriber(&self) -> Option<Arc<specrt::speech::service::Service>> {
+        self.speech.clone()
+    }
+
+    fn speaker(&self) -> Option<Arc<specrt::speech::tts::service::Service>> {
+        self.speaker.clone()
+    }
+
+    fn set_duplex(&mut self, options: specrt::duplex::service::ServiceOptions) {
+        self.duplex_options = options;
+    }
+
+    fn media_info(&self) -> Option<specrt::media::MediaInfo> {
+        self.media.clone()
+    }
+
+    fn generate_media(&mut self, job: &specrt::media::MediaJob, on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> Result<specrt::media::MediaOutput, BackendError> {
+        let job = job.clone();
+        let (tx, rx) = channel();
+        let work: Job = Box::new(move |m: &mut dyn Model| {
+            let events = tx.clone();
+            let mut forward = |e: specrt::media::MediaEvent| {
+                let (back, wait) = channel();
+                events.send(MediaStreamed::Event(e, back)).is_ok() && wait.recv().unwrap_or(false)
+            };
+            let out = m.generate_media(&job, &mut forward).map_err(|e| engine_error(&e));
+            let _ = tx.send(MediaStreamed::Done(out));
+        });
+        self.send(work)?;
+        loop {
+            match rx.recv() {
+                Ok(MediaStreamed::Event(e, back)) => {
+                    let _ = back.send(on_event(e));
+                }
+                Ok(MediaStreamed::Done(out)) => return out,
+                Err(_) => return Err(self.stopped()),
+            }
+        }
     }
 
     fn set_progress(&mut self, sink: Option<specrt::progress::Sink>) {
@@ -272,22 +451,70 @@ impl Target for Native {
 
     fn load(&mut self, model: &str) -> Result<(), BackendError> {
         self.worker = None;
+        self.duplex = None;
+        self.speech = None;
+        self.speaker = None;
+        if let Some(dir) = specrt::speech::tts::service::resolve_dir(model) {
+            let device = self.device.unwrap_or(0);
+            let progress = self.progress.clone();
+            let loader = self.speaker_loader.clone();
+            let loaded = catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || loader(&dir, device))));
+            return match loaded {
+                Ok(Ok(s)) => {
+                    self.speaker = Some(s);
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(engine_error(&e)),
+                Err(p) => Err(BackendError::failed(format!("the speech engine panicked while loading: {}", panic_text(p.as_ref())))),
+            };
+        }
+        if let Some(dir) = specrt::speech::service::resolve_dir(model) {
+            let device = self.device.unwrap_or(0);
+            let progress = self.progress.clone();
+            let loader = self.speech_loader.clone();
+            let loaded = catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || loader(&dir, device))));
+            return match loaded {
+                Ok(Ok(s)) => {
+                    self.speech = Some(s);
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(engine_error(&e)),
+                Err(p) => Err(BackendError::failed(format!("the speech engine panicked while loading: {}", panic_text(p.as_ref())))),
+            };
+        }
+        if let Some(dir) = specrt::duplex::service::resolve_dir(model) {
+            let opts = self.duplex_options.clone();
+            let device = self.device.unwrap_or(0);
+            let progress = self.progress.clone();
+            let loader = self.duplex_loader.clone();
+            let loaded = catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || loader(&dir, opts, device))));
+            return match loaded {
+                Ok(Ok(s)) => {
+                    self.duplex = Some(s);
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(engine_error(&e)),
+                Err(p) => Err(BackendError::failed(format!("the duplex engine panicked while loading: {}", panic_text(p.as_ref())))),
+            };
+        }
         let (jobs, inbox) = channel();
         let (loaded_tx, loaded_rx) = channel();
         let panic = Arc::new(Mutex::new(None));
-        let (name, max_ctx, factory, shared, progress) =
-            (model.to_string(), self.max_ctx, self.factory.clone(), panic.clone(), self.progress.clone());
+        let (name, max_ctx, factory, shared, progress, device) =
+            (model.to_string(), self.max_ctx, self.factory.clone(), panic.clone(), self.progress.clone(), self.device);
         let thread = std::thread::Builder::new()
             .name("native-engine".into())
-            .spawn(move || run_engine(name, max_ctx, factory, progress, loaded_tx, inbox, shared))
+            .spawn(move || run_engine(name, max_ctx, factory, progress, device, loaded_tx, inbox, shared))
             .map_err(|e| BackendError::failed(format!("cannot start the engine thread: {e}")))?;
         let worker = Worker { jobs: Some(jobs), thread: Some(thread), panic };
         let outcome = loaded_rx.recv().unwrap_or_else(|_| Err(BackendError::failed("the native engine stopped while loading")));
         match outcome {
-            Ok((vision, thinking)) => {
+            Ok((vision, thinking, tools, media)) => {
                 self.worker = Some(worker);
                 self.vision = vision;
                 self.thinking = thinking;
+                self.tools = tools;
+                self.media = media;
                 Ok(())
             }
             Err(e) => {
@@ -298,6 +525,15 @@ impl Target for Native {
     }
 
     fn generate(&mut self, request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
+        if self.duplex.is_some() {
+            return Err(not_duplex_text());
+        }
+        if self.speech.is_some() {
+            return Err(not_speech_text());
+        }
+        if self.speaker.is_some() {
+            return Err(not_speaker_text());
+        }
         let (prompt, max_tokens) = (request.prompt.clone(), request.max_tokens);
         let g = self.call(move |m| {
             m.generate(&prompt, max_tokens, Sampling::GREEDY).map(generation).map_err(|e| engine_error(&e))
@@ -307,6 +543,15 @@ impl Target for Native {
     }
 
     fn chat(&mut self, request: &ChatRequest, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
+        if self.duplex.is_some() {
+            return Err(not_duplex_text());
+        }
+        if self.speech.is_some() {
+            return Err(not_speech_text());
+        }
+        if self.speaker.is_some() {
+            return Err(not_speaker_text());
+        }
         let messages = request.messages_json();
         let media = request.media.clone();
         let budget = request.media_budget();

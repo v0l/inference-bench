@@ -18,6 +18,7 @@ pub struct MediaLimits {
     pub max_video_secs: Option<f64>,
     pub max_patches: Option<usize>,
     pub max_video_frames: Option<usize>,
+    pub max_audio_bytes: usize,
 }
 
 impl MediaLimits {
@@ -25,6 +26,10 @@ impl MediaLimits {
         let images = self.max_images * self.max_image_bytes;
         let videos = self.max_videos * self.max_video_bytes;
         ((images + videos) / 3 * 4 + (1 << 20)).max(2 << 20)
+    }
+
+    pub fn audio_body_limit(&self) -> usize {
+        self.max_audio_bytes + (1 << 20)
     }
 }
 
@@ -41,6 +46,7 @@ impl Default for MediaLimits {
             max_video_secs: None,
             max_patches: Some(16384),
             max_video_frames: Some(128),
+            max_audio_bytes: 64 << 20,
         }
     }
 }
@@ -228,6 +234,18 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_limit_defaults_to_64_mb_and_the_body_limit_covers_it() {
+        let l = MediaLimits::default();
+        assert_eq!(l.max_audio_bytes, 64 << 20);
+        assert!(l.audio_body_limit() > l.max_audio_bytes);
+        let big = MediaLimits { max_images: 0, max_videos: 0, max_audio_bytes: 900 << 20, ..Default::default() };
+        assert!(big.audio_body_limit() > 900 << 20);
+        assert_eq!(big.request_body_limit(), 2 << 20, "the audio limit stays on its own route");
+        let parsed: MediaLimits = toml::from_str("max_audio_bytes = 1000").unwrap();
+        assert_eq!((parsed.max_audio_bytes, parsed.max_images), (1000, 8));
+    }
+
+    #[test]
     fn data_urls_become_media_items_in_order() {
         let m = msg(json!([
             {"type": "text", "text": "what"},
@@ -285,7 +303,7 @@ mod tests {
         let mp4 = [0, 0, 0, 0x18, b'f', b't', b'y', b'p', b'm', b'p', b'4', b'2'];
         assert_eq!(Attachment::from_bytes("clip.mp4", &mp4).unwrap().kind, MediaKind::Video);
         assert!(Attachment::from_bytes("notes.txt", b"hello").is_none());
-        let content = content_with_attachments("what is it", &[a.clone()]);
+        let content = content_with_attachments("what is it", std::slice::from_ref(&a));
         let items = extract(&[serde_json::json!({"role": "user", "content": content})], &MediaLimits::default()).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].bytes.as_slice(), png);

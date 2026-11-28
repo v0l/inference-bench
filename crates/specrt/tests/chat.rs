@@ -1,4 +1,4 @@
-use specrt::chat::ChatTemplate;
+use specrt::chat::{ChatTemplate, ToolFormat};
 use std::path::Path;
 
 fn template(file: &str) -> ChatTemplate {
@@ -83,4 +83,103 @@ fn the_template_says_whether_it_supports_and_opens_thinking() {
     let qwen = ChatTemplate::from_files(&read("qwen3.8-27b.tokenizer_config.json"), Some(&read("qwen3.8-27b.chat_template.jinja"))).unwrap().unwrap();
     assert_eq!(qwen.thinking(), Thinking::OpensInPrompt);
     assert_eq!(template("Qwen2.5-0.5B.tokenizer_config.json").thinking(), Thinking::Unsupported);
+}
+
+fn family_template(name: &str) -> ChatTemplate {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/templates").join(format!("{name}.jinja"));
+    let source = std::fs::read_to_string(path).unwrap();
+    ChatTemplate::from_files("{}", Some(&source)).unwrap().unwrap()
+}
+
+#[test]
+fn every_family_template_gets_its_tool_parser_or_an_explicit_none() {
+    let table = [
+        ("gemma3", ToolFormat::None),
+        ("smollm3", ToolFormat::Hermes),
+        ("olmo2", ToolFormat::None),
+        ("granite3", ToolFormat::ToolCallList),
+        ("llama3", ToolFormat::BareJson),
+        ("mistral-small3", ToolFormat::None),
+        ("phi3", ToolFormat::None),
+        ("phi4", ToolFormat::FunctionsList),
+        ("qwen3", ToolFormat::Hermes),
+        ("qwen3.5", ToolFormat::XmlFunction),
+        ("qwen3.5-moe", ToolFormat::XmlFunction),
+        ("qwen3.8", ToolFormat::XmlFunction),
+        ("glm4.5", ToolFormat::KeyValueXml),
+        ("gpt-oss", ToolFormat::Harmony),
+    ];
+    for (family, want) in table {
+        let got = family_template(family).tool_format();
+        eprintln!("{family}: {got:?}");
+        assert_eq!(got, want, "{family}");
+    }
+}
+
+#[test]
+fn the_tool_format_comes_from_the_template_text() {
+    let json = |t: &str| format!(r#"{{"chat_template": {}}}"#, serde_json::to_string(t).unwrap());
+    let format = |t: &str| ChatTemplate::from_tokenizer_config(&json(t)).unwrap().unwrap().tool_format();
+    assert_eq!(format("{{ messages }}"), ToolFormat::None);
+    assert_eq!(format("{% if tools %}<tool_call>{\"name\": \"x\"}</tool_call>{% endif %}"), ToolFormat::Hermes);
+    assert_eq!(format("{% if tools %}<tool_call>\n<function=x>\n<parameter=a>{% endif %}"), ToolFormat::XmlFunction);
+    assert_eq!(format("{% if tools %}[AVAILABLE_TOOLS]{% endif %}"), ToolFormat::Unparsed);
+    assert_eq!(format("{% if tools %}<tool_call>f\n<arg_key>a</arg_key>\n<arg_value>1</arg_value>{% endif %}"), ToolFormat::KeyValueXml);
+    assert_eq!(ToolFormat::KeyValueXml.parser(), Some("xml_kv"));
+    assert_eq!(ToolFormat::Hermes.parser(), Some("hermes"));
+    assert_eq!(ToolFormat::Unparsed.parser(), None);
+}
+
+#[test]
+fn the_glm_template_renders_tools_and_a_tool_call_in_the_key_value_xml_the_parser_reads() {
+    let t = family_template("glm4.5");
+    assert_eq!(t.tool_format().parser(), Some("xml_kv"));
+    let tool = serde_json::json!({"type": "function", "function": {"name": "get_weather", "description": "d", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}});
+    let call = serde_json::json!({"type": "function", "function": {"name": "get_weather", "arguments": {"city": "Dublin", "days": 3}}});
+    let messages = [
+        serde_json::json!({"role": "user", "content": "weather?"}),
+        serde_json::json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+        serde_json::json!({"role": "tool", "content": "rain"}),
+    ];
+    let text = t.render_with(&messages, &serde_json::json!({"tools": [tool]})).unwrap();
+    assert!(text.starts_with("[gMASK]<sop>"), "{text}");
+    assert!(text.contains("<tools>") && text.contains("\"name\": \"get_weather\""), "{text}");
+    assert!(text.contains("<tool_call>get_weather\n<arg_key>city</arg_key>\n<arg_value>Dublin</arg_value>"), "{text}");
+    assert!(text.contains("<arg_key>days</arg_key>\n<arg_value>3</arg_value>\n</tool_call>"), "{text}");
+    assert!(text.contains("<tool_response>\nrain\n</tool_response>"), "{text}");
+    assert!(text.ends_with("<|assistant|>\n<think>") || text.ends_with("<|assistant|>"), "{text}");
+}
+
+#[test]
+fn the_gpt_oss_template_renders_with_tools_and_a_date() {
+    let t = family_template("gpt-oss");
+    let tool = serde_json::json!({"type": "function", "function": {"name": "get_weather", "description": "d", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}});
+    let messages = [serde_json::json!({"role": "user", "content": "hi"})];
+    let text = t.render_with(&messages, &serde_json::json!({"tools": [tool]})).unwrap();
+    assert!(text.contains("Current date: 20") && text.contains("functions.get_weather") || text.contains("get_weather"), "{text}");
+    assert!(text.ends_with("<|start|>assistant"), "{text}");
+}
+
+const HUB_FIXTURE_DATE: i64 = 1795521600;
+
+#[test]
+fn hub_templates_render_the_same_text_as_transformers() {
+    let hub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/templates/hub");
+    let cases: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(hub.join("cases.json")).unwrap()).unwrap();
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&hub).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        let t = ChatTemplate::from_files(&read("tokenizer_config.json"), Some(&read("chat_template.jinja"))).unwrap().unwrap().with_now(HUB_FIXTURE_DATE);
+        let want: serde_json::Value = serde_json::from_str(&read("expected.json")).unwrap();
+        for (name, case) in cases.as_object().unwrap() {
+            let text = t.render_with(case["messages"].as_array().unwrap(), &case["vars"]).unwrap();
+            assert_eq!(text, want[name].as_str().unwrap(), "{} {name}", dir.display());
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 12);
 }

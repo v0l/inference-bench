@@ -21,7 +21,7 @@ fn golden() -> Vec<Golden> {
         at += 12;
         let quant = &GOLDEN[at..at + bytes];
         at += bytes;
-        let want = GOLDEN[at..at + 4 * n].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        let want = GOLDEN[at..at + 4 * n].as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         at += 4 * n;
         out.push(Golden { kind: GgmlType::from_id(ty as u32), quant, want });
     }
@@ -75,7 +75,7 @@ fn the_llama_gguf_spec_recovers_llama3_rope_scaling_and_tokenizes_like_llama_cpp
     let mut hf = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/llama-3.2-1b.toml")).unwrap();
     (hf.name, hf.repo, hf.quant) = (spec.name.clone(), spec.repo.clone(), specrt::spec::Quant::Gguf);
     hf.norm.eps = spec.norm.eps;
-    hf.rope.theta = spec.rope.theta;
+    hf.rope.theta = Some(spec.rope.theta.unwrap_or(10000.0));
     hf.runtime.unsplit = ["qkv", "o", "gate_up", "down"].map(String::from).to_vec();
     hf.runtime.big_tile = Some([256, 128, 4, 2]);
     assert_eq!(spec, hf);
@@ -90,7 +90,7 @@ fn every_quant_type_dequantises_bit_exact_against_ggml() {
         dequantize(g.kind, g.quant, &mut got).unwrap();
         assert_bits(&g.kind.name(), &got, &g.want);
     }
-    assert_eq!(all.iter().map(|g| g.kind).collect::<Vec<_>>(), [GgmlType::Q8_0, GgmlType::Q4K, GgmlType::Q5K, GgmlType::Q6K]);
+    assert_eq!(all.iter().map(|g| g.kind).collect::<Vec<_>>(), [GgmlType::Q8_0, GgmlType::Q4K, GgmlType::Q5K, GgmlType::Q6K, GgmlType::Q4_0, GgmlType::Q5_0]);
 }
 
 #[test]
@@ -114,6 +114,19 @@ fn device_rows_keep_every_type_bit_exact_and_mix_types_by_row() {
     let want: Vec<u32> = all.iter().flat_map(|g| g.want.iter().copied()).collect();
     let got: Vec<f32> = (0..mixed.rows.len()).flat_map(|r| mixed.row_f32(r)).collect();
     assert_bits("mixed", &got, &want);
+}
+
+#[test]
+fn packing_q4_k_and_bf16_rows_borrows_the_source_bytes_and_q6_k_pads_a_copy() {
+    use std::borrow::Cow;
+    let all = golden();
+    let cols = all[0].want.len() / ROWS;
+    for g in &all {
+        let rows = DeviceRows::pack(g.kind, g.quant, ROWS, cols).unwrap();
+        let borrowed = matches!(rows.parts[0], Cow::Borrowed(_));
+        let wants_borrow = matches!(g.kind, GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q8_0 | GgmlType::F16 | GgmlType::Bf16);
+        assert_eq!(borrowed, wants_borrow, "{}", g.kind.name());
+    }
 }
 
 #[test]
@@ -142,7 +155,7 @@ fn the_gpu_dequantises_mixed_rows_bit_exact_against_ggml() {
     let module = specrt::codegen::Module::generate(&spec, 256).unwrap();
     let loaded = specrt::jit::Jit::new(ctx.clone(), dir).unwrap().load(&module).unwrap();
     let stream = ctx.default_stream();
-    let data = stream.clone_htod(&mixed.data).unwrap();
+    let data = stream.clone_htod(mixed.data().as_ref()).unwrap();
     let table = stream.clone_htod(&mixed.rows).unwrap();
     let rows = mixed.rows.len();
     let out = stream.alloc_zeros::<f32>(rows * cols).unwrap();

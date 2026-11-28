@@ -1,7 +1,7 @@
 use crate::placement::Placement;
 use crate::runtime::{DecodeRow, Layout, Runtime, Sampling, StageRange, Stepper};
 use crate::spec::Spec;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,8 +74,8 @@ impl Pipeline {
         ensure!(!ranges.is_empty(), "a pipeline needs at least one stage");
         let mut stages = Vec::new();
         let mut steppers = Vec::new();
-        for &(device, start, end) in ranges {
-            let rt = Runtime::load_stage(spec, layout, StageRange { device, start, end })?;
+        for (i, &(device, start, end)) in ranges.iter().enumerate() {
+            let rt = Runtime::load_stage(spec, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);
         }
@@ -116,6 +116,21 @@ impl Pipeline {
         self.stages.iter().map(|s| s.prefill_chunk_limit()).min().unwrap_or(0)
     }
 
+    pub fn media_encoder(&self) -> Option<std::sync::Arc<crate::media_encode::MediaEncoder>> {
+        self.stages.first().and_then(|s| s.media_encoder())
+    }
+
+    pub fn plan_media(&mut self, prompt: &[u32], media: &[crate::sched::MediaInput]) -> Result<std::sync::Arc<crate::vision::MediaPlan>> {
+        self.stages.first_mut().context("a pipeline needs at least one stage")?.plan_media(prompt, media)
+    }
+
+    pub fn set_media(&mut self, slot: usize, plan: Option<&crate::vision::MediaPlan>) -> Result<()> {
+        for rt in &mut self.stages {
+            rt.set_media(slot, plan)?;
+        }
+        Ok(())
+    }
+
     pub fn acquire_state(&mut self, slot: usize) -> Result<()> {
         for rt in &mut self.stages {
             rt.acquire_state(slot)?;
@@ -142,6 +157,14 @@ impl Pipeline {
 
     pub fn stage(&mut self, i: usize) -> &mut Runtime {
         &mut self.stages[i]
+    }
+
+    pub fn logits_of(&self, decode_row: Option<usize>) -> Result<Vec<f32>> {
+        let last = self.stages.len() - 1;
+        match decode_row {
+            Some(i) => self.stages[last].step_logits(&self.steppers[last], i, 1),
+            None => self.stages[last].prefill_logits(),
+        }
     }
 
     pub fn stats(&self) -> HopStats {

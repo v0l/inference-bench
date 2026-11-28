@@ -1,21 +1,22 @@
 use super::{
-    BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Planes, Runtime, Sampling, cfg, grid,
+    BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, Planes, Runtime, Sampling, cfg, grid,
 };
-use crate::codegen::LA_KSPLIT;
 use crate::spec::Spec;
 use crate::weights::{Checkpoint, Mixer};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
-use cudarc::driver::{CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(super) struct DeviceMtp {
     fc: DeviceMatrix,
+    fc_hidden: Option<DeviceMatrix>,
     norm_embed: CudaSlice<f32>,
     norm_hidden: CudaSlice<f32>,
     norm: CudaSlice<f32>,
+    mixer: super::GatedWeights,
     layer: DeviceLayer,
     head: Option<DeviceMatrix>,
 }
@@ -40,22 +41,41 @@ impl DeviceMtp {
         let layer = DeviceLayer {
             ln1: stream.clone_htod(&w.layer.ln1)?,
             ln2: stream.clone_htod(&w.layer.ln2)?,
+            ln_pre_mlp: None,
+            ln_post_mlp: None,
+            gated: w.layer.gated.iter().map(|s| super::upload_gated(stream, s)).collect::<Result<_>>()?,
+            prelude: None,
+            prelude_stored: Default::default(),
+            ple: crate::runtime::PleWeights::new(),
+            ple_at: -1,
+            residual: Vec::new(),
+            latent: None,
+            global: spec.layers.count,
             mixer: DeviceMixer::Attention(DeviceAttn {
                 qkv: DeviceMatrix::upload(stream, &a.qkv)?,
                 qkv_bias: up(&a.qkv_bias)?,
+                o_bias: up(&a.o_bias)?,
                 q_norm: up(&a.q_norm)?,
                 k_norm: up(&a.k_norm)?,
                 o: DeviceMatrix::upload(stream, &a.o)?,
                 kv: spec.attention_layers() as i32,
+                kind_kv: spec.attention_layers() as i32,
+                window: 0,
+                nope: false,
+                extra: a.extra.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
             }),
             gate_up: DeviceMatrix::upload(stream, &w.layer.gate_up)?,
             down: DeviceMatrix::upload(stream, &w.layer.down)?,
+            moe: w.layer.moe.as_ref().map(super::moe::DeviceMoe::upload_with(stream)).transpose()?,
+            hyper: Vec::new(),
         };
         let m = DeviceMtp {
             fc: DeviceMatrix::upload(stream, &w.fc)?,
+            fc_hidden: w.fc_hidden.as_ref().map(|f| DeviceMatrix::upload(stream, f)).transpose()?,
             norm_embed: stream.clone_htod(&w.norm_embed)?,
             norm_hidden: stream.clone_htod(&w.norm_hidden)?,
             norm: stream.clone_htod(&w.norm)?,
+            mixer: super::upload_gated(stream, &w.mixer)?,
             layer,
             head: match spec.draft_head_quant().filter(|_| with_head) {
                 Some(q) => Some(DeviceMatrix::upload(stream, &checkpoint.draft_head(spec, q)?)?),
@@ -68,9 +88,34 @@ impl DeviceMtp {
 
     pub(super) fn bytes(&self) -> u64 {
         self.fc.bytes()
+            + self.fc_hidden.as_ref().map_or(0, DeviceMatrix::bytes)
             + self.head.as_ref().map_or(0, DeviceMatrix::bytes)
             + self.layer.bytes()
+            + self.mixer.values().map(|v| v.num_bytes() as u64).sum::<u64>()
             + (self.norm_embed.num_bytes() + self.norm_hidden.num_bytes() + self.norm.num_bytes()) as u64
+    }
+}
+
+struct Rollback {
+    saved: Vec<CudaSlice<f32>>,
+    scratch: std::collections::BTreeMap<String, CudaSlice<f32>>,
+    ints: std::collections::BTreeMap<String, CudaSlice<i32>>,
+    tokens: CudaSlice<i32>,
+    slots: CudaSlice<i32>,
+}
+
+impl Rollback {
+    fn new(rt: &Runtime, rows: usize) -> Result<Option<Rollback>> {
+        let (Some(pb), Some(p)) = (rt.prelude.as_ref(), rt.spec.prelude.as_ref()) else { return Ok(None) };
+        let stream = &rt.stream;
+        let dim = |w: &String| crate::state::dim(&rt.spec, w);
+        Ok(Some(Rollback {
+            saved: pb.states.iter().map(|s| Ok(stream.alloc_zeros::<f32>(rows * s.stride)?)).collect::<Result<_>>()?,
+            scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros::<f32>(rows * dim(w)?)?))).collect::<Result<_>>()?,
+            ints: p.int_scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros::<i32>(rows * dim(w)?)?))).collect::<Result<_>>()?,
+            tokens: stream.alloc_zeros(rows)?,
+            slots: stream.alloc_zeros(rows)?,
+        }))
     }
 }
 
@@ -82,6 +127,9 @@ pub(super) struct MtpState {
     rows: usize,
     vb: BatchBuffers,
     fc_planes: Planes,
+    draft_planes: Planes,
+    width: usize,
+    rollback: Option<Rollback>,
     vx: CudaSlice<f32>,
     pending: CudaSlice<f32>,
     cg: CudaSlice<f32>,
@@ -99,8 +147,13 @@ pub(super) struct MtpState {
     dlog: CudaSlice<f32>,
     glog: CudaSlice<f32>,
     clog: CudaSlice<f32>,
-    has_drafts: Vec<bool>,
-    graphs: HashMap<usize, CudaGraph>,
+    pend: CudaSlice<i32>,
+    settling: CudaSlice<i32>,
+    log_rows: usize,
+    deferred: Vec<Cell<bool>>,
+    drafted: Vec<usize>,
+    graphs: HashMap<(usize, usize), CudaGraph>,
+    capture_secs: Vec<(usize, f64)>,
     use_graphs: bool,
     syncs: Cell<u64>,
     stats: SpecStats,
@@ -125,9 +178,19 @@ pub struct SpecRow {
     pub max_accept: usize,
 }
 
+pub(super) struct MtpArgs<'a> {
+    pub tokens: &'a CudaView<'a, i32>,
+    pub hidx: &'a CudaView<'a, i32>,
+    pub xsrc: &'a CudaSlice<f32>,
+    pub pre: &'a CudaSlice<f32>,
+    pub src: &'a CudaView<'a, i32>,
+    pub col: usize,
+    pub slots: &'a CudaView<'a, i32>,
+}
+
 enum Attn {
     Contiguous,
-    Rows,
+    Rows(usize),
 }
 
 impl MtpState {
@@ -141,14 +204,15 @@ impl MtpState {
         let acap = if padded * k1 <= rt.chunk { padded } else { cap };
         let rows = acap * k1;
         ensure!(rows <= rt.chunk, "{rows} verify rows do not fit a step of {}", rt.chunk);
-        let la = s.linear_attention.as_ref().context("MTP needs linear attention")?;
         let stream = &rt.stream;
         let h = s.dims.hidden;
+        let width = s.draft_width();
         let vb_rows = rows.max(rt.slots) + 1;
         let wide = rt.chunk.max(vb_rows);
-        let parts = vb_rows * s.attention.heads * crate::codegen::BATCH_DECODE_SPLITS;
+        let parts = vb_rows * s.attention.heads * crate::codegen::decode_splits(rt.max_ctx);
         let layers = s.linear_layers();
-        let vd = la.value_heads * la.key_head_dim;
+        let (vd, value_heads, conv_dim) = s.linear_attention.as_ref().map_or((0, 0, 0), |la| (la.value_heads * la.key_head_dim, la.value_heads, la.conv_dim()));
+        let logged = (rt.slots + 1) * layers * k1;
         let z = |n: usize| stream.alloc_zeros::<f32>(n.max(1));
         let zi = |n: usize| stream.alloc_zeros::<i32>(n.max(1));
         Ok(MtpState {
@@ -167,9 +231,12 @@ impl MtpState {
                 slots: zi(vb_rows)?,
             },
             fc_planes: Planes::new(stream, wide * 2 * h)?,
-            vx: z(wide * h)?,
-            pending: z((rt.slots + 1) * h)?,
-            cg: z(acap * h)?,
+            draft_planes: Planes::new(stream, if s.streamed_mtp() { wide * width } else { 1 })?,
+            width,
+            rollback: Rollback::new(rt, acap)?,
+            vx: z(wide * width)?,
+            pending: z((rt.slots + 1) * width)?,
+            cg: z(acap * width)?,
             logits: z(acap * s.dims.vocab)?,
             drafts: zi((rt.slots + 1) * k)?,
             ctok: zi(acap)?,
@@ -180,12 +247,17 @@ impl MtpState {
             didx: zi(vb_rows)?,
             rin: zi(10 * acap)?,
             res: zi(rows + acap)?,
-            klog: z(layers * rows * vd)?,
-            dlog: z(layers * rows * vd)?,
-            glog: z(layers * rows * la.value_heads)?,
-            clog: z(layers * rows * la.conv_dim())?,
-            has_drafts: vec![false; rt.slots + 1],
+            klog: z(logged * vd)?,
+            dlog: z(logged * vd)?,
+            glog: z(logged * value_heads)?,
+            clog: z(layers * rows * conv_dim)?,
+            pend: zi(rt.slots + 1)?,
+            settling: zi(rt.slots + 1)?,
+            log_rows: k1,
+            deferred: (0..=rt.slots).map(|_| Cell::new(false)).collect(),
+            drafted: vec![0; rt.slots + 1],
             graphs: HashMap::new(),
+            capture_secs: Vec::new(),
             use_graphs: s.runtime.graphs && m.graph,
             syncs: Cell::new(0),
             stats: SpecStats::default(),
@@ -211,8 +283,8 @@ impl Runtime {
     }
 
     pub fn drafts(&self, slot: usize) -> Vec<u32> {
-        let Some(m) = self.mtp.as_ref().filter(|m| m.has_drafts[slot]) else { return Vec::new() };
-        let d = self.stream.clone_dtoh(&m.drafts.slice(slot * m.k..(slot + 1) * m.k)).expect("read drafts");
+        let Some(m) = self.mtp.as_ref().filter(|m| m.drafted[slot] > 0) else { return Vec::new() };
+        let d = self.stream.clone_dtoh(&m.drafts.slice(slot * m.k..slot * m.k + m.drafted[slot])).expect("read drafts");
         d.into_iter().map(|t| t as u32).collect()
     }
 
@@ -221,7 +293,7 @@ impl Runtime {
         ensure!(drafts.len() == m.k, "{} drafts for k = {}", drafts.len(), m.k);
         let host: Vec<i32> = drafts.iter().map(|&t| t as i32).collect();
         self.up_i32(&host, &m.drafts.slice(slot * m.k..(slot + 1) * m.k))?;
-        self.mtp.as_mut().expect("an MTP spec").has_drafts[slot] = true;
+        self.mtp.as_mut().expect("an MTP spec").drafted[slot] = drafts.len();
         Ok(())
     }
 
@@ -231,8 +303,13 @@ impl Runtime {
         }
     }
 
+    pub fn speculation_capture_secs(&self) -> Vec<(usize, f64)> {
+        self.mtp.as_ref().map(|m| m.capture_secs.clone()).unwrap_or_default()
+    }
+
     pub fn captured_speculation_sizes(&self) -> Vec<usize> {
-        let mut sizes: Vec<usize> = self.mtp.as_ref().map(|m| m.graphs.keys().copied().collect()).unwrap_or_default();
+        let mut sizes: Vec<usize> = self.mtp.as_ref().map(|m| m.graphs.keys().map(|k| k.0).collect()).unwrap_or_default();
+        sizes.dedup();
         sizes.sort();
         sizes
     }
@@ -243,28 +320,64 @@ impl Runtime {
 
     pub(super) fn mtp_forget(&mut self, slot: usize) {
         if let Some(m) = self.mtp.as_mut() {
-            m.has_drafts[slot] = false;
+            m.drafted[slot] = 0;
         }
     }
 
+    pub(super) fn forget_deferred(&self, slot: usize) -> Result<()> {
+        let Some(m) = self.mtp.as_ref() else { return Ok(()) };
+        if m.deferred.get(slot).is_some_and(|d| d.replace(false)) {
+            self.up_i32(&[0], &m.pend.slice(slot..slot + 1))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn settle(&self, slots: impl IntoIterator<Item = usize>) -> Result<()> {
+        let (Some(m), Some(gb)) = (self.mtp.as_ref(), self.gdn.as_ref()) else { return Ok(()) };
+        let due: Vec<i32> = slots.into_iter().filter(|&s| m.deferred.get(s).is_some_and(|d| d.replace(false))).map(|s| s as i32).collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        self.up_i32(&due, &m.settling)?;
+        let la = &gb.la;
+        let layers = self.spec.linear_layers();
+        let (seq_slots, one, log_rows, n, clear) = (layers as i32, 1i32, m.log_rows as i32, due.len() as i32, 1i32);
+        let mut b = self.launcher(self.kernel("gdn_commit"));
+        b.arg(&*gb.ssm_state).arg(&m.klog).arg(&m.dlog).arg(&m.glog).arg(&m.pend).arg(&seq_slots).arg(&m.settling).arg(&one).arg(&log_rows);
+        let config = LaunchConfig {
+            grid_dim: (la.value_heads as u32, due.len() as u32, layers as u32),
+            block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        unsafe { b.launch(config) }?;
+        let mut b = self.launcher(self.kernel("gdn_defer"));
+        b.arg(&m.pend).arg(&m.settling).arg(&one).arg(&m.settling).arg(&n).arg(&clear);
+        unsafe { b.launch(cfg(grid(due.len(), 128), 128)) }?;
+        Ok(())
+    }
+
+    pub(super) fn settle_all(&self) -> Result<()> {
+        self.settle(0..=self.slots)
+    }
+
     pub(super) fn mtp_pending_host(&self, slot: usize) -> Result<Vec<f32>> {
-        let h = self.spec.dims.hidden;
+        let h = self.mtp().width;
         Ok(self.stream.clone_dtoh(&self.mtp().pending.slice(slot * h..(slot + 1) * h))?)
     }
 
     pub(super) fn mtp_pending_to(&self, slot: usize, dst: &mut cudarc::driver::CudaViewMut<f32>) -> Result<()> {
-        let h = self.spec.dims.hidden;
+        let h = self.mtp().width;
         self.stream.memcpy_dtod(&self.mtp().pending.slice(slot * h..(slot + 1) * h), dst)?;
         Ok(())
     }
 
     pub(super) fn mtp_pending_from(&mut self, slot: usize, host: &[f32]) -> Result<()> {
-        let h = self.spec.dims.hidden;
-        ensure!(host.len() == h, "pending hidden of {} values for a hidden size of {h}", host.len());
+        let h = self.mtp().width;
+        ensure!(host.len() == h, "pending hidden of {} values for a draft width of {h}", host.len());
         let stream = self.stream.clone();
         let m = self.mtp.as_mut().context("no MTP layer")?;
         stream.memcpy_htod(host, &mut m.pending.slice_mut(slot * h..(slot + 1) * h))?;
-        m.has_drafts[slot] = false;
+        m.drafted[slot] = 0;
         Ok(())
     }
 
@@ -285,68 +398,262 @@ impl Runtime {
         let m = self.mtp();
         self.up_i32(sidx, &m.sidx)?;
         self.up_i32(didx, &m.didx)?;
-        let mut b = self.stream.launch_builder(self.kernel("mtp_copy"));
-        b.arg(src).arg(&m.sidx).arg(dst).arg(&m.didx);
-        let config = LaunchConfig {
-            grid_dim: (grid(self.spec.dims.hidden, 256), sidx.len() as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        self.copy_rows_by_index(src, &m.sidx.slice(..sidx.len()), dst, &m.didx.slice(..sidx.len()), sidx.len())
+    }
+
+    pub(super) fn mtp_width(&self) -> usize {
+        self.mtp.as_ref().map_or(self.spec.dims.hidden, |m| m.width)
+    }
+
+    fn hidden_source(&self) -> &CudaSlice<f32> {
+        match &self.gated {
+            Some(hb) if self.spec.streamed_mtp() => &hb.streams,
+            _ => &self.pre.x,
+        }
+    }
+
+    pub(super) fn mtp_draft_planes(&self) -> &Planes {
+        &self.mtp().draft_planes
+    }
+
+    pub(super) fn mtp_mixer(&self) -> &super::GatedWeights {
+        &self.mtp().w.mixer
+    }
+
+    fn launch_wide<'a>(&self, mut b: crate::launch::Launch<'a>, rows: usize, width: &'a i32) -> Result<()> {
+        if rows == 0 {
+            return Ok(());
+        }
+        b.arg(width);
+        let config = LaunchConfig { grid_dim: (grid(*width as usize, 256), rows as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
 
-    fn mtp_layer(&self, tokens: &CudaView<i32>, hidx: &CudaView<i32>, xsrc: &CudaSlice<f32>, pre: &CudaSlice<f32>, n: usize, attn: Attn) -> Result<()> {
+    fn copy_wide(&self, src: &CudaSlice<f32>, sidx: &CudaView<i32>, dst: &CudaSlice<f32>, didx: &CudaView<i32>, n: usize) -> Result<()> {
+        let width = self.mtp().width as i32;
+        let mut b = self.launcher(self.kernel("mtp_copy_w"));
+        b.arg(src).arg(sidx).arg(dst).arg(didx);
+        self.launch_wide(b, n, &width)
+    }
+
+    fn save_prelude(&self, n: usize, k1: usize) -> Result<()> {
+        let (Some(rb), Some(pb)) = (self.mtp().rollback.as_ref(), self.prelude.as_ref()) else { return Ok(()) };
         let m = self.mtp();
-        let s = &self.spec;
-        let h = s.dims.hidden;
-        let p = &self.pre;
-        let mut b = self.stream.launch_builder(self.kernel("mtp_fc_in"));
-        b.arg(&self.embed)
-            .arg(tokens)
-            .arg(xsrc)
-            .arg(&m.pending)
-            .arg(hidx)
-            .arg(pre)
-            .arg(&m.w.norm_embed)
-            .arg(&m.w.norm_hidden)
-            .arg(&m.fc_planes.hi)
-            .arg(&m.fc_planes.lo);
-        unsafe { b.launch(cfg(n as u32, 256)) }?;
-        self.tc("mtp_fc", &m.w.fc, None, m.fc_planes.all(), GemmOut::F32(&p.x), h, n)?;
-        let layer = &m.w.layer;
-        let DeviceMixer::Attention(l) = &layer.mixer else { unreachable!("the MTP layer is full attention") };
-        self.rms_split(&p.x.as_view(), &layer.ln1, &p.xn_planes, n)?;
-        self.tc("mtp_qkv", &l.qkv, None, p.xn_planes.all(), GemmOut::F32(&p.qkv), s.qkv_rows(), n)?;
-        match attn {
-            Attn::Contiguous => self.attn_prefill_rows(l, n, 0)?,
-            Attn::Rows => self.attn_decode_rows(l, &m.vb, n)?,
+        let k1_i = k1 as i32;
+        for (s, saved) in pb.states.iter().zip(&rb.saved) {
+            let stride = s.stride as i32;
+            let mut b = self.launcher(self.kernel("mtp_state_save"));
+            b.arg(&s.slice).arg(saved).arg(&m.vb.slots).arg(&k1_i);
+            self.launch_wide(b, n, &stride)?;
         }
-        self.tc("mtp_o", &l.o, None, p.attn_planes.all(), GemmOut::F32(&p.x), h, n)?;
-        self.rms_split(&p.x.as_view(), &layer.ln2, &p.xn_planes, n)?;
-        let inter = s.dims.intermediate;
-        self.tc("mtp_gate_up", &layer.gate_up, None, p.xn_planes.all(), GemmOut::Planes(&p.act_planes), 2 * inter, n)?;
-        self.tc("mtp_down", &layer.down, None, p.act_planes.all(), GemmOut::F32(&p.x), h, n)
+        self.replay_seqs(n, k1, 0, &m.zeros.slice(..n))
+    }
+
+    pub(super) fn mtp_seq_slots(&self) -> Option<CudaView<'_, i32>> {
+        self.mtp.as_ref()?.rollback.as_ref().map(|rb| rb.slots.as_view())
+    }
+
+    fn replay_seqs(&self, n: usize, k1: usize, j: usize, accepted: &CudaView<i32>) -> Result<()> {
+        let m = self.mtp();
+        let rb = m.rollback.as_ref().expect("a prelude rollback");
+        let (k1_i, j_i, pad, n_i) = (k1 as i32, j as i32, self.slots as i32, n as i32);
+        let mut b = self.launcher(self.kernel("mtp_replay_seqs"));
+        b.arg(&m.vb.tokens).arg(&m.vb.slots).arg(accepted).arg(&k1_i).arg(&j_i).arg(&pad).arg(&n_i).arg(&rb.tokens).arg(&rb.slots);
+        unsafe { b.launch(cfg(grid(n, 128), 128)) }?;
+        Ok(())
+    }
+
+    fn replay_prelude(&self, n: usize, k1: usize, accepted: &CudaView<i32>) -> Result<()> {
+        let (Some(rb), Some(pb), Some(p)) = (self.mtp().rollback.as_ref(), self.prelude.as_ref(), self.spec.prelude.as_ref()) else { return Ok(()) };
+        let m = self.mtp();
+        let k1_i = k1 as i32;
+        for (s, saved) in pb.states.iter().zip(&rb.saved) {
+            let stride = s.stride as i32;
+            let mut b = self.launcher(self.kernel("mtp_state_load"));
+            b.arg(&s.slice).arg(saved).arg(&m.vb.slots).arg(&k1_i);
+            self.launch_wide(b, n, &stride)?;
+        }
+        let layer = self.layers.iter().find(|l| l.prelude.is_some()).context("a prelude layer")?;
+        let stateful: Vec<usize> = p.node.iter().enumerate().filter(|(_, d)| d.bind.values().any(|b| matches!(b, crate::graph::Bind::State { .. }))).map(|(i, _)| i).collect();
+        for j in 0..k1 {
+            self.replay_seqs(n, k1, j, accepted)?;
+            for (name, w) in &p.scratch {
+                let width = crate::state::dim(&self.spec, w)? as i32;
+                let j_i = j as i32;
+                let mut b = self.launcher(self.kernel("mtp_replay_rows"));
+                b.arg(&pb.scratch[name]).arg(&rb.scratch[name]).arg(&k1_i).arg(&j_i);
+                self.launch_wide(b, n, &width)?;
+            }
+            let geom = super::exec::PreludeGeom { seqs: n, rows_per_seq: 1, slot_base: 0, slot_step: 1, slots: rb.slots.slice(..n) };
+            let bufs = super::exec::PreludeBufs { tokens: rb.tokens.slice(..n), scratch: &rb.scratch, ints: &rb.ints };
+            for &i in &stateful {
+                self.prelude_launch(i as u8, layer, &geom, &bufs)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn mtp_run<'a>(&'a self, n: usize, qlen: usize, args: MtpArgs<'a>, ops: &[crate::plan::Op], contiguous: bool) -> Result<()> {
+        let m = self.mtp();
+        let bb = if contiguous { None } else { Some(&m.vb) };
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.logits, rows: 0..n, bb, start: None, qlen, mtp: Some(args) };
+        for op in ops {
+            self.run_mtp_node(op, &run)?;
+        }
+        Ok(())
+    }
+
+    fn mtp_layer(&self, tokens: &CudaView<i32>, hidx: &CudaView<i32>, xsrc: &CudaSlice<f32>, pre: &CudaSlice<f32>, n: usize, attn: Attn) -> Result<()> {
+        let iota = self.mtp().iota.as_view();
+        let args = MtpArgs { tokens, hidx, xsrc, pre, src: &iota, col: 0, slots: &iota };
+        match attn {
+            Attn::Contiguous => self.mtp_run(n, 1, args, &self.plans.prefill.mtp, true),
+            Attn::Rows(qlen) => self.mtp_run(n, qlen, args, &self.plans.decode.mtp, false),
+        }
     }
 
     fn mtp_heads(&self, src: &CudaView<i32>, n: usize, col: usize, slots: &CudaView<i32>) -> Result<()> {
         let m = self.mtp();
-        self.copy_rows_by_index(&self.pre.x, src, &m.cg, &m.iota.as_view(), n)?;
-        self.rms_split(&m.cg.as_view(), &m.w.norm, &self.pre.xn_planes, n)?;
-        let (head_name, head) = match &m.w.head {
-            Some(h) => ("mtp_head", h),
-            None => ("lm_head", &self.lm_head),
+        let iota = m.iota.as_view();
+        let args = MtpArgs { tokens: &iota, hidx: &iota, xsrc: &m.vx, pre: &self.norm, src, col, slots };
+        self.mtp_run(n, 1, args, &self.plans.decode.mtp_head, false)
+    }
+
+    pub(super) fn mtp_logits(&self) -> &CudaSlice<f32> {
+        &self.mtp().logits
+    }
+
+    pub(super) fn mtp_fc_planes(&self) -> &Planes {
+        &self.mtp().fc_planes
+    }
+
+    pub(super) fn mtp_weight(&self, w: crate::plan::Weight) -> &DeviceMatrix {
+        let m = self.mtp();
+        match w {
+            crate::plan::Weight::MtpFc => &m.w.fc,
+            crate::plan::Weight::MtpFcHidden => m.w.fc_hidden.as_ref().expect("a streamed MTP layer has fc_hidden"),
+            _ => m.w.head.as_ref().unwrap_or(&self.lm_head),
+        }
+    }
+
+    pub(super) fn mtp_head_kernel(&self) -> &'static str {
+        if self.mtp().w.head.is_some() { "mtp_head" } else { "lm_head" }
+    }
+
+    pub(super) fn run_mtp_node(&self, op: &crate::plan::Op, run: &super::exec::Run) -> Result<()> {
+        self.run_one(op, Some(&self.mtp().w.layer), run)
+    }
+
+    pub(super) fn mtp_op(&self, op: &crate::plan::Op, run: &super::exec::Run) -> Result<()> {
+        use crate::plan::Op;
+        let m = self.mtp();
+        let a = run.mtp.as_ref().expect("mtp ops carry their arguments");
+        let n = run.n;
+        match op {
+            Op::MtpIn if self.spec.streamed_mtp() => {
+                let width = m.width as i32;
+                let mut b = self.launcher(self.kernel("mtp_streams_in"));
+                b.arg(&self.embed)
+                    .arg(a.tokens)
+                    .arg(a.xsrc)
+                    .arg(&m.pending)
+                    .arg(a.hidx)
+                    .arg(&m.w.norm_embed)
+                    .arg(&m.w.norm_hidden)
+                    .arg(&m.fc_planes.hi)
+                    .arg(&m.fc_planes.lo)
+                    .arg(&m.draft_planes.hi)
+                    .arg(&m.draft_planes.lo)
+                    .arg(&width);
+                unsafe { b.launch(cfg(n as u32, 256)) }?;
+                Ok(())
+            }
+            Op::MtpGather if self.spec.streamed_mtp() => {
+                let iota = m.iota.slice(..n);
+                self.copy_wide(self.hidden_source(), a.src, &m.cg, &iota, n)?;
+                self.copy_wide(&m.cg, &iota, self.hidden_source(), &iota, n)
+            }
+            Op::MtpIn => {
+                let mut b = self.launcher(self.kernel("mtp_fc_in"));
+                b.arg(&self.embed)
+                    .arg(a.tokens)
+                    .arg(a.xsrc)
+                    .arg(&m.pending)
+                    .arg(a.hidx)
+                    .arg(a.pre)
+                    .arg(&m.w.norm_embed)
+                    .arg(&m.w.norm_hidden)
+                    .arg(&m.fc_planes.hi)
+                    .arg(&m.fc_planes.lo);
+                unsafe { b.launch(cfg(n as u32, 256)) }?;
+                Ok(())
+            }
+            Op::MtpGather => self.copy_rows_by_index(&self.pre.x, a.src, &m.cg, &m.iota.as_view(), n),
+            Op::MtpNorm => self.rms_split(&m.cg.as_view(), &m.w.norm, &self.pre.xn_planes, n),
+            Op::MtpDraft => {
+                let (col, k) = (a.col as i32, m.k as i32);
+                let mut b = self.launcher(self.kernel("mtp_draft"));
+                b.arg(&m.logits).arg(&m.drafts).arg(&col).arg(&k).arg(&m.ctok).arg(a.slots);
+                unsafe { b.launch(cfg(n as u32, 1024)) }?;
+                Ok(())
+            }
+            _ => unreachable!("not an MTP op"),
+        }
+    }
+
+    pub(super) fn gdn_verify_op(&self, g: &super::DeviceGdn, run: &super::exec::Run) -> Result<()> {
+        let m = self.mtp();
+        let n = run.n;
+        let k1 = run.qlen;
+        let nseq = n / k1;
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let la = &gb.la;
+        let seq_slots = self.spec.linear_layers() as i32;
+        let (vd, rows_i, k1_i) = (la.value_dim(), m.rows, k1 as i32);
+        let log_rows = m.log_rows as i32;
+        let l = g.slot as usize;
+        let clog = m.clog.slice(l * rows_i * la.conv_dim()..);
+        let mut b = self.launcher(self.kernel("gdn_conv_verify"));
+        b.arg(&gb.pre_lin).arg(&g.conv).arg(&*gb.conv_state).arg(&gb.pre_mix).arg(&clog).arg(&g.slot).arg(&seq_slots).arg(&m.vb.slots).arg(&k1_i);
+        let config = LaunchConfig { grid_dim: (grid(la.conv_dim(), 256), nseq as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
+        unsafe { b.launch(config) }?;
+        let mut b = self.launcher(self.kernel("gdn_verify"));
+        b.arg(&gb.pre_mix)
+            .arg(&gb.pre_lin)
+            .arg(&gb.pre_ba)
+            .arg(&g.neg_a)
+            .arg(&g.dt_bias)
+            .arg(&g.norm)
+            .arg(&*gb.ssm_state)
+            .arg(&gb.o)
+            .arg(&m.klog)
+            .arg(&m.dlog)
+            .arg(&m.glog)
+            .arg(&m.pend)
+            .arg(&g.slot)
+            .arg(&seq_slots)
+            .arg(&m.vb.slots)
+            .arg(&k1_i)
+            .arg(&log_rows);
+        let config = LaunchConfig {
+            grid_dim: (la.value_heads as u32, nseq as u32, 1),
+            block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1),
+            shared_mem_bytes: 0,
         };
-        self.tc(head_name, head, None, self.pre.xn_planes.all(), GemmOut::F32(&m.logits), self.spec.dims.vocab, n)?;
-        let (col, k) = (col as i32, m.k as i32);
-        let mut b = self.stream.launch_builder(self.kernel("mtp_draft"));
-        b.arg(&m.logits).arg(&m.drafts).arg(&col).arg(&k).arg(&m.ctok).arg(slots);
-        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        unsafe { b.launch(config) }?;
+        let mut b = self.launcher(self.kernel("split_rows"));
+        let count = (n * vd) as i32;
+        b.arg(&gb.o).arg(&gb.planes.hi).arg(&gb.planes.lo).arg(&count);
+        unsafe { b.launch(cfg(grid(n * vd, 512), 256)) }?;
         Ok(())
     }
 
     fn copy_rows_by_index(&self, src: &CudaSlice<f32>, sidx: &CudaView<i32>, dst: &CudaSlice<f32>, didx: &CudaView<i32>, n: usize) -> Result<()> {
-        let mut b = self.stream.launch_builder(self.kernel("mtp_copy"));
+        if self.mtp_width() != self.spec.dims.hidden {
+            return self.copy_wide(src, sidx, dst, didx, n);
+        }
+        let mut b = self.launcher(self.kernel("mtp_copy"));
         b.arg(src).arg(sidx).arg(dst).arg(didx);
         let config = LaunchConfig {
             grid_dim: (grid(self.spec.dims.hidden, 256), n as u32, 1),
@@ -366,7 +673,7 @@ impl Runtime {
         self.up_i32(hidx, &m.hidx)?;
         self.up_i32(pos, &m.vb.pos)?;
         self.up_i32(slots, &m.vb.slots)?;
-        self.mtp_layer(&m.vb.tokens.as_view(), &m.hidx.as_view(), &m.vx, pre, tokens.len(), Attn::Rows)
+        self.mtp_layer(&m.vb.tokens.as_view(), &m.hidx.as_view(), &m.vx, pre, tokens.len(), Attn::Rows(1))
     }
 
     fn mtp_chain(&self, n: usize, first: &CudaView<i32>, rin: &CudaView<i32>, accepted: &CudaView<i32>) -> Result<()> {
@@ -376,10 +683,10 @@ impl Runtime {
         let n_i = n as i32;
         for i in 1..m.k {
             let step = i as i32;
-            let mut b = self.stream.launch_builder(self.kernel("mtp_chain_rows"));
+            let mut b = self.launcher(self.kernel("mtp_chain_rows"));
             b.arg(rin).arg(&n_i).arg(accepted).arg(&step).arg(&m.vb.pos).arg(&m.vb.slots);
             unsafe { b.launch(cfg(1, n as u32)) }?;
-            self.mtp_layer(&m.ctok.slice(..n), &m.iota.slice(..n), &m.cg, &m.w.norm, n, Attn::Rows)?;
+            self.mtp_layer(&m.ctok.slice(..n), &m.iota.slice(..n), &m.cg, &m.w.norm, n, Attn::Rows(1))?;
             self.mtp_heads(&m.iota.slice(..n), n, i, &slots)?;
         }
         Ok(())
@@ -390,9 +697,9 @@ impl Runtime {
             return Ok(());
         }
         let n = tokens.len();
-        let h = self.spec.dims.hidden;
+        let h = self.mtp_width();
         let m = self.mtp();
-        self.copy_rows(&self.pre.x.slice(..n * h), &m.vx.slice(..n * h), n * h)?;
+        self.copy_rows(&self.hidden_source().slice(..n * h), &m.vx.slice(..n * h), n * h)?;
         let (from, mut hidx) = if start == 0 { (1, Vec::new()) } else { (0, vec![-1 - slot as i32]) };
         hidx.extend((0..n.saturating_sub(1)) .map(|i| i as i32));
         let rows = hidx.len();
@@ -415,9 +722,9 @@ impl Runtime {
             return Ok(());
         }
         let n = rows.len();
-        let h = self.spec.dims.hidden;
+        let h = self.mtp_width();
         let m = self.mtp();
-        self.copy_rows(&self.pre.x.slice(..n * h), &m.vx.slice(..n * h), n * h)?;
+        self.copy_rows(&self.hidden_source().slice(..n * h), &m.vx.slice(..n * h), n * h)?;
         let live: Vec<&super::DecodeRow> = rows.iter().filter(|r| r.pos >= 1).collect();
         let tokens: Vec<i32> = live.iter().map(|r| r.token as i32).collect();
         let hidx: Vec<i32> = live.iter().map(|r| -1 - r.slot as i32).collect();
@@ -435,7 +742,7 @@ impl Runtime {
     }
 
     fn prime(&mut self, rows: &[SpecRow]) -> Result<()> {
-        let need: Vec<&SpecRow> = rows.iter().filter(|r| !self.mtp().has_drafts[r.slot]).collect();
+        let need: Vec<&SpecRow> = rows.iter().filter(|r| self.mtp().drafted[r.slot] == 0).collect();
         if need.is_empty() {
             return Ok(());
         }
@@ -452,101 +759,26 @@ impl Runtime {
         self.mtp_chain(n, &m.iota.slice(..n), &m.rin.slice(..), &m.zeros.slice(..n))?;
         let m = self.mtp.as_mut().expect("an MTP spec");
         for r in need {
-            m.has_drafts[r.slot] = true;
+            m.drafted[r.slot] = m.k;
         }
         Ok(())
     }
 
-    fn verify_rows(&self, nseq: usize) -> Result<()> {
+    fn verify_rows(&self, nseq: usize, k: usize) -> Result<()> {
         let m = self.mtp();
-        let s = &self.spec;
-        let k1 = m.k + 1;
-        let n = nseq * k1;
-        let hidden = s.dims.hidden;
-        let pre = &self.pre;
-        let mut b = self.stream.launch_builder(self.kernel("embed"));
-        b.arg(&self.embed).arg(&m.vb.tokens).arg(&pre.x);
-        let config = LaunchConfig { grid_dim: (grid(hidden, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
-        unsafe { b.launch(config) }?;
-        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
-        let la = &gb.la;
-        let seq_slots = s.linear_layers() as i32;
-        let (vd, rows_i, k1_i) = (la.value_dim(), m.rows, k1 as i32);
-        for layer in &self.layers {
-            self.rms_split(&pre.x.as_view(), &layer.ln1, &pre.xn_planes, n)?;
-            match &layer.mixer {
-                DeviceMixer::Linear(g) => {
-                    self.tc("lin_in", &g.in_proj, None, pre.xn_planes.all(), GemmOut::F32(&gb.pre_lin), la.in_proj_rows(), n)?;
-                    self.tc("lin_ba", &g.ba, None, pre.xn_planes.all(), GemmOut::F32(&gb.pre_ba), la.ba_rows(), n)?;
-                    let l = g.slot as usize;
-                    let clog = m.clog.slice(l * rows_i * la.conv_dim()..);
-                    let mut b = self.stream.launch_builder(self.kernel("gdn_conv_verify"));
-                    b.arg(&gb.pre_lin)
-                        .arg(&g.conv)
-                        .arg(&*gb.conv_state)
-                        .arg(&gb.pre_mix)
-                        .arg(&clog)
-                        .arg(&g.slot)
-                        .arg(&seq_slots)
-                        .arg(&m.vb.slots)
-                        .arg(&k1_i);
-                    let config = LaunchConfig {
-                        grid_dim: (grid(la.conv_dim(), 256), nseq as u32, 1),
-                        block_dim: (256, 1, 1),
-                        shared_mem_bytes: 0,
-                    };
-                    unsafe { b.launch(config) }?;
-                    let klog = m.klog.slice(l * rows_i * vd..);
-                    let dlog = m.dlog.slice(l * rows_i * vd..);
-                    let glog = m.glog.slice(l * rows_i * la.value_heads..);
-                    let mut b = self.stream.launch_builder(self.kernel("gdn_verify"));
-                    b.arg(&gb.pre_mix)
-                        .arg(&gb.pre_lin)
-                        .arg(&gb.pre_ba)
-                        .arg(&g.neg_a)
-                        .arg(&g.dt_bias)
-                        .arg(&g.norm)
-                        .arg(&*gb.ssm_state)
-                        .arg(&gb.o)
-                        .arg(&klog)
-                        .arg(&dlog)
-                        .arg(&glog)
-                        .arg(&g.slot)
-                        .arg(&seq_slots)
-                        .arg(&m.vb.slots)
-                        .arg(&k1_i);
-                    let config = LaunchConfig {
-                        grid_dim: (la.value_heads as u32, nseq as u32, 1),
-                        block_dim: ((la.value_head_dim * LA_KSPLIT) as u32, 1, 1),
-                        shared_mem_bytes: 0,
-                    };
-                    unsafe { b.launch(config) }?;
-                    let mut b = self.stream.launch_builder(self.kernel("split_rows"));
-                    let count = (n * vd) as i32;
-                    b.arg(&gb.o).arg(&gb.planes.hi).arg(&gb.planes.lo).arg(&count);
-                    unsafe { b.launch(cfg(grid(n * vd, 512), 256)) }?;
-                    self.tc("lin_out", &g.out, None, gb.planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
-                }
-                DeviceMixer::Attention(l) => {
-                    self.tc("qkv", &l.qkv, l.qkv_bias.as_ref(), pre.xn_planes.all(), GemmOut::F32(&pre.qkv), s.qkv_rows(), n)?;
-                    self.attn_decode_rows(l, &m.vb, n)?;
-                    self.tc("o", &l.o, None, pre.attn_planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
-                }
-            }
-            self.mlp_prefill(layer, n)?;
-        }
-        self.rms_split(&pre.x.as_view(), &self.norm, &pre.xn_planes, n)?;
-        self.tc("lm_head", &self.lm_head, None, pre.xn_planes.all(), GemmOut::F32(&m.vb.logits), s.dims.vocab, n)
+        let n = nseq * (k + 1);
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, mtp: None };
+        crate::executor::run_plan(self, &self.plans.verify, &run, &mut |_| Ok(()))
     }
 
-    fn commit(&self, nseq: usize) -> Result<()> {
+    fn commit(&self, nseq: usize, k: usize) -> Result<()> {
+        let Some(gb) = self.gdn.as_ref() else { return Ok(()) };
         let m = self.mtp();
         let accepted = m.res.slice(..nseq);
-        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
         let la = &gb.la;
         let layers = self.spec.linear_layers() as u32;
-        let (seq_slots, k1, log_rows) = (layers as i32, (m.k + 1) as i32, m.rows as i32);
-        let mut b = self.stream.launch_builder(self.kernel("gdn_conv_commit"));
+        let (seq_slots, k1, log_rows) = (layers as i32, (k + 1) as i32, m.rows as i32);
+        let mut b = self.launcher(self.kernel("gdn_conv_commit"));
         b.arg(&*gb.conv_state).arg(&m.clog).arg(&seq_slots).arg(&m.vb.slots).arg(&k1).arg(&accepted).arg(&log_rows);
         let config = LaunchConfig {
             grid_dim: (grid(la.conv_dim(), 256), nseq as u32, layers),
@@ -554,65 +786,61 @@ impl Runtime {
             shared_mem_bytes: 0,
         };
         unsafe { b.launch(config) }?;
-        let mut b = self.stream.launch_builder(self.kernel("gdn_commit"));
-        b.arg(&*gb.ssm_state)
-            .arg(&m.klog)
-            .arg(&m.dlog)
-            .arg(&m.glog)
-            .arg(&seq_slots)
-            .arg(&m.vb.slots)
-            .arg(&k1)
-            .arg(&accepted)
-            .arg(&log_rows);
-        let config = LaunchConfig {
-            grid_dim: (la.value_heads as u32, nseq as u32, layers),
-            block_dim: ((la.value_head_dim * LA_KSPLIT) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        unsafe { b.launch(config) }?;
+        let (n_i, clear) = (nseq as i32, 0i32);
+        let mut b = self.launcher(self.kernel("gdn_defer"));
+        b.arg(&m.pend).arg(&m.vb.slots).arg(&k1).arg(&accepted).arg(&n_i).arg(&clear);
+        unsafe { b.launch(cfg(grid(nseq, 128), 128)) }?;
         Ok(())
     }
 
-    fn round_body(&self, n: usize) -> Result<()> {
+    fn round_body(&self, n: usize, k: usize) -> Result<()> {
         let m = self.mtp();
-        let (k, k1) = (m.k, m.k + 1);
-        let h = self.spec.dims.hidden;
-        let (n_i, k_i) = (n as i32, k as i32);
+        let k1 = k + 1;
+        let h = self.mtp_width();
+        let (n_i, k_i, stride_i) = (n as i32, k as i32, m.k as i32);
         let rin = m.rin.slice(..);
         let accepted = m.res.slice(..n);
         let vout = m.res.slice(m.pcap..m.pcap + n * k1);
-        let mut b = self.stream.launch_builder(self.kernel("mtp_round_in"));
-        b.arg(&rin).arg(&m.drafts).arg(&n_i).arg(&k_i).arg(&m.vb.tokens).arg(&m.vb.pos).arg(&m.vb.slots);
+        let mut b = self.launcher(self.kernel("mtp_round_in"));
+        b.arg(&rin).arg(&m.drafts).arg(&n_i).arg(&k_i).arg(&stride_i).arg(&m.vb.tokens).arg(&m.vb.pos).arg(&m.vb.slots);
         unsafe { b.launch(cfg(n as u32, k1 as u32)) }?;
-        self.verify_rows(n)?;
-        self.copy_rows(&self.pre.x.slice(..n * k1 * h), &m.vx.slice(..n * k1 * h), n * k1 * h)?;
+        self.save_prelude(n, k1)?;
+        self.verify_rows(n, k)?;
+        self.copy_rows(&self.hidden_source().slice(..n * k1 * h), &m.vx.slice(..n * k1 * h), n * k1 * h)?;
         let maxa = rin.slice(3 * n..4 * n);
         let params = rin.slice(4 * n..10 * n);
-        let mut b = self.stream.launch_builder(self.kernel("spec_accept"));
+        let mut b = self.launcher(self.kernel("spec_accept"));
         b.arg(&m.vb.logits).arg(&m.vb.tokens).arg(&params).arg(&maxa).arg(&k_i).arg(&vout).arg(&accepted);
         unsafe { b.launch(cfg(n as u32, 1024)) }?;
-        self.commit(n)?;
-        let mut b = self.stream.launch_builder(self.kernel("mtp_pick_rows"));
+        self.commit(n, k)?;
+        self.replay_prelude(n, k1, &accepted)?;
+        let mut b = self.launcher(self.kernel("mtp_pick_rows"));
         b.arg(&accepted).arg(&k_i).arg(&m.sidx);
         unsafe { b.launch(cfg(1, n as u32)) }?;
-        self.mtp_layer(&vout, &m.iota.slice(..n * k1), &m.vx, &self.norm, n * k1, Attn::Rows)?;
+        self.mtp_layer(&vout, &m.iota.slice(..n * k1), &m.vx, &self.norm, n * k1, Attn::Rows(k1))?;
         let heads = m.sidx.slice(..n);
         self.mtp_chain(n, &heads, &rin, &accepted)?;
         self.copy_rows_by_index(&m.vx, &heads, &m.pending, &rin.slice(2 * n..3 * n), n)
     }
 
-    fn capture_round(&self, n: usize) -> Result<CudaGraph> {
+    fn capture_round(&self, n: usize, k: usize) -> Result<CudaGraph> {
         self.stream.begin_capture(CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)?;
-        let recorded = self.round_body(n);
+        let recorded = self.round_body(n, k);
         let graph = self.stream.end_capture(CUgraphInstantiate_flags(0))?;
         recorded?;
         graph.context("empty speculative graph")
     }
 
     pub fn speculate(&mut self, rows: &[SpecRow]) -> Result<Vec<Vec<u32>>> {
+        let k = self.mtp.as_ref().map_or(0, |m| m.k);
+        self.speculate_k(rows, k)
+    }
+
+    pub fn speculate_k(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
         ensure!(self.mtp.is_some(), "speculation needs an [mtp] spec with speculate = true");
         ensure!(self.use_mma, "speculation needs the tensor core path");
-        let (k, cap, pcap) = (self.mtp().k, self.mtp().cap, self.mtp().pcap);
+        let (kmax, cap, pcap) = (self.mtp().k, self.mtp().cap, self.mtp().pcap);
+        ensure!((1..=kmax).contains(&k), "{k} draft tokens for a maximum of {kmax}");
         let live = rows.len();
         ensure!(live >= 1 && live <= cap, "{live} speculative rows for a cap of {cap}");
         ensure!(
@@ -636,17 +864,32 @@ impl Runtime {
         let m = self.mtp();
         self.up_i32(&rin, &m.rin)?;
         if graphs {
-            if !m.graphs.contains_key(&n) {
-                let graph = self.capture_round(n)?;
+            if !m.graphs.contains_key(&(n, k)) {
+                let started = std::time::Instant::now();
+                let graph = self.capture_round(n, k)?;
                 graph.upload()?;
-                self.mtp.as_mut().expect("an MTP spec").graphs.insert(n, graph);
+                self.stream.synchronize()?;
+                let secs = started.elapsed().as_secs_f64();
+                tracing::info!(rows = n, k, capture_secs = secs, "speculation graph captured");
+                let m = self.mtp.as_mut().expect("an MTP spec");
+                m.capture_secs.push((n, secs));
+                m.graphs.insert((n, k), graph);
             }
-            self.mtp().graphs[&n].launch()?;
+            self.mtp().graphs[&(n, k)].launch()?;
         } else {
-            self.round_body(n)?;
+            self.round_body(n, k)?;
         }
         let m = self.mtp();
         m.syncs.set(m.syncs.get() + 1);
+        if self.gdn.is_some() {
+            for r in rows {
+                m.deferred[r.slot].set(true);
+            }
+            if !self.spec.mtp.as_ref().is_some_and(|s| s.defer_commit) {
+                self.settle(rows.iter().map(|r| r.slot))?;
+            }
+        }
+        let m = self.mtp();
         let res = self.stream.clone_dtoh(&m.res.slice(..m.pcap + n * k1))?;
         let accepted = &res[..live];
         let out = &res[m.pcap..];
@@ -655,7 +898,7 @@ impl Runtime {
             .collect();
         let m = self.mtp.as_mut().expect("an MTP spec");
         for r in rows {
-            m.has_drafts[r.slot] = true;
+            m.drafted[r.slot] = m.k;
         }
         m.stats.steps += 1;
         m.stats.rows += live as u64;

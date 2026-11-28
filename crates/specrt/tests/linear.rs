@@ -17,6 +17,7 @@ fn spec_for(dir: &str) -> Spec {
     let mut spec = Spec::from_hf_config(&json).unwrap();
     spec.name = dir.into();
     spec.repo = fixture_dir(dir).display().to_string();
+    spec.runtime.split_activations = Some(true);
     spec
 }
 
@@ -250,7 +251,7 @@ fn fp8_fixture_is_sharded_with_block_scales_and_the_spec_says_so() {
     assert!(matches!(layer.gate_up, specrt::weights::Matrix::Fp8 { .. }));
     let mut bf16 = s.clone();
     bf16.quant = specrt::spec::Quant::Bf16;
-    assert!(ck.layer(&bf16, 0).is_err(), "an FP8 checkpoint under a bf16 spec is refused");
+    assert!(matches!(ck.layer(&bf16, 0).unwrap().gate_up, specrt::weights::Matrix::Bf16(_)), "an FP8 checkpoint under a bf16 spec is dequantised");
 }
 
 #[test]
@@ -419,4 +420,77 @@ fn weight_bytes_ignore_device_memory_freed_by_another_thread() {
     }
     churn.store(false, std::sync::atomic::Ordering::Relaxed);
     worker.join().unwrap();
+}
+
+const MOE: &str = "tiny-qwen3.5-moe";
+
+#[test]
+fn moe_fixture_spec_reads_experts_router_and_shared_expert() {
+    let s = spec_for(MOE);
+    let m = s.moe.as_ref().unwrap();
+    assert_eq!((m.experts, m.top_k(), m.expert_intermediate, m.shared_intermediate), (8, 2, 256, 256));
+    assert!(m.shared_gate && m.norm_topk);
+    assert!(s.moe.as_ref().unwrap().is_sparse(0));
+    s.runnable().unwrap();
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe output"]
+fn moe_decode_matches_the_reference_per_layer() {
+    decode_matches_reference(MOE, "tinymoe");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe output"]
+fn moe_prefill_matches_the_reference_per_layer() {
+    prefill_matches_reference(MOE, "tinymoe");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe output"]
+fn moe_logits_and_greedy_match_transformers() {
+    logits_and_greedy_match_reference(MOE, "tinymoe");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn moe_batch_decode_matches_single_sequence_greedy() {
+    for batch in [2, 8, 16] {
+        batch_decode_matches_single_sequence_greedy(MOE, batch);
+    }
+}
+
+const MOE_FP8: &str = "tiny-qwen3.5-moe-fp8";
+
+#[test]
+fn moe_fp8_fixture_spec_is_runnable_with_block_fp8_experts() {
+    let s = spec_for(MOE_FP8);
+    assert!(s.moe.is_some() && s.mlp.quant.unwrap_or(s.quant).is_fp8());
+    s.runnable().unwrap();
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8 output"]
+fn moe_fp8_decode_matches_the_reference_per_layer() {
+    decode_matches_reference(MOE_FP8, "tinymoefp8");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8 output"]
+fn moe_fp8_prefill_matches_the_reference_per_layer() {
+    prefill_matches_reference(MOE_FP8, "tinymoefp8");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8 output"]
+fn moe_fp8_logits_and_greedy_match_transformers() {
+    logits_and_greedy_match_reference(MOE_FP8, "tinymoefp8");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn moe_fp8_batch_decode_matches_single_sequence_greedy() {
+    for batch in [2, 8, 16] {
+        batch_decode_matches_single_sequence_greedy(MOE_FP8, batch);
+    }
 }

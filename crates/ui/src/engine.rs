@@ -6,15 +6,17 @@ use specrt::structure::Structure;
 
 const PREFILL_TOKENS: usize = 512;
 const DECODE_ROWS: usize = 8;
-const SMS: usize = 84;
+const SMS: u32 = 84;
 
 fn node(op: &Op, spec: &Spec, layer: usize, phase: Phase, root: &str, index: Option<usize>) -> Node {
     let tokens = match phase {
-        Phase::Prefill => PREFILL_TOKENS,
-        Phase::Decode => DECODE_ROWS,
+        Phase::Prefill | Phase::Forward => PREFILL_TOKENS,
+        Phase::Decode | Phase::Verify => DECODE_ROWS,
     };
-    let kernels = op.kernels(spec, layer, tokens, SMS).join(", ");
-    let decoder = op.decoder(spec, layer, tokens, SMS).map(|d| format!(" [{d}]")).unwrap_or_default();
+    let mut target = specrt::codegen::default_target();
+    target.sm_count = SMS;
+    let kernels = op.kernels(spec, layer, tokens, &target).join(", ");
+    let decoder = op.decoder(spec, layer, tokens, &target).map(|d| format!(" [{d}]")).unwrap_or_default();
     Node {
         title: op.label(),
         shape: format!("{}: {kernels}{decoder}", op.flow()),
@@ -32,7 +34,7 @@ pub fn rows_for(spec: &Spec, structure: &Structure, layer: usize, phase: Phase) 
     let root = structure.root().ok_or("not runnable on specrt: the checkpoint has no layer stack")?;
     let plan = Plan::build(spec, phase, true);
     let mut rows = column(&plan.head, spec, layer, phase, root, None);
-    rows.extend(column(plan.layer(spec.block(layer)), spec, layer, phase, root, Some(layer)));
+    rows.extend(column(plan.layer_for(spec.block(layer), spec.moe.as_ref().is_some_and(|m| m.is_sparse(layer)), spec.shares_kv(layer)), spec, layer, phase, root, Some(layer)));
     rows.extend(column(&plan.tail, spec, layer, phase, root, None));
     Ok(rows)
 }
@@ -41,6 +43,8 @@ pub fn title(spec: &Spec, layer: usize, phase: Phase) -> String {
     let phase = match phase {
         Phase::Prefill => format!("prefill at {PREFILL_TOKENS} tokens"),
         Phase::Decode => format!("decode at {DECODE_ROWS} rows"),
+        Phase::Verify => format!("verify at {DECODE_ROWS} rows"),
+        Phase::Forward => format!("forward at {PREFILL_TOKENS} tokens"),
     };
     let kind = if spec.block(layer).is_linear() { "gated delta-net" } else { "attention" };
     format!("engine plan, layer {layer} ({kind}), {phase}")
@@ -113,9 +117,17 @@ mod tests {
 
     #[test]
     fn a_model_specrt_cannot_run_shows_the_reason() {
-        let (spec, structure) = load("qwen3.6-35b-a3b-fp8.config.json", "qwen3.6-35b-a3b-fp8.json");
+        let (mut spec, structure) = load("qwen3.6-35b-a3b-fp8.config.json", "qwen3.6-35b-a3b-fp8.json");
+        spec.moe.as_mut().unwrap().active = None;
         let err = rows_for(&spec, &structure, 0, Phase::Prefill).unwrap_err();
         assert!(err.starts_with("not runnable on specrt: "), "{err}");
         assert!(err.contains("mixture-of-experts"), "{err}");
+    }
+
+    #[test]
+    fn the_35b_fp8_moe_model_draws_its_expert_row() {
+        let (spec, structure) = load("qwen3.6-35b-a3b-fp8.config.json", "qwen3.6-35b-a3b-fp8.json");
+        let rows = rows_for(&spec, &structure, 0, Phase::Prefill).unwrap();
+        assert!(nodes(&rows).iter().any(|n| n.shape.contains("moe_")), "{:?}", nodes(&rows).iter().map(|n| &n.title).collect::<Vec<_>>());
     }
 }

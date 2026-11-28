@@ -90,7 +90,7 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
     let dir = std::env::temp_dir().join(format!("specrt-fp4gemv-{}-{label}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut module = Module::generate(spec, 256).unwrap();
-    module.source.push_str(include_str!("fixtures/fp4_gemv_reference.cu"));
+    module.source.edit_text(|s| s.push_str(include_str!("fixtures/fp4_gemv_reference.cu")));
     let loaded = Jit::new(ctx.clone(), dir.clone()).unwrap().load(&module).unwrap();
     let stream = ctx.default_stream();
     let (hidden, inter) = (spec.dims.hidden, spec.dims.intermediate);
@@ -139,6 +139,7 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
 fn tuned_fp4_gemvs_equal_the_reference_kernels_bit_for_bit_on_the_tiny_fixture() {
     let spec = tiny_spec();
     if !compare("tiny", &spec, &fixture_case(&spec)) {
@@ -147,6 +148,7 @@ fn tuned_fp4_gemvs_equal_the_reference_kernels_bit_for_bit_on_the_tiny_fixture()
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
 fn tuned_fp4_gemvs_equal_the_reference_kernels_bit_for_bit_on_a_random_5120_by_17408_matrix() {
     let spec = big_spec();
     assert_eq!((spec.dims.hidden, spec.dims.intermediate), (5120, 17408));

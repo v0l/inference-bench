@@ -117,7 +117,7 @@ fn a_fresh_engine_has_no_restarts() {
 #[test]
 #[ignore = "timing measurement, run with --ignored --nocapture"]
 fn ipc_cost_per_token_at_batch_1_and_8() {
-    let mut t = ready(Duration::from_secs(10));
+    let t = ready(Duration::from_secs(10));
     for batch in [1usize, 8] {
         let tokens = 2000;
         let started = Instant::now();

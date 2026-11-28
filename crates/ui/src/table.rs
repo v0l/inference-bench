@@ -32,7 +32,7 @@ pub fn entries(view: &View) -> Vec<Entry> {
     add("dims", "vocab", s.dims.vocab.to_string(), src);
     add("dims", "tie_embeddings", yes(s.dims.tie_embeddings), src);
     add("dims", "layers", s.layers.count.to_string(), src);
-    let pattern: Vec<&str> = s.layers.pattern.iter().map(|b| match b { Block::Dense => "dense", Block::Full => "full", Block::Sliding => "sliding", Block::Linear => "linear" }).collect();
+    let pattern: Vec<&str> = s.layers.pattern.iter().map(|b| match b { Block::Dense => "dense", Block::Full => "full", Block::Sliding => "sliding", Block::Linear => "linear", Block::Shared => "shared", Block::Compressed => "compressed", Block::Indexed => "indexed", Block::Mlp => "mlp" }).collect();
     add("dims", "pattern", pattern.join(", "), src);
     add("attention", "heads", s.attention.heads.to_string(), src);
     add("attention", "kv_heads", s.attention.kv_heads.to_string(), src);
@@ -51,6 +51,7 @@ pub fn entries(view: &View) -> Vec<Entry> {
     let act = match s.mlp.activation {
         Activation::Swiglu => "swiglu",
         Activation::Geglu => "geglu",
+        Activation::Mapped => "mapped",
     };
     add("mlp", "activation", act.into(), src);
     match &s.moe {
@@ -91,9 +92,11 @@ pub fn entries(view: &View) -> Vec<Entry> {
     let r = &s.runtime;
     let tile = match r.tile { TileChoice::Auto => "auto", TileChoice::Small => "small", TileChoice::Big => "big", TileChoice::Narrow => "narrow" };
     add("mtp and runtime", "graphs", yes(r.graphs), src);
+    add("mtp and runtime", "pdl", yes(r.pdl), src);
     add("mtp and runtime", "fuse", yes(r.fuse), src);
     add("mtp and runtime", "tile", tile.into(), src);
     add("mtp and runtime", "gemm_fp32", yes(r.gemm_fp32), src);
+    add("mtp and runtime", "split activations", yes(s.split_activations()), src);
     add("derived", "total parameters", params_text(a.total_params), "derived");
     add("derived", "active parameters per token", params_text(a.decode_params), "derived");
     add("derived", "weights", human_size(a.total_bytes), "derived");
@@ -138,8 +141,9 @@ mod tests {
         v.unread = specrt::spec::unread_hf_keys(&json);
         let e = entries(&v);
         let raw = |k: &str| e.iter().find(|x| x.group == "config keys the spec does not read" && x.field == k).map(|x| x.value.clone());
-        assert_eq!(raw("final_logit_softcapping").as_deref(), Some("30.0"));
-        assert_eq!(raw("global_head_dim").as_deref(), Some("512"));
+        assert!(raw("final_logit_softcapping").is_none());
+        assert_eq!(raw("use_bidirectional_attention").as_deref(), Some("\"vision\""));
+        assert!(raw("global_head_dim").is_none());
         assert!(raw("hidden_size").is_none() && raw("layer_types").is_none() && raw("sliding_window").is_none());
     }
 
