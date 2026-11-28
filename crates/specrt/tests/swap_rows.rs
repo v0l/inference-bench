@@ -73,8 +73,7 @@ struct Gpu {
 impl Gpu {
     fn func(&self, name: &str, smem: u32) -> CudaFunction {
         let f = self.loaded.function(name).unwrap();
-        use cudarc::driver::sys::CUfunction_attribute as A;
-        f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
+        specrt::jit::set_smem(&f, smem).unwrap();
         f
     }
 }
@@ -121,7 +120,7 @@ fn run(g: &Gpu, spec: &Spec, c: &KernelChoice, w: &Weights, d: &Bufs, out: &(Cud
         let shape = c.kernel.as_ref().unwrap().swap_shape().unwrap();
         let splits = shape.splits(&g.target, n, k);
         let splits_i = splits as i32;
-        let f = g.func(&c.name, 0);
+        let f = g.func(&c.name, g.module.smem.get(c.name.as_str()).copied().unwrap_or(0));
         let mut b = s.launch_builder(&f);
         weight_args(&mut b, w);
         if !fp4 {
@@ -223,6 +222,28 @@ fn check(spec_name: &str, linear: &str, kind: WeightKind) {
         }
     }
     eprintln!("{spec_name} {linear}: {checked} swapped kernels agree with the act quant tile");
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU"]
+fn swapped_kernels_keep_their_l1_when_loaded_like_the_runtime() {
+    use cudarc::driver::sys::CUfunction_attribute as A;
+    let spec = spec("qwen3.8-27b-nvfp4");
+    let ctx = CudaContext::new(0).unwrap();
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let module = Module::generate_kv(&spec, 256, 2, &target).unwrap();
+    let jit = specrt::jit::Jit::new(ctx.clone(), specrt::jit::default_cache_dir()).unwrap();
+    let loaded = jit.load(&module).unwrap();
+    let mut checked = 0;
+    for (&name, &bytes) in module.smem.iter().filter(|(n, _)| n.contains("_f4s") || n.contains("_f8s")) {
+        let f = loaded.function(name).unwrap();
+        specrt::jit::set_smem(&f, bytes).unwrap();
+        assert_eq!(bytes, 0, "{name} uses no shared memory");
+        let carveout = f.get_attribute(A::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT).unwrap();
+        assert_ne!(carveout, 100, "{name}: a full shared memory carveout leaves the weight stream no L1");
+        checked += 1;
+    }
+    assert!(checked >= 6, "only {checked} swapped kernels in the module");
 }
 
 #[test]
