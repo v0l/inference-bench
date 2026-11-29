@@ -466,7 +466,8 @@
    "row": 6,
    "params": {
     "kind": "prefill",
-    "tokens": 1024
+    "tokens": 1024,
+    "ctx": 1024
    },
    "launches": [
     {
@@ -490,23 +491,23 @@
    "sides": {
     "ours (fused q norm and rope)": {
      "warm": {
-      "median_us": 145.239121229439,
-      "p50_us": 145.4080045223236,
-      "iqr_us": 1.024007797241211,
+      "median_us": 119.72124938240003,
+      "p50_us": 119.80800330638885,
+      "iqr_us": 0.22800453007221222,
       "n": 200,
       "chain": 2,
-      "tflops": 88.80172704725624,
-      "of_roofline": 0.20228183837643787
+      "tflops": 107.72928671003355,
+      "of_roofline": 0.24539700845110146
      },
      "cold": {
-      "median_us": 205.79963160509413,
-      "p50_us": 206.84799551963806,
+      "median_us": 158.73217616568914,
+      "p50_us": 159.743994474411,
       "iqr_us": 2.048000693321228,
       "n": 200,
-      "tflops": 62.67010635251667,
-      "of_roofline": 0.14275650649776006
+      "tflops": 81.25312152551378,
+      "of_roofline": 0.18508683718795846
      },
-     "enqueue_us": 11.016963981091976,
+     "enqueue_us": 11.14595215767622,
      "error": {
       "max_abs": 0.0003664439201194192,
       "rel": 9.002844870496287e-05
@@ -515,29 +516,57 @@
       "flops": 12897484800.0
      }
     },
-    "FlashInfer FA2 prefill": {
+    "ours, q norm, rope, one key and store": {
      "warm": {
-      "median_us": 96.62741275481237,
-      "p50_us": 96.93866968154907,
-      "iqr_us": 0.6826619307200021,
+      "median_us": 64.79890276115019,
+      "p50_us": 65.0240033864975,
+      "iqr_us": 0.5120038986206055,
       "n": 200,
-      "chain": 3,
-      "tflops": 133.4764579977607,
-      "speed_vs_ours": 1.5030840326644843,
-      "ours_vs_theirs": 0.6652987978505245,
+      "chain": 4,
+      "tflops": 199.03862952032287,
+      "speed_vs_ours": 1.8475814293290507,
+      "ours_vs_theirs": 0.5412481334385083,
       "verdict": "behind"
      },
      "cold": {
-      "median_us": 110.64393994346935,
-      "p50_us": 110.59200018644333,
-      "iqr_us": 0.03200024366378784,
+      "median_us": 118.48853619562256,
+      "p50_us": 118.78400295972824,
+      "iqr_us": 4.096001386642456,
       "n": 200,
-      "tflops": 116.56747587431933,
-      "speed_vs_ours": 1.8600172021191772,
-      "ours_vs_theirs": 0.5376294363625604,
+      "tflops": 108.8500644375121,
+      "speed_vs_ours": 1.339641633378144,
+      "ours_vs_theirs": 0.7464682905370167,
       "verdict": "behind"
      },
-     "enqueue_us": 17.034995835274458,
+     "enqueue_us": 11.206953786313534,
+     "error": null,
+     "work": {
+      "flops": 12897484800.0
+     }
+    },
+    "FlashInfer FA2 prefill": {
+     "warm": {
+      "median_us": 96.71849621593623,
+      "p50_us": 96.2666670481364,
+      "iqr_us": 0.6826619307200021,
+      "n": 200,
+      "chain": 3,
+      "tflops": 133.3507581756104,
+      "speed_vs_ours": 1.237831997667822,
+      "ours_vs_theirs": 0.8078640735447805,
+      "verdict": "close"
+     },
+     "cold": {
+      "median_us": 109.99238100789842,
+      "p50_us": 110.59200018644333,
+      "iqr_us": 2.01600044965744,
+      "n": 200,
+      "tflops": 117.25798352409382,
+      "speed_vs_ours": 1.4431197389416526,
+      "ours_vs_theirs": 0.692943193149984,
+      "verdict": "behind"
+     },
+     "enqueue_us": 17.56602432578802,
      "error": {
       "max_abs": 0.0007385278346183632,
       "rel": 0.00018144253902332148
@@ -548,11 +577,13 @@
     }
    },
    "control": {
-    "warm": 0.9994890174090982,
-    "cold": 0.9996510529325582
+    "warm": 0.9999966425596687,
+    "cold": 1.0013195467784557
    },
    "control_ok": true,
-   "notes": [],
+   "notes": [
+    "timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1`"
+   ],
    "roof": {
     "kind": "bf16",
     "floor_us": 29.379236446469246
@@ -563,7 +594,8 @@
    "row": 6,
    "params": {
     "kind": "prefill",
-    "tokens": 4096
+    "tokens": 4096,
+    "ctx": 4096
    },
    "launches": [
     {
@@ -587,23 +619,23 @@
    "sides": {
     "ours (fused q norm and rope)": {
      "warm": {
-      "median_us": 1441.2121514239943,
-      "p50_us": 1440.7680034637451,
-      "iqr_us": 5.120038986206055,
+      "median_us": 1283.9154839515686,
+      "p50_us": 1284.0960025787354,
+      "iqr_us": 5.095988512039185,
       "n": 200,
       "chain": 1,
-      "tflops": 143.08008828003204,
-      "of_roofline": 0.3259227523463144
+      "tflops": 160.60929588709482,
+      "of_roofline": 0.36585261022117266
      },
      "cold": {
-      "median_us": 1449.729306458016,
-      "p50_us": 1448.9599466323853,
-      "iqr_us": 3.071904182434082,
+      "median_us": 1293.0661981091177,
+      "p50_us": 1293.3119535446167,
+      "iqr_us": 4.095911979675293,
       "n": 200,
-      "tflops": 142.2394932194687,
-      "of_roofline": 0.3240079572197464
+      "tflops": 159.4727030662035,
+      "of_roofline": 0.3632635605152699
      },
-     "enqueue_us": 12.008007615804672,
+     "enqueue_us": 11.636991985142231,
      "error": {
       "max_abs": 0.0002945664050447716,
       "rel": 9.569670011606793e-05
@@ -612,29 +644,57 @@
       "flops": 206208761856.0
      }
     },
-    "FlashInfer FA2 prefill": {
+    "ours, q norm, rope, one key and store": {
      "warm": {
-      "median_us": 1045.529286802551,
-      "p50_us": 1046.5279817581177,
-      "iqr_us": 11.519968509674072,
+      "median_us": 252.0591754820094,
+      "p50_us": 251.90401077270508,
+      "iqr_us": 2.0559877157211304,
       "n": 200,
       "chain": 1,
-      "tflops": 197.22906326864344,
-      "speed_vs_ours": 1.3784522056111168,
-      "ours_vs_theirs": 0.7254513402273999,
+      "tflops": 818.0966293397958,
+      "speed_vs_ours": 5.093706592891745,
+      "ours_vs_theirs": 0.19632069137933808,
       "verdict": "behind"
      },
      "cold": {
-      "median_us": 1083.4359182334094,
-      "p50_us": 1083.3920240402222,
-      "iqr_us": 12.28797435760498,
+      "median_us": 277.5836187813963,
+      "p50_us": 277.50399708747864,
+      "iqr_us": 5.119979381561279,
       "n": 200,
-      "tflops": 190.3285264828884,
-      "speed_vs_ours": 1.3380849592118602,
-      "ours_vs_theirs": 0.7473367016912034,
+      "tflops": 742.8707888500953,
+      "speed_vs_ours": 4.658294332301497,
+      "ours_vs_theirs": 0.21467084917022314,
       "verdict": "behind"
      },
-     "enqueue_us": 20.851031877100468,
+     "enqueue_us": 11.726981028914452,
+     "error": null,
+     "work": {
+      "flops": 206208761856.0
+     }
+    },
+    "FlashInfer FA2 prefill": {
+     "warm": {
+      "median_us": 1044.6972153403542,
+      "p50_us": 1045.5039739608765,
+      "iqr_us": 12.28797435760498,
+      "n": 200,
+      "chain": 1,
+      "tflops": 197.38615057839397,
+      "speed_vs_ours": 1.2289833504852208,
+      "ours_vs_theirs": 0.8136806732208254,
+      "verdict": "close"
+     },
+     "cold": {
+      "median_us": 1084.8350877111607,
+      "p50_us": 1086.4640474319458,
+      "iqr_us": 10.239958763122559,
+      "n": 200,
+      "tflops": 190.08304966524412,
+      "speed_vs_ours": 1.1919472487171239,
+      "ours_vs_theirs": 0.8389633023410105,
+      "verdict": "close"
+     },
+     "enqueue_us": 20.920997485518456,
      "error": {
       "max_abs": 0.0003975632312166466,
       "rel": 0.00012915759795870753
@@ -645,11 +705,13 @@
     }
    },
    "control": {
-    "warm": 0.999945542391434,
-    "cold": 1.000192065594968
+    "warm": 1.000107219486451,
+    "cold": 1.0006801660221434
    },
    "control_ok": true,
-   "notes": [],
+   "notes": [
+    "timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1`"
+   ],
    "roof": {
     "kind": "bf16",
     "floor_us": 469.72383110706147
@@ -660,7 +722,8 @@
    "row": 6,
    "params": {
     "kind": "prefill",
-    "tokens": 16384
+    "tokens": 16384,
+    "ctx": 16384
    },
    "launches": [
     {
@@ -684,23 +747,23 @@
    "sides": {
     "ours (fused q norm and rope)": {
      "warm": {
-      "median_us": 18173.256409168243,
-      "p50_us": 18174.960136413574,
-      "iqr_us": 226.80044174194336,
+      "median_us": 17116.644716262817,
+      "p50_us": 17116.000175476074,
+      "iqr_us": 177.40774154663086,
       "n": 200,
       "chain": 1,
-      "tflops": 181.51596695987945,
-      "of_roofline": 0.41347600674232216
+      "tflops": 192.72096048040387,
+      "of_roofline": 0.4389999099781409
      },
      "cold": {
-      "median_us": 18413.679432868958,
-      "p50_us": 18421.24843597412,
-      "iqr_us": 110.08787155151367,
+      "median_us": 17352.0157456398,
+      "p50_us": 17337.32795715332,
+      "iqr_us": 181.52809143066406,
       "n": 200,
-      "tflops": 179.1459562411877,
-      "of_roofline": 0.40807734906876464
+      "tflops": 190.1068013235813,
+      "of_roofline": 0.4330451055206863
      },
-     "enqueue_us": 14.0810152515769,
+     "enqueue_us": 14.030956663191319,
      "error": {
       "max_abs": 0.00011044887568459338,
       "rel": 3.4376792918244265e-05
@@ -709,29 +772,57 @@
       "flops": 3298736209920.0
      }
     },
-    "FlashInfer FA2 prefill": {
+    "ours, q norm, rope, one key and store": {
      "warm": {
-      "median_us": 16694.536817073822,
-      "p50_us": 16686.14387512207,
-      "iqr_us": 372.7679252624512,
+      "median_us": 958.5069995373487,
+      "p50_us": 957.4400186538696,
+      "iqr_us": 22.503986954689026,
       "n": 200,
       "chain": 1,
-      "tflops": 197.59375453569456,
-      "speed_vs_ours": 1.0885750595118102,
-      "ours_vs_theirs": 0.9186321064975224,
-      "verdict": "close"
+      "tflops": 3441.5358589058096,
+      "speed_vs_ours": 17.857610559468696,
+      "ours_vs_theirs": 0.05599853332392036,
+      "verdict": "behind"
      },
      "cold": {
-      "median_us": 16913.411939144135,
-      "p50_us": 16917.007446289062,
-      "iqr_us": 167.39988327026367,
+      "median_us": 981.4193270961691,
+      "p50_us": 981.98401927948,
+      "iqr_us": 16.640007495880127,
       "n": 200,
-      "tflops": 195.03670943444928,
-      "speed_vs_ours": 1.0887028293949743,
-      "ours_vs_theirs": 0.918524296070518,
-      "verdict": "close"
+      "tflops": 3361.1893701750564,
+      "speed_vs_ours": 17.680531926124868,
+      "ours_vs_theirs": 0.05655938430915609,
+      "verdict": "behind"
      },
-     "enqueue_us": 58.71802568435669,
+     "enqueue_us": 15.372992493212223,
+     "error": null,
+     "work": {
+      "flops": 3298736209920.0
+     }
+    },
+    "FlashInfer FA2 prefill": {
+     "warm": {
+      "median_us": 16526.25961303711,
+      "p50_us": 16522.768020629883,
+      "iqr_us": 336.43150329589844,
+      "n": 200,
+      "chain": 1,
+      "tflops": 199.60573579019166,
+      "speed_vs_ours": 1.0357240608007858,
+      "ours_vs_theirs": 0.96550812889954,
+      "verdict": "on par"
+     },
+     "cold": {
+      "median_us": 16722.703409194946,
+      "p50_us": 16712.17632293701,
+      "iqr_us": 233.7040901184082,
+      "n": 200,
+      "tflops": 197.2609409616268,
+      "speed_vs_ours": 1.0376322129888895,
+      "ours_vs_theirs": 0.9637326091867461,
+      "verdict": "on par"
+     },
+     "enqueue_us": 82.63392373919487,
      "error": {
       "max_abs": 0.00017395302227019016,
       "rel": 5.414221726585858e-05
@@ -742,14 +833,272 @@
     }
    },
    "control": {
-    "warm": 0.9996577928927196,
-    "cold": 0.999770513472203
+    "warm": 1.0001803317335012,
+    "cold": 0.9987347888248134
    },
    "control_ok": true,
-   "notes": [],
+   "notes": [
+    "timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1`"
+   ],
    "roof": {
     "kind": "bf16",
     "floor_us": 7514.205489567198
+   }
+  },
+  {
+   "name": "27b-nvfp4 flash_mma tokens=4096 ctx=32768",
+   "row": 6,
+   "params": {
+    "kind": "prefill",
+    "tokens": 4096,
+    "ctx": 32768
+   },
+   "launches": [
+    {
+     "kernel": "flash_mma",
+     "grid": [
+      32,
+      24,
+      1
+     ],
+     "block": 256,
+     "smem": 98304
+    }
+   ],
+   "resources": {
+    "flash_mma": {
+     "regs": 255,
+     "spill": 32
+    }
+   },
+   "ours": "ours (fused q norm and rope)",
+   "sides": {
+    "ours (fused q norm and rope)": {
+     "warm": {
+      "median_us": 16812.01900243759,
+      "p50_us": 16780.288696289062,
+      "iqr_us": 304.1205406188965,
+      "n": 200,
+      "chain": 1,
+      "tflops": 183.94142811280588,
+      "of_roofline": 0.41900097520001334
+     },
+     "cold": {
+      "median_us": 16702.16463804245,
+      "p50_us": 16693.248748779297,
+      "iqr_us": 152.3442268371582,
+      "n": 200,
+      "tflops": 185.15125744386404,
+      "of_roofline": 0.42175685066939417
+     },
+     "enqueue_us": 13.02896998822689,
+     "error": {
+      "max_abs": 1.3870513467264395e-05,
+      "rel": 0.00033667150016259236
+     },
+     "work": {
+      "flops": 3092426784768.0
+     }
+    },
+    "ours, q norm, rope, one key and store": {
+     "warm": {
+      "median_us": 269.80602226139587,
+      "p50_us": 270.33600211143494,
+      "iqr_us": 14.303982257843018,
+      "n": 200,
+      "chain": 1,
+      "tflops": 11461.667011168372,
+      "speed_vs_ours": 62.31150387795874,
+      "ours_vs_theirs": 0.016048400981599913,
+      "verdict": "behind"
+     },
+     "cold": {
+      "median_us": 289.2864364138722,
+      "p50_us": 288.7679934501648,
+      "iqr_us": 6.14398717880249,
+      "n": 200,
+      "tflops": 10689.84368262524,
+      "speed_vs_ours": 57.735733638570025,
+      "ours_vs_theirs": 0.01732029606240174,
+      "verdict": "behind"
+     },
+     "enqueue_us": 13.67006916552782,
+     "error": null,
+     "work": {
+      "flops": 3092426784768.0
+     }
+    },
+    "FlashInfer FA2 prefill": {
+     "warm": {
+      "median_us": 16011.3086104393,
+      "p50_us": 16006.111145019531,
+      "iqr_us": 190.98472595214844,
+      "n": 200,
+      "chain": 1,
+      "tflops": 193.14016486770808,
+      "speed_vs_ours": 1.0500090536932272,
+      "ours_vs_theirs": 0.9523727404851139,
+      "verdict": "on par"
+     },
+     "cold": {
+      "median_us": 15826.314800977707,
+      "p50_us": 15821.824073791504,
+      "iqr_us": 145.20025253295898,
+      "n": 200,
+      "tflops": 195.39778044709175,
+      "speed_vs_ours": 1.0553413632977044,
+      "ours_vs_theirs": 0.9475606991042452,
+      "verdict": "close"
+     },
+     "enqueue_us": 71.25700358301401,
+     "error": {
+      "max_abs": 2.18881762968845e-05,
+      "rel": 0.0005312799102273444
+     },
+     "work": {
+      "flops": 3092426784768.0
+     }
+    }
+   },
+   "control": {
+    "warm": 0.9988088203182653,
+    "cold": 0.9998083976869261
+   },
+   "control_ok": true,
+   "notes": [
+    "timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1`"
+   ],
+   "roof": {
+    "kind": "bf16",
+    "floor_us": 7044.252357102506
+   }
+  },
+  {
+   "name": "27b-nvfp4 flash_mma tokens=4096 ctx=131072",
+   "row": 6,
+   "params": {
+    "kind": "prefill",
+    "tokens": 4096,
+    "ctx": 131072
+   },
+   "launches": [
+    {
+     "kernel": "flash_mma",
+     "grid": [
+      32,
+      24,
+      1
+     ],
+     "block": 256,
+     "smem": 98304
+    }
+   ],
+   "resources": {
+    "flash_mma": {
+     "regs": 255,
+     "spill": 32
+    }
+   },
+   "ours": "ours (fused q norm and rope)",
+   "sides": {
+    "ours (fused q norm and rope)": {
+     "warm": {
+      "median_us": 71851.50780677795,
+      "p50_us": 71848.96087646484,
+      "iqr_us": 669.7196960449219,
+      "n": 200,
+      "chain": 1,
+      "tflops": 180.76212777161518,
+      "of_roofline": 0.4117588331927452
+     },
+     "cold": {
+      "median_us": 71965.78431129456,
+      "p50_us": 71963.26065063477,
+      "iqr_us": 695.5204010009766,
+      "n": 200,
+      "tflops": 180.47509047592794,
+      "of_roofline": 0.4111049896945967
+     },
+     "enqueue_us": 16.19500108063221,
+     "error": {
+      "max_abs": 7.283448617707508e-06,
+      "rel": 0.00031476277686694356
+     },
+     "work": {
+      "flops": 12988031434752.0
+     }
+    },
+    "ours, q norm, rope, one key and store": {
+     "warm": {
+      "median_us": 307.10131822232,
+      "p50_us": 303.0720055103302,
+      "iqr_us": 24.607986211776733,
+      "n": 200,
+      "chain": 1,
+      "tflops": 42292.33371557712,
+      "speed_vs_ours": 233.9667840655847,
+      "ours_vs_theirs": 0.004274110976879879,
+      "verdict": "behind"
+     },
+     "cold": {
+      "median_us": 334.29161707560223,
+      "p50_us": 329.19999957084656,
+      "iqr_us": 28.711989521980286,
+      "n": 200,
+      "tflops": 38852.399436072825,
+      "speed_vs_ours": 215.278459390799,
+      "ours_vs_theirs": 0.004645146582848224,
+      "verdict": "behind"
+     },
+     "enqueue_us": 17.186044715344906,
+     "error": null,
+     "work": {
+      "flops": 12988031434752.0
+     }
+    },
+    "FlashInfer FA2 prefill": {
+     "warm": {
+      "median_us": 68670.01667022705,
+      "p50_us": 68705.26504516602,
+      "iqr_us": 685.85205078125,
+      "n": 200,
+      "chain": 1,
+      "tflops": 189.13686153775413,
+      "speed_vs_ours": 1.046330134909233,
+      "ours_vs_theirs": 0.9557213030921143,
+      "verdict": "on par"
+     },
+     "cold": {
+      "median_us": 67824.56159591675,
+      "p50_us": 67793.99871826172,
+      "iqr_us": 587.9917144775391,
+      "n": 200,
+      "tflops": 191.4945136266671,
+      "speed_vs_ours": 1.0610578619003874,
+      "ours_vs_theirs": 0.9424556717472212,
+      "verdict": "close"
+     },
+     "enqueue_us": 112.51796968281269,
+     "error": {
+      "max_abs": 1.774972747028286e-05,
+      "rel": 0.0007670752963911505
+     },
+     "work": {
+      "flops": 12988031434752.0
+     }
+    }
+   },
+   "control": {
+    "warm": 0.9997469146152548,
+    "cold": 1.0002812477023701
+   },
+   "control_ok": true,
+   "notes": [
+    "timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1`"
+   ],
+   "roof": {
+    "kind": "bf16",
+    "floor_us": 29585.493017658315
    }
   },
   {

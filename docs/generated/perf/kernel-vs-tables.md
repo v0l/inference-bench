@@ -107,12 +107,26 @@ Times are in microseconds: the 10 to 90% trimmed mean, then (median, IQR). The t
 
 | Case | Side | Warm us | Cold us | Warm rate | Cold rate | Error | ours / theirs warm | ours / theirs cold | Verdict warm / cold | Control |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 27b-nvfp4 flash_mma tokens=1024 | ours (fused q norm and rope) | 145.2 (145.4, 1.0) | 205.8 (206.8, 2.0) | 89 TFLOP/s | 63 TFLOP/s | 3.66e-04 / 9.0e-05 | floor 29.4 us, 20% / 14% of roofline; flash_mma 255 regs 32 B spill | | | 0.999 / 1.000 |
-| | FlashInfer FA2 prefill | 96.6 (96.9, 0.7) | 110.6 (110.6, 0.0) | 133 TFLOP/s | 117 TFLOP/s | 7.39e-04 / 1.8e-04 | 0.67 | 0.54 | behind / behind | |
-| 27b-nvfp4 flash_mma tokens=4096 | ours (fused q norm and rope) | 1441.2 (1440.8, 5.1) | 1449.7 (1449.0, 3.1) | 143 TFLOP/s | 142 TFLOP/s | 2.95e-04 / 9.6e-05 | floor 469.7 us, 33% / 32% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 1.000 |
-| | FlashInfer FA2 prefill | 1045.5 (1046.5, 11.5) | 1083.4 (1083.4, 12.3) | 197 TFLOP/s | 190 TFLOP/s | 3.98e-04 / 1.3e-04 | 0.73 | 0.75 | behind / behind | |
-| 27b-nvfp4 flash_mma tokens=16384 | ours (fused q norm and rope) | 18173.3 (18175.0, 226.8) | 18413.7 (18421.2, 110.1) | 182 TFLOP/s | 179 TFLOP/s | 1.10e-04 / 3.4e-05 | floor 7514.2 us, 41% / 41% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 1.000 |
-| | FlashInfer FA2 prefill | 16694.5 (16686.1, 372.8) | 16913.4 (16917.0, 167.4) | 198 TFLOP/s | 195 TFLOP/s | 1.74e-04 / 5.4e-05 | 0.92 | 0.92 | close / close | |
+| 27b-nvfp4 flash_mma tokens=1024 | ours (fused q norm and rope) | 119.7 (119.8, 0.2) | 158.7 (159.7, 2.0) | 108 TFLOP/s | 81 TFLOP/s | 3.66e-04 / 9.0e-05 | floor 29.4 us, 25% / 19% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 1.001 |
+| | ours, q norm, rope, one key and store | 64.8 (65.0, 0.5) | 118.5 (118.8, 4.1) | | | | | | 54% / 75% of ours | |
+| | FlashInfer FA2 prefill | 96.7 (96.3, 0.7) | 110.0 (110.6, 2.0) | 133 TFLOP/s | 117 TFLOP/s | 7.39e-04 / 1.8e-04 | 0.81 | 0.69 | close / behind | |
+| | note: timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1` | | | | | | | | | |
+| 27b-nvfp4 flash_mma tokens=4096 | ours (fused q norm and rope) | 1283.9 (1284.1, 5.1) | 1293.1 (1293.3, 4.1) | 161 TFLOP/s | 159 TFLOP/s | 2.95e-04 / 9.6e-05 | floor 469.7 us, 37% / 36% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 1.001 |
+| | ours, q norm, rope, one key and store | 252.1 (251.9, 2.1) | 277.6 (277.5, 5.1) | | | | | | 20% / 21% of ours | |
+| | FlashInfer FA2 prefill | 1044.7 (1045.5, 12.3) | 1084.8 (1086.5, 10.2) | 197 TFLOP/s | 190 TFLOP/s | 3.98e-04 / 1.3e-04 | 0.81 | 0.84 | close / close | |
+| | note: timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1` | | | | | | | | | |
+| 27b-nvfp4 flash_mma tokens=16384 | ours (fused q norm and rope) | 17116.6 (17116.0, 177.4) | 17352.0 (17337.3, 181.5) | 193 TFLOP/s | 190 TFLOP/s | 1.10e-04 / 3.4e-05 | floor 7514.2 us, 44% / 43% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 0.999 |
+| | ours, q norm, rope, one key and store | 958.5 (957.4, 22.5) | 981.4 (982.0, 16.6) | | | | | | 6% / 6% of ours | |
+| | FlashInfer FA2 prefill | 16526.3 (16522.8, 336.4) | 16722.7 (16712.2, 233.7) | 200 TFLOP/s | 197 TFLOP/s | 1.74e-04 / 5.4e-05 | 0.97 | 0.96 | on par / on par | |
+| | note: timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1` | | | | | | | | | |
+| 27b-nvfp4 flash_mma tokens=4096 ctx=32768 | ours (fused q norm and rope) | 16812.0 (16780.3, 304.1) | 16702.2 (16693.2, 152.3) | 184 TFLOP/s | 185 TFLOP/s | 1.39e-05 / 3.4e-04 | floor 7044.3 us, 42% / 42% of roofline; flash_mma 255 regs 32 B spill | | | 0.999 / 1.000 |
+| | ours, q norm, rope, one key and store | 269.8 (270.3, 14.3) | 289.3 (288.8, 6.1) | | | | | | 2% / 2% of ours | |
+| | FlashInfer FA2 prefill | 16011.3 (16006.1, 191.0) | 15826.3 (15821.8, 145.2) | 193 TFLOP/s | 195 TFLOP/s | 2.19e-05 / 5.3e-04 | 0.95 | 0.95 | on par / close | |
+| | note: timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1` | | | | | | | | | |
+| 27b-nvfp4 flash_mma tokens=4096 ctx=131072 | ours (fused q norm and rope) | 71851.5 (71849.0, 669.7) | 71965.8 (71963.3, 695.5) | 181 TFLOP/s | 180 TFLOP/s | 7.28e-06 / 3.1e-04 | floor 29585.5 us, 41% / 41% of roofline; flash_mma 255 regs 32 B spill | | | 1.000 / 1.000 |
+| | ours, q norm, rope, one key and store | 307.1 (303.1, 24.6) | 334.3 (329.2, 28.7) | | | | | | 0% / 0% of ours | |
+| | FlashInfer FA2 prefill | 68670.0 (68705.3, 685.9) | 67824.6 (67794.0, 588.0) | 189 TFLOP/s | 191 TFLOP/s | 1.77e-05 / 7.7e-04 | 0.96 | 0.94 | on par / close | |
+| | note: timed in a separate run: 2026-11-29 16:04 UTC, commit d7e40366, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=flash_mma, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 187 MHz, 405 MHz, 3090 MHz, 59, 21.17 W, 812 MiB, 97887 MiB, 0 %, P1` | | | | | | | | | |
 
 ## 7. rmsnorm and add_rmsnorm
 

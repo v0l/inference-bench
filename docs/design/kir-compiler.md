@@ -117,7 +117,7 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 | 27B batch decode attention, 8 seqs, 1k / 32k | 0.46 / 0.91 | |
 | 122B `attention_split` (hd256, group 16), 1k / 32k | 0.38 / 0.15 | #1421 |
 | NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.69 to 0.77 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 29 Nov 2026) | #1162 |
-| `flash_mma` prefill, 27B, 1k / 16k | 0.54 / 0.92 | #1423 |
+| `flash_mma` prefill, 27B, 1k / 16k queries; 4k queries at 32k / 128k keys | 0.69 / 0.96; 0.95 / 0.94 (29 Nov 2026, d7e40366). The kernel's q norm, rope and store with one key take 75% of its cold time at 1k and 2% at 32k keys | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
 | bf16 GEMM, 4B gate_up | 0.79 to 0.84 of cuBLAS | #1422 |
 | `down_proj_f4` at batch 1 | 855 GB/s cold, 48 percent of DRAM (no competitor) | #1424 |
