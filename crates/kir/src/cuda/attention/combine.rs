@@ -8,7 +8,8 @@ pub fn body() -> String {
     int seq = blockIdx.y;
     int d = 2 * threadIdx.x;
     int len = group_len(pos, seq / qlen, qlen);
-    int active = (len + decode_chunk(len, splits) - 1) / decode_chunk(len, splits);
+    int chunk = decode_chunk(len, splits, gridDim.y / qlen);
+    int active = (len + chunk - 1) / chunk;
     size_t base = ((size_t)seq * HEADS + head) * splits;
 "##.to_string(),
         prim::max_over(4, "M", "s", "active", "part_ml[(base + s) * 2]"),

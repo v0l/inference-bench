@@ -16,7 +16,7 @@ pub fn body() -> String {
     int group = blockIdx.y;
     int z = blockIdx.z;
     int len = group_len(pos, group, qlen);
-    int chunk = decode_chunk(len, splits);
+    int chunk = decode_chunk(len, splits, gridDim.y);
     int key_begin = z * chunk;
     if (key_begin >= len) return;
     int key_end = min(len, key_begin + chunk);

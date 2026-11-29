@@ -118,15 +118,44 @@ pub fn flash_stages(head_dim: usize, kv_planes: usize) -> usize {
 }
 
 pub fn decode_splits(max_ctx: usize) -> usize {
-    max_ctx.div_ceil(DECODE_CHUNK).clamp(1, DECODE_MAX_SPLITS)
+    max_ctx.div_ceil(DECODE_CHUNK_MIN).clamp(1, DECODE_MAX_SPLITS)
 }
 
-pub fn decode_chunk(len: usize, max_ctx: usize) -> usize {
-    let mut c = DECODE_CHUNK;
-    while c * decode_splits(max_ctx) < len {
-        c <<= 1;
+pub const DECODE_CHUNK_MIN: usize = DECODE_STAGES * DECODE_KEYS;
+const REGISTER_FILE: usize = 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeGrid {
+    pub kv_heads: usize,
+    pub splits: usize,
+    pub wave: usize,
+}
+
+impl DecodeGrid {
+    pub fn chunk(&self, len: usize, groups: usize) -> usize {
+        let blocks = |c: usize| self.kv_heads * groups * len.div_ceil(c);
+        let mut c = DECODE_CHUNK_MIN;
+        while c * self.splits < len || (c < DECODE_CHUNK && blocks(c) > self.wave) {
+            c <<= 1;
+        }
+        c
     }
-    c
+}
+
+impl AttentionShape {
+    pub fn decode_blocks_per_sm(&self, t: &Target) -> usize {
+        let by_smem = t.smem_per_sm() as usize / (self.decode_smem() + t.smem_reserved_per_block() as usize);
+        let by_regs = REGISTER_FILE / (t.max_regs.min(255) as usize * 32 * self.decode_max_warps());
+        by_smem.min(by_regs).max(1)
+    }
+
+    pub fn decode_wave(&self, t: &Target) -> usize {
+        (t.sm_count as usize * self.decode_blocks_per_sm(t)).max(1)
+    }
+
+    pub fn decode_grid(&self, t: &Target, max_ctx: usize) -> DecodeGrid {
+        DecodeGrid { kv_heads: self.kv_heads, splits: decode_splits(max_ctx), wave: self.decode_wave(t) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -254,7 +283,7 @@ pub fn attention_hash(kernels: &[AttentionKernel]) -> String {
     fnv(kernels.iter().flat_map(|k| k.hash().into_bytes().into_iter().chain(std::iter::once(0))))
 }
 
-pub(crate) fn constants(s: &AttentionShape, families: &[Family]) -> String {
+pub(crate) fn constants(s: &AttentionShape, families: &[Family], t: &Target) -> String {
     let mut o = String::new();
     let f = |v: f64| format!("{v:e}f");
     let r = &s.rope;
@@ -304,6 +333,8 @@ pub(crate) fn constants(s: &AttentionShape, families: &[Family]) -> String {
         let _ = writeln!(o, "constexpr int DM_BK = {DECODE_KEYS};");
         let _ = writeln!(o, "constexpr int DM_STAGES = {DECODE_STAGES};");
         let _ = writeln!(o, "constexpr int DM_CHUNK = {DECODE_CHUNK};");
+        let _ = writeln!(o, "constexpr int DM_CHUNK_MIN = {DECODE_CHUNK_MIN};");
+        let _ = writeln!(o, "constexpr int DM_WAVE = {};", s.decode_wave(t));
         let _ = writeln!(o, "constexpr bool DM_SPLIT = true;");
         let _ = writeln!(o, "constexpr int DM_MAX_WARPS = {};", s.decode_max_warps());
     }

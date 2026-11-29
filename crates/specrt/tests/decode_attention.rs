@@ -81,6 +81,7 @@ struct Harness {
     combine: CudaFunction,
     smem: u32,
     max_ctx: usize,
+    grid: specrt::codegen::DecodeGrid,
     window: std::cell::Cell<i32>,
 }
 
@@ -104,9 +105,12 @@ impl Harness {
         let ctx = CudaContext::new(0).unwrap();
         let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-decode-attn-{}", std::process::id()))).unwrap();
         let stream = ctx.default_stream();
-        let mut module = Module::generate_kv(&spec, max_ctx, 1, &specrt::codegen::cuda_target(&ctx).unwrap()).unwrap();
+        let target = specrt::codegen::cuda_target(&ctx).unwrap();
+        let mut module = Module::generate_kv(&spec, max_ctx, 1, &target).unwrap();
+        let grid = specrt::codegen::attention_shape(&spec, 1, max_ctx).decode_grid(&target, max_ctx);
+        assert!(module.source.contains(&format!("constexpr int DM_WAVE = {};", grid.wave)), "the module was built for another wave");
         let mut smem = module.smem["batch_decode_attention"];
-        for (name, var) in [("DM_BK", "SPECRT_DECODE_BK"), ("DM_STAGES", "SPECRT_DECODE_STAGES"), ("DM_CHUNK", "SPECRT_DECODE_CHUNK")] {
+        for (name, var) in [("DM_BK", "SPECRT_DECODE_BK"), ("DM_STAGES", "SPECRT_DECODE_STAGES"), ("DM_CHUNK", "SPECRT_DECODE_CHUNK"), ("DM_WAVE", "SPECRT_DECODE_WAVE")] {
             if let Ok(v) = std::env::var(var) {
                 let at = module.source.find(&format!("constexpr int {name} = ")).unwrap();
                 let end = at + module.source[at..].find(';').unwrap();
@@ -121,7 +125,7 @@ impl Harness {
         let combine = loaded.function("batch_decode_combine").unwrap();
         use cudarc::driver::sys::CUfunction_attribute as A;
         attn.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
-        Harness { spec, ctx, stream, attn, combine, smem, max_ctx, window: std::cell::Cell::new(0) }
+        Harness { spec, ctx, stream, attn, combine, smem, max_ctx, grid, window: std::cell::Cell::new(0) }
     }
 
     fn pages(&self) -> usize {
@@ -184,6 +188,12 @@ impl Harness {
         let hi = self.stream.clone_dtoh(&b.hi).unwrap();
         let lo = self.stream.clone_dtoh(&b.lo).unwrap();
         hi.iter().zip(&lo).map(|(&h, &l)| bf16_value(h) + bf16_value(l)).collect()
+    }
+
+    fn written_splits(&self, b: &Batch) -> Vec<usize> {
+        let ml = self.stream.clone_dtoh(&b.part_ml).unwrap();
+        let splits = specrt::codegen::decode_splits(self.max_ctx);
+        (0..b.rows * self.spec.attention.heads).map(|rh| (0..splits).filter(|&z| ml[(rh * splits + z) * 2 + 1] != 0.0).count()).collect()
     }
 
     fn time(&self, b: &Batch) -> (f32, f32) {
@@ -280,6 +290,16 @@ fn check_windowed(spec: Spec, max_ctx: usize, window: usize, cases: &[Case]) {
         let b = h.batch(&qkv, &pos, &slots, case.qlen, &table, &k, &v);
         h.launch(&b);
         let got = h.output(&b);
+        let groups = seqs;
+        for (row, written) in h.written_splits(&b).chunks(spec.attention.heads).enumerate() {
+            let group = &pos[row / case.qlen * case.qlen..(row / case.qlen + 1) * case.qlen];
+            let len = *group.iter().max().unwrap() as usize + 1;
+            if window > 0 || pos[row] as usize + 1 != len {
+                continue;
+            }
+            let want = len.div_ceil(h.grid.chunk(len, groups));
+            assert!(written.iter().all(|&w| w == want), "{} lens={:?} row {row}: device wrote {written:?} splits, host chunk says {want}", spec.name, case.lens);
+        }
         let want = reference(&spec, window, &qkv, &pos, &slots, &table, pages, &k, &v);
         let worst = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
         let scale = want.iter().map(|w| w.abs()).fold(0.0f32, f32::max);
@@ -293,7 +313,7 @@ fn check_windowed(spec: Spec, max_ctx: usize, window: usize, cases: &[Case]) {
             for (row, &p) in pos.iter().enumerate() {
                 let group = &pos[row / case.qlen * case.qlen..(row / case.qlen + 1) * case.qlen];
                 let longest = *group.iter().max().unwrap() as usize + 1;
-                let same_chunk = specrt::codegen::decode_chunk(p as usize + 1, max_ctx) == specrt::codegen::decode_chunk(longest, max_ctx);
+                let same_chunk = h.grid.chunk(p as usize + 1, pos.len()) == h.grid.chunk(longest, seqs);
                 let identical = got[row * q..(row + 1) * q].iter().zip(&alone[row * q..(row + 1) * q]).all(|(a, b)| a.to_bits() == b.to_bits());
                 assert!(
                     identical || !same_chunk,

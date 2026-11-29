@@ -33,6 +33,8 @@ constexpr int KV_F16_LAYERS = 0;
 constexpr int DM_BK = 16;
 constexpr int DM_STAGES = 2;
 constexpr int DM_CHUNK = 256;
+constexpr int DM_CHUNK_MIN = 32;
+constexpr int DM_WAVE = 188;
 constexpr bool DM_SPLIT = true;
 constexpr int DM_MAX_WARPS = 2;
 
@@ -293,9 +295,9 @@ __device__ __forceinline__ int group_len(const int* pos, int group, int qlen) {
     return len;
 }
 
-__device__ __forceinline__ int decode_chunk(int len, int splits) {
-    int c = DM_CHUNK;
-    while (c * splits < len) c <<= 1;
+__device__ __forceinline__ int decode_chunk(int len, int splits, int groups) {
+    int c = DM_CHUNK_MIN;
+    while (c * splits < len || (c < DM_CHUNK && KV_HEADS * groups * ((len + c - 1) / c) > DM_WAVE)) c <<= 1;
     return c;
 }
 
@@ -316,7 +318,8 @@ extern "C" __global__ void batch_decode_combine(const float* part_acc, const flo
     int seq = blockIdx.y;
     int d = 2 * threadIdx.x;
     int len = group_len(pos, seq / qlen, qlen);
-    int active = (len + decode_chunk(len, splits) - 1) / decode_chunk(len, splits);
+    int chunk = decode_chunk(len, splits, gridDim.y / qlen);
+    int active = (len + chunk - 1) / chunk;
     size_t base = ((size_t)seq * HEADS + head) * splits;
     float M = NEG_INF;
     for (int s = 0; s < active; s++) M = fmaxf(M, part_ml[(base + s) * 2]);
@@ -346,7 +349,7 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
     int group = blockIdx.y;
     int z = blockIdx.z;
     int len = group_len(pos, group, qlen);
-    int chunk = decode_chunk(len, splits);
+    int chunk = decode_chunk(len, splits, gridDim.y);
     int key_begin = z * chunk;
     if (key_begin >= len) return;
     int key_end = min(len, key_begin + chunk);

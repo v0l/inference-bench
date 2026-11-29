@@ -1,4 +1,4 @@
-use kir::attention::{AttentionKernel, AttentionShape, Family, MropeShape, RopeShape};
+use kir::attention::{AttentionKernel, AttentionShape, DECODE_CHUNK, DECODE_KEYS, DECODE_STAGES, DecodeGrid, Family, MropeShape, RopeShape, decode_splits};
 use kir::{Feature, Target};
 use std::path::PathBuf;
 
@@ -81,6 +81,56 @@ fn interleaved_rope_and_unit_qk_norm_are_shape_data() {
     assert!(paired.contains("constexpr bool ROPE_PAIRS = true;") && paired.contains("constexpr bool QK_NORM_UNIT = true;"));
     let hash = |s: AttentionShape| AttentionKernel::new(&t, Family::FlashMma, s).unwrap().hash();
     assert_ne!(hash(shape(1, false, false)), hash(s));
+}
+
+fn grid_27b(t: &Target) -> DecodeGrid {
+    shape(1, false, false).decode_grid(t, 131072)
+}
+
+#[test]
+fn decode_grid_splits_short_context_until_one_wave_of_blocks_is_busy() {
+    let g = grid_27b(&Target::sm_120());
+    assert_eq!((g.splits, g.wave), (64, 564));
+    assert_eq!(g.chunk(1024, 8), 64);
+    assert_eq!(g.chunk(2048, 8), 128);
+    assert_eq!(g.chunk(512, 16), 64);
+    assert_eq!(g.chunk(512, 32), 128);
+    assert_eq!(g.chunk(2048, 4), 64);
+    assert_eq!(g.chunk(1024, 1), 32);
+    assert_eq!(g.chunk(4096, 1), 64);
+}
+
+#[test]
+fn decode_grid_keeps_the_old_split_once_the_grid_fills_the_gpu() {
+    let g = grid_27b(&Target::sm_120());
+    for (len, groups) in [(4096, 8), (8192, 8), (2048, 16), (2048, 32), (16384, 32)] {
+        assert_eq!(g.chunk(len, groups), DECODE_CHUNK, "{len} x {groups}");
+    }
+    assert_eq!(g.chunk(32768, 8), 512);
+    assert_eq!(g.chunk(131072, 1), 2048);
+    let spark = grid_27b(&Target::cuda(12, 1, 48, 99 * 1024));
+    assert_eq!(spark.chunk(1024, 8), DECODE_CHUNK);
+    assert_eq!(spark.chunk(1024, 1), 32);
+}
+
+#[test]
+fn decode_grid_never_goes_under_one_pipeline_of_keys_or_past_the_split_cap() {
+    let g = grid_27b(&Target::sm_120());
+    for len in [1, 7, 31, 32, 33, 100, 1000, 5000, 70000, 131072] {
+        let c = g.chunk(len, 1);
+        assert!(c >= DECODE_STAGES * DECODE_KEYS && c.is_power_of_two(), "{len}: {c}");
+        assert!(c * g.splits >= len, "{len}: {c} x {} splits", g.splits);
+    }
+    assert_eq!(grid_27b(&Target::sm_120()).splits, decode_splits(131072));
+    assert_eq!(decode_splits(1024), 32);
+}
+
+#[test]
+fn decode_wave_is_in_the_source() {
+    let src = emit(&Target::sm_120(), shape(1, false, false), &[Family::GroupedDecode]);
+    let g = shape(1, false, false).decode_grid(&Target::sm_120(), 1);
+    assert!(src.contains(&format!("constexpr int DM_WAVE = {};", g.wave)), "no DM_WAVE");
+    assert!(src.contains(&format!("constexpr int DM_CHUNK_MIN = {};", DECODE_STAGES * DECODE_KEYS)));
 }
 
 #[test]
