@@ -98,7 +98,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
 pub use kir::attention::PAGE;
 pub const Q8_GROUP: usize = 32;
 pub const FP8_BLOCK: usize = 128;
-pub use kir::attention::{flash_rows, DECODE_CHUNK, DECODE_CHUNK_MIN, DECODE_KEYS, DECODE_MAX_QLEN, DECODE_MAX_SPLITS, DECODE_STAGES, DecodeGrid, decode_splits, flash_keys, flash_stages};
+pub use kir::attention::{flash_rows, DECODE_CHUNK, DECODE_CHUNK_MIN, DECODE_KEYS, DECODE_MAX_QLEN, DECODE_MAX_SPLITS, DECODE_STAGES, DecodeGrid, decode_splits, decode_step_splits, flash_keys, flash_stages};
 
 pub fn decode_warps(group: usize, qlen: usize) -> usize {
     kir::attention::decode_warps(group, qlen)
@@ -240,7 +240,7 @@ pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
 pub fn attention_available(kernel: &str, target: &kir::Target) -> bool {
     let family = match kernel {
         "flash_mma" => kir::attention::Family::FlashMma,
-        "batch_decode_attention" | "batch_decode_combine" => kir::attention::Family::GroupedDecode,
+        "batch_decode_attention" | "batch_decode_combine" | "decode_step_combine" => kir::attention::Family::GroupedDecode,
         _ => return true,
     };
     family.needs().iter().all(|&f| target.has(f))
@@ -632,6 +632,7 @@ pub const KERNELS: &[&str] = &[
     "flash_mma",
     "batch_decode_attention",
     "batch_decode_combine",
+    "decode_step_combine",
     "copy_rows",
     "split_rows",
     "gg_dequant_rows",

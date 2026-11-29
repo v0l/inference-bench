@@ -864,6 +864,8 @@ struct Buffers {
     qkv: CudaSlice<f32>,
     attn: CudaSlice<f32>,
     attn_part: CudaSlice<f32>,
+    step_acc: CudaSlice<f32>,
+    step_ml: CudaSlice<f32>,
     gate_up: CudaSlice<f32>,
     act: CudaSlice<f32>,
     logits: CudaSlice<f32>,
@@ -1339,11 +1341,14 @@ impl Runtime {
         );
         ensure!(use_mma || tp.is_none(), "tensor parallel needs the tensor core path (an Ampere or newer GPU and [runtime] gemm_fp32 = false)");
         let mma_only = |n: usize| if use_mma { 1 } else { n };
+        let step_parts = if module.kernels.contains(&"batch_decode_attention") { spec.attention.heads * crate::codegen::decode_step_splits(max_ctx) } else { 1 };
         let buf = Buffers {
             x: stream.alloc_zeros(d.hidden)?,
             qkv: stream.alloc_zeros(spec.qkv_rows())?,
             attn: stream.alloc_zeros(spec.q_dim())?,
             attn_part: stream.alloc_zeros(spec.attention.heads * ATTN_SPLITS * (spec.attention.head_dim + 2))?,
+            step_acc: stream.alloc_zeros(step_parts * spec.attention.head_dim)?,
+            step_ml: stream.alloc_zeros(step_parts * 2)?,
             gate_up: stream.alloc_zeros(2 * spec.max_intermediate())?,
             act: stream.alloc_zeros(spec.max_intermediate())?,
             logits: stream.alloc_zeros(d.vocab)?,

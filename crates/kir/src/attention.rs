@@ -156,6 +156,10 @@ pub fn decode_splits(max_ctx: usize) -> usize {
     max_ctx.div_ceil(DECODE_CHUNK_MIN).clamp(1, DECODE_MAX_SPLITS)
 }
 
+pub fn decode_step_splits(max_ctx: usize) -> usize {
+    max_ctx.div_ceil(DECODE_CHUNK_MIN).clamp(1, DECODE_STEP_SPLITS)
+}
+
 pub const DECODE_CHUNK_MIN: usize = DECODE_STAGES * DECODE_KEYS;
 const REGISTER_FILE: usize = 65536;
 
@@ -223,7 +227,7 @@ impl Family {
             Family::SplitDecode => &["attention_split", "attention_reduce"],
             Family::FlashLegacy => &["flash_attention"],
             Family::FlashMma => &["flash_mma"],
-            Family::GroupedDecode => &["batch_decode_attention", "batch_decode_combine"],
+            Family::GroupedDecode => &["batch_decode_attention", "batch_decode_combine", "decode_step_combine"],
         }
     }
 

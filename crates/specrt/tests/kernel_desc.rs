@@ -16,7 +16,7 @@ fn families() -> [(kir::attention::Family, &'static [&'static str]); 5] {
         (kir::attention::Family::SplitDecode, &["attention_split", "attention_reduce"]),
         (kir::attention::Family::FlashLegacy, &["flash_attention"]),
         (kir::attention::Family::FlashMma, &["flash_mma"]),
-        (kir::attention::Family::GroupedDecode, &["batch_decode_attention", "batch_decode_combine"]),
+        (kir::attention::Family::GroupedDecode, &["batch_decode_attention", "batch_decode_combine", "decode_step_combine"]),
     ]
 }
 
@@ -70,7 +70,7 @@ fn codegen_attention_kernels_come_from_descriptions() {
         for planes in [1usize, 2] {
             let want = specrt::codegen::attention_kernels(&spec, planes, 8192, &target).unwrap();
             let shape = attention_shape(&spec, planes, 8192);
-            assert_eq!(want.len(), 8);
+            assert_eq!(want.len(), 9);
             for k in &want {
                 assert_eq!(k.shape, shape, "{} planes {planes}", k.family.block());
             }
@@ -96,7 +96,7 @@ fn turing_target_selects_the_scalar_attention_path() {
             continue;
         }
         let module = specrt::codegen::Module::generate_kv(&spec, 8192, 1, &turing).unwrap();
-        for gone in ["flash_mma", "batch_decode_attention", "batch_decode_combine"] {
+        for gone in ["flash_mma", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
             assert!(!module.kernels.contains(&gone), "{gone}");
         }
         assert!(module.kernels.contains(&"flash_attention"));
@@ -107,11 +107,11 @@ fn turing_target_selects_the_scalar_attention_path() {
 fn embedded_kernel_descriptions_parse_and_are_delivered() {
     let registry = Registry::embedded();
     assert!(registry.descriptions().count() >= 8);
-    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "flash_attention", "flash_mma", "batch_decode_attention", "batch_decode_combine"] {
+    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "flash_attention", "flash_mma", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
         assert!(registry.get(name).is_some(), "{name}");
     }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "batch_decode_attention", "batch_decode_combine"] {
+    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
         let text = std::fs::read_to_string(dir.join(format!("{name}.toml"))).unwrap();
         assert!(matches!(check(&text), Ok(Checked::Kernel(_))), "{name}");
     }
