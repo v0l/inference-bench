@@ -182,6 +182,6 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 | `flash_mma` prefill, 27B, 1k / 16k | 0.54 / 0.92 | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
 | bf16 GEMM, 4B gate_up | 0.79 to 0.84 of cuBLAS | #1422 |
-| `down_proj_f4` at batch 1 | 855 GB/s cold, 48 percent of DRAM (no competitor) | #1424 |
+| `down_proj_f4` at batch 1 | 1255 GB/s cold, 70 percent of DRAM (was 48); a bare 16 byte read of the same 50 MB reaches 76 percent cold on GPU1, so the 80 percent goal is above the card (no competitor) | #1424 |
 
 Also open: no sm_75 plan for the Qwen3.5 and 27B specs (#1163), and `--split-compile=8` gives different binaries from run to run, costing up to 22 percent on `flash_mma` in a bad build (#1164).

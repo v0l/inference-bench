@@ -148,7 +148,8 @@ Times are in microseconds: the 10 to 90% trimmed mean, then (median, IQR). The t
 | Case | Side | Warm us | Cold us | Warm rate | Cold rate | Error | ours / theirs warm | ours / theirs cold | Verdict warm / cold | Control |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 27b-nvfp4 gate_up_act_f4 m=1 | ours | 65.2 (65.2, 0.7) | 80.5 (79.9, 2.0) | 1539 GB/s | 1246 GB/s | 3.11e-01 / 2.9e-07 | floor 56.0 us, 86% / 70% of roofline; gate_up_act_f4 39 regs 0 B spill | | | 0.999 / 1.001 |
-| 27b-nvfp4 down_proj_f4 m=1 | ours | 27.0 (27.0, 0.3) | 59.4 (59.4, 0.0) | 1859 GB/s | 845 GB/s | 3.54e-04 / 1.0e-07 | floor 28.0 us, 104% / 47% of roofline; down_proj_f4 38 regs 0 B spill | | | 1.000 / 1.000 |
+| 27b-nvfp4 down_proj_f4 m=1 | ours | 22.0 (22.0, 0.2) | 40.0 (41.0, 2.0) | 2286 GB/s | 1255 GB/s | 4.02e-04 / 1.1e-07 | floor 28.0 us, 128% / 70% of roofline; down_proj_f4 56 regs 0 B spill | | | 0.996 / 1.001 |
+| | note: remeasured 2026-11-29 14:32 UTC at a1e948a3 with KERNEL_VS_ONLY="m=1" (#1424) | | | | | | | | | |
 
 ## Card clocks before the run
 
