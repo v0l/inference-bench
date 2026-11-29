@@ -1,6 +1,6 @@
 # kir compiler: plan passes and fusion
 
-A model's plan (`Vec<Op>` lowered from a graph spec, see [kir.md](kir.md)) goes through typed passes that decide which ops share a kernel. The passes read only the typed op signatures and the `Target`, never an architecture name. The kernel IR the passes rewrite is `kir::heavy::Heavy`.
+A model's plan (`Vec<Op>` lowered from a graph spec, see [kir.md](kir.md)) goes through typed passes that decide which ops share a kernel. The passes read only the typed op signatures and the `Target`, never an architecture name. The kernel IR the passes rewrite is `kir::heavy::Heavy`. The plan to replace it with one block-level IR down to the mainloop is [kir-ir.md](kir-ir.md).
 
 ```
 graph + Spec -> Plan -> validate_plan -> compile passes (partition, gemv_layout, fuse) -> Plan the runtime runs

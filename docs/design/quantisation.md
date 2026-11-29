@@ -27,6 +27,8 @@ Both apply only above 8 rows (`kir::gemm::act_rows`). The shipped 27B specs set 
 
 `head_quant` (`bf16` default, `fp8_channel`, `nvfp4_g16`) quantises the bf16 head at load. `fp8_channel` needs hidden a multiple of 128, `nvfp4_g16` a multiple of 64 and the tensor core path. A tied head quantises only its output copy. On the 27B NVFP4 `fp8_channel` stays inside the vLLM gate (teacher forced top-1 96.6 percent, KL 0.0095) and `nvfp4_g16` does not (95.8 percent, 0.0136), so the default is `bf16` (#363).
 
+On the serving act quant specs `fp8_channel` adds to the act loss instead of hiding in it, so it stays off (#1521, 28 Nov 2026, GPU1): the 27B NVFP4 act spec against vLLM gives teacher forced top-1 1,214 of 1,280 and mean KL 0.01372 with the fp8 head against 1,219 and 0.01327 with bf16, and the FP8 act spec's KL from the weight only reference (`real_27b_greedy_and_logits_match_the_fp8_reference`, mode `act-head-fp8_channel`) is 0.00172 against bf16's 0.00101, over the gate of 1.5 times the act reference's 0.00086. The head would save 1.23 GB and about 0.8 ms per verify at the bandwidth floor.
+
 The MTP draft head (`speculative.head_quant`, default `nvfp4_g16`, `bf16` under `gemm_fp32`) is a separate copy used only for drafts: on the 27B it costs 0.014 accepted tokens per step and gains 8.5 percent at batch 1 (#415). See [mtp.md](mtp.md).
 
 ## KV cache dtype

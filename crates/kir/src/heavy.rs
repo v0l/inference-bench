@@ -24,7 +24,7 @@ pub enum Family {
     Tile { wf: WeightFormat, split: bool, token_major: bool },
     Fp8Act { scale: Fp8Scale },
     Fp4Act { stages: usize, pipe: crate::gemm::Fp4Pipe },
-    Batch { wf: WeightFormat, tokens: usize },
+    Batch { wf: WeightFormat, batch: crate::gemm::BatchShape },
     Swap { wf: WeightFormat, scale: Option<Fp8Scale>, tokens: usize },
     GgmlBatch { tokens: usize, split: bool },
     GgmlGemv { split: bool },
@@ -300,7 +300,7 @@ impl Heavy {
             Kind::Tile { wf, token_major, .. } => (Family::Tile { wf, split: false, token_major }, k.tile()),
             Kind::Fp8Act { tile, scale, .. } => (Family::Fp8Act { scale }, Some(tile)),
             Kind::Fp4Act { tile, stages, pipe, .. } => (Family::Fp4Act { stages, pipe }, Some(tile)),
-            Kind::Batch { wf, batch, .. } => (Family::Batch { wf, tokens: batch.tokens }, None),
+            Kind::Batch { wf, batch, .. } => (Family::Batch { wf, batch }, None),
             Kind::Swap { wf, scale, swap, .. } => (Family::Swap { wf, scale, tokens: swap.tokens }, None),
             Kind::GgmlBatch { batch, split, .. } => (Family::GgmlBatch { tokens: batch.tokens, split }, None),
             Kind::GgmlGemv { split, .. } => (Family::GgmlGemv { split }, None),
@@ -325,7 +325,7 @@ impl Heavy {
                     crate::gemm::Fp4Pipe::CpAsync => KernelInstance::fp4_act(t, name, shape, tile()?, &tuning),
                 }
             }
-            Family::Batch { wf, tokens } => KernelInstance::batch(t, name, shape, wf, tokens),
+            Family::Batch { wf, batch } => KernelInstance::batch_shaped(t, name, shape, wf, batch),
             Family::Swap { wf, scale, tokens } => KernelInstance::swap(t, name, shape, wf, scale, tokens),
             Family::GgmlBatch { tokens, split } => KernelInstance::ggml_batch(t, name, shape, tokens, split),
             Family::GgmlGemv { split } => KernelInstance::ggml_gemv(t, name, shape, split),

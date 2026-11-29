@@ -383,8 +383,11 @@ fn real_27b_greedy_and_logits_match_the_fp8_reference() {
             .collect()
     };
     let mut checked = 0;
-    let heads = [Quant::Fp8Channel, Quant::Nvfp4G16].map(|h| format!("weight-head-{}", head_name(h)));
-    let modes = [("weight".to_string(), &weight_only), ("act".to_string(), &act_ref)].into_iter().chain(heads.into_iter().map(|m| (m, &weight_only)));
+    let heads = [Quant::Fp8Channel, Quant::Nvfp4G16].map(|h| head_name(h));
+    let modes = [("weight".to_string(), &weight_only), ("act".to_string(), &act_ref)]
+        .into_iter()
+        .chain(heads.iter().map(|h| (format!("weight-head-{h}"), &weight_only)))
+        .chain(heads.iter().map(|h| (format!("act-head-{h}"), &act_ref)));
     for (mode, reference) in modes {
         let Ok(text) = std::fs::read_to_string(out_dir().join(format!("real27b-specrt-{mode}.json"))) else { continue };
         let meta: serde_json::Value = serde_json::from_str(&text).unwrap();

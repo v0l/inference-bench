@@ -57,6 +57,10 @@ const BIG_DEFAULT: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
 const BF16_BIG: Tile = Tile { bm: 256, bn: 128, wm: 4, wn: 2 };
 const BF16_BIG_MIN_N: usize = 8192;
 const TINY_WN: usize = 2;
+const BF16_FOLD_K: usize = 32;
+const WIDE_BK: usize = 64;
+const WIDE_STAGES: usize = 3;
+const NARROW_WIDE_MIN_N: usize = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WeightFormat {
@@ -178,6 +182,7 @@ impl Tile {
     pub const SKINNY: Tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
     pub const SKINNY_WIDE: Tile = Tile { bm: 32, bn: 64, wm: 2, wn: 2 };
     pub const TINY: Tile = Tile { bm: 16, bn: 16 * TINY_WN, wm: 1, wn: TINY_WN };
+    pub const NARROW_WIDE: Tile = Tile { bm: 64, bn: 128, wm: 2, wn: 4 };
 
     pub fn from_array([bm, bn, wm, wn]: [usize; 4]) -> Tile {
         Tile { bm, bn, wm, wn }
@@ -231,7 +236,7 @@ impl Variant {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tuning {
     pub tile: TileChoice,
     pub big: Option<Tile>,
@@ -239,6 +244,13 @@ pub struct Tuning {
     pub fp8_huge: Option<Tile>,
     pub fp4_stages: Option<usize>,
     pub fp4_pipe: Option<Fp4Pipe>,
+    pub wide_heads: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning { tile: TileChoice::Auto, big: None, fp4_big: None, fp8_huge: None, fp4_stages: None, fp4_pipe: None, wide_heads: true }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -291,9 +303,10 @@ impl Tuning {
         }
     }
 
-    pub fn mma_tile(&self, v: Variant, wf: WeightFormat, n: usize) -> Tile {
+    pub fn mma_tile(&self, t: &Target, v: Variant, wf: WeightFormat, n: usize) -> Tile {
         match (v, wf) {
             (Variant::Big, WeightFormat::Bf16) if n >= BF16_BIG_MIN_N => self.big.unwrap_or(BF16_BIG),
+            (Variant::Narrow, WeightFormat::Bf16) if self.wide_heads && t.language == Language::Cuda && n >= NARROW_WIDE_MIN_N => Tile::NARROW_WIDE,
             _ => self.tile(v),
         }
     }
@@ -327,22 +340,29 @@ pub struct MmaShape {
 
 impl MmaShape {
     pub fn new(t: &Target, tile: Tile, k: usize, wf: WeightFormat, split: bool) -> MmaShape {
-        let bk = match wf {
+        let fold = match wf {
             WeightFormat::Q8 => Q8_GROUP,
             WeightFormat::Fp4 => F4W_BK,
             WeightFormat::Fp8 if tile.bm == 16 => 128,
             WeightFormat::Fp8 => 64,
             WeightFormat::Bf16 | WeightFormat::Ggml if tile.bm == 16 && k.is_multiple_of(128) => 128,
-            WeightFormat::Bf16 | WeightFormat::Ggml => 32,
+            WeightFormat::Bf16 | WeightFormat::Ggml => BF16_FOLD_K,
         };
+        let planes = if split { 2 } else { 1 };
+        let per_stage = |bk: usize| tile.bm * bk * 2 * planes + tile.bn * wf.wrow(bk);
+        let limit = t.smem_limit as usize;
+        let wide = wf == WeightFormat::Bf16 && fold == BF16_FOLD_K && tile.bm > Tile::TINY.bm && tile.bn > tile.bm && k.is_multiple_of(WIDE_BK) && 2 * per_stage(WIDE_BK) <= limit;
+        let bk = if wide { WIDE_BK } else { fold };
         let stages = match wf {
-            WeightFormat::Fp4 => {
-                let per_stage = tile.bm * bk * 2 * if split { 2 } else { 1 } + tile.bn * wf.wrow(bk);
-                (t.smem_limit as usize / per_stage).clamp(2, FP4_STAGES)
-            }
+            WeightFormat::Fp4 => (limit / per_stage(bk)).clamp(2, FP4_STAGES),
+            _ if wide => (limit / per_stage(bk)).clamp(2, WIDE_STAGES),
             _ => 2,
         };
         MmaShape { tile, bk, stages, split, wf }
+    }
+
+    pub fn fold_k(&self) -> usize {
+        if self.wf == WeightFormat::Bf16 && self.bk == WIDE_BK && self.tile.bm > Tile::TINY.bm && self.tile.bn > self.tile.bm { BF16_FOLD_K } else { self.bk }
     }
 
     pub fn smem_bytes(&self) -> u32 {
@@ -623,7 +643,10 @@ impl KernelInstance {
     }
 
     pub fn batch(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, tokens: usize) -> Result<KernelInstance, GemmError> {
-        let batch = BatchShape::for_tokens(tokens);
+        KernelInstance::batch_shaped(t, name, shape, wf, BatchShape::for_tokens(tokens))
+    }
+
+    pub fn batch_shaped(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, batch: BatchShape) -> Result<KernelInstance, GemmError> {
         let kind = Kind::Batch { shape, wf, batch, blocks_per_sm: batch.blocks_per_sm(t) };
         KernelInstance::build(t, name.to_string(), kind, batch.threads(), batch.smem())
     }
@@ -925,6 +948,7 @@ pub fn variant_for(t: &Target, tuning: &Tuning, linear: &str, rows: usize, token
         TileChoice::Narrow => Variant::Narrow,
         _ if tokens <= 16 => Variant::Tiny,
         _ if linear == "lm_head" && tokens <= BATCH_MAX_TOKENS => Variant::Narrow,
+        _ if linear == "lm_head" && tokens <= 2 * BATCH_MAX_TOKENS && tuning.mma_tile(t, Variant::Narrow, WeightFormat::Bf16, rows) == Tile::NARROW_WIDE => Variant::Narrow,
         _ if blocks(tuning.tile(Variant::Big)) >= 2 * sms => Variant::Big,
         _ if blocks(Tile::SMALL) >= 2 * sms => Variant::Small,
         _ => Variant::Narrow,
@@ -1009,7 +1033,7 @@ fn weight_tile_choice(t: &Target, policy: &Policy, r: &Request, variant: Variant
     let w = r.weight;
     let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !r.linear.ends_with("head") { "f8w" } else { "mma" };
     let name = format!("{}_{stem}{suffix}", r.linear);
-    let tile = tuning.mma_tile(variant, w, r.shape.n);
+    let tile = tuning.mma_tile(t, variant, w, r.shape.n);
     let k = KernelInstance::gemm(t, &name, r.shape, w, tile, r.split, false)?;
     Ok(plain(r, name, GemmPath::Mma, tile, Some(k)))
 }
@@ -1285,7 +1309,7 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
         w => {
             let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !head { "f8w" } else { "mma" };
             let name = format!("{}_{stem}{suffix}", r.linear);
-            let tile = tuning.mma_tile(variant, w, r.shape.n);
+            let tile = tuning.mma_tile(t, variant, w, r.shape.n);
             let k = KernelInstance::gemm(t, &name, r.shape, w, tile, r.split, false)?;
             plain(name, GemmPath::Mma, tile, Some(k))
         }
