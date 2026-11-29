@@ -10,10 +10,14 @@ __device__ __forceinline__ unsigned f4b_byte(const uint4& q, int i) {
     return (word >> (8 * (i & 3))) & 0xffu;
 }
 
+__device__ __forceinline__ void f4b_prefetch_l2(const void* p) {
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
+}
+
 "##.to_string(),
         prim::batch_store("f4b"),
         r##"
-template <int N, int K, int EPI, int NT, int WARPS, int STAGES, int MJ, bool SPLIT>
+template <int N, int K, int EPI, int NT, int WARPS, int STAGES, int MJ, bool SPLIT, int AHEAD = 0>
 __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* scales, const bf16_t* x_hi, const bf16_t* x_lo,
                                          float* out, bf16_t* out_hi, bf16_t* out_lo, float* part, int tokens, int splits) {
     constexpr int M = NT * 8;
@@ -61,6 +65,12 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
         r##"        uint4 nq[MJ][2];
         unsigned ns[MJ][2];
         if (it + 1 < nc) load_w(c_begin + it + 1, nq, ns);
+        if (AHEAD > 0 && it + AHEAD < nc) {
+#pragma unroll
+            for (int i = 0; i < MJ; i++)
+#pragma unroll
+                for (int h = 0; h < 2; h++) f4b_prefetch_l2(wrow[i][h] + (size_t)(c_begin + it + AHEAD) * (F4B_KC / 2));
+        }
         const bf16_t* xh = xs + (it % STAGES) * STAGE;
         const bf16_t* xl = xh + PLANE;
         unsigned sc[MJ][2][2];

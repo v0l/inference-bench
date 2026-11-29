@@ -171,8 +171,8 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             mj = swap.mj,
             d = swap.depth,
         ),
-        Kind::Batch { shape, wf: WeightFormat::Fp4, batch, blocks_per_sm, split } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const unsigned char* s, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f4b<{n}, {kk}, {epi}, {nt}, {warps}, {stages}, {mj}, {split}>(w, s, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
+        Kind::Batch { shape, wf: WeightFormat::Fp4, batch, blocks_per_sm, split, ahead } => format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const unsigned char* s, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f4b<{n}, {kk}, {epi}, {nt}, {warps}, {stages}, {mj}, {split}, {ahead}>(w, s, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             epi = shape.epi.cuda(),
