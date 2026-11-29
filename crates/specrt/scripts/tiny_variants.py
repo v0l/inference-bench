@@ -598,6 +598,48 @@ def add_glm_nextn(model):
     return {k: v.float() for k, v in fuse_experts(load_file(path)).items() if k.startswith(NEXTN_PREFIX)}
 
 
+def nextn_reference(model, out, name):
+    from safetensors.torch import load_file
+    from transformers.masking_utils import create_causal_mask
+
+    cfg = model.config
+    n = cfg.num_hidden_layers
+    prefix = f"model.layers.{n}."
+    raw = {k: v.float() for k, v in fuse_experts(load_file(FIXTURES / name / "model.safetensors")).items() if k.startswith(prefix)}
+    h = cfg.hidden_size
+    layer = type(model.model.layers[-1])(cfg, n - 1).float().eval()
+    layer.load_state_dict({k[len(prefix):]: v for k, v in raw.items() if not k[len(prefix):].startswith(("eh_proj", "enorm", "hnorm", "shared_head"))}, strict=True)
+    fc = raw[f"{prefix}eh_proj.weight"]
+    norms = {nm: type(model.model.norm)(h, eps=cfg.rms_norm_eps) for nm in ("enorm", "hnorm", "shared_head.norm")}
+    for nm, m in norms.items():
+        m.weight.data = raw[f"{prefix}{nm}.weight"]
+    head = raw[f"{prefix}shared_head.head.weight"]
+
+    def step(tokens, hidden, positions):
+        e = norms["enorm"](model.model.embed_tokens(tokens))
+        x = torch.cat([e, norms["hnorm"](hidden)], dim=-1) @ fc.T
+        pos = positions[None]
+        rope = model.model.rotary_emb(x, pos)
+        mask = create_causal_mask(config=cfg, inputs_embeds=x, attention_mask=None, past_key_values=None, position_ids=pos)
+        x = layer(x, position_embeddings=rope, attention_mask=mask, position_ids=pos)
+        g = norms["shared_head.norm"](x)
+        return (g @ head.T)[0], g[0]
+
+    g = torch.Generator().manual_seed(SEED + 5)
+    ids = torch.randint(0, 512, (NEXTN_PROMPT,), generator=g)
+    with torch.inference_mode():
+        hidden = model.model(ids[None]).last_hidden_state
+        t = int(model.lm_head(hidden)[0][-1].argmax())
+        nxt = torch.cat([ids[1:], torch.tensor([t])])
+        logits, mtp_hidden = step(nxt[None], hidden, torch.arange(NEXTN_PROMPT))
+        d1 = int(logits[-1].argmax())
+        chain_tokens = torch.cat([nxt, torch.tensor([d1])])
+        chain_hidden = torch.cat([hidden, mtp_hidden[None, -1:]], dim=1)
+        chain, _ = step(chain_tokens[None], chain_hidden, torch.arange(NEXTN_PROMPT + 1))
+    chain[-1:].detach().float().numpy().astype(np.float32).tofile(out / f"{name}.mtp.chain.bin")
+    (out / f"{name}.mtp.json").write_text(json.dumps({"tokens": ids.tolist(), "first": t, "draft": d1, "chain_draft": int(chain[-1].argmax())}))
+
+
 def glm_nextn_reference(model, out):
     from transformers.masking_utils import create_causal_mask
     from transformers.models.glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoeRMSNorm
@@ -791,6 +833,8 @@ def main(out_dir, only=None):
         print(name, "->", out)
         if name == GLM:
             glm_nextn_reference(model, out)
+        if name in (LITE, V3):
+            nextn_reference(model, out, name)
 
 
 if __name__ == "__main__":
