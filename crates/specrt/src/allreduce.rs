@@ -210,7 +210,7 @@ pub fn contexts(devices: &[usize]) -> Result<Vec<Arc<CudaContext>>> {
     for &d in devices {
         ctxs.push(match ctxs.iter().find(|c| c.ordinal() == d) {
             Some(c) => c.clone(),
-            None => CudaContext::new(d)?,
+            None => crate::hardware::cuda_context(d)?,
         });
     }
     Ok(ctxs)

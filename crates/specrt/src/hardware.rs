@@ -266,6 +266,11 @@ pub fn cuda_present() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
+pub fn cuda_context(device: usize) -> Result<std::sync::Arc<cudarc::driver::CudaContext>> {
+    ensure!(cuda_present(), "the NVIDIA driver library (libcuda) is not installed on this host");
+    cudarc::driver::CudaContext::new(device).map_err(|e| anyhow!("CUDA device {device}: {e:?}"))
+}
+
 pub fn nvrtc_present() -> bool {
     unsafe { cudarc::nvrtc::sys::is_culib_present() }
 }

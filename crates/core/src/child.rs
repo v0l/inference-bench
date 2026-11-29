@@ -266,10 +266,10 @@ fn stall_forever() -> ! {
 
 fn launch_stuck_kernel() -> anyhow::Result<()> {
     use cudarc::driver::sys::CUdevice_attribute as A;
-    use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+    use cudarc::driver::{LaunchConfig, PushKernelArg};
     let spin = kir::debug::SpinForever { threads: 1024 };
     let source = kir::cuda::emit_spin_forever(&spin).map_err(anyhow::Error::msg)?;
-    let ctx = CudaContext::new(0)?;
+    let ctx = specrt::hardware::cuda_context(0)?;
     let f = specrt::jit::load_uncached(&ctx, &source)?.load_function(kir::debug::SPIN_FOREVER)?;
     let shared = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)? as u32;
     f.set_attribute(cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared as i32)?;

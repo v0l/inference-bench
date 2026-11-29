@@ -444,7 +444,7 @@ impl ImageModel {
         let cache = runtime.and_then(|r| r.cache_dir.clone()).unwrap_or_else(crate::jit::default_cache_dir);
         crate::hardware::ensure_nvrtc(&cache)?;
         let device = DEVICE.with(|d| d.get()).unwrap_or(0);
-        let ctx = cudarc::driver::CudaContext::new(device).with_context(|| format!("cuda init on device {device}"))?;
+        let ctx = crate::hardware::cuda_context(device).with_context(|| format!("cuda init on device {device}"))?;
         let jit = crate::jit::Jit::new(ctx.clone(), cache)?;
         let probe = Pipeline::from_dir(&dir)?;
         let max_tokens = PromptEncoder::open(&dir.join("tokenizer")).map(|p| p.max_length(&probe)).unwrap_or(probe.max_length).max(16).next_multiple_of(64);

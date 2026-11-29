@@ -220,6 +220,8 @@ cargo test -p inference-bench-cli
 cargo test -p inference-bench-ui
 ```
 
+Host without the NVIDIA driver: `crates/server/scripts/no_driver.sh <inference-bench-server binary>` runs the server under `bwrap` with every `libcuda` and `libnvidia-ml` file emptied, then checks `/metrics` answers 200 and the tiny Whisper fixture transcribes on the CPU with the fixture's greedy tokens. It exits non-zero on any failure. CPU only.
+
 GPU server tests: `cargo test -p inference-bench-server --release --test serving -- --include-ignored`, under the same `gpu-run 1` and systemd-run wrapper.
 
 ## Tier 4: Qwen3.5-4B NVFP4
