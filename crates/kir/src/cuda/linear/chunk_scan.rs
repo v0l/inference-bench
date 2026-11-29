@@ -5,7 +5,8 @@ pub fn body(st: St) -> String {
     o.push_str(
         &"extern \"C\" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const float* w, const float* qe, const float* kt,
                                                                            const float* u, const float* aqk, const float* gc,
-                                                                           float* state, float* o, int slot, int tokens) {
+                                                                           float* state, float* o, int slot, int tokens,
+                                                                           const unsigned* ready, unsigned epoch) {
     constexpr int C = LA_CHUNK;
     constexpr int WARPS = C / 16;
     constexpr int NT = LA_COLS / 8;
@@ -35,6 +36,7 @@ pub fn body(st: St) -> String {
     o.push_str(&at(
         4,
         "store_state_planes();
+if (threadIdx.x == 0) gdn_wait(ready + h, epoch);
 __syncthreads();
 int chunks = (tokens + C - 1) / C;
 for (int c = 0; c < chunks; c++) {
@@ -69,6 +71,7 @@ for (int j = 0; j < DPW; j++) {
         "}
 __syncthreads();
 store_state_planes();
+if (threadIdx.x == 0 && c + 1 < chunks) gdn_wait(ready + (c + 1) * LA_VH + h, epoch);
 __syncthreads();
 ",
     ));

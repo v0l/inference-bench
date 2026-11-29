@@ -203,6 +203,12 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
             let smem = module.smem["gdn_chunk_prep"];
             use cudarc::driver::sys::CUfunction_attribute as A;
             prep.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
+            for (name, f, threads, dynamic) in [("prep", &prep, 256, smem), ("scan", &scan, tuning.chunk_threads(), 0)] {
+                let blocks = f.occupancy_max_active_blocks_per_multiprocessor(threads, dynamic as usize, None).unwrap();
+                let local = f.get_attribute(A::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap();
+                let shared = f.get_attribute(A::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES).unwrap() + dynamic as i32;
+                eprintln!("gdn {class} {name}: {} registers, {local} B local, {shared} B shared, {blocks} blocks of {threads} threads per SM", f.num_regs().unwrap());
+            }
             let w = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
             let u = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
             let o = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
@@ -229,17 +235,33 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
                 times.sort_by(f32::total_cmp);
                 (times[0], times[5])
             };
+            let ready = stream.alloc_zeros::<u32>(chunks * vh).unwrap();
+            let epoch = std::cell::Cell::new(0u32);
+            let (_, top) = cudarc::driver::result::stream::get_priority_range().unwrap();
+            let side = ctx.new_stream_with_priority(top).unwrap();
             let run_prep = || {
+                epoch.set(epoch.get() + 1);
+                let e = epoch.get();
                 let mut b = stream.launch_builder(&prep);
-                b.arg(&qn).arg(&kn).arg(&mix).arg(&g).arg(&beta).arg(&w).arg(&u).arg(&aqk).arg(&gc).arg(&qe).arg(&kt).arg(&ntok);
+                b.arg(&qn).arg(&kn).arg(&mix).arg(&g).arg(&beta).arg(&w).arg(&u).arg(&aqk).arg(&gc).arg(&qe).arg(&kt).arg(&ntok).arg(&ready).arg(&e);
                 let cfg = LaunchConfig { grid_dim: (vh as u32, chunks as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: smem };
                 unsafe { b.launch(cfg) }.unwrap();
             };
-            let run_scan = || {
-                let mut b = stream.launch_builder(&scan);
-                b.arg(&w).arg(&qe).arg(&kt).arg(&u).arg(&aqk).arg(&gc).arg(&state).arg(&o).arg(&slot).arg(&ntok);
+            let scan_on = |s: &std::sync::Arc<cudarc::driver::CudaStream>| {
+                let e = epoch.get();
+                let mut b = s.launch_builder(&scan);
+                b.arg(&w).arg(&qe).arg(&kt).arg(&u).arg(&aqk).arg(&gc).arg(&state).arg(&o).arg(&slot).arg(&ntok).arg(&ready).arg(&e);
                 let cfg = LaunchConfig { grid_dim: (vh as u32, (d / cols) as u32, 1), block_dim: (tuning.chunk_threads(), 1, 1), shared_mem_bytes: 0 };
                 unsafe { b.launch(cfg) }.unwrap();
+            };
+            let run_scan = || scan_on(&stream);
+            let run_both = || {
+                let before = stream.record_event(None).unwrap();
+                side.wait(&before).unwrap();
+                run_prep();
+                scan_on(&side);
+                let after = side.record_event(None).unwrap();
+                stream.wait(&after).unwrap();
             };
             run_prep();
             run_scan();
@@ -261,6 +283,24 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
             let p = time(&run_prep);
             let s = time(&run_scan);
             eprintln!("gdn tokens={tokens} {class}: prep min {:.3} ms median {:.3} ms; scan min {:.3} ms median {:.3} ms", p.0, p.1, s.0, s.1);
+            let serial = time(&|| {
+                run_prep();
+                run_scan();
+            });
+            let both = time(&run_both);
+            {
+                use cudarc::driver::DevicePtr;
+                let (ptr, _g) = state.device_ptr(&stream);
+                unsafe { cudarc::driver::result::memset_d8_async(ptr, 0, vh * d * d * 4, stream.cu_stream()) }.unwrap();
+            }
+            run_both();
+            stream.synchronize().unwrap();
+            let mut line = String::new();
+            for (name, buf) in [("o", &o), ("state", &state)] {
+                let host = stream.clone_dtoh(buf).unwrap();
+                line += &format!(" {name}={}", check_against_baseline(tokens, &format!("{class}-{name}"), &host));
+            }
+            eprintln!("gdn tokens={tokens} {class}: prep then scan min {:.3} ms median {:.3} ms; overlapped min {:.3} ms median {:.3} ms; overlapped outputs{line}", serial.0, serial.1, both.0, both.1);
         }
     }
 }

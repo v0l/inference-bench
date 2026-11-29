@@ -2,7 +2,8 @@ use super::prim::{at, for_stride, kernel, tri_leaf, tri_merge, upper_tiles};
 
 const HEADER: &str = r##"extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float* qn, const float* kn, const float* mix,
                                                                  const float* g, const float* beta, float* w,
-                                                                 float* u, float* aqk, float* gc, float* qe, float* kt, int tokens)"##;
+                                                                 float* u, float* aqk, float* gc, float* qe, float* kt, int tokens,
+                                                                 unsigned* ready, unsigned epoch)"##;
 
 const SETUP: &str = r##"constexpr int C = LA_CHUNK;
 extern __shared__ __align__(16) unsigned char la_smem[];
@@ -222,6 +223,10 @@ if (t0 + k + 1 >= tokens) v1 = 0.0f;
 gdn_frag_put<C / 16, LA_LO_KV>(kp, d, k, v0, v1);
 "##;
 
+const READY: &str = r##"__syncthreads();
+if (tid == 0) gdn_publish(ready + c * LA_VH + h, epoch);
+"##;
+
 pub fn body() -> String {
     let mut o = String::from(SETUP);
     o += &for_stride("i", "tid", "C * LA_D", "blockDim.x", LOAD_K);
@@ -240,5 +245,6 @@ pub fn body() -> String {
     o += GATES_OUT;
     o += &for_stride("p", "tid", "C * LA_D / 2", "blockDim.x", Q_EXP);
     o += &for_stride("p", "tid", "C * LA_D / 2", "blockDim.x", K_TAIL);
+    o += READY;
     kernel(HEADER, &o)
 }
