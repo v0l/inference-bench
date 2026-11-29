@@ -346,6 +346,29 @@ fn spec_only_mixes_get_their_fusions_from_the_passes() {
 }
 
 #[test]
+fn every_emitted_launch_binds_the_parameters_of_its_kernel_in_the_module() {
+    let mut checked = 0;
+    for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
+        let Ok(module) = specrt::codegen::Module::generate(&spec, 4096) else { continue };
+        let source = module.source.to_string();
+        let plan = single(&spec, &sm120(), 4096).unwrap();
+        let ops = plan.head.iter().chain(plan.blocks.iter().flat_map(|b| &b.ops)).chain(&plan.tail);
+        for op in ops {
+            let Op::Fused(f) = op else { continue };
+            for (_, e) in &f.emitted {
+                let at = source.find(&format!(" {}(", e.kernel)).unwrap_or_else(|| panic!("{name}: {} is not in the module", e.kernel));
+                let open = at + e.kernel.len() + 2;
+                let close = open + source[open..].find(')').unwrap();
+                let names: Vec<&str> = source[open..close].split(',').map(|p| p.trim().rsplit([' ', '*']).next().unwrap()).collect();
+                assert_eq!(names, e.params, "{name}: {}", e.kernel);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+#[test]
 fn every_single_step_kernel_is_in_the_module() {
     for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
         let Ok(module) = specrt::codegen::Module::generate(&spec, 4096) else { continue };
