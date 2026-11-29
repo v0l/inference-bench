@@ -252,6 +252,49 @@ impl Layout {
         Layout::flat(&out.iter().map(|x| x.0).collect::<Vec<_>>(), &out.iter().map(|x| x.1).collect::<Vec<_>>())
     }
 
+    pub fn at(&self, coords: &[u64]) -> Result<u64, String> {
+        if coords.len() != self.rank() {
+            return Err(format!("layout {self} has rank {}, not {}", self.rank(), coords.len()));
+        }
+        Ok(coords.iter().enumerate().map(|(i, c)| self.mode(i).expect("rank checked").offset(*c)).sum())
+    }
+
+    fn single(&self, what: &str) -> Result<(u64, u64), String> {
+        match self.coalesce().leaves().as_slice() {
+            [one] => Ok(*one),
+            _ => Err(format!("{what} needs a mode that coalesces to one leaf, not {self}")),
+        }
+    }
+
+    pub fn divide(&self, tiler: &[u64]) -> Result<Layout, String> {
+        if tiler.len() != self.rank() {
+            return Err(format!("layout {self} has rank {}, the tiler {}", self.rank(), tiler.len()));
+        }
+        let mut shapes = Vec::new();
+        let mut strides = Vec::new();
+        for (i, &t) in tiler.iter().enumerate() {
+            let (s, d) = self.mode(i).expect("rank checked").single("divide")?;
+            if t == 0 || !s.is_multiple_of(t) {
+                return Err(format!("a tile of {t} does not divide mode {i} of {self}"));
+            }
+            shapes.push(tuple(vec![leaf(t), leaf(s / t)]));
+            strides.push(tuple(vec![leaf(d), leaf(t * d)]));
+        }
+        if shapes.len() == 1 && matches!(self.shape, Nest::Leaf(_)) {
+            return Layout::new(shapes.remove(0), strides.remove(0));
+        }
+        Layout::new(tuple(shapes), tuple(strides))
+    }
+
+    pub fn partition(&self, threads: u64, per: u64) -> Result<Layout, String> {
+        let (s, d) = self.single("partition")?;
+        let tile = threads * per;
+        if tile == 0 || !s.is_multiple_of(tile) {
+            return Err(format!("{threads} threads of {per} values do not tile {self}"));
+        }
+        Layout::new(tuple(vec![leaf(threads), tuple(vec![leaf(per), leaf(s / tile)])]), tuple(vec![leaf(per * d), tuple(vec![leaf(d), leaf(tile * d)])]))
+    }
+
     pub fn expr(&self, coords: &[&str], dialect: Dialect) -> Result<String, String> {
         if coords.len() != self.rank() {
             return Err(format!("layout rank {} needs {} coordinate names", self.rank(), self.rank()));
@@ -300,5 +343,47 @@ impl Layout {
 impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.shape, self.stride)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divide_splits_each_mode_into_tile_and_rest() {
+        let l = Layout::row_major(&[16, 8]).unwrap();
+        let d = l.divide(&[4, 8]).unwrap();
+        assert_eq!(d.to_string(), "((4,4),(8,1)):((8,32),(1,8))");
+        assert_eq!(d.size(), l.size());
+        for r in 0..16 {
+            for c in 0..8 {
+                assert_eq!(d.at(&[r, c]).unwrap(), l.at(&[r, c]).unwrap());
+            }
+        }
+        let flat = Layout::new(leaf(256), leaf(1)).unwrap().divide(&[32]).unwrap();
+        assert_eq!(flat.to_string(), "(32,8):(1,32)");
+        assert!(l.divide(&[3, 8]).unwrap_err().contains("does not divide"));
+        assert!(l.divide(&[4]).is_err());
+    }
+
+    #[test]
+    fn partition_maps_threads_to_strided_runs() {
+        let k = Layout::new(leaf(1024), leaf(1)).unwrap();
+        let p = k.partition(32, 8).unwrap();
+        assert_eq!(p.to_string(), "(32,(8,4)):(8,(1,256))");
+        let mut seen = vec![false; 1024];
+        for lane in 0..32 {
+            for i in 0..32 {
+                let off = p.at(&[lane, i]).unwrap();
+                assert_eq!(off, lane * 8 + i % 8 + (i / 8) * 256);
+                assert!(!seen[off as usize]);
+                seen[off as usize] = true;
+            }
+        }
+        assert!(seen.iter().all(|s| *s));
+        assert!(k.partition(32, 3).unwrap_err().contains("do not tile"));
+        assert!(Layout::col_major(&[4, 4]).unwrap().partition(4, 1).is_ok());
+        assert!(Layout::flat(&[4, 4], &[1, 8]).unwrap().partition(4, 1).is_err());
     }
 }
