@@ -145,6 +145,20 @@ Ordered. Each pass reads and returns `kir::ir::Kernel`s and follows the pass con
 
 Passes 1 to 5 exist today in some form; 6 to 10 are the new ones. A pass that cannot apply leaves the kernel as it was, so a new target gets a working kernel first and a fast one later.
 
+### `vectorise` today
+
+It runs on `Compose` stage lists in `crates/kir/src/compose.rs` (`Compose::vector`, `vector_pass`), CUDA only. The hand bodies `RmsNorm`, `AddRmsNorm`, `NormAdd`, `GatedActivation`, `Add` and `Pointwise` lower to their compose descriptions first (`kir::desc::lowered`), so they go through it too.
+
+| Rule | What it means |
+|---|---|
+| lane map | every `tile_load` and `tile_store` is f32 and its tile layout maps the column `i` to `a * i + c` with `c < a` (no tile is `a = 1`); stores need `a = 1`; a gather, lookup, scatter or split store leaves the kernel scalar |
+| lanes | `4 / max(a)`, else `2 / max(a)`, and it must divide the width; so a norm row takes 4 lanes (`float4`), the gate and up pair map `(2 i, 2 i + 1)` takes 2 lanes (one `float4` load of two pairs, one `float2` store) |
+| grid rows | a grid kernel is vectorised only when some access has `a > 1`: plain grid elementwise kernels (`residual_add`, `logit_scale`) stay scalar, measured no faster with `float2` or `float4` at the runtime's fixed grid |
+| alignment | one runtime guard per kernel, `aligned`, tests every row pointer the vector loops touch against the vector width; the `else` branch is the scalar loop, so a misaligned row is still correct |
+| order | each lane computes the same expression per element as the scalar loop; a `block_sum` pass sums the lanes of a thread in order, and the unaligned branch sums in that same order, so both branches give the same bits. The order differs from the old one thread per column loop by a few ulp of the sum of squares (`vectorise.rs` measures at most 5 ulp); `load_normed` in the norm GEMV prologue uses the same 4 lane order so the fused norm GEMVs stay bit identical to `rmsnorm` then the GEMV |
+
+Tests: `crates/kir/tests/compose.rs` (the emitted shapes), the goldens `rmsnorm_*.cu` and `swiglu_*.cu`, and `crates/specrt/tests/vectorise.rs` (the reorder in ulp on the CPU; on GPU1 both branches bit identical and within 2e-7 of an f64 reference). The static dump (`kernel_static.rs`) shows `LDG.E.128` and `STG.E.128` in `rmsnorm` and `add_rmsnorm`, `LDG.E.128` and `STG.E.64` in `swiglu`.
+
 ## 5. Builders become lowering rules
 
 A lowering rule maps an op class to IR. It is generic over the axes; the per weight format part is a `Decode` stage and an atom, both from descriptions.
