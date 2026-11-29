@@ -52,6 +52,39 @@ const GGML_MIN_CHUNKS: usize = 2;
 const GGML_BLOCKS_PER_SM: usize = 2;
 pub const GGB_LINEARS: [&str; 4] = ["qkv", "o", "gate_up", "down"];
 pub const FP4_GEMV_THREADS: u32 = 512;
+pub const FP4_CHUNK: usize = 32;
+pub const FP4_DOWN_TEAM_MAX: usize = 576;
+const FP4_DOWN_BLOCK: usize = 512;
+const FP4_DOWN_MAX_STEPS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fp4Down {
+    pub team: usize,
+    pub teams: usize,
+    pub steps: usize,
+    pub blocks_per_sm: usize,
+}
+
+impl Fp4Down {
+    pub fn new(t: &Target, n: usize, k: usize) -> Fp4Down {
+        let d = Fp4Down::shape(k);
+        let grid = n.div_ceil(d.teams).min(t.sm_count.max(1) as usize * d.blocks_per_sm);
+        Fp4Down { steps: n.div_ceil(grid * d.teams).clamp(1, FP4_DOWN_MAX_STEPS), ..d }
+    }
+
+    pub fn shape(k: usize) -> Fp4Down {
+        let chunks = (k / FP4_CHUNK).max(1);
+        let per_thread = chunks.div_ceil(FP4_DOWN_TEAM_MAX);
+        let team = chunks.div_ceil(per_thread).next_multiple_of(32);
+        let teams = (FP4_DOWN_BLOCK / team).max(1);
+        let blocks_per_sm = if per_thread == 1 { 2 } else { 1 };
+        Fp4Down { team, teams, steps: 1, blocks_per_sm }
+    }
+
+    pub fn threads(&self) -> u32 {
+        (self.team * self.teams) as u32
+    }
+}
 pub const DEQUANT_TILE: u32 = 16;
 const MAX_BLOCKS_PER_SM: usize = 4;
 const BIG_DEFAULT: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
@@ -744,7 +777,11 @@ impl KernelInstance {
     }
 
     pub fn fp4_gemv(t: &Target, name: &str, op: Fp4Gemv, n: usize, k: usize) -> Result<KernelInstance, GemmError> {
-        KernelInstance::build(t, name.to_string(), Kind::Gemv { op, n, k }, FP4_GEMV_THREADS, 0)
+        let threads = match op {
+            Fp4Gemv::Down => Fp4Down::new(t, n, k).threads(),
+            Fp4Gemv::GateUpAct => FP4_GEMV_THREADS,
+        };
+        KernelInstance::build(t, name.to_string(), Kind::Gemv { op, n, k }, threads, 0)
     }
 
     pub fn fp4_head_norm(t: &Target, name: &str, n: usize, k: usize) -> Result<KernelInstance, GemmError> {
@@ -872,6 +909,9 @@ impl KernelInstance {
             Kind::Gemv { n, k, .. } | Kind::HeadNormFp4 { n, k, .. } => {
                 if *n == 0 || !k.is_multiple_of(FP4_GROUP) {
                     return bad(format!("{n}x{k} needs k a multiple of the nvfp4 group"));
+                }
+                if matches!(self.kind, Kind::Gemv { op: Fp4Gemv::Down, .. }) && !k.is_multiple_of(FP4_CHUNK) {
+                    return bad(format!("{n}x{k} needs k a multiple of {FP4_CHUNK} for 16 byte weight loads"));
                 }
             }
             Kind::QuantFp8 { .. } | Kind::QuantFp4 => {}

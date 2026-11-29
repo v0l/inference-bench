@@ -150,7 +150,7 @@ fn rows_for(spec: &Spec, module: &Module, t: &Target) -> Vec<Value> {
         }
         let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
         let family = if fp4 { "nvfp4_gemv" } else { "bf16_gemv" };
-        out.push(row(family, spec, g.name, [g.rows.div_ceil(g.rows_per_block), 1, 1], g.threads as usize, 0, with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed }))));
+        out.push(row(family, spec, g.name, [g.grid(t.sm_count) as usize, 1, 1], g.threads as usize, 0, with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed }))));
     }
     if let Some(m) = &spec.moe
         && has("moe_route")

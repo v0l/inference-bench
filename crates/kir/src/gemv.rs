@@ -12,7 +12,11 @@ pub struct GemvGeometry {
     pub blocks_per_sm: Option<u32>,
 }
 
-pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, act: bool, store: bool, fp4: bool) -> GemvGeometry {
+pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, k: usize, act: bool, store: bool, fp4: bool) -> GemvGeometry {
+    if fp4 && !act && !store {
+        let d = crate::gemm::Fp4Down::shape(k);
+        return GemvGeometry { threads: d.threads(), rows_per_block: d.teams, blocks_per_sm: Some(d.blocks_per_sm as u32) };
+    }
     if fp4 {
         let pair = if store && rows.is_multiple_of(2) { 2 } else { 1 };
         let threads = crate::gemm::FP4_GEMV_THREADS;
