@@ -365,3 +365,79 @@ fn index_stages_name_the_column_and_the_row() {
     let bad = text.replace("name = \"col\"", "name = \"lane_id\"");
     assert!(Description::parse(&bad).unwrap().build(&Target::sm_120(), &Shape::new()).unwrap_err().contains("col or row"));
 }
+
+fn cuda(k: &Kernel) -> String {
+    kir::cuda::emit_module(std::slice::from_ref(k)).unwrap().into_string()
+}
+
+#[test]
+fn the_vectorise_pass_widens_norm_rows_to_float4_behind_an_alignment_guard() {
+    let t = Target::sm_120();
+    for k in [Kernel::rmsnorm(&t, 5120, 1e-6, 1024).unwrap(), Kernel::add_rmsnorm(&t, 5120, 1e-6, 0.0, 1024).unwrap(), Kernel::norm_add(&t, 5120, 1e-6, 0.0, 1024).unwrap()] {
+        let src = cuda(&k);
+        assert!(src.contains("const bool aligned = "), "{src}");
+        assert!(src.contains("vj < WIDTH / 4"), "{src}");
+        assert!(src.contains("((float4*)vl_weight)[0] = ((const float4*)weight)[vj];"), "{src}");
+        assert!(src.contains("} else {\n"), "{src}");
+    }
+    let src = cuda(&Kernel::add_rmsnorm(&t, 5120, 1e-6, 0.0, 1024).unwrap());
+    assert!(src.contains("((float4*)(sum + base))[vj] = ((float4*)vs_sum)[0];"), "{src}");
+    assert!(src.contains("((size_t)(x + base) & 15)"), "{src}");
+}
+
+#[test]
+fn a_vector_reduction_keeps_the_scalar_sum_order_on_the_unaligned_path() {
+    let src = cuda(&Kernel::rmsnorm(&Target::sm_120(), 1024, 1e-6, 1024).unwrap());
+    let first = src.find("float ss = 0.0f;").unwrap();
+    let pass = &src[first..src.find("kir_block_sum(ss").unwrap()];
+    assert_eq!(pass.matches("for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x)").count(), 2, "{pass}");
+    assert!(pass.contains("int i = 4 * vj + lane;\n                ss += x[i] * x[i];"), "{pass}");
+}
+
+#[test]
+fn gate_and_up_pairs_load_as_one_float4_per_two_outputs() {
+    let src = cuda(&Kernel::gated_activation(&Target::sm_120(), "swiglu", 17408, Activation::Silu, 256).unwrap());
+    assert!(src.contains("vj < WIDTH / 2; vj += gridDim.x * blockDim.x"), "{src}");
+    assert!(src.contains("((float4*)vl_gate_up)[0] = ((const float4*)gate_up)[vj];"), "{src}");
+    assert!(src.contains("float g = vl_gate_up[2 * lane];"), "{src}");
+    assert!(src.contains("vl_gate_up[2 * lane + 1]"), "{src}");
+    assert!(src.contains("((float2*)out)[vj] = ((float2*)vs_out)[0];"), "{src}");
+}
+
+#[test]
+fn plain_grid_elementwise_kernels_stay_scalar() {
+    let t = Target::sm_120();
+    for k in [Kernel::add(&t, "residual_add", 5120, 256).unwrap(), Kernel::pointwise(&t, "logit_scale", 4096, Pointwise::Scale(0.5), 256).unwrap()] {
+        let src = cuda(&k);
+        assert!(!src.contains("aligned") && !src.contains("float4"), "{src}");
+    }
+}
+
+#[test]
+fn odd_widths_halve_the_lanes_or_stay_scalar() {
+    let t = Target::sm_120();
+    let two = cuda(&Kernel::rmsnorm(&t, 1026, 1e-6, 1024).unwrap());
+    assert!(two.contains("vj < WIDTH / 2") && two.contains("float2") && !two.contains("float4"), "{two}");
+    let none = cuda(&Kernel::rmsnorm(&t, 1025, 1e-6, 1024).unwrap());
+    assert!(!none.contains("aligned"), "{none}");
+    let act = cuda(&Kernel::gated_activation(&t, "swiglu", 3073, Activation::Silu, 256).unwrap());
+    assert!(!act.contains("aligned"), "{act}");
+}
+
+#[test]
+fn indexed_and_split_kernels_are_not_vectorised() {
+    let k = Description::parse(GATHER).unwrap().build(&Target::sm_120(), &Shape::new()).unwrap();
+    assert!(!cuda(&k).contains("aligned"));
+    let k = Description::parse(MODULATE).unwrap().build(&Target::sm_120(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap();
+    assert!(!cuda(&k).contains("aligned"));
+}
+
+#[test]
+fn stage_names_the_vector_lowering_uses_are_refused() {
+    for name in ["vj", "aligned", "vl_x", "vs_out"] {
+        let mut d = first("rmsnorm");
+        d.stage[0].name = Some(name.into());
+        d.stage[1].expr = Some(format!("{name} * {name}"));
+        assert!(d.build(&Target::sm_120(), &shape()).unwrap_err().contains("not usable"), "{name}");
+    }
+}

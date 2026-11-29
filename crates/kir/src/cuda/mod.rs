@@ -35,7 +35,7 @@ pub use moe::emit_moe;
 pub use gemm::{fp4_act_source, emit_gemm, emit_gemms, gemm_library, needs_arch_features};
 
 use crate::layout::{Dialect, Layout};
-use crate::{BlockSum, Body, Kernel, Language};
+use crate::{BlockSum, Body, Kernel, Language, lit};
 
 const WARP_SUM: &str = "__device__ __forceinline__ float kir_warp_sum(float v) {
     for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
