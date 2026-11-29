@@ -124,6 +124,7 @@ const KERNEL_TEXT_OUTSIDE_KIR: &[(&str, &str)] = &[
     ("specrt/tests/codegen.rs", "this guard"),
     ("specrt/tests/kir_speed.rs", "the old template text the kir rmsnorm is timed against"),
     ("specrt/tests/prologue_bits.rs", "reference kernels the fused prologue is compared to bit for bit"),
+    ("specrt/tests/vectorise.rs", "the scalar kernels the vectorise pass is compared to bit for bit"),
     ("specrt/tests/fixtures/fp4_gemv_reference.cu", "reference GEMV for tests/fp4_gemv.rs"),
 ];
 
