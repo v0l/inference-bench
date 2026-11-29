@@ -38,6 +38,7 @@ Shared defaults live in `family-base.toml`; the other families `extends = "base"
 | activation names | `[activation.map]`, `lenient_default` |
 | accepted dtypes and the keys that state them | `[dtypes] keys`, `accepted` |
 | config key aliases | `[fields] canonical = ["alias", ...]` |
+| per-layer list a config leaves empty or absent | `[layer_lists.<key>] int = "<int expr over layer and config keys>"`, `defaults` for keys the config omits |
 | rope scaling type keys, names, parameter keys | `[rope] type_keys`, `unscaled`, `[rope.types]`, `[rope.keys]` |
 | quantisation method, group layout, markers | `[quantization] method_key`, `grouped_methods`, `groups_key`, `all_linear_target`, `layer_marker`, `mlp_marker` |
 | weight quant from a group or flat config | `[[quantization.group_rules]]`, `[[quantization.flat_rules]]` (first rule whose `when` paths all match wins; `defaults` fill absent paths) |

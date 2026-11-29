@@ -789,6 +789,15 @@ impl KernelInstance {
         KernelInstance::build(t, name.to_string(), Kind::HeadNormFp4 { n, k, rows }, FP4_GEMV_THREADS, 0)
     }
 
+    pub fn gemv_params(&self) -> Option<&'static [&'static str]> {
+        match self.kind {
+            Kind::Gemv { op: Fp4Gemv::GateUpAct, .. } => Some(&["w", "s", "x", "nw", "out"]),
+            Kind::Gemv { op: Fp4Gemv::Down, .. } => Some(&["w", "s", "b", "xt", "out"]),
+            Kind::HeadNormFp4 { .. } => Some(&["w", "s", "b", "x", "nw", "out"]),
+            _ => None,
+        }
+    }
+
     pub fn tile(&self) -> Option<Tile> {
         match self.kind {
             Kind::Tile { main: Mainloop::Mma(m), .. } => Some(m.tile),

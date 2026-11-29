@@ -334,13 +334,13 @@ def setup_split_decode(case):
     return sides
 
 
-def rope_norm(q, k, eps, tokens):
+def rope_norm(q, k, eps, tokens, base=0):
     hd = k["HEAD_DIM"]
     q = q * torch.rsqrt(q.pow(2).mean(-1, keepdim=True) + eps)
     half = k["ROT"] // 2
     i = torch.arange(half, dtype=torch.float32)
     freq = 1.0 / torch.pow(torch.tensor(k["THETA"]), 2 * i / k["ROT"])
-    ang = torch.arange(tokens, dtype=torch.float32)[:, None] * freq[None, :]
+    ang = torch.arange(base, base + tokens, dtype=torch.float32)[:, None] * freq[None, :]
     c, s = torch.cos(ang)[:, None, :], torch.sin(ang)[:, None, :]
     x, y = q[..., :half].clone(), q[..., half: 2 * half].clone()
     q = q.clone()
@@ -354,29 +354,33 @@ def setup_prefill(case):
     k, p = case.k, case.p
     assert not k.get("ROPE_PAIRS") and not k.get("MROPE") and k.get("ROPE_KIND") == 0 and k.get("QK_NORM")
     tokens, page = p["tokens"], k["PAGE"]
+    ctx = p.get("ctx", tokens)
+    base = ctx - tokens
     heads, kvh, hd = k["HEADS"], k["KV_HEADS"], k["HEAD_DIM"]
     g = gen()
-    pool = tokens // page
+    pool = ctx // page
     table = torch.randperm(pool, generator=g).int()
     kc = randn((pool, kvh, page, hd), g).half()
     vc = randn((pool, kvh, page, hd), g).half()
     qkv = torch.zeros(tokens, k["QKV_ROW"])
     qkv[:, : k["Q_DIM"]] = randn((tokens, k["Q_DIM"]), g)
     qkv[:, k["Q_DIM"] + 2 * k["KV_DIM"]:] = 30.0
-    qr = rope_norm(qkv[:, : k["Q_DIM"]].view(tokens, heads, hd), k, k["EPS"], tokens)
+    qr = rope_norm(qkv[:, : k["Q_DIM"]].view(tokens, heads, hd), k, k["EPS"], tokens, base)
     rows = torch.unique(torch.cat([torch.linspace(0, tokens - 1, 63).long(), torch.tensor([tokens - 1])]))
     scale = k["QUERY_SCALE"]
-    kf, vf = gather_kv(kc, table, tokens, page).double(), gather_kv(vc, table, tokens, page).double()
+    kf, vf = gather_kv(kc, table, ctx, page).double(), gather_kv(vc, table, ctx, page).double()
     qs = qr[rows].double().permute(1, 0, 2).reshape(kvh, heads // kvh, len(rows), hd)
-    want = torch.stack([attention_ref(qs[:, :, i], kf, vf, scale, causal_rows=torch.full((heads // kvh,), r.item())) for i, r in enumerate(rows)]).reshape(len(rows), heads, hd)
+    want = torch.stack([attention_ref(qs[:, :, i], kf, vf, scale, causal_rows=torch.full((heads // kvh,), base + r.item())) for i, r in enumerate(rows)]).reshape(len(rows), heads, hd)
+    del kf, vf
     d = {n: t.cuda() for n, t in dict(qkv=qkv, k=kc, v=vc, table=table).items()}
     d["qn"] = torch.ones(hd, device="cuda")
-    d["pos"] = torch.zeros(1, dtype=torch.int32, device="cuda")
+    d["pos"] = torch.full((1,), base, dtype=torch.int32, device="cuda")
     d["hi"] = torch.zeros(tokens * k["Q_DIM"], dtype=torch.int16, device="cuda")
     d["lo"] = torch.zeros_like(d["hi"])
     d["meta"] = torch.zeros(4, dtype=torch.int32, device="cuda")
     d["mtab"] = torch.zeros(4, dtype=torch.int32, device="cuda")
-    ours = case.ours([d["qkv"], d["qn"], d["k"], d["v"], d["table"], d["pos"], 0, d["hi"], d["lo"], tokens, d["meta"], d["mtab"], 1, 0, 0, d["meta"], 2**31 - 1])
+    args = lambda limit, hi, lo: [d["qkv"], d["qn"], d["k"], d["v"], d["table"], d["pos"], 0, hi, lo, tokens, d["meta"], d["mtab"], 1, 0, 0, d["meta"], limit]
+    ours = case.ours(args(2**31 - 1, d["hi"], d["lo"]))
     ours()
     torch.cuda.synchronize()
     case.errors["ours"] = err(planes(d["hi"], d["lo"]).view(tokens, heads, hd)[rows.cuda()], want)
@@ -384,6 +388,9 @@ def setup_prefill(case):
     q = qr.half().cuda().contiguous()
     sides = [("ours (fused q norm and rope)", ours)]
     case.errors["ours (fused q norm and rope)"] = case.errors.pop("ours")
+    if p.get("prologue", True):
+        d["hi1"], d["lo1"] = torch.zeros_like(d["hi"]), torch.zeros_like(d["lo"])
+        sides.append(("ours, q norm, rope, one key and store", case.ours(args(1, d["hi1"], d["lo1"]))))
     try:
         ws = torch.zeros(128 << 20, dtype=torch.uint8, device="cuda")
         w = fi.BatchPrefillWithPagedKVCacheWrapper(ws, "HND", backend="fa2")
@@ -396,7 +403,7 @@ def setup_prefill(case):
         sides.append(("FlashInfer FA2 prefill", run))
     except Exception as e:
         case.notes.append(f"FlashInfer FA2: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
-    flops = 4 * heads * hd * tokens * (tokens + 1) / 2
+    flops = 4 * heads * hd * tokens * (base + (tokens + 1) / 2)
     for label, _ in sides:
         case.work[label] = {"flops": flops}
     case.roof = ("bf16", flops)
@@ -883,6 +890,8 @@ def report(args):
                     regs = ", ".join(f"{k} {v['regs']} regs {v['spill']} B spill" for k, v in c.get("resources", {}).items() if v)
                     roof = f"floor {c['roof']['floor_us']:.1f} us, {s['warm']['of_roofline']:.0%} / {s['cold']['of_roofline']:.0%} of roofline; {regs}"
                     out.append(f"| {c['name']} | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | {rate(s['warm'], label)} | {rate(s['cold'], label)} | {err_text(s['error'])} | {roof} | | | {c['control']['warm']:.3f} / {c['control']['cold']:.3f} |")
+                elif label.startswith("ours,"):
+                    out.append(f"| | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | | | | | | {s['warm']['ours_vs_theirs']:.0%} / {s['cold']['ours_vs_theirs']:.0%} of ours | |")
                 else:
                     out.append(f"| | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | {rate(s['warm'], label)} | {rate(s['cold'], label)} | {err_text(s['error'])} | {s['warm']['ours_vs_theirs']:.2f} | {s['cold']['ours_vs_theirs']:.2f} | {s['warm']['verdict']} / {s['cold']['verdict']} | |")
             for n in c["notes"]:

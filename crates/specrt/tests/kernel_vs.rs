@@ -85,7 +85,12 @@ fn cases_for(spec: &Spec, m: &Module, t: &Target) -> Vec<Value> {
         let rows = specrt::codegen::flash_rows(a.head_dim, 1);
         for tokens in [1024usize, 4096, 16384] {
             let l = vec![launch("flash_mma", [tokens.div_ceil(rows), a.heads, 1], rows * 2, m.smem["flash_mma"])];
-            out.push(case(6, format!("{s} flash_mma tokens={tokens}"), s, l, json!({ "kind": "prefill", "tokens": tokens })));
+            out.push(case(6, format!("{s} flash_mma tokens={tokens}"), s, l, json!({ "kind": "prefill", "tokens": tokens, "ctx": tokens })));
+        }
+        for ctx in [32768usize, 131072] {
+            let tokens = 4096usize;
+            let l = vec![launch("flash_mma", [tokens.div_ceil(rows), a.heads, 1], rows * 2, m.smem["flash_mma"])];
+            out.push(case(6, format!("{s} flash_mma tokens={tokens} ctx={ctx}"), s, l, json!({ "kind": "prefill", "tokens": tokens, "ctx": ctx })));
         }
         for linear in ["gate_up", "down"] {
             let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
