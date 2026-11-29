@@ -301,11 +301,13 @@ impl Heavy {
     }
 
     fn spell_gemm(&self, t: &Target) -> Result<(Epilogue, bool), String> {
-        let k = Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &[], &self.epilogue)?;
+        use crate::ir::gemm as rule;
+        let r = rule::for_family(&self.name, self.family, t, self.problem.n, self.problem.k, self.tile, &self.epilogue)?;
+        let have = rule::epilogue_ir(&r)?;
         for epi in EPILOGUES {
             for bias in [false, true] {
                 let Ok(stages) = epilogue(epi, bias, self.problem.n) else { continue };
-                if Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &[], &stages).is_ok_and(|c| c == k) {
+                if rule::epilogue_ir(&rule::Rule { epilogue: stages, ..r.clone() }).is_ok_and(|c| c == have) {
                     return Ok((epi, bias));
                 }
             }

@@ -455,6 +455,19 @@ pub fn epilogue_loop(r: &Rule, rows: u64, cols: u64, pair: u64) -> Result<Stage,
     Ok(owned("e", "out", rows * per, body))
 }
 
+fn block_extent(r: &Rule) -> (u64, u64) {
+    match r.geo {
+        Geo::Tile { tile, .. } => (tile.bm as u64, tile.bn as u64),
+        Geo::Rows { rows, tokens, .. } => (tokens, rows),
+    }
+}
+
+pub fn epilogue_ir(r: &Rule) -> Result<Stage, String> {
+    let pair = pair_of(&r.epilogue, r.n).map_err(|e| format!("{}: {e}", r.name))?;
+    let (rows, cols) = block_extent(r);
+    epilogue_loop(r, rows, cols, pair)
+}
+
 pub fn lower(r: &Rule) -> Result<Kernel, String> {
     let name = &r.name;
     let pair = pair_of(&r.epilogue, r.n).map_err(|e| format!("{name}: {e}"))?;
