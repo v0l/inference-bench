@@ -2596,23 +2596,30 @@ impl Runtime {
         let smem = self.smem["gdn_chunk_prep"];
         unsafe { b.launch(launch("prep", (la.value_heads as u32, chunks, 1), 256, smem)) }?;
         let scan = self.kernel("gdn_chunk_scan");
-        let mut b = if ov.concurrent { crate::launch::Launch::new(&ov.side, scan, false, 0) } else { self.launcher(scan) };
-        b.arg(&gb.w)
-            .arg(&gb.qe)
-            .arg(&gb.kt)
-            .arg(&gb.u)
-            .arg(&gb.aqk)
-            .arg(&gb.gc)
-            .arg(&*gb.ssm_state)
-            .arg(&o)
-            .arg(&slot)
-            .arg(&ntok)
-            .arg(&ov.ready)
-            .arg(&epoch);
-        unsafe { b.launch(launch("", (la.value_heads as u32, (d / self.linear_tuning.cols) as u32, 1), self.linear_tuning.chunk_threads(), 0)) }?;
+        let scan_grid = (la.value_heads as u32, (d / self.linear_tuning.cols) as u32, 1);
+        let scan_cfg = launch("", scan_grid, self.linear_tuning.chunk_threads(), 0);
+        let run_scan = || -> Result<(), cudarc::driver::DriverError> {
+            let mut b = if ov.concurrent { crate::launch::Launch::new(&ov.side, scan, false, 0) } else { self.launcher(scan) };
+            b.arg(&gb.w)
+                .arg(&gb.qe)
+                .arg(&gb.kt)
+                .arg(&gb.u)
+                .arg(&gb.aqk)
+                .arg(&gb.gc)
+                .arg(&*gb.ssm_state)
+                .arg(&o)
+                .arg(&slot)
+                .arg(&ntok)
+                .arg(&ov.ready)
+                .arg(&epoch);
+            unsafe { b.launch(scan_cfg) }
+        };
         if ov.concurrent {
+            crate::launch::one_spinner_per_device(&ov.side, run_scan)?;
             ov.join.record(&ov.side)?;
             self.stream.wait(&ov.join)?;
+        } else {
+            run_scan()?;
         }
         let mut b = self.launcher(self.kernel("gdn_gated_norm"));
         b.arg(&o).arg(&lin).arg(&g.norm).arg(&hi).arg(&lo);

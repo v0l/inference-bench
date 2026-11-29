@@ -103,3 +103,23 @@ impl<'a> Launch<'a> {
         self
     }
 }
+
+static SPINNERS: std::sync::Mutex<Vec<(usize, cudarc::driver::CudaEvent)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn one_spinner_per_device<T>(side: &CudaStream, launch: impl FnOnce() -> Result<T, DriverError>) -> Result<T, DriverError> {
+    let ctx = side.context();
+    let mut held = SPINNERS.lock().unwrap_or_else(|e| e.into_inner());
+    let at = match held.iter().position(|(d, _)| *d == ctx.ordinal()) {
+        Some(i) => i,
+        None => {
+            let e = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DISABLE_TIMING))?;
+            e.record(side)?;
+            held.push((ctx.ordinal(), e));
+            held.len() - 1
+        }
+    };
+    side.wait(&held[at].1)?;
+    let out = launch()?;
+    held[at].1.record(side)?;
+    Ok(out)
+}
