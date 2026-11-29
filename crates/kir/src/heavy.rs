@@ -436,9 +436,27 @@ impl Heavy {
         }
     }
 
+    pub fn recompute(mut self, t: &Target, pass: &str, prologue: Vec<Stage>) -> Result<Heavy, HeavyError> {
+        use crate::ir::{fuse, lift};
+        let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
+        if !self.prologue.is_empty() {
+            return Err(lower("the prologue slot is already filled".into()));
+        }
+        let consumer = self.ir().map_err(lower)?;
+        let unspelt = |reason: String| lower(format!("no emitter spells the prologue {prologue:?}: {reason}"));
+        let producer = lift::light(&format!("{}_prologue", self.name), &prologue, self.problem.k as u64, consumer.grid.warps, &["eps"]).map_err(unspelt)?;
+        if let fuse::Decision::Split(reason) = fuse::decide(&producer, &consumer, STAGED, X).map_err(unspelt)? {
+            return Err(unspelt(reason));
+        }
+        self.prologue = prologue;
+        self.check(t, pass)?;
+        Ok(self)
+    }
+
     pub fn attach(mut self, t: &Target, pass: &str, slot: Slot, stages: Vec<Stage>) -> Result<Heavy, HeavyError> {
         let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
         match slot {
+            Slot::Prologue if matches!(self.family, Family::Gemv { .. } | Family::Fp4Gemv) => return self.recompute(t, pass, stages),
             Slot::Prologue => self.prologue.extend(stages),
             Slot::Epilogue => {
                 let value = match self.epilogue.last() {
