@@ -201,7 +201,7 @@ extern "C" __global__ void __launch_bounds__(128) attn_sinks_mma_dec(const float
     const int z = blockIdx.z;
     const int pos_row = pos[row * pos_step] + row * row_step;
     const int len = pos_row + 1;
-    const int split_span = decode_chunk(len, splits);
+    const int split_span = decode_chunk(len, splits, gridDim.y);
     const int key_begin = z * split_span;
     if (key_begin >= len) return;
     const int key_end = min(len, key_begin + split_span);

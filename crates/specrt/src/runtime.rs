@@ -1101,6 +1101,11 @@ const PREFILL_CHUNK: usize = 2048;
 const STATE_FREE_MARGIN: usize = 256 << 20;
 const ATTN_SPLITS: usize = 64;
 const ATTN_BLOCK: u32 = 128;
+
+fn combine_config(spec: &Spec, rows: usize) -> LaunchConfig {
+    let (g, threads) = crate::codegen::decode_combine_launch(spec, rows);
+    LaunchConfig { grid_dim: (g[0] as u32, g[1] as u32, g[2] as u32), block_dim: (threads as u32, 1, 1), shared_mem_bytes: 0 }
+}
 const GEMM_TILE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3293,17 +3298,13 @@ impl Runtime {
             .arg(&l.window);
         let config = LaunchConfig {
             grid_dim: (a.kv_heads as u32, (n / qlen) as u32, crate::codegen::decode_splits(self.max_ctx) as u32),
-            block_dim: (32 * crate::codegen::decode_warps(a.heads / a.kv_heads, qlen) as u32, 1, 1),
+            block_dim: (crate::codegen::decode_threads(&self.spec, qlen) as u32, 1, 1),
             shared_mem_bytes: self.smem["batch_decode_attention"],
         };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("batch_decode_combine"));
         b.arg(&bb.part_acc).arg(&bb.part_ml).arg(&pre.qkv).arg(&bb.pos).arg(&qlen_i).arg(&splits_i).arg(&pre.attn_planes.hi).arg(&pre.attn_planes.lo);
-        let config = LaunchConfig {
-            grid_dim: (a.heads as u32, n as u32, 1),
-            block_dim: (a.head_dim as u32 / 2, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = combine_config(&self.spec, n);
         unsafe { b.launch(config) }?;
         Ok(())
     }

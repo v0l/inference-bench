@@ -2,16 +2,17 @@ use super::prim::{self, Mask};
 
 pub fn body() -> String {
     [
-        r##"extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_attention(
+        r##"extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS * DM_DSPLIT) batch_decode_attention(
     const float* qkv, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots,
     int layer, int qlen, int pages, int splits, float* part_acc, float* part_ml, int window) {
     constexpr int CPR = HEAD_DIM / 8;
     constexpr int PLANE = DM_BK * HEAD_DIM;
-    constexpr int KB = HEAD_DIM / 16;
-    constexpr int NB = HEAD_DIM / 8;
+    constexpr int KB = HEAD_DIM / 16 / DM_DSPLIT;
+    constexpr int NB = HEAD_DIM / 8 / DM_DSPLIT;
     constexpr int SB = DM_BK / 8;
     extern __shared__ __align__(16) unsigned char dm_smem[];
     bf16_t* kvs = (bf16_t*)dm_smem;
+    float* score_s = (float*)(dm_smem + DM_KV_SMEM);
     int kv_head = blockIdx.x;
     int group = blockIdx.y;
     int z = blockIdx.z;
@@ -24,10 +25,12 @@ pub fn body() -> String {
     int tid = threadIdx.x;
     int lane = tid & 31;
     int warp = tid >> 5;
+    int dw = warp % DM_DSPLIT;
+    int rw = warp / DM_DSPLIT;
     int g = lane >> 2;
     int t = lane & 3;
     int rows = GROUP * qlen;
-    int r0 = warp * 16 + g;
+    int r0 = rw * 16 + g;
     int r1 = r0 + 8;
     int row0 = group * qlen + min(r0, rows - 1) / GROUP;
     int row1 = group * qlen + min(r1, rows - 1) / GROUP;
@@ -44,7 +47,7 @@ pub fn body() -> String {
     const float* q1 = qkv + (size_t)row1 * QKV_ROW + head1 * HEAD_DIM;
 #pragma unroll
     for (int kb = 0; kb < KB; kb++) {
-        int d = kb * 16 + 2 * t;
+        int d = (dw * KB + kb) * 16 + 2 * t;
         float2 a = pos0 >= 0 ? *(const float2*)&q0[d] : make_float2(0.0f, 0.0f);
         float2 b = pos1 >= 0 ? *(const float2*)&q1[d] : make_float2(0.0f, 0.0f);
         float2 c = pos0 >= 0 ? *(const float2*)&q0[d + 8] : make_float2(0.0f, 0.0f);
@@ -114,8 +117,26 @@ pub fn body() -> String {
 "##.to_string(),
         prim::zero_scores().to_string(),
         r##""##.to_string(),
-        prim::qk_scores("KB", "mma_dec", DEC_K_FRAG),
-        r##"        const float* tile_scales = (const float*)(raw_stage(i % DM_STAGES) + RAW_TILE);
+        prim::qk_scores_from("KB", "(dw * KB + kb)", "mma_dec", DEC_K_FRAG),
+        r##"        if (DM_DSPLIT > 1) {
+            float* mine_s = score_s + (rw * DM_DSPLIT + dw) * DM_BK * 16;
+#pragma unroll
+            for (int nb = 0; nb < SB; nb++)
+#pragma unroll
+                for (int e = 0; e < 4; e++) mine_s[(nb * 4 + e) * 32 + lane] = s[nb][e];
+            __syncthreads();
+            const float* row_s = score_s + rw * DM_DSPLIT * DM_BK * 16;
+#pragma unroll
+            for (int nb = 0; nb < SB; nb++)
+#pragma unroll
+                for (int e = 0; e < 4; e++) {
+                    float v = 0.0f;
+#pragma unroll
+                    for (int w = 0; w < DM_DSPLIT; w++) v += row_s[w * DM_BK * 16 + (nb * 4 + e) * 32 + lane];
+                    s[nb][e] = v;
+                }
+        }
+        const float* tile_scales = (const float*)(raw_stage(i % DM_STAGES) + RAW_TILE);
         if (kv_q(layer)) {
 #pragma unroll
             for (int nb = 0; nb < SB; nb++)
@@ -137,7 +158,7 @@ pub fn body() -> String {
 "##.to_string(),
         prim::pack_probs("DM_SPLIT || KV_PLANES == 2"),
         r##""##.to_string(),
-        prim::pv_accumulate("NB", "mma_dec", DEC_V_FRAG),
+        prim::pv_accumulate_from("NB", "(dw * NB / 2 + np)", "mma_dec", DEC_V_FRAG),
         r##"        }
         __syncthreads();
     }
@@ -145,11 +166,11 @@ pub fn body() -> String {
     size_t base1 = ((size_t)row1 * HEADS + head1) * splits + z;
 #pragma unroll
     for (int nb = 0; nb < NB; nb++) {
-        int d = nb * 8 + 2 * t;
+        int d = (dw * NB + nb) * 8 + 2 * t;
         if (pos0 >= 0) *(float2*)&part_acc[base0 * HEAD_DIM + d] = make_float2(o[nb][0], o[nb][1]);
         if (pos1 >= 0) *(float2*)&part_acc[base1 * HEAD_DIM + d] = make_float2(o[nb][2], o[nb][3]);
     }
-    if (t == 0) {
+    if (t == 0 && dw == 0) {
         if (pos0 >= 0) *(float2*)&part_ml[base0 * 2] = make_float2(m0, l0);
         if (pos1 >= 0) *(float2*)&part_ml[base1 * 2] = make_float2(m1, l1);
     }
@@ -160,7 +181,7 @@ pub fn body() -> String {
 }
 
 const DEC_K_FRAG: &str = r##"                if (kv_q(layer)) {
-                    const unsigned char* row0p = k_raw + (np * 16 + g) * HEAD_DIM + ((kb ^ g) << 4) + 2 * t;
+                    const unsigned char* row0p = k_raw + (np * 16 + g) * HEAD_DIM + ((kc ^ g) << 4) + 2 * t;
                     const unsigned char* row1p = row0p + 8 * HEAD_DIM;
                     bh[0] = e4m3x2_to_f16x2(*(const unsigned short*)row0p);
                     bh[1] = e4m3x2_to_f16x2(*(const unsigned short*)(row0p + 8));
@@ -174,7 +195,7 @@ const DEC_K_FRAG: &str = r##"                if (kv_q(layer)) {
 const DEC_V_FRAG: &str = r##"                if (kv_q(layer)) {
                     const unsigned char* v_raw = k_raw + DM_BK * HEAD_DIM;
                     int key = kb * 16 + 2 * t;
-                    int dim = np * 16 + g;
+                    int dim = vc * 16 + g;
                     auto byte_at = [&](int k, int d) -> unsigned { return v_raw[k * HEAD_DIM + (((d >> 4) ^ (k & 7)) << 4) + (d & 15)]; };
                     bh[0] = e4m3x2_to_f16x2(byte_at(key, dim) | (byte_at(key + 1, dim) << 8));
                     bh[1] = e4m3x2_to_f16x2(byte_at(key + 8, dim) | (byte_at(key + 9, dim) << 8));

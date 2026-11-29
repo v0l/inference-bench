@@ -90,12 +90,12 @@ fn grid_27b(t: &Target) -> DecodeGrid {
 #[test]
 fn decode_grid_splits_short_context_until_one_wave_of_blocks_is_busy() {
     let g = grid_27b(&Target::sm_120());
-    assert_eq!((g.splits, g.wave), (64, 564));
-    assert_eq!(g.chunk(1024, 8), 64);
-    assert_eq!(g.chunk(2048, 8), 128);
-    assert_eq!(g.chunk(512, 16), 64);
-    assert_eq!(g.chunk(512, 32), 128);
-    assert_eq!(g.chunk(2048, 4), 64);
+    assert_eq!((g.splits, g.wave), (64, 376));
+    assert_eq!(g.chunk(1024, 8), 128);
+    assert_eq!(g.chunk(2048, 8), 256);
+    assert_eq!(g.chunk(512, 16), 128);
+    assert_eq!(g.chunk(512, 32), 256);
+    assert_eq!(g.chunk(2048, 4), 128);
     assert_eq!(g.chunk(1024, 1), 32);
     assert_eq!(g.chunk(4096, 1), 64);
 }
@@ -110,7 +110,7 @@ fn decode_grid_keeps_the_old_split_once_the_grid_fills_the_gpu() {
     assert_eq!(g.chunk(131072, 1), 2048);
     let spark = grid_27b(&Target::cuda(12, 1, 48, 99 * 1024));
     assert_eq!(spark.chunk(1024, 8), DECODE_CHUNK);
-    assert_eq!(spark.chunk(1024, 1), 32);
+    assert_eq!(spark.chunk(1024, 1), 64);
 }
 
 #[test]

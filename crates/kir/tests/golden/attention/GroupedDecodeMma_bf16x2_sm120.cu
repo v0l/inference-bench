@@ -1,5 +1,5 @@
 // target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]
-// attention GroupedDecodeMma threads=64 smem=65536
+// attention GroupedDecodeMma threads=256 smem=73728
 //   AttentionShape { heads: 24, kv_heads: 4, head_dim: 256, qkv_row: 14336, output_gate: true, qk_norm: true, qk_norm_unit: false, eps: 1e-6, rope: RopeShape { rotary_dim: 64, theta: 10000000.0, kind: 0, factor: 1.0, low: 1.0, high: 1.0, original: 1.0, mscale: 1.0, freq_factors: [], mrope: None, interleaved: false }, kv_layers: 16, kv_planes: 2, kv_fp8: false, kv_f16_layers: 0, query_scale: 0.0625, softcap: 0.0, local_theta: 10000.0, local_rope: [false, true, false, false], bidirectional: false, nope: [false, false, true, false] }
 constexpr int ROT = 64;
 constexpr int ROT_HALF = ROT / 2;
@@ -37,6 +37,11 @@ constexpr int DM_CHUNK_MIN = 32;
 constexpr int DM_WAVE = 188;
 constexpr bool DM_SPLIT = true;
 constexpr int DM_MAX_WARPS = 2;
+constexpr int DM_DSPLIT = 4;
+constexpr int DM_KV_SMEM = 65536;
+constexpr int DM_MAX_SPLITS = 256;
+constexpr int DC_WARPS = 8;
+constexpr int DC_DIMS = 64;
 
 __device__ __forceinline__ float rope_inv_freq(int i, int layer) {
     if (LOCAL_ROPE[layer]) return 1.0f / powf(LOCAL_THETA, (float)(2 * i) / (float)ROT);
@@ -312,39 +317,80 @@ __device__ __forceinline__ void mma_dec(float* c, const unsigned* ah, const unsi
 }
 
 
-extern "C" __global__ void batch_decode_combine(const float* part_acc, const float* part_ml, const float* qkv, const int* pos, int qlen, int splits,
-                                                bf16_t* out_hi, bf16_t* out_lo) {
+template <bool F32>
+__device__ __forceinline__ void decode_combine_rows(const float* part_acc, const float* part_ml, const float* qkv, const int* pos, int qlen, int splits,
+                                                    bf16_t* out_hi, bf16_t* out_lo, float* out) {
+    __shared__ float w_s[DM_MAX_SPLITS];
+    __shared__ float red_s[32];
+    __shared__ float2 sum_s[DC_WARPS][32];
     int head = blockIdx.x;
     int seq = blockIdx.y;
-    int d = 2 * threadIdx.x;
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int d = blockIdx.z * DC_DIMS + 2 * lane;
+    bool on = d < HEAD_DIM;
     int len = group_len(pos, seq / qlen, qlen);
     int chunk = decode_chunk(len, splits, gridDim.y / qlen);
     int active = (len + chunk - 1) / chunk;
     size_t base = ((size_t)seq * HEADS + head) * splits;
-    float M = NEG_INF;
-    for (int s = 0; s < active; s++) M = fmaxf(M, part_ml[(base + s) * 2]);
-    float L = 0.0f, A0 = 0.0f, A1 = 0.0f;
-    for (int s = 0; s < active; s++) {
+    float mine = NEG_INF;
+    for (int s = threadIdx.x; s < active; s += blockDim.x) mine = fmaxf(mine, part_ml[(base + s) * 2]);
+    float M = block_reduce<true>(mine, red_s);
+    float part_l = 0.0f;
+    for (int s = threadIdx.x; s < active; s += blockDim.x) {
         float ms = part_ml[(base + s) * 2];
         float c = ms == NEG_INF ? 0.0f : exp2f(ms - M);
-        L += part_ml[(base + s) * 2 + 1] * c;
-        A0 += part_acc[(base + s) * HEAD_DIM + d] * c;
-        A1 += part_acc[(base + s) * HEAD_DIM + d + 1] * c;
+        w_s[s] = c;
+        part_l += part_ml[(base + s) * 2 + 1] * c;
+    }
+    float L = block_reduce<false>(part_l, red_s);
+    float2 a = make_float2(0.0f, 0.0f);
+    if (on) {
+        const float* acc = part_acc + base * HEAD_DIM + d;
+#pragma unroll 4
+        for (int s = warp; s < active; s += DC_WARPS) {
+            float2 v = *(const float2*)(acc + (size_t)s * HEAD_DIM);
+            a.x += v.x * w_s[s];
+            a.y += v.y * w_s[s];
+        }
+    }
+    sum_s[warp][lane] = a;
+    __syncthreads();
+    if (warp != 0 || !on) return;
+#pragma unroll
+    for (int w = 1; w < DC_WARPS; w++) {
+        a.x += sum_s[w][lane].x;
+        a.y += sum_s[w][lane].y;
     }
     int at = head * HEAD_DIM + d;
-    split_store2(out_hi, out_lo, (size_t)seq * Q_DIM + at, A0 / L * out_gate(qkv, seq, at), A1 / L * out_gate(qkv, seq, at + 1));
+    float v0 = a.x / L * out_gate(qkv, seq, at), v1 = a.y / L * out_gate(qkv, seq, at + 1);
+    if (F32) {
+        *(float2*)(out + (size_t)seq * Q_DIM + at) = make_float2(v0, v1);
+    } else {
+        split_store2(out_hi, out_lo, (size_t)seq * Q_DIM + at, v0, v1);
+    }
 }
 
-extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_attention(
+extern "C" __global__ void __launch_bounds__(32 * DC_WARPS) batch_decode_combine(const float* part_acc, const float* part_ml, const float* qkv, const int* pos, int qlen, int splits,
+                                                bf16_t* out_hi, bf16_t* out_lo) {
+    decode_combine_rows<false>(part_acc, part_ml, qkv, pos, qlen, splits, out_hi, out_lo, nullptr);
+}
+
+extern "C" __global__ void __launch_bounds__(32 * DC_WARPS) decode_step_combine(const float* part_acc, const float* part_ml, const float* qkv, const int* pos, int splits, float* out) {
+    decode_combine_rows<true>(part_acc, part_ml, qkv, pos, 1, splits, nullptr, nullptr, out);
+}
+
+extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS * DM_DSPLIT) batch_decode_attention(
     const float* qkv, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots,
     int layer, int qlen, int pages, int splits, float* part_acc, float* part_ml, int window) {
     constexpr int CPR = HEAD_DIM / 8;
     constexpr int PLANE = DM_BK * HEAD_DIM;
-    constexpr int KB = HEAD_DIM / 16;
-    constexpr int NB = HEAD_DIM / 8;
+    constexpr int KB = HEAD_DIM / 16 / DM_DSPLIT;
+    constexpr int NB = HEAD_DIM / 8 / DM_DSPLIT;
     constexpr int SB = DM_BK / 8;
     extern __shared__ __align__(16) unsigned char dm_smem[];
     bf16_t* kvs = (bf16_t*)dm_smem;
+    float* score_s = (float*)(dm_smem + DM_KV_SMEM);
     int kv_head = blockIdx.x;
     int group = blockIdx.y;
     int z = blockIdx.z;
@@ -357,10 +403,12 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
     int tid = threadIdx.x;
     int lane = tid & 31;
     int warp = tid >> 5;
+    int dw = warp % DM_DSPLIT;
+    int rw = warp / DM_DSPLIT;
     int g = lane >> 2;
     int t = lane & 3;
     int rows = GROUP * qlen;
-    int r0 = warp * 16 + g;
+    int r0 = rw * 16 + g;
     int r1 = r0 + 8;
     int row0 = group * qlen + min(r0, rows - 1) / GROUP;
     int row1 = group * qlen + min(r1, rows - 1) / GROUP;
@@ -377,7 +425,7 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
     const float* q1 = qkv + (size_t)row1 * QKV_ROW + head1 * HEAD_DIM;
 #pragma unroll
     for (int kb = 0; kb < KB; kb++) {
-        int d = kb * 16 + 2 * t;
+        int d = (dw * KB + kb) * 16 + 2 * t;
         float2 a = pos0 >= 0 ? *(const float2*)&q0[d] : make_float2(0.0f, 0.0f);
         float2 b = pos1 >= 0 ? *(const float2*)&q1[d] : make_float2(0.0f, 0.0f);
         float2 c = pos0 >= 0 ? *(const float2*)&q0[d + 8] : make_float2(0.0f, 0.0f);
@@ -464,11 +512,12 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
         for (int np = 0; np < SB / 2; np++)
 #pragma unroll
             for (int kb = 0; kb < KB; kb++) {
+                int kc = (dw * KB + kb);
                 unsigned bh[4], bl[4] = {0, 0, 0, 0};
                 int kr = np * 16 + (lane >> 4) * 8 + (lane & 7);
-                int at = swz<CPR>(kr, kb * 2 + ((lane >> 3) & 1)) * 8;
+                int at = swz<CPR>(kr, kc * 2 + ((lane >> 3) & 1)) * 8;
                 if (kv_q(layer)) {
-                    const unsigned char* row0p = k_raw + (np * 16 + g) * HEAD_DIM + ((kb ^ g) << 4) + 2 * t;
+                    const unsigned char* row0p = k_raw + (np * 16 + g) * HEAD_DIM + ((kc ^ g) << 4) + 2 * t;
                     const unsigned char* row1p = row0p + 8 * HEAD_DIM;
                     bh[0] = e4m3x2_to_f16x2(*(const unsigned short*)row0p);
                     bh[1] = e4m3x2_to_f16x2(*(const unsigned short*)(row0p + 8));
@@ -481,6 +530,24 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
                 mma_dec(s[2 * np], qh[kb], ql[kb], bh[0], bh[1], bl[0], bl[1]);
                 mma_dec(s[2 * np + 1], qh[kb], ql[kb], bh[2], bh[3], bl[2], bl[3]);
             }
+        if (DM_DSPLIT > 1) {
+            float* mine_s = score_s + (rw * DM_DSPLIT + dw) * DM_BK * 16;
+#pragma unroll
+            for (int nb = 0; nb < SB; nb++)
+#pragma unroll
+                for (int e = 0; e < 4; e++) mine_s[(nb * 4 + e) * 32 + lane] = s[nb][e];
+            __syncthreads();
+            const float* row_s = score_s + rw * DM_DSPLIT * DM_BK * 16;
+#pragma unroll
+            for (int nb = 0; nb < SB; nb++)
+#pragma unroll
+                for (int e = 0; e < 4; e++) {
+                    float v = 0.0f;
+#pragma unroll
+                    for (int w = 0; w < DM_DSPLIT; w++) v += row_s[w * DM_BK * 16 + (nb * 4 + e) * 32 + lane];
+                    s[nb][e] = v;
+                }
+        }
         const float* tile_scales = (const float*)(raw_stage(i % DM_STAGES) + RAW_TILE);
         if (kv_q(layer)) {
 #pragma unroll
@@ -554,13 +621,14 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
             }
 #pragma unroll
             for (int np = 0; np < NB / 2; np++) {
+                int vc = (dw * NB / 2 + np);
                 unsigned bh[4], bl[4] = {0, 0, 0, 0};
                 int kr = kb * 16 + ((lane >> 3) & 1) * 8 + (lane & 7);
-                int at = swz<CPR>(kr, np * 2 + (lane >> 4)) * 8;
+                int at = swz<CPR>(kr, vc * 2 + (lane >> 4)) * 8;
                 if (kv_q(layer)) {
                     const unsigned char* v_raw = k_raw + DM_BK * HEAD_DIM;
                     int key = kb * 16 + 2 * t;
-                    int dim = np * 16 + g;
+                    int dim = vc * 16 + g;
                     auto byte_at = [&](int k, int d) -> unsigned { return v_raw[k * HEAD_DIM + (((d >> 4) ^ (k & 7)) << 4) + (d & 15)]; };
                     bh[0] = e4m3x2_to_f16x2(byte_at(key, dim) | (byte_at(key + 1, dim) << 8));
                     bh[1] = e4m3x2_to_f16x2(byte_at(key + 8, dim) | (byte_at(key + 9, dim) << 8));
@@ -580,11 +648,11 @@ extern "C" __global__ void __launch_bounds__(32 * DM_MAX_WARPS) batch_decode_att
     size_t base1 = ((size_t)row1 * HEADS + head1) * splits + z;
 #pragma unroll
     for (int nb = 0; nb < NB; nb++) {
-        int d = nb * 8 + 2 * t;
+        int d = (dw * NB + nb) * 8 + 2 * t;
         if (pos0 >= 0) *(float2*)&part_acc[base0 * HEAD_DIM + d] = make_float2(o[nb][0], o[nb][1]);
         if (pos1 >= 0) *(float2*)&part_acc[base1 * HEAD_DIM + d] = make_float2(o[nb][2], o[nb][3]);
     }
-    if (t == 0) {
+    if (t == 0 && dw == 0) {
         if (pos0 >= 0) *(float2*)&part_ml[base0 * 2] = make_float2(m0, l0);
         if (pos1 >= 0) *(float2*)&part_ml[base1 * 2] = make_float2(m1, l1);
     }

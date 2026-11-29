@@ -104,6 +104,16 @@ pub fn decode_warps(group: usize, qlen: usize) -> usize {
     kir::attention::decode_warps(group, qlen)
 }
 
+pub fn decode_threads(spec: &Spec, qlen: usize) -> usize {
+    let a = &spec.attention;
+    kir::attention::decode_threads(a.heads / a.kv_heads, a.head_dim, qlen)
+}
+
+pub fn decode_combine_launch(spec: &Spec, rows: usize) -> ([usize; 3], usize) {
+    let (z, threads) = kir::attention::decode_combine_grid(spec.attention.head_dim);
+    ([spec.attention.heads, rows, z], threads)
+}
+
 pub fn kir_shape(spec: &Spec) -> kir::desc::Shape {
     let act = match spec.mlp.activation {
         Activation::Swiglu | Activation::Mapped => "silu",
