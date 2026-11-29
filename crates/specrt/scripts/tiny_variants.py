@@ -23,6 +23,8 @@ DSA = "tiny-glm-dsa"
 HASH = "tiny-hash-glm4-moe"
 V4 = "tiny-deepseek-v4-attention"
 LLAMA4 = "tiny-llama4"
+LLAMA4_BASE = "tiny-llama4-base"
+LLAMA4_BASE_DROPS = ("attn_scale", "floor_scale", "attn_temperature_tuning", "no_rope_layer_interval")
 WINDOW = 16
 SOFTCAP = 8.0
 CHUNK = 16
@@ -180,6 +182,26 @@ def build_llama4_config():
         attn_implementation="eager",
         rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
     )
+
+
+def build_llama4_base_config():
+    from transformers import Llama4TextConfig
+
+    kept = {k: v for k, v in json.loads(build_llama4_config().to_json_string()).items() if k not in LLAMA4_BASE_DROPS}
+    kept["no_rope_layers"] = []
+    kept.pop("layer_types", None)
+    kept.pop("transformers_version", None)
+    return Llama4TextConfig(**kept, attn_implementation="eager")
+
+
+def make_llama4_base():
+    from safetensors.torch import load_file
+    from transformers import Llama4ForCausalLM
+
+    torch.manual_seed(SEED)
+    model = Llama4ForCausalLM(build_llama4_base_config()).float().eval()
+    model.load_state_dict({k: v.float() for k, v in fuse_experts(load_file(FIXTURES / LLAMA4 / "model.safetensors")).items()}, strict=True)
+    return model
 
 
 def build_glm_config():
@@ -660,8 +682,8 @@ def make_v4():
 def main(out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name in (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4):
-        model = make_v4() if name == V4 else make(name)
+    for name in (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE):
+        model = make_v4() if name == V4 else make_llama4_base() if name == LLAMA4_BASE else make(name)
         g = torch.Generator().manual_seed(SEED + 3)
         prompt = DSA_PROMPT if name == DSA else PROMPT
         ids = torch.randint(0, 512, (prompt,), generator=g)
