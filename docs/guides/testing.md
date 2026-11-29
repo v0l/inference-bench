@@ -182,6 +182,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | `fp8_act.rs`, `fp4_act.rs` | act-quant GEMM end to end | 2 | 2, 1 | `SPECRT_REF_DIR` with `tiny-fp8`, `tiny-nvfp4` | 2 GB, 15 s |
 | `fp8_gemm.rs`, `fp8_batch.rs`, `fp4_batch.rs` | block-scaled GEMMs at 27B shapes, random weights | 3 | all | sm_120 GPU | 2 to 4 GB, seconds |
 | `swap_rows.rs` | swapped act quant row kernels against the `_narrow` act tile at 2 to 24 rows, and their launch attributes as the runtime sets them (no full shared memory carveout) | 3 | 4 | sm_120 GPU | 2 GB, seconds |
+| `fp4_tma.rs` | the TMA warp specialized NVFP4 prefill kernels against the cp.async `_f4a_big` tile bit for bit at 97 to 2,049 rows, nothing written past the live rows; registration and selection on CPU; `tma_fp4_prefill_speed_against_the_cp_async_tile` times both (ignored) | 1, 3 | 1 | CPU, sm_120 GPU | 3 GB, seconds |
 | `mtp.rs` | MTP drafting, acceptance, greedy identity, chi-square sampling | 2 | 15 | `SPECRT_REF_DIR` with `tiny-mtp` | 3 GB, 90 s |
 | `head_quant.rs` | `head_quant` fp8 and nvfp4 lm_head | 2 | 8 | Qwen3-0.6B HF weights | 3 GB, 90 s |
 | `envelope.rs` | single plane bf16 activations against vLLM's recorded KL from fp32 for llama, gemma3, granite, smollm3, phi3 (#821); the exact `split_activations = true` path at fp32 distance | CPU (2), 2 (2) | 4 | `SPECRT_ENVELOPE_DIR` (`scripts/envelope.sh` output), `SPECRT_ENVELOPE_MODELS` | 6 GB, 85 s |
@@ -271,6 +272,7 @@ $G -E SPECRT_REF_DIR=$HOME/.cache/specrt-ref-375 \
 - Paired A/B only. Never compare a number from today with one from last week, since the card clock, the user's app and other jobs move it. Run base and branch back to back, interleaved, 3 rounds, on the same card, under the lock.
 - Build each side with its own `CARGO_TARGET_DIR`, and look in the PTX (`[runtime] cache_dir = "<tmpdir>"` in the spec) for the JIT source you changed before trusting a number.
 - `scripts/ab517.sh`: `BASE=<prefixbench> BRANCH=<prefixbench> ./scripts/ab517.sh`, long-context prefill A/B (`LENGTHS`, `ROUNDS`, `KV_GB`, `BASE_SPEC`, `BRANCH_SPEC`).
+- `scripts/ab1162.sh`: `BENCH=<bench> ~/.agents/bin/gpu-run 1 --min-free 70000 -- ./scripts/ab1162.sh`, single stream prefill with `[runtime] fp4_tma` off then on, interleaved (`SPEC`, `LENS`, `ROUNDS`).
 - `scripts/prefill555.sh`: `BIN=<prefixbench> [ALT_BIN=...] ./scripts/prefill555.sh`, prefill tables plus nsys per length. Set `NSYS=0` to skip the profile.
 - `scripts/batch8_604.sh`: serves the NVFP4 27B with 8 slots, runs `loadtest` with 8 clients and takes an nsys of the round. Refuses to start under `NEED_MIB` of free memory (36000).
 - `scripts/bench601.sh`, `flashprof.sh`, `vsllama.sh <model.gguf> <bench>` (against llama.cpp, set `LLAMA_BENCH`), `spec27b.sh` (MTP speed).

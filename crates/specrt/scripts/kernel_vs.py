@@ -77,12 +77,24 @@ class Cubins:
 
     def launcher(self, module, launch, args):
         f = self.function(module, launch["kernel"], launch["smem"])
-        vals = tuple(a.data_ptr() if isinstance(a, torch.Tensor) else a for a in args)
-        types = tuple(ctypes.c_void_p if isinstance(a, torch.Tensor) else ctypes.c_int for a in args)
         gx, gy, gz = launch["grid"]
         block = launch["block"]
         smem = launch["smem"]
         cu = self.cu
+        if any(isinstance(a, TensorMap) for a in args):
+            cells = [a.buf if isinstance(a, TensorMap) else (ctypes.c_void_p(a.data_ptr()) if isinstance(a, torch.Tensor) else ctypes.c_int(a)) for a in args]
+            ptrs = (ctypes.c_void_p * len(cells))(*[ctypes.addressof(c) for c in cells])
+            self.keep.append((cells, ptrs))
+
+            def run_maps():
+                stream = cu.CUstream(torch.cuda.current_stream().cuda_stream)
+                r = cu.cuLaunchKernel(f, gx, gy, gz, block, 1, 1, smem, stream, ctypes.addressof(ptrs), 0)
+                if r[0] != cu.CUresult.CUDA_SUCCESS:
+                    raise RuntimeError(f"{launch['kernel']}: {r[0]}")
+
+            return run_maps
+        vals = tuple(a.data_ptr() if isinstance(a, torch.Tensor) else a for a in args)
+        types = tuple(ctypes.c_void_p if isinstance(a, torch.Tensor) else ctypes.c_int for a in args)
 
         def run():
             stream = cu.CUstream(torch.cuda.current_stream().cuda_stream)
@@ -91,6 +103,30 @@ class Cubins:
                 raise RuntimeError(f"{launch['kernel']}: {r[0]}")
 
         return run
+
+
+class TensorMap:
+    def __init__(self, ptr, cols, rows, box_cols, box_rows, swizzle):
+        from cuda.bindings import driver as cu
+        sw = cu.CUtensorMapSwizzle.CU_TENSOR_MAP_SWIZZLE_64B if swizzle else cu.CUtensorMapSwizzle.CU_TENSOR_MAP_SWIZZLE_NONE
+        r, m = cu.cuTensorMapEncodeTiled(
+            cu.CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, ptr,
+            [cu.cuuint64_t(cols), cu.cuuint64_t(rows)], [cu.cuuint64_t(cols)], [cu.cuuint32_t(box_cols), cu.cuuint32_t(box_rows)], [cu.cuuint32_t(1), cu.cuuint32_t(1)],
+            cu.CUtensorMapInterleave.CU_TENSOR_MAP_INTERLEAVE_NONE, sw,
+            cu.CUtensorMapL2promotion.CU_TENSOR_MAP_L2_PROMOTION_L2_256B, cu.CUtensorMapFloatOOBfill.CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE)
+        if r != cu.CUresult.CUDA_SUCCESS:
+            raise RuntimeError(f"cuTensorMapEncodeTiled {cols}x{rows}: {r}")
+        self.buf = (ctypes.c_uint64 * 16)(*[int(v) for v in m.opaque])
+
+
+def fp4_maps(xq, xs, w, ws, m, n, kk, tile):
+    bm, bn = tile
+    return [
+        TensorMap(xq.data_ptr(), kk // 2, m, 64, bm, True),
+        TensorMap(xs.data_ptr(), kk // 16, m, 16, bm, False),
+        TensorMap(w.data_ptr(), kk // 2, n, 64, bn, True),
+        TensorMap(ws.data_ptr() + 16, kk // 16, n, 16, bn, False),
+    ]
 
 
 def chain(*fns):
@@ -397,7 +433,10 @@ def setup_fp4_gemm(case):
     d["out"] = torch.zeros(m * n, device="cuda")
     d["oh"] = torch.zeros(m * n // 2 if gate_up else 2, dtype=torch.int16, device="cuda")
     d["ol"] = torch.zeros_like(d["oh"])
-    ours = case.ours([d["w"], d["ws"], d["xq"], d["xs"], d["out"], d["oh"], d["ol"], m])
+    ours_args = [d["w"], d["ws"], d["xq"], d["xs"], d["out"], d["oh"], d["ol"], m]
+    if "tma" in case.c["launches"][0]:
+        ours_args = fp4_maps(d["xq"], d["xs"], d["w"], d["ws"], m, n, kk, case.c["launches"][0]["tma"]) + [d["ws"], d["out"], d["oh"], d["ol"], m]
+    ours = case.ours(ours_args)
     ours()
     torch.cuda.synchronize()
     if gate_up:

@@ -88,7 +88,7 @@ Two changes are let through by a pass flag instead of the spec (#1398): `gemv_la
 
 `fusion_exhaustive.rs` walks every grouping reachable by the merges the engine itself offers (same candidates, legality, library and budget; `Cost` refusals stay open), deduplicated, capped at 200,000 states per section, and scores both on the final grouping with `Engine::cost`. It covers every fixture config and spec at decode 1 token and prefill 512 on sm_120 and sm_80, the compiled single step plans and the klein-4b denoiser (436 plans, #1370).
 
-Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0. The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
+Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0, except the tiny NVFP4 act quant prefill plans on sm_120, where the TMA prefill tile's 93 KB of shared memory leaves no room to stage the norm prologue (cause C). The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
 
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|
@@ -164,6 +164,9 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | tiny-phi3 | prefill | 13.85 | 13.85 | A |
 | tiny-phi3-hd96 | decode | 13.43 | 13.43 | A |
 | tiny-phi3-hd96 | prefill | 14.41 | 14.41 | A |
+| tiny-qwen3.5-27b | prefill | 15.08 | 0.00 | C |
+| tiny-qwen3.5-mtp | prefill | 11.87 | 0.00 | C |
+| tiny-qwen3.5-nvfp4 | prefill | 17.18 | 0.00 | C |
 | tiny-sandwich-pre-qknorm.toml | decode | 0.01 | 0.01 | B |
 | tiny-sandwich-scaled.toml | decode | 0.01 | 0.01 | B |
 | tiny-smollm3 | decode | 13.80 | 13.80 | A |
@@ -179,7 +182,7 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 |---|---|---|
 | 27B batch decode attention, 8 seqs, 1k / 32k | 0.46 / 0.91 | |
 | 122B `attention_split` (hd256, group 16), 1k / 32k | 0.38 / 0.15 | #1421 |
-| NVFP4 prefill GEMM `gate_up_f4a_big` | 0.49 to 0.57 of CUTLASS | #1162 |
+| NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.69 to 0.77 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 29 Nov 2026) | #1162 |
 | `flash_mma` prefill, 27B, 1k / 16k | 0.54 / 0.92 | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
 | bf16 GEMM, 4B gate_up | 0.79 to 0.84 of cuBLAS | #1422 |
