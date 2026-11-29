@@ -27,6 +27,14 @@ pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, k: usize, a
     GemvGeometry { threads: GEMV_THREADS, rows_per_block: GEMV_THREADS as usize / 32 * per_warp, blocks_per_sm: (weight == crate::gemm::WeightFormat::Ggml).then_some(GEMV_BLOCKS_PER_SM) }
 }
 
+pub fn gemv_params(normed: bool, act: bool) -> &'static [&'static str] {
+    match (normed, act) {
+        (false, _) => &["w", "s", "b", "x", "out"],
+        (true, false) => &["w", "s", "b", "x", "nw", "out"],
+        (true, true) => &["w", "s", "x", "nw", "out"],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Gemv {
     Linear { decoder: String, n: usize, k: usize, bias: bool, residual: bool },
@@ -90,6 +98,15 @@ impl GemvKernel {
         match self.op {
             Gemv::Bf16Rows { .. } | Gemv::Rows { .. } => BA_ROWS_THREADS,
             _ => GEMV_THREADS,
+        }
+    }
+
+    pub fn args(&self) -> Option<&'static [&'static str]> {
+        match self.op {
+            Gemv::Linear { .. } => Some(gemv_params(false, false)),
+            Gemv::Norm { .. } => Some(gemv_params(true, false)),
+            Gemv::GateUpAct { .. } => Some(gemv_params(true, true)),
+            Gemv::Tiled { .. } | Gemv::Bf16Rows { .. } | Gemv::Rows { .. } => None,
         }
     }
 

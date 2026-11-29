@@ -1,6 +1,6 @@
 use super::{DeviceLayer, DeviceMatrix, Runtime, cfg, grid};
 use crate::executor::PlanBackend;
-use crate::plan::{Buf, NormKind, Op, QuantSource, Weight, weight_kind};
+use crate::plan::{Buf, Fused, Op, weight_kind};
 use crate::spec::Block;
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaSlice, LaunchConfig};
@@ -61,8 +61,7 @@ impl Runtime {
                 b.arg(&self.embed).arg(&self.buf.token).arg(&self.buf.x);
                 unsafe { b.launch(cfg(grid(hidden, 256), 256)) }?;
             }
-            Op::Gemv { norm, weight, quant, input, output } => self.gemv_op(norm, weight, quant, input, output, index.unwrap_or(s.layers.count.saturating_sub(1)), layer, false)?,
-            Op::GemvStore { weight, quant, input, output } => self.gemv_op(None, weight, quant, input, output, index.unwrap_or(s.layers.count.saturating_sub(1)), layer, true)?,
+            Op::Fused(f) => self.fused_op(f, index.unwrap_or(s.layers.count.saturating_sub(1)), layer)?,
             Op::Swiglu => {
                 let mut b = self.launcher(self.kernel("swiglu"));
                 b.arg(&self.buf.gate_up).arg(&self.buf.act);
@@ -110,23 +109,34 @@ impl Runtime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn gemv_op(&self, norm: Option<NormKind>, weight: Weight, quant: QuantSource, input: Buf, output: Buf, index: usize, layer: Option<&DeviceLayer>, store: bool) -> Result<()> {
+    fn fused_op(&self, f: &Fused, index: usize, layer: Option<&DeviceLayer>) -> Result<()> {
+        let (weight, quant, input, output) = f.linear().with_context(|| format!("{:?} has no single row launch", f.members))?;
+        let e = f.at(index).with_context(|| format!("no kernel was emitted for {} at layer {index}", weight.name()))?;
         let (w, bias): (&DeviceMatrix, _) = self.weight_of(weight, layer);
         let kind = weight_kind(quant.resolve_for(&self.spec, index, weight));
         ensure!(w.kind() == kind, "{} is planned as {kind:?} but loaded as {:?}", weight.name(), w.kind());
-        let g = crate::gemm::gemv_into(&self.spec, weight.name(), kind, norm.is_some(), store).with_context(|| format!("no gemv for {}", weight.name()))?;
-        let mut b = self.launcher(self.kernel(g.name));
-        w.args(&mut b, &self.buf.dummy);
-        if g.bias {
-            b.arg(bias.unwrap_or(&self.buf.dummy));
+        let input = if f.norm().is_some() { Buf::X } else { input };
+        let mut b = self.launcher(self.kernel(e.kernel));
+        for p in e.params {
+            match *p {
+                "w" => w.args(&mut b, &self.buf.dummy),
+                "s" => {}
+                "b" => {
+                    b.arg(bias.unwrap_or(&self.buf.dummy));
+                }
+                "x" | "xt" => {
+                    b.arg(self.row(input)?);
+                }
+                "nw" => {
+                    b.arg(self.norm_weight(f.norm().context("a normed launch has a norm")?, layer));
+                }
+                "out" => {
+                    b.arg(self.row(output)?);
+                }
+                other => bail!("param {other:?} of {} is not bound on the single row step", e.kernel),
+            }
         }
-        b.arg(self.row(input)?);
-        if let Some(which) = norm {
-            b.arg(self.norm_weight(which, layer));
-        }
-        b.arg(self.row(output)?);
-        unsafe { b.launch(cfg(g.grid(self.sms), g.threads)) }?;
+        unsafe { b.launch(cfg(e.grid(self.sms), e.threads)) }?;
         Ok(())
     }
 

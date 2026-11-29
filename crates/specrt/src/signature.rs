@@ -587,6 +587,30 @@ impl<'a> Signer<'a> {
         }
     }
 
+    fn fused(&self, members: &[Op], layer: usize) -> Result<Signature> {
+        let sigs = members.iter().map(|m| self.signature(m, layer)).collect::<Result<Vec<_>>>()?;
+        let kept = |p: &Place| matches!(p, Place::Buf(Buf::X | Buf::Partial | Buf::Logits | Buf::MtpLogits) | Place::Cache(_) | Place::State(_));
+        let mut reads: Vec<Tensor> = Vec::new();
+        let mut writes: Vec<Tensor> = Vec::new();
+        for (i, s) in sigs.iter().enumerate() {
+            for r in &s.reads {
+                let inner = sigs[..i].iter().any(|e| e.writes.iter().any(|w| key(&w.place) == key(&r.place)));
+                if !inner && !reads.contains(r) {
+                    reads.push(r.clone());
+                }
+            }
+            for w in &s.writes {
+                let consumed = sigs[i + 1..].iter().any(|l| l.reads.iter().any(|r| key(&r.place) == key(&w.place)));
+                if (!consumed || kept(&w.place)) && !writes.contains(w) {
+                    writes.retain(|o| key(&o.place) != key(&w.place));
+                    writes.push(w.clone());
+                }
+            }
+        }
+        let class = [Class::Gemm, Class::Attention, Class::RowReduce].into_iter().find(|c| sigs.iter().any(|s| s.class == *c)).unwrap_or(sigs.first().map_or(Class::Elementwise, |s| s.class));
+        Ok(Signature { class, reads, writes })
+    }
+
     pub fn signature(&self, op: &Op, layer: usize) -> Result<Signature> {
         let spec = self.spec;
         let h = self.hidden();
@@ -615,20 +639,7 @@ impl<'a> Signer<'a> {
                 sig(Class::Elementwise, vec![logits.clone()], vec![logits])
             }
             Op::Linear { weight, quant, input, output } => self.linear(weight, quant, input, output, layer),
-            Op::Gemv { norm, weight, quant, input, output } => {
-                let mut s = self.linear(weight, quant, input, output, layer);
-                if let Some(which) = norm {
-                    let rows = s.reads[0].rows;
-                    s.reads[0] = Tensor::buf(Buf::X, rows, h);
-                    s.reads.push(self.norm_weight(which));
-                }
-                s
-            }
-            Op::GemvStore { weight, quant, input, output } => {
-                let mut s = self.linear(weight, quant, input, output, layer);
-                s.reads.retain(|t| t.place != Place::Buf(output));
-                s
-            }
+            Op::Fused(f) => self.fused(&f.members, layer)?,
             Op::StepAttention => self.attention(layer, true, Tensor::buf(Buf::Attn, Rows::Tokens, spec.q_dim())),
             Op::GdnStep => {
                 let mut s = self.gdn();
@@ -678,10 +689,6 @@ impl<'a> Signer<'a> {
             Op::AllReduce => {
                 let partial = Tensor::buf(Buf::Partial, Rows::Tokens, h);
                 sig(Class::Elementwise, vec![partial.clone(), self.x()], vec![self.x(), partial])
-            }
-            Op::AllReduceNorm { which } => {
-                let partial = Tensor::buf(Buf::Partial, Rows::Tokens, h);
-                sig(Class::RowReduce, vec![partial.clone(), self.x(), self.norm_weight(which)], vec![self.x(), Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), partial])
             }
             Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean => {
                 let n = spec.hyper.as_ref().map_or(1, |hc| hc.streams);
@@ -814,7 +821,7 @@ pub fn sections<'p>(spec: &Spec, plan: &'p Plan) -> Vec<Section<'p>> {
 
 pub(crate) fn ranked(plan: &Plan) -> bool {
     let all = plan.head.iter().chain(plan.blocks.iter().flat_map(|b| &b.ops)).chain(&plan.tail).chain(&plan.mtp).chain(&plan.mtp_head);
-    all.into_iter().any(|o| matches!(o, Op::AllReduce | Op::AllReduceNorm { .. }))
+    all.into_iter().any(|o| *o == Op::AllReduce || matches!(o, Op::Fused(f) if f.members.contains(&Op::AllReduce)))
 }
 
 fn rows_fit(read: Rows, written: Rows) -> bool {
@@ -918,10 +925,11 @@ const ZERO: &str = "zero";
 
 fn origin(op: &Op) -> String {
     match *op {
-        Op::Linear { weight, .. } | Op::Gemv { weight, .. } | Op::GemvStore { weight, .. } => weight.name().into(),
+        Op::Linear { weight, .. } => weight.name().into(),
+        Op::Fused(f) => f.members.iter().find(|m| matches!(m, Op::Linear { .. })).or(f.members.first()).map(origin).unwrap_or_default(),
         Op::StepAttention => Op::DecodeAttention.label(),
         Op::GdnStep => Op::GdnDecode.label(),
-        Op::AllReduce | Op::AllReduceNorm { .. } => ALLREDUCE.into(),
+        Op::AllReduce => ALLREDUCE.into(),
         ref o => o.label(),
     }
 }
