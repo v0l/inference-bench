@@ -2345,8 +2345,19 @@ impl Runtime {
         let DeviceMatrix::Fp4 { packed, scales, .. } = w else { unreachable!("tc_fp4 takes NVFP4 weights") };
         self.quant_fp4(fa, choice, w, x, rows, tokens)?;
         let (kernel, tile) = (choice.name.as_str(), choice.tile);
+        let instance = choice.kernel.as_ref();
         let mut b = self.launcher(self.kernel(kernel));
-        b.arg(packed).arg(scales).arg(&fa.q).arg(&fa.scales);
+        let maps;
+        if instance.and_then(|k| k.fp4_pipe()) == Some(kir::gemm::Fp4Pipe::Tma) {
+            use cudarc::driver::DevicePtr;
+            let k = instance.and_then(|k| k.gemm_shape()).map_or(0, |s| s.k);
+            let ptr = |s: &CudaSlice<u8>| s.device_ptr(&self.stream).0;
+            let ops = crate::tma::Fp4Operands { xq: ptr(&fa.q), xs: ptr(&fa.scales), w: ptr(packed), ws: ptr(scales) };
+            maps = crate::tma::fp4_act_maps(&ops, tokens, rows, k, tile.bm, tile.bn)?;
+            b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(scales);
+        } else {
+            b.arg(packed).arg(scales).arg(&fa.q).arg(&fa.scales);
+        }
         match out {
             GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
             GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
@@ -2354,8 +2365,8 @@ impl Runtime {
         let n = tokens as i32;
         b.arg(&n);
         let config = LaunchConfig {
-            grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1),
-            block_dim: (tile.threads(), 1, 1),
+            grid_dim: instance.map_or((grid(rows, tile.bn), grid(tokens, tile.bm), 1), |k| k.grid(rows, tokens)),
+            block_dim: (instance.map_or(tile.threads(), |k| k.threads), 1, 1),
             shared_mem_bytes: self.smem[kernel],
         };
         unsafe { b.launch(config) }?;

@@ -23,7 +23,7 @@ pub fn acc_regs(elems: usize, threads: u32) -> u32 {
 pub enum Family {
     Tile { wf: WeightFormat, split: bool, token_major: bool },
     Fp8Act { scale: Fp8Scale },
-    Fp4Act { stages: usize },
+    Fp4Act { stages: usize, pipe: crate::gemm::Fp4Pipe },
     Batch { wf: WeightFormat, tokens: usize },
     Swap { wf: WeightFormat, scale: Option<Fp8Scale>, tokens: usize },
     GgmlBatch { tokens: usize, split: bool },
@@ -299,7 +299,7 @@ impl Heavy {
             Kind::Tile { wf, main: Mainloop::Mma(m), token_major, .. } => (Family::Tile { wf, split: m.split, token_major }, Some(m.tile)),
             Kind::Tile { wf, token_major, .. } => (Family::Tile { wf, split: false, token_major }, k.tile()),
             Kind::Fp8Act { tile, scale, .. } => (Family::Fp8Act { scale }, Some(tile)),
-            Kind::Fp4Act { tile, stages, .. } => (Family::Fp4Act { stages }, Some(tile)),
+            Kind::Fp4Act { tile, stages, pipe, .. } => (Family::Fp4Act { stages, pipe }, Some(tile)),
             Kind::Batch { wf, batch, .. } => (Family::Batch { wf, tokens: batch.tokens }, None),
             Kind::Swap { wf, scale, swap, .. } => (Family::Swap { wf, scale, tokens: swap.tokens }, None),
             Kind::GgmlBatch { batch, split, .. } => (Family::GgmlBatch { tokens: batch.tokens, split }, None),
@@ -318,7 +318,13 @@ impl Heavy {
         match self.family {
             Family::Tile { wf, split, token_major } => KernelInstance::gemm(t, name, shape, wf, tile()?, split, token_major),
             Family::Fp8Act { scale } => KernelInstance::fp8_act(t, name, shape, tile()?, scale),
-            Family::Fp4Act { stages } => KernelInstance::fp4_act(t, name, shape, tile()?, &Tuning { fp4_stages: Some(stages), ..Tuning::default() }),
+            Family::Fp4Act { stages, pipe } => {
+                let tuning = Tuning { fp4_stages: Some(stages), ..Tuning::default() };
+                match pipe {
+                    crate::gemm::Fp4Pipe::Tma => KernelInstance::fp4_act_tma(t, name, shape, tile()?, &tuning),
+                    crate::gemm::Fp4Pipe::CpAsync => KernelInstance::fp4_act(t, name, shape, tile()?, &tuning),
+                }
+            }
             Family::Batch { wf, tokens } => KernelInstance::batch(t, name, shape, wf, tokens),
             Family::Swap { wf, scale, tokens } => KernelInstance::swap(t, name, shape, wf, scale, tokens),
             Family::GgmlBatch { tokens, split } => KernelInstance::ggml_batch(t, name, shape, tokens, split),

@@ -63,6 +63,12 @@ macro_rules! scalar {
 
 scalar!(i32, u32, i64, u64, f32, usize, u8, u16);
 
+impl<'b> LaunchArg<'b> for &'b crate::tma::TensorMap {
+    fn push(self, l: &mut Launch<'_>) {
+        l.args.push(self.as_ptr() as *mut c_void);
+    }
+}
+
 impl<'b, T> LaunchArg<'b> for &'b CudaSlice<T> {
     fn push(self, l: &mut Launch<'_>) {
         let (ptr, _guard) = self.device_ptr(l.stream);

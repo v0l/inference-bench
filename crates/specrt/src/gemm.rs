@@ -73,6 +73,7 @@ pub fn tuning(opts: &RuntimeOptions) -> Tuning {
         fp4_big: opts.fp4_tile.map(Tile::from_array),
         fp8_huge: opts.fp8_tile.map(Tile::from_array),
         fp4_stages: opts.fp4_stages,
+        fp4_pipe: if opts.fp4_tma { None } else { Some(kg::Fp4Pipe::CpAsync) },
     }
 }
 
@@ -86,6 +87,8 @@ pub fn variant_tile(spec: &Spec, suffix: &str) -> Tile {
         "_skinny" => t.tile(Variant::Skinny),
         "_skinnywide" => t.tile(Variant::SkinnyWide),
         "_f4a_big" => t.fp4_tile(Variant::Big),
+        "_f4a_tma" => t.fp4_tile(Variant::TmaBig),
+        "_f4a_tma_mid" => t.fp4_tile(Variant::TmaMid),
         _ => t.tile(Variant::Small),
     }
 }
@@ -506,6 +509,11 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
                 let shape = linear_shape(spec, linear);
                 for v in Variant::FP4_ACT {
                     set.push(KernelInstance::fp4_act(t, &format!("{linear}_f4a{}", v.suffix()), shape, tuning.fp4_tile(v), &tuning))?;
+                }
+                if tuning.fp4_tma(t, &shape) {
+                    for v in Variant::FP4_TMA {
+                        set.push(KernelInstance::fp4_act_tma(t, &format!("{linear}_f4a{}", v.suffix()), shape, tuning.fp4_tile(v), &tuning))?;
+                    }
                 }
                 for tokens in kg::SWAP_VARIANTS.into_iter().filter(|_| spec.runtime.swap_rows) {
                     set.push(KernelInstance::swap(t, &format!("{linear}_f4s{tokens}"), shape, WeightFormat::Fp4, None, tokens))?;

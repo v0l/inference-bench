@@ -86,6 +86,9 @@ fn families(t: &Target) -> Vec<KernelInstance> {
     if t.has(Feature::BlockScaledFp4) {
         out.push(KernelInstance::quant_fp4(t).unwrap());
         out.push(KernelInstance::fp4_act(t, "down_f4a_big", down(), tuning.fp4_tile(Variant::Big), &tuning).unwrap());
+        if t.has(Feature::Tma) {
+            out.push(KernelInstance::fp4_act_tma(t, "gate_up_f4a_tma", gate_up(), tuning.fp4_tile(Variant::TmaBig), &tuning).unwrap());
+        }
     }
     out
 }
@@ -150,7 +153,7 @@ fn req(linear: &str, shape: GemmShape, tokens: usize, weight: WeightFormat) -> R
 fn nvfp4_prefill_falls_back_to_dequant_bf16_mma_without_block_scaled_fp4() {
     let p = policy(true, true);
     let on_120 = select(&Target::sm_120(), &p, &req("down", down(), 2048, WeightFormat::Fp4)).unwrap();
-    assert_eq!((on_120.path, on_120.name.as_str(), on_120.quant), (GemmPath::F4a, "down_f4a_big", Some("quant_rows_fp4")));
+    assert_eq!((on_120.path, on_120.name.as_str(), on_120.quant), (GemmPath::F4a, "down_f4a_tma", Some("quant_rows_fp4")));
     let on_80 = select(&Target::sm_80(), &p, &req("down", down(), 2048, WeightFormat::Fp4)).unwrap();
     assert_eq!((on_80.path, on_80.name.as_str()), (GemmPath::F4w, "down_f4w_big"));
     let k = on_80.kernel.unwrap();
@@ -295,6 +298,52 @@ fn fp4_tile_stages_fit_the_target_shared_memory() {
     assert_eq!(s.stages, 2);
     let tuning = Tuning { fp4_stages: Some(8), ..Tuning::default() };
     assert_eq!(tuning.f4a_stages(&t, Tile::FP4_BIG), t.smem_limit as usize / ((128 + 256) * 72));
+}
+
+#[test]
+fn the_tma_fp4_mainloop_takes_its_stages_from_shared_memory_and_needs_tma() {
+    let t = Target::sm_120();
+    let tuning = Tuning::default();
+    let big = KernelInstance::fp4_act_tma(&t, "gate_up_f4a_tma", gate_up(), tuning.fp4_tile(Variant::TmaBig), &tuning).unwrap();
+    let mid = KernelInstance::fp4_act_tma(&t, "gate_up_f4a_tma_mid", gate_up(), tuning.fp4_tile(Variant::TmaMid), &tuning).unwrap();
+    let stages = |k: &KernelInstance| match k.kind {
+        kir::gemm::Kind::Fp4Act { stages, .. } => stages,
+        _ => unreachable!(),
+    };
+    assert_eq!((stages(&big), stages(&mid)), (3, 4));
+    assert_eq!((big.threads, mid.threads), (384, 384));
+    assert!(big.smem_bytes <= t.smem_limit && kir::gemm::f4a_tma_smem(Tile::FP4_TMA_BIG, 4) > t.smem_limit);
+    assert_eq!(kir::gemm::f4a_mma_regs(384), 232);
+    let capped = Tuning { fp4_stages: Some(2), ..Tuning::default() };
+    assert_eq!(stages(&KernelInstance::fp4_act_tma(&t, "g", gate_up(), Tile::FP4_TMA_BIG, &capped).unwrap()), 2);
+    assert_eq!(big.grid(34816, 4096), (188, 1, 1));
+    assert_eq!(mid.grid(5120, 128), (40, 1, 1));
+    let src = kir::cuda::emit_gemms(&[big]).unwrap();
+    assert!(src.contains("cp.async.bulk.tensor.2d.shared::cta.global") && src.contains("setmaxnreg.dec.sync.aligned.u32"));
+    let no_tma = t.without_feature(Feature::Tma);
+    let err = KernelInstance::fp4_act_tma(&no_tma, "g", gate_up(), Tile::FP4_TMA_BIG, &tuning).unwrap_err();
+    assert!(err.is_unsupported() && err.to_string().contains("Tma"), "{err}");
+    let err = KernelInstance::fp4_act_tma(&t, "g", gate_up(), Tile::FP4_BIG, &tuning).unwrap_err();
+    assert!(err.to_string().contains("TMA mainloop"), "{err}");
+    let odd_k = GemmShape::new(34816, 5248, Epilogue::Act, false);
+    assert!(!tuning.fp4_tma(&t, &odd_k));
+}
+
+#[test]
+fn fp4_prefill_above_the_tuned_buckets_takes_the_tma_kernels_where_the_target_has_tma() {
+    let p = policy(false, true);
+    let t = Target::sm_120();
+    let name = |t: &Target, linear: &str, shape: GemmShape, tokens: usize| select(t, &p, &req(linear, shape, tokens, WeightFormat::Fp4)).unwrap().name;
+    assert_eq!(name(&t, "gate_up", gate_up(), 4096), "gate_up_f4a_tma");
+    assert_eq!(name(&t, "gate_up", gate_up(), 512), "gate_up_f4a_tma");
+    assert_eq!(name(&t, "gate_up", gate_up(), 128), "gate_up_f4a_tma_mid");
+    assert_eq!(name(&t, "down", down(), 512), "down_f4a_tma_mid");
+    assert_eq!(name(&t, "down", down(), 1024), "down_f4a_tma");
+    assert!(!name(&t, "gate_up", gate_up(), 96).contains("tma"));
+    let no_tma = t.without_feature(Feature::Tma);
+    assert_eq!(name(&no_tma, "gate_up", gate_up(), 4096), "gate_up_f4a_big");
+    let off = Policy { tuning: Tuning { fp4_pipe: Some(kir::gemm::Fp4Pipe::CpAsync), ..Tuning::default() }, ..p };
+    assert_eq!(select(&t, &off, &req("gate_up", gate_up(), 4096, WeightFormat::Fp4)).unwrap().name, "gate_up_f4a_big");
 }
 
 #[test]

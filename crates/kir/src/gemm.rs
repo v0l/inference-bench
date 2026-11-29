@@ -10,6 +10,15 @@ pub const F4W_ROW: usize = 48;
 pub const F4A_ROW: usize = 72;
 pub const F4A_STAGES: usize = 4;
 pub const F4A_SKINNY_STAGES: usize = 3;
+pub const F4A_TMA_ROW: usize = 80;
+pub const F4A_TMA_MAX_STAGES: usize = 8;
+pub const F4A_PRODUCER_THREADS: u32 = 128;
+pub const F4A_PRODUCER_REGS: u32 = 40;
+const F4A_TMA_ALIGN: u32 = 1024;
+const F4A_TMA_MAX_BOX: usize = 256;
+const F4A_TMA_K_STEP: usize = 256;
+const F4A_BIG_FILL: (usize, usize) = (4, 5);
+const REGS_PER_SM: u32 = 65536;
 pub const FP8_ACT_STAGES: usize = 2;
 pub const BATCH_KC: usize = 128;
 pub const BATCH_VARIANTS: [usize; 4] = [8, 16, 32, 64];
@@ -162,6 +171,8 @@ pub struct Tile {
 impl Tile {
     pub const SMALL: Tile = Tile { bm: 64, bn: 64, wm: 2, wn: 2 };
     pub const FP4_BIG: Tile = Tile { bm: 128, bn: 256, wm: 4, wn: 4 };
+    pub const FP4_TMA_BIG: Tile = Tile { bm: 256, bn: 128, wm: 4, wn: 2 };
+    pub const FP4_TMA_SMALL: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
     pub const FP8_HUGE: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
     pub const NARROW: Tile = Tile { bm: 64, bn: 32, wm: 2, wn: 2 };
     pub const SKINNY: Tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
@@ -195,11 +206,14 @@ pub enum Variant {
     Huge,
     Skinny,
     SkinnyWide,
+    TmaBig,
+    TmaMid,
 }
 
 impl Variant {
     pub const MMA: [Variant; 4] = [Variant::Small, Variant::Big, Variant::Narrow, Variant::Tiny];
     pub const FP4_ACT: [Variant; 5] = [Variant::Small, Variant::Big, Variant::Narrow, Variant::Skinny, Variant::SkinnyWide];
+    pub const FP4_TMA: [Variant; 2] = [Variant::TmaBig, Variant::TmaMid];
     pub const FP8_ACT: [Variant; 4] = [Variant::Small, Variant::Big, Variant::Narrow, Variant::Huge];
 
     pub fn suffix(self) -> &'static str {
@@ -211,6 +225,8 @@ impl Variant {
             Variant::Huge => "_huge",
             Variant::Skinny => "_skinny",
             Variant::SkinnyWide => "_skinnywide",
+            Variant::TmaBig => "_tma",
+            Variant::TmaMid => "_tma_mid",
         }
     }
 }
@@ -222,7 +238,43 @@ pub struct Tuning {
     pub fp4_big: Option<Tile>,
     pub fp8_huge: Option<Tile>,
     pub fp4_stages: Option<usize>,
+    pub fp4_pipe: Option<Fp4Pipe>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fp4Pipe {
+    CpAsync,
+    Tma,
+}
+
+impl Fp4Pipe {
+    pub fn fits(t: &Target, shape: &GemmShape, tile: Tile) -> bool {
+        t.has(Feature::Tma)
+            && tile.wm * tile.wn * 32 == 2 * F4A_PRODUCER_THREADS as usize
+            && tile.bm <= F4A_TMA_MAX_BOX
+            && tile.bn <= F4A_TMA_MAX_BOX
+            && (tile.bm + tile.bn).is_multiple_of(64)
+            && shape.k.is_multiple_of(F4A_TMA_K_STEP)
+            && f4a_tma_stages(t, tile, None) >= 2
+    }
+}
+
+pub fn f4a_tma_smem(tile: Tile, stages: usize) -> u32 {
+    (stages * ((tile.bm + tile.bn) * F4A_TMA_ROW + 16)) as u32 + F4A_TMA_ALIGN
+}
+
+pub fn f4a_tma_stages(t: &Target, tile: Tile, cap: Option<usize>) -> usize {
+    let fit = (1..=F4A_TMA_MAX_STAGES).rev().find(|&s| f4a_tma_smem(tile, s) <= t.smem_limit).unwrap_or(0);
+    cap.map_or(fit, |c| c.min(fit))
+}
+
+pub fn f4a_mma_regs(threads: u32) -> u32 {
+    let launch = (REGS_PER_SM / threads / 8 * 8).min(CUDA_REG_CAP);
+    let mma = threads - F4A_PRODUCER_THREADS;
+    ((launch * threads - F4A_PRODUCER_REGS * F4A_PRODUCER_THREADS) / mma / 8 * 8).min(CUDA_REG_CAP)
+}
+
+const CUDA_REG_CAP: u32 = 248;
 
 impl Tuning {
     pub fn tile(&self, v: Variant) -> Tile {
@@ -234,6 +286,8 @@ impl Tuning {
             Variant::Huge => self.fp8_huge.unwrap_or(Tile::FP8_HUGE),
             Variant::Skinny => Tile::SKINNY,
             Variant::SkinnyWide => Tile::SKINNY_WIDE,
+            Variant::TmaBig => Tile::FP4_TMA_BIG,
+            Variant::TmaMid => Tile::FP4_TMA_SMALL,
         }
     }
 
@@ -250,6 +304,11 @@ impl Tuning {
             _ => self.tile(v),
         }
     }
+
+    pub fn fp4_tma(&self, t: &Target, shape: &GemmShape) -> bool {
+        self.fp4_pipe != Some(Fp4Pipe::CpAsync) && Variant::FP4_TMA.iter().all(|&v| Fp4Pipe::fits(t, shape, self.tile(v)))
+    }
+
 
     pub fn f4a_stages(&self, t: &Target, tile: Tile) -> usize {
         let fit = t.smem_limit as usize / ((tile.bm + tile.bn) * F4A_ROW);
@@ -414,7 +473,7 @@ pub enum Fp4Gemv {
 pub enum Kind {
     Tile { shape: GemmShape, wf: WeightFormat, main: Mainloop, token_major: bool },
     Fp8Act { shape: GemmShape, tile: Tile, stages: usize, scale: Fp8Scale },
-    Fp4Act { shape: GemmShape, tile: Tile, stages: usize },
+    Fp4Act { shape: GemmShape, tile: Tile, stages: usize, pipe: Fp4Pipe },
     Batch { shape: GemmShape, wf: WeightFormat, batch: BatchShape, blocks_per_sm: usize },
     Swap { shape: GemmShape, wf: WeightFormat, scale: Option<Fp8Scale>, swap: SwapShape },
     GgmlBatch { shape: GemmShape, batch: BatchShape, blocks_per_sm: usize, split: bool },
@@ -450,6 +509,7 @@ impl Kind {
             Kind::Tile { main: Mainloop::Mma(_), .. } | Kind::Batch { .. } | Kind::GgmlBatch { .. } => &[Feature::Mma16816, Feature::CpAsync],
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Feature::ShaderF16],
             Kind::Fp8Act { .. } => &[Feature::Fp8Mma, Feature::CpAsync],
+            Kind::Fp4Act { pipe: Fp4Pipe::Tma, .. } => &[Feature::BlockScaledFp4, Feature::Tma],
             Kind::Fp4Act { .. } => &[Feature::BlockScaledFp4, Feature::CpAsync],
             Kind::Swap { wf: WeightFormat::Fp4, .. } => &[Feature::BlockScaledFp4, Feature::WarpShuffle],
             Kind::Swap { .. } => &[Feature::Fp8Mma],
@@ -537,7 +597,29 @@ impl KernelInstance {
     pub fn fp4_act(t: &Target, name: &str, shape: GemmShape, tile: Tile, tuning: &Tuning) -> Result<KernelInstance, GemmError> {
         let stages = tuning.f4a_stages(t, tile);
         let smem = (stages * (tile.bm + tile.bn) * F4A_ROW) as u32;
-        KernelInstance::build(t, name.to_string(), Kind::Fp4Act { shape, tile, stages }, tile.threads(), smem)
+        KernelInstance::build(t, name.to_string(), Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::CpAsync }, tile.threads(), smem)
+    }
+
+    pub fn fp4_act_tma(t: &Target, name: &str, shape: GemmShape, tile: Tile, tuning: &Tuning) -> Result<KernelInstance, GemmError> {
+        let kind = Kind::Fp4Act { shape, tile, stages: f4a_tma_stages(t, tile, tuning.fp4_stages), pipe: Fp4Pipe::Tma };
+        let smem = f4a_tma_smem(tile, f4a_tma_stages(t, tile, tuning.fp4_stages));
+        KernelInstance::build(t, name.to_string(), kind, tile.threads() + F4A_PRODUCER_THREADS, smem)
+    }
+
+    pub fn fp4_pipe(&self) -> Option<Fp4Pipe> {
+        match self.kind {
+            Kind::Fp4Act { pipe, .. } => Some(pipe),
+            _ => None,
+        }
+    }
+
+    pub fn grid(&self, n: usize, tokens: usize) -> (u32, u32, u32) {
+        let tile = self.tile().unwrap_or(Tile::SMALL);
+        let (cols, rows) = (n.div_ceil(tile.bn), tokens.max(1).div_ceil(tile.bm));
+        match self.kind {
+            Kind::Fp4Act { pipe: Fp4Pipe::Tma, .. } => ((cols * rows).min(self.target.sm_count.max(1) as usize) as u32, 1, 1),
+            _ => (cols as u32, rows as u32, 1),
+        }
     }
 
     pub fn batch(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, tokens: usize) -> Result<KernelInstance, GemmError> {
@@ -550,6 +632,14 @@ impl KernelInstance {
         let swap = SwapShape::for_tokens(tokens);
         let scale = if wf == WeightFormat::Fp8 { Some(scale.unwrap_or(Fp8Scale::Block)) } else { None };
         KernelInstance::build(t, name.to_string(), Kind::Swap { shape, wf, scale, swap }, swap.threads(), 0)
+    }
+
+    pub fn gemm_shape(&self) -> Option<GemmShape> {
+        match self.kind {
+            Kind::Tile { shape, .. } | Kind::Fp8Act { shape, .. } | Kind::Fp4Act { shape, .. } | Kind::Batch { shape, .. } | Kind::Swap { shape, .. } => Some(shape),
+            Kind::GgmlBatch { shape, .. } | Kind::GgmlGemv { shape, .. } | Kind::BatchReduce { shape, .. } => Some(shape),
+            _ => None,
+        }
     }
 
     pub fn swap_shape(&self) -> Option<SwapShape> {
@@ -675,11 +765,14 @@ impl KernelInstance {
                 check_tile(*tile)?;
                 check_shape(shape, FP8_BLOCK)?;
             }
-            Kind::Fp4Act { shape, tile, stages } => {
+            Kind::Fp4Act { shape, tile, stages, pipe } => {
                 check_tile(*tile)?;
                 check_shape(shape, 128)?;
                 if *stages < 2 {
                     return bad("the pipeline needs at least 2 stages".into());
+                }
+                if *pipe == Fp4Pipe::Tma && !Fp4Pipe::fits(t, shape, *tile) {
+                    return bad(format!("tile {tile:?} does not fit the TMA mainloop (two mma warpgroups, boxes up to {F4A_TMA_MAX_BOX} rows, k a multiple of {F4A_TMA_K_STEP})"));
                 }
             }
             Kind::Batch { shape, wf, .. } => {
@@ -843,6 +936,17 @@ fn skinny_variant(r: &Request, tuning: &Tuning) -> Option<Variant> {
         return None;
     }
     Some(if r.shape.n >= SKINNY_WIDE_MIN_ROWS { Variant::SkinnyWide } else { Variant::Skinny })
+}
+
+pub fn fp4_variant(t: &Target, tuning: &Tuning, r: &Request, v: Variant) -> Variant {
+    let tuned = TUNE_BUCKETS[TUNE_BUCKETS.len() - 1];
+    if tuning.tile != TileChoice::Auto || r.tokens <= tuned || !tuning.fp4_tma(t, &r.shape) {
+        return v;
+    }
+    let big = tuning.tile(Variant::TmaBig);
+    let blocks = r.shape.n.div_ceil(big.bn) * r.tokens.div_ceil(big.bm);
+    let (num, den) = F4A_BIG_FILL;
+    if r.tokens >= 2 * big.bm && blocks * den >= t.sm_count as usize * num { Variant::TmaBig } else { Variant::TmaMid }
 }
 
 fn plain(r: &Request, name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>) -> Choice {
@@ -1142,10 +1246,10 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             Choice { quant: Some(quant), ..plain(name, GemmPath::F8a, tile, Some(k)) }
         }
         WeightFormat::Fp4 if act_quant && fp4_act => {
-            let variant = skinny_variant(r, tuning).unwrap_or(variant);
+            let variant = skinny_variant(r, tuning).unwrap_or_else(|| fp4_variant(t, tuning, r, variant));
             let tile = tuning.fp4_tile(variant);
             let name = format!("{}_f4a{}", r.linear, variant.suffix());
-            let k = KernelInstance::fp4_act(t, &name, r.shape, tile, tuning)?;
+            let k = if Variant::FP4_TMA.contains(&variant) { KernelInstance::fp4_act_tma(t, &name, r.shape, tile, tuning)? } else { KernelInstance::fp4_act(t, &name, r.shape, tile, tuning)? };
             Choice { quant: Some("quant_rows_fp4"), ..plain(name, GemmPath::F4a, tile, Some(k)) }
         }
         WeightFormat::Fp8 if f8b => {
