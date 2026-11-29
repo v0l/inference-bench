@@ -224,7 +224,7 @@ impl Transcribe for GpuHosted {
 }
 
 pub fn open_gpu(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
-    let ctx = cudarc::driver::CudaContext::new(device)?;
+    let ctx = crate::hardware::cuda_context(device)?;
     let jit = crate::jit::Jit::new(ctx.clone(), crate::jit::default_cache_dir())?;
     let transcriber = super::gpu::GpuTranscriber::open(&ctx.default_stream(), &jit, dir)?;
     let inner = Hosted { transcriber, text: Text::open(dir)?, name: family_name(dir)?, device: "GPU".into() };
@@ -232,11 +232,24 @@ pub fn open_gpu(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
 }
 
 pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
-    match open_gpu(dir, device) {
+    open_with(crate::hardware::cuda_present(), || open_gpu(dir, device), || open_host(dir), device)
+}
+
+fn open_with(
+    cuda: bool,
+    gpu: impl FnOnce() -> Result<Box<dyn Transcribe>>,
+    host: impl FnOnce() -> Result<Box<dyn Transcribe>>,
+    device: usize,
+) -> Result<Box<dyn Transcribe>> {
+    if !cuda {
+        tracing::warn!("no NVIDIA driver for speech, transcribing on the CPU");
+        return host();
+    }
+    match gpu() {
         Ok(t) => Ok(t),
-        Err(e) if cudarc::driver::CudaContext::new(device).is_err() => {
+        Err(e) if crate::hardware::cuda_context(device).is_err() => {
             tracing::warn!(error = %e, "no CUDA device for speech, transcribing on the CPU");
-            open_host(dir)
+            host()
         }
         Err(e) => Err(e),
     }
@@ -305,6 +318,24 @@ impl Drop for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Stub;
+
+    impl Transcribe for Stub {
+        fn info(&self) -> ServiceInfo {
+            unreachable!()
+        }
+
+        fn transcribe(&mut self, _: &[f32], _: &Request) -> Result<Heard> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn without_the_driver_speech_opens_on_the_host_and_never_touches_cuda() {
+        let host = open_with(false, || panic!("cuda touched"), || Ok(Box::new(Stub)), 0);
+        assert!(host.is_ok());
+    }
 
     #[test]
     fn resampling_keeps_the_length_ratio_and_a_constant_level() {

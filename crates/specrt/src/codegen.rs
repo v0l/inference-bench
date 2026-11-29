@@ -888,7 +888,7 @@ impl Module {
 }
 
 pub fn live_target() -> Result<kir::Target> {
-    let ctx = cudarc::driver::CudaContext::new(0).map_err(|e| anyhow::anyhow!("no CUDA device for the live target: {e:?}"))?;
+    let ctx = crate::hardware::cuda_context(0).map_err(|e| anyhow::anyhow!("no CUDA device for the live target: {e}"))?;
     cuda_target(&ctx)
 }
 
