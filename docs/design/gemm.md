@@ -19,7 +19,7 @@ Every linear runs through one of the kir GEMM families (`crates/kir/src/gemm.rs`
 
 The single row bf16, FP8 and Q8 GEMVs are `kir::gemv` (`linear_w`), with the norm prologue and act epilogue from the fusion passes ([kir-compiler.md](kir-compiler.md)). Without `BlockScaledFp4` (sm_80, sm_89) an NVFP4 MLP falls back to `f4w`; without `Fp8Mma` FP8 weights use `DecFp8` through the tile GEMM.
 
-Tiles, stages and splits are formulas over the target: `MmaShape::new` (bk and stages from shared memory), `BatchShape::for_tokens`, `BatchShape::splits(target, n, k)` (the fewest splits that fill one wave), `blocks_per_sm`. `Tuning` carries the `[runtime]` overrides:
+Tiles and splits are formulas over the target (`BatchShape::for_tokens`, `BatchShape::splits(target, n, k)`, the fewest splits that fill one wave), and the mainloop geometry comes from `kir::ir` ([kir-ir.md](kir-ir.md)): every builder (`KernelInstance::gemm`, `fp8_act`, `fp4_act`, `fp4_act_tma`, `batch_shaped`, `ggml_batch`, `swap`, `batch_reduce`) lowers its family by the gemm rule (`ir::gemm`) and runs the `stage`, `pipeline`, `fragment` and `reduce` passes, and reads threads, shared memory, the k tile and the stage count from the result. `MmaShape::new`, `MmaShape::smem_bytes`, `BatchShape::smem`, `Tuning::f4a_stages`, `f4a_tma_stages` and `f4a_tma_smem` read the same passes. `Tuning` carries the `[runtime]` overrides:
 
 | Option | Default | Effect |
 |---|---|---|
