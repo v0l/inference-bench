@@ -268,6 +268,53 @@ fn the_batch_and_swap_rules_split_k_and_reduce_to_a_cpu_gemm() {
     }
 }
 
+fn norm_ref(k: &Kernel, d: &Data, tokens: usize, nw: &[f64]) -> Vec<f64> {
+    let kk = k.extent("k").unwrap() as usize;
+    let mut x = Vec::new();
+    for m in 0..tokens {
+        let row = &d.x[m * kk..(m + 1) * kk];
+        let inv = 1.0 / (row.iter().map(|v| v * v).sum::<f64>() / kk as f64 + 1e-6).sqrt();
+        x.extend(row.iter().zip(nw).map(|(v, w)| w * (v * inv)));
+    }
+    x
+}
+
+#[test]
+fn a_norm_prologue_on_a_tile_gemm_is_a_staged_recompute_per_row() {
+    use kir::heavy::{Family, Heavy, Problem};
+    let t = Target::sm_120();
+    let tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
+    let tokens = 19;
+    for wf in [WeightFormat::Bf16, WeightFormat::Fp8, WeightFormat::Fp4] {
+        let mut h = Heavy::new("qkv_norm", Family::Tile { wf, split: true, token_major: false }, Problem { n: N, k: K, act: kir::Activation::Silu }, Some(tile));
+        h.epilogue = heavy::epilogue(Epilogue::Store, true, N).unwrap();
+        h.prologue = heavy::norm_prologue();
+        let k = sized(h.ir_for(&t).unwrap(), tokens, 1);
+        assert!(k.buffer(heavy::STAGED).is_some_and(|b| b.space == Space::Staged && b.dims == [32, K as u64]), "{}", k.describe());
+        let mut d = data(&k, 7 + wf as u64);
+        let nw: Vec<f64> = (0..K).map(|i| 0.5 + (i % 7) as f64 / 8.0).collect();
+        let mut mem = load(&k, &d);
+        put(&k, &mut mem, heavy::NORM, &nw);
+        let normed = norm_ref(&k, &d, tokens, &nw);
+        let raw = std::mem::replace(&mut d.x, normed);
+        let want = reference(&k, &d, Epilogue::Store, true, tokens);
+        d.x = raw;
+        for (stage, kernel) in [("fused", k.clone()), ("passes", pass::run(k.clone(), &t).unwrap().main)] {
+            let mut mem = mem.clone();
+            interp::run(&kernel, &mut mem, &Funcs::default()).unwrap();
+            close(&format!("norm {wf:?} {stage}"), &result(&kernel, &mem, Epilogue::Store, tokens), &want);
+        }
+        let b = h.budget(&t, "slot_fit").unwrap();
+        let mut bare = h.clone();
+        bare.prologue.clear();
+        assert_eq!(b.smem, bare.budget(&t, "slot_fit").unwrap().smem + 32 * K as u32 * 4, "the staged rows are priced in the slot budget");
+    }
+    let mut q = Heavy::new("qkv_norm_f8a", Family::Fp8Act { scale: Fp8Scale::Block }, Problem { n: N, k: K, act: kir::Activation::Silu }, Some(tile));
+    q.epilogue = heavy::epilogue(Epilogue::Store, false, N).unwrap();
+    q.prologue = heavy::norm_prologue();
+    assert!(q.ir_for(&t).unwrap_err().contains("quantises its activations"));
+}
+
 fn find<'a>(k: &'a Kernel, pred: &dyn Fn(&Stage) -> bool) -> Vec<&'a Stage> {
     let mut out = Vec::new();
     Stage::walk(&k.body, &mut |s| {

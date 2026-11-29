@@ -260,7 +260,27 @@ impl Heavy {
     }
 
     fn build_ir(name: &str, family: Family, problem: Problem, prologue: &[Stage], epilogue: &[Stage]) -> Result<crate::ir::Kernel, String> {
-        use crate::ir::{fuse, gemv, lift};
+        Heavy::build_ir_on(name, family, problem, None, None, prologue, epilogue)
+    }
+
+    fn build_ir_on(name: &str, family: Family, problem: Problem, tile: Option<Tile>, t: Option<&Target>, prologue: &[Stage], epilogue: &[Stage]) -> Result<crate::ir::Kernel, String> {
+        use crate::ir::{fuse, gemm as rule, gemv, lift};
+        if !matches!(family, Family::Gemv { .. } | Family::GgmlGemv { .. } | Family::Fp4Gemv) {
+            let t = t.ok_or_else(|| format!("family {family:?} lowers through the gemm rule, which needs a target"))?;
+            let mut r = rule::for_family(name, family, t, problem.n, problem.k, tile, epilogue)?;
+            if prologue.is_empty() {
+                return rule::lower(&r);
+            }
+            if !matches!(family, Family::Tile { .. }) {
+                return Err(format!("family {family:?} quantises its activations, so a norm prologue has no f32 row to stage"));
+            }
+            r.act = rule::Act::F32;
+            let k = rule::lower(&r)?;
+            let warps = k.grid.warps;
+            return lift::light(&format!("{name}_prologue"), prologue, problem.k as u64, warps, &["eps"])
+                .and_then(|p| fuse::recompute(k, &p, STAGED, X))
+                .map_err(|e| format!("no emitter spells the prologue {prologue:?}: {e}"));
+        }
         let rule = gemv::Rule::for_family(name, family, problem.n, problem.k, !prologue.is_empty(), epilogue)?;
         let k = gemv::lower(&rule)?;
         if prologue.is_empty() {
@@ -274,6 +294,23 @@ impl Heavy {
 
     pub fn ir(&self) -> Result<crate::ir::Kernel, String> {
         Heavy::build_ir(&self.name, self.family, self.problem, &self.prologue, &self.epilogue).map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    pub fn ir_for(&self, t: &Target) -> Result<crate::ir::Kernel, String> {
+        Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &self.prologue, &self.epilogue).map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    fn spell_gemm(&self, t: &Target) -> Result<(Epilogue, bool), String> {
+        let k = Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &[], &self.epilogue)?;
+        for epi in EPILOGUES {
+            for bias in [false, true] {
+                let Ok(stages) = epilogue(epi, bias, self.problem.n) else { continue };
+                if Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &[], &stages).is_ok_and(|c| c == k) {
+                    return Ok((epi, bias));
+                }
+            }
+        }
+        Err(format!("no emitter spells the epilogue {:?}", self.epilogue))
     }
 
     fn spell_ir(&self, dst: Option<&str>) -> Result<(bool, Epilogue, bool), String> {
@@ -379,15 +416,23 @@ impl Heavy {
             Family::Gemv { .. } => return Err(GemmError::Invalid(format!("{}: family {:?} lowers to a gemv kernel, not a gemm", self.name, self.family))),
             _ => {}
         }
-        if !self.prologue.is_empty() {
+        if !self.prologue.is_empty() && matches!(self.family, Family::GgmlGemv { .. }) {
             return Err(GemmError::Invalid(format!("{}: family {:?} has no prologue emitter", self.name, self.family)));
         }
         let (epi, bias) = match self.family {
             Family::GgmlGemv { .. } => self.spell_ir(None).map(|(_, e, b)| (e, b)),
-            _ => spelled(&self.epilogue, self.problem.n),
+            Family::BatchReduce { .. } => spelled(&self.epilogue, self.problem.n),
+            _ if t.language == crate::Language::Wgsl => spelled(&self.epilogue, self.problem.n),
+            _ => self.spell_gemm(t),
         }
         .map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;
-        self.build(t, GemmShape::new(self.problem.n, self.problem.k, epi, bias).with_act(self.problem.act))
+        let shape = GemmShape::new(self.problem.n, self.problem.k, epi, bias).with_act(self.problem.act);
+        if !self.prologue.is_empty() {
+            let main = self.build(t, shape)?;
+            self.ir_for(t).map_err(GemmError::Invalid)?;
+            return Err(GemmError::Unsupported { kernel: self.name.clone(), block: main.kind.block(), reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into() });
+        }
+        self.build(t, shape)
     }
 
     fn rows_and_acc(&self, k: &KernelInstance) -> (usize, usize) {
@@ -415,7 +460,16 @@ impl Heavy {
     pub fn budget(&self, t: &Target, pass: &str) -> Result<Budget, HeavyError> {
         let (threads, smem, rows, acc) = self.mainloop(t, pass)?;
         let held = self.prologue.iter().chain(&self.epilogue).filter_map(defined).count() as u32;
-        let staged = if self.prologue.is_empty() { 0 } else { rows * self.problem.k * 4 };
+        let staged = match self.family {
+            _ if self.prologue.is_empty() => 0,
+            Family::Tile { .. } => {
+                let mut bare = self.clone();
+                bare.prologue.clear();
+                let rows = bare.ir_for(t).ok().and_then(|k| k.buffer(crate::heavy::ACC).map(|a| a.dims[0] as usize)).unwrap_or(rows);
+                rows * self.problem.k * 4
+            }
+            _ => rows * self.problem.k * 4,
+        };
         let b = Budget { threads, regs: acc_regs(acc, threads) + held, smem: smem + staged as u32 };
         let over = |what: &'static str, need: u64, limit: u64| HeavyError::Budget { pass: pass.into(), kernel: self.name.clone(), what, need, limit };
         if b.threads > t.max_threads {
@@ -438,6 +492,10 @@ impl Heavy {
     fn check(&self, t: &Target, pass: &str) -> Result<(), HeavyError> {
         match self.family {
             Family::Gemv { .. } => self.compile_gemv(t, pass).map(|_| ()),
+            Family::Tile { .. } if !self.prologue.is_empty() => {
+                self.budget(t, pass)?;
+                self.ir_for(t).map(|_| ()).map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })
+            }
             _ => self.compile(t, pass).map(|_| ()),
         }
     }

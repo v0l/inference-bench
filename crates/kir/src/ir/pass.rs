@@ -261,7 +261,27 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
     if depth(&k) > 1 {
         return Ok(k);
     }
-    let names: Vec<String> = k.buffers.iter().filter(|b| b.space == Space::Staged).map(|b| b.name.clone()).collect();
+    let mut names: Vec<String> = Vec::new();
+    if let Stage::Loop { body, .. } = &k.body[kl] {
+        Stage::walk(body, &mut |s| {
+            if let Stage::Loop { var, body, .. } = s
+                && var == COPY
+            {
+                for st in body {
+                    if let Stage::Store { dst, .. } = st
+                        && !names.contains(&dst.buf)
+                    {
+                        names.push(dst.buf.clone());
+                    }
+                }
+            }
+        });
+    }
+    for b in &k.buffers {
+        if b.form == Form::Mbarrier && !names.contains(&b.name) {
+            names.push(b.name.clone());
+        }
+    }
     if names.is_empty() {
         if let Stage::Loop { schedule, .. } = &mut k.body[kl]
             && h.want > 1
@@ -270,8 +290,9 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
         }
         return Ok(k);
     }
-    let per = k.staged_bytes() - k.align;
-    let fit = (t.smem_limit as u64).saturating_sub(k.align).checked_div(per).unwrap_or(h.want as u64) as u32;
+    let per: u64 = k.buffers.iter().filter(|b| names.contains(&b.name) && b.inside.is_none()).map(Buffer::bytes).sum();
+    let fixed = k.staged_bytes() - per;
+    let fit = (t.smem_limit as u64).saturating_sub(fixed).checked_div(per).unwrap_or(h.want as u64) as u32;
     let d = h.want.min(fit).max(h.floor);
     if d <= 1 {
         return Ok(k);

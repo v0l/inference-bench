@@ -463,8 +463,9 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
         Geo::Tile { tile, bk, token_major } => {
             let (bm, bn) = (tile.bm as u64, tile.bn as u64);
             let warps = (tile.wm * tile.wn) as u32;
-            let lanes = if r.act == Act::F32 { (DEQUANT_TILE * DEQUANT_TILE) as u32 } else { 32 };
-            let warps = if r.act == Act::F32 { 1 } else { warps };
+            let workgroup = r.staged_form == Some(Form::F16);
+            let lanes = if workgroup { (DEQUANT_TILE * DEQUANT_TILE) as u32 } else { 32 };
+            let warps = if workgroup { 1 } else { warps };
             let mut g = if token_major { Grid::new(TOKENS, bm, warps, lanes) } else { Grid::new("n", bn, warps, lanes) };
             g.rest.push(if token_major { Dim { var: "nb".into(), axis: "n".into(), per_block: bn } } else { Dim { var: "mb".into(), axis: TOKENS.into(), per_block: bm } });
             g.tiling = (tile.wm as u32, tile.wn as u32);
