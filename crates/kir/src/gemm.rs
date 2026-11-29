@@ -1147,6 +1147,19 @@ pub fn candidates(t: &Target, policy: &Policy, r: &Request) -> Vec<Choice> {
     out
 }
 
+pub fn tilings(t: &Target, policy: &Policy, r: &Request, path: GemmPath) -> Vec<Choice> {
+    if t.language != Language::Cuda {
+        return Vec::new();
+    }
+    let mut out: Vec<Choice> = candidates(t, policy, r).into_iter().filter(|c| c.path == path).collect();
+    for c in Variant::MMA.into_iter().filter_map(|v| weight_tile_choice(t, policy, r, v).ok()) {
+        if c.path == path && !out.iter().any(|o| o.name == c.name) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn tunable(t: &Target, policy: &Policy, r: &Request) -> bool {
     let tiled = matches!(r.weight, WeightFormat::Fp8 | WeightFormat::Fp4);
     policy.tuning.tile == TileChoice::Auto && BATCH_LINEARS.contains(&r.linear) && tiled && t.has(Feature::Mma16816)

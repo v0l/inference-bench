@@ -281,6 +281,15 @@ pub fn candidates(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize
     kg::candidates(target, &policy_on(spec, target, true), &request(spec, linear, tokens, weight))
 }
 
+pub fn tilings(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, path: GemmPath) -> Vec<(KernelChoice, f64)> {
+    let policy = policy_on(spec, target, true);
+    kg::tilings(target, &policy, &request(spec, linear, tokens, weight), path).into_iter().map(|c| (kg::estimate(target, &policy, &c, tokens), c)).map(|(e, c)| (c, e)).collect()
+}
+
+pub fn estimate(spec: &Spec, target: &kir::Target, choice: &KernelChoice, tokens: usize) -> f64 {
+    kg::estimate(target, &policy_on(spec, target, true), choice, tokens)
+}
+
 pub fn eligible(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, act: bool) -> Vec<KernelChoice> {
     kg::eligible(target, &policy_on(spec, target, act), &request(spec, linear, tokens, weight))
 }

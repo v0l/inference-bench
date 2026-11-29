@@ -182,7 +182,7 @@ impl FlowHead {
     }
 
     pub fn units(&self, ops: &[Op], sessions: usize) -> Result<(Vec<crate::fusion::Unit>, BTreeSet<Place>)> {
-        use crate::fusion::{Geometry, Owner, Part, Unit};
+        use crate::fusion::{Geometry, Part, Unit};
         let signer = self.signer();
         let count = FlowHead::count(sessions);
         let mut units = Vec::new();
@@ -194,7 +194,7 @@ impl FlowHead {
             match *d {
                 DitOp::Linear { .. } => {
                     let out = sig.writes[0].clone();
-                    let geo = Geometry { col_blocks: out.cols, rows_block: sessions, owner: Owner::Tile { cols: 1 }, smem: 0, regs: kir::heavy::BASE_REGS + sessions as u32, k_tile: None };
+                    let geo = Geometry { regs: kir::heavy::BASE_REGS + sessions as u32, ..Geometry::tiled(1, out.cols, sessions) };
                     let mut reads = sig.reads.clone();
                     reads.truncate(2);
                     let mut u = Unit::new(d.label(), i, Class::Gemm, reads, vec![out]).with_geometry(Some(geo)).with_part(Part::Main);

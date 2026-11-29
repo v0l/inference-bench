@@ -177,7 +177,7 @@ fn the_euler_step_fuses_into_proj_out_only_without_guidance() {
         eprintln!("guided kept apart {}", d.describe());
     }
     assert!(!grouped(&cfg, "proj_out (image)", "guided scheduler step"), "with guidance the step reads both sequences' rows");
-    assert!(cfg.rejected.iter().any(|d| d.involves("proj_out (image)", "guided scheduler step") && d.verdict == Err(specrt::fusion::Reason::Rows)));
+    assert!(cfg.rejected.iter().any(|d| d.involves("proj_out (image)", "guided scheduler step") && matches!(d.verdict, Err(specrt::fusion::Reason::Footprint { dim: specrt::fusion::Dim::Rows, .. }))));
     assert_eq!(plain.launches_after + 1, plain.launches_before);
 }
 

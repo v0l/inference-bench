@@ -1,5 +1,5 @@
 use super::graph::{SpeechOp, SpeechPlan};
-use crate::fusion::{Costs, Fit, Geometry, Owner, Part, SectionFusion, Unit, fuse_units, unfused_units};
+use crate::fusion::{Costs, Fit, Geometry, Part, SectionFusion, Unit, fuse_units, unfused_units};
 use crate::signature::{Count, Place, speech_signature, validate_speech};
 use anyhow::{Result, bail, ensure};
 use kir::conv::{ConvKernel, ConvShape, Epilogue, Family, Prologue};
@@ -41,8 +41,8 @@ pub fn conv_kernel(target: &kir::Target, shape: ConvShape, gelu: bool) -> Result
 fn geometry(target: &kir::Target, shape: ConvShape) -> Option<Geometry> {
     let k = conv_kernel(target, shape, false).ok()?;
     Some(match k.family {
-        Family::Tile => Geometry { col_blocks: shape.cout.div_ceil(k.tile.bn), rows_block: k.tile.bm, owner: Owner::Tile { cols: k.tile.bn }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk) },
-        Family::Direct | Family::Rows => Geometry { col_blocks: shape.cout, rows_block: kir::conv::THREADS as usize, owner: Owner::Tile { cols: 1 }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1) },
+        Family::Tile => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk), ..Geometry::tiled(k.tile.bn, shape.cout.div_ceil(k.tile.bn), k.tile.bm) },
+        Family::Direct | Family::Rows => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1), ..Geometry::tiled(1, shape.cout, kir::conv::THREADS as usize) },
     })
 }
 
