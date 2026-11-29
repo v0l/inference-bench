@@ -81,7 +81,7 @@ impl Speaker {
     }
 
     pub fn open_gpu(dir: &Path, device: usize) -> Result<Speaker> {
-        let ctx = cudarc::driver::CudaContext::new(device)?;
+        let ctx = crate::hardware::cuda_context(device)?;
         let stream = ctx.default_stream();
         let jit = crate::jit::Jit::new(ctx.clone(), crate::jit::default_cache_dir())?;
         let head = CudaHead::load(&stream, &jit, FlowHead::from_dir(dir, None)?, dir, true)?;
@@ -185,9 +185,13 @@ impl Speak for Speaker {
 }
 
 pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Speak>> {
+    if !crate::hardware::cuda_present() {
+        tracing::warn!("no NVIDIA driver for text to speech, speaking on the CPU");
+        return Ok(Box::new(Speaker::open_host(dir)?));
+    }
     match Speaker::open_gpu(dir, device) {
         Ok(s) => Ok(Box::new(s)),
-        Err(e) if cudarc::driver::CudaContext::new(device).is_err() => {
+        Err(e) if crate::hardware::cuda_context(device).is_err() => {
             tracing::warn!(error = %e, "no CUDA device for text to speech, speaking on the CPU");
             Ok(Box::new(Speaker::open_host(dir)?))
         }

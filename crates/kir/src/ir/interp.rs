@@ -70,6 +70,8 @@ struct Block<'a> {
     local: Memory,
     threads: Vec<Thread>,
     lanes: usize,
+    single_grid: bool,
+    extents: &'a HashMap<String, i64>,
 }
 
 impl Block<'_> {
@@ -78,44 +80,49 @@ impl Block<'_> {
     }
 
     fn mem(&mut self, name: &str) -> Result<&mut Vec<f64>, String> {
-        let b = self.buffer(name)?.clone();
-        let size = b.layout.cosize() as usize;
+        let b = self.k.buffer(name).ok_or_else(|| format!("kernel {}: no buffer {name}", self.k.name))?;
         let mem = if b.space == Space::Global { &mut *self.global } else { &mut self.local };
-        let v = mem.entry(name.to_string()).or_insert_with(|| vec![0.0; size]);
-        if v.len() < size {
-            return Err(format!("buffer {name} holds {} values, its layout needs {size}", v.len()));
+        if !mem.contains_key(name) {
+            mem.insert(name.to_string(), vec![0.0; (b.ring * b.span()) as usize]);
         }
-        Ok(v)
+        Ok(mem.get_mut(name).expect("inserted above"))
     }
 
     fn ix(&self, t: usize, a: &super::Ix) -> Result<i64, String> {
         let th = &self.threads[t];
-        a.eval(&|n| th.vars.get(n).copied().or_else(|| self.k.extent(n).ok().map(|v| v as i64)))
+        a.eval(&|n| th.vars.get(n).or_else(|| self.extents.get(n)).copied())
     }
 
     fn offsets(&self, t: usize, a: &Access) -> Result<Vec<usize>, String> {
         let b = self.buffer(&a.buf)?;
         let mut coords: Vec<i64> = a.map.iter().map(|i| self.ix(t, i)).collect::<Result<_, _>>()?;
-        if coords.len() != b.dims.len() {
-            return Err(format!("access {a} has {} coordinates, buffer {} has {}", coords.len(), b.name, b.dims.len()));
+        let ring = (b.ring > 1) as usize;
+        if coords.len() != b.dims.len() + ring {
+            return Err(format!("access {a} has {} coordinates, buffer {} has {}", coords.len(), b.name, b.dims.len() + ring));
+        }
+        if ring == 1 && (coords[0] < 0 || coords[0] as u64 >= b.ring) {
+            return Err(format!("access {a} reaches slot {} of a ring of {}", coords[0], b.ring));
         }
         let mut out = Vec::new();
         for j in 0..a.width.max(1) as i64 {
             if j > 0 {
                 *coords.last_mut().expect("rank checked") += 1;
             }
-            for (c, d) in coords.iter().zip(&b.dims) {
+            for (c, d) in coords[ring..].iter().zip(&b.dims) {
                 if *c < 0 || *c as u64 >= *d {
                     return Err(format!("access {a} reaches {coords:?} outside {} {:?}", b.name, b.dims));
                 }
             }
             let u: Vec<u64> = coords.iter().map(|c| *c as u64).collect();
-            out.push(b.layout.at(&u)? as usize);
+            out.push(b.at(&u)? as usize);
         }
         Ok(out)
     }
 
     fn read(&mut self, t: usize, a: &Access) -> Result<Vec<f64>, String> {
+        if a.map.is_empty() && self.k.buffer(&a.buf).is_none() {
+            return self.reg(t, &a.buf);
+        }
         let offs = self.offsets(t, a)?;
         let mem = self.mem(&a.buf)?;
         Ok(offs.iter().map(|o| mem[*o]).collect())
@@ -149,7 +156,7 @@ impl Block<'_> {
                     if let Some(r) = th.regs.get(n) {
                         return r.get(j).or(r.first()).copied();
                     }
-                    self.f.consts.iter().chain(&self.k.consts).find(|(c, _)| c == n).map(|(_, v)| *v).or_else(|| self.k.extent(n).ok().map(|v| v as f64))
+                    self.f.consts.iter().chain(&self.k.consts).find(|(c, _)| c == n).map(|(_, v)| *v).or_else(|| self.extents.get(n).map(|v| *v as f64))
                 })
                 .ok_or_else(|| format!("kernel {}: cannot evaluate {e}", self.k.name))
             })
@@ -190,7 +197,16 @@ impl Block<'_> {
                         self.threads[t].regs.insert(dst.clone(), v);
                     }
                 }
-                Stage::Decode { dst, src, scales, format } => {
+                Stage::When { lhs, rhs, body } => {
+                    let mut m = vec![false; mask.len()];
+                    for &t in &active {
+                        m[t] = self.ix(t, lhs)? < self.ix(t, rhs)?;
+                    }
+                    if m.iter().any(|x| *x) {
+                        self.exec(body, &m)?;
+                    }
+                }
+                Stage::Decode { dst, src, scales, format, .. } => {
                     for &t in &active {
                         let raw = self.read(t, src)?;
                         let mut scale = 1.0;
@@ -208,15 +224,22 @@ impl Block<'_> {
                         if x.len() != y.len() {
                             return Err(format!("dot {a} . {b}: {} by {} values", x.len(), y.len()));
                         }
-                        let mut v = self.reg(t, &acc.buf)?;
+                        let mut v = self.read(t, acc)?;
                         v[0] += x.iter().zip(&y).map(|(p, q)| p * q).sum::<f64>();
-                        self.threads[t].regs.insert(acc.buf.clone(), v);
+                        if acc.map.is_empty() {
+                            self.threads[t].regs.insert(acc.buf.clone(), v);
+                        } else {
+                            self.write(t, acc, &v)?;
+                        }
                     }
                 }
                 Stage::Reduce { dst, value, scope, op } => {
                     let group = match scope {
                         Scope::Warp => self.lanes,
                         Scope::Block => mask.len(),
+                        Scope::Grid if self.single_grid => {
+                            continue;
+                        }
                         Scope::Grid => return Err(format!("kernel {}: a grid reduce runs as a second launch", self.k.name)),
                     };
                     for g in active.chunk_by(|a, b| a / group == b / group) {
@@ -225,7 +248,7 @@ impl Block<'_> {
                             ReduceOp::Max => f64::NEG_INFINITY,
                         };
                         for &t in g {
-                            let v = self.reg(t, &value.buf)?[0];
+                            let v = self.read(t, value)?[0];
                             acc = match op {
                                 ReduceOp::Sum => acc + v,
                                 ReduceOp::Max => acc.max(v),
@@ -271,6 +294,12 @@ impl Block<'_> {
                     }
                 }
                 Stage::Barrier { .. } => {}
+                Stage::Let { var, value } => {
+                    for &t in &active {
+                        let v = self.ix(t, value)?;
+                        self.threads[t].vars.insert(var.clone(), v);
+                    }
+                }
             }
         }
         Ok(())
@@ -294,7 +323,7 @@ pub fn put(k: &Kernel, mem: &mut Memory, name: &str, logical: &[f64]) -> Result<
     }
     let mut v = vec![0.0; b.layout.cosize() as usize];
     for (i, x) in logical.iter().enumerate() {
-        v[b.layout.at(&coords(&b.dims, i as u64))? as usize] = *x;
+        v[b.at(&coords(&b.dims, i as u64))? as usize] = *x;
     }
     mem.insert(name.to_string(), v);
     Ok(())
@@ -304,21 +333,32 @@ pub fn get(k: &Kernel, mem: &Memory, name: &str) -> Result<Vec<f64>, String> {
     let b = k.buffer(name).ok_or_else(|| format!("kernel {}: no buffer {name}", k.name))?;
     let v = mem.get(name).ok_or_else(|| format!("memory holds no {name}"))?;
     let size: u64 = b.dims.iter().product();
-    (0..size).map(|i| Ok(v[b.layout.at(&coords(&b.dims, i))? as usize])).collect()
+    (0..size).map(|i| Ok(v[b.at(&coords(&b.dims, i))? as usize])).collect()
 }
 
 pub fn run(k: &Kernel, mem: &mut Memory, f: &Funcs) -> Result<(), String> {
-    let blocks = k.blocks()? as i64;
+    let dims = k.dims()?;
+    let blocks = dims.iter().product::<u64>() as i64;
     let threads = k.grid.threads() as usize;
     let lanes = k.grid.lanes as usize;
-    for blk in 0..blocks {
+    let extents: HashMap<String, i64> = k.axes.iter().filter_map(|a| k.extent(&a.name).ok().map(|v| (a.name.clone(), v as i64))).collect();
+    for id in 0..blocks {
+        let mut ids = Vec::new();
+        let mut rest = id;
+        for d in &dims {
+            ids.push(rest % *d as i64);
+            rest /= *d as i64;
+        }
         let threads = (0..threads)
             .map(|t| {
-                let vars = [("blk", blk), ("grid", blocks), ("thread", t as i64), ("threads", threads as i64), ("warp", (t / lanes) as i64), ("lane", (t % lanes) as i64)];
-                Thread { vars: vars.iter().map(|(n, v)| (n.to_string(), *v)).collect(), regs: HashMap::new() }
+                let mut vars: HashMap<String, i64> = [("blk", ids[0]), ("grid", dims[0] as i64), ("thread", t as i64), ("threads", threads as i64), ("warp", (t / lanes) as i64), ("lane", (t % lanes) as i64)].iter().map(|(n, v)| (n.to_string(), *v)).collect();
+                for (d, i) in k.grid.rest.iter().zip(&ids[1..]) {
+                    vars.insert(d.var.clone(), *i);
+                }
+                Thread { vars, regs: HashMap::new() }
             })
             .collect();
-        let mut b = Block { k, f, global: mem, local: Memory::new(), threads, lanes };
+        let mut b = Block { k, f, global: mem, local: Memory::new(), threads, lanes, single_grid: dims[1..].iter().all(|d| *d == 1), extents: &extents };
         let mask = vec![true; b.threads.len()];
         b.exec(&k.body, &mask)?;
     }

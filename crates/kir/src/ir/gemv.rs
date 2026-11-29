@@ -50,7 +50,7 @@ pub fn atom(format: Form) -> (u64, u32) {
         Form::Q8 { .. } | Form::Fp8 { .. } => (16, 2),
         Form::Ggml => (8, 4),
         Form::Fp4 { .. } => (16, 4),
-        Form::F32 | Form::Planes { .. } => (4, 1),
+        Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier => (4, 1),
     }
 }
 
@@ -191,7 +191,7 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
     let row = Ix::var("row").plus(Ix::var("j"));
     let width = r.vec as u32;
     let dot = vec![
-        Stage::Decode { dst: "wv".into(), src: Access::wide(W, vec![row.clone(), Ix::var("kk")], width), scales: scale_access(r.format, &row), format: r.format },
+        Stage::Decode { dst: "wv".into(), src: Access::wide(W, vec![row.clone(), Ix::var("kk")], width), scales: scale_access(r.format, &row), format: r.format, via: Via::Plain },
         Stage::Dot { acc: reg("acc"), a: "wv".into(), b: Access::wide(x_name, vec![Ix::var("kk")], width), atom: Atom::Fma },
     ];
     let k_loop = Stage::Loop { var: "kk".into(), axis: "k".into(), start: Ix::var("lane").times(r.vec as i64), end: Ix::var("k"), step: Ix::lit(32 * r.vec as i64), schedule: Schedule::Unroll(r.unroll), owner: Owner::Lane, body: dot };
@@ -223,5 +223,5 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
     body.push(Stage::Loop { var: "row".into(), axis: "n".into(), start, end: Ix::var("n"), step, schedule: Schedule::Serial, owner: Owner::Warp, body: vec![rows_loop, epi_loop] });
     buffers.extend(epilogue_buffers(&r.epilogue, domain, group.filter(|_| pair > 1))?);
     let axes = vec![axis("n", r.n), axis("k", r.k), axis("out", domain)];
-    Ok(Kernel { name: name.clone(), axes, consts: Vec::new(), buffers, grid: Grid { axis: "n".into(), per_block, warps: r.warps, lanes: 32 }, body })
+    Ok(Kernel { name: name.clone(), axes, consts: Vec::new(), buffers, grid: Grid::new("n", per_block, r.warps, 32), body, align: 0, regions: Vec::new(), hints: None })
 }

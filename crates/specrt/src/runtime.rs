@@ -1170,7 +1170,7 @@ pub fn warmup(spec: &Spec, max_ctx: usize, slots: usize) -> Result<Warmup> {
     let layout = if resolved.runtime.kv_dtype.is_fp8() { Layout { kv_planes: 1, ..layout } } else { layout };
     let cache_dir = resolved.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir);
     crate::hardware::ensure_nvrtc(&cache_dir)?;
-    let ctx = CudaContext::new(0).context("cuda init")?;
+    let ctx = crate::hardware::cuda_context(0).context("cuda init")?;
     let target = crate::codegen::cuda_target(&ctx)?;
     let module = Module::generate_kv(&resolved, layout.max_ctx, layout.kv_planes, &target)?;
     let jit = Jit::new(ctx, cache_dir.clone())?.with_limits(resolved.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), resolved.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
@@ -1257,7 +1257,7 @@ impl Runtime {
         let batch = 1;
         let load_started = Instant::now();
         crate::hardware::ensure_nvrtc(&spec.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir))?;
-        let ctx = CudaContext::new(range.device).context("cuda init")?;
+        let ctx = crate::hardware::cuda_context(range.device).context("cuda init")?;
         let free_before = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
         unsafe { ctx.disable_event_tracking() };
         let stream = ctx.new_stream()?;

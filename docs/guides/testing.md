@@ -121,7 +121,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | File | Covers | Tier | ign | Env, data | Memory, time |
 |---|---|---|---|---|---|
 | `chat.rs` | chat templates | CPU | 0 | none | none, 1 s |
-| `codegen.rs` | generated CUDA source text | CPU | 0 | none | none, 1 s |
+| `codegen.rs` | generated CUDA source text | CPU | 0 | none | none, about 3 min (`every_dispatched_kernel_is_generated`) |
 | `discovery.rs` | LAN discovery (mdns) | CPU, 1 ign | 1 | none; the ignored one needs a GPU | 2 GB, 4 s |
 | `spec.rs` | spec TOML parsing, `Spec::from_hf_config` for every fixture config | CPU | 0 | none | none |
 | `plan_check.rs` | kir compiler slice 1 (#1053): `signature::validate_plan` on every fixture and spec plan (tensor core, legacy, TP, MTP, every phase); broken plans fail naming the node (read before write, shape, plane form); `kernels --plan` bytes and launches on tiny-mistral against hand counts | CPU | 0 | none | none, 5 s |
@@ -219,6 +219,8 @@ cargo test -p inference-bench-core        # live_hf.rs is ignored (network)
 cargo test -p inference-bench-cli
 cargo test -p inference-bench-ui
 ```
+
+Host without the NVIDIA driver: `crates/server/scripts/no_driver.sh <inference-bench-server binary>` runs the server under `bwrap` with every `libcuda` and `libnvidia-ml` file emptied, then checks `/metrics` answers 200 and the tiny Whisper fixture transcribes on the CPU with the fixture's greedy tokens. It exits non-zero on any failure. CPU only.
 
 GPU server tests: `cargo test -p inference-bench-server --release --test serving -- --include-ignored`, under the same `gpu-run 1` and systemd-run wrapper.
 
