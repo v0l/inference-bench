@@ -899,10 +899,12 @@ impl Engine<'_> {
         let after: Vec<BTreeSet<usize>> = self.groups.iter().enumerate().filter(|(i, _)| *i != a && *i != b).map(|(_, g)| g.clone()).chain([merged.clone()]).collect();
         let mut saving = (self.launches(g1) + self.launches(g2)).saturating_sub(1) as u64 * self.costs.launch_bytes;
         let mut held = false;
+        let elementwise = g2.iter().all(|&u| self.units[u].class == Class::Elementwise);
         for (v, reads) in self.flow(g1, g2) {
             let from_split = split.is_some() && Some(v.writer) == anchor;
+            let read_outside = v.readers.iter().any(|(r, _)| !Self::served(&after, v, *r));
             if Self::needs_memory(&after, v) {
-                held = true;
+                held |= read_outside || !elementwise;
             } else if !from_split {
                 saving += self.bytes(&v.tensor);
             }
