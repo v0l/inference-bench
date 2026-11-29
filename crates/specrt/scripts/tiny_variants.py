@@ -22,6 +22,10 @@ OSS = "tiny-gpt-oss"
 DSA = "tiny-glm-dsa"
 HASH = "tiny-hash-glm4-moe"
 V4 = "tiny-deepseek-v4-attention"
+LITE = "tiny-glm4-moe-lite"
+V3 = "tiny-deepseek-v3"
+V32 = "tiny-deepseek-v32"
+LORA_MLA = (LITE, V3, V32)
 LLAMA4 = "tiny-llama4"
 LLAMA4_BASE = "tiny-llama4-base"
 LLAMA4_BASE_DROPS = ("attn_scale", "floor_scale", "attn_temperature_tuning", "no_rope_layer_interval")
@@ -273,6 +277,53 @@ def build_dsa_config():
     )
 
 
+def lora_mla_common():
+    return dict(
+        vocab_size=512,
+        hidden_size=256,
+        intermediate_size=512,
+        moe_intermediate_size=256,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        q_lora_rank=64,
+        kv_lora_rank=96,
+        qk_nope_head_dim=32,
+        qk_rope_head_dim=32,
+        v_head_dim=64,
+        first_k_dense_replace=1,
+        n_routed_experts=8,
+        num_experts_per_tok=2,
+        n_shared_experts=1,
+        norm_topk_prob=True,
+        max_position_embeddings=512,
+        hidden_act="silu",
+        tie_word_embeddings=False,
+        eos_token_id=None,
+        bos_token_id=None,
+        pad_token_id=None,
+        attn_implementation="eager",
+        rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+    )
+
+
+def build_lite_config():
+    from transformers import Glm4MoeLiteConfig
+
+    return Glm4MoeLiteConfig(**lora_mla_common(), num_hidden_layers=4, n_group=1, topk_group=1, routed_scaling_factor=1.8, rms_norm_eps=1e-5, num_nextn_predict_layers=1)
+
+
+def build_v3_config():
+    from transformers import DeepseekV3Config
+
+    return DeepseekV3Config(**lora_mla_common(), num_hidden_layers=4, n_group=4, topk_group=2, routed_scaling_factor=2.5, rms_norm_eps=1e-6, num_nextn_predict_layers=1)
+
+
+def build_v32_config():
+    from transformers import DeepseekV32Config
+
+    return DeepseekV32Config(**lora_mla_common(), num_hidden_layers=2, n_group=4, topk_group=2, routed_scaling_factor=2.5, rms_norm_eps=1e-6, index_n_heads=8, index_head_dim=64, index_topk=8)
+
+
 def build_oss_config():
     from transformers import GptOssConfig
 
@@ -332,11 +383,11 @@ def oss_experts(model):
     return tensors, dequant
 
 
-def weights(model):
+def weights(model, experts=False):
     g = torch.Generator().manual_seed(SEED)
     out = {}
     for name, p in sorted(model.state_dict().items()):
-        if ".mlp.experts." in name and "bias" not in name:
+        if ".mlp.experts." in name and "bias" not in name and not experts:
             continue
         if name.endswith(".feed_forward.router.weight"):
             v = 6.0 * torch.randn(p.shape, generator=g) / p.shape[-1] ** 0.5
@@ -410,6 +461,21 @@ def make(name):
 
         cfg = build_glm_config()
         extra = {}
+    elif name == LITE:
+        from transformers import Glm4MoeLiteForCausalLM as Model
+
+        cfg = build_lite_config()
+        extra = {"architectures": ["Glm4MoeLiteForCausalLM"]}
+    elif name == V3:
+        from transformers import DeepseekV3ForCausalLM as Model
+
+        cfg = build_v3_config()
+        extra = {"architectures": ["DeepseekV3ForCausalLM"], "scoring_func": "sigmoid"}
+    elif name == V32:
+        from transformers import DeepseekV32ForCausalLM as Model
+
+        cfg = build_v32_config()
+        extra = {"architectures": ["DeepseekV32ForCausalLM"], "scoring_func": "sigmoid"}
     elif name == LLAMA4:
         from transformers import Llama4ForCausalLM as Model
 
@@ -461,12 +527,38 @@ def make(name):
         return model
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        save_file(split_experts(weights(model)), path)
+        tensors = weights(model, name in LORA_MLA)
+        if name in (LITE, V3):
+            tensors.update(nextn_weights(model, cfg.num_hidden_layers))
+        save_file(split_experts(tensors), path)
         raw = json.loads(cfg.to_json_string())
         raw.update(extra)
         (folder / "config.json").write_text(json.dumps(raw, indent=2) + "\n")
-    model.load_state_dict({k: v.float() for k, v in fuse_experts(load_file(path)).items() if not k.startswith(NEXTN_PREFIX)}, strict=True)
+    main_layers = f"model.layers.{cfg.num_hidden_layers}."
+    model.load_state_dict({k: v.float() for k, v in fuse_experts(load_file(path)).items() if not k.startswith(main_layers)}, strict=True)
     return model
+
+
+def nextn_weights(model, n):
+    cfg = model.config
+    g = torch.Generator().manual_seed(SEED + 11)
+    h = cfg.hidden_size
+    layer = type(model.model.layers[-1])(cfg, n - 1)
+    prefix = f"model.layers.{n}."
+    out = {}
+    for name, p in sorted(layer.state_dict().items()):
+        if name.endswith("e_score_correction_bias"):
+            v = 0.2 * torch.randn(p.shape, generator=g)
+        elif p.dim() == 1:
+            v = 1.0 + 0.1 * torch.randn(p.shape, generator=g)
+        else:
+            v = torch.randn(p.shape, generator=g) / p.shape[-1] ** 0.5
+        out[f"{prefix}{name}"] = v
+    out[f"{prefix}eh_proj.weight"] = torch.randn((h, 2 * h), generator=g) / (2 * h) ** 0.5
+    for nm in ("enorm", "hnorm", "shared_head.norm"):
+        out[f"{prefix}{nm}.weight"] = 1.0 + 0.1 * torch.randn((h,), generator=g)
+    out[f"{prefix}shared_head.head.weight"] = torch.randn((cfg.vocab_size, h), generator=g)
+    return {k: v.to(torch.bfloat16).contiguous() for k, v in out.items()}
 
 
 NEXTN_PREFIX = "model.layers.4."
@@ -679,13 +771,13 @@ def make_v4():
     return model
 
 
-def main(out_dir):
+def main(out_dir, only=None):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name in (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE):
+    for name in only or (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE, *LORA_MLA):
         model = make_v4() if name == V4 else make_llama4_base() if name == LLAMA4_BASE else make(name)
         g = torch.Generator().manual_seed(SEED + 3)
-        prompt = DSA_PROMPT if name == DSA else PROMPT
+        prompt = DSA_PROMPT if name in (DSA, V32) else PROMPT
         ids = torch.randint(0, 512, (prompt,), generator=g)
         with torch.inference_mode():
             logits = model(ids[None]).logits[0]
@@ -702,4 +794,4 @@ def main(out_dir):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2:] or None)

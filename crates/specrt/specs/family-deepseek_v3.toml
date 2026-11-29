@@ -1,0 +1,133 @@
+name = "deepseek_v3"
+kind = "family"
+min_engine = 17
+extends = "deepseek_v2"
+mtp = true
+
+[match]
+model_types = ["deepseek_v3", "glm4_moe_lite", "kimi_k2"]
+architectures = ["DeepseekV3ForCausalLM", "Glm4MoeLiteForCausalLM"]
+
+[fields]
+mtp_num_hidden_layers = ["num_nextn_predict_layers"]
+
+[mtp_layout]
+layer = "model.layers.{n}"
+fc = "model.layers.{n}.eh_proj.weight"
+norm_embed = "model.layers.{n}.enorm.weight"
+norm_hidden = "model.layers.{n}.hnorm.weight"
+norm = "model.layers.{n}.shared_head.norm.weight"
+head = "model.layers.{n}.shared_head.head.weight"
+
+[moe]
+router = "sigmoid"
+score_bias = true
+
+[attention]
+head_dim = "qk_nope_head_dim + qk_rope_head_dim"
+
+[[attention.projection]]
+tensor = "q_a_proj"
+rows = "q_lora_rank"
+
+[[attention.projection]]
+tensor = "kv_a_proj_with_mqa"
+rows = "kv_lora_rank + qk_rope_head_dim"
+
+[attention.scratch]
+qr = "heads * (qk_nope_head_dim + qk_rope_head_dim)"
+
+[attention.params]
+q_lora_rank = { config = "q_lora_rank" }
+mla_lora_eps = 0.000001
+
+[[attention.node]]
+op = "kernel"
+kernel = "mla_q_lora_norm_e6"
+grid = ["rows"]
+
+[attention.node.bind]
+x = { buffer = "qkv" }
+out = { buffer = "qkv" }
+weight = { weight = "q_a_layernorm.weight", len = "q_lora_rank" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "mla_kv_lora_norm_e6"
+grid = ["rows"]
+
+[attention.node.bind]
+x = { buffer = "qkv" }
+out = { buffer = "qkv" }
+weight = { weight = "kv_a_layernorm.weight", len = "kv_lora_rank" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "dsa_q_b"
+grid = ["1", "rows"]
+
+[attention.node.bind]
+x = { buffer = "qkv" }
+w = { weight = "q_b_proj.weight", len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)" }
+y = { buffer = "qr" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "dsa_rope_q"
+grid = ["heads", "rows"]
+
+[attention.node.bind]
+x = { buffer = "qr" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "dsa_rope_k"
+grid = ["1", "rows"]
+
+[attention.node.bind]
+x = { buffer = "qkv" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "dsa_latent_write"
+grid = ["1", "rows"]
+
+[attention.node.bind]
+src = { buffer = "qkv" }
+dst = { state = "latent" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "dsa_absorb_q"
+grid = ["heads", "rows"]
+
+[attention.node.bind]
+x = { buffer = "qr" }
+w = { weight = "kv_b_proj.weight", len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank" }
+y = { buffer = "q_latent" }
+
+[[attention.node]]
+op = "kernel"
+kernel = "mla_lora_attention"
+grid = ["heads", "rows"]
+
+[attention.node.bind]
+qr = { buffer = "qr" }
+k_cache = { state = "latent" }
+v_cache = { state = "latent" }
+q_latent = { buffer = "q_latent" }
+out = { buffer = "o_latent" }
+softmax_scale = "softmax_scale"
+
+[[attention.node]]
+op = "kernel"
+kernel = "mla_expand_v"
+grid = ["heads", "rows"]
+
+[attention.node.bind]
+x = { buffer = "o_latent" }
+w = { weight = "kv_b_proj.weight", len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank" }
+
+[[refuse]]
+when = "rope_interleave == 0"
+message = "the deepseek_v3 family describes interleaved (pair) rope on the MLA rope dims; this config turns rope_interleave off"
