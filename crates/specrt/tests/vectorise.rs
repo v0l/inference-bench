@@ -143,16 +143,17 @@ fn vector_and_scalar_paths_agree_bit_for_bit_and_the_old_scalar_kernel_within_an
         let (x, d, wt) = (values(n, 7 + w as u64), values(n, 11 + w as u64), values(w as usize, 13));
         let norm = |f: &cudarc::driver::CudaFunction, shift: usize| {
             let (dx, dw, o) = (gpu.up(&x, shift), gpu.up(&wt, shift), gpu.zeros(n + shift));
-            let (vx, vo) = (dx.slice(shift..), o.slice(shift..));
+            let (vx, vw, vo) = (dx.slice(shift..), dw.slice(shift..), o.slice(shift..));
             let mut b = gpu.stream.launch_builder(f);
-            b.arg(&vx).arg(&dw.slice(shift..)).arg(&vo);
+            b.arg(&vx).arg(&vw).arg(&vo);
             unsafe { b.launch(block(ROWS, 1024)) }.unwrap();
             gpu.down(&o, shift)
         };
         let add = |f: &cudarc::driver::CudaFunction, shift: usize| {
             let (dx, dd, dw, s, o) = (gpu.up(&x, shift), gpu.up(&d, shift), gpu.up(&wt, shift), gpu.zeros(n + shift), gpu.zeros(n + shift));
+            let (vx, vd, vw, vs, vo) = (dx.slice(shift..), dd.slice(shift..), dw.slice(shift..), s.slice(shift..), o.slice(shift..));
             let mut b = gpu.stream.launch_builder(f);
-            b.arg(&dx.slice(shift..)).arg(&dd.slice(shift..)).arg(&dw.slice(shift..)).arg(&s.slice(shift..)).arg(&o.slice(shift..));
+            b.arg(&vx).arg(&vd).arg(&vw).arg(&vs).arg(&vo);
             unsafe { b.launch(block(ROWS, 1024)) }.unwrap();
             [gpu.down(&s, shift), gpu.down(&o, shift)].concat()
         };
@@ -171,8 +172,9 @@ fn vector_and_scalar_paths_agree_bit_for_bit_and_the_old_scalar_kernel_within_an
         let gu = values(2 * n, 17 + w as u64);
         let act = |f: &cudarc::driver::CudaFunction, shift: usize| {
             let (dg, o) = (gpu.up(&gu, shift), gpu.zeros(n + shift));
+            let (vg, vo) = (dg.slice(shift..), o.slice(shift..));
             let mut b = gpu.stream.launch_builder(f);
-            b.arg(&dg.slice(shift..)).arg(&o.slice(shift..));
+            b.arg(&vg).arg(&vo);
             unsafe { b.launch(LaunchConfig { grid_dim: ((w as usize).div_ceil(256) as u32, ROWS as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
             gpu.down(&o, shift)
         };
