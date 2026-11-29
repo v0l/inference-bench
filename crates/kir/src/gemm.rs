@@ -14,8 +14,9 @@ pub const F4A_TMA_ROW: usize = 80;
 pub const F4A_TMA_MAX_STAGES: usize = 8;
 pub const F4A_PRODUCER_THREADS: u32 = 128;
 pub const F4A_PRODUCER_REGS: u32 = 40;
-const F4A_TMA_ALIGN: u32 = 1024;
-const F4A_TMA_MAX_BOX: usize = 256;
+pub const F4A_BK: usize = 128;
+pub const F4A_TMA_ALIGN: u32 = 1024;
+pub const F4A_TMA_MAX_BOX: usize = 256;
 const F4A_TMA_K_STEP: usize = 256;
 const F4A_BIG_FILL: (usize, usize) = (4, 5);
 const REGS_PER_SM: u32 = 65536;
@@ -57,9 +58,9 @@ const BIG_DEFAULT: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
 const BF16_BIG: Tile = Tile { bm: 256, bn: 128, wm: 4, wn: 2 };
 const BF16_BIG_MIN_N: usize = 8192;
 const TINY_WN: usize = 2;
-const BF16_FOLD_K: usize = 32;
-const WIDE_BK: usize = 64;
-const WIDE_STAGES: usize = 3;
+pub const BF16_FOLD_K: usize = 32;
+pub const WIDE_BK: usize = 64;
+pub const WIDE_STAGES: usize = 3;
 const NARROW_WIDE_MIN_N: usize = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -272,12 +273,17 @@ impl Fp4Pipe {
 }
 
 pub fn f4a_tma_smem(tile: Tile, stages: usize) -> u32 {
-    (stages * ((tile.bm + tile.bn) * F4A_TMA_ROW + 16)) as u32 + F4A_TMA_ALIGN
+    use crate::ir::gemm as rule;
+    let r = rule::fp4_act_rule("mainloop", tile.bn as u64, F4A_TMA_K_STEP as u64, tile, Fp4Pipe::Tma, Some(1), &rule::bare(tile.bn));
+    let t = Target::sm_120();
+    (rule::stage_bytes(&r, &t).expect("the fp4 tma rule stages") * stages as u64) as u32 + F4A_TMA_ALIGN
 }
 
 pub fn f4a_tma_stages(t: &Target, tile: Tile, cap: Option<usize>) -> usize {
-    let fit = (1..=F4A_TMA_MAX_STAGES).rev().find(|&s| f4a_tma_smem(tile, s) <= t.smem_limit).unwrap_or(0);
-    cap.map_or(fit, |c| c.min(fit))
+    use crate::ir::gemm as rule;
+    let r = rule::fp4_act_rule("mainloop", tile.bn as u64, F4A_TMA_K_STEP as u64, tile, Fp4Pipe::Tma, cap, &rule::bare(tile.bn));
+    let t = t.with_feature(Feature::Tma);
+    rule::geometry(&r, &t).map(|g| if g.depth > 1 { g.depth as usize } else { (f4a_tma_smem(tile, 1) <= t.smem_limit) as usize }).unwrap_or(0)
 }
 
 pub fn f4a_mma_regs(threads: u32) -> u32 {
@@ -324,8 +330,8 @@ impl Tuning {
 
 
     pub fn f4a_stages(&self, t: &Target, tile: Tile) -> usize {
-        let fit = t.smem_limit as usize / ((tile.bm + tile.bn) * F4A_ROW);
-        self.fp4_stages.unwrap_or(if tile.bm <= 32 { F4A_SKINNY_STAGES } else { F4A_STAGES }).min(fit).max(2)
+        let shape = GemmShape::new(tile.bn, F4A_BK, Epilogue::Store, false);
+        fp4_act_depth(t, shape, tile, Fp4Pipe::CpAsync, self.fp4_stages).expect("the fp4 act rule lowers every tile")
     }
 }
 
@@ -340,25 +346,10 @@ pub struct MmaShape {
 
 impl MmaShape {
     pub fn new(t: &Target, tile: Tile, k: usize, wf: WeightFormat, split: bool) -> MmaShape {
-        let fold = match wf {
-            WeightFormat::Q8 => Q8_GROUP,
-            WeightFormat::Fp4 => F4W_BK,
-            WeightFormat::Fp8 if tile.bm == 16 => 128,
-            WeightFormat::Fp8 => 64,
-            WeightFormat::Bf16 | WeightFormat::Ggml if tile.bm == 16 && k.is_multiple_of(128) => 128,
-            WeightFormat::Bf16 | WeightFormat::Ggml => BF16_FOLD_K,
-        };
-        let planes = if split { 2 } else { 1 };
-        let per_stage = |bk: usize| tile.bm * bk * 2 * planes + tile.bn * wf.wrow(bk);
-        let limit = t.smem_limit as usize;
-        let wide = wf == WeightFormat::Bf16 && fold == BF16_FOLD_K && tile.bm > Tile::TINY.bm && tile.bn > tile.bm && k.is_multiple_of(WIDE_BK) && 2 * per_stage(WIDE_BK) <= limit;
-        let bk = if wide { WIDE_BK } else { fold };
-        let stages = match wf {
-            WeightFormat::Fp4 => (limit / per_stage(bk)).clamp(2, FP4_STAGES),
-            _ if wide => (limit / per_stage(bk)).clamp(2, WIDE_STAGES),
-            _ => 2,
-        };
-        MmaShape { tile, bk, stages, split, wf }
+        use crate::ir::gemm as rule;
+        let r = rule::tile_rule("mainloop", t, 1, k as u64, wf, tile, split, false, &rule::bare(1)).expect("the tile rule lowers every tile");
+        let g = rule::geometry(&r, t).expect("the tile passes run on every tile");
+        MmaShape { tile, bk: g.bk as usize, stages: g.depth as usize, split, wf }
     }
 
     pub fn fold_k(&self) -> usize {
@@ -366,9 +357,10 @@ impl MmaShape {
     }
 
     pub fn smem_bytes(&self) -> u32 {
-        let planes = if self.split { 2 } else { 1 };
-        let a = self.tile.bm * self.bk * 2 * planes;
-        ((a + self.tile.bn * self.wf.wrow(self.bk)) * self.stages) as u32
+        use crate::ir::gemm as rule;
+        let r = rule::tile_rule("mainloop", &Target::sm_80(), 1, self.bk as u64, self.wf, self.tile, self.split, false, &rule::bare(1)).expect("the tile rule lowers every tile");
+        let r = rule::Rule { geo: rule::Geo::Tile { tile: self.tile, bk: self.bk as u64, token_major: false }, ..r };
+        rule::stage_bytes(&r, &Target::sm_80()).expect("the tile passes run on every tile") as u32 * self.stages as u32
     }
 }
 
@@ -411,7 +403,9 @@ impl BatchShape {
     }
 
     pub fn smem(&self) -> u32 {
-        (self.stages * self.tokens * BATCH_KC * 2 * 2) as u32
+        use crate::ir::gemm as rule;
+        let r = rule::batch_rule("batch", 16, BATCH_KC as u64, WeightFormat::Fp8, *self, true, &rule::bare(16));
+        rule::stage_bytes(&r, &Target::sm_80()).expect("the batch rule stages on every target") as u32 * self.stages as u32
     }
 
     pub fn blocks_per_sm(&self, t: &Target) -> usize {
@@ -584,6 +578,43 @@ fn unsupported(name: &str, kind: &Kind, reason: String) -> GemmError {
     GemmError::Unsupported { kernel: name.to_string(), block: kind.block(), reason }
 }
 
+pub fn rule_of(t: &Target, name: &str, kind: &Kind) -> Result<crate::ir::gemm::Rule, String> {
+    use crate::ir::gemm as rule;
+    let bare = |n: usize| rule::bare(n);
+    match *kind {
+        Kind::Tile { shape, wf, main, token_major } => {
+            let (tile, split) = match main {
+                Mainloop::Mma(m) => (m.tile, m.split),
+                Mainloop::DequantF16 { tile } => (Tile { bm: tile as usize, bn: tile as usize, wm: 1, wn: 1 }, false),
+            };
+            rule::tile_rule(name, t, shape.n as u64, shape.k as u64, wf, tile, split, token_major, &bare(shape.n))
+        }
+        Kind::Fp8Act { shape, tile, scale, .. } => Ok(rule::fp8_act_rule(name, shape.n as u64, shape.k as u64, tile, scale, &bare(shape.n))),
+        Kind::Fp4Act { shape, tile, stages, pipe } => Ok(rule::fp4_act_rule(name, shape.n as u64, shape.k as u64, tile, pipe, Some(stages), &bare(shape.n))),
+        Kind::Batch { shape, wf, batch, .. } => Ok(rule::batch_rule(name, shape.n as u64, shape.k as u64, wf, batch, true, &bare(shape.n))),
+        Kind::GgmlBatch { shape, batch, split, .. } => Ok(rule::batch_rule(name, shape.n as u64, shape.k as u64, WeightFormat::Ggml, batch, split, &bare(shape.n))),
+        Kind::Swap { shape, wf, scale, swap } => Ok(rule::swap_rule(name, shape.n as u64, shape.k as u64, wf, scale, swap, &bare(shape.n))),
+        Kind::BatchReduce { shape, wf } => rule::for_family(name, crate::heavy::Family::BatchReduce { wf }, t, shape.n, shape.k.max(BATCH_KC), None, &bare(shape.n)),
+        _ => Err(format!("{name}: block {} has no gemm lowering rule", kind.block())),
+    }
+}
+
+fn ir_geometry(t: &Target, name: &str, kind: &Kind) -> Result<(u32, u32), String> {
+    use crate::ir::gemm as rule;
+    let r = rule_of(t, name, kind)?;
+    let g = match kind {
+        Kind::BatchReduce { .. } => rule::reduce_geometry(&r, t)?,
+        _ => rule::geometry(&r, t)?,
+    };
+    Ok((g.threads, g.smem))
+}
+
+fn fp4_act_depth(t: &Target, shape: GemmShape, tile: Tile, pipe: Fp4Pipe, cap: Option<usize>) -> Result<usize, String> {
+    use crate::ir::gemm as rule;
+    let r = rule::fp4_act_rule("mainloop", shape.n as u64, shape.k as u64, tile, pipe, cap, &rule::bare(shape.n));
+    Ok(rule::geometry(&r, t)?.depth as usize)
+}
+
 impl KernelInstance {
     fn build(t: &Target, name: String, kind: Kind, threads: u32, smem_bytes: u32) -> Result<KernelInstance, GemmError> {
         let k = KernelInstance { name, target: *t, kind, threads, smem_bytes };
@@ -596,34 +627,38 @@ impl KernelInstance {
             Language::Cuda => {
                 let m = MmaShape::new(t, tile, shape.k, wf, split);
                 let kind = Kind::Tile { shape, wf, main: Mainloop::Mma(m), token_major };
-                KernelInstance::build(t, name.to_string(), kind, tile.threads(), m.smem_bytes())
+                let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+                KernelInstance::build(t, name.to_string(), kind, threads, smem)
             }
             Language::Wgsl => {
                 let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
                 if matches!(wf, WeightFormat::Q8 | WeightFormat::Ggml) {
                     return Err(unsupported(name, &kind, format!("has no {} decoder", wf.label())));
                 }
-                let smem = 2 * DEQUANT_TILE * DEQUANT_TILE * 2 + DEQUANT_TILE * DEQUANT_TILE * 4;
-                KernelInstance::build(t, name.to_string(), kind, DEQUANT_TILE * DEQUANT_TILE, smem)
+                let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+                KernelInstance::build(t, name.to_string(), kind, threads, smem)
             }
         }
     }
 
     pub fn fp8_act(t: &Target, name: &str, shape: GemmShape, tile: Tile, scale: Fp8Scale) -> Result<KernelInstance, GemmError> {
-        let smem = (FP8_ACT_STAGES * (tile.bm + tile.bn) * FP8_BLOCK) as u32;
-        KernelInstance::build(t, name.to_string(), Kind::Fp8Act { shape, tile, stages: FP8_ACT_STAGES, scale }, tile.threads(), smem)
+        let kind = Kind::Fp8Act { shape, tile, stages: FP8_ACT_STAGES, scale };
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn fp4_act(t: &Target, name: &str, shape: GemmShape, tile: Tile, tuning: &Tuning) -> Result<KernelInstance, GemmError> {
-        let stages = tuning.f4a_stages(t, tile);
-        let smem = (stages * (tile.bm + tile.bn) * F4A_ROW) as u32;
-        KernelInstance::build(t, name.to_string(), Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::CpAsync }, tile.threads(), smem)
+        let stages = fp4_act_depth(t, shape, tile, Fp4Pipe::CpAsync, tuning.fp4_stages).map_err(GemmError::Invalid)?;
+        let kind = Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::CpAsync };
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn fp4_act_tma(t: &Target, name: &str, shape: GemmShape, tile: Tile, tuning: &Tuning) -> Result<KernelInstance, GemmError> {
-        let kind = Kind::Fp4Act { shape, tile, stages: f4a_tma_stages(t, tile, tuning.fp4_stages), pipe: Fp4Pipe::Tma };
-        let smem = f4a_tma_smem(tile, f4a_tma_stages(t, tile, tuning.fp4_stages));
-        KernelInstance::build(t, name.to_string(), kind, tile.threads() + F4A_PRODUCER_THREADS, smem)
+        let stages = fp4_act_depth(t, shape, tile, Fp4Pipe::Tma, tuning.fp4_stages).map_err(GemmError::Invalid)?;
+        let kind = Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::Tma };
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn fp4_pipe(&self) -> Option<Fp4Pipe> {
@@ -648,13 +683,16 @@ impl KernelInstance {
 
     pub fn batch_shaped(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, batch: BatchShape) -> Result<KernelInstance, GemmError> {
         let kind = Kind::Batch { shape, wf, batch, blocks_per_sm: batch.blocks_per_sm(t) };
-        KernelInstance::build(t, name.to_string(), kind, batch.threads(), batch.smem())
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn swap(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, scale: Option<Fp8Scale>, tokens: usize) -> Result<KernelInstance, GemmError> {
         let swap = SwapShape::for_tokens(tokens);
         let scale = if wf == WeightFormat::Fp8 { Some(scale.unwrap_or(Fp8Scale::Block)) } else { None };
-        KernelInstance::build(t, name.to_string(), Kind::Swap { shape, wf, scale, swap }, swap.threads(), 0)
+        let kind = Kind::Swap { shape, wf, scale, swap };
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn gemm_shape(&self) -> Option<GemmShape> {
@@ -675,11 +713,14 @@ impl KernelInstance {
     pub fn ggml_batch(t: &Target, name: &str, shape: GemmShape, tokens: usize, split: bool) -> Result<KernelInstance, GemmError> {
         let batch = BatchShape::for_ggml(tokens);
         let kind = Kind::GgmlBatch { shape, batch, blocks_per_sm: batch.blocks_per_sm(t), split };
-        KernelInstance::build(t, name.to_string(), kind, batch.threads(), batch.smem())
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn batch_reduce(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat) -> Result<KernelInstance, GemmError> {
-        KernelInstance::build(t, name.to_string(), Kind::BatchReduce { shape, wf }, BATCH_REDUCE_BLOCK as u32, 0)
+        let kind = Kind::BatchReduce { shape, wf };
+        let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
+        KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
 
     pub fn quant_fp8(t: &Target, scale: Fp8Scale) -> Result<KernelInstance, GemmError> {

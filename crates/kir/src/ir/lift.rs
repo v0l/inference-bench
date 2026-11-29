@@ -136,5 +136,5 @@ pub fn light(name: &str, stages: &[Light], width: u64, warps: u32, consts: &[&st
         body.push(thread_loop(VAR, AXIS, seg));
     }
     let buffers = bufs.iter().map(|(b, _)| Buffer::flat(b, Space::Global, &[width], Form::F32)).collect::<Result<_, _>>()?;
-    Ok(Kernel { name: name.to_string(), axes: vec![axis(AXIS, width)], consts: Vec::new(), buffers, grid: Grid { axis: AXIS.into(), per_block: width, warps, lanes: 32 }, body })
+    Ok(Kernel { name: name.to_string(), axes: vec![axis(AXIS, width)], consts: Vec::new(), buffers, grid: Grid::new(AXIS, width, warps, 32), body, align: 0, regions: Vec::new(), hints: None })
 }
