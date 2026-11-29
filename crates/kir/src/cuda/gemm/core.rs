@@ -99,6 +99,7 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
                 s1[j] = D::template scale<K, BK>(scales, srow1[j], kt);
             }
         }
+        if (m0 + wm * TM < tokens)
 #pragma unroll
         for (int ks = 0; ks < KS; ks++) {
             if (SPLIT && ks % GKS == 0) {
