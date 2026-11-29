@@ -82,8 +82,16 @@ struct Gpu {
 }
 
 fn gpu(linear: &str) -> Gpu {
+    gpu_planes(linear, None)
+}
+
+fn gpu_planes(linear: &str, split: Option<bool>) -> Gpu {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4-exact.toml");
-    let module = Module::generate(&Spec::load(&path).unwrap(), 256).unwrap();
+    let mut spec = Spec::load(&path).unwrap();
+    if split.is_some() {
+        spec.runtime.split_activations = split;
+    }
+    let module = Module::generate(&spec, 256).unwrap();
     let ctx = CudaContext::new(0).unwrap();
     let jit = Jit::new(ctx.clone(), specrt::jit::default_cache_dir()).unwrap();
     let loaded = jit.load(&module).unwrap();
@@ -271,4 +279,43 @@ fn batched_fp4_gate_up_matches_the_tile_path_on_a_random_27b_matrix() {
 #[ignore = "needs an sm_120 GPU"]
 fn batched_fp4_mtp_head_matches_the_tile_path_on_a_random_27b_matrix() {
     compare("mtp_head", 248320, 5120, &[4, 12]);
+}
+
+fn single_plane_matches_two_planes_with_a_zero_lo(linear: &str, rows: usize, cols: usize, batches: &[usize]) {
+    let mut rng = Lcg(1585);
+    let m = Matrix::random(rows, cols, &mut rng);
+    let most = *batches.iter().max().unwrap();
+    let (_, hi, lo) = planes(most, cols, &mut rng);
+    let act = linear == "gate_up";
+    let two = gpu_planes(linear, Some(true));
+    let one = gpu_planes(linear, Some(false));
+    let part = kir::gemm::batch_part_len(&two.target, rows, cols);
+    let device = |g: &Gpu, lo: &[u16]| Device {
+        w: g.stream.clone_htod(&m.packed).unwrap(),
+        s: g.stream.clone_htod(&m.device_scales()).unwrap(),
+        hi: g.stream.clone_htod(&hi).unwrap(),
+        lo: g.stream.clone_htod(lo).unwrap(),
+        out: g.stream.alloc_zeros(most * rows).unwrap(),
+        oh: g.stream.alloc_zeros(most * rows / 2).unwrap(),
+        ol: g.stream.alloc_zeros(most * rows / 2).unwrap(),
+        part: g.stream.alloc_zeros(part).unwrap(),
+        dummy: g.stream.alloc_zeros(1).unwrap(),
+    };
+    let mut zero_lo = device(&two, &vec![0u16; lo.len()]);
+    let mut real_lo = device(&one, &lo);
+    for &tokens in batches {
+        let want = run_batch(&two, &mut zero_lo, rows, cols, tokens, act);
+        let got = run_batch(&one, &mut real_lo, rows, cols, tokens, act);
+        let differ = want.out.iter().zip(&got.out).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        eprintln!("{linear} {rows}x{cols} batch {tokens}: two planes {:.1} us, one plane {:.1} us, {differ} values differ", want.micros, got.micros);
+        assert_eq!(differ, 0, "{linear} batch {tokens}: the single plane kernel read the lo plane or changed the summation");
+    }
+}
+
+#[test]
+#[ignore = "needs an sm_120 GPU"]
+fn single_plane_fp4_batch_rows_skip_the_lo_plane_bit_for_bit() {
+    single_plane_matches_two_planes_with_a_zero_lo("down", 5120, 17408, &[2, 8, 13, 16, 24, 32, 48, 64]);
+    single_plane_matches_two_planes_with_a_zero_lo("gate_up", 34816, 5120, &[3, 8, 16, 24, 32, 64]);
+    single_plane_matches_two_planes_with_a_zero_lo("mtp_head", 248320, 5120, &[3, 8, 20, 32]);
 }

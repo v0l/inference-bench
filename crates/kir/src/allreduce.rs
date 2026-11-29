@@ -47,6 +47,14 @@ impl Mode {
             Mode::Gather { .. } => "gather",
         }
     }
+
+    pub fn params(&self) -> &'static [&'static str] {
+        match self {
+            Mode::AddRmsNorm { .. } => &["in", "x", "weight", "hi", "lo", "table", "rank", "rows"],
+            Mode::Gather { .. } => &["part", "out", "table", "rank", "rows"],
+            Mode::OneShot | Mode::TwoShot => &["in", "out", "table", "rank", "count", "add", "clear"],
+        }
+    }
 }
 
 pub fn gather_span(width: u32, each: u32, rank: u32) -> std::ops::Range<u32> {
@@ -93,6 +101,10 @@ impl AllReduceKernel {
 
     pub fn name(&self) -> String {
         format!("ar_{}_{}", self.mode.tag(), self.dtype.tag())
+    }
+
+    pub fn params(&self) -> &'static [&'static str] {
+        self.mode.params()
     }
 
     pub fn validate(&self) -> Result<(), AllReduceError> {

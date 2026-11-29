@@ -219,12 +219,12 @@ Quantised copies under this lab: 15, of which 0 load or load text only.
 
 Quantised copies under this lab: 11, of which 0 load or load text only.
 
-### Meta (4 of 15 models are blocked, the rest load)
+### Meta (2 of 15 models are blocked, the rest load)
 
 | model | released | size GB | arch | class | gap | issue |
 |---|---|---|---|---|---|---|
-| meta-llama/Llama-4-Maverick-17B-128E | 2025-04-02 | 803.2 | llama4 | needs family #1306, then offload: 2 cards plus 21 GB host plus 594 GB NVMe; planner not run until the family exists | no_rope_layers names 0 layers but num_hidden_layers is 48 | #1306 |
-| meta-llama/Llama-4-Scout-17B-16E | 2025-04-02 | 217.3 | llama4 | needs family #1306, then offload: 2 cards plus 21 GB host plus 8 GB NVMe; planner not run until the family exists | no_rope_layers names 0 layers but num_hidden_layers is 48 | #1306 |
+| meta-llama/Llama-4-Maverick-17B-128E | 2025-04-02 | 803.2 | llama4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 594 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path |  |  |
+| meta-llama/Llama-4-Scout-17B-16E | 2025-04-02 | 217.3 | llama4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 8 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path |  |  |
 | meta-llama/Llama-4-Scout-17B-16E-Instruct | 2025-04-02 | 217.3 | llama4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 8 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path |  |  |
 | meta-llama/Llama-4-Maverick-17B-128E-Instruct | 2025-04-01 | 803.2 | llama4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 594 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path |  |  |
 | meta-llama/Llama-3.3-70B-Instruct | 2024-11-26 | 141.1 | llama | SUPPORTED-WITH-OFFLOAD: 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today |  |  |
@@ -438,7 +438,6 @@ Labs in the order of `labs.toml`, then by how many of that lab's own models a ga
 | Thinking Machines | model_type inkling_mm_model | 4 | thinkingmachines/Inkling, thinkingmachines/Inkling-NVFP4, thinkingmachines/Inkling-Small, thinkingmachines/Inkling-Small-NVFP4 | #1210 |
 | Thinking Machines | model_type inkling2 | 2 | thinkingmachines/Inkling-2-Small, thinkingmachines/Inkling-2-Small-MXFP8 | #1305 |
 | Thinking Machines | model_type inkling2_loop | 2 | thinkingmachines/Inkling-2-Mini, thinkingmachines/TML-d24-varloop-research | #1210 |
-| Meta | no_rope_layers names 0 layers but num_hidden_layers is 48 | 2 | meta-llama/Llama-4-Maverick-17B-128E, meta-llama/Llama-4-Scout-17B-16E | #1306 |
 | NVIDIA | model_type nemotron_h_omni | 5 | nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4, nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB, nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-BF16 and 1 more | #1307 |
 | NVIDIA | quantisation declared only in hf_quant_config.json | 5 | nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4, nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-NVFP4 and 1 more | #1206 |
 | NVIDIA | model_type nemotron_labs_diffusion | 4 | nvidia/Nemotron-Labs-Diffusion-14B, nvidia/Nemotron-Labs-Diffusion-14B-Base, nvidia/Nemotron-Labs-Diffusion-3B, nvidia/Nemotron-Labs-Diffusion-8B | #1308 |
@@ -487,6 +486,7 @@ Rows over one card whose bf16 weights the quantise at load path can shrink: the 
 | nvidia/Llama-3.1-Nemotron-70B-Instruct-HF | 141.1 | SUPPORTED-WITH-OFFLOAD | nvfp4 | 47.6 | LOADS | 1 | 0 | 0 |
 | nvidia/Llama-3.1-Nemotron-70B-Instruct-HF | 141.1 | SUPPORTED-WITH-OFFLOAD | fp8 | 76.1 | LOADS | 1 | 0 | 0 |
 | meta-llama/Llama-4-Scout-17B-16E-Instruct | 217.3 | SUPPORTED-WITH-OFFLOAD | nvfp4 | 76.9 | LOADS | 1 | 0 | 0 |
+| meta-llama/Llama-4-Scout-17B-16E | 217.3 | SUPPORTED-WITH-OFFLOAD | nvfp4 | 76.9 | LOADS | 1 | 0 | 0 |
 | moonshotai/Kimi-K3 | 1560.9 | DOES-NOT-FIT | nvfp4 | 476.6 | SUPPORTED-WITH-OFFLOAD | 2 | 21 | 268 |
 | moonshotai/Kimi-Linear-48B-A3B-Instruct | 98.2 | SUPPORTED-WITH-OFFLOAD | nvfp4 | 36.9 | LOADS | 1 | 0 | 0 |
 | ornith-ai/Ornith-1.5-122B | 250.2 | SUPPORTED-WITH-OFFLOAD | nvfp4 | 87.5 | LOADS | 1 | 0 | 0 |
@@ -539,10 +539,10 @@ Selection: every model of the labs in labs.toml released since 2026-02-24 or sti
 |---|---|---|
 | LOADS | 83 | 228 |
 | LOADS-TEXT-ONLY | 6 | 18 |
-| SUPPORTED-WITH-OFFLOAD | 20 | 48 |
+| SUPPORTED-WITH-OFFLOAD | 20 | 50 |
 | DOES-NOT-FIT | 7 | 12 |
-| UNKNOWN-QUANT | 10 | 247 |
-| REFUSED | 140 | 482 |
+| UNKNOWN-QUANT | 10 | 249 |
+| REFUSED | 140 | 478 |
 | UNCHECKED | 13 | 36 |
 | total | 279 | 1071 |
 
@@ -627,8 +627,8 @@ Gaps over the threshold with no issue yet: nvfp4_g16 needs hidden to be a multip
 | 71 | quant format | quantisation {"quant_algo":"FP8"} is not supported | 0.07 M | 1 | nvidia/Qwen3.5-397B-A17B-NVFP4-V2 |  |
 | 72 | new family spec | model_type inkling2 | 0.07 M | 4 | thinkingmachines/Inkling-2-Small, btbtyler09/Inkling-2-Small-NVFP4, thinkingmachines/Inkling-2-Small-MXFP8, local-inference-lab/Inkling-2-Small-NVFP4-CSF | #1305 |
 | 73 | new family spec | model_type hy_v4 | 0.06 M | 5 | AngelSlim/Hy4-GGUF, tencent/Hy4-preview, Oxmiq/Hy4-preview-NVFP4-W4A16, 6block/Hy4-preview-GGUF and 1 more | #1292 |
-| 74 | quant format | gptq 8bit weights | 0.05 M | 6 | Qwen/Qwen3-0.6B-GPTQ-Int8, Qwen/Qwen3-1.7B-GPTQ-Int8, JunHowie/Qwen3-4B-Instruct-2507-GPTQ-Int8, QuantTrio/Qwen3-Coder-30B-A3B-Instruct-GPTQ-Int8 and 2 more |  |
-| 75 | quant format | mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are) | 0.05 M | 4 | InternScience/Sage-A1.5-FP8, debackerl/KAT-Coder-V2.5-Dev-FP8, RedHatAI/Qwen3-Coder-Next-FP8-dynamic, lflare/Ornith-1.0-35B-FP8 | #1207 |
+| 74 | quant format | mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are) | 0.05 M | 6 | InternScience/Sage-A1.5-FP8, debackerl/KAT-Coder-V2.5-Dev-FP8, RedHatAI/Qwen3-Coder-Next-FP8-dynamic, RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8 and 2 more | #1207 |
+| 75 | quant format | gptq 8bit weights | 0.05 M | 6 | Qwen/Qwen3-0.6B-GPTQ-Int8, Qwen/Qwen3-1.7B-GPTQ-Int8, JunHowie/Qwen3-4B-Instruct-2507-GPTQ-Int8, QuantTrio/Qwen3-Coder-30B-A3B-Instruct-GPTQ-Int8 and 2 more |  |
 | 76 | new family spec | model_type mistral_large4 | 0.05 M | 2 | mistralai/Mistral-Large-4-1T-A52B, unsloth/Mistral-Large-4-1T-A52B-GGUF | #1304 |
 | 77 | new family spec | GGUF architecture inkling | 0.05 M | 2 | unsloth/inkling-GGUF, unsloth/Inkling-Small-GGUF |  |
 | 78 | new family spec | GGUF architecture mistral4 | 0.03 M | 2 | GZGavinZhao/Leanstral-1.5-119B-A6B-GGUF, unsloth/Mistral-Small-4-119B-2603-GGUF |  |
@@ -649,55 +649,53 @@ Gaps over the threshold with no issue yet: nvfp4_g16 needs hidden to be a multip
 | 93 | new family spec | GGUF architecture hunyuan-dense | 0.01 M | 1 | bartowski/tencent_Hunyuan-7B-Instruct-GGUF |  |
 | 94 | new family spec | GGUF architecture phi2 | 0.01 M | 1 | ggml-org/moondream2-20250414-GGUF |  |
 | 95 | quant format | compressed-tensors mxfp4-pack-quantized w4f-group, mxfp4-pack-quantized w8f-block a8 weights | 0.01 M | 1 | tcclaviger/Qwen3.8-Flash-Next-MXFP4-FP8-GPTQ |  |
-| 96 | attention, block or MoE variant | no_rope_layers names 0 layers but num_hidden_layers is 48 | 0.01 M | 3 | meta-llama/Llama-4-Maverick-17B-128E, RedHatAI/Llama-4-Scout-17B-16E-Instruct-FP8-dynamic, meta-llama/Llama-4-Scout-17B-16E | #1306 |
-| 97 | new family spec | model_type qwen_drive | 0.01 M | 1 | Qwen/Qwen-Drive-1.0-4B | #1301 |
-| 98 | new family spec | model_type hunyuan_v1_dense | 0.01 M | 4 | tencent/Hunyuan-7B-Instruct, tencent/Hunyuan-7B-Instruct-FP8, tencent/Hunyuan-7B-Instruct-AWQ-Int4, tencent/Hunyuan-7B-Instruct-GPTQ-Int4 | #1293 |
-| 99 | new family spec | GGUF architecture beam_vq | 0.01 M | 1 | Baekpica/Beam-1.0-501B-A23B-VQ-GGUF |  |
-| 100 | new family spec | model_type ernie5_5_moe | 0.01 M | 2 | baidu/ERNIE-5.5-Flash-Preview-BF16, baidu/ERNIE-5.5-Flash-Base |  |
-| 101 | new family spec | model_type aion_instruct | 0.00 M | 2 | microsoft/Aion-1.0-Instruct-2.3B, PureTensorAI/Aion-1.0-Instruct-2.3B-NVFP4 |  |
-| 102 | new family spec | model_type hy_v4_vl | 0.00 M | 4 | tencent/Hy4, RedHatAI/Hy4-NVFP4, tencent/Hy4-FP8, tencent/Hy4-base | #1294 |
-| 103 | new family spec | GGUF architecture deci | 0.00 M | 2 | DevQuasar-13/nvidia.Llama-3_1-Nemotron-Ultra-253B-v1-GGUF, unsloth/Llama-3_3-Nemotron-Super-49B-v1_5-GGUF |  |
-| 104 | quant format | quark weights | 0.00 M | 3 | amd/gpt-oss-120b-w-mxfp4-a-fp8, amd/gpt-oss-20b-MoE-Quant-W-MXFP4-A-FP8-KV-FP8, amd/GLM-5-NVFP4 |  |
-| 105 | quant format | quantisation {"quant_algo":"FP8_PB_WO"} is not supported | 0.00 M | 1 | nvidia/Kimi-K3-NVFP4 |  |
-| 106 | new family spec | model_type sarvam_mla | 0.00 M | 4 | sarvamai/sarvam-105b, sarvamai/sarvam-105b-1711, RedHatAI/sarvam-105b-FP8-dynamic, QuantTrio/sarvam-105b-AWQ |  |
-| 107 | new family spec | model_type hunyuan | 0.00 M | 2 | tencent/Hunyuan-A13B-Instruct-GPTQ-Int4, unsloth/Hunyuan-A13B-Instruct-GGUF | #1295 |
-| 108 | new family spec | model_type minimax_m1 | 0.00 M | 1 | MiniMaxAI/MiniMax-M1-80k | #1300 |
-| 109 | new family spec | GGUF architecture aion | 0.00 M | 1 | Xylolabs/Aion-1.0-Instruct-2.3B-GGUF |  |
-| 110 | quant format | quantisation {"quant_algo":"FP8_PER_CHANNEL_PER_TOKEN"} is not supported | 0.00 M | 1 | dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 |  |
-| 111 | new family spec | model_type grug_moe | 0.00 M | 1 | open-athena/Marin-Mochi-535B-A23B |  |
-| 112 | quant format | fp8 e4m3 block None weights | 0.00 M | 2 | EliovpAI/Deepseek-R1-0528-Qwen3-8B-FP8-KV, RedHatAI/Meta-Llama-3-8B-Instruct-FP8-KV |  |
-| 113 | new family spec | model_type nemotron_labs_audex | 0.00 M | 2 | nvidia/Nemotron-Labs-Audex-2B, nvidia/Nemotron-Labs-Audex-30B-A3B | #1313 |
-| 114 | new family spec | model_type aurora2 | 0.00 M | 1 | AuroraAI-Research/Aurora2-400M-A20M |  |
-| 115 | quant format | None weights | 0.00 M | 1 | NVFP4/Qwen3-30B-A3B-Thinking-2507-FP4 |  |
-| 116 | new family spec | model_type bailing_moe_v3_vl | 0.00 M | 2 | inclusionAI/LingSante-3.1-air-VL, inclusionAI/LingSante-3.1-air-VL-MXFP4 | #1316 |
-| 117 | quant format | layer N mixer.experts.N.down_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.00 M | 1 | nvidia/NVIDIA-Nemotron-Labs-3-Competitive-Coding-550B-A55B-NVFP4 | #1321 |
-| 118 | attention, block or MoE variant | config.json has no num_attention_heads | 0.00 M | 1 | gaunernst/gemma-3-4b-it-int4-awq | #1213 |
-| 119 | new family spec | model_type nemotron_labs_diffusion_vlm | 0.00 M | 3 | nvidia/Nemotron-Labs-Diffusion-VLM-8B, yury-kapoyko/nemotron-diff-vlm-8b-fp8, yury-kapoyko/nemotron-diff-vlm-8b-w4a8_awq | #1314 |
-| 120 | quant format | compressed-tensors pack-quantized w8i-group weights | 0.00 M | 2 | cyankiwi/Qwen3-4B-Thinking-2507-AWQ-8bit, axteam/MiniCPM5-2B-AWQ-8bit |  |
-| 121 | new family spec | model_type sing_probe_attn | 0.00 M | 1 | inclusionAI/Ling-3.1-flash-1019-singprobe | #1317 |
-| 122 | quant format | w4afp8 weights | 0.00 M | 2 | PhalaCloud/GLM-5.3-W4AFP8, BitdeerAI/GLM-5.3-W4AFP8-AWQ |  |
-| 123 | new family spec | model_type philolm | 0.00 M | 1 | gustavecortal/PhiloLM |  |
-| 124 | quant format | layer N mlp.experts is in two groups | 0.00 M | 1 | kvallespin/Sage-A1.5-NVFP4 |  |
-| 125 | quant format | compressed-tensors pack-quantized w4i-channel, pack-quantized w4i-group, pack-quantized w8i-group weights | 0.00 M | 2 | nchapman/Ornith-1.5-35B-A3B-W4A16-HGPTQ, nchapman/Ornith-1.5-9B-W4A16-HGPTQ | #1200 |
-| 126 | quant format | compressed-tensors float-quantized w8f-tensor a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 0.00 M | 1 | primitive-ai/Ornith-1.5-35B-A3B-agentic-NVFP4-FP8 |  |
-| 127 | new family spec | model_type nemotron_nas | 0.00 M | 1 | cyankiwi/Llama-3_3-Nemotron-Super-49B-v1_5-AWQ-4bit |  |
-| 128 | attention, block or MoE variant | attention param attn_scale reads config.json key attn_scale, which is missing | 0.00 M | 1 | RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8 |  |
-| 129 | quant format | compressed-tensors pack-quantized w4i-channel a8, pack-quantized w4i-group a8 weights | 0.00 M | 1 | open-inference/Kimi-K3-W4A8-K512-DenseChannel-GPTQ-Cal128-v2 |  |
-| 130 | quant format | dgpp_mixed346 weights | 0.00 M | 1 | HawkBearPig/GLM-5.3-Mixed346-GPTQ-H32-A8-g128 |  |
-| 131 | new family spec | model_type mixtral | 0.00 M | 1 | QuantTrio/MiniMax-M2-AWQ |  |
-| 132 | new family spec | GGUF architecture dream | 0.00 M | 2 | suzukimain/Nemotron-Labs-Diffusion-14B-GGUF, suzukimain/Nemotron-Labs-Diffusion-8B-GGUF |  |
-| 133 | new family spec | GGUF architecture kolibri1 | 0.00 M | 1 | Harsha001/Kolibri-1.1-ROCmFPX |  |
-| 134 | quant format | pretensor_nvfp4_weight_only weights | 0.00 M | 1 | PreDoctor/DeepSeek-R1-0528-Qwen3-8B-NVFP4-W4A16-PreTensor |  |
-| 135 | quant format | torchao weights | 0.00 M | 1 | pytorch/Phi-4-mini-instruct-AWQ-INT4 |  |
-| 136 | quant format | gptq_marlin weights | 0.00 M | 1 | QuantTrio/GLM-4.5-Air-GPTQ-Int4-Int8Mix |  |
-| 137 | quant format | compressed-tensors pack-quantized w4i-group, pack-quantized w8i-group weights | 0.00 M | 1 | bot-lab-21/GLM-5.3-Int4-Int8Mix-Pollard-GPTQ | #1200 |
-| 138 | quant format | FP8 diffusion weights | 0.00 M | 1 | abhishekchohan/flux2-klein-4b-fp8 |  |
-| 139 | attention, block or MoE variant | model_type  is not supported | 0.00 M | 1 | amd/Phi-3-mini-4k-instruct-awq-g128-int4-asym-fp16-onnx-hybrid |  |
-| 140 | new family spec | model_type nemotron_h_audex | 0.00 M | 1 | Lewfkrad/Nemotron-Labs-Audex-30B-A3B-NVFP4 |  |
-| 141 | quant format | shared experts wider than the routed experts are only supported with bf16 weights | 0.00 M | 1 | Beambutbetter/Deepseek-V2-Lite-16B-NVFP4 |  |
-| 142 | new family spec | model_type minimax | 0.00 M | 1 | ModelCloud/MiniMax-M2-GPTQMODEL-W4A16 |  |
-| 143 | quant format | bitsandbytes 4bit weights | 0.00 M | 1 | rautaditya/llama-3.2-1b-4bit-gptq |  |
-| 144 | new family spec | model_type kolibri1_1 | 0.00 M | 1 | Aleph-Alpha/Kolibri-1.1 |  |
+| 96 | new family spec | model_type qwen_drive | 0.01 M | 1 | Qwen/Qwen-Drive-1.0-4B | #1301 |
+| 97 | new family spec | model_type hunyuan_v1_dense | 0.01 M | 4 | tencent/Hunyuan-7B-Instruct, tencent/Hunyuan-7B-Instruct-FP8, tencent/Hunyuan-7B-Instruct-AWQ-Int4, tencent/Hunyuan-7B-Instruct-GPTQ-Int4 | #1293 |
+| 98 | new family spec | GGUF architecture beam_vq | 0.01 M | 1 | Baekpica/Beam-1.0-501B-A23B-VQ-GGUF |  |
+| 99 | new family spec | model_type ernie5_5_moe | 0.01 M | 2 | baidu/ERNIE-5.5-Flash-Preview-BF16, baidu/ERNIE-5.5-Flash-Base |  |
+| 100 | new family spec | model_type aion_instruct | 0.00 M | 2 | microsoft/Aion-1.0-Instruct-2.3B, PureTensorAI/Aion-1.0-Instruct-2.3B-NVFP4 |  |
+| 101 | new family spec | model_type hy_v4_vl | 0.00 M | 4 | tencent/Hy4, RedHatAI/Hy4-NVFP4, tencent/Hy4-FP8, tencent/Hy4-base | #1294 |
+| 102 | new family spec | GGUF architecture deci | 0.00 M | 2 | DevQuasar-13/nvidia.Llama-3_1-Nemotron-Ultra-253B-v1-GGUF, unsloth/Llama-3_3-Nemotron-Super-49B-v1_5-GGUF |  |
+| 103 | quant format | quark weights | 0.00 M | 3 | amd/gpt-oss-120b-w-mxfp4-a-fp8, amd/gpt-oss-20b-MoE-Quant-W-MXFP4-A-FP8-KV-FP8, amd/GLM-5-NVFP4 |  |
+| 104 | quant format | quantisation {"quant_algo":"FP8_PB_WO"} is not supported | 0.00 M | 1 | nvidia/Kimi-K3-NVFP4 |  |
+| 105 | new family spec | model_type sarvam_mla | 0.00 M | 4 | sarvamai/sarvam-105b, sarvamai/sarvam-105b-1711, RedHatAI/sarvam-105b-FP8-dynamic, QuantTrio/sarvam-105b-AWQ |  |
+| 106 | new family spec | model_type hunyuan | 0.00 M | 2 | tencent/Hunyuan-A13B-Instruct-GPTQ-Int4, unsloth/Hunyuan-A13B-Instruct-GGUF | #1295 |
+| 107 | new family spec | model_type minimax_m1 | 0.00 M | 1 | MiniMaxAI/MiniMax-M1-80k | #1300 |
+| 108 | new family spec | GGUF architecture aion | 0.00 M | 1 | Xylolabs/Aion-1.0-Instruct-2.3B-GGUF |  |
+| 109 | quant format | quantisation {"quant_algo":"FP8_PER_CHANNEL_PER_TOKEN"} is not supported | 0.00 M | 1 | dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 |  |
+| 110 | new family spec | model_type grug_moe | 0.00 M | 1 | open-athena/Marin-Mochi-535B-A23B |  |
+| 111 | quant format | fp8 e4m3 block None weights | 0.00 M | 2 | EliovpAI/Deepseek-R1-0528-Qwen3-8B-FP8-KV, RedHatAI/Meta-Llama-3-8B-Instruct-FP8-KV |  |
+| 112 | new family spec | model_type nemotron_labs_audex | 0.00 M | 2 | nvidia/Nemotron-Labs-Audex-2B, nvidia/Nemotron-Labs-Audex-30B-A3B | #1313 |
+| 113 | new family spec | model_type aurora2 | 0.00 M | 1 | AuroraAI-Research/Aurora2-400M-A20M |  |
+| 114 | quant format | None weights | 0.00 M | 1 | NVFP4/Qwen3-30B-A3B-Thinking-2507-FP4 |  |
+| 115 | new family spec | model_type bailing_moe_v3_vl | 0.00 M | 2 | inclusionAI/LingSante-3.1-air-VL, inclusionAI/LingSante-3.1-air-VL-MXFP4 | #1316 |
+| 116 | quant format | layer N mixer.experts.N.down_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.00 M | 1 | nvidia/NVIDIA-Nemotron-Labs-3-Competitive-Coding-550B-A55B-NVFP4 | #1321 |
+| 117 | attention, block or MoE variant | config.json has no num_attention_heads | 0.00 M | 1 | gaunernst/gemma-3-4b-it-int4-awq | #1213 |
+| 118 | new family spec | model_type nemotron_labs_diffusion_vlm | 0.00 M | 3 | nvidia/Nemotron-Labs-Diffusion-VLM-8B, yury-kapoyko/nemotron-diff-vlm-8b-fp8, yury-kapoyko/nemotron-diff-vlm-8b-w4a8_awq | #1314 |
+| 119 | quant format | compressed-tensors pack-quantized w8i-group weights | 0.00 M | 2 | cyankiwi/Qwen3-4B-Thinking-2507-AWQ-8bit, axteam/MiniCPM5-2B-AWQ-8bit |  |
+| 120 | new family spec | model_type sing_probe_attn | 0.00 M | 1 | inclusionAI/Ling-3.1-flash-1019-singprobe | #1317 |
+| 121 | quant format | w4afp8 weights | 0.00 M | 2 | PhalaCloud/GLM-5.3-W4AFP8, BitdeerAI/GLM-5.3-W4AFP8-AWQ |  |
+| 122 | new family spec | model_type philolm | 0.00 M | 1 | gustavecortal/PhiloLM |  |
+| 123 | quant format | layer N mlp.experts is in two groups | 0.00 M | 1 | kvallespin/Sage-A1.5-NVFP4 |  |
+| 124 | quant format | compressed-tensors pack-quantized w4i-channel, pack-quantized w4i-group, pack-quantized w8i-group weights | 0.00 M | 2 | nchapman/Ornith-1.5-35B-A3B-W4A16-HGPTQ, nchapman/Ornith-1.5-9B-W4A16-HGPTQ | #1200 |
+| 125 | quant format | compressed-tensors float-quantized w8f-tensor a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 0.00 M | 1 | primitive-ai/Ornith-1.5-35B-A3B-agentic-NVFP4-FP8 |  |
+| 126 | new family spec | model_type nemotron_nas | 0.00 M | 1 | cyankiwi/Llama-3_3-Nemotron-Super-49B-v1_5-AWQ-4bit |  |
+| 127 | quant format | compressed-tensors pack-quantized w4i-channel a8, pack-quantized w4i-group a8 weights | 0.00 M | 1 | open-inference/Kimi-K3-W4A8-K512-DenseChannel-GPTQ-Cal128-v2 |  |
+| 128 | quant format | dgpp_mixed346 weights | 0.00 M | 1 | HawkBearPig/GLM-5.3-Mixed346-GPTQ-H32-A8-g128 |  |
+| 129 | new family spec | model_type mixtral | 0.00 M | 1 | QuantTrio/MiniMax-M2-AWQ |  |
+| 130 | new family spec | GGUF architecture dream | 0.00 M | 2 | suzukimain/Nemotron-Labs-Diffusion-14B-GGUF, suzukimain/Nemotron-Labs-Diffusion-8B-GGUF |  |
+| 131 | new family spec | GGUF architecture kolibri1 | 0.00 M | 1 | Harsha001/Kolibri-1.1-ROCmFPX |  |
+| 132 | quant format | pretensor_nvfp4_weight_only weights | 0.00 M | 1 | PreDoctor/DeepSeek-R1-0528-Qwen3-8B-NVFP4-W4A16-PreTensor |  |
+| 133 | quant format | torchao weights | 0.00 M | 1 | pytorch/Phi-4-mini-instruct-AWQ-INT4 |  |
+| 134 | quant format | gptq_marlin weights | 0.00 M | 1 | QuantTrio/GLM-4.5-Air-GPTQ-Int4-Int8Mix |  |
+| 135 | quant format | compressed-tensors pack-quantized w4i-group, pack-quantized w8i-group weights | 0.00 M | 1 | bot-lab-21/GLM-5.3-Int4-Int8Mix-Pollard-GPTQ | #1200 |
+| 136 | quant format | FP8 diffusion weights | 0.00 M | 1 | abhishekchohan/flux2-klein-4b-fp8 |  |
+| 137 | attention, block or MoE variant | model_type  is not supported | 0.00 M | 1 | amd/Phi-3-mini-4k-instruct-awq-g128-int4-asym-fp16-onnx-hybrid |  |
+| 138 | new family spec | model_type nemotron_h_audex | 0.00 M | 1 | Lewfkrad/Nemotron-Labs-Audex-30B-A3B-NVFP4 |  |
+| 139 | quant format | shared experts wider than the routed experts are only supported with bf16 weights | 0.00 M | 1 | Beambutbetter/Deepseek-V2-Lite-16B-NVFP4 |  |
+| 140 | new family spec | model_type minimax | 0.00 M | 1 | ModelCloud/MiniMax-M2-GPTQMODEL-W4A16 |  |
+| 141 | quant format | bitsandbytes 4bit weights | 0.00 M | 1 | rautaditya/llama-3.2-1b-4bit-gptq |  |
+| 142 | new family spec | model_type kolibri1_1 | 0.00 M | 1 | Aleph-Alpha/Kolibri-1.1 |  |
 
 ## Quantisation formats in the safetensors indexes
 
@@ -727,7 +725,7 @@ Quantisation configs, from each `config.json` (`quantization_config`, or `hf_qua
 | compressed-tensors ? w8f weights | 1 | 1 |
 | compressed-tensors float-quantized w8f-block a8 weights | 12 | 8 |
 | compressed-tensors float-quantized w8f-block a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 2 | 2 |
-| compressed-tensors float-quantized w8f-channel a8 weights | 55 | 44 |
+| compressed-tensors float-quantized w8f-channel a8 weights | 55 | 42 |
 | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 3 | 1 |
 | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4, pack-quantized w8i-channel weights | 1 | 0 |
 | compressed-tensors float-quantized w8f-tensor a8 weights | 3 | 1 |
@@ -1563,10 +1561,10 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | nvidia/Nemotron-Labs-Diffusion-8B | base | 157136 | 17 | nemotron_labs_diffusion | none | REFUSED |  | model_type nemotron_labs_diffusion is not supported |  |  | ok, tools XmlFunction | #1308 |
 | suzukimain/Nemotron-Labs-Diffusion-8B-GGUF | gguf | 127 | 5.2 | dream | gguf | REFUSED |  | GGUF architecture dream is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF |  |
 | meta-llama/Llama-4-Scout-17B-16E-Instruct (config from unsloth/Llama-4-Scout-17B-16E-Instruct) | base | 112125 | 217.3 | llama4 | none | SUPPORTED-WITH-OFFLOAD | nvfp4 77 GB LOADS | 217.3 GB of weights, 2 cards plus 21 GB host plus 8 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 48 layers (full+sliding), hidden 5120, 16 experts top 1, vision, bf... | `family-llama4.toml` | yes | ok, tools Unparsed |  |
-| RedHatAI/Llama-4-Scout-17B-16E-Instruct-FP8-dynamic | fp8 | 4384 | 114.6 | llama4 | compressed-tensors float-quantized w8f-channel a8 | REFUSED |  | no_rope_layers names 0 layers but num_hidden_layers is 48; 114.6 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists | `family-llama4.toml` |  | ok, tools BareJson | #1306 |
+| RedHatAI/Llama-4-Scout-17B-16E-Instruct-FP8-dynamic | fp8 | 4384 | 114.6 | llama4 | compressed-tensors float-quantized w8f-channel a8 | UNKNOWN-QUANT |  | mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are) (48 layers (full+sliding), hidden 5120, 16 experts top 1, bf16); 114.6 GB of weights, then offload: 2 cards pl... | `family-llama4.toml` |  | ok, tools BareJson | #1207 |
 | RedHatAI/Llama-4-Scout-17B-16E-Instruct-NVFP4 | nvfp4 | 1021 | 69.7 | llama4 | compressed-tensors nvfp4-pack-quantized w4f-tensor_group-g16 a4 | LOADS |  | 48 layers (full+sliding), hidden 5120, 16 experts top 1, vision, nvfp4_g16 | `family-llama4.toml` | yes | ok, tools Unparsed |  |
 | kishizaki-sci/Llama-4-Scout-17B-16E-Instruct-AWQ | awq | 41 | 62.7 | llama4 | awq 4bit g128 | UNKNOWN-QUANT |  | quantization {"bits":4,"group_size":128,"modules_to_not_convert":["self_attn.o_proj","feed_forward.router"],"quant_method":"awq","version":"gemm","zero_point":true} is not supported (fp8 e4m3 with 128x128 blocks and comp... | `family-llama4.toml` |  | ok, tools BareJson | #1200 |
-| meta-llama/Llama-4-Scout-17B-16E (config from unsloth/Llama-4-Scout-17B-16E) | lab | 1535 | 217.3 | llama4 | none | REFUSED |  | no_rope_layers names 0 layers but num_hidden_layers is 48; 217.3 GB of weights, then offload: 2 cards plus 21 GB host plus 8 GB NVMe; planner not run until the family exists | `family-llama4.toml` |  | ok, tools BareJson | #1306 |
+| meta-llama/Llama-4-Scout-17B-16E (config from unsloth/Llama-4-Scout-17B-16E) | lab | 1535 | 217.3 | llama4 | none | SUPPORTED-WITH-OFFLOAD | nvfp4 77 GB LOADS | 217.3 GB of weights, 2 cards plus 21 GB host plus 8 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 48 layers (full+sliding), hidden 5120, 16 experts top 1, vision, bf... | `family-llama4.toml` | yes | ok, tools BareJson |  |
 | unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF | gguf | 34541 | 39.8 | llama4 | gguf | REFUSED |  | GGUF architecture llama4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) | `family-llama4.toml` |  | in the GGUF | #1204 |
 | nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4 | base | 133927 | 352.3 | nemotron_h | modelopt FP8+MIXED_PRECISION+NVFP4 | REFUSED |  | config.json has no num_hidden_layers; 352.3 GB of weights, then offload: 2 cards plus 21 GB host plus 143 GB NVMe; planner not run until the family exists | `family-nemotron_h.toml` |  | ok, tools XmlFunction | #1206 |
 | culturerevolt/gemma-4-12b-heretic-abliterated | base | 1415 | 23.9 | gemma4_unified | gguf | UNCHECKED |  | the hub reports the vision projector's architecture (clip), not the model's | `family-gemma4.toml` |  | in the GGUF |  |
@@ -1681,10 +1679,10 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | unsloth/Mistral-Large-4-1T-A52B-GGUF | gguf | 24609 | 2098.9 | mistral-large4 | gguf | REFUSED |  | GGUF architecture mistral-large4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 2098.9 GB of weights, then offload: 2 cards plus 21 GB host plus 1890 GB NVMe; does not fit t... |  |  | in the GGUF | #1304 |
 | nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4 | base | 46460 | 4.6 | dory | modelopt W4A16_NVFP4 | REFUSED |  | model_type dory is not supported |  |  | ok, tools XmlFunction | #1311 |
 | meta-llama/Llama-4-Maverick-17B-128E-Instruct (config from unsloth/Llama-4-Maverick-17B-128E-Instruct) | base | 16265 | 803.2 | llama4 | none | SUPPORTED-WITH-OFFLOAD | nvfp4 277 GB SUPPORTED-WITH-OFFLOAD | 803.2 GB of weights, 2 cards plus 21 GB host plus 594 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 48 layers (full+sliding), hidden 5120, 128 experts top 1, vision,... | `family-llama4.toml` | yes | ok, tools BareJson |  |
-| RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8 | fp8 | 283 | 416.8 | llama4 | compressed-tensors float-quantized w8f-channel a8 | REFUSED |  | attention param attn_scale reads config.json key attn_scale, which is missing; 416.8 GB of weights, then offload: 2 cards plus 21 GB host plus 208 GB NVMe; planner not run until the family exists | `family-llama4.toml` |  | ok, tools BareJson |  |
+| RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8 | fp8 | 283 | 416.8 | llama4 | compressed-tensors float-quantized w8f-channel a8 | UNKNOWN-QUANT |  | mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are) (48 layers (full+sliding), hidden 5120, 128 experts top 1, bf16); 416.8 GB of weights, then offload: 2 cards p... | `family-llama4.toml` |  | ok, tools BareJson | #1207 |
 | RedHatAI/Llama-4-Maverick-17B-128E-Instruct-NVFP4 | nvfp4 | 616 | 234.5 | llama4 | compressed-tensors nvfp4-pack-quantized w4f-tensor_group-g16 a4 | SUPPORTED-WITH-OFFLOAD |  | 234.5 GB of weights, 2 cards plus 21 GB host plus 26 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 48 layers (full+sliding), hidden 5120, 128 experts top 1, vision, ... | `family-llama4.toml` | yes | ok, tools Unparsed |  |
 | kishizaki-sci/Llama-4-Maverick-17B-128E-Instruct-AWQ | awq | 18 | 215 | llama4 | awq 4bit g128 | UNKNOWN-QUANT |  | quantization {"bits":4,"group_size":128,"modules_to_not_convert":["self_attn.o_proj","feed_forward.router"],"quant_method":"awq","version":"gemm","zero_point":true} is not supported (fp8 e4m3 with 128x128 blocks and comp... | `family-llama4.toml` |  | ok, tools BareJson | #1200 |
-| meta-llama/Llama-4-Maverick-17B-128E (config from unsloth/Llama-4-Maverick-17B-128E) | lab | 189 | 803.2 | llama4 | none | REFUSED |  | no_rope_layers names 0 layers but num_hidden_layers is 48; 803.2 GB of weights, then offload: 2 cards plus 21 GB host plus 594 GB NVMe; planner not run until the family exists | `family-llama4.toml` |  | ok, tools BareJson | #1306 |
+| meta-llama/Llama-4-Maverick-17B-128E (config from unsloth/Llama-4-Maverick-17B-128E) | lab | 189 | 803.2 | llama4 | none | SUPPORTED-WITH-OFFLOAD | nvfp4 277 GB SUPPORTED-WITH-OFFLOAD | 803.2 GB of weights, 2 cards plus 21 GB host plus 594 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 48 layers (full+sliding), hidden 5120, 128 experts top 1, vision,... | `family-llama4.toml` | yes | ok, tools BareJson |  |
 | unsloth/Llama-4-Maverick-17B-128E-Instruct-GGUF | gguf | 28600 | 105.7 | llama4 | gguf | REFUSED |  | GGUF architecture llama4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 105.7 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the f... | `family-llama4.toml` |  | in the GGUF | #1204 |
 | IFM/K2-Horizon-3.7B | base | 12204 | 10.1 | k2_horizon | none | REFUSED |  | model_type k2_horizon is not supported |  |  | ok, tools Unparsed | #1211 |
 | FP8Enjoyer/K2-Horizon-3.7B-MXFP8 | fp8 | 15 | 5.8 | k2_horizon | none | REFUSED |  | model_type k2_horizon is not supported |  |  | ok, tools Unparsed | #1211 |

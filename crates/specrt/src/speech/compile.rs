@@ -1,5 +1,5 @@
 use super::graph::{SpeechOp, SpeechPlan};
-use crate::fusion::{Costs, Fit, Geometry, Part, SectionFusion, Unit, fuse_units, unfused_units};
+use crate::fusion::{Costs, Geometry, Part, SectionFusion, Unit, fuse_units, unfused_units};
 use crate::signature::{Count, Place, speech_signature, validate_speech};
 use anyhow::{Result, bail, ensure};
 use kir::conv::{ConvKernel, ConvShape, Epilogue, Family, Prologue};
@@ -67,16 +67,16 @@ pub fn units(plan: &SpeechPlan, target: &kir::Target) -> Result<Vec<Unit>> {
     Ok(out)
 }
 
-pub fn library(plan: &SpeechPlan, target: &kir::Target, units: &[&Unit]) -> Fit {
+pub fn library(plan: &SpeechPlan, target: &kir::Target, units: &[&Unit]) -> Option<usize> {
     if units.len() == 1 {
-        return Fit::Kernel;
+        return Some(1);
     }
     match units {
         [a, b] if a.part == Part::Main && b.part == Part::Act => match plan.ops[a.op].conv_shape() {
-            Some(shape) if conv_kernel(target, shape, true).is_ok() => Fit::Kernel,
-            _ => Fit::None,
+            Some(shape) if conv_kernel(target, shape, true).is_ok() => Some(1),
+            _ => None,
         },
-        _ => Fit::None,
+        _ => None,
     }
 }
 

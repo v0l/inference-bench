@@ -1,6 +1,6 @@
 # kir IR: one block-level IR down to the mainloop
 
-Plan for #1587 and its slices (#1590 to #1593). Slices 2 (#1590), 3 (#1591) and 4 (#1592) are built: `crates/kir/src/ir/` holds the types of section 2, the CPU interpreter, the GEMV and GEMM lowering rules, the `Recompute` attach of the fuse pass and the `stage`, `pipeline`, `fragment` and `reduce` passes, and `crates/specrt/src/fusion.rs` decides every edge by the footprints of section 3; section 8 says what is built and what each later slice adds. Names in sections 3 to 5 that section 8 does not list as built are planned. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
+Plan for #1587 and its slices (#1590 to #1593, #1615). Slices 2 (#1590), 3 (#1591), 4 (#1592) and 5 (#1593) are built: `crates/kir/src/ir/` holds the types of section 2, the CPU interpreter, the GEMV and GEMM lowering rules, the `Recompute` attach of the fuse pass and the `stage`, `pipeline`, `fragment` and `reduce` passes, and `crates/specrt/src/fusion.rs` decides every edge by the footprints of section 3; section 8 says what is built and what each later slice adds. Names in sections 3 to 5 that section 8 does not list as built are planned. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
 
 The target, in the user's words: a basic config driven kernel shape goes in, and the compiler produces the compiled kernel with all the fusing and optimisation, like C source to ASM. Every fused kernel is the output of passes over one IR. There is no library kernel per fusion and no builder per family.
 
@@ -12,8 +12,8 @@ The target, in the user's words: a basic config driven kernel shape goes in, and
 | `Heavy` (`crates/kir/src/heavy.rs`) | a `Family` enum, a `Problem`, an optional `Tile`, and prologue and epilogue stage lists | the mainloop is opaque: `Heavy::build` calls one builder per family. `Heavy::lower` matches the epilogue against four spelt epilogues (`spelled`) and the prologue against one (`norm_prologue`), and refuses anything else |
 | GEMV (`crates/kir/src/gemv.rs`, `linear_w`, `linear_norm`, `gate_up_act_norm` in `crates/kir/src/cuda/prelude.cu`) | wrappers around three C++ templates, one per fusion | each fusion is a template; the decoder structs (`DecBf16`, `DecQ8`, `DecFp8`, `DecFp4`) carry both the mainloop atom and tiling facts (`WARPS`, `PAIR`, `STRIDE`) |
 | Tile GEMM (`crates/kir/src/cuda/gemm/core.rs`, `gemm_tc`) | text assembled from `prim::` pieces (`cp_async_stage`, `pipeline_prologue`, `mma_tile`), parameters as template arguments | the structure (stages, K loop, epilogue switch on `EPI`) is fixed in the text, so pipelining and TMA (#1162) mean a new builder |
-| Fusion legality (`crates/specrt/src/fusion.rs`) | footprint inclusion per edge over unit index maps and the group's grid binding (section 3) | the maps are per column over a unit signature, not stages of one `kir::ir::Kernel`; the fused groups the dry run finds beyond the library's still run as separate kernels until slice 5 |
-| Named fused ops (`crates/specrt/src/compile.rs`) | `Op::Gemv { norm }`, `Op::AllReduceNorm`, `Op::GemvStore`, picked when the library predicate says `Fit::Kernel` | the runtime runs named ops, not what a pass emitted |
+| Fusion legality (`crates/specrt/src/fusion.rs`) | footprint inclusion per edge over unit index maps and the group's grid binding (section 3) | the maps are per column over a unit signature, not stages of one `kir::ir::Kernel`; the fused groups the dry run finds beyond what the passes emit still run as separate kernels |
+| Fused ops (`crates/specrt/src/compile.rs`, slice 5) | `Op::Fused`: the member ops of a group and the kernel the passes emitted for it, with its parameter list | the emitted kernels still lower through the GEMV and allreduce templates; the IR emits text from slice 6 on |
 
 ## 2. The IR
 
@@ -145,6 +145,20 @@ Ordered. Each pass reads and returns `kir::ir::Kernel`s and follows the pass con
 
 Passes 1 to 5 exist today in some form; 6 to 10 are the new ones. A pass that cannot apply leaves the kernel as it was, so a new target gets a working kernel first and a fast one later.
 
+### `vectorise` today
+
+It runs on `Compose` stage lists in `crates/kir/src/compose.rs` (`Compose::vector`, `vector_pass`), CUDA only. The hand bodies `RmsNorm`, `AddRmsNorm`, `NormAdd`, `GatedActivation`, `Add` and `Pointwise` lower to their compose descriptions first (`kir::desc::lowered`), so they go through it too.
+
+| Rule | What it means |
+|---|---|
+| lane map | every `tile_load` and `tile_store` is f32 and its tile layout maps the column `i` to `a * i + c` with `c < a` (no tile is `a = 1`); stores need `a = 1`; a gather, lookup, scatter or split store leaves the kernel scalar |
+| lanes | `4 / max(a)`, else `2 / max(a)`, and it must divide the width; so a norm row takes 4 lanes (`float4`), the gate and up pair map `(2 i, 2 i + 1)` takes 2 lanes (one `float4` load of two pairs, one `float2` store) |
+| grid rows | a grid kernel is vectorised only when some access has `a > 1`: plain grid elementwise kernels (`residual_add`, `logit_scale`) stay scalar, measured no faster with `float2` or `float4` at the runtime's fixed grid |
+| alignment | one runtime guard per kernel, `aligned`, tests every row pointer the vector loops touch against the vector width; the `else` branch is the scalar loop, so a misaligned row is still correct |
+| order | each lane computes the same expression per element as the scalar loop; a `block_sum` pass sums the lanes of a thread in order, and the unaligned branch sums in that same order, so both branches give the same bits. The order differs from the old one thread per column loop by a few ulp of the sum of squares (`vectorise.rs` measures at most 5 ulp); `load_normed` in the norm GEMV prologue uses the same 4 lane order so the fused norm GEMVs stay bit identical to `rmsnorm` then the GEMV |
+
+Tests: `crates/kir/tests/compose.rs` (the emitted shapes), the goldens `rmsnorm_*.cu` and `swiglu_*.cu`, and `crates/specrt/tests/vectorise.rs` (the reorder in ulp on the CPU; on GPU1 both branches bit identical and within 2e-7 of an f64 reference). The static dump (`kernel_static.rs`) shows `LDG.E.128` and `STG.E.128` in `rmsnorm` and `add_rmsnorm`, `LDG.E.128` and `STG.E.64` in `swiglu`.
+
 ## 5. Builders become lowering rules
 
 A lowering rule maps an op class to IR. It is generic over the axes; the per weight format part is a `Decode` stage and an atom, both from descriptions.
@@ -230,4 +244,5 @@ The gate is `crates/kir/tests/ir_gemm.rs`: each rule at small extents (n 64, k 1
 | 2 | #1590 | `kir::ir` types (axes, buffers, stages, index maps, grid binding), `describe`, the CPU interpreter; the GEMV lowering rule for `Family::Gemv`, `GgmlGemv`, `Fp4Gemv` and `HeadNormFp4`; `norm_prologue` attached by `fuse` as `Recompute`; emission through today's prim templates | every GEMV and fp4 GEMV golden and every fixture module text byte identical; interpreter equal to a CPU reference GEMV |
 | 3 | #1591 | footprints and section 3 decisions in `fusion.rs` replacing `Rows`, `Ownership`, `TwoHeavy`; tile negotiation; the held value as a side output | the dense fixtures keep today's groups; qkv plus rope plus kv write fuse on the prefill plans (#1386); cause A rows of the gap table drop; logits identical |
 | 4 | #1592 | the tile rule for `Family::Tile` (bf16, q8, fp8, ggml, NVFP4 `f4w`), `Fp8Act`, `Fp4Act`, the batch and swap rules; the `stage`, `pipeline`, `fragment` and `reduce` passes, with the TMA copy and the producer warpgroup in `stage` and `pipeline` (#1162); builders read their geometry from the passes; the tile norm prologue as a staged `Recompute` | built: tile GEMM goldens and fixture module texts byte identical; the passes reproduce today's `_f4a_tma` (3 stages, 384 threads), so no new TMA variant enters the measured select |
-| 5 | #1593 | retire `Op::Gemv { norm }`, `Op::AllReduceNorm`, `Op::GemvStore` and `Fit::Kernel`; the runtime launches the kernels the passes emitted; the `vectorise` pass (#1161) | logits identical on the tiny fixtures and the 27B; launch counts not above today's |
+| 5 | #1593 | built: `Op::Gemv { norm }`, `Op::AllReduceNorm`, `Op::GemvStore` and `Fit::Kernel` are gone; the fuse pass emits each group through `prologue_attach`, `epilogue_attach`, `epilogue_fill`, the slot budget or the allreduce norm mode, and the plan carries `Op::Fused` with the member ops and the emitted kernel and parameter list per layer; the runtime launches by that list | module text of every fixture byte identical (`source_dump`), logits bitwise identical on every tiny fixture on GPU1, launch counts per decode step unchanged; the 27B logits in a supervisor window |
+| 6 | #1615 | the `vectorise` pass (#1161) on the norm, add_rmsnorm and elementwise kernels | elementwise logits identical, norm order kept or the ulp change documented; goldens reblessed; `kernel_vs.sh` rows measured |

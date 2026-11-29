@@ -1311,6 +1311,36 @@ pub fn build_builtin(name: &str, t: &Target, shape: &Shape) -> Result<Kernel, St
     Description::builtin(name)?.build(t, shape)
 }
 
+pub fn lowered(k: &Kernel) -> Result<Option<Kernel>, String> {
+    let norm = |w: u32, eps: f32| Shape::new().num("hidden", w as f64).num("norm_eps", eps as f64);
+    let (name, shape, set): (&str, Shape, Option<(&str, f32)>) = match &k.body {
+        crate::Body::RmsNorm { width, eps, offset, .. } => ("rmsnorm", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::AddRmsNorm { width, eps, offset, .. } => ("add_rmsnorm", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::NormAdd { width, eps, offset, .. } => ("norm_add", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::GatedActivation { width, act } => {
+            let word = match act {
+                Activation::Silu => "silu",
+                Activation::GeluTanh => "gelu_tanh",
+            };
+            ("swiglu", Shape::new().num("inter", *width as f64).word("mlp_act", word), None)
+        }
+        crate::Body::Add { width, scale } => ("residual_add", Shape::new().num("hidden", *width as f64).num("residual_scale", *scale as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::Scale(f) } => ("logit_scale", Shape::new().num("vocab", *width as f64).num("logit_scale", *f as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::SoftCap(c) } => ("logit_softcap", Shape::new().num("vocab", *width as f64).num("logit_softcap", *c as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::Fill(f) } => ("clear_branch", Shape::new().num("hidden", *width as f64), Some(("fill", *f))),
+        _ => return Ok(None),
+    };
+    let mut d = Description::composed(name)?;
+    if let Some((c, v)) = set {
+        d.consts.iter_mut().find(|x| x.name == c).ok_or_else(|| format!("{name}: no const {c:?}"))?.value = Value::Float(v as f64);
+    }
+    let mut out = d.build(&k.target, &shape)?;
+    out.name = k.name;
+    out.threads = k.threads;
+    out.smem_bytes = k.smem_bytes;
+    Ok(Some(out))
+}
+
 pub fn build_attention(name: &str, t: &Target, shape: &Shape) -> Result<AttentionKernel, String> {
     Description::attention(name)?.build_attention(t, shape)
 }

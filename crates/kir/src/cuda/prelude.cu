@@ -139,10 +139,14 @@ __device__ __forceinline__ float mapped_act(float x) {
 template <typename D>
 __device__ __forceinline__ void load_normed(const float* x, const float* nw, float* xs) {
     __shared__ float scratch[32];
+    constexpr int LANES = HIDDEN % 4 == 0 ? 4 : HIDDEN % 2 == 0 ? 2 : 1;
     float ss = 0.0f;
-    for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) {
-        float v = x[i];
-        ss += v * v;
+    for (int vj = threadIdx.x; vj < HIDDEN / LANES; vj += blockDim.x) {
+#pragma unroll
+        for (int lane = 0; lane < LANES; lane++) {
+            float v = x[LANES * vj + lane];
+            ss += v * v;
+        }
     }
     float inv = rsqrtf(block_reduce<false>(ss, scratch) / HIDDEN + EPS);
     for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) xs[D::template x_at<HIDDEN>(i)] = nw[i] * (x[i] * inv);

@@ -89,12 +89,74 @@ fn decl(d: Dialect) -> &'static str {
 }
 
 fn name_ok(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit()) && !RESERVED.contains(&n) && n != "width"
+    !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !n.starts_with(|c: char| c.is_ascii_digit())
+        && !RESERVED.contains(&n)
+        && !VECTOR_NAMES.contains(&n)
+        && !VECTOR_PREFIXES.iter().any(|p| n.starts_with(p))
+        && n != "width"
 }
 
 fn sums(stages: &[Stage]) -> usize {
     stages.iter().filter(|s| matches!(s, Stage::BlockSum { .. })).count()
 }
+
+fn lane_map(tile: Option<&Tile>, width: u32) -> Option<(u64, u64)> {
+    let Some(t) = tile else { return Some((1, 0)) };
+    if !t.at.iter().any(|a| a == "i") || t.at.iter().any(|a| a != "i" && a.parse::<u64>().is_err()) {
+        return None;
+    }
+    let at = |i: u64| -> Option<u64> {
+        let coords: Vec<u64> = t.at.iter().map(|a| if a == "i" { i } else { a.parse().unwrap_or(0) }).collect();
+        t.layout.at(&coords).ok()
+    };
+    let c = at(0)?;
+    let a = at(1)?.checked_sub(c)?;
+    (0..width as u64).all(|i| at(i) == Some(a * i + c)).then_some((a, c))
+}
+
+fn names_word(line: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(at, _)| !line[..at].ends_with(ident) && !line[at + name.len()..].starts_with(ident))
+}
+
+fn lane_at(a: u64, c: u64) -> String {
+    match (a, c) {
+        (1, _) => "lane".into(),
+        (a, 0) => format!("{a} * lane"),
+        (a, c) => format!("{a} * lane + {c}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Lanes {
+    name: String,
+    stride: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Vector {
+    lanes: u64,
+    access: Vec<Lanes>,
+}
+
+impl Vector {
+    fn of(&self, name: &str) -> Result<&Lanes, String> {
+        self.access.iter().find(|l| l.name == name).ok_or_else(|| format!("{name:?} has no vector access"))
+    }
+
+    fn floats(&self, l: &Lanes) -> u64 {
+        l.stride * self.lanes
+    }
+
+    fn chunk(&self, l: &Lanes) -> u64 {
+        if self.floats(l).is_multiple_of(4) { 4 } else { 2 }
+    }
+}
+
+const VECTOR_NAMES: [&str; 2] = ["vj", "aligned"];
+const VECTOR_PREFIXES: [&str; 2] = ["vl_", "vs_"];
 
 fn scalar_flags(stages: &[Stage], consts: &[Const]) -> Vec<bool> {
     let mut scalars: Vec<String> = Vec::new();
@@ -199,8 +261,90 @@ impl Compose {
             }
         }
         let d = if t.language == crate::Language::Cuda { Dialect::Cuda } else { Dialect::Wgsl };
-        self.plan(d, params)?;
+        self.plan(d, params, None)?;
         Ok(())
+    }
+
+    fn vector(&self, params: &[Param]) -> Option<Vector> {
+        let mut access: Vec<Lanes> = Vec::new();
+        for st in &self.stages {
+            let (name, tile, store) = match st {
+                Stage::TileLoad { src, tile, .. } => (src, tile, false),
+                Stage::TileStore { dst, tile, .. } => (dst, tile, true),
+                Stage::Epilogue { .. } | Stage::BlockSum { .. } | Stage::Index { .. } => continue,
+                Stage::SplitStore { .. } | Stage::Gather { .. } | Stage::Lookup { .. } | Stage::Scatter { .. } => return None,
+            };
+            let (a, c) = lane_map(tile.as_ref(), self.width)?;
+            if a == 0 || c >= a || (store && a != 1) || params.iter().find(|p| p.name == name)?.ty != crate::Scalar::F32 {
+                return None;
+            }
+            match access.iter().find(|l| l.name == *name) {
+                Some(l) if l.stride != a => return None,
+                Some(_) => {}
+                None => access.push(Lanes { name: name.clone(), stride: a }),
+            }
+        }
+        let widest = access.iter().map(|l| l.stride).max()?;
+        let lanes = [4 / widest, 2 / widest].into_iter().find(|n| *n >= 2 && (self.width as u64).is_multiple_of(*n))?;
+        Some(Vector { lanes, access })
+    }
+
+    fn lane_text(&self, v: &Vector, buf: &str, tile: Option<&Tile>, store: bool) -> Result<String, String> {
+        v.of(buf)?;
+        let (a, c) = lane_map(tile, self.width).ok_or_else(|| format!("{buf:?} has no unit stride lane map"))?;
+        Ok(format!("{}{buf}[{}]", if store { "vs_" } else { "vl_" }, lane_at(a, c)))
+    }
+
+    fn pointer(&self, p: &str) -> String {
+        let row = self.rows.per_row.iter().any(|(n, _)| n == p) && !self.rows.stride.iter().any(|(n, _)| n == p);
+        if self.rows.address == Address::Base && row { format!("({p} + base)") } else { p.to_string() }
+    }
+
+    fn vector_pass(&self, v: &Vector, lines: &[String], head: &str, indent: &str) -> String {
+        let n = v.lanes;
+        let named = |pre: &str| -> Vec<&Lanes> { v.access.iter().filter(|l| lines.iter().any(|x| names_word(x, &format!("{pre}{}", l.name)))).collect() };
+        let (loads, stores) = (named("vl_"), named("vs_"));
+        let ty = |c: u64| if c == 4 { "float4" } else { "float2" };
+        let mut s = format!("{indent}{head} {{\n");
+        let inner = format!("{indent}    ");
+        for l in &loads {
+            let (f, c) = (v.floats(l), v.chunk(l));
+            s.push_str(&format!("{inner}alignas({}) float vl_{}[{f}];\n", c * 4, l.name));
+            for q in 0..f / c {
+                let at = if f / c == 1 { "vj".to_string() } else { format!("{} * vj + {q}", f / c) };
+                s.push_str(&format!("{inner}(({t}*)vl_{n})[{q}] = ((const {t}*){p})[{at}];\n", t = ty(c), n = l.name, p = self.pointer(&l.name)));
+            }
+        }
+        for l in &stores {
+            s.push_str(&format!("{inner}alignas({}) float vs_{}[{}];\n", v.chunk(l) * 4, l.name, v.floats(l)));
+        }
+        s.push_str(&format!("{inner}#pragma unroll\n{inner}for (int lane = 0; lane < {n}; lane++) {{\n"));
+        if lines.iter().any(|x| names_word(x, "i")) {
+            s.push_str(&format!("{inner}    int i = {n} * vj + lane;\n"));
+        }
+        for x in lines {
+            s.push_str(&format!("{inner}    {x}\n"));
+        }
+        s.push_str(&format!("{inner}}}\n"));
+        for l in &stores {
+            let (f, c) = (v.floats(l), v.chunk(l));
+            for q in 0..f / c {
+                let at = if f / c == 1 { "vj".to_string() } else { format!("{} * vj + {q}", f / c) };
+                s.push_str(&format!("{inner}(({t}*){p})[{at}] = (({t}*)vs_{n})[{q}];\n", t = ty(c), n = l.name, p = self.pointer(&l.name)));
+            }
+        }
+        s.push_str(&format!("{indent}}}\n"));
+        s
+    }
+
+    fn aligned(&self, v: &Vector, lines: &[String]) -> String {
+        let mut terms = Vec::new();
+        for l in &v.access {
+            if ["vl_", "vs_"].iter().any(|pre| lines.iter().any(|x| names_word(x, &format!("{pre}{}", l.name)))) {
+                terms.push(format!("((size_t){} & {})", self.pointer(&l.name), v.chunk(l) * 4 - 1));
+            }
+        }
+        format!("({}) == 0", terms.join(" | "))
     }
 
     fn named(&self) -> Vec<String> {
@@ -255,7 +399,7 @@ impl Compose {
         Ok(format!("(size_t){index}[blockIdx.{row}]"))
     }
 
-    fn plan(&self, d: Dialect, params: &[Param]) -> Result<Plan, String> {
+    fn plan(&self, d: Dialect, params: &[Param], lanes: Option<&Vector>) -> Result<Plan, String> {
         let named = self.named();
         let flags = scalar_flags(&self.stages, &self.consts);
         let sum_text = if d == Dialect::Cuda { "kir_block_sum(ss, scratch)" } else { "" };
@@ -284,7 +428,10 @@ impl Compose {
                     if !params.iter().any(|p| p.name == src) {
                         return Err(format!("load from unknown param {src:?}"));
                     }
-                    let text = format!("{src}[{}]", self.index(d, params, src, tile.as_ref())?);
+                    let text = match lanes {
+                        Some(v) => self.lane_text(v, src, tile.as_ref(), false)?,
+                        None => format!("{src}[{}]", self.index(d, params, src, tile.as_ref())?),
+                    };
                     if mat.on(d) {
                         emit!(format!("{} {dst} = {text};", decl(d)));
                         env.push((dst.clone(), Expr::Raw(dst.clone())));
@@ -371,7 +518,11 @@ impl Compose {
                         _ => return Err(format!("store to {dst:?}, which is not a written param")),
                     }
                     let e = env.iter().find(|(k, _)| k == value).map(|(_, x)| x.clone()).ok_or_else(|| format!("store of unknown value {value:?}"))?;
-                    emit!(format!("{dst}[{}] = {};", self.index(d, params, dst, tile.as_ref())?, e.lower(d, &named)?));
+                    let at = match lanes {
+                        Some(v) => self.lane_text(v, dst, tile.as_ref(), true)?,
+                        None => format!("{dst}[{}]", self.index(d, params, dst, tile.as_ref())?),
+                    };
+                    emit!(format!("{at} = {};", e.lower(d, &named)?));
                 }
                 Stage::SplitStore { hi, lo, value, tile } => {
                     if d != Dialect::Cuda {
@@ -401,7 +552,12 @@ impl Compose {
     }
 
     pub fn emit_cuda(&self, k: &Kernel) -> Result<String, String> {
-        let plan = self.plan(Dialect::Cuda, &k.params)?;
+        let plan = self.plan(Dialect::Cuda, &k.params, None)?;
+        let vector = self.vector(&k.params).filter(|v| self.rows.iter == Iter::Block || v.access.iter().any(|l| l.stride > 1));
+        let lanes = match &vector {
+            Some(v) => Some((v, self.plan(Dialect::Cuda, &k.params, Some(v))?)),
+            None => None,
+        };
         let sig: Vec<String> = k
             .params
             .iter()
@@ -414,10 +570,12 @@ impl Compose {
                 format!("{}{ty}* {}", if p.access == Access::Write { "" } else { "const " }, p.name)
             })
             .collect();
-        let (row, loop_head) = match self.rows.iter {
-            Iter::Block => ("x", "for (int i = threadIdx.x; i < WIDTH; i += blockDim.x)"),
-            Iter::Grid => ("y", "for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < WIDTH; i += gridDim.x * blockDim.x)"),
-        };
+        let grid = self.rows.iter == Iter::Grid;
+        let row = if grid { "y" } else { "x" };
+        let (start, step) = if grid { ("blockIdx.x * blockDim.x + threadIdx.x", "gridDim.x * blockDim.x") } else { ("threadIdx.x", "blockDim.x") };
+        let loop_head = format!("for (int i = {start}; i < WIDTH; i += {step})");
+        let vector_head = |n: u64| format!("for (int vj = {start}; vj < WIDTH / {n}; vj += {step})");
+        let loop_head = loop_head.as_str();
         let mut s = format!("extern \"C\" __global__ void __launch_bounds__({}) {}({}) {{\n    constexpr int WIDTH = {};\n", k.threads, k.name, sig.join(", "), self.width);
         if self.has_sum() {
             s.push_str("    __shared__ float scratch[32];\n");
@@ -437,29 +595,52 @@ impl Compose {
         for (n, off) in self.rows.offset.iter().filter(|(_, o)| *o > 0) {
             s.push_str(&format!("    {n} += {off};\n"));
         }
-        let looped = |lines: &[String]| -> String {
+        let scalar_loop = |lines: &[String], indent: &str, head: &str| -> String {
             match lines {
-                [one] => format!("    {loop_head} {one}\n"),
-                many => format!("    {loop_head} {{\n{}    }}\n", many.iter().map(|l| format!("        {l}\n")).collect::<String>()),
+                [one] => format!("{indent}{head} {one}\n"),
+                many => format!("{indent}{head} {{\n{}{indent}}}\n", many.iter().map(|l| format!("{indent}    {l}\n")).collect::<String>()),
             }
         };
+        let looped = |pass: usize| -> String {
+            let scalar = plan.passes.get(pass).map_or(&[][..], |p| p.as_slice());
+            let Some((v, vp)) = &lanes else { return scalar_loop(scalar, "    ", loop_head) };
+            let mut s = String::from("    if (aligned) {\n");
+            s.push_str(&self.vector_pass(v, &vp.passes[pass], &vector_head(v.lanes), "        "));
+            s.push_str("    } else {\n");
+            if scalar.iter().any(|l| l.starts_with("ss += ")) {
+                let n = v.lanes;
+                s.push_str(&format!("        {} {{\n            #pragma unroll\n            for (int lane = 0; lane < {n}; lane++) {{\n                int i = {n} * vj + lane;\n", vector_head(n)));
+                for l in scalar {
+                    s.push_str(&format!("                {l}\n"));
+                }
+                s.push_str("            }\n        }\n");
+            } else {
+                s.push_str(&scalar_loop(scalar, "        ", loop_head));
+            }
+            s.push_str("    }\n");
+            s
+        };
+        if let Some((v, vp)) = &lanes {
+            let all: Vec<String> = vp.passes.iter().flatten().cloned().collect();
+            s.push_str(&format!("    const bool aligned = {};\n", self.aligned(v, &all)));
+        }
         if self.has_sum() {
             let sums = plan.passes.len() - 1;
-            for (n, pass) in plan.passes[..sums].iter().enumerate() {
+            for n in 0..sums {
                 s.push_str(if n == 0 { "    float ss = 0.0f;\n" } else { "    ss = 0.0f;\n" });
-                s.push_str(&looped(pass));
+                s.push_str(&looped(n));
                 for l in &plan.between[n] {
                     s.push_str(&format!("    {l}\n"));
                 }
             }
         }
-        s.push_str(&looped(plan.final_pass()));
+        s.push_str(&looped(plan.passes.len() - 1));
         s.push_str("}\n\n");
         Ok(s)
     }
 
     pub fn emit_wgsl(&self, k: &Kernel, header: &str) -> Result<String, String> {
-        let plan = self.plan(Dialect::Wgsl, &k.params)?;
+        let plan = self.plan(Dialect::Wgsl, &k.params, None)?;
         let t = k.threads;
         let mut s = String::from(header);
         s.push_str(&format!("const WIDTH: u32 = {}u;\n", self.width));

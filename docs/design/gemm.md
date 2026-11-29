@@ -77,9 +77,15 @@ The TMA kernels match `_f4a_big` bit for bit (`crates/specrt/tests/fp4_tma.rs`).
 
 The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices (248,320 x 5,120 on the 27B) and run on the same families as the layers. Above 16 rows the bf16 head takes `_narrow`. When n is at least `NARROW_WIDE_MIN_N` (65,536), the bf16 `_narrow` tile is `Tile::NARROW_WIDE` (64 x 128, 8 warps). `MmaShape::new` gives a tile that is wider than it is tall a 64 column k step and as many stages as fit (3 in 99 KB), so each block has 48 KB of weights in flight instead of 8 KB. The hi and lo partial sums still fold into the accumulator every 32 columns (`gemm_tc`'s `GK`, `MmaShape::fold_k`), so the output is bit identical to the 64 x 32 tile. A 64 x 32 tile at bk 32 keeps only 32 KB of loads in flight per SM, which is why it ran at 0.9 TB/s at any row count. The wide tile covers 64 rows, so the head takes it up to 128 rows.
 
-The draft head keeps the `f4b` shapes of the layers. A deeper row block for it (8 warps of 4 row tiles, one block per SM, `.L2::128B` loads) ran 0.47 against 0.68 ms in isolation, but in a batch 1 round it made the layer kernels that follow it slower (`gate_up_f4b8` and `down_f4b8` 0.35 ms each per 64 rounds), so `bench --ab` read 0.976 at batch 1 in both arm orders. It was dropped. Above 8 tokens `gemv_f4b` is issue bound, with two bf16 mma per weight fragment per 8 tokens (#1585).
+The draft head keeps the `f4b` row shapes of the layers. A deeper row block for it (8 warps of 4 row tiles, one block per SM, `.L2::128B` loads) ran 0.47 against 0.68 ms in isolation, but in a batch 1 round it made the layer kernels that follow it slower (`gate_up_f4b8` and `down_f4b8` 0.35 ms each per 64 rounds), so `bench --ab` read 0.976 at batch 1 in both arm orders. It was dropped. Instead (#1585):
 
-`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms for bf16 at 1,792 GB/s:
+- `gemv_f4b` and `gemv_f8b` take the activation planes as a template flag (`Kind::Batch { split }`, from `split_activations` and `[runtime] unsplit` like the tile GEMMs). With one plane they stage only the hi plane and issue one bf16 mma per weight fragment per 8 tokens instead of two. Single plane output equals the two plane kernel fed a zero lo plane bit for bit (`single_plane_fp4_batch_rows_skip_the_lo_plane_bit_for_bit`, `single_plane_fp8_batch_rows_skip_the_lo_plane_bit_for_bit`). It cuts `mtp_head_f4b32` in a 20 sequence round from 1.25 to 0.89 ms per call, and the layer `f4b`/`f8b` kernels gain 10 to 35 percent from 16 rows up.
+- A vocabulary wide fp4 head (n at least `NARROW_WIDE_MIN_N`) at up to 16 tokens issues `prefetch.global.L2` for the weight chunk two ahead of the register load (`Tuning::batch_ahead`, `BATCH_HEAD_AHEAD`; off with `wide_heads = false`). `mtp_head_f4b8` goes from 719 us per call in a round to between 590 and 660. At 32 tokens it was 3 percent slower, so it stops at 16. The `.L2::128B` load hint and deeper prefetch (4, 8 chunks) were slower in the round.
+- `gemm_tc` skips the mma of a warp whose rows all lie past the live tokens, so the 64 row wide `lm_head` tile at 24 rows does no work for rows 32 to 63 (1.84 to 1.79 ms in a round, bit identical).
+
+Isolated timings at full clock with a warm L2 do not predict the round: the round runs at 1,700 to 2,000 MHz under the 300 W cap and each head starts with L2 full of dirty lines from the layers. `head_gemm_speed` reproduces both: run it under `crates/specrt/scripts/capped_clock.sh` (`MHZ=1900`), with `SPECRT_HEAD_DIRTY_MB=128` (writes 128 MB before every timed launch and times launches one at a time) and `SPECRT_HEAD_WARM_MS` (default 400, run the kernel that long before timing so the card is at its cap). `SPECRT_HEAD_SPLIT=0` or `1` sets `split_activations`. With all three it gives `lm_head_mma_narrow` 1.84 ms at 24 rows against 1.79 in the round and `mtp_head_f4b8` 0.67 against 0.63, and it ranks the `.L2::128B` hint and the prefetch the way the round does, which the warm probe at full clock did not.
+
+`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits x planes x ahead`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms for bf16 at 1,792 GB/s:
 
 | Rows | `lm_head_mma_narrow` before | after | after, of floor |
 |---|---|---|---|
@@ -97,6 +103,15 @@ In a serving round (`bench --speculative ... 1024 64 <seqs>`, nsys per round cut
 | 20 (60 rows) | 3.98 -> 2.63 ms | `f4b32` 2.63 -> 2.65 ms | 6.61 -> 5.28 ms | 41.42 -> 40.25 ms |
 
 `bench --ab --rounds 6 --a-set runtime.wide_heads=false qwen3.8-27b-nvfp4.toml <batch> 128`: batch 1 112.1 to 112.2 tok/s, batch 8 570.7 to 582.3 (1.020), batch 16 854.7 to 869.2 (1.017). All three verdicts are inside the A/A band. `bench --logits` with the same switch is bit identical over 264 positions.
+
+Three heads per round after #1585, same harness, 29 Nov 2026, commit of the row skip, the 27B NVFP4 spec with `split_activations = false` (how the HF derived serving spec runs), median of four runs (range in brackets) against two runs of the base:
+
+| Sequences | `lm_head_mma_narrow` | draft heads, 2 calls | three heads | round |
+|---|---|---|---|---|
+| 8 (24 rows) | 1.90 -> 1.80 ms | `f4b8` 1.59 -> 1.26 ms | 3.50 -> 3.06 ms (2.94 to 3.15) | 28.9 -> 28.1 ms |
+| 20 (60 rows) | 1.98 -> 1.98 ms | `f4b32` 2.67 -> 1.90 ms | 4.65 -> 3.88 ms (3.80 to 3.93) | 39.0 -> 38.1 ms |
+
+With the fixture as committed (two planes) the 8 sequence heads are 1.97 + 1.50 ms. The draft head at 8 tokens reads 1.1 TB/s at the capped clock with a dirty L2, where the bf16 head tile reaches 1.5 TB/s; every row shape and prefetch depth probed lands within 2 percent of the chosen one.
 
 ## Tests
 

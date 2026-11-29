@@ -98,7 +98,6 @@ reason = "masked diffusion LM: every step re-runs the whole block bidirectionall
 "model_type mistral3 (wraps mistral, which specrt runs)" = 1303
 "model_type mistral_large4" = 1304
 "model_type inkling2" = 1305
-"no_rope_layers names 0 layers but num_hidden_layers is 48" = 1306
 "model_type nemotron_h_omni" = 1307
 "model_type nemotron_labs_diffusion" = 1308
 "model_type NemotronH_Nano_Omni_Reasoning_V3" = 1309

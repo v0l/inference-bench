@@ -122,7 +122,7 @@ fn the_compiler_rediscovers_the_conv_norm_act_fusions_of_the_kl_decoder() {
     for units in want {
         assert!(grouped(units), "no group {units:?}\n{report}");
     }
-    assert_eq!((s.launches_before, s.launches_after), (56, 21), "{report}");
+    assert_eq!((s.launches_before, s.launches_after), (56, 20), "{report}");
     let stats_apart = s.rejected.iter().find(|d| d.producer == ["mid_block.resnets.0.norm1 stats"] && d.consumers.iter().any(|c| c.iter().any(|u| u == "mid_block.resnets.0.norm1 apply")));
     assert!(stats_apart.is_some(), "{report}");
 }
