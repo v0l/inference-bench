@@ -286,7 +286,7 @@ impl RuntimeStage {
         rt.import_hidden_device(rows, landing.ptr())
     }
 
-    fn emit(&self, rt: &Runtime, rows: usize, compute_us: u32) -> Result<Message> {
+    fn emit(&self, rt: &Runtime, rows: usize, started: Instant) -> Result<Message> {
         let bytes = rows * rt.hidden_row_bytes();
         let mut d = self.direct.lock().unwrap();
         let outbox = d.regions.as_ref().map(|r| r.0.clone());
@@ -296,11 +296,14 @@ impl RuntimeStage {
         {
             rt.export_hidden_device(rows, outbox.ptr())?;
             link.push(bytes, DIRECT_TIMEOUT)?;
+            let compute_us = micros(started);
             return Ok(Message::Pushed { rows: rows as u32, compute_us });
         }
         drop(d);
         let h = rt.export_hidden(rows)?;
-        Ok(Message::Output { rows: rows as u32, data: f32_bytes(&h), compute_us })
+        let data = f32_bytes(&h);
+        let compute_us = micros(started);
+        Ok(Message::Output { rows: rows as u32, data, compute_us })
     }
 
     pub fn guard_memory(&self, guard: Option<MemoryGuard>) {
@@ -366,8 +369,7 @@ impl RuntimeStage {
             return Ok(Message::Token { token, compute_us });
         }
         rt.synchronize()?;
-        let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
-        self.emit(rt, rows, compute_us)
+        self.emit(rt, rows, started)
     }
 
     fn decode_batch(&self, slots: Vec<u32>, positions: Vec<u32>, input: Input) -> Result<Message> {
@@ -411,8 +413,7 @@ impl RuntimeStage {
             return Ok(Message::Tokens { tokens: out, compute_us });
         }
         rt.synchronize()?;
-        let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
-        self.emit(rt, rows, compute_us)
+        self.emit(rt, rows, started)
     }
 }
 
@@ -451,7 +452,6 @@ impl StageHandler for RuntimeStage {
     }
 }
 
-#[cfg(feature = "wgpu")]
 fn micros(started: Instant) -> u32 {
     started.elapsed().as_micros().min(u32::MAX as u128) as u32
 }
