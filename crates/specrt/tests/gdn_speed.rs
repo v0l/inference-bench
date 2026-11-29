@@ -160,6 +160,74 @@ fn gdn_state_speed(dtype: specrt::spec::SsmDtype) {
 
 #[test]
 #[ignore = "needs a CUDA GPU with NVRTC"]
+fn gdn_scan_launched_before_a_delayed_prep_waits_and_matches_in_order() {
+    let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    let la = spec.linear_attention.clone().unwrap();
+    let (kh, vh, d) = (la.key_heads, la.value_heads, la.key_head_dim);
+    let ctx = CudaContext::new(0).unwrap();
+    let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-gdn-order-{}", std::process::id()))).unwrap();
+    let stream = ctx.new_stream().unwrap();
+    let (_, top) = cudarc::driver::result::stream::get_priority_range().unwrap();
+    let side = ctx.new_stream_with_priority(top).unwrap();
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let tuning = kir::linear::LinearTuning::for_target(&target);
+    let module = Module::generate_kv(&spec, 4096, 1, &target).unwrap();
+    let loaded = jit.load(&module).unwrap();
+    let prep = loaded.function("gdn_chunk_prep").unwrap();
+    let scan = loaded.function("gdn_chunk_scan").unwrap();
+    let smem = module.smem["gdn_chunk_prep"];
+    specrt::jit::set_smem(&prep, smem).unwrap();
+    let tokens = 1000usize;
+    let chunks = tokens.div_ceil(tuning.chunk);
+    let unit = |v: Vec<f32>| stream.clone_htod(&v).unwrap();
+    let qn = unit(data(tokens * kh * d, 1, 0.2));
+    let kn = unit(data(tokens * kh * d, 2, 0.2));
+    let mix = unit(data(tokens * la.conv_dim(), 3, 1.0));
+    let g = unit(data(tokens * vh, 4, -0.1).iter().map(|v| v - 0.05).collect());
+    let beta = unit(data(tokens * vh, 5, 1.0).iter().map(|v| v + 0.5).collect());
+    let padded = chunks * tuning.chunk;
+    let zeros = |n: usize| stream.alloc_zeros::<f32>(n).unwrap();
+    let (w, u, qe, kt) = (zeros(padded * vh * d), zeros(padded * vh * d), zeros(padded * vh * d), zeros(padded * vh * d));
+    let (aqk, gc) = (zeros(chunks * vh * tuning.chunk * tuning.chunk), zeros(chunks * vh * tuning.chunk));
+    let ready = stream.alloc_zeros::<u32>(chunks * vh).unwrap();
+    let ntok = tokens as i32;
+    let slot = 0i32;
+    let prep_on = |s: &std::sync::Arc<cudarc::driver::CudaStream>, e: u32| {
+        let mut b = s.launch_builder(&prep);
+        b.arg(&qn).arg(&kn).arg(&mix).arg(&g).arg(&beta).arg(&w).arg(&u).arg(&aqk).arg(&gc).arg(&qe).arg(&kt).arg(&ntok).arg(&ready).arg(&e);
+        unsafe { b.launch(LaunchConfig { grid_dim: (vh as u32, chunks as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: smem }) }.unwrap();
+    };
+    let scan_on = |s: &std::sync::Arc<cudarc::driver::CudaStream>, state: &cudarc::driver::CudaSlice<f32>, o: &cudarc::driver::CudaSlice<f32>, e: u32| {
+        let mut b = s.launch_builder(&scan);
+        b.arg(&w).arg(&qe).arg(&kt).arg(&u).arg(&aqk).arg(&gc).arg(state).arg(o).arg(&slot).arg(&ntok).arg(&ready).arg(&e);
+        unsafe { b.launch(LaunchConfig { grid_dim: (vh as u32, (d / tuning.cols) as u32, 1), block_dim: (tuning.chunk_threads(), 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+    };
+    let init = data(vh * d * d, 9, 0.02);
+    let (s_order, o_order) = (unit(init.clone()), zeros(tokens * vh * d));
+    prep_on(&stream, 1);
+    scan_on(&stream, &s_order, &o_order, 1);
+    stream.synchronize().unwrap();
+    let (s_early, o_early) = (unit(init), zeros(tokens * vh * d));
+    stream.synchronize().unwrap();
+    scan_on(&side, &s_early, &o_early, 2);
+    let spinning = side.record_event(None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!spinning.is_complete(), "the scan must still be waiting on epoch 2 before prep runs");
+    prep_on(&stream, 2);
+    let started = std::time::Instant::now();
+    while !spinning.is_complete() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the scan never saw prep's flags");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    stream.synchronize().unwrap();
+    for (name, a, b) in [("o", &o_order, &o_early), ("state", &s_order, &s_early)] {
+        let (a, b) = (stream.clone_dtoh(a).unwrap(), stream.clone_dtoh(b).unwrap());
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{name} differs between in order and scan first");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with NVRTC"]
 fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
     let exact = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
     let mut act = exact.clone();
