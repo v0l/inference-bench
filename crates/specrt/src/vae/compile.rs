@@ -1,5 +1,5 @@
 use super::graph::{Slot, VaeOp, VaePlan};
-use crate::fusion::{Costs, Fit, FusionReport, Geometry, Owner, Part, SectionFusion, Unit, fuse_units, unfused_units};
+use crate::fusion::{Costs, Fit, FusionReport, Geometry, Part, SectionFusion, Unit, fuse_units, unfused_units};
 use crate::plan::Phase;
 use crate::signature::{Class, Count, Form, Place, Rows, Tensor};
 use anyhow::{Result, bail, ensure};
@@ -103,8 +103,8 @@ pub fn conv_shape(op: &VaeOp, upsample: bool) -> Option<ConvShape> {
 fn geometry(t: &kir::Target, shape: ConvShape) -> Option<Geometry> {
     let k = ConvKernel::new(t, shape, ConvPrologue::None, ConvEpilogue { residual: false, stats: None, gelu: false }).ok()?;
     Some(match k.family {
-        ConvFamily::Tile => Geometry { col_blocks: shape.cout.div_ceil(k.tile.bn), rows_block: k.tile.bm, owner: Owner::Tile { cols: k.tile.bn }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk) },
-        ConvFamily::Direct | ConvFamily::Rows => Geometry { col_blocks: shape.cout, rows_block: kir::conv::THREADS as usize, owner: Owner::Tile { cols: 1 }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1) },
+        ConvFamily::Tile => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk), ..Geometry::tiled(k.tile.bn, shape.cout.div_ceil(k.tile.bn), k.tile.bm) },
+        ConvFamily::Direct | ConvFamily::Rows => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1), ..Geometry::tiled(1, shape.cout, kir::conv::THREADS as usize) },
     })
 }
 

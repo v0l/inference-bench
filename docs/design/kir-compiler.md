@@ -28,9 +28,9 @@ inference-bench kernels --spec S --plan [--phase prefill|decode|verify] [--token
 | `Pair` | two anchored groups |
 | `Split` | re-split a group that no longer fits the target (`split_over_budget`, slot fit) |
 
-The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round. A light merge waits (`Outscored`) when a legal prologue of one of its two groups saves more and the merged group could no longer be a prologue (`Engine::defer_blocking_lights`), so a norm beside a light neighbour still lands in the next GEMV. An epilogue whose consumer units are all elementwise may take a value that stays in memory only because it is live after the group (`hyper post 2` joins `down + down residual`); one read outside the merged group still refuses it as `Readers`. When the fixed point holds a group over the shared memory or register budget, slot fit splits it at op boundaries, and the merge rounds run again with the budget (`Engine::budget`) as part of every candidate's legality, so a smaller group that fits (`qkv + rope` after `input norm + qkv + rope` was split) is rebuilt.
+The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round. When the fixed point holds a group over the shared memory or register budget, slot fit splits it at op boundaries, and the merge rounds run again with the budget (`Engine::budget`) as part of every candidate's legality, so a smaller group that fits (`qkv + rope` after `input norm + qkv + rope` was split) is rebuilt.
 
-Cost (`Costs::for_target`): saving is the launch cost plus the intermediate's write and reads; penalties are prologue rereads (`(col_blocks - 1) x row bytes x reread_rate`, less `reread_overlap`) and, for an epilogue on a split mainloop, `(splits + 1) x round_trip_bytes`.
+Cost (`Costs::for_target`): saving is the launch cost plus the intermediate's write and reads; penalties are prologue rereads (`(col_blocks - 1) x row bytes x reread_rate`, less `reread_overlap`), for an epilogue on a split mainloop `(splits + 1) x round_trip_bytes`, and the extra time of a negotiated tiling (below).
 
 | Target | launch | round trip | bandwidth | reread rate | overlap |
 |---|---|---|---|---|---|
@@ -39,9 +39,15 @@ Cost (`Costs::for_target`): saving is the launch cost plus the intermediate's wr
 
 `Costs::with_compute` adds a compute ridge; a compute bound GEMM refuses a norm prologue (`Reason::ComputeBound`) unless `compute_prologue` is set (denoiser plans).
 
-Legality refusals are `Reason` values printed by `--fusion`: `Opaque`, `TwoHeavy`, `Barrier`, `GridBarrier`, `Boundary`, `Rows`, `Schedule`, `Path`, `NotElementwise`, `Ownership` (an epilogue row op needs the block to own the whole row), `Readers` (the intermediate is read outside the group), `Smem`, `Regs`, `Cost`, `Outscored`, `NoKernel` (the library has no kernel for the group), `Layout`, `SlotFit`.
+Legality is footprint inclusion ([kir-ir.md](kir-ir.md) section 3), checked on the merged group, so it does not depend on the order the group was built in. Each unit carries column index maps (`Map`: a column range, the read coords as `kir::ir::Ix` over the column `c`, the span each read covers, the output and its column and row map). `Lower::rope` gives rope the head pair map (`head(c) * hd + (c % hd + rot / 2) % rot` for NeoX, `(2 i, 2 i + 1)` for pairs), qk norm a whole head window, and the kv write the cache map (k and v column ranges to the cache column, rows by page and slot); other units get a map from their read and write widths. The group's first anchored unit binds the grid (`Geometry`: `cols` per block, `serial` split K partials, `flat` for the split reduce; `Geometry::owner` derives `Owner::{Tile, Flat, Split}`). From that binding `Engine::footprints` walks the group in order and computes per value which block writes each column (`F(v, b)`); a reader's map gives what each consumer block reads (`R(v, b)`). Each edge is `Edge::InTile` (the reader's columns fall in one producer block), `Recompute` (a light producer redone per block, the prologue) or `GridBarrier` (the value is a split K partial, read only by its reduce). A failed inclusion is `Reason::Footprint { value, dim, need, owned }`: rows (a consumer reading `context` rows of a `tokens` value), columns (a row norm over a 32 column tile, a second GEMV whose reduction axis is wider than the first's block, a rope partner in another block). A scattered write (the kv cache) has no column footprint, so its readers stay in a later launch. A value with readers outside the group keeps its store as a side output; the saving loses only that store.
 
-On the dense and hybrid fixtures the engine picks exactly the hand fusions the runtime had: norm into the qkv, gate_up, lin_in, lin_ba and head GEMVs; residual and act epilogues on GEMV, tile and split reduce; qk norm, rope and KV write; allreduce plus the next norm. It keeps apart `add_rmsnorm` (the residual already fused into its producer), attention reduce into the split (ticket penalty larger than the launch saving) and the norm fold into a wgpu GEMV (rereads larger than the saving).
+Tile negotiation: when inclusion fails only on block width, `Engine::negotiate` tries the producer tilings `gemm::tilings` lists for the same path (wider GEMV row blocks, the wider tile variants), cheapest first by `kir::gemm::estimate` over the selected one, within the slot budget, and keeps the first that passes. The extra time is a penalty, so a whole row GEMV for a post attention norm is priced out rather than refused. The negotiated tiling is a dry run decision: the compiled plans do not change, because the GEMV library has no rope or row norm epilogue (`Fit::None`).
+
+Legality refusals are `Reason` values printed by `--fusion`: `Opaque`, `Barrier`, `GridBarrier`, `Boundary`, `Footprint`, `Schedule`, `Path`, `NotElementwise`, `Duplicated` (a duplicated prologue with a light reader), `Live` (a duplicated prologue whose output is live after the group), `Smem`, `Regs`, `Cost`, `Outscored`, `NoKernel` (the library has no kernel for the group), `Layout`, `SlotFit`. `TwoHeavy`, `Rows`, `Ownership` and `Readers` stay in the enum and in `describe` but the engine no longer emits them.
+
+One ordering rule stays: an epilogue merge whose consumer is the producer of a legal prologue that saves more waits for the prologue phase, so a norm stays free to be a prologue of the next GEMV.
+
+On the dense and hybrid fixtures the engine picks the hand fusions the runtime had: norm into the qkv, gate_up, lin_in, lin_ba and head GEMVs; residual and act epilogues on GEMV, tile and split reduce; qk norm, rope and KV write; allreduce plus the next norm. On models without a per head qk norm it also builds `[input norm + qkv + rope + kv write]` (decode and prefill), and on prefill plans with a qk norm `[qkv + qk norm + rope + kv write]` where the tile owns a head. It keeps apart `add_rmsnorm` (the residual already fused into its producer), attention reduce into the split (ticket penalty larger than the launch saving), the norm fold into a wgpu GEMV (rereads larger than the saving), and NeoX rope on a tile narrower than the rotary partner (the footprint refuses what the old `Ownership` check let through).
 
 ## Compile passes
 
@@ -88,69 +94,19 @@ Two changes are let through by a pass flag instead of the spec (#1398): `gemv_la
 
 `fusion_exhaustive.rs` walks every grouping reachable by the merges the engine itself offers (same candidates, legality, library and budget; `Cost` refusals stay open), deduplicated, capped at 200,000 states per section, and scores both on the final grouping with `Engine::cost`. It covers every fixture config and spec at decode 1 token and prefill 512 on sm_120 and sm_80, the compiled single step plans and the klein-4b denoiser (436 plans, #1370).
 
-Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0. The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
+Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a new gap is found, add its cause and rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
 
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|
-| A | `[input norm + qkv + rope]` and `[kv write]` | `[input norm + qkv + rope + kv write]` | merge order: `Epilogue qkv -> rope` wins the round by 2 KB, then `Epilogue qkv + rope -> kv write` is refused as `Readers` (the qkv value is held for attention), while the other order, `Light rope -> kv write` first, passes every check. Legality depends on the path | #1386 |
+| A | fixed by #1591 | | legality was a property of the merge path: `Epilogue qkv + rope -> kv write` was refused as `Readers` while the other order passed. Legality is now footprint inclusion over the final group's tiling, and a held value stays a side output store | #1386 |
+| B | fixed by #1387 | | merge order: light merges ran to a fixed point before any prologue (`PHASES`), so a norm joined its light neighbour (`[hyper pre 0 + input norm]`, `[PostAttention norm and add + pre mlp norm]`) and could no longer be a prologue of the next GEMV. A light merge now waits as `Outscored` when a legal prologue of either group saves more and the merged group would be refused as a prologue (`Live`, `Duplicated` or `Path`, `Engine::defer_blocking_lights`) | #1387 |
 
 ## Greedy gap table
 
-Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). The hybrid prefill rows differ between targets only in the denominator: the missed saving is the same 8,497,152 bytes, and sm_120's best is smaller because the budget keeps the input norm out of the qkv tile.
+Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). No plan has a gap.
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
-| glm4.5-air | decode | 24.34 | 24.34 | A |
-| glm4.5-air | prefill | 27.85 | 27.85 | A |
-| gpt-oss-20b | decode | 24.70 | 24.70 | A |
-| gpt-oss-20b | prefill | 25.83 | 25.83 | A |
-| granite-3.3-2b | decode | 9.01 | 9.01 | A |
-| granite-3.3-2b | prefill | 5.75 | 5.75 | A |
-| granite-4.0-h-tiny | decode | 1.94 | 1.94 | A |
-| granite-4.0-h-tiny | prefill | 2.74 | 2.74 | A |
-| llama-3.2-1b | decode | 14.07 | 14.07 | A |
-| llama-3.2-1b | prefill | 7.98 | 7.98 | A |
-| llama4-scout | prefill | 0.00 | 16.68 | A |
-| nemotron-3-nano-30b-a3b | decode | 6.37 | 6.37 | A |
-| nemotron-3-nano-30b-a3b | prefill | 12.16 | 12.16 | A |
-| nemotron-nano-9b-v2 | decode | 2.30 | 2.30 | A |
-| nemotron-nano-9b-v2 | prefill | 2.31 | 2.31 | A |
-| phi3-mini | decode | 13.79 | 13.79 | A |
-| phi3-mini | prefill | 13.38 | 13.38 | A |
-| phi4-mini | decode | 14.14 | 14.14 | A |
-| phi4-mini | prefill | 9.79 | 9.79 | A |
-| qwen2.5-0.5b | decode | 14.15 | 14.15 | A |
-| qwen2.5-0.5b | prefill | 7.90 | 7.90 | A |
-| smollm2-135m | decode | 14.21 | 14.21 | A |
-| smollm2-135m | prefill | 13.15 | 13.15 | A |
-| smollm3-3b | decode | 14.11 | 14.11 | A |
-| smollm3-3b | prefill | 6.69 | 6.69 | A |
-| tiny-bamba | decode | 7.41 | 7.41 | A |
-| tiny-bamba | prefill | 8.62 | 8.48 | A |
-| tiny-chunked | decode | 13.80 | 13.80 | A |
-| tiny-chunked | prefill | 13.19 | 13.19 | A |
-| tiny-gpt-oss | decode | 23.53 | 23.53 | A |
-| tiny-gpt-oss | prefill | 24.06 | 24.06 | A |
-| tiny-granite | decode | 8.70 | 8.70 | A |
-| tiny-granite | prefill | 8.48 | 8.48 | A |
-| tiny-granitehybrid | decode | 8.34 | 8.34 | A |
-| tiny-granitehybrid | prefill | 10.08 | 9.89 | A |
-| tiny-mistral | decode | 13.80 | 13.80 | A |
-| tiny-mistral | prefill | 14.48 | 14.48 | A |
-| tiny-nemotronh | decode | 7.41 | 7.41 | A |
-| tiny-nemotronh | prefill | 9.43 | 9.19 | A |
-| tiny-nemotronh-moe | decode | 11.11 | 11.11 | A |
-| tiny-nemotronh-moe | prefill | 16.33 | 16.32 | A |
-| tiny-nemotronh-moe-mma | decode | 11.11 | 11.11 | A |
-| tiny-nemotronh-moe-mma | prefill | 18.95 | 16.41 | A |
-| tiny-phi3 | decode | 13.43 | 13.43 | A |
-| tiny-phi3 | prefill | 13.85 | 13.85 | A |
-| tiny-phi3-hd96 | decode | 13.43 | 13.43 | A |
-| tiny-phi3-hd96 | prefill | 14.41 | 14.41 | A |
-| tiny-smollm3 | decode | 13.80 | 13.80 | A |
-| tiny-smollm3 | prefill | 13.19 | 13.19 | A |
-| tinymistral-248m | decode | 14.08 | 14.08 | A |
-| tinymistral-248m | prefill | 9.39 | 9.39 | A |
 
 ## Open structural gaps
 

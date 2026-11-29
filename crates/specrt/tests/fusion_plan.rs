@@ -1,4 +1,4 @@
-use specrt::fusion::{Costs, FusionReport, Reason, SectionFusion, fusion_report};
+use specrt::fusion::{Costs, Dim, Edge, FusionReport, Reason, SectionFusion, fusion_report};
 use specrt::plan::{Phase, Plan};
 use specrt::signature::Count;
 use specrt::spec::Spec;
@@ -94,6 +94,70 @@ fn prefill_selects_the_tile_epilogues_and_the_rope_chain() {
 }
 
 #[test]
+fn the_rope_chain_joins_the_qkv_epilogue_in_either_merge_order() {
+    let spec = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
+    for (phase, tokens) in [(Phase::Decode, 1), (Phase::Prefill, 512)] {
+        for target in [sm120(), kir::Target::sm_80()] {
+            let r = report(&spec, phase, tokens, &target);
+            assert_groups(&r, "layer", &[&["input norm", "qkv", "rope", "kv write"]]);
+        }
+    }
+}
+
+#[test]
+fn the_rope_chain_and_kv_write_join_the_qkv_epilogue_where_cause_a_split_them() {
+    let mistral = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
+    for (phase, tokens) in [(Phase::Decode, 1), (Phase::Prefill, 512)] {
+        for t in [sm120(), kir::Target::sm_80()] {
+            let r = report(&mistral, phase, tokens, &t);
+            assert_groups(&r, "layer", &[&["input norm", "qkv", "rope", "kv write"]]);
+            let layer = section(&r, "layer");
+            let fused = layer.fused.iter().find(|d| d.producer == ["qkv"]).unwrap_or_else(|| panic!("{}", r.render()));
+            assert!(fused.edges.contains(&("qkv".into(), "rope".into(), Edge::InTile)), "{:?}", fused.edges);
+            assert!(fused.penalty > 0, "rope needs a block that owns a whole head, a negotiated tiling: {}", fused.describe());
+        }
+    }
+}
+
+#[test]
+fn a_value_read_outside_the_group_stays_a_side_output() {
+    let mistral = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
+    let r = report(&mistral, Phase::Decode, 1, &sm120());
+    let layer = section(&r, "layer");
+    assert!(layer.groups.iter().any(|g| g.units.iter().any(|u| u == "kv write") && !g.units.iter().any(|u| u.starts_with("attention"))), "{}", r.render());
+    assert!(layer.rejected.iter().all(|d| !(d.involves("qkv", "kv write") && d.verdict.is_err())), "{}", r.render());
+}
+
+#[test]
+fn legality_does_not_depend_on_the_merge_order() {
+    use specrt::fusion::{Order, Probe, probed_report};
+    let mistral = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
+    let plan = Plan::build(&mistral, Phase::Decode, true);
+    let worst = probed_report(&mistral, &plan, Count::new(Phase::Decode, 1, 1024), &sm120(), &Costs::for_target(&sm120()), Some(Probe { cap: 10_000, order: Order::Worst })).unwrap();
+    let layer = section(&worst, "layer");
+    assert!(layer.fused.iter().any(|d| d.producer == ["qkv", "rope"] && d.consumers == [["kv write"]]), "the order that held qkv first now passes:\n{}", worst.render());
+    assert!(layer.group_of("kv write").iter().any(|g| ["qkv", "rope"].iter().all(|u| g.units.iter().any(|x| x == u))), "{}", worst.render());
+}
+
+#[test]
+fn neox_rope_on_a_tile_narrower_than_its_partner_is_refused_by_the_column_footprint() {
+    let spec = Spec::load(&root().join("specs/llama-3.2-1b.toml")).unwrap();
+    let r = report(&spec, Phase::Prefill, 1, &sm120());
+    let layer = section(&r, "layer");
+    assert!(layer.group_of("rope").iter().all(|g| !g.units.iter().any(|u| u == "qkv")), "{}", r.render());
+    let d = layer.rejected_between("qkv", "rope").unwrap_or_else(|| panic!("{}", r.render()));
+    assert!(matches!(d.verdict, Err(Reason::Cost)), "only a tiling that owns a whole head fuses rope, priced against the saving: {}", d.describe());
+}
+
+#[test]
+fn two_gemvs_are_kept_apart_by_the_reduction_axis_footprint() {
+    let r = report(&dense(), Phase::Decode, 1, &sm120());
+    let layer = section(&r, "layer");
+    let d = layer.rejected.iter().find(|d| d.rule == specrt::fusion::Rule::Pair && d.producer.iter().any(|u| u == "gate_up") && d.consumers.iter().flatten().any(|u| u == "down")).unwrap_or_else(|| panic!("{}", r.render()));
+    assert!(matches!(&d.verdict, Err(Reason::Footprint { dim: Dim::Cols, need, owned, .. }) if *need == dense().dims.intermediate && *owned < *need), "{}", d.describe());
+}
+
+#[test]
 fn tensor_parallel_decode_finds_the_allreduce_norm() {
     let spec = dense();
     let shards = specrt::graph::Graph::decoder().shards().unwrap();
@@ -117,7 +181,9 @@ fn add_rmsnorm_is_rejected() {
     let r = report(&dense(), Phase::Decode, 1, &sm120());
     let layer = section(&r, "layer");
     assert!(matches!(kept_apart(layer, "o residual", "post attention norm"), Reason::Outscored { .. }), "{}", r.render());
-    assert!(matches!(kept_apart(layer, "o", "post attention norm"), Reason::Ownership { owned: 8, row: 1024 }), "{}", r.render());
+    let whole_row = layer.rejected_between("o", "post attention norm").unwrap();
+    assert_eq!(whole_row.verdict, Err(Reason::Cost), "{}", r.render());
+    assert!(whole_row.penalty > 100 * whole_row.saving, "a GEMV tiling that owns the whole row is priced, not refused: {}", whole_row.describe());
 }
 
 #[test]
@@ -192,8 +258,11 @@ fn merges_rerun_under_the_budget_after_a_slot_fit_split() {
     let r = report(&spec, Phase::Prefill, 512, &sm120());
     let layer = section(&r, "layer full");
     assert!(r.render().contains("slot fit split"), "{}", r.render());
-    assert!(grouped(layer, &["qkv", "rope"]), "{}", r.render());
+    assert!(layer.rejected.iter().any(|d| d.rule == specrt::fusion::Rule::Prologue && d.involves("input norm", "qkv") && matches!(d.verdict, Err(Reason::Smem { .. }))), "the rerun checks the budget per candidate:\n{}", r.render());
+    assert!(grouped(layer, &["rope", "kv write"]), "{}", r.render());
     assert!(!grouped(layer, &["input norm", "qkv", "rope"]));
+    let d = layer.rejected_between("qkv", "rope").unwrap();
+    assert_eq!(d.verdict, Err(Reason::Cost), "a 32 column qkv tile cannot hold a NeoX head of 64; the 64 column tiling is priced: {}", d.describe());
 }
 
 #[test]
