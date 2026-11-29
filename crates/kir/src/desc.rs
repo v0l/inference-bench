@@ -38,7 +38,7 @@ pub const COMPOSED: [(&str, &str); 8] = [
     ("clear_branch", include_str!("../kernels/compose_clear_branch.toml")),
 ];
 
-pub const ATTENTION: [(&str, &str); 8] = [
+pub const ATTENTION: [(&str, &str); 9] = [
     ("qk_norm_rope", include_str!("../kernels/qk_norm_rope.toml")),
     ("kv_norm_rope", include_str!("../kernels/kv_norm_rope.toml")),
     ("attention_split", include_str!("../kernels/attention_split.toml")),
@@ -47,6 +47,7 @@ pub const ATTENTION: [(&str, &str); 8] = [
     ("flash_mma", include_str!("../kernels/flash_mma.toml")),
     ("batch_decode_attention", include_str!("../kernels/batch_decode_attention.toml")),
     ("batch_decode_combine", include_str!("../kernels/batch_decode_combine.toml")),
+    ("decode_step_combine", include_str!("../kernels/decode_step_combine.toml")),
 ];
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]

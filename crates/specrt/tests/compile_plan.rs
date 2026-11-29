@@ -154,7 +154,7 @@ fn step_kernels(spec: &Spec) -> Vec<Vec<String>> {
             if spec.attention.qk_norm_full {
                 k.extend(["q_norm_rows", "k_norm_rows"]);
             }
-            k.extend(["qk_norm_rope", "attention_split", "attention_reduce"]);
+            k.extend(["qk_norm_rope", "batch_decode_attention", "decode_step_combine"]);
             if spec.uses_branch() {
                 k.extend(store("o_proj_store", "o_proj"));
                 k.push(if spec.norm.sandwich { "norm_add" } else { "residual_add" });

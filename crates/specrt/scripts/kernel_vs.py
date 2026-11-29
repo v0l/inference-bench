@@ -294,22 +294,30 @@ def setup_split_decode(case):
     want = attention_ref(qkv[: k["Q_DIM"]].view(kvh, heads // kvh, hd).double(), gather_kv(kc, table, ctx, page).double(), gather_kv(vc, table, ctx, page).double(), scale).reshape(heads, hd)
     d = {n: t.cuda() for n, t in dict(qkv=qkv, k=kc, v=vc, table=table).items()}
     d["pos"] = torch.tensor([ctx - 1], dtype=torch.int32, device="cuda")
-    d["part"] = torch.zeros(heads * p["splits"] * (hd + 2), device="cuda")
+    d["slots"] = torch.zeros(1, dtype=torch.int32, device="cuda")
+    splits = p["splits"]
+    d["table"] = torch.cat([d["table"], torch.zeros(p["pages"] - pool, dtype=torch.int32, device="cuda")])
+    d["acc"] = torch.zeros(heads * splits * hd, device="cuda")
+    d["ml"] = torch.zeros(heads * splits * 2, device="cuda")
     d["out"] = torch.zeros(k["Q_DIM"], device="cuda")
-    ours = case.ours([d["qkv"], d["k"], d["v"], d["table"], d["pos"], 0, d["part"], 0], [d["part"], d["pos"], d["qkv"], d["out"], 0])
+    ours = case.ours(
+        [d["qkv"], d["k"], d["v"], d["table"], d["pos"], d["slots"], 0, 1, p["pages"], splits, d["acc"], d["ml"], 0],
+        [d["acc"], d["ml"], d["qkv"], d["pos"], splits, d["out"]],
+    )
     ours()
     torch.cuda.synchronize()
     case.errors["ours"] = err(d["out"].view(heads, hd), want)
     fi = flashinfer()
     q = d["qkv"][: k["Q_DIM"]].view(1, heads, hd).half().contiguous()
     indptr = torch.tensor([0, pool], dtype=torch.int32, device="cuda")
+    indices = d["table"][:pool].contiguous()
     last = torch.tensor([page], dtype=torch.int32, device="cuda")
     ws = torch.zeros(128 << 20, dtype=torch.uint8, device="cuda")
     sides = [("ours", ours)]
     for label, tc in (("FlashInfer decode (default plan)", False), ("FlashInfer decode (use_tensor_cores)", True)):
         try:
             w = fi.BatchDecodeWithPagedKVCacheWrapper(ws, "HND", use_tensor_cores=tc)
-            w.plan(indptr, d["table"], last, heads, kvh, hd, page, q_data_type=torch.float16, kv_data_type=torch.float16, sm_scale=scale)
+            w.plan(indptr, indices, last, heads, kvh, hd, page, q_data_type=torch.float16, kv_data_type=torch.float16, sm_scale=scale)
             o = torch.empty_like(q)
             run = (lambda w=w, o=o: w.run(q, (d["k"], d["v"]), out=o))
             run()

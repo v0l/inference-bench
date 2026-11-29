@@ -17,9 +17,9 @@ __device__ __forceinline__ int group_len(const int* pos, int group, int qlen) {
     return len;
 }
 
-__device__ __forceinline__ int decode_chunk(int len, int splits) {
-    int c = DM_CHUNK;
-    while (c * splits < len) c <<= 1;
+__device__ __forceinline__ int decode_chunk(int len, int splits, int groups) {
+    int c = DM_CHUNK_MIN;
+    while (c * splits < len || (c < DM_CHUNK && KV_HEADS * groups * ((len + c - 1) / c) > DM_WAVE)) c <<= 1;
     return c;
 }
 
