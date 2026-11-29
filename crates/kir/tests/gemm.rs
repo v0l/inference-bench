@@ -40,7 +40,7 @@ fn the_mapped_epilogue_stores_one_activation_per_column_into_planes() {
     let t = Target::sm_120();
     let lib = kir::cuda::emit_gemms(&[
         KernelInstance::gemm(&t, "up_map_mma", up_map(), WeightFormat::Bf16, Tuning::default().tile(Variant::Small), true, false).unwrap(),
-        KernelInstance::batch(&t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16).unwrap(),
+        KernelInstance::batch(&t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16, true).unwrap(),
     ])
     .unwrap();
     assert!(lib.contains("constexpr int EPI_MAP = 3;"));
@@ -63,17 +63,18 @@ fn families(t: &Target) -> Vec<KernelInstance> {
         KernelInstance::gemm(t, "qkv_mma_big", qkv(), WeightFormat::Bf16, tuning.tile(Variant::Big), true, false).unwrap(),
         KernelInstance::gemm(t, "gate_up_mma", gate_up(), WeightFormat::Fp8, tuning.tile(Variant::Small), true, false).unwrap(),
         KernelInstance::gemm(t, "up_map_mma", up_map(), WeightFormat::Bf16, tuning.tile(Variant::Small), true, false).unwrap(),
-        KernelInstance::batch(t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16).unwrap(),
+        KernelInstance::batch(t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16, true).unwrap(),
         KernelInstance::gemm(t, "down_mma_tiny", down(), WeightFormat::Q8, tuning.tile(Variant::Tiny), false, false).unwrap(),
         KernelInstance::gemm(t, "qkv_ggb_narrow", qkv(), WeightFormat::Bf16, tuning.tile(Variant::Narrow), true, true).unwrap(),
         KernelInstance::gemm(t, "gate_up_f4w_big", gate_up(), WeightFormat::Fp4, tuning.tile(Variant::Big), true, false).unwrap(),
-        KernelInstance::batch(t, "gate_up_f4b16", gate_up(), WeightFormat::Fp4, 16).unwrap(),
+        KernelInstance::batch(t, "gate_up_f4b16", gate_up(), WeightFormat::Fp4, 16, true).unwrap(),
+        KernelInstance::batch(t, "gate_up_f4b16_plain", gate_up(), WeightFormat::Fp4, 16, false).unwrap(),
         KernelInstance::batch_reduce(t, "gate_up_f4b_reduce", gate_up(), WeightFormat::Fp4).unwrap(),
         KernelInstance::ggml_batch(t, "down_ggr8", down(), 8, false).unwrap(),
         KernelInstance::batch_reduce(t, "down_ggr_reduce", down(), WeightFormat::Ggml).unwrap(),
         KernelInstance::ggml_gemv(t, "down_ggv", GemmShape::new(1024, 3072, Epilogue::Residual, false), false).unwrap(),
         KernelInstance::ggml_gemv(t, "gate_up_ggv", GemmShape::new(6144, 1024, Epilogue::Act, false), true).unwrap(),
-        KernelInstance::batch(t, "qkv_f8b64", qkv(), WeightFormat::Fp8, 64).unwrap(),
+        KernelInstance::batch(t, "qkv_f8b64", qkv(), WeightFormat::Fp8, 64, true).unwrap(),
         KernelInstance::batch_reduce(t, "qkv_f8b_reduce", qkv(), WeightFormat::Fp8).unwrap(),
         KernelInstance::fp4_gemv(t, "gate_up_act_f4", Fp4Gemv::GateUpAct, 34816, 5120).unwrap(),
         KernelInstance::fp4_gemv(t, "down_proj_f4", Fp4Gemv::Down, 5120, 17408).unwrap(),
@@ -387,7 +388,7 @@ fn wgsl_refuses_what_it_cannot_lower_and_names_the_block() {
     assert!(err.to_string().contains("block DequantF16") && err.to_string().contains("ShaderF16"), "{err}");
     let err = KernelInstance::gemm(&wgsl(), "qkv_mma", qkv(), WeightFormat::Q8, Tile::SMALL, true, false).unwrap_err();
     assert!(err.to_string().contains("block DequantF16"), "{err}");
-    let err = KernelInstance::batch(&wgsl(), "qkv_f8b8", qkv(), WeightFormat::Fp8, 8).unwrap_err();
+    let err = KernelInstance::batch(&wgsl(), "qkv_f8b8", qkv(), WeightFormat::Fp8, 8, true).unwrap_err();
     assert!(err.to_string().contains("block BatchRowsMma"), "{err}");
     let err = KernelInstance::fp4_gemv(&wgsl(), "down_proj_f4", Fp4Gemv::Down, 5120, 17408).unwrap_err();
     assert!(err.to_string().contains("block Fp4Gemv"), "{err}");

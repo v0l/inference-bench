@@ -521,7 +521,7 @@ pub enum Kind {
     Tile { shape: GemmShape, wf: WeightFormat, main: Mainloop, token_major: bool },
     Fp8Act { shape: GemmShape, tile: Tile, stages: usize, scale: Fp8Scale },
     Fp4Act { shape: GemmShape, tile: Tile, stages: usize, pipe: Fp4Pipe },
-    Batch { shape: GemmShape, wf: WeightFormat, batch: BatchShape, blocks_per_sm: usize },
+    Batch { shape: GemmShape, wf: WeightFormat, batch: BatchShape, blocks_per_sm: usize, split: bool },
     Swap { shape: GemmShape, wf: WeightFormat, scale: Option<Fp8Scale>, swap: SwapShape },
     GgmlBatch { shape: GemmShape, batch: BatchShape, blocks_per_sm: usize, split: bool },
     GgmlGemv { shape: GemmShape, split: bool },
@@ -624,7 +624,7 @@ pub fn rule_of(t: &Target, name: &str, kind: &Kind) -> Result<crate::ir::gemm::R
         }
         Kind::Fp8Act { shape, tile, scale, .. } => Ok(rule::fp8_act_rule(name, shape.n as u64, shape.k as u64, tile, scale, &bare(shape.n))),
         Kind::Fp4Act { shape, tile, stages, pipe } => Ok(rule::fp4_act_rule(name, shape.n as u64, shape.k as u64, tile, pipe, Some(stages), &bare(shape.n))),
-        Kind::Batch { shape, wf, batch, .. } => Ok(rule::batch_rule(name, shape.n as u64, shape.k as u64, wf, batch, true, &bare(shape.n))),
+        Kind::Batch { shape, wf, batch, split, .. } => Ok(rule::batch_rule(name, shape.n as u64, shape.k as u64, wf, batch, split, &bare(shape.n))),
         Kind::GgmlBatch { shape, batch, split, .. } => Ok(rule::batch_rule(name, shape.n as u64, shape.k as u64, WeightFormat::Ggml, batch, split, &bare(shape.n))),
         Kind::Swap { shape, wf, scale, swap } => Ok(rule::swap_rule(name, shape.n as u64, shape.k as u64, wf, scale, swap, &bare(shape.n))),
         Kind::BatchReduce { shape, wf } => rule::for_family(name, crate::heavy::Family::BatchReduce { wf }, t, shape.n, shape.k.max(BATCH_KC), None, &bare(shape.n)),
@@ -710,12 +710,12 @@ impl KernelInstance {
         }
     }
 
-    pub fn batch(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, tokens: usize) -> Result<KernelInstance, GemmError> {
-        KernelInstance::batch_shaped(t, name, shape, wf, BatchShape::for_tokens(tokens))
+    pub fn batch(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, tokens: usize, split: bool) -> Result<KernelInstance, GemmError> {
+        KernelInstance::batch_shaped(t, name, shape, wf, BatchShape::for_tokens(tokens), split)
     }
 
-    pub fn batch_shaped(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, batch: BatchShape) -> Result<KernelInstance, GemmError> {
-        let kind = Kind::Batch { shape, wf, batch, blocks_per_sm: batch.blocks_per_sm(t) };
+    pub fn batch_shaped(t: &Target, name: &str, shape: GemmShape, wf: WeightFormat, batch: BatchShape, split: bool) -> Result<KernelInstance, GemmError> {
+        let kind = Kind::Batch { shape, wf, batch, blocks_per_sm: batch.blocks_per_sm(t), split };
         let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
         KernelInstance::build(t, name.to_string(), kind, threads, smem)
     }
@@ -1080,7 +1080,7 @@ fn fp4_act_choice(t: &Target, policy: &Policy, r: &Request, variant: Variant) ->
 fn batch_choice(t: &Target, r: &Request, rows: usize, tile: Tile) -> Result<Choice, GemmError> {
     let (stem, path) = if r.weight == WeightFormat::Fp8 { ("f8b", GemmPath::F8b) } else { ("f4b", GemmPath::F4b) };
     let name = format!("{}_{stem}{}", r.linear, batch_suffix(rows));
-    let k = KernelInstance::batch(t, &name, r.shape, r.weight, rows)?;
+    let k = KernelInstance::batch(t, &name, r.shape, r.weight, rows, r.split)?;
     Ok(Choice { reduce: Some(format!("{}_{stem}_reduce", r.linear)), ..plain(r, name, path, tile, Some(k)) })
 }
 
@@ -1246,7 +1246,7 @@ fn picks() -> &'static std::sync::RwLock<std::collections::HashMap<String, Strin
     PICKS.get_or_init(Default::default)
 }
 
-pub const TUNE_KEY_VERSION: &str = "carveout-by-smem";
+pub const TUNE_KEY_VERSION: &str = "batch-planes";
 
 pub fn pick_key(t: &Target, policy: &Policy, r: &Request, bucket: usize, candidates: &[Choice]) -> String {
     let p = policy;
@@ -1372,12 +1372,12 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
         }
         WeightFormat::Fp8 if f8b => {
             let name = format!("{}_f8b{}", r.linear, batch_suffix(r.tokens));
-            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp8, r.tokens)?;
+            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp8, r.tokens, r.split)?;
             Choice { reduce: Some(format!("{}_f8b_reduce", r.linear)), ..plain(name, GemmPath::F8b, tile, Some(k)) }
         }
         WeightFormat::Fp4 if f4b => {
             let name = format!("{}_f4b{}", r.linear, batch_suffix(r.tokens));
-            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp4, r.tokens)?;
+            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp4, r.tokens, r.split)?;
             Choice { reduce: Some(format!("{}_f4b_reduce", r.linear)), ..plain(name, GemmPath::F4b, tile, Some(k)) }
         }
         WeightFormat::Fp4 => {

@@ -14,7 +14,7 @@ __device__ __forceinline__ unsigned f8b_word(const uint4& a, const uint4& b, int
 "##.to_string(),
         prim::batch_store("f8b"),
         r##"
-template <int N, int K, int EPI, bool BIAS, int NT, int WARPS, int STAGES, int MJ>
+template <int N, int K, int EPI, bool BIAS, int NT, int WARPS, int STAGES, int MJ, bool SPLIT>
 __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, const float* bias, const bf16_t* x_hi,
                                          const bf16_t* x_lo, float* out, bf16_t* out_hi, bf16_t* out_lo, float* part,
                                          int tokens, int splits) {
@@ -23,7 +23,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
     constexpr int STAGE = PLANE * 2;
     constexpr int CHUNKS = K / F8B_KC;
     constexpr int PIECES = F8B_KC / 4;
-    constexpr int LOADS = 2 * M * PIECES;
+    constexpr int LOADS = (SPLIT ? 2 : 1) * M * PIECES;
     static_assert(F8B_KC == 128, "four lanes of 32 bytes span one chunk of a row");
     static_assert(F8B_KC == FP8_BLOCK, "one scale per row and chunk");
     static_assert(K % F8B_KC == 0, "K must be a multiple of the chunk");
@@ -72,7 +72,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
 #pragma unroll
             for (int n = 0; n < NT; n++) {
                 bh[n] = *(const uint2*)(xh + ((k * M + n * 8 + g) * 4 + t) * 4);
-                bl[n] = *(const uint2*)(xl + ((k * M + n * 8 + g) * 4 + t) * 4);
+                if (SPLIT) bl[n] = *(const uint2*)(xl + ((k * M + n * 8 + g) * 4 + t) * 4);
             }
 #pragma unroll
             for (int i = 0; i < MJ; i++) {
@@ -84,7 +84,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
                 unsigned a3 = f8b_e4m3x2_bf16(w1 >> 16);
 #pragma unroll
                 for (int n = 0; n < NT; n++) {
-                    mma_bf16(c[i][n], a0, a1, a2, a3, bl[n].x, bl[n].y);
+                    if (SPLIT) mma_bf16(c[i][n], a0, a1, a2, a3, bl[n].x, bl[n].y);
                     mma_bf16(c[i][n], a0, a1, a2, a3, bh[n].x, bh[n].y);
                 }
             }
