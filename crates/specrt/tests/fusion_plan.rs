@@ -253,6 +253,16 @@ fn an_over_budget_group_is_split_in_two_that_each_fit_and_a_fitting_one_is_untou
 }
 
 #[test]
+fn merges_rerun_under_the_budget_after_a_slot_fit_split() {
+    let spec = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-nemotronh-moe-mma/config.json")).unwrap()).unwrap();
+    let r = report(&spec, Phase::Prefill, 512, &sm120());
+    let layer = section(&r, "layer full");
+    assert!(r.render().contains("slot fit split"), "{}", r.render());
+    assert!(grouped(layer, &["qkv", "rope"]), "{}", r.render());
+    assert!(!grouped(layer, &["input norm", "qkv", "rope"]));
+}
+
+#[test]
 fn the_branch_clear_is_filled_into_the_residual_linear() {
     for name in ["tiny-olmo2", "tiny-granite"] {
         let spec = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures").join(name).join("config.json")).unwrap()).unwrap();

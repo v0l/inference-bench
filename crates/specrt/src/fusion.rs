@@ -870,6 +870,7 @@ struct Engine<'a> {
     compute_prologue: bool,
     order: Order,
     split: bool,
+    budgeted: bool,
     tilings: RefCell<HashMap<Vec<usize>, Result<Tiling, Reason>>>,
 }
 
@@ -1280,6 +1281,7 @@ impl Engine<'_> {
                 return Err(Reason::Boundary);
             }
             self.realisable(&merged)?;
+            self.within_budget(&merged)?;
             heavies.push((c, h));
         }
         let produced: Vec<&Value> = self.values.iter().filter(|v| g1.contains(&v.writer) && v.readers.iter().any(|(r, _)| !g1.contains(r))).collect();
@@ -1296,6 +1298,10 @@ impl Engine<'_> {
             self.tiling(&merged)?;
         }
         Ok(())
+    }
+
+    fn within_budget(&self, g: &BTreeSet<usize>) -> Result<(), Reason> {
+        if self.budgeted { self.budget(g) } else { Ok(()) }
     }
 
     fn budget(&self, g: &BTreeSet<usize>) -> Result<(), Reason> {
@@ -1427,7 +1433,8 @@ impl Engine<'_> {
             Rule::Epilogue if g2.iter().any(|&u| !self.units[u].light()) => return Err(Reason::NotElementwise),
             _ => {}
         }
-        self.tiling(merged).map(|_| ())
+        self.tiling(merged)?;
+        self.within_budget(merged)
     }
 
     fn fill(&self, edges: &BTreeSet<(usize, usize)>, a: usize, b: usize) -> Candidate {
@@ -1463,7 +1470,7 @@ impl Engine<'_> {
         if Self::path_between(edges, a, b) {
             return Err(Reason::Path);
         }
-        Ok(())
+        self.within_budget(merged)
     }
 
     fn candidates(&self) -> Vec<Candidate> {
@@ -1539,7 +1546,13 @@ impl Engine<'_> {
             }
             if !changed {
                 let splits = self.split_over_budget();
-                self.split = !splits.is_empty();
+                if !splits.is_empty() && !self.budgeted {
+                    self.split = true;
+                    self.budgeted = true;
+                    seen.extend(splits);
+                    continue;
+                }
+                self.split |= !splits.is_empty();
                 let kept = |d: &Decision| self.groups.iter().any(|g| d.producer.iter().chain(d.consumers.iter().flatten()).all(|u| g.iter().any(|&m| self.units[m].label == *u)));
                 let fused = fused.into_iter().filter(|d| kept(d)).collect();
                 seen.extend(splits);
@@ -1671,7 +1684,7 @@ fn labelled(units: &[Unit], groups: &[BTreeSet<usize>]) -> Vec<Vec<String>> {
 fn fuse_section_with(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, library: Option<Library>, compute_prologue: bool, probe: Option<Probe>) -> SectionFusion {
     let (vals, ins, outs) = values(&units, internal);
     let order = probe.map_or(Order::Best, |p| p.order);
-    let mut engine = Engine { units: &units, values: vals, ins, outs, groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(), costs, count, library, compute_prologue, order, split: false, tilings: RefCell::new(HashMap::new()) };
+    let mut engine = Engine { units: &units, values: vals, ins, outs, groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(), costs, count, library, compute_prologue, order, split: false, budgeted: false, tilings: RefCell::new(HashMap::new()) };
     let launches_before = units.iter().map(|u| u.launches).sum();
     let (fused, seen) = engine.run();
     let search = probe.map(|p| {
