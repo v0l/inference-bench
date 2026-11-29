@@ -94,6 +94,17 @@ fn prefill_selects_the_tile_epilogues_and_the_rope_chain() {
 }
 
 #[test]
+fn the_rope_chain_joins_the_qkv_epilogue_in_either_merge_order() {
+    let spec = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
+    for (phase, tokens) in [(Phase::Decode, 1), (Phase::Prefill, 512)] {
+        for target in [sm120(), kir::Target::sm_80()] {
+            let r = report(&spec, phase, tokens, &target);
+            assert_groups(&r, "layer", &[&["input norm", "qkv", "rope", "kv write"]]);
+        }
+    }
+}
+
+#[test]
 fn the_rope_chain_and_kv_write_join_the_qkv_epilogue_where_cause_a_split_them() {
     let mistral = Spec::from_hf_config_serving(&std::fs::read_to_string(root().join("tests/fixtures/tiny-mistral/config.json")).unwrap()).unwrap();
     for (phase, tokens) in [(Phase::Decode, 1), (Phase::Prefill, 512)] {
