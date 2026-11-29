@@ -40,7 +40,7 @@
   "topk_group": 2,
   "transformers_version": "5.23.0",
   "use_cache": true,
-  "v_head_dim": 64,
+  "v_head_dim": 32,
   "vocab_size": 512,
   "architectures": [
     "DeepseekV3ForCausalLM"

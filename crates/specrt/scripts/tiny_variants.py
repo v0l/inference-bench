@@ -315,7 +315,7 @@ def build_lite_config():
 def build_v3_config():
     from transformers import DeepseekV3Config
 
-    return DeepseekV3Config(**lora_mla_common(), num_hidden_layers=4, n_group=4, topk_group=2, routed_scaling_factor=2.5, rms_norm_eps=1e-6, num_nextn_predict_layers=1)
+    return DeepseekV3Config(**{**lora_mla_common(), "v_head_dim": 32}, num_hidden_layers=4, n_group=4, topk_group=2, routed_scaling_factor=2.5, rms_norm_eps=1e-6, num_nextn_predict_layers=1)
 
 
 def build_v32_config():
