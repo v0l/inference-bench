@@ -946,7 +946,7 @@ impl Engine<'_> {
     }
 
     fn anchor(&self, g: &BTreeSet<usize>) -> Option<usize> {
-        g.iter().copied().filter(|&u| self.units[u].anchored()).last()
+        g.iter().copied().rfind(|&u| self.units[u].anchored())
     }
 
     fn root(&self, g: &BTreeSet<usize>) -> Option<usize> {
@@ -1249,7 +1249,7 @@ impl Engine<'_> {
                 through.extend(self.edge_kinds(&merged));
             }
         }
-        let verdict = verdict.and_then(|()| if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
+        let verdict = verdict.and(if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
         let decision = Decision { edges: through, ..self.decision(Rule::Prologue, g1, &cs, saving, penalty, verdict) };
         Some(Candidate { decision, apply: Apply::Prologue { producer: a, consumers } })
     }
@@ -1389,7 +1389,7 @@ impl Engine<'_> {
         };
         penalty += self.extra(&merged).saturating_sub(self.extra(g1) + self.extra(g2));
         let edges = if verdict.is_ok() { self.edge_kinds(&merged) } else { Vec::new() };
-        let verdict = verdict.and_then(|()| if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
+        let verdict = verdict.and(if saving > penalty { Ok(()) } else { Err(Reason::Cost) });
         Candidate { decision: Decision { edges, ..self.decision(rule, g1, &[g2], saving, penalty, verdict) }, apply: Apply::Pair { producer: a, consumer: b } }
     }
 
