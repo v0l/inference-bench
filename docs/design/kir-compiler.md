@@ -176,8 +176,8 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 
 | Kernel | Ours over best competitor | Issue |
 |---|---|---|
-| 27B batch decode attention, 8 seqs, 1k / 32k | 0.46 / 0.91 | |
-| 122B `attention_split` (hd256, group 16), 1k / 32k | 0.38 / 0.15 | #1421 |
+| 27B batch decode attention, 8 seqs, 1k / 32k | 0.95 / 0.96 (29 Nov 2026, commit 910f1edb) | |
+| 122B single seq decode (`batch_decode_attention` with `decode_step_combine`, hd256, group 16), 1k / 8k / 32k | 1.13 / 1.00 / 1.10 (29 Nov 2026, commit 910f1edb) | #1421 |
 | NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.69 to 0.77 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 29 Nov 2026) | #1162 |
 | `flash_mma` prefill, 27B, 1k / 16k | 0.54 / 0.92 | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
