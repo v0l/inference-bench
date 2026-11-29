@@ -1071,12 +1071,14 @@ impl Engine<'_> {
             let mut changed = false;
             for phase in PHASES {
                 loop {
-                    let candidates = self.candidates();
+                    let mut candidates = self.candidates();
+                    if phase.contains(&Rule::Light) {
+                        self.defer_blocking_lights(&mut candidates);
+                    }
                     let Some(best) = Self::best(&candidates, phase, self.order) else {
                         seen.extend(candidates.into_iter().map(|c| c.decision));
                         break;
                     };
-                    let mut candidates = candidates;
                     let chosen = candidates.swap_remove(best);
                     let taken = self.apply_set(&chosen.apply);
                     let net = chosen.decision.saving - chosen.decision.penalty;
@@ -1108,6 +1110,38 @@ impl Engine<'_> {
                 return (fused, seen);
             }
         }
+    }
+
+    fn defer_blocking_lights(&mut self, candidates: &mut [Candidate]) {
+        let net = |c: &Candidate| c.decision.saving - c.decision.penalty;
+        let prologues: Vec<(usize, Vec<String>, u64)> = candidates
+            .iter()
+            .filter_map(|c| match c.apply {
+                Apply::Prologue { producer, .. } if c.decision.verdict.is_ok() => Some((producer, c.decision.producer.clone(), net(c))),
+                _ => None,
+            })
+            .collect();
+        for c in candidates.iter_mut().filter(|c| c.decision.rule == Rule::Light && c.decision.verdict.is_ok()) {
+            let Apply::Pair { producer, consumer } = c.apply else { continue };
+            let Some((_, by, saving)) = prologues.iter().filter(|(g, _, s)| (*g == producer || *g == consumer) && *s > net(c)).max_by_key(|(_, _, s)| *s) else { continue };
+            if self.holds_after(&c.apply) {
+                c.decision.verdict = Err(Reason::Outscored { by: by.clone(), saving: *saving });
+            }
+        }
+    }
+
+    fn holds_after(&mut self, apply: &Apply) -> bool {
+        let saved = self.groups.clone();
+        let merged = self.apply_set(apply);
+        self.apply(apply);
+        let at = self.groups.iter().position(|g| *g == merged);
+        let held = at.is_some_and(|a| {
+            let edges = self.edges();
+            let consumers: Vec<usize> = edges.iter().filter(|(x, _)| *x == a).map(|(_, b)| *b).collect();
+            consumers.iter().any(|&c| self.heavy(&self.groups[c]).is_some()) && self.prologue_legal(&edges, a, &consumers) == Err(Reason::Readers)
+        });
+        self.groups = saved;
+        held
     }
 
     fn apply_set(&self, apply: &Apply) -> BTreeSet<usize> {
