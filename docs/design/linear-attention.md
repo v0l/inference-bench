@@ -35,7 +35,7 @@ numerics = "exact"
 Per token per linear layer: one `in_proj` GEMM over `[qkv | z | b | a]`; causal depthwise conv over qkv then SiLU; L2 normalised q and k (q scaled by `1/sqrt(dk)`); `g = -exp(A_log) * softplus(a + dt_bias)`, `beta = sigmoid(b)`; the delta rule on an f32 state per value head (`S = exp(g) S; S += k (beta (v - S^T k))^T; o = S^T q`); gated RMSNorm `norm_w * rmsnorm(o) * silu(z)`; `out_proj` into the residual. Kernels are in `crates/kir/src/cuda/linear/`.
 
 - Decode: `gdn_conv_step`, `gdn_step` (the recurrent form, one block per value head, state slice in registers).
-- Prefill: chunk 64 in the WY form, the same algorithm as flash-linear-attention `chunk_gated_delta_rule`. `gdn_chunk_prep` (all chunks in parallel: cumulative g, the strictly lower `A`, block merged inverse `(I - A)^-1`, `u`, `w`, masked intra chunk qk) and `gdn_chunk_scan` (sequential over chunks, 32 state columns per block). Products run on tensor cores.
+- Prefill: chunk 64 in the WY form, the same algorithm as flash-linear-attention `chunk_gated_delta_rule`. `gdn_chunk_prep` (all chunks in parallel: cumulative g, the strictly lower `A`, block merged inverse `(I - A)^-1`, `u`, `w`, masked intra chunk qk) and `gdn_chunk_scan` (sequential over chunks, 32 state columns per block). Products run on tensor cores. Prep publishes a per (chunk, head) ready flag with a release store of the call's epoch; the scan waits on the flag before it reads each chunk, so it runs beside prep on a top priority side stream and starts on chunk 0 while later chunks are still being prepared. The runtime only does this when one wave of scan blocks plus a prep block fit an SM together (`scan_beside_prep`, from the kernels' registers and shared memory); otherwise both run in order on the main stream and the flags are already set. The result is bit identical either way.
 - Verify and commit for MTP: [mtp.md](mtp.md).
 - `[runtime] chunked_scan` (on) reads long prompts through described recurrent mixers with tensor core chunk kernels.
 
@@ -68,6 +68,8 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `ws` alone, so `act` is still off in every checked in spec.
 
 The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in place of the f32 scalar merge move only 4.5e-6 on the synthetic layer but drop the exact path to top-1 1,208 and KL 0.01467 on the real 27B. The inverse stays scalar f32.
+
+The chunk layout was measured against the alternatives on `gdn_speed` at 4,096 tokens (exact, per layer, #1572): 32 token chunks halve prep (0.62 ms) but double the scan (1.17 ms, twice the sequential steps); 16 state columns per scan block double the blocks and slow the scan to 0.91 ms; L2 prefetch of the next chunk in the scan and building the scan's `q` and `k` operands from `qn` and `kn` instead of prep's fragments (prep 0.61 ms, scan 1.72 ms) are both slower. FLA's split into separate intra and inter chunk kernels writes the per chunk states and `v'` to memory, which this layout keeps on chip.
 
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 
@@ -128,6 +130,7 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 | Measure | Value | Source |
 |---|---|---|
 | prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
+| prep and scan wall time at 4,096 tokens, exact, scan beside prep | 73.4 ms over 48 layers, against 81.7 ms in order | #1572, 29 Nov 2026 |
 | the same, `numerics = "act"` with `ws`, `qs`, `kv` (before `kv` left the default) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
