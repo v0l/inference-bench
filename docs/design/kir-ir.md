@@ -1,6 +1,6 @@
 # kir IR: one block-level IR down to the mainloop
 
-Plan for #1587 and its slices (#1590 to #1593). None of it is built yet: the module, type and pass names below are planned names. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
+Plan for #1587 and its slices (#1590 to #1593). Slice 2 (#1590) is built: `crates/kir/src/ir/` holds the types of section 2, the CPU interpreter, the GEMV lowering rule and the `Recompute` attach of the fuse pass; section 8 says what is built and what each later slice adds. Names in sections 3 to 5 that section 8 does not list as built are planned. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
 
 The target, in the user's words: a basic config driven kernel shape goes in, and the compiler produces the compiled kernel with all the fusing and optimisation, like C source to ASM. Every fused kernel is the output of passes over one IR. There is no library kernel per fusion and no builder per family.
 
@@ -70,24 +70,36 @@ A kernel binds axes to the grid (`blockIdx`), to warps and to lanes, by dividing
 
 ### 2.6 A GEMV in the IR
 
-`q_proj` with the norm prologue, as the passes would print it (`kir::ir::Kernel::describe`):
+`q_proj` with the norm prologue as `kir::ir::Kernel::describe` prints it (`crates/kir/tests/golden/ir/q_proj_norm.txt`, fp8 weights, shown without the buffer lines):
 
 ```
-kernel q_proj_norm  axes n=4096 k=5120  grid(blk: ceil(n / 8))  block(warp: 8, lane: 32)
-  load v = x[c]                         for c in thread(k)
-  reduce total = sum(v * v) over c      scope block
+kernel q_proj_norm  axes n=4096 k=5120 out=4096  grid(blk: ceil(n / 8))  block(warp: 8, lane: 32)
+  map total_part = 0
+  loop c = thread .. k step threads  thread, owner thread
+    load v = x[c]
+    map total_part = total_part + v * v
+  reduce total = sum(total_part)  scope block
   map inv = rsqrt(total / k + eps)
-  store xs[c] = nw[c] * (x[c] * inv)    to shared, for c in thread(k)
+  loop c = thread .. k step threads  thread, owner thread
+    load xv = x[c]
+    load w = nw[c]
+    map y = w * (xv * inv)
+    store xs[c] = y  f32
   barrier block
-  loop row = blk * 8 + warp             serial, owner warp
-    loop kk = lane * 8 .. k step 256    unroll 2
-      decode w8 = fp8(w[row, kk .. kk + 8], s[row, kk / 128])
-      dot acc += w8 . xs[kk .. kk + 8]  atom fma
-    reduce acc over lane                scope warp
-    store out[row] = acc                lane 0
+  loop row = blk * 8 + warp .. n step grid * 8  serial, owner warp
+    loop j = 0 .. 1 step 1  unroll 1, owner warp
+      map acc = 0
+      loop kk = lane * 16 .. k step 512  unroll 2, owner lane
+        decode wv = fp8/128(w[row + j, kk .. +16], s[row + j, kk / 128])
+        dot acc += wv . xs[kk .. +16]  atom fma
+      reduce acc = sum(acc)  scope warp
+      store frag[row + j] = acc  f32, lane 0
+    loop i = row .. row + 1 step 1  unroll 1, owner warp
+      load acc = frag[i]
+      store out[i] = acc  f32, lane 0
 ```
 
-The first five stages are `heavy::norm_prologue` with its loads given index maps. The loop nest is what `linear_w` does today.
+Everything up to the barrier is `heavy::norm_prologue` lifted by `ir::lift::light` and put in front by `ir::fuse::recompute`; the loop nest is what `linear_w` does. The `j` loop holds the rows one warp owns, the `i` loop is the epilogue over the output axis `out`.
 
 ## 3. Fusion by index maps
 
@@ -169,6 +181,22 @@ Every slice keeps the CPU gates green: `no_arch_names`, `codegen`, `golden`, `sp
 The CPU interpreter of `kir::ir` is a gate from slice 2 on: every pass is run over the fixture kernels at small extents on random inputs and the outputs must match before and after the pass.
 
 ## 8. Slices
+
+### What slice 2 built
+
+| Piece | Where | What it does |
+|---|---|---|
+| types | `crates/kir/src/ir/mod.rs` | `Kernel` (axes with `Expr` extents, consts, buffers, `Grid`, body), `Buffer` with `Space` (`Global`, `Staged`, `Fragment`, `Scalar`), `Layout` and `Form`; `Stage` with every variant of section 2.3; `Ix`, the quasi affine index map per `Access`; `Kernel::describe` |
+| layout algebra | `crates/kir/src/layout.rs` | `Layout::divide` (tile and rest per mode), `Layout::partition` (threads by values per thread), `Layout::at` |
+| interpreter | `crates/kir/src/ir/interp.rs` | runs a kernel on the CPU block by block, thread by thread, with warp and block reduces, the bf16, q8, fp8 and fp4 decodes and the `gated` and `mapped` functions; `put` and `get` go through the buffer layouts |
+| light lift | `crates/kir/src/ir/lift.rs` | `light` turns a row stage list (`TileLoad`, `Epilogue`, `BlockSum`, `TileStore`) into an IR kernel over `k`; `columns` turns an epilogue stage list into per column stages, a `Tile` becoming an index map (the act pair map `(2 i, 2 i + 1)`) |
+| GEMV rule | `crates/kir/src/ir/gemv.rs` | `Rule::for_family` for `Family::Gemv` (bf16, q8, fp8), `GgmlGemv` (planes staged through `xs`) and `Fp4Gemv` (the transposed `fp4_t` layout of `x` and of the act output); `lower` emits rows over warps, K over lanes, `Decode` plus `Dot` atom `Fma`, a warp `Reduce`, the store to the fragment and the epilogue loop over `out` |
+| fuse | `crates/kir/src/ir/fuse.rs` | `decide` returns `InTile`, `Recompute { blocks, reread_bytes }` or `Split(reason)` for a light producer of a staged row read whole by every consumer block; `recompute` puts the producer in front with a block barrier and turns the read buffer into a staged one |
+| heavy | `crates/kir/src/heavy.rs` | `Heavy::ir`; `lift_gemv`, `lift_fp4` and the `GgmlGemv` lift build the IR; `lower_gemv`, `lower_fp4` and the `GgmlGemv` lowering pick the template (`linear_w`, `linear_norm`, `gate_up_act_norm`, `gemv_ggv`, `head_norm_f4`) whose IR equals the kernel's; `Heavy::recompute` is the prologue attach, called by `gemm::normed` and by `attach(Slot::Prologue)` for the GEMV families |
+
+The gate is `crates/kir/tests/ir.rs`: every GEMV family at `n = 48`, `k = 512` (and `n = 41` for a partial fp4 block), with and without the norm prologue and the act epilogue, against a plain CPU GEMV, and the normed kernel against the bare kernel run on the prologue's output. Emission still goes through the templates, so the goldens and every fixture module text are byte identical to before.
+
+### Slice table
 
 | Slice | Issue | Scope | Kept when |
 |---|---|---|---|

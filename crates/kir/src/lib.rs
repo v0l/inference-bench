@@ -17,6 +17,7 @@ pub mod group;
 pub mod hash;
 pub mod heavy;
 pub mod int;
+pub mod ir;
 pub mod iq_tables;
 pub mod layout;
 pub mod linear;

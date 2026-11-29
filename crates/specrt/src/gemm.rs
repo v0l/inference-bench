@@ -341,7 +341,7 @@ pub fn normed(t: &kir::Target, name: &str, family: kir::heavy::Family, n: usize,
     let lower = |pass: &str, reason: String| HeavyError::Lower { pass: pass.into(), kernel: name.into(), reason };
     let mut h = Heavy::new(name, family, Problem { n, k, act: kir::Activation::Silu }, None);
     h.epilogue = heavy::epilogue(Epilogue::Store, bias, n).map_err(|e| lower(PROLOGUE_ATTACH, e))?;
-    let h = h.attach(t, PROLOGUE_ATTACH, Slot::Prologue, heavy::norm_prologue())?;
+    let h = h.recompute(t, PROLOGUE_ATTACH, heavy::norm_prologue())?;
     if !gated {
         return Ok(h);
     }
