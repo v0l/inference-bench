@@ -28,7 +28,7 @@ inference-bench kernels --spec S --plan [--phase prefill|decode|verify] [--token
 | `Pair` | two anchored groups |
 | `Split` | re-split a group that no longer fits the target (`split_over_budget`, slot fit) |
 
-The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round.
+The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round. When the fixed point holds a group over the shared memory or register budget, slot fit splits it at op boundaries, and the merge rounds run again with the budget (`Engine::budget`) as part of every candidate's legality, so a smaller group that fits (`qkv + rope` after `input norm + qkv + rope` was split) is rebuilt.
 
 Cost (`Costs::for_target`): saving is the launch cost plus the intermediate's write and reads; penalties are prologue rereads (`(col_blocks - 1) x row bytes x reread_rate`, less `reread_overlap`) and, for an epilogue on a split mainloop, `(splits + 1) x round_trip_bytes`.
 
@@ -88,17 +88,16 @@ Two changes are let through by a pass flag instead of the spec (#1398): `gemv_la
 
 `fusion_exhaustive.rs` walks every grouping reachable by the merges the engine itself offers (same candidates, legality, library and budget; `Cost` refusals stay open), deduplicated, capped at 200,000 states per section, and scores both on the final grouping with `Engine::cost`. It covers every fixture config and spec at decode 1 token and prefill 512 on sm_120 and sm_80, the compiled single step plans and the klein-4b denoiser (436 plans, #1370).
 
-Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0, except the tiny NVFP4 act quant prefill plans on sm_120, where the TMA prefill tile's 93 KB of shared memory leaves no room to stage the norm prologue (cause C). The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
+Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, qwen3-next and qwen3-0.6b plans are at 0. The dry run plans below are not. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a cause is fixed, lower its rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
 
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|
 | A | `[input norm + qkv + rope]` and `[kv write]` | `[input norm + qkv + rope + kv write]` | merge order: `Epilogue qkv -> rope` wins the round by 2 KB, then `Epilogue qkv + rope -> kv write` is refused as `Readers` (the qkv value is held for attention), while the other order, `Light rope -> kv write` first, passes every check. Legality depends on the path | #1386 |
 | B | `[PostAttention norm and add + pre mlp norm]` and `[gate_up + gate_up act]`, or `[hyper pre 0 + input norm]` and `[qkv]` | `[pre mlp norm + gate_up + gate_up act]`, `[input norm + qkv]` | merge order: light merges run to a fixed point before any prologue (`PHASES`), so a norm joins its light neighbour and can no longer be a prologue of the next GEMV | #1387 |
-| C | on prefill sm_120, `[input norm + qkv + rope]` over the shared memory budget, then split back to singletons | `[qkv + rope + kv write]` | a legality refusal applied late: the budget is checked only in `split_over_budget` after the merge rounds, and no merge round runs after the split | #1388 |
 
 ## Greedy gap table
 
-Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512).
+Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). The hybrid prefill rows differ between targets only in the denominator: the missed saving is the same 8,497,152 bytes, and sm_120's best is smaller because the budget keeps the input norm out of the qkv tile.
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
@@ -133,7 +132,7 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | smollm3-3b | decode | 14.11 | 14.11 | A |
 | smollm3-3b | prefill | 6.69 | 6.69 | A |
 | tiny-bamba | decode | 7.41 | 7.41 | A |
-| tiny-bamba | prefill | 8.62 | 8.48 | A, C |
+| tiny-bamba | prefill | 8.62 | 8.48 | A |
 | tiny-chunked | decode | 13.80 | 13.80 | A |
 | tiny-chunked | prefill | 13.19 | 13.19 | A |
 | tiny-gemma3 | decode | 0.01 | 0.01 | B |
@@ -150,23 +149,20 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | tiny-granite | decode | 8.70 | 8.70 | A |
 | tiny-granite | prefill | 8.48 | 8.48 | A |
 | tiny-granitehybrid | decode | 8.34 | 8.34 | A |
-| tiny-granitehybrid | prefill | 10.08 | 9.89 | A, C |
+| tiny-granitehybrid | prefill | 10.08 | 9.89 | A |
 | tiny-mistral | decode | 13.80 | 13.80 | A |
 | tiny-mistral | prefill | 14.48 | 14.48 | A |
 | tiny-nemotronh | decode | 7.41 | 7.41 | A |
-| tiny-nemotronh | prefill | 9.43 | 9.19 | A, C |
+| tiny-nemotronh | prefill | 9.43 | 9.19 | A |
 | tiny-nemotronh-moe | decode | 11.11 | 11.11 | A |
-| tiny-nemotronh-moe | prefill | 16.33 | 16.32 | A, C |
+| tiny-nemotronh-moe | prefill | 16.33 | 16.32 | A |
 | tiny-nemotronh-moe-mma | decode | 11.11 | 11.11 | A |
-| tiny-nemotronh-moe-mma | prefill | 42.57 | 16.41 | A, C |
+| tiny-nemotronh-moe-mma | prefill | 18.95 | 16.41 | A |
 | tiny-olmo2 | decode | 0.01 | 0.01 | B |
 | tiny-phi3 | decode | 13.43 | 13.43 | A |
 | tiny-phi3 | prefill | 13.85 | 13.85 | A |
 | tiny-phi3-hd96 | decode | 13.43 | 13.43 | A |
 | tiny-phi3-hd96 | prefill | 14.41 | 14.41 | A |
-| tiny-qwen3.5-27b | prefill | 15.08 | 0.00 | C |
-| tiny-qwen3.5-mtp | prefill | 11.87 | 0.00 | C |
-| tiny-qwen3.5-nvfp4 | prefill | 17.18 | 0.00 | C |
 | tiny-sandwich-pre-qknorm.toml | decode | 0.01 | 0.01 | B |
 | tiny-sandwich-scaled.toml | decode | 0.01 | 0.01 | B |
 | tiny-smollm3 | decode | 13.80 | 13.80 | A |
