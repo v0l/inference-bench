@@ -1094,6 +1094,8 @@ pub struct Family {
     #[serde(default)]
     pub remap: std::collections::BTreeMap<String, String>,
     #[serde(default)]
+    pub layer_lists: std::collections::BTreeMap<String, FamilyLayerList>,
+    #[serde(default)]
     pub cross: FamilyCross,
     #[serde(default)]
     pub speech: FamilySpeech,
@@ -1118,6 +1120,12 @@ impl Family {
         }
         if let Some(k) = self.text_config.as_deref() {
             push(k, &mut out);
+        }
+        for (key, list) in &self.layer_lists {
+            push(key, &mut out);
+            for n in list.names() {
+                push(&n, &mut out);
+            }
         }
         for s in &self.inputs.streams {
             push(&s.width, &mut out);
@@ -1250,6 +1258,50 @@ impl Family {
                 insert_dotted(map, canonical, v);
             }
         }
+        self.fill_layer_lists(config);
+    }
+
+    fn fill_layer_lists(&self, config: &mut serde_json::Value) {
+        let layers = config.get("num_hidden_layers").and_then(|v| v.as_u64()).unwrap_or(0);
+        for (key, list) in &self.layer_lists {
+            let given = dotted(config, key).is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            if given {
+                continue;
+            }
+            if let Some(values) = list.eval(config, layers)
+                && let Some(map) = config.as_object_mut()
+            {
+                insert_dotted(map, key, values.into());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyLayerList {
+    pub int: String,
+    #[serde(default)]
+    pub defaults: std::collections::BTreeMap<String, u64>,
+}
+
+impl FamilyLayerList {
+    fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Ok(e) = kir::int::IntExpr::parse(&self.int) {
+            e.names(&mut names);
+        }
+        names.retain(|n| n != "layer");
+        names
+    }
+
+    fn eval(&self, config: &serde_json::Value, layers: u64) -> Option<Vec<u64>> {
+        let e = kir::int::IntExpr::parse(&self.int).ok()?;
+        (0..layers)
+            .map(|layer| {
+                e.eval(&|k| if k == "layer" { Some(layer) } else { dotted(config, k).and_then(|v| v.as_u64().or_else(|| v.as_bool().map(u64::from))).or_else(|| self.defaults.get(k).copied()) }).ok()
+            })
+            .collect()
     }
 }
 
