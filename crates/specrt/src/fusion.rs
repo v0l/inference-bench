@@ -390,6 +390,8 @@ pub enum Reason {
     GridBarrier,
     Layout,
     Footprint { value: String, dim: Dim, need: usize, owned: usize },
+    Duplicated,
+    Live,
 }
 
 impl Reason {
@@ -415,6 +417,8 @@ impl Reason {
             Reason::GridBarrier => "a grid reduction is complete only after every block ran, so its readers run in a later launch".into(),
             Reason::Layout => "an index map folds only into the tile load of an implicit GEMM".into(),
             Reason::Footprint { value, dim, need, owned } => format!("a consumer block reads {value} {} in windows of {need}, its producer block writes windows of {owned}", if *dim == Dim::Rows { "rows" } else { "columns" }),
+            Reason::Duplicated => "a duplicated prologue reaches only heavy consumers; a light reader would need its own copy".into(),
+            Reason::Live => "a duplicated prologue keeps no store, and its output is live after the group".into(),
         }
     }
 }
@@ -1264,7 +1268,7 @@ impl Engine<'_> {
         let mut heavies = Vec::new();
         for &c in consumers {
             let g2 = &self.groups[c];
-            let Some(h) = self.heavy(g2) else { return Err(Reason::Readers) };
+            let Some(h) = self.heavy(g2) else { return Err(Reason::Duplicated) };
             if self.units[h].class == Class::Gemm && !self.compute_prologue && self.costs.compute_bound(self.external_reads(&BTreeSet::from([h])) + self.units[h].writes.iter().map(|t| self.bytes(t)).sum::<u64>(), self.units[h].flops) {
                 return Err(Reason::ComputeBound);
             }
@@ -1280,7 +1284,7 @@ impl Engine<'_> {
         }
         let produced: Vec<&Value> = self.values.iter().filter(|v| g1.contains(&v.writer) && v.readers.iter().any(|(r, _)| !g1.contains(r))).collect();
         if produced.iter().any(|v| v.live) {
-            return Err(Reason::Readers);
+            return Err(Reason::Live);
         }
         for &(c, _) in &heavies {
             let g2 = &self.groups[c];
@@ -1866,5 +1870,64 @@ mod tests {
         assert!(fused.fused.is_empty());
         let pair = fused.rejected.iter().find(|d| d.producer == ["a"]).unwrap();
         assert_eq!(pair.verdict, Err(Reason::Opaque));
+    }
+
+    fn local(name: &str, cols: usize) -> Tensor {
+        Tensor::new(Place::Local(name.into()), Rows::Tokens, cols, Form::F32)
+    }
+
+    fn gemm(cols: usize, n: usize, alts: Vec<(Geometry, u64)>) -> Unit {
+        Unit::new("proj", 0, Class::Gemm, vec![local("x", 64)], vec![local("y", n)]).with_geometry(Some(Geometry::tiled(cols, n.div_ceil(cols), 1))).with_tilings(alts).with_part(Part::Main)
+    }
+
+    fn neox(head: usize, n: usize) -> Map {
+        let c = Ix::var("c");
+        let partner = c.clone().over(head as i64).times(head as i64).plus(c.clone().modulo(head as i64).plus(Ix::lit(head as i64 / 2)).modulo(head as i64));
+        Map::new(0, n, vec![c.clone(), partner], 1, c).needing(head)
+    }
+
+    fn run(units: Vec<Unit>) -> SectionFusion {
+        let internal = BTreeSet::from([Place::Local("y".into())]);
+        fuse_section_with(units, &internal, &Costs::for_target(&kir::Target::sm_120()), Count::new(Phase::Decode, 1, 1), "t".into(), 1, None, false, None)
+    }
+
+    #[test]
+    fn a_head_pair_map_needs_a_block_that_owns_the_head() {
+        let rope = |n| Unit::new("rope", 1, Class::Elementwise, vec![local("y", n)], vec![local("z", n)]).with_maps(vec![neox(64, n)]);
+        let narrow = run(vec![gemm(16, 256, Vec::new()), rope(256)]);
+        let d = narrow.rejected_between("proj", "rope").unwrap();
+        assert!(matches!(&d.verdict, Err(Reason::Footprint { dim: Dim::Cols, owned: 16, .. })), "{}", d.describe());
+        let negotiated = run(vec![gemm(16, 256, vec![(Geometry::tiled(32, 8, 1), 10), (Geometry::tiled(64, 4, 1), 20), (Geometry::tiled(128, 2, 1), 5)]), rope(256)]);
+        let d = negotiated.fused.iter().find(|d| d.producer == ["proj"]).unwrap();
+        assert_eq!(d.penalty, 5, "the cheapest tiling whose blocks own whole heads: {}", d.describe());
+        let aligned = run(vec![gemm(64, 256, Vec::new()), rope(256)]);
+        assert_eq!(aligned.fused[0].penalty, 0);
+        assert_eq!(aligned.fused[0].edges, [("proj".to_string(), "rope".to_string(), Edge::InTile)]);
+    }
+
+    #[test]
+    fn a_cache_write_scatters_and_its_readers_wait_for_the_grid() {
+        let cache = Tensor::new(Place::Cache("k".into()), Rows::Tokens, 64, Form::F32);
+        let write = Unit::new("kv write", 1, Class::Elementwise, vec![local("y", 128)], vec![cache.clone()]).with_maps(vec![Map::new(64, 128, vec![Ix::var("c")], 1, Ix::var("c").plus(Ix::lit(-64))).into(0, Ix::var("c").plus(Ix::lit(-64)), Ix::var("slot"))]);
+        let reader = Unit::new("read", 2, Class::Elementwise, vec![cache], vec![local("w", 64)]);
+        let s = run(vec![gemm(32, 128, Vec::new()), write, reader]);
+        assert!(s.group_of("kv write").iter().any(|g| g.units.iter().any(|u| u == "proj")), "{:?}", s.groups);
+        assert!(s.group_of("read").iter().all(|g| !g.units.iter().any(|u| u == "kv write")), "{:?}", s.groups);
+    }
+
+    #[test]
+    fn a_split_producer_feeds_its_reduce_through_a_grid_barrier() {
+        let split = Unit::new("proj", 0, Class::Gemm, vec![local("x", 64)], vec![local("parts", 256)]).with_geometry(Some(Geometry { serial: 2, ..Geometry::tiled(64, 4, 1) })).with_part(Part::Main);
+        let norm = Unit::new("norm", 1, Class::RowReduce, vec![local("parts", 256)], vec![local("z", 256)]).with_row(256);
+        let s = run(vec![split, norm]);
+        let d = s.rejected_between("proj", "norm").unwrap();
+        assert!(matches!(&d.verdict, Err(Reason::Footprint { dim: Dim::Cols, owned: 0, .. })), "{}", d.describe());
+    }
+
+    #[test]
+    fn owner_is_derived_from_the_binding() {
+        assert_eq!(Geometry::tiled(8, 4, 1).owner(), Owner::Tile { cols: 8 });
+        assert_eq!(Geometry { flat: true, ..Geometry::tiled(256, 4, 1) }.owner(), Owner::Flat { cols: 256 });
+        assert_eq!(Geometry { serial: 3, ..Geometry::tiled(64, 4, 1) }.owner(), Owner::Split { serial: 3 });
     }
 }
