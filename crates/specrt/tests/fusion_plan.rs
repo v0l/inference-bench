@@ -117,7 +117,9 @@ fn add_rmsnorm_is_rejected() {
     let r = report(&dense(), Phase::Decode, 1, &sm120());
     let layer = section(&r, "layer");
     assert!(matches!(kept_apart(layer, "o residual", "post attention norm"), Reason::Outscored { .. }), "{}", r.render());
-    assert!(matches!(kept_apart(layer, "o", "post attention norm"), Reason::Ownership { owned: 8, row: 1024 }), "{}", r.render());
+    let whole_row = layer.rejected_between("o", "post attention norm").unwrap();
+    assert_eq!(whole_row.verdict, Err(Reason::Cost), "{}", r.render());
+    assert!(whole_row.penalty > 100 * whole_row.saving, "a GEMV tiling that owns the whole row is priced, not refused: {}", whole_row.describe());
 }
 
 #[test]
