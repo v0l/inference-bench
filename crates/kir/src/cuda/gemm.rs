@@ -234,9 +234,15 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
         Kind::Gemv { op: Fp4Gemv::GateUpAct, .. } => format!(
             "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* x, const float* nw, float* out) {{\n    gate_up_act_norm<DecFp4>(w, s, x, nw, out);\n}}\n\n"
         ),
-        Kind::Gemv { op: Fp4Gemv::Down, n, k } => format!(
-            "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* b, const float* xt, float* out) {{\n    linear_w<DecFp4, {n}, {k}, false, true>(w, s, b, xt, out);\n}}\n\n"
-        ),
+        Kind::Gemv { op: Fp4Gemv::Down, n, k: kk } => {
+            let d = crate::gemm::Fp4Down::new(&k.target, n, kk);
+            format!(
+                "extern \"C\" __global__ void __launch_bounds__({threads}, {bps}) {name}(const void* w, const unsigned char* s, const float* b, const float* xt, float* out) {{\n    fp4_down<{n}, {kk}, {teams}, {steps}>(w, s, xt, out);\n}}\n\n",
+                bps = d.blocks_per_sm,
+                teams = d.teams,
+                steps = d.steps,
+            )
+        }
         Kind::HeadNormFp4 { n, k: kk, rows } => format!(
             "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* b, const float* x, const float* nw, float* out) {{\n    head_norm_f4<{n}, {kk}, {rows}>(w, s, x, nw, out);\n}}\n\n"
         ),

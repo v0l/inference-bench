@@ -89,7 +89,7 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
     let Ok(ctx) = CudaContext::new(0) else { return false };
     let dir = std::env::temp_dir().join(format!("specrt-fp4gemv-{}-{label}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut module = Module::generate(spec, 256).unwrap();
+    let mut module = Module::generate_kv(spec, 256, 2, &specrt::codegen::cuda_target(&ctx).unwrap()).unwrap();
     module.source.edit_text(|s| s.push_str(include_str!("fixtures/fp4_gemv_reference.cu")));
     let loaded = Jit::new(ctx.clone(), dir.clone()).unwrap().load(&module).unwrap();
     let stream = ctx.default_stream();
@@ -114,6 +114,8 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
     };
     let mut gate_out = Vec::new();
     let mut down_out = Vec::new();
+    let sms = specrt::codegen::cuda_target(&ctx).unwrap().sm_count;
+    let down = specrt::gemm::gemv(spec, "down", specrt::codegen::WeightKind::Fp4, false).unwrap();
     for (name, threads) in [("gate_up_act_f4", 512u32), ("gate_up_act_f4_ref", 256)] {
         let out = stream.alloc_zeros::<f32>(inter).unwrap();
         let func = loaded.function(name).unwrap();
@@ -122,19 +124,20 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
         unsafe { b.launch(cfg(inter, threads)) }.unwrap();
         gate_out.push(stream.clone_dtoh(&out).unwrap());
     }
-    for (name, threads) in [("down_proj_f4", 512u32), ("down_proj_f4_ref", 256)] {
+    for (name, grid, threads) in [("down_proj_f4", down.grid(sms), down.threads), ("down_proj_f4", down.grid(sms) / 7 + 1, down.threads), ("down_proj_f4_ref", hidden.div_ceil(8) as u32, 256)] {
         let out = stream.clone_htod(&resid).unwrap();
         let func = loaded.function(name).unwrap();
         let mut b = stream.launch_builder(&func);
         b.arg(&dw).arg(&ds).arg(&dummy).arg(&da).arg(&out);
-        unsafe { b.launch(cfg(hidden, threads)) }.unwrap();
+        unsafe { b.launch(LaunchConfig { grid_dim: (grid, 1, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         down_out.push(stream.clone_dtoh(&out).unwrap());
     }
     std::fs::remove_dir_all(&dir).ok();
     let bits = |v: &Vec<f32>| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
     assert!(gate_out[0].iter().any(|v| *v != 0.0 && v.is_finite()), "gate/up output is degenerate");
     assert!(bits(&gate_out[0]) == bits(&gate_out[1]), "gate_up_act_f4 differs from the reference kernel");
-    assert!(bits(&down_out[0]) == bits(&down_out[1]), "down_proj_f4 differs from the reference kernel");
+    assert!(bits(&down_out[0]) == bits(&down_out[2]), "down_proj_f4 differs from the reference kernel");
+    assert!(bits(&down_out[1]) == bits(&down_out[2]), "down_proj_f4 on a short grid differs from the reference kernel");
     true
 }
 

@@ -269,7 +269,7 @@ pub fn gemv_into(spec: &Spec, linear: &str, weight: WeightKind, normed: bool, st
     let (name, fp4) = gemv_name(linear, normed, weight == WeightKind::Fp4, spec.linear_attention.is_some())?;
     let act = normed && s.epi == Epilogue::Act;
     let rows = if act { spec.gate_up_out(s.n) } else { s.n };
-    let g = kir::gemv::gemv_geometry(weight.format(), rows, act, s.epi == Epilogue::Store, fp4);
+    let g = kir::gemv::gemv_geometry(weight.format(), rows, s.k, act, s.epi == Epilogue::Store, fp4);
     Some(GemvLaunch { name, rows, threads: g.threads, rows_per_block: g.rows_per_block, blocks_per_sm: g.blocks_per_sm, bias: !act, act })
 }
 

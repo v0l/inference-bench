@@ -106,12 +106,13 @@ fn rows_for(spec: &Spec, module: &Module, t: &Target) -> Vec<Value> {
     }
     if has("batch_decode_attention") {
         let splits = specrt::codegen::decode_splits(DECODE_CTX);
-        let warps = specrt::codegen::decode_warps(a.heads / a.kv_heads, 1);
+        let threads = specrt::codegen::decode_threads(spec, 1);
         for seqs in [8usize] {
             for ctx in [1024usize, 8192, 32768] {
                 let p = with(json!({ "seqs": seqs, "ctx": ctx, "splits": splits }));
-                out.push(row("decode_attention", spec, "batch_decode_attention", [a.kv_heads, seqs, splits], 32 * warps, module.smem["batch_decode_attention"], p.clone()));
-                out.push(row("decode_attention", spec, "batch_decode_combine", [a.heads, seqs, 1], a.head_dim / 2, 0, p));
+                out.push(row("decode_attention", spec, "batch_decode_attention", [a.kv_heads, seqs, splits], threads, module.smem["batch_decode_attention"], p.clone()));
+                let (cg, ct) = specrt::codegen::decode_combine_launch(spec, seqs);
+                out.push(row("decode_attention", spec, "batch_decode_combine", cg, ct, 0, p));
             }
         }
     }
@@ -150,7 +151,7 @@ fn rows_for(spec: &Spec, module: &Module, t: &Target) -> Vec<Value> {
         }
         let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
         let family = if fp4 { "nvfp4_gemv" } else { "bf16_gemv" };
-        out.push(row(family, spec, g.name, [g.rows.div_ceil(g.rows_per_block), 1, 1], g.threads as usize, 0, with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed }))));
+        out.push(row(family, spec, g.name, [g.grid(t.sm_count) as usize, 1, 1], g.threads as usize, 0, with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed }))));
     }
     if let Some(m) = &spec.moe
         && has("moe_route")

@@ -33,10 +33,30 @@ extern "C" __global__ void gate_up_act_f4_ref(const void* w, const unsigned char
 }
 
 extern "C" __global__ void down_proj_f4_ref(const void* w, const unsigned char* s, const float* b, const float* xt, float* out) {
+    constexpr int KG = INTER / FP4_GROUP;
+    constexpr int CH = INTER / FP4_CHUNK;
+    constexpr int CPT = (CH + FP4_DOWN_TEAM_MAX - 1) / FP4_DOWN_TEAM_MAX;
+    constexpr int T = ((CH + CPT - 1) / CPT + 31) / 32 * 32;
     int warp = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
     int row = blockIdx.x * LINEAR_WARPS + warp;
     if (row >= HIDDEN) return;
-    float acc = fp4_row_dot_ref<INTER>(w, s, row, xt, lane);
-    if (lane == 0) out[row] += acc;
+    float total = 0.0f;
+    for (int w0 = 0; w0 < T; w0 += 32) {
+        float acc = 0.0f;
+        for (int j = 0; j < CPT; j++) {
+            int c = w0 + lane + j * T;
+            uint4 q;
+            unsigned sc;
+            fp4_chunk<INTER>(w, s, row, c, c < CH, q, sc);
+            float xv[32];
+            for (int i = 0; i < 16; i++) {
+                xv[2 * i] = c < CH ? xt[i * KG + 2 * c] : 0.0f;
+                xv[2 * i + 1] = c < CH ? xt[i * KG + 2 * c + 1] : 0.0f;
+            }
+            acc += fp4_chunk_dot(q, sc, xv);
+        }
+        total += warp_sum(acc);
+    }
+    if (lane == 0) out[row] += total * fp4_inv_global(s);
 }

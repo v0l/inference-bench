@@ -802,6 +802,7 @@ impl Op {
                 Some(g) => vec![g.name.to_string()],
                 None => vec![format!("unsupported: no gemv for {}", weight.name())],
             },
+            Op::StepAttention if crate::codegen::attention_available("decode_step_combine", target) => names(&["qk_norm_rope", "batch_decode_attention", "decode_step_combine"]),
             Op::StepAttention => names(&["qk_norm_rope", "attention_split", "attention_reduce"]),
             Op::GdnStep => names(&["gdn_conv_step", "gdn_step"]),
             Op::HyperExpand => names(&["hyper_expand"]),
