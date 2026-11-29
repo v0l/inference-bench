@@ -282,3 +282,20 @@ fn the_decode_norm_gemvs_are_built_by_the_prologue_attach_pass() {
     let err = specrt::codegen::gemv_kernels(&dense(), &small, &specrt::codegen::ops_shape(&dense())).unwrap_err().to_string();
     assert!(err.starts_with(&format!("pass {}: kernel qkv_proj_norm needs", specrt::gemm::PROLOGUE_ATTACH)) && err.contains("bytes of shared memory"), "{err}");
 }
+
+fn fixture(name: &str) -> Spec {
+    Spec::from_hf_config_serving(&std::fs::read_to_string(root().join(format!("tests/fixtures/{name}/config.json"))).unwrap()).unwrap()
+}
+
+#[test]
+fn a_norm_beside_a_light_neighbour_still_becomes_the_gemv_prologue() {
+    let cases: [(&str, &str, &[&[&str]]); 3] = [
+        ("tiny-gemma3", "layer", &[&["pre mlp norm", "gate_up", "gate_up act"]]),
+        ("tiny-olmo2", "layer", &[&["split 2", "gate_up", "gate_up act"]]),
+        ("tiny-glm5-next", "layer linear", &[&["input norm", "mix_in"], &["down", "down residual", "hyper post 2"]]),
+    ];
+    for (name, prefix, want) in cases {
+        let r = report(&fixture(name), Phase::Decode, 1, &sm120());
+        assert_groups(&r, prefix, want);
+    }
+}

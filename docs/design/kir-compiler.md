@@ -28,7 +28,7 @@ inference-bench kernels --spec S --plan [--phase prefill|decode|verify] [--token
 | `Pair` | two anchored groups |
 | `Split` | re-split a group that no longer fits the target (`split_over_budget`, slot fit) |
 
-The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round. When the fixed point holds a group over the shared memory or register budget, slot fit splits it at op boundaries, and the merge rounds run again with the budget (`Engine::budget`) as part of every candidate's legality, so a smaller group that fits (`qkv + rope` after `input norm + qkv + rope` was split) is rebuilt.
+The engine is greedy: epilogue, light and fill merges run to a fixed point first, then prologues (`PHASES`); the best net saving wins each round. A light merge waits (`Outscored`) when a legal prologue of one of its two groups saves more and the merged group could no longer be a prologue (`Engine::defer_blocking_lights`), so a norm beside a light neighbour still lands in the next GEMV. An epilogue whose consumer units are all elementwise may take a value that stays in memory only because it is live after the group (`hyper post 2` joins `down + down residual`); one read outside the merged group still refuses it as `Readers`. When the fixed point holds a group over the shared memory or register budget, slot fit splits it at op boundaries, and the merge rounds run again with the budget (`Engine::budget`) as part of every candidate's legality, so a smaller group that fits (`qkv + rope` after `input norm + qkv + rope` was split) is rebuilt.
 
 Cost (`Costs::for_target`): saving is the launch cost plus the intermediate's write and reads; penalties are prologue rereads (`(col_blocks - 1) x row bytes x reread_rate`, less `reread_overlap`) and, for an epilogue on a split mainloop, `(splits + 1) x round_trip_bytes`.
 
@@ -93,7 +93,6 @@ Every compiled single step plan, the denoiser, and the Qwen3.5, 27B, 4B, 122B, q
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|
 | A | `[input norm + qkv + rope]` and `[kv write]` | `[input norm + qkv + rope + kv write]` | merge order: `Epilogue qkv -> rope` wins the round by 2 KB, then `Epilogue qkv + rope -> kv write` is refused as `Readers` (the qkv value is held for attention), while the other order, `Light rope -> kv write` first, passes every check. Legality depends on the path | #1386 |
-| B | `[PostAttention norm and add + pre mlp norm]` and `[gate_up + gate_up act]`, or `[hyper pre 0 + input norm]` and `[qkv]` | `[pre mlp norm + gate_up + gate_up act]`, `[input norm + qkv]` | merge order: light merges run to a fixed point before any prologue (`PHASES`), so a norm joins its light neighbour and can no longer be a prologue of the next GEMV | #1387 |
 
 ## Greedy gap table
 
@@ -101,12 +100,8 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
-| gemma3-1b | decode | 0.02 | 0.02 | B |
-| gemma4-31b | decode | 0.10 | 0.10 | B |
 | glm4.5-air | decode | 24.34 | 24.34 | A |
 | glm4.5-air | prefill | 27.85 | 27.85 | A |
-| glm5.3-flash | decode | 1.66 | 1.66 | B |
-| glm5.3-flash | prefill | 0.96 | 0.96 | B |
 | gpt-oss-20b | decode | 24.70 | 24.70 | A |
 | gpt-oss-20b | prefill | 25.83 | 25.83 | A |
 | granite-3.3-2b | decode | 9.01 | 9.01 | A |
@@ -120,7 +115,6 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | nemotron-3-nano-30b-a3b | prefill | 12.16 | 12.16 | A |
 | nemotron-nano-9b-v2 | decode | 2.30 | 2.30 | A |
 | nemotron-nano-9b-v2 | prefill | 2.31 | 2.31 | A |
-| olmo2-1b | decode | 0.04 | 0.04 | B |
 | phi3-mini | decode | 13.79 | 13.79 | A |
 | phi3-mini | prefill | 13.38 | 13.38 | A |
 | phi4-mini | decode | 14.14 | 14.14 | A |
@@ -135,15 +129,6 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | tiny-bamba | prefill | 8.62 | 8.48 | A |
 | tiny-chunked | decode | 13.80 | 13.80 | A |
 | tiny-chunked | prefill | 13.19 | 13.19 | A |
-| tiny-gemma3 | decode | 0.01 | 0.01 | B |
-| tiny-gemma3-vision | decode | 0.01 | 0.01 | B |
-| tiny-gemma3n | decode | 0.01 | 0.01 | B |
-| tiny-gemma3n | prefill | 0.49 | 0.49 | B |
-| tiny-gemma4 | decode | 0.01 | 0.01 | B |
-| tiny-gemma4-e | decode | 0.01 | 0.01 | B |
-| tiny-gemma4-moe | decode | 0.01 | 0.01 | B |
-| tiny-glm5-next | decode | 4.55 | 4.55 | B |
-| tiny-glm5-next | prefill | 4.56 | 4.56 | B |
 | tiny-gpt-oss | decode | 23.53 | 23.53 | A |
 | tiny-gpt-oss | prefill | 24.06 | 24.06 | A |
 | tiny-granite | decode | 8.70 | 8.70 | A |
@@ -158,13 +143,10 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | tiny-nemotronh-moe | prefill | 16.33 | 16.32 | A |
 | tiny-nemotronh-moe-mma | decode | 11.11 | 11.11 | A |
 | tiny-nemotronh-moe-mma | prefill | 18.95 | 16.41 | A |
-| tiny-olmo2 | decode | 0.01 | 0.01 | B |
 | tiny-phi3 | decode | 13.43 | 13.43 | A |
 | tiny-phi3 | prefill | 13.85 | 13.85 | A |
 | tiny-phi3-hd96 | decode | 13.43 | 13.43 | A |
 | tiny-phi3-hd96 | prefill | 14.41 | 14.41 | A |
-| tiny-sandwich-pre-qknorm.toml | decode | 0.01 | 0.01 | B |
-| tiny-sandwich-scaled.toml | decode | 0.01 | 0.01 | B |
 | tiny-smollm3 | decode | 13.80 | 13.80 | A |
 | tiny-smollm3 | prefill | 13.19 | 13.19 | A |
 | tinymistral-248m | decode | 14.08 | 14.08 | A |
