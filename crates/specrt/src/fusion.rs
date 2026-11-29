@@ -412,7 +412,7 @@ impl Reason {
             Reason::Regs { need, limit } => format!("needs {need} registers per thread, the target has {limit}"),
             Reason::Cost => "the penalty is at least the saving".into(),
             Reason::Outscored { by, saving } => format!("{} saves more ({saving}) with the same units", by.join(" + ")),
-            Reason::NoKernel => "no kernel in the library runs these ops as one".into(),
+            Reason::NoKernel => "the passes emit no kernel that runs these ops as one".into(),
             Reason::ComputeBound => "the GEMM is compute bound, so a norm prologue sits on its critical load path ([runtime] compute_prologue turns it on)".into(),
             Reason::GridBarrier => "a grid reduction is complete only after every block ran, so its readers run in a later launch".into(),
             Reason::Layout => "an index map folds only into the tile load of an implicit GEMM".into(),
@@ -776,7 +776,7 @@ impl Lower<'_> {
                 let sig = self.signer.signature(op, self.layer)?;
                 let mut u = Unit::new(op.label(), i, sig.class, sig.reads, sig.writes);
                 u.launches = self.signer.launches(op, self.phase, self.layer, &self.count, self.target);
-                u.barrier = matches!(op, Op::AllReduce | Op::AllReduceNorm { .. });
+                u.barrier = *op == Op::AllReduce;
                 self.units.push(u);
                 Ok(())
             }
@@ -849,14 +849,7 @@ fn values(units: &[Unit], internal: &BTreeSet<Place>) -> (Vec<Value>, Slots, Slo
     (out, ins, outs)
 }
 
-pub type Library<'a> = &'a dyn Fn(&[&Unit]) -> Fit;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fit {
-    Kernel,
-    Part,
-    None,
-}
+pub type Emits<'a> = &'a dyn Fn(&[&Unit]) -> Option<usize>;
 
 struct Engine<'a> {
     units: &'a [Unit],
@@ -866,7 +859,7 @@ struct Engine<'a> {
     groups: Vec<BTreeSet<usize>>,
     costs: &'a Costs,
     count: Count,
-    library: Option<Library<'a>>,
+    emits: Option<Emits<'a>>,
     compute_prologue: bool,
     order: Order,
     split: bool,
@@ -919,15 +912,12 @@ impl Engine<'_> {
         if g.len() == 1 {
             return self.units[*g.first().unwrap()].launches;
         }
-        match self.fit(g) {
-            Fit::Part => g.iter().map(|&u| self.units[u].launches).sum(),
-            Fit::Kernel | Fit::None => 1,
-        }
+        self.emitted(g).unwrap_or(1)
     }
 
-    fn fit(&self, g: &BTreeSet<usize>) -> Fit {
+    fn emitted(&self, g: &BTreeSet<usize>) -> Option<usize> {
         let units: Vec<&Unit> = g.iter().map(|&u| &self.units[u]).collect();
-        self.library.map_or(Fit::Kernel, |library| library(&units))
+        self.emits.map_or(Some(1), |emits| emits(&units))
     }
 
     fn ops(&self, g: &BTreeSet<usize>) -> Vec<usize> {
@@ -936,10 +926,7 @@ impl Engine<'_> {
     }
 
     fn realisable(&self, merged: &BTreeSet<usize>) -> Result<(), Reason> {
-        match self.fit(merged) {
-            Fit::None => Err(Reason::NoKernel),
-            Fit::Kernel | Fit::Part => Ok(()),
-        }
+        self.emitted(merged).map(|_| ()).ok_or(Reason::NoKernel)
     }
 
     fn heavy(&self, g: &BTreeSet<usize>) -> Option<usize> {
@@ -1339,7 +1326,7 @@ impl Engine<'_> {
         for k in 1..members.len() {
             let left: BTreeSet<usize> = members[..k].iter().copied().collect();
             let right: BTreeSet<usize> = members[k..].iter().copied().collect();
-            if !self.whole_ops(&left) || !self.whole_ops(&right) || self.fit(&left) == Fit::None || self.fit(&right) == Fit::None {
+            if !self.whole_ops(&left) || !self.whole_ops(&right) || self.emitted(&left).is_none() || self.emitted(&right).is_none() {
                 continue;
             }
             let fits = self.budget(&left).is_ok() && self.budget(&right).is_ok();
@@ -1706,8 +1693,8 @@ impl Engine<'_> {
 const PHASES: [&[Rule]; 2] = [&[Rule::Epilogue, Rule::Light, Rule::Fill], &[Rule::Prologue]];
 
 #[allow(clippy::too_many_arguments)]
-fn fuse_section(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, library: Option<Library>, probe: Option<Probe>) -> SectionFusion {
-    fuse_section_with(units, internal, costs, count, name, repeats, library, false, probe)
+fn fuse_section(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, emits: Option<Emits>, probe: Option<Probe>) -> SectionFusion {
+    fuse_section_with(units, internal, costs, count, name, repeats, emits, false, probe)
 }
 
 fn labelled(units: &[Unit], groups: &[BTreeSet<usize>]) -> Vec<Vec<String>> {
@@ -1715,10 +1702,10 @@ fn labelled(units: &[Unit], groups: &[BTreeSet<usize>]) -> Vec<Vec<String>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fuse_section_with(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, library: Option<Library>, compute_prologue: bool, probe: Option<Probe>) -> SectionFusion {
+fn fuse_section_with(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, emits: Option<Emits>, compute_prologue: bool, probe: Option<Probe>) -> SectionFusion {
     let (vals, ins, outs) = values(&units, internal);
     let order = probe.map_or(Order::Best, |p| p.order);
-    let mut engine = Engine { units: &units, values: vals, ins, outs, groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(), costs, count, library, compute_prologue, order, split: false, budgeted: false, tilings: RefCell::new(HashMap::new()) };
+    let mut engine = Engine { units: &units, values: vals, ins, outs, groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(), costs, count, emits, compute_prologue, order, split: false, budgeted: false, tilings: RefCell::new(HashMap::new()) };
     let launches_before = units.iter().map(|u| u.launches).sum();
     let (fused, seen) = engine.run();
     let search = probe.map(|p| {
@@ -1752,19 +1739,19 @@ pub struct Section<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn fuse_ops(spec: &Spec, signer: &Signer, target: &kir::Target, count: Count, costs: &Costs, section: Section, library: Option<Library>) -> Result<SectionFusion> {
-    fuse_ops_probed(spec, signer, target, count, costs, section, library, None)
+pub fn fuse_ops(spec: &Spec, signer: &Signer, target: &kir::Target, count: Count, costs: &Costs, section: Section, emits: Option<Emits>) -> Result<SectionFusion> {
+    fuse_ops_probed(spec, signer, target, count, costs, section, emits, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn fuse_ops_probed(spec: &Spec, signer: &Signer, target: &kir::Target, count: Count, costs: &Costs, section: Section, library: Option<Library>, probe: Option<Probe>) -> Result<SectionFusion> {
+pub fn fuse_ops_probed(spec: &Spec, signer: &Signer, target: &kir::Target, count: Count, costs: &Costs, section: Section, emits: Option<Emits>, probe: Option<Probe>) -> Result<SectionFusion> {
     let mut lower = Lower { spec, signer, target, count, phase: section.phase, layer: section.layer, units: Vec::new(), internal: BTreeSet::new() };
     for (i, op) in section.ops.iter().enumerate() {
         lower.op(i, op)?;
     }
     let Lower { mut units, internal, .. } = lower;
     unique_labels(&mut units);
-    Ok(fuse_section(units, &internal, costs, count, section.name, section.repeats, library, probe))
+    Ok(fuse_section(units, &internal, costs, count, section.name, section.repeats, emits, probe))
 }
 
 pub fn denoiser_units(graph: &crate::denoiser::DenoiserGraph, dspec: &crate::denoiser::DenoiserSpec, ops: &[Op], count: Count) -> Result<(Vec<Unit>, BTreeSet<Place>)> {
@@ -1868,10 +1855,10 @@ fn split_streams(units: &mut [Unit]) {
     }
 }
 
-pub fn fuse_units(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, library: Option<Library>) -> SectionFusion {
+pub fn fuse_units(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, emits: Option<Emits>) -> SectionFusion {
     let mut units = units;
     unique_labels(&mut units);
-    fuse_section(units, internal, costs, count, name, 1, library, None)
+    fuse_section(units, internal, costs, count, name, 1, emits, None)
 }
 
 pub fn unfused_units(units: Vec<Unit>, count: Count, name: String) -> SectionFusion {

@@ -273,6 +273,25 @@ pub fn gemv_into(spec: &Spec, linear: &str, weight: WeightKind, normed: bool, st
     Some(GemvLaunch { name, rows, threads: g.threads, rows_per_block: g.rows_per_block, blocks_per_sm: g.blocks_per_sm, bias: !act, act })
 }
 
+pub fn emit_gemv(spec: &Spec, t: &kir::Target, linear: &str, weight: WeightKind, normed: bool, store: bool, act: bool) -> Option<crate::plan::Emitted> {
+    use kir::heavy::{self, Family, Heavy, Problem};
+    let g = gemv_into(spec, linear, weight, normed, store).filter(|g| g.act == act)?;
+    let s = linear_shape(spec, linear);
+    let family = Family::Gemv { wf: weight.format() };
+    let params = match (weight, normed, store) {
+        (WeightKind::Fp4, true, _) => normed_fp4(t, g.name, s, g.act).ok()?.gemv_params()?,
+        (WeightKind::Fp4, false, _) => KernelInstance::fp4_gemv(t, g.name, Fp4Gemv::Down, s.n, s.k).ok()?.gemv_params()?,
+        (_, true, _) => self::normed(t, g.name, family, s.n, s.k, s.bias && !g.act, g.act).ok()?.compile_gemv(t, PROLOGUE_ATTACH).ok()?.args()?,
+        (_, false, true) => {
+            let mut h = Heavy::new(g.name, family, Problem { n: s.n, k: s.k, act: kir::Activation::Silu }, None);
+            h.epilogue = heavy::epilogue(Epilogue::Residual, s.bias, s.n).ok()?;
+            h.fill(t, crate::codegen::EPILOGUE_FILL, heavy::OUT, 0.0).ok()?.compile_gemv(t, crate::codegen::EPILOGUE_FILL).ok()?.args()?
+        }
+        (_, false, false) => Heavy::new(g.name, family, Problem { n: s.n, k: s.k, act: kir::Activation::Silu }, None).budget(t, KERNEL_SELECT).ok().map(|_| kir::gemv::gemv_params(false, false))?,
+    };
+    Some(crate::plan::Emitted { kernel: g.name, params, threads: g.threads, rows: g.rows, rows_per_block: g.rows_per_block, blocks_per_sm: g.blocks_per_sm })
+}
+
 pub fn select_act(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, act: bool) -> Result<KernelChoice> {
     kg::select(target, &policy_on(spec, target, act), &request(spec, linear, tokens, weight)).map_err(anyhow::Error::msg)
 }

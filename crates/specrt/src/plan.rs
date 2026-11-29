@@ -449,9 +449,7 @@ pub enum Op {
     MoeCombine,
     MoeCombineInto { into: Buf },
     AllReduce,
-    AllReduceNorm { which: NormKind },
-    Gemv { norm: Option<NormKind>, weight: Weight, quant: QuantSource, input: Buf, output: Buf },
-    GemvStore { weight: Weight, quant: QuantSource, input: Buf, output: Buf },
+    Fused(&'static Fused),
     StepAttention,
     GdnStep,
     HyperExpand,
@@ -546,10 +544,7 @@ impl Op {
             Op::MoeCombine => "combine".into(),
             Op::MoeCombineInto { .. } => "combine".into(),
             Op::AllReduce => "allreduce".into(),
-            Op::AllReduceNorm { .. } => "allreduce, add and norm".into(),
-            Op::Gemv { norm: Some(_), weight, .. } => format!("norm and {}", weight.name()),
-            Op::Gemv { weight, .. } => weight.name().into(),
-            Op::GemvStore { weight, .. } => format!("{} store", weight.name()),
+            Op::Fused(f) => f.members.iter().map(Op::label).collect::<Vec<_>>().join(" and "),
             Op::StepAttention => "step attention".into(),
             Op::GdnStep => "delta rule step".into(),
             Op::HyperExpand => "hyper expand".into(),
@@ -597,10 +592,7 @@ impl Op {
             Op::MoeCombine => "expert outputs to x".into(),
             Op::MoeCombineInto { into } => format!("expert outputs to {}", into.label()),
             Op::AllReduce => "rank partials summed into x".into(),
-            Op::AllReduceNorm { .. } => "rank partials summed into x, x to xn planes".into(),
-            Op::Gemv { norm: Some(_), output, .. } => format!("x normed to {}", output.label()),
-            Op::Gemv { input, output, .. } => format!("{} to {}", input.label(), output.label()),
-            Op::GemvStore { input, output, .. } => format!("{} stored to {}", input.label(), output.label()),
+            Op::Fused(f) => f.members.iter().map(Op::flow).collect::<Vec<_>>().join(", "),
             Op::StepAttention => "qkv and kv cache to attn".into(),
             Op::GdnStep => "lin, ba and state to gdn".into(),
             Op::HyperExpand => "x to streams".into(),
@@ -632,8 +624,15 @@ impl Op {
                 t
             }
             Op::Linear { weight, .. } => weight.tensors(spec),
-            Op::Gemv { norm, weight, .. } => norm.iter().map(|n| n.tensor().to_string()).chain(weight.tensors(spec)).collect(),
-            Op::GemvStore { weight, .. } => weight.tensors(spec),
+            Op::Fused(f) => {
+                let mut out: Vec<String> = Vec::new();
+                for t in f.members.iter().flat_map(|m| m.tensors(spec)) {
+                    if !out.contains(&t) {
+                        out.push(t);
+                    }
+                }
+                out
+            }
             Op::KvRope | Op::QkRope | Op::DecodeRope | Op::Flash | Op::DecodeAttention | Op::StepAttention | Op::QkNorm if spec.attention.qk_norm && !spec.attention.qk_norm_unit => {
                 vec!["self_attn.q_norm.weight".into(), "self_attn.k_norm.weight".into()]
             }
@@ -720,7 +719,8 @@ impl Op {
 
     pub fn quant(&self, spec: &Spec, layer: usize) -> Option<Quant> {
         match self {
-            Op::Linear { quant, weight, .. } | Op::Gemv { quant, weight, .. } | Op::GemvStore { quant, weight, .. } => Some(quant.resolve_for(spec, layer, *weight)),
+            Op::Linear { quant, weight, .. } => Some(quant.resolve_for(spec, layer, *weight)),
+            Op::Fused(f) => f.members.iter().find_map(|m| m.quant(spec, layer)),
             _ => None,
         }
     }
@@ -793,14 +793,9 @@ impl Op {
             Op::MoeExperts => names(&["moe_up_bf16", "moe_down_bf16"]),
             Op::MoeCombine | Op::MoeCombineInto { .. } => names(&["moe_combine"]),
             Op::AllReduce => vec![crate::allreduce::kernel_name(crate::allreduce::pick_mode(tokens * spec.dims.hidden * 4), kir::allreduce::Dtype::F32)],
-            Op::AllReduceNorm { .. } => names(&["ar_add_rmsnorm_f32"]),
-            Op::GemvStore { weight, quant, .. } => match crate::gemm::gemv_into(spec, weight.name(), weight_kind(quant.resolve_for(spec, layer, *weight)), false, true) {
-                Some(g) => vec![g.name.to_string()],
-                None => vec![format!("unsupported: no store gemv for {}", weight.name())],
-            },
-            Op::Gemv { norm, weight, quant, .. } => match crate::gemm::gemv(spec, weight.name(), weight_kind(quant.resolve_for(spec, layer, *weight)), norm.is_some()) {
-                Some(g) => vec![g.name.to_string()],
-                None => vec![format!("unsupported: no gemv for {}", weight.name())],
+            Op::Fused(f) => match f.at(layer) {
+                Some(e) => vec![e.kernel.to_string()],
+                None => vec![format!("unsupported: no kernel was emitted for {} at layer {layer}", self.label())],
             },
             Op::StepAttention if crate::codegen::attention_available("decode_step_combine", target) => names(&["qk_norm_rope", "batch_decode_attention", "decode_step_combine"]),
             Op::StepAttention => names(&["qk_norm_rope", "attention_split", "attention_reduce"]),
@@ -822,6 +817,72 @@ impl Op {
             Op::CrossAttention { .. } => names(&["vis_flash_kv"]),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Emitted {
+    pub kernel: &'static str,
+    pub params: &'static [&'static str],
+    pub threads: u32,
+    pub rows: usize,
+    pub rows_per_block: usize,
+    pub blocks_per_sm: Option<u32>,
+}
+
+impl Emitted {
+    pub fn grid(&self, sms: u32) -> u32 {
+        let blocks = self.rows.div_ceil(self.rows_per_block.max(1)) as u32;
+        self.blocks_per_sm.map_or(blocks, |b| blocks.min(sms * b))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fused {
+    pub members: Vec<Op>,
+    pub emitted: Vec<(usize, Emitted)>,
+}
+
+impl Fused {
+    pub fn intern(f: Fused) -> &'static Fused {
+        use std::sync::{Mutex, OnceLock};
+        static ALL: OnceLock<Mutex<Vec<&'static Fused>>> = OnceLock::new();
+        let mut all = ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&have) = all.iter().find(|h| ***h == f) {
+            return have;
+        }
+        let leaked: &'static Fused = Box::leak(Box::new(f));
+        all.push(leaked);
+        leaked
+    }
+
+    pub fn at(&self, layer: usize) -> Option<&Emitted> {
+        match self.emitted.iter().find(|(l, _)| *l == layer) {
+            Some((_, e)) => Some(e),
+            None if self.emitted.len() == 1 => self.emitted.first().map(|(_, e)| e),
+            None => None,
+        }
+    }
+
+    pub fn linear(&self) -> Option<(Weight, QuantSource, Buf, Buf)> {
+        self.members.iter().find_map(|m| match *m {
+            Op::Linear { weight, quant, input, output } => Some((weight, quant, input, output)),
+            _ => None,
+        })
+    }
+
+    pub fn norm(&self) -> Option<NormKind> {
+        self.members.iter().find_map(|m| match *m {
+            Op::Norm { which, .. } => Some(which),
+            _ => None,
+        })
+    }
+}
+
+pub fn flatten(ops: &[Op]) -> Vec<Op> {
+    ops.iter().flat_map(|o| match o {
+        Op::Fused(f) => f.members.clone(),
+        o => vec![*o],
+    }).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -904,14 +965,18 @@ mod tests {
             assert!(!ops.iter().any(|o| matches!(o, Op::Linear { output: Buf::X, .. })), "no row linear writes x directly");
         }
         assert_eq!(plan.mtp.iter().filter(|o| **o == Op::AllReduce).count(), 2, "the draft layer is sharded too");
-        assert!(plan.tail.iter().all(|o| !matches!(o, Op::AllReduce | Op::AllReduceNorm { .. })), "the head is replicated");
+        assert!(plan.tail.iter().all(|o| *o != Op::AllReduce && !matches!(o, Op::Fused(_))), "the head is replicated");
     }
 
     #[test]
     fn the_allreduce_fuses_with_the_next_norm_when_asked() {
         let plan = tp_plan(true);
         let ops = plan.layer(Block::Full);
-        assert!(ops.contains(&Op::AllReduceNorm { which: NormKind::PostAttention }));
+        let fused: Vec<&Fused> = ops.iter().filter_map(|o| match o { Op::Fused(f) => Some(*f), _ => None }).collect();
+        assert_eq!(fused.len(), 1, "{ops:?}");
+        assert_eq!(fused[0].members, [Op::AllReduce, Op::Norm { which: NormKind::PostAttention, into: Buf::XnPlanes }]);
+        assert_eq!(fused[0].emitted[0].1.kernel, "ar_add_rmsnorm_f32");
+        assert_eq!(fused[0].emitted[0].1.params, kir::allreduce::Mode::AddRmsNorm { width: 1, eps: 0.0 }.params());
         assert!(!ops.iter().any(|o| matches!(o, Op::Norm { which: NormKind::PostAttention, .. })));
         assert_eq!(ops.last(), Some(&Op::AllReduce), "down has no norm after it inside the layer");
     }
