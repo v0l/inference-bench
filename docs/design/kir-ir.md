@@ -1,6 +1,6 @@
 # kir IR: one block-level IR down to the mainloop
 
-Plan for #1587 and its slices (#1590 to #1593). Slice 2 (#1590) is built: `crates/kir/src/ir/` holds the types of section 2, the CPU interpreter, the GEMV lowering rule and the `Recompute` attach of the fuse pass; section 8 says what is built and what each later slice adds. Names in sections 3 to 5 that section 8 does not list as built are planned. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
+Plan for #1587 and its slices (#1590 to #1593). Slices 2 (#1590) and 3 (#1591) are built: `crates/kir/src/ir/` holds the types of section 2, the CPU interpreter, the GEMV lowering rule and the `Recompute` attach of the fuse pass, and `crates/specrt/src/fusion.rs` decides every edge by the footprints of section 3; section 8 says what is built and what each later slice adds. Names in sections 3 to 5 that section 8 does not list as built are planned. Today's plan passes, fusion engine and kernel slots are in [kir-compiler.md](kir-compiler.md), the GEMM families in [gemm.md](gemm.md).
 
 The target, in the user's words: a basic config driven kernel shape goes in, and the compiler produces the compiled kernel with all the fusing and optimisation, like C source to ASM. Every fused kernel is the output of passes over one IR. There is no library kernel per fusion and no builder per family.
 
@@ -12,7 +12,7 @@ The target, in the user's words: a basic config driven kernel shape goes in, and
 | `Heavy` (`crates/kir/src/heavy.rs`) | a `Family` enum, a `Problem`, an optional `Tile`, and prologue and epilogue stage lists | the mainloop is opaque: `Heavy::build` calls one builder per family. `Heavy::lower` matches the epilogue against four spelt epilogues (`spelled`) and the prologue against one (`norm_prologue`), and refuses anything else |
 | GEMV (`crates/kir/src/gemv.rs`, `linear_w`, `linear_norm`, `gate_up_act_norm` in `crates/kir/src/cuda/prelude.cu`) | wrappers around three C++ templates, one per fusion | each fusion is a template; the decoder structs (`DecBf16`, `DecQ8`, `DecFp8`, `DecFp4`) carry both the mainloop atom and tiling facts (`WARPS`, `PAIR`, `STRIDE`) |
 | Tile GEMM (`crates/kir/src/cuda/gemm/core.rs`, `gemm_tc`) | text assembled from `prim::` pieces (`cp_async_stage`, `pipeline_prologue`, `mma_tile`), parameters as template arguments | the structure (stages, K loop, epilogue switch on `EPI`) is fixed in the text, so pipelining and TMA (#1162) mean a new builder |
-| Fusion legality (`crates/specrt/src/fusion.rs`) | `Rows`, `Ownership`, `TwoHeavy` refusals over unit signatures | the checks are coarse: same row count, `cols >= row` for row ops, never two heavy units. They refuse legal fusions of different dims (gap cause A in [kir-compiler.md](kir-compiler.md)) |
+| Fusion legality (`crates/specrt/src/fusion.rs`) | footprint inclusion per edge over unit index maps and the group's grid binding (section 3) | the maps are per column over a unit signature, not stages of one `kir::ir::Kernel`; the fused groups the dry run finds beyond the library's still run as separate kernels until slice 5 |
 | Named fused ops (`crates/specrt/src/compile.rs`) | `Op::Gemv { norm }`, `Op::AllReduceNorm`, `Op::GemvStore`, picked when the library predicate says `Fit::Kernel` | the runtime runs named ops, not what a pass emitted |
 
 ## 2. The IR
@@ -195,6 +195,18 @@ The CPU interpreter of `kir::ir` is a gate from slice 2 on: every pass is run ov
 | heavy | `crates/kir/src/heavy.rs` | `Heavy::ir`; `lift_gemv`, `lift_fp4` and the `GgmlGemv` lift build the IR; `lower_gemv`, `lower_fp4` and the `GgmlGemv` lowering pick the template (`linear_w`, `linear_norm`, `gate_up_act_norm`, `gemv_ggv`, `head_norm_f4`) whose IR equals the kernel's; `Heavy::recompute` is the prologue attach, called by `gemm::normed` and by `attach(Slot::Prologue)` for the GEMV families |
 
 The gate is `crates/kir/tests/ir.rs`: every GEMV family at `n = 48`, `k = 512` (and `n = 41` for a partial fp4 block), with and without the norm prologue and the act epilogue, against a plain CPU GEMV, and the normed kernel against the bare kernel run on the prologue's output. Emission still goes through the templates, so the goldens and every fixture module text are byte identical to before.
+
+### What slice 3 built
+
+| Piece | Where | What it does |
+|---|---|---|
+| grid binding | `fusion::Geometry` | `cols` per block, `serial` split K partials, `flat` for the flat split reduce; `Geometry::owner` derives `Owner::{Tile, Flat, Split}` |
+| index maps | `fusion::Map`, `Unit::column_maps` | per output column range: the read coords as `kir::ir::Ix` over `c`, the span each read covers, the output, its column map and row map; `Lower::rope` sets the head pair map, the qk norm head window and the kv cache page and slot map, other units get a map from their widths |
+| footprints | `Engine::footprints`, `light_footprint` | walk the group from its binding; per value the block of each column (a window, an explicit assignment, a split partial, scattered); per edge `Edge::{InTile, Recompute, GridBarrier}`; a failed inclusion is `Reason::Footprint` with the dim, the window needed and the window owned |
+| negotiation | `Engine::negotiate`, `gemm::tilings`, `kir::gemm::tilings` | on a width failure, the producer tilings of the same path cheapest first by `estimate`, within the budget; the extra time is a penalty |
+| memo | `Engine::tilings` | the tiling and edges of a group, keyed by its units, so the exhaustive search and greedy share one answer per group |
+
+The gates are `fusion_plan.rs` (cause A groups on decode and prefill, the worst merge order, NeoX rope on a narrow tile, two GEMVs, a whole row norm priced not refused), the unit tests in `fusion.rs` (head pair map with negotiation, scattered cache write, split partial into a row norm, derived owner), and `fusion_exhaustive.rs` (no cause A row left). Every compiled plan (single step, prefill, decode and verify, with and without `[tp]`, sm_120 and sm_80) is identical to before.
 
 ### Slice table
 
