@@ -891,7 +891,7 @@ impl Engine<'_> {
             Owner::Tile { .. } | Owner::Flat { .. } => None,
         });
         let after: Vec<BTreeSet<usize>> = self.groups.iter().enumerate().filter(|(i, _)| *i != a && *i != b).map(|(_, g)| g.clone()).chain([merged.clone()]).collect();
-        let mut saving = (self.launches(g1) + self.launches(g2) - 1) as u64 * self.costs.launch_bytes;
+        let mut saving = (self.launches(g1) + self.launches(g2)).saturating_sub(1) as u64 * self.costs.launch_bytes;
         let mut held = false;
         for (v, reads) in self.flow(g1, g2) {
             let from_split = split.is_some() && Some(v.writer) == anchor;
@@ -1395,4 +1395,27 @@ pub fn probed_report(spec: &Spec, plan: &Plan, count: Count, target: &kir::Targe
         out.push(fuse_ops_probed(spec, &signer, target, count, costs, section, None, probe)?);
     }
     Ok(FusionReport { phase: plan.phase, count, costs: *costs, sections: out, capture: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signature::Layout;
+
+    fn idle(op: usize, label: &str, reads: Vec<Tensor>, writes: Vec<Tensor>) -> Unit {
+        let mut unit = Unit::new(label, op, Class::Elementwise, reads, writes);
+        unit.launches = 0;
+        unit
+    }
+
+    #[test]
+    fn zero_launch_pair_is_opaque_not_underflow() {
+        let tensor = |buf| Tensor { place: Place::Buf(buf), rows: Rows::Tokens, cols: 64, form: Form::F32, layout: Layout::RowMajor };
+        let units = vec![idle(0, "a", vec![], vec![tensor(Buf::X)]), idle(1, "b", vec![tensor(Buf::X)], vec![tensor(Buf::Xn)])];
+        let costs = Costs::for_target(&kir::Target::sm_120());
+        let fused = fuse_section_with(units, &BTreeSet::new(), &costs, Count::new(Phase::Decode, 1, 1), "idle".into(), 1, None, false, None);
+        assert!(fused.fused.is_empty());
+        let pair = fused.rejected.iter().find(|d| d.producer == ["a"]).unwrap();
+        assert_eq!(pair.verdict, Err(Reason::Opaque));
+    }
 }
