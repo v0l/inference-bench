@@ -79,6 +79,7 @@ struct Harness {
     stream: Arc<CudaStream>,
     attn: CudaFunction,
     combine: CudaFunction,
+    step_combine: CudaFunction,
     smem: u32,
     max_ctx: usize,
     grid: specrt::codegen::DecodeGrid,
@@ -118,14 +119,16 @@ impl Harness {
             }
         }
         if let (Ok(bk), Ok(st)) = (std::env::var("SPECRT_DECODE_BK"), std::env::var("SPECRT_DECODE_STAGES")) {
-            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * spec.attention.head_dim * 2) as u32;
+            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * spec.attention.head_dim * 2) as u32
+                + specrt::codegen::attention_shape(&spec, 1, max_ctx).decode_reduce_smem() as u32;
         }
         let loaded = jit.load(&module).unwrap();
         let attn = loaded.function("batch_decode_attention").unwrap();
         let combine = loaded.function("batch_decode_combine").unwrap();
+        let step_combine = loaded.function("decode_step_combine").unwrap();
         use cudarc::driver::sys::CUfunction_attribute as A;
         attn.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
-        Harness { spec, ctx, stream, attn, combine, smem, max_ctx, grid, window: std::cell::Cell::new(0) }
+        Harness { spec, ctx, stream, attn, combine, step_combine, smem, max_ctx, grid, window: std::cell::Cell::new(0) }
     }
 
     fn pages(&self) -> usize {
@@ -189,6 +192,25 @@ impl Harness {
         let hi = self.stream.clone_dtoh(&b.hi).unwrap();
         let lo = self.stream.clone_dtoh(&b.lo).unwrap();
         hi.iter().zip(&lo).map(|(&h, &l)| bf16_value(h) + bf16_value(l)).collect()
+    }
+
+    fn step(&self, b: &Batch) -> Vec<f32> {
+        let a = &self.spec.attention;
+        assert_eq!((b.rows, b.qlen), (1, 1));
+        let splits = specrt::codegen::decode_step_splits(self.max_ctx);
+        let acc = self.stream.alloc_zeros::<f32>(a.heads * splits * a.head_dim).unwrap();
+        let ml = self.stream.alloc_zeros::<f32>(a.heads * splits * 2).unwrap();
+        let mut out = self.stream.alloc_zeros::<f32>(self.spec.q_dim()).unwrap();
+        let (layer, qlen, pages, splits_i, window) = (0i32, 1i32, self.pages() as i32, splits as i32, self.window.get());
+        let mut l = self.stream.launch_builder(&self.attn);
+        l.arg(&b.qkv).arg(&b.k).arg(&b.v).arg(&b.table).arg(&b.pos).arg(&b.slots).arg(&layer).arg(&qlen).arg(&pages).arg(&splits_i).arg(&acc).arg(&ml).arg(&window);
+        let config = LaunchConfig { grid_dim: (a.kv_heads as u32, 1, splits as u32), block_dim: (specrt::codegen::decode_threads(&self.spec, 1) as u32, 1, 1), shared_mem_bytes: self.smem };
+        unsafe { l.launch(config) }.unwrap();
+        let mut l = self.stream.launch_builder(&self.step_combine);
+        l.arg(&acc).arg(&ml).arg(&b.qkv).arg(&b.pos).arg(&splits_i).arg(&mut out);
+        let (g, threads) = specrt::codegen::decode_combine_launch(&self.spec, 1);
+        unsafe { l.launch(LaunchConfig { grid_dim: (g[0] as u32, g[1] as u32, g[2] as u32), block_dim: (threads as u32, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        self.stream.clone_dtoh(&out).unwrap()
     }
 
     fn written_splits(&self, b: &Batch) -> Vec<usize> {
@@ -306,6 +328,12 @@ fn check_windowed(spec: Spec, max_ctx: usize, window: usize, cases: &[Case]) {
         let scale = want.iter().map(|w| w.abs()).fold(0.0f32, f32::max);
         eprintln!("{} lens={:?} qlen={}: max abs error {worst:.2e} (largest output {scale:.3})", spec.name, case.lens, case.qlen);
         assert!(worst <= 2e-4 * scale.max(1.0), "{} lens={:?} qlen={}: max abs error {worst}", spec.name, case.lens, case.qlen);
+        if seqs == 1 && case.qlen == 1 {
+            let stepped = h.step(&b);
+            let worst = stepped.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
+            eprintln!("{} lens={:?} single step: max abs error {worst:.2e}", spec.name, case.lens);
+            assert!(worst <= 2e-4 * scale.max(1.0), "{} lens={:?} single step: max abs error {worst}", spec.name, case.lens);
+        }
         if case.qlen > 1 {
             let single = h.batch(&qkv, &pos, &slots, 1, &table, &k, &v);
             h.launch(&single);
@@ -332,6 +360,9 @@ fn check_windowed(spec: Spec, max_ctx: usize, window: usize, cases: &[Case]) {
 fn decode_attention_matches_the_reference_across_splits_mixed_lengths_and_verify_groups() {
     let cases = [
         Case { lens: vec![1], qlen: 1 },
+        Case { lens: vec![255], qlen: 1 },
+        Case { lens: vec![9000], qlen: 1 },
+        Case { lens: vec![16384], qlen: 1 },
         Case { lens: vec![3, 17, 255, 256, 257], qlen: 1 },
         Case { lens: vec![3, 40, 600], qlen: 3 },
         Case { lens: vec![4, 1000, 5000, 129], qlen: 4 },
@@ -401,6 +432,7 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
 fn decode_attention_applies_window_and_softcap_like_the_reference() {
     let cases = [
         Case { lens: vec![3, 40, 600], qlen: 1 },
+        Case { lens: vec![5000], qlen: 1 },
         Case { lens: vec![200, 1000, 5000], qlen: 3 },
         Case { lens: vec![16397, 70], qlen: 2 },
     ];
