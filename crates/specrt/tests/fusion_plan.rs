@@ -258,8 +258,11 @@ fn merges_rerun_under_the_budget_after_a_slot_fit_split() {
     let r = report(&spec, Phase::Prefill, 512, &sm120());
     let layer = section(&r, "layer full");
     assert!(r.render().contains("slot fit split"), "{}", r.render());
-    assert!(grouped(layer, &["qkv", "rope"]), "{}", r.render());
+    assert!(layer.rejected.iter().any(|d| d.rule == specrt::fusion::Rule::Prologue && d.involves("input norm", "qkv") && matches!(d.verdict, Err(Reason::Smem { .. }))), "the rerun checks the budget per candidate:\n{}", r.render());
+    assert!(grouped(layer, &["rope", "kv write"]), "{}", r.render());
     assert!(!grouped(layer, &["input norm", "qkv", "rope"]));
+    let d = layer.rejected_between("qkv", "rope").unwrap();
+    assert_eq!(d.verdict, Err(Reason::Cost), "a 32 column qkv tile cannot hold a NeoX head of 64; the 64 column tiling is priced: {}", d.describe());
 }
 
 #[test]
