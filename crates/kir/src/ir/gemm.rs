@@ -617,20 +617,48 @@ fn measure(k: &Kernel, r: &Rule) -> Geometry {
     Geometry { threads: k.grid.threads(), smem: k.staged_bytes() as u32, depth: super::pass::depth(k), bk: super::pass::k_tile(k).unwrap_or(r.fold), fold: super::pass::fold(k).unwrap_or(r.fold) }
 }
 
+fn memo_key(r: &Rule, t: &Target, what: u8) -> String {
+    format!("{what} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {} {:?} {:?} {:?} | {:?} {:?} {} {} {}", r.k, r.tokens, r.weight, r.scales, r.act, r.geo, r.feed, r.copy, r.decode_in_load, r.depth, r.staged_form, r.fold, t.language, t.compute_capability, t.features, t.smem_limit, t.warp_size)
+}
+
+fn memo<T: Clone>(key: String, f: impl FnOnce() -> Result<T, String>, table: &'static std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Result<T, String>>>>) -> Result<T, String> {
+    let table = table.get_or_init(Default::default);
+    if let Some(v) = table.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return v.clone();
+    }
+    let v = f();
+    table.write().unwrap_or_else(|e| e.into_inner()).insert(key, v.clone());
+    v
+}
+
+type Table<T> = std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Result<T, String>>>>;
+static GEOMETRY: Table<Geometry> = std::sync::OnceLock::new();
+static STAGE_BYTES: Table<u64> = std::sync::OnceLock::new();
+
+fn untitled(r: &Rule) -> Rule {
+    Rule { name: "mainloop".into(), n: 1, epilogue: bare(1), ..r.clone() }
+}
+
 pub fn geometry(r: &Rule, t: &Target) -> Result<Geometry, String> {
-    let lowered = super::pass::run(lower(r)?, t)?;
-    Ok(measure(&lowered.main, r))
+    memo(memo_key(r, t, 0), || {
+        let lowered = super::pass::run(lower(&untitled(r))?, t)?;
+        Ok(measure(&lowered.main, r))
+    }, &GEOMETRY)
 }
 
 pub fn stage_bytes(r: &Rule, t: &Target) -> Result<u64, String> {
-    let k = super::pass::stage(lower(r)?, t)?;
-    Ok(k.staged_bytes() - k.align)
+    memo(memo_key(r, t, 1), || {
+        let k = super::pass::stage(lower(&untitled(r))?, t)?;
+        Ok(k.staged_bytes() - k.align)
+    }, &STAGE_BYTES)
 }
 
 pub fn reduce_geometry(r: &Rule, t: &Target) -> Result<Geometry, String> {
-    let lowered = super::pass::run(lower(r)?, t)?;
-    let k = lowered.reduce.ok_or_else(|| format!("{}: the rule has no grid reduce", r.name))?;
-    Ok(measure(&k, r))
+    memo(memo_key(r, t, 2), || {
+        let lowered = super::pass::run(lower(&untitled(r))?, t)?;
+        let k = lowered.reduce.ok_or_else(|| format!("{}: the rule has no grid reduce", r.name))?;
+        Ok(measure(&k, r))
+    }, &GEOMETRY)
 }
 
 pub fn batch_layout(tokens: u64, kc: u64) -> crate::layout::Layout {

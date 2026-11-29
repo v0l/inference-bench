@@ -315,6 +315,24 @@ fn a_norm_prologue_on_a_tile_gemm_is_a_staged_recompute_per_row() {
     assert!(q.ir_for(&t).unwrap_err().contains("quantises its activations"));
 }
 
+#[test]
+fn mainloop_geometry_does_not_depend_on_the_columns_or_the_epilogue() {
+    let t = Target::sm_120();
+    let tile = Tile::FP4_BIG;
+    let raw = |n: u64, epi: Epilogue| {
+        let r = rule::tile_rule("g", &t, n, 5120, WeightFormat::Fp4, tile, true, false, &epi_stages(epi, false, n as usize)).unwrap();
+        let k = pass::run(rule::lower(&r).unwrap(), &t).unwrap().main;
+        (k.grid.threads(), k.staged_bytes(), pass::depth(&k), pass::k_tile(&k))
+    };
+    let base = raw(256, Epilogue::Store);
+    for (n, epi) in [(34816, Epilogue::Act), (5120, Epilogue::Residual), (1024, Epilogue::Map)] {
+        assert_eq!(raw(n, epi), base, "{n} {epi:?}");
+    }
+    let r = rule::tile_rule("g", &t, 34816, 5120, WeightFormat::Fp4, tile, true, false, &epi_stages(Epilogue::Act, false, 34816)).unwrap();
+    let g = rule::geometry(&r, &t).unwrap();
+    assert_eq!((g.threads, g.smem as u64, g.depth, Some(g.bk)), base);
+}
+
 fn find<'a>(k: &'a Kernel, pred: &dyn Fn(&Stage) -> bool) -> Vec<&'a Stage> {
     let mut out = Vec::new();
     Stage::walk(&k.body, &mut |s| {
