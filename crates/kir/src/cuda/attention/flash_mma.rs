@@ -7,6 +7,25 @@ pub fn body() -> String {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" :: "r"(s), "l"(gmem));
 }
 
+__device__ __forceinline__ void fm_stage_gate(float* dst, const float* qkv, int row0, int col, int tokens, int lane) {
+    constexpr bool VEC = QKV_ROW % 4 == 0 && GATE_OFF % 4 == 0 && HEAD_DIM % 4 == 0;
+    if (VEC) {
+#pragma unroll 1
+        for (int r = 0; r < 8; r++) {
+            int row = row0 + r;
+            const float* src = qkv + (size_t)min(row, tokens - 1) * QKV_ROW + col;
+#pragma unroll
+            for (int c = lane * 4; c < HEAD_DIM; c += 128) cp_async16_zfill(dst + r * HEAD_DIM + c, src + c, row < tokens);
+        }
+        cp_async_commit();
+        cp_async_wait<0>();
+    } else {
+        for (int r = 0; r < 8; r++)
+            for (int d = lane; d < HEAD_DIM; d += 32) dst[r * HEAD_DIM + d] = row0 + r < tokens ? qkv[(size_t)(row0 + r) * QKV_ROW + col + d] : 0.0f;
+    }
+    __syncwarp();
+}
+
 extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const float* qkv, const float* q_norm, const bf16_t* k_cache,
                                      const bf16_t* v_cache, const int* block_table, const int* pos_ptr, int layer,
                                      bf16_t* out_hi, bf16_t* out_lo, int tokens,
@@ -208,6 +227,24 @@ extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const floa
     }
     float i0 = 1.0f / l0;
     float i1 = 1.0f / l1;
+    if (OUT_GATE) {
+#pragma unroll
+        for (int half = 0; half < 2; half++) {
+            fm_stage_gate(wq, qkv, q0 + warp * 16 + half * 8, GATE_OFF + head * HEAD_DIM, tokens, lane);
+            int row = half ? row1 : row0;
+            float inv = half ? i1 : i0;
+#pragma unroll
+            for (int nb = 0; nb < FM_NB; nb++) {
+                int d = nb * 8 + 2 * t;
+                float2 gv = *(const float2*)&wq[g * HEAD_DIM + d];
+                if (row < tokens)
+                    split_store2(out_hi, out_lo, (size_t)row * Q_DIM + head * HEAD_DIM + d, o[nb][2 * half] * inv * (1.0f / (1.0f + expf(-gv.x))),
+                                 o[nb][2 * half + 1] * inv * (1.0f / (1.0f + expf(-gv.y))));
+            }
+            __syncwarp();
+        }
+        return;
+    }
 #pragma unroll
     for (int nb = 0; nb < FM_NB; nb++) {
         int d = nb * 8 + 2 * t;
