@@ -30,7 +30,7 @@ Tiles, stages and splits are formulas over the target: `MmaShape::new` (bk and s
 | `gemm_fp32` | false | the fp32 tile GEMM and scalar attention (also on pre Ampere) |
 | `gemm_select` | `measured` | see below |
 | `swap_rows` | true | on specs that quantise activations, add the `Swap` kernels as candidates and quantise activations from 2 rows instead of 9; false keeps the previous candidates and the 9 row threshold |
-| `wide_heads` | true | the vocabulary wide tile and row shapes below (`Tuning::wide_heads`); false keeps the 64 x 32 bf16 tile and the 4 warp `f4b` rows, same bits |
+| `wide_heads` | true | the vocabulary wide bf16 tile below (`Tuning::wide_heads`); false keeps the 64 x 32 tile, same bits |
 
 ## Choosing a family per row count
 
@@ -62,30 +62,28 @@ Kernel level on the 27B NVFP4 (quiet GPU1, #441): `gate_up` `_f4a_big` at 1,024 
 
 ## Vocabulary heads
 
-The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices (248,320 x 5,120 on the 27B) and run on the same families as the layers, with two shape rules for matrices that wide:
+The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices (248,320 x 5,120 on the 27B) and run on the same families as the layers. Above 16 rows the bf16 head takes `_narrow`. When n is at least `NARROW_WIDE_MIN_N` (65,536), the bf16 `_narrow` tile is `Tile::NARROW_WIDE` (64 x 128, 8 warps). `MmaShape::new` gives a tile that is wider than it is tall a 64 column k step and as many stages as fit (3 in 99 KB), so each block has 48 KB of weights in flight instead of 8 KB. The hi and lo partial sums still fold into the accumulator every 32 columns (`gemm_tc`'s `GK`, `MmaShape::fold_k`), so the output is bit identical to the 64 x 32 tile. A 64 x 32 tile at bk 32 keeps only 32 KB of loads in flight per SM, which is why it ran at 0.9 TB/s at any row count. The wide tile covers 64 rows, so the head takes it up to 128 rows.
 
-- Above 16 rows the bf16 head takes `_narrow`. When n is at least `NARROW_WIDE_MIN_N` (65,536) the bf16 `_narrow` tile is `Tile::NARROW_WIDE` (64 x 128, 8 warps) and `MmaShape::new` gives a tile wider than tall a 64 column k step with as many stages as fit (3 in 99 KB), so 48 KB of weights per block are in flight instead of 8 KB. The hi and lo partial sums still fold into the accumulator every 32 columns (`gemm_tc`'s `GK`, `MmaShape::fold_k`), so the output is bit identical to the 64 x 32 tile. A 64 x 32 tile at bk 32 has 4 blocks per SM resident and only 32 KB of loads in flight per SM, which is why it ran at 0.9 TB/s at any row count. The wide tile covers 64 rows, so the head takes it up to 128 rows.
-- `BatchShape::for_rows` gives an NVFP4 matrix with at least `DEEP_MIN_N` (131,072) rows 8 warps of 4 row tiles (512 weight rows per block, one block per SM by `MAX_ROWS_PER_SM`), and `gemv_f4b` loads weights with `.L2::128B`. No split K at that width, so the bits match the 4 warp shape. Above 8 tokens `gemv_f4b` is issue bound (two bf16 mma per weight fragment per 8 tokens), so `f4b32` stays near 0.8 ms.
+The draft head keeps the `f4b` shapes of the layers. A deeper row block for it (8 warps of 4 row tiles, one block per SM, `.L2::128B` loads) ran 0.47 against 0.68 ms in isolation, but in a batch 1 round it made the layer kernels that follow it slower (`gate_up_f4b8` and `down_f4b8` 0.35 ms each per 64 rounds), so `bench --ab` read 0.976 at batch 1 in both arm orders. It was dropped. Above 8 tokens `gemv_f4b` is issue bound, with two bf16 mma per weight fragment per 8 tokens (#1585).
 
-`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms bf16 and 0.36 ms NVFP4 at 1,792 GB/s:
+`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms for bf16 at 1,792 GB/s:
 
-| Rows | `lm_head_mma_narrow` before | after | after, of floor | `mtp_head_f4b*` before | after |
-|---|---|---|---|---|---|
-| 3 | 2.77 ms (`_tiny` 1.58 picked) | 1.67 | `_tiny` 1.11x | `f4b8` 0.68 ms | 0.47 ms, 1,520 GB/s |
-| 16 | 2.81 | 1.69 | `_tiny` 1.12x | `f4b16` 0.76 | 0.58 |
-| 24 | 2.84 | 1.71 | 1.20x | `f4b32` 1.09 | 0.84 |
-| 48 | 2.90 | 1.77 | 1.25x | `f4b64` 1.96 | 1.61 |
-| 60 | 2.95 | 1.81 | 1.27x | `f4b64` 2.00 | 1.65 |
-| 96 | 6.05 (`_big` 5.17 picked) | 3.49 | 2.46x | | |
+| Rows | `lm_head_mma_narrow` before | after | after, of floor |
+|---|---|---|---|
+| 3 | 2.77 ms (`_tiny` 1.58 picked) | 1.67 | `_tiny` 1.11x |
+| 24 | 2.84 | 1.71 | 1.20x |
+| 48 | 2.90 | 1.77 | 1.25x |
+| 60 | 2.95 | 1.81 | 1.27x |
+| 96 | 6.05 (`_big` 5.17 picked) | 3.49 | 2.46x |
 
-In a serving round (`bench --speculative ... 1024 64 <seqs>`, nsys per round cut at `spec_accept`, 28 Nov 2026, GPU1 at its 300 W cap, SM clock 1,880 to 1,965 MHz) the gain is smaller than in isolation, because the card is power capped and the kernels are issue bound. `runtime.wide_heads = false` against true:
+In a serving round (`bench --speculative ... 1024 64 <seqs>`, nsys per round cut at `spec_accept`, master with the #1560 carveout fix, 28 Nov 2026, GPU1 at its 300 W cap), `runtime.wide_heads = false` against true:
 
 | Sequences | `lm_head_mma_narrow` | draft heads, 2 calls | three heads | round |
 |---|---|---|---|---|
-| 8 (24 rows) | 2.98 -> 2.32 ms | `f4b8` 1.74 -> 1.69 ms | 4.71 -> 4.01 ms | 33.31 -> 32.87 ms |
-| 20 (60 rows) | 4.05 -> 2.73 ms | `f4b32` 2.75 -> 2.52 ms | 6.80 -> 5.26 ms | 41.78 -> 40.34 ms |
+| 8 (24 rows) | 2.98 -> 2.20 ms | `f4b8` 1.54 ms | 4.53 -> 3.75 ms | 29.54 -> 28.89 ms |
+| 20 (60 rows) | 3.98 -> 2.63 ms | `f4b32` 2.63 -> 2.65 ms | 6.61 -> 5.28 ms | 41.42 -> 40.25 ms |
 
-`bench --ab --rounds 6 --a-set runtime.wide_heads=false qwen3.8-27b-nvfp4.toml <batch> 128`: batch 1 1.011 (103.6 to 104.7 tok/s, A/B IQR 0.05 percent against an A/A median of 1.000), batch 8 1.009 to 1.013 (557.9 to 563.2), batch 16 0.993 to 1.001 (818.5 to 807.9), all three verdicts inside the A/A band; `bench --logits` with the same switch is bit identical over 264 positions.
+`bench --ab --rounds 6 --a-set runtime.wide_heads=false qwen3.8-27b-nvfp4.toml <batch> 128`: batch 1 112.1 to 112.2 tok/s, batch 8 570.7 to 582.3 (1.020), batch 16 854.7 to 869.2 (1.017). All three verdicts are inside the A/A band. `bench --logits` with the same switch is bit identical over 264 positions.
 
 ## Tests
 
