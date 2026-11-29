@@ -365,6 +365,7 @@ impl RuntimeStage {
             let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
             return Ok(Message::Token { token, compute_us });
         }
+        rt.synchronize()?;
         let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
         self.emit(rt, rows, compute_us)
     }
@@ -409,6 +410,7 @@ impl RuntimeStage {
             let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
             return Ok(Message::Tokens { tokens: out, compute_us });
         }
+        rt.synchronize()?;
         let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
         self.emit(rt, rows, compute_us)
     }
