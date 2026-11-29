@@ -4,6 +4,14 @@ use std::fmt::{self, Write as _};
 pub const PAGE: usize = 16;
 pub const FP8_MAX: f32 = 448.0;
 pub const DECODE_MAX_SPLITS: usize = 64;
+pub const DECODE_STEP_SPLITS: usize = 256;
+pub const DECODE_COMBINE_WARPS: usize = 8;
+pub const DECODE_COMBINE_DIMS: usize = 64;
+pub const DECODE_FRAGMENT_REGS: usize = 64;
+
+pub fn decode_combine_grid(head_dim: usize) -> (usize, usize) {
+    (head_dim.div_ceil(DECODE_COMBINE_DIMS), 32 * DECODE_COMBINE_WARPS)
+}
 pub const DECODE_CHUNK: usize = 256;
 pub const DECODE_KEYS: usize = 16;
 pub const DECODE_STAGES: usize = 2;
@@ -84,12 +92,29 @@ impl AttentionShape {
     }
 
     pub fn decode_smem(&self) -> usize {
+        self.decode_kv_smem() + self.decode_reduce_smem()
+    }
+
+    pub fn decode_kv_smem(&self) -> usize {
         let raw_layers = DECODE_STAGES * 2 * self.kv_planes * DECODE_KEYS * self.head_dim * 2;
         if !self.kv_fp8 {
             return raw_layers;
         }
         let quantised = DECODE_STAGES * 2 * DECODE_KEYS * (self.head_dim + 4);
         if self.kv_f16_layers > 0 { quantised.max(raw_layers) } else { quantised }
+    }
+
+    pub fn decode_reduce_smem(&self) -> usize {
+        let ds = self.decode_dim_split();
+        if ds == 1 { 0 } else { self.decode_max_warps() * ds * DECODE_KEYS * 16 * 4 }
+    }
+
+    pub fn decode_dim_split(&self) -> usize {
+        decode_dim_split(self.head_dim)
+    }
+
+    pub fn decode_threads(&self, qlen: usize) -> usize {
+        decode_threads(self.group(), self.head_dim, qlen)
     }
 
     pub fn decode_warps(&self, qlen: usize) -> usize {
@@ -105,6 +130,16 @@ pub fn decode_warps(group: usize, qlen: usize) -> usize {
     (group * qlen).div_ceil(16)
 }
 
+pub fn decode_dim_split(head_dim: usize) -> usize {
+    let (kb, nb) = (head_dim / 16, head_dim / 8);
+    let fragment_regs = |d: usize| (2 * kb * 4 + nb * 4) / d;
+    [1, 2, 4, 8].into_iter().find(|&d| kb % d == 0 && (nb / 2) % d == 0 && fragment_regs(d) <= DECODE_FRAGMENT_REGS).unwrap_or(1)
+}
+
+pub fn decode_threads(group: usize, head_dim: usize, qlen: usize) -> usize {
+    32 * decode_warps(group, qlen) * decode_dim_split(head_dim)
+}
+
 pub fn flash_rows(head_dim: usize, kv_planes: usize) -> usize {
     if head_dim <= 128 && kv_planes == 1 { FLASH_ROWS_SMALL } else { FLASH_ROWS }
 }
@@ -118,15 +153,50 @@ pub fn flash_stages(head_dim: usize, kv_planes: usize) -> usize {
 }
 
 pub fn decode_splits(max_ctx: usize) -> usize {
-    max_ctx.div_ceil(DECODE_CHUNK).clamp(1, DECODE_MAX_SPLITS)
+    max_ctx.div_ceil(DECODE_CHUNK_MIN).clamp(1, DECODE_MAX_SPLITS)
 }
 
-pub fn decode_chunk(len: usize, max_ctx: usize) -> usize {
-    let mut c = DECODE_CHUNK;
-    while c * decode_splits(max_ctx) < len {
-        c <<= 1;
+pub fn decode_step_splits(max_ctx: usize) -> usize {
+    max_ctx.div_ceil(DECODE_CHUNK_MIN).clamp(1, DECODE_STEP_SPLITS)
+}
+
+pub const DECODE_CHUNK_MIN: usize = DECODE_STAGES * DECODE_KEYS;
+const REGISTER_FILE: usize = 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeGrid {
+    pub kv_heads: usize,
+    pub splits: usize,
+    pub wave: usize,
+}
+
+impl DecodeGrid {
+    pub fn chunk(&self, len: usize, groups: usize) -> usize {
+        let blocks = |c: usize| self.kv_heads * groups * len.div_ceil(c);
+        let mut c = DECODE_CHUNK_MIN;
+        while c * self.splits < len || (c < DECODE_CHUNK && blocks(c) > self.wave) {
+            c <<= 1;
+        }
+        c
     }
-    c
+}
+
+impl AttentionShape {
+    pub fn decode_blocks_per_sm(&self, t: &Target) -> usize {
+        let by_smem = t.smem_per_sm() as usize / (self.decode_smem() + t.smem_reserved_per_block() as usize);
+        let bound = 32 * self.decode_max_warps() * self.decode_dim_split();
+        let regs = (REGISTER_FILE / bound).min(t.max_regs.min(255) as usize);
+        let by_regs = REGISTER_FILE / (regs * self.decode_threads(1));
+        by_smem.min(by_regs).max(1)
+    }
+
+    pub fn decode_wave(&self, t: &Target) -> usize {
+        (t.sm_count as usize * self.decode_blocks_per_sm(t)).max(1)
+    }
+
+    pub fn decode_grid(&self, t: &Target, max_ctx: usize) -> DecodeGrid {
+        DecodeGrid { kv_heads: self.kv_heads, splits: decode_splits(max_ctx), wave: self.decode_wave(t) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,7 +227,7 @@ impl Family {
             Family::SplitDecode => &["attention_split", "attention_reduce"],
             Family::FlashLegacy => &["flash_attention"],
             Family::FlashMma => &["flash_mma"],
-            Family::GroupedDecode => &["batch_decode_attention", "batch_decode_combine"],
+            Family::GroupedDecode => &["batch_decode_attention", "batch_decode_combine", "decode_step_combine"],
         }
     }
 
@@ -197,7 +267,7 @@ impl AttentionKernel {
             Family::SplitDecode => (SPLIT_BLOCK, 0),
             Family::FlashLegacy => (128, shape.legacy_flash_smem() as u32),
             Family::FlashMma => (32 * shape.flash_warps() as u32, shape.flash_smem() as u32),
-            Family::GroupedDecode => (32 * shape.decode_max_warps() as u32, shape.decode_smem() as u32),
+            Family::GroupedDecode => (shape.decode_threads(DECODE_MAX_QLEN) as u32, shape.decode_smem() as u32),
         };
         let k = AttentionKernel { family, target: *t, shape: shape.clone(), threads, smem_bytes };
         k.validate()?;
@@ -254,7 +324,7 @@ pub fn attention_hash(kernels: &[AttentionKernel]) -> String {
     fnv(kernels.iter().flat_map(|k| k.hash().into_bytes().into_iter().chain(std::iter::once(0))))
 }
 
-pub(crate) fn constants(s: &AttentionShape, families: &[Family]) -> String {
+pub(crate) fn constants(s: &AttentionShape, families: &[Family], t: &Target) -> String {
     let mut o = String::new();
     let f = |v: f64| format!("{v:e}f");
     let r = &s.rope;
@@ -304,8 +374,15 @@ pub(crate) fn constants(s: &AttentionShape, families: &[Family]) -> String {
         let _ = writeln!(o, "constexpr int DM_BK = {DECODE_KEYS};");
         let _ = writeln!(o, "constexpr int DM_STAGES = {DECODE_STAGES};");
         let _ = writeln!(o, "constexpr int DM_CHUNK = {DECODE_CHUNK};");
+        let _ = writeln!(o, "constexpr int DM_CHUNK_MIN = {DECODE_CHUNK_MIN};");
+        let _ = writeln!(o, "constexpr int DM_WAVE = {};", s.decode_wave(t));
         let _ = writeln!(o, "constexpr bool DM_SPLIT = true;");
         let _ = writeln!(o, "constexpr int DM_MAX_WARPS = {};", s.decode_max_warps());
+        let _ = writeln!(o, "constexpr int DM_DSPLIT = {};", s.decode_dim_split());
+        let _ = writeln!(o, "constexpr int DM_KV_SMEM = {};", s.decode_kv_smem());
+        let _ = writeln!(o, "constexpr int DM_MAX_SPLITS = {};", DECODE_MAX_SPLITS.max(DECODE_STEP_SPLITS));
+        let _ = writeln!(o, "constexpr int DC_WARPS = {DECODE_COMBINE_WARPS};");
+        let _ = writeln!(o, "constexpr int DC_DIMS = {DECODE_COMBINE_DIMS};");
     }
     o
 }

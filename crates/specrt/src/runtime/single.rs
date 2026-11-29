@@ -153,12 +153,46 @@ impl Runtime {
             .arg(&self.mm_table)
             .arg(&self.seq);
         unsafe { b.launch(cfg((a.heads + 2 * a.kv_heads) as u32, a.head_dim.max(32) as u32)) }?;
+        if self.kernels.contains_key("decode_step_combine") {
+            return self.step_grouped_attention(l, &table);
+        }
         let mut b = self.launcher(self.kernel("attention_split"));
         b.arg(&buf.qkv).arg(buf.k_cache()).arg(buf.v_cache()).arg(&table).arg(&buf.pos).arg(&l.kv).arg(&buf.attn_part).arg(&l.window);
         unsafe { b.launch(LaunchConfig { grid_dim: (a.kv_heads as u32, super::ATTN_SPLITS as u32, 1), block_dim: (super::ATTN_BLOCK, 1, 1), shared_mem_bytes: 0 }) }?;
         let mut b = self.launcher(self.kernel("attention_reduce"));
         b.arg(&buf.attn_part).arg(&buf.pos).arg(&buf.qkv).arg(&buf.attn).arg(&l.window);
         unsafe { b.launch(cfg(a.heads as u32, a.head_dim.max(32) as u32)) }?;
+        Ok(())
+    }
+
+    fn step_grouped_attention(&self, l: &super::DeviceAttn, table: &cudarc::driver::CudaView<'_, i32>) -> Result<()> {
+        let a = &self.spec.attention;
+        let buf = &self.buf;
+        let splits = crate::codegen::decode_step_splits(self.max_ctx);
+        let (splits_i, pages) = (splits as i32, self.pages as i32);
+        let mut b = self.launcher(self.kernel("batch_decode_attention"));
+        b.arg(&buf.qkv)
+            .arg(buf.k_cache())
+            .arg(buf.v_cache())
+            .arg(table)
+            .arg(&buf.pos)
+            .arg(&buf.zero_slots)
+            .arg(&l.kv)
+            .arg(&1i32)
+            .arg(&pages)
+            .arg(&splits_i)
+            .arg(&buf.step_acc)
+            .arg(&buf.step_ml)
+            .arg(&l.window);
+        let config = LaunchConfig {
+            grid_dim: (a.kv_heads as u32, 1, splits as u32),
+            block_dim: (crate::codegen::decode_threads(&self.spec, 1) as u32, 1, 1),
+            shared_mem_bytes: self.smem["batch_decode_attention"],
+        };
+        unsafe { b.launch(config) }?;
+        let mut b = self.launcher(self.kernel("decode_step_combine"));
+        b.arg(&buf.step_acc).arg(&buf.step_ml).arg(&buf.qkv).arg(&buf.pos).arg(&splits_i).arg(&buf.attn);
+        unsafe { b.launch(super::combine_config(&self.spec, 1)) }?;
         Ok(())
     }
 

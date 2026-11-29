@@ -369,7 +369,7 @@ impl Runtime {
             if let Some(bb) = run.bb {
                 let mut c = self.launcher(self.kernel("batch_decode_combine"));
                 c.arg(&bb.part_acc).arg(&bb.part_ml).arg(&self.pre.qkv).arg(&bb.pos).arg(&1i32).arg(&splits).arg(&self.pre.attn_planes.hi).arg(&self.pre.attn_planes.lo);
-                unsafe { c.launch(LaunchConfig { grid_dim: (a.heads as u32, run.n as u32, 1), block_dim: (a.head_dim as u32 / 2, 1, 1), shared_mem_bytes: 0 }) }?;
+                unsafe { c.launch(super::combine_config(&self.spec, run.n)) }?;
             }
             return Ok(());
         }

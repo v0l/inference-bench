@@ -165,6 +165,7 @@ fn attention_descriptions_build_the_same_kernels_as_the_rust_builders() {
             ("flash_mma", Family::FlashMma),
             ("batch_decode_attention", Family::GroupedDecode),
             ("batch_decode_combine", Family::GroupedDecode),
+            ("decode_step_combine", Family::GroupedDecode),
         ];
         assert_eq!(want.len(), ATTENTION.len());
         for (name, family) in want {
