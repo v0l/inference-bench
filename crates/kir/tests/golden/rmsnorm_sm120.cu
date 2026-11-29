@@ -21,9 +21,42 @@ extern "C" __global__ void __launch_bounds__(1024) rmsnorm(const float* x, const
     __shared__ float scratch[32];
     x += (size_t)blockIdx.x * WIDTH;
     out += (size_t)blockIdx.x * WIDTH;
+    const bool aligned = (((size_t)x & 15) | ((size_t)weight & 15) | ((size_t)out & 15)) == 0;
     float ss = 0.0f;
-    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) ss += x[i] * x[i];
+    if (aligned) {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            alignas(16) float vl_x[4];
+            ((float4*)vl_x)[0] = ((const float4*)x)[vj];
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                ss += vl_x[lane] * vl_x[lane];
+            }
+        }
+    } else {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                int i = 4 * vj + lane;
+                ss += x[i] * x[i];
+            }
+        }
+    }
     float inv = rsqrtf(kir_block_sum(ss, scratch) / WIDTH + 1e-6f);
-    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) out[i] = weight[i] * (x[i] * inv);
+    if (aligned) {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            alignas(16) float vl_x[4];
+            ((float4*)vl_x)[0] = ((const float4*)x)[vj];
+            alignas(16) float vl_weight[4];
+            ((float4*)vl_weight)[0] = ((const float4*)weight)[vj];
+            alignas(16) float vs_out[4];
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                vs_out[lane] = vl_weight[lane] * (vl_x[lane] * inv);
+            }
+            ((float4*)out)[vj] = ((float4*)vs_out)[0];
+        }
+    } else {
+        for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) out[i] = weight[i] * (x[i] * inv);
+    }
 }
 
