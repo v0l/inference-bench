@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 set -uo pipefail
 if [ $# -eq 0 ]; then
-    echo "usage: quiet_window.sh <command> [args...]" >&2
+    echo "usage: ~/.agents/bin/gpu-run all -- quiet_window.sh <command> [args...]" >&2
     exit 2
 fi
 unit=${QUIET_WINDOW_UNIT:-local-llm.service}
 port=${QUIET_WINDOW_PORT:-8001}
-lock=${QUIET_WINDOW_LOCK:-/tmp/gpu27.lock}
 wait_s=${QUIET_WINDOW_WAIT_S:-900}
 max_s=${QUIET_WINDOW_MAX_S:-3000}
 log() { echo "[quiet_window $(date +%T)] $*" >&2; }
 
-exec 9>"$lock"
-flock 9
-export GPU27_LOCK_HELD=1
 
 child=0
 restarted=0

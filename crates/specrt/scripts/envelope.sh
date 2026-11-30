@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 here=$(cd "$(dirname "$0")" && pwd)
 work=${WORK:-$HOME/ib-gates/821}
 target=${CARGO_TARGET_DIR:-$HOME/ib-gates-target/821}
@@ -8,13 +10,11 @@ py=$HOME/.venv-vllm/bin/python
 models=${*:-llama-3.2-1b gemma-3-1b-it granite-3.3-2b-base SmolLM3-3B Phi-3-mini-4k-instruct}
 
 run() {
-    systemd-run --user --wait --collect -P -q -p MemoryMax=40G -p MemorySwapMax=0 \
+    systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -q -p MemoryMax=40G -p MemorySwapMax=0 \
         --setenv=FP32_DEVICE=${FP32_DEVICE:-cuda} --setenv=PATH="$HOME/.venv-vllm/bin:$PATH" --setenv=HOME="$HOME" --setenv=VLLM_CACHE_ROOT=$work/vllm-cache --setenv=FLASHINFER_WORKSPACE_BASE=$work/flashinfer \
         --setenv=TORCHINDUCTOR_CACHE_DIR=$work/inductor --setenv=XDG_CACHE_HOME=$work/xdg --setenv=MAX_JOBS=2 --setenv=NVCC_THREADS=2 "$@"
 }
 
-exec 9>/tmp/gpu27.lock
-flock 9
 for m in $models; do
     out=$work/env/$m
     mkdir -p "$out"
