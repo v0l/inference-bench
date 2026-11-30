@@ -315,6 +315,53 @@ fn reasoning_and_content_are_identical_for_every_chunking() {
 }
 
 #[test]
+fn two_interleaved_streams_parse_independently() {
+    let a = "plan A</think>answer A";
+    let b = "<think>plan B</think>answer B";
+    let ca = by_char(a);
+    let cb = by_char(b);
+    let mut pa = OutputParser::new(&[], true, true);
+    let mut pb = OutputParser::new(&[], true, false);
+    let (mut da, mut db) = (Vec::new(), Vec::new());
+    for i in 0..ca.len().max(cb.len()) {
+        if let Some(c) = ca.get(i) {
+            da.extend(pa.feed(c));
+        }
+        if let Some(c) = cb.get(i) {
+            db.extend(pb.feed(c));
+        }
+    }
+    da.extend(pa.finish());
+    db.extend(pb.finish());
+    let join = |d: &[Delta]| {
+        let mut r = String::new();
+        let mut c = String::new();
+        for x in d {
+            match x {
+                Delta::Reasoning(t) => r.push_str(t),
+                Delta::Content(t) => c.push_str(t),
+                _ => {}
+            }
+        }
+        (r, c)
+    };
+    assert_eq!(join(&da), ("plan A".to_string(), "answer A".to_string()));
+    assert_eq!(join(&db), ("plan B".to_string(), "answer B".to_string()));
+}
+
+#[test]
+fn a_tool_call_after_thinking_leaves_no_reasoning_in_content_or_arguments() {
+    let text = format!("I will check.\n</think>\n\n{DALLAS}");
+    for chunks in all_splits(&text).into_iter().step_by(37) {
+        let s = stream(&weather_tools(), true, &chunks);
+        assert_eq!(s.reasoning, "I will check.\n", "{chunks:?}");
+        assert_eq!(s.content.trim(), "", "{chunks:?}");
+        assert_eq!(s.calls.len(), 1);
+        assert!(!s.calls[0].2.contains("check"), "{chunks:?}");
+    }
+}
+
+#[test]
 fn a_tool_call_ends_reasoning_without_a_closing_tag() {
     let text = format!("<think>I should call it.\n{DALLAS}");
     let p = OutputParser::parse(&weather_tools(), true, true, &text);

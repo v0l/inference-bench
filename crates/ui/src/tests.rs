@@ -659,6 +659,32 @@ fn the_agent_chat_shows_the_reasoning_parser_output_as_thinking() {
 }
 
 #[test]
+fn the_agent_chat_splits_a_think_block_the_model_opens_itself_at_desktop_and_phone_width() {
+    use agent_ui::chat::Turn;
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("agent-reasoning-open", Tab::Chat, size);
+        {
+            let app = h.state_mut();
+            let script = Script { chunks: vec!["<thi".into(), "nk>\nweigh it\n</thi".into(), "nk>\n\n".into(), "The answer is 42.".into()], ..script() };
+            let (factory, _) = ScriptedModel::factory_probed(script, inference_bench_core::specrt_chat::Thinking::OpensInPrompt);
+            app.engine = inference_bench_core::engine::Engine::with_factory(app.wake.clone(), factory);
+            let m = app.library[0].clone();
+            app.load_model(&m);
+        }
+        pump_until(&mut h, 10, "model never loaded", |a| a.loaded().is_some());
+        h.run();
+        let (desk, _asks) = agent_core::Desk::new(|| {});
+        h.state_mut().chat.agent.chat.ask("what is the answer", desk);
+        pump_until(&mut h, 20, "agent turn", |a| !a.chat.agent.chat.busy());
+        h.run();
+        let turns = &h.state().chat.agent.chat.turns;
+        let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
+        assert_eq!(thoughts, ["weigh it"], "{size:?}");
+        assert!(turns.iter().any(|t| matches!(t, Turn::Said(s) if s.contains("The answer is 42.") && !s.contains("think>") && !s.contains("weigh"))), "{size:?}");
+    }
+}
+
+#[test]
 #[ignore = "renders with wgpu; run with SHOTS=dir"]
 fn screenshot_of_the_chat_with_thinking_and_a_tool_row() {
     let out = shots_dir();
