@@ -45,6 +45,7 @@ qemu_img=$(tool qemu-img qemu-utils)
 tool jq jq >/dev/null
 tool curl curl >/dev/null
 mkfs_ext4=$(tool mkfs.ext4 e2fsprogs)
+e2fsck=$(tool e2fsck e2fsprogs)
 
 ovmf_code=${IB_OVMF_CODE:-}
 ovmf_vars=${IB_OVMF_VARS:-}
@@ -79,10 +80,14 @@ appliance=$target/release/appliance
     --var kernel="$kernel" \
     --var release="$release" \
     --var init="$target/release/appliance-init" \
+    --var e2fsck="$e2fsck" \
     --var server="$target/release/inference-bench-server" \
     --var config="$repo/crates/appliance/qemu/server.toml" \
     --var fixture="$fixture" \
     --var stub="$stub" \
+    --var version=1 \
+    --var server_args='[]' \
+    --var trial_secs=60 \
     --var out="$work/out") >"$work/build.txt"
 uki=$work/out/inference-bench.efi
 
@@ -120,7 +125,7 @@ mkdir -p "$work/data"
 cp "$repo/crates/appliance/qemu/data-server.toml" "$work/data/server.toml"
 data_key=$(sed -n 's/^api_keys = \["\(.*\)"\]/\1/p' "$work/data/server.toml")
 truncate -s 64M "$work/data.img"
-"$mkfs_ext4" -q -F -d "$work/data" "$work/data.img" || die "mkfs.ext4 failed"
+"$mkfs_ext4" -q -F -L ib-data -d "$work/data" "$work/data.img" || die "mkfs.ext4 failed"
 
 results=()
 boot() {

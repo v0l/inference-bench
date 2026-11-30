@@ -313,6 +313,105 @@ fn a_reasoning_budget_closes_the_thinking_with_a_wrapup_and_the_model_answers() 
     rig.stop();
 }
 
+fn data_events(body: &str) -> Vec<Value> {
+    body.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter(|d| *d != "[DONE]")
+        .map(|d| serde_json::from_str(d).unwrap())
+        .collect()
+}
+
+fn streamed_text(body: &str, key: &str) -> String {
+    data_events(body).iter().filter_map(|e| e["choices"][0]["delta"][key].as_str()).collect()
+}
+
+#[test]
+fn a_streamed_budget_wrapup_keeps_reasoning_until_the_real_close_then_content() {
+    let rig = start(config(AGENT), pieces(&["t1 ", "t2 ", "t3 ", "answer"]));
+    let body = json!({"model": "m", "stream": true, "max_tokens": 50, "reasoning_budget_tokens": 3, "messages": [{"role": "user", "content": "hi"}]});
+    let (status, text, _) = rig.post("/v1/chat/completions", None, body);
+    assert_eq!(status, 200, "{text}");
+    let reasoning = streamed_text(&text, "reasoning_content");
+    let content = streamed_text(&text, "content");
+    assert!(reasoning.starts_with("t1 t2 t3 "), "{reasoning}");
+    assert!(reasoning.contains("answer now"), "{reasoning}");
+    assert_eq!(content.trim(), "answer");
+    assert!(!reasoning.contains("think>") && !content.contains("think>"));
+    assert!(rig.metrics().contains("inference_thinking_wrapups_total 1"));
+    rig.stop();
+}
+
+#[test]
+fn a_non_streamed_budget_wrapup_leaves_no_reasoning_in_content() {
+    let rig = start(config(AGENT), pieces(&["t1 ", "t2 ", "t3 ", "answer"]));
+    let body = json!({"model": "m", "max_tokens": 50, "reasoning_budget_tokens": 3, "messages": [{"role": "user", "content": "hi"}]});
+    let (_, text, _) = rig.post("/v1/chat/completions", None, body);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let content = v["choices"][0]["message"]["content"].as_str().unwrap();
+    assert_eq!(content.trim(), "answer");
+    rig.stop();
+}
+
+#[test]
+fn a_reply_cut_by_max_tokens_before_the_close_is_all_reasoning() {
+    for stream in [false, true] {
+        let rig = start(config(AGENT), pieces(&THINK));
+        let body = json!({"model": "m", "stream": stream, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}]});
+        let (status, text, _) = rig.post("/v1/chat/completions", None, body);
+        assert_eq!(status, 200, "{text}");
+        let (reasoning, content, finish) = match stream {
+            true => {
+                let finish = data_events(&text).iter().rev().find_map(|e| e["choices"][0]["finish_reason"].as_str().map(String::from));
+                (streamed_text(&text, "reasoning_content"), streamed_text(&text, "content"), finish)
+            }
+            false => {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let m = &v["choices"][0]["message"];
+                (m["reasoning_content"].as_str().unwrap_or("").to_string(), m["content"].as_str().unwrap_or("").to_string(), v["choices"][0]["finish_reason"].as_str().map(String::from))
+            }
+        };
+        assert_eq!(reasoning, "t1 t2 t3 t4 ", "stream {stream}");
+        assert_eq!(content, "", "stream {stream}");
+        assert_eq!(finish.as_deref(), Some("length"));
+        rig.stop();
+    }
+}
+
+#[test]
+fn messages_cut_before_the_close_is_a_thinking_block_and_no_text() {
+    let rig = start(config(AGENT), pieces(&THINK));
+    let mut body = anthropic(false);
+    body["max_tokens"] = json!(4);
+    body["tools"] = Value::Null;
+    let (status, text, _) = rig.post("/v1/messages", None, body);
+    assert_eq!(status, 200, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let kinds: Vec<&str> = v["content"].as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["thinking"]);
+    assert_eq!(v["content"][0]["thinking"], "t1 t2 t3 t4 ");
+    assert_eq!(v["stop_reason"], "max_tokens");
+    rig.stop();
+}
+
+#[test]
+fn messages_with_thinking_off_still_split_a_block_the_model_opens_itself() {
+    for stream in [false, true] {
+        let rig = start(config(AGENT), pieces(&["<think>", "hm", "</think>", "\n\nanswer"]));
+        let mut body = anthropic(stream);
+        body["thinking"] = json!({"type": "disabled"});
+        body["tools"] = Value::Null;
+        let (status, text, _) = rig.post("/v1/messages", None, body);
+        assert_eq!(status, 200, "{text}");
+        assert!(!text.contains("think>"), "stream {stream}: {text}");
+        if !stream {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            let blocks = v["content"].as_array().unwrap();
+            assert!(blocks.iter().all(|b| b["type"] != "text" || !b["text"].as_str().unwrap().contains("hm")), "{v}");
+        }
+        rig.stop();
+    }
+}
+
 #[test]
 fn a_budget_that_is_not_reached_changes_nothing() {
     let rig = start(config(AGENT), pieces(&THINK));

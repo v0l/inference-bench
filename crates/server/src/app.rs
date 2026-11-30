@@ -660,12 +660,13 @@ pub(crate) struct OutputMode {
     tools: Vec<Value>,
     tool_parsing: bool,
     reasoning: bool,
+    think_tags: bool,
     parser: Option<String>,
 }
 
 impl OutputMode {
     pub(crate) fn parses(&self) -> bool {
-        self.tool_parsing || self.reasoning || self.parser.as_deref() == Some("harmony")
+        self.tool_parsing || self.reasoning || self.think_tags || self.parser.as_deref() == Some("harmony")
     }
 
     pub(crate) fn parser(&self) -> OutputParser {
@@ -816,6 +817,7 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     let output = OutputMode {
         tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
         reasoning: state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false),
+        think_tags: state.config.reasoning_parser.is_some(),
         parser: tool_parser,
         tools,
     };

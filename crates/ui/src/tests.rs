@@ -659,6 +659,32 @@ fn the_agent_chat_shows_the_reasoning_parser_output_as_thinking() {
 }
 
 #[test]
+fn the_agent_chat_splits_a_think_block_the_model_opens_itself_at_desktop_and_phone_width() {
+    use agent_ui::chat::Turn;
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("agent-reasoning-open", Tab::Chat, size);
+        {
+            let app = h.state_mut();
+            let script = Script { chunks: vec!["<thi".into(), "nk>\nweigh it\n</thi".into(), "nk>\n\n".into(), "The answer is 42.".into()], ..script() };
+            let (factory, _) = ScriptedModel::factory_probed(script, inference_bench_core::specrt_chat::Thinking::OpensInPrompt);
+            app.engine = inference_bench_core::engine::Engine::with_factory(app.wake.clone(), factory);
+            let m = app.library[0].clone();
+            app.load_model(&m);
+        }
+        pump_until(&mut h, 10, "model never loaded", |a| a.loaded().is_some());
+        h.run();
+        let (desk, _asks) = agent_core::Desk::new(|| {});
+        h.state_mut().chat.agent.chat.ask("what is the answer", desk);
+        pump_until(&mut h, 20, "agent turn", |a| !a.chat.agent.chat.busy());
+        h.run();
+        let turns = &h.state().chat.agent.chat.turns;
+        let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
+        assert_eq!(thoughts, ["weigh it"], "{size:?}");
+        assert!(turns.iter().any(|t| matches!(t, Turn::Said(s) if s.contains("The answer is 42.") && !s.contains("think>") && !s.contains("weigh"))), "{size:?}");
+    }
+}
+
+#[test]
 #[ignore = "renders with wgpu; run with SHOTS=dir"]
 fn screenshot_of_the_chat_with_thinking_and_a_tool_row() {
     let out = shots_dir();
@@ -2579,6 +2605,63 @@ fn ticking_rope_scaling_allows_native_times_factor_and_unticking_clamps_and_clea
     assert_eq!(rope_fields(d), (None, None));
     assert_eq!(d.max, 262144);
     assert_eq!(d.ctx, 262144);
+}
+
+#[test]
+fn yarn_2x_with_about_500k_context_passes_the_engine_limit_and_one_past_2x_does_not() {
+    let mut h = dialog_27b("rope-2x-500k", |_, _| {});
+    h.get_by_label(ROPE_BOX).click();
+    h.run();
+    let d = h.state_mut().load.as_mut().unwrap();
+    d.choice.set("runtime.rope_extension.factor", serde_json::json!(2));
+    d.sync();
+    assert_eq!(d.max, 524288);
+    d.ctx = 500_000;
+    d.sync();
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.model_len(&spec).unwrap(), 500_000);
+    let mut past = opts.clone();
+    past.max_model_len = Some(524289);
+    assert!(past.model_len(&spec).is_err());
+    past.max_model_len = Some(524288);
+    assert_eq!(past.model_len(&spec).unwrap(), 524288);
+}
+
+#[test]
+fn a_model_saved_with_yarn_2x_reopens_with_a_context_above_native_and_the_same_engine_factor() {
+    let h = dialog_27b("rope-saved-2x", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        c.set("runtime.rope_extension.factor", serde_json::json!(2));
+        s.model_engine.insert(name.into(), c);
+        s.model_ctx.insert(name.into(), 500_000);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(2)));
+    assert_eq!(d.max, 524288);
+    assert!(d.ctx > 262144 && d.ctx.abs_diff(500_000) < 1024, "{}", d.ctx);
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.runtime.as_ref().unwrap().rope_extension.unwrap().factor, 2);
+    assert_eq!(opts.model_len(&spec).unwrap(), d.ctx);
+}
+
+#[test]
+fn yarn_with_no_factor_chosen_means_4x_in_the_dialog_and_the_engine_alike() {
+    let h = dialog_27b("rope-auto", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        s.model_engine.insert(name.into(), c);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(4)));
+    assert_eq!(d.max, 262144 * 4);
+    assert_eq!(d.serve_options().unwrap().runtime.unwrap().rope_extension.unwrap().factor, 4);
 }
 
 #[test]

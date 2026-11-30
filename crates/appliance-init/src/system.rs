@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn cstr(p: &Path) -> CString {
@@ -59,6 +59,31 @@ pub fn mount_base() -> Vec<String> {
         .collect()
 }
 
+pub fn mount_points(mounts: &str) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(|p| PathBuf::from(p.replace("\\040", " ")))
+        .collect()
+}
+
+pub fn is_mount_point(p: &Path) -> bool {
+    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
+        .iter()
+        .any(|m| m == p)
+}
+
+pub fn remount_root_read_only() -> io::Result<()> {
+    let (s, t, f) = (
+        CString::new("rootfs").unwrap_or_default(),
+        CString::new("/").unwrap_or_default(),
+        CString::new("").unwrap_or_default(),
+    );
+    let flags = libc::MS_REMOUNT | libc::MS_RDONLY;
+    let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, std::ptr::null()) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 pub fn set_hostname(name: &str) -> io::Result<()> {
     let r = unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) };
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
@@ -85,11 +110,55 @@ pub fn disable_ctrl_alt_del() {
 }
 
 pub fn power_off() -> ! {
+    halt(libc::RB_POWER_OFF)
+}
+
+pub fn reboot() -> ! {
+    halt(libc::RB_AUTOBOOT)
+}
+
+fn halt(how: libc::c_int) -> ! {
     unsafe {
         libc::sync();
-        libc::reboot(libc::RB_POWER_OFF);
+        libc::reboot(how);
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+pub fn fsck_status(code: i32) -> Result<&'static str, String> {
+    match code {
+        0 => Ok("clean"),
+        1 | 2 => Ok("errors fixed"),
+        c => Err(format!("e2fsck exit code {c}, errors left")),
+    }
+}
+
+pub fn ensure_dirs(dirs: &[&Path]) -> Vec<String> {
+    dirs.iter()
+        .filter_map(|d| std::fs::create_dir_all(d).err().map(|e| format!("{}: {e}", d.display())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e2fsck_codes_above_two_leave_errors() {
+        assert_eq!(fsck_status(0), Ok("clean"));
+        assert_eq!(fsck_status(1), Ok("errors fixed"));
+        assert!(fsck_status(4).unwrap_err().contains("errors left"));
+        assert!(fsck_status(8).is_err());
+    }
+
+    #[test]
+    fn mount_points_come_from_the_second_field() {
+        let m = "rootfs / rootfs ro 0 0\n/dev/vdb /var/lib/inference-bench ext4 rw 0 0\n";
+        assert_eq!(
+            mount_points(m),
+            vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]
+        );
     }
 }

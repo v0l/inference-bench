@@ -14,6 +14,7 @@ path = "src/main.rs"
 inference-bench-appliance-init = { path = "../appliance-init" }
 anyhow.workspace = true
 clap.workspace = true
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 serde.workspace = true
 toml.workspace = true
 zstd = { version = "0.13", features = ["zstdmt"] }
@@ -23,5 +24,4 @@ crc32fast = "1"
 sha2 = "0.10"
 
 [dev-dependencies]
-fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 tempfile = "3.27.0"

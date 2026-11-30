@@ -379,6 +379,10 @@ impl<'a> Search<'a> {
             options.insert(PIN_MTP.into(), json!(o.mtp));
         }
         options.insert("serve.tp".into(), json!(tp));
+        if let Some(e) = self.req.spec.runtime.rope_extension {
+            options.insert("runtime.rope_extension.type".into(), json!("yarn"));
+            options.insert("runtime.rope_extension.factor".into(), json!(e.factor));
+        }
         for (k, v) in &self.req.pins {
             if k != PIN_POOL && k != PIN_TP {
                 options.insert(k.clone(), v.clone());
@@ -505,7 +509,11 @@ fn for_devices(spec: &Spec, opts: &crate::serve::ServeOptions, tp: usize, device
         pins.insert(PIN_MTP.to_string(), json!(on));
     }
     let target = Target { context: opts.max_model_len, memory: None, slots: Some(opts.max_num_seqs) };
-    solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices, spec })
+    let mut extended = spec.clone();
+    if let Some(r) = &opts.runtime {
+        extended.runtime.rope_extension = r.rope_extension;
+    }
+    solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices, spec: &extended })
 }
 
 pub fn solve(req: &PlacementRequest) -> Result<Solved> {
@@ -587,6 +595,34 @@ mod tests {
         assert_eq!(for_options(&spec(), &one).unwrap().unwrap().tp, 1);
         let plain = crate::serve::ServeOptions::default();
         assert!(for_options(&spec(), &plain).unwrap().is_none());
+    }
+
+    fn tiny_native_4096() -> Spec {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5");
+        let mut s = Spec::from_hf_config(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        s.repo = dir.display().to_string();
+        s
+    }
+
+    fn extended_options(context: usize, factor: u32) -> crate::serve::ServeOptions {
+        let runtime = crate::spec::RuntimeOptions { rope_extension: Some(crate::spec::RopeExtension { kind: crate::spec::RopeExtensionKind::Yarn, factor }), ..Default::default() };
+        crate::serve::ServeOptions {
+            max_model_len: Some(context),
+            runtime: Some(runtime),
+            placement: Some(crate::placement::PlacementConfig { devices: pair(), max_tp: Some(1), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_server_load_with_rope_extension_solves_a_context_above_the_native_length() {
+        let spec = tiny_native_4096();
+        let solved = for_options(&spec, &extended_options(6000, 2)).unwrap().unwrap();
+        assert_eq!(solved.context, 6000);
+        let opts = crate::serve::ServeOptions::from_solved(&solved, extended_options(6000, 2)).unwrap();
+        assert_eq!(opts.model_len(&spec).unwrap(), 6000);
+        let past = for_options(&spec, &extended_options(9000, 2)).unwrap().unwrap();
+        assert_eq!(past.context, 8192);
     }
 
     #[test]
