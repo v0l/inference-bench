@@ -922,6 +922,7 @@ fn cancelled(job: &Job) {
     let _ = job.events.send(SeqEvent::Finished { finish: Finish::Cancelled, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 });
 }
 
+#[cfg(test)]
 fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) {
     run_on(None, sched, inbox, stats, pulse)
 }

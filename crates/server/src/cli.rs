@@ -138,12 +138,16 @@ impl ServeArgs {
     }
 
     pub fn run_initialised(&self, log: &LogArgs) -> Result<()> {
+        self.run_until(log, shutdown_signal())
+    }
+
+    pub fn run_until(&self, log: &LogArgs, stop: impl std::future::Future<Output = Result<()>>) -> Result<()> {
         let config = self.into_config(log.log_prompts)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         runtime.block_on(async move {
             let handle = Server::new(config).start().await?;
             tokio::select! {
-                r = shutdown_signal() => r?,
+                r = stop => r?,
                 _ = wait_forever() => {}
             }
             handle.stop().await
