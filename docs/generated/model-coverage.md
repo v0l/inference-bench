@@ -23,18 +23,18 @@ Source: `tests/fixtures/popular/labs.toml`. Per lab: every model its hub orgs re
 
 Quantised copies under this lab: 35, of which 13 load or load text only.
 
-### DeepSeek (11 of 14 models are blocked, the rest load)
+### DeepSeek (8 of 14 models are blocked, the rest load)
 
 | model | released | size GB | arch | class | gap | issue |
 |---|---|---|---|---|---|---|
 | deepseek-ai/DeepSeek-V4.1-Flash-1017 | 2026-10-17 | 510.3 | deepseek_v41 | needs family #1201, then offload: 2 cards plus 21 GB host plus 301 GB NVMe; planner not run until the family exists | model_type deepseek_v41 | #1201 |
 | deepseek-ai/DeepSeek-V4.1-Flash | 2026-09-10 | 510.3 | deepseek_v41 | needs family #1201, then offload: 2 cards plus 21 GB host plus 301 GB NVMe; planner not run until the family exists | model_type deepseek_v41 | #1201 |
-| deepseek-ai/DeepSeek-V4-Pro-0813 | 2026-08-13 | 892.7 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 21 GB host plus 684 GB NVMe; does not fit this machine, short by 82 GB of NVMe | model_type deepseek_v4 | #1201 |
-| deepseek-ai/DeepSeek-V4-Flash-0731 | 2026-07-31 | 166.9 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists | model_type deepseek_v4 | #1201 |
-| deepseek-ai/DeepSeek-V4-Flash | 2026-04-22 | 159.6 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists | model_type deepseek_v4 | #1201 |
-| deepseek-ai/DeepSeek-V4-Flash-Base | 2026-04-22 | 294.7 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 21 GB host plus 86 GB NVMe; planner not run until the family exists | model_type deepseek_v4 | #1201 |
-| deepseek-ai/DeepSeek-V4-Pro | 2026-04-22 | 864.7 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 21 GB host plus 656 GB NVMe; does not fit this machine, short by 54 GB of NVMe | model_type deepseek_v4 | #1201 |
-| deepseek-ai/DeepSeek-V4-Pro-Base | 2026-04-22 | 1606 | deepseek_v4 | needs family #1201, then offload: 2 cards plus 21 GB host plus 1397 GB NVMe; does not fit this machine, short by 795 GB of NVMe | model_type deepseek_v4 | #1201 |
+| deepseek-ai/DeepSeek-V4-Pro-0813 | 2026-08-13 | 892.7 | deepseek_v4 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 684 GB NVMe; does not fit this machine, short by 82 GB of NVMe |  |  |
+| deepseek-ai/DeepSeek-V4-Flash-0731 | 2026-07-31 | 166.9 | deepseek_v4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today |  |  |
+| deepseek-ai/DeepSeek-V4-Flash | 2026-04-22 | 159.6 | deepseek_v4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today |  |  |
+| deepseek-ai/DeepSeek-V4-Flash-Base | 2026-04-22 | 294.7 | deepseek_v4 | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 86 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path |  |  |
+| deepseek-ai/DeepSeek-V4-Pro | 2026-04-22 | 864.7 | deepseek_v4 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 656 GB NVMe; does not fit this machine, short by 54 GB of NVMe |  |  |
+| deepseek-ai/DeepSeek-V4-Pro-Base | 2026-04-22 | 1606 | deepseek_v4 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 1397 GB NVMe; does not fit this machine, short by 795 GB of NVMe |  |  |
 | deepseek-ai/DeepSeek-V3.2 | 2025-12-01 | 1370.8 | deepseek_v32 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 1162 GB NVMe; does not fit this machine, short by 560 GB of NVMe |  |  |
 | deepseek-ai/DeepSeek-V3.1 | 2025-08-21 | 1369.1 | deepseek_v3 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 1160 GB NVMe; does not fit this machine, short by 558 GB of NVMe |  |  |
 | deepseek-ai/DeepSeek-R1-0528 | 2025-05-28 | 1369.1 | deepseek_v3 | DOES-NOT-FIT: 2 cards plus 21 GB host plus 1160 GB NVMe; does not fit this machine, short by 558 GB of NVMe |  |  |
@@ -57,15 +57,15 @@ Quantised copies under this lab: 25, of which 2 load or load text only.
 
 Quantised copies under this lab: 16, of which 3 load or load text only.
 
-### Tencent (13 of 13 models are blocked, the rest load)
+### Tencent (10 of 13 models are blocked, the rest load)
 
 | model | released | size GB | arch | class | gap | issue |
 |---|---|---|---|---|---|---|
 | tencent/Hy4-FP8 | 2026-11-18 | 786.3 | hy_v4_vl | needs family #1294, then offload: 2 cards plus 21 GB host plus 577 GB NVMe; planner not run until the family exists | model_type hy_v4_vl | #1294 |
 | tencent/Hy4-base | 2026-11-18 | 1542.3 | hy_v4_vl | needs family #1294, then offload: 2 cards plus 21 GB host plus 1333 GB NVMe; does not fit this machine, short by 731 GB of NVMe | model_type hy_v4_vl | #1294 |
-| tencent/Hy4-flash | 2026-11-17 | 440.5 | hy_v4_flash | needs family #1289, then offload: 2 cards plus 21 GB host plus 232 GB NVMe; planner not run until the family exists | model_type hy_v4_flash | #1289 |
-| tencent/Hy4-flash-FP8 | 2026-11-17 | 287.1 | hy_v4_flash | needs family #1289, then offload: 2 cards plus 21 GB host plus 78 GB NVMe; planner not run until the family exists | model_type hy_v4_flash | #1289 |
-| tencent/Hy4-flash-base | 2026-11-17 | 438.8 | hy_v4_flash | needs family #1289, then offload: 2 cards plus 21 GB host plus 230 GB NVMe; planner not run until the family exists | model_type hy_v4_flash | #1289 |
+| tencent/Hy4-flash | 2026-11-17 | 440.5 | hy_v4_flash | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 232 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path | vision_config not read | #1237 |
+| tencent/Hy4-flash-FP8 | 2026-11-17 | 287.1 | hy_v4_flash | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 78 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path | vision_config not read | #1237 |
+| tencent/Hy4-flash-base | 2026-11-17 | 438.8 | hy_v4_flash | SUPPORTED-WITH-OFFLOAD: 2 cards plus 21 GB host plus 230 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path | vision_config not read | #1237 |
 | tencent/Hy4 | 2026-10-29 | 1548.9 | hy_v4_vl | needs family #1294, then offload: 2 cards plus 21 GB host plus 1340 GB NVMe; does not fit this machine, short by 738 GB of NVMe | model_type hy_v4_vl | #1294 |
 | tencent/Hy-Memory-30B-A3B-FP8 | 2026-10-16 | 30.6 | hy_v3 | REFUSED | model_type hy_v3 | #1290 |
 | tencent/Hy-Memory-30B-A3B | 2026-10-15 | 60.1 | hy_v3 | REFUSED | model_type hy_v3 | #1290 |
@@ -406,12 +406,11 @@ Labs in the order of `labs.toml`, then by how many of that lab's own models a ga
 | lab | gap | lab models blocked | models | issue |
 |---|---|---|---|---|
 | Z.ai | vision_config not read | 2 | zai-org/GLM-5.3-Flash, zai-org/GLM-5.3-Flash-BF16 | #1237 |
-| DeepSeek | model_type deepseek_v4 | 6 | deepseek-ai/DeepSeek-V4-Flash, deepseek-ai/DeepSeek-V4-Flash-0731, deepseek-ai/DeepSeek-V4-Flash-Base, deepseek-ai/DeepSeek-V4-Pro and 2 more | #1201 |
 | DeepSeek | model_type deepseek_v41 | 2 | deepseek-ai/DeepSeek-V4.1-Flash, deepseek-ai/DeepSeek-V4.1-Flash-1017 | #1201 |
 | Kimi | vision_config not read | 3 | moonshotai/Kimi-K2.6, moonshotai/Kimi-K2.7-Code, moonshotai/Kimi-K3 | #1237 |
 | Kimi | Kimi K3.1 sparse attention (dsa_config) on the MLA layers is not supported yet (#1361) | 1 | moonshotai/Kimi-K3.1-Pro | #1361 |
-| Tencent | model_type hy_v4_flash | 3 | tencent/Hy4-flash, tencent/Hy4-flash-FP8, tencent/Hy4-flash-base | #1289 |
 | Tencent | model_type hy_v4_vl | 3 | tencent/Hy4, tencent/Hy4-FP8, tencent/Hy4-base | #1294 |
+| Tencent | vision_config not read | 3 | tencent/Hy4-flash, tencent/Hy4-flash-FP8, tencent/Hy4-flash-base | #1237 |
 | Tencent | model_type hy_v3 | 2 | tencent/Hy-Memory-30B-A3B, tencent/Hy-Memory-30B-A3B-FP8 | #1290 |
 | Tencent | model_type hy_v4 | 2 | tencent/Hy4-preview, tencent/Hy4-preview-FP8 | #1292 |
 | Tencent | model_type hunyuan | 1 | tencent/Hunyuan-A13B-Instruct-GPTQ-Int4 | #1295 |
@@ -533,10 +532,10 @@ Selection: every model of the labs in labs.toml released since 2026-02-24 or sti
 |---|---|---|
 | LOADS | 84 | 266 |
 | LOADS-TEXT-ONLY | 6 | 19 |
-| SUPPORTED-WITH-OFFLOAD | 28 | 66 |
-| DOES-NOT-FIT | 13 | 18 |
-| UNKNOWN-QUANT | 6 | 218 |
-| REFUSED | 129 | 448 |
+| SUPPORTED-WITH-OFFLOAD | 34 | 72 |
+| DOES-NOT-FIT | 16 | 21 |
+| UNKNOWN-QUANT | 6 | 225 |
+| REFUSED | 120 | 432 |
 | UNCHECKED | 13 | 36 |
 | total | 279 | 1071 |
 
@@ -548,117 +547,117 @@ Gaps over the threshold with no issue yet: no tokenizer.json (specrt reads only 
 
 | # | kind | gap | blocked downloads | rows | models | issue |
 |---|---|---|---|---|---|---|
-| 1 | vision or audio input (text loads) | vision_config not read | 57.44 M | 21 | Qwen/Qwen3.8-Flash-Next, RadixArk/Qwen3.8-Flash-Next-NVFP4, Qwen/Qwen3.8-Flash-Next-FP8, google/gemma-4-26B-A4B-it and 17 more | #1237 |
+| 1 | vision or audio input (text loads) | vision_config not read | 57.61 M | 24 | Qwen/Qwen3.8-Flash-Next, RadixArk/Qwen3.8-Flash-Next-NVFP4, Qwen/Qwen3.8-Flash-Next-FP8, google/gemma-4-26B-A4B-it and 20 more | #1237 |
 | 2 | vision or audio input (text loads) | vision_config and audio_config not read | 27.37 M | 13 | google/gemma-3n-E2B-it, RedHatAI/gemma-3n-E2B-it-FP8-dynamic, google/gemma-3n-E4B-it, google/gemma-4-12B-it and 9 more | #1237 |
-| 3 | new family spec | model_type florence2 | 22.83 M | 1 | microsoft/Florence-2-base | #1198 |
-| 4 | attention, block or MoE variant | GGUF tensor and metadata names for families that already load from safetensors | 21.70 M | 62 | webAI-Official/TwIL-LM3, llmfan46/Qwen3-Coder-Next-Uncensored-Heretic-GGUF, unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF, unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF and 58 more | #1204 |
+| 3 | attention, block or MoE variant | GGUF tensor and metadata names for families that already load from safetensors | 22.83 M | 68 | webAI-Official/TwIL-LM3, llmfan46/Qwen3-Coder-Next-Uncensored-Heretic-GGUF, unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF, unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF and 64 more | #1204 |
+| 4 | new family spec | model_type florence2 | 22.83 M | 1 | microsoft/Florence-2-base | #1198 |
 | 5 | new family spec | model_type qwen2_5_vl | 11.10 M | 13 | Qwen/Qwen2.5-VL-32B-Instruct, BCCard/Qwen2.5-VL-32B-Instruct-FP8-Dynamic, Qwen/Qwen2.5-VL-32B-Instruct-AWQ, Qwen/Qwen2.5-VL-3B-Instruct and 9 more | #1197 |
-| 6 | quant format | awq 4bit weights | 7.90 M | 41 | fbaldassarri/HuggingFaceTB_SmolLM2-135M-auto_awq-int4-gs64-sym, fbaldassarri/HuggingFaceTB_SmolLM2-360M-auto_awq-int4-gs64-sym, Qwen/Qwen2.5-0.5B-Instruct-AWQ, Qwen/Qwen2.5-1.5B-Instruct-AWQ and 37 more | #1200 |
+| 6 | quant format | awq 4bit weights | 7.90 M | 42 | fbaldassarri/HuggingFaceTB_SmolLM2-135M-auto_awq-int4-gs64-sym, fbaldassarri/HuggingFaceTB_SmolLM2-360M-auto_awq-int4-gs64-sym, Qwen/Qwen2.5-0.5B-Instruct-AWQ, Qwen/Qwen2.5-1.5B-Instruct-AWQ and 38 more | #1200 |
 | 7 | new family spec | model_type deepseek_v41 | 6.39 M | 5 | deepseek-ai/DeepSeek-V4.1-Flash, nvidia/DeepSeek-V4.1-Flash-NVFP4, antirez/deepseek-v4.1-flash-gguf, deepseek-ai/DeepSeek-V4.1-Flash-1017 and 1 more | #1201 |
 | 8 | new family spec | model_type unlimited_ocr | 5.50 M | 1 | baidu/Unlimited-OCR | #1202 |
 | 9 | quant format | compressed-tensors pack-quantized w4i-group weights | 4.90 M | 52 | TheUnderscore/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-W4A16-AWQ, drawais/SmolLM3-3B-AWQ-INT4, upshift/infomaniak-translategemma-4b-it-W4A16-awq, cyankiwi/Sage-A1.5-AWQ-INT4 and 48 more | #1200 |
-| 10 | new family spec | model_type deepseek_v4 | 4.06 M | 15 | deepseek-ai/DeepSeek-V4-Flash, nvidia/DeepSeek-V4-Flash-NVFP4, huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF, deepseek-ai/DeepSeek-V4-Flash-0731 and 11 more | #1201 |
-| 11 | new family spec | model_type spark2_5 | 3.30 M | 9 | XHToken/Spark-X2.5-4B-Base, XHToken/Spark-X2.5-4B-FP8, peculiar-ragdoll/Sharp-Spark-X2.5-4B-GGUF, XHToken/Spark-X2.6-4B and 5 more | #1209 |
-| 12 | new family spec | model_type lfm2_moe | 3.29 M | 6 | LiquidAI/LFM2.5-24B-A2B, primitive-ai/LFM2.5-24B-A2B-NVFP4A16, LiquidAI/LFM2.5-24B-A2B-FP8, cyankiwi/LFM2.5-24B-A2B-AWQ-INT4 and 2 more | #1205 |
-| 13 | new family spec | GGUF architecture dflash | 2.82 M | 2 | nerkyor/Qwen3.8-27B-EfficientThink-Uncensored-K3-Opus5-Grok4.6-GPT5.6Sol-SFT-SimPO-DFlash2, peasantsmith/GLM-5.3-Flash-Maya-GGUF | #1212 |
-| 14 | new family spec | model_type inkling2_loop | 2.40 M | 5 | thinkingmachines/Inkling-2-Mini, OpenUncensored/Inkling-2-Mini-Uncensored, unsloth/Inkling-2-Mini-GGUF, thinkingmachines/TML-d24-varloop-research and 1 more | #1210 |
-| 15 | new family spec | model_type moondream1 | 2.39 M | 1 | vikhyatk/moondream2 | #1208 |
-| 16 | new family spec | model_type smolvlm | 2.38 M | 1 | HuggingFaceTB/SmolVLM2-500M-Video-Instruct | #1208 |
-| 17 | new family spec | model_type internvl_chat | 2.28 M | 1 | OpenGVLab/InternVL2-1B | #1208 |
-| 18 | tokenizer or chat template | no tokenizer.json (specrt reads only tokenizer.json) | 2.01 M | 12 | moonshotai/Kimi-K2-Instruct-0905, moonshotai/Kimi-K2.5, nvidia/Kimi-K2.5-NVFP4, moonshotai/Kimi-K2.6 and 8 more |  |
-| 19 | quant format | GGUF types | 1.84 M | 1 | prism-ml/Ternary-Bonsai-2-2B-gguf | #1213 |
-| 20 | quant format | nvfp4_g16 needs hidden to be a multiple of N and intermediate a multiple of N | 1.83 M | 1 | nvidia/Gemma-4-26B-A4B-NVFP4 |  |
-| 21 | new family spec | model_type deepseek_vl_v2 | 1.75 M | 1 | deepseek-ai/DeepSeek-OCR | #1202 |
-| 22 | new family spec | model_type inkling_mm_model | 1.70 M | 7 | thinkingmachines/Inkling, thinkingmachines/Inkling-NVFP4, RedHatAI/Inkling-FP8-dynamic, thinkingmachines/Inkling-Small and 3 more | #1210 |
-| 23 | attention, block or MoE variant | [mixer] is set but the pattern has no linear layer | 1.70 M | 4 | nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16, SergiioB/Nemotron-3.5-Lightning-30B-A3B-GPTQ-INT4-G64-sym, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Base-BF16, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 | #1206 |
-| 24 | new family spec | model_type gemma2 | 1.63 M | 15 | google/gemma-2-27b-it, dangvansam/gemma-2-27b-it-FP8-fix-system-role, mbley/google-gemma-2-27b-it-AWQ, bartowski/gemma-2-27b-it-GGUF and 11 more | #1319 |
-| 25 | new family spec | model_type qwen2_vl | 1.63 M | 7 | Qwen/Qwen2-VL-2B-Instruct, Qwen/Qwen2-VL-2B-Instruct-AWQ, Qwen/Qwen2-VL-2B-Instruct-GPTQ-Int4, ggml-org/Qwen2-VL-2B-Instruct-GGUF and 3 more | #1197 |
-| 26 | new family spec | model_type lfm3 | 1.58 M | 5 | LiquidAI/LFM3-1.7B, LiquidAI/LFM3-1.7B-NVFP4, LiquidAI/LFM3-1.7B-FP8, LiquidAI/LFM3-1.7B-GGUF and 1 more | #1205 |
-| 27 | new family spec | model_type minicpmv4_7 (wraps qwen3_5_moe_text, which specrt runs) | 1.55 M | 5 | openbmb/MiniCPM-V-4.7-35B-A3B, axteam/MiniCPM-V-4.7-35B-A3B-NVFP4A16, openbmb/MiniCPM-V-4.7-35B-A3B-FP8, openbmb/MiniCPM-V-4.7-35B-A3B-AWQ and 1 more | #1208 |
-| 28 | quant format | gptq 4bit weights | 1.52 M | 52 | fbaldassarri/HuggingFaceTB_SmolLM2-360M-auto_gptq-int4-gs128-sym, Tech2wild/Nanbeige4.3-33B-W4A16-AutoRound, Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4, Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4 and 48 more | #1200 |
-| 29 | new family spec | model_type k2_horizon | 1.44 M | 25 | IFM/K2-Horizon-0.9B, IFM/K2-Horizon-0.9B-GGUF, IFM/K2-Horizon-3.7B, FP8Enjoyer/K2-Horizon-3.7B-MXFP8 and 21 more | #1211 |
-| 30 | attention, block or MoE variant | config.json has no num_hidden_layers | 1.44 M | 7 | cyankiwi/NVIDIA-Nemotron-3-Super-120B-A12B-AWQ-4bit, nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16, OpenYourMind/OpenYourMind-NVIDIA-Nemotron-3-Ultra-550B-A55B-abliterated-uncensored-NVFP4, RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-dynamic and 3 more | #1206 |
-| 31 | attention, block or MoE variant | config.json has no vocab_size | 1.07 M | 2 | gaunernst/gemma-3-12b-it-int4-awq, gaunernst/gemma-3-27b-it-int4-awq | #1213 |
-| 32 | new family spec | model_type mistral3 | 1.07 M | 28 | mistralai/Ministral-3-14B-Reasoning-2512, mbehr90/Ministral-3-14B-Reasoning-2512-nvfp4, mistralai/Ministral-3-14B-Instruct-2512, cyankiwi/Ministral-3-14B-Reasoning-2512-AWQ-4bit and 24 more | #1302 |
-| 33 | quant format | quantisation declared only in hf_quant_config.json | 1.06 M | 9 | nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4, nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-NVFP4 and 5 more | #1206 |
-| 34 | quant format | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of N | 0.95 M | 4 | liodon-ai/SmolLM2-360M-FP8, liodon-ai/DeepSeek-V2-Lite-Chat-FP8, RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic, ArliAI/GLM-4.5-Air-Derestricted-FP8 | #1641 |
-| 35 | new family spec | model_type nemotron_parse | 0.81 M | 1 | nvidia/NVIDIA-Nemotron-Parse-2.0 |  |
-| 36 | new family spec | model_type muse_glimmer | 0.79 M | 6 | meta-models/Muse-Glimmer-30B, RadixArk/Muse-Glimmer-NVFP4, RedHatAI/Muse-Glimmer-30B-FP8-block, cyankiwi/Muse-Glimmer-30B-AWQ-INT4 and 2 more |  |
-| 37 | new family spec | model_type unlimited-ocr | 0.65 M | 6 | sahilchachra/Unlimited-OCR-NVFP4, shadowrock-io/Unlimited-OCR-Community-FP8-Dynamic, sahilchachra/Unlimited-OCR-AWQ, baidu/Unlimited-OCR-2 and 2 more | #1202 |
-| 38 | new family spec | model_type llava | 0.64 M | 1 | llava-hf/llava-1.5-7b-hf | #1208 |
-| 39 | new family spec | model_type mistral3 (wraps qwen3, which specrt runs) | 0.62 M | 2 | lightonai/LightOnOCR-2-1B, switzerchees/LightOnOCR-2-1B-NVFP4 | #1208 |
-| 40 | new family spec | model_type minimax_m3_vl | 0.57 M | 7 | MiniMaxAI/MiniMax-M3, nvidia/MiniMax-M3-NVFP4, MiniMaxAI/MiniMax-M3-MXFP8, cyankiwi/MiniMax-M3-AWQ-INT4 and 3 more | #1298 |
-| 41 | new family spec | GGUF architecture flux | 0.52 M | 1 | unsloth/FLUX.2-klein-4B-GGUF |  |
-| 42 | quant format | layer N mixer.experts.N.up_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.50 M | 1 | nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 | #1321 |
-| 43 | new family spec | model_type bailing_hybrid | 0.48 M | 7 | inclusionAI/Ling-3.0-tiny, inclusionAI/Ling-3.1-flash, Hikari07jp/Ling-3.1-flash-NVFP4-Ablitrated-MTP-RTX-PRO-6000-TP4, inclusionAI/Ling-3.1-flash-1019 and 3 more | #1315 |
-| 44 | new family spec | model_type nemotron_h_omni | 0.41 M | 6 | nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4, RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-FP8, nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB and 2 more | #1307 |
-| 45 | new family spec | model_type hy_v4_flash | 0.40 M | 7 | tencent/Hy4-flash, Avifenesh/Hy4-flash-NVFP4, leoncca/Hy4-flash-AWQ-g32, peasantsmith/Hy4-Flash-Maya-GGUF and 3 more | #1289 |
-| 46 | new family spec | GGUF architecture glm-dsa | 0.36 M | 5 | unsloth/GLM-5-GGUF, unsloth/GLM-5.1-GGUF, unsloth/GLM-5.2-GGUF, unsloth/GLM-5.3-GGUF and 1 more |  |
-| 47 | quant format | compressed-tensors float-quantized w8f-block a8 weights | 0.34 M | 5 | Nanbeige/Nanbeige4.3-33B-FP8, Etelis/DeepSeek-V2-Lite-FP8-BLOCK-padded, RedHatAI/gemma-4-31B-it-FP8-block, RedHatAI/Kimi-K2.6-FP8-BLOCK and 1 more |  |
-| 48 | new family spec | model_type minimax_m2 | 0.33 M | 7 | MiniMaxAI/MiniMax-M2, gauravmm/MiniMax-M2.5-REAP-139B-A10B-NVFP4, unsloth/MiniMax-M2-GGUF, MiniMaxAI/MiniMax-M2.7 and 3 more | #1299 |
-| 49 | new family spec | model_type nemotron_labs_diffusion | 0.32 M | 4 | nvidia/Nemotron-Labs-Diffusion-14B, nvidia/Nemotron-Labs-Diffusion-14B-Base, nvidia/Nemotron-Labs-Diffusion-3B, nvidia/Nemotron-Labs-Diffusion-8B | #1308 |
-| 50 | new family spec | model_type mistral3 (wraps mistral, which specrt runs) | 0.28 M | 5 | mistralai/Mistral-Small-3.2-24B-Instruct-2506, gratex/mistral-small-3.2-24b-Instruct-2506-NVFP4A16, jeffcookio/Mistral-Small-3.2-24B-Instruct-2506-awq-sym, gratex/mistral-small-3.2-24b-Instruct-GPTQ-W4A16 and 1 more | #1303 |
-| 51 | quant format | the quantisation config covers no attention projection | 0.26 M | 1 | nvidia/GLM-5.3-NVFP4 |  |
-| 52 | new family spec | GGUF architecture bailingmoe3 | 0.26 M | 4 | bloomer010/Ling-3.0-tiny-GGUF, bartowski/Ling-3.1-flash-GGUF, bartowski/Ling-3.1-flash-1019-GGUF, mradermacher/LingSante-3.1-air-VL-i1-GGUF |  |
-| 53 | quant format | the quantisation config has no groups | 0.24 M | 4 | AEON-7/Gemma-4-12B-it-AEON-Abliterated-K4-FP8, AEON-7/Gemma-4-E4B-DECKARD-HERETIC-NVFP4, BareMetalAI/Llama-3.1-Nemotron-Nano-8B-W4A16-AWQ, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark |  |
-| 54 | new family spec | model_type mimo_v2 | 0.23 M | 21 | XiaomiMiMo/MiMo-V2.5, lukealonso/MiMo-V2.5-NVFP4, spectator2026/MiMo-V2.5-AWQ-int4, huihui-ai/Huihui-MiMo-V2.5-abliterated-GGUF and 17 more | #1296 |
-| 55 | quant format | compressed-tensors naive-quantized w8f-tensor a8 weights | 0.21 M | 2 | RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8, RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8 |  |
-| 56 | new family spec | model_type NemotronH_Nano_Omni_Reasoning_V3 | 0.14 M | 4 | nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16, nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-NVFP4, nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8, feanors/nemotron-3-nano-omni-30b-a3b-awq | #1309 |
-| 57 | new family spec | model_type nemotron_h_puzzle | 0.12 M | 3 | nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-NVFP4, nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16 | #1310 |
-| 58 | new family spec | model_type lfm3_omni | 0.10 M | 2 | LiquidAI/LFM3-Omni-2B, MichaelAnthony/LFM3-Omni-2B-98K-V2-FP8 |  |
-| 59 | new family spec | model_type hy_v3 | 0.10 M | 4 | tencent/Hy-Memory-30B-A3B, tencent/Hy-Memory-30B-A3B-FP8, vinnipukh/Hy-Memory-30B-A3B-AWQ, rapatsky/Hy-Memory-30B-A3B-GGUF | #1290 |
-| 60 | attention, block or MoE variant | Kimi K3.1 sparse attention (dsa_config) on the MLA layers is not supported yet (#1361) | 0.08 M | 3 | moonshotai/Kimi-K3.1-Pro, nvidia/Kimi-K3.1-Pro-NVFP4, manifoldlabs/Kimi-K3.1-Pro-Quark-MXFP4-AttnFP8 | #1361 |
-| 61 | new family spec | GGUF architecture controlvector | 0.08 M | 1 | peasantsmith/MiniMax-M3.1-Flash-Maya-GGUF |  |
-| 62 | new family spec | model_type olala | 0.08 M | 3 | OVHaiLLM/Olala-v1.0-mini-7A1B, solfird/Olala-v1.0-mini-7A1B-NVFP4-experts, OVHaiLLM/Olala-v1.0-mini-7A1B-GGUF |  |
-| 63 | new family spec | model_type hunyuan_v1_moe | 0.08 M | 1 | tencent/Hunyuan-A13B-Instruct | #1291 |
-| 64 | new family spec | model_type dory | 0.07 M | 4 | nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16, cloudnathan5/Dory1.0-4B-GGUF, nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-MXFP8, nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4 | #1311 |
-| 65 | quant format | quantisation {"quant_algo":"FP8"} is not supported | 0.07 M | 1 | nvidia/Qwen3.5-397B-A17B-NVFP4-V2 |  |
-| 66 | new family spec | model_type inkling2 | 0.07 M | 4 | thinkingmachines/Inkling-2-Small, btbtyler09/Inkling-2-Small-NVFP4, thinkingmachines/Inkling-2-Small-MXFP8, local-inference-lab/Inkling-2-Small-NVFP4-CSF | #1305 |
-| 67 | new family spec | model_type hy_v4 | 0.06 M | 5 | AngelSlim/Hy4-GGUF, tencent/Hy4-preview, Oxmiq/Hy4-preview-NVFP4-W4A16, 6block/Hy4-preview-GGUF and 1 more | #1292 |
-| 68 | quant format | gptq 8bit weights | 0.05 M | 6 | Qwen/Qwen3-0.6B-GPTQ-Int8, Qwen/Qwen3-1.7B-GPTQ-Int8, JunHowie/Qwen3-4B-Instruct-2507-GPTQ-Int8, QuantTrio/Qwen3-Coder-30B-A3B-Instruct-GPTQ-Int8 and 2 more |  |
-| 69 | new family spec | model_type mistral_large4 | 0.05 M | 2 | mistralai/Mistral-Large-4-1T-A52B, unsloth/Mistral-Large-4-1T-A52B-GGUF | #1304 |
-| 70 | new family spec | GGUF architecture inkling | 0.05 M | 2 | unsloth/inkling-GGUF, unsloth/Inkling-Small-GGUF |  |
-| 71 | new family spec | GGUF architecture mistral4 | 0.03 M | 2 | GZGavinZhao/Leanstral-1.5-119B-A6B-GGUF, unsloth/Mistral-Small-4-119B-2603-GGUF |  |
-| 72 | new family spec | model_type mimo | 0.03 M | 1 | XiaomiMiMo/MiMo-7B-RL | #1297 |
-| 73 | new family spec | model_type raon1_nano | 0.02 M | 3 | KRAFTON/Raon-1-nano, Pilcothink/Raon-1-nano-NVFP4, KRAFTON/Raon-1-nano-gguf |  |
-| 74 | quant format | compressed-tensors float-quantized w8f-tensor a8 weights | 0.02 M | 2 | RedHatAI/Llama-3.2-1B-FP8, JongYeop/Mistral-7B-Instruct-v0.2-FP8-W8A8 |  |
-| 75 | quant format | modelopt FP8 weights | 0.02 M | 2 | daeunj/DeepSeek-V2-Lite-FP8-GPTQ, nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8 | #1320 |
-| 76 | new family spec | GGUF architecture inkling2_vq | 0.02 M | 1 | Baekpica/Inkling-2-Small-VQ-GGUF |  |
-| 77 | new family spec | model_type beam | 0.02 M | 4 | reflection/Beam-1.0-501B-A23B, Bespoke-Intelligence/Beam-1.0-501B-A23B-NVFP4-TP3-3x-DGX-Spark, reflection/Beam-1.0-501B-A23B-FP8, reflection/Beam-1.0-501B-A23B-NVFP4 | #1318 |
-| 78 | new family spec | model_type maxwell_moe | 0.02 M | 3 | maxwell-model/Maxwell-V1-Flash, maxwell-model/Maxwell-V1-Flash-FP8, AtomicChat/Maxwell-V1-Flash-GGUF |  |
-| 79 | new family spec | GGUF architecture unlimited-ocr2 | 0.02 M | 1 | AtomicChat/Unlimited-OCR-2-GGUF |  |
-| 80 | new family spec | GGUF architecture minimax-m3 | 0.01 M | 1 | unsloth/MiniMax-M3-GGUF |  |
-| 81 | new family spec | GGUF architecture deepseek2-ocr | 0.01 M | 2 | sahilchachra/Unlimited-OCR-GGUF, sabafallah/DeepSeek-OCR-GGUF |  |
-| 82 | quant format | gptq 2bit weights | 0.01 M | 1 | lilmeaty/SmolLM2-135M-Instruct-GPTQ |  |
-| 83 | quant format | modelopt_fp4 weights | 0.01 M | 2 | nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4-LiLiCorr | #1320 |
-| 84 | new family spec | model_type nemotron-nas | 0.01 M | 4 | nvidia/Llama-3_1-Nemotron-Ultra-253B-v1, nvidia/Llama-3_3-Nemotron-Super-49B-v1_5, Ithanil/Llama-3_3-Nemotron-Super-49B-v1_5-FP8-Dynamic, etsien/Llama-3_3-Nemotron-Super-49B-v1_5-GPTQ-w4a8 | #1312 |
-| 85 | new family spec | GGUF architecture hunyuan-dense | 0.01 M | 1 | bartowski/tencent_Hunyuan-7B-Instruct-GGUF |  |
-| 86 | new family spec | GGUF architecture phi2 | 0.01 M | 1 | ggml-org/moondream2-20250414-GGUF |  |
-| 87 | quant format | compressed-tensors mxfp4-pack-quantized w4f-group, mxfp4-pack-quantized w8f-block a8 weights | 0.01 M | 1 | tcclaviger/Qwen3.8-Flash-Next-MXFP4-FP8-GPTQ |  |
-| 88 | new family spec | model_type qwen_drive | 0.01 M | 1 | Qwen/Qwen-Drive-1.0-4B | #1301 |
-| 89 | new family spec | model_type hunyuan_v1_dense | 0.01 M | 4 | tencent/Hunyuan-7B-Instruct, tencent/Hunyuan-7B-Instruct-FP8, tencent/Hunyuan-7B-Instruct-AWQ-Int4, tencent/Hunyuan-7B-Instruct-GPTQ-Int4 | #1293 |
-| 90 | new family spec | GGUF architecture beam_vq | 0.01 M | 1 | Baekpica/Beam-1.0-501B-A23B-VQ-GGUF |  |
-| 91 | new family spec | model_type ernie5_5_moe | 0.01 M | 2 | baidu/ERNIE-5.5-Flash-Preview-BF16, baidu/ERNIE-5.5-Flash-Base |  |
-| 92 | new family spec | model_type aion_instruct | 0.00 M | 2 | microsoft/Aion-1.0-Instruct-2.3B, PureTensorAI/Aion-1.0-Instruct-2.3B-NVFP4 |  |
-| 93 | new family spec | model_type hy_v4_vl | 0.00 M | 4 | tencent/Hy4, RedHatAI/Hy4-NVFP4, tencent/Hy4-FP8, tencent/Hy4-base | #1294 |
-| 94 | quant format | quark weights | 0.00 M | 4 | amd/Kimi-K2.5-MXFP4-AttnFP8, amd/gpt-oss-120b-w-mxfp4-a-fp8, amd/gpt-oss-20b-MoE-Quant-W-MXFP4-A-FP8-KV-FP8, amd/GLM-5-NVFP4 |  |
-| 95 | new family spec | GGUF architecture deci | 0.00 M | 2 | DevQuasar-13/nvidia.Llama-3_1-Nemotron-Ultra-253B-v1-GGUF, unsloth/Llama-3_3-Nemotron-Super-49B-v1_5-GGUF |  |
-| 96 | quant format | quantisation {"quant_algo":"FP8_PB_WO"} is not supported | 0.00 M | 1 | nvidia/Kimi-K3-NVFP4 |  |
-| 97 | new family spec | model_type sarvam_mla | 0.00 M | 4 | sarvamai/sarvam-105b, sarvamai/sarvam-105b-1711, RedHatAI/sarvam-105b-FP8-dynamic, QuantTrio/sarvam-105b-AWQ |  |
-| 98 | new family spec | model_type hunyuan | 0.00 M | 2 | tencent/Hunyuan-A13B-Instruct-GPTQ-Int4, unsloth/Hunyuan-A13B-Instruct-GGUF | #1295 |
-| 99 | new family spec | model_type minimax_m1 | 0.00 M | 1 | MiniMaxAI/MiniMax-M1-80k | #1300 |
-| 100 | new family spec | GGUF architecture aion | 0.00 M | 1 | Xylolabs/Aion-1.0-Instruct-2.3B-GGUF |  |
-| 101 | quant format | quantisation {"quant_algo":"FP8_PER_CHANNEL_PER_TOKEN"} is not supported | 0.00 M | 1 | dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 |  |
-| 102 | new family spec | model_type grug_moe | 0.00 M | 1 | open-athena/Marin-Mochi-535B-A23B |  |
-| 103 | quant format | fp8 e4m3 block None weights | 0.00 M | 2 | EliovpAI/Deepseek-R1-0528-Qwen3-8B-FP8-KV, RedHatAI/Meta-Llama-3-8B-Instruct-FP8-KV |  |
-| 104 | new family spec | model_type nemotron_labs_audex | 0.00 M | 2 | nvidia/Nemotron-Labs-Audex-2B, nvidia/Nemotron-Labs-Audex-30B-A3B | #1313 |
-| 105 | new family spec | model_type aurora2 | 0.00 M | 1 | AuroraAI-Research/Aurora2-400M-A20M |  |
-| 106 | quant format | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4, pack-quantized w8i-channel weights | 0.00 M | 1 | unsloth/gemma-4-E2B-it-NVFP4 |  |
-| 107 | quant format | None weights | 0.00 M | 1 | NVFP4/Qwen3-30B-A3B-Thinking-2507-FP4 |  |
-| 108 | new family spec | model_type bailing_moe_v3_vl | 0.00 M | 2 | inclusionAI/LingSante-3.1-air-VL, inclusionAI/LingSante-3.1-air-VL-MXFP4 | #1316 |
-| 109 | quant format | layer N mixer.experts.N.down_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.00 M | 1 | nvidia/NVIDIA-Nemotron-Labs-3-Competitive-Coding-550B-A55B-NVFP4 | #1321 |
-| 110 | attention, block or MoE variant | config.json has no num_attention_heads | 0.00 M | 1 | gaunernst/gemma-3-4b-it-int4-awq | #1213 |
-| 111 | new family spec | model_type nemotron_labs_diffusion_vlm | 0.00 M | 3 | nvidia/Nemotron-Labs-Diffusion-VLM-8B, yury-kapoyko/nemotron-diff-vlm-8b-fp8, yury-kapoyko/nemotron-diff-vlm-8b-w4a8_awq | #1314 |
+| 10 | new family spec | model_type spark2_5 | 3.30 M | 9 | XHToken/Spark-X2.5-4B-Base, XHToken/Spark-X2.5-4B-FP8, peculiar-ragdoll/Sharp-Spark-X2.5-4B-GGUF, XHToken/Spark-X2.6-4B and 5 more | #1209 |
+| 11 | new family spec | model_type lfm2_moe | 3.29 M | 6 | LiquidAI/LFM2.5-24B-A2B, primitive-ai/LFM2.5-24B-A2B-NVFP4A16, LiquidAI/LFM2.5-24B-A2B-FP8, cyankiwi/LFM2.5-24B-A2B-AWQ-INT4 and 2 more | #1205 |
+| 12 | new family spec | GGUF architecture dflash | 2.82 M | 2 | nerkyor/Qwen3.8-27B-EfficientThink-Uncensored-K3-Opus5-Grok4.6-GPT5.6Sol-SFT-SimPO-DFlash2, peasantsmith/GLM-5.3-Flash-Maya-GGUF | #1212 |
+| 13 | new family spec | model_type inkling2_loop | 2.40 M | 5 | thinkingmachines/Inkling-2-Mini, OpenUncensored/Inkling-2-Mini-Uncensored, unsloth/Inkling-2-Mini-GGUF, thinkingmachines/TML-d24-varloop-research and 1 more | #1210 |
+| 14 | new family spec | model_type moondream1 | 2.39 M | 1 | vikhyatk/moondream2 | #1208 |
+| 15 | new family spec | model_type smolvlm | 2.38 M | 1 | HuggingFaceTB/SmolVLM2-500M-Video-Instruct | #1208 |
+| 16 | new family spec | model_type internvl_chat | 2.28 M | 1 | OpenGVLab/InternVL2-1B | #1208 |
+| 17 | tokenizer or chat template | no tokenizer.json (specrt reads only tokenizer.json) | 2.01 M | 12 | moonshotai/Kimi-K2-Instruct-0905, moonshotai/Kimi-K2.5, nvidia/Kimi-K2.5-NVFP4, moonshotai/Kimi-K2.6 and 8 more |  |
+| 18 | quant format | GGUF types | 1.84 M | 1 | prism-ml/Ternary-Bonsai-2-2B-gguf | #1213 |
+| 19 | quant format | nvfp4_g16 needs hidden to be a multiple of N and intermediate a multiple of N | 1.83 M | 1 | nvidia/Gemma-4-26B-A4B-NVFP4 |  |
+| 20 | new family spec | model_type deepseek_vl_v2 | 1.75 M | 1 | deepseek-ai/DeepSeek-OCR | #1202 |
+| 21 | new family spec | model_type inkling_mm_model | 1.70 M | 7 | thinkingmachines/Inkling, thinkingmachines/Inkling-NVFP4, RedHatAI/Inkling-FP8-dynamic, thinkingmachines/Inkling-Small and 3 more | #1210 |
+| 22 | attention, block or MoE variant | [mixer] is set but the pattern has no linear layer | 1.70 M | 4 | nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16, SergiioB/Nemotron-3.5-Lightning-30B-A3B-GPTQ-INT4-G64-sym, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Base-BF16, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 | #1206 |
+| 23 | new family spec | model_type gemma2 | 1.63 M | 15 | google/gemma-2-27b-it, dangvansam/gemma-2-27b-it-FP8-fix-system-role, mbley/google-gemma-2-27b-it-AWQ, bartowski/gemma-2-27b-it-GGUF and 11 more | #1319 |
+| 24 | new family spec | model_type qwen2_vl | 1.63 M | 7 | Qwen/Qwen2-VL-2B-Instruct, Qwen/Qwen2-VL-2B-Instruct-AWQ, Qwen/Qwen2-VL-2B-Instruct-GPTQ-Int4, ggml-org/Qwen2-VL-2B-Instruct-GGUF and 3 more | #1197 |
+| 25 | new family spec | model_type lfm3 | 1.58 M | 5 | LiquidAI/LFM3-1.7B, LiquidAI/LFM3-1.7B-NVFP4, LiquidAI/LFM3-1.7B-FP8, LiquidAI/LFM3-1.7B-GGUF and 1 more | #1205 |
+| 26 | new family spec | model_type minicpmv4_7 (wraps qwen3_5_moe_text, which specrt runs) | 1.55 M | 5 | openbmb/MiniCPM-V-4.7-35B-A3B, axteam/MiniCPM-V-4.7-35B-A3B-NVFP4A16, openbmb/MiniCPM-V-4.7-35B-A3B-FP8, openbmb/MiniCPM-V-4.7-35B-A3B-AWQ and 1 more | #1208 |
+| 27 | quant format | gptq 4bit weights | 1.52 M | 53 | fbaldassarri/HuggingFaceTB_SmolLM2-360M-auto_gptq-int4-gs128-sym, Tech2wild/Nanbeige4.3-33B-W4A16-AutoRound, Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4, Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4 and 49 more | #1200 |
+| 28 | new family spec | model_type k2_horizon | 1.44 M | 25 | IFM/K2-Horizon-0.9B, IFM/K2-Horizon-0.9B-GGUF, IFM/K2-Horizon-3.7B, FP8Enjoyer/K2-Horizon-3.7B-MXFP8 and 21 more | #1211 |
+| 29 | attention, block or MoE variant | config.json has no num_hidden_layers | 1.44 M | 7 | cyankiwi/NVIDIA-Nemotron-3-Super-120B-A12B-AWQ-4bit, nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16, OpenYourMind/OpenYourMind-NVIDIA-Nemotron-3-Ultra-550B-A55B-abliterated-uncensored-NVFP4, RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-dynamic and 3 more | #1206 |
+| 30 | attention, block or MoE variant | config.json has no vocab_size | 1.07 M | 2 | gaunernst/gemma-3-12b-it-int4-awq, gaunernst/gemma-3-27b-it-int4-awq | #1213 |
+| 31 | new family spec | model_type mistral3 | 1.07 M | 28 | mistralai/Ministral-3-14B-Reasoning-2512, mbehr90/Ministral-3-14B-Reasoning-2512-nvfp4, mistralai/Ministral-3-14B-Instruct-2512, cyankiwi/Ministral-3-14B-Reasoning-2512-AWQ-4bit and 24 more | #1302 |
+| 32 | quant format | quantisation declared only in hf_quant_config.json | 1.06 M | 9 | nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4, nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-NVFP4 and 5 more | #1206 |
+| 33 | quant format | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of N | 0.95 M | 4 | liodon-ai/SmolLM2-360M-FP8, liodon-ai/DeepSeek-V2-Lite-Chat-FP8, RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic, ArliAI/GLM-4.5-Air-Derestricted-FP8 | #1641 |
+| 34 | new family spec | model_type nemotron_parse | 0.81 M | 1 | nvidia/NVIDIA-Nemotron-Parse-2.0 |  |
+| 35 | new family spec | model_type muse_glimmer | 0.79 M | 6 | meta-models/Muse-Glimmer-30B, RadixArk/Muse-Glimmer-NVFP4, RedHatAI/Muse-Glimmer-30B-FP8-block, cyankiwi/Muse-Glimmer-30B-AWQ-INT4 and 2 more |  |
+| 36 | new family spec | model_type unlimited-ocr | 0.65 M | 6 | sahilchachra/Unlimited-OCR-NVFP4, shadowrock-io/Unlimited-OCR-Community-FP8-Dynamic, sahilchachra/Unlimited-OCR-AWQ, baidu/Unlimited-OCR-2 and 2 more | #1202 |
+| 37 | new family spec | model_type llava | 0.64 M | 1 | llava-hf/llava-1.5-7b-hf | #1208 |
+| 38 | new family spec | model_type mistral3 (wraps qwen3, which specrt runs) | 0.62 M | 2 | lightonai/LightOnOCR-2-1B, switzerchees/LightOnOCR-2-1B-NVFP4 | #1208 |
+| 39 | new family spec | model_type minimax_m3_vl | 0.57 M | 7 | MiniMaxAI/MiniMax-M3, nvidia/MiniMax-M3-NVFP4, MiniMaxAI/MiniMax-M3-MXFP8, cyankiwi/MiniMax-M3-AWQ-INT4 and 3 more | #1298 |
+| 40 | new family spec | GGUF architecture flux | 0.52 M | 1 | unsloth/FLUX.2-klein-4B-GGUF |  |
+| 41 | quant format | layer N mixer.experts.N.up_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.50 M | 1 | nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 | #1321 |
+| 42 | new family spec | model_type bailing_hybrid | 0.48 M | 7 | inclusionAI/Ling-3.0-tiny, inclusionAI/Ling-3.1-flash, Hikari07jp/Ling-3.1-flash-NVFP4-Ablitrated-MTP-RTX-PRO-6000-TP4, inclusionAI/Ling-3.1-flash-1019 and 3 more | #1315 |
+| 43 | new family spec | model_type nemotron_h_omni | 0.41 M | 6 | nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4, RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-FP8, nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB and 2 more | #1307 |
+| 44 | new family spec | GGUF architecture glm-dsa | 0.36 M | 5 | unsloth/GLM-5-GGUF, unsloth/GLM-5.1-GGUF, unsloth/GLM-5.2-GGUF, unsloth/GLM-5.3-GGUF and 1 more |  |
+| 45 | quant format | compressed-tensors float-quantized w8f-block a8 weights | 0.34 M | 5 | Nanbeige/Nanbeige4.3-33B-FP8, Etelis/DeepSeek-V2-Lite-FP8-BLOCK-padded, RedHatAI/gemma-4-31B-it-FP8-block, RedHatAI/Kimi-K2.6-FP8-BLOCK and 1 more |  |
+| 46 | new family spec | model_type minimax_m2 | 0.33 M | 7 | MiniMaxAI/MiniMax-M2, gauravmm/MiniMax-M2.5-REAP-139B-A10B-NVFP4, unsloth/MiniMax-M2-GGUF, MiniMaxAI/MiniMax-M2.7 and 3 more | #1299 |
+| 47 | new family spec | model_type nemotron_labs_diffusion | 0.32 M | 4 | nvidia/Nemotron-Labs-Diffusion-14B, nvidia/Nemotron-Labs-Diffusion-14B-Base, nvidia/Nemotron-Labs-Diffusion-3B, nvidia/Nemotron-Labs-Diffusion-8B | #1308 |
+| 48 | new family spec | model_type mistral3 (wraps mistral, which specrt runs) | 0.28 M | 5 | mistralai/Mistral-Small-3.2-24B-Instruct-2506, gratex/mistral-small-3.2-24b-Instruct-2506-NVFP4A16, jeffcookio/Mistral-Small-3.2-24B-Instruct-2506-awq-sym, gratex/mistral-small-3.2-24b-Instruct-GPTQ-W4A16 and 1 more | #1303 |
+| 49 | quant format | the quantisation config covers no attention projection | 0.26 M | 2 | grumd0/Hy4-flash-NVFP4-Lowtide, nvidia/GLM-5.3-NVFP4 |  |
+| 50 | new family spec | GGUF architecture bailingmoe3 | 0.26 M | 4 | bloomer010/Ling-3.0-tiny-GGUF, bartowski/Ling-3.1-flash-GGUF, bartowski/Ling-3.1-flash-1019-GGUF, mradermacher/LingSante-3.1-air-VL-i1-GGUF |  |
+| 51 | quant format | the quantisation config has no groups | 0.24 M | 4 | AEON-7/Gemma-4-12B-it-AEON-Abliterated-K4-FP8, AEON-7/Gemma-4-E4B-DECKARD-HERETIC-NVFP4, BareMetalAI/Llama-3.1-Nemotron-Nano-8B-W4A16-AWQ, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark |  |
+| 52 | new family spec | model_type mimo_v2 | 0.23 M | 21 | XiaomiMiMo/MiMo-V2.5, lukealonso/MiMo-V2.5-NVFP4, spectator2026/MiMo-V2.5-AWQ-int4, huihui-ai/Huihui-MiMo-V2.5-abliterated-GGUF and 17 more | #1296 |
+| 53 | quant format | compressed-tensors naive-quantized w8f-tensor a8 weights | 0.21 M | 2 | RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8, RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8 |  |
+| 54 | quant format | quantisation {"group_size":N,"quant_algo":"NVFP4"} is not supported | 0.16 M | 3 | nvidia/DeepSeek-V4-Flash-NVFP4, nvidia/DeepSeek-V4-Pro-NVFP4, nvidia/DeepSeek-V4-Pro-0813-NVFP4 |  |
+| 55 | new family spec | model_type NemotronH_Nano_Omni_Reasoning_V3 | 0.14 M | 4 | nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16, nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-NVFP4, nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8, feanors/nemotron-3-nano-omni-30b-a3b-awq | #1309 |
+| 56 | new family spec | model_type nemotron_h_puzzle | 0.12 M | 3 | nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-NVFP4, nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16 | #1310 |
+| 57 | new family spec | model_type lfm3_omni | 0.10 M | 2 | LiquidAI/LFM3-Omni-2B, MichaelAnthony/LFM3-Omni-2B-98K-V2-FP8 |  |
+| 58 | new family spec | model_type hy_v3 | 0.10 M | 4 | tencent/Hy-Memory-30B-A3B, tencent/Hy-Memory-30B-A3B-FP8, vinnipukh/Hy-Memory-30B-A3B-AWQ, rapatsky/Hy-Memory-30B-A3B-GGUF | #1290 |
+| 59 | attention, block or MoE variant | Kimi K3.1 sparse attention (dsa_config) on the MLA layers is not supported yet (#1361) | 0.08 M | 3 | moonshotai/Kimi-K3.1-Pro, nvidia/Kimi-K3.1-Pro-NVFP4, manifoldlabs/Kimi-K3.1-Pro-Quark-MXFP4-AttnFP8 | #1361 |
+| 60 | new family spec | GGUF architecture controlvector | 0.08 M | 1 | peasantsmith/MiniMax-M3.1-Flash-Maya-GGUF |  |
+| 61 | new family spec | model_type olala | 0.08 M | 3 | OVHaiLLM/Olala-v1.0-mini-7A1B, solfird/Olala-v1.0-mini-7A1B-NVFP4-experts, OVHaiLLM/Olala-v1.0-mini-7A1B-GGUF |  |
+| 62 | new family spec | model_type hunyuan_v1_moe | 0.08 M | 1 | tencent/Hunyuan-A13B-Instruct | #1291 |
+| 63 | new family spec | model_type dory | 0.07 M | 4 | nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16, cloudnathan5/Dory1.0-4B-GGUF, nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-MXFP8, nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4 | #1311 |
+| 64 | quant format | quantisation {"quant_algo":"FP8"} is not supported | 0.07 M | 1 | nvidia/Qwen3.5-397B-A17B-NVFP4-V2 |  |
+| 65 | new family spec | model_type inkling2 | 0.07 M | 4 | thinkingmachines/Inkling-2-Small, btbtyler09/Inkling-2-Small-NVFP4, thinkingmachines/Inkling-2-Small-MXFP8, local-inference-lab/Inkling-2-Small-NVFP4-CSF | #1305 |
+| 66 | new family spec | model_type hy_v4 | 0.06 M | 5 | AngelSlim/Hy4-GGUF, tencent/Hy4-preview, Oxmiq/Hy4-preview-NVFP4-W4A16, 6block/Hy4-preview-GGUF and 1 more | #1292 |
+| 67 | quant format | gptq 8bit weights | 0.05 M | 6 | Qwen/Qwen3-0.6B-GPTQ-Int8, Qwen/Qwen3-1.7B-GPTQ-Int8, JunHowie/Qwen3-4B-Instruct-2507-GPTQ-Int8, QuantTrio/Qwen3-Coder-30B-A3B-Instruct-GPTQ-Int8 and 2 more |  |
+| 68 | new family spec | model_type mistral_large4 | 0.05 M | 2 | mistralai/Mistral-Large-4-1T-A52B, unsloth/Mistral-Large-4-1T-A52B-GGUF | #1304 |
+| 69 | new family spec | GGUF architecture inkling | 0.05 M | 2 | unsloth/inkling-GGUF, unsloth/Inkling-Small-GGUF |  |
+| 70 | new family spec | GGUF architecture mistral4 | 0.03 M | 2 | GZGavinZhao/Leanstral-1.5-119B-A6B-GGUF, unsloth/Mistral-Small-4-119B-2603-GGUF |  |
+| 71 | new family spec | model_type mimo | 0.03 M | 1 | XiaomiMiMo/MiMo-7B-RL | #1297 |
+| 72 | new family spec | model_type raon1_nano | 0.02 M | 3 | KRAFTON/Raon-1-nano, Pilcothink/Raon-1-nano-NVFP4, KRAFTON/Raon-1-nano-gguf |  |
+| 73 | quant format | compressed-tensors float-quantized w8f-tensor a8 weights | 0.02 M | 2 | RedHatAI/Llama-3.2-1B-FP8, JongYeop/Mistral-7B-Instruct-v0.2-FP8-W8A8 |  |
+| 74 | quant format | modelopt FP8 weights | 0.02 M | 2 | daeunj/DeepSeek-V2-Lite-FP8-GPTQ, nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8 | #1320 |
+| 75 | new family spec | GGUF architecture inkling2_vq | 0.02 M | 1 | Baekpica/Inkling-2-Small-VQ-GGUF |  |
+| 76 | new family spec | model_type beam | 0.02 M | 4 | reflection/Beam-1.0-501B-A23B, Bespoke-Intelligence/Beam-1.0-501B-A23B-NVFP4-TP3-3x-DGX-Spark, reflection/Beam-1.0-501B-A23B-FP8, reflection/Beam-1.0-501B-A23B-NVFP4 | #1318 |
+| 77 | new family spec | model_type maxwell_moe | 0.02 M | 3 | maxwell-model/Maxwell-V1-Flash, maxwell-model/Maxwell-V1-Flash-FP8, AtomicChat/Maxwell-V1-Flash-GGUF |  |
+| 78 | new family spec | GGUF architecture unlimited-ocr2 | 0.02 M | 1 | AtomicChat/Unlimited-OCR-2-GGUF |  |
+| 79 | new family spec | GGUF architecture minimax-m3 | 0.01 M | 1 | unsloth/MiniMax-M3-GGUF |  |
+| 80 | new family spec | GGUF architecture deepseek2-ocr | 0.01 M | 2 | sahilchachra/Unlimited-OCR-GGUF, sabafallah/DeepSeek-OCR-GGUF |  |
+| 81 | quant format | gptq 2bit weights | 0.01 M | 1 | lilmeaty/SmolLM2-135M-Instruct-GPTQ |  |
+| 82 | quant format | modelopt_fp4 weights | 0.01 M | 2 | nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4-LiLiCorr | #1320 |
+| 83 | new family spec | model_type nemotron-nas | 0.01 M | 4 | nvidia/Llama-3_1-Nemotron-Ultra-253B-v1, nvidia/Llama-3_3-Nemotron-Super-49B-v1_5, Ithanil/Llama-3_3-Nemotron-Super-49B-v1_5-FP8-Dynamic, etsien/Llama-3_3-Nemotron-Super-49B-v1_5-GPTQ-w4a8 | #1312 |
+| 84 | new family spec | GGUF architecture hunyuan-dense | 0.01 M | 1 | bartowski/tencent_Hunyuan-7B-Instruct-GGUF |  |
+| 85 | new family spec | GGUF architecture phi2 | 0.01 M | 1 | ggml-org/moondream2-20250414-GGUF |  |
+| 86 | quant format | compressed-tensors mxfp4-pack-quantized w4f-group, mxfp4-pack-quantized w8f-block a8 weights | 0.01 M | 1 | tcclaviger/Qwen3.8-Flash-Next-MXFP4-FP8-GPTQ |  |
+| 87 | new family spec | model_type qwen_drive | 0.01 M | 1 | Qwen/Qwen-Drive-1.0-4B | #1301 |
+| 88 | new family spec | model_type hunyuan_v1_dense | 0.01 M | 4 | tencent/Hunyuan-7B-Instruct, tencent/Hunyuan-7B-Instruct-FP8, tencent/Hunyuan-7B-Instruct-AWQ-Int4, tencent/Hunyuan-7B-Instruct-GPTQ-Int4 | #1293 |
+| 89 | new family spec | GGUF architecture beam_vq | 0.01 M | 1 | Baekpica/Beam-1.0-501B-A23B-VQ-GGUF |  |
+| 90 | new family spec | model_type ernie5_5_moe | 0.01 M | 2 | baidu/ERNIE-5.5-Flash-Preview-BF16, baidu/ERNIE-5.5-Flash-Base |  |
+| 91 | new family spec | model_type aion_instruct | 0.00 M | 2 | microsoft/Aion-1.0-Instruct-2.3B, PureTensorAI/Aion-1.0-Instruct-2.3B-NVFP4 |  |
+| 92 | new family spec | model_type hy_v4_vl | 0.00 M | 4 | tencent/Hy4, RedHatAI/Hy4-NVFP4, tencent/Hy4-FP8, tencent/Hy4-base | #1294 |
+| 93 | quant format | quark weights | 0.00 M | 4 | amd/Kimi-K2.5-MXFP4-AttnFP8, amd/gpt-oss-120b-w-mxfp4-a-fp8, amd/gpt-oss-20b-MoE-Quant-W-MXFP4-A-FP8-KV-FP8, amd/GLM-5-NVFP4 |  |
+| 94 | new family spec | GGUF architecture deci | 0.00 M | 2 | DevQuasar-13/nvidia.Llama-3_1-Nemotron-Ultra-253B-v1-GGUF, unsloth/Llama-3_3-Nemotron-Super-49B-v1_5-GGUF |  |
+| 95 | quant format | quantisation {"quant_algo":"FP8_PB_WO"} is not supported | 0.00 M | 1 | nvidia/Kimi-K3-NVFP4 |  |
+| 96 | new family spec | model_type sarvam_mla | 0.00 M | 4 | sarvamai/sarvam-105b, sarvamai/sarvam-105b-1711, RedHatAI/sarvam-105b-FP8-dynamic, QuantTrio/sarvam-105b-AWQ |  |
+| 97 | new family spec | model_type hunyuan | 0.00 M | 2 | tencent/Hunyuan-A13B-Instruct-GPTQ-Int4, unsloth/Hunyuan-A13B-Instruct-GGUF | #1295 |
+| 98 | new family spec | model_type minimax_m1 | 0.00 M | 1 | MiniMaxAI/MiniMax-M1-80k | #1300 |
+| 99 | new family spec | GGUF architecture aion | 0.00 M | 1 | Xylolabs/Aion-1.0-Instruct-2.3B-GGUF |  |
+| 100 | quant format | quantisation {"quant_algo":"FP8_PER_CHANNEL_PER_TOKEN"} is not supported | 0.00 M | 1 | dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4 |  |
+| 101 | new family spec | model_type grug_moe | 0.00 M | 1 | open-athena/Marin-Mochi-535B-A23B |  |
+| 102 | quant format | fp8 e4m3 block None weights | 0.00 M | 2 | EliovpAI/Deepseek-R1-0528-Qwen3-8B-FP8-KV, RedHatAI/Meta-Llama-3-8B-Instruct-FP8-KV |  |
+| 103 | new family spec | model_type nemotron_labs_audex | 0.00 M | 2 | nvidia/Nemotron-Labs-Audex-2B, nvidia/Nemotron-Labs-Audex-30B-A3B | #1313 |
+| 104 | new family spec | model_type aurora2 | 0.00 M | 1 | AuroraAI-Research/Aurora2-400M-A20M |  |
+| 105 | quant format | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4, pack-quantized w8i-channel weights | 0.00 M | 1 | unsloth/gemma-4-E2B-it-NVFP4 |  |
+| 106 | quant format | None weights | 0.00 M | 1 | NVFP4/Qwen3-30B-A3B-Thinking-2507-FP4 |  |
+| 107 | new family spec | model_type bailing_moe_v3_vl | 0.00 M | 2 | inclusionAI/LingSante-3.1-air-VL, inclusionAI/LingSante-3.1-air-VL-MXFP4 | #1316 |
+| 108 | quant format | layer N mixer.experts.N.down_proj is Nvfp4G16 but other attention projections are Some(Fp8Channel) | 0.00 M | 1 | nvidia/NVIDIA-Nemotron-Labs-3-Competitive-Coding-550B-A55B-NVFP4 | #1321 |
+| 109 | attention, block or MoE variant | config.json has no num_attention_heads | 0.00 M | 1 | gaunernst/gemma-3-4b-it-int4-awq | #1213 |
+| 110 | new family spec | model_type nemotron_labs_diffusion_vlm | 0.00 M | 3 | nvidia/Nemotron-Labs-Diffusion-VLM-8B, yury-kapoyko/nemotron-diff-vlm-8b-fp8, yury-kapoyko/nemotron-diff-vlm-8b-w4a8_awq | #1314 |
+| 111 | quant format | quantisation {"quant_algo":"FP8_PB_WO","group_size":N} is not supported | 0.00 M | 1 | Avifenesh/Hy4-flash-NVFP4 |  |
 | 112 | quant format | compressed-tensors pack-quantized w8i-group weights | 0.00 M | 2 | cyankiwi/Qwen3-4B-Thinking-2507-AWQ-8bit, axteam/MiniCPM5-2B-AWQ-8bit |  |
 | 113 | new family spec | model_type sing_probe_attn | 0.00 M | 1 | inclusionAI/Ling-3.1-flash-1019-singprobe | #1317 |
 | 114 | quant format | w4afp8 weights | 0.00 M | 2 | PhalaCloud/GLM-5.3-W4AFP8, BitdeerAI/GLM-5.3-W4AFP8-AWQ |  |
@@ -708,7 +707,7 @@ Quantisation configs, from each `config.json` (`quantization_config`, or `hf_qua
 | quantization | repos | not refused for the quantisation |
 |---|---|---|
 | None weights | 5 | 2 |
-| awq 4bit weights | 54 | 13 |
+| awq 4bit weights | 54 | 12 |
 | bitsandbytes 4bit weights | 1 | 0 |
 | compressed-tensors ? w4i-group a8 weights | 1 | 1 |
 | compressed-tensors ? w8f weights | 1 | 1 |
@@ -735,11 +734,11 @@ Quantisation configs, from each `config.json` (`quantization_config`, or `hf_qua
 | dgpp_mixed346 weights | 1 | 0 |
 | fp8 e4m3 block None weights | 12 | 9 |
 | fp8 e4m3 block [1, 32] weights | 1 | 1 |
-| fp8 e4m3 block [128, 128] weights | 76 | 76 |
+| fp8 e4m3 block [128, 128] weights | 76 | 73 |
 | fp8 e4m3 block [32, 32] weights | 4 | 4 |
 | fp8 float8_e4m3fn block [128, 128] weights | 2 | 2 |
 | gptq 2bit weights | 1 | 0 |
-| gptq 4bit weights | 70 | 17 |
+| gptq 4bit weights | 70 | 16 |
 | gptq 8bit weights | 7 | 1 |
 | gptq_marlin weights | 1 | 0 |
 | modelopt  weights | 2 | 2 |
@@ -749,11 +748,11 @@ Quantisation configs, from each `config.json` (`quantization_config`, or `hf_qua
 | modelopt FP8_PB_WO+FP8_PER_CHANNEL_PER_TOKEN+MIXED_PRECISION+W4A16_NVFP4 weights | 1 | 0 |
 | modelopt FP8_PB_WO+MIXED_PRECISION+MXFP8+NVFP4+W4A16_NVFP4 weights | 1 | 1 |
 | modelopt FP8_PB_WO+MIXED_PRECISION+NVFP4 weights | 2 | 2 |
-| modelopt FP8_PB_WO+MIXED_PRECISION+W4A16_NVFP4 weights | 1 | 1 |
+| modelopt FP8_PB_WO+MIXED_PRECISION+W4A16_NVFP4 weights | 1 | 0 |
 | modelopt FP8_PER_CHANNEL_PER_TOKEN weights | 1 | 0 |
 | modelopt IQ2_XXS+MIXED_PRECISION+Q8_0+W4A16_NVFP4 weights | 1 | 1 |
 | modelopt MIXED_PRECISION+MXFP8+NVFP4 weights | 3 | 3 |
-| modelopt MIXED_PRECISION+NVFP4 weights | 1 | 1 |
+| modelopt MIXED_PRECISION+NVFP4 weights | 1 | 0 |
 | modelopt NVFP4 weights | 52 | 45 |
 | modelopt NVFP4_AWQ weights | 1 | 0 |
 | modelopt W4A16_AWQ weights | 1 | 0 |
@@ -1092,10 +1091,10 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | nvidia/GLM-5.3-NVFP4 | nvfp4 | 257086 | 464.1 | glm_moe_dsa | modelopt FP8+MIXED_PRECISION+NVFP4 | UNKNOWN-QUANT |  | the quantisation config covers no attention projection (78 layers (full+shared), hidden 6144, 256 experts top 8, bf16); 464.1 GB of weights, then offload: 2 cards plus 21 GB host plus 255 GB NVMe; planner not run until t... | `family-glm_moe_dsa.toml` |  | ok, tools KeyValueXml |  |
 | unsloth/GLM-5.3-GGUF | gguf | 332949 | 1508 | glm-dsa | gguf | REFUSED |  | GGUF architecture glm-dsa is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 1508 GB of weights, then offload: 2 cards plus 21 GB host plus 1299 GB NVMe; does not fit this machi... |  |  | in the GGUF |  |
 | ornith-ai/Ornith-1.0-9B-GGUF | base | 1961809 | 17.9 | qwen35 | gguf | LOADS |  | GGUF qwen35; reads BF16 Q4_K_M Q5_K_M Q6_K Q8_0 | `family-qwen3_5.toml` | yes | in the GGUF |  |
-| deepseek-ai/DeepSeek-V4-Flash-0731 | base | 1165574 | 166.9 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 166.9 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | no template | #1201 |
-| drowzeys/keys-DeepSeekV4-Flash-GA-0731-Dspark-Abliterated-Anchored-Tensors (config from gated, no open mirror) | nvfp4 | 29536 | 305.8 | deepseek_v4 | fp8 e4m3 block None | UNCHECKED |  | gated, no open mirror |  |  | no tokenizer_config.json |  |
-| huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF | gguf | 264470 | 97.6 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 97.6 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the... |  |  | in the GGUF | #1201 |
-| sokada4/DeepSeek-V4-Flash-0731-GPTQ-Int4-V1 | gptq | 151 | 152.8 | deepseek_v4 | gptq 4bit g128 | REFUSED |  | model_type deepseek_v4 is not supported; 152.8 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | no template | #1201 |
+| deepseek-ai/DeepSeek-V4-Flash-0731 | base | 1165574 | 166.9 | deepseek_v4 | fp8 e4m3 block [128, 128] | SUPPORTED-WITH-OFFLOAD |  | 166.9 GB of weights, 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today; 43 layers (compressed+indexed+sliding), hidden 4096, 256 experts top 6, fp8_block128 | `family-deepseek_v4.toml` | yes | no template |  |
+| drowzeys/keys-DeepSeekV4-Flash-GA-0731-Dspark-Abliterated-Anchored-Tensors (config from gated, no open mirror) | nvfp4 | 29536 | 305.8 | deepseek_v4 | fp8 e4m3 block None | UNCHECKED |  | gated, no open mirror | `family-deepseek_v4.toml` |  | no tokenizer_config.json |  |
+| huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF | gguf | 264470 | 97.6 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 97.6 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the... |  |  | in the GGUF | #1204 |
+| sokada4/DeepSeek-V4-Flash-0731-GPTQ-Int4-V1 | gptq | 151 | 152.8 | deepseek_v4 | gptq 4bit g128 | UNKNOWN-QUANT |  | quantization {"bits":4,"checkpoint_format":"gptq","desc_act":false,"format":"gptq","group_size":128,"lm_head":false,"meta":{"act_group_aware":true,"auto_forward_data_parallel":true,"damp_auto_increment":0.01,"damp_percen... | `family-deepseek_v4.toml` |  | no template | #1200 |
 | Qwen/Qwen3-30B-A3B-Instruct-2507 | base | 676392 | 61.1 | qwen3_moe | none | LOADS |  | 48 layers (dense), hidden 2048, 128 experts top 8, bf16 | `family-qwen3.toml` | yes | ok, tools Hermes |  |
 | JunHowie/Qwen3-30B-A3B-Instruct-2507-GPTQ-Int4 | gptq | 665 | 16.9 | qwen3_moe | gptq 4bit g128 | UNKNOWN-QUANT |  | quantization {"quant_method":"gptq","bits":4,"desc_act":false,"group_size":128,"hyb_act":false,"lm_head":false,"sym":true} is not supported (fp8 e4m3 with 128x128 blocks and compressed-tensors fp8/nvfp4 are) (48 layers (... | `family-qwen3.toml` |  | ok, tools Hermes | #1200 |
 | Qwen/Qwen3-30B-A3B-Instruct-2507-FP8 | fp8 | 573461 | 31.2 | qwen3_moe | fp8 e4m3 block [128, 128] | LOADS |  | 48 layers (dense), hidden 2048, 128 experts top 8, fp8_block128 | `family-qwen3.toml` | yes | ok, tools Hermes |  |
@@ -1122,9 +1121,9 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | unsloth/GLM-4.7-Flash-GGUF | gguf | 275191 | 17.2 | deepseek2 | gguf | REFUSED |  | GGUF architecture deepseek2 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF | #1204 |
 | deepseek-ai/DeepSeek-OCR | base | 1736076 | 6.7 | deepseek_vl_v2 | none | REFUSED |  | model_type deepseek_vl_v2 is not supported |  |  | no template | #1202 |
 | sabafallah/DeepSeek-OCR-GGUF | gguf | 1020 | 5.9 | deepseek2-ocr | gguf | REFUSED |  | GGUF architecture deepseek2-ocr is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF |  |
-| deepseek-ai/DeepSeek-V4-Flash | base | 992995 | 159.6 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 159.6 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | no template | #1201 |
-| huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF | gguf | 584006 | 99.7 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 99.7 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the... |  |  | in the GGUF | #1201 |
-| nvidia/DeepSeek-V4-Flash-NVFP4 | nvfp4 | 133126 | 168.3 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 168.3 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | no template | #1201 |
+| deepseek-ai/DeepSeek-V4-Flash | base | 992995 | 159.6 | deepseek_v4 | fp8 e4m3 block [128, 128] | SUPPORTED-WITH-OFFLOAD |  | 159.6 GB of weights, 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today; 43 layers (compressed+indexed+sliding), hidden 4096, 256 experts top 6, fp8_block128 | `family-deepseek_v4.toml` | yes | no template |  |
+| huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF | gguf | 584006 | 99.7 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 99.7 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the... |  |  | in the GGUF | #1204 |
+| nvidia/DeepSeek-V4-Flash-NVFP4 | nvfp4 | 133126 | 168.3 | deepseek_v4 | fp8 e4m3 block [128, 128] | UNKNOWN-QUANT |  | layers.0.ffn.experts: quantisation {"group_size":16,"quant_algo":"NVFP4"} is not supported (43 layers (compressed+indexed+sliding), hidden 4096, 256 experts top 6, bf16); 168.3 GB of weights, then offload: 2 cards plus 0... | `family-deepseek_v4.toml` |  | no template |  |
 | ornith-ai/Ornith-1.0-9B | base | 712865 | 18.8 | qwen3_5 | none | LOADS |  | 32 layers (full+linear), hidden 4096, mtp, vision, bf16 | `family-qwen3_5.toml` | yes | ok, tools XmlFunction |  |
 | Sohailhosseini/Ornith-1.0-9B-FP8 | fp8 | 12 | 11.9 | qwen3_5 | compressed-tensors float-quantized w8f-channel a8 | LOADS |  | 32 layers (full+linear), hidden 4096, mtp, vision, fp8_channel | `family-qwen3_5.toml` | yes | ok, tools XmlFunction |  |
 | cyankiwi/Ornith-1.0-9B-AWQ-INT4 | awq | 534786 | 32.6 | qwen3_5 | compressed-tensors pack-quantized w4i-group-g32 | UNKNOWN-QUANT |  | compressed-tensors group group_0 is not supported (fp8 per-channel and nvfp4 group 16 are) (32 layers (full+linear), hidden 4096, mtp, bf16) | `family-qwen3_5.toml` |  | ok, tools XmlFunction | #1200 |
@@ -1455,11 +1454,11 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | cyankiwi/MiniMax-M3-AWQ-INT4 | awq | 150 | 258 | minimax_m3_vl | compressed-tensors pack-quantized w4i-group-g32 | REFUSED |  | model_type minimax_m3_vl is not supported; 258 GB of weights, then offload: 2 cards plus 21 GB host plus 49 GB NVMe; planner not run until the family exists |  |  | ok, tools Hermes | #1298 |
 | nvidia/MiniMax-M3-NVFP4 | nvfp4 | 47631 | 223.9 | minimax_m3_vl | modelopt MIXED_PRECISION+MXFP8+NVFP4 | REFUSED |  | model_type minimax_m3_vl is not supported; 223.9 GB of weights, then offload: 2 cards plus 21 GB host plus 15 GB NVMe; planner not run until the family exists |  |  | ok, tools Hermes | #1298 |
 | unsloth/MiniMax-M3-GGUF | gguf | 11342 | 852.9 | minimax-m3 | gguf | REFUSED |  | GGUF architecture minimax-m3 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 852.9 GB of weights, then offload: 2 cards plus 21 GB host plus 644 GB NVMe; does not fit this ma... |  |  | in the GGUF |  |
-| tencent/Hy4-flash | base | 9167 | 440.5 | hy_v4_flash | none | REFUSED |  | model_type hy_v4_flash is not supported; 440.5 GB of weights, then offload: 2 cards plus 21 GB host plus 232 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1289 |
-| Avifenesh/Hy4-flash-NVFP4 | nvfp4 | 650 | 161.1 | hy_v4_flash | modelopt FP8_PB_WO+MIXED_PRECISION+W4A16_NVFP4 | REFUSED |  | model_type hy_v4_flash is not supported; 161.1 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1289 |
+| tencent/Hy4-flash | base | 9167 | 440.5 | hy_v4_flash | none | SUPPORTED-WITH-OFFLOAD | nvfp4 200 GB SUPPORTED-WITH-OFFLOAD | 440.5 GB of weights, 2 cards plus 21 GB host plus 232 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; vision_config not read; 42 layers (indexed+sliding), hidden 3072,... | `family-hy_v4_flash.toml` | yes | ok, tools Unparsed | #1237 |
+| Avifenesh/Hy4-flash-NVFP4 | nvfp4 | 650 | 161.1 | hy_v4_flash | modelopt FP8_PB_WO+MIXED_PRECISION+W4A16_NVFP4 | UNKNOWN-QUANT |  | model.dfly_layers.0.self_attn.linear_gate: quantisation {"quant_algo":"FP8_PB_WO","group_size":128} is not supported (42 layers (indexed+sliding), hidden 3072, 512 experts top 16, bf16); 161.1 GB of weights, then offload... | `family-hy_v4_flash.toml` |  | ok, tools Unparsed |  |
 | Dankpaws/Hy4-flash-DankAttn-g64-gptq-v3 | gptq | 0 |  |  | none | UNCHECKED |  | no config.json |  |  | no tokenizer_config.json |  |
-| leoncca/Hy4-flash-AWQ-g32 | awq | 93 | 167.2 | hy_v4_flash | awq 4bit g32 | REFUSED |  | model_type hy_v4_flash is not supported; 167.2 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1289 |
-| peasantsmith/Hy4-Flash-Maya-GGUF | gguf | 233422 | 152.9 | hy_v4_flash | gguf | REFUSED |  | GGUF architecture hy_v4_flash is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 152.9 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until ... |  |  | in the GGUF | #1289 |
+| leoncca/Hy4-flash-AWQ-g32 | awq | 93 | 167.2 | hy_v4_flash | awq 4bit g32 | UNKNOWN-QUANT |  | quantization {"bits":4,"group_size":32,"modules_to_not_convert":["self_attn","shared_experts","routed_expert_","engram_layer",".mlp.gate","layers.0.mlp","lm_head","dfly_layers","vit"],"quant_method":"awq","version":"gemm... | `family-hy_v4_flash.toml` |  | ok, tools Unparsed | #1200 |
+| peasantsmith/Hy4-Flash-Maya-GGUF | gguf | 233422 | 152.9 | hy_v4_flash | gguf | REFUSED |  | GGUF architecture hy_v4_flash is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 152.9 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until ... | `family-hy_v4_flash.toml` |  | in the GGUF | #1204 |
 | meta-llama/Llama-3.2-3B (config from unsloth/Llama-3.2-3B) | base | 309987 | 6.4 | llama | none | LOADS |  | 28 layers (dense), hidden 3072, bf16 | `family-llama.toml` | yes | no template |  |
 | ABDALLALSWAITI/llm_3_2_flux_prompt | gguf | 1128 | 6.4 | llama | gguf | LOADS |  | GGUF llama; reads Q8_0 | `family-llama.toml` | yes | in the GGUF |  |
 | fbaldassarri/meta-llama_Llama-3.2-3B-auto_gptq-int8-gs64-asym | gptq | 13 | 4.5 | llama | gptq 8bit g64 | UNKNOWN-QUANT |  | quantization {"amp":false,"autoround_version":"0.13.1","batch_size":4,"bits":8,"damp_percent":0.01,"data_type":"int","desc_act":false,"group_size":64,"lm_head":false,"provider":"auto-round","quant_method":"gptq","seqlen"... | `family-llama.toml` |  | no template |  |
@@ -1482,9 +1481,9 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | dazipe/Qwen3-Next-80B-A3B-Instruct-GPTQ-Int4A16 | gptq | 44 | 48.2 | qwen3_next | compressed-tensors pack-quantized w4i-group-g32 | UNKNOWN-QUANT |  | compressed-tensors group group_0 is not supported (fp8 per-channel and nvfp4 group 16 are) (48 layers (full+linear), hidden 2048, 512 experts top 10, bf16) | `family-qwen3_next.toml` |  | ok, tools Hermes | #1200 |
 | nvidia/Qwen3-Next-80B-A3B-Instruct-NVFP4 | nvfp4 | 1732 | 50.7 | qwen3_next | modelopt NVFP4 | LOADS |  | 48 layers (full+linear), hidden 2048, 512 experts top 10, nvfp4_g16 | `family-qwen3_next.toml` | no | ok, tools Hermes |  |
 | unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF | gguf | 154765 | 45.1 | qwen3_next | gguf | REFUSED |  | GGUF architecture qwen3next is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) | `family-qwen3_next.toml` |  | in the GGUF | #1204 |
-| deepseek-ai/DeepSeek-V4-Pro | base | 291925 | 864.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 864.7 GB of weights, then offload: 2 cards plus 21 GB host plus 656 GB NVMe; does not fit this machine, short by 54 GB of NVMe |  |  | no template | #1201 |
-| nvidia/DeepSeek-V4-Pro-NVFP4 | nvfp4 | 30677 | 913.1 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 913.1 GB of weights, then offload: 2 cards plus 21 GB host plus 704 GB NVMe; does not fit this machine, short by 102 GB of NVMe |  |  | no template | #1201 |
-| teamblobfish/DeepSeek-V4-Pro-GGUF | gguf | 617 | 574.1 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 574.1 GB of weights, then offload: 2 cards plus 21 GB host plus 365 GB NVMe; planner not run until... |  |  | in the GGUF | #1201 |
+| deepseek-ai/DeepSeek-V4-Pro | base | 291925 | 864.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | DOES-NOT-FIT |  | 864.7 GB of weights, 2 cards plus 21 GB host plus 656 GB NVMe; does not fit this machine, short by 54 GB of NVMe; 61 layers (compressed+indexed), hidden 7168, 384 experts top 6, fp8_block128 | `family-deepseek_v4.toml` | yes | no template |  |
+| nvidia/DeepSeek-V4-Pro-NVFP4 | nvfp4 | 30677 | 913.1 | deepseek_v4 | fp8 e4m3 block [128, 128] | UNKNOWN-QUANT |  | layers.0.ffn.experts: quantisation {"group_size":16,"quant_algo":"NVFP4"} is not supported (61 layers (compressed+indexed), hidden 7168, 384 experts top 6, bf16); 913.1 GB of weights, then offload: 2 cards plus 21 GB hos... | `family-deepseek_v4.toml` |  | no template |  |
+| teamblobfish/DeepSeek-V4-Pro-GGUF | gguf | 617 | 574.1 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 574.1 GB of weights, then offload: 2 cards plus 21 GB host plus 365 GB NVMe; planner not run until... |  |  | in the GGUF | #1204 |
 | moonshotai/Kimi-K2.6 | base | 174134 | 595.1 | kimi_k25 | none | SUPPORTED-WITH-OFFLOAD | nvfp4 191 GB SUPPORTED-WITH-OFFLOAD | 595.1 GB of weights, 2 cards plus 21 GB host plus 386 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; vision_config not read; 61 layers (dense), hidden 7168, 384 exper... | `family-kimi_k25.toml` | no | no tokenizer.json | #1237 |
 | RedHatAI/Kimi-K2.6-FP8-BLOCK | fp8 | 458 | 1030.9 | kimi_k25 | compressed-tensors float-quantized w8f-block a8 | UNKNOWN-QUANT |  | compressed-tensors group FP8_BLOCK is not supported (fp8 per-channel and nvfp4 group 16 are) (61 layers (dense), hidden 7168, 384 experts top 8, bf16); 1030.9 GB of weights, then offload: 2 cards plus 21 GB host plus 822... | `family-kimi_k25.toml` |  | no tokenizer.json |  |
 | nvidia/Kimi-K2.6-NVFP4 | nvfp4 | 140265 | 595.1 | kimi_k25 | modelopt NVFP4 | SUPPORTED-WITH-OFFLOAD |  | 595.1 GB of weights, 2 cards plus 21 GB host plus 386 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; vision_config not read; 61 layers (dense), hidden 7168, 384 exper... | `family-kimi_k25.toml` | no | no tokenizer.json | #1237 |
@@ -1604,9 +1603,9 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | NousResearch/Hermes-4-405B-FP8 | fp8 | 259 | 410.1 | llama | compressed-tensors float-quantized w8f-channel a8 | SUPPORTED-WITH-OFFLOAD |  | 410.1 GB of weights, 2 cards plus 21 GB host plus 201 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 126 layers (dense), hidden 16384, fp8_channel | `family-llama.toml` | yes | ok, tools Hermes |  |
 | clowman/Llama-3.1-405B-Instruct-AWQ-Int4 | awq | 53 | 217.1 | llama | awq 4bit g128 | UNKNOWN-QUANT |  | quantization {"bits":4,"group_size":128,"modules_to_not_convert":null,"quant_method":"awq","version":"gemm","zero_point":true} is not supported (fp8 e4m3 with 128x128 blocks and compressed-tensors fp8/nvfp4 are) (126 lay... | `family-llama.toml` |  | ok, tools BareJson | #1200 |
 | meta-llama/Llama-3.1-405B-Instruct (config from gated, no open mirror) | lab | 6435 | 811.7 | llama | none | UNCHECKED |  | gated, no open mirror | `family-llama.toml` |  | no tokenizer_config.json |  |
-| deepseek-ai/DeepSeek-V4-Pro-0813 | base | 40748 | 892.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 892.7 GB of weights, then offload: 2 cards plus 21 GB host plus 684 GB NVMe; does not fit this machine, short by 82 GB of NVMe |  |  | no template | #1201 |
-| nvidia/DeepSeek-V4-Pro-0813-NVFP4 | nvfp4 | 560 | 892.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 892.7 GB of weights, then offload: 2 cards plus 21 GB host plus 684 GB NVMe; does not fit this machine, short by 82 GB of NVMe |  |  | no template | #1201 |
-| unsloth/DeepSeek-V4-Pro-0813-GGUF | gguf | 46801 | 849.7 | deepseek_v4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 849.7 GB of weights, then offload: 2 cards plus 21 GB host plus 641 GB NVMe; does not fit this mac... |  |  | in the GGUF | #1201 |
+| deepseek-ai/DeepSeek-V4-Pro-0813 | base | 40748 | 892.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | DOES-NOT-FIT |  | 892.7 GB of weights, 2 cards plus 21 GB host plus 684 GB NVMe; does not fit this machine, short by 82 GB of NVMe; 61 layers (compressed+indexed), hidden 7168, 384 experts top 6, fp8_block128 | `family-deepseek_v4.toml` | yes | no template |  |
+| nvidia/DeepSeek-V4-Pro-0813-NVFP4 | nvfp4 | 560 | 892.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | UNKNOWN-QUANT |  | layers.0.ffn.experts: quantisation {"group_size":16,"quant_algo":"NVFP4"} is not supported (61 layers (compressed+indexed), hidden 7168, 384 experts top 6, bf16); 892.7 GB of weights, then offload: 2 cards plus 21 GB hos... | `family-deepseek_v4.toml` |  | no template |  |
+| unsloth/DeepSeek-V4-Pro-0813-GGUF | gguf | 46801 | 849.7 | deepseek_v4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 849.7 GB of weights, then offload: 2 cards plus 21 GB host plus 641 GB NVMe; does not fit this mac... | `family-deepseek_v4.toml` |  | in the GGUF | #1204 |
 | thinkingmachines/Inkling-2-Small | base | 67132 | 390.1 | inkling2 | modelopt NVFP4 | REFUSED |  | model_type inkling2 is not supported; 390.1 GB of weights, then offload: 2 cards plus 21 GB host plus 181 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1305 |
 | Baekpica/Inkling-2-Small-VQ-GGUF | gguf | 20741 | 3.4 | inkling2_vq | gguf | REFUSED |  | GGUF architecture inkling2_vq is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF |  |
 | btbtyler09/Inkling-2-Small-NVFP4 | nvfp4 | 204 | 344.2 | inkling2 | modelopt  | REFUSED |  | model_type inkling2 is not supported; 344.2 GB of weights, then offload: 2 cards plus 21 GB host plus 135 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1305 |
@@ -1717,7 +1716,7 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | XiaomiMiMo/MiMo-V2.6-Pro-MOPD | base | 21082 | 566 | mimo_v2 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type mimo_v2 is not supported; 566 GB of weights, then offload: 2 cards plus 21 GB host plus 357 GB NVMe; planner not run until the family exists |  |  | ok, tools XmlFunction | #1296 |
 | drowzeys/keys-MiMo-V2.6-Pro-MOPD-Jarrelscy-ARVQ-hybrid21 | nvfp4 | 80 | 355.7 | mimo_v2 | nvfp4_arvq_hybrid | REFUSED |  | model_type mimo_v2 is not supported; 355.7 GB of weights, then offload: 2 cards plus 21 GB host plus 147 GB NVMe; planner not run until the family exists |  |  | ok, tools XmlFunction | #1296 |
 | ggml-org/MiMo-V2.6-Pro-MOPD-GGUF | gguf | 1180 | 554.2 | mimo2 | gguf | REFUSED |  | GGUF architecture mimo2 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 554.2 GB of weights, then offload: 2 cards plus 21 GB host plus 345 GB NVMe; planner not run until the... |  |  | in the GGUF | #1296 |
-| deepseek-ai/DeepSeek-V4-Pro-Base | base | 19233 | 1606 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 1606 GB of weights, then offload: 2 cards plus 21 GB host plus 1397 GB NVMe; does not fit this machine, short by 795 GB of NVMe |  |  | no template | #1201 |
+| deepseek-ai/DeepSeek-V4-Pro-Base | base | 19233 | 1606 | deepseek_v4 | fp8 e4m3 block [128, 128] | DOES-NOT-FIT |  | 1606 GB of weights, 2 cards plus 21 GB host plus 1397 GB NVMe; does not fit this machine, short by 795 GB of NVMe; 61 layers (compressed+indexed), hidden 7168, 384 experts top 6, fp8_block128 | `family-deepseek_v4.toml` | yes | no template |  |
 | maxwell-model/Maxwell-V1-Flash | base | 3639 | 73.6 | maxwell_moe | none | REFUSED |  | model_type maxwell_moe is not supported |  |  | ok, tools XmlFunction |  |
 | AtomicChat/Maxwell-V1-Flash-GGUF | gguf | 15399 | 20.8 | maxwell-moe | gguf | REFUSED |  | GGUF architecture maxwell-moe is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF |  |
 | maxwell-model/Maxwell-V1-Flash-FP8 | fp8 | 46 | 38.6 | maxwell_moe | fp8 e4m3 block [128, 128] | REFUSED |  | model_type maxwell_moe is not supported |  |  | ok, tools XmlFunction |  |
@@ -1729,8 +1728,8 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | IFM/K2-Horizon-375B-A23B-FP8 | fp8 | 3257 | 390.6 | k2_horizon | compressed-tensors float-quantized w8f-block a8 | REFUSED |  | model_type k2_horizon is not supported; 390.6 GB of weights, then offload: 2 cards plus 21 GB host plus 182 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1211 |
 | IFM/K2-Horizon-375B-A23B-NVFP4 | nvfp4 | 618 | 229.6 | k2_horizon | compressed-tensors nvfp4-pack-quantized w4f-tensor_group-g16 a4 | REFUSED |  | model_type k2_horizon is not supported; 229.6 GB of weights, then offload: 2 cards plus 21 GB host plus 21 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1211 |
 | bartowski/K2-Horizon-375B-A23B-GGUF | gguf | 4394 | 94.7 | k2-horizon | gguf | REFUSED |  | GGUF architecture k2-horizon is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 94.7 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until th... |  |  | in the GGUF | #1211 |
-| deepseek-ai/DeepSeek-V4-Flash-Base | base | 16652 | 294.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type deepseek_v4 is not supported; 294.7 GB of weights, then offload: 2 cards plus 21 GB host plus 86 GB NVMe; planner not run until the family exists |  |  | no template | #1201 |
-| kinson888/Huihui-DeepSeek-V4-Flash-Q2-ds4-GGUF | gguf | 95 | 86.7 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF | #1201 |
+| deepseek-ai/DeepSeek-V4-Flash-Base | base | 16652 | 294.7 | deepseek_v4 | fp8 e4m3 block [128, 128] | SUPPORTED-WITH-OFFLOAD |  | 294.7 GB of weights, 2 cards plus 21 GB host plus 86 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; 43 layers (compressed+indexed+sliding), hidden 4096, 256 experts t... | `family-deepseek_v4.toml` | yes | no template |  |
+| kinson888/Huihui-DeepSeek-V4-Flash-Q2-ds4-GGUF | gguf | 95 | 86.7 | deepseek4 | gguf | REFUSED |  | GGUF architecture deepseek4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF | #1204 |
 | nvidia/Nemotron-Cascade-2-30B-A3B | base | 6888 | 63.2 | nemotron_h | none | LOADS |  | 52 layers (full+linear+mlp), hidden 2688, 128 experts top 6, ssm mixer, bf16 | `family-nemotron_h.toml` | yes | ok, tools XmlFunction |  |
 | bartowski/nvidia_Nemotron-Cascade-2-30B-A3B-GGUF | gguf | 8814 | 18.1 | nemotron_h_moe | gguf | REFUSED |  | GGUF architecture nemotron_h_moe is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF | #1204 |
 | chankhavu/Nemotron-Cascade-2-30B-A3B-FP8 | fp8 | 54 | 32.7 | nemotron_h | modelopt FP8 | UNKNOWN-QUANT |  | weights are modelopt FP8 but config.json has no quantization_config, and specrt does not read hf_quant_config.json (52 layers (full+linear+mlp), hidden 2688, 128 experts top 6, ssm mixer, bf16) | `family-nemotron_h.toml` |  | ok, tools XmlFunction | #1206 |
@@ -1812,8 +1811,8 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | XiaomiMiMo/MiMo-V2.5-Pro-Base | base | 2235 | 1033.4 | mimo_v2 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type mimo_v2 is not supported; 1033.4 GB of weights, then offload: 2 cards plus 21 GB host plus 824 GB NVMe; does not fit this machine, short by 223 GB of NVMe |  |  | ok, tools XmlFunction | #1296 |
 | avar6/MiMo-V2.5-Pro-Base-gguf | gguf | 378 | 321.8 | mimo2 | gguf | REFUSED |  | GGUF architecture mimo2 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 321.8 GB of weights, then offload: 2 cards plus 21 GB host plus 113 GB NVMe; planner not run until the... |  |  | in the GGUF | #1296 |
 | reflection/Beam-1.0-501B-A23B-FP8 | base | 2285 | 503.3 | beam | compressed-tensors float-quantized w8f-channel a8 | REFUSED |  | model_type beam is not supported; 503.3 GB of weights, then offload: 2 cards plus 21 GB host plus 294 GB NVMe; planner not run until the family exists |  |  | ok, tools Harmony | #1318 |
-| tencent/Hy4-flash-FP8 | base | 2239 | 287.1 | hy_v4_flash | none | REFUSED |  | model_type hy_v4_flash is not supported; 287.1 GB of weights, then offload: 2 cards plus 21 GB host plus 78 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1289 |
-| grumd0/Hy4-flash-NVFP4-Lowtide | nvfp4 | 2 |  | hy_v4_flash | modelopt MIXED_PRECISION+NVFP4 | REFUSED |  | model_type hy_v4_flash is not supported |  |  | ok, tools Unparsed | #1289 |
+| tencent/Hy4-flash-FP8 | base | 2239 | 287.1 | hy_v4_flash | none | SUPPORTED-WITH-OFFLOAD |  | 287.1 GB of weights, 2 cards plus 21 GB host plus 78 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; vision_config not read; 42 layers (indexed+sliding), hidden 3072, ... | `family-hy_v4_flash.toml` | yes | ok, tools Unparsed | #1237 |
+| grumd0/Hy4-flash-NVFP4-Lowtide | nvfp4 | 2 |  | hy_v4_flash | modelopt MIXED_PRECISION+NVFP4 | UNKNOWN-QUANT |  | the quantisation config covers no attention projection (42 layers (indexed+sliding), hidden 3072, 512 experts top 16, bf16) | `family-hy_v4_flash.toml` |  | ok, tools Unparsed |  |
 | MiniMaxAI/MiniMax-M1-80k | base | 2048 | 914.8 | minimax_m1 | none | REFUSED |  | model_type minimax_m1 is not supported; 914.8 GB of weights, then offload: 2 cards plus 21 GB host plus 706 GB NVMe; does not fit this machine, short by 104 GB of NVMe |  |  | fails: chat template: invalid operation: tried to use + operator on unsupported ... | #1300 |
 | nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-MXFP8 | base | 1763 | 4.6 | dory | compressed-tensors mxfp8-quantized w8f-group-g32 | REFUSED |  | model_type dory is not supported |  |  | ok, tools XmlFunction | #1311 |
 | open-athena/Marin-Mochi-535B-A23B | base | 1563 | 1071 | grug_moe | none | REFUSED |  | model_type grug_moe is not supported; 1071 GB of weights, then offload: 2 cards plus 21 GB host plus 862 GB NVMe; does not fit this machine, short by 260 GB of NVMe |  |  | ok, tools Hermes |  |
@@ -1827,7 +1826,7 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | XiaomiMiMo/MiMo-V2.5-Base | base | 740 | 315 | mimo_v2 | fp8 e4m3 block [128, 128] | REFUSED |  | model_type mimo_v2 is not supported; 315 GB of weights, then offload: 2 cards plus 21 GB host plus 106 GB NVMe; planner not run until the family exists |  |  | ok, tools XmlFunction | #1296 |
 | avar6/MiMo-V2.5-Base-gguf | gguf | 473 | 103.1 | mimo2 | gguf | REFUSED |  | GGUF architecture mimo2 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are); 103.1 GB of weights, then offload: 2 cards plus 0 GB host plus 0 GB NVMe; planner not run until the fa... |  |  | in the GGUF | #1296 |
 | AuroraAI-Research/Aurora2-400M-A20M | base | 1158 | 1.6 | aurora2 | none | REFUSED |  | model_type aurora2 is not supported |  |  | no template |  |
-| tencent/Hy4-flash-base | base | 1168 | 438.8 | hy_v4_flash | none | REFUSED |  | model_type hy_v4_flash is not supported; 438.8 GB of weights, then offload: 2 cards plus 21 GB host plus 230 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1289 |
+| tencent/Hy4-flash-base | base | 1168 | 438.8 | hy_v4_flash | none | SUPPORTED-WITH-OFFLOAD | nvfp4 199 GB SUPPORTED-WITH-OFFLOAD | 438.8 GB of weights, 2 cards plus 21 GB host plus 230 GB NVMe; planner models cards and host only, the NVMe tier is the expert cache and layer spill path; vision_config not read; 42 layers (indexed+sliding), hidden 3072,... | `family-hy_v4_flash.toml` | yes | ok, tools Unparsed | #1237 |
 | inclusionAI/LingSante-3.1-flash | base | 1070 | 573.8 | bailing_hybrid | fp8 e4m3 block [128, 128] | REFUSED |  | model_type bailing_hybrid is not supported; 573.8 GB of weights, then offload: 2 cards plus 21 GB host plus 365 GB NVMe; planner not run until the family exists |  |  | ok, tools KeyValueXml | #1315 |
 | tencent/Hy4-FP8 | base | 970 | 786.3 | hy_v4_vl | compressed-tensors float-quantized w8f-block a8 | REFUSED |  | model_type hy_v4_vl is not supported; 786.3 GB of weights, then offload: 2 cards plus 21 GB host plus 577 GB NVMe; planner not run until the family exists |  |  | ok, tools Unparsed | #1294 |
 | tencent/Hy4-base | base | 873 | 1542.3 | hy_v4_vl | none | REFUSED |  | model_type hy_v4_vl is not supported; 1542.3 GB of weights, then offload: 2 cards plus 21 GB host plus 1333 GB NVMe; does not fit this machine, short by 731 GB of NVMe |  |  | ok, tools Unparsed | #1294 |

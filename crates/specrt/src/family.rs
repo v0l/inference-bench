@@ -188,6 +188,7 @@ pub struct FamilyHyper {
     pub sinkhorn_iters: Option<String>,
     pub eps: Option<String>,
     pub sites: Vec<String>,
+    pub head: Option<String>,
 }
 
 impl FamilyHyper {
@@ -199,6 +200,7 @@ impl FamilyHyper {
             sinkhorn_iters: at(&self.sinkhorn_iters).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
             eps: at(&self.eps).and_then(|v| v.as_f64()).unwrap_or(0.0),
             sites: self.sites.clone(),
+            head: self.head.clone(),
         })
     }
 
@@ -272,7 +274,18 @@ pub struct FamilyPrelude {
     pub scratch: std::collections::BTreeMap<String, String>,
     pub int_scratch: std::collections::BTreeMap<String, String>,
     pub stored: std::collections::BTreeMap<String, String>,
+    pub lists: std::collections::BTreeMap<String, String>,
+    pub sums: std::collections::BTreeMap<String, String>,
+    pub measured: std::collections::BTreeMap<String, String>,
+    pub int_weights: std::collections::BTreeMap<String, String>,
     pub node: Vec<crate::graph::Node>,
+}
+
+fn flat_numbers(v: &serde_json::Value, out: &mut Vec<f64>) -> bool {
+    match v {
+        serde_json::Value::Array(a) => a.iter().all(|x| flat_numbers(x, out)),
+        other => other.as_f64().map(|n| out.push(n)).is_some(),
+    }
 }
 
 impl FamilyPrelude {
@@ -289,6 +302,27 @@ impl FamilyPrelude {
         if layers.is_empty() {
             return Ok(None);
         }
+        let mut lists = std::collections::BTreeMap::new();
+        for (name, template) in &self.lists {
+            let mut rows = Vec::new();
+            for v in list {
+                let path = template.replace("{layer}", &v.to_string());
+                let mut row = Vec::new();
+                if let Ok(n) = path.parse::<f64>() {
+                    rows.push(vec![n]);
+                    continue;
+                }
+                let found = dotted(config, &path).with_context(|| format!("[prelude.lists] {name} reads {path}, which the config does not hold"))?;
+                ensure!(flat_numbers(found, &mut row), "[prelude.lists] {name}: {path} is not a list of numbers");
+                rows.push(row);
+            }
+            lists.insert(name.clone(), rows);
+        }
+        for (name, list) in &self.sums {
+            let rows: &Vec<Vec<f64>> = lists.get(list).with_context(|| format!("[prelude.sums] {name} sums {list}, which is not a [prelude.lists] entry"))?;
+            let summed: Vec<Vec<f64>> = rows.iter().map(|r| vec![r.iter().sum()]).collect();
+            lists.insert(name.clone(), summed);
+        }
         Ok(Some(crate::spec::Prelude {
             module: self.module.clone(),
             layers,
@@ -299,6 +333,9 @@ impl FamilyPrelude {
             int_scratch: self.int_scratch.clone(),
             stored: self.stored.clone(),
             words: Default::default(),
+            lists,
+            measured: self.measured.clone(),
+            int_weights: self.int_weights.clone(),
             node: self.node.clone(),
         }))
     }
@@ -581,6 +618,7 @@ pub struct FamilyMoe {
     pub input_norm: Option<String>,
     pub expert_scale: Option<String>,
     pub latent: Option<FamilyLatent>,
+    pub gated: Option<FamilyGated>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -690,6 +728,7 @@ pub struct FamilyBlocks {
     pub attention_indices_key: Option<String>,
     pub attention_indices_base: usize,
     pub types_key: Option<String>,
+    pub types_truncate: bool,
     pub sparse_types: Vec<String>,
     pub sparse_layers_key: Option<String>,
     pub split: bool,

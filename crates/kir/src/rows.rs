@@ -14,10 +14,11 @@ pub enum RowBody {
     GroupPool { dim: u32, rot: u32, layers: u32, ratio: u32, eps: f32, unit: bool },
     GroupTopk { heads: u32, dim: u32, rot: u32, topk: u32, ratio: u32, max_groups: u32, q_row: u32, q_offset: u32, layers: u32, eps: f32, unit: bool },
     StateWrite { src_row: u32, src_offset: u32, layers: u32, rows: u32, width: u32, stride: u32 },
-    IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32 },
+    IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32 },
     LayerNorm { width: u32, row: u32, head: u32, offset: u32, eps: f32 },
     HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32 },
     HyperPre { streams: u32, hidden: u32, iters: u32, norm_eps: f32, eps: f32 },
+    HyperHead { streams: u32, hidden: u32, norm_eps: f32, eps: f32 },
     HyperPost { streams: u32, hidden: u32 },
     HyperExpand { streams: u32, hidden: u32 },
     HyperMean { streams: u32, hidden: u32 },
@@ -75,6 +76,7 @@ impl RowBody {
             RowBody::HeadRms { .. } => "head_rms",
             RowBody::BlockPool { .. } => "block_pool",
             RowBody::HyperPre { .. } => "hyper_pre",
+            RowBody::HyperHead { .. } => "hyper_head",
             RowBody::HyperPost { .. } => "hyper_post",
             RowBody::HyperExpand { .. } => "hyper_expand",
             RowBody::HyperMean { .. } => "hyper_mean",
@@ -170,6 +172,13 @@ impl RowBody {
                 out.push(("scale", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
                 out.push(("mix", Scalar::F32, Role::Activation, Access::Write));
+            }
+            RowBody::HyperHead { .. } => {
+                out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("proj", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("base", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("scale", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("x", Scalar::F32, Role::Activation, Access::Write));
             }
             RowBody::HyperPost { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Read));
@@ -269,12 +278,14 @@ impl RowBody {
             RowBody::GroupTopk { heads, dim, max_groups, .. } if !Self::shared_scores(*heads, *dim, *max_groups) && !params.iter().any(|p| p.name == "scores") => Err(format!(
                 "group_topk keeps the query and the group scores in shared memory, at most {GROUP_TOPK_SHARED} values; bind a scores scratch of max_groups floats per row for more"
             )),
+            RowBody::IndexTopk { expand, out_row, topk, .. } if *expand > 0 && *out_row < (topk + 1) * expand => Err("index_topk expand writes topk + 1 groups of expand tokens; out_row is too small".into()),
+            RowBody::IndexTopk { expand, .. } if *expand > 0 && !params.iter().any(|p| p.name == "ratio") => Err("index_topk expand needs the ratio param".into()),
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
             RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
-            RowBody::HyperPre { streams, hidden, .. } | RowBody::HyperPost { streams, hidden } | RowBody::HyperExpand { streams, hidden } | RowBody::HyperMean { streams, hidden }
+            RowBody::HyperPre { streams, hidden, .. } | RowBody::HyperHead { streams, hidden, .. } | RowBody::HyperPost { streams, hidden } | RowBody::HyperExpand { streams, hidden } | RowBody::HyperMean { streams, hidden }
                 if !(2..=MAX_STREAMS).contains(streams) || *hidden == 0 =>
             {
                 Err(format!("{} needs 2 to {MAX_STREAMS} streams and a positive hidden size", self.family()))
@@ -371,9 +382,31 @@ impl RowBody {
 ",
                 eps = crate::lit(*eps),
             ),
-            RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, out_row, layers } => {
+            RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, out_row, layers, expand } => {
                 let compressed = k.params.iter().any(|p| p.name == "ratio");
-                let (count, entry) = if compressed { ("(pos[row * pos_step] + row * row_step + 1) / ratio", "t * ratio + ratio - 1") } else { ("pos[row * pos_step] + row * row_step + 1", "t") };
+                let (count, entry) = match (compressed, *expand > 0) {
+                    (true, true) => ("(pos[row * pos_step] + row * row_step) / ratio", "t * ratio + ratio - 1"),
+                    (true, false) => ("(pos[row * pos_step] + row * row_step + 1) / ratio", "t * ratio + ratio - 1"),
+                    _ => ("pos[row * pos_step] + row * row_step + 1", "t"),
+                };
+                let (emit, tail) = if *expand > 0 {
+                    (
+                        format!("for (int k = 0; k < {expand}; k++) idx[(size_t)row * {out_row} + r * {expand} + k] = live ? at * {expand} + k : -1;"),
+                        format!(
+                            "    {{
+        const int qp = pos[row * pos_step] + row * row_step;
+        const int own = qp / ratio;
+        for (int k = threadIdx.x; k < {out_row} - TOPK * {expand}; k += blockDim.x) {{
+            const int tok = own * {expand} + k;
+            idx[(size_t)row * {out_row} + TOPK * {expand} + k] = k < {expand} && tok <= qp ? tok : -1;
+        }}
+    }}
+"
+                        ),
+                    )
+                } else {
+                    (format!("idx[(size_t)row * {out_row} + r] = live ? at : -1;"), String::new())
+                };
                 format!(
                 "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
@@ -426,12 +459,12 @@ impl RowBody {
                 if (best_v[i] > v || (best_v[i] == v && best_i[i] < at)) {{ v = best_v[i]; at = best_i[i]; }}
             }}
             bool live = r < n && at < MAX_KEYS;
-            idx[(size_t)row * {out_row} + r] = live ? at : -1;
+            {emit}
             if (live) score[at] = -3.0e30f;
         }}
         __syncthreads();
     }}
-"
+{tail}"
                 )
             }
             RowBody::HeadRms { row, head, offset, width, eps } => format!(
@@ -595,6 +628,42 @@ impl RowBody {
     }}
     __syncthreads();
     for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
+    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
+        float acc = 0.0f;
+        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
+        x[(size_t)row * H + d] = acc;
+    }}
+",
+                norm_eps = crate::lit(*norm_eps),
+                eps = crate::lit(*eps),
+            ),
+            RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
+                "    constexpr int N = {streams};
+    constexpr int H = {hidden};
+    constexpr int W = N * H;
+    __shared__ float red[32];
+    __shared__ float coef[N];
+    const int row = blockIdx.y;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int warps = (blockDim.x + 31) >> 5;
+    const float* s = streams + (size_t)row * W;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < W; i += blockDim.x) ss += s[i] * s[i];
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if (lane == 0) red[warp] = ss;
+    __syncthreads();
+    float total = 0.0f;
+    for (int i = 0; i < warps; i++) total += red[i];
+    const float inv = rsqrtf(total / W + {norm_eps}f);
+    for (int m = warp; m < N; m += warps) {{
+        const float* f = proj + (size_t)m * W;
+        float acc = 0.0f;
+        for (int i = lane; i < W; i += 32) acc += f[i] * s[i];
+        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        if (lane == 0) coef[m] = 1.0f / (1.0f + expf(-(acc * inv * scale[0] + base[m]))) + {eps}f;
+    }}
+    __syncthreads();
     for (int d = threadIdx.x; d < H; d += blockDim.x) {{
         float acc = 0.0f;
         for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];

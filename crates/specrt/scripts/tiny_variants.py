@@ -22,6 +22,7 @@ OSS = "tiny-gpt-oss"
 DSA = "tiny-glm-dsa"
 HASH = "tiny-hash-glm4-moe"
 V4 = "tiny-deepseek-v4-attention"
+V4_FULL = "tiny-deepseek-v4"
 LITE = "tiny-glm4-moe-lite"
 V3 = "tiny-deepseek-v3"
 V32 = "tiny-deepseek-v32"
@@ -816,6 +817,91 @@ def make_v4():
     return model
 
 
+def build_v4_full_config():
+    from transformers import DeepseekV4Config
+
+    return DeepseekV4Config(
+        vocab_size=512,
+        hidden_size=256,
+        moe_intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        head_dim=64,
+        q_lora_rank=64,
+        partial_rotary_factor=0.25,
+        layer_types=["sliding_attention", "compressed_sparse_attention"],
+        mlp_layer_types=["hash_moe", "moe"],
+        compress_rates={"compressed_sparse_attention": 4, "heavily_compressed_attention": 8},
+        compress_rope_theta=160000.0,
+        rope_theta=10000.0,
+        sliding_window=16,
+        o_groups=2,
+        o_lora_rank=32,
+        index_n_heads=16,
+        index_head_dim=32,
+        index_topk=3,
+        n_routed_experts=4,
+        num_experts_per_tok=2,
+        hc_mult=2,
+        max_position_embeddings=512,
+        rms_norm_eps=1e-6,
+        tie_word_embeddings=False,
+        eos_token_id=None,
+        bos_token_id=None,
+        pad_token_id=None,
+        attn_implementation="eager",
+    )
+
+
+def v4_full_weights(model):
+    g = torch.Generator().manual_seed(SEED)
+    out = {}
+    for name, p in sorted(model.state_dict().items()):
+        if "rotary" in name:
+            continue
+        if name.endswith("tid2eid"):
+            experts = model.config.n_routed_experts
+            v = torch.stack([torch.randperm(experts, generator=g)[: p.shape[1]] for _ in range(p.shape[0])]).to(torch.int64)
+            out[name] = v.contiguous()
+            continue
+        if name.endswith(".sinks"):
+            v = 2.0 * torch.randn(p.shape, generator=g)
+        elif name.endswith("position_bias"):
+            v = 0.5 * torch.randn(p.shape, generator=g)
+        elif name.endswith("e_score_correction_bias") or name.endswith("hc_base") or name.endswith("_hc.base"):
+            v = 0.3 * torch.randn(p.shape, generator=g)
+        elif name.endswith("hc_scale") or name.endswith("_hc.scale"):
+            v = 1.0 + 0.1 * torch.randn(p.shape, generator=g)
+        elif p.dim() == 1:
+            v = 1.0 + 0.1 * torch.randn(p.shape, generator=g)
+        elif "embed" in name or name == "lm_head.weight":
+            v = torch.randn(p.shape, generator=g)
+        else:
+            v = torch.randn(p.shape, generator=g) / p.shape[-1] ** 0.5
+        out[name] = v.to(torch.bfloat16).contiguous()
+    return out
+
+
+def make_v4_full():
+    from safetensors.torch import load_file, save_file
+    from transformers import DeepseekV4ForCausalLM
+
+    cfg = build_v4_full_config()
+    folder = FIXTURES / V4_FULL
+    path = folder / "model.safetensors"
+    torch.manual_seed(SEED)
+    model = DeepseekV4ForCausalLM(cfg).float().eval()
+    if not path.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        save_file(v4_full_weights(model), path)
+        raw = json.loads(cfg.to_json_string())
+        raw["architectures"] = ["DeepseekV4ForCausalLM"]
+        (folder / "config.json").write_text(json.dumps(raw, indent=2) + "\n")
+    state = {k: (v if v.dtype == torch.int64 else v.float()) for k, v in load_file(path).items()}
+    model.load_state_dict(state, strict=False)
+    return model
+
+
 def fp8_block(w):
     rows, cols = w.shape
     pr, pc = -rows % FP8_BLOCK, -cols % FP8_BLOCK
@@ -865,8 +951,8 @@ def make_v3_fp8():
 def main(out_dir, only=None):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name in only or (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE, *LORA_MLA, V3_FP8):
-        model = make_v4() if name == V4 else make_llama4_base() if name == LLAMA4_BASE else make_v3_fp8() if name == V3_FP8 else make(name)
+    for name in only or (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, V4_FULL, LLAMA4, LLAMA4_BASE, *LORA_MLA, V3_FP8):
+        model = make_v4() if name == V4 else make_v4_full() if name == V4_FULL else make_llama4_base() if name == LLAMA4_BASE else make_v3_fp8() if name == V3_FP8 else make(name)
         g = torch.Generator().manual_seed(SEED + 3)
         prompt = DSA_PROMPT if name in (DSA, V32) else PROMPT
         ids = torch.randint(0, 512, (prompt,), generator=g)

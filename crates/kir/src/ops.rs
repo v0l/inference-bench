@@ -20,6 +20,7 @@ pub struct OpsShape {
     pub head_decoder: String,
     pub gated: Option<GatedExpr>,
     pub mapped: Option<GatedExpr>,
+    pub expert_gated: Option<GatedExpr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +56,7 @@ pub struct MoeShape {
     pub out_scale: f64,
     pub shared_gate: bool,
     pub sigmoid: bool,
+    pub softplus: bool,
     pub groups: usize,
     pub topk_group: usize,
     pub score_bias: bool,

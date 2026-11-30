@@ -132,6 +132,10 @@ __device__ __forceinline__ float gated_act(float g, float u) {
     return GATED_BODY(g, u);
 }
 
+__device__ __forceinline__ float expert_gated_act(float g, float u) {
+    return EXPERT_GATED_BODY(g, u);
+}
+
 __device__ __forceinline__ float mapped_act(float x) {
     return MAPPED_BODY(x);
 }

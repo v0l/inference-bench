@@ -35,7 +35,11 @@ when = "gated+tensor_core"
 
 [[tail]]
 op = "hyper_mean"
-when = "hyper+tensor_core"
+when = "hyper+tensor_core+headless"
+
+[[tail]]
+op = "hyper_head"
+when = "hyper+tensor_core+hyperhead"
 
 [[block]]
 name = "hyper_attention"
@@ -1026,7 +1030,7 @@ weight = "1"
 
 [[block]]
 name = "gated_attention_moe"
-when = "untagged+tensor_core+moe"
+when = "untagged+tensor_core+moe+flatmoe"
 layers = ["dense", "full", "sliding", "shared", "compressed", "indexed"]
 mlp = "sparse"
 
@@ -1101,6 +1105,191 @@ out = "x"
 
 [[block.node]]
 op = "moe_combine"
+
+[[block.node]]
+op = "gated_post"
+weight = "1"
+
+[[block]]
+name = "gated_attention_latent"
+when = "untagged+tensor_core+moe+latent+described"
+layers = ["dense", "full", "sliding", "shared", "compressed", "indexed"]
+mlp = "sparse"
+
+[[block.node]]
+op = "prelude_nodes"
+
+[[block.node]]
+op = "gated_pre"
+weight = "0"
+
+[[block.node]]
+op = "split"
+in = "x"
+out = "xn_planes"
+
+[[block.node]]
+op = "linear"
+weight = "qkv"
+shard = "column"
+quant = "attn"
+out = "qkv"
+in = "xn_planes"
+
+[[block.node]]
+op = "attention_nodes"
+
+[[block.node]]
+op = "clear"
+out = "x"
+
+[[block.node]]
+op = "linear"
+weight = "o"
+shard = "row"
+quant = "attn"
+out = "x"
+in = "attn_planes"
+
+[[block.node]]
+op = "gated_post"
+weight = "0"
+
+[[block.node]]
+op = "gated_pre"
+weight = "1"
+
+[[block.node]]
+op = "split"
+in = "x"
+out = "xn_planes"
+
+[[block.node]]
+op = "moe_route"
+
+[[block.node]]
+op = "clear"
+out = "x"
+
+[[block.node]]
+op = "linear"
+weight = "shared_gate_up"
+shard = "column"
+quant = "attn"
+out = "act_planes"
+in = "xn_planes"
+
+[[block.node]]
+op = "linear"
+weight = "shared_down"
+shard = "row"
+quant = "attn"
+out = "x"
+in = "act_planes"
+
+[[block.node]]
+op = "linear"
+weight = "latent_down"
+shard = "replicate"
+quant = "attn"
+out = "latent"
+in = "xn_planes"
+
+[[block.node]]
+op = "moe_experts"
+
+[[block.node]]
+op = "moe_combine"
+out = "latent"
+
+[[block.node]]
+op = "latent_norm"
+
+[[block.node]]
+op = "linear"
+weight = "latent_up"
+shard = "replicate"
+quant = "attn"
+out = "x"
+in = "latent_planes"
+
+[[block.node]]
+op = "gated_post"
+weight = "1"
+
+[[block]]
+name = "gated_attention_dense"
+when = "untagged+tensor_core+moe+latent+described"
+layers = ["dense", "full", "sliding", "shared", "compressed", "indexed"]
+mlp = "dense"
+
+[[block.node]]
+op = "prelude_nodes"
+
+[[block.node]]
+op = "gated_pre"
+weight = "0"
+
+[[block.node]]
+op = "split"
+in = "x"
+out = "xn_planes"
+
+[[block.node]]
+op = "linear"
+weight = "qkv"
+shard = "column"
+quant = "attn"
+out = "qkv"
+in = "xn_planes"
+
+[[block.node]]
+op = "attention_nodes"
+
+[[block.node]]
+op = "clear"
+out = "x"
+
+[[block.node]]
+op = "linear"
+weight = "o"
+shard = "row"
+quant = "attn"
+out = "x"
+in = "attn_planes"
+
+[[block.node]]
+op = "gated_post"
+weight = "0"
+
+[[block.node]]
+op = "gated_pre"
+weight = "1"
+
+[[block.node]]
+op = "split"
+in = "x"
+out = "xn_planes"
+
+[[block.node]]
+op = "linear"
+weight = "gate_up"
+shard = "column"
+quant = "mlp"
+out = "act_planes"
+in = "xn_planes"
+
+[[block.node]]
+op = "clear"
+out = "x"
+
+[[block.node]]
+op = "linear"
+weight = "down"
+shard = "row"
+quant = "mlp"
+out = "x"
+in = "act_planes"
 
 [[block.node]]
 op = "gated_post"

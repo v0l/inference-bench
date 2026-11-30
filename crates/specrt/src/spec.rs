@@ -750,6 +750,8 @@ pub struct Hyper {
     pub eps: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -788,6 +790,12 @@ pub struct Prelude {
     pub stored: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub words: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lists: std::collections::BTreeMap<String, Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub measured: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub int_weights: std::collections::BTreeMap<String, String>,
     pub node: Vec<crate::graph::Node>,
 }
 
@@ -801,6 +809,16 @@ impl Prelude {
 
     pub fn slot(&self, layer: usize) -> Option<usize> {
         self.layers.iter().position(|&l| l == layer)
+    }
+
+    pub fn runs(&self, node: &crate::graph::Node) -> bool {
+        node.when.as_deref().is_none_or(|w| {
+            let (name, want) = match w.strip_prefix('!') {
+                Some(n) => (n, false),
+                None => (w, true),
+            };
+            (self.params.get(name).copied().unwrap_or(0.0) != 0.0) == want
+        })
     }
 
     pub fn weights(&self) -> Vec<(String, String)> {
@@ -1207,6 +1225,8 @@ pub struct Moe {
     pub expert_scale: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latent: Option<LatentExperts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gated: Option<GatedAct>,
     #[serde(skip)]
     pub local: Option<ExpertRange>,
 }
@@ -1248,6 +1268,7 @@ pub enum RouterAct {
     #[default]
     Softmax,
     Sigmoid,
+    Sqrtsoftplus,
 }
 
 impl RouterAct {
@@ -1347,6 +1368,10 @@ impl Spec {
 
     pub fn latent_norm_tensors(&self) -> Vec<String> {
         self.moe.iter().flat_map(|m| m.latent.as_ref()).flat_map(|l| l.norm.as_ref()).map(|n| format!("mlp.{n}.weight")).collect()
+    }
+
+    pub fn latent_normed(&self) -> bool {
+        self.moe.as_ref().and_then(|m| m.latent.as_ref()).is_some_and(|l| l.norm.is_some())
     }
 
     pub fn shared_tensors(&self, down: bool) -> Vec<String> {
@@ -2720,6 +2745,12 @@ impl Spec {
             serde_json::Value::Array(a) => Some(a.iter().filter_map(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()))).collect()),
             _ => None,
         });
+        let keyed = keyed.map(|mut k| {
+            if family.blocks.types_truncate {
+                k.truncate(hf.num_hidden_layers);
+            }
+            k
+        });
         if strict && let Some(types) = keyed.as_ref() {
             ensure!(types.len() == hf.num_hidden_layers, "{} names {} layers but num_hidden_layers is {}", family.blocks.types_key.as_deref().unwrap_or_default(), types.len(), hf.num_hidden_layers);
         }
@@ -2820,6 +2851,10 @@ impl Spec {
                     input_norm: family.moe.input_norm.clone(),
                     expert_scale: family.moe.expert_scale.clone(),
                     latent: family.moe.latent.as_ref().and_then(|l| l.read(&value)),
+                    gated: match &family.moe.gated {
+                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                        _ => None,
+                    },
                     local: None,
                 })
             }
@@ -3051,8 +3086,9 @@ impl Spec {
             "heads must be a multiple of kv_heads"
         );
         ensure!(
-            a.head_dim.is_multiple_of(2) && a.head_dim <= 256,
-            "head_dim must be even and at most 256"
+            a.head_dim.is_multiple_of(2) && a.head_dim <= if a.node.is_empty() { 256 } else { 512 },
+            "head_dim must be even and at most {}",
+            if a.node.is_empty() { 256 } else { 512 }
         );
         ensure!(self.dims.hidden.is_multiple_of(8), "hidden must be a multiple of 8");
         ensure!(self.dims.intermediate.is_multiple_of(8), "intermediate must be a multiple of 8");
@@ -3381,6 +3417,10 @@ impl Spec {
             m.sparse_step = 1;
         }
         if let Some(p) = s.prelude.as_mut() {
+            let kept: Vec<usize> = p.layers.iter().enumerate().filter(|(_, l)| (start..end).contains(*l)).map(|(i, _)| i).collect();
+            for v in p.lists.values_mut() {
+                *v = kept.iter().map(|&i| v[i].clone()).collect();
+            }
             p.layers = p.layers.iter().filter(|&&l| (start..end).contains(&l)).map(|l| l - start).collect();
         }
         if s.prelude.as_ref().is_some_and(|p| p.layers.is_empty()) {
@@ -3524,8 +3564,8 @@ impl Spec {
         for (i, n) in h.node.iter().enumerate() {
             ensure!(n.kernel.is_some(), "[[gated_residual.node]] {i} needs `kernel`");
             ensure!(
-                matches!(n.op.as_str(), "expand" | "pre" | "post") || (!tags.is_empty() && (n.op == "collapse" || tags.contains(&n.op.as_str()))),
-                "[[gated_residual.node]] {i} must be an expand, pre or post node, or a tag beside a collapse node"
+                matches!(n.op.as_str(), "expand" | "pre" | "post" | "collapse") || (!tags.is_empty() && tags.contains(&n.op.as_str())),
+                "[[gated_residual.node]] {i} must be an expand, pre, post or collapse node, or a tag beside a collapse node"
             );
             ensure!(n.when.as_deref().is_none_or(|w| w == "site"), "[[gated_residual.node]] {i} when {:?} is not site", n.when);
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[gated_residual.node]] {i} needs a grid of one to three symbols");
@@ -3555,8 +3595,10 @@ impl Spec {
         let Some(p) = &self.prelude else { return Ok(()) };
         ensure!(self.gated_residual().is_some() && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] blocks and cannot be combined with [mixer] yet");
         ensure!(!p.module.is_empty() && !p.node.is_empty() && p.node.len() <= 64, "[prelude] needs a module and one to 64 nodes");
-        ensure!(p.layers.len() == 1, "[prelude] runs on {} layers; its kernels fold the layer index in, so more than one layer needs one build per layer, which is not supported yet", p.layers.len());
         ensure!(p.layers.iter().all(|&l| l < self.layers.count), "[prelude] layers {:?} are not inside the model's {} layers", p.layers, self.layers.count);
+        for (n, v) in &p.lists {
+            ensure!(v.len() == p.layers.len(), "[prelude.lists] {n} has {} rows for {} prelude layers", v.len(), p.layers.len());
+        }
         for (n, w) in p.scratch.iter().chain(&p.int_scratch) {
             ensure!(!Prelude::BUFFERS.contains(&n.as_str()), "[prelude] scratch {n} shadows a built in buffer");
             crate::state::dim(self, w).with_context(|| format!("[prelude] scratch {n}"))?;
@@ -3572,6 +3614,9 @@ impl Spec {
         }
         for (i, n) in p.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[prelude.node]] {i} must be a kernel node with `kernel`");
+            if let Some(w) = &n.when {
+                ensure!(p.params.contains_key(w.strip_prefix('!').unwrap_or(w)), "[[prelude.node]] {i} when {w:?} is not a [prelude.params] entry");
+            }
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[prelude.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "rows" | "seqs")) {
                 crate::state::dim(self, g).with_context(|| format!("[[prelude.node]] {i} grid symbol {g:?}"))?;
@@ -3617,6 +3662,17 @@ impl Spec {
 
     pub fn weight_len(&self, symbol: &str) -> Result<usize> {
         crate::state::dim(self, symbol).with_context(|| format!("weight length {symbol:?}"))
+    }
+
+    pub fn prelude_weight_len(&self, symbol: &str, layer: usize) -> Result<usize> {
+        let Some(slot) = self.prelude_slot(layer).filter(|&s| s > 0) else { return self.weight_len(symbol) };
+        let mut at = self.clone();
+        if let Some(p) = at.prelude.as_mut() {
+            for rows in p.lists.values_mut() {
+                rows.swap(0, slot);
+            }
+        }
+        at.weight_len(symbol)
     }
 
     fn validate_mixer(&self) -> Result<()> {

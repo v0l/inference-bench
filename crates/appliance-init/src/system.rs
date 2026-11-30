@@ -1,0 +1,95 @@
+use std::ffi::CString;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn cstr(p: &Path) -> CString {
+    CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
+}
+
+pub fn mount(
+    source: &str,
+    target: &Path,
+    fstype: &str,
+    flags: libc::c_ulong,
+    data: &str,
+) -> io::Result<()> {
+    std::fs::create_dir_all(target)?;
+    let (s, t, f, d) = (
+        CString::new(source).unwrap_or_default(),
+        cstr(target),
+        CString::new(fstype).unwrap_or_default(),
+        CString::new(data).unwrap_or_default(),
+    );
+    let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, d.as_ptr().cast()) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EBUSY) { Ok(()) } else { Err(e) }
+}
+
+pub fn base_mounts() -> Vec<(&'static str, &'static str, &'static str, libc::c_ulong, &'static str)>
+{
+    let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    vec![
+        ("proc", "/proc", "proc", quiet, ""),
+        ("sysfs", "/sys", "sysfs", quiet, ""),
+        ("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "mode=0755"),
+        (
+            "devpts",
+            "/dev/pts",
+            "devpts",
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            "mode=0620,ptmxmode=0666",
+        ),
+        ("tmpfs", "/dev/shm", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=1777"),
+        ("tmpfs", "/run", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=0755"),
+        ("tmpfs", "/tmp", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=1777"),
+    ]
+}
+
+pub fn mount_base() -> Vec<String> {
+    base_mounts()
+        .into_iter()
+        .filter_map(|(s, t, f, fl, d)| {
+            mount(s, Path::new(t), f, fl, d).err().map(|e| format!("{t}: {e}"))
+        })
+        .collect()
+}
+
+pub fn set_hostname(name: &str) -> io::Result<()> {
+    let r = unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+pub fn wait_for_path(p: &Path, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    while !p.exists() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+pub fn unmount(p: &Path) {
+    let t = cstr(p);
+    unsafe { libc::umount2(t.as_ptr(), 0) };
+}
+
+pub fn disable_ctrl_alt_del() {
+    unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF) };
+}
+
+pub fn power_off() -> ! {
+    unsafe {
+        libc::sync();
+        libc::reboot(libc::RB_POWER_OFF);
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}

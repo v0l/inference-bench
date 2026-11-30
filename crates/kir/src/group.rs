@@ -8,6 +8,7 @@ pub enum GroupStage {
     Pick { dst: String, src: String, row: u32, group: u32, offset: u32 },
     Value { dst: String, expr: Expr },
     Sum { dst: String, expr: Expr },
+    Max { dst: String, expr: Expr },
     Scalar { dst: String, expr: Expr },
     Store { dst: String, value: Expr, row: u32, group: u32, offset: u32 },
     Planes { value: Expr, row: u32, group: u32, offset: u32 },
@@ -55,7 +56,11 @@ fn fixed(row: u32, group: u32, offset: u32) -> String {
 
 impl GroupMap {
     pub fn has_sum(&self) -> bool {
-        self.stages.iter().any(|s| matches!(s, GroupStage::Sum { .. }))
+        self.stages.iter().any(|s| matches!(s, GroupStage::Sum { .. } | GroupStage::Max { .. }))
+    }
+
+    pub fn has_max(&self) -> bool {
+        self.stages.iter().any(|s| matches!(s, GroupStage::Max { .. }))
     }
 
     fn stored(&self, p: &Param) -> bool {
@@ -201,6 +206,15 @@ impl GroupMap {
                     scalars.push(dst.clone());
                     defined.push(dst.clone());
                 }
+                GroupStage::Max { dst, expr } => {
+                    if !ok(dst, &defined) {
+                        return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
+                    }
+                    let text = element(expr, &elements, &scalars)?;
+                    out.push_str(&format!("    float mx_{dst} = -3.0e38f;\n{loop_head} mx_{dst} = fmaxf(mx_{dst}, {text});\n    const float {dst} = kir_block_max(mx_{dst}, scratch);\n"));
+                    scalars.push(dst.clone());
+                    defined.push(dst.clone());
+                }
                 GroupStage::Scalar { dst, expr } => {
                     if !ok(dst, &defined) {
                         return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
@@ -277,6 +291,10 @@ impl GroupMap {
                         GroupStage::Sum { dst, expr } => {
                             let v = (0..width).map(|i| element(expr, &elements, &scalars, i).map(|x| x as f32)).sum::<Result<f32, _>>()?;
                             scalars.push((dst.clone(), f64::from(v)));
+                        }
+                        GroupStage::Max { dst, expr } => {
+                            let v = (0..width).map(|i| element(expr, &elements, &scalars, i)).collect::<Result<Vec<f64>, _>>()?.into_iter().fold(-3.0e38, f64::max);
+                            scalars.push((dst.clone(), v));
                         }
                         GroupStage::Scalar { dst, expr } => {
                             let v = element(expr, &[], &scalars, 0)?;
