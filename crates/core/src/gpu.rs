@@ -10,6 +10,7 @@ pub struct GpuStats {
     pub own_bytes: u64,
     pub display: bool,
     pub index: Option<u32>,
+    pub others: Vec<(String, u64)>,
 }
 
 impl GpuStats {
@@ -65,6 +66,25 @@ pub fn attribute(stats: &mut [GpuStats], apps: &[(String, u32, u64)], own_pids: 
     for g in stats.iter_mut() {
         g.own_bytes = apps.iter().filter(|(u, p, _)| *u == g.uuid && own_pids.contains(p)).map(|a| a.2).sum();
     }
+}
+
+pub fn name_others(stats: &mut [GpuStats], apps: &[(String, u32, u64)], own_pids: &[u32], name_of: impl Fn(u32) -> String) {
+    for g in stats.iter_mut() {
+        let mut by_name: Vec<(String, u64)> = Vec::new();
+        for (_, pid, bytes) in apps.iter().filter(|(u, p, _)| *u == g.uuid && !own_pids.contains(p)) {
+            let name = name_of(*pid);
+            match by_name.iter_mut().find(|(n, _)| *n == name) {
+                Some(e) => e.1 += bytes,
+                None => by_name.push((name, *bytes)),
+            }
+        }
+        by_name.sort_by_key(|e| std::cmp::Reverse(e.1));
+        g.others = by_name;
+    }
+}
+
+fn process_name(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_else(|_| format!("pid {pid}"))
 }
 
 pub const LANDED_MIN_BYTES: u64 = 256 << 20;
@@ -125,6 +145,7 @@ pub fn parse_nvidia_smi(output: &str) -> Vec<GpuStats> {
                 own_bytes: 0,
                 display: f.get(5).is_some_and(|d| d.eq_ignore_ascii_case("enabled")),
                 index: f.get(6).and_then(|i| i.parse().ok()),
+                others: Vec::new(),
             })
         })
         .collect()
@@ -149,6 +170,7 @@ pub fn sample() -> Vec<GpuStats> {
         .map(|o| parse_compute_apps(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
     attribute(&mut stats, &apps, &own_pids());
+    name_others(&mut stats, &apps, &own_pids(), process_name);
     let compositors = Command::new("nvidia-smi")
         .args(["pmon", "-c", "1"])
         .output()
@@ -168,7 +190,7 @@ mod tests {
 
     #[test]
     fn landed_names_only_the_gpus_whose_own_memory_grew() {
-        let g = |uuid: &str, own: u64| GpuStats { name: "card".into(), used_bytes: own, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: own, display: false, index: None };
+        let g = |uuid: &str, own: u64| GpuStats { name: "card".into(), used_bytes: own, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: own, display: false, index: None, others: Vec::new() };
         let before = [g("GPU-a", 0), g("GPU-b", 1 << 30)];
         let after = [g("GPU-a", 10 << 20), g("GPU-b", 40 << 30)];
         assert_eq!(landed(&before, &after), vec![("GPU-b".to_string(), 39 << 30)]);

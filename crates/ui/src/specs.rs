@@ -50,7 +50,7 @@ impl SpecsUpdater {
         let dir: PathBuf = dir.to_path_buf();
         self.check.start(job::spawn(wake, move || {
             let store = SpecStore::new(&dir);
-            let first = store.state().checked_at.is_none() || store.generation().is_none();
+            let first = store.state().checked_at.is_none();
             match first || store.due(&cfg, chrono::Utc::now()) {
                 true => Some(store.update(&cfg).map_err(|e| format!("{e:#}"))),
                 false => None,
@@ -79,6 +79,19 @@ impl SpecsUpdater {
         }
         landed
     }
+}
+
+pub fn failure_line(detail: &str, last_success: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    let reason = detail.trim_start_matches("spec update failed: ");
+    let reason = match reason.split_once(" answered ") {
+        Some((_, r)) => r.to_string(),
+        None => reason.lines().next().unwrap_or(reason).to_string(),
+    };
+    let since = match last_success {
+        Some(t) => when(Some(t)),
+        None => "never".into(),
+    };
+    format!("specs update failed: {reason}, last success {since}")
 }
 
 pub fn verdict(ok: bool, detail: &str) -> &'static str {
