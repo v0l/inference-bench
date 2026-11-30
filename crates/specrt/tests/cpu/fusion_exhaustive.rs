@@ -75,12 +75,15 @@ fn row(plan: String, sections: &[SectionFusion]) -> Row {
     r
 }
 
-fn dry_rows(order: Order) -> Vec<Row> {
+fn dry_rows(order: Order, keep: &dyn Fn(&str, &str, &str) -> bool) -> Vec<Row> {
     let probe = Probe { cap: CAP, order };
     let mut out = Vec::new();
     for (name, spec) in configs() {
         for (tname, target) in [("sm_120", kir::Target::sm_120()), ("sm_80", kir::Target::sm_80())] {
             for (pname, phase, tokens) in [("decode", Phase::Decode, 1), ("prefill", Phase::Prefill, 512)] {
+                if !keep(&name, pname, tname) {
+                    continue;
+                }
                 let plan = Plan::build(&spec, phase, true);
                 let Ok(r) = probed_report(&spec, &plan, Count::new(phase, tokens, 1024), &target, &Costs::for_target(&target), Some(probe)) else { continue };
                 out.push(row(format!("{name} {pname} {tname}"), &r.sections));
@@ -105,10 +108,13 @@ fn denoiser_rows(order: Order) -> Vec<Row> {
     out
 }
 
-fn compiled_rows(order: Order) -> Vec<Row> {
+fn compiled_rows(order: Order, keep: &dyn Fn(&str, &str, &str) -> bool) -> Vec<Row> {
     let mut out = Vec::new();
     for (name, spec) in configs() {
         for (tname, target) in [("sm_120", kir::Target::sm_120()), ("sm_80", kir::Target::sm_80())] {
+            if !keep(&name, "compiled step", tname) {
+                continue;
+            }
             let Ok((_, r)) = specrt::compile::single_probed(&spec, &target, 4096, Probe { cap: CAP, order }) else { continue };
             out.push(row(format!("{name} compiled step {tname}"), &r.sections));
         }
@@ -116,11 +122,19 @@ fn compiled_rows(order: Order) -> Vec<Row> {
     out
 }
 
-fn all_rows(order: Order) -> Vec<Row> {
-    let mut rows = dry_rows(order);
-    rows.extend(compiled_rows(order));
+fn all_rows(order: Order, keep: &dyn Fn(&str, &str, &str) -> bool) -> Vec<Row> {
+    let mut rows = dry_rows(order, keep);
+    rows.extend(compiled_rows(order, keep));
     rows.extend(denoiser_rows(order));
     rows
+}
+
+fn every(_: &str, _: &str, _: &str) -> bool {
+    true
+}
+
+fn checked(table: &BTreeMap<(String, String), [f64; 2]>) -> impl Fn(&str, &str, &str) -> bool + '_ {
+    |name, phase, target| table.get(&(name.to_string(), phase.to_string())).is_none_or(|g| g[usize::from(target == "sm_80")].is_finite())
 }
 
 const SECTION: &str = "## Greedy gap table";
@@ -180,20 +194,57 @@ fn doc_rows(rows: &[Row]) -> Vec<String> {
     gaps.into_iter().map(|((n, p), g)| format!("| {n} | {p} | {:.2} | {:.2} |", g[0], g[1])).collect()
 }
 
+fn greedy_check(keep: &dyn Fn(&str, &str, &str) -> bool, denoiser: bool) -> Vec<Row> {
+    let table = recorded();
+    let checked = checked(&table);
+    let both = |name: &str, phase: &str, target: &str| keep(name, phase, target) && checked(name, phase, target);
+    let mut rows = dry_rows(Order::Best, &both);
+    rows.extend(compiled_rows(Order::Best, &both));
+    if denoiser {
+        rows.extend(denoiser_rows(Order::Best));
+    }
+    let bad = over_recorded(&rows, &table);
+    assert!(bad.is_empty(), "greedy fell further behind the exhaustive pick than docs/design/kir-compiler.md records:\n{}", bad.join("\n"));
+    rows
+}
+
+const SLOW: &str = "tiny-gemma3n";
+
+fn greedy_on(target: &'static str) -> Vec<Row> {
+    greedy_check(&move |name, _, t| name != SLOW && t == target, target == "sm_120")
+}
+
 #[test]
-fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick() {
-    let rows = all_rows(Order::Best);
-    assert!(rows.len() >= 400, "only {} plans were searched", rows.len());
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_120() {
+    let rows = greedy_on("sm_120");
+    assert!(rows.len() >= 200, "only {} plans were searched", rows.len());
     for name in ["tiny-qwen3.5-27b", "qwen3.5-4b-base", "qwen3.5-122b-a10b-nvfp4", "klein-4b denoiser 1024px"] {
         assert!(rows.iter().any(|r| r.plan.starts_with(name)), "{name} was not searched");
     }
-    let bad = over_recorded(&rows, &recorded());
-    assert!(bad.is_empty(), "greedy fell further behind the exhaustive pick than docs/design/kir-compiler.md records:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_80() {
+    let rows = greedy_on("sm_80");
+    assert!(rows.len() >= 200, "only {} plans were searched", rows.len());
+    assert!(rows.iter().any(|r| r.plan.starts_with("tiny-qwen3.5-27b")));
+}
+
+#[test]
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode() {
+    let rows = greedy_check(&|name, phase, _| name == SLOW && phase == "decode", false);
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps() {
+    let rows = greedy_check(&|name, phase, _| name == SLOW && phase != "decode", false);
+    assert!(rows.len() >= 2, "{}", rows.len());
 }
 
 #[test]
 fn a_worse_pair_order_breaks_the_recorded_gaps() {
-    let rows: Vec<Row> = dry_rows(Order::Worst).into_iter().filter(|r| r.plan.starts_with("tiny-qwen3.5-27b ") || r.plan.starts_with("qwen3-0.6b ")).collect();
+    let rows: Vec<Row> = dry_rows(Order::Worst, &|name, _, _| name == "tiny-qwen3.5-27b" || name == "qwen3-0.6b");
     assert_eq!(rows.len(), 8);
     let bad = over_recorded(&rows, &recorded());
     assert!(!bad.is_empty(), "merging the least saving pair first must fall behind the recorded gaps");
@@ -211,10 +262,10 @@ fn print_doc_rows() {
     if std::env::var("FUSION_TABLE").is_err() {
         return;
     }
-    for line in doc_rows(&all_rows(Order::Best)) {
+    for line in doc_rows(&all_rows(Order::Best, &every)) {
         println!("{line}");
     }
-    for r in all_rows(Order::Best).iter().filter(|r| r.gap() > 0.0) {
+    for r in all_rows(Order::Best, &every).iter().filter(|r| r.gap() > 0.0) {
         println!("{}", r.render());
         for d in &r.differs {
             println!("    {d}");
