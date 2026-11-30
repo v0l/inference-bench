@@ -95,7 +95,7 @@ Measured on the desktop (Debian 6.12.115 stock kernel, 30 Nov 2026):
 | initramfs, zstd 12 | 258.7 MB |
 | UKI | 271.0 MB |
 
-The module build takes 23 to 29 s on 24 cores. In QEMU with no GPU the GPU image answers `/v1/models` 2.0 to 2.6 s after kernel start, against 0.6 to 1.2 s for the slice 1 image: the kernel unpacks the bigger initramfs before init starts.
+The module build takes 23 to 29 s on 24 cores. In QEMU with no GPU the GPU image answers `/v1/models` 2.0 to 2.7 s after kernel start, against 0.5 to 1.2 s for the slice 1 image: the kernel unpacks the bigger initramfs before init starts.
 
 The GPU image also carries the prebuilt kernel set of slice 7 (see Prebuilt kernels). The scripts build it with `inference-bench prebuild --config crates/appliance/gpu/server.toml` against the payload's own NVRTC, for the GPUs in `IB_PREBUILD_GPUS` (default `rtx-pro-6000`), and the manifest puts it at `/usr/share/inference-bench/kernels`. The init setting `kernels` names that folder: after the config is built the init copies every `*.cubin` in it that is missing into the server's JIT cache (`[runtime] cache_dir`, else `~/.cache/specrt` under the server's home, so the data disk), logs `prebuilt kernels: N copied (B bytes), M already in <dir>` and leaves cubins already there alone (`kernels.rs`). Copying keeps the cache on the data disk, where NVRTC writes on a miss, instead of pointing `cache_dir` at the read-only image. `tiny-whisper` is skipped by `prebuild` (speech models are not in its module list), so only the tiny Qwen3.5 decoder is covered: one cubin, the image grows by 169 KB.
 
