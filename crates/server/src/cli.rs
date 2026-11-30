@@ -53,7 +53,7 @@ pub struct ServeArgs {
     pub stall_budget_ms: Option<u64>,
     #[arg(long, help = "Smallest prompt chunk per step while the stall cap is active (default 0, no floor)")]
     pub min_stall_chunk_tokens: Option<usize>,
-    #[arg(long, help = "Prefill calls one step makes while streams decode (default 1, 0 is no limit)")]
+    #[arg(long, help = "Prefill calls one step makes while streams decode (default 2, 0 is no limit)")]
     pub prefill_calls_per_step: Option<usize>,
     #[arg(long, help = "Seconds before an idle model is unloaded")]
     pub idle_unload_secs: Option<u64>,

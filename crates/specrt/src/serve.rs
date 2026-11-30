@@ -128,7 +128,7 @@ impl Default for ServeOptions {
             max_overtakes: 32,
             stall_budget: Duration::ZERO,
             min_stall_chunk_tokens: 0,
-            prefill_calls_per_step: 1,
+            prefill_calls_per_step: 2,
             runtime: None,
             speculative: SpeculativeOptions::default(),
             placement: None,

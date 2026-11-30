@@ -3608,10 +3608,13 @@ mod tests {
     }
 
     #[test]
-    fn running_decoders_get_a_token_every_step_and_wait_for_one_prefill_call_while_a_16k_prompt_prefills() {
+    fn running_decoders_get_a_token_every_step_and_wait_for_at_most_the_call_cap_while_a_16k_prompt_prefills() {
         let mut fake = Fake::new(20480, 8, 14000, 2048);
         fake.light = true;
-        let mut s = Scheduler::new(fake, crate::serve::scheduler_config(&crate::serve::ServeOptions::default()));
+        let cfg = crate::serve::scheduler_config(&crate::serve::ServeOptions::default());
+        let cap = cfg.prefill_calls_per_step;
+        assert!(cap >= 1);
+        let mut s = Scheduler::new(fake, cfg);
         let decoders: Vec<SeqId> = (0..7u32).map(|q| s.submit(request(64, 5000, q)).unwrap()).collect();
         for _ in 0..4 {
             s.step(&mut Vec::new()).unwrap();
@@ -3627,13 +3630,13 @@ mod tests {
                 assert!(events.iter().any(|e| matches!(e, Event::Token { id, .. } if id == d)), "decoder {d} got no token in step {steps}");
             }
             let made = s.exec.prefill_calls.len() - calls;
-            assert!(made <= 1, "step {steps} made {made} prefill calls while 7 decoders waited");
+            assert!(made <= cap, "step {steps} made {made} prefill calls while 7 decoders waited");
             if events.iter().any(|e| matches!(e, Event::Token { id, .. } if *id == long)) {
                 break;
             }
             assert!(steps < 64, "the 16k prompt never finished");
         }
-        assert!(steps <= 16384 / 2048 + 2, "16k at one 2048 call per step took {steps} steps");
+        assert!(steps <= 16384 / (2048 * cap) + 2, "16k at {cap} calls of 2048 per step took {steps} steps");
     }
 
     #[test]

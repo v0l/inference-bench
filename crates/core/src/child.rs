@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 pub const ENGINE_CHILD_ARG: &str = "--engine-child";
 
-fn one() -> usize {
-    1
+fn default_prefill_calls() -> usize {
+    ServeOptions::default().prefill_calls_per_step
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ pub struct ServeWire {
     pub max_overtakes: usize,
     pub stall_budget_ms: u64,
     pub min_stall_chunk_tokens: usize,
-    #[serde(default = "one")]
+    #[serde(default = "default_prefill_calls")]
     pub prefill_calls_per_step: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
