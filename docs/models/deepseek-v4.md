@@ -14,11 +14,12 @@ Test: `crates/specrt/tests/v4_model.rs`. The ignored GPU test compares the tiny 
 
 Real checkpoints are over one card (V4-Flash 160 GB), so they load through placement with host RAM and NVMe offload. No real checkpoint has been run.
 
-## V4.1 gaps (`deepseek_v41`, not in this family)
+## V4.1 (`family-deepseek_v41.toml`, extends this family)
+
+The family reads the nested `text_config` and ignores `vision_config`. Loading is refused with a named message (#1646) until the gaps below are in the spec; `[[refuse]]` fires on `candidate_topk_blocks` and `engram_max_ngram_size`.
 
 | Key | Needed |
 |---|---|
-| `text_config` with `vision_config` | the V4.1 config nests text and a vision tower |
 | `kv_source_layer_ids`, `index_source_layer_ids`, `candidate_source_layer_id` | layers read another layer's KV and index state |
 | `candidate_topk_blocks`, `candidate_block_size` | block candidate selection before the indexer |
 | `engram_*` | n-gram memory, compare the n-gram embeddings of the Hy4 prelude |

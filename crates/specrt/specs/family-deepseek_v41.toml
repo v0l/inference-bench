@@ -1,0 +1,18 @@
+name = "deepseek_v41"
+kind = "family"
+min_engine = 18
+extends = "deepseek_v4"
+text_config = "text_config"
+mtp = false
+
+[match]
+model_types = ["deepseek_v41"]
+architectures = ["DeepseekV41ForCausalLM"]
+
+[[refuse]]
+when = "candidate_topk_blocks > 0"
+message = "DeepSeek V4.1 cross-layer KV and index sharing (kv_source_layer_ids, candidate_topk_blocks) is not supported yet"
+
+[[refuse]]
+when = "engram_max_ngram_size > 0"
+message = "DeepSeek V4.1 engram n-gram memory (engram_layer_ids) is not supported yet"
