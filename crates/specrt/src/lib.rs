@@ -49,6 +49,7 @@ pub mod dequant;
 pub mod drafts;
 pub mod nvfp4;
 pub mod nvrtc;
+pub mod prebuild;
 pub mod options;
 pub mod pairing;
 pub mod csf;

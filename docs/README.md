@@ -6,7 +6,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 
 | Doc | Covers | Code |
 |---|---|---|
-| [design/engine.md](design/engine.md) | crate map, backends, option schema and profiles, kernel cache, weight loading, cold start | `crates/specrt/src/runtime.rs`, `engine.rs`, `jit.rs`, `loader.rs`, `options.rs` |
+| [design/engine.md](design/engine.md) | crate map, backends, option schema and profiles, kernel cache, prebuilt cubins, weight loading, cold start | `crates/specrt/src/runtime.rs`, `engine.rs`, `jit.rs`, `prebuild.rs`, `loader.rs`, `options.rs` |
 | [design/kir.md](design/kir.md) | kir: targets, kernel kinds, emitters, the kir only guards, kernel descriptions, graph specs, state kinds | `crates/kir/src/`, `crates/specrt/src/codegen.rs`, `graph.rs`, `plan.rs`, `state.rs` |
 | [design/kir-compiler.md](design/kir-compiler.md) | plan signatures, the fusion engine and cost model, compile passes, the pass contract, the greedy gap table read by `fusion_exhaustive`, open kernel gaps | `crates/specrt/src/signature.rs`, `fusion.rs`, `compile.rs`, `crates/kir/src/heavy.rs` |
 | [design/kir-ir.md](design/kir-ir.md) | plan for one block-level IR down to the mainloop, fusion by index maps, the pass list and the slices (#1587 to #1593), not built | `crates/kir/src/heavy.rs`, `compose.rs`, `layout.rs`, `crates/specrt/src/fusion.rs`, `compile.rs` |
@@ -27,7 +27,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/specs.md](design/specs.md) | family specs: matching, strict and describe modes, the decision table, family features | `crates/specrt/src/family.rs`, `crates/specrt/specs/` |
 | [design/app.md](design/app.md) | the desktop app: pages, load dialog, hardware and clusters | `crates/ui/src/` |
 | [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slices 1 and 4 (QEMU part) are built | `crates/appliance/`, `crates/appliance-init/` |
-| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB) and the QEMU checks | `crates/appliance/`, `crates/appliance-init/` |
+| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB), the prebuilt kernel set and the QEMU checks | `crates/appliance/`, `crates/appliance-init/` |
 
 ## models: per model notes
 
