@@ -1,0 +1,1247 @@
+{
+  "name": "hy_v4_flash",
+  "repo": "",
+  "quant": "bf16",
+  "dims": {
+    "hidden": 128,
+    "intermediate": 128,
+    "vocab": 512,
+    "tie_embeddings": false
+  },
+  "layers": {
+    "count": 5,
+    "pattern": [
+      "sliding",
+      "indexed",
+      "sliding",
+      "sliding",
+      "indexed"
+    ],
+    "window": 8
+  },
+  "norm": {
+    "kind": "rmsnorm",
+    "eps": 0.00001,
+    "pre": false
+  },
+  "attention": {
+    "kind": "dsa",
+    "heads": 2,
+    "kv_heads": 2,
+    "head_dim": 64,
+    "qkv_bias": false,
+    "qk_norm": false,
+    "rotary_dim": 16,
+    "node": [
+      {
+        "op": "kernel",
+        "kernel": "mla_q_lora_norm",
+        "grid": [
+          "rows"
+        ],
+        "bind": {
+          "out": {
+            "buffer": "qkv"
+          },
+          "weight": {
+            "weight": "q_a_layernorm.weight",
+            "len": "q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "mla_kv_lora_norm",
+        "grid": [
+          "rows"
+        ],
+        "bind": {
+          "out": {
+            "buffer": "qkv"
+          },
+          "weight": {
+            "weight": "kv_a_layernorm.weight",
+            "len": "kv_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "dsa_rope_k",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "dsa_latent_write",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "latent"
+          },
+          "src": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_q_b",
+        "grid": [
+          "heads_s",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "q_b_proj.weight",
+            "len": "heads_s * qk * q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "qr"
+          }
+        },
+        "layers": [
+          "sliding"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_q_b",
+        "grid": [
+          "heads_i",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "q_b_proj.weight",
+            "len": "heads_i * qk * q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "qr"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_rope_q",
+        "grid": [
+          "heads_s",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "qr"
+          }
+        },
+        "layers": [
+          "sliding"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_rope_q",
+        "grid": [
+          "heads_i",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "qr"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_absorb_q",
+        "grid": [
+          "heads_s",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_b_proj.weight",
+            "len": "heads_s * (qk_nope_head_dim + v_head_dim) * kv_lora_rank"
+          },
+          "x": {
+            "buffer": "qr"
+          },
+          "y": {
+            "buffer": "q_latent"
+          }
+        },
+        "layers": [
+          "sliding"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_absorb_q",
+        "grid": [
+          "heads_i",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_b_proj.weight",
+            "len": "heads_i * (qk_nope_head_dim + v_head_dim) * kv_lora_rank"
+          },
+          "x": {
+            "buffer": "qr"
+          },
+          "y": {
+            "buffer": "q_latent"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_ik_norm",
+        "grid": [
+          "rows"
+        ],
+        "bind": {
+          "out": {
+            "buffer": "qkv"
+          },
+          "weight": {
+            "weight": "compressed_indexer.token_key_norm.weight",
+            "len": "index_head_dim"
+          },
+          "x": {
+            "buffer": "qkv"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_ik_value",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "compressed_indexer.key_value_projection.weight",
+            "len": "index_head_dim * index_head_dim"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "ik"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_ik_gate",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "compressed_indexer.key_gate_projection.weight",
+            "len": "index_head_dim * index_head_dim"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "ik"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_ik_write",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "raw_i"
+          },
+          "src": {
+            "buffer": "ik"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_ik_pool",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "bias": {
+            "weight": "compressed_indexer.intra_group_ape",
+            "len": "index_kpool * index_head_dim"
+          },
+          "dst": {
+            "state": "comp_i"
+          },
+          "norm": {
+            "weight": "compressed_indexer.key_norm.weight",
+            "len": "index_head_dim"
+          },
+          "overlap": 0.0,
+          "ratio": "index_kpool",
+          "raw": {
+            "state": "raw_i"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_iq",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "compressed_indexer.query_projection.weight",
+            "len": "iq_w * q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "iq"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_iq_rope",
+        "grid": [
+          "index_heads",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "iq"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_index_topk",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "idx": {
+            "buffer": "idx"
+          },
+          "keys": {
+            "state": "comp_i"
+          },
+          "q": {
+            "buffer": "iq"
+          },
+          "ratio": "index_kpool",
+          "scale": "index_scale",
+          "w": {
+            "buffer": "qkv"
+          },
+          "w_scale": "index_w_scale"
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_swa_attention",
+        "grid": [
+          "heads_s",
+          "rows"
+        ],
+        "bind": {
+          "k_cache": {
+            "state": "latent"
+          },
+          "out": {
+            "buffer": "o_latent"
+          },
+          "q_latent": {
+            "buffer": "q_latent"
+          },
+          "qr": {
+            "buffer": "qr"
+          },
+          "sinks": {
+            "weight": "sinks",
+            "len": "heads_s"
+          },
+          "softmax_scale": "softmax_scale",
+          "v_cache": {
+            "state": "latent"
+          },
+          "window": "window"
+        },
+        "layers": [
+          "sliding"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_dsa_attention",
+        "grid": [
+          "heads_i",
+          "rows"
+        ],
+        "bind": {
+          "idx": {
+            "buffer": "idx"
+          },
+          "k_cache": {
+            "state": "latent"
+          },
+          "out": {
+            "buffer": "o_latent"
+          },
+          "q_latent": {
+            "buffer": "q_latent"
+          },
+          "qr": {
+            "buffer": "qr"
+          },
+          "sinks": {
+            "weight": "sinks",
+            "len": "heads_i"
+          },
+          "softmax_scale": "softmax_scale",
+          "v_cache": {
+            "state": "latent"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_expand_v",
+        "grid": [
+          "heads_s",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_b_proj.weight",
+            "len": "heads_s * (qk_nope_head_dim + v_head_dim) * kv_lora_rank"
+          },
+          "x": {
+            "buffer": "o_latent"
+          },
+          "y": {
+            "buffer": "v_out"
+          }
+        },
+        "layers": [
+          "sliding"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_expand_v",
+        "grid": [
+          "heads_i",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_b_proj.weight",
+            "len": "heads_i * (qk_nope_head_dim + v_head_dim) * kv_lora_rank"
+          },
+          "x": {
+            "buffer": "o_latent"
+          },
+          "y": {
+            "buffer": "v_out"
+          }
+        },
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "op": "kernel",
+        "kernel": "hy4_out_gate",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "attn": {
+            "buffer": "v_out"
+          },
+          "gate": {
+            "buffer": "qkv"
+          }
+        }
+      }
+    ],
+    "params": {
+      "gate_off": 144.0,
+      "heads_i": 2.0,
+      "heads_max": 4.0,
+      "heads_s": 4.0,
+      "index_head_dim": 32.0,
+      "index_heads": 4.0,
+      "index_k_offset": 272.0,
+      "index_kpool": 4.0,
+      "index_out": 12.0,
+      "index_pick": 2.0,
+      "index_scale": 1.0,
+      "index_topk": 12.0,
+      "index_w_offset": 304.0,
+      "index_w_scale": 0.08838834764831843,
+      "iq_w": 128.0,
+      "kv_lora_rank": 64.0,
+      "o_w": 128.0,
+      "q_lora_rank": 64.0,
+      "qk": 64.0,
+      "qk_nope_head_dim": 48.0,
+      "qk_rope_head_dim": 16.0,
+      "ql_w": 256.0,
+      "qr_w": 256.0,
+      "softmax_scale": 0.125,
+      "v_head_dim": 32.0
+    },
+    "projection": [
+      {
+        "tensor": "q_a_proj",
+        "rows": "q_lora_rank"
+      },
+      {
+        "tensor": "kv_a_proj_with_mqa",
+        "rows": "kv_lora_rank + qk_rope_head_dim"
+      },
+      {
+        "tensor": "linear_gate",
+        "rows": "heads_s * v_head_dim",
+        "layers": [
+          "sliding"
+        ],
+        "slot": "o_w"
+      },
+      {
+        "tensor": "linear_gate",
+        "rows": "heads_i * v_head_dim",
+        "layers": [
+          "indexed"
+        ],
+        "slot": "o_w"
+      },
+      {
+        "tensor": "compressed_indexer.token_key_projection",
+        "rows": "index_head_dim",
+        "layers": [
+          "indexed"
+        ]
+      },
+      {
+        "tensor": "compressed_indexer.head_weight_projection",
+        "rows": "index_heads",
+        "layers": [
+          "indexed"
+        ]
+      }
+    ],
+    "o_cols": "o_w",
+    "o_cols_by": [
+      {
+        "layers": [
+          "sliding"
+        ],
+        "cols": "heads_s * v_head_dim"
+      },
+      {
+        "layers": [
+          "indexed"
+        ],
+        "cols": "heads_i * v_head_dim"
+      }
+    ],
+    "scratch": {
+      "ik": "2 * index_head_dim",
+      "iq": "iq_w",
+      "o_latent": "ql_w",
+      "q_latent": "ql_w",
+      "qr": "qr_w",
+      "v_out": "o_w"
+    },
+    "int_scratch": {
+      "idx": "index_out"
+    },
+    "indexer": {
+      "heads": 4,
+      "head_dim": 32,
+      "topk": 12,
+      "kpool": 4
+    }
+  },
+  "rope": {
+    "style": "pairs",
+    "theta": 1000000.0,
+    "local_theta": 10000.0
+  },
+  "mlp": {
+    "activation": "swiglu"
+  },
+  "moe": {
+    "experts": 8,
+    "active": 2,
+    "expert_intermediate": 32,
+    "shared_intermediate": 32,
+    "dense_layers": [
+      0
+    ],
+    "router": "sigmoid",
+    "shared_module": "shared_experts",
+    "routed_scale": 2.5,
+    "score_bias": true,
+    "fused_experts": true,
+    "latent": {
+      "width": 64,
+      "down": "routed_expert_down_proj",
+      "up": "routed_expert_up_proj"
+    },
+    "gated": {
+      "expr": "silu(min(g, limit)) * max(min(u, limit), -limit)",
+      "params": {
+        "limit": 1.5
+      }
+    }
+  },
+  "gated_residual": {
+    "streams": 4,
+    "module": "hc_head",
+    "sites": [
+      "hc_attn",
+      "hc_mlp"
+    ],
+    "params": {
+      "hc_blocks": 1.0,
+      "hc_eps": 1e-6,
+      "hc_magnitude": 2.0,
+      "hc_mixes": 8.0
+    },
+    "scratch": {
+      "hc_post": "hc_streams",
+      "hc_pre": "hc_streams",
+      "hc_raw": "hc_mixes"
+    },
+    "final_norm": true,
+    "node": [
+      {
+        "op": "expand",
+        "kernel": "hc_expand",
+        "grid": [
+          "hc_blocks",
+          "rows"
+        ],
+        "bind": {
+          "a": {
+            "buffer": "x"
+          },
+          "x": {
+            "buffer": "streams"
+          }
+        }
+      },
+      {
+        "op": "pre",
+        "kernel": "ihc_mix",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "hc_fn",
+            "len": "hc_mixes * hc_width"
+          },
+          "x": {
+            "buffer": "streams"
+          },
+          "y": {
+            "buffer": "hc_raw"
+          }
+        }
+      },
+      {
+        "op": "pre",
+        "kernel": "ihc_coef_pre",
+        "grid": [
+          "hc_streams",
+          "rows"
+        ],
+        "bind": {
+          "base": {
+            "weight": "hc_base",
+            "len": "hc_mixes"
+          },
+          "coef": {
+            "buffer": "hc_pre"
+          },
+          "raw": {
+            "buffer": "hc_raw"
+          },
+          "scale": {
+            "weight": "hc_scale",
+            "len": "2"
+          },
+          "streams": {
+            "buffer": "streams"
+          }
+        }
+      },
+      {
+        "op": "pre",
+        "kernel": "ihc_coef_post",
+        "grid": [
+          "hc_streams",
+          "rows"
+        ],
+        "bind": {
+          "base": {
+            "weight": "hc_base",
+            "len": "hc_mixes"
+          },
+          "coef": {
+            "buffer": "hc_post"
+          },
+          "raw": {
+            "buffer": "hc_raw"
+          },
+          "scale": {
+            "weight": "hc_scale",
+            "len": "2"
+          },
+          "streams": {
+            "buffer": "streams"
+          }
+        }
+      },
+      {
+        "op": "pre",
+        "kernel": "ihc_collapse",
+        "grid": [
+          "hc_blocks",
+          "rows"
+        ],
+        "bind": {
+          "a": {
+            "buffer": "streams"
+          },
+          "c": {
+            "buffer": "hc_pre"
+          },
+          "y": {
+            "buffer": "x"
+          }
+        }
+      },
+      {
+        "op": "pre",
+        "kernel": "ihc_norm",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "g": {
+            "buffer": "x"
+          },
+          "w": {
+            "weight": "pre_norm.weight",
+            "len": "hidden"
+          },
+          "x": {
+            "buffer": "x"
+          },
+          "y": {
+            "buffer": "x"
+          }
+        }
+      },
+      {
+        "op": "post",
+        "kernel": "ihc_norm",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "g": {
+            "buffer": "x"
+          },
+          "w": {
+            "weight": "post_proj_norm.weight",
+            "len": "hidden"
+          },
+          "x": {
+            "buffer": "x"
+          },
+          "y": {
+            "buffer": "x"
+          }
+        }
+      },
+      {
+        "op": "post",
+        "kernel": "ihc_add",
+        "grid": [
+          "hc_blocks",
+          "rows"
+        ],
+        "bind": {
+          "a": {
+            "buffer": "x"
+          },
+          "c": {
+            "buffer": "hc_post"
+          },
+          "x": {
+            "buffer": "streams"
+          }
+        }
+      },
+      {
+        "op": "collapse",
+        "kernel": "ihc_head_mix",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "hc_fn",
+            "len": "hc_streams * hc_width"
+          },
+          "x": {
+            "buffer": "streams"
+          },
+          "y": {
+            "buffer": "hc_raw"
+          }
+        }
+      },
+      {
+        "op": "collapse",
+        "kernel": "ihc_head_coef",
+        "grid": [
+          "hc_streams",
+          "rows"
+        ],
+        "bind": {
+          "base": {
+            "weight": "hc_base",
+            "len": "hc_streams"
+          },
+          "coef": {
+            "buffer": "hc_pre"
+          },
+          "raw": {
+            "buffer": "hc_raw"
+          },
+          "scale": {
+            "weight": "hc_scale",
+            "len": "1"
+          },
+          "streams": {
+            "buffer": "streams"
+          }
+        }
+      },
+      {
+        "op": "collapse",
+        "kernel": "ihc_collapse",
+        "grid": [
+          "hc_blocks",
+          "rows"
+        ],
+        "bind": {
+          "a": {
+            "buffer": "streams"
+          },
+          "c": {
+            "buffer": "hc_pre"
+          },
+          "y": {
+            "buffer": "x"
+          }
+        }
+      }
+    ]
+  },
+  "prelude": {
+    "module": "engram_layer",
+    "layers": [
+      1,
+      3
+    ],
+    "index": "engram_index",
+    "count": "engram_layers",
+    "params": {
+      "engram_embed": 64.0,
+      "engram_gate_scale": 0.08838834764831843,
+      "engram_head_dim": 8.0,
+      "engram_heads": 16.0,
+      "engram_map": 500.0,
+      "engram_ngram": 3.0,
+      "engram_norm_eps": 1.1920928955078125e-7,
+      "engram_pad": 2.0,
+      "engram_per_ngram": 8.0,
+      "engram_seed": 0.0,
+      "engram_vocab": 500.0,
+      "engram_width": 128.0,
+      "hc_blocks": 1.0,
+      "streams": 4.0
+    },
+    "scratch": {
+      "engram_emb": "engram_width",
+      "engram_key": "hc_width",
+      "engram_owned": "1",
+      "engram_value": "hidden"
+    },
+    "int_scratch": {
+      "engram_ids": "engram_heads"
+    },
+    "stored": {
+      "engram_table": "multi_head_embedding.embedding.weight"
+    },
+    "lists": {
+      "engram_layer": [
+        [
+          2.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "engram_sizes": [
+        [
+          101.0,
+          103.0,
+          107.0,
+          109.0,
+          113.0,
+          127.0,
+          131.0,
+          137.0,
+          139.0,
+          149.0,
+          151.0,
+          157.0,
+          163.0,
+          167.0,
+          173.0,
+          179.0
+        ],
+        [
+          181.0,
+          191.0,
+          193.0,
+          197.0,
+          199.0,
+          211.0,
+          223.0,
+          227.0,
+          229.0,
+          233.0,
+          239.0,
+          241.0,
+          251.0,
+          257.0,
+          263.0,
+          269.0
+        ]
+      ],
+      "engram_table_rows": [
+        [
+          2206.0
+        ],
+        [
+          3604.0
+        ]
+      ]
+    },
+    "measured": {
+      "engram_map": "len:lookup_table",
+      "engram_vocab": "max:lookup_table"
+    },
+    "int_weights": {
+      "map": "lookup_table"
+    },
+    "node": [
+      {
+        "op": "kernel",
+        "kernel": "engram_hash",
+        "grid": [
+          "seqs"
+        ],
+        "bind": {
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "map": {
+            "weight": "lookup_table",
+            "len": "engram_map"
+          },
+          "owned": {
+            "buffer": "engram_owned"
+          },
+          "state": {
+            "state": "engram_history"
+          },
+          "tokens": {
+            "buffer": "tokens"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "engram_gather",
+        "grid": [
+          "engram_heads",
+          "rows"
+        ],
+        "bind": {
+          "emb": {
+            "buffer": "engram_emb"
+          },
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "norm": {
+            "weight": "head_norm.weight",
+            "len": "engram_heads * engram_head_dim"
+          },
+          "table": {
+            "weight": "multi_head_embedding.embedding.weight",
+            "len": "engram_table_rows * engram_head_dim"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "engram_value_proj",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "value_proj.weight",
+            "len": "hidden * engram_width"
+          },
+          "x": {
+            "buffer": "engram_emb"
+          },
+          "y": {
+            "buffer": "engram_value"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "engram_key_proj",
+        "grid": [
+          "streams",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "key.weight",
+            "len": "streams * hidden * engram_width"
+          },
+          "x": {
+            "buffer": "engram_emb"
+          },
+          "y": {
+            "buffer": "engram_key"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "engram_gate",
+        "grid": [
+          "streams",
+          "rows"
+        ],
+        "bind": {
+          "branch": {
+            "weight": "branch",
+            "len": "streams * hidden"
+          },
+          "gamma": {
+            "weight": "unified_pre_gamma",
+            "len": "hidden"
+          },
+          "key": {
+            "buffer": "engram_key"
+          },
+          "key_bias": {
+            "weight": "key.bias",
+            "len": "streams * hidden"
+          },
+          "key_norm": {
+            "weight": "key_norm.weight",
+            "len": "streams * hidden"
+          },
+          "out": {
+            "buffer": "streams"
+          },
+          "owned": {
+            "buffer": "engram_owned"
+          },
+          "query_norm": {
+            "weight": "query_norm.weight",
+            "len": "streams * hidden"
+          },
+          "streams": {
+            "buffer": "streams"
+          },
+          "value": {
+            "buffer": "engram_value"
+          },
+          "value_bias": {
+            "weight": "value_proj.bias",
+            "len": "hidden"
+          }
+        }
+      }
+    ]
+  },
+  "state": [
+    {
+      "name": "latent",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "kv_lora_rank + qk_rope_head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional"
+    },
+    {
+      "name": "raw_i",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "2 * index_head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional"
+    },
+    {
+      "name": "comp_i",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "index_head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional"
+    },
+    {
+      "name": "engram_history",
+      "per": "sequence",
+      "layers": "prelude",
+      "shape": [
+        "engram_ngram - 1"
+      ],
+      "dtype": "f32",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "checkpoint"
+    }
+  ],
+  "tensors": {
+    ".engram_layer.key_projs.": ".engram_layer.key.shard_",
+    ".engram_layer.lookup_per_head_norms.": ".engram_layer.head_norm.shard_",
+    ".engram_layer.norm_key.": ".engram_layer.key_norm.shard_",
+    ".engram_layer.norm_query.": ".engram_layer.query_norm.shard_",
+    ".engram_layer.unified_per_hc_scales.": ".engram_layer.branch.shard_",
+    ".hc_attn_layer.hc_pre.": ".hc_attn.",
+    ".hc_mlp_layer.hc_pre.": ".hc_mlp.",
+    ".input_layernorm.": ".hc_attn.pre_norm.",
+    ".mlp.combine_output_norm.": ".hc_mlp.post_proj_norm.",
+    ".mlp.post_fc2_norm.": ".hc_mlp.post_proj_norm.",
+    ".post_attention_layernorm.": ".hc_mlp.pre_norm.",
+    ".self_attn.learnable_sink_param": ".self_attn.sinks",
+    ".self_attn.post_proj_norm.": ".hc_attn.post_proj_norm.",
+    "model.hc_head.hc_head_": "model.hc_head.hc_"
+  }
+}
