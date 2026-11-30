@@ -16,22 +16,6 @@ pub fn crash(why: &str) -> ! {
     system::reboot()
 }
 
-fn install_crash_policy() {
-    let logged = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        logged(info);
-        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".into());
-        let at = info.location().map(|l| l.to_string()).unwrap_or_default();
-        crash(&format!("panic in thread {thread} at {at}: {message}"))
-    }));
-}
-
 fn stop_signal() -> tokio::sync::oneshot::Receiver<libc::c_int> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -80,7 +64,6 @@ pub fn run() -> ! {
             None
         }
     };
-    install_crash_policy();
     unsafe {
         std::env::set_var("HOME", &settings.home);
         std::env::set_var("PATH", "/usr/bin:/bin");
@@ -91,14 +74,24 @@ pub fn run() -> ! {
     log_processes();
     let signals = stop_signal();
     let args = ServeArgs { config: Some(config), ..ServeArgs::default() };
-    let result = args.run_until(&log, async move {
-        let s = signals.await.unwrap_or(libc::SIGTERM);
-        say!("signal {s}: stopping");
-        Ok(())
-    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        args.run_until(&log, async move {
+            let s = signals.await.unwrap_or(libc::SIGTERM);
+            say!("signal {s}: stopping");
+            Ok(())
+        })
+    }));
     drop(gpus);
     match result {
-        Ok(()) => boot::finish(&settings),
-        Err(e) => crash(&format!("server returned: {e:#}")),
+        Ok(Ok(())) => boot::finish(&settings),
+        Ok(Err(e)) => crash(&format!("server returned: {e:#}")),
+        Err(p) => {
+            let message = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            crash(&format!("server panicked: {message}"))
+        }
     }
 }
