@@ -500,6 +500,50 @@ fn a_failed_specs_update_names_the_status_and_the_last_success() {
 }
 
 #[test]
+fn a_purpose_built_refused_model_shows_its_exact_reason_at_desktop_and_phone_width() {
+    let root = dir("refused-purpose");
+    let m = root.join("Odd-Model");
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::write(m.join("config.json"), r#"{"architectures":["OddForCausalLM"],"model_type":"odd","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#).unwrap();
+    std::fs::write(m.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+    let found = inference_bench_core::library::scan_folder(&root);
+    assert_eq!(found.len(), 1);
+    let reason = found[0].support_for("specrt").unwrap().reason.clone();
+    assert!(!reason.is_empty() && !found[0].support_for("specrt").unwrap().supported);
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("refused-purpose-ui", Tab::Models, size);
+        h.state_mut().library = found.clone();
+        h.run();
+        h.get_by_label_contains("1 model hidden: show unusable");
+        assert!(h.query_by_label_contains("Odd-Model").is_none(), "hidden while the filter is on");
+        h.state_mut().models.show_all = true;
+        h.run();
+        h.get_by_label_contains(&format!("not supported: {reason}"));
+        h.get_by_label_contains("Odd-Model");
+        assert!(h.query_by_label_contains("hidden: show unusable").is_none());
+    }
+}
+
+#[test]
+fn the_load_dialog_says_what_memory_is_missing_and_who_holds_it() {
+    use inference_bench_core::gpu::GpuStats;
+    let mut h = harness("load-shortfall", Tab::Models);
+    let mut m = real_model("Qwen3-0.6B");
+    m.size_bytes = 160 << 30;
+    let gpu = |others: Vec<(String, u64)>| GpuStats { name: "RTX".into(), used_bytes: 57 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: Some(0), others };
+    {
+        let app = h.state_mut();
+        app.gpu = vec![gpu(vec![("VLLM::EngineCore".into(), 57 << 30)])];
+        app.gpu_at = Some(Instant::now() + Duration::from_secs(600));
+        app.gpu_poll = Default::default();
+        app.library[0] = m.clone();
+        app.open_load_dialog(&m);
+    }
+    h.run();
+    h.get_by_label_contains("cannot load now: needs 160.0 GB, 39.0 GB free, 57.0 GB used by other processes: VLLM::EngineCore 57.0 GB");
+}
+
+#[test]
 fn the_model_list_shows_an_unsupported_architecture_badge() {
     let mut h = harness("badge", Tab::Models);
     h.state_mut().models.show_all = true;

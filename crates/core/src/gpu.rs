@@ -83,8 +83,15 @@ pub fn name_others(stats: &mut [GpuStats], apps: &[(String, u32, u64)], own_pids
     }
 }
 
-fn process_name(pid: u32) -> String {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_else(|_| format!("pid {pid}"))
+pub fn process_name(pid: u32) -> String {
+    process_name_in(std::path::Path::new("/proc"), pid)
+}
+
+pub fn process_name_in(proc: &std::path::Path, pid: u32) -> String {
+    match std::fs::read_to_string(proc.join(pid.to_string()).join("comm")).map(|s| s.trim().to_string()) {
+        Ok(name) if !name.is_empty() => name,
+        _ => format!("process {pid}"),
+    }
 }
 
 pub const LANDED_MIN_BYTES: u64 = 256 << 20;
@@ -152,7 +159,11 @@ pub fn parse_nvidia_smi(output: &str) -> Vec<GpuStats> {
 }
 
 pub fn sample() -> Vec<GpuStats> {
-    let mut stats = Command::new("nvidia-smi")
+    sample_with("nvidia-smi")
+}
+
+pub fn sample_with(smi: &str) -> Vec<GpuStats> {
+    let mut stats = Command::new(smi)
         .args([
             "--query-gpu=name,memory.used,memory.total,utilization.gpu,uuid,display_active,index",
             "--format=csv,noheader,nounits",
@@ -162,7 +173,7 @@ pub fn sample() -> Vec<GpuStats> {
         .filter(|o| o.status.success())
         .map(|o| parse_nvidia_smi(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
-    let apps = Command::new("nvidia-smi")
+    let apps = Command::new(smi)
         .args(["--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"])
         .output()
         .ok()
@@ -171,7 +182,7 @@ pub fn sample() -> Vec<GpuStats> {
         .unwrap_or_default();
     attribute(&mut stats, &apps, &own_pids());
     name_others(&mut stats, &apps, &own_pids(), process_name);
-    let compositors = Command::new("nvidia-smi")
+    let compositors = Command::new(smi)
         .args(["pmon", "-c", "1"])
         .output()
         .ok()
@@ -187,6 +198,30 @@ pub fn sample() -> Vec<GpuStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_nvidia_smi_gives_no_gpus_and_no_panic() {
+        assert!(sample_with("/nonexistent/nvidia-smi-for-test").is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_proc_comm_falls_back_to_the_pid() {
+        let proc = std::env::temp_dir().join(format!("ib-proc-{}", std::process::id()));
+        std::fs::create_dir_all(proc.join("7")).unwrap();
+        std::fs::write(proc.join("7").join("comm"), "vllm\n").unwrap();
+        assert_eq!(process_name_in(&proc, 7), "vllm");
+        assert_eq!(process_name_in(&proc, 8), "process 8");
+    }
+
+    #[test]
+    fn this_apps_own_processes_are_never_named_as_blockers() {
+        let mut g = parse_nvidia_smi("RTX, 70000, 97887, 0, GPU-a, Disabled, 0\n");
+        let apps = parse_compute_apps("GPU-a, 4242, 20000\nGPU-a, 7, 40000\n");
+        attribute(&mut g, &apps, &[4242]);
+        name_others(&mut g, &apps, &[4242], |p| format!("p{p}"));
+        assert_eq!(g[0].own_bytes, 20000 << 20);
+        assert_eq!(g[0].others, vec![("p7".to_string(), 40000 << 20)]);
+    }
 
     #[test]
     fn landed_names_only_the_gpus_whose_own_memory_grew() {
