@@ -468,12 +468,34 @@ fn a_refused_model_shows_its_reason_on_the_card_and_the_hidden_count_names_the_f
     h.run();
     let hidden = h.state().library.iter().filter(|m| !models::runs_here(m)).count();
     assert!(hidden > 0);
-    let line = models::hidden_line(hidden).unwrap();
+    let line = models::hidden_line(hidden, "").unwrap();
     assert!(line.ends_with("hidden: show unusable"), "{line}");
     h.get_by_label_contains(&line);
     h.state_mut().models.show_all = true;
     h.run();
     h.get_by_label_contains("not supported: ");
+}
+
+#[test]
+fn a_search_that_matches_only_hidden_models_says_so_and_not_that_nothing_matches() {
+    let root = dir("hidden-query");
+    let m = root.join("GLM-Odd");
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::write(m.join("config.json"), r#"{"architectures":["OddForCausalLM"],"model_type":"odd","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#).unwrap();
+    std::fs::write(m.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+    let found = inference_bench_core::library::scan_folder(&root);
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("hidden-query-ui", Tab::Models, size);
+        h.state_mut().library = found.clone();
+        h.state_mut().models.library_query = "GLM".into();
+        h.run();
+        h.get_by_label_contains("1 model matching GLM is hidden: show unusable");
+        assert!(h.query_by_label_contains("no model matches").is_none());
+        h.state_mut().models.library_query = "nothing-like-this".into();
+        h.run();
+        h.get_by_label_contains("no model matches");
+        assert!(h.query_by_label_contains("hidden: show unusable").is_none());
+    }
 }
 
 #[test]

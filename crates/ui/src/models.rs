@@ -339,8 +339,13 @@ pub fn is_loaded(app: &App, m: &LocalModel) -> bool {
     app.loaded().is_some_and(|l| l.model_id == m.model_id(NATIVE))
 }
 
-pub fn hidden_line(hidden: usize) -> Option<String> {
-    (hidden > 0).then(|| format!("{hidden} {} hidden: show unusable", if hidden == 1 { "model" } else { "models" }))
+pub fn hidden_line(hidden: usize, query: &str) -> Option<String> {
+    let (noun, verb) = if hidden == 1 { ("model", "is") } else { ("models", "are") };
+    match (hidden, query.trim()) {
+        (0, _) => None,
+        (_, "") => Some(format!("{hidden} {noun} hidden: show unusable")),
+        (_, q) => Some(format!("{hidden} {noun} matching {q} {verb} hidden: show unusable")),
+    }
 }
 
 pub fn memory_shortfall(model: &LocalModel, gpus: &[inference_bench_core::gpu::GpuStats]) -> Option<String> {
@@ -525,7 +530,7 @@ fn library_pane(app: &mut App, ui: &mut egui::Ui) {
     specs_bar(app, ui);
     let hidden = app.library.iter().filter(|m| !runs_here(m) && matches(m, &query)).count();
     if !app.models.show_all
-        && let Some(line) = hidden_line(hidden)
+        && let Some(line) = hidden_line(hidden, &query)
     {
         note(ui, line, WARN);
     }
@@ -535,7 +540,7 @@ fn library_pane(app: &mut App, ui: &mut egui::Ui) {
     }
     if n == 0 && !app.scan.busy() {
         note(ui, "no models found: download one from discover, or add a folder in settings", LEGEND);
-    } else if visible.is_empty() && !query.trim().is_empty() {
+    } else if visible.is_empty() && !query.trim().is_empty() && (app.models.show_all || hidden == 0) {
         note(ui, format!("no model matches \"{}\": try fewer words, or search Hugging Face", query.trim()), LEGEND);
     } else if visible.is_empty() && !app.settings.library_kinds.is_empty() {
         note(ui, "no model of the picked kinds: pick all, or download one from discover", LEGEND);
