@@ -51,7 +51,26 @@ base[rec * (LO ? 8 : 4) + reg] = hi;
 if (LO) base[rec * 8 + 4 + reg] = lo;
 ",
     );
-    [split_tile(), pack, put, ready()].join("\n")
+    [split_tile(), pack, put, record(), ready()].join("\n")
+}
+
+fn record() -> String {
+    device_fn(
+        "bool LO = true",
+        "void gdn_frag_rec(unsigned* base, int rec, const float* v)",
+        "uint4 hi, lo;
+gdn_pack2(v[0], v[1], hi.x, lo.x);
+gdn_pack2(v[2], v[3], hi.y, lo.y);
+gdn_pack2(v[4], v[5], hi.z, lo.z);
+gdn_pack2(v[6], v[7], hi.w, lo.w);
+if (LO) {
+    ((uint4*)base)[rec * 2] = hi;
+    ((uint4*)base)[rec * 2 + 1] = lo;
+} else {
+    ((uint4*)base)[rec] = hi;
+}
+",
+    )
 }
 
 fn ready() -> String {
