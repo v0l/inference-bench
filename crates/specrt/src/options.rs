@@ -476,7 +476,7 @@ fn populated_runtime() -> RuntimeOptions {
         graphs: true,
         pdl: true,
         fuse: true,
-        fuse_speculate: true,
+        fuse_speculate: false,
         store_epilogue: true,
         pdl_hoist: true,
         tile: TileChoice::Big,
