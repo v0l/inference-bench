@@ -89,6 +89,17 @@ fn draft_tokens_do_not_change_the_module() {
 }
 
 #[test]
+fn default_compile_is_single_job_and_byte_identical_across_builds() {
+    assert_eq!(specrt::jit::default_compile_jobs(), 1);
+    let target = kir::Target::cuda(12, 0, 188, 99 * 1024);
+    let m = Module::generate_kv(&nvfp4_27b(), 32768, 1, &target).unwrap();
+    let jobs = specrt::jit::default_compile_jobs();
+    let a = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+    let b = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+    assert!(a == b, "two builds of the same module differ");
+}
+
+#[test]
 fn warmup_resolves_the_spec_the_server_loads() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml");
     let raw = Spec::load(&path).unwrap();
