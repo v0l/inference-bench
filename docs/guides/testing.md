@@ -85,6 +85,8 @@ $G cargo test -p inference-bench-specrt --release \
 
 The Qwen3-0.6B and Qwen2.5-0.5B tests need the HF weights in the HF cache (`generate`, `head_quant`, `logits`, `pipeline`, `serving`, `wgsl`).
 
+Prebuilt kernels: `tests/prebuild.rs` (CPU) checks that `prebuild` writes the keys a serving and a native load compute for each GPU in `prebuild::GPUS`. `tests/prebuilt_gpu.rs` (GPU1, needs `bwrap`) loads the tiny Qwen3.5 fixture with NVRTC, writes the prebuilt set, reruns itself under `bwrap` with every `libnvrtc` bound to `/dev/null`, and checks the load hit the prebuilt key and the 12,288 logits are bit identical; `SPECRT_PREBUILT_DIR=<dir>` takes the cubin from a set built elsewhere (for example the CI script's output) instead of building it. Run it directly, not under the `systemd-run` wrapper: `~/.agents/bin/gpu-run 1 --min-free 2000 -- <prebuilt_gpu test binary> --include-ignored`.
+
 ### Reference data
 
 References come from transformers (`scripts/reference.py`) or vLLM and are checked against by the engine. They are not in git. If a file is missing the test panics on `unwrap`, so a panic at `logits.rs:20` means a missing `<name>.ref.json`.
@@ -238,6 +240,7 @@ crates/appliance/scripts/qemu-slots.sh
 crates/appliance/scripts/qemu-xfs.sh
 crates/appliance/scripts/qemu-netboot.sh
 crates/appliance/scripts/qemu-gpu-payload.sh
+crates/appliance/scripts/prebuild-kernels.sh
 ```
 
 The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and `e2fsck` and the systemd-boot stub (`IB_UKI_STUB`, else they fetch `systemd-boot-efi` with `apt-get download` into the temp dir; `qemu-slots.sh` also takes `systemd-bootx64.efi` from beside the stub). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with the console logs. CPU only. Details: [appliance.md](../design/appliance.md).
@@ -245,6 +248,7 @@ The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ex
 - `qemu-tiny-whisper.sh`: one boot with a labelled ext4 data disk, the fixture transcription, `kernel_start_to_serving_s`, about 10 s once built.
 - `qemu-slots.sh`: two virtio disks (a GPT boot disk with systemd-boot and the slots, an ext4 data disk) and six boots, about 55 s. A model and a spec update fetched from a local `busybox httpd` (`busybox`, `debugfs`) survive a reboot; an image whose server exits at start falls back to the good slot on the next boot; a healthy image is marked good.
 - `qemu-xfs.sh`: the same as the first on an xfs data disk (`mkfs.xfs`, or `IB_MKFS_XFS`).
+- `prebuild-kernels.sh`: no QEMU and no GPU; needs `curl` and `xz` to fetch NVRTC 13.0.88 (or `IB_NVRTC_LIB`), builds the cubin set for every GPU in `prebuild::GPUS`, about 90 s once built.
 - `qemu-netboot.sh`: boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built.
 - `qemu-gpu-payload.sh`: builds the GPU payload with `gpu-payload.sh` (or takes `IB_GPU_PAYLOAD`), packs the GPU image, checks every payload file against the `.run` and that each library resolves inside the image alone, then boots it with no GPU: `nvidia.ko` loads as far as `No NVIDIA GPU found`, the server dlopens the image's `libcuda` (`CUDA_ERROR_NO_DEVICE`) and transcribes on the CPU with the fixture's greedy tokens. Needs the kernel headers (`linux-headers-<release>`), `cpio` and `zstd`; the first run downloads about 510 MB into `~/.cache/inference-bench/appliance-gpu` and compiles the modules in about 25 s. It is the `appliance-gpu` CI job.
 - `vfio-gpu-boot.sh --window-granted <pci address>` (under `~/.agents/bin/gpu-run 1 --`): the real GPU boot. Only in a window the owner grants, never GPU0; see [appliance.md](../design/appliance.md#gpu-payload).

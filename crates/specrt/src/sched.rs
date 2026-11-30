@@ -190,6 +190,22 @@ pub trait Executor {
     fn speculate_with(&mut self, rows: &[SpecRow], _k: usize) -> Result<Vec<Vec<u32>>> {
         self.speculate(rows)
     }
+    fn fuses_speculation(&self) -> bool {
+        false
+    }
+    fn fused_speculate(
+        &mut self,
+        rows: &[SpecRow],
+        k: usize,
+        slot: usize,
+        tokens: &[u32],
+        start: usize,
+        sample: Option<(Sampling, u32)>,
+    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+        let out = self.speculate_with(rows, k)?;
+        let first = self.prefill(slot, tokens, start, sample)?;
+        Ok((out, first))
+    }
     fn supports_prefix_cache(&self) -> bool {
         false
     }
@@ -248,14 +264,17 @@ pub struct GpuExecutor {
     pub rt: Runtime,
     st: Stepper,
     fuse: bool,
+    fuse_speculation: bool,
     fused_prefill: Option<usize>,
 }
 
 impl GpuExecutor {
     pub fn new(rt: Runtime) -> Result<Self> {
         let st = rt.stepper()?;
-        let fuse = rt.spec().runtime.fuse && rt.draft_tokens().is_none() && !rt.spec().uses_branch() && rt.spec().mixer.is_none() && rt.spec().hyper.is_none() && rt.spec().gated_residual().is_none() && !rt.spec().layers.split;
-        Ok(GpuExecutor { rt, st, fuse, fused_prefill: None })
+        let plain = rt.spec().runtime.fuse && !rt.spec().uses_branch() && rt.spec().mixer.is_none() && rt.spec().hyper.is_none() && rt.spec().gated_residual().is_none() && !rt.spec().layers.split;
+        let fuse = plain && rt.draft_tokens().is_none();
+        let fuse_speculation = plain && rt.draft_tokens().is_some() && rt.spec().runtime.fuse_speculate;
+        Ok(GpuExecutor { rt, st, fuse, fuse_speculation, fused_prefill: None })
     }
 
     pub fn capture_secs(&self) -> &[(usize, f64)] {
@@ -363,6 +382,31 @@ impl Executor for GpuExecutor {
 
     fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
         self.rt.speculate_k(rows, k)
+    }
+
+    fn fuses_speculation(&self) -> bool {
+        self.fuse_speculation
+    }
+
+    fn fused_speculate(
+        &mut self,
+        rows: &[SpecRow],
+        k: usize,
+        slot: usize,
+        tokens: &[u32],
+        start: usize,
+        sample: Option<(Sampling, u32)>,
+    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+        self.fused_prefill = None;
+        let fits = rows.len() * (k + 1) + tokens.len() <= self.rt.input_capacity();
+        if !fits {
+            tracing::debug!(rows = rows.len(), k, tokens = tokens.len(), "fused speculative step does not fit, split path");
+            let out = self.rt.speculate_k(rows, k)?;
+            let first = self.rt.prefill_slot(&mut self.st, slot, tokens, start, sample)?;
+            return Ok((out, first));
+        }
+        tracing::debug!(rows = rows.len(), k, tokens = tokens.len(), "fused speculative step");
+        self.rt.fused_speculate(&mut self.st, rows, k, PrefillPart { slot, tokens, start, sample })
     }
 
     fn supports_prefix_cache(&self) -> bool {
@@ -664,6 +708,7 @@ pub struct StepReport {
     pub drafted: usize,
     pub accepted: usize,
     pub speculated: bool,
+    pub fused: bool,
 }
 
 struct Seq {
@@ -1545,6 +1590,36 @@ impl<E: Executor> Scheduler<E> {
         prefix::snapshot_points(s.cached, s.prefill_target(), self.cfg.prefix_cache.snapshot_interval)
     }
 
+    fn apply_speculation(&mut self, rows: &[(usize, DecodeRow)], out: Vec<Vec<u32>>, k: usize, secs: Option<f64>, report: &mut StepReport, done: &mut Vec<usize>, events: &mut Vec<Event>) {
+        if let Some(secs) = secs {
+            report.decode_secs = secs;
+        }
+        report.speculated = true;
+        report.decode_rows = rows.len();
+        report.drafted = rows.len() * k;
+        if let (Some(c), Some(secs)) = (self.chooser.as_mut(), secs) {
+            c.observe(rows.len(), k, secs);
+        }
+        if let Some(c) = self.chooser.as_mut() {
+            let accepted: Vec<usize> = out.iter().map(|e| e.len() - 1).collect();
+            c.observe_accepts(k, &accepted);
+            for ((i, _), a) in rows.iter().zip(&accepted) {
+                self.running[*i].drafts.record(k, *a);
+            }
+        }
+        for ((i, _), emitted) in rows.iter().zip(out) {
+            report.accepted += emitted.len() - 1;
+            for t in emitted {
+                let s = &mut self.running[*i];
+                s.computed += 1;
+                if accept(s, t, self.exec.max_ctx(), events) {
+                    done.push(*i);
+                    break;
+                }
+            }
+        }
+    }
+
     fn apply_decode(&mut self, rows: &[(usize, DecodeRow)], next: Vec<u32>, done: &mut Vec<usize>, events: &mut Vec<Event>) -> Result<()> {
         for (row, ((i, _), t)) in rows.iter().zip(next).enumerate() {
             self.record_logprob(*i, LogitsAt::Decode(row), t, events)?;
@@ -1664,6 +1739,7 @@ impl<E: Executor> Scheduler<E> {
             let seqs: Vec<crate::drafts::Positions> = rows.iter().map(|(i, _)| self.running[*i].drafts).collect();
             draft_k = c.choose(&seqs);
         }
+        let mut deferred: Option<(Vec<SpecRow>, usize)> = None;
         if pending && rows.len() <= cap && !wants_logprobs && !constrained && draft_k > 0 {
             pending = false;
             let started = Instant::now();
@@ -1676,29 +1752,12 @@ impl<E: Executor> Scheduler<E> {
                     SpecRow { slot: r.slot, token: r.token, pos: r.pos, sampling: r.sampling, step: r.step, max_accept: left.saturating_sub(1) }
                 })
                 .collect();
-            let out = self.exec.speculate_with(&spec, draft_k)?;
-            report.decode_secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
-            report.speculated = true;
-            report.decode_rows = rows.len();
-            report.drafted = rows.len() * draft_k;
-            if let Some(c) = self.chooser.as_mut() {
-                c.observe(rows.len(), draft_k, report.decode_secs);
-                let accepted: Vec<usize> = out.iter().map(|e| e.len() - 1).collect();
-                c.observe_accepts(draft_k, &accepted);
-                for ((i, _), a) in rows.iter().zip(&accepted) {
-                    self.running[*i].drafts.record(draft_k, *a);
-                }
-            }
-            for ((i, _), emitted) in rows.iter().zip(out) {
-                report.accepted += emitted.len() - 1;
-                for t in emitted {
-                    let s = &mut self.running[*i];
-                    s.computed += 1;
-                    if accept(s, t, self.exec.max_ctx(), events) {
-                        done.push(*i);
-                        break;
-                    }
-                }
+            if self.exec.fuses_speculation() && budget > 0 && self.running.iter().any(|s| s.computed < s.prefill_target()) {
+                deferred = Some((spec, draft_k));
+            } else {
+                let out = self.exec.speculate_with(&spec, draft_k)?;
+                let secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
+                self.apply_speculation(&rows, out, draft_k, Some(secs), &mut report, &mut done, events);
             }
         }
         let mut left = budget;
@@ -1753,7 +1812,14 @@ impl<E: Executor> Scheduler<E> {
                 let chunk = s.tokens[s.computed..s.computed + n].to_vec();
                 let start = s.computed;
                 let first = if sample.is_some() { s.cursor.as_ref().map(|c| c.mask()) } else { None };
-                let t = if pending {
+                let t = if let Some((spec, k)) = deferred.take_if(|_| first.is_none()) {
+                    let masks = self.row_masks(&rows);
+                    self.exec.set_masks(masks, first);
+                    let (out, t) = self.exec.fused_speculate(&spec, k, slot, &chunk, start, sample)?;
+                    report.fused = true;
+                    self.apply_speculation(&rows, out, k, None, &mut report, &mut done, events);
+                    t
+                } else if pending {
                     pending = false;
                     let masks = self.row_masks(&rows);
                     self.exec.set_masks(masks, first);
@@ -1782,6 +1848,12 @@ impl<E: Executor> Scheduler<E> {
                 }
                 self.cache_progress(i, false)?;
             }
+        }
+        if let Some((spec, k)) = deferred.take() {
+            let started = Instant::now();
+            let out = self.exec.speculate_with(&spec, k)?;
+            let secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
+            self.apply_speculation(&rows, out, k, Some(secs), &mut report, &mut done, events);
         }
         if pending {
             let started = Instant::now();

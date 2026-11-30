@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, the QEMU part of 4 and the build part of 3 are built; the image builder, init, boot paths and GPU payload are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4 and the build part of 3 are built; the image builder, init, boot paths, prebuilt kernel set and GPU payload are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 
@@ -95,7 +95,7 @@ Conclusion: an appliance image with open modules, unmodified GSP firmware, drive
 
 ### 2.5 Cheaper still: no NVRTC on the box
 
-NVRTC is the largest single file and only turns CUDA C++ into PTX or cubin. kir already compiles cubins (`jit::cubin_for`) and keeps a disk cache keyed by source, arch and options (`jit::cache_key`). An appliance could ship a cubin set built in CI for each target arch (sm_80, sm_89, sm_90, sm_120) for the specs it serves, and fall back to NVRTC only when a spec or option misses the cache. That drops 39 MB compressed and the JIT time at first load. It is an optimisation for a later slice, not a requirement.
+NVRTC is the largest single file and only turns CUDA C++ into PTX or cubin. kir already compiles cubins (`jit::cubin_for`) and keeps a disk cache keyed by source, arch and options (`jit::cache_key`). An appliance ships a cubin set built in CI for each target GPU for the specs it serves (`inference-bench prebuild`, slice 7, see [engine.md](engine.md#prebuilt-cubins)) and falls back to NVRTC only when a spec, option or GPU misses the set. The kernel source depends on the SM count and shared memory as well as the arch (sm_80, sm_89, sm_90, sm_120), so the set is per GPU model. That drops 39 MB compressed and the JIT time at first load for the GPUs it covers.
 
 ## 3. Option B: a Rust unikernel or microkernel
 

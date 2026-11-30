@@ -779,14 +779,26 @@ pub fn scheduler(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Sched
     build(spec, opts, device)
 }
 
-fn build(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
+fn single_device(spec: &Spec, opts: &ServeOptions) -> Result<(Spec, Layout)> {
     let mut spec = spec.clone();
     if let Some(r) = &opts.runtime {
         spec.runtime = r.clone();
     }
     opts.speculative.apply(&mut spec)?;
+    let layout = opts.layout(&spec);
+    Ok((spec, layout))
+}
+
+pub fn serving_modules(spec: &Spec, opts: &ServeOptions, target: &kir::Target) -> Result<Vec<crate::codegen::Module>> {
+    let max_model_len = opts.model_len(spec)?;
+    let (spec, opts) = opts.for_kv_context(spec, max_model_len);
+    let (spec, layout) = single_device(&spec, &opts)?;
+    crate::runtime::load_modules(&spec, layout, target)
+}
+
+fn build(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
+    let (spec, layout) = single_device(spec, &opts)?;
     let spec = &spec;
-    let layout = opts.layout(spec);
     let rt = Runtime::load_stage(spec, layout, crate::runtime::StageRange { device, ..crate::runtime::StageRange::whole(spec) })?;
     check_pool_tokens(rt.kv_blocks() * crate::codegen::PAGE, layout.max_ctx)?;
     let block = kv_block_bytes(spec, 1) as u64;
@@ -1030,6 +1042,7 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
             tracing::debug!(
                 rows = r.decode_rows,
                 mtp = r.speculated,
+                fused = r.fused,
                 prefill_tokens = r.prefill_tokens,
                 step_ms = started.elapsed().as_secs_f64() * 1e3,
                 "step"

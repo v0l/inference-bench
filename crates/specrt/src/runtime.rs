@@ -1278,6 +1278,61 @@ pub fn warmup(spec: &Spec, max_ctx: usize, slots: usize) -> Result<Warmup> {
     Ok(Warmup { key: loaded.key, cache_hit: loaded.cache_hit, binary: loaded.binary, compile_secs: loaded.compile_secs, module_secs: loaded.module_secs, cache_dir })
 }
 
+pub struct Staged {
+    pub full: Spec,
+    pub spec: Spec,
+    pub role: StageRole,
+}
+
+pub fn staged_spec(spec: &Spec, range: StageRange, tp: Option<(usize, usize)>) -> Result<Staged> {
+    ensure!(spec.cross.is_none(), "{} reads encoder states through cross attention, which runs in the speech decoder runner, not the token runtime", spec.name);
+    ensure!(spec.tts.is_none() && spec.dims.head.is_none(), "{} is a text to speech flow LM with a named head, which runs in the speech TTS runner (speech::tts), not the token runtime", spec.name);
+    let mut resolved = crate::engine::apply_rope_extension(spec)?;
+    resolved.resolve_recipe()?;
+    range.check(&resolved)?;
+    let role = StageRole::of(&resolved, range);
+    let full = if role.whole() { resolved.clone() } else { resolved.stage(range.start, range.end) };
+    let mut staged = match tp {
+        Some((n, rank)) => {
+            ensure!(role.whole(), "a tensor parallel rank runs every layer");
+            crate::tp::rank_spec_of(&full, n, rank)?
+        }
+        None => full.clone(),
+    };
+    staged.apply_quantize()?;
+    if staged.runtime.offload.enabled() {
+        staged.runtime.graphs = false;
+    }
+    if staged.prelude.is_some() {
+        Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).complete_prelude(&mut staged, range.start)?;
+    }
+    if staged.mtp.is_some() && Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).drop_absent_mtp(&mut staged) {
+        tracing::info!(repo = %staged.repo, "the checkpoint has no MTP layer, speculation is off");
+    }
+    Ok(Staged { full, spec: staged, role })
+}
+
+pub fn kernel_layout(spec: &Spec, layout: Layout) -> Layout {
+    if spec.runtime.kv_dtype.is_fp8() { Layout { kv_planes: 1, ..layout } } else { layout }
+}
+
+pub fn decoder_module(staged: &Spec, layout: Layout, target: &kir::Target) -> Result<Module> {
+    Module::generate_kv(staged, layout.max_ctx, layout.kv_planes, target)
+}
+
+pub fn load_modules(spec: &Spec, layout: Layout, target: &kir::Target) -> Result<Vec<Module>> {
+    let staged = staged_spec(spec, StageRange::whole(spec), None)?.spec;
+    let layout = kernel_layout(&staged, layout);
+    let mut modules = vec![decoder_module(&staged, layout, target)?];
+    if staged.draft_head_quant() == Some(crate::spec::Quant::Nvfp4G16) {
+        modules.push(crate::nvfp4::weight_quant_module(target)?);
+    }
+    if let Some(v) = &staged.vision {
+        modules.push(crate::vision_encoder::encoder_module(&v.config, staged.runtime.vision.precision, target)?);
+    }
+    Ok(modules)
+}
+
 impl Runtime {
     pub fn load(spec: &Spec, max_ctx: usize) -> Result<Self> {
         Self::load_batched(spec, max_ctx, 1)
@@ -1325,38 +1380,13 @@ impl Runtime {
     }
 
     fn load_inner(spec: &Spec, layout: Layout, range: StageRange, tp: Option<(usize, usize, &crate::allreduce::Fabric)>) -> Result<Self> {
-        ensure!(spec.cross.is_none(), "{} reads encoder states through cross attention, which runs in the speech decoder runner, not the token runtime", spec.name);
-        ensure!(spec.tts.is_none() && spec.dims.head.is_none(), "{} is a text to speech flow LM with a named head, which runs in the speech TTS runner (speech::tts), not the token runtime", spec.name);
-        let mut resolved = crate::engine::apply_rope_extension(spec)?;
-        resolved.resolve_recipe()?;
-        range.check(&resolved)?;
-        let role = StageRole::of(&resolved, range);
-        let full = if role.whole() { resolved.clone() } else { resolved.stage(range.start, range.end) };
-        let staged = match tp {
-            Some((n, rank, _)) => {
-                ensure!(role.whole(), "a tensor parallel rank runs every layer");
-                crate::tp::rank_spec_of(&full, n, rank)?
-            }
-            None => full.clone(),
-        };
-        let mut staged = staged;
-        staged.apply_quantize()?;
-        if staged.runtime.offload.enabled() {
-            staged.runtime.graphs = false;
-        }
-        if staged.prelude.is_some() {
-            Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).complete_prelude(&mut staged, range.start)?;
-        }
-        if staged.mtp.is_some() && Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).drop_absent_mtp(&mut staged) {
-            tracing::info!(repo = %staged.repo, "the checkpoint has no MTP layer, speculation is off");
-        }
+        let Staged { full, spec: staged, role } = staged_spec(spec, range, tp.map(|(n, rank, _)| (n, rank)))?;
         let spec = &staged;
         ensure!(layout.slots >= 1, "need at least one slot");
-        let layout = if spec.runtime.kv_dtype.is_fp8() { Layout { kv_planes: 1, ..layout } } else { layout };
+        let layout = kernel_layout(spec, layout);
         let max_ctx = layout.max_ctx;
         let batch = 1;
         let load_started = Instant::now();
-        crate::hardware::ensure_nvrtc(&spec.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir))?;
         let ctx = crate::hardware::cuda_context(range.device).context("cuda init")?;
         let free_before = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
         unsafe { ctx.disable_event_tracking() };
@@ -1374,7 +1404,7 @@ impl Runtime {
             None => None,
         };
         let target = crate::codegen::cuda_target(&ctx)?;
-        let module = Module::generate_kv(spec, max_ctx, layout.kv_planes, &target)?;
+        let module = decoder_module(spec, layout, &target)?;
         crate::progress::report(crate::progress::Stage::Kernels, 0, 1);
         let jit_started = Instant::now();
         let loaded = jit.load(&module)?;
