@@ -133,7 +133,7 @@ impl Runtime {
             Op::Gated { node, site } => self.gated_op(node, site, layer, run),
             Op::Prelude { node } => self.prelude_op(node, layer, run),
             Op::Swiglu => self.swiglu_legacy(n),
-            Op::GdnPrefill => self.gdn_prefill_rows(self.gdn_of(layer), n, 0),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm => self.gdn_prefill_op(*op, self.gdn_of(layer), n, 0),
             Op::GdnDecode => self.gdn_decode_rows(self.gdn_of(layer), &run.bb.expect("decode runs carry batch buffers").slots, n),
             Op::GdnVerify => self.gdn_verify_op(self.gdn_of(layer), run),
             Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft => self.mtp_op(op, run),

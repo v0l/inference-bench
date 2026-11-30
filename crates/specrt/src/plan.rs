@@ -437,7 +437,11 @@ pub enum Op {
     Gated { node: u8, site: u8 },
     Prelude { node: u8 },
     Swiglu,
-    GdnPrefill,
+    GdnConv,
+    GdnQkNorm,
+    GdnGates,
+    GdnScan,
+    GdnGatedNorm,
     GdnDecode,
     GdnVerify,
     MtpIn,
@@ -534,7 +538,11 @@ impl Op {
             Op::Gated { site, .. } => format!("gated residual site {site}"),
             Op::Prelude { .. } => "described prelude kernel".into(),
             Op::Swiglu => "swiglu".into(),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => "delta rule".into(),
+            Op::GdnScan | Op::GdnDecode | Op::GdnVerify => "delta rule".into(),
+            Op::GdnConv => "delta conv".into(),
+            Op::GdnQkNorm => "delta qk norm".into(),
+            Op::GdnGates => "delta gates".into(),
+            Op::GdnGatedNorm => "delta gated norm".into(),
             Op::MtpIn => "draft input".into(),
             Op::MtpGather => "draft rows".into(),
             Op::MtpNorm => "draft norm".into(),
@@ -583,7 +591,12 @@ impl Op {
             Op::Gated { .. } => "streams and x".into(),
             Op::Prelude { .. } => "tokens, streams and sequence state to streams".into(),
             Op::Swiglu => "gate_up to act".into(),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => "lin, ba and state to gdn".into(),
+            Op::GdnDecode | Op::GdnVerify => "lin, ba and state to gdn".into(),
+            Op::GdnConv => "lin and conv state to mix".into(),
+            Op::GdnQkNorm => "mix q and k to qn and kn".into(),
+            Op::GdnGates => "ba to g and beta".into(),
+            Op::GdnScan => "qn, kn, mix, g, beta and state to o".into(),
+            Op::GdnGatedNorm => "o and z to gdn planes".into(),
             Op::MtpIn => "tokens and hidden to fc planes".into(),
             Op::MtpGather => "hidden rows to draft rows".into(),
             Op::MtpNorm => "draft rows to xn planes".into(),
@@ -684,7 +697,10 @@ impl Op {
                     })
                 })
                 .collect(),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnStep => ["conv1d.weight", "A_log", "dt_bias", "norm.weight"].iter().map(|t| format!("linear_attn.{t}")).collect(),
+            Op::GdnDecode | Op::GdnStep => ["conv1d.weight", "A_log", "dt_bias", "norm.weight"].iter().map(|t| format!("linear_attn.{t}")).collect(),
+            Op::GdnConv => vec!["linear_attn.conv1d.weight".into()],
+            Op::GdnGates => ["A_log", "dt_bias"].iter().map(|t| format!("linear_attn.{t}")).collect(),
+            Op::GdnGatedNorm => vec!["linear_attn.norm.weight".into()],
             Op::MoeRoute => vec!["mlp.gate.weight".into(), "mlp.shared_expert_gate.weight".into()],
             Op::MoeExperts => spec.expert_tensors(),
             Op::HyperPre { site } => spec.hyper.as_ref().and_then(|h| h.sites.get(*site as usize)).map(|s| ["fn", "base", "scale"].iter().map(|t| format!("{s}_{t}")).collect()).unwrap_or_default(),
@@ -774,15 +790,11 @@ impl Op {
             Op::Gated { node, .. } => spec.gated_residual().and_then(|h| h.node.get(*node as usize)).and_then(|n| n.kernel.clone()).into_iter().collect(),
             Op::Prelude { node } => spec.prelude.as_ref().and_then(|p| p.node.get(*node as usize)).and_then(|n| n.kernel.clone()).into_iter().collect(),
             Op::Swiglu => names(&["swiglu"]),
-            Op::GdnPrefill => names(&[
-                "gdn_conv_prefill",
-                "gdn_conv_keep",
-                "gdn_qk_prep",
-                "gdn_gates",
-                "gdn_chunk_prep",
-                "gdn_chunk_scan",
-                "gdn_gated_norm",
-            ]),
+            Op::GdnConv => names(&["gdn_conv_prefill", "gdn_conv_keep"]),
+            Op::GdnQkNorm => names(&["gdn_qk_prep"]),
+            Op::GdnGates => names(&["gdn_gates"]),
+            Op::GdnScan => names(&["gdn_chunk_prep", "gdn_chunk_scan"]),
+            Op::GdnGatedNorm => names(&["gdn_gated_norm"]),
             Op::GdnDecode => names(&["gdn_conv_step", "gdn_step", "split_rows"]),
             Op::GdnVerify => names(&["gdn_conv_verify", "gdn_verify", "split_rows"]),
             Op::MtpIn if spec.streamed_mtp() => names(&["mtp_streams_in"]),
@@ -1079,7 +1091,7 @@ mod tests {
     fn the_hybrid_plan_has_a_linear_and_an_attention_layer() {
         let (spec, _) = described("qwen3.8-27b.config.json", "qwen3.8-27b-fp8.json");
         let plan = Plan::build(&spec, Phase::Prefill, true);
-        assert!(plan.layer(Block::Linear).contains(&Op::GdnPrefill));
+        assert!(plan.layer(Block::Linear).contains(&Op::GdnScan));
         assert!(plan.layer(Block::Full).contains(&Op::Flash));
         let decode = Plan::build(&spec, Phase::Decode, true);
         assert!(decode.layer(Block::Linear).contains(&Op::GdnDecode));

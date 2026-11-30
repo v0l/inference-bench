@@ -531,6 +531,61 @@ impl<'a> Signer<'a> {
         Ok(sig)
     }
 
+    pub(crate) fn gdn_local(&self, name: &str) -> Tensor {
+        let la = self.spec.linear_attention.as_ref().expect("delta-net ops need [linear_attention]");
+        let cols = match name {
+            "delta mix" => la.conv_dim(),
+            "delta qn" | "delta kn" => la.key_heads * la.key_head_dim,
+            "delta g" | "delta beta" => la.value_heads,
+            _ => la.value_dim(),
+        };
+        Tensor::new(Place::Local(name.into()), Rows::Tokens, cols, Form::F32)
+    }
+
+    fn gdn_prefill(&self, op: &Op) -> Signature {
+        let Some(la) = &self.spec.linear_attention else {
+            return Signature { class: Class::Scan, reads: Vec::new(), writes: Vec::new() };
+        };
+        let state = |name: &str| -> Vec<Tensor> {
+            crate::state::sequence(self.spec)
+                .filter(|s| s.layers == crate::state::Layers::Linear && s.name == name)
+                .map(|s| Tensor::new(Place::State(s.name.clone()), Rows::Seqs, s.elements(self.spec).unwrap_or(0), Form::F32))
+                .collect()
+        };
+        let local = |n: &str| self.gdn_local(n);
+        let lin = Tensor::buf(Buf::PreLin, Rows::Tokens, la.in_proj_rows());
+        let sig = |class, reads, writes| Signature { class, reads, writes };
+        match op {
+            Op::GdnConv => {
+                let conv = state("conv");
+                let mut reads = vec![lin, Tensor::weight("linear_attn.conv1d.weight", la.conv_dim(), la.conv_kernel, Form::F32)];
+                reads.extend(conv.iter().cloned());
+                let mut writes = vec![local("delta mix")];
+                writes.extend(conv);
+                sig(Class::Scan, reads, writes)
+            }
+            Op::GdnQkNorm => sig(Class::RowReduce, vec![local("delta mix")], vec![local("delta qn"), local("delta kn")]),
+            Op::GdnGates => sig(
+                Class::Elementwise,
+                vec![Tensor::buf(Buf::PreBa, Rows::Tokens, la.ba_rows()), Tensor::weight("linear_attn.A_log", 1, la.value_heads, Form::F32), Tensor::weight("linear_attn.dt_bias", 1, la.value_heads, Form::F32)],
+                vec![local("delta g"), local("delta beta")],
+            ),
+            Op::GdnScan => {
+                let ssm = state("ssm");
+                let mut reads = vec![local("delta qn"), local("delta kn"), local("delta mix"), local("delta g"), local("delta beta")];
+                reads.extend(ssm.iter().cloned());
+                let mut writes = vec![local("delta o")];
+                writes.extend(ssm);
+                sig(Class::Scan, reads, writes)
+            }
+            _ => sig(
+                Class::RowReduce,
+                vec![local("delta o"), lin, Tensor::weight("linear_attn.norm.weight", 1, la.value_head_dim, Form::F32)],
+                vec![Tensor::buf(Buf::GdnPlanes, Rows::Tokens, la.value_dim())],
+            ),
+        }
+    }
+
     fn gdn(&self) -> Signature {
         let Some(la) = &self.spec.linear_attention else {
             return Signature { class: Class::Scan, reads: Vec::new(), writes: Vec::new() };
@@ -661,7 +716,8 @@ impl<'a> Signer<'a> {
             Op::Gated { node, site } => self.gated_node(node, site)?,
             Op::Prelude { node } => self.prelude_node(node)?,
             Op::Swiglu => sig(Class::Elementwise, vec![Tensor::buf(Buf::GateUp, Rows::Tokens, 2 * spec.dims.intermediate)], vec![Tensor::buf(Buf::Act, Rows::Tokens, spec.dims.intermediate)]),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => self.gdn(),
+            Op::GdnDecode | Op::GdnVerify => self.gdn(),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm => self.gdn_prefill(op),
             Op::MtpIn if spec.streamed_mtp() => {
                 let width = spec.draft_width();
                 sig(
