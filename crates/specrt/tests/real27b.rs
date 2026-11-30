@@ -383,7 +383,7 @@ fn real_27b_greedy_and_logits_match_the_fp8_reference() {
             .collect()
     };
     let mut checked = 0;
-    let heads = [Quant::Fp8Channel, Quant::Nvfp4G16].map(|h| head_name(h));
+    let heads = [Quant::Fp8Channel, Quant::Nvfp4G16].map(head_name);
     let modes = [("weight".to_string(), &weight_only), ("act".to_string(), &act_ref)]
         .into_iter()
         .chain(heads.iter().map(|h| (format!("weight-head-{h}"), &weight_only)))

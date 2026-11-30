@@ -114,6 +114,7 @@ pub fn fold(t: &Target, tile: Tile, k: usize, wf: WeightFormat) -> u64 {
     }) as u64
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn tile_rule(name: &str, t: &Target, n: u64, k: u64, wf: WeightFormat, tile: Tile, split: bool, token_major: bool, epilogue: &[Light]) -> Result<Rule, String> {
     let weight = gemv::format(wf);
     if t.language == Language::Wgsl {
@@ -216,6 +217,7 @@ pub fn fp4_act_rule(name: &str, n: u64, k: u64, tile: Tile, pipe: Fp4Pipe, stage
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn rows_rule(name: &str, n: u64, k: u64, weight: WeightFormat, act: Act, rows: u64, warps: u32, tokens: u64, depth: u32, feed: Feed, epilogue: &[Light]) -> Rule {
     Rule {
         name: name.to_string(),
