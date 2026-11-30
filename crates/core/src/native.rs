@@ -147,16 +147,22 @@ pub fn specrt_duplex_loader() -> DuplexLoader {
     Arc::new(|dir, opts, device| specrt::duplex::service::Service::load(dir, opts, device))
 }
 
-pub type SpeechLoader = Arc<dyn Fn(&std::path::Path, usize) -> anyhow::Result<Arc<specrt::speech::service::Service>> + Send + Sync>;
+pub type SpeechLoader = Arc<dyn Fn(&std::path::Path, Option<usize>) -> anyhow::Result<Arc<specrt::speech::service::Service>> + Send + Sync>;
 
 pub fn specrt_speech_loader() -> SpeechLoader {
-    Arc::new(|dir, device| specrt::speech::service::Service::load(dir, device))
+    Arc::new(|dir, device| match device {
+        Some(d) => specrt::speech::service::Service::load(dir, d),
+        None => specrt::speech::service::Service::load_on_host(dir),
+    })
 }
 
-pub type SpeakerLoader = Arc<dyn Fn(&std::path::Path, usize) -> anyhow::Result<Arc<specrt::speech::tts::service::Service>> + Send + Sync>;
+pub type SpeakerLoader = Arc<dyn Fn(&std::path::Path, Option<usize>) -> anyhow::Result<Arc<specrt::speech::tts::service::Service>> + Send + Sync>;
 
 pub fn specrt_speaker_loader() -> SpeakerLoader {
-    Arc::new(|dir, device| specrt::speech::tts::service::Service::load(dir, device))
+    Arc::new(|dir, device| match device {
+        Some(d) => specrt::speech::tts::service::Service::load(dir, d),
+        None => specrt::speech::tts::service::Service::load_on_host(dir),
+    })
 }
 
 pub fn specrt_factory() -> Factory {
@@ -199,6 +205,7 @@ pub struct Native {
     progress: Option<specrt::progress::Sink>,
     media: Option<specrt::media::MediaInfo>,
     device: Option<usize>,
+    host: bool,
     duplex: Option<Arc<specrt::duplex::service::Service>>,
     duplex_options: specrt::duplex::service::ServiceOptions,
     duplex_loader: DuplexLoader,
@@ -218,7 +225,7 @@ impl Native {
     }
 
     pub fn with_factory(max_ctx: Option<usize>, factory: Factory) -> Self {
-        Self { max_ctx, factory, worker: None, vision: false, thinking: Default::default(), tools: Default::default(), progress: None, media: None, device: None, duplex: None, duplex_options: Default::default(), duplex_loader: specrt_duplex_loader(), speech: None, speech_loader: specrt_speech_loader(), speaker: None, speaker_loader: specrt_speaker_loader() }
+        Self { max_ctx, factory, worker: None, vision: false, thinking: Default::default(), tools: Default::default(), progress: None, media: None, device: None, host: false, duplex: None, duplex_options: Default::default(), duplex_loader: specrt_duplex_loader(), speech: None, speech_loader: specrt_speech_loader(), speaker: None, speaker_loader: specrt_speaker_loader() }
     }
 
     pub fn with_speaker_loader(mut self, loader: SpeakerLoader) -> Self {
@@ -239,6 +246,15 @@ impl Native {
     pub fn on_device(mut self, device: Option<usize>) -> Self {
         self.device = device;
         self
+    }
+
+    pub fn on_host(mut self, host: bool) -> Self {
+        self.host = host;
+        self
+    }
+
+    fn speech_device(&self) -> Option<usize> {
+        (!self.host).then(|| self.device.unwrap_or(0))
     }
 
     fn send(&mut self, job: Job) -> Result<(), BackendError> {
@@ -455,7 +471,7 @@ impl Target for Native {
         self.speech = None;
         self.speaker = None;
         if let Some(dir) = specrt::speech::tts::service::resolve_dir(model) {
-            let device = self.device.unwrap_or(0);
+            let device = self.speech_device();
             let progress = self.progress.clone();
             let loader = self.speaker_loader.clone();
             let loaded = catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || loader(&dir, device))));
@@ -469,7 +485,7 @@ impl Target for Native {
             };
         }
         if let Some(dir) = specrt::speech::service::resolve_dir(model) {
-            let device = self.device.unwrap_or(0);
+            let device = self.speech_device();
             let progress = self.progress.clone();
             let loader = self.speech_loader.clone();
             let loaded = catch_unwind(AssertUnwindSafe(|| specrt::progress::with_sink(progress, || loader(&dir, device))));

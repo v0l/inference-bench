@@ -25,7 +25,7 @@ fn picker(app: &mut App, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for &i in &found {
                     let m = &app.library[i];
-                    let label = format!("{}  {}  {}", m.name, m.quant, human_size(m.size_bytes));
+                    let label = format!("{}  {}  {}  {}", m.name, crate::kinds::label(m.kind), m.quant, human_size(m.size_bytes));
                     if ui.add(Key::new(label).outline(VALUE).min_width(ui.available_width()).id_salt(("pick", i))).clicked() {
                         chosen = Some(i);
                     }
@@ -90,13 +90,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, busy: bool, right: impl FnOnce(&mu
             (None, Some(l), _) => {
                 lamp(ui, if busy { "generating" } else { "ready" }, true, false);
                 chip(ui, &l.display, READOUT, true);
-                match l.kind {
-                    specrt::media::ModelKind::Text => {
-                        chip(ui, &format!("{} ctx", l.ctx), READOUT, false);
-                    }
-                    kind => {
-                        chip(ui, kind.label(), TRACE, false);
-                    }
+                crate::kinds::badge(ui, l.kind);
+                if l.kind == specrt::media::ModelKind::Text {
+                    chip(ui, &format!("{} ctx", l.ctx), READOUT, false);
                 }
                 for other in app.loaded_all().into_iter().filter(|o| o.display != l.display) {
                     let key = ui.add(Key::new(other.display.clone()).outline(VALUE).id_salt(("switch", other.model_id.clone())));

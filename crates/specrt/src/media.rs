@@ -11,7 +11,7 @@ pub const VAE_TILE_ALIGN: usize = 8;
 pub const VAE_TILE_OVERLAP: f64 = 0.25;
 pub const ADMISSION_HEADROOM: u64 = 256 << 20;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
     #[default]
@@ -44,6 +44,17 @@ impl ModelKind {
             "transcription" => Some(ModelKind::Transcription),
             "speech" => Some(ModelKind::Speech),
             _ => None,
+        }
+    }
+
+    pub fn hub_tasks(self) -> &'static [&'static str] {
+        match self {
+            ModelKind::Text => &["text-generation"],
+            ModelKind::Image => &["text-to-image"],
+            ModelKind::Video => &["text-to-video"],
+            ModelKind::Duplex => &[],
+            ModelKind::Transcription => &["automatic-speech-recognition"],
+            ModelKind::Speech => &["text-to-speech"],
         }
     }
 }
@@ -436,6 +447,7 @@ pub fn with_device<T>(device: Option<usize>, f: impl FnOnce() -> T) -> T {
 }
 
 pub const DEVICE_KEY: &str = "media.device";
+pub const ON_HOST: &str = "cpu";
 
 impl ImageModel {
     pub fn load(model: &str, runtime: Option<&crate::spec::RuntimeOptions>) -> Result<ImageModel> {

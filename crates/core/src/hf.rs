@@ -71,6 +71,25 @@ impl Hub {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Repo>, String> {
+        self.search_tagged(query, &["text-generation"], limit)
+    }
+
+    pub fn search_tagged(&self, query: &str, tasks: &[&str], limit: usize) -> Result<Vec<Repo>, String> {
+        let mut all: Vec<Repo> = Vec::new();
+        for task in tasks {
+            for r in self.search_task(query, task, limit)? {
+                if !all.iter().any(|a| a.id == r.id) {
+                    all.push(r);
+                }
+            }
+        }
+        if tasks.len() > 1 {
+            all.sort_by_key(|r| std::cmp::Reverse(r.downloads));
+        }
+        Ok(all)
+    }
+
+    fn search_task(&self, query: &str, task: &str, limit: usize) -> Result<Vec<Repo>, String> {
         let url = format!("{}/api/models", self.base);
         let mut resp = self
             .get(&url)
@@ -78,7 +97,7 @@ impl Hub {
             .query("limit", limit.to_string())
             .query("sort", "downloads")
             .query("direction", "-1")
-            .query("filter", "text-generation")
+            .query("filter", task)
             .call()
             .map_err(|e| format!("{url}: {e}"))?;
         if resp.status().as_u16() >= 400 {
