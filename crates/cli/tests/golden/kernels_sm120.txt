@@ -1,6 +1,6 @@
 spec qwen3-0.6b
 target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]
-module hash a4dcab37f5e87787
+module hash 77f844a620f5da03
 
 == rmsnorm (58cb4e607bffc152)
 target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]
@@ -33,10 +33,43 @@ extern "C" __global__ void __launch_bounds__(1024) rmsnorm(const float* x, const
     __shared__ float scratch[32];
     x += (size_t)blockIdx.x * WIDTH;
     out += (size_t)blockIdx.x * WIDTH;
+    const bool aligned = (((size_t)x & 15) | ((size_t)weight & 15) | ((size_t)out & 15)) == 0;
     float ss = 0.0f;
-    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) ss += x[i] * x[i];
+    if (aligned) {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            alignas(16) float vl_x[4];
+            ((float4*)vl_x)[0] = ((const float4*)x)[vj];
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                ss += vl_x[lane] * vl_x[lane];
+            }
+        }
+    } else {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                int i = 4 * vj + lane;
+                ss += x[i] * x[i];
+            }
+        }
+    }
     float inv = rsqrtf(kir_block_sum(ss, scratch) / WIDTH + 1e-6f);
-    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) out[i] = weight[i] * (x[i] * inv);
+    if (aligned) {
+        for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x) {
+            alignas(16) float vl_x[4];
+            ((float4*)vl_x)[0] = ((const float4*)x)[vj];
+            alignas(16) float vl_weight[4];
+            ((float4*)vl_weight)[0] = ((const float4*)weight)[vj];
+            alignas(16) float vs_out[4];
+            #pragma unroll
+            for (int lane = 0; lane < 4; lane++) {
+                vs_out[lane] = vl_weight[lane] * (vl_x[lane] * inv);
+            }
+            ((float4*)out)[vj] = ((float4*)vs_out)[0];
+        }
+    } else {
+        for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) out[i] = weight[i] * (x[i] * inv);
+    }
 }
 
 
@@ -51,10 +84,26 @@ extern "C" __global__ void __launch_bounds__(256) swiglu(const float* gate_up, f
     constexpr int WIDTH = 3072;
     gate_up += (size_t)blockIdx.y * 2 * WIDTH;
     out += (size_t)blockIdx.y * WIDTH;
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < WIDTH; i += gridDim.x * blockDim.x) {
-        float g = gate_up[i * 2];
-        float a = g / (1.0f + expf(-g));
-        out[i] = a * gate_up[i * 2 + 1];
+    const bool aligned = (((size_t)gate_up & 15) | ((size_t)out & 7)) == 0;
+    if (aligned) {
+        for (int vj = blockIdx.x * blockDim.x + threadIdx.x; vj < WIDTH / 2; vj += gridDim.x * blockDim.x) {
+            alignas(16) float vl_gate_up[4];
+            ((float4*)vl_gate_up)[0] = ((const float4*)gate_up)[vj];
+            alignas(8) float vs_out[2];
+            #pragma unroll
+            for (int lane = 0; lane < 2; lane++) {
+                float g = vl_gate_up[2 * lane];
+                float a = g / (1.0f + expf(-g));
+                vs_out[lane] = a * vl_gate_up[2 * lane + 1];
+            }
+            ((float2*)out)[vj] = ((float2*)vs_out)[0];
+        }
+    } else {
+        for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < WIDTH; i += gridDim.x * blockDim.x) {
+            float g = gate_up[i * 2];
+            float a = g / (1.0f + expf(-g));
+            out[i] = a * gate_up[i * 2 + 1];
+        }
     }
 }
 
@@ -78,7 +127,7 @@ down_mma_narrow (a45fceb3a1a898e0) threads=128 smem=20480 Tile { shape: GemmShap
 down_mma_tiny (3a7a99d743bc2cc8) threads=64 smem=32768 Tile { shape: GemmShape { n: 1024, k: 3072, epi: Residual, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 16, bn: 32, wm: 1, wn: 2 }, bk: 128, stages: 2, split: true, wf: Bf16 }), token_major: false }
 lm_head_mma (dfb026bf5d184f42) threads=128 smem=24576 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 64, bn: 64, wm: 2, wn: 2 }, bk: 32, stages: 2, split: true, wf: Bf16 }), token_major: false }
 lm_head_mma_big (f98d2fb223b1cfd1) threads=256 smem=81920 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 256, bn: 128, wm: 4, wn: 2 }, bk: 32, stages: 2, split: true, wf: Bf16 }), token_major: false }
-lm_head_mma_narrow (c0dfe8651356edb3) threads=128 smem=20480 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 64, bn: 32, wm: 2, wn: 2 }, bk: 32, stages: 2, split: true, wf: Bf16 }), token_major: false }
+lm_head_mma_narrow (168d7e0e1de06c27) threads=256 smem=98304 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 64, bn: 128, wm: 2, wn: 4 }, bk: 64, stages: 3, split: true, wf: Bf16 }), token_major: false }
 lm_head_mma_tiny (c8c5fb77cbc798a5) threads=64 smem=32768 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: Mma(MmaShape { tile: Tile { bm: 16, bn: 32, wm: 1, wn: 2 }, bk: 128, stages: 2, split: true, wf: Bf16 }), token_major: false }
 extern "C" __global__ void __launch_bounds__(128) qkv_mma(const void* w, const void* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, int tokens) {
     gemm_tc<4096, 1024, 64, 64, 2, 2, 32, 2, EPI_STORE, false, DecBf16, true, false>(w, s, b, xh, xl, out, oh, ol, tokens);
