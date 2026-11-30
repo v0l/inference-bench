@@ -13,4 +13,5 @@ cargo nextest --version >/dev/null 2>&1 || { echo "cargo nextest not found: curl
 echo "== clippy"
 cargo clippy --locked --workspace --all-targets -- -D warnings
 echo "== nextest"
-cargo nextest run --locked --workspace --profile ci --fail-fast "$@"
+read -ra targets <<< "$(scripts/ci-test-targets.sh)"
+cargo nextest run --locked --workspace "${targets[@]}" --profile ci --fail-fast "$@"
