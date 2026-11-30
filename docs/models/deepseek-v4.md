@@ -14,14 +14,32 @@ Test: `crates/specrt/tests/v4_model.rs`. The ignored GPU test compares the tiny 
 
 Real checkpoints are over one card (V4-Flash 160 GB), so they load through placement with host RAM and NVMe offload. No real checkpoint has been run.
 
-## V4.1 (`family-deepseek_v41.toml`, extends this family)
+## V4.1 (`deepseek_v41`)
 
-The family reads the nested `text_config` and ignores `vision_config`. Loading is refused with a named message (#1646) until the gaps below are in the spec; `[[refuse]]` fires on `candidate_topk_blocks` and `engram_max_ngram_size`.
+`family-deepseek_v41.toml` extends this family. The checkpoint config nests the text model under `text_config` beside a `vision_config`; the family reads `text_config` and ignores the vision tower. Reference: vLLM `vllm/models/deepseek_v41/` (`attention.py`, `compressor.py`, `common/ops/fused_compress_quant_cache.py`, `common/ops/indexer_k_store.py`, `common/engram.py`, `nvidia/model.py`) and `model_executor/kernels/attention/dsa/candidate_blocks.py`. There is no transformers class.
 
-| Key | Needed |
-|---|---|
-| `kv_source_layer_ids`, `index_source_layer_ids`, `candidate_source_layer_id` | layers read another layer's KV and index state |
-| `candidate_topk_blocks`, `candidate_block_size` | block candidate selection before the indexer |
-| `engram_*` | n-gram memory, compare the n-gram embeddings of the Hy4 prelude |
-| `compress_ratios` 1 and 2 | other compression ratios than 4 and 128 |
-| `num_nextn_predict_layers` 3, `dspark_*` | multi token heads |
+### The math
+
+Notation: token position `p`, layer `l`, `r = compress_ratios[l]`, `rms(v, w) = v / sqrt(mean(v^2) + eps) * w`, `rope_at(v, q)` rotates the trailing `qk_rope_head_dim` channels of `v` in pairs at position `q`. Layers with `r = 0` use the plain rope (`rope_theta`); layers with `r > 0` use the compress rope (`compress_rope_theta`, yarn).
+
+**Attention input.** `qr = rms(wq_a x, q_norm)`, `kv = rms(wkv x, kv_norm)`, `q = rope_at(wq_b qr, p)` per head. Unlike V4 there is no unweighted per head RMS on `q`. `kv` is roped at `p` and written to the layer's own sliding window cache (`sliding_window` tokens).
+
+**Compressor** (only on `kv_source_layer_ids`). `kv_score = [wkv_c x ; wgate_c x]`; ratio 1 has no `wgate_c`. Token group `e` is positions `e r .. e r + r - 1` and closes at its last token `p = e r + r - 1`.
+
+- `r = 1`: `latent_p = rms(wkv_c x_p, norm)`.
+- `r = 2`: per channel `d`, `latent_e[d] = rms(sum_j softmax_j(score_j[d]) kv_j[d], norm)` over the two tokens of the group. There is no position bias (V4's `ape`) and no overlap with the previous group.
+- The compressed entry is `rope_at(latent_e, e r)` (the group's first position), stored for the group.
+
+**Index keys** (on kv sources): `k_e = rope_at(rms(wk latent_e, k_norm), e r)`, from the pre rope latent.
+
+**Sharing.** A layer with `r > 0` reads the compressed entries and index keys of `kv_src(l) = max{s in kv_source_layer_ids : s <= l}`. Index sources (`index_source_layer_ids`) score: `q_i = rope_at(wq_b_i qr, p)` per index head, weights `w = weights_proj x`, `score(p, e) = sum_h w_h n_h^-1/2 d_i^-1/2 relu(q_i,h . k_e)` over visible entries `e < (p + 1) / r`, keep the `index_topk` best (all visible when there are fewer). Every other `r > 0` layer reuses the selection of `idx_src(l) = max{s in index_source_layer_ids : s <= l}`, so index sources that are not kv sources (24 to 36 on V4.1-Flash) score their own queries against the keys of the kv source below them.
+
+**Candidate blocks.** At `candidate_source_layer_id`, before its own top k, the visible entries are cut into blocks of `candidate_block_size`; a block scores the max of its entries, the block holding the newest visible entry is pinned, and the best `candidate_topk_blocks` blocks are kept. Later index sources set every entry outside those blocks to minus infinity before their top k. Index sources below the candidate source score densely.
+
+**Attention** (`r > 0`): softmax with the learned sink over the own window keys and the selected compressed entries, `kv` used as key and value, scale `head_dim^-1/2`; `r = 0` attends the window only. The output's rope channels are rotated back by `-p`, then `wo_a` per group and `wo_b`, as in V4.
+
+**mHC with a carried pre mix.** The hyper connection math is V4's (`hc_*` sites, Sinkhorn on the comb mix, post `2 sigmoid`), but a sublayer collapses its input with the pre mix of the previous sublayer: attention of layer `l` with the FFN pre mix of layer `l - 1`, the FFN with the attention pre mix of layer `l`, and the first attention with stream 0. The final collapse uses the last FFN's pre mix; there is no `hc_head`.
+
+**Engram** (on `engram_layer_ids`, before the layer's attention mix, on all streams). Token ids go through a compressed map built from the tokenizer (`NFKC, NFD, strip accents, lowercase, collapse whitespace, strip`; a token whose single token decode holds U+FFFD keys by its raw piece), size `engram_compressed_vocab_size`. With `N = engram_max_ngram_size`, multipliers `m_k = 2 numpy default_rng(10007 l).integers(0, max(1, (2^63 - 1) / V_c / 2))[k] + 1`, `k < N`. For order `n = 2 .. N`: `h_n = xor_{k < n} m_k t_{p-k}` (positions before 0 read the mapped `engram_pad_token_id`); head `j` of order `n` gathers row `h_n mod P + O` of the layer's table, where the primes `P` are the primes above `engram_vocab_size - 1` taken in order over (layer, order, head) and `O` sums the earlier primes of the layer. The `(N - 1) engram_n_heads` rows of `engram_head_dim` go through `wkv` to `hc_mult` keys and one value of `hidden_size`; per stream `s`: `g = sum(x_s q_s k_s key_s) rsqrt(mean x_s^2 + eps) rsqrt(mean key_s^2 + eps) / sqrt(hidden)`, `x_s += sigmoid(sign(g) sqrt(max(|g|, 1e-6))) value`.
+
+**Not served:** the vision tower, the `num_nextn_predict_layers` MTP layers and the `dspark_*` draft heads.
