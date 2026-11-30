@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1 and the QEMU part of 4 are built; the image builder, init and boot paths are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, the QEMU part of 4 and the build part of 3 are built; the image builder, init, boot paths and GPU payload are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 
@@ -74,7 +74,7 @@ The spike shows the software side is under half a second to a listening server. 
 | UEFI POST on a server board | 20 to 90 s (memory training, option ROMs, BMC) | the board vendor, not us |
 | UKI load from NVMe or USB | under 1 s; PXE over 1 GbE for 200 MB about 2 s, over 10 GbE well under 1 s | us, by image size |
 | Kernel to init | 0.2 to 0.4 s (spike) | us |
-| `nvidia.ko` load and GSP boot | estimated 1 to 3 s per card (firmware upload and GSP init); not measured here because GPU0 is in use, slice 3 measures it | NVIDIA |
+| `nvidia.ko` load and GSP boot | estimated 1 to 3 s per card (firmware upload and GSP init); not measured yet: `crates/appliance/scripts/vfio-gpu-boot.sh` measures it in a granted window | NVIDIA |
 | Model load | bound by NVMe: 10 GB/s on the Samsung 9100 (`docs/design/moe-offload.md`), so 3 s for the 27B NVFP4 weights, plus the JIT cache (warm) | us |
 
 Against a Debian server boot the win is the 10 to 30 s of distro init and the lack of drift, not the POST.
