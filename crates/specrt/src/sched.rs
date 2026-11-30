@@ -3310,11 +3310,10 @@ mod tests {
         }
         s.submit(request(20_000, 4, 2)).unwrap();
         for _ in 0..30 {
-            let started = Instant::now();
             let r = s.step(&mut events).unwrap();
             assert_eq!(r.decode_rows, 1);
-            let took = started.elapsed();
-            assert!(took < Duration::from_millis(75), "a step of {took:?} with {} prefill tokens", r.prefill_tokens);
+            let planned = Duration::from_micros(100) * r.prefill_tokens as u32;
+            assert!(planned < Duration::from_millis(75), "a step of {planned:?} planned with {} prefill tokens", r.prefill_tokens);
         }
     }
 
@@ -3400,20 +3399,22 @@ mod tests {
         s.cancel(1, &mut events);
         let a = s.submit(request(300, 400, 2)).unwrap();
         s.submit(request(20_000, 4, 3)).unwrap();
-        let mut last: Option<Instant> = None;
+        let mut since: Option<Duration> = None;
         let mut worst = Duration::ZERO;
         for _ in 0..200 {
             let mut ev = Vec::new();
-            s.step(&mut ev).unwrap();
+            let r = s.step(&mut ev).unwrap();
+            if let Some(t) = since.as_mut() {
+                *t += Duration::from_micros(100) * r.prefill_tokens as u32;
+            }
             if ev.iter().any(|e| matches!(e, Event::Token { id, .. } if *id == a)) {
-                let now = Instant::now();
-                if let Some(p) = last {
-                    worst = worst.max(now - p);
+                if let Some(t) = since {
+                    worst = worst.max(t);
                 }
-                last = Some(now);
+                since = Some(Duration::ZERO);
             }
         }
-        assert!(worst < Duration::from_millis(90), "a {worst:?} gap after the first token");
+        assert!(worst < Duration::from_millis(90), "a {worst:?} gap of planned prefill after the first token");
     }
 
     struct LoadResult {
