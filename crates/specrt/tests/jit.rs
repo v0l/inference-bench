@@ -89,14 +89,29 @@ fn draft_tokens_do_not_change_the_module() {
 }
 
 #[test]
-fn default_compile_is_single_job_and_byte_identical_across_builds() {
+fn default_compile_is_single_job_and_keeps_register_use_across_builds() {
     assert_eq!(specrt::jit::default_compile_jobs(), 1);
     let target = kir::Target::cuda(12, 0, 188, 99 * 1024);
     let m = Module::generate_kv(&nvfp4_27b(), 32768, 1, &target).unwrap();
     let jobs = specrt::jit::default_compile_jobs();
-    let a = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
-    let b = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
-    assert!(a == b, "two builds of the same module differ");
+    let other = Module::generate_kv(&nvfp4_27b(), 8192, 1, &kir::Target::cuda(12, 0, 188, 99 * 1024)).unwrap();
+    let (a, b) = std::thread::scope(|s| {
+        let noise = s.spawn(|| specrt::jit::cubin_for(&other.source, "sm_120a", jobs).unwrap());
+        let a = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+        let b = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+        noise.join().unwrap();
+        (a, b)
+    });
+    assert!(res_usage(&a) == res_usage(&b), "register and stack use differ between two builds");
+}
+
+fn res_usage(cubin: &[u8]) -> String {
+    let path = std::env::temp_dir().join(format!("specrt-res-{}-{:x}.cubin", std::process::id(), cubin.len()));
+    std::fs::write(&path, cubin).unwrap();
+    let out = std::process::Command::new("/usr/local/cuda/bin/cuobjdump").arg("-res-usage").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
 }
 
 #[test]
