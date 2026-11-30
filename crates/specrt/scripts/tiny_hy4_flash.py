@@ -270,8 +270,8 @@ def load(model, head):
     return multipliers
 
 
-def prompt_tokens(vocab):
-    g = torch.Generator().manual_seed(SEED + 3)
+def prompt_tokens(vocab, seed=SEED + 3):
+    g = torch.Generator().manual_seed(seed)
     ids = torch.randint(3, vocab, (PROMPT,), generator=g)
     ids[11] = 505
     ids[17] = PAD
@@ -288,6 +288,35 @@ def forward(model, head, ids, cache=None, history=None, layers=None, engram=True
     for h in hooks:
         h.remove()
     return head(out.last_hidden_state)[0], out, trace
+
+
+def ties_at_cut(model, head, ids):
+    orig = torch.Tensor.topk
+    ties = []
+
+    def spy(self, k, dim=-1, *a, **kw):
+        r = orig(self, k, dim, *a, **kw)
+        if self.dim() == 3 and k < self.shape[-1]:
+            kth = torch.sort(self, dim=-1, descending=True).values
+            live = torch.isfinite(kth[..., k - 1]) & (kth[..., k - 1] == kth[..., k])
+            ties.extend(live.nonzero().tolist())
+        return r
+
+    torch.Tensor.topk = spy
+    try:
+        for engram in (True, False):
+            run(model, head, ids, engram)
+    finally:
+        torch.Tensor.topk = orig
+    return ties
+
+
+def untied_prompt(model, head, vocab):
+    for seed in range(SEED + 3, SEED + 64):
+        ids = prompt_tokens(vocab, seed)
+        if not ties_at_cut(model, head, ids):
+            return seed, ids
+    raise AssertionError("no prompt seed without an indexer tie")
 
 
 def run(model, head, ids, engram):
@@ -324,8 +353,17 @@ def references(model, head, multipliers):
     out = FIXTURE / "reference"
     out.mkdir(parents=True, exist_ok=True)
     cfg = model.config
-    ids = prompt_tokens(cfg.vocab_size)
-    meta = {"tokens": ids.tolist(), "vocab": cfg.vocab_size, "decode_steps": DECODE, "hidden_layers": list(range(cfg.num_hidden_layers))}
+    prompt_seed, ids = untied_prompt(model, head, cfg.vocab_size)
+    engram = {}
+    with torch.inference_mode():
+        ngram = model.build_ngram_tokens(ids[None], None)
+        for layer in model.layers:
+            e = layer.engram_layer
+            if e is not None:
+                hashed = e.hash_ngrams(ngram)[0] + e.multi_head_embedding.offsets
+                engram[str(e.layer_id)] = hashed.tolist()
+    (out / f"{NAME}.engram_ids.json").write_text(json.dumps(engram) + "\n")
+    meta = {"tokens": ids.tolist(), "prompt_seed": prompt_seed, "vocab": cfg.vocab_size, "decode_steps": DECODE, "hidden_layers": list(range(cfg.num_hidden_layers))}
     for suffix, engram in (("", True), (".noengram", False)):
         prefill, decode, hidden, greedy, recompute = run(model, head, ids, engram)
         prefill.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.ref.bin")

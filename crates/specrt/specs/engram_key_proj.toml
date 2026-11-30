@@ -1,0 +1,33 @@
+kind = "kir-kernel"
+family = "head_matvec"
+name = "engram_key_proj"
+threads = 128
+
+[args]
+x_row = "engram_width"
+x_head = 0
+x_offset = 0
+inner = "engram_width"
+w_head = "hidden * engram_width"
+w_inner = 1
+w_out = "engram_width"
+w_offset = 0
+out = "hidden"
+y_row = "hc_width"
+y_head = "hidden"
+y_offset = 0
+
+[[param]]
+name = "x"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "w"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "y"
+role = "activation"
+access = "write"

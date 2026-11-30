@@ -501,6 +501,7 @@ impl<'a> Signer<'a> {
                     let form = match p.stored_as(&weight[p.module.len() + 1..]).map(|(_, d)| d) {
                         Some("bf16") => Form::Bf16,
                         Some("fp8") => Form::Weight(crate::spec::Quant::Fp8Block128),
+                        _ if p.int_weights.values().any(|t| *t == weight[p.module.len() + 1..]) => Form::I32,
                         _ => Form::F32,
                     };
                     Tensor::weight(weight.clone(), 1, self.spec.weight_len(len)?, form)

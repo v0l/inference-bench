@@ -35,13 +35,23 @@ fn engine_spec() -> Spec {
 }
 
 #[test]
-fn the_family_matches_hy_v4_flash_and_names_the_engram_memory() {
+fn the_released_flash_configs_serve_text_and_name_what_they_refuse() {
     let registry = specrt::family::active();
     assert_eq!(registry.for_model_type("hy_v4_flash").map(|f| f.name.as_str()), Some("hy_v4_flash"));
-    for repo in ["tencent__Hy4-flash", "tencent__Hy4-flash-base", "tencent__Hy4-flash-FP8"] {
-        let err = format!("{:#}", Spec::from_hf_config_serving(&popular(repo).to_string()).unwrap_err());
-        assert!(err.contains("Engram"), "{repo}: {err}");
+    for repo in ["tencent__Hy4-flash", "tencent__Hy4-flash-FP8"] {
+        let spec = Spec::from_hf_config_serving(&popular(repo).to_string()).unwrap_or_else(|e| panic!("{repo}: {e:#}"));
+        spec.runnable().unwrap_or_else(|e| panic!("{repo}: {e:#}"));
+        assert_eq!(spec.layers.count, 42);
+        assert_eq!(spec.prelude.as_ref().map(|p| p.layers.clone()), Some(vec![1, 11, 21, 31]), "{repo}");
+        assert_eq!(spec.prelude.as_ref().unwrap().lists["engram_table_rows"][0], vec![164_994_380.0], "the layer 2 table rows are the sum of its head primes");
+        assert_eq!((spec.attention.params["heads_s"], spec.attention.params["heads_i"]), (64.0, 32.0));
+        assert_eq!(spec.moe.as_ref().unwrap().width(3072), 1536);
+        for phase in [specrt::plan::Phase::Prefill, specrt::plan::Phase::Decode] {
+            specrt::signature::validate_plan(&specrt::plan::Plan::build(&spec, phase, true), &spec).unwrap_or_else(|e| panic!("{repo} {phase:?}: {e:#}"));
+        }
     }
+    let err = format!("{:#}", Spec::from_hf_config_serving(&popular("tencent__Hy4-flash-base").to_string()).unwrap_err());
+    assert!(err.contains("engram_fp8_embedding"), "{err}");
 }
 
 #[test]
@@ -82,6 +92,53 @@ fn the_plan_validates_and_the_module_builds() {
         assert!(module.kernels.contains(&k) && module.source.contains(&format!("{k}(")), "{k}");
     }
     assert!(module.source.contains("#define EXPERT_GATED_BODY(g, u) (") && module.source.contains("fminf(g, 1.5e0f)"), "the clamp reaches the routed experts");
+}
+
+#[test]
+fn the_engram_prelude_runs_on_layers_1_and_3_with_per_layer_hash_constants() {
+    let mut spec = spec_of(&config());
+    let ck = specrt::weights::Checkpoint::for_repo(&spec.repo).unwrap().renamed(&spec.tensors);
+    ck.complete_prelude(&mut spec, 0).unwrap_or_else(|e| panic!("{e:#}"));
+    let p = spec.prelude.as_ref().expect("engram as a prelude");
+    assert_eq!(p.layers, vec![1, 3]);
+    assert_eq!(p.lists["engram_vocab"], vec![vec![300.0], vec![300.0]], "the compressed vocab is max(lookup_table) + 1 per layer");
+    assert_eq!(p.lists["engram_layer"], vec![vec![2.0], vec![4.0]]);
+    let module = specrt::codegen::Module::generate_kv(&spec, 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+    for k in ["engram_hash", "engram_hash_s1", "engram_gather", "engram_gate"] {
+        assert!(module.kernels.contains(&k), "{k}");
+    }
+    let m = meta();
+    let mult = |layer: &str| -> Vec<u64> { m["engram"][layer]["multipliers"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect() };
+    for (k, layer) in [("engram_hash", "2"), ("engram_hash_s1", "4")] {
+        let at = module.source.find(&format!("{k}(")).unwrap();
+        let body = &module.source[at..at + module.source[at..].find("\n}\n").unwrap()];
+        for v in mult(layer) {
+            assert!(body.contains(&format!("{v}ull")), "{k} folds the transformers multiplier {v} of layer {layer}");
+        }
+    }
+    for phase in [specrt::plan::Phase::Prefill, specrt::plan::Phase::Decode] {
+        specrt::signature::validate_plan(&specrt::plan::Plan::build(&spec, phase, true), &spec).unwrap_or_else(|e| panic!("{phase:?}: {e:#}"));
+    }
+}
+
+#[test]
+fn the_engram_hash_matches_transformers_ids_on_both_engram_layers() {
+    let mut spec = spec_of(&config());
+    let ck = specrt::weights::Checkpoint::for_repo(&spec.repo).unwrap().renamed(&spec.tensors);
+    ck.complete_prelude(&mut spec, 0).unwrap();
+    let want: Value = serde_json::from_str(&std::fs::read_to_string(fixture().join("reference").join(format!("{NAME}.engram_ids.json"))).unwrap()).unwrap();
+    let tokens: Vec<i64> = meta()["tokens"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    let registry = specrt::kir_kernel::Registry::active();
+    for (slot, (layer, global)) in [("2", 1usize), ("4", 3)].into_iter().enumerate() {
+        let shape = specrt::codegen::prelude_symbols_at(&spec, 256, slot);
+        let k = registry.get("engram_hash").unwrap().build(&kir::Target::sm_120(), &shape).unwrap_or_else(|e| panic!("{e}"));
+        let kir::Body::Seq(kir::recur::SeqBody::TokenHash(h)) = &k.body else { panic!("engram_hash is a token hash") };
+        let map: Vec<i64> = ck.ints(&format!("model.layers.{global}.engram_layer.lookup_table")).unwrap().into_iter().map(i64::from).collect();
+        let mut history = vec![2i64; 2];
+        let got = h.eval_mapped(&tokens, &mut history, &map).unwrap();
+        let expect: Vec<i64> = want[layer].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter().map(|v| v.as_i64().unwrap())).collect();
+        assert_eq!(got, expect, "layer {layer}");
+    }
 }
 
 #[test]
@@ -144,6 +201,8 @@ fn check_engine(spec: &Spec, suffix: &str) -> Vec<String> {
         let g = gap(&trace.layers[layer * per..(layer + 1) * per], want);
         eprintln!("{suffix} layer {layer} streams max abs {g:e} (values up to {:.2})", scale(want));
         if g > TOLERANCE * scale(want).max(1.0) {
+            let rows: Vec<(usize, f32)> = (0..tokens.len()).map(|r| (r, gap(&trace.layers[layer * per + r * 512..layer * per + (r + 1) * 512], &want[r * 512..(r + 1) * 512]))).filter(|(_, d)| *d > 1e-3).collect();
+            eprintln!("{suffix} layer {layer} rows off: {rows:?}");
             failed.push(format!("layer {layer} streams {g}"));
         }
     }
@@ -178,6 +237,13 @@ fn check_engine(spec: &Spec, suffix: &str) -> Vec<String> {
         }
     }
     failed
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn with_engram_the_engine_matches_transformers_on_streams_prefill_and_four_decode_steps() {
+    let failed = check_engine(&spec_of(&config()), "");
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]

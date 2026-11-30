@@ -43,6 +43,11 @@ scaling_path = "rope_parameters.deepseek_sparse_attention"
 ".mlp.combine_output_norm." = ".hc_mlp.post_proj_norm."
 "model.hc_head.hc_head_" = "model.hc_head.hc_"
 ".self_attn.learnable_sink_param" = ".self_attn.sinks"
+".engram_layer.lookup_per_head_norms." = ".engram_layer.head_norm.shard_"
+".engram_layer.key_projs." = ".engram_layer.key.shard_"
+".engram_layer.norm_key." = ".engram_layer.key_norm.shard_"
+".engram_layer.norm_query." = ".engram_layer.query_norm.shard_"
+".engram_layer.unified_per_hc_scales." = ".engram_layer.branch.shard_"
 
 [hyper]
 streams = ""
@@ -419,8 +424,130 @@ when = "n_group > 1"
 message = "Hy4-flash grouped expert routing (n_group) is not supported yet"
 
 [[refuse]]
-when = "engram_n_embed_per_ngram > 0"
-message = "Hy4-flash Engram n-gram memory (engram_layer_ids) is not supported yet (#1289)"
+when = "engram_max_ngram_size != 3"
+message = "Hy4-flash Engram with n-grams other than orders 2 and 3 (engram_max_ngram_size) is not supported yet"
+
+[[refuse]]
+when = "engram_fp8_embedding"
+message = "Hy4-flash Engram fp8 round trip of the looked up embeddings (engram_fp8_embedding true) is not supported yet"
+
+[prelude]
+module = "engram_layer"
+layers_key = "engram_layer_ids"
+layers_base = 1
+index = "engram_index"
+count = "engram_layers"
+
+[prelude.lists]
+engram_sizes = "engram_layer_head_vocab_sizes.{layer}"
+engram_layer = "{layer}"
+
+[prelude.sums]
+engram_table_rows = "engram_sizes"
+
+[prelude.measured]
+engram_vocab = "max:lookup_table"
+engram_map = "len:lookup_table"
+
+[prelude.int_weights]
+map = "lookup_table"
+
+[prelude.params]
+streams = { config = "hc_mult" }
+engram_ngram = { config = "engram_max_ngram_size", default = 3.0 }
+engram_per_ngram = { config = "engram_n_head_per_ngram", default = 8.0 }
+engram_heads = { expr = "(engram_ngram - 1) * engram_per_ngram" }
+engram_embed = { config = "engram_n_embed_per_ngram" }
+engram_head_dim = { expr = "engram_embed / engram_per_ngram" }
+engram_width = { expr = "(engram_ngram - 1) * engram_embed" }
+engram_pad = { config = "engram_pad_id" }
+engram_seed = { config = "engram_seed", default = 0.0 }
+engram_map = { config = "engram_lookup_table_size", alt = "vocab_size" }
+engram_vocab = { expr = "engram_map" }
+engram_norm_eps = 0.00000011920928955078125
+engram_gate_scale = { expr = "rsqrt(hidden_size)" }
+hc_blocks = { expr = "floor((hidden_size + 127) / 128)" }
+
+[prelude.scratch]
+engram_emb = "engram_width"
+engram_key = "hc_width"
+engram_value = "hidden"
+engram_owned = "1"
+
+[prelude.int_scratch]
+engram_ids = "engram_heads"
+
+[prelude.stored]
+engram_table = "multi_head_embedding.embedding.weight"
+
+[[state]]
+name = "engram_history"
+per = "sequence"
+layers = "prelude"
+shape = ["engram_ngram - 1"]
+dtype = "f32"
+rollback = "checkpoint"
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_hash"
+grid = ["seqs"]
+
+[prelude.node.bind]
+tokens = { buffer = "tokens" }
+idx = { buffer = "engram_ids" }
+state = { state = "engram_history" }
+map = { weight = "lookup_table", len = "engram_map" }
+owned = { buffer = "engram_owned" }
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_gather"
+grid = ["engram_heads", "rows"]
+
+[prelude.node.bind]
+idx = { buffer = "engram_ids" }
+table = { weight = "multi_head_embedding.embedding.weight", len = "engram_table_rows * engram_head_dim" }
+norm = { weight = "head_norm.weight", len = "engram_heads * engram_head_dim" }
+emb = { buffer = "engram_emb" }
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_value_proj"
+grid = ["1", "rows"]
+
+[prelude.node.bind]
+x = { buffer = "engram_emb" }
+w = { weight = "value_proj.weight", len = "hidden * engram_width" }
+y = { buffer = "engram_value" }
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_key_proj"
+grid = ["streams", "rows"]
+
+[prelude.node.bind]
+x = { buffer = "engram_emb" }
+w = { weight = "key.weight", len = "streams * hidden * engram_width" }
+y = { buffer = "engram_key" }
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_gate"
+grid = ["streams", "rows"]
+
+[prelude.node.bind]
+key = { buffer = "engram_key" }
+key_bias = { weight = "key.bias", len = "streams * hidden" }
+value = { buffer = "engram_value" }
+value_bias = { weight = "value_proj.bias", len = "hidden" }
+streams = { buffer = "streams" }
+key_norm = { weight = "key_norm.weight", len = "streams * hidden" }
+query_norm = { weight = "query_norm.weight", len = "streams * hidden" }
+gamma = { weight = "unified_pre_gamma", len = "hidden" }
+branch = { weight = "branch", len = "streams * hidden" }
+owned = { buffer = "engram_owned" }
+out = { buffer = "streams" }
 
 [moe]
 router = "sigmoid"

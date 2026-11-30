@@ -786,6 +786,12 @@ pub struct Prelude {
     pub stored: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub words: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lists: std::collections::BTreeMap<String, Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub measured: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub int_weights: std::collections::BTreeMap<String, String>,
     pub node: Vec<crate::graph::Node>,
 }
 
@@ -3318,6 +3324,10 @@ impl Spec {
             m.sparse_step = 1;
         }
         if let Some(p) = s.prelude.as_mut() {
+            let kept: Vec<usize> = p.layers.iter().enumerate().filter(|(_, l)| (start..end).contains(*l)).map(|(i, _)| i).collect();
+            for v in p.lists.values_mut() {
+                *v = kept.iter().map(|&i| v[i].clone()).collect();
+            }
             p.layers = p.layers.iter().filter(|&&l| (start..end).contains(&l)).map(|l| l - start).collect();
         }
         if s.prelude.as_ref().is_some_and(|p| p.layers.is_empty()) {
@@ -3492,8 +3502,10 @@ impl Spec {
         let Some(p) = &self.prelude else { return Ok(()) };
         ensure!(self.gated_residual().is_some() && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] blocks and cannot be combined with [mixer] yet");
         ensure!(!p.module.is_empty() && !p.node.is_empty() && p.node.len() <= 64, "[prelude] needs a module and one to 64 nodes");
-        ensure!(p.layers.len() == 1, "[prelude] runs on {} layers; its kernels fold the layer index in, so more than one layer needs one build per layer, which is not supported yet", p.layers.len());
         ensure!(p.layers.iter().all(|&l| l < self.layers.count), "[prelude] layers {:?} are not inside the model's {} layers", p.layers, self.layers.count);
+        for (n, v) in &p.lists {
+            ensure!(v.len() == p.layers.len(), "[prelude.lists] {n} has {} rows for {} prelude layers", v.len(), p.layers.len());
+        }
         for (n, w) in p.scratch.iter().chain(&p.int_scratch) {
             ensure!(!Prelude::BUFFERS.contains(&n.as_str()), "[prelude] scratch {n} shadows a built in buffer");
             crate::state::dim(self, w).with_context(|| format!("[prelude] scratch {n}"))?;
@@ -3554,6 +3566,17 @@ impl Spec {
 
     pub fn weight_len(&self, symbol: &str) -> Result<usize> {
         crate::state::dim(self, symbol).with_context(|| format!("weight length {symbol:?}"))
+    }
+
+    pub fn prelude_weight_len(&self, symbol: &str, layer: usize) -> Result<usize> {
+        let Some(slot) = self.prelude_slot(layer).filter(|&s| s > 0) else { return self.weight_len(symbol) };
+        let mut at = self.clone();
+        if let Some(p) = at.prelude.as_mut() {
+            for rows in p.lists.values_mut() {
+                rows.swap(0, slot);
+            }
+        }
+        at.weight_len(symbol)
     }
 
     fn validate_mixer(&self) -> Result<()> {

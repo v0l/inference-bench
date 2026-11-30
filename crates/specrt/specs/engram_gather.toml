@@ -1,0 +1,59 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "engram_gather"
+threads = 32
+
+[args]
+width = "engram_head_dim"
+
+[[const]]
+name = "eps"
+value = "engram_norm_eps"
+
+[[param]]
+name = "idx"
+type = "i32"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "table"
+role = "weight"
+access = "read"
+stored = "engram_table"
+
+[[param]]
+name = "norm"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "emb"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "gather"
+name = "e"
+src = "table"
+index = "idx"
+row = "engram_heads"
+head = "engram_head_dim"
+
+[[stage]]
+op = "load"
+name = "w"
+src = "norm"
+head = "engram_head_dim"
+
+[[stage]]
+op = "sum"
+name = "ss"
+expr = "e * e"
+
+[[stage]]
+op = "store"
+dst = "emb"
+value = "e * rsqrt(ss / width + eps) * w"
+row = "engram_width"
+head = "engram_head_dim"

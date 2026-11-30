@@ -651,7 +651,9 @@ impl Runtime {
         let p = self.spec.prelude.as_ref().expect("a prelude");
         let launch = &pb.launch[node as usize];
         let spec_node = &p.node[node as usize];
-        let mut b = self.launcher(self.kernel(launch.name));
+        let variant = crate::codegen::prelude_slot_kernel(launch.name, slot as usize);
+        let name = if self.kernels.contains_key(variant.as_str()) { variant.as_str() } else { launch.name };
+        let mut b = self.launcher(self.kernel(name));
         let mut values: Vec<(i32, f32)> = Vec::with_capacity(launch.params.len());
         for q in &launch.params {
             let v = match q.name {
@@ -673,9 +675,10 @@ impl Runtime {
                     kir::Scalar::F32 => b.arg(float),
                     _ => b.arg(int),
                 },
-                (_, Some(Bind::Weight { weight, .. })) => match layer.and_then(|l| l.prelude_stored.get(weight)) {
-                    Some(stored) => b.arg(stored),
-                    None => b.arg(weights.get(weight).with_context(|| format!("layer has no prelude weight {weight}"))?),
+                (_, Some(Bind::Weight { weight, .. })) => match (layer.and_then(|l| l.prelude_stored.get(weight)), layer.and_then(|l| l.prelude_ints.get(weight))) {
+                    (Some(stored), _) => b.arg(stored),
+                    (None, Some(ints)) => b.arg(ints),
+                    (None, None) => b.arg(weights.get(weight).with_context(|| format!("layer has no prelude weight {weight}"))?),
                 },
                 (_, Some(Bind::Buffer { buffer })) => match buffer.as_str() {
                     "x" => b.arg(&self.pre.x),
