@@ -103,10 +103,11 @@ Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `
 
 ## Greedy gap table
 
-Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). No plan has a gap. A row marked capped is a plan whose exhaustive search passes the 200,000 state cap, so greedy is not checked against it.
+Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). A row marked capped is a plan whose exhaustive search passes the 200,000 state cap, so greedy is not checked against it.
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
+| tiny-deepseek-v4 | prefill | 12.55 | 12.55 | the sparse MoE block with mHC: greedy keeps `[hyper pre 0 + input norm]` apart from `[o + o residual + hyper post + hyper pre 1]`, the best pick is one group of all five. Same family of cause as B, on the MoE block where `hyper pre 1` has no GEMV to feed |
 | tiny-hy4-flash | decode | capped | capped | the sliding MoE layer section holds 49 units (Engram prelude, two iHC sites, gated MLA, latent MoE); #1642 |
 | tiny-hy4-flash | prefill | capped | capped | as decode |
 

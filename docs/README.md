@@ -26,7 +26,8 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/wgpu.md](design/wgpu.md) | the wgpu backend, its kernels and refusals | `crates/specrt/src/backends/`, `crates/specrt/src/wgsl.rs` |
 | [design/specs.md](design/specs.md) | family specs: matching, strict and describe modes, the decision table, family features | `crates/specrt/src/family.rs`, `crates/specrt/specs/` |
 | [design/app.md](design/app.md) | the desktop app: pages, load dialog, hardware and clusters | `crates/ui/src/` |
-| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532), not built | none yet |
+| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slice 1 is built | `crates/appliance/`, `crates/appliance-init/` |
+| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init and the QEMU check | `crates/appliance/`, `crates/appliance-init/` |
 
 ## models: per model notes
 
@@ -37,6 +38,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.toml` |
 | [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.toml` |
 | [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.toml`, `family-gemma3n.toml` |
+| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 gaps | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/tests/v4_model.rs` |
 | [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
 | [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
 

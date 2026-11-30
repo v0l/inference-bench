@@ -17,6 +17,7 @@ fn shape(input_norm: bool) -> MoeShape {
         out_scale: 1.0,
         shared_gate: true,
         sigmoid: false,
+        softplus: false,
         groups: 0,
         topk_group: 0,
         score_bias: false,

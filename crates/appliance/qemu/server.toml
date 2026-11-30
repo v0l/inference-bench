@@ -1,0 +1,11 @@
+bind = "127.0.0.1:8080"
+max_concurrent = 1
+
+[specs]
+auto_update = false
+data_dir = "/var/lib/inference-bench/specs"
+
+[[models]]
+id = "tiny-whisper"
+model = "/models/tiny-whisper"
+preload = true

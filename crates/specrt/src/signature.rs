@@ -192,7 +192,7 @@ fn class_of(body: &kir::Body) -> Class {
             RowBody::SpanRope { .. } => Class::Elementwise,
             RowBody::StateWrite { .. } | RowBody::BlockPool { .. } | RowBody::IndexTopk { .. } | RowBody::PoolTopk { .. } | RowBody::GroupPool { .. } | RowBody::GroupTopk { .. } => Class::Gather,
             RowBody::HeadMatvec { .. } => Class::Gemm,
-            RowBody::HyperPre { .. } => Class::RowReduce,
+            RowBody::HyperPre { .. } | RowBody::HyperHead { .. } => Class::RowReduce,
             RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } => Class::Elementwise,
         },
         kir::Body::Recurrence(_) => Class::Scan,
@@ -691,7 +691,7 @@ impl<'a> Signer<'a> {
                 let partial = Tensor::buf(Buf::Partial, Rows::Tokens, h);
                 sig(Class::Elementwise, vec![partial.clone(), self.x()], vec![self.x(), partial])
             }
-            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean => {
+            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => {
                 let n = spec.hyper.as_ref().map_or(1, |hc| hc.streams);
                 let streams = Tensor::buf(Buf::Streams, Rows::Tokens, n * h);
                 let mix = Tensor::new(Place::Local("hyper weights".into()), Rows::Tokens, (2 + n) * n, Form::F32);
