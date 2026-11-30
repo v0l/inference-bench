@@ -13,7 +13,8 @@ use inference_bench_appliance_init::run::{
 use inference_bench_appliance_init::settings::{DataPaths, SETTINGS_PATH, Settings, Slots};
 use inference_bench_appliance_init::supervise::{Backoff, Launch, answers};
 use inference_bench_appliance_init::{
-    dhcp, disks, efivar, fetch, layers, modules, net, nvidia, power, run, say, system, trial,
+    dhcp, disks, efivar, fetch, kernels, layers, modules, net, nvidia, power, run, say, system,
+    trial,
 };
 
 fn load_settings() -> Settings {
@@ -476,6 +477,21 @@ pub fn main() {
         }
     };
     let port = layers::bind_port(&table);
+    if let Some(from) = &settings.kernels {
+        let to = kernels::jit_cache_dir(&table, &settings.home);
+        let started = Instant::now();
+        match kernels::seed(from, &to) {
+            Ok(s) => say!(
+                "prebuilt kernels: {} copied ({} bytes), {} already in {} ({} ms)",
+                s.copied,
+                s.bytes,
+                s.present,
+                to.display(),
+                started.elapsed().as_millis()
+            ),
+            Err(e) => say!("prebuilt kernels {} to {}: {e}", from.display(), to.display()),
+        }
+    }
     match system::remount_root_read_only() {
         Ok(()) => say!("root is read only"),
         Err(e) => say!("root stays writable: {e}"),

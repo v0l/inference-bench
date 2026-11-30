@@ -15,6 +15,7 @@ if [ ! -f "$payload/payload.env" ]; then
 fi
 grep -qx "release=$release" "$payload/payload.env" || die "the payload in $payload was built for another kernel: $(cat "$payload/payload.env")"
 appliance=$target/release/appliance
+prebuild_kernels "$payload/lib" "$work/kernels"
 
 echo "== image"
 (cd "$repo" && "$appliance" build crates/appliance/gpu/appliance.toml \
@@ -25,6 +26,7 @@ echo "== image"
     --var server="$target/release/inference-bench-server" \
     --var config="$repo/crates/appliance/gpu/server.toml" \
     --var payload="$payload" \
+    --var kernels="$work/kernels" \
     --var whisper="$fixture" \
     --var qwen="$repo/crates/specrt/tests/fixtures/tiny-qwen3.5" \
     --var tokenizer="$repo/crates/appliance/gpu/tiny-tokenizer.json" \
@@ -57,6 +59,10 @@ for f in libcuda.so.1 libnvidia-ptxjitcompiler.so.1 libnvidia-nvvm.so.4 libnvidi
     echo "$out" | grep "=> " | grep -v "=> $work/root/" && die "$f resolves a library from outside the image"
 done
 echo "every payload library resolves inside the image"
+cubins=$(find "$work/kernels" -name '*.cubin' | wc -l)
+[ "$cubins" -ge 1 ] || die "prebuild wrote no cubins"
+diff -rq "$work/kernels" "$work/root/usr/share/inference-bench/kernels" >/dev/null || die "the image's kernel set differs from the prebuild output"
+echo "prebuilt cubins in the image: $cubins"
 
 mkdir -p "$work/data"
 cp "$repo/crates/appliance/qemu/data-server.toml" "$work/data/server.toml"
@@ -81,6 +87,8 @@ grep -aq "appliance-init .* module drm loaded" "$work/console.log" || die "drm w
 grep -aq "appliance-init .* module /lib/modules/$release/extra/nvidia.ko: No such device" "$work/console.log" ||
     die "nvidia.ko did not load as far as finding no GPU: $(grep -a 'nvidia' "$work/console.log" | head -5)"
 grep -aq "appliance-init .* nvidia: no GPU" "$work/console.log" || die "init did not report that no GPU came up"
+grep -aq "appliance-init .* prebuilt kernels: $cubins copied ([0-9]* bytes), 0 already in /var/lib/inference-bench/.cache/specrt" "$work/console.log" ||
+    die "init did not seed the prebuilt kernels into the JIT cache on the data disk: $(grep -a 'prebuilt' "$work/console.log")"
 
 echo "== transcribe (libcuda loads, no device, CPU fallback)"
 transcribe_check "$port" "$key"

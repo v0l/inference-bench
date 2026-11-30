@@ -6,6 +6,7 @@ pub mod disks;
 pub mod efivar;
 pub mod fetch;
 pub mod gpt;
+pub mod kernels;
 pub mod layers;
 pub mod log;
 pub mod modules;

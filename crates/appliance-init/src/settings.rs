@@ -25,6 +25,7 @@ pub struct Settings {
     pub config_pins: Vec<String>,
     pub config_fetch_secs: u64,
     pub fetched_config: PathBuf,
+    pub kernels: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,6 +73,7 @@ impl Default for Settings {
             config_pins: Vec::new(),
             config_fetch_secs: 60,
             fetched_config: "/run/inference-bench/boot-server.toml".into(),
+            kernels: None,
         }
     }
 }
