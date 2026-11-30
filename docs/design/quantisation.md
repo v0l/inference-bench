@@ -4,7 +4,9 @@ Weight formats, activation quantisation, the KV cache dtype, requantise and quan
 
 ## Weight formats
 
-`Quant` (`crates/specrt/src/spec.rs`): `bf16`, `q8`, `fp8_block128`, `fp8_channel`, `nvfp4_g16`, `gguf`. The spec sets `quant` for the projections and `[mlp] quant` with `quant_until` for the MLPs, so `Spec::mlp_quant(layer)` can differ per layer. `Spec::from_hf_config` derives this from a compressed-tensors `quantization_config.config_groups` (format, type, bits, strategy, group size, targets mapped to layer and module) and refuses anything else; ModelOpt mixed precision is mapped per module too (see [../models/glm5.md](../models/glm5.md)).
+`Quant` (`crates/specrt/src/spec.rs`): `bf16`, `q8`, `fp8_block128`, `fp8_channel`, `nvfp4_g16`, `gguf`. The spec sets `quant` for the projections and `[mlp] quant` with `quant_until` for the MLPs, so `Spec::mlp_quant(layer)` can differ per layer. Beside `quant = "bf16"`, `[attention] quant` and `[linear_attention] quant` set `nvfp4_g16` for q/k/v/o and the delta-net in/out projections (`Spec::stored_linear_quant`); an all `Linear` NVFP4 checkpoint derives all three, minus any class its `ignore` list (regexes and `*` globs) takes out. `Spec::from_hf_config` derives this from a compressed-tensors `quantization_config.config_groups` (format, type, bits, strategy, group size, targets mapped to layer and module) and refuses anything else. A module two groups match takes the first group in config order, as `compressed_tensors.apply_quantization_config` does. ModelOpt mixed precision is mapped per module too (see [../models/glm5.md](../models/glm5.md)).
+
+The loader keeps NVFP4 packed through the q/k/v and in_proj fusion (`Raw::Fp4`, `Fp4::concat`) when the parts share a global scale, and dequantises them to bf16 otherwise. NVFP4 attention projections run the plan path with the `F4b`/`F4w` GEMMs; the single stream decode step runs the prefill plan for one row and takes no CUDA graph. `tests/linear.rs` holds the all-linear tiny fixture (`tiny-qwen3.5-nvfp4-all`, `reference.py tiny-nvfp4-all`) to the dequantised reference.
 
 | Format | Stored as | Value |
 |---|---|---|

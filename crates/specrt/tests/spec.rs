@@ -746,6 +746,24 @@ fn overlapping_compressed_tensors_groups_take_the_first_group_that_matches() {
 }
 
 #[test]
+fn an_all_linear_nvfp4_checkpoint_quantises_every_class_its_ignore_list_leaves() {
+    let all = Spec::from_hf_config_serving(&popular("nvidia__Qwen3-8B-NVFP4")).unwrap();
+    assert_eq!((all.quant, all.mlp.quant, all.attention.quant), (Quant::Bf16, Some(Quant::Nvfp4G16), Some(Quant::Nvfp4G16)));
+    let gemma = Spec::from_hf_config_serving(&popular("nvidia__Gemma-4-31B-IT-NVFP4")).unwrap();
+    assert_eq!((gemma.quant, gemma.mlp.quant, gemma.attention.quant), (Quant::Bf16, Some(Quant::Nvfp4G16), None), "self_attn* is ignored");
+    assert_eq!(gemma.linear_quant("qkv", 0), Quant::Bf16);
+    let ornith = Spec::from_hf_config_serving(&popular("protoLabsAI__Ornith-1.0-9B-NVFP4")).unwrap();
+    assert_eq!((ornith.attention.quant, ornith.linear_attention.as_ref().unwrap().quant), (Some(Quant::Nvfp4G16), None), "the delta-net projections are ignored");
+    let mut bad = all.clone();
+    bad.quant = Quant::Fp8Channel;
+    assert!(bad.validate().unwrap_err().to_string().contains("[attention] quant"));
+}
+
+fn popular(dir: &str) -> String {
+    std::fs::read_to_string(root().join("tests/fixtures/popular").join(dir).join("config.json")).unwrap()
+}
+
+#[test]
 fn modelopt_mixed_config_maps_quant_algos_to_the_same_kernels() {
     let json = core_fixture("darkstar-config.json");
     let spec = Spec::from_hf_config_serving(&json).unwrap();

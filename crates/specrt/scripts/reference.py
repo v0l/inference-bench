@@ -372,7 +372,7 @@ def nvfp4_global(amax):
     return torch.tensor([FP8_MAX * NVFP4_MAX / max(float(amax), 1e-12)], dtype=torch.float32)
 
 
-def calibrate_mlp_inputs(src):
+def calibrate_mlp_inputs(src, suffixes=("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")):
     model = tiny_model(src, 256)
     amax = {}
 
@@ -382,7 +382,7 @@ def calibrate_mlp_inputs(src):
         return f
 
     for name, module in model.named_modules():
-        if name.endswith(("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")):
+        if name.endswith(suffixes):
             module.register_forward_pre_hook(hook(name))
     with torch.inference_mode():
         model(tiny_tokens(TINY_PREFILL, 1)[None])
@@ -439,6 +439,55 @@ def write_nvfp4_shards(src, dst):
     (dst / "config.json").write_text(json.dumps(config, indent=2))
 
 
+NVFP4_PEERS = (("q_proj", "k_proj", "v_proj"), ("gate_proj", "up_proj"), ("in_proj_qkv", "in_proj_z"))
+
+
+def nvfp4_peers(module):
+    parent, leaf = module.rsplit(".", 1)
+    group = next((g for g in NVFP4_PEERS if leaf in g), (leaf,))
+    return [f"{parent}.{p}" for p in group]
+
+
+def write_nvfp4_all_shards(src, dst):
+    from safetensors.torch import load_file, save_file
+
+    amax = calibrate_mlp_inputs(src, tuple("." + p for p in FP8_PROJECTIONS))
+    dst.mkdir(parents=True, exist_ok=True)
+    weights = load_file(src / "model.safetensors")
+    shards = {}
+    for name, w in sorted(weights.items()):
+        parts = name.split(".")
+        shard = f"layers-{parts[2]}.safetensors" if parts[1] == "layers" else "outside.safetensors"
+        group = shards.setdefault(shard, {})
+        module = name[: -len(".weight")]
+        if is_fp8_projection(name):
+            peers = [p for p in nvfp4_peers(module) if p + ".weight" in weights]
+            wgs = nvfp4_global(max(float(weights[p + ".weight"].float().abs().max()) for p in peers))
+            igs = nvfp4_global(max(amax[p] for p in peers))
+            packed, scale = quantize_nvfp4(w, wgs)
+            group[module + ".weight_packed"] = packed
+            group[module + ".weight_scale"] = scale
+            group[module + ".weight_global_scale"] = wgs
+            group[module + ".input_global_scale"] = igs
+        else:
+            group[name] = w
+    weight_map = {}
+    for shard, tensors in shards.items():
+        renamed = {("model.language_model." + k[len("model."):] if k.startswith("model.") else k): v.contiguous() for k, v in tensors.items()}
+        save_file(renamed, dst / shard)
+        weight_map.update({k: shard for k in renamed})
+    (dst / "model.safetensors.index.json").write_text(json.dumps({"metadata": {}, "weight_map": weight_map}, indent=1))
+    fp4_args = {"num_bits": 4, "type": "float", "symmetric": True, "dynamic": False, "strategy": "tensor_group", "group_size": 16, "scale_dtype": "torch.float8_e4m3fn"}
+    config = json.loads((src / "config.json").read_text())
+    config["quantization_config"] = {
+        "quant_method": "compressed-tensors",
+        "format": "nvfp4-pack-quantized",
+        "config_groups": {"group_0": {"format": "nvfp4-pack-quantized", "weights": fp4_args, "input_activations": {**fp4_args, "dynamic": "local"}, "targets": ["Linear"]}},
+        "ignore": ["lm_head"],
+    }
+    (dst / "config.json").write_text(json.dumps(config, indent=2))
+
+
 def nvfp4_state(fixture):
     from safetensors.torch import load_file
 
@@ -473,12 +522,12 @@ def quantize_nvfp4_inputs(model, input_scales, prefix="model.language_model."):
             module.register_forward_pre_hook(lambda _m, args, gs=gs: (nvfp4_qdq(args[0], gs).to(args[0].dtype),))
 
 
-def tiny_nvfp4_model(fixture, act_quant=False):
+def tiny_nvfp4_model(fixture, act_quant=False, every_linear=False):
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
     src = fixture.parent / "tiny-qwen3.5-hd256"
     if not (fixture / "model.safetensors.index.json").exists():
-        write_nvfp4_shards(src, fixture)
+        (write_nvfp4_all_shards if every_linear else write_nvfp4_shards)(src, fixture)
     torch.manual_seed(TINY_SEED)
     model = Qwen3_5ForCausalLM(tiny_config(256)).float().eval()
     state, input_scales = nvfp4_state(fixture)
@@ -617,7 +666,7 @@ def save(out_dir, name, arrays, meta):
     (out_dir / f"{name}.json").write_text(json.dumps(meta))
 
 
-def tiny(fixture, out_dir, head_dim=128, fp8=False, act_quant=False, nvfp4=False, moe=False, moe_fp8=False):
+def tiny(fixture, out_dir, head_dim=128, fp8=False, act_quant=False, nvfp4=False, moe=False, moe_fp8=False, nvfp4_all=False):
     from transformers import DynamicCache
 
     torch.set_num_threads(4)
@@ -627,6 +676,9 @@ def tiny(fixture, out_dir, head_dim=128, fp8=False, act_quant=False, nvfp4=False
     elif moe:
         model = tiny_moe_model(fixture)
         prefix = "tinymoe"
+    elif nvfp4_all:
+        model = tiny_nvfp4_model(fixture, act_quant, every_linear=True)
+        prefix = "tinynvfp4allact" if act_quant else "tinynvfp4all"
     elif nvfp4:
         model = tiny_nvfp4_model(fixture, act_quant)
         prefix = "tinynvfp4act" if act_quant else "tinynvfp4"
@@ -1003,6 +1055,9 @@ def main():
     if sys.argv[1] == "tiny-nvfp4":
         tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, nvfp4=True)
         tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, nvfp4=True, act_quant=True)
+        return
+    if sys.argv[1] == "tiny-nvfp4-all":
+        tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, nvfp4_all=True)
         return
     if sys.argv[1] == "tiny-mtp":
         tiny_mtp(Path(sys.argv[2]), Path(sys.argv[3]))
