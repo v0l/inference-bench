@@ -68,6 +68,45 @@ impl<D: Seek> Seek for Slice<D> {
 
 type Fs = fatfs::FileSystem<Slice<File>>;
 
+#[derive(Debug)]
+struct Clock;
+
+pub fn civil(unix_secs: u64) -> (u16, u16, u16, u16, u16, u16) {
+    let days = (unix_secs / 86400) as i64;
+    let rem = unix_secs % 86400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year as u16, month as u16, day as u16, (rem / 3600) as u16, (rem / 60 % 60) as u16, (rem % 60) as u16)
+}
+
+fn now() -> fatfs::DateTime {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (year, month, day, hour, min, sec) = civil(secs.max(315_532_800));
+    fatfs::DateTime {
+        date: fatfs::Date { year, month, day },
+        time: fatfs::Time { hour, min, sec, millis: 0 },
+    }
+}
+
+impl fatfs::TimeProvider for Clock {
+    fn get_current_date(&self) -> fatfs::Date {
+        now().date
+    }
+
+    fn get_current_date_time(&self) -> fatfs::DateTime {
+        now()
+    }
+}
+
+static CLOCK: Clock = Clock;
+
 fn esp_partition(disk: &mut File) -> Result<Partition> {
     let parts = gpt::read(disk, SECTOR)?;
     parts.into_iter().find(|p| p.kind == ESP_TYPE).context("the disk has no EFI system partition")
@@ -77,7 +116,7 @@ fn open_fs(path: &Path) -> Result<Fs> {
     let mut disk = OpenOptions::new().read(true).write(true).open(path).with_context(|| path.display().to_string())?;
     let p = esp_partition(&mut disk)?;
     let slice = Slice::new(disk, p.offset(SECTOR), p.len(SECTOR))?;
-    Ok(fatfs::FileSystem::new(slice, fatfs::FsOptions::new())?)
+    Ok(fatfs::FileSystem::new(slice, fatfs::FsOptions::new().time_provider(&CLOCK))?)
 }
 
 pub fn create(path: &Path, size_mb: u64, label: &str) -> Result<Guid> {
@@ -209,6 +248,28 @@ mod tests {
         assert_eq!(read(&path, LOADER).unwrap(), b"loader");
         assert_eq!(read(&path, &format!("{DIR}/ib-3+1.efi")).unwrap(), uki("3"));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn civil_dates_match_known_days() {
+        assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(civil(1_796_051_045), (2026, 11, 30, 15, 4, 5));
+    }
+
+    #[test]
+    fn written_entries_carry_a_valid_timestamp() {
+        let path = std::env::temp_dir().join(format!("ib-esp-time-{}.img", std::process::id()));
+        create(&path, 64, "ib-boot").unwrap();
+        install(&path, &uki("1"), Some(1), None).unwrap();
+        let fs = open_fs(&path).unwrap();
+        let e = fs.root_dir().open_dir(DIR).unwrap().iter().flatten().find(|e| e.file_name() == "ib-1+1.efi").unwrap();
+        let (created, modified) = (e.created(), e.modified());
+        drop(fs);
+        std::fs::remove_file(&path).unwrap();
+        for d in [created.date, modified.date] {
+            assert!(d.year >= 2024 && (1..=12).contains(&d.month) && (1..=31).contains(&d.day), "{d:?}");
+        }
     }
 
     #[test]

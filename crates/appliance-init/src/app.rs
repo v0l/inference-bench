@@ -322,6 +322,12 @@ pub fn main() {
     let _ = system::set_hostname(&settings.hostname);
     bring_up_network(&settings, &cmdline);
     let data = mount_data(&settings);
+    if !system::is_mount_point(&settings.home) {
+        match system::mount("tmpfs", &settings.home, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=0755") {
+            Ok(()) => say!("{} is a tmpfs, nothing written there survives a reboot", settings.home.display()),
+            Err(e) => say!("{}: {e}", settings.home.display()),
+        }
+    }
     let Some((config, table)) = write_config(&settings, &cmdline, data.as_deref()) else {
         say!("no usable config, waiting for power off");
         loop {
@@ -332,6 +338,10 @@ pub fn main() {
         }
     };
     let port = layers::bind_port(&table);
+    match system::remount_root_read_only() {
+        Ok(()) => say!("root is read only"),
+        Err(e) => say!("root stays writable: {e}"),
+    }
     if let Some(slots) = &settings.slots {
         start_trial(slots, &table, port);
     }

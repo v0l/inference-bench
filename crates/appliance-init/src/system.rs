@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn cstr(p: &Path) -> CString {
@@ -57,6 +57,25 @@ pub fn mount_base() -> Vec<String> {
             mount(s, Path::new(t), f, fl, d).err().map(|e| format!("{t}: {e}"))
         })
         .collect()
+}
+
+pub fn mount_points(mounts: &str) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(|p| PathBuf::from(p.replace("\\040", " ")))
+        .collect()
+}
+
+pub fn is_mount_point(p: &Path) -> bool {
+    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()).iter().any(|m| m == p)
+}
+
+pub fn remount_root_read_only() -> io::Result<()> {
+    let (s, t, f) = (CString::new("rootfs").unwrap_or_default(), CString::new("/").unwrap_or_default(), CString::new("").unwrap_or_default());
+    let flags = libc::MS_REMOUNT | libc::MS_RDONLY;
+    let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, std::ptr::null()) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 pub fn set_hostname(name: &str) -> io::Result<()> {
@@ -126,5 +145,11 @@ mod tests {
         assert_eq!(fsck_status(1), Ok("errors fixed"));
         assert!(fsck_status(4).unwrap_err().contains("errors left"));
         assert!(fsck_status(8).is_err());
+    }
+
+    #[test]
+    fn mount_points_come_from_the_second_field() {
+        let m = "rootfs / rootfs ro 0 0\n/dev/vdb /var/lib/inference-bench ext4 rw 0 0\n";
+        assert_eq!(mount_points(m), vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]);
     }
 }
