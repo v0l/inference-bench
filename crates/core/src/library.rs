@@ -633,6 +633,23 @@ fn pipeline_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
     })
 }
 
+fn is_revision_folder(name: &str) -> bool {
+    matches!(name, "resolve" | "snapshots" | "main" | "blobs" | "refs")
+        || (name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn folder_model_name(dir: &Path) -> Option<String> {
+    let mut current = Some(dir);
+    while let Some(d) = current {
+        let name = d.file_name()?.to_string_lossy().into_owned();
+        if !is_revision_folder(&name) {
+            return Some(name);
+        }
+        current = d.parent();
+    }
+    dir.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
 fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
     if dir.join("model_index.json").is_file() {
         return pipeline_model(dir, repo, root);
@@ -661,7 +678,7 @@ fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> 
         }
     };
     let name = match repo.is_empty() {
-        true => dir.file_name()?.to_string_lossy().into_owned(),
+        true => folder_model_name(dir)?,
         false => repo.to_string(),
     };
     let quantized = config.get("quantization_config").is_some_and(|q| !q.is_null());
@@ -950,6 +967,31 @@ mod tests {
         std::fs::write(snap.join("config.json"), config).unwrap();
         std::fs::write(snap.join("model.safetensors"), vec![0u8; 2048]).unwrap();
         snap
+    }
+
+    fn nested_checkout(root: &Path, rel: &str) -> PathBuf {
+        let dir = root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), fixture("qwen3-0.6b.config.json")).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_resolve_hash_folder_is_named_by_the_model_folder_above_it() {
+        let root = temp("resolve");
+        nested_checkout(&root, "GLM-5.3-Flash/resolve/84c6a6aa9497188e15a635ba793b0f95a79b1033");
+        let sources = Sources { hub: root.join("no-hub"), folders: vec![root.clone()], specs: Vec::new() };
+        let names: Vec<String> = scan(&sources).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["GLM-5.3-Flash".to_string()]);
+    }
+
+    #[test]
+    fn a_snapshots_hash_folder_outside_the_hub_is_named_by_the_model_folder() {
+        let root = temp("snaps");
+        nested_checkout(&root, "Some-Model/snapshots/0123456789abcdef");
+        let names: Vec<String> = scan_folder(&root).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["Some-Model".to_string()]);
     }
 
     #[test]
