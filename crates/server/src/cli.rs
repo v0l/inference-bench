@@ -53,6 +53,8 @@ pub struct ServeArgs {
     pub stall_budget_ms: Option<u64>,
     #[arg(long, help = "Smallest prompt chunk per step while the stall cap is active (default 0, no floor)")]
     pub min_stall_chunk_tokens: Option<usize>,
+    #[arg(long, help = "Prefill calls one step makes while streams decode (default 1, 0 is no limit)")]
+    pub prefill_calls_per_step: Option<usize>,
     #[arg(long, help = "Seconds before an idle model is unloaded")]
     pub idle_unload_secs: Option<u64>,
     #[arg(long, help = "Write an access log (JSON lines) here")]
@@ -108,6 +110,7 @@ impl ServeArgs {
         config.max_overtakes = self.max_overtakes.or(config.max_overtakes);
         config.stall_budget_ms = self.stall_budget_ms.or(config.stall_budget_ms);
         config.min_stall_chunk_tokens = self.min_stall_chunk_tokens.or(config.min_stall_chunk_tokens);
+        config.prefill_calls_per_step = self.prefill_calls_per_step.or(config.prefill_calls_per_step);
         if let Some(n) = self.idle_unload_secs {
             config.idle_unload_secs = Some(n);
         }

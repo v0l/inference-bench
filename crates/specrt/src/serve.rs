@@ -97,6 +97,7 @@ pub struct ServeOptions {
     pub max_overtakes: usize,
     pub stall_budget: Duration,
     pub min_stall_chunk_tokens: usize,
+    pub prefill_calls_per_step: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
     pub placement: Option<crate::placement::PlacementConfig>,
@@ -127,6 +128,7 @@ impl Default for ServeOptions {
             max_overtakes: 32,
             stall_budget: Duration::ZERO,
             min_stall_chunk_tokens: 0,
+            prefill_calls_per_step: 1,
             runtime: None,
             speculative: SpeculativeOptions::default(),
             placement: None,
@@ -669,6 +671,10 @@ fn serving_config(spec: &Spec, opts: &ServeOptions) -> Config {
         prefix_cache.max_snapshots = auto_snapshots(prefix_cache.max_snapshots, opts.max_num_seqs, slot_state_bytes(spec), mem_available);
         tracing::info!(spec = %spec.name, max_snapshots = prefix_cache.max_snapshots, max_num_seqs = opts.max_num_seqs, "prefix cache snapshot budget");
     }
+    Config { prefix_cache, ..scheduler_config(opts) }
+}
+
+pub(crate) fn scheduler_config(opts: &ServeOptions) -> Config {
     Config {
         max_num_seqs: opts.max_num_seqs,
         max_batched_tokens: opts.max_batched_tokens,
@@ -683,8 +689,8 @@ fn serving_config(spec: &Spec, opts: &ServeOptions) -> Config {
         max_overtakes: opts.max_overtakes,
         stall_budget: opts.stall_budget,
         min_stall_chunk: opts.min_stall_chunk_tokens,
+        prefill_calls_per_step: opts.prefill_calls_per_step,
         adaptive_drafts: !matches!(opts.speculative.draft_tokens, Some(DraftTokens::Fixed(_))),
-        prefix_cache,
         ..Config::default()
     }
 }

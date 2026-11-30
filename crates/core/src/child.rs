@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 pub const ENGINE_CHILD_ARG: &str = "--engine-child";
 
+fn one() -> usize {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServeWire {
     pub max_model_len: Option<usize>,
@@ -38,6 +42,8 @@ pub struct ServeWire {
     pub max_overtakes: usize,
     pub stall_budget_ms: u64,
     pub min_stall_chunk_tokens: usize,
+    #[serde(default = "one")]
+    pub prefill_calls_per_step: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
     pub placement: Option<specrt::placement::PlacementConfig>,
@@ -67,6 +73,7 @@ impl ServeWire {
             max_overtakes: o.max_overtakes,
             stall_budget_ms: o.stall_budget.as_millis() as u64,
             min_stall_chunk_tokens: o.min_stall_chunk_tokens,
+            prefill_calls_per_step: o.prefill_calls_per_step,
             runtime: o.runtime.clone(),
             speculative: o.speculative,
             placement: o.placement.clone(),
@@ -96,6 +103,7 @@ impl ServeWire {
             max_overtakes: self.max_overtakes,
             stall_budget: Duration::from_millis(self.stall_budget_ms),
             min_stall_chunk_tokens: self.min_stall_chunk_tokens,
+            prefill_calls_per_step: self.prefill_calls_per_step,
             runtime: self.runtime.clone(),
             speculative: self.speculative,
             placement: self.placement.clone(),
