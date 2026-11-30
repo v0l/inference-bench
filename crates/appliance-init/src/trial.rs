@@ -22,7 +22,8 @@ pub fn required_models(config: &toml::Table) -> Vec<String> {
 
 pub fn healthy(body: &str, required: &[String]) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
-    let loaded: Vec<&str> = v["loaded_models"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).collect();
+    let loaded: Vec<&str> =
+        v["loaded_models"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).collect();
     v["status"] == "ok" && required.iter().all(|r| loaded.contains(&r.as_str()))
 }
 
@@ -40,7 +41,10 @@ pub fn current_in(efivars: &Path) -> Option<Trial> {
 
 pub fn bless(esp: &Path, trial: &Trial) -> io::Result<PathBuf> {
     let from = esp.join(efivar::esp_relative(&trial.loader_path));
-    let dir = from.parent().ok_or_else(|| io::Error::other("the boot entry has no folder"))?.to_path_buf();
+    let dir = from
+        .parent()
+        .ok_or_else(|| io::Error::other("the boot entry has no folder"))?
+        .to_path_buf();
     let to = dir.join(trial.entry.blessed());
     std::fs::rename(&from, &to)?;
     std::fs::File::open(&dir)?.sync_all()?;
@@ -53,7 +57,13 @@ pub enum Verdict {
     Failed,
 }
 
-pub fn watch(addr: SocketAddr, path: &str, required: &[String], deadline: Duration, live: impl Fn() -> bool) -> Verdict {
+pub fn watch(
+    addr: SocketAddr,
+    path: &str,
+    required: &[String],
+    deadline: Duration,
+    live: impl Fn() -> bool,
+) -> Verdict {
     let until = Instant::now() + deadline;
     while Instant::now() < until && live() {
         if let Some((200, body)) = crate::supervise::get(addr, path)
@@ -72,9 +82,11 @@ mod tests {
 
     #[test]
     fn preloaded_models_are_required_unless_loading_is_lazy() {
-        let t: toml::Table = "[[models]]\nid = 'a'\npreload = true\n[[models]]\nid = 'b'\n".parse().unwrap();
+        let t: toml::Table =
+            "[[models]]\nid = 'a'\npreload = true\n[[models]]\nid = 'b'\n".parse().unwrap();
         assert_eq!(required_models(&t), vec!["a".to_string()]);
-        let lazy: toml::Table = "lazy_load = true\n[[models]]\nid = 'a'\npreload = true\n".parse().unwrap();
+        let lazy: toml::Table =
+            "lazy_load = true\n[[models]]\nid = 'a'\npreload = true\n".parse().unwrap();
         assert!(required_models(&lazy).is_empty());
     }
 
@@ -105,7 +117,11 @@ mod tests {
         std::fs::create_dir_all(&vars).unwrap();
         std::fs::create_dir_all(esp.join("EFI/Linux")).unwrap();
         assert_eq!(current_in(&vars), None);
-        std::fs::write(efivar::path(&vars, "LoaderBootCountPath"), encode("\\EFI\\Linux\\ib-2+0-1.efi")).unwrap();
+        std::fs::write(
+            efivar::path(&vars, "LoaderBootCountPath"),
+            encode("\\EFI\\Linux\\ib-2+0-1.efi"),
+        )
+        .unwrap();
         std::fs::write(esp.join("EFI/Linux/ib-2+0-1.efi"), b"uki").unwrap();
         let trial = current_in(&vars).unwrap();
         assert_eq!(trial.entry.stem, "ib-2");
@@ -123,7 +139,10 @@ mod tests {
     fn a_server_that_never_turns_healthy_fails_at_the_deadline() {
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let started = Instant::now();
-        assert_eq!(watch(addr, "/health", &[], Duration::from_millis(500), || true), Verdict::Failed);
+        assert_eq!(
+            watch(addr, "/health", &[], Duration::from_millis(500), || true),
+            Verdict::Failed
+        );
         assert!(started.elapsed() >= Duration::from_millis(500));
     }
 }

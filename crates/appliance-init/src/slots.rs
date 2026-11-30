@@ -17,7 +17,12 @@ impl Entry {
         if name.is_empty() {
             return None;
         }
-        let plain = Entry { file: base.to_string(), stem: name.to_string(), tries_left: None, tries_done: 0 };
+        let plain = Entry {
+            file: base.to_string(),
+            stem: name.to_string(),
+            tries_left: None,
+            tries_done: 0,
+        };
         let Some((stem, counter)) = name.rsplit_once('+') else { return Some(plain) };
         let (left, done) = counter.split_once('-').unwrap_or((counter, "0"));
         match (left.parse::<u32>(), done.parse::<u32>()) {
@@ -85,8 +90,11 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     ra.len().cmp(&rb.len())
 }
 
-pub fn current<'a>(entries: &'a [Entry]) -> Option<&'a Entry> {
-    entries.iter().filter(|e| e.good()).max_by(|a, b| compare_versions(a.version(), b.version()).then_with(|| a.stem.cmp(&b.stem)))
+pub fn current(entries: &[Entry]) -> Option<&Entry> {
+    entries
+        .iter()
+        .filter(|e| e.good())
+        .max_by(|a, b| compare_versions(a.version(), b.version()).then_with(|| a.stem.cmp(&b.stem)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,12 +130,15 @@ pub fn plan_install(existing: &[String], new_file: &str) -> Result<Plan, String>
 pub fn os_release_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once('=')?;
-        (k.trim() == key).then(|| v.trim().trim_matches('"').trim_matches('\'')).filter(|v| !v.is_empty())
+        (k.trim() == key)
+            .then(|| v.trim().trim_matches('"').trim_matches('\''))
+            .filter(|v| !v.is_empty())
     })
 }
 
 pub fn image_identity(os_release: &str) -> Option<(String, String)> {
-    let id = os_release_value(os_release, "IMAGE_ID").or_else(|| os_release_value(os_release, "ID"))?;
+    let id =
+        os_release_value(os_release, "IMAGE_ID").or_else(|| os_release_value(os_release, "ID"))?;
     let version = os_release_value(os_release, "IMAGE_VERSION")
         .or_else(|| os_release_value(os_release, "VERSION_ID"))?;
     Some((id.to_string(), version.to_string()))
@@ -140,9 +151,15 @@ mod tests {
     #[test]
     fn counters_follow_the_boot_loader_names() {
         let e = Entry::parse("inference-bench-2+1.efi").unwrap();
-        assert_eq!((e.stem.as_str(), e.tries_left, e.tries_done), ("inference-bench-2", Some(1), 0));
+        assert_eq!(
+            (e.stem.as_str(), e.tries_left, e.tries_done),
+            ("inference-bench-2", Some(1), 0)
+        );
         let e = Entry::parse("\\EFI\\Linux\\inference-bench-2+0-1.efi").unwrap();
-        assert_eq!((e.file.as_str(), e.tries_left, e.tries_done), ("inference-bench-2+0-1.efi", Some(0), 1));
+        assert_eq!(
+            (e.file.as_str(), e.tries_left, e.tries_done),
+            ("inference-bench-2+0-1.efi", Some(0), 1)
+        );
         assert!(e.failed());
         assert_eq!(e.blessed(), "inference-bench-2.efi");
         assert_eq!(e.version(), "2");

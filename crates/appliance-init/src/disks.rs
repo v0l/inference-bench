@@ -61,8 +61,9 @@ pub fn blocks_in(sys: &Path) -> Vec<Block> {
             continue;
         }
         let real = std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path());
-        let partition =
-            std::fs::read_to_string(real.join("partition")).ok().and_then(|p| p.trim().parse().ok());
+        let partition = std::fs::read_to_string(real.join("partition"))
+            .ok()
+            .and_then(|p| p.trim().parse().ok());
         let disk = match partition {
             Some(_) => real
                 .parent()
@@ -110,7 +111,8 @@ fn sector_size(disk: &str) -> u64 {
 
 pub fn find_partuuid(wanted: Guid) -> Option<PathBuf> {
     let all = blocks();
-    let mut disks: Vec<&str> = all.iter().filter(|b| b.partition.is_none()).map(|b| b.name.as_str()).collect();
+    let mut disks: Vec<&str> =
+        all.iter().filter(|b| b.partition.is_none()).map(|b| b.name.as_str()).collect();
     disks.dedup();
     for disk in disks {
         let Ok(mut f) = File::open(Path::new("/dev").join(disk)) else { continue };

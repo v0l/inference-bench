@@ -38,13 +38,21 @@ enum Command {
         #[arg(long, default_value = "ib-boot")]
         label: String,
     },
-    #[command(about = "Put a UKI in a boot slot (EFI/Linux), keeping the good slot and removing the rest")]
+    #[command(
+        about = "Put a UKI in a boot slot (EFI/Linux), keeping the good slot and removing the rest"
+    )]
     Install {
         disk: PathBuf,
         uki: PathBuf,
-        #[arg(long, help = "Boot it on trial with this many tries; the init marks it good after /health")]
+        #[arg(
+            long,
+            help = "Boot it on trial with this many tries; the init marks it good after /health"
+        )]
         tries: Option<u32>,
-        #[arg(long, help = "Also install this boot loader (systemd-bootx64.efi) as EFI/BOOT/BOOTX64.EFI")]
+        #[arg(
+            long,
+            help = "Also install this boot loader (systemd-bootx64.efi) as EFI/BOOT/BOOTX64.EFI"
+        )]
         loader: Option<PathBuf>,
     },
     #[command(about = "List the boot slots on a boot disk image")]
@@ -86,7 +94,9 @@ pub fn main() -> Result<()> {
         }
         Command::Install { disk, uki, tries, loader } => {
             let image = std::fs::read(&uki).with_context(|| uki.display().to_string())?;
-            let loader = loader.map(|l| std::fs::read(&l).with_context(|| l.display().to_string())).transpose()?;
+            let loader = loader
+                .map(|l| std::fs::read(&l).with_context(|| l.display().to_string()))
+                .transpose()?;
             let plan = esp::install(&disk, &image, tries, loader.as_deref())?;
             println!("installed {}", plan.write);
             if let Some(k) = plan.keep {

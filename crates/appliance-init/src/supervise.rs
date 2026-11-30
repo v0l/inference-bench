@@ -127,7 +127,8 @@ mod tests {
             let (mut c, _) = listener.accept().unwrap();
             let mut buf = [0u8; 256];
             let _ = c.read(&mut buf).unwrap();
-            c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n\r\n{\"status\":\"ok\"}").unwrap();
+            c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n\r\n{\"status\":\"ok\"}")
+                .unwrap();
         });
         assert_eq!(get(addr, "/health"), Some((200, "{\"status\":\"ok\"}".to_string())));
         server.join().unwrap();

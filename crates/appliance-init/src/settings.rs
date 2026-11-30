@@ -151,7 +151,10 @@ impl DataPaths {
         if let Some(toml::Value::Table(runtime)) = config.get_mut("runtime")
             && !runtime.contains_key("cache_dir")
         {
-            runtime.insert("cache_dir".into(), toml::Value::String(self.jit_cache.display().to_string()));
+            runtime.insert(
+                "cache_dir".into(),
+                toml::Value::String(self.jit_cache.display().to_string()),
+            );
         }
     }
 }
@@ -172,7 +175,10 @@ mod tests {
         assert_eq!(s.modules, vec![PathBuf::from("/lib/modules/a.ko.xz")]);
         assert_eq!(s.data_config(), Some(PathBuf::from("/var/lib/inference-bench/server.toml")));
         let d = s.data.unwrap();
-        assert_eq!((d.label.as_deref(), d.device, d.fstype.as_str()), (Some("ib-data"), None, "auto"));
+        assert_eq!(
+            (d.label.as_deref(), d.device, d.fstype.as_str()),
+            (Some("ib-data"), None, "auto")
+        );
         let s = Settings::parse("[data]\ndevice = '/dev/vdb'\nfstype = 'xfs'\n").unwrap();
         assert_eq!(s.data.unwrap().device, Some(PathBuf::from("/dev/vdb")));
     }
@@ -180,7 +186,10 @@ mod tests {
     #[test]
     fn slots_default_to_a_ten_minute_trial_on_health() {
         let s = Settings::parse("[slots]\ntrial_secs = 30\n").unwrap().slots.unwrap();
-        assert_eq!((s.trial_secs, s.health_path.as_str(), s.reboot_on_failure), (30, "/health", true));
+        assert_eq!(
+            (s.trial_secs, s.health_path.as_str(), s.reboot_on_failure),
+            (30, "/health", true)
+        );
     }
 
     #[test]

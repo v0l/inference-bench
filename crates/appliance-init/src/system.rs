@@ -68,11 +68,17 @@ pub fn mount_points(mounts: &str) -> Vec<PathBuf> {
 }
 
 pub fn is_mount_point(p: &Path) -> bool {
-    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()).iter().any(|m| m == p)
+    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
+        .iter()
+        .any(|m| m == p)
 }
 
 pub fn remount_root_read_only() -> io::Result<()> {
-    let (s, t, f) = (CString::new("rootfs").unwrap_or_default(), CString::new("/").unwrap_or_default(), CString::new("").unwrap_or_default());
+    let (s, t, f) = (
+        CString::new("rootfs").unwrap_or_default(),
+        CString::new("/").unwrap_or_default(),
+        CString::new("").unwrap_or_default(),
+    );
     let flags = libc::MS_REMOUNT | libc::MS_RDONLY;
     let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, std::ptr::null()) };
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
@@ -150,6 +156,9 @@ mod tests {
     #[test]
     fn mount_points_come_from_the_second_field() {
         let m = "rootfs / rootfs ro 0 0\n/dev/vdb /var/lib/inference-bench ext4 rw 0 0\n";
-        assert_eq!(mount_points(m), vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]);
+        assert_eq!(
+            mount_points(m),
+            vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]
+        );
     }
 }

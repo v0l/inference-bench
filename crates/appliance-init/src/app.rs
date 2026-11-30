@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use inference_bench_appliance_init::cmdline::{CONFIG_KEY, Cmdline};
+use inference_bench_appliance_init::gpt::Guid;
 use inference_bench_appliance_init::net::{IpArg, Lease};
 use inference_bench_appliance_init::run::{
     Event, STOP, block_signals, describe, next_signal, reap,
 };
-use inference_bench_appliance_init::gpt::Guid;
 use inference_bench_appliance_init::settings::{DataPaths, SETTINGS_PATH, Settings, Slots};
 use inference_bench_appliance_init::supervise::{Backoff, Launch, answers};
 use inference_bench_appliance_init::{
@@ -103,14 +103,23 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
     let wait = Duration::from_secs(data.wait_secs);
     let found = match (&data.device, &data.label) {
         (Some(dev), _) => system::wait_for_path(dev, wait).then(|| {
-            let kind = disks::read_head(dev).ok().and_then(|h| disks::probe(&h)).map(|f| f.kind).unwrap_or("ext4");
+            let kind = disks::read_head(dev)
+                .ok()
+                .and_then(|h| disks::probe(&h))
+                .map(|f| f.kind)
+                .unwrap_or("ext4");
             (dev.clone(), kind)
         }),
         (None, Some(label)) => disks::wait_for_label(label, wait).map(|(dev, fs)| (dev, fs.kind)),
         (None, None) => None,
     };
     let Some((device, probed)) = found else {
-        let what = data.device.as_ref().map(|d| d.display().to_string()).or(data.label.as_ref().map(|l| format!("labelled {l}"))).unwrap_or_default();
+        let what = data
+            .device
+            .as_ref()
+            .map(|d| d.display().to_string())
+            .or(data.label.as_ref().map(|l| format!("labelled {l}")))
+            .unwrap_or_default();
         say!("data disk {what} not found, running from the image only");
         return None;
     };
@@ -119,13 +128,21 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
         let started = Instant::now();
         match std::process::Command::new(&data.e2fsck).arg("-p").arg(&device).status() {
             Ok(s) => match system::fsck_status(s.code().unwrap_or(8)) {
-                Ok(how) => say!("data disk {} checked: {how} in {} ms", device.display(), started.elapsed().as_millis()),
+                Ok(how) => say!(
+                    "data disk {} checked: {how} in {} ms",
+                    device.display(),
+                    started.elapsed().as_millis()
+                ),
                 Err(e) => {
                     say!("data disk {}: {e}, not mounting it", device.display());
                     return None;
                 }
             },
-            Err(e) => say!("data disk {}: {} {e}, mounting unchecked", device.display(), data.e2fsck.display()),
+            Err(e) => say!(
+                "data disk {}: {} {e}, mounting unchecked",
+                device.display(),
+                data.e2fsck.display()
+            ),
         }
     }
     let source = device.to_string_lossy();
@@ -148,7 +165,11 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
     }
 }
 
-fn write_config(settings: &Settings, cmdline: &Cmdline, data: Option<&Path>) -> Option<(PathBuf, toml::Table)> {
+fn write_config(
+    settings: &Settings,
+    cmdline: &Cmdline,
+    data: Option<&Path>,
+) -> Option<(PathBuf, toml::Table)> {
     let mut sources: Vec<PathBuf> = vec![settings.server_config.clone()];
     sources.extend(settings.data_config());
     if let Some(extra) = cmdline.get(CONFIG_KEY).filter(|p| !p.is_empty()) {
@@ -261,7 +282,11 @@ fn mount_esp(slots: &Slots) -> Option<PathBuf> {
 fn mark_good(slots: &Slots, t: &trial::Trial) {
     let Some(esp) = mount_esp(slots) else { return };
     match trial::bless(&esp, t) {
-        Ok(to) => say!("slot {} marked good as {}", t.entry.file, to.strip_prefix(&esp).unwrap_or(&to).display()),
+        Ok(to) => say!(
+            "slot {} marked good as {}",
+            t.entry.file,
+            to.strip_prefix(&esp).unwrap_or(&to).display()
+        ),
         Err(e) => say!("slot {}: marking good failed: {e}", t.entry.file),
     }
     system::unmount(&esp);
@@ -290,13 +315,27 @@ fn start_trial(slots: &Slots, config: &toml::Table, port: u16) {
     std::thread::spawn(move || {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let started = Instant::now();
-        match trial::watch(addr, &slots.health_path, &required, Duration::from_secs(slots.trial_secs), || true) {
+        match trial::watch(
+            addr,
+            &slots.health_path,
+            &required,
+            Duration::from_secs(slots.trial_secs),
+            || true,
+        ) {
             trial::Verdict::Good => {
-                say!("slot {} healthy after {:.1} s", t.entry.file, started.elapsed().as_secs_f64());
+                say!(
+                    "slot {} healthy after {:.1} s",
+                    t.entry.file,
+                    started.elapsed().as_secs_f64()
+                );
                 mark_good(&slots, &t);
             }
             trial::Verdict::Failed => {
-                say!("slot {} not healthy within {} s, leaving it unmarked", t.entry.file, slots.trial_secs);
+                say!(
+                    "slot {} not healthy within {} s, leaving it unmarked",
+                    t.entry.file,
+                    slots.trial_secs
+                );
                 if slots.reboot_on_failure {
                     REBOOT.store(true, Ordering::SeqCst);
                     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
@@ -323,8 +362,17 @@ pub fn main() {
     bring_up_network(&settings, &cmdline);
     let data = mount_data(&settings);
     if !system::is_mount_point(&settings.home) {
-        match system::mount("tmpfs", &settings.home, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=0755") {
-            Ok(()) => say!("{} is a tmpfs, nothing written there survives a reboot", settings.home.display()),
+        match system::mount(
+            "tmpfs",
+            &settings.home,
+            "tmpfs",
+            libc::MS_NOSUID | libc::MS_NODEV,
+            "mode=0755",
+        ) {
+            Ok(()) => say!(
+                "{} is a tmpfs, nothing written there survives a reboot",
+                settings.home.display()
+            ),
             Err(e) => say!("{}: {e}", settings.home.display()),
         }
     }
