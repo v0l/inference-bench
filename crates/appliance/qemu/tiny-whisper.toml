@@ -1,0 +1,52 @@
+[kernel]
+image = "host"
+release = "host"
+modules = ["virtio_net", "virtio_blk", "ext4", "button", "evdev"]
+cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp ib.bind=0.0.0.0:8080"
+
+[init]
+path = "{{init}}"
+
+[init.settings]
+restart_min_secs = 1
+restart_max_secs = 10
+stop_grace_secs = 5
+
+[init.settings.data]
+device = "/dev/vda"
+fstype = "ext4"
+mount = "/var/lib/inference-bench"
+config = "server.toml"
+wait_secs = 3
+
+[[files]]
+src = "{{server}}"
+dest = "/usr/bin/inference-bench-server"
+mode = 0o755
+
+[[files]]
+src = "{{config}}"
+dest = "/etc/inference-bench/server.toml"
+mode = 0o644
+
+[[files]]
+src = "{{fixture}}/config.json"
+dest = "/models/tiny-whisper/config.json"
+
+[[files]]
+src = "{{fixture}}/generation_config.json"
+dest = "/models/tiny-whisper/generation_config.json"
+
+[[files]]
+src = "{{fixture}}/preprocessor_config.json"
+dest = "/models/tiny-whisper/preprocessor_config.json"
+
+[[files]]
+src = "{{fixture}}/model.safetensors"
+dest = "/models/tiny-whisper/model.safetensors"
+
+[output]
+initramfs = "{{out}}/initramfs.cpio.zst"
+uki = "{{out}}/inference-bench.efi"
+stub = "{{stub}}"
+zstd_level = 12

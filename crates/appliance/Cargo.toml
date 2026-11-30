@@ -1,0 +1,19 @@
+[package]
+name = "inference-bench-appliance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Builds the inference-bench appliance image: initramfs and Unified Kernel Image"
+
+[[bin]]
+name = "appliance"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inference-bench-appliance-init = { path = "../appliance-init" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+toml.workspace = true
+zstd = { version = "0.13", features = ["zstdmt"] }
