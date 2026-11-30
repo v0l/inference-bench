@@ -512,21 +512,52 @@ pub fn per_layer_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::K
 }
 
 pub fn prelude_symbols(spec: &Spec, max_ctx: usize) -> kir::desc::Shape {
+    prelude_symbols_at(spec, max_ctx, 0)
+}
+
+pub fn prelude_symbols_at(spec: &Spec, max_ctx: usize, slot: usize) -> kir::desc::Shape {
     let mut symbols = gated_symbols(spec).num("max_context", max_ctx as f64);
     if let Some(p) = &spec.prelude {
-        for (n, v) in p.symbols(0) {
+        for (n, v) in p.symbols(slot) {
             symbols = symbols.num(&n, v);
         }
         for (n, w) in &p.words {
             symbols = symbols.word(n, w);
         }
+        for (n, v) in &p.lists {
+            let row = &v[slot.min(v.len().saturating_sub(1))];
+            symbols = if row.len() == 1 { symbols.num(n, row[0]) } else { symbols.nums(n, row) };
+        }
     }
     symbols
 }
 
+pub fn prelude_slot_kernel(name: &str, slot: usize) -> String {
+    if slot == 0 { name.to_string() } else { format!("{name}_s{slot}") }
+}
+
 pub fn prelude_kernels(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    prelude_kernels_at(spec, max_ctx, target, 0)
+}
+
+pub fn prelude_variants(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let Some(p) = &spec.prelude else { return Ok(Vec::new()) };
-    let symbols = prelude_symbols(spec, max_ctx);
+    let first = prelude_kernels_at(spec, max_ctx, target, 0)?;
+    let mut out: Vec<kir::Kernel> = Vec::new();
+    for slot in 1..p.layers.len() {
+        for (k, base) in prelude_kernels_at(spec, max_ctx, target, slot)?.into_iter().zip(&first) {
+            let name = prelude_slot_kernel(base.name, slot);
+            if k.body != base.body && !out.iter().any(|o| o.name == name) {
+                out.push(k.renamed(&name));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn prelude_kernels_at(spec: &Spec, max_ctx: usize, target: &kir::Target, slot: usize) -> Result<Vec<kir::Kernel>> {
+    let Some(p) = &spec.prelude else { return Ok(Vec::new()) };
+    let symbols = prelude_symbols_at(spec, max_ctx, slot);
     let registry = crate::kir_kernel::Registry::active();
     let mut built: BTreeMap<String, kir::Kernel> = BTreeMap::new();
     let mut out = Vec::new();
@@ -707,6 +738,7 @@ pub fn ops_shape(spec: &Spec) -> kir::ops::OpsShape {
         fp8_block: FP8_BLOCK,
         gated: spec.mlp.gated.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         mapped: spec.mlp.mapped.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
+        expert_gated: spec.moe.as_ref().and_then(|m| m.gated.as_ref()).map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         weight_decoder: crate::gemm::weight_format(spec.quant).decoder().to_string(),
         head_decoder: crate::gemm::head_format(spec).decoder().to_string(),
     }
@@ -804,7 +836,7 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?) {
+        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?) {
             if !distinct.iter().any(|d| d.name == k.name) {
                 distinct.push(k);
             }

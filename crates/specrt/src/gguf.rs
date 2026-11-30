@@ -581,6 +581,7 @@ impl Gguf {
                     input_norm: None,
                     expert_scale: None,
                     latent: None,
+                    gated: None,
                     local: None,
                 })
             }

@@ -1,0 +1,47 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "hy4_out_gate"
+threads = 128
+
+[args]
+width = "o_w"
+
+[[param]]
+name = "attn"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "gate"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "out_hi"
+type = "bf16"
+role = "activation"
+access = "write"
+
+[[param]]
+name = "out_lo"
+type = "bf16"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "load"
+name = "a"
+src = "attn"
+row = "o_w"
+
+[[stage]]
+op = "load"
+name = "g"
+src = "gate"
+row = "qkv_row"
+offset = "gate_off"
+
+[[stage]]
+op = "planes"
+value = "a * sigmoid(g)"
+row = "o_w"

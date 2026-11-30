@@ -295,7 +295,7 @@ impl Runtime {
     fn expert_inputs<'a>(&'a self, mb: &'a MoeBuffers, n: usize) -> (&'a CudaSlice<f32>, usize) {
         let m = self.spec.moe.as_ref().expect("moe spec");
         if m.latent.is_some() {
-            return (&self.residual.as_ref().expect("latent experts keep their input in the residual buffers").latent, n);
+            return (&self.latent_bufs().latent, n);
         }
         if m.input_scaled { (&mb.xp, n * m.pairs()) } else { (&mb.xn, n) }
     }

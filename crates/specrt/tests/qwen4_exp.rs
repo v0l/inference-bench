@@ -337,8 +337,11 @@ fn a_prelude_is_checked_against_the_spec() {
     assert!(e.contains("wrong kind"), "{e}");
     let mut two = config().replace("\"ple_layer_ids\": [\n      2\n    ]", "\"ple_layer_ids\": [2, 3]");
     assert!(two.contains("[2, 3]"));
-    two = Spec::from_hf_config_serving(&two).unwrap_err().to_string();
-    assert!(two.contains("2 layers"), "{two}");
+    let spec = Spec::from_hf_config_serving(&two).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(spec.prelude.as_ref().unwrap().layers, vec![1, 2]);
+    let variants: Vec<&str> = specrt::codegen::prelude_variants(&spec, 256, &kir::Target::sm_120()).unwrap().iter().map(|k| k.name).collect();
+    assert!(variants.contains(&"ple_ngram_hash_s1"), "the second PLE layer hashes with its own index: {variants:?}");
+    two.clear();
 }
 
 #[test]

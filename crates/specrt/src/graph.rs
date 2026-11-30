@@ -374,8 +374,10 @@ fn lower(nodes: &[Node], phase: Phase, tensor_core: bool, spec: &Spec, kind: Opt
         } else if n.op == "prelude_nodes" {
             let count = spec.prelude.as_ref().map_or(0, |p| p.node.len());
             ensure!(count <= 64, "a prelude has at most 64 nodes");
-            for i in 0..count {
-                ops.push(Op::Prelude { node: i as u8 });
+            for (i, d) in spec.prelude.iter().flat_map(|p| p.node.iter()).enumerate() {
+                if spec.prelude.as_ref().is_some_and(|p| p.runs(d)) {
+                    ops.push(Op::Prelude { node: i as u8 });
+                }
             }
         } else if n.op == "attention_nodes" {
             for (i, d) in spec.attention.node.iter().enumerate().filter(|(_, d)| d.runs_in(phase, tensor_core, spec, kind, tail)) {

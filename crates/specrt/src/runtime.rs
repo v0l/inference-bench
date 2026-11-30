@@ -136,6 +136,12 @@ fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usiz
 
 const RES_HEAD: &str = "block residual output";
 
+fn upload_prelude_ints(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<std::collections::BTreeMap<String, CudaSlice<i32>>> {
+    let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(i).is_some()) else { return Ok(Default::default()) };
+    let root = ck.root();
+    p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect()
+}
+
 fn upload_gated(stream: &Arc<CudaStream>, weights: &[(String, Vec<f32>)]) -> Result<GatedWeights> {
     weights.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect()
 }
@@ -194,7 +200,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             slot: before(true),
         }),
     };
-    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
+    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
         Some(w) => Some(DeviceLatent { down: up_m(&w.down)?, up: up_m(&w.up)?, norm: stream.clone_htod(&w.norm)?, shared_gate_up: up_m(&w.shared_gate_up)?, shared_down: up_m(&w.shared_down)? }),
         None => None,
     }, global };
@@ -669,6 +675,7 @@ struct DeviceLayer {
     gated: Vec<GatedWeights>,
     prelude: Option<(i32, GatedWeights)>,
     prelude_stored: StoredWeights,
+    prelude_ints: std::collections::BTreeMap<String, CudaSlice<i32>>,
     ple: PleWeights,
     ple_at: i32,
     residual: Vec<CudaSlice<f32>>,
@@ -688,6 +695,9 @@ struct ResidualBuffers {
     stack: CudaSlice<f32>,
     prefix: CudaSlice<f32>,
     head: CudaSlice<f32>,
+}
+
+struct LatentBuffers {
     latent: CudaSlice<f32>,
     latent_planes: Planes,
 }
@@ -731,6 +741,7 @@ impl DeviceLayer {
             + self.hyper.iter().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.gated.iter().flat_map(|g| g.values()).chain(self.prelude.iter().flat_map(|(_, w)| w.values())).map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.prelude_stored.values().map(|v| v.num_bytes() as u64).sum::<u64>()
+            + self.prelude_ints.values().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.ple.values().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.residual.iter().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.latent.as_ref().map_or(0, |l| l.down.bytes() + l.up.bytes() + l.shared_gate_up.bytes() + l.shared_down.bytes() + l.norm.num_bytes() as u64)
@@ -1107,6 +1118,7 @@ pub struct Runtime {
     ple: Option<PleBuffers>,
     inputs: Option<InputBuffers>,
     residual: Option<ResidualBuffers>,
+    latent: Option<LatentBuffers>,
     moe: Option<moe::MoeBuffers>,
     fp8_act: Option<Fp8Act>,
     fp4_act: Option<Fp4Act>,
@@ -1540,17 +1552,16 @@ impl Runtime {
             mixer,
             mixer_launch,
             residual: match (&spec.block_residual, res_head) {
-                (Some(r), Some(head)) => {
-                    let width = spec.moe.as_ref().map_or(1, |m| m.width(d.hidden));
-                    Some(ResidualBuffers {
-                        stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
-                        prefix: stream.alloc_zeros(chunk * d.hidden)?,
-                        head,
-                        latent: stream.alloc_zeros(chunk * width)?,
-                        latent_planes: Planes::new(&stream, chunk * width)?,
-                    })
-                }
+                (Some(r), Some(head)) => Some(ResidualBuffers {
+                    stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
+                    prefix: stream.alloc_zeros(chunk * d.hidden)?,
+                    head,
+                }),
                 _ => None,
+            },
+            latent: match spec.moe.as_ref().filter(|m| m.latent.is_some()) {
+                Some(m) => Some(LatentBuffers { latent: stream.alloc_zeros(chunk * m.width(d.hidden))?, latent_planes: Planes::new(&stream, chunk * m.width(d.hidden))? }),
+                None => None,
             },
             gated: match spec.gated_residual() {
                 Some(h) => Some(GatedBuffers {

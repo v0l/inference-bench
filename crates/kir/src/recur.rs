@@ -62,7 +62,7 @@ pub enum SeqBody {
     GroupNorm { x_row: u32, x_offset: u32, g_row: u32, g_offset: u32, width: u32, w_group: u32, out_row: u32, eps: f32, input: Expr, output: Expr },
     TokenHash(crate::hash::TokenHash),
     GroupMap(crate::group::GroupMap),
-    GroupSum { groups: u32, width: u32, a_row: u32, b_row: u32, y_row: u32, input: Expr, output: Expr },
+    GroupSum { groups: u32, width: u32, a_row: u32, b_row: u32, y_row: u32, c_row: u32, input: Expr, output: Expr },
     GroupUpdate { groups: u32, width: u32, x_row: u32, a_row: u32, c_row: u32, expr: Expr },
 }
 
@@ -201,7 +201,7 @@ impl SeqBody {
             SeqBody::GroupNorm { .. } => vec!["x", "g", "w", "y"],
             SeqBody::TokenHash(_) => crate::hash::TokenHash::allowed(),
             SeqBody::GroupMap(_) => params.iter().map(|p| p.name).collect(),
-            SeqBody::GroupSum { .. } => vec!["a", "b", "y"],
+            SeqBody::GroupSum { .. } => vec!["a", "b", "c", "y"],
             SeqBody::GroupUpdate { .. } => vec!["x", "a", "c"],
         }
     }
@@ -270,10 +270,13 @@ impl SeqBody {
                 if find(params, "b").is_some() {
                     f("b", Role::Activation, Access::Read)?;
                 }
+                if find(params, "c").is_some() {
+                    f("c", Role::Activation, Access::Read)?;
+                }
                 if *groups == 0 || *width == 0 {
                     return Err("group_sum needs positive groups and width".into());
                 }
-                lower_with(input, &group_names(params, &["a", "b"]), params)?;
+                lower_with(input, &group_names(params, &["a", "b", "c"]), params)?;
                 lower_with(output, &[("s", "s".into()), ("groups", format!("(float){groups}"))], params)?;
             }
             SeqBody::GroupUpdate { groups, width, expr, .. } => {
@@ -392,10 +395,13 @@ impl SeqBody {
                     eps = crate::lit(*eps),
                 )
             }
-            SeqBody::GroupSum { groups, width, a_row, b_row, y_row, input, output } => {
-                let term = lower_with(input, &group_names(&k.params, &["a", "b"]), &k.params)?;
+            SeqBody::GroupSum { groups, width, a_row, b_row, y_row, c_row, input, output } => {
+                let term = lower_with(input, &group_names(&k.params, &["a", "b", "c"]), &k.params)?;
                 let out = lower_with(output, &[("s", "s".into()), ("groups", format!("(float){groups}"))], &k.params)?;
-                let b = if find(&k.params, "b").is_some() { format!("\n        const float bv = b[(size_t)row * {b_row} + (size_t)g * {width} + h];") } else { String::new() };
+                let mut b = if find(&k.params, "b").is_some() { format!("\n        const float bv = b[(size_t)row * {b_row} + (size_t)g * {width} + h];") } else { String::new() };
+                if find(&k.params, "c").is_some() {
+                    b.push_str(&format!("\n        const float cv = c[(size_t)row * {c_row} + g];"));
+                }
                 format!(
                     "    const int h = blockIdx.x * blockDim.x + threadIdx.x;
     const int row = blockIdx.y;

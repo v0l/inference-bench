@@ -286,7 +286,7 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
 
 fn residual_counts(spec: &Spec, index: usize) -> (u64, u64) {
     let len = |w: &str| spec.weight_len(w).unwrap_or(0) as u64;
-    let gated: u64 = spec.gated_residual().map_or(0, |h| h.weights(crate::spec::GatedStage::Pre).iter().map(|(_, l)| len(l)).sum::<u64>() * h.sites.len() as u64);
+    let gated: u64 = spec.gated_residual().map_or(0, |h| h.layer_weights().iter().map(|(_, l)| len(l)).sum::<u64>() * h.sites.len() as u64);
     let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(index).is_some()) else { return (gated, 2 * gated) };
     let table_width = if spec.quant == Quant::Bf16 && spec.mlp.quant.is_none() { 2 } else { 1 };
     let mut params = gated;

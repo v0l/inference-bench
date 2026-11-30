@@ -12,6 +12,8 @@ pub struct TokenHash {
     pub per_head: Vec<(String, Vec<u64>)>,
     pub lets: Vec<(String, IntExpr)>,
     pub index: IntExpr,
+    pub map: u32,
+    pub chain: bool,
 }
 
 fn history_name(n: &str, context: u32) -> Option<u32> {
@@ -21,7 +23,7 @@ fn history_name(n: &str, context: u32) -> Option<u32> {
 
 impl TokenHash {
     pub fn allowed() -> Vec<&'static str> {
-        let mut v = vec!["tokens", "idx", "state"];
+        let mut v = vec!["tokens", "idx", "state", "map", "owned"];
         v.extend(LAUNCH);
         v
     }
@@ -39,15 +41,20 @@ impl TokenHash {
             ("idx", Scalar::I32, Role::Activation, Access::Write),
             ("state", Scalar::F32, Role::Activation, Access::Write),
         ];
-        for &(name, ty, role, access) in want.iter().chain(SEQUENCE.iter()) {
+        let map = (self.map > 0).then_some(("map", Scalar::I32, Role::Weight, Access::Read));
+        let live = params.iter().any(|p| p.name == "owned").then_some(("owned", Scalar::F32, Role::Activation, Access::Write));
+        for &(name, ty, role, access) in want.iter().chain(map.iter()).chain(live.iter()).chain(SEQUENCE.iter()) {
             match params.iter().find(|p| p.name == name) {
                 Some(p) if p.ty == ty && p.role == role && p.access == access => {}
                 Some(p) => return Err(format!("token_hash param {name:?} must be {ty:?} {role:?} {access:?}, not {:?} {:?} {:?}", p.ty, p.role, p.access)),
                 None => return Err(format!("token_hash needs a param named {name:?}")),
             }
         }
-        if params.len() != want.len() + SEQUENCE.len() {
+        if params.len() != want.len() + map.iter().count() + live.iter().count() + SEQUENCE.len() {
             return Err(format!("token_hash takes exactly the params {:?}", Self::allowed()));
+        }
+        if self.map > 0 && self.blank >= u64::from(self.map) {
+            return Err(format!("token_hash blank {} is outside the {} entry token map", self.blank, self.map));
         }
         if self.context == 0 || self.heads == 0 || self.layers == 0 || self.out_row < self.heads {
             return Err("token_hash needs a positive context, heads and layers and an out_row of at least heads".into());
@@ -78,7 +85,7 @@ impl TokenHash {
         if let Some(bad) = names.iter().find(|m| !self.known(m, self.lets.len())) {
             return Err(format!("token_hash index names {bad:?}, which is not t0 to t{}, head, a per head int or a let", self.context));
         }
-        self.body()?;
+        self.body(live.is_some())?;
         Ok(())
     }
 
@@ -97,12 +104,26 @@ impl TokenHash {
         })
     }
 
-    fn body(&self) -> Result<String, String> {
+    fn body(&self, live: bool) -> Result<String, String> {
         let mut s = String::new();
+        if live {
+            s.push_str("        if (head == 0) owned[(size_t)seq * rows_per_seq + t] = tok[t] == BLANK ? 0.0f : 1.0f;\n");
+        }
+        let mapped = |v: &str| format!("(long long)map[{v} >= 0 && {v} < {} ? {v} : BLANK]", self.map);
         for k in 1..=self.context {
-            s.push_str(&format!(
-                "        {{\n            const int j = t - {k};\n            const long long v = j >= 0 ? (long long)tok[j] : (long long)(__float_as_int(st[CTX + j]) ^ BLANK);\n            h{k} = live ? v : (long long)BLANK;\n            live = live && v != (long long)BLANK;\n        }}\n"
-            ));
+            if self.map == 0 && self.chain {
+                s.push_str(&format!(
+                    "        {{\n            const int j = t - {k};\n            const long long v = j >= 0 ? (long long)tok[j] : (long long)(__float_as_int(st[CTX + j]) ^ BLANK);\n            h{k} = live ? v : (long long)BLANK;\n            live = live && v != (long long)BLANK;\n        }}\n"
+                ));
+                continue;
+            }
+            let value = if self.chain { "live ? v : (long long)BLANK" } else { "v" };
+            let value = if self.map > 0 { mapped(&format!("({value})")) } else { value.to_string() };
+            let live = if self.chain { "\n            live = live && v != (long long)BLANK;" } else { "" };
+            s.push_str(&format!("        {{\n            const int j = t - {k};\n            const long long v = j >= 0 ? (long long)tok[j] : (long long)(__float_as_int(st[CTX + j]) ^ BLANK);\n            h{k} = {value};{live}\n        }}\n"));
+        }
+        if self.map > 0 {
+            s.push_str(&format!("        h0 = {};\n", mapped("h0")));
         }
         for (n, e) in &self.lets {
             s.push_str(&format!("        const unsigned long long l_{n} = {};\n", self.lower(e)?));
@@ -127,7 +148,7 @@ impl TokenHash {
     for (int i = threadIdx.x; i < rows_per_seq * HEADS; i += blockDim.x) {{
         const int t = i / HEADS;
         const int head = i % HEADS;
-        const long long h0 = (long long)tok[t];
+        {h0}
         long long {decl};
         bool live = true;
 {body}    }}
@@ -143,28 +164,37 @@ impl TokenHash {
 
 ",
             layers = self.layers,
+            h0 = if self.map > 0 { "long long h0 = (long long)tok[t];" } else { "const long long h0 = (long long)tok[t];" },
             decl = decl.join(", "),
-            body = self.body()?,
+            body = self.body(k.params.iter().any(|p| p.name == "owned"))?,
         ));
         let _ = k;
         Ok(s)
     }
 
     pub fn eval(&self, tokens: &[i64], history: &mut [i64]) -> Result<Vec<i64>, String> {
+        self.eval_mapped(tokens, history, &[])
+    }
+
+    pub fn eval_mapped(&self, tokens: &[i64], history: &mut [i64], map: &[i64]) -> Result<Vec<i64>, String> {
         let ctx = self.context as usize;
         if history.len() != ctx {
             return Err(format!("token_hash history holds {ctx} tokens, not {}", history.len()));
         }
+        if map.len() != self.map as usize {
+            return Err(format!("token_hash map holds {} entries, not {}", map.len(), self.map));
+        }
         let blank = self.blank as i64;
+        let look = |v: i64| if map.is_empty() { v } else { map[if v >= 0 && (v as usize) < map.len() { v as usize } else { blank as usize }] };
         let mut out = Vec::with_capacity(tokens.len() * self.heads as usize);
         for t in 0..tokens.len() {
             let at = |j: isize| if j >= 0 { tokens[j as usize] } else { history[(ctx as isize + j) as usize] };
-            let mut h = vec![tokens[t]];
+            let mut h = vec![look(tokens[t])];
             let mut live = true;
             for k in 1..=ctx {
                 let v = at(t as isize - k as isize);
-                h.push(if live { v } else { blank });
-                live = live && v != blank;
+                h.push(look(if live { v } else { blank }));
+                live = live && (!self.chain || v != blank);
             }
             for head in 0..self.heads as usize {
                 let mut lets: Vec<(String, u64)> = Vec::new();

@@ -63,7 +63,7 @@ pub enum IntExpr {
     Call(&'static str, Vec<IntExpr>),
 }
 
-const CALLS: [(&str, usize, bool); 8] = [("rem", 2, true), ("max", 2, true), ("min", 2, true), ("ge", 2, true), ("select", 3, true), ("splitmix64", 1, false), ("prime_after", 2, false), ("prime_sum", 3, false)];
+const CALLS: [(&str, usize, bool); 9] = [("rem", 2, true), ("max", 2, true), ("min", 2, true), ("ge", 2, true), ("select", 3, true), ("splitmix64", 1, false), ("prime_after", 2, false), ("prime_sum", 3, false), ("numpy_integers", 3, false)];
 
 pub fn splitmix64(v: u64) -> u64 {
     let v = v.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -121,6 +121,124 @@ pub fn prime_sum(start: u64, first: u64, count: u64) -> Result<u64, String> {
         total = total.checked_add(prime_after(start, first + j)?).ok_or("prime_sum overflows")?;
     }
     Ok(total)
+}
+
+fn seed_pool(seed: u64) -> [u32; 4] {
+    const INIT_A: u32 = 0x43b0_d7e5;
+    const MULT_A: u32 = 0x931e_8875;
+    const MIX_L: u32 = 0xca01_f9dd;
+    const MIX_R: u32 = 0x4973_f715;
+    let mut entropy = Vec::new();
+    let mut n = seed;
+    if n == 0 {
+        entropy.push(0u32);
+    }
+    while n > 0 {
+        entropy.push(n as u32);
+        n >>= 32;
+    }
+    let mut hash = INIT_A;
+    let mut hashmix = |v: u32| {
+        let mut v = v ^ hash;
+        hash = hash.wrapping_mul(MULT_A);
+        v = v.wrapping_mul(hash);
+        v ^ (v >> 16)
+    };
+    let mix = |x: u32, y: u32| {
+        let r = MIX_L.wrapping_mul(x).wrapping_sub(MIX_R.wrapping_mul(y));
+        r ^ (r >> 16)
+    };
+    let mut pool = [0u32; 4];
+    for (i, p) in pool.iter_mut().enumerate() {
+        *p = hashmix(entropy.get(i).copied().unwrap_or(0));
+    }
+    for src in 0..4 {
+        for dst in 0..4 {
+            if src != dst {
+                let h = hashmix(pool[src]);
+                pool[dst] = mix(pool[dst], h);
+            }
+        }
+    }
+    for &e in entropy.iter().skip(4) {
+        for dst in 0..4 {
+            let h = hashmix(e);
+            pool[dst] = mix(pool[dst], h);
+        }
+    }
+    pool
+}
+
+fn seed_words(seed: u64) -> [u64; 4] {
+    const INIT_B: u32 = 0x8b51_f9dd;
+    const MULT_B: u32 = 0x58f3_8ded;
+    let pool = seed_pool(seed);
+    let mut hash = INIT_B;
+    let mut words = [0u32; 8];
+    for (i, w) in words.iter_mut().enumerate() {
+        let mut v = pool[i % 4] ^ hash;
+        hash = hash.wrapping_mul(MULT_B);
+        v = v.wrapping_mul(hash);
+        *w = v ^ (v >> 16);
+    }
+    std::array::from_fn(|i| u64::from(words[2 * i]) | (u64::from(words[2 * i + 1]) << 32))
+}
+
+struct Pcg64 {
+    state: u128,
+    inc: u128,
+}
+
+impl Pcg64 {
+    const MULT: u128 = (2_549_297_995_355_413_924u128 << 64) | 4_865_540_595_714_422_341u128;
+
+    fn seeded(seed: u64) -> Pcg64 {
+        let w = seed_words(seed);
+        let initstate = (u128::from(w[0]) << 64) | u128::from(w[1]);
+        let initseq = (u128::from(w[2]) << 64) | u128::from(w[3]);
+        let mut g = Pcg64 { state: 0, inc: (initseq << 1) | 1 };
+        g.step();
+        g.state = g.state.wrapping_add(initstate);
+        g.step();
+        g
+    }
+
+    fn step(&mut self) {
+        self.state = self.state.wrapping_mul(Self::MULT).wrapping_add(self.inc);
+    }
+
+    fn next64(&mut self) -> u64 {
+        self.step();
+        let x = ((self.state >> 64) as u64) ^ (self.state as u64);
+        x.rotate_right((self.state >> 122) as u32)
+    }
+
+    fn lemire(&mut self, rng: u64) -> u64 {
+        let excl = rng.wrapping_add(1);
+        let mut m = u128::from(self.next64()) * u128::from(excl);
+        if (m as u64) < excl {
+            let threshold = (u64::MAX - rng) % excl;
+            while (m as u64) < threshold {
+                m = u128::from(self.next64()) * u128::from(excl);
+            }
+        }
+        (m >> 64) as u64
+    }
+}
+
+pub fn numpy_integers(seed: u64, high: u64, index: u64) -> Result<u64, String> {
+    if high == 0 || high - 1 <= u64::from(u32::MAX) {
+        return Err(format!("numpy_integers covers the 64 bit draw only, not a bound of {high}"));
+    }
+    if index > 1 << 16 {
+        return Err(format!("numpy_integers index {index} is too large"));
+    }
+    let mut g = Pcg64::seeded(seed);
+    let mut out = 0;
+    for _ in 0..=index {
+        out = if high - 1 == u64::MAX { g.next64() } else { g.lemire(high - 1) };
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -286,6 +404,7 @@ impl IntExpr {
                     ("splitmix64", [a]) => Ok(splitmix64(*a)),
                     ("prime_after", [a, b]) => prime_after(*a, *b),
                     ("prime_sum", [a, b, c]) => prime_sum(*a, *b, *c),
+                    ("numpy_integers", [a, b, c]) => numpy_integers(*a, *b, *c),
                     _ => Err(format!("integer function {f} has no evaluation")),
                 }
             }

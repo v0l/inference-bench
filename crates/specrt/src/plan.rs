@@ -810,6 +810,7 @@ impl Op {
             Op::BlockRes { stage: ResStage::Mixed } => names(&["block_res_add", "block_res_mix"]),
             Op::BlockRes { stage: ResStage::Done } => names(&["block_res_out"]),
             Op::BlockRes { stage: ResStage::Tail } => names(&["block_res_mix"]),
+            Op::LatentNorm if !spec.latent_normed() => names(&["split_rows"]),
             Op::LatentNorm => names(&["latent_norm"]),
             Op::PositionAdd => names(&["add_rows"]),
             Op::CrossKv => Op::Linear { weight: Weight::CrossKv, quant: QuantSource::Attn, input: Buf::Xn, output: Buf::Qkv }.kernels(spec, layer, tokens, target),
