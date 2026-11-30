@@ -228,6 +228,15 @@ Host without the NVIDIA driver: `crates/server/scripts/no_driver.sh <inference-b
 
 GPU server tests: `cargo test -p inference-bench-server --release --test serving -- --include-ignored`, under the same `gpu-run 1` and systemd-run wrapper.
 
+## Appliance
+
+```bash
+cargo test -p inference-bench-appliance -p inference-bench-appliance-init
+crates/appliance/scripts/qemu-tiny-whisper.sh
+```
+
+The script needs `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and the systemd-boot stub (`IB_UKI_STUB`, else it fetches `systemd-boot-efi` with `apt-get download` into its temp dir). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with `console.log`. It prints `kernel_start_to_serving_s` and `PASS`. CPU only, about 10 s once built. Details: [appliance.md](../design/appliance.md).
+
 ## Tier 4: Qwen3.5-4B NVFP4
 
 `crates/specrt/scripts/bench4b.sh` quantises `Qwen/Qwen3.5-4B-Base` to the 27B's layout on first use (`quantize4b.py`, into `~/.cache/specrt-models/Qwen3.5-4B-NVFP4`), then runs the bench binary (wrap it in `~/.agents/bin/gpu-run 1 --`): single stream at 128, 1024 and 4096 tokens for the weight-only and act-quant specs, batch 4, 8 and 16, and MTP. Needs about 12 GB free on the card. Baseline (RTX PRO 6000 Max-Q, median of 3, commit 1655db2):

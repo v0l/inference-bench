@@ -34,6 +34,9 @@ done
 [ -n "$ovmf_code" ] || die "no OVMF firmware found, set IB_OVMF_CODE and IB_OVMF_VARS"
 
 stub=${IB_UKI_STUB:-/usr/lib/systemd/boot/efi/linuxx64.efi.stub}
+release=${IB_KERNEL_RELEASE:-$(uname -r)}
+kernel=${IB_KERNEL:-/boot/vmlinuz-$release}
+[ -r "$kernel" ] || die "cannot read the kernel $kernel, set IB_KERNEL to a readable copy"
 if [ ! -f "$stub" ]; then
     (cd "$work" && apt-get download systemd-boot-efi >/dev/null 2>&1) || die "no UKI stub at $stub and apt-get download systemd-boot-efi failed"
     dpkg-deb -x "$work"/systemd-boot-efi_*.deb "$work/stub"
@@ -43,6 +46,8 @@ fi
 echo "== build"
 (cd "$repo" && cargo build --release -p inference-bench-server -p inference-bench-appliance-init -p inference-bench-appliance)
 (cd "$repo" && "$target/release/appliance" build crates/appliance/qemu/tiny-whisper.toml \
+    --var kernel="$kernel" \
+    --var release="$release" \
     --var init="$target/release/appliance-init" \
     --var server="$target/release/inference-bench-server" \
     --var config="$repo/crates/appliance/qemu/server.toml" \

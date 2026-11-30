@@ -1,6 +1,6 @@
 [kernel]
-image = "host"
-release = "host"
+image = "{{kernel}}"
+release = "{{release}}"
 modules = ["virtio_net", "virtio_blk", "ext4", "button", "evdev"]
 cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp ib.bind=0.0.0.0:8080"
 

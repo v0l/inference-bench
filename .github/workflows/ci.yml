@@ -23,6 +23,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  appliance:
+    name: appliance boots in QEMU
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU, OVMF and the UKI stub
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 ovmf systemd-boot-efi jq socat e2fsprogs linux-image-generic
+      - name: Open /dev/kvm and the kernel to the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          release=$(ls /lib/modules | grep -- -generic$ | sort -V | tail -1)
+          sudo install -m 0644 "/boot/vmlinuz-$release" "$RUNNER_TEMP/vmlinuz"
+          echo "IB_KERNEL=$RUNNER_TEMP/vmlinuz" >> "$GITHUB_ENV"
+          echo "IB_KERNEL_RELEASE=$release" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: appliance
+      - run: crates/appliance/scripts/qemu-tiny-whisper.sh
+
   cross:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
