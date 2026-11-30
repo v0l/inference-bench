@@ -6,8 +6,8 @@ out=${OUT:-/tmp/ib1644}
 port=${PORT:-18344}
 mkdir -p "$out"
 trace() {
-    "$1" loadtest --url "$2" --model "$3" --json --requests "${REQUESTS:-60}" --rate "${RATE:-0.3}" --clients "${CLIENTS:-16}" \
-        --mix "${MIX:-1:13k-18k}" --output "${OUTPUT:-300-1100}" --prefixes "${PREFIXES:-8}" --prefix-share "${SHARE:-0.9}" \
+    "$1" loadtest --url "$2" --model "$3" --json --requests "${REQUESTS:-60}" --rate "${RATE:-0.3}" --clients "${CLIENTS:-8}" \
+        --mix "${MIX:-1:13k-18k}" --output "${OUTPUT:-300-1100}" --prefixes "${PREFIXES:-2}" --prefix-share "${SHARE:-0.9}" \
         --fresh "${FRESH:-0.4}" --seed "${SEED:-7}" >"$out/$tag.json"
 }
 if [ -n "${URL:-}" ]; then

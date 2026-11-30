@@ -192,6 +192,7 @@ pub struct Outcome {
     pub gaps: Vec<f64>,
     pub error: Option<String>,
     pub sent_secs: f64,
+    pub fresh: bool,
 }
 
 pub fn noise_png(salt: u64, side: u32) -> Vec<u8> {
@@ -232,7 +233,7 @@ fn media_body(cfg: &LoadConfig, load: &MediaLoad, p: &Planned, salt: u64) -> Val
 }
 
 fn one(agent: &ureq::Agent, cfg: &LoadConfig, p: &Planned, salt: u64) -> Outcome {
-    let mut out = Outcome { planned_prompt: p.prompt_words, ..Outcome::default() };
+    let mut out = Outcome { planned_prompt: p.prompt_words, fresh: p.fresh, ..Outcome::default() };
     let chat = cfg.media.is_some();
     let body = if let Some(load) = &cfg.media { media_body(cfg, load, p, salt) } else { json!({
         "model": cfg.model,
@@ -336,6 +337,12 @@ pub struct Report {
     pub per_request: Vec<RequestRow>,
     pub tokens_per_sec: Vec<u64>,
     pub stalled_secs: f64,
+    pub itl_time_p50: f64,
+    pub itl_time_p95: f64,
+    pub itl_time_p99: f64,
+    pub step_gap_p50: f64,
+    pub step_gap_p95: f64,
+    pub step_gap_p99: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -347,6 +354,7 @@ pub struct RequestRow {
     pub total_secs: f64,
     pub decode_tok_s: f64,
     pub itl_p95: f64,
+    pub fresh: bool,
 }
 
 impl RequestRow {
@@ -361,6 +369,7 @@ impl RequestRow {
             total_secs: o.total_secs,
             decode_tok_s: if decode > 0.0 { o.completion_tokens.saturating_sub(1) as f64 / decode } else { 0.0 },
             itl_p95: percentile(&mut gaps, 0.95),
+            fresh: o.fresh,
         }
     }
 }
@@ -373,11 +382,14 @@ pub fn percentile(v: &mut [f64], p: f64) -> f64 {
     v[((p * (v.len() - 1) as f64).round() as usize).min(v.len() - 1)]
 }
 
+pub const BURST_SECS: f64 = 0.001;
+
 pub fn summarise(outcomes: &[Outcome], wall: f64, samples: Vec<Sample>) -> Report {
     let ok: Vec<&Outcome> = outcomes.iter().filter(|o| o.error.is_none()).collect();
     let mut ttft: Vec<f64> = ok.iter().map(|o| o.ttft_secs).collect();
     let mut gaps: Vec<f64> = ok.iter().flat_map(|o| o.gaps.iter().copied()).collect();
     let mut queued: Vec<f64> = outcomes.iter().map(|o| o.queued_secs).collect();
+    let mut steps: Vec<f64> = ok.iter().flat_map(|o| step_gaps(o, BURST_SECS)).collect();
     let completion: u64 = ok.iter().map(|o| o.completion_tokens).sum();
     let prompt: u64 = ok.iter().map(|o| o.prompt_tokens).sum();
     let kv: Vec<f64> = samples.iter().filter_map(|s| s.kv_use).collect();
@@ -413,7 +425,41 @@ pub fn summarise(outcomes: &[Outcome], wall: f64, samples: Vec<Sample>) -> Repor
         per_request: ok.iter().map(|o| RequestRow::of(o)).collect(),
         tokens_per_sec: tokens_per_sec(&ok),
         stalled_secs: stalled_secs(&ok),
+        itl_time_p50: time_weighted(&gaps, 0.5),
+        itl_time_p95: time_weighted(&gaps, 0.95),
+        itl_time_p99: time_weighted(&gaps, 0.99),
+        step_gap_p50: percentile(&mut steps, 0.5),
+        step_gap_p95: percentile(&mut steps, 0.95),
+        step_gap_p99: percentile(&mut steps, 0.99),
     }
+}
+
+pub fn step_gaps(o: &Outcome, burst: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut open = 0.0;
+    for &g in &o.gaps {
+        open += g;
+        if g >= burst {
+            out.push(open);
+            open = 0.0;
+        }
+    }
+    out
+}
+
+pub fn time_weighted(sorted: &[f64], p: f64) -> f64 {
+    let total: f64 = sorted.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut seen = 0.0;
+    for &g in sorted {
+        seen += g;
+        if seen >= p * total {
+            return g;
+        }
+    }
+    sorted.last().copied().unwrap_or(0.0)
 }
 
 fn token_times(o: &Outcome) -> impl Iterator<Item = f64> + '_ {
@@ -425,17 +471,18 @@ fn token_times(o: &Outcome) -> impl Iterator<Item = f64> + '_ {
 }
 
 pub fn tokens_per_sec(ok: &[&Outcome]) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
+    let mut out: Vec<f64> = Vec::new();
     for o in ok.iter().filter(|o| o.ttft_secs > 0.0) {
+        let per = o.completion_tokens.max(1) as f64 / (o.gaps.len() + 1) as f64;
         for t in token_times(o) {
             let i = t.max(0.0) as usize;
             if out.len() <= i {
-                out.resize(i + 1, 0);
+                out.resize(i + 1, 0.0);
             }
-            out[i] += 1;
+            out[i] += per;
         }
     }
-    out
+    out.into_iter().map(|v| v.round() as u64).collect()
 }
 
 pub fn stalled_secs(ok: &[&Outcome]) -> f64 {
@@ -664,10 +711,17 @@ mod tests {
     #[test]
     fn token_rate_buckets_and_the_longest_gap_while_anything_decodes() {
         let a = Outcome { sent_secs: 0.0, ttft_secs: 0.5, total_secs: 4.0, gaps: vec![0.1, 0.1, 3.0], completion_tokens: 4, ..Outcome::default() };
-        let b = Outcome { sent_secs: 1.0, ttft_secs: 0.2, total_secs: 3.0, gaps: vec![0.5, 0.1], completion_tokens: 3, ..Outcome::default() };
+        let b = Outcome { sent_secs: 1.0, ttft_secs: 0.2, total_secs: 3.0, gaps: vec![0.5, 0.1], completion_tokens: 6, ..Outcome::default() };
         let ok = [&a, &b];
-        assert_eq!(tokens_per_sec(&ok), vec![3, 3, 0, 1]);
+        assert_eq!(tokens_per_sec(&ok), vec![3, 6, 0, 1]);
         assert!((stalled_secs(&ok) - 1.9).abs() < 1e-9, "{}", stalled_secs(&ok));
+        assert_eq!(time_weighted(&[0.0, 0.0, 0.03, 0.03, 0.03, 0.91], 0.5), 0.91);
+        assert_eq!(time_weighted(&[0.0, 0.0, 0.03, 0.03, 0.03, 0.91], 0.05), 0.03);
+        assert_eq!(time_weighted(&[0.01; 4], 0.5), time_weighted(&[0.0, 0.0, 0.01, 0.01, 0.01, 0.01], 0.5));
+        let burst = Outcome { gaps: vec![0.00004, 0.00003, 0.04, 0.00005, 0.042, 0.0, 1.5], ..Outcome::default() };
+        let steps = step_gaps(&burst, BURST_SECS);
+        assert_eq!(steps.len(), 3);
+        assert!((steps[0] - 0.04007).abs() < 1e-9 && (steps[2] - 1.5).abs() < 1e-9, "{steps:?}");
     }
 
     #[test]
