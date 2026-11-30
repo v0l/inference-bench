@@ -224,7 +224,7 @@ impl MtpState {
             rows,
             vb: BatchBuffers {
                 tokens: zi(vb_rows)?,
-                logits: z(rows * s.dims.vocab)?,
+                logits: z((rows + 1) * s.dims.vocab)?,
                 history: zi(1)?,
                 part_acc: z(parts * s.attention.head_dim)?,
                 part_ml: z(parts * 2)?,
@@ -701,19 +701,47 @@ impl Runtime {
         let h = self.mtp_width();
         let m = self.mtp();
         self.copy_rows(&self.hidden_source().slice(..n * h), &m.vx.slice(..n * h), n * h)?;
+        self.mtp_prompt_rows(slot, n, start, 0)
+    }
+
+    pub(super) fn verify_buffers(&self) -> &BatchBuffers {
+        &self.mtp().vb
+    }
+
+    pub(super) fn verify_tokens_to_prompt_rows(&mut self, nv: usize) -> Result<()> {
+        let m = self.mtp.as_ref().expect("an MTP spec");
+        self.stream.memcpy_dtod(&m.vb.tokens.slice(..nv), &mut self.pre.tokens.slice_mut(..nv))?;
+        Ok(())
+    }
+
+    pub(super) fn verify_logits_to_prefill(&mut self, row: usize) -> Result<()> {
+        let vocab = self.spec.dims.vocab;
+        let m = self.mtp.as_ref().expect("an MTP spec");
+        self.stream.memcpy_dtod(&m.vb.logits.slice(row * vocab..(row + 1) * vocab), &mut self.buf.logits)?;
+        Ok(())
+    }
+
+    pub(super) fn save_prompt_hidden(&self, at: usize, n: usize) -> Result<()> {
+        let h = self.mtp_width();
+        let m = self.mtp();
+        self.copy_rows(&self.hidden_source().slice(at * h..(at + n) * h), &m.vx.slice(at * h..(at + n) * h), n * h)
+    }
+
+    pub(super) fn mtp_prompt_rows(&mut self, slot: usize, n: usize, start: usize, at: usize) -> Result<()> {
+        let m = self.mtp();
         let (from, mut hidx) = if start == 0 { (1, Vec::new()) } else { (0, vec![-1 - slot as i32]) };
-        hidx.extend((0..n.saturating_sub(1)) .map(|i| i as i32));
+        hidx.extend((0..n.saturating_sub(1)).map(|i| (at + i) as i32));
         let rows = hidx.len();
         if rows > 0 {
             self.up_i32(&hidx, &m.hidx)?;
             self.stream.memcpy_htod(&[(start + from - 1) as i32], &mut self.buf.pos)?;
             self.seq = slot as i32;
-            let ran = self.mtp_layer(&self.pre.tokens.slice(from..from + rows), &self.mtp().hidx.as_view(), &self.mtp().vx, &self.norm, rows, Attn::Contiguous);
+            let ran = self.mtp_layer(&self.pre.tokens.slice(at + from..at + from + rows), &self.mtp().hidx.as_view(), &self.mtp().vx, &self.norm, rows, Attn::Contiguous);
             self.seq = 0;
             ran?;
         }
         let m = self.mtp();
-        self.copy_hidden(&m.vx, &[n as i32 - 1], &m.pending, &[slot as i32])?;
+        self.copy_hidden(&m.vx, &[(at + n) as i32 - 1], &m.pending, &[slot as i32])?;
         self.mtp_forget(slot);
         Ok(())
     }
