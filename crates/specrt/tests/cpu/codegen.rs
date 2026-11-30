@@ -632,15 +632,13 @@ fn weight_kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
     out
 }
 
-#[test]
-fn every_dispatched_kernel_is_generated() {
+fn every_dispatched_kernel_is_generated_on(target: kir::Target) {
     let tokens = [1, 8, 9, 16, 17, 32, 64, 128, 256, 512, 1024, 2048];
     let mut checked = 0;
     let mut mtp_specs = 0;
     let mut missing = std::collections::BTreeSet::new();
     for (file, base) in dispatch_specs() {
         for spec in dispatch_variants(&base) {
-            for target in [kir::Target::sm_120(), kir::Target::sm_80()] {
             let m = Module::generate_kv(&spec, 256, 2, &target).unwrap();
             let gemms = specrt::gemm::gemm_kernels(&spec, &target).unwrap();
             let gdn: &[&str] = if spec.linear_attention.is_some() { &GDN_LINEARS } else { &[] };
@@ -676,12 +674,21 @@ fn every_dispatched_kernel_is_generated() {
                     }
                 }
             }
-            }
         }
     }
-    assert!(checked > 10_000, "{checked}");
+    assert!(checked > 5_000, "{checked}");
     assert!(mtp_specs > 0);
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn every_dispatched_kernel_is_generated_on_sm_120() {
+    every_dispatched_kernel_is_generated_on(kir::Target::sm_120());
+}
+
+#[test]
+fn every_dispatched_kernel_is_generated_on_sm_80() {
+    every_dispatched_kernel_is_generated_on(kir::Target::sm_80());
 }
 
 #[test]
