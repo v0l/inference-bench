@@ -101,6 +101,7 @@ pub struct LoadConfig {
     pub media: Option<MediaLoad>,
     pub prefixes: usize,
     pub prefix_share: f64,
+    pub fresh: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +125,7 @@ pub struct Planned {
     pub at: Duration,
     pub prompt_words: usize,
     pub max_tokens: usize,
+    pub fresh: bool,
 }
 
 pub fn plan(cfg: &LoadConfig) -> Vec<Planned> {
@@ -135,11 +137,10 @@ pub fn plan(cfg: &LoadConfig) -> Vec<Planned> {
                 t += -(1.0 - rng.unit()).ln() / cfg.rate;
             }
             let (lo, hi) = cfg.output;
-            Planned {
-                at: Duration::from_secs_f64(t),
-                prompt_words: cfg.mix.draw(&mut rng),
-                max_tokens: lo + (rng.unit() * (hi - lo + 1) as f64) as usize,
-            }
+            let prompt_words = cfg.mix.draw(&mut rng);
+            let max_tokens = lo + (rng.unit() * (hi - lo + 1) as f64) as usize;
+            let fresh = cfg.fresh > 0.0 && rng.unit() < cfg.fresh;
+            Planned { at: Duration::from_secs_f64(t), prompt_words, max_tokens, fresh }
         })
         .collect()
 }
@@ -190,6 +191,7 @@ pub struct Outcome {
     pub total_secs: f64,
     pub gaps: Vec<f64>,
     pub error: Option<String>,
+    pub sent_secs: f64,
 }
 
 pub fn noise_png(salt: u64, side: u32) -> Vec<u8> {
@@ -234,7 +236,7 @@ fn one(agent: &ureq::Agent, cfg: &LoadConfig, p: &Planned, salt: u64) -> Outcome
     let chat = cfg.media.is_some();
     let body = if let Some(load) = &cfg.media { media_body(cfg, load, p, salt) } else { json!({
         "model": cfg.model,
-        "prompt": shared_prompt(p.prompt_words, salt, cfg.prefixes, cfg.prefix_share),
+        "prompt": if p.fresh { prompt(p.prompt_words, salt) } else { shared_prompt(p.prompt_words, salt, cfg.prefixes, cfg.prefix_share) },
         "max_tokens": p.max_tokens,
         "temperature": 0,
         "stream": true,
@@ -332,6 +334,8 @@ pub struct Report {
     pub samples: Vec<Sample>,
     pub errors: Vec<String>,
     pub per_request: Vec<RequestRow>,
+    pub tokens_per_sec: Vec<u64>,
+    pub stalled_secs: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -407,7 +411,38 @@ pub fn summarise(outcomes: &[Outcome], wall: f64, samples: Vec<Sample>) -> Repor
         samples,
         errors,
         per_request: ok.iter().map(|o| RequestRow::of(o)).collect(),
+        tokens_per_sec: tokens_per_sec(&ok),
+        stalled_secs: stalled_secs(&ok),
     }
+}
+
+fn token_times(o: &Outcome) -> impl Iterator<Item = f64> + '_ {
+    let first = o.sent_secs + o.ttft_secs;
+    std::iter::once(first).chain(o.gaps.iter().scan(first, |t, g| {
+        *t += g;
+        Some(*t)
+    }))
+}
+
+pub fn tokens_per_sec(ok: &[&Outcome]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for o in ok.iter().filter(|o| o.ttft_secs > 0.0) {
+        for t in token_times(o) {
+            let i = t.max(0.0) as usize;
+            if out.len() <= i {
+                out.resize(i + 1, 0);
+            }
+            out[i] += 1;
+        }
+    }
+    out
+}
+
+pub fn stalled_secs(ok: &[&Outcome]) -> f64 {
+    let mut times: Vec<f64> = ok.iter().filter(|o| o.ttft_secs > 0.0).flat_map(|o| token_times(o)).collect();
+    times.sort_by(f64::total_cmp);
+    let decoding = |at: f64| ok.iter().filter(|o| o.ttft_secs > 0.0).any(|o| o.sent_secs + o.ttft_secs < at && at < o.sent_secs + o.total_secs);
+    times.windows(2).filter(|w| decoding((w[0] + w[1]) / 2.0)).map(|w| w[1] - w[0]).fold(0.0, f64::max)
 }
 
 fn sampler(agent: ureq::Agent, cfg: LoadConfig, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<Sample>> {
@@ -448,6 +483,7 @@ pub fn run(cfg: &LoadConfig, on_done: &mut dyn FnMut(usize, &Outcome)) -> Report
     let (tx, rx) = channel::<(usize, Planned, Instant)>();
     let rx: Arc<Mutex<Receiver<(usize, Planned, Instant)>>> = Arc::new(Mutex::new(rx));
     let (done_tx, done_rx) = channel::<(usize, Outcome)>();
+    let started = Instant::now();
     let workers: Vec<_> = (0..cfg.clients.max(1))
         .map(|_| {
             let (rx, done, agent, cfg) = (rx.clone(), done_tx.clone(), agent.clone(), cfg.clone());
@@ -456,8 +492,10 @@ pub fn run(cfg: &LoadConfig, on_done: &mut dyn FnMut(usize, &Outcome)) -> Report
                     let job = rx.lock().unwrap().recv();
                     let Ok((i, p, due)) = job else { break };
                     let queued = due.elapsed().as_secs_f64();
+                    let sent = started.elapsed().as_secs_f64();
                     let mut o = one(&agent, &cfg, &p, cfg.seed.wrapping_mul(1_000_003).wrapping_add(i as u64));
                     o.queued_secs = queued;
+                    o.sent_secs = sent;
                     if done.send((i, o)).is_err() {
                         break;
                     }
@@ -466,7 +504,6 @@ pub fn run(cfg: &LoadConfig, on_done: &mut dyn FnMut(usize, &Outcome)) -> Report
         })
         .collect();
     drop(done_tx);
-    let started = Instant::now();
     let n = planned.len();
     let feeder = std::thread::spawn(move || {
         for (i, p) in planned.into_iter().enumerate() {
@@ -570,8 +607,9 @@ mod tests {
             media: Some(MediaLoad::Images(2)),
             prefixes: 0,
             prefix_share: 0.0,
+            fresh: 0.0,
         };
-        let p = Planned { at: Duration::ZERO, prompt_words: 0, max_tokens: 8 };
+        let p = Planned { at: Duration::ZERO, prompt_words: 0, max_tokens: 8, fresh: false };
         let a = media_body(&cfg, cfg.media.as_ref().unwrap(), &p, 1);
         let parts = a["messages"][0]["content"].as_array().unwrap();
         assert_eq!(parts.iter().filter(|p| p["type"] == "image_url").count(), 2);
@@ -596,6 +634,7 @@ mod tests {
             media: None,
             prefixes: 0,
             prefix_share: 0.0,
+            fresh: 0.0,
         };
         let p = plan(&cfg);
         let span = p.last().unwrap().at.as_secs_f64();
@@ -620,6 +659,38 @@ mod tests {
         assert_eq!(r.running_max, Some(4.0));
         assert_eq!(r.per_request.len(), 2);
         assert_eq!(r.per_request[1].itl_p95, 0.5);
+    }
+
+    #[test]
+    fn token_rate_buckets_and_the_longest_gap_while_anything_decodes() {
+        let a = Outcome { sent_secs: 0.0, ttft_secs: 0.5, total_secs: 4.0, gaps: vec![0.1, 0.1, 3.0], completion_tokens: 4, ..Outcome::default() };
+        let b = Outcome { sent_secs: 1.0, ttft_secs: 0.2, total_secs: 3.0, gaps: vec![0.5, 0.1], completion_tokens: 3, ..Outcome::default() };
+        let ok = [&a, &b];
+        assert_eq!(tokens_per_sec(&ok), vec![3, 3, 0, 1]);
+        assert!((stalled_secs(&ok) - 1.9).abs() < 1e-9, "{}", stalled_secs(&ok));
+    }
+
+    #[test]
+    fn a_fresh_share_sends_unique_prompts_beside_shared_ones() {
+        let cfg = LoadConfig {
+            url: String::new(),
+            model: String::new(),
+            api_key: None,
+            requests: 2000,
+            rate: 1.0,
+            clients: 1,
+            mix: LengthMix::journal(),
+            output: (8, 8),
+            seed: 3,
+            sample_every: Duration::from_secs(1),
+            media: None,
+            prefixes: 4,
+            prefix_share: 0.9,
+            fresh: 0.5,
+        };
+        let share = plan(&cfg).iter().filter(|p| p.fresh).count() as f64 / 2000.0;
+        assert!((share - 0.5).abs() < 0.04, "{share}");
+        assert!(plan(&LoadConfig { fresh: 0.0, ..cfg }).iter().all(|p| !p.fresh));
     }
 
     #[test]

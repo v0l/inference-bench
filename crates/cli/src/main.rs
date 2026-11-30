@@ -256,6 +256,8 @@ enum Cmd {
         prefixes: usize,
         #[arg(long, default_value_t = 0.8, help = "Share of each prompt that is its conversation's shared context, with --prefixes")]
         prefix_share: f64,
+        #[arg(long, default_value_t = 0.0, help = "Share of requests sent with a unique prompt that no other request shares, with --prefixes")]
+        fresh: f64,
         #[arg(long, help = "Print the report as JSON")]
         json: bool,
     },
@@ -856,7 +858,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Results { json } => print_results(&store::load_all(&data), *json)?,
-        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, prefixes, prefix_share, json } => {
+        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, prefixes, prefix_share, fresh, json } => {
             use inference_bench_core::loadtest::{LengthMix, LoadConfig, MediaLoad, run};
             let media = media.as_deref().map(MediaLoad::parse).transpose().map_err(anyhow::Error::msg)?;
             let mut mix = LengthMix::parse(mix).map_err(anyhow::Error::msg)?;
@@ -881,6 +883,7 @@ fn main() -> Result<()> {
                 media,
                 prefixes: *prefixes,
                 prefix_share: *prefix_share,
+                fresh: *fresh,
             };
             let quiet = *json;
             let report = run(&cfg, &mut |i, o| {
