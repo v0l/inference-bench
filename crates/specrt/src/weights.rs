@@ -1942,7 +1942,7 @@ impl Checkpoint {
         Ok(MoeWeights {
             router: self.bf16(&format!("{p}.mlp.{}.weight", m.router_module), &[e, router_cols])?.into_owned(),
             shared_gate,
-            score_bias: if m.score_bias { Some(self.floats(&format!("{p}.mlp.{}.e_score_correction_bias", m.router_module), &[e])?) } else { None },
+            score_bias: if m.score_bias && !m.is_hashed(layer_index(p)) { Some(self.floats(&format!("{p}.mlp.{}.e_score_correction_bias", m.router_module), &[e])?) } else { None },
             router_bias: if m.router_bias { Some(self.floats(&format!("{p}.mlp.{}.bias", m.router_module), &[e])?) } else { None },
             gate_up_bias: if m.expert_bias { Some(self.expert_gate_up_bias(&format!("{p}.mlp.experts.gate_up_proj_bias"), e, inter, m.gate_up_interleaved)?) } else { None },
             down_bias: if m.expert_bias { Some(self.floats(&format!("{p}.mlp.experts.down_proj_bias"), &[e, h])?) } else { None },
