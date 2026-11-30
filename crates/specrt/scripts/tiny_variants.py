@@ -26,6 +26,9 @@ LITE = "tiny-glm4-moe-lite"
 V3 = "tiny-deepseek-v3"
 V32 = "tiny-deepseek-v32"
 LORA_MLA = (LITE, V3, V32)
+V3_FP8 = "tiny-deepseek-v3-fp8"
+FP8_BLOCK = 128
+FP8_MAX = 448.0
 LLAMA4 = "tiny-llama4"
 LLAMA4_BASE = "tiny-llama4-base"
 LLAMA4_BASE_DROPS = ("attn_scale", "floor_scale", "attn_temperature_tuning", "no_rope_layer_interval")
@@ -813,11 +816,57 @@ def make_v4():
     return model
 
 
+def fp8_block(w):
+    rows, cols = w.shape
+    pr, pc = -rows % FP8_BLOCK, -cols % FP8_BLOCK
+    padded = torch.nn.functional.pad(w.float(), (0, pc, 0, pr))
+    blocks = padded.reshape((rows + pr) // FP8_BLOCK, FP8_BLOCK, (cols + pc) // FP8_BLOCK, FP8_BLOCK)
+    scale = torch.exp2(torch.ceil(torch.log2(blocks.abs().amax(dim=(1, 3)).clamp(min=1e-12) / FP8_MAX))).float()
+    q = (blocks / scale[:, None, :, None]).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn)
+    return q.reshape(rows + pr, cols + pc)[:rows, :cols].contiguous(), scale
+
+
+def fp8_unblock(q, scale):
+    rows, cols = q.shape
+    s = scale.repeat_interleave(FP8_BLOCK, 0).repeat_interleave(FP8_BLOCK, 1)
+    return q.float() * s[:rows, :cols]
+
+
+def is_block_fp8(name, w):
+    return w.dim() == 2 and ".layers." in name and (name.endswith("_proj.weight") or name.endswith("_mqa.weight")) and "eh_proj" not in name
+
+
+def make_v3_fp8():
+    from safetensors.torch import load_file, save_file
+    from transformers import DeepseekV3ForCausalLM
+
+    folder = FIXTURES / V3_FP8
+    path = folder / "model.safetensors"
+    if not path.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for name, w in sorted(load_file(FIXTURES / V3 / "model.safetensors").items()):
+            if is_block_fp8(name, w):
+                out[name], out[name + "_scale_inv"] = fp8_block(w)
+            else:
+                out[name] = w
+        save_file(out, path)
+        raw = json.loads((FIXTURES / V3 / "config.json").read_text())
+        raw["quantization_config"] = {"activation_scheme": "dynamic", "fmt": "e4m3", "quant_method": "fp8", "scale_fmt": "ue8m0", "weight_block_size": [FP8_BLOCK, FP8_BLOCK]}
+        (folder / "config.json").write_text(json.dumps(raw, indent=2) + "\n")
+    raw = load_file(path)
+    state = {k: fp8_unblock(v, raw[k + "_scale_inv"]) if v.dtype == torch.float8_e4m3fn else v.float() for k, v in raw.items() if not k.endswith("_scale_inv")}
+    torch.manual_seed(SEED)
+    model = DeepseekV3ForCausalLM(build_v3_config()).float().eval()
+    model.load_state_dict({k: v for k, v in fuse_experts(state).items() if not k.startswith("model.layers.4.")}, strict=True)
+    return model
+
+
 def main(out_dir, only=None):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name in only or (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE, *LORA_MLA):
-        model = make_v4() if name == V4 else make_llama4_base() if name == LLAMA4_BASE else make(name)
+    for name in only or (SINKS, CHUNKED, MLA, MLA_MOE, GLM, OSS, DSA, V4, LLAMA4, LLAMA4_BASE, *LORA_MLA, V3_FP8):
+        model = make_v4() if name == V4 else make_llama4_base() if name == LLAMA4_BASE else make_v3_fp8() if name == V3_FP8 else make(name)
         g = torch.Generator().manual_seed(SEED + 3)
         prompt = DSA_PROMPT if name in (DSA, V32) else PROMPT
         ids = torch.randint(0, 512, (prompt,), generator=g)

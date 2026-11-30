@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const LITE: &str = "tiny-glm4-moe-lite";
 const V3: &str = "tiny-deepseek-v3";
 const V32: &str = "tiny-deepseek-v32";
+const V3_FP8: &str = "tiny-deepseek-v3-fp8";
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -22,15 +23,6 @@ fn popular(repo: &str) -> String {
 
 fn serving(json: &str) -> Spec {
     Spec::from_hf_config_serving_in(Families::embedded(), json).unwrap_or_else(|e| panic!("{e:#}"))
-}
-
-fn architecture(json: &str) -> Spec {
-    let mut v: serde_json::Value = serde_json::from_str(json).unwrap();
-    v.as_object_mut().unwrap().remove("quantization_config");
-    if let Some(t) = v.get_mut("text_config").and_then(|t| t.as_object_mut()) {
-        t.remove("quantization_config");
-    }
-    serving(&v.to_string())
 }
 
 fn spec(name: &str) -> Spec {
@@ -67,7 +59,8 @@ fn glm_4_7_flash_is_q_lora_mla_with_sigmoid_biased_experts_and_one_nextn_layer()
 #[test]
 fn deepseek_v3_and_r1_read_group_limited_routing_three_dense_layers_and_the_yarn_mscale() {
     for repo in ["deepseek-ai__DeepSeek-V3", "deepseek-ai__DeepSeek-R1", "deepseek-ai__DeepSeek-R1-0528", "deepseek-ai__DeepSeek-V3.1"] {
-        let spec = architecture(&popular(repo));
+        let spec = serving(&popular(repo));
+        assert_eq!(spec.quant, specrt::spec::Quant::Fp8Block128, "{repo}");
         assert_eq!(spec.qkv_rows(), 1536 + 512 + 64, "{repo}");
         let moe = spec.moe.as_ref().unwrap();
         assert_eq!((moe.experts, moe.top_k(), moe.groups, moe.topk_group, moe.routed_scale, moe.dense_layers.clone()), (256, 8, 8, 4, 2.5, vec![0, 1, 2]), "{repo}");
@@ -80,7 +73,8 @@ fn deepseek_v3_and_r1_read_group_limited_routing_three_dense_layers_and_the_yarn
 
 #[test]
 fn deepseek_v3_2_adds_the_dsa_indexer_with_half_split_rope_on_every_layer() {
-    let spec = architecture(&popular("deepseek-ai__DeepSeek-V3.2"));
+    let spec = serving(&popular("deepseek-ai__DeepSeek-V3.2"));
+    assert_eq!(spec.quant, specrt::spec::Quant::Fp8Block128);
     assert_eq!(spec.qkv_rows(), 1536 + 512 + 64 + 128 + 64);
     assert_eq!(spec.state.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["latent", "index_key"]);
     assert_eq!(spec.attention.params["index_topk"], 2048.0);
@@ -94,8 +88,8 @@ fn deepseek_v3_2_adds_the_dsa_indexer_with_half_split_rope_on_every_layer() {
 
 #[test]
 fn kimi_k2_and_the_k2_5_text_model_are_the_v3_shape_with_384_experts_and_no_nextn() {
-    for repo in ["moonshotai__Kimi-K2.5", "moonshotai__Kimi-K2.6", "moonshotai__Kimi-K2-Instruct-0905"] {
-        let spec = architecture(&popular(repo));
+    for repo in ["moonshotai__Kimi-K2.5", "moonshotai__Kimi-K2.6", "moonshotai__Kimi-K2-Instruct-0905", "nvidia__Kimi-K2.5-NVFP4"] {
+        let spec = serving(&popular(repo));
         let moe = spec.moe.as_ref().unwrap();
         assert_eq!((moe.experts, moe.top_k(), moe.groups, moe.dense_layers.clone()), (384, 8, 0, vec![0]), "{repo}");
         assert_eq!((spec.attention.heads, spec.qkv_rows()), (64, 1536 + 512 + 64), "{repo}");
@@ -264,6 +258,27 @@ fn the_mla_nextn_layers_draft_what_transformers_drafts() {
 fn mla_speculative_greedy_equals_plain_greedy() {
     speculative_greedy_equals_plain(LITE);
     speculative_greedy_equals_plain(V3);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_variants.py output in SPECRT_REF_DIR"]
+fn deepseek_v3_block_fp8_with_a_64_wide_head_matches_the_dequantised_reference() {
+    let mut spec = spec(V3_FP8);
+    assert_eq!((spec.quant, spec.mlp.act_quant), (specrt::spec::Quant::Fp8Block128, specrt::spec::ActQuant::Fp8));
+    assert_eq!((spec.attention.head_dim, spec.o_dim()), (64, 128));
+    spec.mlp.act_quant = specrt::spec::ActQuant::None;
+    let (tokens, greedy, vocab, want) = reference(V3_FP8);
+    let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap();
+    let ours = rt.prompt_logits(&tokens).unwrap();
+    let max_abs = ours.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+    eprintln!("{V3_FP8} prefill max_abs {max_abs}");
+    assert!(max_abs < 5e-2, "{max_abs}");
+    let top = |row: &[f32]| row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+    for r in 0..tokens.len() {
+        assert_eq!(top(&ours[r * vocab..(r + 1) * vocab]), top(&want[r * vocab..(r + 1) * vocab]), "row {r}");
+    }
+    let got = rt.generate_batch(std::slice::from_ref(&tokens), greedy.len()).unwrap();
+    assert_eq!(got.tokens[0], greedy, "decode greedy");
 }
 
 #[test]
