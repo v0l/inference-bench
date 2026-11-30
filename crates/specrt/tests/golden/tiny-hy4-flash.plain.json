@@ -945,6 +945,7 @@
     "count": "engram_layers",
     "params": {
       "engram_embed": 64.0,
+      "engram_fp8": 0.0,
       "engram_gate_scale": 0.08838834764831843,
       "engram_head_dim": 8.0,
       "engram_heads": 16.0,
@@ -1082,7 +1083,33 @@
             "weight": "multi_head_embedding.embedding.weight",
             "len": "engram_table_rows * engram_head_dim"
           }
-        }
+        },
+        "when": "!engram_fp8"
+      },
+      {
+        "op": "kernel",
+        "kernel": "engram_gather_fp8",
+        "grid": [
+          "engram_heads",
+          "rows"
+        ],
+        "bind": {
+          "emb": {
+            "buffer": "engram_emb"
+          },
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "norm": {
+            "weight": "head_norm.weight",
+            "len": "engram_heads * engram_head_dim"
+          },
+          "table": {
+            "weight": "multi_head_embedding.embedding.weight",
+            "len": "engram_table_rows * engram_head_dim"
+          }
+        },
+        "when": "engram_fp8"
       },
       {
         "op": "kernel",

@@ -875,7 +875,7 @@ impl Runtime {
 
     fn latent_norm_op(&self, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
         let lb = self.latent_bufs();
-        if self.spec.moe.as_ref().and_then(|m| m.latent.as_ref()).is_some_and(|l| l.norm.is_none()) {
+        if !self.spec.latent_normed() {
             let count = (run.n * self.spec.moe.as_ref().map_or(0, |m| m.width(self.spec.dims.hidden))) as i32;
             let mut b = self.launcher(self.kernel("split_rows"));
             b.arg(&lb.latent).arg(&lb.latent_planes.hi).arg(&lb.latent_planes.lo).arg(&count);

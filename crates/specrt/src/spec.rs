@@ -1365,6 +1365,10 @@ impl Spec {
         self.moe.iter().flat_map(|m| m.latent.as_ref()).flat_map(|l| l.norm.as_ref()).map(|n| format!("mlp.{n}.weight")).collect()
     }
 
+    pub fn latent_normed(&self) -> bool {
+        self.moe.as_ref().and_then(|m| m.latent.as_ref()).is_some_and(|l| l.norm.is_some())
+    }
+
     pub fn shared_tensors(&self, down: bool) -> Vec<String> {
         let parts: &[&str] = if down { &["down_proj"] } else { &["gate_proj", "up_proj"] };
         self.moe.iter().flat_map(|m| parts.iter().map(move |p| format!("mlp.{}.{p}.weight", m.shared_module))).collect()
