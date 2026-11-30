@@ -247,10 +247,6 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
     let (kh, vh, d) = (la.key_heads, la.value_heads, la.key_head_dim);
     let ctx = CudaContext::new(0).unwrap();
     let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-gdn-speed-{}", std::process::id()))).unwrap();
-    let jit = match std::env::var("SPECRT_GDN_JOBS") {
-        Ok(j) => jit.with_limits(u64::MAX, j.parse().unwrap()),
-        Err(_) => jit,
-    };
     let stream = ctx.default_stream();
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let tuning = kir::linear::LinearTuning::for_target(&target);
@@ -353,18 +349,6 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
             }
             eprintln!("gdn tokens={tokens} {class}: outputs{line}");
             let p = time(&run_prep);
-            if let Ok(big) = std::env::var("SPECRT_GDN_PREP_ONE") {
-                let big: u32 = big.parse().unwrap();
-                prep.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, big as i32).unwrap();
-                let one = time(&|| {
-                    epoch.set(epoch.get() + 1);
-                    let e = epoch.get();
-                    let mut b = stream.launch_builder(&prep);
-                    b.arg(&qn).arg(&kn).arg(&mix).arg(&g).arg(&beta).arg(&w).arg(&u).arg(&aqk).arg(&gc).arg(&qe).arg(&kt).arg(&ntok).arg(&ready).arg(&e);
-                    unsafe { b.launch(LaunchConfig { grid_dim: (vh as u32, chunks as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: big }) }.unwrap();
-                });
-                eprintln!("gdn tokens={tokens} {class}: prep with {big} B shared, {} blocks per SM: min {:.3} median {:.3} ms", prep.occupancy_max_active_blocks_per_multiprocessor(256, big as usize, None).unwrap(), one.0, one.1);
-            }
             let s = time(&run_scan);
             eprintln!("gdn tokens={tokens} {class}: prep min {:.3} ms median {:.3} ms; scan min {:.3} ms median {:.3} ms", p.0, p.1, s.0, s.1);
             let serial = time(&|| {
@@ -385,45 +369,6 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
                 line += &format!(" {name}={}", check_against_baseline(tokens, &format!("{class}-{name}"), &host));
             }
             eprintln!("gdn tokens={tokens} {class}: prep then scan min {:.3} ms median {:.3} ms; overlapped min {:.3} ms median {:.3} ms; overlapped outputs{line}", serial.0, serial.1, both.0, both.1);
-            let heads: Vec<usize> = std::env::var("SPECRT_GDN_HEAD").unwrap_or_default().split(',').filter(|v| !v.is_empty()).map(|v| v.parse().unwrap()).collect();
-            for lead in heads.into_iter().filter(|&x| x > 0 && x < chunks) {
-                let prep_part = |from: usize, n: usize, e: u32| {
-                    let t0 = from * c;
-                    let rest = (tokens - t0) as i32;
-                    let rows = t0 * vh * d;
-                    let mut b = stream.launch_builder(&prep);
-                    let (qn_, kn_, mix_, g_, beta_) = (qn.slice(t0 * kh * d..), kn.slice(t0 * kh * d..), mix.slice(t0 * conv_dim..), g.slice(t0 * vh..), beta.slice(t0 * vh..));
-                    let (w_, u_, aqk_, gc_, qe_, kt_, ready_) = (w.slice(rows..), u.slice(rows..), aqk.slice(from * vh * c * c..), gc.slice(from * vh * c..), qe.slice(rows..), kt.slice(rows..), ready.slice(from * vh..));
-                    b.arg(&qn_).arg(&kn_).arg(&mix_).arg(&g_).arg(&beta_).arg(&w_).arg(&u_).arg(&aqk_).arg(&gc_).arg(&qe_).arg(&kt_).arg(&rest).arg(&ready_).arg(&e);
-                    let cfg = LaunchConfig { grid_dim: (vh as u32, n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: smem };
-                    unsafe { b.launch(cfg) }.unwrap();
-                };
-                let run_lead = || {
-                    epoch.set(epoch.get() + 1);
-                    let e = epoch.get();
-                    prep_part(0, lead, e);
-                    let before = stream.record_event(None).unwrap();
-                    side.wait(&before).unwrap();
-                    prep_part(lead, chunks - lead, e);
-                    scan_on(&side);
-                    let after = side.record_event(None).unwrap();
-                    stream.wait(&after).unwrap();
-                };
-                let t = time(&run_lead);
-                {
-                    use cudarc::driver::DevicePtr;
-                    let (ptr, _g) = state.device_ptr(&stream);
-                    unsafe { cudarc::driver::result::memset_d8_async(ptr, 0, vh * d * d * 4, stream.cu_stream()) }.unwrap();
-                }
-                run_lead();
-                stream.synchronize().unwrap();
-                let mut line = String::new();
-                for (name, buf) in [("o", &o), ("state", &state)] {
-                    let host = stream.clone_dtoh(buf).unwrap();
-                    line += &format!(" {name}={}", check_against_baseline(tokens, &format!("{class}-{name}"), &host));
-                }
-                eprintln!("gdn tokens={tokens} {class}: lead {lead} of {chunks} chunks min {:.3} ms median {:.3} ms; outputs{line}", t.0, t.1);
-            }
         }
     }
 }
