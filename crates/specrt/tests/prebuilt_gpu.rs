@@ -73,7 +73,20 @@ fn a_prebuilt_set_loads_without_nvrtc_and_gives_the_same_logits() {
     let gpu = specrt::prebuild::GPUS.iter().find(|g| g.target() == target).copied().unwrap_or(Gpu { name: "this", compute_capability: target.compute_capability, sms: target.sm_count, smem: target.smem_limit });
     eprintln!("building for {} ({:?}, {} SMs, {} bytes)", gpu.name, gpu.compute_capability, gpu.sms, gpu.smem);
     let modules = load_modules(&spec_with_cache(&prebuilt), Layout::contiguous(512, 1), &gpu.target()).unwrap();
-    let written = specrt::prebuild::write(&modules, &gpu, &prebuilt).unwrap();
+    let written = match std::env::var_os("SPECRT_PREBUILT_DIR") {
+        Some(from) => {
+            std::fs::create_dir_all(&prebuilt).unwrap();
+            specrt::prebuild::keys(&modules, &gpu)
+                .iter()
+                .map(|k| {
+                    let path = prebuilt.join(format!("{k}.cubin"));
+                    std::fs::copy(Path::new(&from).join(format!("{k}.cubin")), &path).unwrap_or_else(|e| panic!("{k}.cubin in SPECRT_PREBUILT_DIR: {e}"));
+                    path
+                })
+                .collect()
+        }
+        None => specrt::prebuild::write(&modules, &gpu, &prebuilt).unwrap(),
+    };
     assert_eq!(written.len(), 1);
     let hidden = nvrtc_files();
     assert!(!hidden.is_empty(), "no libnvrtc found to hide");

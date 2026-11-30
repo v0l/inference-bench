@@ -53,6 +53,16 @@ One UKI, four ways in. The `appliance` tool has the commands for each (`cli.rs`)
 - **libvirt hosts:** import the qcow2 as the VM's boot disk with UEFI firmware (`<os firmware='efi'>`), a second virtio disk as the data disk, and the GPU by VFIO passthrough. The guest needs the GPU payload of slice 3 for that.
 - **Per host config:** one TOML per host on the HTTPS boot server, named after the MAC with `ib.config=https://<server>/hosts/{mac}.toml`. It layers over the image config and the data disk, so it carries keys such as `api_keys`, `models` and `bind`.
 
+## Prebuilt kernels
+
+An image that serves CUDA models carries a kernel set so the box needs no NVRTC for the GPUs it covers ([engine.md](engine.md#prebuilt-cubins)). Build it from the image's server config with the image tree as `--root`, and put the output folder at the config's `[runtime] cache_dir` with a `[[files]]` entry:
+
+```bash
+inference-bench prebuild --config server.toml --root <image tree> --gpu all --out <dir>
+```
+
+`crates/appliance/scripts/prebuild-kernels.sh` is the CI check (`prebuilt-kernels` job): it fetches the NVRTC 13.0.88 redist archive by pinned sha256 (or uses `IB_NVRTC_LIB`), builds the CLI, prebuilds `qemu/prebuild-server.toml` (the tiny Qwen3.5 fixture, serving with 4 seqs) for every GPU in the table on a runner with no GPU, and checks one ELF cubin per GPU. About 9 MB for the eight GPUs.
+
 ## QEMU check
 
 `crates/appliance/scripts/qemu-tiny-whisper.sh` builds the server, init and builder, packs the tiny Whisper fixture with `qemu/server.toml`, boots the UKI under OVMF with KVM, a data disk holding `qemu/data-server.toml` (an API key) and user networking with the port forwarded, then checks `/v1/models` needs the key, transcribes `reference/audio.full.bin` with `response_format=verbose_json`, compares the tokens with the fixture's `greedy`, powers off through ACPI and checks the console log. It is the `appliance` job in `.github/workflows/ci.yml`.

@@ -60,6 +60,17 @@ jobs:
       - run: crates/appliance/scripts/qemu-netboot.sh
         if: steps.kvm.outputs.ok == 'true'
 
+  prebuilt-kernels:
+    name: prebuilt kernel set
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: prebuild
+      - run: crates/appliance/scripts/prebuild-kernels.sh
+
   cross:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}

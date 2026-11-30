@@ -85,6 +85,8 @@ $G cargo test -p inference-bench-specrt --release \
 
 The Qwen3-0.6B and Qwen2.5-0.5B tests need the HF weights in the HF cache (`generate`, `head_quant`, `logits`, `pipeline`, `serving`, `wgsl`).
 
+Prebuilt kernels: `tests/prebuild.rs` (CPU) checks that `prebuild` writes the keys a serving and a native load compute for each GPU in `prebuild::GPUS`. `tests/prebuilt_gpu.rs` (GPU1, needs `bwrap`) loads the tiny Qwen3.5 fixture with NVRTC, writes the prebuilt set, reruns itself under `bwrap` with every `libnvrtc` bound to `/dev/null`, and checks the load hit the prebuilt key and the 12,288 logits are bit identical; `SPECRT_PREBUILT_DIR=<dir>` takes the cubin from a set built elsewhere (for example the CI script's output) instead of building it. Run it directly, not under the `systemd-run` wrapper: `~/.agents/bin/gpu-run 1 --min-free 2000 -- <prebuilt_gpu test binary> --include-ignored`.
+
 ### Reference data
 
 References come from transformers (`scripts/reference.py`) or vLLM and are checked against by the engine. They are not in git. If a file is missing the test panics on `unwrap`, so a panic at `logits.rs:20` means a missing `<name>.ref.json`.
@@ -235,6 +237,7 @@ GPU server tests: `cargo test -p inference-bench-server --release --test serving
 cargo test -p inference-bench-appliance -p inference-bench-appliance-init
 crates/appliance/scripts/qemu-tiny-whisper.sh
 crates/appliance/scripts/qemu-netboot.sh
+crates/appliance/scripts/prebuild-kernels.sh
 ```
 
 The script needs `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and the systemd-boot stub (`IB_UKI_STUB`, else it fetches `systemd-boot-efi` with `apt-get download` into its temp dir). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with `console.log`. It prints `kernel_start_to_serving_s` and `PASS`. CPU only, about 10 s once built. `qemu-netboot.sh` boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built. Details: [appliance.md](../design/appliance.md).
