@@ -77,12 +77,24 @@ class Cubins:
 
     def launcher(self, module, launch, args):
         f = self.function(module, launch["kernel"], launch["smem"])
-        vals = tuple(a.data_ptr() if isinstance(a, torch.Tensor) else a for a in args)
-        types = tuple(ctypes.c_void_p if isinstance(a, torch.Tensor) else ctypes.c_int for a in args)
         gx, gy, gz = launch["grid"]
         block = launch["block"]
         smem = launch["smem"]
         cu = self.cu
+        if any(isinstance(a, TensorMap) for a in args):
+            cells = [a.buf if isinstance(a, TensorMap) else (ctypes.c_void_p(a.data_ptr()) if isinstance(a, torch.Tensor) else ctypes.c_int(a)) for a in args]
+            ptrs = (ctypes.c_void_p * len(cells))(*[ctypes.addressof(c) for c in cells])
+            self.keep.append((cells, ptrs))
+
+            def run_maps():
+                stream = cu.CUstream(torch.cuda.current_stream().cuda_stream)
+                r = cu.cuLaunchKernel(f, gx, gy, gz, block, 1, 1, smem, stream, ctypes.addressof(ptrs), 0)
+                if r[0] != cu.CUresult.CUDA_SUCCESS:
+                    raise RuntimeError(f"{launch['kernel']}: {r[0]}")
+
+            return run_maps
+        vals = tuple(a.data_ptr() if isinstance(a, torch.Tensor) else a for a in args)
+        types = tuple(ctypes.c_void_p if isinstance(a, torch.Tensor) else ctypes.c_int for a in args)
 
         def run():
             stream = cu.CUstream(torch.cuda.current_stream().cuda_stream)
@@ -91,6 +103,30 @@ class Cubins:
                 raise RuntimeError(f"{launch['kernel']}: {r[0]}")
 
         return run
+
+
+class TensorMap:
+    def __init__(self, ptr, cols, rows, box_cols, box_rows, swizzle):
+        from cuda.bindings import driver as cu
+        sw = cu.CUtensorMapSwizzle.CU_TENSOR_MAP_SWIZZLE_64B if swizzle else cu.CUtensorMapSwizzle.CU_TENSOR_MAP_SWIZZLE_NONE
+        r, m = cu.cuTensorMapEncodeTiled(
+            cu.CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, ptr,
+            [cu.cuuint64_t(cols), cu.cuuint64_t(rows)], [cu.cuuint64_t(cols)], [cu.cuuint32_t(box_cols), cu.cuuint32_t(box_rows)], [cu.cuuint32_t(1), cu.cuuint32_t(1)],
+            cu.CUtensorMapInterleave.CU_TENSOR_MAP_INTERLEAVE_NONE, sw,
+            cu.CUtensorMapL2promotion.CU_TENSOR_MAP_L2_PROMOTION_L2_256B, cu.CUtensorMapFloatOOBfill.CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE)
+        if r != cu.CUresult.CUDA_SUCCESS:
+            raise RuntimeError(f"cuTensorMapEncodeTiled {cols}x{rows}: {r}")
+        self.buf = (ctypes.c_uint64 * 16)(*[int(v) for v in m.opaque])
+
+
+def fp4_maps(xq, xs, w, ws, m, n, kk, tile):
+    bm, bn = tile
+    return [
+        TensorMap(xq.data_ptr(), kk // 2, m, 64, bm, True),
+        TensorMap(xs.data_ptr(), kk // 16, m, 16, bm, False),
+        TensorMap(w.data_ptr(), kk // 2, n, 64, bn, True),
+        TensorMap(ws.data_ptr() + 16, kk // 16, n, 16, bn, False),
+    ]
 
 
 def chain(*fns):
@@ -258,22 +294,30 @@ def setup_split_decode(case):
     want = attention_ref(qkv[: k["Q_DIM"]].view(kvh, heads // kvh, hd).double(), gather_kv(kc, table, ctx, page).double(), gather_kv(vc, table, ctx, page).double(), scale).reshape(heads, hd)
     d = {n: t.cuda() for n, t in dict(qkv=qkv, k=kc, v=vc, table=table).items()}
     d["pos"] = torch.tensor([ctx - 1], dtype=torch.int32, device="cuda")
-    d["part"] = torch.zeros(heads * p["splits"] * (hd + 2), device="cuda")
+    d["slots"] = torch.zeros(1, dtype=torch.int32, device="cuda")
+    splits = p["splits"]
+    d["table"] = torch.cat([d["table"], torch.zeros(p["pages"] - pool, dtype=torch.int32, device="cuda")])
+    d["acc"] = torch.zeros(heads * splits * hd, device="cuda")
+    d["ml"] = torch.zeros(heads * splits * 2, device="cuda")
     d["out"] = torch.zeros(k["Q_DIM"], device="cuda")
-    ours = case.ours([d["qkv"], d["k"], d["v"], d["table"], d["pos"], 0, d["part"], 0], [d["part"], d["pos"], d["qkv"], d["out"], 0])
+    ours = case.ours(
+        [d["qkv"], d["k"], d["v"], d["table"], d["pos"], d["slots"], 0, 1, p["pages"], splits, d["acc"], d["ml"], 0],
+        [d["acc"], d["ml"], d["qkv"], d["pos"], splits, d["out"]],
+    )
     ours()
     torch.cuda.synchronize()
     case.errors["ours"] = err(d["out"].view(heads, hd), want)
     fi = flashinfer()
     q = d["qkv"][: k["Q_DIM"]].view(1, heads, hd).half().contiguous()
     indptr = torch.tensor([0, pool], dtype=torch.int32, device="cuda")
+    indices = d["table"][:pool].contiguous()
     last = torch.tensor([page], dtype=torch.int32, device="cuda")
     ws = torch.zeros(128 << 20, dtype=torch.uint8, device="cuda")
     sides = [("ours", ours)]
     for label, tc in (("FlashInfer decode (default plan)", False), ("FlashInfer decode (use_tensor_cores)", True)):
         try:
             w = fi.BatchDecodeWithPagedKVCacheWrapper(ws, "HND", use_tensor_cores=tc)
-            w.plan(indptr, d["table"], last, heads, kvh, hd, page, q_data_type=torch.float16, kv_data_type=torch.float16, sm_scale=scale)
+            w.plan(indptr, indices, last, heads, kvh, hd, page, q_data_type=torch.float16, kv_data_type=torch.float16, sm_scale=scale)
             o = torch.empty_like(q)
             run = (lambda w=w, o=o: w.run(q, (d["k"], d["v"]), out=o))
             run()
@@ -290,13 +334,13 @@ def setup_split_decode(case):
     return sides
 
 
-def rope_norm(q, k, eps, tokens):
+def rope_norm(q, k, eps, tokens, base=0):
     hd = k["HEAD_DIM"]
     q = q * torch.rsqrt(q.pow(2).mean(-1, keepdim=True) + eps)
     half = k["ROT"] // 2
     i = torch.arange(half, dtype=torch.float32)
     freq = 1.0 / torch.pow(torch.tensor(k["THETA"]), 2 * i / k["ROT"])
-    ang = torch.arange(tokens, dtype=torch.float32)[:, None] * freq[None, :]
+    ang = torch.arange(base, base + tokens, dtype=torch.float32)[:, None] * freq[None, :]
     c, s = torch.cos(ang)[:, None, :], torch.sin(ang)[:, None, :]
     x, y = q[..., :half].clone(), q[..., half: 2 * half].clone()
     q = q.clone()
@@ -310,29 +354,33 @@ def setup_prefill(case):
     k, p = case.k, case.p
     assert not k.get("ROPE_PAIRS") and not k.get("MROPE") and k.get("ROPE_KIND") == 0 and k.get("QK_NORM")
     tokens, page = p["tokens"], k["PAGE"]
+    ctx = p.get("ctx", tokens)
+    base = ctx - tokens
     heads, kvh, hd = k["HEADS"], k["KV_HEADS"], k["HEAD_DIM"]
     g = gen()
-    pool = tokens // page
+    pool = ctx // page
     table = torch.randperm(pool, generator=g).int()
     kc = randn((pool, kvh, page, hd), g).half()
     vc = randn((pool, kvh, page, hd), g).half()
     qkv = torch.zeros(tokens, k["QKV_ROW"])
     qkv[:, : k["Q_DIM"]] = randn((tokens, k["Q_DIM"]), g)
     qkv[:, k["Q_DIM"] + 2 * k["KV_DIM"]:] = 30.0
-    qr = rope_norm(qkv[:, : k["Q_DIM"]].view(tokens, heads, hd), k, k["EPS"], tokens)
+    qr = rope_norm(qkv[:, : k["Q_DIM"]].view(tokens, heads, hd), k, k["EPS"], tokens, base)
     rows = torch.unique(torch.cat([torch.linspace(0, tokens - 1, 63).long(), torch.tensor([tokens - 1])]))
     scale = k["QUERY_SCALE"]
-    kf, vf = gather_kv(kc, table, tokens, page).double(), gather_kv(vc, table, tokens, page).double()
+    kf, vf = gather_kv(kc, table, ctx, page).double(), gather_kv(vc, table, ctx, page).double()
     qs = qr[rows].double().permute(1, 0, 2).reshape(kvh, heads // kvh, len(rows), hd)
-    want = torch.stack([attention_ref(qs[:, :, i], kf, vf, scale, causal_rows=torch.full((heads // kvh,), r.item())) for i, r in enumerate(rows)]).reshape(len(rows), heads, hd)
+    want = torch.stack([attention_ref(qs[:, :, i], kf, vf, scale, causal_rows=torch.full((heads // kvh,), base + r.item())) for i, r in enumerate(rows)]).reshape(len(rows), heads, hd)
+    del kf, vf
     d = {n: t.cuda() for n, t in dict(qkv=qkv, k=kc, v=vc, table=table).items()}
     d["qn"] = torch.ones(hd, device="cuda")
-    d["pos"] = torch.zeros(1, dtype=torch.int32, device="cuda")
+    d["pos"] = torch.full((1,), base, dtype=torch.int32, device="cuda")
     d["hi"] = torch.zeros(tokens * k["Q_DIM"], dtype=torch.int16, device="cuda")
     d["lo"] = torch.zeros_like(d["hi"])
     d["meta"] = torch.zeros(4, dtype=torch.int32, device="cuda")
     d["mtab"] = torch.zeros(4, dtype=torch.int32, device="cuda")
-    ours = case.ours([d["qkv"], d["qn"], d["k"], d["v"], d["table"], d["pos"], 0, d["hi"], d["lo"], tokens, d["meta"], d["mtab"], 1, 0, 0, d["meta"], 2**31 - 1])
+    args = lambda limit, hi, lo: [d["qkv"], d["qn"], d["k"], d["v"], d["table"], d["pos"], 0, hi, lo, tokens, d["meta"], d["mtab"], 1, 0, 0, d["meta"], limit]
+    ours = case.ours(args(2**31 - 1, d["hi"], d["lo"]))
     ours()
     torch.cuda.synchronize()
     case.errors["ours"] = err(planes(d["hi"], d["lo"]).view(tokens, heads, hd)[rows.cuda()], want)
@@ -340,6 +388,9 @@ def setup_prefill(case):
     q = qr.half().cuda().contiguous()
     sides = [("ours (fused q norm and rope)", ours)]
     case.errors["ours (fused q norm and rope)"] = case.errors.pop("ours")
+    if p.get("prologue", True):
+        d["hi1"], d["lo1"] = torch.zeros_like(d["hi"]), torch.zeros_like(d["lo"])
+        sides.append(("ours, q norm, rope, one key and store", case.ours(args(1, d["hi1"], d["lo1"]))))
     try:
         ws = torch.zeros(128 << 20, dtype=torch.uint8, device="cuda")
         w = fi.BatchPrefillWithPagedKVCacheWrapper(ws, "HND", backend="fa2")
@@ -352,7 +403,7 @@ def setup_prefill(case):
         sides.append(("FlashInfer FA2 prefill", run))
     except Exception as e:
         case.notes.append(f"FlashInfer FA2: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
-    flops = 4 * heads * hd * tokens * (tokens + 1) / 2
+    flops = 4 * heads * hd * tokens * (base + (tokens + 1) / 2)
     for label, _ in sides:
         case.work[label] = {"flops": flops}
     case.roof = ("bf16", flops)
@@ -397,7 +448,10 @@ def setup_fp4_gemm(case):
     d["out"] = torch.zeros(m * n, device="cuda")
     d["oh"] = torch.zeros(m * n // 2 if gate_up else 2, dtype=torch.int16, device="cuda")
     d["ol"] = torch.zeros_like(d["oh"])
-    ours = case.ours([d["w"], d["ws"], d["xq"], d["xs"], d["out"], d["oh"], d["ol"], m])
+    ours_args = [d["w"], d["ws"], d["xq"], d["xs"], d["out"], d["oh"], d["ol"], m]
+    if "tma" in case.c["launches"][0]:
+        ours_args = fp4_maps(d["xq"], d["xs"], d["w"], d["ws"], m, n, kk, case.c["launches"][0]["tma"]) + [d["ws"], d["out"], d["oh"], d["ol"], m]
+    ours = case.ours(ours_args)
     ours()
     torch.cuda.synchronize()
     if gate_up:
@@ -836,6 +890,8 @@ def report(args):
                     regs = ", ".join(f"{k} {v['regs']} regs {v['spill']} B spill" for k, v in c.get("resources", {}).items() if v)
                     roof = f"floor {c['roof']['floor_us']:.1f} us, {s['warm']['of_roofline']:.0%} / {s['cold']['of_roofline']:.0%} of roofline; {regs}"
                     out.append(f"| {c['name']} | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | {rate(s['warm'], label)} | {rate(s['cold'], label)} | {err_text(s['error'])} | {roof} | | | {c['control']['warm']:.3f} / {c['control']['cold']:.3f} |")
+                elif label.startswith("ours,"):
+                    out.append(f"| | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | | | | | | {s['warm']['ours_vs_theirs']:.0%} / {s['cold']['ours_vs_theirs']:.0%} of ours | |")
                 else:
                     out.append(f"| | {label} | {fmt_us(s['warm'])} | {fmt_us(s['cold'])} | {rate(s['warm'], label)} | {rate(s['cold'], label)} | {err_text(s['error'])} | {s['warm']['ours_vs_theirs']:.2f} | {s['cold']['ours_vs_theirs']:.2f} | {s['warm']['verdict']} / {s['cold']['verdict']} | |")
             for n in c["notes"]:

@@ -176,11 +176,12 @@ impl ModelsState {
         }
     }
 
-    fn start_search(&mut self, app_wake: &inference_bench_core::engine::Wake, token: &str) {
+    fn start_search(&mut self, app_wake: &inference_bench_core::engine::Wake, token: &str, kinds: &std::collections::BTreeSet<specrt::media::ModelKind>) {
         let (base, token, q) = (self.hub_base.clone(), token.to_string(), self.query.trim().to_string());
+        let tasks = hub_tasks(kinds);
         match self.relation.clone() {
             Some((relation, of)) => self.search.start(job::spawn(app_wake, move || Hub::new(&base, &token).children(&of, relation, 25))),
-            None => self.search.start(job::spawn(app_wake, move || Hub::new(&base, &token).search(&q, 25))),
+            None => self.search.start(job::spawn(app_wake, move || Hub::new(&base, &token).search_tagged(&q, &tasks, 25))),
         }
     }
 
@@ -188,7 +189,7 @@ impl ModelsState {
         self.relation = Some((relation, of.to_string()));
         self.pane = Pane::Discover;
         self.results.clear();
-        self.start_search(wake, token);
+        self.start_search(wake, token, &Default::default());
     }
 
     fn inspect_results(&mut self, wake: &inference_bench_core::engine::Wake, token: &str) {
@@ -278,6 +279,21 @@ impl ModelsState {
     }
 }
 
+pub const DISCOVER_KINDS: [specrt::media::ModelKind; 4] = [specrt::media::ModelKind::Text, specrt::media::ModelKind::Transcription, specrt::media::ModelKind::Speech, specrt::media::ModelKind::Image];
+
+pub fn hub_tasks(kinds: &std::collections::BTreeSet<specrt::media::ModelKind>) -> Vec<&'static str> {
+    let picked: Vec<specrt::media::ModelKind> = match kinds.is_empty() {
+        true => DISCOVER_KINDS.to_vec(),
+        false => DISCOVER_KINDS.iter().copied().filter(|k| kinds.contains(k)).collect(),
+    };
+    picked.iter().flat_map(|k| k.hub_tasks().iter().copied()).collect()
+}
+
+fn kind_of_tag(tag: Option<&str>) -> Option<specrt::media::ModelKind> {
+    let tag = tag?;
+    DISCOVER_KINDS.iter().copied().find(|k| k.hub_tasks().contains(&tag))
+}
+
 pub fn reveal(model: &LocalModel) {
     let dir = model.reveal_dir();
     let opener = if cfg!(target_os = "macos") {
@@ -346,22 +362,27 @@ fn model_card(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 Line::new().legend("size").value(human_size(m.size_bytes)).show(ui);
                 Line::new().legend("arch").value(m.architecture.clone()).show(ui);
                 Line::new().legend("quant").value(m.quant.clone()).show(ui);
-                Line::new()
-                    .legend("context")
-                    .value(m.context_length.map(|c| format!("{c}")).unwrap_or("-".into()))
-                    .show(ui);
+                if m.kind == specrt::media::ModelKind::Text {
+                    Line::new()
+                        .legend("context")
+                        .value(m.context_length.map(|c| format!("{c}")).unwrap_or("-".into()))
+                        .show(ui);
+                }
             });
             ui.horizontal_wrapped(|ui| {
+                crate::kinds::badge(ui, m.kind);
                 support_chip(ui, &m);
-                let tint = if m.vision { OK } else { LEGEND };
-                let chip_text = if m.vision { "vision: yes" } else { "vision: no" };
-                let r = chip(ui, chip_text, tint, m.vision);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, chip_text));
+                if m.kind == specrt::media::ModelKind::Text {
+                    let tint = if m.vision { OK } else { LEGEND };
+                    let chip_text = if m.vision { "vision: yes" } else { "vision: no" };
+                    let r = chip(ui, chip_text, tint, m.vision);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, chip_text));
+                }
             });
             if let Some(why) = m.support_for(NATIVE).filter(|s| !s.supported) {
                 Line::new().note(why.reason.clone()).size(10.5).elided(ui);
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if runs_here(&m) {
                     let label = if loaded { "reload" } else { "load" };
                     if ui.add(Key::new(label).solid(READOUT).id_salt(("load", i))).clicked() {
@@ -439,15 +460,35 @@ fn library_pane(app: &mut App, ui: &mut egui::Ui) {
     let query = app.models.library_query.clone();
     let mut order: Vec<usize> = (0..n).filter(|&i| matches(&app.library[i], &query)).collect();
     order.sort_by_key(|&i| !runs_here(&app.library[i]));
-    let visible: Vec<usize> = order.into_iter().filter(|&i| app.models.show_all || runs_here(&app.library[i])).collect();
+    let unfiltered: Vec<usize> = order.into_iter().filter(|&i| app.models.show_all || runs_here(&app.library[i])).collect();
+    let counted: Vec<&LocalModel> = unfiltered.iter().map(|&i| &app.library[i]).collect();
+    let options: Vec<(specrt::media::ModelKind, Option<usize>)> = crate::kinds::counts(&counted).into_iter().map(|(k, c)| (k, Some(c))).collect();
+    let picked = app.settings.library_kinds.clone();
+    let visible: Vec<usize> = unfiltered.iter().copied().filter(|&i| crate::kinds::shown(&picked, app.library[i].kind)).collect();
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    let mut kinds = picked;
+    if crate::kinds::chips(ui, &mut kinds, &options) {
+        app.settings.library_kinds = kinds;
+        let _ = app.settings.save(&app.dir);
+    }
+    let narrow = ui.available_width() < 600.0;
+    ui.horizontal_wrapped(|ui| {
         Line::new().legend("models").value(n.to_string()).gap(12.0).legend("shown").value(visible.len().to_string()).gap(12.0).legend("usable").value(usable.to_string()).show(ui);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if narrow {
+            ui.end_row();
+        }
+        let room = !narrow;
+        let toggle_row = |ui: &mut egui::Ui, app: &mut App| {
             if toggle(ui, "show unusable", app.models.show_all).clicked() {
                 app.models.show_all = !app.models.show_all;
             }
-        });
+        };
+        match room {
+            true => {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| toggle_row(ui, app));
+            }
+            false => toggle_row(ui, app),
+        }
     });
     specs_bar(app, ui);
     ui.add_space(6.0);
@@ -458,6 +499,8 @@ fn library_pane(app: &mut App, ui: &mut egui::Ui) {
         note(ui, "no models found: download one from discover, or add a folder in settings", LEGEND);
     } else if visible.is_empty() && !query.trim().is_empty() {
         note(ui, format!("no model matches \"{}\": try fewer words, or search Hugging Face", query.trim()), LEGEND);
+    } else if visible.is_empty() && !app.settings.library_kinds.is_empty() {
+        note(ui, "no model of the picked kinds: pick all, or download one from discover", LEGEND);
     }
 }
 
@@ -520,6 +563,9 @@ fn repo_row(app: &mut App, ui: &mut egui::Ui, r: &Repo, plan: Option<&RepoPlan>,
             ui.label(name_job(&r.id, 13.0, false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 Line::new().legend("downloads").measured(r.downloads.to_string()).gap(10.0).legend("likes").measured(r.likes.to_string()).size(11.0).show(ui);
+                if let Some(k) = kind_of_tag(r.pipeline_tag.as_deref()) {
+                    crate::kinds::badge(ui, k);
+                }
             });
         },
         |ui| {
@@ -613,14 +659,22 @@ fn discover_pane(app: &mut App, ui: &mut egui::Ui) {
     let mut go = false;
     let token = app.settings.hf_token.clone();
     let busy = app.models.search.busy();
+    let mut kinds = app.settings.discover_kinds.clone();
+    let options: Vec<(specrt::media::ModelKind, Option<usize>)> = DISCOVER_KINDS.iter().map(|k| (*k, None)).collect();
+    if crate::kinds::chips(ui, &mut kinds, &options) {
+        app.settings.discover_kinds = kinds;
+        let _ = app.settings.save(&app.dir);
+        go = !app.models.query.trim().is_empty() || !app.models.results.is_empty();
+    }
     ui.horizontal(|ui| {
         field_then(ui, &mut app.models.query, "search Hugging Face, e.g. qwen3 gguf", 110.0, |ui| {
-            go = ui.add(Key::new(if busy { "searching" } else { "search" }).solid(READOUT).enabled(!busy)).clicked();
+            go |= ui.add(Key::new(if busy { "searching" } else { "search" }).solid(READOUT).enabled(!busy)).clicked();
         });
     });
-    if go {
+    if go && !busy {
         app.models.relation = None;
-        app.models.start_search(&app.wake.clone(), &token);
+        let kinds = app.settings.discover_kinds.clone();
+        app.models.start_search(&app.wake.clone(), &token, &kinds);
     }
     if let Some((relation, of)) = app.models.relation.clone() {
         ui.horizontal(|ui| {

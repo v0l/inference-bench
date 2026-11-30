@@ -24,18 +24,22 @@ sparse_layers_key = "moe_layers"
 [mlp]
 dense_intermediate_key = "intermediate_size_mlp"
 
+[layer_lists.no_rope_layers]
+int = "min((layer + 1) % no_rope_layer_interval, 1)"
+defaults = { no_rope_layer_interval = 4 }
+
 [rope]
 nope_flags = "no_rope_layers"
 interleaved = true
 
 [attention]
-qk_norm = { config = "use_qk_norm", default = false }
+qk_norm = { config = "use_qk_norm", default = true }
 qk_norm_unit = true
 
 [attention.params]
-attn_scale = { config = "attn_scale" }
-floor_scale = { config = "floor_scale" }
-tuning = { config = "attn_temperature_tuning" }
+attn_scale = { config = "attn_scale", default = 0.1 }
+floor_scale = { config = "floor_scale", default = 8192 }
+tuning = { config = "attn_temperature_tuning", default = 1 }
 
 [[attention.node]]
 op = "qk_rope"

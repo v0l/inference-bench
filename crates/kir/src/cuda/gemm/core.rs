@@ -11,7 +11,7 @@ template <int N, int BM, int BN, int WM, int WN, int EPI, bool BIAS, bool MFAST 
 __device__ __forceinline__ void gemm_epilogue(float (&acc)[BM / WM / 16][BN / WN / 8][4], const float* bias, float* out,
                                               bf16_t* out_hi, bf16_t* out_lo, int tokens);
 
-template <int N, int K, int BM, int BN, int WM, int WN, int BK, int STAGES, int EPI, bool BIAS, typename D, bool SPLIT, bool MFAST = false>
+template <int N, int K, int BM, int BN, int WM, int WN, int BK, int STAGES, int EPI, bool BIAS, typename D, bool SPLIT, bool MFAST = false, int GK = BK>
 __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const float* bias, const bf16_t* x_hi,
                                         const bf16_t* x_lo, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens) {
     constexpr bool SCALED = D::ACC == ACC_SCALED;
@@ -22,6 +22,7 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
     constexpr int MI = TM / 16;
     constexpr int NJ = TN / 8;
     constexpr int KS = BK / 16;
+    constexpr int GKS = GK / 16;
     constexpr int CPR = BK / 8;
     constexpr int PLANES = SPLIT ? 2 : 1;
     constexpr int A_TILE = BM * BK;
@@ -37,6 +38,7 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
     static_assert(K % BK == 0, "K must be a multiple of BK");
     static_assert(NJ % 2 == 0, "warp n tile");
     static_assert(STAGES >= 2, "pipeline depth");
+    static_assert(BK % GK == 0 && GK % 16 == 0, "partial sums fold at a multiple of 16 inside the k tile");
     extern __shared__ __align__(16) unsigned char gemm_smem[];
 "##.to_string(),
         prim::thread_ids(true),
@@ -87,10 +89,6 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
         const bf16_t* a_lo = a_hi + A_TILE;
         const unsigned char* ws = base + A_BYTES;
         float part[SPLIT ? MI : 1][SPLIT ? NJ : 1][4];
-        if (SPLIT) {
-"##.to_string(),
-        prim::zero_frag("part", ("i", "MI"), ("j", "NJ"), 12),
-        r##"        }
         float s0[NJ], s1[NJ];
 #pragma unroll
         for (int j = 0; j < NJ; j++) {
@@ -101,8 +99,13 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
                 s1[j] = D::template scale<K, BK>(scales, srow1[j], kt);
             }
         }
+        if (m0 + wm * TM < tokens)
 #pragma unroll
         for (int ks = 0; ks < KS; ks++) {
+            if (SPLIT && ks % GKS == 0) {
+"##.to_string(),
+        prim::zero_frag("part", ("i", "MI"), ("j", "NJ"), 16),
+        r##"            }
             unsigned bw[NJ][2];
             if constexpr (D::LDSM) {
 #pragma unroll
@@ -143,11 +146,11 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
 "##.to_string(),
         prim::mma_tile(16, "acc[i][j]", prim::Lo::No, true),
         r##"            }
-        }
-        if (SPLIT && !SCALED && !DIRECT) {
+            if (SPLIT && !SCALED && !DIRECT && ks % GKS == GKS - 1) {
 "##.to_string(),
-        prim::unroll_nest(12, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] += part[i][j][e];"),
-        r##"        }
+        prim::unroll_nest(16, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] += part[i][j][e];"),
+        r##"            }
+        }
     }
     cp_async_wait<0>();
     D::finish(acc, scales);

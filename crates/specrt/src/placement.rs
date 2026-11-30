@@ -492,7 +492,7 @@ impl CostModel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub device: usize,
     pub host: Option<String>,
@@ -554,7 +554,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Placement {
     pub model: String,
     pub objective: Objective,

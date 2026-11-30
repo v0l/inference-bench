@@ -151,6 +151,15 @@ pub fn default_cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("specrt")
 }
 
+pub fn set_smem(f: &CudaFunction, bytes: u32) -> Result<()> {
+    use cudarc::driver::sys::CUfunction_attribute as A;
+    if bytes > 0 {
+        f.set_attribute(A::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100)?;
+    }
+    f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32)?;
+    Ok(())
+}
+
 fn ptx_of(source: &kir::KirSource, arch: &'static str, options: Vec<String>) -> Result<String> {
     let opts = CompileOptions { arch: Some(arch), options, ..Default::default() };
     Ok(compile_ptx_with_opts(source.as_str(), opts).map_err(|e| anyhow!("nvrtc: {e:?}"))?.to_src())

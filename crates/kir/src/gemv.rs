@@ -12,7 +12,11 @@ pub struct GemvGeometry {
     pub blocks_per_sm: Option<u32>,
 }
 
-pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, act: bool, store: bool, fp4: bool) -> GemvGeometry {
+pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, k: usize, act: bool, store: bool, fp4: bool) -> GemvGeometry {
+    if fp4 && !act && !store {
+        let d = crate::gemm::Fp4Down::shape(k);
+        return GemvGeometry { threads: d.threads(), rows_per_block: d.teams, blocks_per_sm: Some(d.blocks_per_sm as u32) };
+    }
     if fp4 {
         let pair = if store && rows.is_multiple_of(2) { 2 } else { 1 };
         let threads = crate::gemm::FP4_GEMV_THREADS;
@@ -21,6 +25,14 @@ pub fn gemv_geometry(weight: crate::gemm::WeightFormat, rows: usize, act: bool, 
     let pair = weight.gemv_rows();
     let per_warp = if act || !rows.is_multiple_of(pair) { 1 } else { pair };
     GemvGeometry { threads: GEMV_THREADS, rows_per_block: GEMV_THREADS as usize / 32 * per_warp, blocks_per_sm: (weight == crate::gemm::WeightFormat::Ggml).then_some(GEMV_BLOCKS_PER_SM) }
+}
+
+pub fn gemv_params(normed: bool, act: bool) -> &'static [&'static str] {
+    match (normed, act) {
+        (false, _) => &["w", "s", "b", "x", "out"],
+        (true, false) => &["w", "s", "b", "x", "nw", "out"],
+        (true, true) => &["w", "s", "x", "nw", "out"],
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +98,15 @@ impl GemvKernel {
         match self.op {
             Gemv::Bf16Rows { .. } | Gemv::Rows { .. } => BA_ROWS_THREADS,
             _ => GEMV_THREADS,
+        }
+    }
+
+    pub fn args(&self) -> Option<&'static [&'static str]> {
+        match self.op {
+            Gemv::Linear { .. } => Some(gemv_params(false, false)),
+            Gemv::Norm { .. } => Some(gemv_params(true, false)),
+            Gemv::GateUpAct { .. } => Some(gemv_params(true, true)),
+            Gemv::Tiled { .. } | Gemv::Bf16Rows { .. } | Gemv::Rows { .. } => None,
         }
     }
 

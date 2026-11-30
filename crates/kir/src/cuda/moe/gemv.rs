@@ -10,7 +10,7 @@ fn dot_mx() -> &'static str {
 }
 
 fn dot_fp8() -> &'static str {
-    "        const float* sg = g + (size_t)expert * MOE_FP8_GRID<ROWS, K> + (row / FP8_BLOCK) * MOE_FP8_KB<K>;\n        acc = dot_fp8_scaled<K>((const unsigned char*)w + at * K, sg, xs, lane);\n"
+    "        const float* sg = g + (size_t)expert * MOE_FP8_GRID<ROWS, K> + (row / MOE_FP8_ROWS) * MOE_FP8_KB<K>;\n        acc = dot_fp8_scaled<K>((const unsigned char*)w + at * K, sg, xs, lane);\n"
 }
 
 fn dot_bf16() -> &'static str {
@@ -44,7 +44,7 @@ fn dot2_mx() -> &'static str {
 }
 
 fn dot2_fp8() -> &'static str {
-    "        const float* sg = g + (size_t)expert * MOE_FP8_GRID<ROWS, K> + (row / FP8_BLOCK) * MOE_FP8_KB<K>;\n        moe_rows_fp8<K, MOE_TJ>((const unsigned char*)w + at * K, sg, xs, lane, live, result);\n"
+    "        const float* sg = g + (size_t)expert * MOE_FP8_GRID<ROWS, K> + (row / MOE_FP8_ROWS) * MOE_FP8_KB<K>;\n        moe_rows_fp8<K, MOE_TJ>((const unsigned char*)w + at * K, sg, xs, lane, live, result);\n"
 }
 
 fn dot2_bf16() -> &'static str {
@@ -102,7 +102,7 @@ fn up_impl(name: &str, dot: &str, table: bool) -> String {
         g += eb[(size_t)expert * 2 * MOE_INTER + row];
         u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
     }}
-    if (lane == 0) act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : gated_act(g, u);
+    if (lane == 0) act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
 "##,
                 resolve,
                 prim::warp_ids()
@@ -173,7 +173,7 @@ fn group_up_impl(name: &str, dot2: &str) -> String {
                 }}
             }}
             if (lane == 0) {{
-                for (int j = 0; j < live; j++) act[(size_t)sorted[base + j] * MOE_INTER + row] = MOE_MAPPED ? mapped_act(uv[j]) : gated_act(gv[j], uv[j]);
+                for (int j = 0; j < live; j++) act[(size_t)sorted[base + j] * MOE_INTER + row] = MOE_MAPPED ? mapped_act(uv[j]) : moe_act(expert, gv[j], uv[j]);
             }}
         }}
     }}
@@ -229,9 +229,9 @@ fn entries(out: &mut String, stem: &str, args: &str, impl_name: &str, call: &str
     }
 }
 
-pub fn gemv() -> String {
+pub fn gemv(fp8_row_block: usize) -> String {
     let mut out = String::new();
-    out.push_str(&prim::fp8_grid());
+    out.push_str(&prim::fp8_grid(fp8_row_block));
     out.push_str(&prim::e2m1_to_f32("moe_e2m1"));
     out.push_str(&prim::multi_row_dot("moe_rows_fp4", prim::RowFormat::Fp4Rows { decode: "moe_e2m1" }, prim::RowLoad { unroll: 0, stream: false }));
     out.push_str(&prim::multi_row_dot("moe_rows_mx", prim::RowFormat::Mx { decode: "moe_e2m1", block: "MOE_BLOCK" }, prim::RowLoad { unroll: 0, stream: false }));

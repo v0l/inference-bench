@@ -1,0 +1,11 @@
+name = "kimi_k25"
+kind = "family"
+min_engine = 17
+extends = "deepseek_v3"
+
+[match]
+model_types = ["kimi_k25"]
+architectures = ["KimiK25ForConditionalGeneration"]
+
+[vision]
+ignore = true

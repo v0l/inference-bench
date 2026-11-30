@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 here=$(cd "$(dirname "$0")" && pwd)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/data/cargo-target/inference-bench-604}
 bin=$CARGO_TARGET_DIR/release/inference-bench
@@ -8,13 +10,11 @@ port=${PORT:-18604}
 spec=${SPEC:-$here/../tests/fixtures/qwen3.8-27b-nvfp4.toml}
 model=${MODEL:-qwen3.8-27b-nvfp4}
 mkdir -p "$out"
-free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+free=$(nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=memory.free --format=csv,noheader,nounits)
 if [ "${NEED_MIB:-36000}" -gt "$free" ]; then
     echo "only $free MiB free, need ${NEED_MIB:-36000}" >&2
     exit 1
 fi
-exec 9>/tmp/gpu27.lock
-flock 9
 
 serve() {
     "$bin" serve --bind 127.0.0.1:$port --model "$spec" --max-num-seqs 8 --max-model-len 8192 --kv-cache-gb 3 "$@" >"$out/$tag.server.log" 2>&1 &

@@ -139,7 +139,7 @@ pub fn median_of(v: Vec<f64>) -> f64 {
 
 pub fn probe_pair(a: usize, b: usize) -> Result<PairProbe> {
     ensure!(a != b, "a link probe needs two different devices");
-    let (ca, cb) = (CudaContext::new(a)?, CudaContext::new(b)?);
+    let (ca, cb) = (crate::hardware::cuda_context(a)?, crate::hardware::cuda_context(b)?);
     let mode = probe_mode(peer_access(&ca, &cb), peer_access(&cb, &ca));
     let link = DeviceLink::with_mode(&ca, &cb, mode)?;
     let (sa, sb) = (ca.new_stream()?, cb.new_stream()?);

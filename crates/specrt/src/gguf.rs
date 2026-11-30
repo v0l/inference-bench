@@ -581,6 +581,7 @@ impl Gguf {
                     input_norm: None,
                     expert_scale: None,
                     latent: None,
+                    gated: None,
                     local: None,
                 })
             }
@@ -621,6 +622,7 @@ impl Gguf {
                 int_scratch: Default::default(),
                 o_tensor: None,
                 indexer: None,
+                quant: None,
             },
             rope: Rope { style: RopeStyle::Neox, theta: Some(theta), scaling: self.rope_scaling(family, head_dim)?, mrope, local_theta: None, nope_layers: Vec::new() },
             mlp: Mlp { activation: Activation::Swiglu, quant: None, quant_until: None, act_quant: ActQuant::None, up_act_planes: 1, down_act_planes: 1, fused_gate_up: false, gated: None, mapped: None, wide_shared_tail: false, stored_gate_up: false, bias: false },
@@ -709,6 +711,8 @@ impl Gguf {
             fused_interleaved: false,
             gate_sigmoid: false,
             numerics: crate::spec::Numerics::Exact,
+            act_products: crate::spec::ChunkProduct::gate_safe(),
+            quant: None,
         };
         Ok((Some(la), pattern))
     }

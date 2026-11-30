@@ -34,7 +34,7 @@ pub fn emit_attention(kernels: &[AttentionKernel]) -> Result<crate::KirSource, A
     }
     let families: Vec<Family> = kernels.iter().map(|k| k.family).collect();
     let has = |f: Family| families.contains(&f);
-    let mut out = constants(&first.shape, &families);
+    let mut out = constants(&first.shape, &families, &first.target);
     let mut push = |s: &str| {
         out.push('\n');
         out.push_str(s);

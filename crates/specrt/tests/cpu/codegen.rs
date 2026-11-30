@@ -393,10 +393,14 @@ fn launch_geometry_comes_from_kir_builders() {
     assert_eq!((launch.grid, launch.threads), ((3, 3), 256));
     assert_eq!(kir::moe::route_logits_launch(256, 9, 4096).grid, (33, 3));
     assert_eq!(kir::moe::route_logits_launch(256, 9, 4096).smem, 65536);
-    let g = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Ggml, 64, false, false, false);
+    let g = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Ggml, 64, 4096, false, false, false);
     assert_eq!((g.threads, g.rows_per_block, g.blocks_per_sm), (256, 16, Some(8)));
-    let f = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Fp4, 64, false, true, true);
+    let f = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Fp4, 64, 4096, false, true, true);
     assert_eq!((f.threads, f.rows_per_block), (512, 32));
+    let d = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Fp4, 5120, 17408, false, false, true);
+    assert_eq!((d.threads, d.rows_per_block, d.blocks_per_sm), (544, 1, Some(2)));
+    let narrow = kir::gemv::gemv_geometry(kir::gemm::WeightFormat::Fp4, 3072, 1024, false, false, true);
+    assert_eq!((narrow.threads, narrow.rows_per_block), (512, 16));
 }
 
 #[test]

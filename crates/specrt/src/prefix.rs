@@ -116,6 +116,10 @@ pub fn namespace(spec: &Spec, kv_planes: usize, salt: &str) -> Hash {
     }
     h.update((kv_planes as u64).to_le_bytes());
     h.update([spec.runtime.kv_dtype as u8]);
+    if !spec.runtime.ssm_dtype.is_f32() {
+        h.update(b"ssm");
+        h.update([spec.runtime.ssm_dtype as u8]);
+    }
     h.update((PAGE as u64).to_le_bytes());
     h.update((salt.len() as u64).to_le_bytes());
     h.update(salt.as_bytes());

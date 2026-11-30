@@ -20,6 +20,7 @@ pub struct OpsShape {
     pub head_decoder: String,
     pub gated: Option<GatedExpr>,
     pub mapped: Option<GatedExpr>,
+    pub expert_gated: Option<GatedExpr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +68,7 @@ pub struct MoeShape {
     pub input_norm: bool,
     pub split_input: bool,
     pub expert_scale: bool,
+    pub fp8_channel: bool,
 }
 
 pub(crate) fn f32_literal(v: f64) -> String {

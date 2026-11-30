@@ -1,3 +1,55 @@
+use crate::linear::StateDtype;
+
+#[derive(Clone, Copy)]
+pub struct St(pub StateDtype);
+
+impl St {
+    pub fn ty(self) -> &'static str {
+        if self.0.is_f32() { "float" } else { "la_state_t" }
+    }
+
+    pub fn ld(self, e: &str) -> String {
+        if self.0.is_f32() { e.to_string() } else { format!("la_ld({e})") }
+    }
+
+    pub fn st(self, dst: &str, v: &str) -> String {
+        if self.0.is_f32() { format!("{dst} = {v};") } else { format!("{dst} = la_st({v});") }
+    }
+
+    pub fn round(self, v: &str) -> String {
+        if self.0.is_f32() { String::new() } else { format!("{v} = la_ld(la_st({v}));\n") }
+    }
+
+    pub fn helpers(self) -> &'static str {
+        match self.0 {
+            StateDtype::F32 => "",
+            StateDtype::Bf16 => "typedef unsigned short la_state_t;
+__device__ __forceinline__ float la_ld(la_state_t v) {
+    return __uint_as_float(((unsigned)v) << 16);
+}
+
+__device__ __forceinline__ la_state_t la_st(float v) {
+    unsigned u = __float_as_uint(v);
+    return (la_state_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+",
+            StateDtype::F16 => "typedef unsigned short la_state_t;
+__device__ __forceinline__ float la_ld(la_state_t v) {
+    float f;
+    asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"(v));
+    return f;
+}
+
+__device__ __forceinline__ la_state_t la_st(float v) {
+    unsigned short h;
+    asm(\"cvt.rn.f16.f32 %0, %1;\" : \"=h\"(h) : \"f\"(v));
+    return h;
+}
+",
+        }
+    }
+}
+
 pub fn at(n: usize, s: &str) -> String {
     let pad = " ".repeat(n);
     let mut o = String::new();
@@ -95,12 +147,12 @@ pub fn gate(n: usize, ba: &str) -> String {
     at(n, &format!("float g, beta;\ngdn_gate({ba}, neg_a, dt_bias, h, g, beta);\nfloat decay = expf(g);\n__syncthreads();\n"))
 }
 
-pub fn load_state(n: usize) -> String {
-    at(n, "float s[KS];\n") + &unroll(n, "int i = 0; i < KS; i++", "s[i] = S[(ks * KS + i) * LA_D + v];")
+pub fn load_state(n: usize, st: St) -> String {
+    at(n, "float s[KS];\n") + &unroll(n, "int i = 0; i < KS; i++", &format!("s[i] = {};", st.ld("S[(ks * KS + i) * LA_D + v]")))
 }
 
-pub fn store_state(n: usize) -> String {
-    unroll(n, "int i = 0; i < KS; i++", "S[(ks * KS + i) * LA_D + v] = s[i];")
+pub fn store_state(n: usize, st: St) -> String {
+    unroll(n, "int i = 0; i < KS; i++", &st.st("S[(ks * KS + i) * LA_D + v]", "s[i]"))
 }
 
 pub fn memory_read(n: usize, decayed: &str, value: &str) -> String {
@@ -123,10 +175,14 @@ if (ks == 0) {
     o
 }
 
-pub fn delta_update(n: usize, store: bool) -> String {
+pub fn delta_update(n: usize, st: St, store: bool) -> String {
     let mut o = at(n, "float d = delta_s[v];\nacc = 0.0f;\n");
-    let st = if store { "s[i] = __fmaf_rn(k_s[k], d, s[i]);\nS[k * LA_D + v] = s[i];\n" } else { "s[i] = __fmaf_rn(k_s[k], d, s[i]);\n" };
-    o += &unroll_block(n, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\n{st}acc = __fmaf_rn(s[i], q_s[k], acc);\n"));
+    let body = if store {
+        format!("s[i] = __fmaf_rn(k_s[k], d, s[i]);\n{}\nacc = __fmaf_rn(s[i], q_s[k], acc);\n", st.st("S[k * LA_D + v]", "s[i]"))
+    } else {
+        format!("s[i] = __fmaf_rn(k_s[k], d, s[i]);\nacc = __fmaf_rn(s[i], q_s[k], acc);\n{}", st.round("s[i]"))
+    };
+    o += &unroll_block(n, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\n{body}"));
     o
 }
 
@@ -172,22 +228,22 @@ pub const FRAG_NE: [&str; 2] = ["int n = 0; n < NT; n++", "int e = 0; e < 4; e++
 pub const FRAG_ROW: &str = "int d = (warp + j * WARPS) * 16 + g + (e >> 1) * 8;";
 pub const FRAG_COL: &str = "int col = n * 8 + 2 * t4 + (e & 1);";
 
-pub fn state_tile_load(n: usize) -> String {
-    nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\nsr[j][n][e] = st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)];\n"))
+pub fn state_tile_load(n: usize, st: St) -> String {
+    nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\nsr[j][n][e] = {};\n", st.ld("st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)]")))
 }
 
-pub fn state_tile_store(n: usize) -> String {
-    nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\nst[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)] = sr[j][n][e];\n"))
+pub fn state_tile_store(n: usize, st: St) -> String {
+    nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{}\n", st.st("st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)]", "sr[j][n][e]")))
 }
 
-pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, col: &str, value: &str) -> String {
+pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, col: &str, value: &str, keep_lo: &str) -> String {
     at(
         n,
         &format!(
             "unsigned hi, lo;
 split_hi_lo({value}, hi, lo);
 {hi}[{col} * {pitch} + {row}] = (unsigned short)hi;
-if (LA_LO) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
+if ({keep_lo}) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
 "
         ),
     )
@@ -195,7 +251,7 @@ if (LA_LO) {lo}[{col} * {pitch} + {row}] = (unsigned short)lo;
 
 pub fn store_state_planes(n: usize) -> String {
     let mut o = at(n, "auto store_state_planes = [&]() {\n");
-    let body = format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{FRAG_COL}\n{}", split_plane_store(0, "sh", "sl", "SP", "d", "col", "sr[j][n][e]"));
+    let body = format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{FRAG_COL}\n{}", split_plane_store(0, "sh", "sl", "SP", "d", "col", "sr[j][n][e]", "LA_LO_S"));
     o += &nest(n + 4, &FRAG, &body);
     o += &at(n, "};\n");
     o
@@ -214,9 +270,9 @@ pub fn chunk_ptrs(n: usize) -> String {
         n,
         "int t0 = c * C;
 size_t ch = (size_t)(c * LA_VH + h);
-const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS * (warp * KD * 32 + lane);
-const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS * (warp * KC * 32 + lane);
+const uint4* wp = (const uint4*)w + ch * (C * LA_D / 4) + LA_FS_W * (warp * KD * 32 + lane);
+const uint4* qp = (const uint4*)qe + ch * (C * LA_D / 4) + LA_FS_Q * (warp * KD * 32 + lane);
+const uint4* ap = (const uint4*)aqk + ch * (C * C / 4) + LA_FS_A * (warp * KC * 32 + lane);
 const uint4* kp = (const uint4*)kt;
 float decay = expf(gc[ch * C + C - 1]);
 float acc[NT][4];
@@ -224,8 +280,8 @@ float acc[NT][4];
     )
 }
 
-pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str) -> String {
-    at(n, &format!("gdn_mma_planes<{k}, NT, LA_LO>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
+pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str, exact: &str) -> String {
+    at(n, &format!("gdn_mma_planes<{k}, NT, {exact}>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
 }
 
 pub fn kernel(header: &str, body: &str) -> String {
@@ -239,16 +295,6 @@ pub fn for_stride(var: &str, init: &str, bound: &str, step: &str, body: &str) ->
     } else {
         format!("{head} {}\n", body.trim())
     }
-}
-
-pub fn lower_tiles(body: &str) -> String {
-    let head = "for (int idx = warp; idx < (C / 16) * (C / 16 + 1); idx += WARPS) {
-    int mb = 0;
-    while ((mb + 1) * (mb + 2) <= idx) mb++;
-    int m0 = mb * 16;
-    int n0 = (idx - mb * (mb + 1)) * 8;
-";
-    format!("{head}{}}}\n", at(4, body))
 }
 
 pub fn upper_tiles(body: &str) -> String {

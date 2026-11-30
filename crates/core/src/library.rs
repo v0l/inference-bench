@@ -144,6 +144,20 @@ pub struct LocalModel {
     pub spec_source: Option<String>,
     pub vision: bool,
     pub lineage: Option<Lineage>,
+    pub kind: specrt::media::ModelKind,
+}
+
+pub fn kind_of_config(text: &str) -> specrt::media::ModelKind {
+    use specrt::media::ModelKind;
+    if specrt::speech::tts::is_tts_config(text) {
+        ModelKind::Speech
+    } else if specrt::speech::service::is_speech_config(text) {
+        ModelKind::Transcription
+    } else if specrt::duplex::service::is_duplex_config(text) {
+        ModelKind::Duplex
+    } else {
+        ModelKind::Text
+    }
 }
 
 pub fn config_has_vision(config: &Value) -> bool {
@@ -555,6 +569,7 @@ fn gguf_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>)
             spec_source: None,
             vision: false,
             lineage: lineage.clone(),
+            kind: specrt::media::ModelKind::Text,
         });
     }
 }
@@ -588,7 +603,9 @@ fn pipeline_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
         return None;
     }
     files.sort();
-    let support = match specrt::media::info(dir) {
+    let info = specrt::media::info(dir);
+    let kind = info.as_ref().map(|i| i.kind).unwrap_or(specrt::media::ModelKind::Image);
+    let support = match info {
         Ok(i) => Support::yes("specrt", &format!("{} pipeline, {} family on CUDA", i.kind.label(), i.family)),
         Err(e) => Support::no("specrt", e.root_cause().to_string()),
     };
@@ -612,6 +629,7 @@ fn pipeline_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
         spec_source: None,
         vision: false,
         lineage: None,
+        kind,
     })
 }
 
@@ -670,6 +688,7 @@ fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> 
         spec_source: None,
         vision: config_has_vision(&config),
         lineage,
+        kind: kind_of_config(&text),
     })
 }
 
@@ -775,6 +794,7 @@ fn spec_model(listed: &specs::Listed, hub: &Path) -> LocalModel {
         origin: Some(listed.origin.clone()),
         spec_source: None,
         lineage: None,
+        kind: specrt::media::ModelKind::Text,
     }
 }
 

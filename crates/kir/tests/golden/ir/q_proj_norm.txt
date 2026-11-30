@@ -1,0 +1,31 @@
+kernel q_proj_norm  axes n=4096 k=5120 out=4096  grid(blk: ceil(n / 8))  block(warp: 8, lane: 32)
+  buffer w global fp8/128 [4096, 5120] (4096,5120):(5120,1)
+  buffer s global f32 [4096, 40] (4096,40):(40,1)
+  buffer x global f32 [5120] 5120:1
+  buffer nw global f32 [5120] 5120:1
+  buffer xs staged f32 [5120] 5120:1
+  buffer frag fragment f32 [4096] 4096:1
+  buffer out global f32 [4096] 4096:1
+  map total_part = 0
+  loop c = thread .. k step threads  thread, owner thread
+    load v = x[c]
+    map total_part = total_part + v * v
+  reduce total = sum(total_part)  scope block
+  map inv = rsqrt(total / k + eps)
+  loop c = thread .. k step threads  thread, owner thread
+    load xv = x[c]
+    load w = nw[c]
+    map y = w * (xv * inv)
+    store xs[c] = y  f32
+  barrier block
+  loop row = blk * 8 + warp .. n step grid * 8  serial, owner warp
+    loop j = 0 .. 1 step 1  unroll 1, owner warp
+      map acc = 0
+      loop kk = lane * 16 .. k step 512  unroll 2, owner lane
+        decode wv = fp8/128(w[row + j, kk .. +16], s[row + j, kk / 128])
+        dot acc += wv . xs[kk .. +16]  atom fma
+      reduce acc = sum(acc)  scope warp
+      store frag[row + j] = acc  f32, lane 0
+    loop i = row .. row + 1 step 1  unroll 1, owner warp
+      load acc = frag[i]
+      store out[i] = acc  f32, lane 0

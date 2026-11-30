@@ -11,7 +11,7 @@ pub const VAE_TILE_ALIGN: usize = 8;
 pub const VAE_TILE_OVERLAP: f64 = 0.25;
 pub const ADMISSION_HEADROOM: u64 = 256 << 20;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
     #[default]
@@ -44,6 +44,17 @@ impl ModelKind {
             "transcription" => Some(ModelKind::Transcription),
             "speech" => Some(ModelKind::Speech),
             _ => None,
+        }
+    }
+
+    pub fn hub_tasks(self) -> &'static [&'static str] {
+        match self {
+            ModelKind::Text => &["text-generation"],
+            ModelKind::Image => &["text-to-image"],
+            ModelKind::Video => &["text-to-video"],
+            ModelKind::Duplex => &[],
+            ModelKind::Transcription => &["automatic-speech-recognition"],
+            ModelKind::Speech => &["text-to-speech"],
         }
     }
 }
@@ -436,6 +447,7 @@ pub fn with_device<T>(device: Option<usize>, f: impl FnOnce() -> T) -> T {
 }
 
 pub const DEVICE_KEY: &str = "media.device";
+pub const ON_HOST: &str = "cpu";
 
 impl ImageModel {
     pub fn load(model: &str, runtime: Option<&crate::spec::RuntimeOptions>) -> Result<ImageModel> {
@@ -444,7 +456,7 @@ impl ImageModel {
         let cache = runtime.and_then(|r| r.cache_dir.clone()).unwrap_or_else(crate::jit::default_cache_dir);
         crate::hardware::ensure_nvrtc(&cache)?;
         let device = DEVICE.with(|d| d.get()).unwrap_or(0);
-        let ctx = cudarc::driver::CudaContext::new(device).with_context(|| format!("cuda init on device {device}"))?;
+        let ctx = crate::hardware::cuda_context(device).with_context(|| format!("cuda init on device {device}"))?;
         let jit = crate::jit::Jit::new(ctx.clone(), cache)?;
         let probe = Pipeline::from_dir(&dir)?;
         let max_tokens = PromptEncoder::open(&dir.join("tokenizer")).map(|p| p.max_length(&probe)).unwrap_or(probe.max_length).max(16).next_multiple_of(64);

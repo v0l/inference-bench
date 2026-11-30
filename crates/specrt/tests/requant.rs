@@ -114,8 +114,11 @@ fn requantised_logits_on_random_tiny_weights_stay_within_kl_and_a_loose_top1_flo
     }
     eprintln!("requant fp8 -> nvfp4 on tiny fixture: kl {kl:.5} top1 {top1:.3}");
     assert!(kl < 0.05 && top1 > 0.5, "kl {kl} top1 {top1}");
-    let batch = fp4.generate_batch(&prompts, 12).unwrap().tokens;
     let single: Vec<Vec<u32>> = prompts.iter().map(|p| fp4.generate_batch(std::slice::from_ref(p), 12).unwrap().tokens[0].clone()).collect();
+    drop(plain);
+    drop(fp4);
+    let mut batched = Runtime::load_batched(&spec_for(FP8, all_fp4()), 256, 4).unwrap();
+    let batch = batched.generate_batch(&prompts, 12).unwrap().tokens;
     for (b, s) in batch.iter().zip(&single) {
         assert_eq!(b, s);
     }

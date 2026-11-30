@@ -99,7 +99,7 @@ pub fn apply_macro(name: &str, arg: Expr) -> Result<Expr, String> {
 
 const BINARY: [(&str, &str, &str); 2] = [("min", "fminf", "min"), ("max", "fmaxf", "max")];
 
-const MODULE: [(&str, usize, &str); 2] = [("gated", 2, "gated_act"), ("mapped", 1, "mapped_act")];
+const MODULE: [(&str, usize, &str); 3] = [("gated", 2, "gated_act"), ("mapped", 1, "mapped_act"), ("e4m3", 1, "kir_e4m3_round")];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -379,6 +379,7 @@ impl Expr {
                     ("abs", [a]) => a.abs(),
                     ("erf", [a]) => erf(*a),
                     ("probit", [p]) => probit(*p)?,
+                    ("e4m3", [v]) => e4m3_round(*v),
                     _ => return None,
                 }
             }
@@ -474,6 +475,18 @@ impl Expr {
             }
         })
     }
+}
+
+pub fn e4m3_round(v: f64) -> f64 {
+    if v.is_nan() {
+        return v;
+    }
+    let a = v.abs().min(448.0);
+    let step = if a < 2f64.powi(-6) { 2f64.powi(-9) } else { 2f64.powi(a.log2().floor() as i32 - 3) };
+    let q = a / step;
+    let r = q.floor();
+    let r = if q - r > 0.5 || (q - r == 0.5 && r % 2.0 != 0.0) { r + 1.0 } else { r };
+    (r * step).min(448.0).copysign(v)
 }
 
 pub fn erf(x: f64) -> f64 {

@@ -81,7 +81,7 @@ impl Speaker {
     }
 
     pub fn open_gpu(dir: &Path, device: usize) -> Result<Speaker> {
-        let ctx = cudarc::driver::CudaContext::new(device)?;
+        let ctx = crate::hardware::cuda_context(device)?;
         let stream = ctx.default_stream();
         let jit = crate::jit::Jit::new(ctx.clone(), crate::jit::default_cache_dir())?;
         let head = CudaHead::load(&stream, &jit, FlowHead::from_dir(dir, None)?, dir, true)?;
@@ -185,9 +185,13 @@ impl Speak for Speaker {
 }
 
 pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Speak>> {
+    if !crate::hardware::cuda_present() {
+        tracing::warn!("no NVIDIA driver for text to speech, speaking on the CPU");
+        return Ok(Box::new(Speaker::open_host(dir)?));
+    }
     match Speaker::open_gpu(dir, device) {
         Ok(s) => Ok(Box::new(s)),
-        Err(e) if cudarc::driver::CudaContext::new(device).is_err() => {
+        Err(e) if crate::hardware::cuda_context(device).is_err() => {
             tracing::warn!(error = %e, "no CUDA device for text to speech, speaking on the CPU");
             Ok(Box::new(Speaker::open_host(dir)?))
         }
@@ -205,6 +209,30 @@ pub struct Service {
     catalogue: Mutex<Catalogue>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub hub: String,
+    default_voice: Mutex<String>,
+}
+
+pub const VOICE_KEY: &str = "speech.voice";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeakerFacts {
+    pub name: String,
+    pub language: String,
+    pub sample_rate: u32,
+    pub default_voice: String,
+    pub voices: Vec<(Entry, bool)>,
+}
+
+pub fn facts(dir: &Path) -> Result<SpeakerFacts> {
+    let json = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    let spec = crate::spec::Spec::from_hf_config_tts(&json)?;
+    let tts = spec.tts.clone().context("no [tts]")?;
+    let rules = plan::Rules::from_spec(&tts)?;
+    let config: serde_json::Value = serde_json::from_str(&json)?;
+    let codec = crate::codec::graph::plan(&config)?;
+    let catalogue = Catalogue::find(dir, &tts.voices, &tts.language);
+    let voices = catalogue.voices.iter().map(|v| (v.clone(), catalogue.installed(v))).collect();
+    Ok(SpeakerFacts { name: spec.name, language: tts.language, sample_rate: (codec.frame_samples as f64 * rules.frame_rate).round() as u32, default_voice: tts.voices.default, voices })
 }
 
 impl Service {
@@ -229,7 +257,15 @@ impl Service {
             }
         })?;
         let (info, catalogue) = ready.recv().map_err(|_| anyhow!("the speech engine stopped while loading"))??;
-        Ok(Arc::new(Service { jobs: Mutex::new(Some(jobs)), info, catalogue: Mutex::new(catalogue), thread: Mutex::new(Some(thread)), hub: HUB.to_string() }))
+        Ok(Arc::new(Service { jobs: Mutex::new(Some(jobs)), info, catalogue: Mutex::new(catalogue), thread: Mutex::new(Some(thread)), hub: HUB.to_string(), default_voice: Mutex::new(String::new()) }))
+    }
+
+    pub fn set_default_voice(&self, voice: &str) {
+        *self.default_voice.lock().unwrap() = voice.trim().to_string();
+    }
+
+    pub fn default_voice(&self) -> String {
+        self.default_voice.lock().unwrap().clone()
     }
 
     pub fn load(dir: &Path, device: usize) -> Result<Arc<Service>> {
@@ -260,7 +296,10 @@ impl Service {
 
     pub fn pick(&self, asked: &str) -> Result<Option<(Entry, PathBuf)>> {
         let c = self.fetched();
-        let Some(v) = c.pick(asked).cloned() else { return Ok(None) };
+        let fallback = self.default_voice();
+        let known = |n: &str| c.voices.iter().any(|v| v.name.eq_ignore_ascii_case(n.trim()));
+        let wanted = if known(asked) || fallback.is_empty() { asked } else { fallback.as_str() };
+        let Some(v) = c.pick(wanted).cloned() else { return Ok(None) };
         let file = c.voice_file(&v, &self.hub)?;
         Ok(Some((v, file)))
     }

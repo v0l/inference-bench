@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 passenv() { for v in "$@"; do if [ -n "${!v:-}" ]; then printf -- "-E\n%s\n" "$v"; fi; done; }
 cd "$(dirname "$0")/../../.."
 root=$PWD
@@ -8,7 +10,6 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 mode=${1:-virtual}
 mem_cap=${GATE_MEMORY_MAX:-10G}
 min_avail_gb=${GATE_MIN_AVAIL_GB:-0}
-lock=/tmp/gpu27.lock
 log() { echo "[gate658 $(date +%H:%M:%S)] $*"; }
 
 wait_for_memory() {
@@ -22,7 +23,7 @@ wait_for_memory() {
 }
 
 cargo_run() {
-  systemd-run --user --wait --collect -P -q -p MemoryMax="$mem_cap" -p MemorySwapMax=0 -p WorkingDirectory="$root" \
+  systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -q -p MemoryMax="$mem_cap" -p MemorySwapMax=0 -p WorkingDirectory="$root" \
     -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E PATH -E HOME $(passenv CUDA_VISIBLE_DEVICES SPECRT_TP_DEVICE SPECRT_CACHE) \
     cargo "$@"
 }
@@ -47,9 +48,6 @@ virtual)
   log "building"
   build_tests
   wait_for_memory
-  exec 9>"$lock"
-  log "waiting for $lock"
-  flock 9
   wait_for_memory
   log "running virtual-rank tests"
   virtual_tests

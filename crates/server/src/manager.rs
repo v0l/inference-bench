@@ -42,6 +42,47 @@ impl EngineFactory for NativeFactory {
     }
 }
 
+pub struct ChildFactory {
+    config: inference_bench_core::child::ChildConfig,
+}
+
+impl ChildFactory {
+    pub fn new(config: inference_bench_core::child::ChildConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn current_exe() -> std::io::Result<Self> {
+        Self::current_exe_stalling(None)
+    }
+
+    pub fn current_exe_stalling(stall_after_tokens: Option<usize>) -> std::io::Result<Self> {
+        Ok(Self::new(inference_bench_core::child::ChildConfig::current_exe_stalling(stall_after_tokens)?))
+    }
+
+    pub fn with_watchdog(mut self, watchdog: Option<std::time::Duration>) -> Self {
+        self.config.watchdog = watchdog;
+        self
+    }
+
+    fn target(&self, wire: inference_bench_core::child::TargetWire) -> Result<Box<dyn Target>, BackendError> {
+        Ok(Box::new(inference_bench_core::child::ChildTarget::new(self.config.clone(), wire)))
+    }
+}
+
+impl EngineFactory for ChildFactory {
+    fn build(&self, max_ctx: Option<usize>) -> Result<Box<dyn Target>, BackendError> {
+        self.target(inference_bench_core::child::TargetWire::Native { max_ctx, runtime: None })
+    }
+
+    fn build_with(&self, max_ctx: Option<usize>, runtime: Option<RuntimeOptions>) -> Result<Box<dyn Target>, BackendError> {
+        self.target(inference_bench_core::child::TargetWire::Native { max_ctx, runtime })
+    }
+
+    fn build_serving(&self, _max_ctx: Option<usize>, opts: ServeOptions) -> Result<Box<dyn Target>, BackendError> {
+        self.target(inference_bench_core::child::TargetWire::Serving(inference_bench_core::child::ServeWire::from_options(&opts)))
+    }
+}
+
 impl<F> EngineFactory for F
 where
     F: Fn(Option<usize>) -> Result<Box<dyn Target>, BackendError> + Send + Sync + 'static,
@@ -782,7 +823,7 @@ impl Manager {
             (format, None) => tracing::info!(model = %cfg.id, tool_parser = ?format.parser(), "tool parser inferred from the chat template"),
             _ => {}
         }
-        let stats = backends.first().and_then(|b| b.share()).filter(|_| serving.is_some());
+        let stats = backends.first().and_then(|b| b.share());
         tracing::info!(
             model = %cfg.id,
             backend = %backend_label,

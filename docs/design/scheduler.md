@@ -58,6 +58,16 @@ Latency profile for chat beside long prompts: `--prefill-burst-tokens 384 --min-
 | ITL p95 | 49 ms |
 | admission blocked steps | 0 |
 
+## Engine process
+
+Set `engine_process = true` in the server config to run the engine in a child process (the same executable started with `--engine-child`). The child holds the CUDA context and talks to the app over JSON lines on stdin and stdout (`crates/core/src/child.rs`). It sends a heartbeat carrying the engine failure flag, stats and props. When the watchdog trips, the child exits or the heartbeat stops for 10 s, the app kills the child, answers in-flight requests with 503, starts a new child and reloads the model; requests wait for the reload. Restarts are counted in `inference_engine_restarts_total`.
+
+Without `max_num_seqs` (single sequence) the app runs its own watchdog on the child: with a request in flight and no streamed output for `watchdog_secs` (four times that before the first piece, to cover prefill), it kills and restarts the child the same way.
+
+IPC cost on qwen3-0.6b, desktop GPU1, 28 Nov 2026, 512 greedy tokens per request, mean of 3 runs, serving mode: batch 1 is 2.458 ms per step in process and 2.459 ms in the child (+0.05%); batch 8 is 2.550 and 2.553 ms (+0.11%). The fake child alone costs 1.0 us per token step at batch 1 and 6.3 us at batch 8 (`cargo test --release -p inference-bench-core --test child ipc_cost -- --ignored --nocapture`).
+
+Stuck kernel check: `debug_engine_stall_after_tokens = 1` beside `engine_process = true` makes the first child launch a CUDA kernel that never finishes after its first streamed piece. Restarted children start without the hook. On GPU1 with qwen3-0.6b and `watchdog_secs = 5`, the stuck kernel held the card at 100% util in both modes. Single sequence: 503 at 5.1 s. Serving with `max_num_seqs = 8`: 503 at 6.2 s. Each time the child (2538 MiB single, 3114 MiB serving) was killed and its VRAM came back. A new child reloaded in 0.5 s, the next request and 8 concurrent ones answered 200, and `inference_engine_restarts_total` read 1.
+
 ## Tests
 
 `crates/specrt/src/sched.rs` unit tests (leaks, preemption on a fake executor, admission, the load tables `print_load_table` and `print_sweep_table`), `crates/specrt/tests/serving.rs` (shuffled block tables, mixed length decode, 64 sequences with preemption, streaming and cancel), `fused.rs`, `statepool.rs`, `crates/server/tests/serving.rs`.

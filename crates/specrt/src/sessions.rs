@@ -715,7 +715,7 @@ pub fn available_bytes(_: &Path) -> u64 {
     0
 }
 
-#[derive(Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub snapshots: u64,
     pub snapshot_bytes: u64,

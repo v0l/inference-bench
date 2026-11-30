@@ -73,6 +73,8 @@ pub fn tuning(opts: &RuntimeOptions) -> Tuning {
         fp4_big: opts.fp4_tile.map(Tile::from_array),
         fp8_huge: opts.fp8_tile.map(Tile::from_array),
         fp4_stages: opts.fp4_stages,
+        fp4_pipe: if opts.fp4_tma { None } else { Some(kg::Fp4Pipe::CpAsync) },
+        wide_heads: opts.wide_heads,
     }
 }
 
@@ -86,6 +88,8 @@ pub fn variant_tile(spec: &Spec, suffix: &str) -> Tile {
         "_skinny" => t.tile(Variant::Skinny),
         "_skinnywide" => t.tile(Variant::SkinnyWide),
         "_f4a_big" => t.fp4_tile(Variant::Big),
+        "_f4a_tma" => t.fp4_tile(Variant::TmaBig),
+        "_f4a_tma_mid" => t.fp4_tile(Variant::TmaMid),
         _ => t.tile(Variant::Small),
     }
 }
@@ -155,7 +159,7 @@ pub fn linear_shape(spec: &Spec, linear: &str) -> GemmShape {
         "mtp_fc" => (d.hidden, 2 * d.hidden, Epilogue::Store, false),
         "mtp_fc_hidden" => (d.hidden, d.hidden, Epilogue::Residual, false),
         "mtp_qkv" => (spec.qkv_rows(), d.hidden, Epilogue::Store, false),
-        "mtp_o" => (d.hidden, spec.q_dim(), Epilogue::Residual, false),
+        "mtp_o" => (d.hidden, spec.o_dim(), Epilogue::Residual, false),
         "mtp_gate_up" => (2 * d.intermediate, d.hidden, Epilogue::Act, false),
         "mtp_down" => (d.hidden, d.intermediate, Epilogue::Residual, false),
         "latent_down" => (spec.moe.as_ref().map_or(0, |m| m.width(d.hidden)), d.hidden, Epilogue::Store, false),
@@ -265,8 +269,27 @@ pub fn gemv_into(spec: &Spec, linear: &str, weight: WeightKind, normed: bool, st
     let (name, fp4) = gemv_name(linear, normed, weight == WeightKind::Fp4, spec.linear_attention.is_some())?;
     let act = normed && s.epi == Epilogue::Act;
     let rows = if act { spec.gate_up_out(s.n) } else { s.n };
-    let g = kir::gemv::gemv_geometry(weight.format(), rows, act, s.epi == Epilogue::Store, fp4);
+    let g = kir::gemv::gemv_geometry(weight.format(), rows, s.k, act, s.epi == Epilogue::Store, fp4);
     Some(GemvLaunch { name, rows, threads: g.threads, rows_per_block: g.rows_per_block, blocks_per_sm: g.blocks_per_sm, bias: !act, act })
+}
+
+pub fn emit_gemv(spec: &Spec, t: &kir::Target, linear: &str, weight: WeightKind, normed: bool, store: bool, act: bool) -> Option<crate::plan::Emitted> {
+    use kir::heavy::{self, Family, Heavy, Problem};
+    let g = gemv_into(spec, linear, weight, normed, store).filter(|g| g.act == act)?;
+    let s = linear_shape(spec, linear);
+    let family = Family::Gemv { wf: weight.format() };
+    let params = match (weight, normed, store) {
+        (WeightKind::Fp4, true, _) => normed_fp4(t, g.name, s, g.act).ok()?.gemv_params()?,
+        (WeightKind::Fp4, false, _) => KernelInstance::fp4_gemv(t, g.name, Fp4Gemv::Down, s.n, s.k).ok()?.gemv_params()?,
+        (_, true, _) => self::normed(t, g.name, family, s.n, s.k, s.bias && !g.act, g.act).ok()?.compile_gemv(t, PROLOGUE_ATTACH).ok()?.args()?,
+        (_, false, true) => {
+            let mut h = Heavy::new(g.name, family, Problem { n: s.n, k: s.k, act: kir::Activation::Silu }, None);
+            h.epilogue = heavy::epilogue(Epilogue::Residual, s.bias, s.n).ok()?;
+            h.fill(t, crate::codegen::EPILOGUE_FILL, heavy::OUT, 0.0).ok()?.compile_gemv(t, crate::codegen::EPILOGUE_FILL).ok()?.args()?
+        }
+        (_, false, false) => Heavy::new(g.name, family, Problem { n: s.n, k: s.k, act: kir::Activation::Silu }, None).budget(t, KERNEL_SELECT).ok().map(|_| kir::gemv::gemv_params(false, false))?,
+    };
+    Some(crate::plan::Emitted { kernel: g.name, params, threads: g.threads, rows: g.rows, rows_per_block: g.rows_per_block, blocks_per_sm: g.blocks_per_sm })
 }
 
 pub fn select_act(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, act: bool) -> Result<KernelChoice> {
@@ -275,6 +298,15 @@ pub fn select_act(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize
 
 pub fn candidates(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind) -> Vec<KernelChoice> {
     kg::candidates(target, &policy_on(spec, target, true), &request(spec, linear, tokens, weight))
+}
+
+pub fn tilings(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, path: GemmPath) -> Vec<(KernelChoice, f64)> {
+    let policy = policy_on(spec, target, true);
+    kg::tilings(target, &policy, &request(spec, linear, tokens, weight), path).into_iter().map(|c| (kg::estimate(target, &policy, &c, tokens), c)).map(|(e, c)| (c, e)).collect()
+}
+
+pub fn estimate(spec: &Spec, target: &kir::Target, choice: &KernelChoice, tokens: usize) -> f64 {
+    kg::estimate(target, &policy_on(spec, target, true), choice, tokens)
 }
 
 pub fn eligible(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, act: bool) -> Vec<KernelChoice> {
@@ -337,7 +369,7 @@ pub fn normed(t: &kir::Target, name: &str, family: kir::heavy::Family, n: usize,
     let lower = |pass: &str, reason: String| HeavyError::Lower { pass: pass.into(), kernel: name.into(), reason };
     let mut h = Heavy::new(name, family, Problem { n, k, act: kir::Activation::Silu }, None);
     h.epilogue = heavy::epilogue(Epilogue::Store, bias, n).map_err(|e| lower(PROLOGUE_ATTACH, e))?;
-    let h = h.attach(t, PROLOGUE_ATTACH, Slot::Prologue, heavy::norm_prologue())?;
+    let h = h.recompute(t, PROLOGUE_ATTACH, heavy::norm_prologue())?;
     if !gated {
         return Ok(h);
     }
@@ -372,7 +404,7 @@ impl GemmSet {
         let variants: &[Variant] = if t.language == kir::Language::Wgsl { &[Variant::Small] } else { &Variant::MMA };
         for &v in variants {
             let name = format!("{names}{}", v.suffix());
-            self.push(KernelInstance::gemm(t, &name, shape, wf, tuning.mma_tile(v, wf, shape.n), split, token_major))?;
+            self.push(KernelInstance::gemm(t, &name, shape, wf, tuning.mma_tile(t, v, wf, shape.n), split, token_major))?;
         }
         Ok(())
     }
@@ -428,7 +460,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
             for linear in wide_of(spec, &FP4_LINEARS) {
                 let shape = linear_shape(spec, linear);
                 set.tiles(t, &format!("{linear}_f4w"), shape, WeightFormat::Fp4, true, false, &tuning)?;
-                set.push(KernelInstance::batch(t, &format!("{linear}_f4b8"), shape, WeightFormat::Fp4, 8))?;
+                set.push(KernelInstance::batch(t, &format!("{linear}_f4b8"), shape, WeightFormat::Fp4, 8, split(spec, linear, WeightFormat::Fp4), &tuning))?;
                 set.push(KernelInstance::fp4_act(t, &format!("{linear}_f4a"), shape, Tile::SMALL, &tuning))?;
             }
             let gu = linear_shape(spec, "gate_up");
@@ -436,7 +468,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         }
         if let Some(scale) = fp8_scale(spec) {
             let shape = linear_shape(spec, "qkv");
-            set.push(KernelInstance::batch(t, "qkv_f8b8", shape, WeightFormat::Fp8, 8))?;
+            set.push(KernelInstance::batch(t, "qkv_f8b8", shape, WeightFormat::Fp8, 8, split(spec, "qkv", WeightFormat::Fp8), &tuning))?;
             set.push(KernelInstance::fp8_act(t, "qkv_f8", shape, Tile::SMALL, scale))?;
         }
         return Ok(set);
@@ -482,7 +514,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         for linear in wide_of(spec, &kg::BATCH_LINEARS).into_iter().filter(|l| la || !l.starts_with("lin_")) {
             let shape = linear_shape(spec, linear);
             for tokens in BATCH_VARIANTS {
-                set.push(KernelInstance::batch(t, &format!("{linear}_f8b{tokens}"), shape, WeightFormat::Fp8, tokens))?;
+                set.push(KernelInstance::batch(t, &format!("{linear}_f8b{tokens}"), shape, WeightFormat::Fp8, tokens, split(spec, linear, WeightFormat::Fp8), &tuning))?;
             }
             set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f8b_reduce"), shape, WeightFormat::Fp8))?;
         }
@@ -496,7 +528,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
             let shape = linear_shape(spec, linear);
             set.tiles(t, &format!("{linear}_f4w"), shape, WeightFormat::Fp4, true, false, &tuning)?;
             for tokens in BATCH_VARIANTS {
-                set.push(KernelInstance::batch(t, &format!("{linear}_f4b{tokens}"), shape, WeightFormat::Fp4, tokens))?;
+                set.push(KernelInstance::batch(t, &format!("{linear}_f4b{tokens}"), shape, WeightFormat::Fp4, tokens, split(spec, linear, WeightFormat::Fp4), &tuning))?;
             }
             set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f4b_reduce"), shape, WeightFormat::Fp4))?;
         }
@@ -506,6 +538,11 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
                 let shape = linear_shape(spec, linear);
                 for v in Variant::FP4_ACT {
                     set.push(KernelInstance::fp4_act(t, &format!("{linear}_f4a{}", v.suffix()), shape, tuning.fp4_tile(v), &tuning))?;
+                }
+                if tuning.fp4_tma(t, &shape) {
+                    for v in Variant::FP4_TMA {
+                        set.push(KernelInstance::fp4_act_tma(t, &format!("{linear}_f4a{}", v.suffix()), shape, tuning.fp4_tile(v), &tuning))?;
+                    }
                 }
                 for tokens in kg::SWAP_VARIANTS.into_iter().filter(|_| spec.runtime.swap_rows) {
                     set.push(KernelInstance::swap(t, &format!("{linear}_f4s{tokens}"), shape, WeightFormat::Fp4, None, tokens))?;
@@ -517,7 +554,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         let shape = linear_shape(spec, linear);
         set.tiles(t, &format!("{linear}_f4w"), shape, WeightFormat::Fp4, true, false, &tuning)?;
         for tokens in BATCH_VARIANTS {
-            set.push(KernelInstance::batch(t, &format!("{linear}_f4b{tokens}"), shape, WeightFormat::Fp4, tokens))?;
+            set.push(KernelInstance::batch(t, &format!("{linear}_f4b{tokens}"), shape, WeightFormat::Fp4, tokens, split(spec, linear, WeightFormat::Fp4), &tuning))?;
         }
         set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f4b_reduce"), shape, WeightFormat::Fp4))?;
     }
@@ -525,7 +562,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         let shape = linear_shape(spec, linear);
         set.tiles(t, &format!("{linear}_f8w"), shape, WeightFormat::Fp8, split(spec, linear, WeightFormat::Fp8), false, &tuning)?;
         for tokens in BATCH_VARIANTS {
-            set.push(KernelInstance::batch(t, &format!("{linear}_f8b{tokens}"), shape, WeightFormat::Fp8, tokens))?;
+            set.push(KernelInstance::batch(t, &format!("{linear}_f8b{tokens}"), shape, WeightFormat::Fp8, tokens, split(spec, linear, WeightFormat::Fp8), &tuning))?;
         }
         set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f8b_reduce"), shape, WeightFormat::Fp8))?;
     }
@@ -540,7 +577,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         set.tiles(t, name, shape, wf, true, false, &tuning)?;
         if wf == WeightFormat::Fp4 {
             for tokens in BATCH_VARIANTS {
-                set.push(KernelInstance::batch(t, &format!("mtp_head_f4b{tokens}"), shape, WeightFormat::Fp4, tokens))?;
+                set.push(KernelInstance::batch(t, &format!("mtp_head_f4b{tokens}"), shape, WeightFormat::Fp4, tokens, split(spec, "mtp_head", WeightFormat::Fp4), &tuning))?;
             }
             set.push(KernelInstance::batch_reduce(t, "mtp_head_f4b_reduce", shape, WeightFormat::Fp4))?;
         }

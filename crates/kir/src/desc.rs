@@ -38,7 +38,7 @@ pub const COMPOSED: [(&str, &str); 8] = [
     ("clear_branch", include_str!("../kernels/compose_clear_branch.toml")),
 ];
 
-pub const ATTENTION: [(&str, &str); 8] = [
+pub const ATTENTION: [(&str, &str); 9] = [
     ("qk_norm_rope", include_str!("../kernels/qk_norm_rope.toml")),
     ("kv_norm_rope", include_str!("../kernels/kv_norm_rope.toml")),
     ("attention_split", include_str!("../kernels/attention_split.toml")),
@@ -47,6 +47,7 @@ pub const ATTENTION: [(&str, &str); 8] = [
     ("flash_mma", include_str!("../kernels/flash_mma.toml")),
     ("batch_decode_attention", include_str!("../kernels/batch_decode_attention.toml")),
     ("batch_decode_combine", include_str!("../kernels/batch_decode_combine.toml")),
+    ("decode_step_combine", include_str!("../kernels/decode_step_combine.toml")),
 ];
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -757,7 +758,7 @@ impl Description {
 
     pub fn token_hash(&self, shape: &Shape) -> Result<crate::hash::TokenHash, String> {
         use crate::int::IntExpr;
-        let n = self.sizes_except(shape, &self.args, &["context", "heads", "out_row", "layers", "blank"], &["index"], "[args]")?;
+        let n = self.sizes_except(shape, &self.args, &["context", "heads", "out_row", "layers", "blank"], &["index", "map", "chain"], "[args]")?;
         let parse = |text: &str, what: &str| IntExpr::parse(text).map_err(|e| format!("{}: {what}: {e}", self.name));
         let symbol = |name: &str| -> Option<u64> {
             match shape.get(name)? {
@@ -785,7 +786,21 @@ impl Description {
                 Some("head") => {
                     let mut table = Vec::new();
                     for h in 0..heads {
-                        let env = |m: &str| if m == "head" { Some(h) } else { per_head.iter().find(|(c, _)| c == m).map(|(_, t)| t[h as usize]).or_else(|| symbol(m)) };
+                        let listed = |m: &str| -> Option<u64> {
+                            let whole = |v: &Value| v.as_integer().map(|i| i as u64).or_else(|| v.as_float().filter(|f| *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64));
+                            if let Some(list) = m.strip_suffix("_at_head") {
+                                return match shape.get(list)? {
+                                    Value::Array(a) => a.get(h as usize).and_then(whole),
+                                    _ => None,
+                                };
+                            }
+                            let list = m.strip_suffix("_before_head")?;
+                            match shape.get(list)? {
+                                Value::Array(a) => a.iter().take(h as usize).map(whole).sum(),
+                                _ => None,
+                            }
+                        };
+                        let env = |m: &str| if m == "head" { Some(h) } else { per_head.iter().find(|(c, _)| c == m).map(|(_, t)| t[h as usize]).or_else(|| listed(m)).or_else(|| symbol(m)) };
                         table.push(e.eval(&env).map_err(at)?);
                     }
                     per_head.push((d.name.clone(), table));
@@ -802,7 +817,16 @@ impl Description {
             Some(Value::String(s)) => parse(s, "index")?.subst(&|m| consts.iter().find(|(c, _)| c == m).map(|(_, v)| IntExpr::Lit(*v))),
             _ => return Err(format!("{}: token_hash needs an index expression", self.name)),
         };
-        Ok(crate::hash::TokenHash { context: n["context"], heads: n["heads"], out_row: n["out_row"], layers: n["layers"], blank: n["blank"] as u64, per_head, lets, index: index.fold().map_err(|e| format!("{}: index: {e}", self.name))? })
+        let map = match self.args.get("map") {
+            None => 0,
+            Some(v) => self.size(shape, v, "map")?,
+        };
+        let chain = match self.args.get("chain") {
+            None => true,
+            Some(Value::Boolean(b)) => *b,
+            Some(o) => return Err(format!("{}: chain is {o}, not a boolean", self.name)),
+        };
+        Ok(crate::hash::TokenHash { context: n["context"], heads: n["heads"], out_row: n["out_row"], layers: n["layers"], blank: n["blank"] as u64, per_head, lets, index: index.fold().map_err(|e| format!("{}: index: {e}", self.name))?, map, chain })
     }
 
     fn group_map(&self, shape: &Shape, words: &[(String, String)], params: &mut [Param]) -> Result<crate::group::GroupMap, String> {
@@ -838,6 +862,7 @@ impl Description {
                 }
                 "value" => GroupStage::Value { dst: dst()?, expr: e()? },
                 "sum" => GroupStage::Sum { dst: dst()?, expr: e()? },
+                "max" => GroupStage::Max { dst: dst()?, expr: e()? },
                 "scalar" => GroupStage::Scalar { dst: dst()?, expr: e()? },
                 "store" => {
                     let (row, group, offset) = at()?;
@@ -851,7 +876,7 @@ impl Description {
                     let (row, group, offset) = at()?;
                     GroupStage::Planes { value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset }
                 }
-                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, scalar, store, put or planes", self.name)),
+                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put or planes", self.name)),
             });
         }
         Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales })
@@ -889,10 +914,12 @@ impl Description {
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "group_sum" => {
-                let n = self.sizes(shape, &self.args, &["groups", "width", "a_row", "b_row", "y_row"], "[args]")?;
+                let mut args = self.args.clone();
+                args.entry("c_row".into()).or_insert(Value::Integer(0));
+                let n = self.sizes(shape, &args, &["groups", "width", "a_row", "b_row", "y_row", "c_row"], "[args]")?;
                 let input = self.expr_arg(&words, &self.args, "input", "a")?;
                 let output = self.expr_arg(&words, &self.args, "output", "s")?;
-                let body = SeqBody::GroupSum { groups: n["groups"], width: n["width"], a_row: n["a_row"], b_row: n["b_row"], y_row: n["y_row"], input, output };
+                let body = SeqBody::GroupSum { groups: n["groups"], width: n["width"], a_row: n["a_row"], b_row: n["b_row"], y_row: n["y_row"], c_row: n["c_row"], input, output };
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "group_update" => {
@@ -1005,8 +1032,10 @@ impl Description {
                 RowBody::StateWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], stride }
             }
             "index_topk" => {
-                let n = self.sizes(shape, &self.args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers"], "[args]")?;
-                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"] }
+                let mut args = self.args.clone();
+                args.entry("expand".into()).or_insert(Value::Integer(0));
+                let n = self.sizes(shape, &args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "expand"], "[args]")?;
+                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"], expand: n["expand"] }
             }
             "head_rms" => {
                 let n = self.sizes(shape, &self.args, &["row", "head", "offset", "width"], "[args]")?;
@@ -1308,6 +1337,36 @@ fn nest(text: &str, leaf: &dyn Fn(&str) -> Result<u64, String>) -> Result<crate:
 
 pub fn build_builtin(name: &str, t: &Target, shape: &Shape) -> Result<Kernel, String> {
     Description::builtin(name)?.build(t, shape)
+}
+
+pub fn lowered(k: &Kernel) -> Result<Option<Kernel>, String> {
+    let norm = |w: u32, eps: f32| Shape::new().num("hidden", w as f64).num("norm_eps", eps as f64);
+    let (name, shape, set): (&str, Shape, Option<(&str, f32)>) = match &k.body {
+        crate::Body::RmsNorm { width, eps, offset, .. } => ("rmsnorm", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::AddRmsNorm { width, eps, offset, .. } => ("add_rmsnorm", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::NormAdd { width, eps, offset, .. } => ("norm_add", norm(*width, *eps), Some(("offset", *offset))),
+        crate::Body::GatedActivation { width, act } => {
+            let word = match act {
+                Activation::Silu => "silu",
+                Activation::GeluTanh => "gelu_tanh",
+            };
+            ("swiglu", Shape::new().num("inter", *width as f64).word("mlp_act", word), None)
+        }
+        crate::Body::Add { width, scale } => ("residual_add", Shape::new().num("hidden", *width as f64).num("residual_scale", *scale as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::Scale(f) } => ("logit_scale", Shape::new().num("vocab", *width as f64).num("logit_scale", *f as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::SoftCap(c) } => ("logit_softcap", Shape::new().num("vocab", *width as f64).num("logit_softcap", *c as f64), None),
+        crate::Body::Pointwise { width, op: Pointwise::Fill(f) } => ("clear_branch", Shape::new().num("hidden", *width as f64), Some(("fill", *f))),
+        _ => return Ok(None),
+    };
+    let mut d = Description::composed(name)?;
+    if let Some((c, v)) = set {
+        d.consts.iter_mut().find(|x| x.name == c).ok_or_else(|| format!("{name}: no const {c:?}"))?.value = Value::Float(v as f64);
+    }
+    let mut out = d.build(&k.target, &shape)?;
+    out.name = k.name;
+    out.threads = k.threads;
+    out.smem_bytes = k.smem_bytes;
+    Ok(Some(out))
 }
 
 pub fn build_attention(name: &str, t: &Target, shape: &Shape) -> Result<AttentionKernel, String> {

@@ -40,6 +40,7 @@ fn model(name: &str, specrt: bool, reason: &str) -> LocalModel {
         spec_source: None,
         vision: false,
         lineage: None,
+        kind: Default::default(),
     }
 }
 
@@ -1166,7 +1167,7 @@ fn burst(url: &str, n: usize, tokens: usize) -> (f64, u64) {
 }
 
 #[test]
-#[ignore = "needs a GPU and Qwen3-0.6B in the hub cache; run with SHOTS=dir under flock /tmp/gpu27.lock"]
+#[ignore = "needs a GPU and Qwen3-0.6B in the hub cache; run with SHOTS=dir under ~/.agents/bin/gpu-run 1 --"]
 fn parallel_requests_with_a_real_model_run_together_and_aggregate_faster() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();
@@ -3372,7 +3373,8 @@ fn a_second_search_for_the_same_repos_reads_the_disk_cache_not_the_hub() {
     h.state_mut().models.infos.clear();
     h.get_by_label("search").click();
     pump_until(&mut h, 20, "reinspected", |a| a.models.infos.len() == 4);
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before + 1, "only the search itself hits the hub");
+    let searches = crate::models::hub_tasks(&h.state().settings.discover_kinds).len();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before + searches, "only the search itself hits the hub, once per task tag");
 }
 
 #[test]

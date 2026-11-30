@@ -76,12 +76,15 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.split_activations` |  | bool | Run each bf16 matrix multiply on a high and a low half of the activations, which matches an fp32 reference to 1e-3 at the cost of prefill speed. Off runs plain bf16 activations like other engines. Auto follows the model family. |
 | `runtime.chunked_scan` |  | bool | Read long prompts through recurrent mixers in tensor core chunks instead of one row at a time. Same results, faster prefill. |
 | `runtime.swap_rows` |  | bool | On specs that quantise activations, let 2 to 64 row matrix multiplies (batched decode and speculative verify) use the native fp4 or fp8 kernel with the weights as the wide operand, and quantise activations from 2 rows instead of 9. Off keeps the previous kernels. |
+| `runtime.fp4_tma` |  | bool | On cards with TMA, run NVFP4 prefill matrix multiplies above 96 rows with one producer warpgroup loading tiles by TMA and two mma warpgroups, persistent over the tiles. Off keeps the cp.async kernels. |
+| `runtime.wide_heads` |  | bool | Give vocabulary wide bf16 matrices (the output head) a wider tile with deeper loads, same results bit for bit. Off keeps the previous tile. |
 | `runtime.gemm_fp32` | `false` | bool | Accumulate matrix multiplies in fp32 on the plain path. Slower, for debugging. |
 | `runtime.vision.precision` |  | fast, exact | Arithmetic of the image encoder. fast runs f16 tensor cores; exact splits every value into two halves and matches transformers in f32 at about twice the time. |
 | `runtime.vision.cache_mb` |  | int, 0 to 1048576 | Host memory for encoded images, keyed by the image bytes, so a repeated image is not encoded again. 0 turns it off. |
 | `runtime.vision.max_batch` |  | int, 1 to 64 | Images encoded together in one pass of the image encoder. |
 | `runtime.vision.pan_and_scan` |  | bool | For tiled image models, also read crops of wide or tall images so small details survive the downscale. Costs one more tile of tokens per crop. |
 | `runtime.kv_dtype` | `"f16"` | f16, fp8 | Precision of the KV cache. fp8 stores one byte per value with a scale per head and token, halving KV memory and attention reads against f16. |
+| `runtime.ssm_dtype` |  | f32, bf16, f16 | Precision of the delta-net recurrent state kept per sequence. bf16 or f16 halve its memory and the bytes each decode step and speculative round reads and writes, at a small drift from the f32 state over long contexts. |
 | `runtime.rope_extension.type` |  | yarn | How the context is stretched past what the model was trained on. YaRN changes short context numerics slightly, so leave it off unless you need the length. |
 | `runtime.rope_extension.factor` |  | int, 1 to 16 | Multiplies the model's own maximum context, so 4 takes 262144 tokens to 1048576. 1 or auto keeps the trained length. |
 | `runtime.requant.lin_in` |  | fp8_channel, nvfp4_g16 | Reformat the delta-net input projections at load. Auto keeps the checkpoint format. |

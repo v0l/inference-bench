@@ -142,8 +142,8 @@ impl Runtime {
             Op::MoeCombine => self.moe_combine(if self.comm.is_some() { &self.partial } else { &self.pre.x }, n),
             Op::MoeCombineInto { into } => self.moe_combine(self.f32_buf(into, run), n),
             Op::AllReduce => self.allreduce_op(n),
-            Op::AllReduceNorm { which } => self.allreduce_norm_op(which, layer, n),
-            Op::Gemv { .. } | Op::GemvStore { .. } | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
+            Op::Fused(f) if f.members.first() == Some(&Op::AllReduce) => self.allreduce_norm_op(f.norm().context("a fused allreduce runs with its norm")?, layer, n),
+            Op::Fused(_) | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
             Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean => self.hyper_op(op, layer, n),
             Op::PerLayer { node, stage } => self.per_layer_op(node, stage, layer, run),
             Op::Input { node } => self.input_op(node, run),
@@ -368,7 +368,7 @@ impl Runtime {
             if let Some(bb) = run.bb {
                 let mut c = self.launcher(self.kernel("batch_decode_combine"));
                 c.arg(&bb.part_acc).arg(&bb.part_ml).arg(&self.pre.qkv).arg(&bb.pos).arg(&1i32).arg(&splits).arg(&self.pre.attn_planes.hi).arg(&self.pre.attn_planes.lo);
-                unsafe { c.launch(LaunchConfig { grid_dim: (a.heads as u32, run.n as u32, 1), block_dim: (a.head_dim as u32 / 2, 1, 1), shared_mem_bytes: 0 }) }?;
+                unsafe { c.launch(super::combine_config(&self.spec, run.n)) }?;
             }
             return Ok(());
         }
@@ -650,7 +650,9 @@ impl Runtime {
         let p = self.spec.prelude.as_ref().expect("a prelude");
         let launch = &pb.launch[node as usize];
         let spec_node = &p.node[node as usize];
-        let mut b = self.launcher(self.kernel(launch.name));
+        let variant = crate::codegen::prelude_slot_kernel(launch.name, slot as usize);
+        let name = if self.kernels.contains_key(variant.as_str()) { variant.as_str() } else { launch.name };
+        let mut b = self.launcher(self.kernel(name));
         let mut values: Vec<(i32, f32)> = Vec::with_capacity(launch.params.len());
         for q in &launch.params {
             let v = match q.name {
@@ -672,9 +674,10 @@ impl Runtime {
                     kir::Scalar::F32 => b.arg(float),
                     _ => b.arg(int),
                 },
-                (_, Some(Bind::Weight { weight, .. })) => match layer.and_then(|l| l.prelude_stored.get(weight)) {
-                    Some(stored) => b.arg(stored),
-                    None => b.arg(weights.get(weight).with_context(|| format!("layer has no prelude weight {weight}"))?),
+                (_, Some(Bind::Weight { weight, .. })) => match (layer.and_then(|l| l.prelude_stored.get(weight)), layer.and_then(|l| l.prelude_ints.get(weight))) {
+                    (Some(stored), _) => b.arg(stored),
+                    (None, Some(ints)) => b.arg(ints),
+                    (None, None) => b.arg(weights.get(weight).with_context(|| format!("layer has no prelude weight {weight}"))?),
                 },
                 (_, Some(Bind::Buffer { buffer })) => match buffer.as_str() {
                     "x" => b.arg(&self.pre.x),
@@ -750,7 +753,7 @@ impl Runtime {
             Buf::GdnPlanes => &self.gdn.as_ref().expect("linear layers have gdn buffers").planes,
             Buf::MixPlanes => &self.mixer.as_ref().expect("a described mixer has buffers").planes,
             Buf::FcPlanes => self.mtp_fc_planes(),
-            Buf::LatentPlanes => &self.residual_of().latent_planes,
+            Buf::LatentPlanes => &self.latent_bufs().latent_planes,
             Buf::DraftPlanes => self.mtp_draft_planes(),
             other => unreachable!("{} is not a plane pair", other.label()),
         }
@@ -773,7 +776,7 @@ impl Runtime {
             Buf::Logits => run.logits,
             Buf::MtpLogits => self.mtp_logits(),
             Buf::Partial => &self.partial,
-            Buf::Latent => &self.residual_of().latent,
+            Buf::Latent => &self.latent_bufs().latent,
             Buf::Streams => match &self.gated {
                 Some(hb) => &hb.streams,
                 None => &self.pre.streams,
@@ -812,6 +815,10 @@ impl Runtime {
 
     fn residual_of(&self) -> &super::ResidualBuffers {
         self.residual.as_ref().expect("block residual ops need [block_residual] buffers")
+    }
+
+    pub(super) fn latent_bufs(&self) -> &super::LatentBuffers {
+        self.latent.as_ref().expect("latent expert ops need [moe] latent buffers")
     }
 
     fn latent_of<'a>(&self, layer: Option<&'a DeviceLayer>) -> &'a super::DeviceLatent {
@@ -866,9 +873,16 @@ impl Runtime {
     }
 
     fn latent_norm_op(&self, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
-        let rb = self.residual_of();
+        let lb = self.latent_bufs();
+        if !self.spec.latent_normed() {
+            let count = (run.n * self.spec.moe.as_ref().map_or(0, |m| m.width(self.spec.dims.hidden))) as i32;
+            let mut b = self.launcher(self.kernel("split_rows"));
+            b.arg(&lb.latent).arg(&lb.latent_planes.hi).arg(&lb.latent_planes.lo).arg(&count);
+            unsafe { b.launch(super::cfg(super::grid(count as usize, 512), 256)) }?;
+            return Ok(());
+        }
         let mut b = self.launcher(self.kernel("latent_norm"));
-        b.arg(&rb.latent).arg(&rb.latent).arg(&self.latent_of(layer).norm).arg(&rb.latent_planes.hi).arg(&rb.latent_planes.lo);
+        b.arg(&lb.latent).arg(&lb.latent).arg(&self.latent_of(layer).norm).arg(&lb.latent_planes.hi).arg(&lb.latent_planes.lo);
         unsafe { b.launch(LaunchConfig { grid_dim: (1, run.n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }

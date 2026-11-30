@@ -9,6 +9,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/engine.md](design/engine.md) | crate map, backends, option schema and profiles, kernel cache, weight loading, cold start | `crates/specrt/src/runtime.rs`, `engine.rs`, `jit.rs`, `loader.rs`, `options.rs` |
 | [design/kir.md](design/kir.md) | kir: targets, kernel kinds, emitters, the kir only guards, kernel descriptions, graph specs, state kinds | `crates/kir/src/`, `crates/specrt/src/codegen.rs`, `graph.rs`, `plan.rs`, `state.rs` |
 | [design/kir-compiler.md](design/kir-compiler.md) | plan signatures, the fusion engine and cost model, compile passes, the pass contract, the greedy gap table read by `fusion_exhaustive`, open kernel gaps | `crates/specrt/src/signature.rs`, `fusion.rs`, `compile.rs`, `crates/kir/src/heavy.rs` |
+| [design/kir-ir.md](design/kir-ir.md) | plan for one block-level IR down to the mainloop, fusion by index maps, the pass list and the slices (#1587 to #1593), not built | `crates/kir/src/heavy.rs`, `compose.rs`, `layout.rs`, `crates/specrt/src/fusion.rs`, `compile.rs` |
 | [design/kir-metal.md](design/kir-metal.md) | plan for a Metal target and backend (#1371 to #1381), not built | `crates/kir/src/wgsl.rs`, `crates/specrt/src/backends/` |
 | [design/gemm.md](design/gemm.md) | weight GEMM and GEMV families, tiles and splits, measured GEMM selection | `crates/kir/src/gemm.rs`, `crates/kir/src/cuda/gemm/`, `crates/specrt/src/gemm.rs`, `crates/specrt/src/runtime/tune.rs` |
 | [design/quantisation.md](design/quantisation.md) | weight formats, activation quant, output and draft heads, KV dtype, requant, quantise at load, quantcheck, quantised weight cache | `crates/specrt/src/nvfp4.rs`, `quantize.rs`, `quantcheck.rs`, `quant_cache.rs`, `spec.rs` |
@@ -34,6 +35,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/qwen3.8-27b.md](models/qwen3.8-27b.md) | the 27B FP8 and NVFP4 checkpoints, specs, memory, current speed and gates | `crates/specrt/tests/fixtures/qwen3.8-27b-nvfp4.toml`, `crates/specrt/tests/real27b.rs` |
 | [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.toml`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
 | [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.toml` |
+| [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.toml` |
 | [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.toml`, `family-gemma3n.toml` |
 | [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
 | [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |

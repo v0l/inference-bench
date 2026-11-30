@@ -47,6 +47,58 @@ pub struct Request {
     pub language: Option<String>,
     pub prompt: String,
     pub temperature: Option<f64>,
+    pub task: Option<String>,
+}
+
+pub const LANGUAGE_KEY: &str = "speech.language";
+pub const TASK_KEY: &str = "speech.task";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Defaults {
+    pub language: Option<String>,
+    pub task: Option<String>,
+}
+
+impl Defaults {
+    pub fn from_overrides(overrides: &std::collections::BTreeMap<String, serde_json::Value>) -> Defaults {
+        let text = |k: &str| overrides.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        Defaults { language: text(LANGUAGE_KEY), task: text(TASK_KEY) }
+    }
+
+    pub fn fill(&self, mut request: Request) -> Request {
+        if request.language.as_deref().is_none_or(|l| l.trim().is_empty()) {
+            request.language = self.language.clone();
+        }
+        if request.task.is_none() {
+            request.task = self.task.clone();
+        }
+        request
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    pub name: String,
+    pub multilingual: bool,
+    pub languages: Vec<String>,
+    pub tasks: Vec<String>,
+    pub sample_rate: u32,
+    pub window_seconds: f64,
+}
+
+pub fn facts(dir: &Path) -> Result<Facts> {
+    let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    let spec = crate::spec::Spec::from_hf_config_speech(&text)?;
+    let decode = spec.speech_decode.clone().with_context(|| format!("the {} family declares no [speech.decode] section", spec.name))?;
+    let rules = super::decode::Rules::open(dir, &decode)?;
+    let plan = super::graph::plan_dir(dir)?;
+    let mut languages: Vec<String> = rules.languages.keys().map(|k| k.trim_start_matches("<|").trim_end_matches("|>").to_string()).collect();
+    languages.sort();
+    let tasks = match rules.multilingual {
+        true => rules.tasks.keys().cloned().collect(),
+        false => Vec::new(),
+    };
+    Ok(Facts { name: spec.name, multilingual: rules.multilingual, languages, tasks, sample_rate: plan.mel.rate as u32, window_seconds: plan.mel.samples as f64 / plan.mel.rate })
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -67,6 +119,7 @@ pub struct Segment {
 pub struct Heard {
     pub text: String,
     pub language: Option<String>,
+    pub task: String,
     pub duration: f64,
     pub segments: Vec<Segment>,
     pub tokens: Vec<u32>,
@@ -128,8 +181,9 @@ impl<E: Engine> Hosted<E> {
     pub fn options(&self, request: &Request, prompt: Vec<u32>, samples: usize) -> Options {
         let rules = &self.transcriber.rules;
         let language = request.language.clone().filter(|l| rules.multilingual && !l.trim().is_empty());
+        let task = request.task.clone().filter(|t| rules.multilingual && rules.tasks.contains_key(t));
         Options {
-            task: language.as_ref().map(|_| "transcribe".to_string()),
+            task: task.or_else(|| language.as_ref().map(|_| "transcribe".to_string())),
             language,
             timestamps: samples > self.transcriber.plan.mel.samples,
             temperatures: vec![request.temperature.unwrap_or(0.0).max(0.0)],
@@ -161,6 +215,7 @@ impl<E: Engine> Hosted<E> {
         Ok(Heard {
             text: self.text.decode(&got.sequence, rules.eot)?.trim().to_string(),
             language: language.or_else(|| (!rules.multilingual).then(|| "en".to_string())),
+            task: "transcribe".into(),
             duration: samples as f64 / self.transcriber.plan.mel.rate,
             segments,
             tokens: got.sequence.clone(),
@@ -178,6 +233,9 @@ impl<E: Engine> Hosted<E> {
         let mut heard = self.heard(&got, pcm.len())?;
         if heard.language.is_none() {
             heard.language = o.language.clone();
+        }
+        if let Some(t) = &o.task {
+            heard.task = t.clone();
         }
         Ok(heard)
     }
@@ -224,7 +282,7 @@ impl Transcribe for GpuHosted {
 }
 
 pub fn open_gpu(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
-    let ctx = cudarc::driver::CudaContext::new(device)?;
+    let ctx = crate::hardware::cuda_context(device)?;
     let jit = crate::jit::Jit::new(ctx.clone(), crate::jit::default_cache_dir())?;
     let transcriber = super::gpu::GpuTranscriber::open(&ctx.default_stream(), &jit, dir)?;
     let inner = Hosted { transcriber, text: Text::open(dir)?, name: family_name(dir)?, device: "GPU".into() };
@@ -232,11 +290,24 @@ pub fn open_gpu(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
 }
 
 pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
-    match open_gpu(dir, device) {
+    open_with(crate::hardware::cuda_present(), || open_gpu(dir, device), || open_host(dir), device)
+}
+
+fn open_with(
+    cuda: bool,
+    gpu: impl FnOnce() -> Result<Box<dyn Transcribe>>,
+    host: impl FnOnce() -> Result<Box<dyn Transcribe>>,
+    device: usize,
+) -> Result<Box<dyn Transcribe>> {
+    if !cuda {
+        tracing::warn!("no NVIDIA driver for speech, transcribing on the CPU");
+        return host();
+    }
+    match gpu() {
         Ok(t) => Ok(t),
-        Err(e) if cudarc::driver::CudaContext::new(device).is_err() => {
+        Err(e) if crate::hardware::cuda_context(device).is_err() => {
             tracing::warn!(error = %e, "no CUDA device for speech, transcribing on the CPU");
-            open_host(dir)
+            host()
         }
         Err(e) => Err(e),
     }
@@ -248,6 +319,7 @@ pub struct Service {
     jobs: Mutex<Option<Sender<Job>>>,
     pub info: ServiceInfo,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    defaults: Mutex<Defaults>,
 }
 
 impl Service {
@@ -271,7 +343,7 @@ impl Service {
             }
         })?;
         let info = ready.recv().map_err(|_| anyhow!("the speech engine stopped while loading"))??;
-        Ok(std::sync::Arc::new(Service { jobs: Mutex::new(Some(jobs)), info, thread: Mutex::new(Some(thread)) }))
+        Ok(std::sync::Arc::new(Service { jobs: Mutex::new(Some(jobs)), info, thread: Mutex::new(Some(thread)), defaults: Mutex::new(Defaults::default()) }))
     }
 
     pub fn load(dir: &Path, device: usize) -> Result<std::sync::Arc<Service>> {
@@ -285,7 +357,16 @@ impl Service {
         Service::spawn(move || open_host(&dir))
     }
 
+    pub fn set_defaults(&self, defaults: Defaults) {
+        *self.defaults.lock().unwrap() = defaults;
+    }
+
+    pub fn defaults(&self) -> Defaults {
+        self.defaults.lock().unwrap().clone()
+    }
+
     pub fn transcribe(&self, pcm: Vec<f32>, rate: u32, request: Request) -> Result<Heard> {
+        let request = self.defaults().fill(request);
         let pcm = resample(&pcm, rate, self.info.sample_rate);
         let (tx, rx) = channel();
         self.jobs.lock().unwrap().as_ref().context("the speech engine has stopped")?.send((pcm, request, tx)).map_err(|_| anyhow!("the speech engine has stopped"))?;
@@ -305,6 +386,49 @@ impl Drop for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Stub;
+
+    impl Transcribe for Stub {
+        fn info(&self) -> ServiceInfo {
+            unreachable!()
+        }
+
+        fn transcribe(&mut self, _: &[f32], _: &Request) -> Result<Heard> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn the_facts_of_a_whisper_folder_list_its_languages_and_tasks_without_loading_weights() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/speech/tiny-whisper");
+        let f = facts(&dir).unwrap();
+        assert!(f.multilingual);
+        assert_eq!(f.languages, ["de", "en", "es", "fr"]);
+        assert_eq!(f.tasks, ["transcribe", "translate"]);
+        assert_eq!(f.sample_rate, 16_000);
+        assert!(f.window_seconds > 0.0);
+    }
+
+    #[test]
+    fn load_defaults_fill_only_what_the_request_leaves_out() {
+        let mut o = std::collections::BTreeMap::new();
+        o.insert(LANGUAGE_KEY.to_string(), serde_json::json!(" DE "));
+        o.insert(TASK_KEY.to_string(), serde_json::json!("translate"));
+        let d = Defaults::from_overrides(&o);
+        assert_eq!((d.language.as_deref(), d.task.as_deref()), (Some("de"), Some("translate")));
+        let filled = d.fill(Request::default());
+        assert_eq!((filled.language.as_deref(), filled.task.as_deref()), (Some("de"), Some("translate")));
+        let asked = d.fill(Request { language: Some("fr".into()), task: Some("transcribe".into()), ..Request::default() });
+        assert_eq!((asked.language.as_deref(), asked.task.as_deref()), (Some("fr"), Some("transcribe")));
+        assert_eq!(Defaults::from_overrides(&Default::default()).fill(Request::default()), Request::default());
+    }
+
+    #[test]
+    fn without_the_driver_speech_opens_on_the_host_and_never_touches_cuda() {
+        let host = open_with(false, || panic!("cuda touched"), || Ok(Box::new(Stub)), 0);
+        assert!(host.is_ok());
+    }
 
     #[test]
     fn resampling_keeps_the_length_ratio_and_a_constant_level() {

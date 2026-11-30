@@ -1,5 +1,5 @@
 use super::graph::{Slot, VaeOp, VaePlan};
-use crate::fusion::{Costs, Fit, FusionReport, Geometry, Owner, Part, SectionFusion, Unit, fuse_units, unfused_units};
+use crate::fusion::{Costs, FusionReport, Geometry, Part, SectionFusion, Unit, fuse_units, unfused_units};
 use crate::plan::Phase;
 use crate::signature::{Class, Count, Form, Place, Rows, Tensor};
 use anyhow::{Result, bail, ensure};
@@ -103,8 +103,8 @@ pub fn conv_shape(op: &VaeOp, upsample: bool) -> Option<ConvShape> {
 fn geometry(t: &kir::Target, shape: ConvShape) -> Option<Geometry> {
     let k = ConvKernel::new(t, shape, ConvPrologue::None, ConvEpilogue { residual: false, stats: None, gelu: false }).ok()?;
     Some(match k.family {
-        ConvFamily::Tile => Geometry { col_blocks: shape.cout.div_ceil(k.tile.bn), rows_block: k.tile.bm, owner: Owner::Tile { cols: k.tile.bn }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk) },
-        ConvFamily::Direct | ConvFamily::Rows => Geometry { col_blocks: shape.cout, rows_block: kir::conv::THREADS as usize, owner: Owner::Tile { cols: 1 }, smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1) },
+        ConvFamily::Tile => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(k.tile.bk), ..Geometry::tiled(k.tile.bn, shape.cout.div_ceil(k.tile.bn), k.tile.bm) },
+        ConvFamily::Direct | ConvFamily::Rows => Geometry { smem: k.smem_bytes() as u64, regs: k.regs(), k_tile: Some(1), ..Geometry::tiled(1, shape.cout, kir::conv::THREADS as usize) },
     })
 }
 
@@ -176,15 +176,15 @@ pub fn units(plan: &VaePlan, sh: &Shapes, target: &kir::Target) -> Result<Lowere
     Ok(Lowered { units, internal, count: sh.count(), flops })
 }
 
-pub fn library(plan: &VaePlan, target: &kir::Target, units: &[&Unit]) -> Fit {
+pub fn library(plan: &VaePlan, target: &kir::Target, units: &[&Unit]) -> Option<usize> {
     if units.len() == 1 {
-        return Fit::Kernel;
+        return Some(1);
     }
     let mains: Vec<&&Unit> = units.iter().filter(|u| u.part == Part::Main && u.class == Class::Gemm).collect();
-    let [main] = mains.as_slice() else { return Fit::None };
+    let [main] = mains.as_slice() else { return None };
     let op = &plan.ops[main.op];
     if matches!(op, VaeOp::TimeUp { .. }) {
-        return Fit::None;
+        return None;
     }
     let (mut apply, mut up, mut residual, mut stats, mut clamp) = (None, false, 0, None, 0);
     for u in units.iter().filter(|u| u.op != main.op) {
@@ -194,17 +194,17 @@ pub fn library(plan: &VaePlan, target: &kir::Target, units: &[&Unit]) -> Fit {
             (Part::Residual, _) if u.op > main.op => residual += 1,
             (Part::Stats, VaeOp::GroupNorm { groups, .. }) if u.op > main.op && stats.is_none() => stats = Some(*groups),
             (Part::Act, VaeOp::Clamp { .. }) if u.op > main.op => clamp += 1,
-            _ => return Fit::None,
+            _ => return None,
         }
     }
     if residual > 1 || clamp > 1 || (apply.is_some() && up) {
-        return Fit::None;
+        return None;
     }
     let shape = conv_shape(op, up).unwrap();
     let prologue = apply.map_or(ConvPrologue::None, |(groups, silu)| ConvPrologue::GroupApply { groups, silu });
     match ConvKernel::new(target, shape, prologue, ConvEpilogue { residual: residual == 1, stats, gelu: false }) {
-        Ok(_) => Fit::Kernel,
-        Err(_) => Fit::None,
+        Ok(_) => Some(1),
+        Err(_) => None,
     }
 }
 

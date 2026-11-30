@@ -35,7 +35,7 @@ numerics = "exact"
 Per token per linear layer: one `in_proj` GEMM over `[qkv | z | b | a]`; causal depthwise conv over qkv then SiLU; L2 normalised q and k (q scaled by `1/sqrt(dk)`); `g = -exp(A_log) * softplus(a + dt_bias)`, `beta = sigmoid(b)`; the delta rule on an f32 state per value head (`S = exp(g) S; S += k (beta (v - S^T k))^T; o = S^T q`); gated RMSNorm `norm_w * rmsnorm(o) * silu(z)`; `out_proj` into the residual. Kernels are in `crates/kir/src/cuda/linear/`.
 
 - Decode: `gdn_conv_step`, `gdn_step` (the recurrent form, one block per value head, state slice in registers).
-- Prefill: chunk 64 in the WY form, the same algorithm as flash-linear-attention `chunk_gated_delta_rule`. `gdn_chunk_prep` (all chunks in parallel: cumulative g, the strictly lower `A`, block merged inverse `(I - A)^-1`, `u`, `w`, masked intra chunk qk) and `gdn_chunk_scan` (sequential over chunks, 32 state columns per block). Products run on tensor cores.
+- Prefill: chunk 64 in the WY form, the same algorithm as flash-linear-attention `chunk_gated_delta_rule`. `gdn_chunk_prep` (all chunks in parallel: cumulative g, the strictly lower `A`, block merged inverse `(I - A)^-1`, `u`, `w`, masked intra chunk qk) and `gdn_chunk_scan` (sequential over chunks, 32 state columns per block). Products run on tensor cores. Prep publishes a per (chunk, head) ready flag with a release store of the call's epoch; the scan waits on the flag before it reads each chunk, so it runs beside prep on a top priority side stream and starts on chunk 0 while later chunks are still being prepared. The runtime only does this when one wave of scan blocks plus a prep block fit an SM together (`scan_beside_prep`, from the kernels' registers and shared memory); otherwise both run in order on the main stream and the flags are already set. Scans on side streams are chained through one event per device (`launch::one_spinner_per_device`), so two runtimes on the same card never hold two spinning scans that together crowd out the prep blocks they wait on. The result is bit identical either way.
 - Verify and commit for MTP: [mtp.md](mtp.md).
 - `[runtime] chunked_scan` (on) reads long prompts through described recurrent mixers with tensor core chunk kernels.
 
@@ -46,17 +46,67 @@ The conv window and state live in the state pool beside the KV cache, so the KV 
 | Value | Chunk products | Allowed |
 |---|---|---|
 | `exact` (default) | hi/lo bf16 split, three MMAs per tile | always; checkpoint configs and the exact specs are always exact |
-| `act` | single bf16 operands, f32 accumulate | only with `act_quant` on |
+| `act` | single bf16 operands, f32 accumulate, on the products in `act_products` | only with `act_quant` on |
 
-`act` cuts the prefill delta-net kernels on the 27B from 112.8 to about 79 ms at 4,096 tokens but misses the vLLM gate on the NVFP4 act spec (top-1 1,207 against 1,217 of 1,280), so no checked in spec uses it (#1517).
+`act_products` names the products `act` rounds, default `["ws", "qs"]`: `kk` (K K^T), `qk` (masked Q K^T), `wy` (the inverse times v beta and k beta exp(g)), `ws` (scan `w S` and the bf16 state planes), `qs` (scan `q S`), `av` (scan `Aqk v'` and the bf16 `v'` planes), `kv` (state update `k^T v'`). Products left out stay exact. The default keeps only the scan products whose error does not carry into the state; `kv` (the state update) passes the gate alone but stays exact so the rounding never accumulates across chunks. `kk`, `qk`, `wy` and `av` each miss the vLLM gate on the NVFP4 act spec alone (#1559):
+
+| `act_products` | teacher forced top-1 of 1,280 | KL mean | prep + scan per layer at 4k (synthetic) |
+|---|---|---|---|
+| exact | 1,219 | 0.01327 | 1.34 ms |
+| `kk` | 1,204 | 0.01572 | |
+| `qk` | 1,216 | 0.01422 | |
+| `wy` | 1,216 | 0.01276 | |
+| `ws` | 1,219 | 0.01265 | |
+| `qs` | 1,222 | 0.01292 | |
+| `av` | 1,216 | 0.01479 | |
+| `kv` | 1,225 | 0.01287 | |
+| `ws`, `qs` (default) | 1,221 | 0.01288 | |
+| `ws`, `qs`, `kv` | 1,218 | 0.01286 | 1.01 ms |
+| `ws`, `qs`, `kv`, `wy` | 1,210 | 0.01259 | |
+| all seven | 1,207 | 0.01353 | 0.81 ms |
+
+The gate is top-1 at least 1,217. KL mean stays above 0.0126 for every set but `ws` alone, so `act` is still off in every checked in spec.
+
+The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in place of the f32 scalar merge move only 4.5e-6 on the synthetic layer but drop the exact path to top-1 1,208 and KL 0.01467 on the real 27B. The inverse stays scalar f32.
+
+The chunk layout was measured against the alternatives on `gdn_speed` at 4,096 tokens (exact, per layer, #1572): 32 token chunks halve prep (0.62 ms) but double the scan (1.17 ms, twice the sequential steps); 16 state columns per scan block double the blocks and slow the scan to 0.91 ms; L2 prefetch of the next chunk in the scan and building the scan's `q` and `k` operands from `qn` and `kn` instead of prep's fragments (prep 0.61 ms, scan 1.72 ms) are both slower. FLA's split into separate intra and inter chunk kernels writes the per chunk states and `v'` to memory, which this layout keeps on chip.
 
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 
+### State dtype
+
+`[runtime] ssm_dtype` (default `f32`; `f16` or `bf16`, also "delta-net state type" in the load dialog) stores the recurrent state in 16 bits. All arithmetic stays f32; the kir lowering only converts on load and store (`prim.rs` `St`) in `gdn_step`, `gdn_verify`, `gdn_commit` and `gdn_chunk_scan`. The conv window and the MTP logs stay f32. The state pool, `state::sequence_bytes`, the fit, snapshots and parking follow the dtype: on the 27B the state is 75.5 MB per sequence instead of 151 MB (81.4 against 156.9 MB with the conv window). The prefix cache namespace includes the dtype. `tests/fixtures/qwen3.8-27b-nvfp4-f16-state.toml` is the 27B NVFP4 spec with `f16`.
+
+Drift against the f32 state on the real 27B NVFP4: 512 prompt tokens, then 16,384 teacher forced decode steps (`real27b.rs` `real_27b_16_bit_delta_net_state_drift_over_16k_tokens`):
+
+| tokens | f16 mean KL | f16 top-1 | bf16 mean KL | bf16 top-1 |
+|---|---|---|---|---|
+| 512 to 4,608 | 1.8e-5 | 0.998 | 8.7e-4 | 0.989 |
+| 4,608 to 8,704 | 9.4e-5 | 0.996 | 2.5e-3 | 0.979 |
+| 8,704 to 12,800 | 2.1e-4 | 0.995 | 3.8e-3 | 0.976 |
+| 12,800 to 16,896 | 2.1e-4 | 0.996 | 4.0e-3 | 0.970 |
+
+The test bounds each quarter at mean KL 1e-3 and top-1 0.99 for f16, 1e-2 and 0.96 for bf16. Free greedy after 16.9k tokens matches f32 for 6 of 128 tokens with either dtype, then branches at a near tie. f16 drifts about 20 times less than bf16 for the same bytes, so use f16.
+
+Turn it on for MTP batches of 32 sequences or more, where it wins (below). At batch 16 and under the gain is inside the noise. Leave it off when matching an f32 reference.
+
+Speed with f16 against f32 (GPU1):
+
+| Measure | f32 | f16 |
+|---|---|---|
+| `gdn_step` x 48 at 32 rows, synthetic layer | 6.48 ms | 3.40 ms |
+| `gdn_step` x 48 at 32 rows, in the 27B | 4.63 ms | 3.16 ms |
+| `gdn_verify` x 48 per MTP round at 32 sequences, in the 27B | 7.65 ms | 6.45 ms |
+| `bench --ab --rounds 6` MTP batch 32 | 875.6 tok/s | 930.5 tok/s (+6.3%, PASS) |
+| `bench --ab --rounds 6` MTP batch 16 | 835.5 tok/s | 829.2 tok/s (no difference) |
+
+`gdn_step` runs at the copy ceiling, so 16 bits cannot reach 2.5 ms at 32 rows: one read and one write of 32 x 75.5 MB is 3.28 ms at the 1,472 GB/s copy probe. `gdn_verify` is bound by its per row reductions and barriers, so halving its bytes saves 15 to 30 percent, not half.
+
 ## Attention kernels
 
-`kir::attention` families ([kir.md](kir.md)): `RopeKv` (qk norm, rope, KV write in bf16 or fp8), `SplitDecode` (single stream decode), `FlashLegacy` (scalar prefill), `FlashMma` (tensor core prefill, online softmax, Q norm and rope in the kernel, 64 query rows and 16 key tiles above head dim 128 so it fits 99 KB) and `GroupedDecode` (batched decode and verify).
+`kir::attention` families ([kir.md](kir.md)): `RopeKv` (qk norm, rope, KV write in bf16 or fp8), `SplitDecode` (single stream decode on targets without tensor cores), `FlashLegacy` (scalar prefill), `FlashMma` (tensor core prefill, online softmax, Q norm and rope in the kernel, 64 query rows and 16 key tiles above head dim 128 so it fits 99 KB) and `GroupedDecode` (batched decode, verify, and the single row step).
 
-`batch_decode_attention` runs one block per (KV head, verify group, split): the group's GQA heads times its rows form one query tile, so each KV page is read once per sequence. `mma.m16n8k16` in fp16 with hi/lo Q and P keeps the result within 4e-6 of an f64 reference. K and V tiles of `DECODE_KEYS` (16) keys go through shared memory in `DECODE_STAGES` (2) cp.async stages; splits are `decode_splits(max_ctx)` chunks of `DECODE_CHUNK` (256) keys, doubling with length, at most `DECODE_MAX_SPLITS` (64). A row gives the same bits alone or in its verify group when both pick the same chunk. Constants are in `crates/kir/src/attention.rs`; 3 stages and 32 key tiles lost to occupancy and registers at head dim 256 (#617).
+`batch_decode_attention` runs one block per (KV head, verify group, split): the group's GQA heads times its rows form one query tile, so each KV page is read once per sequence. `mma.m16n8k16` in fp16 with hi/lo Q and P keeps the result within 4e-6 of an f64 reference. Each 16 row tile is split over head_dim across `decode_dim_split(head_dim)` warps, the smallest of 1, 2, 4, 8 that keeps the Q fragments and accumulators per warp within `DECODE_FRAGMENT_REGS` (64) registers (4 at head dim 256, 2 at 128); the warps add their QK partial scores through shared memory and each keeps its slice of the output, so the head dim 256 kernel no longer spills. K and V tiles of `DECODE_KEYS` (16) keys go through shared memory in `DECODE_STAGES` (2) cp.async stages; a split covers at least `DECODE_CHUNK_MIN` keys and is doubled until the grid fits one wave of the card or reaches `DECODE_CHUNK` (256), and further while `splits` chunks do not cover the length. Batches use at most `DECODE_MAX_SPLITS` (64) splits; the single row step (`StepAttention` on a tensor core target) launches the same kernel for one sequence with `decode_step_splits(max_ctx)`, up to `DECODE_STEP_SPLITS` (256), and `decode_step_combine` writes the f32 row the GEMV path reads. The combines (`batch_decode_combine`, `decode_step_combine`) take one block of `DECODE_COMBINE_WARPS` warps per head and 64 dims: the split weights are computed in parallel and the warps share the splits. A row gives the same bits alone or in its verify group when both pick the same chunk. Constants are in `crates/kir/src/attention.rs`; 3 stages and 32 key tiles lost to occupancy and registers at head dim 256 (#617).
 
 Sliding windows, soft caps, query scales and per layer rope bases come from the spec. Variant attentions (sinks, chunked masks, MLA, DSA, compressed sparse attention) are described kernels.
 
@@ -79,7 +129,9 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 
 | Measure | Value | Source |
 |---|---|---|
-| prefill delta-net kernels at 4,096 tokens, exact | 112.8 ms over 48 layers | #1517, 27 Nov 2026 |
+| prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
+| prep and scan wall time at 4,096 tokens, exact, scan beside prep | 73.4 ms over 48 layers, against 81.7 ms in order | #1572, 29 Nov 2026 |
+| the same, `numerics = "act"` with `ws`, `qs`, `kv` (before `kv` left the default) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
 | decode at 1 x 128k, MTP k = 2 | 77 tok/s | #617 |
@@ -89,4 +141,4 @@ At 12 x 32k the round is bound by weights, bf16 KV and the recurrent state: abou
 
 ## Tests
 
-`crates/specrt/tests/linear.rs` (tiny Qwen3.5 fixtures against transformers: decode, chunked prefill, state hand off, 1e-3 activations and 1e-4 states), `tiny27b.rs` (chunked against recurrent over 16k), `decode_attention.rs` (the kernel against f64 across splits, lengths 1 to 16,397, verify groups, the 122B GQA 32/2 shape), `gdn_speed.rs` and `flash_speed.rs` (timing), `yarn.rs` (tables against `tests/fixtures/yarn_reference.json`, 1M positions on GPU), `real27b.rs` needle tests at 500k and 1M. References: `crates/specrt/scripts/reference.py tiny <fixture> <dir> [256]`, see [../guides/testing.md](../guides/testing.md).
+`crates/specrt/tests/linear.rs` (tiny Qwen3.5 fixtures against transformers: decode, chunked prefill, state hand off, 1e-3 activations and 1e-4 states), `ssm_dtype.rs` (16-bit state against f32, snapshots, MTP identity, 16k on the tiny 27B fixture), `tiny27b.rs` (chunked against recurrent over 16k), `decode_attention.rs` (the kernel against f64 across splits, lengths 1 to 16,397, verify groups, the 122B GQA 32/2 shape), `gdn_speed.rs` and `flash_speed.rs` (timing), `yarn.rs` (tables against `tests/fixtures/yarn_reference.json`, 1M positions on GPU), `real27b.rs` needle tests at 500k and 1M. References: `crates/specrt/scripts/reference.py tiny <fixture> <dir> [256]`, see [../guides/testing.md](../guides/testing.md).

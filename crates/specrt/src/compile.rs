@@ -1,6 +1,6 @@
-use crate::fusion::{self, CaptureSection, Costs, Fit, FusionReport, Part, Probe, Section, SectionFusion, Unit};
-use crate::gemm::{self, GemvLaunch};
-use crate::plan::{Buf, Op, Phase, Plan, QuantSource, Weight, weight_kind};
+use crate::fusion::{self, CaptureSection, Costs, FusionReport, Part, Probe, Section, SectionFusion, Unit};
+use crate::gemm;
+use crate::plan::{Buf, Emitted, Fused, Op, Phase, Plan, QuantSource, Weight, weight_kind};
 use crate::signature::{Count, Contract, Declared, Signature, Tensor, check_contract, contract, key, Place, Signer, layers_using, ranked};
 use crate::spec::Spec;
 use crate::tp::Shard;
@@ -118,49 +118,60 @@ pub fn gemv_layout(signer: &Signer, ops: &[Op], layer: usize) -> Result<Vec<Op>>
 
 struct Ctx<'a> {
     spec: &'a Spec,
+    target: &'a kir::Target,
     opts: &'a Options,
     ops: &'a [Op],
     layers: &'a [usize],
     writes_x: Vec<bool>,
 }
 
-fn launch(spec: &Spec, weight: Weight, quant: QuantSource, layer: usize, normed: bool) -> Option<GemvLaunch> {
-    gemm::gemv(spec, weight.name(), weight_kind(quant.resolve_for(spec, layer, weight)), normed)
-}
-
 impl Ctx<'_> {
-    fn every_layer(&self, weight: Weight, quant: QuantSource, normed: bool, want: impl Fn(&GemvLaunch) -> bool) -> bool {
-        self.layers.iter().all(|&l| launch(self.spec, weight, quant, l, normed).is_some_and(|g| want(&g)))
-    }
-
-    fn fit(&self, units: &[&Unit]) -> Fit {
-        match self.realise(units) {
-            None => Fit::None,
-            Some((_, Op::Linear { weight, quant, .. })) if self.opts.family == Family::Gemv => {
-                let act = units.iter().any(|u| u.part == Part::Act);
-                if self.every_layer(weight, quant, false, |g| g.act == act) { Fit::Kernel } else { Fit::Part }
-            }
-            Some(_) => Fit::Kernel,
+    fn gemvs(&self, weight: Weight, quant: QuantSource, normed: bool, store: bool, act: bool) -> Option<Vec<(usize, Emitted)>> {
+        let mut out: Vec<(usize, Emitted)> = Vec::new();
+        for &l in self.layers {
+            let e = gemm::emit_gemv(self.spec, self.target, weight.name(), weight_kind(quant.resolve_for(self.spec, l, weight)), normed, store, act)?;
+            out.push((l, e));
         }
+        if out.windows(2).all(|w| w[0].1 == w[1].1) {
+            out.truncate(1);
+        }
+        Some(out)
     }
 
-    fn realise(&self, units: &[&Unit]) -> Option<(usize, Op)> {
+    fn fused(members: Vec<Op>, emitted: Vec<(usize, Emitted)>) -> Op {
+        Op::Fused(Fused::intern(Fused { members, emitted }))
+    }
+
+    fn allreduce_norm(&self, which: crate::plan::NormKind) -> Option<Op> {
+        use kir::allreduce::{AllReduceKernel, Dtype, Mode};
+        let mode = Mode::AddRmsNorm { width: self.spec.dims.hidden as u32, eps: self.spec.norm.eps as f32 };
+        let k = AllReduceKernel::new(self.target, 2, Dtype::F32, mode, 1).ok()?;
+        let e = Emitted { kernel: gemm::intern(&crate::allreduce::kernel_name(mode, Dtype::F32)), params: k.params(), threads: k.threads, rows: self.spec.dims.hidden, rows_per_block: self.spec.dims.hidden, blocks_per_sm: None };
+        Some(Ctx::fused(vec![Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }], vec![(0, e)]))
+    }
+
+    fn emit(&self, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
         let ops: BTreeSet<usize> = units.iter().map(|u| u.op).collect();
         let ops: Vec<usize> = ops.into_iter().collect();
+        let parts: Vec<Part> = units.iter().map(|u| u.part).collect();
+        let gemv = self.opts.family == Family::Gemv;
         match ops[..] {
-            [i] => Some((i, self.ops[i])),
+            [i] => match self.ops[i] {
+                Op::Linear { .. } if gemv => self.single(i),
+                op => Some((i, vec![op])),
+            },
             [a, b] => match (self.ops[a], self.ops[b]) {
-                (Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }) if self.opts.fuse && b == a + 1 => Some((b, Op::AllReduceNorm { which })),
-                (Op::Norm { which, into: Buf::Xn }, Op::Linear { weight, quant, input: Buf::Xn, output }) if self.opts.family == Family::Gemv && !self.writes_x[a + 1..b].contains(&true) => {
-                    let parts: Vec<Part> = units.iter().filter(|u| u.op == b).map(|u| u.part).collect();
-                    let act = parts.contains(&Part::Act);
-                    let whole = parts.contains(&Part::Main) && parts.iter().all(|p| matches!(p, Part::Main | Part::Act));
-                    (whole && self.every_layer(weight, quant, true, |g| g.act == act)).then_some((b, Op::Gemv { norm: Some(which), weight, quant, input: Buf::X, output }))
+                (Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }) if self.opts.fuse && b == a + 1 => Some((b, vec![self.allreduce_norm(which)?])),
+                (norm @ Op::Norm { into: Buf::Xn, .. }, linear @ Op::Linear { weight, quant, input: Buf::Xn, .. }) if gemv && !self.writes_x[a + 1..b].contains(&true) => {
+                    let mine: Vec<Part> = units.iter().filter(|u| u.op == b).map(|u| u.part).collect();
+                    let whole = mine.contains(&Part::Main) && mine.iter().all(|p| matches!(p, Part::Main | Part::Act));
+                    let emitted = self.gemvs(weight, quant, true, false, mine.contains(&Part::Act)).filter(|_| whole)?;
+                    Some((b, vec![Ctx::fused(vec![norm, linear], emitted)]))
                 }
-                (Op::Clear { buf }, Op::Linear { weight, quant, input, output }) if self.opts.family == Family::Gemv && output == buf => {
-                    let parts: Vec<Part> = units.iter().map(|u| u.part).collect();
+                (clear @ Op::Clear { buf }, linear @ Op::Linear { weight, quant, output, .. }) if gemv && output == buf => {
                     let whole = parts.contains(&Part::Main) && parts.contains(&Part::Residual) && parts.iter().all(|p| matches!(p, Part::Whole | Part::Main | Part::Residual));
-                    (whole && self.layers.iter().all(|&l| gemm::gemv_into(self.spec, weight.name(), weight_kind(quant.resolve_for(self.spec, l, weight)), false, true).is_some())).then_some((b, Op::GemvStore { weight, quant, input, output }))
+                    let emitted = self.gemvs(weight, quant, false, true, false).filter(|_| whole)?;
+                    Some((b, vec![Ctx::fused(vec![clear, linear], emitted)]))
                 }
                 _ => None,
             },
@@ -168,26 +179,39 @@ impl Ctx<'_> {
         }
     }
 
-    fn unfused(&self, op: Op, out: &mut Vec<Op>) -> Result<()> {
-        let Op::Linear { weight, quant, input, output } = op else {
+    fn launches(&self, units: &[&Unit]) -> Option<usize> {
+        let ops: BTreeSet<usize> = units.iter().map(|u| u.op).collect();
+        if let [i] = ops.into_iter().collect::<Vec<_>>()[..] {
+            let act = units.iter().any(|u| u.part == Part::Act);
+            let whole = match self.ops[i] {
+                Op::Linear { weight, quant, .. } if self.opts.family == Family::Gemv => self.gemvs(weight, quant, false, false, act).is_some(),
+                _ => true,
+            };
+            return Some(if whole { 1 } else { units.iter().map(|u| u.launches).sum() });
+        }
+        self.emit(units).map(|_| 1)
+    }
+
+    fn unfused(&self, i: usize, out: &mut Vec<Op>) -> Result<()> {
+        let op = self.ops[i];
+        if !matches!(op, Op::Linear { .. }) || self.opts.family == Family::Planes {
             out.push(op);
             return Ok(());
+        }
+        let Some((_, ops)) = self.single(i) else {
+            bail!("pass {GEMV_LAYOUT}: no gemv kernel runs {} on its own", op.label());
         };
-        if self.opts.family == Family::Planes {
-            out.push(op);
-            return Ok(());
-        }
-        if !self.every_layer(weight, quant, false, |_| true) {
-            bail!("pass {GEMV_LAYOUT}: no gemv kernel runs {} on its own", weight.name());
-        }
-        let shape = gemm::linear_shape(self.spec, weight.name());
-        if shape.epi == Epilogue::Act && output == Buf::Act {
-            out.push(Op::Gemv { norm: None, weight, quant, input, output: Buf::GateUp });
-            out.push(Op::Swiglu);
-        } else {
-            out.push(Op::Gemv { norm: None, weight, quant, input, output });
-        }
+        out.extend(ops);
         Ok(())
+    }
+
+    fn single(&self, i: usize) -> Option<(usize, Vec<Op>)> {
+        let Op::Linear { weight, quant, input, output } = self.ops[i] else { return None };
+        let emitted = self.gemvs(weight, quant, false, false, false)?;
+        if gemm::linear_shape(self.spec, weight.name()).epi == Epilogue::Act && output == Buf::Act {
+            return Some((i, vec![Ctx::fused(vec![Op::Linear { weight, quant, input, output: Buf::GateUp }], emitted), Op::Swiglu]));
+        }
+        Some((i, vec![Ctx::fused(vec![self.ops[i]], emitted)]))
     }
 }
 
@@ -198,28 +222,28 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
         return Ok((Vec::new(), None));
     }
     let writes_x = ops.iter().map(|o| writes_x(signer, o, layer)).collect::<Result<Vec<bool>>>()?;
-    let ctx = Ctx { spec, opts, ops, layers, writes_x };
-    let library = |units: &[&Unit]| ctx.fit(units);
+    let ctx = Ctx { spec, target, opts, ops, layers, writes_x };
+    let emits = |units: &[&Unit]| ctx.launches(units);
     let count = Count::new(phase, 1, opts.context);
     let section = Section { name, repeats: layers.len(), phase, layer, ops };
-    let fused = fusion::fuse_ops_probed(spec, signer, target, count, costs, section, Some(&library), opts.probe)?;
-    let mut at: BTreeMap<usize, Op> = BTreeMap::new();
+    let fused = fusion::fuse_ops_probed(spec, signer, target, count, costs, section, Some(&emits), opts.probe)?;
+    let mut at: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut dropped: BTreeSet<usize> = BTreeSet::new();
     for g in fused.groups.iter().filter(|g| g.ops.len() > 1) {
         let units: Vec<&Unit> = g.members.iter().map(|&u| &fused.units[u]).collect();
         let complete = fused.units.iter().filter(|u| g.ops.contains(&u.op)).count() == units.len();
-        let Some((pos, op)) = ctx.realise(&units).filter(|_| complete) else {
-            bail!("pass {FUSE}: group [{}] has no kernel", g.units.join(" + "));
+        let Some((pos, emitted)) = ctx.emit(&units).filter(|_| complete) else {
+            bail!("pass {FUSE}: the passes emit no kernel for group [{}]", g.units.join(" + "));
         };
         dropped.extend(g.ops.iter().copied().filter(|&o| o != pos));
-        at.insert(pos, op);
+        at.insert(pos, emitted);
     }
     let mut out = Vec::with_capacity(ops.len());
-    for (i, op) in ops.iter().enumerate() {
+    for i in 0..ops.len() {
         match at.get(&i) {
-            Some(f) => out.push(*f),
+            Some(f) => out.extend(f.iter().copied()),
             None if dropped.contains(&i) => {}
-            None => ctx.unfused(*op, &mut out)?,
+            None => ctx.unfused(i, &mut out)?,
         }
     }
     Ok((out, Some(fused)))
@@ -308,7 +332,7 @@ pub fn capture_groups(signer: &Signer, ops: &[Op], layer: usize) -> Result<Vec<V
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut run: Vec<usize> = Vec::new();
     for (i, sig) in sigs.iter().enumerate() {
-        let launches = matches!(ops[i], Op::Gemv { .. } | Op::GemvStore { .. });
+        let launches = matches!(ops[i], Op::Fused(f) if f.linear().is_some());
         if launches && run.iter().all(|&j| !touches(&sigs[j], sig)) {
             run.push(i);
             continue;

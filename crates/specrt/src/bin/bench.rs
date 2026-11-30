@@ -791,7 +791,13 @@ fn bench_logits(args: Vec<String>) -> Result<()> {
     let spec = load_spec(&spec_path)?;
     let prompts = spec_prompts(&spec)?;
     let corpus: Vec<u32> = prompts.iter().flatten().copied().collect();
-    let cases: Vec<(Vec<u32>, Vec<u32>)> = (0..n).map(|i| (prompts[i % prompts.len()].iter().take(cap).copied().collect(), (0..steps).map(|j| corpus[(i * 131 + j) % corpus.len()]).collect())).collect();
+    let cases: Vec<(Vec<u32>, Vec<u32>)> = (0..n)
+        .map(|i| {
+            let base = &prompts[i % prompts.len()];
+            let prompt: Vec<u32> = if cap <= base.len() { base[..cap].to_vec() } else if cap == usize::MAX { base.clone() } else { corpus.iter().cycle().skip(i * 977).take(cap).copied().collect() };
+            (prompt, (0..steps).map(|j| corpus[(i * 131 + j) % corpus.len()]).collect())
+        })
+        .collect();
     let max_ctx = cases.iter().map(|(p, t)| p.len() + t.len()).max().unwrap_or(0) + 16;
     let vocab = spec.dims.vocab;
     let mut arms = Vec::new();

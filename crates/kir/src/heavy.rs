@@ -23,8 +23,8 @@ pub fn acc_regs(elems: usize, threads: u32) -> u32 {
 pub enum Family {
     Tile { wf: WeightFormat, split: bool, token_major: bool },
     Fp8Act { scale: Fp8Scale },
-    Fp4Act { stages: usize },
-    Batch { wf: WeightFormat, tokens: usize },
+    Fp4Act { stages: usize, pipe: crate::gemm::Fp4Pipe },
+    Batch { wf: WeightFormat, batch: crate::gemm::BatchShape, split: bool, ahead: usize },
     Swap { wf: WeightFormat, scale: Option<Fp8Scale>, tokens: usize },
     GgmlBatch { tokens: usize, split: bool },
     GgmlGemv { split: bool },
@@ -225,6 +225,7 @@ impl Heavy {
             self.prologue = norm_prologue();
         }
         self.epilogue = epilogue.map_err(|e| format!("{}: {e}", self.name))?;
+        self.ir()?;
         Ok(self)
     }
 
@@ -258,10 +259,84 @@ impl Heavy {
         format!("{}: no {what} emitter spells the prologue {:?} with the epilogue {:?}", self.name, self.prologue, self.epilogue)
     }
 
+    fn build_ir(name: &str, family: Family, problem: Problem, prologue: &[Stage], epilogue: &[Stage]) -> Result<crate::ir::Kernel, String> {
+        Heavy::build_ir_on(name, family, problem, None, None, prologue, epilogue)
+    }
+
+    fn build_ir_on(name: &str, family: Family, problem: Problem, tile: Option<Tile>, t: Option<&Target>, prologue: &[Stage], epilogue: &[Stage]) -> Result<crate::ir::Kernel, String> {
+        use crate::ir::{fuse, gemm as rule, gemv, lift};
+        if !matches!(family, Family::Gemv { .. } | Family::GgmlGemv { .. } | Family::Fp4Gemv) {
+            let t = t.ok_or_else(|| format!("family {family:?} lowers through the gemm rule, which needs a target"))?;
+            let mut r = rule::for_family(name, family, t, problem.n, problem.k, tile, epilogue)?;
+            if prologue.is_empty() {
+                return rule::lower(&r);
+            }
+            if !matches!(family, Family::Tile { .. }) {
+                return Err(format!("family {family:?} quantises its activations, so a norm prologue has no f32 row to stage"));
+            }
+            r.act = rule::Act::F32;
+            let k = rule::lower(&r)?;
+            let warps = k.grid.warps;
+            return lift::light(&format!("{name}_prologue"), prologue, problem.k as u64, warps, &["eps"])
+                .and_then(|p| fuse::recompute(k, &p, STAGED, X))
+                .map_err(|e| format!("no emitter spells the prologue {prologue:?}: {e}"));
+        }
+        let rule = gemv::Rule::for_family(name, family, problem.n, problem.k, !prologue.is_empty(), epilogue)?;
+        let k = gemv::lower(&rule)?;
+        if prologue.is_empty() {
+            return Ok(k);
+        }
+        let norm = lift::light(&format!("{name}_prologue"), prologue, problem.k as u64, rule.warps, &["eps"])
+            .and_then(|p| fuse::recompute(k, &p, STAGED, X))
+            .map_err(|e| format!("no emitter spells the prologue {prologue:?}: {e}"))?;
+        Ok(norm)
+    }
+
+    pub fn ir(&self) -> Result<crate::ir::Kernel, String> {
+        Heavy::build_ir(&self.name, self.family, self.problem, &self.prologue, &self.epilogue).map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    pub fn ir_for(&self, t: &Target) -> Result<crate::ir::Kernel, String> {
+        Heavy::build_ir_on(&self.name, self.family, self.problem, self.tile, Some(t), &self.prologue, &self.epilogue).map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    fn spell_gemm(&self, t: &Target) -> Result<(Epilogue, bool), String> {
+        use crate::ir::gemm as rule;
+        let r = rule::for_family(&self.name, self.family, t, self.problem.n, self.problem.k, self.tile, &self.epilogue)?;
+        let have = rule::epilogue_ir(&r)?;
+        for epi in EPILOGUES {
+            for bias in [false, true] {
+                let Ok(stages) = epilogue(epi, bias, self.problem.n) else { continue };
+                if rule::epilogue_ir(&rule::Rule { epilogue: stages, ..r.clone() }).is_ok_and(|c| c == have) {
+                    return Ok((epi, bias));
+                }
+            }
+        }
+        Err(format!("no emitter spells the epilogue {:?}", self.epilogue))
+    }
+
+    fn spell_ir(&self, dst: Option<&str>) -> Result<(bool, Epilogue, bool), String> {
+        let k = self.ir()?;
+        let normed = !self.prologue.is_empty();
+        let prologue = if normed { norm_prologue() } else { Vec::new() };
+        for epi in EPILOGUES {
+            for bias in [false, true] {
+                let spelt = match dst {
+                    Some(d) => epilogue_into(epi, bias, self.problem.n, d),
+                    None => epilogue(epi, bias, self.problem.n),
+                };
+                let Ok(stages) = spelt else { continue };
+                if Heavy::build_ir(&self.name, self.family, self.problem, &prologue, &stages).is_ok_and(|c| c == k) {
+                    return Ok((normed, epi, bias));
+                }
+            }
+        }
+        Err(self.unspelled("gemv"))
+    }
+
     pub fn lower_gemv(&self, t: &Target) -> Result<GemvKernel, String> {
         let Family::Gemv { wf } = self.family else { return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)) };
-        let normed = spelled_prologue(&self.prologue).map_err(|e| format!("{}: {e}", self.name))?;
-        let (epi, bias) = spelled_into(&self.epilogue, self.problem.n, Some(OUT)).map_err(|_| self.unspelled("gemv"))?;
+        let (normed, epi, bias) = self.spell_ir(Some(OUT))?;
         let decoder = wf.decoder().to_string();
         let (n, k) = (self.problem.n, self.problem.k);
         let op = match (normed, epi) {
@@ -279,13 +354,12 @@ impl Heavy {
     }
 
     fn lower_fp4(&self, t: &Target) -> Result<KernelInstance, GemmError> {
-        let normed = spelled_prologue(&self.prologue).map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;
-        let spelt = spelled_into(&self.epilogue, self.problem.n, Some(OUT)).map_err(|_| GemmError::Invalid(self.unspelled("fp4 gemv")))?;
+        let spelt = self.spell_ir(Some(OUT)).map_err(|e| GemmError::Invalid(e.replace("no gemv emitter", "no fp4 gemv emitter")))?;
         let (n, k) = (self.problem.n, self.problem.k);
-        match (normed, spelt) {
-            (true, (Epilogue::Act, false)) => KernelInstance::fp4_gemv(t, &self.name, Fp4Gemv::GateUpAct, n, k),
-            (false, (Epilogue::Residual, false)) => KernelInstance::fp4_gemv(t, &self.name, Fp4Gemv::Down, n, k),
-            (true, (Epilogue::Store, false)) => KernelInstance::fp4_head_norm(t, &self.name, n, k),
+        match spelt {
+            (true, Epilogue::Act, false) => KernelInstance::fp4_gemv(t, &self.name, Fp4Gemv::GateUpAct, n, k),
+            (false, Epilogue::Residual, false) => KernelInstance::fp4_gemv(t, &self.name, Fp4Gemv::Down, n, k),
+            (true, Epilogue::Store, false) => KernelInstance::fp4_head_norm(t, &self.name, n, k),
             _ => Err(GemmError::Invalid(self.unspelled("fp4 gemv"))),
         }
     }
@@ -299,8 +373,8 @@ impl Heavy {
             Kind::Tile { wf, main: Mainloop::Mma(m), token_major, .. } => (Family::Tile { wf, split: m.split, token_major }, Some(m.tile)),
             Kind::Tile { wf, token_major, .. } => (Family::Tile { wf, split: false, token_major }, k.tile()),
             Kind::Fp8Act { tile, scale, .. } => (Family::Fp8Act { scale }, Some(tile)),
-            Kind::Fp4Act { tile, stages, .. } => (Family::Fp4Act { stages }, Some(tile)),
-            Kind::Batch { wf, batch, .. } => (Family::Batch { wf, tokens: batch.tokens }, None),
+            Kind::Fp4Act { tile, stages, pipe, .. } => (Family::Fp4Act { stages, pipe }, Some(tile)),
+            Kind::Batch { wf, batch, split, ahead, .. } => (Family::Batch { wf, batch, split, ahead }, None),
             Kind::Swap { wf, scale, swap, .. } => (Family::Swap { wf, scale, tokens: swap.tokens }, None),
             Kind::GgmlBatch { batch, split, .. } => (Family::GgmlBatch { tokens: batch.tokens, split }, None),
             Kind::GgmlGemv { split, .. } => (Family::GgmlGemv { split }, None),
@@ -309,6 +383,9 @@ impl Heavy {
         };
         let mut h = Heavy::new(&k.name, family, Problem { n: shape.n, k: shape.k, act: shape.act }, tile);
         h.epilogue = epilogue(shape.epi, shape.bias, shape.n).map_err(|e| GemmError::Invalid(format!("{}: {e}", k.name)))?;
+        if matches!(family, Family::GgmlGemv { .. }) {
+            h.ir().map_err(GemmError::Invalid)?;
+        }
         Ok(Some(h))
     }
 
@@ -318,8 +395,14 @@ impl Heavy {
         match self.family {
             Family::Tile { wf, split, token_major } => KernelInstance::gemm(t, name, shape, wf, tile()?, split, token_major),
             Family::Fp8Act { scale } => KernelInstance::fp8_act(t, name, shape, tile()?, scale),
-            Family::Fp4Act { stages } => KernelInstance::fp4_act(t, name, shape, tile()?, &Tuning { fp4_stages: Some(stages), ..Tuning::default() }),
-            Family::Batch { wf, tokens } => KernelInstance::batch(t, name, shape, wf, tokens),
+            Family::Fp4Act { stages, pipe } => {
+                let tuning = Tuning { fp4_stages: Some(stages), ..Tuning::default() };
+                match pipe {
+                    crate::gemm::Fp4Pipe::Tma => KernelInstance::fp4_act_tma(t, name, shape, tile()?, &tuning),
+                    crate::gemm::Fp4Pipe::CpAsync => KernelInstance::fp4_act(t, name, shape, tile()?, &tuning),
+                }
+            }
+            Family::Batch { wf, batch, split, ahead } => KernelInstance::batch_shaped(t, name, shape, wf, batch, split, ahead),
             Family::Swap { wf, scale, tokens } => KernelInstance::swap(t, name, shape, wf, scale, tokens),
             Family::GgmlBatch { tokens, split } => KernelInstance::ggml_batch(t, name, shape, tokens, split),
             Family::GgmlGemv { split } => KernelInstance::ggml_gemv(t, name, shape, split),
@@ -335,11 +418,23 @@ impl Heavy {
             Family::Gemv { .. } => return Err(GemmError::Invalid(format!("{}: family {:?} lowers to a gemv kernel, not a gemm", self.name, self.family))),
             _ => {}
         }
-        if !self.prologue.is_empty() {
+        if !self.prologue.is_empty() && matches!(self.family, Family::GgmlGemv { .. }) {
             return Err(GemmError::Invalid(format!("{}: family {:?} has no prologue emitter", self.name, self.family)));
         }
-        let (epi, bias) = spelled(&self.epilogue, self.problem.n).map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;
-        self.build(t, GemmShape::new(self.problem.n, self.problem.k, epi, bias).with_act(self.problem.act))
+        let (epi, bias) = match self.family {
+            Family::GgmlGemv { .. } => self.spell_ir(None).map(|(_, e, b)| (e, b)),
+            Family::BatchReduce { .. } => spelled(&self.epilogue, self.problem.n),
+            _ if t.language == crate::Language::Wgsl => spelled(&self.epilogue, self.problem.n),
+            _ => self.spell_gemm(t),
+        }
+        .map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;
+        let shape = GemmShape::new(self.problem.n, self.problem.k, epi, bias).with_act(self.problem.act);
+        if !self.prologue.is_empty() {
+            let main = self.build(t, shape)?;
+            self.ir_for(t).map_err(GemmError::Invalid)?;
+            return Err(GemmError::Unsupported { kernel: self.name.clone(), block: main.kind.block(), reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into() });
+        }
+        self.build(t, shape)
     }
 
     fn rows_and_acc(&self, k: &KernelInstance) -> (usize, usize) {
@@ -367,7 +462,16 @@ impl Heavy {
     pub fn budget(&self, t: &Target, pass: &str) -> Result<Budget, HeavyError> {
         let (threads, smem, rows, acc) = self.mainloop(t, pass)?;
         let held = self.prologue.iter().chain(&self.epilogue).filter_map(defined).count() as u32;
-        let staged = if self.prologue.is_empty() { 0 } else { rows * self.problem.k * 4 };
+        let staged = match self.family {
+            _ if self.prologue.is_empty() => 0,
+            Family::Tile { .. } => {
+                let mut bare = self.clone();
+                bare.prologue.clear();
+                let rows = bare.ir_for(t).ok().and_then(|k| k.buffer(crate::heavy::ACC).map(|a| a.dims[0] as usize)).unwrap_or(rows);
+                rows * self.problem.k * 4
+            }
+            _ => rows * self.problem.k * 4,
+        };
         let b = Budget { threads, regs: acc_regs(acc, threads) + held, smem: smem + staged as u32 };
         let over = |what: &'static str, need: u64, limit: u64| HeavyError::Budget { pass: pass.into(), kernel: self.name.clone(), what, need, limit };
         if b.threads > t.max_threads {
@@ -390,13 +494,35 @@ impl Heavy {
     fn check(&self, t: &Target, pass: &str) -> Result<(), HeavyError> {
         match self.family {
             Family::Gemv { .. } => self.compile_gemv(t, pass).map(|_| ()),
+            Family::Tile { .. } if !self.prologue.is_empty() => {
+                self.budget(t, pass)?;
+                self.ir_for(t).map(|_| ()).map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })
+            }
             _ => self.compile(t, pass).map(|_| ()),
         }
+    }
+
+    pub fn recompute(mut self, t: &Target, pass: &str, prologue: Vec<Stage>) -> Result<Heavy, HeavyError> {
+        use crate::ir::{fuse, lift};
+        let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
+        if !self.prologue.is_empty() {
+            return Err(lower("the prologue slot is already filled".into()));
+        }
+        let consumer = self.ir().map_err(lower)?;
+        let unspelt = |reason: String| lower(format!("no emitter spells the prologue {prologue:?}: {reason}"));
+        let producer = lift::light(&format!("{}_prologue", self.name), &prologue, self.problem.k as u64, consumer.grid.warps, &["eps"]).map_err(unspelt)?;
+        if let fuse::Decision::Split(reason) = fuse::decide(&producer, &consumer, STAGED, X).map_err(unspelt)? {
+            return Err(unspelt(reason));
+        }
+        self.prologue = prologue;
+        self.check(t, pass)?;
+        Ok(self)
     }
 
     pub fn attach(mut self, t: &Target, pass: &str, slot: Slot, stages: Vec<Stage>) -> Result<Heavy, HeavyError> {
         let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
         match slot {
+            Slot::Prologue if matches!(self.family, Family::Gemv { .. } | Family::Fp4Gemv) => return self.recompute(t, pass, stages),
             Slot::Prologue => self.prologue.extend(stages),
             Slot::Epilogue => {
                 let value = match self.epilogue.last() {

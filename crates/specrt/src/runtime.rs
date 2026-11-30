@@ -136,6 +136,12 @@ fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usiz
 
 const RES_HEAD: &str = "block residual output";
 
+fn upload_prelude_ints(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<std::collections::BTreeMap<String, CudaSlice<i32>>> {
+    let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(i).is_some()) else { return Ok(Default::default()) };
+    let root = ck.root();
+    p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect()
+}
+
 fn upload_gated(stream: &Arc<CudaStream>, weights: &[(String, Vec<f32>)]) -> Result<GatedWeights> {
     weights.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect()
 }
@@ -194,7 +200,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             slot: before(true),
         }),
     };
-    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
+    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
         Some(w) => Some(DeviceLatent { down: up_m(&w.down)?, up: up_m(&w.up)?, norm: stream.clone_htod(&w.norm)?, shared_gate_up: up_m(&w.shared_gate_up)?, shared_down: up_m(&w.shared_down)? }),
         None => None,
     }, global };
@@ -669,6 +675,7 @@ struct DeviceLayer {
     gated: Vec<GatedWeights>,
     prelude: Option<(i32, GatedWeights)>,
     prelude_stored: StoredWeights,
+    prelude_ints: std::collections::BTreeMap<String, CudaSlice<i32>>,
     ple: PleWeights,
     ple_at: i32,
     residual: Vec<CudaSlice<f32>>,
@@ -688,6 +695,9 @@ struct ResidualBuffers {
     stack: CudaSlice<f32>,
     prefix: CudaSlice<f32>,
     head: CudaSlice<f32>,
+}
+
+struct LatentBuffers {
     latent: CudaSlice<f32>,
     latent_planes: Planes,
 }
@@ -731,6 +741,7 @@ impl DeviceLayer {
             + self.hyper.iter().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.gated.iter().flat_map(|g| g.values()).chain(self.prelude.iter().flat_map(|(_, w)| w.values())).map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.prelude_stored.values().map(|v| v.num_bytes() as u64).sum::<u64>()
+            + self.prelude_ints.values().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.ple.values().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.residual.iter().map(|v| v.num_bytes() as u64).sum::<u64>()
             + self.latent.as_ref().map_or(0, |l| l.down.bytes() + l.up.bytes() + l.shared_gate_up.bytes() + l.shared_down.bytes() + l.norm.num_bytes() as u64)
@@ -739,6 +750,7 @@ impl DeviceLayer {
 
 struct GdnBuffers {
     la: LinearAttention,
+    ssm_dtype: crate::spec::SsmDtype,
     conv_pool: StatePool,
     ssm_pool: StatePool,
     conv_state: ManuallyDrop<CudaSlice<f32>>,
@@ -762,9 +774,88 @@ struct GdnBuffers {
     kt: CudaSlice<f32>,
     o: CudaSlice<f32>,
     planes: Planes,
+    overlap: ChunkOverlap,
+}
+
+struct ChunkOverlap {
+    side: Arc<CudaStream>,
+    fork: cudarc::driver::CudaEvent,
+    join: cudarc::driver::CudaEvent,
+    ready: CudaSlice<u32>,
+    epoch: std::sync::atomic::AtomicU32,
+    concurrent: bool,
+}
+
+impl ChunkOverlap {
+    fn new(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, flags: usize) -> Result<Self> {
+        let (_, top) = cudarc::driver::result::stream::get_priority_range()?;
+        let quiet = Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DISABLE_TIMING);
+        Ok(ChunkOverlap { side: ctx.new_stream_with_priority(top)?, fork: ctx.new_event(quiet)?, join: ctx.new_event(quiet)?, ready: stream.alloc_zeros(flags)?, epoch: Default::default(), concurrent: false })
+    }
+
+    fn next_epoch(&self) -> u32 {
+        let e = self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+        if e == 0 { self.next_epoch() } else { e }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlockUse {
+    threads: u32,
+    regs: u32,
+    smem: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SmLimits {
+    sms: u32,
+    threads: u32,
+    regs: u32,
+    smem: u32,
+    blocks: u32,
+}
+
+impl SmLimits {
+    fn of(ctx: &CudaContext) -> Result<Self> {
+        use cudarc::driver::sys::CUdevice_attribute as A;
+        let at = |a| -> Result<u32> { Ok(ctx.attribute(a)? as u32) };
+        Ok(SmLimits {
+            sms: at(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?,
+            threads: at(A::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR)?,
+            regs: at(A::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR)?,
+            smem: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR)?,
+            blocks: at(A::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR)?,
+        })
+    }
+}
+
+impl BlockUse {
+    fn of(f: &CudaFunction, threads: u32, dynamic_smem: u32) -> Result<Self> {
+        use cudarc::driver::sys::CUfunction_attribute as A;
+        let regs = f.get_attribute(A::CU_FUNC_ATTRIBUTE_NUM_REGS)? as u32;
+        let smem = f.get_attribute(A::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES)? as u32 + dynamic_smem;
+        Ok(BlockUse { threads, regs, smem })
+    }
+
+    fn warp_regs(&self) -> u32 {
+        (self.regs * 32).div_ceil(256) * 256 * self.threads.div_ceil(32)
+    }
+
+    fn block_smem(&self) -> u32 {
+        self.smem + 1024
+    }
+}
+
+fn scan_beside_prep(sm: SmLimits, scan: BlockUse, scan_blocks: u32, prep: BlockUse) -> bool {
+    let fewest = scan_blocks / sm.sms;
+    fewest < sm.blocks
+        && fewest * scan.threads + prep.threads <= sm.threads
+        && fewest * scan.warp_regs() + prep.warp_regs() <= sm.regs
+        && fewest * scan.block_smem() + prep.block_smem() <= sm.smem
 }
 
 impl GdnBuffers {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
@@ -773,11 +864,12 @@ impl GdnBuffers {
         slots: usize,
         chunk: usize,
         tuning: LinearTuning,
+        ssm_dtype: crate::spec::SsmDtype,
     ) -> Result<Self> {
         let d = la.key_head_dim;
         let la_chunk = tuning.chunk;
         let conv_pool = StatePool::new(ctx, layers * la.conv_dim() * (la.conv_kernel - 1) * 4, slots)?;
-        let ssm_pool = StatePool::new(ctx, layers * la.value_heads * d * d * 4, slots)?;
+        let ssm_pool = StatePool::new(ctx, layers * la.value_heads * d * d * ssm_dtype.bytes(), slots)?;
         let conv_state = ManuallyDrop::new(conv_pool.slice(stream));
         let ssm_state = ManuallyDrop::new(ssm_pool.slice(stream));
         let chunks = chunk.div_ceil(la_chunk);
@@ -785,6 +877,7 @@ impl GdnBuffers {
         let zeros = |n: usize| stream.alloc_zeros::<f32>(n);
         Ok(GdnBuffers {
             la: la.clone(),
+            ssm_dtype,
             conv_pool,
             ssm_pool,
             conv_state,
@@ -808,7 +901,33 @@ impl GdnBuffers {
             kt: zeros(padded * la.value_heads * d)?,
             o: zeros(chunk * la.value_dim())?,
             planes: Planes::new(stream, chunk * la.value_dim())?,
+            overlap: ChunkOverlap::new(ctx, stream, chunks * la.value_heads)?,
         })
+    }
+}
+
+impl GdnBuffers {
+    fn ssm_words(&self) -> usize {
+        self.ssm_pool.stride_bytes() / 4
+    }
+
+    fn conv_words(&self) -> usize {
+        self.conv_pool.stride_bytes() / 4
+    }
+
+    fn ssm_floats(&self, words: Vec<f32>) -> Vec<f32> {
+        let to = |h: u16| match self.ssm_dtype {
+            crate::spec::SsmDtype::F32 => unreachable!(),
+            crate::spec::SsmDtype::Bf16 => crate::weights::bf16_to_f32(h),
+            crate::spec::SsmDtype::F16 => crate::weights::f16_to_f32(h),
+        };
+        if self.ssm_dtype.is_f32() {
+            return words;
+        }
+        words.iter().flat_map(|w| {
+            let b = w.to_bits();
+            [to(b as u16), to((b >> 16) as u16)]
+        }).collect()
     }
 }
 
@@ -836,6 +955,8 @@ struct Buffers {
     qkv: CudaSlice<f32>,
     attn: CudaSlice<f32>,
     attn_part: CudaSlice<f32>,
+    step_acc: CudaSlice<f32>,
+    step_ml: CudaSlice<f32>,
     gate_up: CudaSlice<f32>,
     act: CudaSlice<f32>,
     logits: CudaSlice<f32>,
@@ -997,6 +1118,7 @@ pub struct Runtime {
     ple: Option<PleBuffers>,
     inputs: Option<InputBuffers>,
     residual: Option<ResidualBuffers>,
+    latent: Option<LatentBuffers>,
     moe: Option<moe::MoeBuffers>,
     fp8_act: Option<Fp8Act>,
     fp4_act: Option<Fp4Act>,
@@ -1073,6 +1195,11 @@ const PREFILL_CHUNK: usize = 2048;
 const STATE_FREE_MARGIN: usize = 256 << 20;
 const ATTN_SPLITS: usize = 64;
 const ATTN_BLOCK: u32 = 128;
+
+fn combine_config(spec: &Spec, rows: usize) -> LaunchConfig {
+    let (g, threads) = crate::codegen::decode_combine_launch(spec, rows);
+    LaunchConfig { grid_dim: (g[0] as u32, g[1] as u32, g[2] as u32), block_dim: (threads as u32, 1, 1), shared_mem_bytes: 0 }
+}
 const GEMM_TILE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1142,7 +1269,7 @@ pub fn warmup(spec: &Spec, max_ctx: usize, slots: usize) -> Result<Warmup> {
     let layout = if resolved.runtime.kv_dtype.is_fp8() { Layout { kv_planes: 1, ..layout } } else { layout };
     let cache_dir = resolved.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir);
     crate::hardware::ensure_nvrtc(&cache_dir)?;
-    let ctx = CudaContext::new(0).context("cuda init")?;
+    let ctx = crate::hardware::cuda_context(0).context("cuda init")?;
     let target = crate::codegen::cuda_target(&ctx)?;
     let module = Module::generate_kv(&resolved, layout.max_ctx, layout.kv_planes, &target)?;
     let jit = Jit::new(ctx, cache_dir.clone())?.with_limits(resolved.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), resolved.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
@@ -1229,7 +1356,7 @@ impl Runtime {
         let batch = 1;
         let load_started = Instant::now();
         crate::hardware::ensure_nvrtc(&spec.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir))?;
-        let ctx = CudaContext::new(range.device).context("cuda init")?;
+        let ctx = crate::hardware::cuda_context(range.device).context("cuda init")?;
         let free_before = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
         unsafe { ctx.disable_event_tracking() };
         let stream = ctx.new_stream()?;
@@ -1255,13 +1382,7 @@ impl Runtime {
         for &name in &module.kernels {
             let f = loaded.function(name)?;
             if let Some(&bytes) = module.smem.get(name) {
-                use cudarc::driver::sys::CUfunction_attribute as A;
-                f.set_attribute(A::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100)?;
-                f.set_attribute(
-                    A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                    bytes as i32,
-                )
-                .with_context(|| format!("{name}: {bytes} bytes of shared memory"))?;
+                crate::jit::set_smem(&f, bytes).with_context(|| format!("{name}: {bytes} bytes of shared memory"))?;
             }
             kernels.insert(name, f);
         }
@@ -1312,11 +1433,14 @@ impl Runtime {
         );
         ensure!(use_mma || tp.is_none(), "tensor parallel needs the tensor core path (an Ampere or newer GPU and [runtime] gemm_fp32 = false)");
         let mma_only = |n: usize| if use_mma { 1 } else { n };
+        let step_parts = if module.kernels.contains(&"batch_decode_attention") { spec.attention.heads * crate::codegen::decode_step_splits(max_ctx) } else { 1 };
         let buf = Buffers {
             x: stream.alloc_zeros(d.hidden)?,
             qkv: stream.alloc_zeros(spec.qkv_rows())?,
             attn: stream.alloc_zeros(spec.q_dim())?,
             attn_part: stream.alloc_zeros(spec.attention.heads * ATTN_SPLITS * (spec.attention.head_dim + 2))?,
+            step_acc: stream.alloc_zeros(step_parts * spec.attention.head_dim)?,
+            step_ml: stream.alloc_zeros(step_parts * 2)?,
             gate_up: stream.alloc_zeros(2 * spec.max_intermediate())?,
             act: stream.alloc_zeros(spec.max_intermediate())?,
             logits: stream.alloc_zeros(d.vocab)?,
@@ -1347,10 +1471,17 @@ impl Runtime {
             dummy_u16: stream.alloc_zeros(8)?,
             dummy_u8: stream.alloc_zeros(8)?,
         };
-        let gdn = match &spec.linear_attention {
-            Some(la) => Some(GdnBuffers::new(&ctx, &stream, la, spec.linear_layers(), layout.slots + 1, chunk, linear_tuning)?),
+        let mut gdn = match &spec.linear_attention {
+            Some(la) => Some(GdnBuffers::new(&ctx, &stream, la, spec.linear_layers(), layout.slots + 1, chunk, linear_tuning, spec.runtime.ssm_dtype)?),
             None => None,
         };
+        if let (Some(gb), Some(prep), Some(scan)) = (gdn.as_mut(), kernels.get("gdn_chunk_prep"), kernels.get("gdn_chunk_scan")) {
+            let sm = SmLimits::of(&ctx)?;
+            let scan_blocks = (gb.la.value_heads * (gb.la.key_head_dim / linear_tuning.cols)) as u32;
+            let prep_use = BlockUse::of(prep, 256, smem["gdn_chunk_prep"])?;
+            let scan_use = BlockUse::of(scan, linear_tuning.chunk_threads(), 0)?;
+            gb.overlap.concurrent = scan_beside_prep(sm, scan_use, scan_blocks, prep_use);
+        }
         ensure!(use_mma || gdn.is_none(), "linear attention needs the tensor core path (sm_80 or newer)");
         let mixer_launch: Vec<DescribedLaunch> = crate::codegen::mixer_kernels(spec, layout.kv_planes, max_ctx, &target)?
             .into_iter()
@@ -1421,17 +1552,16 @@ impl Runtime {
             mixer,
             mixer_launch,
             residual: match (&spec.block_residual, res_head) {
-                (Some(r), Some(head)) => {
-                    let width = spec.moe.as_ref().map_or(1, |m| m.width(d.hidden));
-                    Some(ResidualBuffers {
-                        stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
-                        prefix: stream.alloc_zeros(chunk * d.hidden)?,
-                        head,
-                        latent: stream.alloc_zeros(chunk * width)?,
-                        latent_planes: Planes::new(&stream, chunk * width)?,
-                    })
-                }
+                (Some(r), Some(head)) => Some(ResidualBuffers {
+                    stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
+                    prefix: stream.alloc_zeros(chunk * d.hidden)?,
+                    head,
+                }),
                 _ => None,
+            },
+            latent: match spec.moe.as_ref().filter(|m| m.latent.is_some()) {
+                Some(m) => Some(LatentBuffers { latent: stream.alloc_zeros(chunk * m.width(d.hidden))?, latent_planes: Planes::new(&stream, chunk * m.width(d.hidden))? }),
+                None => None,
             },
             gated: match spec.gated_residual() {
                 Some(h) => Some(GatedBuffers {
@@ -1872,10 +2002,9 @@ impl Runtime {
 
     fn step_traced(&self, trace: Option<&CudaSlice<f32>>) -> Result<()> {
         ensure!(self.head_part.is_none(), "a vocabulary sharded rank decodes through the plan, not the single stream step");
-        ensure!(self.spec.requanted_linears().is_empty(), "requantised attention and delta-net projections run on the plan decode path (the scheduler), not the single stream step");
         ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split && self.spec.mlp.mapped.is_none(), "mixers, hyper-connections, gated residuals, mlp-only layers and non-gated mlps run on the batched decode path (generate_batch and the scheduler), not the single stream step");
-        if !self.spec.attention.node.is_empty() {
-            ensure!(self.use_mma, "described attention needs the tensor core path");
+        if !self.spec.attention.node.is_empty() || !self.spec.requanted_linears().is_empty() {
+            ensure!(self.use_mma, "described attention and requantised projections need the tensor core path");
             let run = exec::Run { n: 1, tokens: &self.buf.token, logits: &self.buf.logits, rows: 0..1, bb: None, start: None, qlen: 1, mtp: None };
             return crate::executor::run_plan(self, &self.plans.prefill, &run, &mut |i| {
                 let Some(trace) = trace else { return Ok(()) };
@@ -2323,8 +2452,19 @@ impl Runtime {
         let DeviceMatrix::Fp4 { packed, scales, .. } = w else { unreachable!("tc_fp4 takes NVFP4 weights") };
         self.quant_fp4(fa, choice, w, x, rows, tokens)?;
         let (kernel, tile) = (choice.name.as_str(), choice.tile);
+        let instance = choice.kernel.as_ref();
         let mut b = self.launcher(self.kernel(kernel));
-        b.arg(packed).arg(scales).arg(&fa.q).arg(&fa.scales);
+        let maps;
+        if instance.and_then(|k| k.fp4_pipe()) == Some(kir::gemm::Fp4Pipe::Tma) {
+            use cudarc::driver::DevicePtr;
+            let k = instance.and_then(|k| k.gemm_shape()).map_or(0, |s| s.k);
+            let ptr = |s: &CudaSlice<u8>| s.device_ptr(&self.stream).0;
+            let ops = crate::tma::Fp4Operands { xq: ptr(&fa.q), xs: ptr(&fa.scales), w: ptr(packed), ws: ptr(scales) };
+            maps = crate::tma::fp4_act_maps(&ops, tokens, rows, k, tile.bm, tile.bn)?;
+            b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(scales);
+        } else {
+            b.arg(packed).arg(scales).arg(&fa.q).arg(&fa.scales);
+        }
         match out {
             GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
             GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
@@ -2332,8 +2472,8 @@ impl Runtime {
         let n = tokens as i32;
         b.arg(&n);
         let config = LaunchConfig {
-            grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1),
-            block_dim: (tile.threads(), 1, 1),
+            grid_dim: instance.map_or((grid(rows, tile.bn), grid(tokens, tile.bm), 1), |k| k.grid(rows, tokens)),
+            block_dim: (instance.map_or(tile.threads(), |k| k.threads), 1, 1),
             shared_mem_bytes: self.smem[kernel],
         };
         unsafe { b.launch(config) }?;
@@ -2442,6 +2582,12 @@ impl Runtime {
         b.arg(&ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&gb.g).arg(&gb.beta);
         unsafe { b.launch(cfg(n as u32, 64)) }?;
         let chunks = n.div_ceil(self.linear_tuning.chunk) as u32;
+        let ov = &gb.overlap;
+        let epoch = ov.next_epoch();
+        if ov.concurrent {
+            ov.fork.record(&self.stream)?;
+            ov.side.wait(&ov.fork)?;
+        }
         let mut b = self.launcher(self.kernel("gdn_chunk_prep"));
         b.arg(&gb.qn)
             .arg(&gb.kn)
@@ -2454,21 +2600,37 @@ impl Runtime {
             .arg(&gb.gc)
             .arg(&gb.qe)
             .arg(&gb.kt)
-            .arg(&ntok);
+            .arg(&ntok)
+            .arg(&ov.ready)
+            .arg(&epoch);
         let smem = self.smem["gdn_chunk_prep"];
         unsafe { b.launch(launch("prep", (la.value_heads as u32, chunks, 1), 256, smem)) }?;
-        let mut b = self.launcher(self.kernel("gdn_chunk_scan"));
-        b.arg(&gb.w)
-            .arg(&gb.qe)
-            .arg(&gb.kt)
-            .arg(&gb.u)
-            .arg(&gb.aqk)
-            .arg(&gb.gc)
-            .arg(&*gb.ssm_state)
-            .arg(&o)
-            .arg(&slot)
-            .arg(&ntok);
-        unsafe { b.launch(launch("", (la.value_heads as u32, (d / self.linear_tuning.cols) as u32, 1), self.linear_tuning.chunk_threads(), 0)) }?;
+        let scan = self.kernel("gdn_chunk_scan");
+        let scan_grid = (la.value_heads as u32, (d / self.linear_tuning.cols) as u32, 1);
+        let scan_cfg = launch("", scan_grid, self.linear_tuning.chunk_threads(), 0);
+        let run_scan = || -> Result<(), cudarc::driver::DriverError> {
+            let mut b = if ov.concurrent { crate::launch::Launch::new(&ov.side, scan, false, 0) } else { self.launcher(scan) };
+            b.arg(&gb.w)
+                .arg(&gb.qe)
+                .arg(&gb.kt)
+                .arg(&gb.u)
+                .arg(&gb.aqk)
+                .arg(&gb.gc)
+                .arg(&*gb.ssm_state)
+                .arg(&o)
+                .arg(&slot)
+                .arg(&ntok)
+                .arg(&ov.ready)
+                .arg(&epoch);
+            unsafe { b.launch(scan_cfg) }
+        };
+        if ov.concurrent {
+            crate::launch::one_spinner_per_device(&ov.side, run_scan)?;
+            ov.join.record(&ov.side)?;
+            self.stream.wait(&ov.join)?;
+        } else {
+            run_scan()?;
+        }
         let mut b = self.launcher(self.kernel("gdn_gated_norm"));
         b.arg(&o).arg(&lin).arg(&g.norm).arg(&hi).arg(&lo);
         unsafe { b.launch(launch("", (la.value_heads as u32, n as u32, 1), (d / 2) as u32, 0)) }?;
@@ -2681,7 +2843,7 @@ impl Runtime {
         self.advance(sampling)?;
         self.stream.synchronize()?;
         let prefill_secs = started.elapsed().as_secs_f64();
-        let graph = if self.spec.runtime.graphs {
+        let graph = if self.spec.runtime.graphs && self.spec.requanted_linears().is_empty() {
             let graph = self.capture(sampling)?;
             graph.upload()?;
             Some(graph)
@@ -2934,10 +3096,9 @@ impl Runtime {
         if let Some(gb) = self.gdn.as_ref() {
             ensure!(gb.ssm_pool.is_live(seq), "recurrent state of slot {seq} is not allocated");
         }
-        let slots = self.spec.linear_layers();
         let Some(gb) = self.gdn.as_mut() else { return Ok(()) };
-        let conv = slots * gb.la.conv_dim() * (gb.la.conv_kernel - 1);
-        let ssm = slots * gb.la.value_heads * gb.la.key_head_dim * gb.la.key_head_dim;
+        let conv = gb.conv_words();
+        let ssm = gb.ssm_words();
         self.stream.memset_zeros(&mut gb.conv_state.slice_mut(seq * conv..(seq + 1) * conv))?;
         self.stream.memset_zeros(&mut gb.ssm_state.slice_mut(seq * ssm..(seq + 1) * ssm))?;
         Ok(())
@@ -3082,12 +3243,11 @@ impl Runtime {
     pub fn linear_states(&self) -> Result<LinearStates> {
         self.settle_all()?;
         let gb = self.gdn.as_ref().context("no linear layers")?;
-        let layers = self.spec.linear_layers();
-        let conv = self.slots * layers * gb.la.conv_dim() * (gb.la.conv_kernel - 1);
-        let ssm = self.slots * layers * gb.la.value_heads * gb.la.key_head_dim * gb.la.key_head_dim;
+        let conv = self.slots * gb.conv_words();
+        let ssm = self.slots * gb.ssm_words();
         Ok(LinearStates {
             conv: self.stream.clone_dtoh(&gb.conv_state.slice(..conv))?,
-            state: self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?,
+            state: gb.ssm_floats(self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?),
         })
     }
 
@@ -3262,17 +3422,13 @@ impl Runtime {
             .arg(&l.window);
         let config = LaunchConfig {
             grid_dim: (a.kv_heads as u32, (n / qlen) as u32, crate::codegen::decode_splits(self.max_ctx) as u32),
-            block_dim: (32 * crate::codegen::decode_warps(a.heads / a.kv_heads, qlen) as u32, 1, 1),
+            block_dim: (crate::codegen::decode_threads(&self.spec, qlen) as u32, 1, 1),
             shared_mem_bytes: self.smem["batch_decode_attention"],
         };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("batch_decode_combine"));
         b.arg(&bb.part_acc).arg(&bb.part_ml).arg(&pre.qkv).arg(&bb.pos).arg(&qlen_i).arg(&splits_i).arg(&pre.attn_planes.hi).arg(&pre.attn_planes.lo);
-        let config = LaunchConfig {
-            grid_dim: (a.heads as u32, n as u32, 1),
-            block_dim: (a.head_dim as u32 / 2, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = combine_config(&self.spec, n);
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -3360,7 +3516,24 @@ pub fn cut_at_stop(tokens: &[u32], stop: &[u32]) -> (usize, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::cut_at_stop;
+    use super::{BlockUse, SmLimits, cut_at_stop, scan_beside_prep};
+
+    const SM120: SmLimits = SmLimits { sms: 188, threads: 1536, regs: 65536, smem: 102400, blocks: 32 };
+
+    #[test]
+    fn the_27b_chunk_scan_fits_beside_a_prep_block() {
+        let scan = BlockUse { threads: 128, regs: 255, smem: 26624 };
+        let prep = BlockUse { threads: 256, regs: 128, smem: 50176 };
+        assert!(scan_beside_prep(SM120, scan, 192, prep));
+    }
+
+    #[test]
+    fn a_scan_that_crowds_out_prep_runs_after_it() {
+        let prep = BlockUse { threads: 256, regs: 128, smem: 50176 };
+        assert!(!scan_beside_prep(SM120, BlockUse { threads: 128, regs: 255, smem: 60000 }, 192, prep));
+        assert!(!scan_beside_prep(SM120, BlockUse { threads: 128, regs: 255, smem: 26624 }, 4 * 188, prep));
+        assert!(!scan_beside_prep(SmLimits { sms: 8, ..SM120 }, BlockUse { threads: 128, regs: 255, smem: 0 }, 192, prep));
+    }
 
     #[test]
     fn generation_is_cut_before_the_first_stop_token() {

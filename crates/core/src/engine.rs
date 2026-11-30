@@ -551,14 +551,21 @@ fn open(
 ) -> Result<Opened, BackendError> {
     if specrt::duplex::service::resolve_dir(model_id).is_some() || specrt::speech::service::resolve_dir(model_id).is_some() || specrt::speech::tts::service::resolve_dir(model_id).is_some() {
         let device = engine.overrides.get(specrt::media::DEVICE_KEY).and_then(|v| v.as_u64()).map(|d| d as usize);
+        let host = engine.overrides.get(specrt::media::DEVICE_KEY).and_then(|v| v.as_str()) == Some(specrt::media::ON_HOST);
         let mut opts = duplex.clone();
         if let Some(c) = max_ctx {
             opts.max_ctx = c;
         }
-        let mut native = Native::with_factory(max_ctx, factory.clone()).on_device(device).with_duplex_loader(duplex_loader.clone());
+        let mut native = Native::with_factory(max_ctx, factory.clone()).on_device(device).on_host(host).with_duplex_loader(duplex_loader.clone());
         native.set_duplex(opts.clone());
         native.set_progress(Some(progress.clone()));
         native.load(model_id)?;
+        if let Some(t) = native.transcriber() {
+            t.set_defaults(specrt::speech::service::Defaults::from_overrides(&engine.overrides));
+        }
+        if let Some(s) = native.speaker() {
+            s.set_default_voice(engine.overrides.get(specrt::speech::tts::service::VOICE_KEY).and_then(|v| v.as_str()).unwrap_or_default());
+        }
         let seqs = if native.transcriber().is_some() || native.speaker().is_some() { 1 } else { opts.slots };
         return Ok(Opened { backend: Backend::Single(native), vision: false, thinking: Default::default(), tools: Default::default(), seqs, note: None, speculation: None, share: None });
     }

@@ -19,6 +19,59 @@ impl LinearTuning {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ChunkProducts(pub u8);
+
+impl ChunkProducts {
+    pub const NONE: ChunkProducts = ChunkProducts(0);
+    pub const KK: ChunkProducts = ChunkProducts(1);
+    pub const QK: ChunkProducts = ChunkProducts(2);
+    pub const WY: ChunkProducts = ChunkProducts(4);
+    pub const WS: ChunkProducts = ChunkProducts(8);
+    pub const QS: ChunkProducts = ChunkProducts(16);
+    pub const AV: ChunkProducts = ChunkProducts(32);
+    pub const KV: ChunkProducts = ChunkProducts(64);
+    pub const ALL: ChunkProducts = ChunkProducts(127);
+    pub const NAMED: [(&'static str, ChunkProducts); 7] =
+        [("KK", Self::KK), ("QK", Self::QK), ("WY", Self::WY), ("WS", Self::WS), ("QS", Self::QS), ("AV", Self::AV), ("KV", Self::KV)];
+
+    pub fn has(self, p: ChunkProducts) -> bool {
+        self.0 & p.0 == p.0
+    }
+
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl std::ops::BitOr for ChunkProducts {
+    type Output = ChunkProducts;
+    fn bitor(self, o: ChunkProducts) -> ChunkProducts {
+        ChunkProducts(self.0 | o.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StateDtype {
+    #[default]
+    F32,
+    Bf16,
+    F16,
+}
+
+impl StateDtype {
+    pub fn bytes(self) -> usize {
+        match self {
+            StateDtype::F32 => 4,
+            StateDtype::Bf16 | StateDtype::F16 => 2,
+        }
+    }
+
+    pub fn is_f32(self) -> bool {
+        self == StateDtype::F32
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct LinearShape {
     pub key_heads: usize,
@@ -27,7 +80,8 @@ pub struct LinearShape {
     pub conv_kernel: usize,
     pub tiled_value_heads: bool,
     pub gate_sigmoid: bool,
-    pub chunk_single_bf16: bool,
+    pub chunk_single_bf16: ChunkProducts,
+    pub state: StateDtype,
 }
 
 impl fmt::Debug for LinearShape {
@@ -37,8 +91,13 @@ impl fmt::Debug for LinearShape {
         if self.gate_sigmoid {
             d.field("gate_sigmoid", &true);
         }
-        if self.chunk_single_bf16 {
+        if self.chunk_single_bf16 == ChunkProducts::ALL {
             d.field("chunk_single_bf16", &true);
+        } else if !self.chunk_single_bf16.is_none() {
+            d.field("chunk_single_bf16", &self.chunk_single_bf16.0);
+        }
+        if !self.state.is_f32() {
+            d.field("state", &self.state);
         }
         d.finish()
     }
@@ -230,12 +289,18 @@ pub(crate) fn constants(s: &LinearShape, u: &LinearTuning) -> String {
     let _ = writeln!(o, "constexpr int LA_KS = LA_D + 1;");
     let _ = writeln!(o, "constexpr int LA_AS = LA_CHUNK + 1;");
     let _ = writeln!(o, "constexpr int LA_COLS = {};", u.cols);
-    if s.chunk_single_bf16 {
-        let _ = writeln!(o, "constexpr bool LA_LO = false;");
-        let _ = writeln!(o, "constexpr int LA_FS = 1;");
-    } else {
-        let _ = writeln!(o, "constexpr bool LA_LO = true;");
-        let _ = writeln!(o, "constexpr int LA_FS = 2;");
+    for (name, p) in ChunkProducts::NAMED {
+        let _ = writeln!(o, "constexpr bool LA_LO_{name} = {};", !s.chunk_single_bf16.has(p));
+    }
+    for l in [
+        "constexpr bool LA_LO_S = LA_LO_WS || LA_LO_QS;",
+        "constexpr bool LA_LO_V = LA_LO_AV || LA_LO_KV;",
+        "constexpr int LA_FS_W = LA_LO_WS ? 2 : 1;",
+        "constexpr int LA_FS_Q = LA_LO_QS ? 2 : 1;",
+        "constexpr int LA_FS_A = LA_LO_AV ? 2 : 1;",
+        "constexpr int LA_FS_K = LA_LO_KV ? 2 : 1;",
+    ] {
+        let _ = writeln!(o, "{l}");
     }
     let _ = writeln!(o, "constexpr float LA_L2_EPS = 1e-6f;");
     let _ = writeln!(o, "static_assert(LA_D % LA_COLS == 0 && LA_D <= 128, \"linear head dim\");");

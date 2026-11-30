@@ -10,15 +10,16 @@ Every linear runs through one of the kir GEMM families (`crates/kir/src/gemm.rs`
 | `Tile` (`DequantF16`) | 16x16 workgroup tile, weights dequantised to f16 | wgpu | `ShaderF16` |
 | `Fp8Act` | e4m3 x e4m3 `mma.m16n8k32`, per token scale applied once in the epilogue; `_huge` 128x128 tile above 256 rows | `act_quant = "fp8"` | `Fp8Mma` (sm_89 and up) |
 | `Fp4Act` | `mma ... kind::mxf4nvf4.block_scale`, ldmatrix from XOR swizzled 72 byte rows, scales beside their row | `[mlp] act_quant = "fp4"` | `BlockScaledFp4` (sm_12x, compiled as `compute_120a`) |
+| `Fp4Act` TMA (`_f4a_tma` 256x128, `_f4a_tma_mid` 128x128) | the same mma and fragments; one producer warpgroup (one elected thread) loads each k tile with four `cp.async.bulk.tensor` boxes (packed A and W with the 64 byte swizzle that equals the cp.async XOR swizzle, A and W scales as 16 byte boxes covering two k tiles), full and empty mbarrier rings, `setmaxnreg` 40 on the producer and 232 on the two mma warpgroups, persistent grid of at most one block per SM over the tiles in raster groups, stages from the shared memory budget (`f4a_tma_stages`: 3 for 256x128, 4 for 128x128 in 99 KB) | NVFP4 prefill above the tuned buckets (97 rows and up) with `[runtime] fp4_tma` (default on); `_tma` once the 256 row tile fills 80 percent of the SMs, `_tma_mid` below | `BlockScaledFp4`, `Tma`, k a multiple of 256; tensor maps are encoded per launch (`specrt::tma`) |
 | `Batch`, `BatchReduce` | `gemv_f4b`, `gemv_f8b`: weight rows on the M side of the bf16 mma, tokens on N, every weight byte read once, split K over `blockIdx.y` and a reduce that applies the epilogue; variants 8, 16, 32, 64 rows; fp4 and e4m3 decoded with `fma.rn.bf16x2` on the bit patterns (`prim::bf16x2_decode`) | decode and verify of 2 to 64 rows on weight only specs | `Mma16816`, `CpAsync` |
-| `Swap` (`f4s`, `f8s`) | weights as the A operand of the native `mxf4nvf4.block_scale` m16n8k64 or e4m3 m16n8k32 mma, loaded straight to registers with `ld.global.nc.L1::no_allocate.L2::128B` (scales `.L2::256B`), 32 weight rows per warp, quantised activations as B, no shared memory, split K to fill the SMs and the `f4b`/`f8b` reduce; buckets 8, 16, 24 rows (`SWAP_VARIANTS`) | 2 to 24 rows on act quant specs, with `swap_rows` | as `Fp4Act` or `Fp8Act` |
+| `Swap` (`f4s`, `f8s`) | weights as the A operand of the native `mxf4nvf4.block_scale` m16n8k64 or e4m3 m16n8k32 mma, loaded straight to registers with `ld.global.nc.L1::no_allocate.L2::128B` (scales `.L2::256B`), 32 weight rows per warp, quantised activations as B, no shared memory and so the default shared memory carveout (`jit::set_smem` sets the 100 percent carveout only on kernels with dynamic shared memory; on a `Swap` kernel it costs 10 to 25 percent), split K to fill the SMs and the `f4b`/`f8b` reduce; buckets 8, 16, 24 rows (`SWAP_VARIANTS`) | 2 to 24 rows on act quant specs, with `swap_rows` | as `Fp4Act` or `Fp8Act` |
 | `GgmlBatch`, `GgmlGemv` | the ggml block decoders | GGUF, see [gguf.md](gguf.md) | |
 | `QuantFp8`, `QuantFp4` | `quant_rows_fp8_token`, `quant_rows_fp4` (vLLM `scaled_fp4_quant` rounding) | before the act quant GEMMs | as the GEMM |
-| `Gemv`, `HeadNormFp4` | `gate_up_act_f4`, `down_proj_f4`, `lm_head_norm_f4`: one warp per row pair, 16 column groups per lane, 512 threads (`FP4_GEMV_THREADS`) | single row NVFP4 decode | `WarpShuffle`, `CpAsync` |
+| `Gemv`, `HeadNormFp4` | `gate_up_act_f4`, `lm_head_norm_f4`: one warp per row pair, 16 column groups per lane, 512 threads (`FP4_GEMV_THREADS`). `down_proj_f4` (`fp4_down`, geometry `Fp4Down`): one block team per row, each thread holds 32 columns (one 16 byte weight load, two scales, x in registers for the whole kernel), teams of up to 576 threads, two blocks per SM, the next row's loads issued before this row's math, row sums through shared memory | single row NVFP4 decode | `WarpShuffle`, `CpAsync` |
 
 The single row bf16, FP8 and Q8 GEMVs are `kir::gemv` (`linear_w`), with the norm prologue and act epilogue from the fusion passes ([kir-compiler.md](kir-compiler.md)). Without `BlockScaledFp4` (sm_80, sm_89) an NVFP4 MLP falls back to `f4w`; without `Fp8Mma` FP8 weights use `DecFp8` through the tile GEMM.
 
-Tiles, stages and splits are formulas over the target: `MmaShape::new` (bk and stages from shared memory), `BatchShape::for_tokens`, `BatchShape::splits(target, n, k)` (the fewest splits that fill one wave), `blocks_per_sm`. `Tuning` carries the `[runtime]` overrides:
+Tiles and splits are formulas over the target (`BatchShape::for_tokens`, `BatchShape::splits(target, n, k)`, the fewest splits that fill one wave), and the mainloop geometry comes from `kir::ir` ([kir-ir.md](kir-ir.md)): every builder (`KernelInstance::gemm`, `fp8_act`, `fp4_act`, `fp4_act_tma`, `batch_shaped`, `ggml_batch`, `swap`, `batch_reduce`) lowers its family by the gemm rule (`ir::gemm`) and runs the `stage`, `pipeline`, `fragment` and `reduce` passes, and reads threads, shared memory, the k tile and the stage count from the result. `MmaShape::new`, `MmaShape::smem_bytes`, `BatchShape::smem`, `Tuning::f4a_stages`, `f4a_tma_stages` and `f4a_tma_smem` read the same passes. `Tuning` carries the `[runtime]` overrides:
 
 | Option | Default | Effect |
 |---|---|---|
@@ -26,16 +27,18 @@ Tiles, stages and splits are formulas over the target: `MmaShape::new` (bk and s
 | `big_tile` | none | `[bm, bn, wm, wn]` for the bf16 and FP8 `_big` tile |
 | `fp4_tile` | `[128, 256, 4, 4]` (`Tile::FP4_BIG`) | the `Fp4Act` `_big` tile; bn must be a multiple of 16 x wn |
 | `fp8_tile` | none | the FP8 act tile |
-| `fp4_stages` | 4 (3 on skinny tiles), clamped to what fits | cp.async depth of `Fp4Act`; the 128x256 tile fits 3 in 99 KB |
+| `fp4_stages` | 4 (3 on skinny tiles), clamped to what fits | cp.async depth of `Fp4Act`; the 128x256 tile fits 3 in 99 KB. Also caps the TMA ring |
+| `fp4_tma` | true | the TMA warp specialized `Fp4Act` kernels on targets with `Feature::Tma`; false keeps the cp.async tiles at every row count |
 | `gemm_fp32` | false | the fp32 tile GEMM and scalar attention (also on pre Ampere) |
 | `gemm_select` | `measured` | see below |
 | `swap_rows` | true | on specs that quantise activations, add the `Swap` kernels as candidates and quantise activations from 2 rows instead of 9; false keeps the previous candidates and the 9 row threshold |
+| `wide_heads` | true | the vocabulary wide bf16 tile below (`Tuning::wide_heads`); false keeps the 64 x 32 tile, same bits |
 
 ## Choosing a family per row count
 
 `[runtime] gemm_select`:
 
-- `measured` (default): at load, for every tunable linear (`qkv`, `o`, `gate_up`, `down`, `lin_in`, `lin_out` with FP8 or NVFP4 weights) and every bucket of `TUNE_BUCKETS` (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96) that fits the prefill chunk, the runtime times every eligible candidate on the loaded weights, rotating over the layers, and keeps the fastest, or the formula's pick when it is within 3 percent. Picks go to `gemm-select.tsv` beside the JIT cache (`crates/specrt/src/runtime/tune.rs`), keyed by target, policy, shape, bucket and candidate set, so a cached load does no timing. A row count between buckets takes the bucket above. Tensor parallel ranks, pipeline stages and offloaded loads use the formula.
+- `measured` (default): at load, for every tunable linear (`qkv`, `o`, `gate_up`, `down`, `lin_in`, `lin_out` with FP8 or NVFP4 weights) and every bucket of `TUNE_BUCKETS` (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96) that fits the prefill chunk, the runtime times every eligible candidate on the loaded weights, rotating over the layers, and keeps the fastest, or the formula's pick when it is within 3 percent. Picks go to `gemm-select.tsv` beside the JIT cache (`crates/specrt/src/runtime/tune.rs`), keyed by target, policy, shape, bucket, candidate set and `TUNE_KEY_VERSION`, so a cached load does no timing. A row count between buckets takes the bucket above. Tensor parallel ranks, pipeline stages and offloaded loads use the formula.
 - `formula`: the cold default. Per candidate, `bytes * work / (fill * tail) + launches * fusion::Costs::launch_bytes`.
 - `fixed`: the old row thresholds.
 
@@ -55,10 +58,61 @@ The rule is measured because no formula fits the sweep within 5 percent (the han
 | 27B NVFP4 | 16 | 763.2 | 790.8 | 1.04 |
 | 4B NVFP4 | 4 | 1059.7 | 1234.7 | 1.17 |
 
-`swap_rows`, same harness, `--a-set runtime.swap_rows=false`, 27B NVFP4 (#1514): batch 1 1.062 (99.6 to 105.8 tok/s), batch 4 0.983 to 0.989, batch 8 0.991 to 0.998, both inside the A/A band. In isolation with L2 cold the swapped kernels win at 3 to 24 rows (NVFP4 `gate_up` at 3 rows 71.3 against 99.8 us, `down` 37.5 against 55.4), but in a serving round the card sits at its 300 W cap with the SM clock at 1,500 to 1,700 MHz, and the swapped fp4 kernel, which issues more instructions per byte than the cp.async tiles, becomes instruction bound (`gate_up_f4s24` 119 against `f4a_narrow` 97 us at 8 sequences). That is why batch 4 and 8 gain nothing; #1560 tracks it. The FP8 swapped kernels keep their gain at 3 rows under the cap. Profile a round with `crates/specrt/scripts/nsys1514.sh`.
+`swap_rows`, same harness, `--a-set runtime.swap_rows=false`, 27B NVFP4, 28 Nov 2026 (#1560): batch 1 1.152 (98.0 to 112.9 tok/s), batch 4 1.117 (331.2 to 369.7), batch 8 1.051 to 1.058 (540.5 to 571.0); prefill 1.087 at every batch. Before #1560 the runtime gave the `Swap` kernels the 100 percent shared memory carveout of the tiled kernels, which left the register streamed weight loads no L1 and made them 15 to 40 percent slower in a round than in the sweep (`down_f4s8` 56 against 44 us, `gate_up_f4s8` 109 against 78), so batch 4 and 8 gained nothing. A speculative round on GPU1 runs at 1,700 to 2,000 MHz under the 300 W cap and the swapped kernels issue on 4 to 6 percent of cycles at 60 to 84 percent of DRAM bandwidth, so they are bandwidth bound at that clock; `crates/specrt/scripts/capped_clock.sh` (`MHZ=1750`) locks GPU1's SM clock around a sweep to reproduce it. Profile a round with `crates/specrt/scripts/nsys1514.sh`.
 
-Kernel level on the 27B NVFP4 (quiet GPU1, #441): `gate_up` `_f4a_big` at 1,024 tokens 0.494 ms isolated (738 TFLOP/s), 603 us minimum in the model against vLLM's 504 us. The remaining gap is load issue and the per tile `__syncthreads` inside the mma warps; producer warp and TMA mainloops were slower (#1162 tracks a TMA mainloop with warp specialisation).
+Kernel level on the 27B NVFP4, quiet GPU1, 29 Nov 2026, commit 02bc8167, cold L2, `KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=f4a crates/specrt/scripts/kernel_vs.sh` against FlashInfer `mm_fp4` (CUTLASS autotuned) on the same data:
+
+| Kernel | m | ours us | TFLOP/s | CUTLASS us | ours / CUTLASS | `_f4a_big` before (#1158) |
+|---|---|---|---|---|---|---|
+| `gate_up_f4a_tma` | 512 | 241.7 | 755 | 166.3 | 0.69 | 0.49 |
+| `gate_up_f4a_tma` | 2,048 | 923.4 | 791 | 663.9 | 0.72 | 0.55 |
+| `gate_up_f4a_tma` | 4,096 | 1,811.2 | 806 | 1,349.5 | 0.75 | 0.57 |
+| `down_f4a_tma_mid` | 512 | 138.0 | 661 | 97.7 | 0.71 | 0.36 |
+| `down_f4a_tma` | 2,048 | 447.5 | 816 | 343.2 | 0.77 | 0.54 |
+| `down_f4a_tma` | 4,096 | 924.6 | 790 | 639.1 | 0.69 | 0.50 |
+
+The TMA kernels match `_f4a_big` bit for bit (`crates/specrt/tests/fp4_tma.rs`). With the producer skipping every load after the first stages the 256x128 kernel reaches about 1,030 TFLOP/s, the CUTLASS rate, so what is left is load latency the 3 stage ring does not hide and the register epilogue (CUTLASS stores through shared memory with TMA). A cp.async producer warpgroup with the same ring is no faster than `_big` (1.22 against 1.22 ms on gate_up at 2,048 rows), so TMA is what frees the mma warps.
+
+## Vocabulary heads
+
+The bf16 `lm_head` and the NVFP4 draft head (`mtp_head`) are the widest matrices (248,320 x 5,120 on the 27B) and run on the same families as the layers. Above 16 rows the bf16 head takes `_narrow`. When n is at least `NARROW_WIDE_MIN_N` (65,536), the bf16 `_narrow` tile is `Tile::NARROW_WIDE` (64 x 128, 8 warps). `MmaShape::new` gives a tile that is wider than it is tall a 64 column k step and as many stages as fit (3 in 99 KB), so each block has 48 KB of weights in flight instead of 8 KB. The hi and lo partial sums still fold into the accumulator every 32 columns (`gemm_tc`'s `GK`, `MmaShape::fold_k`), so the output is bit identical to the 64 x 32 tile. A 64 x 32 tile at bk 32 keeps only 32 KB of loads in flight per SM, which is why it ran at 0.9 TB/s at any row count. The wide tile covers 64 rows, so the head takes it up to 128 rows.
+
+The draft head keeps the `f4b` row shapes of the layers. A deeper row block for it (8 warps of 4 row tiles, one block per SM, `.L2::128B` loads) ran 0.47 against 0.68 ms in isolation, but in a batch 1 round it made the layer kernels that follow it slower (`gate_up_f4b8` and `down_f4b8` 0.35 ms each per 64 rounds), so `bench --ab` read 0.976 at batch 1 in both arm orders. It was dropped. Instead (#1585):
+
+- `gemv_f4b` and `gemv_f8b` take the activation planes as a template flag (`Kind::Batch { split }`, from `split_activations` and `[runtime] unsplit` like the tile GEMMs). With one plane they stage only the hi plane and issue one bf16 mma per weight fragment per 8 tokens instead of two. Single plane output equals the two plane kernel fed a zero lo plane bit for bit (`single_plane_fp4_batch_rows_skip_the_lo_plane_bit_for_bit`, `single_plane_fp8_batch_rows_skip_the_lo_plane_bit_for_bit`). It cuts `mtp_head_f4b32` in a 20 sequence round from 1.25 to 0.89 ms per call, and the layer `f4b`/`f8b` kernels gain 10 to 35 percent from 16 rows up.
+- A vocabulary wide fp4 head (n at least `NARROW_WIDE_MIN_N`) at up to 16 tokens issues `prefetch.global.L2` for the weight chunk two ahead of the register load (`Tuning::batch_ahead`, `BATCH_HEAD_AHEAD`; off with `wide_heads = false`). `mtp_head_f4b8` goes from 719 us per call in a round to between 590 and 660. At 32 tokens it was 3 percent slower, so it stops at 16. The `.L2::128B` load hint and deeper prefetch (4, 8 chunks) were slower in the round.
+- `gemm_tc` skips the mma of a warp whose rows all lie past the live tokens, so the 64 row wide `lm_head` tile at 24 rows does no work for rows 32 to 63 (1.84 to 1.79 ms in a round, bit identical).
+
+Isolated timings at full clock with a warm L2 do not predict the round: the round runs at 1,700 to 2,000 MHz under the 300 W cap and each head starts with L2 full of dirty lines from the layers. `head_gemm_speed` reproduces both: run it under `crates/specrt/scripts/capped_clock.sh` (`MHZ=1900`), with `SPECRT_HEAD_DIRTY_MB=128` (writes 128 MB before every timed launch and times launches one at a time) and `SPECRT_HEAD_WARM_MS` (default 400, run the kernel that long before timing so the card is at its cap). `SPECRT_HEAD_SPLIT=0` or `1` sets `split_activations`. With all three it gives `lm_head_mma_narrow` 1.84 ms at 24 rows against 1.79 in the round and `mtp_head_f4b8` 0.67 against 0.63, and it ranks the `.L2::128B` hint and the prefetch the way the round does, which the warm probe at full clock did not.
+
+`crates/specrt/tests/gemm_speed.rs` `head_gemm_speed` times every head kernel the module builds plus probe shapes (`SPECRT_HEAD_TILES=bm x bn x wm x wn x bk x stages x split`, `SPECRT_HEAD_BATCH=tokens x warps x stages x mj x blocks_per_sm x splits x planes x ahead`), and `head_kernels_match_the_previous_tile_and_row_shapes_bit_for_bit` holds the bit identity. Desktop GPU1, 28 Nov 2026, random weights, no rotation (the head is larger than L2), floor 1.42 ms for bf16 at 1,792 GB/s:
+
+| Rows | `lm_head_mma_narrow` before | after | after, of floor |
+|---|---|---|---|
+| 3 | 2.77 ms (`_tiny` 1.58 picked) | 1.67 | `_tiny` 1.11x |
+| 24 | 2.84 | 1.71 | 1.20x |
+| 48 | 2.90 | 1.77 | 1.25x |
+| 60 | 2.95 | 1.81 | 1.27x |
+| 96 | 6.05 (`_big` 5.17 picked) | 3.49 | 2.46x |
+
+In a serving round (`bench --speculative ... 1024 64 <seqs>`, nsys per round cut at `spec_accept`, master with the #1560 carveout fix, 28 Nov 2026, GPU1 at its 300 W cap), `runtime.wide_heads = false` against true:
+
+| Sequences | `lm_head_mma_narrow` | draft heads, 2 calls | three heads | round |
+|---|---|---|---|---|
+| 8 (24 rows) | 2.98 -> 2.20 ms | `f4b8` 1.54 ms | 4.53 -> 3.75 ms | 29.54 -> 28.89 ms |
+| 20 (60 rows) | 3.98 -> 2.63 ms | `f4b32` 2.63 -> 2.65 ms | 6.61 -> 5.28 ms | 41.42 -> 40.25 ms |
+
+`bench --ab --rounds 6 --a-set runtime.wide_heads=false qwen3.8-27b-nvfp4.toml <batch> 128`: batch 1 112.1 to 112.2 tok/s, batch 8 570.7 to 582.3 (1.020), batch 16 854.7 to 869.2 (1.017). All three verdicts are inside the A/A band. `bench --logits` with the same switch is bit identical over 264 positions.
+
+Three heads per round after #1585, same harness, 29 Nov 2026, commit of the row skip, the 27B NVFP4 spec with `split_activations = false` (how the HF derived serving spec runs), median of four runs (range in brackets) against two runs of the base:
+
+| Sequences | `lm_head_mma_narrow` | draft heads, 2 calls | three heads | round |
+|---|---|---|---|---|
+| 8 (24 rows) | 1.90 -> 1.80 ms | `f4b8` 1.59 -> 1.26 ms | 3.50 -> 3.06 ms (2.94 to 3.15) | 28.9 -> 28.1 ms |
+| 20 (60 rows) | 1.98 -> 1.98 ms | `f4b32` 2.67 -> 1.90 ms | 4.65 -> 3.88 ms (3.80 to 3.93) | 39.0 -> 38.1 ms |
+
+With the fixture as committed (two planes) the 8 sequence heads are 1.97 + 1.50 ms. The draft head at 8 tokens reads 1.1 TB/s at the capped clock with a dirty L2, where the bf16 head tile reaches 1.5 TB/s; every row shape and prefetch depth probed lands within 2 percent of the chosen one.
 
 ## Tests
 
-`crates/specrt/tests/fp4_batch.rs`, `fp8_batch.rs`, `swap_rows.rs` (every swapped variant against the `_narrow` act tile at 2 to 24 rows within 1e-4 of the output scale, nothing written past the live rows), `fp8_gemm.rs`, `fp4_gemv.rs` (random 27B shaped matrices against an f64 product, within 1e-4 of the largest output), `gemm_speed.rs` and `gemm_select_speed.rs` (timing, GPU), `gemm_select.rs` (CPU), `crates/kir/tests/gemm.rs` and the goldens in `crates/kir/tests/golden/gemm/`.
+`crates/specrt/tests/fp4_batch.rs`, `fp8_batch.rs`, `fp4_tma.rs` (the TMA kernels against `_f4a_big` bit for bit at 97 to 2,049 rows on gate_up and down, nothing written past the live rows; registration and selection on CPU), `swap_rows.rs` (every swapped variant against the `_narrow` act tile at 2 to 24 rows within 1e-4 of the output scale, nothing written past the live rows, and no full shared memory carveout when loaded like the runtime), `fp8_gemm.rs`, `fp4_gemv.rs` (random 27B shaped matrices against an f64 product, within 1e-4 of the largest output), `gemm_speed.rs` and `gemm_select_speed.rs` (timing, GPU), `gemm_select.rs` (CPU), `crates/kir/tests/gemm.rs` and the goldens in `crates/kir/tests/golden/gemm/`.

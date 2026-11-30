@@ -62,37 +62,47 @@ fn cases_for(spec: &Spec, m: &Module, t: &Target) -> Vec<Value> {
     let s = spec.name.as_str();
     if s == "27b-nvfp4" || s.starts_with("hd128") {
         let splits = specrt::codegen::decode_splits(MAX_CTX);
-        let warps = specrt::codegen::decode_warps(a.heads / a.kv_heads, 1);
         let row = if s == "27b-nvfp4" { 1 } else { 2 };
         for ctx in [1024usize, 8192, 32768] {
             let l = vec![
-                launch("batch_decode_attention", [a.kv_heads, 8, splits], 32 * warps, m.smem["batch_decode_attention"]),
-                launch("batch_decode_combine", [a.heads, 8, 1], a.head_dim / 2, 0),
+                launch("batch_decode_attention", [a.kv_heads, 8, splits], specrt::codegen::decode_threads(spec, 1), m.smem["batch_decode_attention"]),
+                launch("batch_decode_combine", specrt::codegen::decode_combine_launch(spec, 8).0, specrt::codegen::decode_combine_launch(spec, 8).1, 0),
             ];
             out.push(case(row, format!("{s} decode seqs=8 ctx={ctx}"), s, l, json!({ "kind": "batch_decode", "seqs": 8, "ctx": ctx, "pages": MAX_CTX / specrt::codegen::PAGE, "splits": splits })));
         }
     }
     if s == "122b-nvfp4" {
+        let splits = specrt::codegen::decode_step_splits(MAX_CTX);
         for ctx in [1024usize, 8192, 32768] {
             let l = vec![
-                launch("attention_split", [a.kv_heads, 64, 1], kir::attention::SPLIT_BLOCK as usize, 0),
-                launch("attention_reduce", [a.heads, 1, 1], a.head_dim.max(32), 0),
+                launch("batch_decode_attention", [a.kv_heads, 1, splits], specrt::codegen::decode_threads(spec, 1), m.smem["batch_decode_attention"]),
+                launch("decode_step_combine", specrt::codegen::decode_combine_launch(spec, 1).0, specrt::codegen::decode_combine_launch(spec, 1).1, 0),
             ];
-            out.push(case(3, format!("{s} attention_split ctx={ctx}"), s, l, json!({ "kind": "split_decode", "seqs": 1, "ctx": ctx, "splits": 64 })));
+            out.push(case(3, format!("{s} attention_split ctx={ctx}"), s, l, json!({ "kind": "split_decode", "seqs": 1, "ctx": ctx, "pages": MAX_CTX / specrt::codegen::PAGE, "splits": splits })));
         }
     }
     if s == "27b-nvfp4" {
         let rows = specrt::codegen::flash_rows(a.head_dim, 1);
         for tokens in [1024usize, 4096, 16384] {
             let l = vec![launch("flash_mma", [tokens.div_ceil(rows), a.heads, 1], rows * 2, m.smem["flash_mma"])];
-            out.push(case(6, format!("{s} flash_mma tokens={tokens}"), s, l, json!({ "kind": "prefill", "tokens": tokens })));
+            out.push(case(6, format!("{s} flash_mma tokens={tokens}"), s, l, json!({ "kind": "prefill", "tokens": tokens, "ctx": tokens })));
+        }
+        for ctx in [32768usize, 131072] {
+            let tokens = 4096usize;
+            let l = vec![launch("flash_mma", [tokens.div_ceil(rows), a.heads, 1], rows * 2, m.smem["flash_mma"])];
+            out.push(case(6, format!("{s} flash_mma tokens={tokens} ctx={ctx}"), s, l, json!({ "kind": "prefill", "tokens": tokens, "ctx": ctx })));
         }
         for linear in ["gate_up", "down"] {
             let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
             for tokens in [512usize, 2048, 4096] {
                 let c = specrt::gemm::select(spec, t, linear, tokens, WeightKind::Fp4).unwrap();
                 assert!(has(c.name.as_str()), "{s}: {} not in the module", c.name);
-                let l = vec![launch(&c.name, [n.div_ceil(c.tile.bn), tokens.div_ceil(c.tile.bm), 1], c.tile.threads() as usize, m.smem[c.name.as_str()])];
+                let ki = c.kernel.as_ref().unwrap();
+                let mut l = launch(&c.name, { let g = ki.grid(n, tokens); [g.0 as usize, g.1 as usize, g.2 as usize] }, ki.threads as usize, m.smem[c.name.as_str()]);
+                if ki.fp4_pipe() == Some(kir::gemm::Fp4Pipe::Tma) {
+                    l["tma"] = json!([c.tile.bm, c.tile.bn]);
+                }
+                let l = vec![l];
                 let p = json!({ "kind": "fp4_gemm", "linear": linear, "m": tokens, "n": n, "k": k, "tile": [c.tile.bm, c.tile.bn, c.tile.wm, c.tile.wn] });
                 out.push(case(4, format!("{s} {} m={tokens}", c.name), s, l, p));
             }

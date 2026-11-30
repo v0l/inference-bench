@@ -1,6 +1,6 @@
 use kir::Target;
 use kir::desc::{Description, Shape};
-use kir::int::{IntExpr, floor_rem, prime_after, prime_sum, splitmix64};
+use kir::int::{IntExpr, floor_rem, numpy_integers, prime_after, prime_sum, splitmix64};
 use std::path::Path;
 
 fn specs() -> &'static Path {
@@ -47,6 +47,23 @@ fn integer_expressions_wrap_like_int64_and_fold_build_time_calls() {
     assert!(IntExpr::parse("splitmix64(t0)").unwrap().lower_cuda(&|n| Some(n.into())).is_err());
     assert!(IntExpr::parse("a ** b").is_err());
     assert!(IntExpr::parse("rem(a)").is_err());
+}
+
+#[test]
+fn numpy_integers_draws_what_default_rng_integers_draws() {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/numpy_integers.json"));
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(cases.len() >= 7);
+    for c in &cases {
+        let (seed, high) = (c["seed"].as_u64().unwrap(), c["high"].as_u64().unwrap());
+        for (i, want) in c["draws"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(numpy_integers(seed, high, i as u64).unwrap(), want.as_u64().unwrap(), "seed {seed} high {high} draw {i}");
+        }
+    }
+    assert!(numpy_integers(1, 1000, 0).is_err(), "bounds that fit 32 bits draw differently and are refused");
+    let e = IntExpr::parse("2 * numpy_integers(seed + 10007 * 2, half, 1) + 1").unwrap();
+    let v = e.eval(&|n| match n { "seed" => Some(0), "half" => Some(15_423_699_058_285_578), _ => None }).unwrap();
+    assert_eq!(v, 2 * 6_147_317_256_316_245 + 1);
 }
 
 #[test]

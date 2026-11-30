@@ -138,14 +138,19 @@ pub fn load_kv_planes(l: &TileLoad) -> String {
 }
 
 pub fn qk_scores(key_blocks: &str, mma: &str, k_frag: &str) -> String {
+    qk_scores_from(key_blocks, "kb", mma, k_frag)
+}
+
+pub fn qk_scores_from(key_blocks: &str, chunk: &str, mma: &str, k_frag: &str) -> String {
+    let (decl, idx) = if chunk == "kb" { (String::new(), "kb") } else { (format!("                int kc = {chunk};\n"), "kc") };
     format!(
         "#pragma unroll
         for (int np = 0; np < SB / 2; np++)
 #pragma unroll
             for (int kb = 0; kb < {key_blocks}; kb++) {{
-                unsigned bh[4], bl[4] = {{0, 0, 0, 0}};
+{decl}                unsigned bh[4], bl[4] = {{0, 0, 0, 0}};
                 int kr = np * 16 + (lane >> 4) * 8 + (lane & 7);
-                int at = swz<CPR>(kr, kb * 2 + ((lane >> 3) & 1)) * 8;
+                int at = swz<CPR>(kr, {idx} * 2 + ((lane >> 3) & 1)) * 8;
 {k_frag}                if (KV_PLANES == 2) ldsm_x4(bl, k_lo + at);
                 {mma}(s[2 * np], qh[kb], ql[kb], bh[0], bh[1], bl[0], bl[1]);
                 {mma}(s[2 * np + 1], qh[kb], ql[kb], bh[2], bh[3], bl[2], bl[3]);
@@ -155,12 +160,17 @@ pub fn qk_scores(key_blocks: &str, mma: &str, k_frag: &str) -> String {
 }
 
 pub fn pv_accumulate(out_blocks: &str, mma: &str, v_frag: &str) -> String {
+    pv_accumulate_from(out_blocks, "np", mma, v_frag)
+}
+
+pub fn pv_accumulate_from(out_blocks: &str, chunk: &str, mma: &str, v_frag: &str) -> String {
+    let (decl, idx) = if chunk == "np" { (String::new(), "np") } else { (format!("                int vc = {chunk};\n"), "vc") };
     format!(
         "#pragma unroll
             for (int np = 0; np < {out_blocks} / 2; np++) {{
-                unsigned bh[4], bl[4] = {{0, 0, 0, 0}};
+{decl}                unsigned bh[4], bl[4] = {{0, 0, 0, 0}};
                 int kr = kb * 16 + ((lane >> 3) & 1) * 8 + (lane & 7);
-                int at = swz<CPR>(kr, np * 2 + (lane >> 4)) * 8;
+                int at = swz<CPR>(kr, {idx} * 2 + (lane >> 4)) * 8;
 {v_frag}                if (KV_PLANES == 2) ldsm_x4_t(bl, v_lo + at);
                 {mma}(o[2 * np], ph, pl, bh[0], bh[1], bl[0], bl[1]);
                 {mma}(o[2 * np + 1], ph, pl, bh[2], bh[3], bl[2], bl[3]);

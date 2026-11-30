@@ -1,0 +1,76 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "ihc_coef_pre"
+threads = 256
+
+[args]
+width = "hc_width"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[const]]
+name = "mix_eps"
+value = "hc_eps"
+
+[[param]]
+name = "streams"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "raw"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "base"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "scale"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "coef"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "load"
+name = "v"
+src = "streams"
+row = "hc_width"
+
+[[stage]]
+op = "sum"
+name = "ss"
+expr = "v * v"
+
+[[stage]]
+op = "pick"
+name = "r"
+src = "raw"
+row = "hc_mixes"
+head = 1
+
+[[stage]]
+op = "pick"
+name = "b"
+src = "base"
+head = 1
+
+[[stage]]
+op = "pick"
+name = "s"
+src = "scale"
+
+[[stage]]
+op = "put"
+dst = "coef"
+value = "sigmoid(r * rsqrt(ss / width + eps) * s + b) + mix_eps"
+row = "hc_streams"
+head = 1

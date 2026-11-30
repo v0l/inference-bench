@@ -40,7 +40,7 @@ fn the_mapped_epilogue_stores_one_activation_per_column_into_planes() {
     let t = Target::sm_120();
     let lib = kir::cuda::emit_gemms(&[
         KernelInstance::gemm(&t, "up_map_mma", up_map(), WeightFormat::Bf16, Tuning::default().tile(Variant::Small), true, false).unwrap(),
-        KernelInstance::batch(&t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16).unwrap(),
+        KernelInstance::batch(&t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16, true, &Tuning::default()).unwrap(),
     ])
     .unwrap();
     assert!(lib.contains("constexpr int EPI_MAP = 3;"));
@@ -63,17 +63,18 @@ fn families(t: &Target) -> Vec<KernelInstance> {
         KernelInstance::gemm(t, "qkv_mma_big", qkv(), WeightFormat::Bf16, tuning.tile(Variant::Big), true, false).unwrap(),
         KernelInstance::gemm(t, "gate_up_mma", gate_up(), WeightFormat::Fp8, tuning.tile(Variant::Small), true, false).unwrap(),
         KernelInstance::gemm(t, "up_map_mma", up_map(), WeightFormat::Bf16, tuning.tile(Variant::Small), true, false).unwrap(),
-        KernelInstance::batch(t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16).unwrap(),
+        KernelInstance::batch(t, "up_map_f8b16", up_map(), WeightFormat::Fp8, 16, true, &Tuning::default()).unwrap(),
         KernelInstance::gemm(t, "down_mma_tiny", down(), WeightFormat::Q8, tuning.tile(Variant::Tiny), false, false).unwrap(),
         KernelInstance::gemm(t, "qkv_ggb_narrow", qkv(), WeightFormat::Bf16, tuning.tile(Variant::Narrow), true, true).unwrap(),
         KernelInstance::gemm(t, "gate_up_f4w_big", gate_up(), WeightFormat::Fp4, tuning.tile(Variant::Big), true, false).unwrap(),
-        KernelInstance::batch(t, "gate_up_f4b16", gate_up(), WeightFormat::Fp4, 16).unwrap(),
+        KernelInstance::batch(t, "gate_up_f4b16", gate_up(), WeightFormat::Fp4, 16, true, &Tuning::default()).unwrap(),
+        KernelInstance::batch(t, "mtp_head_f4b8_plain", GemmShape::new(248320, 5120, Epilogue::Store, false), WeightFormat::Fp4, 8, false, &Tuning::default()).unwrap(),
         KernelInstance::batch_reduce(t, "gate_up_f4b_reduce", gate_up(), WeightFormat::Fp4).unwrap(),
         KernelInstance::ggml_batch(t, "down_ggr8", down(), 8, false).unwrap(),
         KernelInstance::batch_reduce(t, "down_ggr_reduce", down(), WeightFormat::Ggml).unwrap(),
         KernelInstance::ggml_gemv(t, "down_ggv", GemmShape::new(1024, 3072, Epilogue::Residual, false), false).unwrap(),
         KernelInstance::ggml_gemv(t, "gate_up_ggv", GemmShape::new(6144, 1024, Epilogue::Act, false), true).unwrap(),
-        KernelInstance::batch(t, "qkv_f8b64", qkv(), WeightFormat::Fp8, 64).unwrap(),
+        KernelInstance::batch(t, "qkv_f8b64", qkv(), WeightFormat::Fp8, 64, true, &Tuning::default()).unwrap(),
         KernelInstance::batch_reduce(t, "qkv_f8b_reduce", qkv(), WeightFormat::Fp8).unwrap(),
         KernelInstance::fp4_gemv(t, "gate_up_act_f4", Fp4Gemv::GateUpAct, 34816, 5120).unwrap(),
         KernelInstance::fp4_gemv(t, "down_proj_f4", Fp4Gemv::Down, 5120, 17408).unwrap(),
@@ -86,6 +87,9 @@ fn families(t: &Target) -> Vec<KernelInstance> {
     if t.has(Feature::BlockScaledFp4) {
         out.push(KernelInstance::quant_fp4(t).unwrap());
         out.push(KernelInstance::fp4_act(t, "down_f4a_big", down(), tuning.fp4_tile(Variant::Big), &tuning).unwrap());
+        if t.has(Feature::Tma) {
+            out.push(KernelInstance::fp4_act_tma(t, "gate_up_f4a_tma", gate_up(), tuning.fp4_tile(Variant::TmaBig), &tuning).unwrap());
+        }
     }
     out
 }
@@ -150,7 +154,7 @@ fn req(linear: &str, shape: GemmShape, tokens: usize, weight: WeightFormat) -> R
 fn nvfp4_prefill_falls_back_to_dequant_bf16_mma_without_block_scaled_fp4() {
     let p = policy(true, true);
     let on_120 = select(&Target::sm_120(), &p, &req("down", down(), 2048, WeightFormat::Fp4)).unwrap();
-    assert_eq!((on_120.path, on_120.name.as_str(), on_120.quant), (GemmPath::F4a, "down_f4a_big", Some("quant_rows_fp4")));
+    assert_eq!((on_120.path, on_120.name.as_str(), on_120.quant), (GemmPath::F4a, "down_f4a_tma", Some("quant_rows_fp4")));
     let on_80 = select(&Target::sm_80(), &p, &req("down", down(), 2048, WeightFormat::Fp4)).unwrap();
     assert_eq!((on_80.path, on_80.name.as_str()), (GemmPath::F4w, "down_f4w_big"));
     let k = on_80.kernel.unwrap();
@@ -286,6 +290,62 @@ fn batch_splits_follow_the_target_sm_count() {
 }
 
 #[test]
+fn a_vocabulary_wide_bf16_head_takes_the_wide_tile_and_keeps_the_32_column_fold() {
+    let t = Target::sm_120();
+    let tuning = Tuning::default();
+    let head = GemmShape::new(248320, 5120, Epilogue::Store, false);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, head.n), Tile::NARROW_WIDE);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 34816), Tile::NARROW);
+    assert_eq!(tuning.mma_tile(&t, Variant::Narrow, WeightFormat::Fp8, head.n), Tile::NARROW);
+    let wide = MmaShape::new(&t, Tile::NARROW_WIDE, head.k, WeightFormat::Bf16, true);
+    assert_eq!((wide.bk, wide.stages, wide.fold_k()), (64, 3, 32));
+    assert!(wide.smem_bytes() <= t.smem_limit);
+    let narrow = MmaShape::new(&t, Tile::NARROW, 34816, WeightFormat::Bf16, true);
+    assert_eq!((narrow.bk, narrow.stages, narrow.fold_k()), (32, 2, 32));
+    let small_smem = Target { smem_limit: 48 * 1024, ..t };
+    let fallback = MmaShape::new(&small_smem, Tile::NARROW_WIDE, head.k, WeightFormat::Bf16, true);
+    assert_eq!((fallback.bk, fallback.stages), (32, 2));
+    let k = KernelInstance::gemm(&t, "lm_head_mma_narrow", head, WeightFormat::Bf16, Tile::NARROW_WIDE, true, false).unwrap();
+    let src = kir::cuda::emit_gemm(&k).unwrap();
+    assert!(src.contains("DecBf16, true, false, 32>"), "{src}");
+    let p = Policy::default();
+    let req = |tokens| Request { linear: "lm_head", shape: head, tokens, weight: WeightFormat::Bf16, split: true };
+    for tokens in [17, 24, 60, 64, 96, 128] {
+        let c = select(&t, &p, &req(tokens)).unwrap();
+        assert_eq!((c.name.as_str(), c.tile), ("lm_head_mma_narrow", Tile::NARROW_WIDE), "{tokens} rows");
+    }
+}
+
+#[test]
+fn wide_heads_off_keeps_the_narrow_bf16_tile() {
+    let t = Target::sm_120();
+    let off = Tuning { wide_heads: false, ..Tuning::default() };
+    assert_eq!(off.mma_tile(&t, Variant::Narrow, WeightFormat::Bf16, 248320), Tile::NARROW);
+    assert_eq!(off.batch_ahead(&t, WeightFormat::Fp4, 248320, 8), 0);
+}
+
+#[test]
+fn a_vocabulary_wide_fp4_head_prefetches_two_chunks_ahead_up_to_16_rows_and_the_layers_do_not() {
+    let t = Target::sm_120();
+    let on = Tuning::default();
+    assert_eq!(on.batch_ahead(&t, WeightFormat::Fp4, 248320, 8), 2);
+    assert_eq!(on.batch_ahead(&t, WeightFormat::Fp4, 248320, 16), 2);
+    assert_eq!(on.batch_ahead(&t, WeightFormat::Fp4, 248320, 32), 0);
+    assert_eq!(on.batch_ahead(&t, WeightFormat::Fp4, 34816, 8), 0);
+    assert_eq!(on.batch_ahead(&t, WeightFormat::Fp8, 248320, 8), 0);
+    let head = GemmShape::new(248320, 5120, Epilogue::Store, false);
+    for (split, tokens, ahead) in [(true, 3, 2), (false, 8, 2), (false, 12, 2), (false, 20, 0)] {
+        let r = Request { linear: "mtp_head", shape: head, tokens, weight: WeightFormat::Fp4, split };
+        let c = select(&t, &Policy::default(), &r).unwrap();
+        let src = kir::cuda::emit_gemm(c.kernel.as_ref().unwrap()).unwrap();
+        assert!(src.contains(&format!(", {split}, {ahead}>(w, s, xh, xl")), "{tokens} rows: {src}");
+    }
+    let gu = Request { linear: "gate_up", shape: gate_up(), tokens: 8, weight: WeightFormat::Fp4, split: false };
+    let src = kir::cuda::emit_gemm(select(&t, &Policy::default(), &gu).unwrap().kernel.as_ref().unwrap()).unwrap();
+    assert!(src.contains(", false, 0>(w, s, xh, xl"), "{src}");
+}
+
+#[test]
 fn fp4_tile_stages_fit_the_target_shared_memory() {
     let t = Target::sm_120();
     let big = MmaShape::new(&t, Tile::FP4_BIG, 5120, WeightFormat::Fp4, true);
@@ -298,13 +358,59 @@ fn fp4_tile_stages_fit_the_target_shared_memory() {
 }
 
 #[test]
+fn the_tma_fp4_mainloop_takes_its_stages_from_shared_memory_and_needs_tma() {
+    let t = Target::sm_120();
+    let tuning = Tuning::default();
+    let big = KernelInstance::fp4_act_tma(&t, "gate_up_f4a_tma", gate_up(), tuning.fp4_tile(Variant::TmaBig), &tuning).unwrap();
+    let mid = KernelInstance::fp4_act_tma(&t, "gate_up_f4a_tma_mid", gate_up(), tuning.fp4_tile(Variant::TmaMid), &tuning).unwrap();
+    let stages = |k: &KernelInstance| match k.kind {
+        kir::gemm::Kind::Fp4Act { stages, .. } => stages,
+        _ => unreachable!(),
+    };
+    assert_eq!((stages(&big), stages(&mid)), (3, 4));
+    assert_eq!((big.threads, mid.threads), (384, 384));
+    assert!(big.smem_bytes <= t.smem_limit && kir::gemm::f4a_tma_smem(Tile::FP4_TMA_BIG, 4) > t.smem_limit);
+    assert_eq!(kir::gemm::f4a_mma_regs(384), 232);
+    let capped = Tuning { fp4_stages: Some(2), ..Tuning::default() };
+    assert_eq!(stages(&KernelInstance::fp4_act_tma(&t, "g", gate_up(), Tile::FP4_TMA_BIG, &capped).unwrap()), 2);
+    assert_eq!(big.grid(34816, 4096), (188, 1, 1));
+    assert_eq!(mid.grid(5120, 128), (40, 1, 1));
+    let src = kir::cuda::emit_gemms(&[big]).unwrap();
+    assert!(src.contains("cp.async.bulk.tensor.2d.shared::cta.global") && src.contains("setmaxnreg.dec.sync.aligned.u32"));
+    let no_tma = t.without_feature(Feature::Tma);
+    let err = KernelInstance::fp4_act_tma(&no_tma, "g", gate_up(), Tile::FP4_TMA_BIG, &tuning).unwrap_err();
+    assert!(err.is_unsupported() && err.to_string().contains("Tma"), "{err}");
+    let err = KernelInstance::fp4_act_tma(&t, "g", gate_up(), Tile::FP4_BIG, &tuning).unwrap_err();
+    assert!(err.to_string().contains("TMA mainloop"), "{err}");
+    let odd_k = GemmShape::new(34816, 5248, Epilogue::Act, false);
+    assert!(!tuning.fp4_tma(&t, &odd_k));
+}
+
+#[test]
+fn fp4_prefill_above_the_tuned_buckets_takes_the_tma_kernels_where_the_target_has_tma() {
+    let p = policy(false, true);
+    let t = Target::sm_120();
+    let name = |t: &Target, linear: &str, shape: GemmShape, tokens: usize| select(t, &p, &req(linear, shape, tokens, WeightFormat::Fp4)).unwrap().name;
+    assert_eq!(name(&t, "gate_up", gate_up(), 4096), "gate_up_f4a_tma");
+    assert_eq!(name(&t, "gate_up", gate_up(), 512), "gate_up_f4a_tma");
+    assert_eq!(name(&t, "gate_up", gate_up(), 128), "gate_up_f4a_tma_mid");
+    assert_eq!(name(&t, "down", down(), 512), "down_f4a_tma_mid");
+    assert_eq!(name(&t, "down", down(), 1024), "down_f4a_tma");
+    assert!(!name(&t, "gate_up", gate_up(), 96).contains("tma"));
+    let no_tma = t.without_feature(Feature::Tma);
+    assert_eq!(name(&no_tma, "gate_up", gate_up(), 4096), "gate_up_f4a_big");
+    let off = Policy { tuning: Tuning { fp4_pipe: Some(kir::gemm::Fp4Pipe::CpAsync), ..Tuning::default() }, ..p };
+    assert_eq!(select(&t, &off, &req("gate_up", gate_up(), 4096, WeightFormat::Fp4)).unwrap().name, "gate_up_f4a_big");
+}
+
+#[test]
 fn wgsl_refuses_what_it_cannot_lower_and_names_the_block() {
     let no_f16 = Target::wgpu_baseline();
     let err = KernelInstance::gemm(&no_f16, "qkv_mma", qkv(), WeightFormat::Bf16, Tile::SMALL, true, false).unwrap_err();
     assert!(err.to_string().contains("block DequantF16") && err.to_string().contains("ShaderF16"), "{err}");
     let err = KernelInstance::gemm(&wgsl(), "qkv_mma", qkv(), WeightFormat::Q8, Tile::SMALL, true, false).unwrap_err();
     assert!(err.to_string().contains("block DequantF16"), "{err}");
-    let err = KernelInstance::batch(&wgsl(), "qkv_f8b8", qkv(), WeightFormat::Fp8, 8).unwrap_err();
+    let err = KernelInstance::batch(&wgsl(), "qkv_f8b8", qkv(), WeightFormat::Fp8, 8, true, &Tuning::default()).unwrap_err();
     assert!(err.to_string().contains("block BatchRowsMma"), "{err}");
     let err = KernelInstance::fp4_gemv(&wgsl(), "down_proj_f4", Fp4Gemv::Down, 5120, 17408).unwrap_err();
     assert!(err.to_string().contains("block Fp4Gemv"), "{err}");

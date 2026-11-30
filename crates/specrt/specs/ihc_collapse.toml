@@ -1,0 +1,29 @@
+kind = "kir-kernel"
+family = "group_sum"
+name = "ihc_collapse"
+threads = 128
+
+[args]
+groups = "hc_streams"
+width = "hidden"
+a_row = "hc_width"
+b_row = 0
+y_row = "hidden"
+c_row = "hc_streams"
+input = "c * a"
+output = "s"
+
+[[param]]
+name = "a"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "c"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "y"
+role = "activation"
+access = "write"

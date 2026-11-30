@@ -3,7 +3,7 @@ use crate::options::Profile;
 use crate::placement::{CostModel, Device, DeviceConfig, Objective, Placement, evaluate, evaluate_groups, plan};
 use crate::spec::{KvDtype, Spec};
 use anyhow::{Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ pub struct PlacementRequest<'a> {
     pub spec: &'a Spec,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Solved {
     pub mode: Profile,
     pub placement: Placement,

@@ -1,7 +1,7 @@
 use crate::tests::{harness_at, pump_until, shots_dir, with_gpu};
 use crate::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use inference_bench_core::fake::{FakeImage, tiny_pipeline};
 use inference_bench_core::library::LocalModel;
 use std::sync::Arc;
@@ -200,6 +200,18 @@ fn the_image_load_page_picks_the_freest_gpu_and_loads_there() {
     pump_until(&mut h, 10, "load", |a| a.loaded().is_some());
     let l = h.state().loaded().unwrap();
     assert_eq!(l.engine.overrides.get(specrt::media::DEVICE_KEY), Some(&serde_json::json!(1)));
+}
+
+#[test]
+fn the_image_load_page_keeps_the_gpu_row_inside_a_phone_width() {
+    let mut h = image_app("img-gpu-phone", egui::vec2(390.0, 844.0));
+    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats { name: format!("card{i}"), used_bytes: used, total_bytes: 96 << 30, util_percent: None, uuid: format!("GPU-{i}"), own_bytes: 0, display: false, index: Some(i as u32) };
+    h.state_mut().gpu = vec![mk(0, 1 << 30), mk(1, 60 << 30)];
+    let m = image_model();
+    h.state_mut().open_load_dialog(&m);
+    h.run();
+    let b = h.get_by_label("img gpu").accesskit_node().bounding_box().unwrap();
+    assert!(b.x0 >= 0.0 && b.x1 <= 390.0 - 12.0, "the gpu row {b:?} spills past the 390 wide page");
 }
 
 #[test]

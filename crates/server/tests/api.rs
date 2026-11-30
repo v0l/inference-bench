@@ -255,6 +255,17 @@ fn full_queue_returns_429_with_retry_after() {
 }
 
 #[test]
+fn a_failed_single_sequence_engine_is_seen_without_max_num_seqs() {
+    let rig = start(config("reload_failed_models = false\n[[models]]\nid='m'"), Shape::default());
+    assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
+    rig.stats.hung.store(true, Ordering::SeqCst);
+    let (status, body, _) = rig.post("/v1/chat/completions", None, chat("m", false));
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("stopped responding"), "{body}");
+    rig.stop();
+}
+
+#[test]
 fn a_hung_engine_marks_the_model_failed_answers_503_and_reloads_on_demand() {
     let rig = start(config("max_num_seqs = 1\n[[models]]\nid='m'"), Shape::default());
     assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);

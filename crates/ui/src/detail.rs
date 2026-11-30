@@ -164,8 +164,12 @@ fn header(app: &mut App, detail: &mut Detail, ui: &mut egui::Ui) -> bool {
             ui.label(legend("compare with"));
         });
     });
-    if let Ok(v) = &detail.view {
-        ui.horizontal_wrapped(|ui| {
+    let kind = app.library.iter().find(|m| m.name == detail.model).map(|m| m.kind);
+    ui.horizontal_wrapped(|ui| {
+        if let Some(k) = kind {
+            crate::kinds::badge(ui, k);
+        }
+        if let Ok(v) = &detail.view {
             header_chip(ui, v.source.label(), LEGEND, false);
             let mix = v.anatomy.quant_mix();
             let total: u64 = mix.iter().map(|m| m.1).sum::<u64>().max(1);
@@ -176,8 +180,8 @@ fn header(app: &mut App, detail: &mut Detail, ui: &mut egui::Ui) -> bool {
                 };
                 header_chip(ui, &text, READOUT, true);
             }
-        });
-    }
+        }
+    });
     if load && let Some(m) = app.library.iter().find(|m| m.name == detail.model).cloned() {
         app.open_load_dialog(&m);
     }
@@ -514,6 +518,7 @@ mod tests {
             spec_source: None,
             vision: false,
             lineage: None,
+            kind: Default::default(),
         }
     }
 

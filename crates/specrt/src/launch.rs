@@ -63,6 +63,12 @@ macro_rules! scalar {
 
 scalar!(i32, u32, i64, u64, f32, usize, u8, u16);
 
+impl<'b> LaunchArg<'b> for &'b crate::tma::TensorMap {
+    fn push(self, l: &mut Launch<'_>) {
+        l.args.push(self.as_ptr() as *mut c_void);
+    }
+}
+
 impl<'b, T> LaunchArg<'b> for &'b CudaSlice<T> {
     fn push(self, l: &mut Launch<'_>) {
         let (ptr, _guard) = self.device_ptr(l.stream);
@@ -96,4 +102,24 @@ impl<'a> Launch<'a> {
         a.push(self);
         self
     }
+}
+
+static SPINNERS: std::sync::Mutex<Vec<(usize, cudarc::driver::CudaEvent)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn one_spinner_per_device<T>(side: &CudaStream, launch: impl FnOnce() -> Result<T, DriverError>) -> Result<T, DriverError> {
+    let ctx = side.context();
+    let mut held = SPINNERS.lock().unwrap_or_else(|e| e.into_inner());
+    let at = match held.iter().position(|(d, _)| *d == ctx.ordinal()) {
+        Some(i) => i,
+        None => {
+            let e = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DISABLE_TIMING))?;
+            e.record(side)?;
+            held.push((ctx.ordinal(), e));
+            held.len() - 1
+        }
+    };
+    side.wait(&held[at].1)?;
+    let out = launch()?;
+    held[at].1.record(side)?;
+    Ok(out)
 }

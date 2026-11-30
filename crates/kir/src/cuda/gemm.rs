@@ -1,4 +1,4 @@
-use crate::gemm::{BATCH_KC, Fp4Gemv, Fp8Scale, GemmError, Kind, KernelInstance, Mainloop, WeightFormat, ggml_gemv_rows};
+use crate::gemm::{BATCH_KC, F4A_PRODUCER_REGS, Fp4Gemv, Fp4Pipe, Fp8Scale, GemmError, Kind, KernelInstance, Mainloop, WeightFormat, f4a_mma_regs, ggml_gemv_rows};
 use crate::Language;
 
 mod core;
@@ -62,6 +62,9 @@ pub fn gemm_library(kernels: &[KernelInstance]) -> String {
     if any(&|k| matches!(k.kind, Kind::Fp4Act { .. } | Kind::QuantFp4)) {
         push(&fp4_act::body());
     }
+    if any(&|k| k.fp4_pipe() == Some(Fp4Pipe::Tma)) {
+        push(&fp4_act::tma_body());
+    }
     if any(&|k| batch_of(k) == Some(WeightFormat::Fp4)) {
         push(&format!("constexpr int F4B_KC = {BATCH_KC};\n{}", fp4_batch::body()));
     }
@@ -97,7 +100,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
     let (name, threads) = (&k.name, k.threads);
     Ok(match k.kind {
         Kind::Tile { shape, wf, main: Mainloop::Mma(m), token_major } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const void* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_tc<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {bk}, {stages}, {epi}, {bias}, {dec}, {split}, {token_major}>(w, s, b, xh, xl, out, oh, ol, tokens);\n}}\n\n",
+            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const void* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_tc<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {bk}, {stages}, {epi}, {bias}, {dec}, {split}, {token_major}{fold}>(w, s, b, xh, xl, out, oh, ol, tokens);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             bm = m.tile.bm,
@@ -110,6 +113,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             bias = shape.bias,
             dec = wf.decoder(),
             split = m.split,
+            fold = if m.fold_k() == m.bk { String::new() } else { format!(", {}", m.fold_k()) },
         ),
         Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => unreachable!("validate refuses DequantF16 on CUDA"),
         Kind::Fp8Act { shape, tile, stages, scale } => format!(
@@ -124,7 +128,18 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             bias = shape.bias,
             per_token = scale == Fp8Scale::Channel,
         ),
-        Kind::Fp4Act { shape, tile, stages } => format!(
+        Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::Tma } => format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}, 1) {name}(const __grid_constant__ f4a_tmap xq_map, const __grid_constant__ f4a_tmap xs_map, const __grid_constant__ f4a_tmap w_map, const __grid_constant__ f4a_tmap ws_map, const unsigned char* s, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_f4a_tma<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}, {F4A_PRODUCER_REGS}, {mma_regs}>(&xq_map, &xs_map, &w_map, &ws_map, s, out, oh, ol, tokens);\n}}\n\n",
+            n = shape.n,
+            kk = shape.k,
+            bm = tile.bm,
+            bn = tile.bn,
+            wm = tile.wm,
+            wn = tile.wn,
+            epi = shape.epi.cuda(),
+            mma_regs = f4a_mma_regs(threads),
+        ),
+        Kind::Fp4Act { shape, tile, stages, .. } => format!(
             "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const unsigned char* s, const unsigned char* xq, const unsigned char* xs, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_f4a<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}>(w, s, xq, xs, out, oh, ol, tokens);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
@@ -156,8 +171,8 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             mj = swap.mj,
             d = swap.depth,
         ),
-        Kind::Batch { shape, wf: WeightFormat::Fp4, batch, blocks_per_sm } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const unsigned char* s, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f4b<{n}, {kk}, {epi}, {nt}, {warps}, {stages}, {mj}>(w, s, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
+        Kind::Batch { shape, wf: WeightFormat::Fp4, batch, blocks_per_sm, split, ahead } => format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const unsigned char* s, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f4b<{n}, {kk}, {epi}, {nt}, {warps}, {stages}, {mj}, {split}, {ahead}>(w, s, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             epi = shape.epi.cuda(),
@@ -166,8 +181,8 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             stages = batch.stages,
             mj = batch.mj,
         ),
-        Kind::Batch { shape, batch, blocks_per_sm, .. } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const float* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f8b<{n}, {kk}, {epi}, {bias}, {nt}, {warps}, {stages}, {mj}>(w, s, b, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
+        Kind::Batch { shape, batch, blocks_per_sm, split, .. } => format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const float* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f8b<{n}, {kk}, {epi}, {bias}, {nt}, {warps}, {stages}, {mj}, {split}>(w, s, b, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             epi = shape.epi.cuda(),
@@ -219,9 +234,15 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
         Kind::Gemv { op: Fp4Gemv::GateUpAct, .. } => format!(
             "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* x, const float* nw, float* out) {{\n    gate_up_act_norm<DecFp4>(w, s, x, nw, out);\n}}\n\n"
         ),
-        Kind::Gemv { op: Fp4Gemv::Down, n, k } => format!(
-            "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* b, const float* xt, float* out) {{\n    linear_w<DecFp4, {n}, {k}, false, true>(w, s, b, xt, out);\n}}\n\n"
-        ),
+        Kind::Gemv { op: Fp4Gemv::Down, n, k: kk } => {
+            let d = crate::gemm::Fp4Down::new(&k.target, n, kk);
+            format!(
+                "extern \"C\" __global__ void __launch_bounds__({threads}, {bps}) {name}(const void* w, const unsigned char* s, const float* b, const float* xt, float* out) {{\n    fp4_down<{n}, {kk}, {teams}, {steps}>(w, s, xt, out);\n}}\n\n",
+                bps = d.blocks_per_sm,
+                teams = d.teams,
+                steps = d.steps,
+            )
+        }
         Kind::HeadNormFp4 { n, k: kk, rows } => format!(
             "extern \"C\" __global__ void __launch_bounds__(FP4_GEMV_THREADS) {name}(const void* w, const unsigned char* s, const float* b, const float* x, const float* nw, float* out) {{\n    head_norm_f4<{n}, {kk}, {rows}>(w, s, x, nw, out);\n}}\n\n"
         ),

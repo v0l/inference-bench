@@ -55,7 +55,8 @@ fn hand_tp(ops: &[Op], shards: &std::collections::BTreeMap<String, specrt::tp::S
                 out.push(Op::Linear { weight, quant, input, output: Buf::Partial });
                 match ops.get(i + 1) {
                     Some(Op::Norm { which, into: Buf::XnPlanes }) if fuse => {
-                        out.push(Op::AllReduceNorm { which: *which });
+                        out.push(Op::AllReduce);
+                        out.push(Op::Norm { which: *which, into: Buf::XnPlanes });
                         i += 1;
                     }
                     _ => out.push(Op::AllReduce),
@@ -70,6 +71,36 @@ fn hand_tp(ops: &[Op], shards: &std::collections::BTreeMap<String, specrt::tp::S
         i += 1;
     }
     out
+}
+
+fn flat(plan: &Plan) -> Plan {
+    let mut p = plan.clone();
+    for b in &mut p.blocks {
+        b.ops = specrt::plan::flatten(&b.ops);
+    }
+    for ops in [&mut p.head, &mut p.tail, &mut p.mtp, &mut p.mtp_head] {
+        *ops = specrt::plan::flatten(ops);
+    }
+    p
+}
+
+fn all_ops(plan: &Plan) -> Vec<Op> {
+    plan.head.iter().chain(plan.blocks.iter().flat_map(|b| &b.ops)).chain(&plan.tail).chain(&plan.mtp).chain(&plan.mtp_head).copied().collect()
+}
+
+fn fused_norms(plan: &Plan) -> usize {
+    all_ops(plan).iter().filter(|o| matches!(o, Op::Fused(f) if f.members[0] == Op::AllReduce && f.emitted[0].1.kernel == "ar_add_rmsnorm_f32")).count()
+}
+
+fn want_norms(plan: &Plan, fuse: bool) -> usize {
+    if !fuse {
+        return 0;
+    }
+    let mut n = 0;
+    for ops in [&plan.head, &plan.tail, &plan.mtp, &plan.mtp_head].into_iter().chain(plan.blocks.iter().map(|b| &b.ops)) {
+        n += ops.windows(2).filter(|w| w[0] == Op::AllReduce && matches!(w[1], Op::Norm { into: specrt::plan::Buf::XnPlanes, .. })).count();
+    }
+    n
 }
 
 fn hand_tp_plan(mut plan: Plan, shards: &std::collections::BTreeMap<String, specrt::tp::Shard>, fuse: bool) -> Plan {
@@ -94,8 +125,8 @@ fn tensor_parallel_passes_reproduce_the_hand_rewrite() {
                 let plan = Plan::build(&spec, phase, true);
                 let want = hand_tp_plan(plan.clone(), &shards, fuse);
                 match compile(&spec, plan, &sm120(), &Options::ranked(shards.clone(), fuse, 4096)) {
-                    Ok(got) if got == want => checked += 1,
-                    Ok(got) => failures.push(format!("{name} fuse={fuse} {phase:?}:\n got {:?}\nwant {:?}", got.blocks, want.blocks)),
+                    Ok(got) if flat(&got) == want && fused_norms(&got) == want_norms(&want, fuse) => checked += 1,
+                    Ok(got) => failures.push(format!("{name} fuse={fuse} {phase:?}: flat {} fused norms {} want {}", flat(&got) == want, fused_norms(&got), want_norms(&want, fuse))),
                     Err(e) => failures.push(format!("{name} fuse={fuse} {phase:?}: {e:#}")),
                 }
             }
@@ -154,7 +185,7 @@ fn step_kernels(spec: &Spec) -> Vec<Vec<String>> {
             if spec.attention.qk_norm_full {
                 k.extend(["q_norm_rows", "k_norm_rows"]);
             }
-            k.extend(["qk_norm_rope", "attention_split", "attention_reduce"]);
+            k.extend(["qk_norm_rope", "batch_decode_attention", "decode_step_combine"]);
             if spec.uses_branch() {
                 k.extend(store("o_proj_store", "o_proj"));
                 k.push(if spec.norm.sandwich { "norm_add" } else { "residual_add" });
@@ -312,6 +343,29 @@ fn spec_only_mixes_get_their_fusions_from_the_passes() {
         assert_eq!(count(Rule::Prologue), if s.norm.pre { 2 } else { 0 }, "{name}\n{}", trace.render());
         assert!(count(Rule::Epilogue) >= 3, "{name}\n{}", trace.render());
     }
+}
+
+#[test]
+fn every_emitted_launch_binds_the_parameters_of_its_kernel_in_the_module() {
+    let mut checked = 0;
+    for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
+        let Ok(module) = specrt::codegen::Module::generate(&spec, 4096) else { continue };
+        let source = module.source.to_string();
+        let plan = single(&spec, &sm120(), 4096).unwrap();
+        let ops = plan.head.iter().chain(plan.blocks.iter().flat_map(|b| &b.ops)).chain(&plan.tail);
+        for op in ops {
+            let Op::Fused(f) = op else { continue };
+            for (_, e) in &f.emitted {
+                let at = source.find(&format!(" {}(", e.kernel)).unwrap_or_else(|| panic!("{name}: {} is not in the module", e.kernel));
+                let open = at + e.kernel.len() + 2;
+                let close = open + source[open..].find(')').unwrap();
+                let names: Vec<&str> = source[open..close].split(',').map(|p| p.trim().rsplit([' ', '*']).next().unwrap()).collect();
+                assert_eq!(names, e.params, "{name}: {}", e.kernel);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
 }
 
 #[test]
