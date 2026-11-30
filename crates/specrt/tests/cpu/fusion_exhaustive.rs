@@ -231,15 +231,27 @@ fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_80() {
 }
 
 #[test]
-fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode() {
-    let rows = greedy_check(&|name, phase, _| name == SLOW && phase == "decode", false);
-    assert_eq!(rows.len(), 2);
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode_on_sm_120() {
+    let rows = greedy_check(&|name, phase, t| name == SLOW && phase == "decode" && t == "sm_120", false);
+    assert_eq!(rows.len(), 1);
 }
 
 #[test]
-fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps() {
-    let rows = greedy_check(&|name, phase, _| name == SLOW && phase != "decode", false);
-    assert!(rows.len() >= 2, "{}", rows.len());
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode_on_sm_80() {
+    let rows = greedy_check(&|name, phase, t| name == SLOW && phase == "decode" && t == "sm_80", false);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps_on_sm_120() {
+    let rows = greedy_check(&|name, phase, t| name == SLOW && phase != "decode" && t == "sm_120", false);
+    assert!(!rows.is_empty());
+}
+
+#[test]
+fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps_on_sm_80() {
+    let rows = greedy_check(&|name, phase, t| name == SLOW && phase != "decode" && t == "sm_80", false);
+    assert!(!rows.is_empty());
 }
 
 #[test]
