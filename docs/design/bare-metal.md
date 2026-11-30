@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0 and 1 are built; the image builder and init are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1 and the QEMU part of 4 are built; the image builder, init and boot paths are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 

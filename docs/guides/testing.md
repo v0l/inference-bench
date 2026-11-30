@@ -234,9 +234,10 @@ GPU server tests: `cargo test -p inference-bench-server --release --test serving
 ```bash
 cargo test -p inference-bench-appliance -p inference-bench-appliance-init
 crates/appliance/scripts/qemu-tiny-whisper.sh
+crates/appliance/scripts/qemu-netboot.sh
 ```
 
-The script needs `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and the systemd-boot stub (`IB_UKI_STUB`, else it fetches `systemd-boot-efi` with `apt-get download` into its temp dir). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with `console.log`. It prints `kernel_start_to_serving_s` and `PASS`. CPU only, about 10 s once built. Details: [appliance.md](../design/appliance.md).
+The script needs `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and the systemd-boot stub (`IB_UKI_STUB`, else it fetches `systemd-boot-efi` with `apt-get download` into its temp dir). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with `console.log`. It prints `kernel_start_to_serving_s` and `PASS`. CPU only, about 10 s once built. `qemu-netboot.sh` boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built. Details: [appliance.md](../design/appliance.md).
 
 ## Tier 4: Qwen3.5-4B NVFP4
 

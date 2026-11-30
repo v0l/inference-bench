@@ -2,6 +2,7 @@
 
 pub mod cmdline;
 pub mod dhcp;
+pub mod fetch;
 pub mod layers;
 pub mod log;
 pub mod modules;
