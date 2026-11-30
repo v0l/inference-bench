@@ -1578,3 +1578,23 @@ fn the_real_phonon_config_names_its_voice_catalogue() {
     let v = spec.tts.unwrap().voices;
     assert_eq!((v.repo.as_str(), v.catalogue.as_str(), v.default.as_str()), ("gradium/phonon-voices", "voices.jsonl", "Hadley"));
 }
+
+#[test]
+fn the_speaker_facts_read_rate_and_voices_and_a_load_default_voice_wins_over_an_unknown_name() {
+    let model = tiny_speaker_dir("facts");
+    std::fs::create_dir_all(model.join("voices")).unwrap();
+    std::fs::copy(phonon().join("voice.safetensors"), model.join("voices/a.safetensors")).unwrap();
+    std::fs::copy(phonon().join("voice.safetensors"), model.join("voices/b.safetensors")).unwrap();
+    std::fs::write(model.join("voices.jsonl"), "{\"filename\": \"voices/a.safetensors\", \"name\": \"Hadley\", \"language\": \"en\", \"locale\": \"en-us\"}\n{\"filename\": \"voices/b.safetensors\", \"name\": \"Alfie\", \"language\": \"en\", \"locale\": \"en-gb\", \"gender\": \"male\"}\n").unwrap();
+    let f = specrt::speech::tts::service::facts(&model).unwrap();
+    assert_eq!((f.sample_rate, f.language.as_str(), f.default_voice.as_str()), (24_000, "en", "Hadley"));
+    assert_eq!(f.voices.iter().map(|(v, on)| (v.name.as_str(), *on)).collect::<Vec<_>>(), [("Hadley", true), ("Alfie", true)]);
+    let s = specrt::speech::tts::service::Service::load_on_host(&model).unwrap();
+    assert_eq!(s.pick("alloy").unwrap().unwrap().0.name, "Hadley", "without a load default the model default speaks");
+    s.set_default_voice("alfie");
+    assert_eq!(s.pick("alloy").unwrap().unwrap().0.name, "Alfie", "an unknown name gets the load default");
+    assert_eq!(s.pick("").unwrap().unwrap().0.name, "Alfie");
+    assert_eq!(s.pick("hadley").unwrap().unwrap().0.name, "Hadley", "a known name is kept");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&model);
+}

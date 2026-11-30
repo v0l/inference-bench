@@ -14,7 +14,9 @@ mod imagegen;
 mod videogen;
 mod strip;
 mod job;
+mod kinds;
 mod load;
+mod loadpage;
 mod loadedlist;
 mod tiers;
 mod running;
@@ -26,6 +28,7 @@ mod serving;
 mod sessions;
 mod settings;
 mod shell;
+mod speech;
 mod specs;
 
 use eframe::egui;
@@ -81,6 +84,7 @@ pub struct App {
     pub load: Option<load::LoadDialog>,
     pub image_load: Option<imagegen::ImageLoad>,
     pub duplex_load: Option<duplex::DuplexLoad>,
+    pub speech_load: Option<speech::SpeechLoad>,
     pub generate: imagegen::GenerateState,
     pub generate_video: videogen::VideoState,
     pub picker_query: String,
@@ -125,6 +129,7 @@ impl App {
             load: None,
             image_load: None,
             duplex_load: None,
+            speech_load: None,
             generate: imagegen::GenerateState::default(),
             generate_video: videogen::VideoState::default(),
             picker_query: String::new(),
@@ -182,19 +187,25 @@ impl App {
     }
 
     pub fn open_load_dialog(&mut self, model: &LocalModel) {
+        use specrt::media::ModelKind;
+        self.load = None;
+        self.image_load = None;
         self.duplex_load = None;
-        if let Some(info) = imagegen::is_image(model) {
-            self.load = None;
-            self.image_load = Some(imagegen::ImageLoad::open(self, model, info));
-        } else if duplex::is_duplex(model) {
-            self.load = None;
-            self.image_load = None;
-            self.duplex_load = Some(duplex::DuplexLoad::open(self, model));
-        } else {
-            self.image_load = None;
-            self.load = Some(load::LoadDialog::open(self, model));
+        self.speech_load = None;
+        match model.kind {
+            ModelKind::Image | ModelKind::Video => match imagegen::is_image(model) {
+                Some(info) => self.image_load = Some(imagegen::ImageLoad::open(self, model, info)),
+                None => self.load = Some(load::LoadDialog::open(self, model)),
+            },
+            ModelKind::Duplex => self.duplex_load = Some(duplex::DuplexLoad::open(self, model)),
+            ModelKind::Transcription | ModelKind::Speech => self.speech_load = Some(speech::SpeechLoad::open(self, model)),
+            ModelKind::Text => self.load = Some(load::LoadDialog::open(self, model)),
         }
         self.models.preselect.retain(|p| p.model != model.name);
+    }
+
+    pub fn loading_page(&self) -> bool {
+        self.load.is_some() || self.image_load.is_some() || self.duplex_load.is_some() || self.speech_load.is_some()
     }
 
     pub fn generating(&self) -> bool {
@@ -391,3 +402,5 @@ mod tests_images;
 mod tests_video;
 #[cfg(test)]
 mod tests_duplex;
+#[cfg(test)]
+mod tests_kinds;

@@ -60,7 +60,7 @@ pub fn parse(form: Form, max_bytes: usize) -> Result<Parsed, ApiError> {
         t => Some(t.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).ok_or_else(|| ApiError::bad_request(format!("temperature {t:?} is not a number from 0 to 1")).with_code("invalid_value", "temperature"))?),
     };
     let language = Some(form.language.trim().to_lowercase()).filter(|l| !l.is_empty());
-    Ok(Parsed { pcm, rate, model: form.model.trim().to_string(), format: Format::parse(&form.response_format)?, request: Request { language, prompt: form.prompt, temperature } })
+    Ok(Parsed { pcm, rate, model: form.model.trim().to_string(), format: Format::parse(&form.response_format)?, request: Request { language, prompt: form.prompt, temperature, task: None } })
 }
 
 async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, ApiError> {
@@ -108,7 +108,7 @@ fn response(heard: &Heard, format: Format) -> Response {
         Format::Json => Json(json!({"text": heard.text})).into_response(),
         Format::Text => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], heard.text.clone()).into_response(),
         Format::VerboseJson => Json(json!({
-            "task": "transcribe",
+            "task": heard.task,
             "language": heard.language,
             "duration": heard.duration,
             "text": heard.text,

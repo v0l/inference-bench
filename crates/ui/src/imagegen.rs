@@ -430,7 +430,7 @@ impl ImageLoad {
         if !info.sizes.contains(&defaults.size) {
             defaults.size = info.default_size.clone();
         }
-        let device = app.inventory().local().filter(|c| c.selected).max_by_key(|c| c.free_bytes).and_then(|c| c.ordinal);
+        let device = crate::loadpage::freest(&crate::loadpage::cards(app));
         Self { model: model.clone(), info, defaults, device }
     }
 
@@ -441,97 +441,65 @@ impl ImageLoad {
 
 pub fn load_page(app: &mut App, ui: &mut egui::Ui) -> bool {
     let Some(mut d) = app.image_load.take() else { return false };
-    let (mut go, mut back) = (false, false);
-    if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        back = true;
-    }
-    let inv = app.inventory();
-    let cards: Vec<(usize, String, u64)> = inv.local().filter(|c| c.selected).filter_map(|c| c.ordinal.map(|o| (o, c.short(), c.free_bytes))).collect();
+    let cards = crate::loadpage::cards(app);
     let free = d.device.and_then(|o| cards.iter().find(|c| c.0 == o)).map(|c| c.2).or_else(|| app.free_gpu_bytes());
-    egui::Panel::top("img-load-head").frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })).show_inside(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("load image model").font(legend_font(16.0)).extra_letter_spacing(2.0).color(VALUE));
-            chip(ui, &d.model.name, READOUT, true);
-            chip(ui, d.info.kind.label(), TRACE, false);
-        });
-    });
-    egui::Panel::bottom("img-load-foot").frame(egui::Frame::NONE.fill(WELL).inner_margin(egui::Margin::symmetric(12, 8))).show_inside(ui, |ui| {
-        footer(ui, |ui| {
-            let label = if app.loaded_all().is_empty() { "load model" } else { "replace current" };
-            if ui.add(Key::new(label).solid(READOUT).min_width(120.0).id_salt("img-load-go")).clicked() {
-                go = true;
-            }
-            if ui.add(Key::new("cancel").outline(VALUE).min_width(100.0).id_salt("img-load-cancel")).clicked() {
-                back = true;
-            }
-        });
-    });
-    egui::CentralPanel::no_frame().show_inside(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-            let w = ui.available_width();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width(w.min(760.0));
-                ui.spacing_mut().item_spacing.y = 8.0;
-                section(ui, "generation defaults", "what the Generate page starts with", |ui| {
-                    row(ui, "size", |ui| {
-                        ui.allocate_ui(egui::vec2(150.0, KEY_H), |ui| {
-                            choice(ui, "img-size", &mut d.defaults.size, d.info.sizes.iter().map(|s| (s.clone(), s.clone())));
-                        });
-                    });
-                    row(ui, "steps", |ui| {
-                        ui.add(egui::DragValue::new(&mut d.defaults.steps).range(1..=200).speed(0.2));
-                    });
-                    row(ui, "guidance", |ui| {
-                        ui.add(egui::DragValue::new(&mut d.defaults.guidance).range(0.0..=30.0).speed(0.05).max_decimals(2));
-                    });
-                    switch(ui, "text encoder", &mut d.defaults.offload_text_encoder, "release after encoding", "The text encoder runs once per prompt. Released, its memory goes back to the GPU before the denoiser steps; kept, the next prompt starts sooner.");
+    let serves = match d.info.kind {
+        ModelKind::Video => "/v1/videos",
+        _ => "/v1/images/generations",
+    };
+    let page = crate::loadpage::Page { id: "img-load", model: d.model.clone(), kind: d.info.kind, serves, replacing: !app.loaded_all().is_empty(), ready: true };
+    let action = crate::loadpage::show(ui, &page, |ui| {
+        section(ui, "generation defaults", "what the Generate page starts with", |ui| {
+            row(ui, "size", |ui| {
+                ui.allocate_ui(egui::vec2(150.0, KEY_H), |ui| {
+                    choice(ui, "img-size", &mut d.defaults.size, d.info.sizes.iter().map(|s| (s.clone(), s.clone())));
                 });
-                section(ui, "components", "where each part lives", |ui| {
-                    if !cards.is_empty() {
-                        row(ui, "gpu", |ui| {
-                            let mut picked = d.device.unwrap_or(cards[0].0);
-                            let wide = ui.available_width().clamp(120.0, 220.0);
-                            ui.allocate_ui(egui::vec2(wide, KEY_H), |ui| {
-                                choice(ui, "img-gpu", &mut picked, cards.iter().map(|(o, name, f)| (*o, format!("{name}, {} free", human_size(*f)))));
-                            });
-                            d.device = Some(picked);
-                        });
-                    }
-                    for c in &d.info.components {
-                        let place = match (c.resident, c.name.as_str()) {
-                            (true, _) => "on the GPU for every request",
-                            (false, "text_encoder") if d.defaults.offload_text_encoder => "loaded per prompt, then released",
-                            (false, _) => "on the GPU while loaded",
-                        };
-                        Line::new().legend(&c.name.replace('_', " ")).column(ui, 120.0).value(human_size(c.bytes)).gap(10.0).note(place).wrapped(ui);
-                    }
-                    let need = d.resident_bytes();
-                    Line::new().legend("resident").column(ui, 120.0).set(human_size(need)).gap(10.0).note("plus the activations the admission check reserves per request").wrapped(ui);
-                    match free {
-                        Some(f) if f >= need => status(ui, true, &format!("fits: {} free on the GPU", human_size(f))),
-                        Some(f) => status(ui, false, &format!("{} more than the {} free", human_size(need - f), human_size(f))),
-                        None => {}
-                    }
-                });
-                hint(ui, "Requests are checked against free memory before any step runs: a VAE that does not fit decodes in tiles, guidance that does not fit runs as two passes, anything else is refused with the bytes it needs.");
             });
+            row(ui, "steps", |ui| {
+                ui.add(egui::DragValue::new(&mut d.defaults.steps).range(1..=200).speed(0.2));
+            });
+            row(ui, "guidance", |ui| {
+                ui.add(egui::DragValue::new(&mut d.defaults.guidance).range(0.0..=30.0).speed(0.05).max_decimals(2));
+            });
+            switch(ui, "text encoder", &mut d.defaults.offload_text_encoder, "release after encoding", "The text encoder runs once per prompt. Released, its memory goes back to the GPU before the denoiser steps; kept, the next prompt starts sooner.");
         });
+        section(ui, "memory", "where each part lives", |ui| {
+            if !cards.is_empty() {
+                let mut picked = crate::loadpage::Device::Gpu(d.device.unwrap_or(cards[0].0));
+                crate::loadpage::device_row(ui, "img-gpu", &mut picked, &cards, false);
+                if let crate::loadpage::Device::Gpu(o) = picked {
+                    d.device = Some(o);
+                }
+            }
+            for c in &d.info.components {
+                let place = match (c.resident, c.name.as_str()) {
+                    (true, _) => "on the GPU for every request",
+                    (false, "text_encoder") if d.defaults.offload_text_encoder => "loaded per prompt, then released",
+                    (false, _) => "on the GPU while loaded",
+                };
+                Line::new().legend(&c.name.replace('_', " ")).column(ui, 120.0).value(human_size(c.bytes)).gap(10.0).note(place).wrapped(ui);
+            }
+            crate::loadpage::memory(ui, "resident", d.resident_bytes(), "plus the activations the admission check reserves per request", free, "on the GPU");
+        });
+        hint(ui, "Requests are checked against free memory before any step runs: a VAE that does not fit decodes in tiles, guidance that does not fit runs as two passes, anything else is refused with the bytes it needs.");
     });
-    if go {
-        app.settings.model_image.insert(d.model.name.clone(), d.defaults.clone());
-        let _ = app.settings.save(&app.dir);
-        app.generate.for_model.clear();
-        app.generate_video.for_model.clear();
-        let mut engine = app.settings.engine_for(&d.model.name);
-        if let Some(dev) = d.device {
-            engine.overrides.insert(specrt::media::DEVICE_KEY.into(), serde_json::json!(dev));
+    match action {
+        crate::loadpage::Action::Load => {
+            app.settings.model_image.insert(d.model.name.clone(), d.defaults.clone());
+            let _ = app.settings.save(&app.dir);
+            app.generate.for_model.clear();
+            app.generate_video.for_model.clear();
+            let mut engine = app.settings.engine_for(&d.model.name);
+            if let Some(dev) = d.device {
+                engine.overrides.insert(specrt::media::DEVICE_KEY.into(), serde_json::json!(dev));
+            }
+            app.load_model_placed(&d.model, 0, 1, None, Vec::new(), engine, false);
+            if app.tab == crate::Tab::Models {
+                app.tab = crate::Tab::Chat;
+            }
         }
-        app.load_model_placed(&d.model, 0, 1, None, Vec::new(), engine, false);
-        if app.tab == crate::Tab::Models {
-            app.tab = crate::Tab::Chat;
-        }
-    } else if !back {
-        app.image_load = Some(d);
+        crate::loadpage::Action::Back => {}
+        crate::loadpage::Action::Stay => app.image_load = Some(d),
     }
     true
 }
