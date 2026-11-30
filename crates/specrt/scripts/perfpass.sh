@@ -131,8 +131,6 @@ run() {
 }
 
 if [ "$only" = sglang ]; then
-    exec 9>/tmp/gpu27.lock
-    flock 9
     mkdir -p "$work/raw"
     ckpt=$model
     case $model in
@@ -151,8 +149,8 @@ if [ "$mode" = family ]; then
 fi
 bench=$target/release/bench
 
-exec 9>/tmp/gpu27.lock
-if [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then echo "waiting for gpu27.lock"; flock 9; echo "lock held"; fi
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0 $*" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 
 if [ "$mode" = ab ]; then
     for r in $(seq "$rounds"); do

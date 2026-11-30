@@ -51,7 +51,24 @@ base[rec * (LO ? 8 : 4) + reg] = hi;
 if (LO) base[rec * 8 + 4 + reg] = lo;
 ",
     );
-    [split_tile(), pack, put].join("\n")
+    [split_tile(), pack, put, ready()].join("\n")
+}
+
+fn ready() -> String {
+    let publish = device_fn("", "void gdn_publish(unsigned* flag, unsigned epoch)", "__threadfence();\nasm volatile(\"st.release.gpu.global.u32 [%0], %1;\" :: \"l\"(flag), \"r\"(epoch) : \"memory\");\n");
+    let wait = device_fn(
+        "",
+        "void gdn_wait(const unsigned* flag, unsigned epoch)",
+        "unsigned v;
+asm volatile(\"ld.acquire.gpu.global.u32 %0, [%1];\" : \"=r\"(v) : \"l\"(flag) : \"memory\");
+while (v != epoch) {
+    __nanosleep(32);
+    asm volatile(\"ld.acquire.gpu.global.u32 %0, [%1];\" : \"=r\"(v) : \"l\"(flag) : \"memory\");
+}
+__threadfence();
+",
+    );
+    [publish, wait].join("\n")
 }
 
 pub fn planes() -> String {

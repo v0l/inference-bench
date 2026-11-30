@@ -35,7 +35,7 @@ impl Transcribe for Echo {
         let text = format!("heard {} samples", pcm.len());
         let duration = pcm.len() as f64 / 16_000.0;
         let segment = Segment { id: 0, seek: 0, start: 0.0, end: duration, text: text.clone(), tokens: vec![1, 2], temperature: 0.0, avg_logprob: -0.1, compression_ratio: 1.0, no_speech_prob: 0.01 };
-        Ok(Heard { text, language: request.language.clone().or(Some("en".into())), duration, segments: vec![segment], tokens: vec![1, 2] })
+        Ok(Heard { text, language: request.language.clone().or(Some("en".into())), task: request.task.clone().unwrap_or_else(|| "transcribe".into()), duration, segments: vec![segment], tokens: vec![1, 2] })
     }
 }
 
@@ -174,7 +174,7 @@ fn every_openai_field_is_read_unknown_ones_are_ignored_and_audio_is_resampled_an
     assert_eq!(code, 200, "{body}");
     let (n, r) = seen.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!(n, 16_000, "one second at 48 kHz stereo is 16000 mono samples at the model's rate");
-    assert_eq!(r, Heard_request { language: Some("de".into()), prompt: "Vorher.".into(), temperature: Some(0.2) });
+    assert_eq!(r, Heard_request { language: Some("de".into()), prompt: "Vorher.".into(), temperature: Some(0.2), task: None });
     let (ct, body) = form(&[("response_format", "text")], &wav::wav_bytes(&[0.0; 8000], 8000));
     let (code, text, headers) = post(&rig, &ct, body, None, None);
     assert_eq!((code, text.as_str()), (200, "heard 16000 samples"));

@@ -51,6 +51,7 @@ reason = "masked diffusion LM: every step re-runs the whole block bidirectionall
 "quantisation declared only in hf_quant_config.json" = 1206
 "layer N mlp.gate_proj is in two groups" = 1207
 "fp8 weights need hidden, intermediate, head_dim and the linear value dim to be multiples of N" = 1207
+"fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of N" = 1641
 "nvfp4_g16 is supported for [mlp] quant only" = 1207
 "nvfp4_g16 needs hidden and intermediate to be multiples of N" = 1207
 "mixture-of-experts with Fp8Channel expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are)" = 1207

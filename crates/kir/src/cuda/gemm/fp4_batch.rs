@@ -10,10 +10,14 @@ __device__ __forceinline__ unsigned f4b_byte(const uint4& q, int i) {
     return (word >> (8 * (i & 3))) & 0xffu;
 }
 
+__device__ __forceinline__ void f4b_prefetch_l2(const void* p) {
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
+}
+
 "##.to_string(),
         prim::batch_store("f4b"),
         r##"
-template <int N, int K, int EPI, int NT, int WARPS, int STAGES, int MJ>
+template <int N, int K, int EPI, int NT, int WARPS, int STAGES, int MJ, bool SPLIT, int AHEAD = 0>
 __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* scales, const bf16_t* x_hi, const bf16_t* x_lo,
                                          float* out, bf16_t* out_hi, bf16_t* out_lo, float* part, int tokens, int splits) {
     constexpr int M = NT * 8;
@@ -22,7 +26,7 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
     constexpr int CHUNKS = K / F4B_KC;
     constexpr int KG = K / FP4_GROUP;
     constexpr int PIECES = F4B_KC / 4;
-    constexpr int LOADS = 2 * M * PIECES;
+    constexpr int LOADS = (SPLIT ? 2 : 1) * M * PIECES;
     static_assert(F4B_KC == 128, "four lanes of 16 bytes span one chunk of a row");
     static_assert(K % F4B_KC == 0, "K must be a multiple of the chunk");
     static_assert(N % 16 == 0, "rows come in mma tiles of 16");
@@ -61,6 +65,12 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
         r##"        uint4 nq[MJ][2];
         unsigned ns[MJ][2];
         if (it + 1 < nc) load_w(c_begin + it + 1, nq, ns);
+        if (AHEAD > 0 && it + AHEAD < nc) {
+#pragma unroll
+            for (int i = 0; i < MJ; i++)
+#pragma unroll
+                for (int h = 0; h < 2; h++) f4b_prefetch_l2(wrow[i][h] + (size_t)(c_begin + it + AHEAD) * (F4B_KC / 2));
+        }
         const bf16_t* xh = xs + (it % STAGES) * STAGE;
         const bf16_t* xl = xh + PLANE;
         unsigned sc[MJ][2][2];
@@ -74,7 +84,7 @@ sc[i][h][1] = f4b_scale_bf16x2((s[i][h] >> 8) & 0xffu);
 #pragma unroll
             for (int n = 0; n < NT; n++) {
                 bh[n] = *(const uint2*)(xh + ((k * M + n * 8 + g) * 4 + t) * 4);
-                bl[n] = *(const uint2*)(xl + ((k * M + n * 8 + g) * 4 + t) * 4);
+                if (SPLIT) bl[n] = *(const uint2*)(xl + ((k * M + n * 8 + g) * 4 + t) * 4);
             }
 #pragma unroll
             for (int i = 0; i < MJ; i++) {
@@ -86,7 +96,7 @@ sc[i][h][1] = f4b_scale_bf16x2((s[i][h] >> 8) & 0xffu);
                 unsigned a3 = f4b_e2m1x2_bf16(f4b_byte(q[i][1], 2 * k + 1), s1);
 #pragma unroll
                 for (int n = 0; n < NT; n++) {
-                    mma_bf16(acc[i][n], a0, a1, a2, a3, bl[n].x, bl[n].y);
+                    if (SPLIT) mma_bf16(acc[i][n], a0, a1, a2, a3, bl[n].x, bl[n].y);
                     mma_bf16(acc[i][n], a0, a1, a2, a3, bh[n].x, bh[n].y);
                 }
             }

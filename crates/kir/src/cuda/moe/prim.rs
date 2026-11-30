@@ -25,6 +25,6 @@ fn values(m: &crate::ops::MoeShape) -> String {
     )
 }
 
-pub fn fp8_grid() -> String {
-    format!("constexpr int MOE_WARPS = {};\ntemplate <int K> constexpr int MOE_FP8_KB = (K + FP8_BLOCK - 1) / FP8_BLOCK;\ntemplate <int ROWS, int K> constexpr int MOE_FP8_GRID = ((ROWS + FP8_BLOCK - 1) / FP8_BLOCK) * MOE_FP8_KB<K>;\n\n", crate::moe::EXPERT_WARPS)
+pub fn fp8_grid(row_block: usize) -> String {
+    format!("constexpr int MOE_WARPS = {};\nconstexpr int MOE_FP8_ROWS = {row_block};\ntemplate <int K> constexpr int MOE_FP8_KB = (K + FP8_BLOCK - 1) / FP8_BLOCK;\ntemplate <int ROWS, int K> constexpr int MOE_FP8_GRID = ((ROWS + MOE_FP8_ROWS - 1) / MOE_FP8_ROWS) * MOE_FP8_KB<K>;\n\n", crate::moe::EXPERT_WARPS)
 }

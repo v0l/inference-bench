@@ -2,6 +2,7 @@ use crate::{App, Tab};
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_bench::prelude::*;
 use inference_bench_core::library::human_size;
+use specrt::media::ModelKind;
 
 const RAIL_W: f32 = 92.0;
 const RAIL_ITEM_H: f32 = 64.0;
@@ -17,10 +18,14 @@ const TABS: [(Tab, &str); 5] = [
 fn rail(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(6.0);
-    let generating = app.generating();
-    let speaking = app.speaking();
+    let chat_label = match app.loaded().map(|l| l.kind) {
+        Some(ModelKind::Image | ModelKind::Video) => "generate",
+        Some(ModelKind::Duplex) => "voice",
+        Some(ModelKind::Transcription | ModelKind::Speech) => "audio",
+        _ => "chat",
+    };
     for (tab, label) in TABS {
-        let label = if tab == Tab::Chat && generating { "generate" } else if tab == Tab::Chat && speaking { "voice" } else { label };
+        let label = if tab == Tab::Chat { chat_label } else { label };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(RAIL_W, RAIL_ITEM_H), Sense::click());
         let on = app.tab == tab;
         let p = ui.painter();
@@ -42,6 +47,7 @@ fn rail(app: &mut App, ui: &mut egui::Ui) {
             app.load = None;
             app.image_load = None;
             app.duplex_load = None;
+            app.speech_load = None;
             app.tab = tab;
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
@@ -181,10 +187,17 @@ pub fn draw(app: &mut App, root: &mut egui::Ui) {
         if crate::duplex::load_page(app, ui) {
             return;
         }
+        if crate::speech::load_page(app, ui) {
+            return;
+        }
+        let kind = app.loaded().map(|l| l.kind);
         match app.tab {
-            Tab::Chat if app.speaking() => crate::duplex::draw(app, ui),
-            Tab::Chat if app.generating() => crate::imagegen::draw(app, ui),
-            Tab::Chat => crate::chat::draw(app, ui),
+            Tab::Chat => match kind {
+                Some(ModelKind::Duplex) => crate::duplex::draw(app, ui),
+                Some(ModelKind::Image | ModelKind::Video) => crate::imagegen::draw(app, ui),
+                Some(ModelKind::Transcription | ModelKind::Speech) => crate::speech::draw(app, ui),
+                Some(ModelKind::Text) | None => crate::chat::draw(app, ui),
+            },
             Tab::Models => crate::models::draw(app, ui),
             Tab::Server => crate::server::draw(app, ui),
             Tab::Hardware => crate::hardware::draw(app, ui),

@@ -423,7 +423,7 @@ fn head_batch_probe(t: &kir::Target, n: usize, k: usize, spec: &str) -> (HeadPro
     let splits = v.get(5).copied().unwrap_or_else(|| batch.splits(t, n, k));
     let name = format!("probe_f4b_{}", spec.replace('x', "_"));
     let shape = kir::gemm::GemmShape::new(n, k, kir::gemm::Epilogue::Store, false);
-    let kind = kir::gemm::Kind::Batch { shape, wf: kir::gemm::WeightFormat::Fp4, batch, blocks_per_sm: v[4] };
+    let kind = kir::gemm::Kind::Batch { shape, wf: kir::gemm::WeightFormat::Fp4, batch, blocks_per_sm: v[4], split: v.get(6).is_none_or(|&s| s == 1), ahead: v.get(7).copied().unwrap_or(0) };
     let inst = kir::gemm::KernelInstance { name: name.clone(), target: *t, kind, threads: batch.threads(), smem_bytes: batch.smem() };
     let src = kir::cuda::emit_gemm(&inst).unwrap();
     (HeadProbe { name, grid: (n.div_ceil(batch.rows()) as u32, splits as u32), threads: batch.threads(), smem: batch.smem(), batch: Some(splits as u32) }, src)
@@ -436,7 +436,10 @@ struct HeadRow {
 }
 
 fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite: &str, timed: bool) -> Vec<HeadRow> {
-    let s = spec("qwen3.8-27b-nvfp4");
+    let mut s = spec("qwen3.8-27b-nvfp4");
+    if let Ok(v) = std::env::var("SPECRT_HEAD_SPLIT") {
+        s.runtime.split_activations = Some(v == "1");
+    }
     let ctx = CudaContext::new(0).unwrap();
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let shape = specrt::gemm::linear_shape(&s, "lm_head");
@@ -499,8 +502,7 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
     };
     let func = |name: &str, smem: u32| {
         let f = loaded.function(name).unwrap();
-        use cudarc::driver::sys::CUfunction_attribute as A;
-        f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
+        specrt::jit::set_smem(&f, smem).unwrap();
         f
     };
     let reduce = func("mtp_head_f4b_reduce", 0);
@@ -532,6 +534,9 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
     };
     let bf16_bytes = (n * k * 2) as f64;
     let fp4_bytes = (n * k / 2 + n * k / 16) as f64;
+    let warm_ms: u128 = list("SPECRT_HEAD_WARM_MS", "400")[0].parse().unwrap();
+    let flush_mb: usize = list("SPECRT_HEAD_DIRTY_MB", "0")[0].parse().unwrap();
+    let mut flush = (flush_mb > 0).then(|| stream.alloc_zeros::<u8>(flush_mb << 20).unwrap());
     let mut table = Vec::new();
     for &m in rows_list {
         let mut cands: Vec<(String, HeadProbe)> = Vec::new();
@@ -579,20 +584,36 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
                 table.push(HeadRow { rows: m, label: label.clone(), differ });
                 continue;
             }
-            for _ in 0..3 {
-                run(p, m);
+            let warm = std::time::Instant::now();
+            while warm.elapsed().as_millis() < warm_ms {
+                for _ in 0..4 {
+                    run(p, m);
+                }
+                stream.synchronize().unwrap();
             }
-            let mut t: Vec<f32> = (0..9)
-                .map(|_| {
-                    let a = ev();
-                    for _ in 0..4 {
+            let mut t: Vec<f32> = match flush.as_mut() {
+                Some(f) => (0..24)
+                    .map(|_| {
+                        stream.memset_zeros(f).unwrap();
+                        let a = ev();
                         run(p, m);
-                    }
-                    let b = ev();
-                    stream.synchronize().unwrap();
-                    a.elapsed_ms(&b).unwrap() * 1e3 / 4.0
-                })
-                .collect();
+                        let b = ev();
+                        stream.synchronize().unwrap();
+                        a.elapsed_ms(&b).unwrap() * 1e3
+                    })
+                    .collect(),
+                None => (0..9)
+                    .map(|_| {
+                        let a = ev();
+                        for _ in 0..4 {
+                            run(p, m);
+                        }
+                        let b = ev();
+                        stream.synchronize().unwrap();
+                        a.elapsed_ms(&b).unwrap() * 1e3 / 4.0
+                    })
+                    .collect(),
+            };
             t.sort_by(f32::total_cmp);
             let us = t[t.len() / 2] as f64;
             let bytes = if p.batch.is_some() { fp4_bytes } else { bf16_bytes };

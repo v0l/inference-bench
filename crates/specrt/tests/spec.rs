@@ -312,10 +312,12 @@ fn compressed_tensors_groups_that_are_not_fp8_channel_or_nvfp4_g16_are_refused()
     v["quantization_config"]["config_groups"]["group_0"]["weights"]["strategy"] = serde_json::json!("tensor");
     assert!(Spec::from_hf_config(&v.to_string()).is_err());
     let mut v = nvfp4_config();
+    let q_proj = "model.language_model.layers.7.self_attn.q_proj";
+    v["quantization_config"]["config_groups"]["group_0"]["targets"].as_array_mut().unwrap().retain(|t| t.as_str().unwrap() != q_proj);
     let targets = v["quantization_config"]["config_groups"]["group_1"]["targets"].as_array_mut().unwrap();
     targets.retain(|t| t.as_str().unwrap() != "model.language_model.layers.7.mlp.down_proj");
-    targets.push(serde_json::json!("model.language_model.layers.7.self_attn.q_proj"));
-    assert!(Spec::from_hf_config(&v.to_string()).is_err(), "an nvfp4 attention projection");
+    targets.push(serde_json::json!(q_proj));
+    assert!(Spec::from_hf_config(&v.to_string()).is_err(), "one nvfp4 attention projection beside fp8 ones");
 }
 
 #[test]
@@ -718,6 +720,47 @@ fn compressed_tensors_regex_targets_resolve_to_per_layer_dtypes() {
     assert_eq!(at(9, "linear_attn.out_proj"), Some(Quant::Fp8Channel));
     assert_eq!(at(0, "mlp.up_proj"), Some(Quant::Nvfp4G16));
     assert_eq!(at(0, "linear_attn.in_proj_a"), None);
+}
+
+#[test]
+fn overlapping_compressed_tensors_groups_take_the_first_group_that_matches() {
+    let json = std::fs::read_to_string(root().join("tests/fixtures/popular/unsloth__Qwen3.8-27B-NVFP4/config.json")).unwrap();
+    let spec = Spec::from_hf_config_serving(&json).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(spec.quant, Quant::Fp8Channel);
+    assert_eq!((spec.mlp.quant, spec.mlp.quant_until), (Some(Quant::Nvfp4G16), Some(56)));
+    let k = kinds(&json);
+    assert_eq!(k[&(55, "mlp.gate_proj".to_string())], Quant::Nvfp4G16);
+    assert_eq!(k[&(56, "mlp.gate_proj".to_string())], Quant::Fp8Channel);
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let groups = v["quantization_config"]["config_groups"].as_object_mut().unwrap();
+    let fp8 = groups.shift_remove("group_0").unwrap();
+    groups.insert("group_0".into(), fp8);
+    let k = kinds(&v.to_string());
+    assert_eq!(k[&(56, "mlp.gate_proj".to_string())], Quant::Nvfp4G16, "the nvfp4 group now comes first");
+    let tiny = std::fs::read_to_string(root().join("tests/fixtures/tiny-qwen3.5-27b/config.json")).unwrap();
+    let mut regex: serde_json::Value = serde_json::from_str(&tiny).unwrap();
+    let groups = &mut regex["quantization_config"]["config_groups"];
+    groups["group_0"]["targets"] = serde_json::json!(["re:.*self_attn\\.(q|k|v|o)_proj$", "re:.*linear_attn\\.(in_proj_qkv|in_proj_z|out_proj)$", "re:.*lm_head", "re:.*layers\\.(3)\\.mlp\\.(gate|up|down)_proj$"]);
+    groups["group_1"]["targets"] = serde_json::json!(["re:.*mlp\\.(gate|up|down)_proj$"]);
+    assert_eq!(Spec::from_hf_config_serving(&regex.to_string()).unwrap(), Spec::from_hf_config_serving(&tiny).unwrap(), "the tiny 27b fixture in the overlapping layout");
+}
+
+#[test]
+fn an_all_linear_nvfp4_checkpoint_quantises_every_class_its_ignore_list_leaves() {
+    let all = Spec::from_hf_config_serving(&popular("nvidia__Qwen3-8B-NVFP4")).unwrap();
+    assert_eq!((all.quant, all.mlp.quant, all.attention.quant), (Quant::Bf16, Some(Quant::Nvfp4G16), Some(Quant::Nvfp4G16)));
+    let gemma = Spec::from_hf_config_serving(&popular("nvidia__Gemma-4-31B-IT-NVFP4")).unwrap();
+    assert_eq!((gemma.quant, gemma.mlp.quant, gemma.attention.quant), (Quant::Bf16, Some(Quant::Nvfp4G16), None), "self_attn* is ignored");
+    assert_eq!(gemma.linear_quant("qkv", 0), Quant::Bf16);
+    let ornith = Spec::from_hf_config_serving(&popular("protoLabsAI__Ornith-1.0-9B-NVFP4")).unwrap();
+    assert_eq!((ornith.attention.quant, ornith.linear_attention.as_ref().unwrap().quant), (Some(Quant::Nvfp4G16), None), "the delta-net projections are ignored");
+    let mut bad = all.clone();
+    bad.quant = Quant::Fp8Channel;
+    assert!(bad.validate().unwrap_err().to_string().contains("[attention] quant"));
+}
+
+fn popular(dir: &str) -> String {
+    std::fs::read_to_string(root().join("tests/fixtures/popular").join(dir).join("config.json")).unwrap()
 }
 
 #[test]

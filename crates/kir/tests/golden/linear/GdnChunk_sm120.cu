@@ -128,9 +128,25 @@ __device__ __forceinline__ void gdn_frag_put(unsigned* base, int m, int k, float
     if (LO) base[rec * 8 + 4 + reg] = lo;
 }
 
+__device__ __forceinline__ void gdn_publish(unsigned* flag, unsigned epoch) {
+    __threadfence();
+    asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(flag), "r"(epoch) : "memory");
+}
+
+__device__ __forceinline__ void gdn_wait(const unsigned* flag, unsigned epoch) {
+    unsigned v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(flag) : "memory");
+    while (v != epoch) {
+        __nanosleep(32);
+        asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(flag) : "memory");
+    }
+    __threadfence();
+}
+
 extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float* qn, const float* kn, const float* mix,
                                                                  const float* g, const float* beta, float* w,
-                                                                 float* u, float* aqk, float* gc, float* qe, float* kt, int tokens) {
+                                                                 float* u, float* aqk, float* gc, float* qe, float* kt, int tokens,
+                                                                 unsigned* ready, unsigned epoch) {
     constexpr int C = LA_CHUNK;
     extern __shared__ __align__(16) unsigned char la_smem[];
     float* ks = (float*)la_smem;
@@ -443,6 +459,8 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
         if (t0 + k + 1 >= tokens) v1 = 0.0f;
         gdn_frag_put<C / 16, LA_LO_KV>(kp, d, k, v0, v1);
     }
+    __syncthreads();
+    if (tid == 0) gdn_publish(ready + c * LA_VH + h, epoch);
 }
 
 
@@ -470,7 +488,8 @@ __device__ __forceinline__ void gdn_mma_planes(float (*acc)[4], const uint4* ap,
 
 extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const float* w, const float* qe, const float* kt,
                                                                            const float* u, const float* aqk, const float* gc,
-                                                                           float* state, float* o, int slot, int tokens) {
+                                                                           float* state, float* o, int slot, int tokens,
+                                                                           const unsigned* ready, unsigned epoch) {
     constexpr int C = LA_CHUNK;
     constexpr int WARPS = C / 16;
     constexpr int NT = LA_COLS / 8;
@@ -518,6 +537,7 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
                 }
     };
     store_state_planes();
+    if (threadIdx.x == 0) gdn_wait(ready + h, epoch);
     __syncthreads();
     int chunks = (tokens + C - 1) / C;
     for (int c = 0; c < chunks; c++) {
@@ -579,6 +599,7 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
         }
         __syncthreads();
         store_state_planes();
+        if (threadIdx.x == 0 && c + 1 < chunks) gdn_wait(ready + (c + 1) * LA_VH + h, epoch);
         __syncthreads();
     }
 #pragma unroll

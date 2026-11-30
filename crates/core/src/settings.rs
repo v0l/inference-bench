@@ -63,6 +63,10 @@ pub struct Settings {
     pub cluster: ClusterSettings,
     #[serde(default)]
     pub model_image: BTreeMap<String, ImageDefaults>,
+    #[serde(default)]
+    pub library_kinds: std::collections::BTreeSet<specrt::media::ModelKind>,
+    #[serde(default)]
+    pub discover_kinds: std::collections::BTreeSet<specrt::media::ModelKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,6 +171,8 @@ impl Default for Settings {
             specs_update_hours: default_specs_hours(),
             cluster: ClusterSettings::default(),
             model_image: BTreeMap::new(),
+            library_kinds: Default::default(),
+            discover_kinds: Default::default(),
         }
     }
 }

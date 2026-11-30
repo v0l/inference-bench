@@ -752,9 +752,7 @@ impl Checkpoint {
         if let Some(module) = weight.strip_suffix(".weight")
             && self.is_fp4(module)
         {
-            let fp4 = self.fp4(module, rows, cols)?;
-            let w = (0..rows).flat_map(|r| fp4.dequant_row(r)).map(f32_to_bf16).collect();
-            return Ok(Raw::Bf16 { w: Cow::Owned(w), cols });
+            return Ok(Raw::Fp4(self.fp4(module, rows, cols)?));
         }
         let v = self.view(weight)?;
         if v.dtype != Dtype::F8_E4M3 {
@@ -863,6 +861,7 @@ enum Raw<'a> {
     Q8 { values: Vec<i8>, scales: Vec<f32>, cols: usize },
     Ggml(DeviceRows<'a>),
     Fp8 { w: Cow<'a, [u8]>, grid: Vec<f32>, map: Vec<u32>, cols: usize },
+    Fp4(crate::nvfp4::Fp4<'a>),
 }
 
 fn pad_cols(raw: Raw<'_>, cols: usize) -> Raw<'_> {
@@ -898,7 +897,7 @@ impl Raw<'_> {
         match self {
             Raw::Q8 { .. } => Raw::Q8 { values: vec![0; rows * cols], scales: vec![0.0; rows * cols / Q8_GROUP], cols },
             Raw::Fp8 { .. } => Raw::Fp8 { w: Cow::Owned(vec![0; rows * cols]), grid: vec![1.0; cols.div_ceil(FP8_BLOCK)], map: vec![0; rows], cols },
-            Raw::Bf16 { .. } | Raw::Ggml(_) => Raw::Bf16 { w: Cow::Owned(vec![0; rows * cols]), cols },
+            Raw::Bf16 { .. } | Raw::Ggml(_) | Raw::Fp4(_) => Raw::Bf16 { w: Cow::Owned(vec![0; rows * cols]), cols },
         }
     }
 }
@@ -912,6 +911,7 @@ impl<'a> Raw<'a> {
     fn cols(&self) -> usize {
         match self {
             Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } => *cols,
+            Raw::Fp4(f) => f.cols,
             Raw::Ggml(d) => d.cols,
         }
     }
@@ -922,6 +922,7 @@ impl<'a> Raw<'a> {
             Raw::Q8 { values, cols, .. } => values.len() / cols,
             Raw::Ggml(d) => d.rows.len(),
             Raw::Fp8 { w, cols, .. } => w.len() / cols,
+            Raw::Fp4(f) => f.rows(),
         }
     }
 
@@ -933,6 +934,7 @@ impl<'a> Raw<'a> {
                 Raw::Q8 { values: values[from * cols..to * cols].to_vec(), scales: scales[from * groups..to * groups].to_vec(), cols: *cols }
             }
             Raw::Ggml(d) => Raw::Ggml(DeviceRows { parts: d.parts.clone(), rows: d.rows[from..to].to_vec(), cols: d.cols }),
+            Raw::Fp4(f) => Raw::Fp4(f.slice_rows(from, to)),
             Raw::Fp8 { w, grid, map, cols } => {
                 let kb = cols.div_ceil(FP8_BLOCK) as u32;
                 let map = &map[from..to];
@@ -987,6 +989,10 @@ impl<'a> Raw<'a> {
                 let out = (0..d.rows.len()).flat_map(|r| d.row_f32(r)).map(f32_to_bf16).collect();
                 Raw::Bf16 { w: Cow::Owned(out), cols: d.cols }
             }
+            Raw::Fp4(f) => {
+                let out = (0..f.rows()).flat_map(|r| f.dequant_row(r)).map(f32_to_bf16).collect();
+                Raw::Bf16 { w: Cow::Owned(out), cols: f.cols }
+            }
             bf16 => bf16,
         }
     }
@@ -1017,6 +1023,13 @@ impl<'a> Raw<'a> {
         }
         if parts.iter().any(|p| matches!(p, Raw::Fp8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Fp8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
+        }
+        if parts.iter().any(|p| matches!(p, Raw::Fp4(_))) {
+            let fp4: Vec<crate::nvfp4::Fp4<'a>> = parts.iter().filter_map(|p| if let Raw::Fp4(f) = p { Some(f.clone()) } else { None }).collect();
+            return Ok(match (fp4.len() == parts.len()).then(|| crate::nvfp4::Fp4::concat(fp4)).and_then(Result::ok) {
+                Some(f) => Raw::Fp4(f),
+                None => Raw::concat(parts.into_iter().map(Raw::dequantized).collect())?,
+            });
         }
         let mut parts = parts.into_iter();
         let mut out = parts.next().context("nothing to concatenate")?;
@@ -1056,6 +1069,7 @@ impl<'a> Raw<'a> {
                 cols,
             },
             (a @ Raw::Q8 { .. }, b) | (a, b @ Raw::Q8 { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
+            (a @ Raw::Fp4(_), b) | (a, b @ Raw::Fp4(_)) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (Raw::Bf16 { w: a, cols }, Raw::Bf16 { w: b, .. }) => {
                 Raw::Bf16 { w: Cow::Owned(interleave_rows(&a, &b, cols)), cols }
             }
@@ -1083,6 +1097,12 @@ impl<'a> Raw<'a> {
         if matches!(self, Raw::Ggml(_)) {
             return self.dequantized().into_matrix(quant, what);
         }
+        if let Raw::Fp4(f) = self {
+            return match quant {
+                Quant::Nvfp4G16 => Ok(Matrix::Fp4(f)),
+                _ => Raw::Fp4(f).dequantized().into_matrix(quant, what),
+            };
+        }
         Ok(match (self, quant) {
             (Raw::Q8 { values, scales, .. }, _) => Matrix::Q8 { values, scales },
             (Raw::Bf16 { w, .. }, Quant::Bf16) => Matrix::Bf16(w),
@@ -1104,7 +1124,7 @@ impl<'a> Raw<'a> {
                 Matrix::Fp8 { values: Cow::Owned(values), scales: fp8_scales(&grid, &map) }
             }
             (Raw::Bf16 { .. }, q) => bail!("{what} is bf16 but the spec says {q:?}"),
-            (Raw::Ggml(_), _) => unreachable!("ggml rows are handled above"),
+            (Raw::Ggml(_) | Raw::Fp4(_), _) => unreachable!("ggml rows and nvfp4 are handled above"),
             (Raw::Fp8 { .. }, _) => bail!("{what} is FP8; use quant = \"fp8_block128\" or \"fp8_channel\""),
         })
     }
@@ -1815,13 +1835,18 @@ impl Checkpoint {
             if i < local { format!("{p}.mlp.experts.{}.{which}_proj", first + i) } else { format!("{shared_module}.{which}_proj") }
         };
         let stack = |which: &str, rows: usize, cols: usize| -> Result<Stacked> {
-            if quant == Quant::Fp8Block128 {
+            if quant.is_fp8() {
                 let mut values = Vec::with_capacity(total * rows * cols);
                 let mut grid = Vec::new();
                 for i in 0..total {
                     let (w, g) = match self.raw(&format!("{}.weight", module(i, which)), rows, cols)? {
+                        Raw::Fp8 { w, grid: g, map, .. } if quant == Quant::Fp8Channel => (w, map.iter().flat_map(|&m| g[m as usize..m as usize + cols.div_ceil(FP8_BLOCK)].iter().copied()).collect()),
                         Raw::Fp8 { w, grid: g, .. } => (w, g),
                         other => match other.dequantized() {
+                            Raw::Bf16 { w, cols } if quant == Quant::Fp8Channel => {
+                                let (values, scales) = quantize_fp8_channel(&w, cols);
+                                (Cow::Owned(values), scales[rows..].to_vec())
+                            }
                             Raw::Bf16 { w, cols } => {
                                 let (values, grid, _) = quantize_fp8_block128(&w, cols);
                                 (Cow::Owned(values), grid)

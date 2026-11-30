@@ -256,7 +256,7 @@ pub fn for_family(name: &str, family: Family, t: &Target, n: usize, k: usize, ti
         Family::Tile { wf, split, token_major } => tile_rule(name, t, n, kk, wf, need()?, split, token_major, epilogue)?,
         Family::Fp8Act { scale } => fp8_act_rule(name, n, kk, need()?, scale, epilogue),
         Family::Fp4Act { stages, pipe } => fp4_act_rule(name, n, kk, need()?, pipe, Some(stages), epilogue),
-        Family::Batch { wf, batch } => batch_rule(name, n, kk, wf, batch, true, epilogue),
+        Family::Batch { wf, batch, split, .. } => batch_rule(name, n, kk, wf, batch, split, epilogue),
         Family::GgmlBatch { tokens, split } => batch_rule(name, n, kk, WeightFormat::Ggml, crate::gemm::BatchShape::for_ggml(tokens), split, epilogue),
         Family::Swap { wf, scale, tokens } => swap_rule(name, n, kk, wf, scale, crate::gemm::SwapShape::for_tokens(tokens), epilogue),
         Family::BatchReduce { wf } => {

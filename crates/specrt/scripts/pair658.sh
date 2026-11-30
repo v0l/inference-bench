@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 passenv() { for v in "$@"; do if [ -n "${!v:-}" ]; then printf -- "-E\n%s\n" "$v"; fi; done; }
 cd "$(dirname "$0")/../../.."
 root=$PWD
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/data/cargo-target/inference-bench-658}
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 out=${PAIR_OUT:-/tmp/pair658}
-lock=/tmp/gpu27.lock
 steps=${PAIR_STEPS:-p2p allreduce tp27b vllm}
 model=${PAIR_MODEL:-$root/crates/specrt/tests/fixtures/qwen3.8-27b-nvfp4-exact.toml}
 mkdir -p "$out"
 log() { echo "[pair658 $(date +%H:%M:%S)] $*" | tee -a "$out/pair.log"; }
 
 cargo_run() {
-  systemd-run --user --wait --collect -P -q -p MemoryMax=10G -p WorkingDirectory="$root" \
+  systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -q -p MemoryMax=10G -p WorkingDirectory="$root" \
     -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E PATH -E HOME cargo "$@"
 }
 
 guarded() {
-  systemd-run --user --wait --collect -P -q -p MemoryMax=${GUARD_MEM:-16G} -p MemorySwapMax=0 -p WorkingDirectory="$root" \
+  systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -q -p MemoryMax=${GUARD_MEM:-16G} -p MemorySwapMax=0 -p WorkingDirectory="$root" \
     -E PATH -E HOME $(passenv SPECRT_CACHE CUDA_VISIBLE_DEVICES) "$@"
 }
 
@@ -71,7 +72,7 @@ step_tp27b() {
 step_vllm() {
   local port=8658
   log "starting vLLM tp=2 on :$port (read-only ~/.venv-vllm)"
-  systemd-run --user --collect -q --unit=vllm658 -p MemoryMax=40G -p MemorySwapMax=0 -E HOME -E PATH -E HF_HUB_OFFLINE=1 -E MAX_JOBS=3 -E NVCC_THREADS=2 \
+  systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --collect -q --unit=vllm658 -p MemoryMax=40G -p MemorySwapMax=0 -E HOME -E PATH -E HF_HUB_OFFLINE=1 -E MAX_JOBS=3 -E NVCC_THREADS=2 \
     "$HOME/.venv-vllm/bin/vllm" serve orcarouter/Qwen3.8-27B-Uncensored-NVFP4 --tensor-parallel-size 2 --port "$port" --max-model-len 8192 --gpu-memory-utilization 0.85
   trap 'systemctl --user stop vllm658 2>/dev/null || true' EXIT
   for _ in $(seq 1 180); do curl -sf -m 2 "localhost:$port/v1/models" >/dev/null && break; sleep 5; done
@@ -102,9 +103,6 @@ PY
 }
 
 build
-exec 9>"$lock"
-log "waiting for $lock"
-flock 9
 check_free
 log "lock held, steps: $steps"
 for s in $steps; do

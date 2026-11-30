@@ -63,6 +63,8 @@ def build(name):
     from safetensors.torch import load_file, save_file
     from transformers import AutoModelForCausalLM
 
+    if name in FP8_CHANNEL:
+        return build_fp8_channel(name)
     config_class, kwargs = families()[name]
     torch.manual_seed(SEED)
     cfg = config_class(**kwargs)
@@ -91,6 +93,52 @@ def reference(name, out_dir):
     logits.float().numpy().astype(np.float32).tofile(out_dir / f"{name}.ref.bin")
     (out_dir / f"{name}.ref.json").write_text(json.dumps({"tokens": ids.tolist(), "greedy": greedy.tolist(), "vocab": 512}))
     print(name, "->", out_dir)
+
+
+FP8_CHANNEL = {"tiny-mistral-fp8": "tiny-mistral"}
+FP8_MAX = 448.0
+
+
+def quantize_fp8_channel(w):
+    amax = w.float().abs().amax(dim=1, keepdim=True).clamp(min=1e-12)
+    scale = (amax / FP8_MAX).to(torch.bfloat16)
+    return (w.float() / scale.float()).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn), scale
+
+
+def build_fp8_channel(name):
+    from safetensors.torch import load_file, save_file
+
+    src = FIXTURES / FP8_CHANNEL[name]
+    model = build(FP8_CHANNEL[name])
+    fixture = FIXTURES / name
+    path = fixture / "model.safetensors"
+    if not path.exists():
+        fixture.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for k, w in load_file(src / "model.safetensors").items():
+            if k.endswith("_proj.weight"):
+                out[k], out[k[: -len(".weight")] + ".weight_scale"] = quantize_fp8_channel(w)
+            else:
+                out[k] = w
+        save_file(out, path)
+        config = json.loads((src / "config.json").read_text())
+        fp8 = {"num_bits": 8, "type": "float", "symmetric": True, "dynamic": False, "strategy": "channel", "group_size": None}
+        config["quantization_config"] = {
+            "quant_method": "compressed-tensors",
+            "format": "float-quantized",
+            "config_groups": {"group_0": {"format": "float-quantized", "weights": fp8, "input_activations": {**fp8, "dynamic": True, "strategy": "token"}, "targets": ["Linear"]}},
+            "ignore": ["lm_head"],
+        }
+        (fixture / "config.json").write_text(json.dumps(config, indent=2))
+    raw = load_file(path)
+    state = {}
+    for k, w in raw.items():
+        if k.endswith(".weight_scale"):
+            continue
+        state[k] = w.float() * raw[k[: -len(".weight")] + ".weight_scale"].float() if w.dtype == torch.float8_e4m3fn else w.float()
+    model.load_state_dict(state, strict=False)
+    model.tie_weights()
+    return model
 
 
 MIXES = {
@@ -244,5 +292,5 @@ if __name__ == "__main__":
         sys.exit(0)
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name in sys.argv[2:] or list(families()) + list(MIXES):
+    for name in sys.argv[2:] or list(families()) + list(MIXES) + list(FP8_CHANNEL):
         reference(name, out)

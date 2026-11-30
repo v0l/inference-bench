@@ -169,3 +169,19 @@ The `blockres_*` graph blocks clear `x` before each branch so `x` holds the bran
 Tests: `tests/kimi_k3.rs`. CPU: spec, plan validation and module build for the fixture and the real 93 layer K3 config, the K3.1 refusal. GPU1: all 6 layer outputs within 3.4e-4, prefill logits within 6.3e-5 and decode within 1.8e-5 of the largest logit, greedy tokens equal, and four red checks (silu for SiTU, the softplus gate, latent experts without their norm, MLA without the output gate) that each miss by more than 0.19.
 
 The logit checks are relative to the largest logit (bound 1e-4, about 5e-3 absolute) rather than kimi_linear's absolute 7e-4, because the K3 fixture's logits reach about 50 and an f32 host head on the engine's own last layer output already misses the reference by about the same 3e-3, so the gap is head arithmetic on large logits; the layer-wise 3.8e-4 bound on every hidden state is the real check.
+
+## DeepSeek V3, V3.2, GLM-4.7-Flash, Kimi K2
+
+`family-deepseek_v3.toml` extends `deepseek_v2` for `deepseek_v3`, `glm4_moe_lite` (GLM-4.7-Flash) and `kimi_k2`; `family-kimi_k25.toml` extends it for the `kimi_k25` wrapper (the text model under `text_config`, the vision tower ignored); `family-deepseek_v32.toml` extends it with the DSA indexer. No Rust: every piece already existed.
+
+| Piece | Family data |
+|---|---|
+| MLA q LoRA | `q_a_proj` and `kv_a_proj_with_mqa` share the qkv GEMM; `mla_q_lora_norm_e6`, `mla_kv_lora_norm_e6` (both layernorms keep the modules' default eps 1e-6, not `rms_norm_eps`), `dsa_q_b`, `dsa_rope_q`, `dsa_rope_k`, `dsa_latent_write`, `dsa_absorb_q`, `mla_lora_attention`, `mla_expand_v` |
+| Routing | `[moe] router = "sigmoid"`, `score_bias = true`; `n_group` / `topk_group` give group-limited routing (V3, V3.2: 8 groups keep 4), `first_k_dense_replace` the dense layers |
+| MTP | `num_nextn_predict_layers` and the GLM `[mtp_layout]` (`model.layers.{n}` with `eh_proj`, `enorm`, `hnorm`, `shared_head`) |
+| V3.2 indexer | the `glm_moe_dsa` indexer nodes on every layer, with `v32_index_rope_q` and `v32_index_rope_k` (half split rope; GLM's indexer uses pairs) |
+| Refusal | `rope_interleave = false` is refused by name; every released config leaves it on (pairs) |
+
+Block FP8 (`fp8_block128`, the stock V3, R1, V3.2 and K2 checkpoints) checks `o_cols` instead of `head_dim` for a spec with attention nodes: the 128 block constraint is on the GEMM dims, and the MLA head width (192) is not a GEMM dim.
+
+Tests: `tests/deepseek_v3.rs`. CPU: the GLM-4.7-Flash, V3, R1, V3.1, V3.2, K2, K2.5 and K2.6 configs map (q LoRA rows, group routing, dense layers, yarn mscale, the indexer and its states), the `rope_interleave` refusal, module build and checkpoint loads for the fixtures. GPU1, from `scripts/tiny_variants.py <dir> tiny-glm4-moe-lite tiny-deepseek-v3 tiny-deepseek-v32 tiny-deepseek-v3-fp8`: prefill logits within 4.4e-4 to 5.7e-4 of transformers and greedy decode equal for all three, the nextn draft logits within 4.0e-4 and draft tokens equal, speculative greedy equal to plain greedy, and the block FP8 copy of tiny-deepseek-v3 (head width 64, o_cols 128) within 5.1e-4 of its dequantised reference with expert inputs in f32 (the serving default quantises them to FP8; on this fixture a bf16 rounding of the expert inputs alone moves the transformers logits by 34, so that path has no tight tiny bound). A pair rope on the V3.2 indexer misses by 58.7.
