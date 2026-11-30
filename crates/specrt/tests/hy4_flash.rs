@@ -241,6 +241,42 @@ fn check_engine(spec: &Spec, suffix: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn each_hy4_piece_is_needed_to_match_the_reference() {
+    use specrt::runtime::Runtime;
+    let m = meta();
+    let tokens = ids(&m, "tokens");
+    let saved = floats(&format!("{NAME}.hidden.streams.bin"));
+    let per = tokens.len() * 4 * 128;
+    let miss = |spec: Spec, layer: usize| -> f32 {
+        let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+        let t = rt.trace_streams(&tokens, &Default::default()).unwrap();
+        gap(&t.layers[layer * per..(layer + 1) * per], &saved[layer * per..(layer + 1) * per])
+    };
+    let mut unclamped = spec_of(&config());
+    unclamped.moe.as_mut().unwrap().gated = None;
+    let mut no_engram = spec_of(&config());
+    no_engram.prelude = None;
+    let mut full = spec_of(&config());
+    for n in full.attention.node.iter_mut().filter(|n| n.kernel.as_deref() == Some("hy4_dsa_attention")) {
+        n.bind.remove("idx");
+        n.kernel = Some("hy4_swa_attention".into());
+        n.bind.insert("window".into(), specrt::graph::Bind::Number(0.0));
+    }
+    let mut magnitude = spec_of(&config());
+    magnitude.gated_residual.as_mut().unwrap().params.insert("hc_magnitude".into(), 1.0);
+    let mut failed = Vec::new();
+    for (what, spec, layer) in [("routed experts without the SwiGLU clamp", unclamped, 1), ("no Engram memory", no_engram, 1), ("indexed layers attending to every key", full, 4), ("iHC post magnitude 1 in place of hc_magnitude", magnitude, 0)] {
+        let g = miss(spec, layer);
+        eprintln!("{what}: layer {layer} streams max abs {g}");
+        if g < 100.0 * TOLERANCE {
+            failed.push(format!("{what} still matches ({g})"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn with_engram_the_engine_matches_transformers_on_streams_prefill_and_four_decode_steps() {
     let failed = check_engine(&spec_of(&config()), "");
     assert!(failed.is_empty(), "{failed:?}");
