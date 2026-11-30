@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: gpu-run 1 -- vfio-gpu-boot.sh --window-granted <pci address, e.g. 0000:21:00.0>"
-[ "${1:-}" = --window-granted ] || { echo "$usage" >&2; exit 2; }
+usage="usage: vfio-gpu-boot.sh --dry-run <pci address>, or gpu-run 1 -- vfio-gpu-boot.sh --window-granted <pci address>, e.g. 0000:21:00.0"
+case ${1:-} in
+--dry-run) dry=1 ;;
+--window-granted) dry= ;;
+*) echo "$usage" >&2; exit 2 ;;
+esac
 bdf=${2:?$usage}
-[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run it under ~/.agents/bin/gpu-run 1 -- so the GPU lock is held for the whole window" >&2; exit 2; }
+[ -n "$dry" ] || [ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run it under ~/.agents/bin/gpu-run 1 -- so the GPU lock is held for the whole window" >&2; exit 2; }
+
+as_root() {
+    if [ -n "$dry" ]; then echo "would run: sudo $*"; else sudo "$@"; fi
+}
+write_root() {
+    if [ -n "$dry" ]; then echo "would run: echo '$1' | sudo tee $2"; else echo "$1" | sudo tee "$2" >/dev/null; fi
+}
 
 source "$(dirname "${BASH_SOURCE[0]}")/qemu-lib.sh"
 source "$repo/crates/appliance/gpu/pins.sh"
@@ -27,14 +38,69 @@ gpu0=$(nvidia-smi -i 0 --query-gpu=pci.bus_id --format=csv,noheader | tr 'A-F' '
 [ "${gpu0: -12}" != "$bdf" ] || die "$bdf is GPU0, the user's card: never"
 index=$(nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader | tr 'A-F' 'a-f' | awk -F', ' -v b="$bdf" 'substr($2, length($2) - 11) == b {print $1}')
 [ -n "$index" ] || die "$bdf is not an NVIDIA GPU on the nvidia driver"
-[ "$index" = "$CUDA_VISIBLE_DEVICES" ] || die "the lock is for GPU $CUDA_VISIBLE_DEVICES, $bdf is GPU $index"
+[ "$index" != 0 ] || die "$bdf is GPU 0, the user's card: never"
+[ -n "$dry" ] || [ "$index" = "$CUDA_VISIBLE_DEVICES" ] || die "the lock is for GPU $CUDA_VISIBLE_DEVICES, $bdf is GPU $index"
 busy=$(nvidia-smi --query-compute-apps=pid,gpu_bus_id --format=csv,noheader | tr 'A-F' 'a-f' | grep -c "$bdf" || true)
-[ "$busy" = 0 ] || die "$busy processes run on $bdf: $(nvidia-smi --query-compute-apps=pid,process_name,gpu_bus_id --format=csv,noheader | grep -i "$bdf")"
+if [ "$busy" != 0 ]; then
+    msg="$busy processes run on $bdf: $(nvidia-smi --query-compute-apps=pid,process_name,gpu_bus_id --format=csv,noheader | grep -i "$bdf" | tr '\n' ' ')"
+    [ -n "$dry" ] && echo "a real run would stop here now: $msg" || die "$msg"
+fi
 group=()
 for f in "$dev"/iommu_group/devices/*; do group+=("$(basename "$f")"); done
 for f in "${group[@]}"; do
     [ "${f%.*}" = "${bdf%.*}" ] || die "IOMMU group of $bdf also holds $f, which is not a function of the card"
 done
+iommu=$(basename "$(readlink -f "$dev/iommu_group")")
+
+bind_vfio() {
+    as_root nvidia-smi -i "$index" -pm 0
+    if [ -z "$dry" ]; then
+        holders=$(sudo lsof -t "/dev/nvidia$index" 2>/dev/null | tr '\n' ' ')
+        [ -z "$holders" ] || die "processes still hold /dev/nvidia$index: $holders"
+    else
+        echo "would run: sudo lsof -t /dev/nvidia$index (stop if anything holds it)"
+    fi
+    as_root modprobe vfio-pci
+    for f in "${group[@]}"; do
+        write_root vfio-pci "/sys/bus/pci/devices/$f/driver_override"
+        [ -e "/sys/bus/pci/devices/$f/driver" ] && write_root "$f" "/sys/bus/pci/devices/$f/driver/unbind"
+        write_root "$f" /sys/bus/pci/drivers_probe
+    done
+    [ -n "$dry" ] || for _ in $(seq 50); do [ -e "/dev/vfio/$iommu" ] && break; sleep 0.1; done
+    as_root chown "$(id -u)" "/dev/vfio/$iommu"
+    as_root prlimit --pid $$ --memlock=unlimited:unlimited
+}
+
+give_back() {
+    [ -n "$dry" ] || { [ -n "$qemu_pid" ] && wait "$qemu_pid" 2>/dev/null; }
+    for f in "${group[@]}"; do
+        write_root "$f" /sys/bus/pci/drivers/vfio-pci/unbind 2>/dev/null || true
+        write_root "" "/sys/bus/pci/devices/$f/driver_override"
+        write_root "$f" /sys/bus/pci/drivers_probe
+    done
+    as_root nvidia-smi -i "$index" -pm 1 || true
+    [ -n "$dry" ] && return 0
+    nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader | tr 'A-F' 'a-f' | grep -q "$bdf" &&
+        echo "$bdf is back on the nvidia driver (${was[*]})" || echo "WARNING: $bdf did not come back on the nvidia driver, was ${was[*]}" >&2
+}
+
+was=()
+for f in "${group[@]}"; do
+    d=$(basename "$(readlink -f "/sys/bus/pci/devices/$f/driver" 2>/dev/null)" 2>/dev/null || true)
+    was+=("$f=$d")
+done
+
+if [ -n "$dry" ]; then
+    echo "plan for $bdf: GPU $index, $(nvidia-smi -i "$index" --query-gpu=name --format=csv,noheader), IOMMU group $iommu (${group[*]}), drivers now ${was[*]}"
+    echo "== the Debian baseline runs first on GPU $index (no root)"
+    echo "== bind to vfio-pci"
+    bind_vfio
+    echo "== boot: $qemu -enable-kvm ... -device vfio-pci,host=$bdf (as $(id -un), no root)"
+    echo "== give the card back on exit"
+    give_back
+    echo "dry run: nothing was changed"
+    exit 0
+fi
 sudo -n true || die "needs sudo without a password for vfio-pci binding and QEMU"
 tool zstd zstd >/dev/null
 
@@ -47,6 +113,7 @@ appliance=$target/release/appliance
 server=$target/release/inference-bench-server
 results=$store/results-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$results"
+prebuild_kernels "$payload/lib" "$results/kernels"
 
 prompt_words() { yes "$2 the quick brown fox jumps over the lazy dog" | head -n "$(($1 / 10))" | tr '\n' ' '; }
 bench() {
@@ -96,7 +163,7 @@ echo "== image and data disk"
     --var kernel="$kernel" --var release="$release" \
     --var init="$target/release/appliance-init" --var e2fsck="$e2fsck" \
     --var server="$server" --var config="$repo/crates/appliance/gpu/server.toml" \
-    --var payload="$payload" --var whisper="$fixture" \
+    --var payload="$payload" --var kernels="$results/kernels" --var whisper="$fixture" \
     --var qwen="$repo/crates/specrt/tests/fixtures/tiny-qwen3.5" \
     --var tokenizer="$repo/crates/appliance/gpu/tiny-tokenizer.json" \
     --var stub="$stub" --var data_wait_secs=10 --var version=1 --var out="$results/out") | tee "$results/build.txt"
@@ -116,36 +183,8 @@ fi
 key=$(sed -n 's/^api_keys = \["\(.*\)"\]/\1/p' "$repo/crates/appliance/qemu/data-server.toml")
 
 echo "== hand $bdf to vfio-pci"
-was=()
-for f in "${group[@]}"; do
-    d=$(basename "$(readlink -f "/sys/bus/pci/devices/$f/driver" 2>/dev/null)" 2>/dev/null || true)
-    was+=("$f=$d")
-done
-give_back() {
-    [ -n "$qemu_pid" ] && wait "$qemu_pid" 2>/dev/null
-    for f in "${group[@]}"; do
-        echo "$f" | sudo tee /sys/bus/pci/drivers/vfio-pci/unbind >/dev/null 2>&1 || true
-        echo | sudo tee "/sys/bus/pci/devices/$f/driver_override" >/dev/null
-        echo "$f" | sudo tee /sys/bus/pci/drivers_probe >/dev/null
-    done
-    sudo nvidia-smi -i "$index" -pm 1 >/dev/null || true
-    nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader | tr 'A-F' 'a-f' | grep -q "$bdf" &&
-        echo "$bdf is back on the nvidia driver (${was[*]})" || echo "WARNING: $bdf did not come back on the nvidia driver, was ${was[*]}" >&2
-}
 cleanup_hooks+=(give_back)
-sudo nvidia-smi -i "$index" -pm 0 >/dev/null
-holders=$(sudo lsof -t "/dev/nvidia$index" 2>/dev/null | tr '\n' ' ')
-[ -z "$holders" ] || die "processes still hold /dev/nvidia$index: $holders"
-sudo modprobe vfio-pci
-for f in "${group[@]}"; do
-    echo vfio-pci | sudo tee "/sys/bus/pci/devices/$f/driver_override" >/dev/null
-    [ -e "/sys/bus/pci/devices/$f/driver" ] && echo "$f" | sudo tee "/sys/bus/pci/devices/$f/driver/unbind" >/dev/null
-    echo "$f" | sudo tee /sys/bus/pci/drivers_probe >/dev/null
-done
-iommu=$(basename "$(readlink -f "$dev/iommu_group")")
-for _ in $(seq 50); do [ -e "/dev/vfio/$iommu" ] && break; sleep 0.1; done
-sudo chown "$(id -u)" "/dev/vfio/$iommu"
-sudo prlimit --pid $$ --memlock=unlimited:unlimited
+bind_vfio
 
 echo "== boot the appliance with $bdf passed through"
 cp "$ovmf_vars" "$results/vars.fd"
