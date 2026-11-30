@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,7 @@ pub struct Settings {
     pub home: PathBuf,
     pub hostname: String,
     pub data: Option<DataDisk>,
+    pub slots: Option<Slots>,
     pub restart_min_secs: u64,
     pub restart_max_secs: u64,
     pub healthy_after_secs: u64,
@@ -26,10 +27,24 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DataDisk {
-    pub device: PathBuf,
+    pub label: Option<String>,
+    pub device: Option<PathBuf>,
     pub fstype: String,
     pub mount: PathBuf,
     pub config: PathBuf,
+    pub wait_secs: u64,
+    pub e2fsck: PathBuf,
+    pub layout: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Slots {
+    pub esp_label: Option<String>,
+    pub esp_mount: PathBuf,
+    pub health_path: String,
+    pub trial_secs: u64,
+    pub reboot_on_failure: bool,
     pub wait_secs: u64,
 }
 
@@ -44,6 +59,7 @@ impl Default for Settings {
             home: "/var/lib/inference-bench".into(),
             hostname: "inference-bench".into(),
             data: None,
+            slots: None,
             restart_min_secs: 1,
             restart_max_secs: 30,
             healthy_after_secs: 60,
@@ -57,10 +73,26 @@ impl Default for Settings {
 impl Default for DataDisk {
     fn default() -> Self {
         Self {
-            device: "/dev/vda".into(),
-            fstype: "ext4".into(),
+            label: Some("ib-data".into()),
+            device: None,
+            fstype: "auto".into(),
             mount: "/var/lib/inference-bench".into(),
             config: "server.toml".into(),
+            wait_secs: 3,
+            e2fsck: "/usr/sbin/e2fsck".into(),
+            layout: true,
+        }
+    }
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            esp_label: None,
+            esp_mount: "/run/inference-bench/esp".into(),
+            health_path: "/health".into(),
+            trial_secs: 600,
+            reboot_on_failure: true,
             wait_secs: 3,
         }
     }
@@ -76,6 +108,54 @@ impl Settings {
     }
 }
 
+pub struct DataPaths {
+    pub models: PathBuf,
+    pub specs: PathBuf,
+    pub sessions: PathBuf,
+    pub duplex: PathBuf,
+    pub jit_cache: PathBuf,
+}
+
+impl DataPaths {
+    pub fn under(root: &Path) -> Self {
+        Self {
+            models: root.join("models"),
+            specs: root.to_path_buf(),
+            sessions: root.join("sessions"),
+            duplex: root.join("duplex"),
+            jit_cache: root.join(".cache/specrt"),
+        }
+    }
+
+    pub fn dirs(&self) -> Vec<&Path> {
+        vec![&self.models, &self.sessions, &self.duplex, &self.jit_cache]
+    }
+
+    pub fn layer(&self) -> toml::Table {
+        let s = |p: &Path| toml::Value::String(p.display().to_string());
+        let mut specs = toml::Table::new();
+        specs.insert("data_dir".into(), s(&self.specs));
+        let mut sessions = toml::Table::new();
+        sessions.insert("dir".into(), s(&self.sessions));
+        let mut duplex = toml::Table::new();
+        duplex.insert("snapshot_dir".into(), s(&self.duplex));
+        let mut t = toml::Table::new();
+        t.insert("models_dir".into(), s(&self.models));
+        t.insert("specs".into(), toml::Value::Table(specs));
+        t.insert("sessions".into(), toml::Value::Table(sessions));
+        t.insert("duplex".into(), toml::Value::Table(duplex));
+        t
+    }
+
+    pub fn place_jit_cache(&self, config: &mut toml::Table) {
+        if let Some(toml::Value::Table(runtime)) = config.get_mut("runtime")
+            && !runtime.contains_key("cache_dir")
+        {
+            runtime.insert("cache_dir".into(), toml::Value::String(self.jit_cache.display().to_string()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,12 +167,43 @@ mod tests {
     }
 
     #[test]
-    fn the_data_disk_config_sits_under_its_mount() {
-        let s =
-            Settings::parse("modules = ['/lib/modules/a.ko.xz']\n[data]\ndevice = '/dev/vdb'\n")
-                .unwrap();
+    fn the_data_disk_is_found_by_label_unless_a_device_is_named() {
+        let s = Settings::parse("modules = ['/lib/modules/a.ko.xz']\n[data]\n").unwrap();
         assert_eq!(s.modules, vec![PathBuf::from("/lib/modules/a.ko.xz")]);
         assert_eq!(s.data_config(), Some(PathBuf::from("/var/lib/inference-bench/server.toml")));
-        assert_eq!(s.data.unwrap().device, PathBuf::from("/dev/vdb"));
+        let d = s.data.unwrap();
+        assert_eq!((d.label.as_deref(), d.device, d.fstype.as_str()), (Some("ib-data"), None, "auto"));
+        let s = Settings::parse("[data]\ndevice = '/dev/vdb'\nfstype = 'xfs'\n").unwrap();
+        assert_eq!(s.data.unwrap().device, Some(PathBuf::from("/dev/vdb")));
+    }
+
+    #[test]
+    fn slots_default_to_a_ten_minute_trial_on_health() {
+        let s = Settings::parse("[slots]\ntrial_secs = 30\n").unwrap().slots.unwrap();
+        assert_eq!((s.trial_secs, s.health_path.as_str(), s.reboot_on_failure), (30, "/health", true));
+    }
+
+    #[test]
+    fn the_data_layer_points_every_store_under_the_mount() {
+        let t = DataPaths::under(Path::new("/var/lib/inference-bench")).layer();
+        assert_eq!(t["models_dir"].as_str(), Some("/var/lib/inference-bench/models"));
+        assert_eq!(t["specs"]["data_dir"].as_str(), Some("/var/lib/inference-bench"));
+        assert_eq!(t["sessions"]["dir"].as_str(), Some("/var/lib/inference-bench/sessions"));
+        assert_eq!(t["duplex"]["snapshot_dir"].as_str(), Some("/var/lib/inference-bench/duplex"));
+        assert!(!t.contains_key("runtime"));
+    }
+
+    #[test]
+    fn the_jit_cache_joins_a_runtime_table_without_creating_one() {
+        let paths = DataPaths::under(Path::new("/data"));
+        let mut plain: toml::Table = "bind = 'x'".parse().unwrap();
+        paths.place_jit_cache(&mut plain);
+        assert!(!plain.contains_key("runtime"));
+        let mut tuned: toml::Table = "[runtime]\ngraphs = false".parse().unwrap();
+        paths.place_jit_cache(&mut tuned);
+        assert_eq!(tuned["runtime"]["cache_dir"].as_str(), Some("/data/.cache/specrt"));
+        let mut own: toml::Table = "[runtime]\ncache_dir = '/elsewhere'".parse().unwrap();
+        paths.place_jit_cache(&mut own);
+        assert_eq!(own["runtime"]["cache_dir"].as_str(), Some("/elsewhere"));
     }
 }

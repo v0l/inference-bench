@@ -85,11 +85,46 @@ pub fn disable_ctrl_alt_del() {
 }
 
 pub fn power_off() -> ! {
+    halt(libc::RB_POWER_OFF)
+}
+
+pub fn reboot() -> ! {
+    halt(libc::RB_AUTOBOOT)
+}
+
+fn halt(how: libc::c_int) -> ! {
     unsafe {
         libc::sync();
-        libc::reboot(libc::RB_POWER_OFF);
+        libc::reboot(how);
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+pub fn fsck_status(code: i32) -> Result<&'static str, String> {
+    match code {
+        0 => Ok("clean"),
+        1 | 2 => Ok("errors fixed"),
+        c => Err(format!("e2fsck exit code {c}, errors left")),
+    }
+}
+
+pub fn ensure_dirs(dirs: &[&Path]) -> Vec<String> {
+    dirs.iter()
+        .filter_map(|d| std::fs::create_dir_all(d).err().map(|e| format!("{}: {e}", d.display())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e2fsck_codes_above_two_leave_errors() {
+        assert_eq!(fsck_status(0), Ok("clean"));
+        assert_eq!(fsck_status(1), Ok("errors fixed"));
+        assert!(fsck_status(4).unwrap_err().contains("errors left"));
+        assert!(fsck_status(8).is_err());
     }
 }
