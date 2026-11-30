@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use inference_bench_appliance_init::cmdline::{CONFIG_KEY, Cmdline};
+use inference_bench_appliance_init::cmdline::{CONFIG_KEY, Cmdline, PIN_KEY};
 use inference_bench_appliance_init::net::{IpArg, Lease};
 use inference_bench_appliance_init::run::{
     Event, STOP, block_signals, describe, next_signal, reap,
 };
 use inference_bench_appliance_init::settings::{SETTINGS_PATH, Settings};
 use inference_bench_appliance_init::supervise::{Backoff, Launch, answers};
-use inference_bench_appliance_init::{dhcp, layers, modules, net, power, run, say, system};
+use inference_bench_appliance_init::{dhcp, fetch, layers, modules, net, power, run, say, system};
 
 fn load_settings() -> Settings {
     match std::fs::read_to_string(SETTINGS_PATH) {
@@ -50,7 +50,7 @@ fn apply_lease(device: &str, lease: &Lease, how: &str) {
     }
 }
 
-fn bring_up_network(settings: &Settings, cmdline: &Cmdline) {
+fn bring_up_network(settings: &Settings, cmdline: &Cmdline) -> Option<String> {
     let lo = Lease {
         address: Some(Ipv4Addr::LOCALHOST),
         netmask: Some(Ipv4Addr::new(255, 0, 0, 0)),
@@ -63,13 +63,13 @@ fn bring_up_network(settings: &Settings, cmdline: &Cmdline) {
         Ok(a) => a,
         Err(e) => {
             say!("{e}");
-            return;
+            return None;
         }
     };
     let wanted = match &arg {
         IpArg::Off => {
             say!("network off (ip=off)");
-            return;
+            return None;
         }
         IpArg::Dhcp { device } => device.clone(),
         IpArg::Static(l) => l.device.clone(),
@@ -78,14 +78,14 @@ fn bring_up_network(settings: &Settings, cmdline: &Cmdline) {
         net::wait_for_interface(wanted.as_deref(), Duration::from_secs(settings.link_wait_secs))
     else {
         say!("no network interface{}", wanted.map(|w| format!(" {w}")).unwrap_or_default());
-        return;
+        return None;
     };
     match arg {
         IpArg::Static(lease) => apply_lease(&device, &lease, "ip="),
         _ => {
             if let Err(e) = net::link_up(&device) {
                 say!("network {device}: {e}");
-                return;
+                return Some(device);
             }
             match dhcp::lease(&device, Duration::from_secs(settings.dhcp_secs)) {
                 Ok(lease) => apply_lease(&device, &lease, "dhcp"),
@@ -93,6 +93,43 @@ fn bring_up_network(settings: &Settings, cmdline: &Cmdline) {
             }
         }
     }
+    Some(device)
+}
+
+fn fetch_config(settings: &Settings, url: &str, device: Option<&str>) -> Result<PathBuf, String> {
+    let mac = device
+        .and_then(|d| std::fs::read_to_string(format!("/sys/class/net/{d}/address")).ok())
+        .map(|a| fetch::mac_hyphens(&a));
+    let url = fetch::expand(url, mac.as_deref());
+    let parsed = fetch::Url::parse(&url)?;
+    let mut pins = Vec::new();
+    for p in &settings.config_pins {
+        pins.extend(fetch::parse_pins(p)?);
+    }
+    let until = Instant::now() + Duration::from_secs(settings.config_fetch_secs);
+    let started = Instant::now();
+    let body = loop {
+        match fetch::get(&parsed, &pins, Duration::from_secs(5)) {
+            Ok(b) => break b,
+            Err(e) if Instant::now() < until => {
+                say!("config {url}: {e}, retrying");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => return Err(format!("{url}: {e}")),
+        }
+    };
+    let out = &settings.fetched_config;
+    if let Some(dir) = out.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(out, &body).map_err(|e| format!("{}: {e}", out.display()))?;
+    say!(
+        "config {url} fetched ({} bytes, {} in {} ms)",
+        body.len(),
+        if parsed.tls { "pinned key" } else { "plain http" },
+        started.elapsed().as_millis()
+    );
+    Ok(out.clone())
 }
 
 fn mount_data(settings: &Settings) {
@@ -108,11 +145,28 @@ fn mount_data(settings: &Settings) {
     }
 }
 
-fn write_config(settings: &Settings, cmdline: &Cmdline) -> Option<(PathBuf, u16)> {
+fn write_config(
+    settings: &Settings,
+    cmdline: &Cmdline,
+    device: Option<&str>,
+) -> Option<(PathBuf, u16)> {
     let mut sources: Vec<PathBuf> = vec![settings.server_config.clone()];
     sources.extend(settings.data_config());
-    if let Some(extra) = cmdline.get(CONFIG_KEY).filter(|p| !p.is_empty()) {
-        sources.push(PathBuf::from(extra));
+    let mut settings = settings.clone();
+    if let Some(pin) = cmdline.get(PIN_KEY).filter(|p| !p.is_empty()) {
+        settings.config_pins.push(pin.to_string());
+    }
+    let settings = &settings;
+    match cmdline.get(CONFIG_KEY).filter(|p| !p.is_empty()) {
+        Some(url) if fetch::Url::is_url(url) => match fetch_config(settings, url, device) {
+            Ok(p) => sources.push(p),
+            Err(e) => {
+                say!("config {e}");
+                return None;
+            }
+        },
+        Some(extra) => sources.push(PathBuf::from(extra)),
+        None => {}
     }
     let mut files = Vec::new();
     for p in sources {
@@ -196,9 +250,9 @@ pub fn main() {
     power::spawn_watchers();
     load_modules(&settings);
     let _ = system::set_hostname(&settings.hostname);
-    bring_up_network(&settings, &cmdline);
+    let device = bring_up_network(&settings, &cmdline);
     mount_data(&settings);
-    let Some((config, port)) = write_config(&settings, &cmdline) else {
+    let Some((config, port)) = write_config(&settings, &cmdline, device.as_deref()) else {
         say!("no usable config, waiting for power off");
         loop {
             if next_signal(Duration::from_secs(3600)).is_some_and(|s| STOP.contains(&s)) {
