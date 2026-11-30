@@ -51,7 +51,19 @@ base[rec * (LO ? 8 : 4) + reg] = hi;
 if (LO) base[rec * 8 + 4 + reg] = lo;
 ",
     );
-    [split_tile(), pack, put, record(), ready()].join("\n")
+    let put_rows = device_fn(
+        "int KSTEPS, bool LO = true",
+        "void gdn_frag_put_rows(unsigned* base, int m, int k, const float* v)",
+        "uint2 hi, lo;
+gdn_pack2(v[0], v[1], hi.x, lo.x);
+gdn_pack2(v[2], v[3], hi.y, lo.y);
+int rec = ((m >> 4) * KSTEPS + (k >> 4)) * 32 + (m & 7) * 4 + ((k & 7) >> 1);
+int reg = 2 * ((k >> 3) & 1);
+*(uint2*)(base + rec * (LO ? 8 : 4) + reg) = hi;
+if (LO) *(uint2*)(base + rec * 8 + 4 + reg) = lo;
+",
+    );
+    [split_tile(), pack, put, put_rows, record(), ready()].join("\n")
 }
 
 fn record() -> String {

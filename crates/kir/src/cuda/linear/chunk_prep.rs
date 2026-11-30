@@ -188,16 +188,16 @@ for (int nt = warp; nt < LA_D / 8; nt += WARPS) {
         }
     }
 #pragma unroll
-    for (int mb = 0; mb < MB; mb++)
+    for (int mb = 0; mb < MB; mb++) {
 #pragma unroll
         for (int e = 0; e < 4; e += 2) {
             int i = mb * 16 + g8 + (e >> 1) * 8;
             int d = nt * 8 + 2 * t4;
             size_t at = ((size_t)(t0 + i) * LA_VH + h) * LA_D + d;
-            u[at] = uu[mb][e];
-            u[at + 1] = uu[mb][e + 1];
-            gdn_frag_put<LA_D / 16, LA_LO_WS>(wp, i, d, ww[mb][e], ww[mb][e + 1]);
+            *(float2*)(u + at) = make_float2(uu[mb][e], uu[mb][e + 1]);
         }
+        gdn_frag_put_rows<LA_D / 16, LA_LO_WS>(wp, mb * 16 + g8, nt * 8 + 2 * t4, ww[mb]);
+    }
 }
 "##;
 
