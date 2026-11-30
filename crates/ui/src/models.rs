@@ -339,6 +339,39 @@ pub fn is_loaded(app: &App, m: &LocalModel) -> bool {
     app.loaded().is_some_and(|l| l.model_id == m.model_id(NATIVE))
 }
 
+pub fn hidden_line(hidden: usize, query: &str) -> Option<String> {
+    let (noun, verb) = if hidden == 1 { ("model", "is") } else { ("models", "are") };
+    match (hidden, query.trim()) {
+        (0, _) => None,
+        (_, "") => Some(format!("{hidden} {noun} hidden: show unusable")),
+        (_, q) => Some(format!("{hidden} {noun} matching {q} {verb} hidden: show unusable")),
+    }
+}
+
+pub fn memory_shortfall(model: &LocalModel, gpus: &[inference_bench_core::gpu::GpuStats]) -> Option<String> {
+    if gpus.is_empty() || !runs_here(model) || model.size_bytes == 0 {
+        return None;
+    }
+    let free: u64 = gpus.iter().map(|g| g.available_bytes()).sum();
+    if model.size_bytes <= free {
+        return None;
+    }
+    let other: u64 = gpus.iter().map(|g| g.other_bytes()).sum();
+    let mut users: Vec<(String, u64)> = Vec::new();
+    for (name, bytes) in gpus.iter().flat_map(|g| g.others.iter()) {
+        match users.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => e.1 += bytes,
+            None => users.push((name.clone(), *bytes)),
+        }
+    }
+    users.sort_by_key(|e| std::cmp::Reverse(e.1));
+    let who = match users.is_empty() {
+        true => String::new(),
+        false => format!(": {}", users.iter().map(|(n, b)| format!("{n} {}", human_size(*b))).collect::<Vec<_>>().join(", ")),
+    };
+    Some(format!("cannot load now: needs {}, {} free, {} used by other processes{who}", human_size(model.size_bytes), human_size(free), human_size(other)))
+}
+
 fn model_card(app: &mut App, ui: &mut egui::Ui, i: usize) {
     let m = app.library[i].clone();
     let loaded = is_loaded(app, &m);
@@ -378,7 +411,9 @@ fn model_card(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 }
             });
             if let Some(why) = m.support_for(NATIVE).filter(|s| !s.supported) {
-                Line::new().note(why.reason.clone()).size(10.5).elided(ui);
+                note(ui, format!("not supported: {}", why.reason), WARN);
+            } else if let Some(line) = memory_shortfall(&m, &app.gpu) {
+                note(ui, line, FAULT);
             }
             ui.horizontal_wrapped(|ui| {
                 if runs_here(&m) {
@@ -414,6 +449,7 @@ fn specs_bar(app: &mut App, ui: &mut egui::Ui) {
         crate::working::working(ui, "checking GitHub for spec updates");
     }
     let verdict = crate::specs::verdict(ok, &detail);
+    let failure = (!ok && !detail.is_empty()).then(|| crate::specs::failure_line(&detail, state.last_success));
     let tint = match (detail.is_empty(), ok) {
         (true, _) => LEGEND,
         (false, true) => OK,
@@ -431,7 +467,10 @@ fn specs_bar(app: &mut App, ui: &mut egui::Ui) {
             .tint(tint)
             .value(verdict)
             .gap(10.0)
-            .note(format!("{}, checked {}", app.settings.specs().source(), crate::specs::when(state.checked_at)))
+            .note(match &failure {
+                Some(f) => f.clone(),
+                None => format!("{}, checked {}", app.settings.specs().source(), crate::specs::when(state.checked_at)),
+            })
             .size(11.0)
             .elided(ui);
         line.on_hover_text(hover);
@@ -489,13 +528,19 @@ fn library_pane(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     specs_bar(app, ui);
+    let hidden = app.library.iter().filter(|m| !runs_here(m) && matches(m, &query)).count();
+    if !app.models.show_all
+        && let Some(line) = hidden_line(hidden, &query)
+    {
+        note(ui, line, WARN);
+    }
     ui.add_space(6.0);
     for &i in &visible {
         model_card(app, ui, i);
     }
     if n == 0 && !app.scan.busy() {
         note(ui, "no models found: download one from discover, or add a folder in settings", LEGEND);
-    } else if visible.is_empty() && !query.trim().is_empty() {
+    } else if visible.is_empty() && !query.trim().is_empty() && (app.models.show_all || hidden == 0) {
         note(ui, format!("no model matches \"{}\": try fewer words, or search Hugging Face", query.trim()), LEGEND);
     } else if visible.is_empty() && !app.settings.library_kinds.is_empty() {
         note(ui, "no model of the picked kinds: pick all, or download one from discover", LEGEND);
