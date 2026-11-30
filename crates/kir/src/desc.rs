@@ -10,7 +10,7 @@ use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
 
-pub const ROW_FAMILIES: [&str; 15] = ["span_rope", "state_write", "head_matvec", "index_topk", "layernorm_segment", "head_rms", "block_pool", "hyper_pre", "hyper_post", "hyper_expand", "hyper_mean", "pool_topk", "group_pool", "group_topk", "block_res"];
+pub const ROW_FAMILIES: [&str; 16] = ["span_rope", "state_write", "head_matvec", "index_topk", "layernorm_segment", "head_rms", "block_pool", "hyper_pre", "hyper_head", "hyper_post", "hyper_expand", "hyper_mean", "pool_topk", "group_pool", "group_topk", "block_res"];
 
 pub const SEQ_FAMILIES: [&str; 7] = ["recurrence", "seq_conv", "group_norm", "token_hash", "group_map", "group_sum", "group_update"];
 
@@ -1079,6 +1079,10 @@ impl Description {
             "hyper_pre" => {
                 let n = self.sizes(shape, &self.args, &["streams", "hidden", "iters"], "[args]")?;
                 RowBody::HyperPre { streams: n["streams"], hidden: n["hidden"], iters: n["iters"], norm_eps: self.number(shape, "eps")? as f32, eps: self.number(shape, "mix_eps")? as f32 }
+            }
+            "hyper_head" => {
+                let n = self.sizes(shape, &self.args, &["streams", "hidden"], "[args]")?;
+                RowBody::HyperHead { streams: n["streams"], hidden: n["hidden"], norm_eps: self.number(shape, "eps")? as f32, eps: self.number(shape, "mix_eps")? as f32 }
             }
             "hyper_post" | "hyper_expand" | "hyper_mean" => {
                 let n = self.sizes(shape, &self.args, &["streams", "hidden"], "[args]")?;
