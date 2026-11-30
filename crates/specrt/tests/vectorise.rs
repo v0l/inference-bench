@@ -211,3 +211,45 @@ fn the_float4_path_equals_its_scalar_fallback_bit_for_bit() {
         eprintln!("swiglu {w}: {r:.2e} from f64; paired and scalar paths bit identical");
     }
 }
+
+#[test]
+#[ignore = "needs a CUDA GPU with NVRTC; timing"]
+fn time_the_norm_kernels_warm() {
+    let ctx = CudaContext::new(0).unwrap();
+    let target: Target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-vectorise-time-{}", std::process::id()))).unwrap();
+    let gpu = Gpu { stream: ctx.default_stream() };
+    let cases = [(1usize, 5120u32), (64, 5120), (512, 5120), (512, 2560)];
+    let mut kernels = Vec::new();
+    for w in [5120u32, 2560] {
+        kernels.push(Kernel::add_rmsnorm(&target, w, EPS, 0.0, 1024).unwrap().renamed(&format!("add_rmsnorm_{w}")));
+        kernels.push(Kernel::norm_add(&target, w, EPS, 0.0, 1024).unwrap().renamed(&format!("norm_add_{w}")));
+    }
+    let loaded = jit.load(&module(kir::cuda::emit_module(&kernels).unwrap())).unwrap();
+    for (rows, w) in cases {
+        let width = w as usize;
+        let n = rows * width;
+        let (x, d, wt) = (gpu.up(&values(n, 1), 0), gpu.up(&values(n, 2), 0), gpu.up(&values(width, 3), 0));
+        let (s, o) = (gpu.zeros(n), gpu.zeros(n));
+        let cfg = LaunchConfig { grid_dim: (rows as u32, 1, 1), block_dim: (1024, 1, 1), shared_mem_bytes: 0 };
+        for name in ["add_rmsnorm", "norm_add"] {
+            let k = loaded.function(&format!("{name}_{w}")).unwrap();
+            let run = |iters: usize| {
+                for _ in 0..iters {
+                    let mut b = gpu.stream.launch_builder(&k);
+                    if name == "add_rmsnorm" {
+                        b.arg(&x).arg(&d).arg(&wt).arg(&s).arg(&o);
+                    } else {
+                        b.arg(&d).arg(&wt).arg(&x).arg(&o);
+                    }
+                    unsafe { b.launch(cfg) }.unwrap();
+                }
+                gpu.stream.synchronize().unwrap();
+            };
+            run(50);
+            let t = std::time::Instant::now();
+            run(2000);
+            eprintln!("{name} rows={rows} width={w}: {:.2} us", t.elapsed().as_secs_f64() * 1e6 / 2000.0);
+        }
+    }
+}

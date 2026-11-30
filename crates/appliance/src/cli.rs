@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use inference_bench_appliance::esp;
-use inference_bench_appliance::image::build;
+use inference_bench_appliance::image::{build, write};
 use inference_bench_appliance::manifest::Manifest;
 use inference_bench_appliance::resolve::Resolver;
+use inference_bench_appliance::{disk, netboot};
 
 #[derive(Parser)]
 #[command(
@@ -57,6 +58,56 @@ enum Command {
     },
     #[command(about = "List the boot slots on a boot disk image")]
     Slots { disk: PathBuf },
+    #[command(
+        about = "Write a GPT disk with the UKI on its EFI system partition (raw, or qcow2 by extension)"
+    )]
+    Disk {
+        uki: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum, help = "Default: qcow2 for .qcow2, else raw")]
+        format: Option<DiskFormat>,
+    },
+    #[command(about = "Lay out a boot server root: the UKI and an iPXE script that chains it")]
+    Netboot {
+        uki: PathBuf,
+        #[arg(long, help = "Folder to write inference-bench.efi and boot.ipxe into")]
+        out: PathBuf,
+        #[arg(long, help = "URL the boot server answers on, without the file name")]
+        base_url: String,
+        #[arg(
+            long = "arg",
+            value_name = "KEY=VALUE",
+            help = "Command line word added to the UKI's own, replacing the same key, repeatable"
+        )]
+        args: Vec<String>,
+    },
+    #[command(about = "Make a self-signed boot server certificate and print its pin")]
+    Cert {
+        #[arg(long, required = true, help = "Host name or IP address, repeatable")]
+        name: Vec<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    #[command(about = "Print the ib.config_pin value of a PEM certificate")]
+    Pin { cert: PathBuf },
+    #[command(about = "Serve a folder over HTTP, or HTTPS with --tls-cert and --tls-key")]
+    Serve {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long, default_value = "0.0.0.0:8000")]
+        bind: String,
+        #[arg(long, requires = "tls_key")]
+        tls_cert: Option<PathBuf>,
+        #[arg(long, requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum DiskFormat {
+    Raw,
+    Qcow2,
 }
 
 pub fn main() -> Result<()> {
@@ -112,6 +163,62 @@ pub fn main() -> Result<()> {
                 println!("{name}");
             }
             Ok(())
+        }
+        Command::Disk { uki, out, format } => {
+            let image = std::fs::read(&uki).with_context(|| uki.display().to_string())?;
+            let raw = disk::raw(&image)?;
+            let qcow = match format {
+                Some(f) => matches!(f, DiskFormat::Qcow2),
+                None => out.extension().is_some_and(|e| e == "qcow2"),
+            };
+            let bytes = if qcow { disk::qcow2(&raw) } else { raw.clone() };
+            write(&out, &bytes)?;
+            println!("disk_virtual_bytes {}", raw.len());
+            println!("disk_file_bytes {}", bytes.len());
+            println!("disk_format {}", if qcow { "qcow2" } else { "raw" });
+            Ok(())
+        }
+        Command::Netboot { uki, out, base_url, args } => {
+            let image = std::fs::read(&uki).with_context(|| uki.display().to_string())?;
+            let cmdline = netboot::joined_cmdline(&netboot::uki_cmdline(&image)?, &args);
+            let url = format!("{}/inference-bench.efi", base_url.trim_end_matches('/'));
+            write(&out.join("inference-bench.efi"), &image)?;
+            write(&out.join("boot.ipxe"), netboot::ipxe_script(&url, &cmdline)?.as_bytes())?;
+            println!("uki_url {url}");
+            println!("cmdline {cmdline}");
+            Ok(())
+        }
+        Command::Cert { name, out } => {
+            let (cert, key, pin) = netboot::self_signed(&name)?;
+            write(&out.join("cert.pem"), cert.as_bytes())?;
+            write(&out.join("key.pem"), key.as_bytes())?;
+            std::fs::set_permissions(
+                out.join("key.pem"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )?;
+            println!("{pin}");
+            Ok(())
+        }
+        Command::Pin { cert } => {
+            let pem = std::fs::read(&cert).with_context(|| cert.display().to_string())?;
+            println!("{}", netboot::pin_of_pem(&pem)?);
+            Ok(())
+        }
+        Command::Serve { root, bind, tls_cert, tls_key } => {
+            netboot::check_root(&root)?;
+            let tls = match (tls_cert, tls_key) {
+                (Some(c), Some(k)) => Some(netboot::tls_config(&c, &k)?),
+                _ => None,
+            };
+            let listener =
+                std::net::TcpListener::bind(&bind).with_context(|| format!("bind {bind}"))?;
+            eprintln!(
+                "serving {} on {}://{}",
+                root.display(),
+                if tls.is_some() { "https" } else { "http" },
+                listener.local_addr()?
+            );
+            netboot::serve(listener, root, tls)
         }
     }
 }

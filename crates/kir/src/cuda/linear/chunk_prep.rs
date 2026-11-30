@@ -188,16 +188,16 @@ for (int nt = warp; nt < LA_D / 8; nt += WARPS) {
         }
     }
 #pragma unroll
-    for (int mb = 0; mb < MB; mb++)
+    for (int mb = 0; mb < MB; mb++) {
 #pragma unroll
         for (int e = 0; e < 4; e += 2) {
             int i = mb * 16 + g8 + (e >> 1) * 8;
             int d = nt * 8 + 2 * t4;
             size_t at = ((size_t)(t0 + i) * LA_VH + h) * LA_D + d;
-            u[at] = uu[mb][e];
-            u[at + 1] = uu[mb][e + 1];
-            gdn_frag_put<LA_D / 16, LA_LO_WS>(wp, i, d, ww[mb][e], ww[mb][e + 1]);
+            *(float2*)(u + at) = make_float2(uu[mb][e], uu[mb][e + 1]);
         }
+        gdn_frag_put_rows<LA_D / 16, LA_LO_WS>(wp, mb * 16 + g8, nt * 8 + 2 * t4, ww[mb]);
+    }
 }
 "##;
 
@@ -207,20 +207,40 @@ unsigned* qp = (unsigned*)qe + (size_t)(c * LA_VH + h) * C * LA_D;
 unsigned* kp = (unsigned*)kt + (size_t)(c * LA_VH + h) * C * LA_D;
 "##;
 
-const Q_EXP: &str = r##"int m = p / (LA_D / 2);
-int k = (p % (LA_D / 2)) * 2;
-float2 q = t0 + m < tokens ? *(const float2*)(qn + ((size_t)(t0 + m) * LA_KH + kh) * LA_D + k) : make_float2(0.0f, 0.0f);
-float eg = t0 + m < tokens ? expf(gs[m]) : 0.0f;
-gdn_frag_put<LA_D / 16, LA_LO_QS>(qp, m, k, q.x * eg, q.y * eg);
+const Q_EXP: &str = r##"int lane_r = p & 31;
+int tile = p >> 5;
+int m0 = (tile / (LA_D / 16)) * 16 + (lane_r >> 2);
+int k0 = (tile % (LA_D / 16)) * 16 + 2 * (lane_r & 3);
+float v[8];
+#pragma unroll
+for (int r = 0; r < 4; r++) {
+    int m = m0 + (r & 1) * 8;
+    int k = k0 + (r >> 1) * 8;
+    float2 q = t0 + m < tokens ? *(const float2*)(qn + ((size_t)(t0 + m) * LA_KH + kh) * LA_D + k) : make_float2(0.0f, 0.0f);
+    float eg = t0 + m < tokens ? expf(gs[m]) : 0.0f;
+    v[2 * r] = q.x * eg;
+    v[2 * r + 1] = q.y * eg;
+}
+gdn_frag_rec<LA_LO_QS>(qp, p, v);
 "##;
 
-const K_TAIL: &str = r##"int d = p % LA_D;
-int k = (p / LA_D) * 2;
-float v0 = ks[k * LA_KS + d] * expf(glast - gs[k]);
-float v1 = ks[(k + 1) * LA_KS + d] * expf(glast - gs[k + 1]);
-if (t0 + k >= tokens) v0 = 0.0f;
-if (t0 + k + 1 >= tokens) v1 = 0.0f;
-gdn_frag_put<C / 16, LA_LO_KV>(kp, d, k, v0, v1);
+const K_TAIL: &str = r##"int lane_r = p & 31;
+int tile = p >> 5;
+int d0 = (tile / (C / 16)) * 16 + (lane_r >> 2);
+int k0 = (tile % (C / 16)) * 16 + 2 * (lane_r & 3);
+float v[8];
+#pragma unroll
+for (int r = 0; r < 4; r++) {
+    int d = d0 + (r & 1) * 8;
+    int k = k0 + (r >> 1) * 8;
+    float v0 = ks[k * LA_KS + d] * expf(glast - gs[k]);
+    float v1 = ks[(k + 1) * LA_KS + d] * expf(glast - gs[k + 1]);
+    if (t0 + k >= tokens) v0 = 0.0f;
+    if (t0 + k + 1 >= tokens) v1 = 0.0f;
+    v[2 * r] = v0;
+    v[2 * r + 1] = v1;
+}
+gdn_frag_rec<LA_LO_KV>(kp, p, v);
 "##;
 
 const READY: &str = r##"__syncthreads();
@@ -243,8 +263,8 @@ pub fn body() -> String {
     o += T_FRAGS;
     o += &format!("{{\n{}}}\n", at(4, WY));
     o += GATES_OUT;
-    o += &for_stride("p", "tid", "C * LA_D / 2", "blockDim.x", Q_EXP);
-    o += &for_stride("p", "tid", "C * LA_D / 2", "blockDim.x", K_TAIL);
+    o += &for_stride("p", "tid", "C * LA_D / 8", "blockDim.x", Q_EXP);
+    o += &for_stride("p", "tid", "C * LA_D / 8", "blockDim.x", K_TAIL);
     o += READY;
     kernel(HEADER, &o)
 }

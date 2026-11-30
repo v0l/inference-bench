@@ -22,6 +22,9 @@ pub struct Settings {
     pub stop_grace_secs: u64,
     pub link_wait_secs: u64,
     pub dhcp_secs: u64,
+    pub config_pins: Vec<String>,
+    pub config_fetch_secs: u64,
+    pub fetched_config: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -66,6 +69,9 @@ impl Default for Settings {
             stop_grace_secs: 10,
             link_wait_secs: 5,
             dhcp_secs: 30,
+            config_pins: Vec::new(),
+            config_fetch_secs: 60,
+            fetched_config: "/run/inference-bench/boot-server.toml".into(),
         }
     }
 }

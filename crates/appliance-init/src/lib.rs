@@ -4,6 +4,7 @@ pub mod cmdline;
 pub mod dhcp;
 pub mod disks;
 pub mod efivar;
+pub mod fetch;
 pub mod gpt;
 pub mod layers;
 pub mod log;

@@ -236,6 +236,7 @@ cargo test -p inference-bench-appliance -p inference-bench-appliance-init
 crates/appliance/scripts/qemu-tiny-whisper.sh
 crates/appliance/scripts/qemu-slots.sh
 crates/appliance/scripts/qemu-xfs.sh
+crates/appliance/scripts/qemu-netboot.sh
 ```
 
 The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and `e2fsck` and the systemd-boot stub (`IB_UKI_STUB`, else they fetch `systemd-boot-efi` with `apt-get download` into the temp dir; `qemu-slots.sh` also takes `systemd-bootx64.efi` from beside the stub). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with the console logs. CPU only. Details: [appliance.md](../design/appliance.md).
@@ -243,6 +244,7 @@ The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ex
 - `qemu-tiny-whisper.sh`: one boot with a labelled ext4 data disk, the fixture transcription, `kernel_start_to_serving_s`, about 10 s once built.
 - `qemu-slots.sh`: two virtio disks (a GPT boot disk with systemd-boot and the slots, an ext4 data disk) and six boots, about 55 s. A model and a spec update fetched from a local `busybox httpd` (`busybox`, `debugfs`) survive a reboot; an image whose server exits at start falls back to the good slot on the next boot; a healthy image is marked good.
 - `qemu-xfs.sh`: the same as the first on an xfs data disk (`mkfs.xfs`, or `IB_MKFS_XFS`).
+- `qemu-netboot.sh`: boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built.
 
 ## Tier 4: Qwen3.5-4B NVFP4
 

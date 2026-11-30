@@ -26,8 +26,8 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/wgpu.md](design/wgpu.md) | the wgpu backend, its kernels and refusals | `crates/specrt/src/backends/`, `crates/specrt/src/wgsl.rs` |
 | [design/specs.md](design/specs.md) | family specs: matching, strict and describe modes, the decision table, family features | `crates/specrt/src/family.rs`, `crates/specrt/specs/` |
 | [design/app.md](design/app.md) | the desktop app: pages, load dialog, hardware and clusters | `crates/ui/src/` |
-| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slice 1 is built | `crates/appliance/`, `crates/appliance-init/` |
-| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init and the QEMU check | `crates/appliance/`, `crates/appliance-init/` |
+| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slices 1 and 4 (QEMU part) are built | `crates/appliance/`, `crates/appliance-init/` |
+| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB) and the QEMU checks | `crates/appliance/`, `crates/appliance-init/` |
 
 ## models: per model notes
 
@@ -63,6 +63,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/baseline_report.rs`, `baseline_report.py` |
 | [generated/perf/scoreboard.md](generated/perf/scoreboard.md) | `crates/specrt/scripts/perfpass.sh` through `perfpass_report.py merge`; the paired A/B claims by hand | |
 | [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/gemm_select.rs` |
+| [generated/perf/split-compile.md](generated/perf/split-compile.md) | `crates/specrt/tests/kernel_static.rs` (`split_compile_study`) | |
 | [generated/perf/kernel-static-tables.md](generated/perf/kernel-static-tables.md) | `crates/specrt/scripts/kernel_static.sh` | |
 | [generated/perf/kernel-vs-tables.md](generated/perf/kernel-vs-tables.md), [generated/perf/kernel-vs.json](generated/perf/kernel-vs.json) | `crates/specrt/scripts/kernel_vs.sh`, `kernel_vs.py report` | |
 
