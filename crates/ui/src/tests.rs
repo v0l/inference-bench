@@ -40,6 +40,7 @@ fn model(name: &str, specrt: bool, reason: &str) -> LocalModel {
         spec_source: None,
         vision: false,
         lineage: None,
+        kind: Default::default(),
     }
 }
 

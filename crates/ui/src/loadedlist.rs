@@ -6,6 +6,9 @@ use inference_bench_core::library::human_size;
 
 pub fn row_text(l: &Loaded, stats: Option<&specrt::serve::Stats>) -> String {
     let vram = l.vram_bytes.map_or_else(|| "vram unknown".to_string(), |b| format!("{} vram", human_size(b)));
+    if l.kind != specrt::media::ModelKind::Text {
+        return vram;
+    }
     let live = stats.map_or(String::new(), |s| format!("  {} running, {} waiting", s.running, s.waiting));
     format!("{vram}  {} ctx  {} parallel{live}", l.ctx, l.max_num_seqs)
 }
@@ -32,6 +35,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     chosen = Some(l.display.clone());
                 }
                 Line::new().value(row_text(l, stats.as_ref())).size(11.0).show(ui);
+                crate::kinds::badge(ui, l.kind);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(Key::new("unload").outline(FAULT).id_salt(("unload", l.model_id.clone()))).clicked() {
                         unload = Some(l.display.clone());
