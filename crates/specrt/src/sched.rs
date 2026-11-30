@@ -400,10 +400,12 @@ impl Executor for GpuExecutor {
         self.fused_prefill = None;
         let fits = rows.len() * (k + 1) + tokens.len() <= self.rt.input_capacity();
         if !fits {
+            tracing::debug!(rows = rows.len(), k, tokens = tokens.len(), "fused speculative step does not fit, split path");
             let out = self.rt.speculate_k(rows, k)?;
             let first = self.rt.prefill_slot(&mut self.st, slot, tokens, start, sample)?;
             return Ok((out, first));
         }
+        tracing::debug!(rows = rows.len(), k, tokens = tokens.len(), "fused speculative step");
         self.rt.fused_speculate(&mut self.st, rows, k, PrefillPart { slot, tokens, start, sample })
     }
 

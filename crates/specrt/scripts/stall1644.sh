@@ -20,6 +20,7 @@ bin=${BIN:?inference-bench binary}
 spec=$out/stall1644.toml
 cp "$here/../tests/fixtures/qwen3.8-27b-nvfp4.toml" "$spec"
 printf '\n[runtime.prefix_cache]\nenabled = true\n' >>"$spec"
+[ -n "${RUNTIME_EXTRA:-}" ] && sed -i "s/^\[runtime\]\$/[runtime]\n$RUNTIME_EXTRA/" "$spec"
 model=stall1644
 RUST_LOG=${RUST_LOG:-info} "$bin" --log-format json serve --bind 127.0.0.1:$port --model "$spec" --max-num-seqs 8 --max-model-len 40960 \
     --kv-cache-gb "${KV_GB:-26}" --max-concurrent 1 ${SERVE_ARGS:-} >"$out/$tag.server.log" 2>&1 &
