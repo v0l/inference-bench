@@ -103,6 +103,7 @@ $PY crates/specrt/scripts/reference.py crates/specrt/specs/qwen3-0.6b.toml $SPEC
 $PY crates/specrt/scripts/reference.py tiny crates/specrt/tests/fixtures/tiny-qwen3.5 $SPECRT_REF_DIR 256
 $PY crates/specrt/scripts/reference.py tiny-fp8 crates/specrt/tests/fixtures/tiny-qwen3.5-fp8 $SPECRT_REF_DIR
 $PY crates/specrt/scripts/reference.py tiny-nvfp4 crates/specrt/tests/fixtures/tiny-qwen3.5-nvfp4 $SPECRT_REF_DIR
+$PY crates/specrt/scripts/reference.py tiny-nvfp4-all crates/specrt/tests/fixtures/tiny-qwen3.5-nvfp4-all $SPECRT_REF_DIR
 $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tiny-qwen3.5-mtp $SPECRT_REF_DIR
 ```
 

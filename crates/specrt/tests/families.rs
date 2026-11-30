@@ -168,6 +168,24 @@ fn no_family_spec_adds_an_architecture_to_the_engine() {
 
 #[test]
 #[ignore = "needs a CUDA GPU and scripts/tiny_families.py output in SPECRT_REF_DIR"]
+fn tiny_mistral_fp8_channel_with_head_dim_64_matches_its_dequantised_reference() {
+    let s = spec("tiny-mistral-fp8");
+    assert_eq!((s.quant, s.attention.head_dim), (specrt::spec::Quant::Fp8Channel, 64));
+    check("tiny-mistral-fp8", 2e-3);
+    serve("tiny-mistral-fp8");
+}
+
+#[test]
+fn per_channel_fp8_has_no_128_block_on_head_dim() {
+    let s = spec("tiny-mistral-fp8");
+    assert_eq!(s.quant, specrt::spec::Quant::Fp8Channel);
+    let mut block = s.clone();
+    block.quant = specrt::spec::Quant::Fp8Block128;
+    assert!(block.validate().unwrap_err().to_string().contains("multiples of 128"));
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_families.py output in SPECRT_REF_DIR"]
 fn tiny_mistral_matches_transformers() {
     check("tiny-mistral", 2e-3);
 }

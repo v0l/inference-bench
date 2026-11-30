@@ -692,6 +692,8 @@ pub struct LinearAttention {
     pub numerics: Numerics,
     #[serde(default = "ChunkProduct::gate_safe", skip_serializing_if = "ChunkProduct::is_gate_safe")]
     pub act_products: Vec<ChunkProduct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant: Option<Quant>,
 }
 
 impl LinearAttention {
@@ -1428,6 +1430,8 @@ pub struct Attention {
     pub o_tensor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indexer: Option<Indexer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant: Option<Quant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2051,16 +2055,18 @@ pub struct Quantization {
     pub mlp: Option<(Quant, Option<usize>)>,
     pub act: ActQuant,
     pub mlp_act: ActQuant,
+    pub attention: Option<Quant>,
+    pub linear: Option<Quant>,
 }
 
 impl Quantization {
     fn weights(quant: Quant) -> Self {
-        Quantization { quant, mlp: None, act: ActQuant::None, mlp_act: ActQuant::None }
+        Quantization { quant, mlp: None, act: ActQuant::None, mlp_act: ActQuant::None, attention: None, linear: None }
     }
 
     fn per_tensor(map: &crate::quant_map::QuantMap, experts: bool, layers: usize) -> Self {
         let mlp = (experts && map.fp4_experts(layers)).then_some((Quant::Nvfp4G16, None));
-        Quantization { quant: Quant::Bf16, mlp, act: ActQuant::None, mlp_act: ActQuant::None }
+        Quantization { mlp, ..Quantization::weights(Quant::Bf16) }
     }
 }
 
@@ -2125,7 +2131,28 @@ fn pattern_slots(rule: &crate::family::FamilyQuant, pattern: &str, ignore: &[fan
 
 fn ignore_patterns(q: &serde_json::Value) -> Result<Vec<fancy_regex::Regex>> {
     let list = q["ignore"].as_array().map(Vec::as_slice).unwrap_or_default();
-    list.iter().filter_map(|i| i.as_str()?.strip_prefix("re:")).map(anchored).collect()
+    list.iter()
+        .filter_map(|i| i.as_str())
+        .map(|i| match i.strip_prefix("re:") {
+            Some(pattern) => anchored(pattern),
+            None => anchored(&format!("{}$", i.split('*').map(fancy_regex::escape).collect::<Vec<_>>().join(".*"))),
+        })
+        .collect()
+}
+
+fn covered_class(rule: &crate::family::FamilyQuant, q: &serde_json::Value, marker: &str, layers: usize) -> Result<bool> {
+    if marker.is_empty() {
+        return Ok(false);
+    }
+    let ignore = ignore_patterns(q)?;
+    let modules: Vec<&String> = rule.projections.iter().filter(|m| m.starts_with(marker)).collect();
+    Ok(!modules.is_empty()
+        && (0..layers).all(|layer| {
+            modules.iter().all(|m| {
+                let names: Vec<String> = rule.layer_prefixes.iter().map(|p| format!("{p}{layer}.{m}")).collect();
+                !ignore.iter().any(|r| names.iter().any(|n| r.is_match(n).unwrap_or(false)))
+            })
+        }))
 }
 
 fn quant_groups(rule: &crate::family::FamilyQuant, q: &serde_json::Value) -> Result<serde_json::Map<String, serde_json::Value>> {
@@ -2169,18 +2196,35 @@ fn group_slots(rule: &crate::family::FamilyQuant, q: &serde_json::Value, g: &ser
     Ok(out)
 }
 
+fn first_match_slots<'a>(
+    rule: &crate::family::FamilyQuant,
+    q: &serde_json::Value,
+    groups: &'a serde_json::Map<String, serde_json::Value>,
+    layers: usize,
+) -> Result<Vec<(&'a String, &'a serde_json::Value, String, Slot)>> {
+    let mut claimed = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (name, g) in groups {
+        for (t, slot) in group_slots(rule, q, g, layers)? {
+            if claimed.insert((slot.layer, slot.module.clone())) {
+                out.push((name, g, t, slot));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn module_quants(json: &str) -> Result<Vec<(usize, String, Quant)>> {
     let value: serde_json::Value = serde_json::from_str(json)?;
     let layers = value["num_hidden_layers"].as_u64().or_else(|| value["text_config"]["num_hidden_layers"].as_u64()).context("config.json has no num_hidden_layers")? as usize;
     let q = value.get("quantization_config").context("config.json has no quantization_config")?;
     let family = crate::family::active();
     let rule = &family.describing()?.quantization;
+    let groups = quant_groups(rule, q)?;
+    let quants = groups.iter().map(|(name, g)| Ok((name.clone(), compressed_group(rule, name, g, q)?))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     let mut out = Vec::new();
-    for (name, g) in quant_groups(rule, q)? {
-        let quant = compressed_group(rule, &name, &g, q)?;
-        for (_, slot) in group_slots(rule, q, &g, layers)? {
-            out.push((slot.layer, slot.module, quant));
-        }
+    for (name, _, _, slot) in first_match_slots(rule, q, &groups, layers)? {
+        out.push((slot.layer, slot.module, quants[name]));
     }
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     Ok(out)
@@ -2197,30 +2241,32 @@ fn parse_compressed(rule: &crate::family::FamilyQuant, q: &serde_json::Value, la
         if g["targets"].as_array().is_some_and(|t| t.len() == 1 && t[0].as_str() == Some(rule.all_linear_target.as_str())) {
             let quant = compressed_group(rule, name, g, q)?;
             let act = if quant.is_fp8() { compressed_act(rule, g) } else { ActQuant::None };
-            return Ok(Quantization { quant, mlp: None, act, mlp_act: ActQuant::None });
+            let fp4 = (quant == Quant::Nvfp4G16).then_some(quant);
+            let attention = fp4.filter(|_| covered_class(rule, q, &rule.attention_marker, layers).unwrap_or(false));
+            let linear = fp4.filter(|_| covered_class(rule, q, &rule.linear_marker, layers).unwrap_or(false));
+            return Ok(Quantization { act, attention, linear, ..Quantization::weights(quant) });
         }
     }
-    for (name, g) in &groups {
-        let quant = compressed_group(rule, name, g, q)?;
+    let quants = groups.iter().map(|(name, g)| Ok((name.clone(), compressed_group(rule, name, g, q)?))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    for (name, g, t, slot) in first_match_slots(rule, q, &groups, layers)? {
+        let quant = quants[name];
         let group_act = compressed_act(rule, g);
-        for (t, slot) in group_slots(rule, q, g, layers)? {
-            ensure!(slot.layer < layers, "target {t} is past the last layer");
-            let layer = slot.layer;
-            if slot.is_mlp(rule) {
-                ensure!(mlp[layer].is_none_or(|m| m == quant), "layer {layer} {} is in two groups", slot.module);
-                mlp[layer] = Some(quant);
-                if quant == Quant::Nvfp4G16 {
-                    mlp_act = group_act;
-                }
-            } else {
-                ensure!(
-                    projection.is_none_or(|p| p == quant),
-                    "layer {layer} {} is {quant:?} but other attention projections are {projection:?}",
-                    slot.module
-                );
-                projection = Some(quant);
-                act = group_act;
+        ensure!(slot.layer < layers, "target {t} is past the last layer");
+        let layer = slot.layer;
+        if slot.is_mlp(rule) {
+            ensure!(mlp[layer].is_none_or(|m| m == quant), "layer {layer} has MLP projections in {:?} and {quant:?}", mlp[layer]);
+            mlp[layer] = Some(quant);
+            if quant == Quant::Nvfp4G16 {
+                mlp_act = group_act;
             }
+        } else {
+            ensure!(
+                projection.is_none_or(|p| p == quant),
+                "layer {layer} {} is {quant:?} but other attention projections are {projection:?}",
+                slot.module
+            );
+            projection = Some(quant);
+            act = group_act;
         }
     }
     let quant = projection.context("the quantisation config covers no attention projection")?;
@@ -2239,7 +2285,7 @@ fn parse_compressed(rule: &crate::family::FamilyQuant, q: &serde_json::Value, la
     let mlp = (first != quant).then_some((first, (until < layers).then_some(until)));
     let act = if quant.is_fp8() { act } else { ActQuant::None };
     let mlp_act = if mlp.is_some_and(|m| m.0 == Quant::Nvfp4G16) && mlp_act == ActQuant::Fp4 { ActQuant::Fp4 } else { ActQuant::None };
-    Ok(Quantization { quant, mlp, act, mlp_act })
+    Ok(Quantization { quant, mlp, act, mlp_act, attention: None, linear: None })
 }
 
 fn moe_act(rule: &crate::family::FamilyQuant, q: Option<&serde_json::Value>) -> ActQuant {
@@ -2460,8 +2506,8 @@ impl Spec {
         let experts_quant = self.mlp.quant.unwrap_or(self.quant);
         ensure!(self.mlp.mapped.is_none() || experts_quant == Quant::Bf16, "non-gated ([mlp.mapped]) experts run on bf16 weights only");
         ensure!(
-            matches!(experts_quant, Quant::Bf16 | Quant::Nvfp4G16 | Quant::Fp8Block128 | Quant::Gguf | Quant::Q8),
-            "mixture-of-experts with {experts_quant:?} expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are)"
+            matches!(experts_quant, Quant::Bf16 | Quant::Nvfp4G16 | Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Gguf | Quant::Q8),
+            "mixture-of-experts with {experts_quant:?} expert weights is not supported yet (bf16, nvfp4_g16, fp8_block128 and fp8_channel are)"
         );
         ensure!(m.active.is_some_and(|k| k >= 1 && k <= m.experts), "mixture-of-experts needs num_experts_per_tok between 1 and the expert count");
         ensure!(!m.quantized_experts || matches!(experts_quant, Quant::Gguf | Quant::Q8), "[moe] quantized_experts keeps GGUF expert blocks and needs GGUF weights, not {experts_quant:?}");
@@ -2589,14 +2635,16 @@ impl Spec {
             Err(_) if (family.quantization.per_tensor || !strict) && !quant_map.is_empty() => Ok(Quantization::per_tensor(&quant_map, hf.num_experts.is_some_and(|e| e > 0), hf.num_hidden_layers)),
             other => other,
         };
-        let Quantization { quant, mlp: mlp_quant, act, mlp_act } = match (quantization, strict) {
+        let Quantization { quant, mlp: mlp_quant, act, mlp_act, attention: attention_quant, linear: linear_quant } = match (quantization, strict) {
             (Ok(q), _) => q,
             (Err(e), true) => return Err(e),
             (Err(_), false) => Quantization::weights(Quant::Bf16),
         };
         let block_act = family.moe.expert_block.is_some_and(|b| b.native_mma()) && family.moe.act_quant == Some(ActQuant::Fp4);
         let mlp_act = if block_act { ActQuant::Fp4 } else { mlp_act };
-        let experts_nvfp4 = hf.num_experts.is_some_and(|e| e > 0) && quant == Quant::Nvfp4G16;
+        let experts_nvfp4 = quant == Quant::Nvfp4G16;
+        let moe_model = hf.num_experts.is_some_and(|e| e > 0);
+        let (attention_quant, linear_quant) = if moe_model { (None, None) } else { (attention_quant, linear_quant) };
         let (quant, mlp_quant, act, mlp_act) =
             if experts_nvfp4 { (Quant::Bf16, Some((Quant::Nvfp4G16, None)), ActQuant::None, moe_act(&family.quantization, quant_config.as_ref())) } else { (quant, mlp_quant, act, mlp_act) };
         let mlp_act = if strict && hf.num_experts.is_some_and(|e| e > 0) && mlp_quant.map_or(quant, |m| m.0) == Quant::Fp8Block128 { ActQuant::Fp8 } else { mlp_act };
@@ -2710,6 +2758,7 @@ impl Spec {
                     gate_sigmoid: family.linear.gate_key.as_deref().and_then(|k| value.get(k).filter(|v| !v.is_null()).or(value.get("hidden_act"))).and_then(|v| v.as_str()) == Some("sigmoid"),
                     numerics: Numerics::Exact,
                     act_products: ChunkProduct::gate_safe(),
+                    quant: linear_quant,
                 })
             })();
             if strict { Some(dims?) } else { dims.ok() }
@@ -2838,6 +2887,7 @@ impl Spec {
                 int_scratch: family.attention.int_scratch.clone(),
                 o_tensor: family.attention.o_tensor.clone(),
                 indexer: family.attention.indexer.as_ref().and_then(|i| i.read(&value)),
+                quant: attention_quant,
             },
             rope: Rope { style: if family.rope.interleaved { RopeStyle::Pairs } else { RopeStyle::Neox }, theta, scaling, mrope: parse_mrope(params), local_theta, nope_layers: nope_layers(&family.rope, &value, hf.num_hidden_layers) },
             mlp: Mlp {
@@ -3026,20 +3076,25 @@ impl Spec {
             (None, Some(_)) => bail!("[mlp] quant_until needs [mlp] quant"),
             (Some(m), until) => {
                 let beside_fp8 = self.quant == Quant::Fp8Channel;
-                let experts = self.quant == Quant::Bf16 && self.moe.is_some();
-                ensure!(m == Quant::Nvfp4G16 && (beside_fp8 || experts), "[mlp] quant {m:?} beside {:?} is not supported (nvfp4_g16 beside fp8_channel is, and beside bf16 for mixture-of-experts)", self.quant);
+                let beside_bf16 = self.quant == Quant::Bf16;
+                ensure!(m == Quant::Nvfp4G16 && (beside_fp8 || beside_bf16), "[mlp] quant {m:?} beside {:?} is not supported (nvfp4_g16 beside fp8_channel or bf16 is)", self.quant);
                 ensure!(until.is_none_or(|u| u > 0 && u < self.layers.count), "[mlp] quant_until must be inside the layer count");
                 ensure!(
-                    self.dense_fp4_fits() || (self.moe.as_ref().is_some_and(|m| !m.parallel_dense) && self.dims.hidden.is_multiple_of(256)),
+                    self.dense_fp4_fits() || (beside_bf16 && self.moe.is_none()) || (self.moe.as_ref().is_some_and(|m| !m.parallel_dense) && self.dims.hidden.is_multiple_of(256)),
                     "nvfp4_g16 needs hidden to be a multiple of 256 and intermediate a multiple of 256"
                 );
             }
             (None, None) => {}
         }
+        for (class, q) in [("[attention]", self.attention.quant), ("[linear_attention]", self.linear_attention.as_ref().and_then(|l| l.quant))] {
+            let Some(q) = q else { continue };
+            ensure!(q == Quant::Nvfp4G16 && self.quant == Quant::Bf16, "{class} quant {q:?} beside {:?} is not supported (nvfp4_g16 beside bf16 is)", self.quant);
+        }
         if self.quant.is_fp8() {
             let block = 128;
             let la_ok = self.linear_attention.as_ref().is_none_or(|l| l.value_dim().is_multiple_of(block) && l.conv_dim().is_multiple_of(block));
-            let attn_ok = if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
+            let channel = self.quant == Quant::Fp8Channel && self.attention.node.is_empty();
+            let attn_ok = if channel { self.o_dim().is_multiple_of(block) } else if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
             ensure!(
                 self.dims.hidden.is_multiple_of(block)
                     && self.dims.intermediate.is_multiple_of(block)
@@ -3107,7 +3162,7 @@ impl Spec {
             Some(q) if self.mlp.quant_until.is_none_or(|u| layer < u) => q,
             _ => self.quant,
         };
-        let dense = self.moe.as_ref().is_some_and(|m| !m.is_sparse(layer));
+        let dense = !self.moe.as_ref().is_some_and(|m| m.is_sparse(layer));
         if q == Quant::Nvfp4G16 && dense && !self.dense_fp4_fits() { self.quant } else { q }
     }
 
@@ -3156,10 +3211,24 @@ impl Spec {
     }
 
     pub fn linear_quant(&self, linear: &str, layer: usize) -> Quant {
-        match self.requanted(linear, self.quant) {
+        match self.requanted(linear, self.stored_linear_quant(linear)) {
             Quant::Bf16 => self.quantized_linear(linear, layer).unwrap_or(Quant::Bf16),
             q => q,
         }
+    }
+
+    pub fn stored_linear_quant(&self, linear: &str) -> Quant {
+        self.class_quant(linear).unwrap_or(self.quant)
+    }
+
+    fn class_quant(&self, linear: &str) -> Option<Quant> {
+        let q = match linear {
+            "qkv" | "o" => self.attention.quant,
+            "lin_in" | "lin_out" => self.linear_attention.as_ref().and_then(|l| l.quant),
+            _ => None,
+        }?;
+        let shape = crate::gemm::linear_shape(self, linear);
+        Some(if shape.k.is_multiple_of(128) && shape.n.is_multiple_of(16) { q } else { Quant::Bf16 })
     }
 
     pub fn expert_quant(&self, layer: usize) -> Quant {

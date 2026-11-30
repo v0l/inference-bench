@@ -26,6 +26,7 @@ pub fn f32_to_e2m1(v: f32) -> u8 {
     index | if v.is_sign_negative() && index != 0 { 8 } else { 0 }
 }
 
+#[derive(Clone)]
 pub struct Fp4<'a> {
     pub packed: Cow<'a, [u8]>,
     pub scales: Cow<'a, [u8]>,
@@ -45,6 +46,30 @@ impl<'a> Fp4<'a> {
 
     pub fn rows(&self) -> usize {
         self.packed.len() * 2 / self.cols
+    }
+
+    pub fn slice_rows(&self, from: usize, to: usize) -> Fp4<'static> {
+        let (half, groups) = (self.cols / 2, self.cols / GROUP);
+        Fp4 {
+            packed: Cow::Owned(self.packed[from * half..to * half].to_vec()),
+            scales: Cow::Owned(self.scales[from * groups..to * groups].to_vec()),
+            global: self.global,
+            input_global: self.input_global,
+            cols: self.cols,
+        }
+    }
+
+    pub fn concat(parts: Vec<Fp4<'a>>) -> Result<Fp4<'a>> {
+        let first = parts.first().ok_or_else(|| anyhow::anyhow!("nothing to concatenate"))?;
+        let (global, input_global, cols) = (first.global, first.input_global, first.cols);
+        ensure!(parts.iter().all(|p| p.cols == cols && p.global == global && p.input_global == input_global), "fused nvfp4 projections differ in width or global scale");
+        Ok(Fp4 {
+            packed: Cow::Owned(parts.iter().flat_map(|p| p.packed.iter().copied()).collect()),
+            scales: Cow::Owned(parts.iter().flat_map(|p| p.scales.iter().copied()).collect()),
+            global,
+            input_global,
+            cols,
+        })
     }
 
     pub fn interleave(a: Fp4<'a>, b: Fp4<'a>) -> Result<Fp4<'a>> {

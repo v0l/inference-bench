@@ -321,6 +321,60 @@ fn nvfp4_logits_and_greedy_match_transformers() {
     logits_and_greedy_match_reference(NVFP4, "tinynvfp4");
 }
 
+const NVFP4_ALL: &str = "tiny-qwen3.5-nvfp4-all";
+
+#[test]
+fn nvfp4_all_fixture_keeps_every_projection_packed_and_the_spec_says_so() {
+    let s = spec_for(NVFP4_ALL);
+    assert_eq!(s.quant, specrt::spec::Quant::Bf16);
+    assert_eq!((s.mlp.quant, s.mlp.quant_until), (Some(specrt::spec::Quant::Nvfp4G16), None));
+    assert_eq!(s.attention.quant, Some(specrt::spec::Quant::Nvfp4G16));
+    assert_eq!(s.linear_attention.as_ref().unwrap().quant, Some(specrt::spec::Quant::Nvfp4G16));
+    for l in ["qkv", "o", "lin_in", "lin_out"] {
+        assert_eq!(s.linear_quant(l, 0), specrt::spec::Quant::Nvfp4G16, "{l}");
+    }
+    assert_eq!(s.lm_head_quant(), specrt::spec::Quant::Bf16);
+    assert_eq!(Spec::parse(&s.to_toml().unwrap()).unwrap(), s);
+    let ck = specrt::weights::Checkpoint::open(&fixture_dir(NVFP4_ALL)).unwrap();
+    for i in 0..3 {
+        let layer = ck.layer(&s, i).unwrap();
+        assert!(matches!(layer.gate_up, specrt::weights::Matrix::Fp4(_)));
+        assert!(matches!(layer.down, specrt::weights::Matrix::Fp4(_)));
+        let (a, b) = match &layer.mixer {
+            specrt::weights::Mixer::Attention(a) => (&a.qkv, &a.o),
+            specrt::weights::Mixer::Linear(g) => (&g.in_proj, &g.out),
+            _ => unreachable!(),
+        };
+        assert!(matches!(a, specrt::weights::Matrix::Fp4(_)) && matches!(b, specrt::weights::Matrix::Fp4(_)), "layer {i}");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-nvfp4-all output"]
+fn nvfp4_all_decode_matches_the_dequantised_reference_per_layer() {
+    decode_matches_reference(NVFP4_ALL, "tinynvfp4all");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-nvfp4-all output"]
+fn nvfp4_all_prefill_matches_the_dequantised_reference_per_layer() {
+    prefill_matches_reference(NVFP4_ALL, "tinynvfp4all");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-nvfp4-all output"]
+fn nvfp4_all_logits_and_greedy_match_transformers() {
+    logits_and_greedy_match_reference(NVFP4_ALL, "tinynvfp4all");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn nvfp4_all_batch_decode_matches_single_sequence_greedy() {
+    for batch in [2, 8, 17] {
+        batch_decode_matches_single_sequence_greedy(NVFP4_ALL, batch);
+    }
+}
+
 fn batch_decode_matches_single_sequence_greedy(dir: &str, batch: u32) {
     let s = spec_for(dir);
     let prompts: Vec<Vec<u32>> =
@@ -457,6 +511,47 @@ fn moe_logits_and_greedy_match_transformers() {
 fn moe_batch_decode_matches_single_sequence_greedy() {
     for batch in [2, 8, 16] {
         batch_decode_matches_single_sequence_greedy(MOE, batch);
+    }
+}
+
+const MOE_FP8_CHANNEL: &str = "tiny-qwen3.5-moe-fp8-channel";
+
+#[test]
+fn moe_fp8_channel_fixture_spec_is_runnable_with_per_row_fp8_experts() {
+    let s = spec_for(MOE_FP8_CHANNEL);
+    assert_eq!((s.quant, s.mlp.quant.unwrap_or(s.quant)), (specrt::spec::Quant::Fp8Channel, specrt::spec::Quant::Fp8Channel));
+    s.runnable().unwrap();
+    let ck = specrt::weights::Checkpoint::open(&fixture_dir(MOE_FP8_CHANNEL)).unwrap();
+    let layer = ck.layer(&s, 0).unwrap();
+    let moe = layer.moe.as_ref().unwrap();
+    let specrt::weights::Stacked::Fp8 { grid, .. } = &moe.gate else { panic!("fp8 experts") };
+    let m = s.moe.as_ref().unwrap();
+    assert_eq!(grid.len(), (m.experts + m.shared_slots()) * m.expert_intermediate * s.dims.hidden.div_ceil(128), "one scale per row and 128 column chunk");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8-channel output"]
+fn moe_fp8_channel_decode_matches_the_reference_per_layer() {
+    decode_matches_reference(MOE_FP8_CHANNEL, "tinymoefp8ch");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8-channel output"]
+fn moe_fp8_channel_prefill_matches_the_reference_per_layer() {
+    prefill_matches_reference(MOE_FP8_CHANNEL, "tinymoefp8ch");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/reference.py tiny-moe-fp8-channel output"]
+fn moe_fp8_channel_logits_and_greedy_match_transformers() {
+    logits_and_greedy_match_reference(MOE_FP8_CHANNEL, "tinymoefp8ch");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn moe_fp8_channel_batch_decode_matches_single_sequence_greedy() {
+    for batch in [2, 8, 16] {
+        batch_decode_matches_single_sequence_greedy(MOE_FP8_CHANNEL, batch);
     }
 }
 
