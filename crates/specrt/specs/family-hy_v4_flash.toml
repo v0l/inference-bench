@@ -1,0 +1,60 @@
+name = "hy_v4_flash"
+kind = "family"
+min_engine = 19
+extends = "generic"
+mtp = false
+
+[match]
+model_types = ["hy_v4_flash", "hy_v4_flash_text"]
+architectures = ["HYV4FlashForConditionalGeneration", "HYV4FlashForCausalLM"]
+
+[vision]
+ignore = true
+
+[norm]
+unit_offset = false
+
+[fields]
+moe_intermediate_size = ["routed_expert_hidden_size"]
+index_kpool = ["compressed_indexer_compress_ratio"]
+
+[blocks]
+from_layer_types = true
+
+[blocks.layer_types]
+sliding_attention = "sliding"
+deepseek_sparse_attention = "indexed"
+indexed_attention = "indexed"
+
+[rope]
+interleaved = true
+rotary_dim_key = "qk_rope_head_dim"
+theta_key = "rope_parameters.deepseek_sparse_attention.rope_theta"
+local_theta_key = "rope_parameters.sliding_attention.rope_theta"
+scaling_path = "rope_parameters.deepseek_sparse_attention"
+
+[moe]
+router = "sigmoid"
+score_bias = true
+shared_module = "shared_experts"
+shared_gate = false
+
+[[refuse]]
+when = "hc_mult > 1"
+message = "Hy4-flash iHC residual streams (hc_mult) are not supported yet (#1289)"
+
+[[refuse]]
+when = "use_compressed_indexer"
+message = "Hy4-flash compressed indexer on the sparse attention layers (use_compressed_indexer) is not supported yet (#1289)"
+
+[[refuse]]
+when = "gated_mla"
+message = "Hy4-flash gated MLA with attention sinks (gated_mla, learnable_sink) is not supported yet (#1289)"
+
+[[refuse]]
+when = "routed_expert_hidden_size > 0"
+message = "Hy4-flash latent experts (routed_expert_hidden_size) are not supported yet (#1289)"
+
+[[refuse]]
+when = "engram_max_ngram_size > 0"
+message = "Hy4-flash Engram n-gram memory (engram_layer_ids) is not supported yet (#1289)"
