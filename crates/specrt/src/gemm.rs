@@ -159,7 +159,7 @@ pub fn linear_shape(spec: &Spec, linear: &str) -> GemmShape {
         "mtp_fc" => (d.hidden, 2 * d.hidden, Epilogue::Store, false),
         "mtp_fc_hidden" => (d.hidden, d.hidden, Epilogue::Residual, false),
         "mtp_qkv" => (spec.qkv_rows(), d.hidden, Epilogue::Store, false),
-        "mtp_o" => (d.hidden, spec.q_dim(), Epilogue::Residual, false),
+        "mtp_o" => (d.hidden, spec.o_dim(), Epilogue::Residual, false),
         "mtp_gate_up" => (2 * d.intermediate, d.hidden, Epilogue::Act, false),
         "mtp_down" => (d.hidden, d.intermediate, Epilogue::Residual, false),
         "latent_down" => (spec.moe.as_ref().map_or(0, |m| m.width(d.hidden)), d.hidden, Epilogue::Store, false),

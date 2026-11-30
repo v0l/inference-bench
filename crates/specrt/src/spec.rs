@@ -3039,13 +3039,13 @@ impl Spec {
         if self.quant.is_fp8() {
             let block = 128;
             let la_ok = self.linear_attention.as_ref().is_none_or(|l| l.value_dim().is_multiple_of(block) && l.conv_dim().is_multiple_of(block));
+            let attn_ok = if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
             ensure!(
                 self.dims.hidden.is_multiple_of(block)
                     && self.dims.intermediate.is_multiple_of(block)
-                    && self.attention.head_dim.is_multiple_of(block)
-                    && self.q_dim().is_multiple_of(block)
+                    && attn_ok
                     && la_ok,
-                "fp8 weights need hidden, intermediate, head_dim and the linear value dim to be multiples of 128"
+                "fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of 128"
             );
         }
         ensure!(rot > 0 && rot.is_multiple_of(2) && rot <= a.head_dim, "rotary_dim must be even and at most head_dim");
