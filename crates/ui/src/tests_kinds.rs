@@ -375,5 +375,11 @@ fn screenshots_of_every_load_page_and_the_filtered_list_at_desktop_and_phone_wid
         pump_until(&mut h, 60, "whisper load", |a| a.loaded().is_some());
         h.run();
         h.render().unwrap().save(out.join(format!("served-stt-{size_name}.png"))).unwrap();
+        h.state_mut().settings.server.port = 0;
+        let handle = h.state().engine.handle();
+        h.state_mut().server.start(handle, 0, "", false, false);
+        h.run();
+        h.render().unwrap().save(out.join(format!("served-stt-on-{size_name}.png"))).unwrap();
+        h.state_mut().server.stop();
     }
 }

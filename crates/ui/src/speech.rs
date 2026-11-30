@@ -219,6 +219,11 @@ fn curl(kind: ModelKind, url: &str, name: &str) -> String {
     }
 }
 
+fn fact(ui: &mut egui::Ui, legend: &str, value: Line, text: String) {
+    let r = Line::new().legend(legend).hanging(ui, 120.0, value);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{legend} {text}")));
+}
+
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     let Some(l) = app.loaded() else { return };
     let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 10));
@@ -241,21 +246,23 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 ui.set_max_width(w.min(760.0));
                 ui.spacing_mut().item_spacing.y = 8.0;
                 section(ui, crate::kinds::label(l.kind), "an audio model, not a text chat", |ui| {
-                    Line::new().legend("model").column(ui, 120.0).value(&l.display).wrapped(ui);
+                    fact(ui, "model", Line::new().value(&l.display), l.display.clone());
                     if let Some(d) = &device {
-                        Line::new().legend("runs on").column(ui, 120.0).value(d.to_lowercase()).wrapped(ui);
+                        fact(ui, "runs on", Line::new().value(d.to_lowercase()), d.to_lowercase());
                     }
                     if let Some(d) = &defaults {
-                        Line::new().legend("defaults").column(ui, 120.0).value(d).wrapped(ui);
+                        fact(ui, "defaults", Line::new().value(d), d.clone());
                     }
                     if !l.served_names.is_empty() {
-                        Line::new().legend("names").column(ui, 120.0).value(l.served_names.join(", ")).wrapped(ui);
+                        fact(ui, "names", Line::new().value(l.served_names.join(", ")), l.served_names.join(", "));
                     }
                 });
                 section(ui, "connect", serves(l.kind), |ui| match &url {
                     Some(u) => {
-                        Line::new().legend("address").column(ui, 120.0).measured(format!("{u}{}", serves(l.kind))).wrapped(ui);
-                        Line::new().legend("try it").column(ui, 120.0).value(curl(l.kind, u, &name)).wrapped(ui);
+                        let address = format!("{u}{}", serves(l.kind));
+                        fact(ui, "address", Line::new().measured(&address), address.clone());
+                        let line = curl(l.kind, u, &name);
+                        fact(ui, "try it", Line::new().value(&line), line.clone());
                     }
                     None => {
                         status(ui, false, &format!("the server is off: start it on the Server tab to open {}", serves(l.kind)));
