@@ -1991,10 +1991,9 @@ impl Runtime {
 
     fn step_traced(&self, trace: Option<&CudaSlice<f32>>) -> Result<()> {
         ensure!(self.head_part.is_none(), "a vocabulary sharded rank decodes through the plan, not the single stream step");
-        ensure!(self.spec.requanted_linears().is_empty(), "requantised attention and delta-net projections run on the plan decode path (the scheduler), not the single stream step");
         ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split && self.spec.mlp.mapped.is_none(), "mixers, hyper-connections, gated residuals, mlp-only layers and non-gated mlps run on the batched decode path (generate_batch and the scheduler), not the single stream step");
-        if !self.spec.attention.node.is_empty() {
-            ensure!(self.use_mma, "described attention needs the tensor core path");
+        if !self.spec.attention.node.is_empty() || !self.spec.requanted_linears().is_empty() {
+            ensure!(self.use_mma, "described attention and requantised projections need the tensor core path");
             let run = exec::Run { n: 1, tokens: &self.buf.token, logits: &self.buf.logits, rows: 0..1, bb: None, start: None, qlen: 1, mtp: None };
             return crate::executor::run_plan(self, &self.plans.prefill, &run, &mut |i| {
                 let Some(trace) = trace else { return Ok(()) };
@@ -2833,7 +2832,7 @@ impl Runtime {
         self.advance(sampling)?;
         self.stream.synchronize()?;
         let prefill_secs = started.elapsed().as_secs_f64();
-        let graph = if self.spec.runtime.graphs {
+        let graph = if self.spec.runtime.graphs && self.spec.requanted_linears().is_empty() {
             let graph = self.capture(sampling)?;
             graph.upload()?;
             Some(graph)

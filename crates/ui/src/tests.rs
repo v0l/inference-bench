@@ -1168,7 +1168,7 @@ fn burst(url: &str, n: usize, tokens: usize) -> (f64, u64) {
 }
 
 #[test]
-#[ignore = "needs a GPU and Qwen3-0.6B in the hub cache; run with SHOTS=dir under flock /tmp/gpu27.lock"]
+#[ignore = "needs a GPU and Qwen3-0.6B in the hub cache; run with SHOTS=dir under ~/.agents/bin/gpu-run 1 --"]
 fn parallel_requests_with_a_real_model_run_together_and_aggregate_faster() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();

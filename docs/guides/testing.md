@@ -103,6 +103,7 @@ $PY crates/specrt/scripts/reference.py crates/specrt/specs/qwen3-0.6b.toml $SPEC
 $PY crates/specrt/scripts/reference.py tiny crates/specrt/tests/fixtures/tiny-qwen3.5 $SPECRT_REF_DIR 256
 $PY crates/specrt/scripts/reference.py tiny-fp8 crates/specrt/tests/fixtures/tiny-qwen3.5-fp8 $SPECRT_REF_DIR
 $PY crates/specrt/scripts/reference.py tiny-nvfp4 crates/specrt/tests/fixtures/tiny-qwen3.5-nvfp4 $SPECRT_REF_DIR
+$PY crates/specrt/scripts/reference.py tiny-nvfp4-all crates/specrt/tests/fixtures/tiny-qwen3.5-nvfp4-all $SPECRT_REF_DIR
 $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tiny-qwen3.5-mtp $SPECRT_REF_DIR
 ```
 
@@ -279,7 +280,7 @@ $G -E SPECRT_REF_DIR=$HOME/.cache/specrt-ref-375 \
 - `scripts/ab517.sh`: `BASE=<prefixbench> BRANCH=<prefixbench> ./scripts/ab517.sh`, long-context prefill A/B (`LENGTHS`, `ROUNDS`, `KV_GB`, `BASE_SPEC`, `BRANCH_SPEC`).
 - `scripts/ab1162.sh`: `BENCH=<bench> ~/.agents/bin/gpu-run 1 --min-free 70000 -- ./scripts/ab1162.sh`, single stream prefill with `[runtime] fp4_tma` off then on, interleaved (`SPEC`, `LENS`, `ROUNDS`).
 - `scripts/prefill555.sh`: `BIN=<prefixbench> [ALT_BIN=...] ./scripts/prefill555.sh`, prefill tables plus nsys per length. Set `NSYS=0` to skip the profile.
-- `scripts/batch8_604.sh`: serves the NVFP4 27B with 8 slots, runs `loadtest` with 8 clients and takes an nsys of the round. Refuses to start under `NEED_MIB` of free memory (36000).
+- `scripts/batch8_604.sh`: serves the NVFP4 27B with 8 slots, runs `loadtest` with 8 clients and takes an nsys of the round. Refuses to start under `NEED_MIB` of free memory (36000) on the GPU it was given. Run it as `~/.agents/bin/gpu-run 1 -- scripts/batch8_604.sh`; every script here fails without `CUDA_VISIBLE_DEVICES` and prints that hint.
 - `scripts/bench601.sh`, `flashprof.sh`, `vsllama.sh <model.gguf> <bench>` (against llama.cpp, set `LLAMA_BENCH`), `spec27b.sh` (MTP speed).
 - nsys helpers: `nsys_top.py <csv|sqlite>` top kernels, `nsys_steps.py <sqlite> <steps>` per-step sums and gaps, `nsys_grid.py`, `prefill_timeline.py`.
 - `scripts/quiet_window.sh` exists for numbers that need the card alone. Say in the issue whether a number is quiet GPU or shared.

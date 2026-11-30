@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 here=$(cd "$(dirname "$0")" && pwd)
 root=$here/../../..
 out=${OUT:-$here/../out/nsys413}
@@ -14,7 +16,7 @@ mkdir -p "$out"
 log=$out/$phase-$mtp.log
 start=$(date '+%Y-%m-%d %H:%M:%S')
 
-free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1; }
+free_mib() { nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=memory.free --format=csv,noheader,nounits; }
 
 guard() {
     local free
@@ -23,7 +25,7 @@ guard() {
         echo "only $free MiB free, need 36000" >&2
         exit 1
     fi
-    echo "== $* free ${free} MiB util $(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader) $(date +%T)" | tee -a "$log"
+    echo "== $* free ${free} MiB util $(nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=utilization.gpu --format=csv,noheader) $(date +%T)" | tee -a "$log"
 }
 
 stop_vllm() {
@@ -91,7 +93,7 @@ run_vllm() {
     [ "${NSYS:-1}" = 0 ] && nsys=
     rm -f "$prefix"*.nsys-rep
     trap stop_vllm EXIT
-    systemd-run --user --collect --unit "$unit" -p MemoryMax=24G -p MemorySwapMax=0 \
+    systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --collect --unit "$unit" -p MemoryMax=24G -p MemorySwapMax=0 \
         -E MAX_JOBS=3 -E NVCC_THREADS=2 -E HF_HOME="$HOME/.cache/huggingface" \
         -E PYTHONPATH="$HOME/vllm-middleware" -E PATH="$venv/bin:/usr/local/cuda/bin:$PATH" \
         $nsys \
@@ -151,6 +153,6 @@ run_specrt() {
 case $phase in
     vllm) run_vllm ;;
     specrt) run_specrt ;;
-    *) echo "usage: [MTP=on|off] flock /tmp/gpu27.lock vllm27b-nsys.sh vllm|specrt" >&2; exit 2 ;;
+    *) echo "usage: [MTP=on|off] ~/.agents/bin/gpu-run 1 -- vllm27b-nsys.sh vllm|specrt" >&2; exit 2 ;;
 esac
 echo "served vLLM errors during the window: $(journalctl -u local-llm.service --since "$start" --no-pager -q 2>/dev/null | grep -ciE ' error|oom|out of memory')" | tee -a "$log"

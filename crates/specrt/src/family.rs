@@ -792,6 +792,8 @@ pub struct FamilyQuant {
     pub all_linear_target: String,
     pub layer_marker: String,
     pub mlp_marker: String,
+    pub attention_marker: String,
+    pub linear_marker: String,
     pub layers_key: String,
     pub layer_prefixes: Vec<String>,
     pub projections: Vec<String>,

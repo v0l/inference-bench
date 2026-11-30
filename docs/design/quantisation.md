@@ -4,13 +4,17 @@ Weight formats, activation quantisation, the KV cache dtype, requantise and quan
 
 ## Weight formats
 
-`Quant` (`crates/specrt/src/spec.rs`): `bf16`, `q8`, `fp8_block128`, `fp8_channel`, `nvfp4_g16`, `gguf`. The spec sets `quant` for the projections and `[mlp] quant` with `quant_until` for the MLPs, so `Spec::mlp_quant(layer)` can differ per layer. `Spec::from_hf_config` derives this from a compressed-tensors `quantization_config.config_groups` (format, type, bits, strategy, group size, targets mapped to layer and module) and refuses anything else; ModelOpt mixed precision is mapped per module too (see [../models/glm5.md](../models/glm5.md)).
+`Quant` (`crates/specrt/src/spec.rs`): `bf16`, `q8`, `fp8_block128`, `fp8_channel`, `nvfp4_g16`, `gguf`. The spec sets `quant` for the projections and `[mlp] quant` with `quant_until` for the MLPs, so `Spec::mlp_quant(layer)` can differ per layer. Beside `quant = "bf16"`, `[attention] quant` and `[linear_attention] quant` set `nvfp4_g16` for q/k/v/o and the delta-net in/out projections (`Spec::stored_linear_quant`); an all `Linear` NVFP4 checkpoint derives all three, minus any class its `ignore` list (regexes and `*` globs) takes out. `Spec::from_hf_config` derives this from a compressed-tensors `quantization_config.config_groups` (format, type, bits, strategy, group size, targets mapped to layer and module) and refuses anything else. A module two groups match takes the first group in config order, as `compressed_tensors.apply_quantization_config` does. ModelOpt mixed precision is mapped per module too (see [../models/glm5.md](../models/glm5.md)).
+
+The loader keeps NVFP4 packed through the q/k/v and in_proj fusion (`Raw::Fp4`, `Fp4::concat`) when the parts share a global scale, and dequantises them to bf16 otherwise. NVFP4 attention projections run the plan path with the `F4b`/`F4w` GEMMs; the single stream decode step runs the prefill plan for one row and takes no CUDA graph. `tests/linear.rs` holds the all-linear tiny fixture (`tiny-qwen3.5-nvfp4-all`, `reference.py tiny-nvfp4-all`) to the dequantised reference.
 
 | Format | Stored as | Value |
 |---|---|---|
 | `fp8_channel` | e4m3 weights, one bf16 scale per output row | `w = e4m3(q) * scale[r]` |
 | `fp8_block128` | e4m3 weights, `weight_scale_inv` on a 128 x 128 grid | per block scale |
 | `nvfp4_g16` | packed e2m1 (byte b of a row holds columns 2b low nibble, 2b+1 high), e4m3 scale per 16 columns, f32 `weight_global_scale` and `input_global_scale` | `w = e2m1(q) * e4m3(s[r, c/16]) / weight_global_scale` |
+
+The FP8 GEMMs step K in 128 column chunks, so FP8 needs hidden, intermediate, o columns and the delta-net dims to be multiples of 128. Block-128 also needs head_dim and q a multiple of 128 (its row blocks); `fp8_channel` has one scale per row and does not. Mixture-of-experts takes `fp8_channel` experts on the per-expert and grouped row kernels: `kir::moe::MoeShape::fp8_channel` sets `MOE_FP8_ROWS = 1` so the scale grid is per row (each row repeats its scale over its 128 column chunks), and the grouped `mma8` path stays on block-128 experts. `tests/linear.rs` holds `tiny-qwen3.5-moe-fp8-channel` (`reference.py tiny-moe-fp8-channel`) and `tests/families.rs` holds `tiny-mistral-fp8` (head_dim 64, `tiny_families.py`) to their dequantised references.
 
 `crates/specrt/src/nvfp4.rs` holds the NVFP4 decode, round to nearest, gate/up interleave and CPU dequant. On the device an `Fp4` scale buffer is a 16 byte header (`1 / weight_global_scale`, `input_global_scale`) then the raw group scales. `e2m1 * e4m3` is exact in bf16, so the weight only path is exact to the dequantised weights. `crates/specrt/tests/nvfp4.rs` matches the real 27B dequant bit for bit against compressed-tensors (`reference.py nvfp4-dequant`).
 

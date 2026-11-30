@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-if [ -n "${GPU27_LOCK_HELD:-}" ]; then
-    exec "$@"
-fi
-exec flock "${QUIET_WINDOW_LOCK:-/tmp/gpu27.lock}" "$@"
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] || { echo "run as ~/.agents/bin/gpu-run 1 -- $0" >&2; exit 2; }
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
+exec "$@"
