@@ -101,7 +101,9 @@ jobs:
 
   appliance:
     name: appliance boots in QEMU
+    needs: lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install QEMU, OVMF and the UKI stub
