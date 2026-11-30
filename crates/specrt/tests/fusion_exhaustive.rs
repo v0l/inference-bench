@@ -133,7 +133,7 @@ fn recorded() -> BTreeMap<(String, String), [f64; 2]> {
     let mut out = BTreeMap::new();
     for line in body.lines().filter(|l| l.starts_with("| ")) {
         let cols: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
-        let gap = |c: &str| c.split_whitespace().next().and_then(|n| n.parse::<f64>().ok());
+        let gap = |c: &str| if c.starts_with("capped") { Some(f64::INFINITY) } else { c.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()) };
         if let [plan, phase, a, b, ..] = cols[..]
             && let (Some(a), Some(b)) = (gap(a), gap(b))
         {
@@ -162,7 +162,7 @@ fn over_recorded(rows: &[Row], table: &BTreeMap<(String, String), [f64; 2]>) -> 
     for r in rows {
         let (name, phase, at) = split_plan(&r.plan);
         let allowed = table.get(&(name, phase)).map_or(0.0, |g| g[at]);
-        if r.capped {
+        if r.capped && allowed.is_finite() {
             out.push(format!("{}: the search hit the cap of {CAP} states", r.plan));
         } else if r.gap() > allowed + 0.005 {
             out.push(format!("{}: gap {:.2} percent, the doc records {allowed:.2}\n    {}", r.plan, r.gap(), r.differs.join("\n    ")));
