@@ -98,7 +98,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.quantize_cache` |  | bool | Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time. |
 | `runtime.cache_dir` |  | text | Where compiled kernels are kept. Auto uses the user cache folder. |
 | `runtime.cache_max_bytes` |  | int, from 1 | Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB. |
-| `runtime.compile_jobs` |  | int, 1 to 64 | Threads NVRTC may use to compile one kernel module. Auto uses the CPU count, at most 8. |
+| `runtime.compile_jobs` |  | int, 1 to 64 | Threads NVRTC may use to compile one kernel module. Auto is 1, because more than 1 makes register allocation at the 255 limit depend on the other kernels in the module (#1164). |
 
 ## loader
 
