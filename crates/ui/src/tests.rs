@@ -3376,7 +3376,8 @@ fn a_second_search_for_the_same_repos_reads_the_disk_cache_not_the_hub() {
     h.state_mut().models.infos.clear();
     h.get_by_label("search").click();
     pump_until(&mut h, 20, "reinspected", |a| a.models.infos.len() == 4);
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before + 1, "only the search itself hits the hub");
+    let searches = crate::models::hub_tasks(&h.state().settings.discover_kinds).len();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before + searches, "only the search itself hits the hub, once per task tag");
 }
 
 #[test]

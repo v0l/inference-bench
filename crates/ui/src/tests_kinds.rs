@@ -149,7 +149,7 @@ fn the_text_load_page_is_still_the_llm_page() {
     let mut h = kinds_app("kinds-llm", egui::vec2(1280.0, 800.0));
     h.state_mut().open_load_dialog(&text_model());
     h.run();
-    h.get_by_label("LOAD QWEN3-0.6B");
+    h.get_by_label(&format!("LOAD {}", text_model().name.to_uppercase()));
     for label in ["CONTEXT LENGTH", "PARALLEL REQUESTS"] {
         h.get_by_label_contains(label);
     }
@@ -257,7 +257,7 @@ fn each_kind_chip_shows_only_that_kind_with_the_right_counts_and_works_with_sear
     h.get_by_label("text to speech 1").click();
     h.run();
     assert_eq!(cards(&h), [whisper().name]);
-    h.state_mut().models.library_query = "qwen".into();
+    h.state_mut().models.library_query = text_model().name;
     h.run();
     assert!(cards(&h).is_empty(), "the search and the kind both apply");
     assert!(shows(&h, "no model matches"));
@@ -269,11 +269,11 @@ fn each_kind_chip_shows_only_that_kind_with_the_right_counts_and_works_with_sear
     assert_eq!(cards(&h).len(), 6);
     h.get_by_label("text 1").click();
     h.run();
-    assert_eq!(cards(&h), ["Qwen3-0.6B"]);
+    assert_eq!(cards(&h), [text_model().name]);
     h.state_mut().models.show_all = true;
     h.run();
     assert_eq!(chip_counts(&h)[0], "text 2", "show unusable counts the unsupported text model too");
-    assert_eq!(cards(&h), ["Qwen3-0.6B", "Weird-7B"]);
+    assert_eq!(cards(&h), [text_model().name, "Weird-7B".to_string()]);
 }
 
 fn harness_in(dir: PathBuf, size: egui::Vec2) -> Harness<'static, App> {

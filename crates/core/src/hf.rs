@@ -85,7 +85,6 @@ impl Hub {
         }
         if tasks.len() > 1 {
             all.sort_by_key(|r| std::cmp::Reverse(r.downloads));
-            all.truncate(limit);
         }
         Ok(all)
     }
