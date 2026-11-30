@@ -2582,6 +2582,28 @@ fn ticking_rope_scaling_allows_native_times_factor_and_unticking_clamps_and_clea
 }
 
 #[test]
+fn yarn_2x_with_about_500k_context_passes_the_engine_limit_and_one_past_2x_does_not() {
+    let mut h = dialog_27b("rope-2x-500k", |_, _| {});
+    h.get_by_label(ROPE_BOX).click();
+    h.run();
+    let d = h.state_mut().load.as_mut().unwrap();
+    d.choice.set("runtime.rope_extension.factor", serde_json::json!(2));
+    d.sync();
+    assert_eq!(d.max, 524288);
+    d.ctx = 500_000;
+    d.sync();
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.model_len(&spec).unwrap(), 500_000);
+    let mut past = opts.clone();
+    past.max_model_len = Some(524289);
+    assert!(past.model_len(&spec).is_err());
+    past.max_model_len = Some(524288);
+    assert_eq!(past.model_len(&spec).unwrap(), 524288);
+}
+
+#[test]
 fn a_model_saved_with_yarn_reads_back_with_the_box_ticked() {
     let h = dialog_27b("rope-saved", |s, name| {
         let mut c = s.engine_for(name);
