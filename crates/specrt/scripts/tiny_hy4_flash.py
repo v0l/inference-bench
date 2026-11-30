@@ -278,10 +278,10 @@ def prompt_tokens(vocab):
     return ids
 
 
-def forward(model, head, ids, cache=None, history=None, layers=None):
+def forward(model, head, ids, cache=None, history=None, layers=None, engram=True):
     full = ids if history is None else torch.cat([history, ids])
-    ngram = model.build_ngram_tokens(full[None], None)[:, -ids.shape[0]:]
-    mask = (full != PAD)[None, -ids.shape[0]:]
+    ngram = model.build_ngram_tokens(full[None], None)[:, -ids.shape[0]:] if engram else None
+    mask = (full != PAD)[None, -ids.shape[0]:] if engram else None
     trace = {}
     hooks = [model.layers[i].register_forward_hook(lambda _m, _a, o, i=i: trace.__setitem__(i, o[0].detach().clone())) for i in (layers or [])]
     out = model(input_ids=ids[None], cache=cache, use_cache=cache is not None, ngram_tokens=ngram, engram_mask=mask)
@@ -290,52 +290,56 @@ def forward(model, head, ids, cache=None, history=None, layers=None):
     return head(out.last_hidden_state)[0], out, trace
 
 
-def references(model, head, multipliers):
-    import transformers
+def run(model, head, ids, engram):
     from transformers.cache_utils import DynamicCache
 
-    out = FIXTURE / "reference"
-    out.mkdir(parents=True, exist_ok=True)
     cfg = model.config
-    ids = prompt_tokens(cfg.vocab_size)
     layers = list(range(cfg.num_hidden_layers))
     with torch.inference_mode():
         cache = DynamicCache(config=cfg)
-        prefill, res, trace = forward(model, head, ids, cache=cache, layers=layers)
+        prefill, res, trace = forward(model, head, ids, cache=cache, layers=layers, engram=engram)
         greedy = [int(prefill[-1].argmax())]
         steps = []
         history = ids
         for _ in range(DECODE):
             tok = torch.tensor([greedy[-1]])
-            logits, res, _ = forward(model, head, tok, cache=cache, history=history)
+            logits, res, _ = forward(model, head, tok, cache=cache, history=history, engram=engram)
             history = torch.cat([history, tok])
             steps.append(logits[-1])
             greedy.append(int(logits[-1].argmax()))
         decode = torch.stack(steps)
-        whole, _, _ = forward(model, head, torch.cat([ids, torch.tensor(greedy[:-1])]))
+        whole, _, _ = forward(model, head, torch.cat([ids, torch.tensor(greedy[:-1])]), engram=engram)
     hidden = torch.stack([trace[i] for i in layers])
     recompute = float((whole[PROMPT:] - decode).abs().max())
     prefill_gap = float((whole[:PROMPT] - prefill).abs().max())
     for k, t in {"prefill": prefill, "decode": decode, "hidden": hidden}.items():
         assert torch.isfinite(t).all(), k
     assert recompute < 1e-3 and prefill_gap < 1e-3, (recompute, prefill_gap)
-    prefill.float().numpy().astype(np.float32).tofile(out / f"{NAME}.ref.bin")
-    decode.float().numpy().astype(np.float32).tofile(out / f"{NAME}.decode.logits.bin")
-    hidden.float().numpy().astype(np.float32).tofile(out / f"{NAME}.hidden.streams.bin")
-    meta = {
-        "tokens": ids.tolist(),
-        "greedy": greedy,
-        "vocab": cfg.vocab_size,
-        "decode_steps": DECODE,
-        "hidden_layers": layers,
-        "hidden_shape": list(hidden.shape),
-        "decode_vs_recompute": recompute,
-        "engram": multipliers,
-        "transformers": {"pr": TRANSFORMERS_PR, "commit": TRANSFORMERS_COMMIT, "version": transformers.__version__},
-        "torch": torch.__version__,
-    }
+    return prefill, decode, hidden, greedy, recompute
+
+
+def references(model, head, multipliers):
+    import transformers
+
+    out = FIXTURE / "reference"
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = model.config
+    ids = prompt_tokens(cfg.vocab_size)
+    meta = {"tokens": ids.tolist(), "vocab": cfg.vocab_size, "decode_steps": DECODE, "hidden_layers": list(range(cfg.num_hidden_layers))}
+    for suffix, engram in (("", True), (".noengram", False)):
+        prefill, decode, hidden, greedy, recompute = run(model, head, ids, engram)
+        prefill.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.ref.bin")
+        decode.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.decode.logits.bin")
+        hidden.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.hidden.streams.bin")
+        meta[f"greedy{suffix}"] = greedy
+        meta[f"decode_vs_recompute{suffix}"] = recompute
+        meta["hidden_shape"] = list(hidden.shape)
+        print(NAME + suffix, "greedy", greedy, "decode vs recompute", recompute)
+    meta["engram"] = multipliers
+    meta["transformers"] = {"pr": TRANSFORMERS_PR, "commit": TRANSFORMERS_COMMIT, "version": transformers.__version__}
+    meta["torch"] = torch.__version__
     (out / f"{NAME}.ref.json").write_text(json.dumps(meta) + "\n")
-    print(NAME, "prefill", tuple(prefill.shape), "greedy", greedy, "decode vs recompute", recompute)
+
 
 
 def fixture_bytes():
