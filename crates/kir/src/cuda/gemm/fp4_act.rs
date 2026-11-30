@@ -249,15 +249,17 @@ __device__ __forceinline__ void f4a_runs(float (&acc)[BM / WM / 16][BN / WN / 8]
                 int col = n0 + wn * TN + t * 2 * NJ;
                 if (m < tokens && col < N) {
                     float4* o = (float4*)(out + (size_t)m * N + col);
+                    float4 p[NJ / 2];
+#pragma unroll
+                    for (int c = 0; c < NJ / 2; c++) p[c] = EPI == EPI_RESIDUAL ? __ldcs(o + c) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 #pragma unroll
                     for (int c = 0; c < NJ / 2; c++) {
                         float4 r = make_float4(f4a_run_at<NJ>(a, 2 * c), f4a_run_at<NJ>(b, 2 * c), f4a_run_at<NJ>(a, 2 * c + 1), f4a_run_at<NJ>(b, 2 * c + 1));
                         if constexpr (EPI == EPI_RESIDUAL) {
-                            float4 p = o[c];
-                            r.x += p.x;
-                            r.y += p.y;
-                            r.z += p.z;
-                            r.w += p.w;
+                            r.x += p[c].x;
+                            r.y += p[c].y;
+                            r.z += p[c].z;
+                            r.w += p[c].w;
                         }
                         o[c] = r;
                     }
