@@ -32,6 +32,8 @@ struct Check {
     ports: [u16; 2],
     #[serde(default)]
     stages: Vec<String>,
+    #[serde(default)]
+    peer: Option<String>,
     #[serde(default = "default_wait")]
     connect_wait_secs: u64,
     #[serde(default = "default_prompt")]
@@ -89,7 +91,13 @@ fn main() -> Result<()> {
             park()
         }
         Role::Drive => {
-            let stages: [String; 2] = check.stages.clone().try_into().map_err(|s: Vec<String>| anyhow::anyhow!("drive needs two stages, got {s:?}"))?;
+            let mut list = check.stages.clone();
+            if list.is_empty()
+                && let Some(peer) = &check.peer
+            {
+                list = check.ports.iter().map(|p| format!("{peer}:{p}")).collect();
+            }
+            let stages: [String; 2] = list.try_into().map_err(|s: Vec<String>| anyhow::anyhow!("drive needs two stages or a peer, got {s:?}"))?;
             let drive = Drive {
                 fixture: &fixture,
                 stages,

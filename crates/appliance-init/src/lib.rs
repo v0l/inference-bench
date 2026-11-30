@@ -13,6 +13,7 @@ pub mod modules;
 pub mod net;
 pub mod nvidia;
 pub mod power;
+pub mod rdma;
 pub mod run;
 pub mod settings;
 pub mod slots;
