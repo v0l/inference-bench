@@ -278,6 +278,42 @@ fn reasoning_splits_at_the_closing_think_tag() {
     assert_eq!((s.reasoning.as_str(), s.content.as_str()), ("Let me think.\nOK.\n", "\n\nThe answer is 4."));
 }
 
+fn all_splits(text: &str) -> Vec<Vec<&str>> {
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+    let mut all = vec![vec![text], by_char(text)];
+    for &a in &bounds {
+        all.push(vec![&text[..a], &text[a..]]);
+        for &b in bounds.iter().filter(|&&b| b > a) {
+            all.push(vec![&text[..a], &text[a..b], &text[b..]]);
+        }
+    }
+    all
+}
+
+#[test]
+fn reasoning_and_content_are_identical_for_every_chunking() {
+    let shapes: [(&str, bool, &str, &str); 7] = [
+        ("opens in prompt", true, "Let me think.\nStep <2> done.\n</think>\n\nThe answer is 4.", "Let me think.\nStep <2> done.\n"),
+        ("model opens the block with reasoning on", true, "<think>\nhmm\n</think>\n\nfour", "\nhmm\n"),
+        ("model opens the block with reasoning off", false, "<think>\nhmm\n</think>\n\nfour", "\nhmm\n"),
+        ("leading whitespace before the open tag", false, "\n<think>hmm</think>four", "hmm"),
+        ("closing tag with a lone bracket", true, "x < y</think>z", "x < y"),
+        ("never closes", true, "still thinking <th", "still thinking <th"),
+        ("no thinking at all", false, "plain <b>answer</b>", ""),
+    ];
+    for (name, reasoning, text, want_reasoning) in shapes {
+        let whole = stream(&[], reasoning, &[text]);
+        assert_eq!(whole.reasoning, want_reasoning, "{name}");
+        assert!(!whole.content.contains("think>"), "{name}: {:?}", whole.content);
+        for chunks in all_splits(text) {
+            let s = stream(&[], reasoning, &chunks);
+            assert_eq!((&s.reasoning, &s.content), (&whole.reasoning, &whole.content), "{name}: {chunks:?}");
+        }
+        let p = OutputParser::parse(&[], true, reasoning, text);
+        assert_eq!(p.reasoning.as_deref().unwrap_or(""), want_reasoning, "{name}");
+    }
+}
+
 #[test]
 fn a_tool_call_ends_reasoning_without_a_closing_tag() {
     let text = format!("<think>I should call it.\n{DALLAS}");
