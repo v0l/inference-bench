@@ -62,7 +62,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest archive --locked --workspace $(scripts/ci-test-targets.sh) --archive-file tests.tar.zst
+      - run: |
+          read -ra targets <<< "$(scripts/ci-test-targets.sh)"
+          cargo nextest archive --locked --workspace "${targets[@]}" --archive-file tests.tar.zst
       - run: df -h /
       - uses: actions/upload-artifact@v4
         with:
