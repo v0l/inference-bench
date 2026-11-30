@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-x86 ovmf systemd-boot-efi jq socat e2fsprogs linux-image-generic
+            qemu-system-x86 qemu-utils ovmf systemd-boot-efi ipxe jq socat e2fsprogs linux-image-generic
       - name: Open /dev/kvm and the kernel to the runner
         id: kvm
         run: |
@@ -56,6 +56,8 @@ jobs:
         with:
           key: appliance
       - run: crates/appliance/scripts/qemu-tiny-whisper.sh
+        if: steps.kvm.outputs.ok == 'true'
+      - run: crates/appliance/scripts/qemu-netboot.sh
         if: steps.kvm.outputs.ok == 'true'
 
   cross:

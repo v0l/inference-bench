@@ -324,7 +324,7 @@ pub fn raw(uki: &[u8]) -> Result<Vec<u8>> {
     disk[(first * SECTOR) as usize..((last + 1) * SECTOR) as usize].copy_from_slice(&esp);
     let at = disk.len() - tail.len();
     disk[at..].copy_from_slice(&tail);
-    ensure!(disk.len() as u64 % MIB == 0, "disk size is not MiB aligned");
+    ensure!((disk.len() as u64).is_multiple_of(MIB), "disk size is not MiB aligned");
     Ok(disk)
 }
 

@@ -1,6 +1,6 @@
 # Appliance image
 
-The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) is built: the image builder, the PID 1 init and a QEMU check with no GPU. The GPU payload, a trimmed kernel and A/B slots are later slices.
+The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) built the image builder, the PID 1 init and a QEMU check with no GPU. Slice 4 (#1529) boots the same UKI four ways: iPXE chainload, UEFI HTTP boot, a qcow2 or raw disk for libvirt hosts, and a USB stick, with the host config fetched from the boot server over TLS with a pinned key. The GPU payload, a trimmed kernel and A/B slots are later slices.
 
 ## Image builder
 
@@ -32,12 +32,40 @@ appliance build crates/appliance/qemu/tiny-whisper.toml --var kernel=/boot/vmlin
 3. Loads the modules with `finit_module` (compressed ones through the kernel's decompressor).
 4. Network: `ip=off`, a static `ip=<addr>::<gw>:<mask>:<host>:<dev>:off:<dns>`, or DHCP (the default) with its own DHCP client (`dhcp.rs`); writes `/etc/resolv.conf` from the lease.
 5. Mounts the data disk from `[data]` if it shows up within `wait_secs`.
-6. Builds the server config from, in order: `server_config` in the image, `<data mount>/<config>` on the data disk, the file named by `ib.config=`, then every other `ib.<key>=<value>` on the command line (dotted keys reach tables, `ib.specs.auto_update=false`; values parse as TOML or stay strings). Tables merge, other values replace. The result is written to `run_config` and passed as `--config`.
+6. Builds the server config from, in order: `server_config` in the image, `<data mount>/<config>` on the data disk, the file named by `ib.config=`, then every other `ib.<key>=<value>` on the command line (dotted keys reach tables, `ib.specs.auto_update=false`; values parse as TOML or stay strings). Tables merge, other values replace. The result is written to `run_config` and passed as `--config`. When `ib.config=` is an `http://` or `https://` URL, `{mac}` in it becomes the boot NIC's address (`52-54-00-12-34-56`), the file is fetched after the network is up (`fetch.rs`), retried for `config_fetch_secs`, and saved to `fetched_config`. HTTPS is accepted only when the server's public key matches a pin from `ib.config_pin=` or `config_pins` in the settings, in curl's `sha256//<base64 of the SPKI sha256>` form, several separated by `;`; no CA store is used and an `https` URL with no pin is refused. If the fetch fails the server is not started.
 7. Starts the server with an empty environment except `HOME` and `PATH`, all signals unblocked, and restarts it on exit with a doubling backoff from `restart_min_secs` to `restart_max_secs`, reset after a run of `healthy_after_secs`. It logs `serving on port <p> at <t> s after kernel start` when `/v1/models` first answers.
 8. SIGTERM, SIGINT, the ACPI power button (SIGPWR from an evdev watcher) stop the server with SIGTERM, wait `stop_grace_secs`, then power off. SIGUSR1 restarts the server.
+
+## Boot paths
+
+One UKI, four ways in. The `appliance` tool has the commands for each (`cli.rs`):
+
+| Command | What it writes |
+|---|---|
+| `appliance netboot <uki> --out <dir> --base-url <url> [--arg k=v ...]` | `inference-bench.efi` and `boot.ipxe` in `<dir>`. The script runs `dhcp` if needed and `chain`s the UKI with the UKI's own `.cmdline` plus the `--arg` words, each replacing a baked word with the same key (`netboot.rs`). iPXE passes that line to the stub, which uses it in place of `.cmdline` |
+| `appliance serve --root <dir> [--bind a:p] [--tls-cert c --tls-key k]` | a static HTTP or HTTPS server for the boot files and the per host configs; GET and HEAD only, nothing outside the root |
+| `appliance cert --name <host or ip> --out <dir>` | a self-signed `cert.pem` and `key.pem` for the boot server, and prints the `sha256//` pin to put in `ib.config_pin=` |
+| `appliance pin <cert.pem>` | the pin of an existing certificate, for a boot server with a real certificate |
+| `appliance disk <uki> --out <file>.qcow2` or `.raw` | a GPT disk whose only partition is a FAT32 EFI system partition with the UKI at `EFI/BOOT/BOOTX64.EFI` (`BOOTAA64.EFI` for an arm64 UKI), sized to the UKI with at least 64 MiB; qcow2 (version 3, 64 KiB clusters, zero clusters left out) or raw, written natively (`disk.rs`). The raw file is the USB stick image (`dd` it to the stick) |
+
+- **iPXE:** the DHCP server hands out `ipxe.efi` (or `undionly.kpxe` on legacy BIOS) and, once iPXE asks, the `boot.ipxe` URL. Firmware that already runs iPXE can chain `boot.ipxe` directly.
+- **UEFI HTTP boot:** the DHCP server answers the `HTTPClient` vendor class with the UKI URL as the boot file; the firmware downloads the UKI and runs it with the baked `.cmdline`, so the per host keys must be in the image or the data disk, or use iPXE.
+- **libvirt hosts:** import the qcow2 as the VM's boot disk with UEFI firmware (`<os firmware='efi'>`), a second virtio disk as the data disk, and the GPU by VFIO passthrough. The guest needs the GPU payload of slice 3 for that.
+- **Per host config:** one TOML per host on the HTTPS boot server, named after the MAC with `ib.config=https://<server>/hosts/{mac}.toml`. It layers over the image config and the data disk, so it carries keys such as `api_keys`, `models` and `bind`.
 
 ## QEMU check
 
 `crates/appliance/scripts/qemu-tiny-whisper.sh` builds the server, init and builder, packs the tiny Whisper fixture with `qemu/server.toml`, boots the UKI under OVMF with KVM, a data disk holding `qemu/data-server.toml` (an API key) and user networking with the port forwarded, then checks `/v1/models` needs the key, transcribes `reference/audio.full.bin` with `response_format=verbose_json`, compares the tokens with the fixture's `greedy`, powers off through ACPI and checks the console log. It is the `appliance` job in `.github/workflows/ci.yml`.
 
 Measured on the desktop (Debian 6.12.115 stock kernel, 2 vCPUs, 30 Nov 2026): initramfs 18.5 MB (62 MB unpacked), UKI 30.8 MB, `/v1/models` answers 0.29 to 0.48 s after kernel start.
+
+`crates/appliance/scripts/qemu-netboot.sh` checks the boot paths with no GPU, KVM and user networking. It builds the same image, makes a boot server certificate, writes `boot.ipxe` with `ib.config=https://10.0.2.2:<port>/hosts/{mac}.toml` and the pin, serves the UKI over HTTP and the host TOML over HTTPS with `appliance serve`, writes the qcow2 and raw disks and checks them with `qemu-img check` and `qemu-img compare`, then boots:
+
+| Check | How | Proves |
+|---|---|---|
+| `pxe` | QEMU's built in TFTP hands out iPXE, whose `autoexec.ipxe` chains `boot.ipxe` from the HTTP server | iPXE chainload, the command line from the script, the host config fetched over pinned TLS with `{mac}` filled (its API key is required) |
+| `http` | OVMF's own HTTP boot from the DHCP boot file URL, PXE turned off through `fw_cfg` | UEFI HTTP boot of the UKI with its baked command line |
+| `qcow2` | the qcow2 on virtio, the data disk beside it | the libvirt style disk boots and the data disk config applies |
+| `usb` | the raw disk as a USB stick on xHCI | the USB image boots |
+
+Each waits for `/v1/models` through a forwarded port. `IB_NETBOOT_ONLY="pxe qcow2"` runs a subset; `IB_IPXE_EFI` names the iPXE binary (else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`). Measured on the desktop (30 Nov 2026, same kernel): qcow2 file 32.8 MB for a 69 MB disk; `/v1/models` at 0.61 s (qcow2) and 0.84 s (USB) after kernel start, 3.7 s for PXE and 3.9 s for HTTP boot, of which 3 s is the manifest's `wait_secs` for a data disk those guests do not have. From QEMU start: 2.3 s from disk, 9.0 s HTTP boot, 12.6 s PXE, mostly OVMF and the 31 MB download through user networking.
