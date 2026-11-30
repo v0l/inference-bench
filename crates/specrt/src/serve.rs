@@ -1030,6 +1030,7 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
             tracing::debug!(
                 rows = r.decode_rows,
                 mtp = r.speculated,
+                fused = r.fused,
                 prefill_tokens = r.prefill_tokens,
                 step_ms = started.elapsed().as_secs_f64() * 1e3,
                 "step"

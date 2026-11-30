@@ -708,6 +708,7 @@ pub struct StepReport {
     pub drafted: usize,
     pub accepted: usize,
     pub speculated: bool,
+    pub fused: bool,
 }
 
 struct Seq {
@@ -1815,6 +1816,7 @@ impl<E: Executor> Scheduler<E> {
                     let masks = self.row_masks(&rows);
                     self.exec.set_masks(masks, first);
                     let (out, t) = self.exec.fused_speculate(&spec, k, slot, &chunk, start, sample)?;
+                    report.fused = true;
                     self.apply_speculation(&rows, out, k, None, &mut report, &mut done, events);
                     t
                 } else if pending {
