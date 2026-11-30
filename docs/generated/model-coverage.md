@@ -239,7 +239,7 @@ Quantised copies under this lab: 11, of which 0 load or load text only.
 | meta-llama/Llama-3.1-70B | 2024-07-14 | 141.1 | llama | SUPPORTED-WITH-OFFLOAD: 2 cards plus 0 GB host plus 0 GB NVMe; planner accepts today |  |  |
 | meta-llama/Llama-3.1-8B | 2024-07-14 | 16.1 | llama | LOADS |  |  |
 
-Quantised copies under this lab: 33, of which 14 load or load text only.
+Quantised copies under this lab: 33, of which 15 load or load text only.
 
 ### NVIDIA (56 of 66 models are blocked, the rest load)
 
@@ -531,11 +531,11 @@ Selection: every model of the labs in labs.toml released since 2026-02-24 or sti
 
 | class | base models | all rows |
 |---|---|---|
-| LOADS | 84 | 259 |
+| LOADS | 84 | 261 |
 | LOADS-TEXT-ONLY | 6 | 19 |
 | SUPPORTED-WITH-OFFLOAD | 28 | 63 |
 | DOES-NOT-FIT | 13 | 18 |
-| UNKNOWN-QUANT | 6 | 228 |
+| UNKNOWN-QUANT | 6 | 226 |
 | REFUSED | 129 | 448 |
 | UNCHECKED | 13 | 36 |
 | total | 279 | 1071 |
@@ -544,7 +544,7 @@ Selection: every model of the labs in labs.toml released since 2026-02-24 or sti
 
 The same gaps as above, ordered by the summed downloads of the rows they block. This is the older view and it is not the queue order: the lab priority at the top of this section is, because downloads reward CI and tutorial traffic. A base row counts its whole group less the quantised copies listed beside it. Chat and tokenizer gaps are counted only on rows whose architecture passes. The issue column maps a gap to its tracker issue through `crates/specrt/tests/fixtures/popular/gaps.toml`; every gap over 1.00 M downloads has one.
 
-Gaps over the threshold with no issue yet: no tokenizer.json (specrt reads only tokenizer.json); quantised experts need an intermediate size that is a multiple of N.
+Gaps over the threshold with no issue yet: no tokenizer.json (specrt reads only tokenizer.json); nvfp4_g16 needs hidden to be a multiple of N and intermediate a multiple of N.
 
 | # | kind | gap | blocked downloads | rows | models | issue |
 |---|---|---|---|---|---|---|
@@ -567,7 +567,7 @@ Gaps over the threshold with no issue yet: no tokenizer.json (specrt reads only 
 | 17 | new family spec | model_type internvl_chat | 2.28 M | 1 | OpenGVLab/InternVL2-1B | #1208 |
 | 18 | tokenizer or chat template | no tokenizer.json (specrt reads only tokenizer.json) | 2.01 M | 12 | moonshotai/Kimi-K2-Instruct-0905, moonshotai/Kimi-K2.5, nvidia/Kimi-K2.5-NVFP4, moonshotai/Kimi-K2.6 and 8 more |  |
 | 19 | quant format | GGUF types | 1.84 M | 1 | prism-ml/Ternary-Bonsai-2-2B-gguf | #1213 |
-| 20 | quant format | quantised experts need an intermediate size that is a multiple of N | 1.83 M | 1 | nvidia/Gemma-4-26B-A4B-NVFP4 |  |
+| 20 | quant format | nvfp4_g16 needs hidden to be a multiple of N and intermediate a multiple of N | 1.83 M | 1 | nvidia/Gemma-4-26B-A4B-NVFP4 |  |
 | 21 | new family spec | model_type deepseek_vl_v2 | 1.75 M | 1 | deepseek-ai/DeepSeek-OCR | #1202 |
 | 22 | new family spec | model_type inkling_mm_model | 1.70 M | 7 | thinkingmachines/Inkling, thinkingmachines/Inkling-NVFP4, RedHatAI/Inkling-FP8-dynamic, thinkingmachines/Inkling-Small and 3 more | #1210 |
 | 23 | attention, block or MoE variant | [mixer] is set but the pattern has no linear layer | 1.70 M | 4 | nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16, SergiioB/Nemotron-3.5-Lightning-30B-A3B-GPTQ-INT4-G64-sym, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Base-BF16, nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 | #1206 |
@@ -581,7 +581,7 @@ Gaps over the threshold with no issue yet: no tokenizer.json (specrt reads only 
 | 31 | attention, block or MoE variant | config.json has no vocab_size | 1.07 M | 2 | gaunernst/gemma-3-12b-it-int4-awq, gaunernst/gemma-3-27b-it-int4-awq | #1213 |
 | 32 | new family spec | model_type mistral3 | 1.07 M | 28 | mistralai/Ministral-3-14B-Reasoning-2512, mbehr90/Ministral-3-14B-Reasoning-2512-nvfp4, mistralai/Ministral-3-14B-Instruct-2512, cyankiwi/Ministral-3-14B-Reasoning-2512-AWQ-4bit and 24 more | #1302 |
 | 33 | quant format | quantisation declared only in hf_quant_config.json | 1.06 M | 9 | nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4, nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-FP8, nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-NVFP4 and 5 more | #1206 |
-| 34 | quant format | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of N | 0.97 M | 6 | liodon-ai/SmolLM2-360M-FP8, RedHatAI/Qwen2.5-0.5B-FP8-dynamic, liodon-ai/DeepSeek-V2-Lite-Chat-FP8, RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic and 2 more |  |
+| 34 | quant format | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of N | 0.95 M | 4 | liodon-ai/SmolLM2-360M-FP8, liodon-ai/DeepSeek-V2-Lite-Chat-FP8, RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic, ArliAI/GLM-4.5-Air-Derestricted-FP8 |  |
 | 35 | new family spec | model_type nemotron_parse | 0.81 M | 1 | nvidia/NVIDIA-Nemotron-Parse-2.0 |  |
 | 36 | new family spec | model_type muse_glimmer | 0.79 M | 6 | meta-models/Muse-Glimmer-30B, RadixArk/Muse-Glimmer-NVFP4, RedHatAI/Muse-Glimmer-30B-FP8-block, cyankiwi/Muse-Glimmer-30B-AWQ-INT4 and 2 more |  |
 | 37 | new family spec | model_type unlimited-ocr | 0.65 M | 6 | sahilchachra/Unlimited-OCR-NVFP4, shadowrock-io/Unlimited-OCR-Community-FP8-Dynamic, sahilchachra/Unlimited-OCR-AWQ, baidu/Unlimited-OCR-2 and 2 more | #1202 |
@@ -715,7 +715,7 @@ Quantisation configs, from each `config.json` (`quantization_config`, or `hf_qua
 | compressed-tensors ? w8f weights | 1 | 1 |
 | compressed-tensors float-quantized w8f-block a8 weights | 12 | 7 |
 | compressed-tensors float-quantized w8f-block a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 2 | 0 |
-| compressed-tensors float-quantized w8f-channel a8 weights | 55 | 41 |
+| compressed-tensors float-quantized w8f-channel a8 weights | 55 | 43 |
 | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4 weights | 3 | 3 |
 | compressed-tensors float-quantized w8f-channel a8, nvfp4-pack-quantized w4f-tensor_group a4, pack-quantized w8i-channel weights | 1 | 0 |
 | compressed-tensors float-quantized w8f-tensor a8 weights | 3 | 1 |
@@ -811,7 +811,7 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic | fp8 | 945121 | 28.6 | gemma4 | compressed-tensors float-quantized w8f-channel a8 | UNKNOWN-QUANT |  | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of 128 (30 layers (full+sliding), hidden 2816, 128 experts top 8, bf16) | `family-gemma4.toml` |  | ok, tools Unparsed |  |
 | cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit | awq | 1089331 | 17.2 | gemma4 | compressed-tensors pack-quantized w4i-group-g32 | UNKNOWN-QUANT |  | compressed-tensors group group_0 is not supported (fp8 per-channel and nvfp4 group 16 are) (30 layers (full+sliding), hidden 2816, 128 experts top 8, bf16) | `family-gemma4.toml` |  | ok, tools Unparsed | #1200 |
 | google/gemma-4-26B-A4B | lab | 57583 | 51.6 | gemma4 | none | LOADS-TEXT-ONLY |  | vision_config not read; 30 layers (full+sliding), hidden 2816, 128 experts top 8, bf16 | `family-gemma4.toml` | yes | no template | #1237 |
-| nvidia/Gemma-4-26B-A4B-NVFP4 | nvfp4 | 1831177 | 18.8 | gemma4 | modelopt NVFP4 | UNKNOWN-QUANT |  | quantised experts need an intermediate size that is a multiple of 128 (30 layers (full+sliding), hidden 2816, 128 experts top 8, bf16) | `family-gemma4.toml` |  | ok, tools Unparsed |  |
+| nvidia/Gemma-4-26B-A4B-NVFP4 | nvfp4 | 1831177 | 18.8 | gemma4 | modelopt NVFP4 | UNKNOWN-QUANT |  | nvfp4_g16 needs hidden to be a multiple of 256 and intermediate a multiple of 256 (30 layers (full+sliding), hidden 2816, 128 experts top 8, bf16) | `family-gemma4.toml` |  | ok, tools Unparsed |  |
 | positron-ai/google_gemma-4-26B-A4B-it-ingest-best-gptq | gptq | 673 | 15.9 | gemma4 | gptq 4bit g64 | UNKNOWN-QUANT |  | quantization {"bits":4,"checkpoint_format":"gptq","desc_act":false,"dynamic":{"-:^language_model\\.lm_head$":{},"-:^lm_head$":{},"-:^model\\.embed_tokens$":{},"-:^model\\.embed_tokens_per_layer$":{},"-:^model\\.language_... | `family-gemma4.toml` |  | ok, tools Unparsed | #1200 |
 | unsloth/gemma-4-26B-A4B-it-GGUF | gguf | 4032247 | 16.6 | gemma4 | gguf | REFUSED |  | GGUF architecture gemma4 is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) | `family-gemma4.toml` |  | in the GGUF | #1204 |
 | Qwen/Qwen3-14B | base | 13419327 | 29.5 | qwen3 | none | LOADS |  | 40 layers (dense), hidden 5120, bf16 | `family-qwen3.toml` | yes | ok, tools Hermes |  |
@@ -942,7 +942,7 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | Qwen/Qwen2.5-0.5B-Instruct-AWQ | awq | 2508 | 2 | qwen2 | awq 4bit g128 | UNKNOWN-QUANT |  | quantization {"bits":4,"group_size":128,"modules_to_not_convert":null,"quant_method":"awq","version":"gemm","zero_point":true} is not supported (fp8 e4m3 with 128x128 blocks and compressed-tensors fp8/nvfp4 are) (24 laye... | `family-qwen2.toml` |  | ok, tools Hermes | #1200 |
 | Qwen/Qwen2.5-0.5B-Instruct-GGUF | gguf | 509535 | 1.3 | qwen2 | gguf | LOADS |  | GGUF qwen2; reads Q4_0 Q4_K_M Q5_0 Q5_K_M Q6_K Q8_0; not Q2_K Q3_K_M | `family-qwen2.toml` | no | in the GGUF |  |
 | Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4 | gptq | 4260 | 1.7 | qwen2 | gptq 4bit g128 | UNKNOWN-QUANT |  | quantization {"batch_size":1,"bits":4,"block_name_to_quantize":null,"cache_block_outputs":true,"damp_percent":0.01,"dataset":null,"desc_act":false,"exllama_config":{"version":1},"group_size":128,"max_input_length":null,"... | `family-qwen2.toml` |  | ok, tools Hermes | #1200 |
-| RedHatAI/Qwen2.5-0.5B-FP8-dynamic | fp8 | 61 | 0.9 | qwen2 | compressed-tensors float-quantized w8f-channel a8 | UNKNOWN-QUANT |  | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of 128 (24 layers (dense), hidden 896, bf16) | `family-qwen2.toml` |  | ok, tools Hermes |  |
+| RedHatAI/Qwen2.5-0.5B-FP8-dynamic | fp8 | 61 | 0.9 | qwen2 | compressed-tensors float-quantized w8f-channel a8 | LOADS |  | 24 layers (dense), hidden 896, fp8_channel | `family-qwen2.toml` | no | ok, tools Hermes |  |
 | baidu/Unlimited-OCR | base | 5501647 | 6.7 | unlimited_ocr | none | REFUSED |  | model_type unlimited_ocr is not supported |  |  | ok, tools None | #1202 |
 | sahilchachra/Unlimited-OCR-AWQ | awq | 1227 | 11.9 | unlimited-ocr | compressed-tensors pack-quantized w4i-group-g128 | REFUSED |  | model_type unlimited-ocr is not supported |  |  | no template | #1202 |
 | sahilchachra/Unlimited-OCR-GGUF | gguf | 9183 | 5.9 | deepseek2-ocr | gguf | REFUSED |  | GGUF architecture deepseek2-ocr is not supported (llama, qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3vl, qwen3vlmoe are) |  |  | in the GGUF |  |
@@ -1045,7 +1045,7 @@ A config check cannot prove these; they stay unproven until a real load (phase 2
 | lilmeaty/SmolLM2-135M-Instruct-GPTQ | gptq | 9535 | 0.5 | llama | gptq 2bit g128 | UNKNOWN-QUANT |  | quantization {"batch_size":1,"bits":2,"block_name_to_quantize":null,"cache_block_outputs":true,"damp_percent":0.1,"dataset":"c4","desc_act":false,"exllama_config":{"version":1},"group_size":128,"max_input_length":null,"m... | `family-llama.toml` |  | ok, tools None |  |
 | meta-llama/Llama-3.2-1B-Instruct (config from unsloth/Llama-3.2-1B-Instruct) | base | 1371888 | 2.5 | llama | none | LOADS |  | 16 layers (dense), hidden 2048, bf16 | `family-llama.toml` | yes | ok, tools BareJson |  |
 | ModelCloud/Llama-3.2-1B-Instruct-gptqmodel-4bit-vortex-v1 | gptq | 215 | 4.9 | llama | gptq 4bit g32 | UNKNOWN-QUANT |  | quantization {"bits":4,"checkpoint_format":"gptq","desc_act":true,"dynamic":null,"group_size":32,"lm_head":false,"meta":{"damp_auto_increment":0.0015,"damp_percent":0.1,"quantizer":"gptqmodel:1.1.0","uri":"https://github... | `family-llama.toml` |  | ok, tools BareJson | #1200 |
-| RedHatAI/Llama-3.2-1B-Instruct-FP8-dynamic | fp8 | 20811 | 2 | llama | compressed-tensors float-quantized w8f-channel a8 | UNKNOWN-QUANT |  | fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of 128 (16 layers (dense), hidden 2048, bf16) | `family-llama.toml` |  | ok, tools BareJson |  |
+| RedHatAI/Llama-3.2-1B-Instruct-FP8-dynamic | fp8 | 20811 | 2 | llama | compressed-tensors float-quantized w8f-channel a8 | LOADS |  | 16 layers (dense), hidden 2048, fp8_channel | `family-llama.toml` | yes | ok, tools BareJson |  |
 | bartowski/Llama-3.2-1B-Instruct-GGUF | gguf | 279328 | 2.5 | llama | gguf | LOADS |  | GGUF llama; reads F16 IQ3_M IQ4_XS Q4_0 Q4_K_L Q4_K_M Q4_K_S Q5_K_L Q5_K_M Q5_K_S Q6_K Q6_K_L Q8_0; not Q3_K_L Q3_K_XL | `family-llama.toml` | yes | in the GGUF |  |
 | EleutherAI/pythia-160m | base | 2472852 | 0.4 | gpt_neox | none | REFUSED |  | model_type gpt_neox is not supported |  |  | no template | #1203 |
 | fbaldassarri/EleutherAI_pythia-160m-autoawq-int4-gs128-asym | awq | 38 | 0.6 | gpt_neox | awq 4bit g128 | REFUSED |  | model_type gpt_neox is not supported |  |  | no template | #1203 |

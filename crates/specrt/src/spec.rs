@@ -3080,7 +3080,7 @@ impl Spec {
                 ensure!(m == Quant::Nvfp4G16 && (beside_fp8 || beside_bf16), "[mlp] quant {m:?} beside {:?} is not supported (nvfp4_g16 beside fp8_channel or bf16 is)", self.quant);
                 ensure!(until.is_none_or(|u| u > 0 && u < self.layers.count), "[mlp] quant_until must be inside the layer count");
                 ensure!(
-                    self.dense_fp4_fits() || beside_bf16 || (self.moe.as_ref().is_some_and(|m| !m.parallel_dense) && self.dims.hidden.is_multiple_of(256)),
+                    self.dense_fp4_fits() || (beside_bf16 && self.moe.is_none()) || (self.moe.as_ref().is_some_and(|m| !m.parallel_dense) && self.dims.hidden.is_multiple_of(256)),
                     "nvfp4_g16 needs hidden to be a multiple of 256 and intermediate a multiple of 256"
                 );
             }
@@ -3093,7 +3093,8 @@ impl Spec {
         if self.quant.is_fp8() {
             let block = 128;
             let la_ok = self.linear_attention.as_ref().is_none_or(|l| l.value_dim().is_multiple_of(block) && l.conv_dim().is_multiple_of(block));
-            let attn_ok = if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
+            let channel = self.quant == Quant::Fp8Channel && self.attention.node.is_empty();
+            let attn_ok = if channel { self.o_dim().is_multiple_of(block) } else if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
             ensure!(
                 self.dims.hidden.is_multiple_of(block)
                     && self.dims.intermediate.is_multiple_of(block)
