@@ -1103,6 +1103,7 @@ pub struct Runtime {
     mixer: Option<MixBuffers>,
     mixer_launch: Vec<DescribedLaunch>,
     gated: Option<GatedBuffers>,
+    hyper_head: GatedWeights,
     prelude: Option<PreludeBuffers>,
     ple: Option<PleBuffers>,
     inputs: Option<InputBuffers>,
@@ -1552,6 +1553,7 @@ impl Runtime {
                 }
                 _ => None,
             },
+            hyper_head: if spec.hyper.is_some() { std::mem::take(&mut gated_head) } else { GatedWeights::new() },
             gated: match spec.gated_residual() {
                 Some(h) => Some(GatedBuffers {
                     streams: stream.alloc_zeros(chunk * h.width(d.hidden))?,

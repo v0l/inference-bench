@@ -230,7 +230,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => bail!("mixture of experts is not yet on wgpu"),
             Op::AllReduce => bail!("tensor parallel is not on wgpu"),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => bail!("the single row cuda plan is not on wgpu"),
-            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::PerLayer { .. } => bail!("hyper-connections are not yet on wgpu"),
+            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead | Op::PerLayer { .. } => bail!("hyper-connections are not yet on wgpu"),
             Op::Prelude { .. } | Op::Dit(_) | Op::BlockRes { .. } | Op::LatentNorm | Op::PositionAdd | Op::CrossKv | Op::CrossAttention { .. } => bail!("{} is not supported on the wgpu backend", op.label()),
         }
     }

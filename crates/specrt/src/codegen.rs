@@ -62,6 +62,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
         out_scale: m.out_scale,
         shared_gate: m.shared_gate,
         sigmoid: m.router == crate::spec::RouterAct::Sigmoid,
+        softplus: m.router == crate::spec::RouterAct::Sqrtsoftplus,
         groups: m.groups,
         topk_group: m.topk_group,
         score_bias: m.score_bias,
@@ -343,7 +344,8 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
     let Some(h) = &spec.hyper else { return Ok(Vec::new()) };
     let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps);
     let registry = crate::kir_kernel::Registry::active();
-    ["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"]
+    let names: &[&str] = if h.head.is_some() { &["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"] } else { &["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"] };
+    names
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;

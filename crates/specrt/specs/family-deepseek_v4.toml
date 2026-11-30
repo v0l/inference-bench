@@ -1,0 +1,44 @@
+name = "deepseek_v4"
+kind = "family"
+min_engine = 18
+extends = "deepseek_v4_attention"
+mtp = false
+
+[match]
+model_types = ["deepseek_v4"]
+architectures = ["DeepseekV4ForCausalLM"]
+
+[fields]
+num_experts = ["n_routed_experts"]
+
+[hyper]
+streams = "hc_mult"
+sinkhorn_iters = "hc_sinkhorn_iters"
+eps = "hc_eps"
+sites = ["hc_attn", "hc_ffn"]
+head = "hc_head"
+
+[tensors]
+".attn_hc.fn" = ".hc_attn_fn"
+".attn_hc.base" = ".hc_attn_base"
+".attn_hc.scale" = ".hc_attn_scale"
+".ffn_hc.fn" = ".hc_ffn_fn"
+".ffn_hc.base" = ".hc_ffn_base"
+".ffn_hc.scale" = ".hc_ffn_scale"
+".hc_head.hc_fn" = ".hc_head_fn"
+".hc_head.hc_base" = ".hc_head_base"
+".hc_head.hc_scale" = ".hc_head_scale"
+
+[mlp.gated]
+expr = "silu(min(g, limit)) * max(min(u, limit), -limit)"
+
+[mlp.gated.params]
+limit = { config = "swiglu_limit" }
+
+[moe]
+router = "sqrtsoftplus"
+score_bias = true
+fused_experts = true
+shared_module = "shared_experts"
+shared_gate = false
+hash_table = "tid2eid"

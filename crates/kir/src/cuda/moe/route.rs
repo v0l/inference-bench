@@ -119,6 +119,8 @@ fn probabilities() -> String {
     float gate_logit = lg[MOE_E];
     if (MOE_SIGMOID) {
         for (int e = lane; e < MOE_E; e += 32) probs[e] = 1.0f / (1.0f + expf(-lg[e]));
+    } else if (MOE_SOFTPLUS) {
+        for (int e = lane; e < MOE_E; e += 32) probs[e] = sqrtf(lg[e] > 20.0f ? lg[e] : log1pf(expf(lg[e])));
     } else {
         float m = NEG_INF;
         for (int e = lane; e < MOE_E; e += 32) m = fmaxf(m, lg[e]);

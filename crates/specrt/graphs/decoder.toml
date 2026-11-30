@@ -35,7 +35,11 @@ when = "gated+tensor_core"
 
 [[tail]]
 op = "hyper_mean"
-when = "hyper+tensor_core"
+when = "hyper+tensor_core+headless"
+
+[[tail]]
+op = "hyper_head"
+when = "hyper+tensor_core+hyperhead"
 
 [[block]]
 name = "hyper_attention"

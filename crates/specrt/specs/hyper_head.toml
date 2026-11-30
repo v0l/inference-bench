@@ -1,0 +1,35 @@
+kind = "kir-kernel"
+family = "hyper_head"
+name = "hyper_head"
+threads = 256
+
+[args]
+streams = "hc_streams"
+hidden = "hidden"
+eps = "norm_eps"
+mix_eps = "hc_eps"
+
+[[param]]
+name = "streams"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "proj"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "base"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "scale"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "x"
+role = "activation"
+access = "write"

@@ -144,7 +144,7 @@ impl Runtime {
             Op::AllReduce => self.allreduce_op(n),
             Op::Fused(f) if f.members.first() == Some(&Op::AllReduce) => self.allreduce_norm_op(f.norm().context("a fused allreduce runs with its norm")?, layer, n),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
-            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean => self.hyper_op(op, layer, n),
+            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => self.hyper_op(op, layer, n),
             Op::PerLayer { node, stage } => self.per_layer_op(node, stage, layer, run),
             Op::Input { node } => self.input_op(node, run),
             Op::Dit(_) => anyhow::bail!("{} runs in the denoiser, not the token runtime", op.label()),
@@ -251,6 +251,7 @@ impl Runtime {
             Op::HyperExpand => ("hyper_expand", 128),
             Op::HyperPre { .. } => ("hyper_pre", 256),
             Op::HyperPost => ("hyper_post", 128),
+            Op::HyperHead => ("hyper_head", 256),
             _ => ("hyper_mean", 128),
         };
         let mut b = self.launcher(self.kernel(name));
@@ -263,6 +264,10 @@ impl Runtime {
                 b.arg(&self.pre.streams).arg(&w[at]).arg(&w[at + 1]).arg(&w[at + 2]).arg(&self.pre.x).arg(&self.pre.hyper_mix)
             }
             Op::HyperPost => b.arg(&self.pre.x).arg(&self.pre.hyper_mix).arg(&self.pre.streams),
+            Op::HyperHead => {
+                let w = |n: &str| self.hyper_head.get(n).with_context(|| format!("no hyper head weight {n}"));
+                b.arg(&self.pre.streams).arg(w("hc_head_fn")?).arg(w("hc_head_base")?).arg(w("hc_head_scale")?).arg(&self.pre.x)
+            }
             _ => b.arg(&self.pre.streams).arg(&self.pre.x),
         };
         unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;

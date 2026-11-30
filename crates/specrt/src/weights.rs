@@ -1720,6 +1720,16 @@ impl Checkpoint {
     }
 
     pub fn gated_head(&self, spec: &Spec) -> Result<Vec<(String, Vec<f32>)>> {
+        if let Some(hc) = spec.hyper.as_ref().filter(|h| h.head.is_some()) {
+            let module = hc.head.as_deref().unwrap_or_default();
+            let (n, h) = (hc.streams, spec.dims.hidden);
+            let root = self.root();
+            return Ok(vec![
+                ("hc_head_fn".into(), self.floats(&format!("{root}.{module}_fn"), &[n, n * h])?),
+                ("hc_head_base".into(), self.floats(&format!("{root}.{module}_base"), &[n])?),
+                ("hc_head_scale".into(), self.floats(&format!("{root}.{module}_scale"), &[1])?),
+            ]);
+        }
         let Some(h) = spec.gated_residual() else { return Ok(Vec::new()) };
         self.gated_load(spec, &crate::spec::GatedResidual::module_path(&h.module, self.root()), h.head_weights())
     }

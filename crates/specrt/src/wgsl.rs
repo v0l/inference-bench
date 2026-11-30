@@ -52,7 +52,7 @@ pub fn kernels_for(op: &Op, spec: &Spec, tokens: usize) -> Result<Vec<&'static s
         Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => anyhow::bail!("mixture of experts is not yet on wgpu"),
         Op::AllReduce => anyhow::bail!("tensor parallel is not on wgpu"),
         Op::Fused(_) | Op::StepAttention | Op::GdnStep => anyhow::bail!("the single row cuda plan is not on wgpu"),
-        Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean => anyhow::bail!("hyper-connections are not yet on wgpu"),
+        Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => anyhow::bail!("hyper-connections are not yet on wgpu"),
         Op::Dit(_) => anyhow::bail!("the denoiser is not yet on wgpu"),
         Op::BlockRes { .. } | Op::LatentNorm => anyhow::bail!("block residuals and latent experts are not yet on wgpu"),
         Op::PositionAdd | Op::CrossKv | Op::CrossAttention { .. } => anyhow::bail!("learned positions and cross attention are not yet on wgpu"),

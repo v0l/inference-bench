@@ -750,6 +750,8 @@ pub struct Hyper {
     pub eps: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1248,6 +1250,7 @@ pub enum RouterAct {
     #[default]
     Softmax,
     Sigmoid,
+    Sqrtsoftplus,
 }
 
 impl RouterAct {

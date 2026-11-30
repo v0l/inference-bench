@@ -188,6 +188,7 @@ pub struct FamilyHyper {
     pub sinkhorn_iters: Option<String>,
     pub eps: Option<String>,
     pub sites: Vec<String>,
+    pub head: Option<String>,
 }
 
 impl FamilyHyper {
@@ -199,6 +200,7 @@ impl FamilyHyper {
             sinkhorn_iters: at(&self.sinkhorn_iters).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
             eps: at(&self.eps).and_then(|v| v.as_f64()).unwrap_or(0.0),
             sites: self.sites.clone(),
+            head: self.head.clone(),
         })
     }
 
