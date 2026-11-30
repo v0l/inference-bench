@@ -2582,6 +2582,63 @@ fn ticking_rope_scaling_allows_native_times_factor_and_unticking_clamps_and_clea
 }
 
 #[test]
+fn yarn_2x_with_about_500k_context_passes_the_engine_limit_and_one_past_2x_does_not() {
+    let mut h = dialog_27b("rope-2x-500k", |_, _| {});
+    h.get_by_label(ROPE_BOX).click();
+    h.run();
+    let d = h.state_mut().load.as_mut().unwrap();
+    d.choice.set("runtime.rope_extension.factor", serde_json::json!(2));
+    d.sync();
+    assert_eq!(d.max, 524288);
+    d.ctx = 500_000;
+    d.sync();
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.model_len(&spec).unwrap(), 500_000);
+    let mut past = opts.clone();
+    past.max_model_len = Some(524289);
+    assert!(past.model_len(&spec).is_err());
+    past.max_model_len = Some(524288);
+    assert_eq!(past.model_len(&spec).unwrap(), 524288);
+}
+
+#[test]
+fn a_model_saved_with_yarn_2x_reopens_with_a_context_above_native_and_the_same_engine_factor() {
+    let h = dialog_27b("rope-saved-2x", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        c.set("runtime.rope_extension.factor", serde_json::json!(2));
+        s.model_engine.insert(name.into(), c);
+        s.model_ctx.insert(name.into(), 500_000);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(2)));
+    assert_eq!(d.max, 524288);
+    assert!(d.ctx > 262144 && d.ctx.abs_diff(500_000) < 1024, "{}", d.ctx);
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.runtime.as_ref().unwrap().rope_extension.unwrap().factor, 2);
+    assert_eq!(opts.model_len(&spec).unwrap(), d.ctx);
+}
+
+#[test]
+fn yarn_with_no_factor_chosen_means_4x_in_the_dialog_and_the_engine_alike() {
+    let h = dialog_27b("rope-auto", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        s.model_engine.insert(name.into(), c);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(4)));
+    assert_eq!(d.max, 262144 * 4);
+    assert_eq!(d.serve_options().unwrap().runtime.unwrap().rope_extension.unwrap().factor, 4);
+}
+
+#[test]
 fn a_model_saved_with_yarn_reads_back_with_the_box_ticked() {
     let h = dialog_27b("rope-saved", |s, name| {
         let mut c = s.engine_for(name);
