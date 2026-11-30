@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse HEAD)
           for _ in $(seq 1 60); do
-            runs=$(gh run list --repo "${{ github.repository }}" --workflow CI --commit "$sha" --json status,conclusion)
+            runs=$(gh run list --repo "${{ github.repository }}" --workflow CI --commit "$sha" --limit 50 --json status,conclusion)
             echo "$runs"
             if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" -gt 0 ]; then
               exit 0
