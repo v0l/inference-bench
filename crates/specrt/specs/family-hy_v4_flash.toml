@@ -427,10 +427,6 @@ message = "Hy4-flash grouped expert routing (n_group) is not supported yet"
 when = "engram_max_ngram_size != 3"
 message = "Hy4-flash Engram with n-grams other than orders 2 and 3 (engram_max_ngram_size) is not supported yet"
 
-[[refuse]]
-when = "engram_fp8_embedding"
-message = "Hy4-flash Engram fp8 round trip of the looked up embeddings (engram_fp8_embedding true) is not supported yet"
-
 [prelude]
 module = "engram_layer"
 layers_key = "engram_layer_ids"
@@ -466,6 +462,7 @@ engram_map = { config = "engram_lookup_table_size", alt = "vocab_size" }
 engram_vocab = { expr = "engram_map" }
 engram_norm_eps = 0.00000011920928955078125
 engram_gate_scale = { expr = "rsqrt(hidden_size)" }
+engram_fp8 = { config = "engram_fp8_embedding", default = 1.0 }
 hc_blocks = { expr = "floor((hidden_size + 127) / 128)" }
 
 [prelude.scratch]
@@ -504,6 +501,19 @@ owned = { buffer = "engram_owned" }
 op = "kernel"
 kernel = "engram_gather"
 grid = ["engram_heads", "rows"]
+when = "!engram_fp8"
+
+[prelude.node.bind]
+idx = { buffer = "engram_ids" }
+table = { weight = "multi_head_embedding.embedding.weight", len = "engram_table_rows * engram_head_dim" }
+norm = { weight = "head_norm.weight", len = "engram_heads * engram_head_dim" }
+emb = { buffer = "engram_emb" }
+
+[[prelude.node]]
+op = "kernel"
+kernel = "engram_gather_fp8"
+grid = ["engram_heads", "rows"]
+when = "engram_fp8"
 
 [prelude.node.bind]
 idx = { buffer = "engram_ids" }

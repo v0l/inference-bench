@@ -347,6 +347,12 @@ def run(model, head, ids, engram):
     return prefill, decode, hidden, greedy, recompute
 
 
+def set_fp8(model, on):
+    for layer in model.layers:
+        if layer.engram_layer is not None:
+            layer.engram_layer.fp8_embedding = on
+
+
 def references(model, head, multipliers):
     import transformers
 
@@ -354,6 +360,9 @@ def references(model, head, multipliers):
     out.mkdir(parents=True, exist_ok=True)
     cfg = model.config
     prompt_seed, ids = untied_prompt(model, head, cfg.vocab_size)
+    set_fp8(model, True)
+    assert not ties_at_cut(model, head, ids), "the fp8 round trip ties an indexer cut on the untied prompt"
+    set_fp8(model, False)
     engram = {}
     with torch.inference_mode():
         ngram = model.build_ngram_tokens(ids[None], None)
@@ -364,8 +373,10 @@ def references(model, head, multipliers):
                 engram[str(e.layer_id)] = hashed.tolist()
     (out / f"{NAME}.engram_ids.json").write_text(json.dumps(engram) + "\n")
     meta = {"tokens": ids.tolist(), "prompt_seed": prompt_seed, "vocab": cfg.vocab_size, "decode_steps": DECODE, "hidden_layers": list(range(cfg.num_hidden_layers))}
-    for suffix, engram in (("", True), (".noengram", False)):
+    for suffix, engram, fp8 in (("", True, False), (".noengram", False, False), (".fp8", True, True)):
+        set_fp8(model, fp8)
         prefill, decode, hidden, greedy, recompute = run(model, head, ids, engram)
+        set_fp8(model, False)
         prefill.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.ref.bin")
         decode.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.decode.logits.bin")
         hidden.float().numpy().astype(np.float32).tofile(out / f"{NAME}{suffix}.hidden.streams.bin")

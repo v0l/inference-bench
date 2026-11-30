@@ -38,7 +38,7 @@ fn engine_spec() -> Spec {
 fn the_released_flash_configs_serve_text_and_name_what_they_refuse() {
     let registry = specrt::family::active();
     assert_eq!(registry.for_model_type("hy_v4_flash").map(|f| f.name.as_str()), Some("hy_v4_flash"));
-    for repo in ["tencent__Hy4-flash", "tencent__Hy4-flash-FP8"] {
+    for repo in ["tencent__Hy4-flash", "tencent__Hy4-flash-FP8", "tencent__Hy4-flash-base"] {
         let spec = Spec::from_hf_config_serving(&popular(repo).to_string()).unwrap_or_else(|e| panic!("{repo}: {e:#}"));
         spec.runnable().unwrap_or_else(|e| panic!("{repo}: {e:#}"));
         assert_eq!(spec.layers.count, 42);
@@ -50,8 +50,8 @@ fn the_released_flash_configs_serve_text_and_name_what_they_refuse() {
             specrt::signature::validate_plan(&specrt::plan::Plan::build(&spec, phase, true), &spec).unwrap_or_else(|e| panic!("{repo} {phase:?}: {e:#}"));
         }
     }
-    let err = format!("{:#}", Spec::from_hf_config_serving(&popular("tencent__Hy4-flash-base").to_string()).unwrap_err());
-    assert!(err.contains("engram_fp8_embedding"), "{err}");
+    let base = Spec::from_hf_config_serving(&popular("tencent__Hy4-flash-base").to_string()).unwrap();
+    assert_eq!(base.prelude.as_ref().unwrap().params["engram_fp8"], 1.0, "the base checkpoint reads its Engram rows through the fp8 round trip");
 }
 
 #[test]
@@ -272,6 +272,15 @@ fn each_hy4_piece_is_needed_to_match_the_reference() {
             failed.push(format!("{what} still matches ({g})"));
         }
     }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn with_the_engram_fp8_round_trip_the_engine_matches_transformers() {
+    let mut v = config();
+    v["text_config"]["engram_fp8_embedding"] = true.into();
+    let failed = check_engine(&spec_of(&v), ".fp8");
     assert!(failed.is_empty(), "{failed:?}");
 }
 

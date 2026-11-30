@@ -862,6 +862,7 @@ impl Description {
                 }
                 "value" => GroupStage::Value { dst: dst()?, expr: e()? },
                 "sum" => GroupStage::Sum { dst: dst()?, expr: e()? },
+                "max" => GroupStage::Max { dst: dst()?, expr: e()? },
                 "scalar" => GroupStage::Scalar { dst: dst()?, expr: e()? },
                 "store" => {
                     let (row, group, offset) = at()?;
@@ -875,7 +876,7 @@ impl Description {
                     let (row, group, offset) = at()?;
                     GroupStage::Planes { value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset }
                 }
-                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, scalar, store, put or planes", self.name)),
+                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put or planes", self.name)),
             });
         }
         Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales })

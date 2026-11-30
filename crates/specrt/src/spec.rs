@@ -807,6 +807,16 @@ impl Prelude {
         self.layers.iter().position(|&l| l == layer)
     }
 
+    pub fn runs(&self, node: &crate::graph::Node) -> bool {
+        node.when.as_deref().is_none_or(|w| {
+            let (name, want) = match w.strip_prefix('!') {
+                Some(n) => (n, false),
+                None => (w, true),
+            };
+            (self.params.get(name).copied().unwrap_or(0.0) != 0.0) == want
+        })
+    }
+
     pub fn weights(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         for n in &self.node {
@@ -3521,6 +3531,9 @@ impl Spec {
         }
         for (i, n) in p.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[prelude.node]] {i} must be a kernel node with `kernel`");
+            if let Some(w) = &n.when {
+                ensure!(p.params.contains_key(w.strip_prefix('!').unwrap_or(w)), "[[prelude.node]] {i} when {w:?} is not a [prelude.params] entry");
+            }
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[prelude.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "rows" | "seqs")) {
                 crate::state::dim(self, g).with_context(|| format!("[[prelude.node]] {i} grid symbol {g:?}"))?;
