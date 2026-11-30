@@ -310,6 +310,15 @@ enum Cmd {
         #[arg(long, default_value_t = 1, help = "With --graph vae: latent frames of a video vae; with --graph codec: latent frames per call")]
         frames: usize,
     },
+    #[command(about = "Compile the kernels of every model in a server config to cubins for the named GPUs, so a load on those GPUs needs no NVRTC")]
+    Prebuild {
+        #[arg(long, help = "Server config TOML whose [[models]] to build for")]
+        config: PathBuf,
+        #[arg(long = "gpu", required = true, help = "GPU to build for: a name from the table (a100, rtx-4090, l4, l40s, h100-sxm, h100-pcie, rtx-5090, rtx-pro-6000) or sm_XY:SMS:SMEM; repeatable")]
+        gpus: Vec<String>,
+        #[arg(long, help = "Kernel cache directory to write, the image's [runtime] cache_dir")]
+        out: PathBuf,
+    },
     #[command(about = "Compile and cache the kernels of a spec without loading weights")]
     Warmup {
         #[arg(long, help = "Spec name or path")]
@@ -608,6 +617,39 @@ fn vae_kernels_command(dir: &Path, target: Option<&str>, size: &str, frames: usi
     }
     if plan.temporal {
         println!("latent frames {frames} decode to {} frames", plan.output_frames(frames));
+    }
+    Ok(())
+}
+
+fn prebuild_command(config: &Path, gpus: &[String], out: &Path) -> Result<()> {
+    let config = inference_bench_server::ServerConfig::load(config)?;
+    let gpus = gpus.iter().map(|g| specrt::prebuild::Gpu::parse(g)).collect::<Result<Vec<_>>>()?;
+    for m in &config.models {
+        let name = config.specs.resolve(m.upstream_name());
+        let spec = match specrt::engine::resolve_spec(&name) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{} skipped: {e:#}", m.id);
+                continue;
+            }
+        };
+        for gpu in &gpus {
+            let target = gpu.target();
+            let modules = match config.serve_options(m) {
+                Some(opts) => specrt::serve::serving_modules(&spec, &opts, &target),
+                None => specrt::engine::native_modules(&spec, config.max_ctx_for(m), config.runtime.as_ref(), &target),
+            };
+            let modules = match modules {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("{} on {} skipped: {e:#}", m.id, gpu.name);
+                    continue;
+                }
+            };
+            for path in specrt::prebuild::write(&modules, gpu, out)? {
+                println!("{} {} {}", m.id, gpu.name, path.display());
+            }
+        }
     }
     Ok(())
 }
@@ -917,6 +959,7 @@ fn main() -> Result<()> {
         Cmd::Spec { model, out, expect_act_quant } => spec_command(model, out.as_deref(), expect_act_quant.as_deref())?,
         Cmd::Quantcheck { model, formats, kl, budget_gb, out, max_ctx } => quantcheck_command(&data, model, formats, kl, *budget_gb, out.as_deref(), *max_ctx)?,
         Cmd::Warmup { spec, max_ctx, slots } => warmup_command(&data, spec, *max_ctx, *slots)?,
+        Cmd::Prebuild { config, gpus, out } => prebuild_command(config, gpus, out)?,
         Cmd::Kernels { spec, target, plan, fusion, compiled, tokens, context, phase, graph, size, text, frames } => {
             if (*fusion || *compiled) && !*plan {
                 bail!("--fusion and --compiled need --plan");
