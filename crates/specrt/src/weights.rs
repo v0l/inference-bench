@@ -1808,13 +1808,18 @@ impl Checkpoint {
             if i < local { format!("{p}.mlp.experts.{}.{which}_proj", first + i) } else { format!("{shared_module}.{which}_proj") }
         };
         let stack = |which: &str, rows: usize, cols: usize| -> Result<Stacked> {
-            if quant == Quant::Fp8Block128 {
+            if quant.is_fp8() {
                 let mut values = Vec::with_capacity(total * rows * cols);
                 let mut grid = Vec::new();
                 for i in 0..total {
                     let (w, g) = match self.raw(&format!("{}.weight", module(i, which)), rows, cols)? {
+                        Raw::Fp8 { w, grid: g, map, .. } if quant == Quant::Fp8Channel => (w, map.iter().flat_map(|&m| g[m as usize..m as usize + cols.div_ceil(FP8_BLOCK)].iter().copied()).collect()),
                         Raw::Fp8 { w, grid: g, .. } => (w, g),
                         other => match other.dequantized() {
+                            Raw::Bf16 { w, cols } if quant == Quant::Fp8Channel => {
+                                let (values, scales) = quantize_fp8_channel(&w, cols);
+                                (Cow::Owned(values), scales[rows..].to_vec())
+                            }
                             Raw::Bf16 { w, cols } => {
                                 let (values, grid, _) = quantize_fp8_block128(&w, cols);
                                 (Cow::Owned(values), grid)

@@ -2506,8 +2506,8 @@ impl Spec {
         let experts_quant = self.mlp.quant.unwrap_or(self.quant);
         ensure!(self.mlp.mapped.is_none() || experts_quant == Quant::Bf16, "non-gated ([mlp.mapped]) experts run on bf16 weights only");
         ensure!(
-            matches!(experts_quant, Quant::Bf16 | Quant::Nvfp4G16 | Quant::Fp8Block128 | Quant::Gguf | Quant::Q8),
-            "mixture-of-experts with {experts_quant:?} expert weights is not supported yet (bf16, nvfp4_g16 and fp8_block128 are)"
+            matches!(experts_quant, Quant::Bf16 | Quant::Nvfp4G16 | Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Gguf | Quant::Q8),
+            "mixture-of-experts with {experts_quant:?} expert weights is not supported yet (bf16, nvfp4_g16, fp8_block128 and fp8_channel are)"
         );
         ensure!(m.active.is_some_and(|k| k >= 1 && k <= m.experts), "mixture-of-experts needs num_experts_per_tok between 1 and the expert count");
         ensure!(!m.quantized_experts || matches!(experts_quant, Quant::Gguf | Quant::Q8), "[moe] quantized_experts keeps GGUF expert blocks and needs GGUF weights, not {experts_quant:?}");

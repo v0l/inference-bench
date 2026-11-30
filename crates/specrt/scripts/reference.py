@@ -303,6 +303,57 @@ def tiny_moe_fp8_model(fixture):
     return model
 
 
+def write_fp8_channel_shards(src, dst):
+    from safetensors.torch import load_file, save_file
+
+    dst.mkdir(parents=True, exist_ok=True)
+    shards = {}
+    for name, w in sorted(load_file(src / "model.safetensors").items()):
+        parts = name.split(".")
+        shard = f"layers-{parts[2]}.safetensors" if parts[1] == "layers" else "outside.safetensors"
+        group = shards.setdefault(shard, {})
+        if is_fp8_projection(name):
+            group[name], group[name[: -len(".weight")] + ".weight_scale"] = quantize_fp8_channel(w)
+        else:
+            group[name] = w
+    weight_map = {}
+    for shard, tensors in shards.items():
+        save_file({k: v.contiguous() for k, v in tensors.items()}, dst / shard)
+        weight_map.update({k: shard for k in tensors})
+    (dst / "model.safetensors.index.json").write_text(json.dumps({"metadata": {}, "weight_map": weight_map}, indent=1))
+    fp8 = {"num_bits": 8, "type": "float", "symmetric": True, "dynamic": False, "strategy": "channel", "group_size": None}
+    config = json.loads((src / "config.json").read_text())
+    config["quantization_config"] = {
+        "quant_method": "compressed-tensors",
+        "format": "float-quantized",
+        "config_groups": {"group_0": {"format": "float-quantized", "weights": fp8, "input_activations": {**fp8, "dynamic": True, "strategy": "token"}, "targets": ["Linear"]}},
+        "ignore": ["lm_head", "re:.*mlp.gate$", "re:.*shared_expert_gate$"],
+    }
+    (dst / "config.json").write_text(json.dumps(config, indent=2))
+
+
+def channel_state(fixture):
+    from safetensors.torch import load_file
+
+    index = json.loads((fixture / "model.safetensors.index.json").read_text())
+    raw = {}
+    for shard in sorted(set(index["weight_map"].values())):
+        raw.update(load_file(fixture / shard))
+    return {k: (w.float() * raw[k[: -len(".weight")] + ".weight_scale"].float() if w.dtype == torch.float8_e4m3fn else w.float()) for k, w in raw.items() if not k.endswith(".weight_scale")}
+
+
+def tiny_moe_fp8_channel_model(fixture):
+    from transformers.models.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForCausalLM
+
+    src = fixture.parent / "tiny-qwen3.5-moe"
+    if not (fixture / "model.safetensors.index.json").exists():
+        write_fp8_channel_shards(src, fixture)
+    torch.manual_seed(TINY_SEED)
+    model = Qwen3_5MoeForCausalLM(tiny_moe_config()).float().eval()
+    model.load_state_dict(fuse_experts(channel_state(fixture)), strict=True)
+    return model
+
+
 def tiny_fp8_model(fixture, act_quant=False):
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
@@ -666,11 +717,14 @@ def save(out_dir, name, arrays, meta):
     (out_dir / f"{name}.json").write_text(json.dumps(meta))
 
 
-def tiny(fixture, out_dir, head_dim=128, fp8=False, act_quant=False, nvfp4=False, moe=False, moe_fp8=False, nvfp4_all=False):
+def tiny(fixture, out_dir, head_dim=128, fp8=False, act_quant=False, nvfp4=False, moe=False, moe_fp8=False, nvfp4_all=False, moe_fp8_channel=False):
     from transformers import DynamicCache
 
     torch.set_num_threads(4)
-    if moe_fp8:
+    if moe_fp8_channel:
+        model = tiny_moe_fp8_channel_model(fixture)
+        prefix = "tinymoefp8ch"
+    elif moe_fp8:
         model = tiny_moe_fp8_model(fixture)
         prefix = "tinymoefp8"
     elif moe:
@@ -1051,6 +1105,9 @@ def main():
         return
     if sys.argv[1] == "tiny-moe-fp8":
         tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, moe_fp8=True)
+        return
+    if sys.argv[1] == "tiny-moe-fp8-channel":
+        tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, moe_fp8_channel=True)
         return
     if sys.argv[1] == "tiny-nvfp4":
         tiny(Path(sys.argv[2]), Path(sys.argv[3]), 256, nvfp4=True)
