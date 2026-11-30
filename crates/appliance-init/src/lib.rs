@@ -10,6 +10,7 @@ pub mod layers;
 pub mod log;
 pub mod modules;
 pub mod net;
+pub mod nvidia;
 pub mod power;
 pub mod run;
 pub mod settings;

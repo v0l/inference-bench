@@ -13,7 +13,7 @@ use inference_bench_appliance_init::run::{
 use inference_bench_appliance_init::settings::{DataPaths, SETTINGS_PATH, Settings, Slots};
 use inference_bench_appliance_init::supervise::{Backoff, Launch, answers};
 use inference_bench_appliance_init::{
-    dhcp, disks, efivar, fetch, layers, modules, net, power, run, say, system, trial,
+    dhcp, disks, efivar, fetch, layers, modules, net, nvidia, power, run, say, system, trial,
 };
 
 fn load_settings() -> Settings {
@@ -37,6 +37,42 @@ fn load_modules(settings: &Settings) {
             Err(e) => say!("module {}: {e}", m.display()),
         }
     }
+}
+
+fn bring_up_gpus(settings: &Settings) -> Vec<std::fs::File> {
+    if !settings.modules.iter().any(|m| modules::name(m) == "nvidia") {
+        return Vec::new();
+    }
+    let gpus = nvidia::gpus(Path::new("/proc/driver/nvidia/gpus"));
+    if gpus.is_empty() {
+        say!("nvidia: no GPU");
+        return Vec::new();
+    }
+    let majors = nvidia::majors(&std::fs::read_to_string("/proc/devices").unwrap_or_default());
+    for n in nvidia::nodes(Path::new("/dev"), &majors, &gpus) {
+        if let Err(e) = nvidia::make_node(&n) {
+            say!("nvidia: {}: {e}", n.path.display());
+        }
+    }
+    let started = Instant::now();
+    let mut held = Vec::new();
+    for o in nvidia::open_all(Path::new("/dev"), &gpus) {
+        match o.file {
+            Ok(f) => {
+                say!(
+                    "gpu {} {} (minor {}) up in {} ms (GSP boot)",
+                    o.gpu.bus,
+                    o.gpu.model,
+                    o.gpu.minor,
+                    o.took.as_millis()
+                );
+                held.push(f);
+            }
+            Err(e) => say!("gpu {} {}: {e}", o.gpu.bus, o.gpu.model),
+        }
+    }
+    say!("{} of {} GPUs up in {} ms", held.len(), gpus.len(), started.elapsed().as_millis());
+    held
 }
 
 fn apply_lease(device: &str, lease: &Lease, how: &str) {
@@ -409,6 +445,7 @@ pub fn main() {
     }
     power::spawn_watchers();
     load_modules(&settings);
+    let _gpus = bring_up_gpus(&settings);
     let _ = system::set_hostname(&settings.hostname);
     let device = bring_up_network(&settings, &cmdline);
     let data = mount_data(&settings);
