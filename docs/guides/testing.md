@@ -56,6 +56,8 @@ systemd-run --user --wait --collect -P -q -p MemoryMax=14G --working-directory=$
 
 Install nextest once with `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`. Extra arguments go to nextest, so `scripts/ci-local.sh -E 'package(inference-bench-ui)'` runs one crate. Ignored tests are skipped. A failing test is fixed, never retried: CI has no retries and no `continue-on-error`.
 
+CI builds only the test targets with at least one test that is not ignored (`scripts/ci-test-targets.sh`, plus every lib, bin and `tests/*/main.rs`); test binaries whose tests are all `#[ignore]` are skipped, which cuts about a fifth of the build. The test jobs need only `ffmpeg`, `mesa-vulkan-drivers`, `libvulkan1` and `python3` at run time. A test that spawns a workspace binary reads `NEXTEST_BIN_EXE_<name>` before `CARGO_BIN_EXE_<name>`, since the archive runs on another machine.
+
 The specrt CPU only integration tests share one binary, `crates/specrt/tests/cpu/main.rs`, with one module per former file (`tests/cpu/spec.rs`, `codegen.rs`, `vision.rs` and the rest), because 165 separate binaries filled the CI runner's disk. Each test keeps its name under its module path, so select one file with a module filter:
 
 ```bash
