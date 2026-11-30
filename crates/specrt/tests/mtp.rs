@@ -786,3 +786,70 @@ fn moe_speculative_greedy_is_identical_to_plain_greedy() {
         check(&format!("moe oracle drafts, k = {k}"), &got, &want);
     }
 }
+
+fn spec_rows(out: &[Vec<u32>], slots: &[usize], lens: &[usize]) -> Vec<SpecRow> {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(j, &s)| SpecRow { slot: s, token: *out[j].last().unwrap(), pos: lens[j] + out[j].len() - 1, sampling: Sampling::GREEDY, step: out[j].len() as u32, max_accept: 100 })
+        .collect()
+}
+
+fn mixed_trace(fused: bool, k: usize) -> (Vec<Vec<u32>>, Vec<Vec<u32>>, u32) {
+    let s = spec(k);
+    let mut rt = Runtime::load_layout(&s, layout(4)).unwrap();
+    tables(&mut rt, 4);
+    let mut st = rt.stepper().unwrap();
+    let decoders = [0usize, 1];
+    let ps: Vec<Vec<u32>> = decoders.iter().map(|&i| prompt(i + 3)).collect();
+    let lens: Vec<usize> = ps.iter().map(Vec::len).collect();
+    let mut out: Vec<Vec<u32>> = ps
+        .iter()
+        .zip(decoders)
+        .map(|(p, slot)| vec![rt.prefill_slot(&mut st, slot, p, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()])
+        .collect();
+    let long = prompt(9);
+    let chunks = [(0usize, &long[..40]), (40, &long[40..])];
+    let mut first = None;
+    for (start, chunk) in chunks {
+        let last = start + chunk.len() == long.len();
+        let sample = last.then_some((Sampling::GREEDY, 0));
+        let rows = spec_rows(&out, &decoders, &lens);
+        let (emitted, t) = if fused {
+            let part = specrt::runtime::PrefillPart { slot: 3, tokens: chunk, start, sample };
+            rt.fused_speculate(&mut st, &rows, k, part).unwrap()
+        } else {
+            let e = rt.speculate_k(&rows, k).unwrap();
+            (e, rt.prefill_slot(&mut st, 3, chunk, start, sample).unwrap())
+        };
+        for (o, e) in out.iter_mut().zip(emitted) {
+            o.extend(e);
+        }
+        first = t.or(first);
+    }
+    let mut all = decoders.to_vec();
+    all.push(3);
+    let mut lens3 = lens.clone();
+    lens3.push(long.len());
+    out.push(vec![first.unwrap()]);
+    for _ in 0..8 {
+        let rows = spec_rows(&out, &all, &lens3);
+        for (o, e) in out.iter_mut().zip(rt.speculate(&rows).unwrap()) {
+            o.extend(e);
+        }
+    }
+    let drafts = all.iter().map(|&s| rt.drafts(s)).collect();
+    (out, drafts, first.unwrap())
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_fused_speculative_step_with_a_prompt_chunk_is_identical_to_the_split_steps() {
+    for k in 1..=2 {
+        let split = mixed_trace(false, k);
+        let fused = mixed_trace(true, k);
+        assert_eq!(fused.2, split.2, "first token, k = {k}");
+        assert_eq!(fused.0, split.0, "tokens, k = {k}");
+        assert_eq!(fused.1, split.1, "drafts, k = {k}");
+    }
+}

@@ -11,6 +11,16 @@ pub struct PrefillPart<'a> {
 }
 
 impl Runtime {
+    pub fn fused_speculate(
+        &mut self,
+        _st: &mut Stepper,
+        _rows: &[super::SpecRow],
+        _k: usize,
+        _part: PrefillPart<'_>,
+    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+        anyhow::bail!("fused speculation is not implemented")
+    }
+
     pub fn fused_step(
         &mut self,
         st: &mut Stepper,
