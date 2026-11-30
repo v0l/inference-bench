@@ -91,7 +91,7 @@ pub const FIELDS: &[Field] = &[
     f("stream_options", GENERATE, Usage::Read, "object", "include_usage"),
     f("ignore_eos", GENERATE, Usage::Read, "boolean", "extension"),
     f("tools", CHAT, Usage::Read, "array", "function tools with a name"),
-    f("tool_choice", CHAT, Usage::Read, "string", "auto, none, required or {"type":"function","function":{"name":...}}; required and named choices force a tool call through a grammar and need a model with a known tool call format"),
+    f("tool_choice", CHAT, Usage::Read, "string", "auto, none, required or a named function object with type function; required and named choices force a tool call through a grammar and need a model with a known tool call format"),
     f("chat_template_kwargs", CHAT, Usage::Read, "object", "passed to the chat template"),
     f("reasoning_effort", CHAT, Usage::Read, "string", "none, minimal, low, medium, high, xhigh or max"),
     f("reasoning", CHAT, Usage::Read, "object", "effort"),
