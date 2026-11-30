@@ -91,7 +91,7 @@ pub const FIELDS: &[Field] = &[
     f("stream_options", GENERATE, Usage::Read, "object", "include_usage"),
     f("ignore_eos", GENERATE, Usage::Read, "boolean", "extension"),
     f("tools", CHAT, Usage::Read, "array", "function tools with a name"),
-    f("tool_choice", CHAT, Usage::Read, "string", "auto or none; required and named choices are refused"),
+    f("tool_choice", CHAT, Usage::Read, "string", "auto, none, required or {"type":"function","function":{"name":...}}; required and named choices force a tool call through a grammar and need a model with a known tool call format"),
     f("chat_template_kwargs", CHAT, Usage::Read, "object", "passed to the chat template"),
     f("reasoning_effort", CHAT, Usage::Read, "string", "none, minimal, low, medium, high, xhigh or max"),
     f("reasoning", CHAT, Usage::Read, "object", "effort"),
@@ -201,6 +201,19 @@ mod tests {
         let body = &source[source.find("async fn read_form").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         body.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" =>").map(|(n, _)| n.to_string())).collect()
+    }
+
+    #[test]
+    fn the_tool_choice_text_matches_the_choices_the_server_accepts() {
+        let text = lookup("tool_choice").unwrap().note;
+        assert!(!text.contains("refused"), "{text}");
+        let tools = vec![json!({"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}}})];
+        let named = json!({"type": "function", "function": {"name": "get_weather"}});
+        for (word, choice) in [("auto", json!("auto")), ("none", json!("none")), ("required", json!("required")), ("function", named)] {
+            assert!(text.contains(word), "{word} missing from {text}");
+            inference_bench_core::specrt_grammar::parse_tool_choice(&choice, &tools, true).unwrap();
+        }
+        assert!(inference_bench_core::specrt_grammar::parse_tool_choice(&json!("sometimes"), &tools, true).is_err());
     }
 
     #[test]

@@ -592,13 +592,13 @@ fn real_27b_16_bit_delta_net_state_drift_over_16k_tokens() {
 }
 
 #[test]
-#[ignore = "needs a free 96 GB GPU, the NVFP4 27B and about 15 minutes; run under flock /tmp/gpu27.lock"]
+#[ignore = "needs a free 96 GB GPU, the NVFP4 27B and about 15 minutes; run under ~/.agents/bin/gpu-run 1 --"]
 fn real_27b_finds_a_needle_at_500k_with_yarn_extension() {
     needle_at(500_000, 0.35);
 }
 
 #[test]
-#[ignore = "needs a free 96 GB GPU, the NVFP4 27B and about 30 minutes; run under flock /tmp/gpu27.lock"]
+#[ignore = "needs a free 96 GB GPU, the NVFP4 27B and about 30 minutes; run under ~/.agents/bin/gpu-run 1 --"]
 fn real_27b_finds_a_needle_at_1m_with_yarn_extension() {
     needle_at(1_000_000, 0.6);
 }
