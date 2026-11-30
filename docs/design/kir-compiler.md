@@ -103,10 +103,11 @@ Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `
 
 ## Greedy gap table
 
-Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). No plan has a gap.
+Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). Only the plan below has a gap.
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
+| tiny-deepseek-v4 | prefill | 12.55 | 12.55 | the sparse MoE block with mHC: greedy keeps `[hyper pre 0 + input norm]` apart from `[o + o residual + hyper post + hyper pre 1]`, the best pick is one group of all five. Same family of cause as B, on the MoE block where `hyper pre 1` has no GEMV to feed |
 
 ## Open structural gaps
 

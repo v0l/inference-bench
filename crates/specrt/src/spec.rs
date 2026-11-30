@@ -2723,6 +2723,12 @@ impl Spec {
             serde_json::Value::Array(a) => Some(a.iter().filter_map(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()))).collect()),
             _ => None,
         });
+        let keyed = keyed.map(|mut k| {
+            if family.blocks.types_truncate {
+                k.truncate(hf.num_hidden_layers);
+            }
+            k
+        });
         if strict && let Some(types) = keyed.as_ref() {
             ensure!(types.len() == hf.num_hidden_layers, "{} names {} layers but num_hidden_layers is {}", family.blocks.types_key.as_deref().unwrap_or_default(), types.len(), hf.num_hidden_layers);
         }
@@ -3054,8 +3060,9 @@ impl Spec {
             "heads must be a multiple of kv_heads"
         );
         ensure!(
-            a.head_dim.is_multiple_of(2) && a.head_dim <= 256,
-            "head_dim must be even and at most 256"
+            a.head_dim.is_multiple_of(2) && a.head_dim <= if a.node.is_empty() { 256 } else { 512 },
+            "head_dim must be even and at most {}",
+            if a.node.is_empty() { 256 } else { 512 }
         );
         ensure!(self.dims.hidden.is_multiple_of(8), "hidden must be a multiple of 8");
         ensure!(self.dims.intermediate.is_multiple_of(8), "intermediate must be a multiple of 8");

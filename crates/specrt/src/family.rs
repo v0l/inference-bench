@@ -692,6 +692,7 @@ pub struct FamilyBlocks {
     pub attention_indices_key: Option<String>,
     pub attention_indices_base: usize,
     pub types_key: Option<String>,
+    pub types_truncate: bool,
     pub sparse_types: Vec<String>,
     pub sparse_layers_key: Option<String>,
     pub split: bool,
