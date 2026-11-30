@@ -2267,6 +2267,22 @@ mod tests {
     }
 
     #[test]
+    fn the_request_check_accepts_up_to_native_times_factor_and_refuses_past_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5");
+        let mut spec = crate::spec::Spec::from_hf_config(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        spec.repo = dir.display().to_string();
+        let runtime = crate::spec::RuntimeOptions { rope_extension: Some(crate::spec::RopeExtension { kind: crate::spec::RopeExtensionKind::Yarn, factor: 2 }), ..Default::default() };
+        let opts = crate::serve::ServeOptions { max_model_len: Some(8000), runtime: Some(runtime), ..Default::default() };
+        let len = opts.model_len(&spec).unwrap();
+        assert_eq!(len, 8000);
+        let s = Scheduler::new(Fake::new(len, 2, 2 * len.div_ceil(PAGE) + 8, 64), Config { max_num_seqs: 2, ..Config::default() });
+        assert!(s.check(&request(6000, 16, 1)).is_ok());
+        assert!(s.check(&request(len, 16, 1)).is_err());
+        let full = crate::serve::ServeOptions { max_model_len: Some(9000), ..opts.clone() };
+        assert!(full.model_len(&spec).is_err());
+    }
+
+    #[test]
     fn each_request_reports_one_prefill_time_after_it_started() {
         let mut s = Scheduler::new(Fake::new(4096, 4, 256, 64), Config { max_num_seqs: 4, ..Config::default() });
         let ids: Vec<SeqId> = (0..2).map(|i| s.submit(request(20 + i, 300, i as u32)).unwrap()).collect();
