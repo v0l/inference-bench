@@ -62,10 +62,16 @@ fn a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm() {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    const NAME: &str = "a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("{NAME}: test");
+        }
+        return;
+    }
     a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm();
-    println!(
-        "test result: ok. 1 passed (a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm)"
-    );
+    println!("test result: ok. 1 passed ({NAME})");
 }
 
 #[cfg(not(target_os = "linux"))]
