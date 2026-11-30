@@ -120,12 +120,12 @@ class TensorMap:
 
 
 def fp4_maps(xq, xs, w, ws, m, n, kk, tile):
-    bm, bn = tile
+    bm, bn, scale_box = tile
     return [
         TensorMap(xq.data_ptr(), kk // 2, m, 64, bm, True),
-        TensorMap(xs.data_ptr(), kk // 16, m, 16, bm, False),
+        TensorMap(xs.data_ptr(), kk // 16, m, scale_box, bm, False),
         TensorMap(w.data_ptr(), kk // 2, n, 64, bn, True),
-        TensorMap(ws.data_ptr() + 16, kk // 16, n, 16, bn, False),
+        TensorMap(ws.data_ptr() + 16, kk // 16, n, scale_box, bn, False),
     ]
 
 

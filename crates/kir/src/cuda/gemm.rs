@@ -1,4 +1,4 @@
-use crate::gemm::{BATCH_KC, F4A_PRODUCER_REGS, Fp4Gemv, Fp4Pipe, Fp8Scale, GemmError, Kind, KernelInstance, Mainloop, WeightFormat, f4a_mma_regs, ggml_gemv_rows};
+use crate::gemm::{BATCH_KC, F4A_PRODUCER_REGS, Fp4Gemv, Fp4Pipe, Fp8Scale, GemmError, Kind, KernelInstance, Mainloop, WeightFormat, f4a_mma_regs, f4a_tma_scale_slots, ggml_gemv_rows};
 use crate::Language;
 
 mod core;
@@ -129,7 +129,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             per_token = scale == Fp8Scale::Channel,
         ),
         Kind::Fp4Act { shape, tile, stages, pipe: Fp4Pipe::Tma } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}, 1) {name}(const __grid_constant__ f4a_tmap xq_map, const __grid_constant__ f4a_tmap xs_map, const __grid_constant__ f4a_tmap w_map, const __grid_constant__ f4a_tmap ws_map, const unsigned char* s, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_f4a_tma<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}, {F4A_PRODUCER_REGS}, {mma_regs}>(&xq_map, &xs_map, &w_map, &ws_map, s, out, oh, ol, tokens);\n}}\n\n",
+            "extern \"C\" __global__ void __launch_bounds__({threads}, 1) {name}(const __grid_constant__ f4a_tmap xq_map, const __grid_constant__ f4a_tmap xs_map, const __grid_constant__ f4a_tmap w_map, const __grid_constant__ f4a_tmap ws_map, const unsigned char* s, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_f4a_tma<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}, {F4A_PRODUCER_REGS}, {mma_regs}, {slots}>(&xq_map, &xs_map, &w_map, &ws_map, s, out, oh, ol, tokens);\n}}\n\n",
             n = shape.n,
             kk = shape.k,
             bm = tile.bm,
@@ -138,6 +138,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             wn = tile.wn,
             epi = shape.epi.cuda(),
             mma_regs = f4a_mma_regs(threads),
+            slots = f4a_tma_scale_slots(stages),
         ),
         Kind::Fp4Act { shape, tile, stages, .. } => format!(
             "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const unsigned char* s, const unsigned char* xq, const unsigned char* xs, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_f4a<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}>(w, s, xq, xs, out, oh, ol, tokens);\n}}\n\n",

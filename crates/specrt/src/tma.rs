@@ -4,7 +4,7 @@ use cudarc::driver::sys;
 pub type TensorMap = [u64; 16];
 
 const DATA_BOX: usize = 64;
-const SCALE_BOX: usize = 16;
+const SCALE_BOX: usize = kir::gemm::F4A_TMA_SCALE_BOX;
 const ALIGN: u64 = 16;
 
 pub fn tensor_map(ptr: u64, cols: usize, rows: usize, box_cols: usize, box_rows: usize, swizzle: bool) -> Result<TensorMap> {
