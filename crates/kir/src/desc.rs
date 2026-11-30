@@ -702,7 +702,7 @@ impl Description {
         let blocks = match &self.blocks {
             None => None,
             Some(b) => {
-                let n = self.sizes_except(shape, b, &["layers", "topk"], &["cache", "index", "ratio"], "[blocks]")?;
+                let n = self.sizes_except(shape, b, &["layers", "topk"], &["cache", "index", "ratio", "slot"], "[blocks]")?;
                 let word = |k: &str| b.get(k).and_then(|v| v.as_str()).map(str::to_string);
                 Some(crate::scan::Blocks {
                     cache: word("cache").ok_or_else(|| format!("{}: [blocks] needs cache", self.name))?,
@@ -710,6 +710,7 @@ impl Description {
                     ratio: word("ratio").ok_or_else(|| format!("{}: [blocks] needs ratio", self.name))?,
                     topk: n["topk"],
                     index: word("index"),
+                    slot: word("slot"),
                 })
             }
         };
@@ -1034,8 +1035,10 @@ impl Description {
             "index_topk" => {
                 let mut args = self.args.clone();
                 args.entry("expand".into()).or_insert(Value::Integer(0));
-                let n = self.sizes(shape, &args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "expand"], "[args]")?;
-                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"], expand: n["expand"] }
+                args.entry("candidates".into()).or_insert(Value::Integer(0));
+                args.entry("block".into()).or_insert(Value::Integer(0));
+                let n = self.sizes(shape, &args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "expand", "candidates", "block"], "[args]")?;
+                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"], expand: n["expand"], candidates: n["candidates"], block: n["block"] }
             }
             "head_rms" => {
                 let n = self.sizes(shape, &self.args, &["row", "head", "offset", "width"], "[args]")?;
