@@ -2169,18 +2169,35 @@ fn group_slots(rule: &crate::family::FamilyQuant, q: &serde_json::Value, g: &ser
     Ok(out)
 }
 
+fn first_match_slots<'a>(
+    rule: &crate::family::FamilyQuant,
+    q: &serde_json::Value,
+    groups: &'a serde_json::Map<String, serde_json::Value>,
+    layers: usize,
+) -> Result<Vec<(&'a String, &'a serde_json::Value, String, Slot)>> {
+    let mut claimed = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (name, g) in groups {
+        for (t, slot) in group_slots(rule, q, g, layers)? {
+            if claimed.insert((slot.layer, slot.module.clone())) {
+                out.push((name, g, t, slot));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn module_quants(json: &str) -> Result<Vec<(usize, String, Quant)>> {
     let value: serde_json::Value = serde_json::from_str(json)?;
     let layers = value["num_hidden_layers"].as_u64().or_else(|| value["text_config"]["num_hidden_layers"].as_u64()).context("config.json has no num_hidden_layers")? as usize;
     let q = value.get("quantization_config").context("config.json has no quantization_config")?;
     let family = crate::family::active();
     let rule = &family.describing()?.quantization;
+    let groups = quant_groups(rule, q)?;
+    let quants = groups.iter().map(|(name, g)| Ok((name.clone(), compressed_group(rule, name, g, q)?))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     let mut out = Vec::new();
-    for (name, g) in quant_groups(rule, q)? {
-        let quant = compressed_group(rule, &name, &g, q)?;
-        for (_, slot) in group_slots(rule, q, &g, layers)? {
-            out.push((slot.layer, slot.module, quant));
-        }
+    for (name, _, _, slot) in first_match_slots(rule, q, &groups, layers)? {
+        out.push((slot.layer, slot.module, quants[name]));
     }
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     Ok(out)
@@ -2200,27 +2217,26 @@ fn parse_compressed(rule: &crate::family::FamilyQuant, q: &serde_json::Value, la
             return Ok(Quantization { quant, mlp: None, act, mlp_act: ActQuant::None });
         }
     }
-    for (name, g) in &groups {
-        let quant = compressed_group(rule, name, g, q)?;
+    let quants = groups.iter().map(|(name, g)| Ok((name.clone(), compressed_group(rule, name, g, q)?))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    for (name, g, t, slot) in first_match_slots(rule, q, &groups, layers)? {
+        let quant = quants[name];
         let group_act = compressed_act(rule, g);
-        for (t, slot) in group_slots(rule, q, g, layers)? {
-            ensure!(slot.layer < layers, "target {t} is past the last layer");
-            let layer = slot.layer;
-            if slot.is_mlp(rule) {
-                ensure!(mlp[layer].is_none_or(|m| m == quant), "layer {layer} {} is in two groups", slot.module);
-                mlp[layer] = Some(quant);
-                if quant == Quant::Nvfp4G16 {
-                    mlp_act = group_act;
-                }
-            } else {
-                ensure!(
-                    projection.is_none_or(|p| p == quant),
-                    "layer {layer} {} is {quant:?} but other attention projections are {projection:?}",
-                    slot.module
-                );
-                projection = Some(quant);
-                act = group_act;
+        ensure!(slot.layer < layers, "target {t} is past the last layer");
+        let layer = slot.layer;
+        if slot.is_mlp(rule) {
+            ensure!(mlp[layer].is_none_or(|m| m == quant), "layer {layer} has MLP projections in {:?} and {quant:?}", mlp[layer]);
+            mlp[layer] = Some(quant);
+            if quant == Quant::Nvfp4G16 {
+                mlp_act = group_act;
             }
+        } else {
+            ensure!(
+                projection.is_none_or(|p| p == quant),
+                "layer {layer} {} is {quant:?} but other attention projections are {projection:?}",
+                slot.module
+            );
+            projection = Some(quant);
+            act = group_act;
         }
     }
     let quant = projection.context("the quantisation config covers no attention projection")?;
