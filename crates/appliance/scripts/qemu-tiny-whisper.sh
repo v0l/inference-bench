@@ -21,9 +21,21 @@ die() {
 }
 
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not usable by $(id -un)"
-command -v qemu-system-x86_64 >/dev/null || die "qemu-system-x86_64 is missing"
-command -v jq >/dev/null || die "jq is missing"
-command -v socat >/dev/null || die "socat is missing"
+
+tool() {
+    local name=$1 package=$2 found
+    found=$(command -v "$name" 2>/dev/null) || found=
+    for d in /usr/sbin /sbin; do
+        [ -z "$found" ] && [ -x "$d/$name" ] && found=$d/$name
+    done
+    [ -n "$found" ] || die "$name is missing (package $package)"
+    echo "$found"
+}
+qemu=$(tool qemu-system-x86_64 qemu-system-x86)
+tool jq jq >/dev/null
+tool socat socat >/dev/null
+tool curl curl >/dev/null
+mkfs_ext4=$(tool mkfs.ext4 e2fsprogs)
 
 ovmf_code=${IB_OVMF_CODE:-}
 ovmf_vars=${IB_OVMF_VARS:-}
@@ -38,6 +50,8 @@ release=${IB_KERNEL_RELEASE:-$(uname -r)}
 kernel=${IB_KERNEL:-/boot/vmlinuz-$release}
 [ -r "$kernel" ] || die "cannot read the kernel $kernel, set IB_KERNEL to a readable copy"
 if [ ! -f "$stub" ]; then
+    tool apt-get apt >/dev/null
+    tool dpkg-deb dpkg >/dev/null
     (cd "$work" && apt-get download systemd-boot-efi >/dev/null 2>&1) || die "no UKI stub at $stub and apt-get download systemd-boot-efi failed"
     dpkg-deb -x "$work"/systemd-boot-efi_*.deb "$work/stub"
     stub=$work/stub/usr/lib/systemd/boot/efi/linuxx64.efi.stub
@@ -61,11 +75,11 @@ cp "$ovmf_vars" "$work/vars.fd"
 cp "$repo/crates/appliance/qemu/data-server.toml" "$work/data/server.toml"
 key=$(sed -n 's/^api_keys = \["\(.*\)"\]/\1/p' "$work/data/server.toml")
 truncate -s 64M "$work/data.img"
-mkfs.ext4 -q -F -d "$work/data" "$work/data.img" || die "mkfs.ext4 failed"
+"$mkfs_ext4" -q -F -d "$work/data" "$work/data.img" || die "mkfs.ext4 failed"
 
 echo "== boot"
 start=$(date +%s.%N)
-qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2048 -machine q35 \
+"$qemu" -enable-kvm -cpu host -smp 2 -m 2048 -machine q35 \
     -display none -vga none -serial "file:$work/console.log" -monitor "unix:$work/mon,server,nowait" \
     -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
     -drive "if=pflash,format=raw,file=$work/vars.fd" \
