@@ -71,6 +71,8 @@ The merge levels of the inverse do not take bf16 MMAs: hi/lo split products in p
 
 The chunk layout was measured against the alternatives on `gdn_speed` at 4,096 tokens (exact, per layer, #1572): 32 token chunks halve prep (0.62 ms) but double the scan (1.17 ms, twice the sequential steps); 16 state columns per scan block double the blocks and slow the scan to 0.91 ms; L2 prefetch of the next chunk in the scan and building the scan's `q` and `k` operands from `qn` and `kn` instead of prep's fragments (prep 0.61 ms, scan 1.72 ms) are both slower. FLA's split into separate intra and inter chunk kernels writes the per chunk states and `v'` to memory, which this layout keeps on chip.
 
+Prep writes `qe` and `kt` as one whole mma fragment record per thread (`gdn_frag_rec`, two 16 byte stores) and `w` and `u` as row pairs (`gdn_frag_put_rows`, `float2`), so its stores fill whole sectors; at 4k this took prep from 0.71 to 0.64 ms and the overlapped pair from 1.21 to 1.08 ms on `gdn_speed` (#1632). Measured and not kept (#1632): starting the scan after a first launch of 2 to 56 prep chunks (within 2 percent of one launch); `w` and `u` in two passes over `T` (prep 0.80 ms); and moving the scan's `q S` and `Aqk v'` off the sequential path. Dropping those two products altogether only takes the overlapped pair from 1.08 to 0.99 ms, while handing each chunk's state to another kernel writes and reads 200 MB of state planes per layer, and a second warp group in the scan block doubles its threads at the scan's 226 registers, which no longer fits beside a prep block, so the overlap would be lost.
+
 The chunked state equals the recurrent state to 1.5e-5 and prefill then decode gives the logits of one long prefill to 3e-5; it is not bit identical because the two forms sum in a different order.
 
 ### State dtype
@@ -130,7 +132,8 @@ KV on the 27B per token: 64 KiB in f16, about 33 KiB in fp8; 64 and 33 GiB at 1,
 | Measure | Value | Source |
 |---|---|---|
 | prefill delta-net kernels at 4,096 tokens, exact | 106.8 ms over 48 layers (prep 46.4, scan 36.5) | #1559, 28 Nov 2026 |
-| prep and scan wall time at 4,096 tokens, exact, scan beside prep | 73.4 ms over 48 layers, against 81.7 ms in order | #1572, 29 Nov 2026 |
+| prep and scan wall time at 4,096 tokens, exact, scan beside prep | 64.2 ms over 48 layers, against 71.4 ms before prep wrote whole fragments and vector rows (nsys, 2 rounds each) | #1632, 30 Nov 2026 |
+| other delta-net prefill kernels at 4,096 tokens | `gdn_conv_prefill` 13.2 ms, `gdn_gated_norm` 9.2 ms, `gdn_qk_prep` 3.1 ms | #1632 |
 | the same, `numerics = "act"` with `ws`, `qs`, `kv` (before `kv` left the default) | 86.5 ms (prep 39.9, scan 21.7) | #1559 |
 | prefill tok/s at 4k / 32k / 128k | 6,139 / 4,932 / 2,899 | #1517 |
 | `batch_decode_attention` at 12 x 32k inside the model | 85 percent of the 1,640 GB/s read ceiling | #617 |
