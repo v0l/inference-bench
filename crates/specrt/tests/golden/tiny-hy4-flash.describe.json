@@ -1,0 +1,61 @@
+{
+  "name": "hy_v4_flash",
+  "repo": "",
+  "quant": "bf16",
+  "dims": {
+    "hidden": 128,
+    "intermediate": 128,
+    "vocab": 512,
+    "tie_embeddings": false
+  },
+  "layers": {
+    "count": 5,
+    "pattern": [
+      "sliding",
+      "full",
+      "sliding",
+      "sliding",
+      "full"
+    ],
+    "window": 8
+  },
+  "norm": {
+    "kind": "rmsnorm",
+    "eps": 0.00001
+  },
+  "attention": {
+    "kind": "dsa",
+    "heads": 2,
+    "kv_heads": 2,
+    "head_dim": 16,
+    "qkv_bias": false,
+    "qk_norm": false,
+    "indexer": {
+      "heads": 4,
+      "head_dim": 32,
+      "topk": 12
+    }
+  },
+  "rope": {
+    "style": "neox",
+    "theta": 10000.0,
+    "local_theta": 10000.0
+  },
+  "mlp": {
+    "activation": "swiglu"
+  },
+  "moe": {
+    "experts": 8,
+    "active": 2,
+    "expert_intermediate": 32,
+    "shared_intermediate": 32,
+    "dense_layers": [
+      0
+    ],
+    "routed_scale": 2.5
+  },
+  "hyper": {
+    "streams": 4,
+    "eps": 1e-6
+  }
+}

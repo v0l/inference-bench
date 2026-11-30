@@ -280,11 +280,18 @@ fn row_shard(name: &str) -> Option<(String, usize)> {
     let at = name.find(".shard_")?;
     let rest = &name[at + ".shard_".len()..];
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let leaf = rest[digits..].strip_prefix('.')?;
-    if digits == 0 || leaf.is_empty() {
+    if digits == 0 {
         return None;
     }
-    Some((format!("{}.{leaf}", &name[..at]), rest[..digits].parse().ok()?))
+    let index = rest[..digits].parse().ok()?;
+    if digits == rest.len() {
+        return Some((name[..at].to_string(), index));
+    }
+    let leaf = rest[digits..].strip_prefix('.')?;
+    if leaf.is_empty() {
+        return None;
+    }
+    Some((format!("{}.{leaf}", &name[..at]), index))
 }
 
 fn join_row_shards(names: &HashMap<String, (usize, String)>) -> HashMap<String, Vec<String>> {
@@ -1658,7 +1665,7 @@ impl Checkpoint {
 
     fn gated_sites(&self, spec: &Spec, p: &str) -> Result<Vec<Vec<(String, Vec<f32>)>>> {
         let Some(h) = spec.gated_residual() else { return Ok(Vec::new()) };
-        let weights = if h.tags().is_empty() { h.weights(crate::spec::GatedStage::Pre) } else { h.layer_weights() };
+        let weights = h.layer_weights();
         h.sites.iter().map(|s| self.gated_load(spec, &crate::spec::GatedResidual::module_path(s, p), weights.clone())).collect()
     }
 
@@ -1666,8 +1673,8 @@ impl Checkpoint {
         let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some()) else { return Ok(Vec::new()) };
         pre.weights()
             .into_iter()
-            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32"))
-            .map(|(w, len)| Ok((w.clone(), self.flat(&format!("{p}.{}.{w}", pre.module), spec.weight_len(&len)?)?)))
+            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32") && !pre.int_weights.values().any(|t| t == w))
+            .map(|(w, len)| Ok((w.clone(), self.flat(&format!("{p}.{}.{w}", pre.module), spec.prelude_weight_len(&len, i)?)?)))
             .collect()
     }
 
@@ -1686,7 +1693,8 @@ impl Checkpoint {
             let parts: Vec<&[u8]> = self.parts(&name).iter().map(|n| self.full_view(n)).map(|v| v.and_then(|v| if v.dtype == want { Ok(v.data) } else { bail!("{name} holds {:?}, not {want:?}", v.dtype) })).collect::<Result<_>>()?;
             let bytes: usize = parts.iter().map(|b| b.len()).sum();
             let elem = want.bitsize() / 8;
-            ensure!(bytes == spec.weight_len(&len)? * elem, "{name} holds {} values, expected {}", bytes / elem, spec.weight_len(&len)?);
+            let expect = spec.prelude_weight_len(&len, i)?;
+            ensure!(bytes == expect * elem, "{name} holds {} values, expected {expect}", bytes / elem);
             out.push((w, StoredParts { elem, parts }));
         }
         Ok(out)
@@ -1695,6 +1703,25 @@ impl Checkpoint {
     pub fn complete_prelude(&self, spec: &mut Spec, first_layer: usize) -> Result<()> {
         let root = self.root();
         let Some(pre) = spec.prelude.as_mut() else { return Ok(()) };
+        for (name, measure) in pre.measured.clone() {
+            let (how, tensor) = measure.split_once(':').with_context(|| format!("[prelude.measured] {name} = {measure:?} is not max:<tensor> or len:<tensor>"))?;
+            let mut rows = Vec::new();
+            for &local in &pre.layers {
+                let full = format!("{root}.layers.{}.{}.{tensor}", first_layer + local, pre.module);
+                let ints = self.ints(&full)?;
+                let v = match how {
+                    "max" => {
+                        let top = ints.iter().copied().max().with_context(|| format!("{full} is empty"))?;
+                        ensure!(top >= 0, "{full} holds no non-negative id");
+                        top as f64 + 1.0
+                    }
+                    "len" => ints.len() as f64,
+                    o => bail!("[prelude.measured] {name}: {o:?} is not max or len"),
+                };
+                rows.push(vec![v]);
+            }
+            pre.lists.insert(name, rows);
+        }
         let Some(&local) = pre.layers.first() else { return Ok(()) };
         let layer = first_layer + local;
         for (prefix, weight) in pre.stored.clone() {
@@ -1928,7 +1955,7 @@ impl Checkpoint {
                             down.extend_from_slice(&all[start..start + inter]);
                         }
                     }
-                } else if shared > 0 {
+                } else if shared > 0 && shared_slots > 0 {
                     ensure!(shared_slots == 1, "fused experts take one shared expert of the routed width");
                     gate.extend_from_slice(&self.bf16(&format!("{shared_module}.gate_proj.weight"), &[inter, h])?);
                     up.extend_from_slice(&self.bf16(&format!("{shared_module}.up_proj.weight"), &[inter, h])?);
@@ -1998,6 +2025,11 @@ impl Checkpoint {
     fn int_table(&self, name: &str, width: usize) -> Result<Vec<i32>> {
         let v = self.view(name)?;
         ensure!(v.shape.len() == 2 && v.shape[1] == width, "{name} has shape {:?}, expected [vocab, {width}]", v.shape);
+        self.ints(name)
+    }
+
+    pub fn ints(&self, name: &str) -> Result<Vec<i32>> {
+        let v = self.view(name)?;
         match v.dtype {
             Dtype::I64 => Ok(v.data.as_chunks::<8>().0.iter().map(|b| i64::from_le_bytes(*b) as i32).collect()),
             Dtype::I32 => Ok(v.data.as_chunks::<4>().0.iter().map(|b| i32::from_le_bytes(*b)).collect()),

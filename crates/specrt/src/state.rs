@@ -94,6 +94,9 @@ fn symbol(spec: &Spec, name: &str) -> Option<usize> {
         other => match other.parse::<usize>() {
             Ok(n) => n,
             Err(_) => {
+                if let Some(v) = spec.prelude.as_ref().and_then(|p| p.lists.get(other)).and_then(|rows| rows.first()).filter(|r| r.len() == 1).map(|r| r[0]) {
+                    return (v >= 0.0 && v.fract() == 0.0).then_some(v as usize);
+                }
                 if let Some(v) = spec
                     .mixer
                     .as_ref()

@@ -57,6 +57,27 @@ __device__ float kir_block_sum(float v, float* scratch) {
 
 ";
 
+const BLOCK_MAX: &str = "__device__ float kir_block_max(float v, float* scratch) {
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int warps = (blockDim.x + 31) >> 5;
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));
+    __syncthreads();
+    if (lane == 0) scratch[warp] = v;
+    __syncthreads();
+    float r = -3.0e38f;
+    for (int i = 0; i < warps; i++) r = fmaxf(r, scratch[i]);
+    return r;
+}
+
+__device__ __forceinline__ float kir_e4m3_round(float v) {
+    unsigned short two;
+    asm(\"cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\" : \"=h\"(two) : \"f\"(0.0f), \"f\"(v));
+    return __uint_as_float((((unsigned)two & 0x80u) << 24) | (((unsigned)two & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);
+}
+
+";
+
 const SPLIT_BF16: &str = "__device__ __forceinline__ void kir_split_bf16(float v, unsigned short& hi, unsigned short& lo) {
     unsigned u = __float_as_uint(v);
     unsigned h = (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
@@ -133,6 +154,9 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
     if kernels.iter().any(|k| matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. }) || matches!(&k.body, Body::Compose(c) if c.has_sum()) || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. })) || matches!(&k.body, Body::Seq(s) if s.has_sum())) {
         out.push_str(WARP_SUM);
+    }
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.has_max())) {
+        out.push_str(BLOCK_MAX);
     }
     if kernels.iter().any(|k| matches!(&k.body, Body::Compose(c) if c.splits())) {
         out.push_str(SPLIT_BF16);

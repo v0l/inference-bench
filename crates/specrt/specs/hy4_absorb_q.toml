@@ -1,0 +1,36 @@
+kind = "kir-kernel"
+family = "head_matvec"
+name = "hy4_absorb_q"
+threads = 128
+
+[args]
+x_row = "qr_w"
+x_head = "qk"
+x_offset = 0
+inner = "qk_nope_head_dim"
+w_head = "(qk_nope_head_dim + v_head_dim) * kv_lora_rank"
+w_inner = "kv_lora_rank"
+w_out = 1
+w_offset = 0
+out = "kv_lora_rank"
+y_row = "ql_w"
+y_head = "kv_lora_rank"
+y_offset = 0
+
+[[param]]
+name = "x"
+type = "f32"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "w"
+type = "f32"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "y"
+type = "f32"
+role = "activation"
+access = "write"
