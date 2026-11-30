@@ -27,6 +27,8 @@ pub struct Kernel {
     #[serde(default)]
     pub modules: Vec<String>,
     #[serde(default)]
+    pub extra_modules: Vec<String>,
+    #[serde(default)]
     pub cmdline: String,
 }
 
