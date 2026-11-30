@@ -135,6 +135,22 @@ Tests: `tests/gemma4.rs` (31B and 12B mapping, the E2B and E4B configs mapping t
 
 The gated residual runs prefill and decode as separate steps (no fused prefill plus decode, no single row plan).
 
+## Several prelude layers, measured and per layer symbols, routed expert expressions (Hy4-flash)
+
+`family-hy_v4_flash.toml` adds no table of its own; it extends these. Details in [../models/hy4-flash.md](../models/hy4-flash.md).
+
+| Field | What it does |
+|---|---|
+| `[prelude.lists]` | A config path per prelude layer (`{layer}` is the id from `layers_key`); one value becomes a per layer number, a list a per layer array. A description reads an array entry per head as `<name>_at_head` and the sum before the head as `<name>_before_head` |
+| `[prelude.sums]` | A per layer number that sums a list (the Engram table rows) |
+| `[prelude.measured]` | `max:<tensor>` (largest id plus one) or `len:<tensor>` read from each prelude layer's checkpoint tensor when the runtime loads |
+| `[prelude.int_weights]` | An i32 tensor bound as a weight (the Engram token map) |
+| `[[prelude.node]] when` | A prelude param that must be non zero (or zero with `!`) for the node to run |
+| more than one prelude layer | the kernels build once per layer and a layer whose folded constants differ launches its own copy, `<kernel>_s<slot>` |
+| `[moe.gated]` | A gated expression for the routed experts only (the shared expert and the dense MLP keep `[mlp.gated]` or SwiGLU) |
+| untagged `[gated_residual]` collapse nodes | the module's own collapse before the tail, as with tagged nodes |
+| latent experts without `[block_residual]` | `[moe.latent]` with the norm key absent moves the latent sum straight to planes |
+
 ## Kimi K3
 
 `family-kimi_k3.toml` extends `kimi_linear` for `kimi_k3` and `kimi_k31`. The reference is the checkpoint's own `modeling_kimi_linear.py` (moonshotai/Kimi-K3 at c7945ea0, sha256 pinned in `scripts/tiny_kimi_k3.py`), run with `fla` stubbed by the torch fallbacks of transformers' `kimi_linear`. The stub reproduces transformers on `tiny-kimi-linear` (prefill 5.3e-5, decode 4.0e-5) before it builds `tests/fixtures/tiny-kimi-k3` (6 layers, all six pieces).
