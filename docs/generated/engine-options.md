@@ -52,6 +52,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `serve.max_long_in_flight` | `4` | int, 1 to 64 | Prompts over 2048 tokens read at the same time. More starts long prompts together instead of one after another. |
 | `serve.max_overtakes` | `32` | int, 0 to 65536 | A waiting request that does not fit the KV cache yet lets later requests that do fit start ahead of it, at most this many times. Then nothing behind it starts until it does. 0 keeps strict arrival order. |
 | `serve.stall_budget_ms` | `0` | int, 0 to 60000 | Once a running stream has waited this many milliseconds since its last token, each step reads only the prompt tokens that fit in the budget. Below it prefill uses the full burst. 0 turns it off. |
+| `serve.prefill_calls_per_step` | `2` | int, 0 to 64 | Prompt chunks one step reads while other streams decode. Each chunk is as long as the engine reads in one call, so fewer calls keep every stream's wait shorter and long prompts start later. 0 reads up to the step budget. |
 | `serve.min_stall_chunk_tokens` | `0` | int, 0 to 1048576 | Smallest prompt chunk a step reads while the decoder stall cap is active, so the cap never shrinks chunks to where prefill slows down. 0 has no floor. |
 
 ## runtime

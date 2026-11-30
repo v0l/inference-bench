@@ -558,6 +558,7 @@ pub struct Config {
     pub adaptive_drafts: bool,
     pub stall_budget: Duration,
     pub min_stall_chunk: usize,
+    pub prefill_calls_per_step: usize,
 }
 
 impl Default for Config {
@@ -581,6 +582,7 @@ impl Default for Config {
             adaptive_drafts: false,
             stall_budget: Duration::ZERO,
             min_stall_chunk: 0,
+            prefill_calls_per_step: 0,
         }
     }
 }
@@ -1702,6 +1704,8 @@ impl<E: Executor> Scheduler<E> {
         let mut left = budget;
         let started = Instant::now();
         let limit = self.exec.chunk_limit();
+        let call_cap = if rows.is_empty() || self.cfg.prefill_calls_per_step == 0 { usize::MAX } else { self.cfg.prefill_calls_per_step };
+        let mut calls = 0;
         let mut order: Vec<usize> = (0..self.running.len()).collect();
         if self.cfg.shortest_first {
             order.sort_by_key(|&i| {
@@ -1710,7 +1714,7 @@ impl<E: Executor> Scheduler<E> {
             });
         }
         for i in order {
-            if left == 0 {
+            if left == 0 || calls >= call_cap {
                 break;
             }
             let s = &self.running[i];
@@ -1726,12 +1730,13 @@ impl<E: Executor> Scheduler<E> {
                 self.running[i].began = Some(Instant::now());
                 events.push(Event::Started { id, queued, admission, held_by });
             }
-            while left > 0 {
+            while left > 0 && calls < call_cap {
                 let s = &self.running[i];
                 let target = s.prefill_target();
                 if s.computed >= target {
                     break;
                 }
+                calls += 1;
                 let mut n = (target - s.computed).min(limit).min(left);
                 if self.cache.is_some() && self.exec.hybrid()
                     && let Some(p) = self.snapshot_points(i).into_iter().find(|&p| p > self.running[i].computed) {
@@ -3600,6 +3605,38 @@ mod tests {
 
     fn started(events: &[Event], want: SeqId) -> bool {
         events.iter().any(|e| matches!(e, Event::Started { id, .. } if *id == want))
+    }
+
+    #[test]
+    fn running_decoders_get_a_token_every_step_and_wait_for_at_most_the_call_cap_while_a_16k_prompt_prefills() {
+        let mut fake = Fake::new(20480, 8, 14000, 2048);
+        fake.light = true;
+        let cfg = crate::serve::scheduler_config(&crate::serve::ServeOptions::default());
+        let cap = cfg.prefill_calls_per_step;
+        assert!(cap >= 1);
+        let mut s = Scheduler::new(fake, cfg);
+        let decoders: Vec<SeqId> = (0..7u32).map(|q| s.submit(request(64, 5000, q)).unwrap()).collect();
+        for _ in 0..4 {
+            s.step(&mut Vec::new()).unwrap();
+        }
+        let long = s.submit(request(16384, 4, 99)).unwrap();
+        let mut steps = 0;
+        loop {
+            let calls = s.exec.prefill_calls.len();
+            let mut events = Vec::new();
+            s.step(&mut events).unwrap();
+            steps += 1;
+            for d in &decoders {
+                assert!(events.iter().any(|e| matches!(e, Event::Token { id, .. } if id == d)), "decoder {d} got no token in step {steps}");
+            }
+            let made = s.exec.prefill_calls.len() - calls;
+            assert!(made <= cap, "step {steps} made {made} prefill calls while 7 decoders waited");
+            if events.iter().any(|e| matches!(e, Event::Token { id, .. } if *id == long)) {
+                break;
+            }
+            assert!(steps < 64, "the 16k prompt never finished");
+        }
+        assert!(steps <= 16384 / (2048 * cap) + 2, "16k at {cap} calls of 2048 per step took {steps} steps");
     }
 
     #[test]
