@@ -163,6 +163,7 @@ pub struct ServerConfig {
     pub min_stall_chunk_tokens: Option<usize>,
     pub prefill_calls_per_step: Option<usize>,
     pub tp: Option<usize>,
+    pub decode_cpu: Option<usize>,
     pub watchdog_secs: u64,
     pub engine_process: bool,
     pub debug_engine_stall_after_tokens: Option<usize>,
@@ -292,6 +293,7 @@ impl Default for ServerConfig {
             min_stall_chunk_tokens: None,
             prefill_calls_per_step: None,
             tp: None,
+            decode_cpu: None,
             watchdog_secs: 60,
             engine_process: false,
             debug_engine_stall_after_tokens: None,
@@ -478,6 +480,7 @@ impl ServerConfig {
             tp: self.tp.unwrap_or(d.tp),
             grammar_cache: self.grammar_cache.unwrap_or(d.grammar_cache),
             solved: None,
+            decode_cpu: self.decode_cpu,
         })
     }
 
@@ -634,6 +637,14 @@ python = "python3"
         assert_eq!(c.serve_options(&c.models[0]).unwrap().max_model_len, Some(8192));
         assert!(ServerConfig::parse("max_model_len = 8").is_err());
         assert!(ServerConfig::parse("max_num_seqs = 0").is_err());
+    }
+
+    #[test]
+    fn decode_cpu_reaches_the_serving_options() {
+        let c = ServerConfig::parse("max_num_seqs = 1\ndecode_cpu = 3\n[[models]]\nid='m'").unwrap();
+        assert_eq!(c.serve_options(&c.models[0]).unwrap().decode_cpu, Some(3));
+        let none = ServerConfig::parse("max_num_seqs = 1\n[[models]]\nid='m'").unwrap();
+        assert_eq!(none.serve_options(&none.models[0]).unwrap().decode_cpu, None);
     }
 
     #[test]
