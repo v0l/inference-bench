@@ -751,7 +751,7 @@ impl Runtime {
             Buf::GdnPlanes => &self.gdn.as_ref().expect("linear layers have gdn buffers").planes,
             Buf::MixPlanes => &self.mixer.as_ref().expect("a described mixer has buffers").planes,
             Buf::FcPlanes => self.mtp_fc_planes(),
-            Buf::LatentPlanes => &self.residual_of().latent_planes,
+            Buf::LatentPlanes => &self.latent_bufs().latent_planes,
             Buf::DraftPlanes => self.mtp_draft_planes(),
             other => unreachable!("{} is not a plane pair", other.label()),
         }
@@ -774,7 +774,7 @@ impl Runtime {
             Buf::Logits => run.logits,
             Buf::MtpLogits => self.mtp_logits(),
             Buf::Partial => &self.partial,
-            Buf::Latent => &self.residual_of().latent,
+            Buf::Latent => &self.latent_bufs().latent,
             Buf::Streams => match &self.gated {
                 Some(hb) => &hb.streams,
                 None => &self.pre.streams,
@@ -813,6 +813,10 @@ impl Runtime {
 
     fn residual_of(&self) -> &super::ResidualBuffers {
         self.residual.as_ref().expect("block residual ops need [block_residual] buffers")
+    }
+
+    pub(super) fn latent_bufs(&self) -> &super::LatentBuffers {
+        self.latent.as_ref().expect("latent expert ops need [moe] latent buffers")
     }
 
     fn latent_of<'a>(&self, layer: Option<&'a DeviceLayer>) -> &'a super::DeviceLatent {
@@ -867,9 +871,16 @@ impl Runtime {
     }
 
     fn latent_norm_op(&self, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
-        let rb = self.residual_of();
+        let lb = self.latent_bufs();
+        if self.spec.moe.as_ref().and_then(|m| m.latent.as_ref()).is_some_and(|l| l.norm.is_none()) {
+            let count = (run.n * self.spec.moe.as_ref().map_or(0, |m| m.width(self.spec.dims.hidden))) as i32;
+            let mut b = self.launcher(self.kernel("split_rows"));
+            b.arg(&lb.latent).arg(&lb.latent_planes.hi).arg(&lb.latent_planes.lo).arg(&count);
+            unsafe { b.launch(super::cfg(super::grid(count as usize, 512), 256)) }?;
+            return Ok(());
+        }
         let mut b = self.launcher(self.kernel("latent_norm"));
-        b.arg(&rb.latent).arg(&rb.latent).arg(&self.latent_of(layer).norm).arg(&rb.latent_planes.hi).arg(&rb.latent_planes.lo);
+        b.arg(&lb.latent).arg(&lb.latent).arg(&self.latent_of(layer).norm).arg(&lb.latent_planes.hi).arg(&lb.latent_planes.lo);
         unsafe { b.launch(LaunchConfig { grid_dim: (1, run.n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }

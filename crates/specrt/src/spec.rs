@@ -1205,6 +1205,8 @@ pub struct Moe {
     pub expert_scale: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latent: Option<LatentExperts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gated: Option<GatedAct>,
     #[serde(skip)]
     pub local: Option<ExpertRange>,
 }
@@ -2771,6 +2773,10 @@ impl Spec {
                     input_norm: family.moe.input_norm.clone(),
                     expert_scale: family.moe.expert_scale.clone(),
                     latent: family.moe.latent.as_ref().and_then(|l| l.read(&value)),
+                    gated: match &family.moe.gated {
+                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                        _ => None,
+                    },
                     local: None,
                 })
             }
@@ -3455,8 +3461,8 @@ impl Spec {
         for (i, n) in h.node.iter().enumerate() {
             ensure!(n.kernel.is_some(), "[[gated_residual.node]] {i} needs `kernel`");
             ensure!(
-                matches!(n.op.as_str(), "expand" | "pre" | "post") || (!tags.is_empty() && (n.op == "collapse" || tags.contains(&n.op.as_str()))),
-                "[[gated_residual.node]] {i} must be an expand, pre or post node, or a tag beside a collapse node"
+                matches!(n.op.as_str(), "expand" | "pre" | "post" | "collapse") || (!tags.is_empty() && tags.contains(&n.op.as_str())),
+                "[[gated_residual.node]] {i} must be an expand, pre, post or collapse node, or a tag beside a collapse node"
             );
             ensure!(n.when.as_deref().is_none_or(|w| w == "site"), "[[gated_residual.node]] {i} when {:?} is not site", n.when);
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[gated_residual.node]] {i} needs a grid of one to three symbols");

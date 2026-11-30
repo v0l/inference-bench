@@ -102,7 +102,7 @@ fn up_impl(name: &str, dot: &str, table: bool) -> String {
         g += eb[(size_t)expert * 2 * MOE_INTER + row];
         u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
     }}
-    if (lane == 0) act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : gated_act(g, u);
+    if (lane == 0) act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
 "##,
                 resolve,
                 prim::warp_ids()
@@ -173,7 +173,7 @@ fn group_up_impl(name: &str, dot2: &str) -> String {
                 }}
             }}
             if (lane == 0) {{
-                for (int j = 0; j < live; j++) act[(size_t)sorted[base + j] * MOE_INTER + row] = MOE_MAPPED ? mapped_act(uv[j]) : gated_act(gv[j], uv[j]);
+                for (int j = 0; j < live; j++) act[(size_t)sorted[base + j] * MOE_INTER + row] = MOE_MAPPED ? mapped_act(uv[j]) : moe_act(expert, gv[j], uv[j]);
             }}
         }}
     }}

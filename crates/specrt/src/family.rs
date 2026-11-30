@@ -581,6 +581,7 @@ pub struct FamilyMoe {
     pub input_norm: Option<String>,
     pub expert_scale: Option<String>,
     pub latent: Option<FamilyLatent>,
+    pub gated: Option<FamilyGated>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

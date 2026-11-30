@@ -309,8 +309,8 @@ fn epilogue() -> &'static str {
                 }
                 float2 v;
                 if (NW == 2) {
-                    v.x = gated_act(acc[0][i][j][2 * h] * alpha0 + b0.x, acc[NW - 1][i][j][2 * h] * alpha1 + b1.x);
-                    v.y = gated_act(acc[0][i][j][2 * h + 1] * alpha0 + b0.y, acc[NW - 1][i][j][2 * h + 1] * alpha1 + b1.y);
+                    v.x = moe_act(e, acc[0][i][j][2 * h] * alpha0 + b0.x, acc[NW - 1][i][j][2 * h] * alpha1 + b1.x);
+                    v.y = moe_act(e, acc[0][i][j][2 * h + 1] * alpha0 + b0.y, acc[NW - 1][i][j][2 * h + 1] * alpha1 + b1.y);
                 } else {
                     v.x = acc[0][i][j][2 * h] * alpha0 + b0.x;
                     v.y = acc[0][i][j][2 * h + 1] * alpha0 + b0.y;

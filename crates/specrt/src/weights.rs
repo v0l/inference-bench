@@ -1638,7 +1638,7 @@ impl Checkpoint {
 
     fn gated_sites(&self, spec: &Spec, p: &str) -> Result<Vec<Vec<(String, Vec<f32>)>>> {
         let Some(h) = spec.gated_residual() else { return Ok(Vec::new()) };
-        let weights = if h.tags().is_empty() { h.weights(crate::spec::GatedStage::Pre) } else { h.layer_weights() };
+        let weights = h.layer_weights();
         h.sites.iter().map(|s| self.gated_load(spec, &crate::spec::GatedResidual::module_path(s, p), weights.clone())).collect()
     }
 
@@ -1893,7 +1893,7 @@ impl Checkpoint {
                             down.extend_from_slice(&all[start..start + inter]);
                         }
                     }
-                } else if shared > 0 {
+                } else if shared > 0 && shared_slots > 0 {
                     ensure!(shared_slots == 1, "fused experts take one shared expert of the routed width");
                     gate.extend_from_slice(&self.bf16(&format!("{shared_module}.gate_proj.weight"), &[inter, h])?);
                     up.extend_from_slice(&self.bf16(&format!("{shared_module}.up_proj.weight"), &[inter, h])?);

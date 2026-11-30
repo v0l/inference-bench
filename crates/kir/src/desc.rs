@@ -890,10 +890,12 @@ impl Description {
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "group_sum" => {
-                let n = self.sizes(shape, &self.args, &["groups", "width", "a_row", "b_row", "y_row"], "[args]")?;
+                let mut args = self.args.clone();
+                args.entry("c_row".into()).or_insert(Value::Integer(0));
+                let n = self.sizes(shape, &args, &["groups", "width", "a_row", "b_row", "y_row", "c_row"], "[args]")?;
                 let input = self.expr_arg(&words, &self.args, "input", "a")?;
                 let output = self.expr_arg(&words, &self.args, "output", "s")?;
-                let body = SeqBody::GroupSum { groups: n["groups"], width: n["width"], a_row: n["a_row"], b_row: n["b_row"], y_row: n["y_row"], input, output };
+                let body = SeqBody::GroupSum { groups: n["groups"], width: n["width"], a_row: n["a_row"], b_row: n["b_row"], y_row: n["y_row"], c_row: n["c_row"], input, output };
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "group_update" => {
@@ -1006,8 +1008,10 @@ impl Description {
                 RowBody::StateWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], stride }
             }
             "index_topk" => {
-                let n = self.sizes(shape, &self.args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers"], "[args]")?;
-                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"] }
+                let mut args = self.args.clone();
+                args.entry("expand".into()).or_insert(Value::Integer(0));
+                let n = self.sizes(shape, &args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "expand"], "[args]")?;
+                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"], expand: n["expand"] }
             }
             "head_rms" => {
                 let n = self.sizes(shape, &self.args, &["row", "head", "offset", "width"], "[args]")?;

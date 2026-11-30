@@ -688,6 +688,9 @@ struct ResidualBuffers {
     stack: CudaSlice<f32>,
     prefix: CudaSlice<f32>,
     head: CudaSlice<f32>,
+}
+
+struct LatentBuffers {
     latent: CudaSlice<f32>,
     latent_planes: Planes,
 }
@@ -1027,6 +1030,7 @@ pub struct Runtime {
     ple: Option<PleBuffers>,
     inputs: Option<InputBuffers>,
     residual: Option<ResidualBuffers>,
+    latent: Option<LatentBuffers>,
     moe: Option<moe::MoeBuffers>,
     fp8_act: Option<Fp8Act>,
     fp4_act: Option<Fp4Act>,
@@ -1453,17 +1457,16 @@ impl Runtime {
             mixer,
             mixer_launch,
             residual: match (&spec.block_residual, res_head) {
-                (Some(r), Some(head)) => {
-                    let width = spec.moe.as_ref().map_or(1, |m| m.width(d.hidden));
-                    Some(ResidualBuffers {
-                        stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
-                        prefix: stream.alloc_zeros(chunk * d.hidden)?,
-                        head,
-                        latent: stream.alloc_zeros(chunk * width)?,
-                        latent_planes: Planes::new(&stream, chunk * width)?,
-                    })
-                }
+                (Some(r), Some(head)) => Some(ResidualBuffers {
+                    stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
+                    prefix: stream.alloc_zeros(chunk * d.hidden)?,
+                    head,
+                }),
                 _ => None,
+            },
+            latent: match spec.moe.as_ref().filter(|m| m.latent.is_some()) {
+                Some(m) => Some(LatentBuffers { latent: stream.alloc_zeros(chunk * m.width(d.hidden))?, latent_planes: Planes::new(&stream, chunk * m.width(d.hidden))? }),
+                None => None,
             },
             gated: match spec.gated_residual() {
                 Some(h) => Some(GatedBuffers {

@@ -20,6 +20,7 @@ pub struct OpsShape {
     pub head_decoder: String,
     pub gated: Option<GatedExpr>,
     pub mapped: Option<GatedExpr>,
+    pub expert_gated: Option<GatedExpr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -706,6 +706,7 @@ pub fn ops_shape(spec: &Spec) -> kir::ops::OpsShape {
         fp8_block: FP8_BLOCK,
         gated: spec.mlp.gated.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         mapped: spec.mlp.mapped.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
+        expert_gated: spec.moe.as_ref().and_then(|m| m.gated.as_ref()).map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         weight_decoder: crate::gemm::weight_format(spec.quant).decoder().to_string(),
         head_decoder: crate::gemm::head_format(spec).decoder().to_string(),
     }
