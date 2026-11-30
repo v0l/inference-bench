@@ -21,6 +21,7 @@ The part of specrt that serves many requests at once: the paged KV pool, the sch
 2. Every running decoder decodes. `Runtime::decode` pads rows to the next of `GRAPH_SIZES` (1, 2, 4, 8, 16, 32) and replays one CUDA graph per size; pad rows point at a spare slot and spare block.
 3. Prefill budget beside decoders: `(step_cost - 1)` times the measured decode step, times the measured prefill rate, in multiples of 64, at least `min_prefill_tokens`; `itl_target_ms` is an optional absolute cap; a prompt up to `whole_prompt_tokens` is read whole; while a prompt over 2,048 tokens waits or reads, up to `prefill_burst_tokens` per step, at most `max_long_in_flight` such prompts at once. While any stream decodes, a step makes at most `prefill_calls_per_step` prefill calls; a call is at most the engine's chunk (`Executor::chunk_limit`) and, on a hybrid model with the prefix cache, ends at the next state snapshot point, so the longest wait a decoder sees is that many chunks plus the decode step. Running prefills are served shortest remaining first. `stall_budget_ms` with `min_stall_chunk_tokens` caps the chunk by the longest decoder wait. The prefill rate is measured after a stream sync and only from steps of a useful size.
 4. With `[runtime] fuse`, decode rows and the prefill chunk run as one batch through every linear (`Runtime::fused_step`), so each weight is read once; attention and the delta-net step stay per kind of row. The fused step is not graph captured.
+5. When the model drafts (MTP), `[runtime] fuse_speculate` (on by default) does the same for the speculative step: the verify rows (`k + 1` per decoder) and the first prefill call of the step go through each linear together (`Runtime::fused_speculate`), then the draft head runs on both. It emits the same tokens and drafts as a separate `speculate_k` and `prefill_slot`. When the rows and the chunk do not fit the input capacity, or the chunk is the last one of a constrained prompt, the step falls back to the separate passes.
 
 ## Admission and preemption
 
@@ -74,6 +75,22 @@ Agent trace (#1644): 27B NVFP4, MTP, prefix cache, 8 slots, 26 GB KV, desktop GP
 | generated tok/s | 206 to 212 | 207 to 210 | 208 to 214 | 255 |
 
 Where vLLM still wins: a plain decode step of 8 rows with MTP is 43 ms here against its 27 ms, so its median wait, per request decode speed and TTFT stay ahead. It has no per call cap, so its own p99 wait is 1 s.
+
+Fused speculative step on the same trace (#1674), 30 Nov 2026, 6 interleaved pairs with `fuse_speculate` off and on, the off rounds serving as the A/A control; medians with the range across rounds:
+
+| Measure | split (6) | fused, default (6) |
+|---|---|---|
+| fused steps per run | 0 | 198 to 214 |
+| mixed step p50 | 652 ms (651 to 655) | 638 ms (637 to 641) |
+| plain decode step p50 | 40.6 ms | 40.5 ms |
+| decoder wait p95 | 0.674 s (0.657 to 0.680) | 0.647 s (0.638 to 0.674) |
+| decoder wait p99 | 0.777 s (0.772 to 0.781) | 0.765 s (0.747 to 0.767) |
+| TTFT p50 | 2.66 s (2.61 to 2.72) | 2.55 s (2.35 to 2.63) |
+| TTFT p95 | 4.77 s (4.33 to 5.27) | 4.36 s (4.15 to 4.96) |
+| fresh prompt TTFT p95 | 5.37 s | 5.34 s |
+| generated tok/s | 228 (215 to 230) | 232 (231 to 247) |
+
+The fused arm had the lower decoder wait p99 in all 6 pairs and the lower TTFT p95 in 5. The A/A spread of the split rounds is 0.009 s on the p99 wait and 0.94 s on TTFT p95. Each arm had one round with a single step of 4.6 to 8.5 s while other jobs loaded the host.
 
 ## Engine process
 

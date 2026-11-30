@@ -63,6 +63,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. |
 | `runtime.pdl` | `false` | bool | Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer). |
 | `runtime.fuse` | `true` | bool | Fuse neighbouring operations into single kernels. |
+| `runtime.fuse_speculate` |  | bool | With MTP drafting, run a prompt chunk and the speculative verify rows in one pass through every weight instead of two. Same tokens as the separate passes. |
 | `runtime.store_epilogue` |  | bool | In single stream decode, write a branch projection straight to its buffer instead of clearing the buffer first and adding into it. Same results, one launch fewer per branch. |
 | `runtime.pdl_hoist` |  | bool | With programmatic launch, prefetch a kernel's weights into L2 before it waits for the kernel ahead. Off until measured faster. |
 | `runtime.tile` | `"auto"` | auto, small, big, narrow | Tile shape for matrix multiplies. Auto picks per shape. |

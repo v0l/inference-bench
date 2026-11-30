@@ -57,5 +57,12 @@ if len(sys.argv) > 3:
         out["prefill_step_ms_p50"] = pct([s["step_ms"] for s in pre], 0.5)
         out["prefill_step_ms_max"] = max((s["step_ms"] for s in pre), default=0)
         out["prefill_steps_without_decode"] = sum(1 for s in pre if s.get("rows", 0) == 0)
+        mixed = [s for s in steps if s.get("prefill_tokens", 0) > 0 and s.get("rows", 0) > 1]
+        out["mixed_steps"] = len(mixed)
+        out["mixed_step_ms_p50"] = pct([s["step_ms"] for s in mixed], 0.5)
+        out["mixed_step_ms_max"] = max((s["step_ms"] for s in mixed), default=0)
+        out["fused_steps"] = sum(1 for s in steps if s.get("fused"))
+        dec = [s["step_ms"] for s in steps if s.get("prefill_tokens", 0) == 0 and s.get("rows", 0) > 1]
+        out["mixed_over_plain"] = (out["mixed_step_ms_p50"] - pct(dec, 0.5)) if mixed and dec else None
         out["decode_step_ms_p50"] = pct([s["step_ms"] for s in steps if s.get("prefill_tokens", 0) == 0 and s.get("rows", 0) > 0], 0.5)
 print(json.dumps(out))
