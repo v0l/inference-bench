@@ -2,6 +2,7 @@
 
 pub mod cpio;
 pub mod elf;
+pub mod esp;
 pub mod image;
 pub mod manifest;
 pub mod modules;
