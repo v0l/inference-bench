@@ -64,7 +64,7 @@ jobs:
           tool: cargo-nextest
       - run: |
           read -ra targets <<< "$(scripts/ci-test-targets.sh)"
-          cargo nextest archive --locked --workspace "${targets[@]}" --archive-file tests.tar.zst
+          cargo nextest archive --config .config/cargo-ci.toml --locked --workspace "${targets[@]}" --archive-file tests.tar.zst
       - run: df -h /
       - uses: actions/upload-artifact@v4
         with:

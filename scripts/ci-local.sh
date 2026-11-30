@@ -14,4 +14,4 @@ echo "== clippy"
 cargo clippy --locked --workspace --all-targets -- -D warnings
 echo "== nextest"
 read -ra targets <<< "$(scripts/ci-test-targets.sh)"
-cargo nextest run --locked --workspace "${targets[@]}" --profile ci --fail-fast "$@"
+cargo nextest run --config .config/cargo-ci.toml --locked --workspace "${targets[@]}" --profile ci --fail-fast "$@"

@@ -58,6 +58,8 @@ Install nextest once with `curl -LsSf https://get.nexte.st/latest/linux | tar zx
 
 CI builds only the test targets with at least one test that is not ignored (`scripts/ci-test-targets.sh`, plus every lib, bin and `tests/*/main.rs`); test binaries whose tests are all `#[ignore]` are skipped, which cuts about a fifth of the build. The test jobs need only `ffmpeg`, `mesa-vulkan-drivers`, `libvulkan1` and `python3` at run time. A test that spawns a workspace binary reads `NEXTEST_BIN_EXE_<name>` before `CARGO_BIN_EXE_<name>`, since the archive runs on another machine.
 
+CI and `scripts/ci-local.sh` build tests with `.config/cargo-ci.toml`: specrt at opt-level 1, kir at 3, every dependency at 2. Measured on 4 cores against the default (specrt 3, deps 0): build 180 s to 102 s, partitions 54/60/44 s to 44/58/40 s. Day to day `cargo test` keeps the workspace profile.
+
 The specrt CPU only integration tests share one binary, `crates/specrt/tests/cpu/main.rs`, with one module per former file (`tests/cpu/spec.rs`, `codegen.rs`, `vision.rs` and the rest), because 165 separate binaries filled the CI runner's disk. Each test keeps its name under its module path, so select one file with a module filter:
 
 ```bash

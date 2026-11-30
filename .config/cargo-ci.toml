@@ -1,0 +1,8 @@
+[profile.dev.package.inference-bench-specrt]
+opt-level = 1
+
+[profile.dev.package.inference-bench-kir]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2
