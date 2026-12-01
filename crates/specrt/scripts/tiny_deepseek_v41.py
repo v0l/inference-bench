@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -517,10 +518,113 @@ def make():
     return Model(c, load_file(path), tmap), c, tmap
 
 
-def main(out_dir):
+REAL_QUANT = {"quant_method": "fp8", "activation_scheme": "dynamic", "weight_block_size": [32, 32], "scale_fmt": "ue8m0", "expert_dtype": "fp4"}
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+TABLE_GROUP = 8
+
+
+def e8m0(exp):
+    return (exp + 127).clamp(0, 254).to(torch.uint8)
+
+
+def fp8_blocks(w):
+    r, k = w.shape
+    blocks = w.float().reshape(r // 32, 32, k // 32, 32)
+    amax = blocks.abs().amax(dim=(1, 3), keepdim=True).clamp(min=1e-30)
+    exp = torch.ceil(torch.log2(amax / 448.0))
+    q = (blocks / torch.exp2(exp)).to(torch.float8_e4m3fn)
+    deq = (q.float() * torch.exp2(exp)).reshape(r, k)
+    return q.reshape(r, k), e8m0(exp.reshape(r // 32, k // 32)), deq.to(torch.bfloat16)
+
+
+def fp8_groups(w, group):
+    r, k = w.shape
+    groups = w.float().reshape(r, k // group, group)
+    amax = groups.abs().amax(dim=2, keepdim=True).clamp(min=1e-30)
+    exp = torch.ceil(torch.log2(amax / 448.0))
+    q = (groups / torch.exp2(exp)).to(torch.float8_e4m3fn)
+    deq = (q.float() * torch.exp2(exp)).reshape(r, k)
+    return q.reshape(r, k), e8m0(exp.reshape(r, k // group)), deq.to(torch.bfloat16)
+
+
+def mxfp4(w):
+    r, k = w.shape
+    groups = w.float().reshape(r, k // 32, 32)
+    amax = groups.abs().amax(dim=2, keepdim=True).clamp(min=1e-30)
+    exp = torch.ceil(torch.log2(amax / 6.0))
+    scaled = groups / torch.exp2(exp)
+    a = scaled.abs()
+    idx = ((a > 0.25).int() + (a >= 0.75).int() + (a > 1.25).int() + (a >= 1.75).int() + (a > 2.5).int() + (a >= 3.5).int() + (a > 5.0).int()).to(torch.uint8)
+    nib = idx | ((scaled < 0) & (idx != 0)).to(torch.uint8) << 3
+    flat = nib.reshape(r, k)
+    packed = (flat[:, 0::2] | (flat[:, 1::2] << 4)).to(torch.uint8).view(torch.int8)
+    sign = torch.where(nib >= 8, -1.0, 1.0)
+    deq = (E2M1[(nib & 7).long()] * sign * torch.exp2(exp)).reshape(r, k)
+    return packed.contiguous(), e8m0(exp.reshape(r, k // 32)), deq.to(torch.bfloat16)
+
+
+def quantise_real(bf16):
+    stored, dequant = {}, {}
+    only = os.environ.get("V41_QUANT_ONLY", "experts,table,blocks").split(",")
+    for name, w in bf16.items():
+        module = name[: -len(".weight")] if name.endswith(".weight") else None
+        tail = name.rsplit(".", 2)
+        if module is None or w.dim() != 2:
+            stored[name] = dequant[name] = w
+        elif ".experts." in name and tail[-2] in ("w1", "w2", "w3") and "onlygrid" in only:
+            stored[name] = dequant[name] = mxfp4(w)[2]
+        elif ".experts." in name and tail[-2] in ("w1", "w2", "w3") and "requant" in only:
+            stored[name] = w
+            dequant[name] = mxfp4(w)[2]
+        elif ".experts." in name and tail[-2] in ("w1", "w2", "w3") and "experts" in only:
+            q, s, d = mxfp4(w)
+            stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
+        elif name.endswith("engram.embed.weight") and "table" in only:
+            q, s, d = fp8_groups(w, TABLE_GROUP)
+            stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
+        elif "shared_experts" in name and ("experts" in only or "requant" in only or "onlygrid" in only) and "blocks" not in only:
+            stored[name] = w
+            dequant[name] = mxfp4(w)[2] if "onlygrid" not in only else mxfp4(w)[2]
+            if "onlygrid" in only:
+                stored[name] = mxfp4(w)[2]
+        elif any(f".{k}." in name for k in ("wq_a", "wq_b", "wkv", "wo_a", "wo_b", "shared_experts")) and "compressor" not in name and "indexer" not in name and "blocks" in only:
+            q, s, d = fp8_blocks(w)
+            stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
+            if "shared_experts" in name and "experts" in only:
+                dequant[name] = mxfp4(d)[2]
+        else:
+            stored[name] = dequant[name] = w
+    return stored, dequant
+
+
+def make_real():
+    from safetensors.torch import save_file
+
+    global NAME
+    base = NAME
+    tok = tokenizer()
+    tmap, size = token_map(tok)
+    raw = config()
+    c = raw["text_config"]
+    c["engram_compressed_vocab_size"] = size
+    c["engram_num_embeddings"] = [int(sum(p for per in layer for p in per)) for layer in engram_layout(c)]
+    raw["quantization_config"] = {k: v for k, v in REAL_QUANT.items() if k != "expert_dtype" or "experts" in os.environ.get("V41_QUANT_ONLY", "experts") or "requant" in os.environ.get("V41_QUANT_ONLY", "experts") or "onlygrid" in os.environ.get("V41_QUANT_ONLY", "experts")}
+    NAME = f"{base}-ue8m0"
+    folder = FIXTURES / NAME
+    stored, dequant = quantise_real(tensors(c))
+    path = folder / "model.safetensors"
+    if not path.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        save_file({k: v.contiguous() for k, v in stored.items()}, path)
+        (folder / "config.json").write_text(json.dumps(raw, indent=2) + "\n")
+        tok.save(str(folder / "tokenizer.json"))
+    return Model(c, dequant, tmap), c, tmap
+
+
+def main(out_dir, real=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    model, c, tmap = make()
+    model, c, tmap = make_real() if real else make()
     g = torch.Generator().manual_seed(SEED + 3)
     ids = torch.randint(3, VOCAB, (PROMPT,), generator=g).tolist()
     with torch.inference_mode():
@@ -535,4 +639,4 @@ def main(out_dir):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], real=len(sys.argv) > 2 and sys.argv[2] == "real")

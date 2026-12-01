@@ -2956,6 +2956,24 @@ mod ue8m0_checkpoint_tests {
     use safetensors::tensor::TensorView;
 
     #[test]
+    fn the_loader_quantiser_agrees_with_the_generator_on_raw_expert_weights() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let (real, plain) = (root.join("tiny-deepseek-v41-ue8m0"), root.join("tiny-deepseek-v41"));
+        if !real.join("model.safetensors").exists() {
+            return;
+        }
+        let (real, plain) = (Checkpoint::open(&real).unwrap(), Checkpoint::open(&plain).unwrap());
+        let name = "layers.0.ffn.experts.0.w1";
+        let bf = plain.bf16(&format!("{name}.weight"), &[128, 256]).unwrap().to_vec();
+        let (packed, scales) = quantize_block_e2m1(&bf, 256, 32);
+        let stored = real.view(&format!("{name}.weight")).unwrap();
+        let stored_scale = real.view(&format!("{name}.scale")).unwrap();
+        let diff_packed = packed.iter().zip(stored.data).filter(|(a, b)| a != b).count();
+        let diff_scale = scales.iter().zip(stored_scale.data).filter(|(a, b)| a != b).count();
+        assert_eq!((diff_packed, diff_scale), (0, 0), "of {} bytes and {} scales", packed.len(), scales.len());
+    }
+
+    #[test]
     fn fp8_32x32_weights_decode_with_the_dot_scale_grid_and_mxfp4_experts_stay_packed() {
         let (rows, cols) = (64usize, 64usize);
         let dir = std::env::temp_dir().join(format!("ue8m0-ck-{}", std::process::id()));
