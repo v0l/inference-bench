@@ -1,7 +1,7 @@
 [kernel]
 image = "{{kernel}}"
 release = "{{release}}"
-modules = ["virtio_net", "crc32_generic", "crc32-pclmul", "ib_uverbs", "rdma_rxe", "mlx5_ib", "button", "evdev"]
+modules = ["virtio_net", "crc32_generic", "ib_uverbs", "rdma_rxe", "mlx5_ib", "button", "evdev"]
 cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=off"
 
 [init]

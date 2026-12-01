@@ -1,7 +1,7 @@
 [kernel]
 image = "{{kernel}}"
 release = "{{release}}"
-modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_ascii", "efivarfs", "button", "evdev"]
+modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_ascii", "efivarfs", "button", "evdev", "crc32_generic", "ib_uverbs", "rdma_rxe", "mlx5_ib"]
 extra_modules = ["{{payload}}/modules/nvidia.ko", "{{payload}}/modules/nvidia-uvm.ko"]
 cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp ib.bind=0.0.0.0:8080"
 
@@ -22,6 +22,31 @@ mount = "/var/lib/inference-bench"
 config = "server.toml"
 wait_secs = {{data_wait_secs}}
 e2fsck = "/usr/sbin/e2fsck"
+
+[init.settings.rdma]
+wait_secs = 5
+
+[[files]]
+src = "{{libdir}}/libibverbs.so.1"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs.so.1"
+
+[[files]]
+src = "{{libdir}}/libibverbs/librxe-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/librxe-rdmav34.so"
+
+[[files]]
+src = "{{libdir}}/libibverbs/libmlx5-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/libmlx5-rdmav34.so"
+
+[[files]]
+src = "{{driver_dir}}/rxe.driver"
+dest = "/etc/libibverbs.d/rxe.driver"
+libs = false
+
+[[files]]
+src = "{{driver_dir}}/mlx5.driver"
+dest = "/etc/libibverbs.d/mlx5.driver"
+libs = false
 
 [[files]]
 src = "{{e2fsck}}"
