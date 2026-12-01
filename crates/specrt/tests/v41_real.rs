@@ -34,7 +34,7 @@ fn the_real_v41_layers_match_the_reference_from_the_same_shards() {
     let (Some(folder), Some(refs)) = (dir("V41_REAL_DIR"), dir("V41_REAL_REF")) else { return };
     let spec = spec(&folder);
     let (tokens, layers, want_layers, want_logits) = reference(&refs);
-    let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut rt = Runtime::load_batched(&spec, 2048, 1).unwrap_or_else(|e| panic!("{e:#}"));
     let started = Instant::now();
     let trace = rt.trace_prefill(&tokens).unwrap();
     eprintln!("traced prefill of {} tokens in {:?}", tokens.len(), started.elapsed());
@@ -71,7 +71,7 @@ fn the_host_mapped_engram_gather_on_the_real_table_is_timed() {
     let ck = Checkpoint::open(&folder).unwrap().renamed(&s.tensors);
     ck.complete_prelude(&mut s, 0).unwrap();
     assert!(ck.hosts_prelude(&s, 0), "the 98 GB table must stay on the host");
-    let tables = ck.host_prelude_tables(&s, 0, 1).unwrap();
+    let tables = ck.host_prelude_tables(&s, 1, 1).unwrap();
     let weight = tables.iter().find(|t| t.weight == "table.weight").unwrap();
     let scale = tables.iter().find(|t| t.weight == "table.scale").unwrap();
     eprintln!("table rows {} row bytes {} scale row bytes {}", weight.rows, weight.row_bytes, scale.row_bytes);
@@ -109,7 +109,7 @@ fn the_real_v41_subset_decodes_greedily_with_the_hosted_table() {
     let Some(folder) = dir("V41_REAL_DIR") else { return };
     let spec = spec(&folder);
     let tokens: Vec<u32> = (0..16).map(|i| 100 + i * 7).collect();
-    let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut rt = Runtime::load_batched(&spec, 2048, 1).unwrap_or_else(|e| panic!("{e:#}"));
     let mut seq = tokens.clone();
     let vocab = spec.dims.vocab;
     let top = |row: &[f32]| row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;

@@ -299,8 +299,9 @@ impl AttentionKernel {
         if s.kv_heads == 0 || !s.heads.is_multiple_of(s.kv_heads) {
             return bad("heads must be a multiple of kv_heads".into());
         }
-        if !s.head_dim.is_multiple_of(16) || s.head_dim > 256 {
-            return bad(format!("head_dim {} must be a multiple of 16 and at most 256", s.head_dim));
+        let widest = if self.family == Family::RopeKv { 1024 } else { 256 };
+        if !s.head_dim.is_multiple_of(16) || s.head_dim > widest {
+            return bad(format!("head_dim {} must be a multiple of 16 and at most {widest}", s.head_dim));
         }
         if s.kv_planes != 1 && s.kv_planes != 2 {
             return bad("kv planes must be 1 or 2".into());

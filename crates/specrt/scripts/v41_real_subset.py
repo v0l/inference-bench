@@ -1,15 +1,19 @@
 import json
 import os
 import re
-import shutil
-import struct
 import sys
 from pathlib import Path
+
+from safetensors import safe_open
+from safetensors.torch import save_file
 
 REPO = "deepseek-ai/DeepSeek-V4.1-Flash"
 SOURCE_LAYER = 20
 AS_LAYER = 3
-KEEP = {2: "embed", 43: "head", 3: "layers 0", 4: "layers 1", 5: "layers 2", 47: "engram of layer 1", 23: "layers 20"}
+SMALL_SHARDS = {2: None, 43: None, 3: None, 4: None, 5: None, 23: (SOURCE_LAYER, AS_LAYER)}
+ENGRAM_SHARD = 47
+GATE = ("ffn.gate.weight", "ffn.gate.bias", "ffn.gate.bias_vl")
+EXPERT = re.compile(r"layers\.\d+\.ffn\.experts\.(\d+)\.")
 
 
 def snapshot():
@@ -21,23 +25,26 @@ def shard(snap, n):
     return snap / f"model-{n:05d}-of-00048.safetensors"
 
 
-def rename_shard(src, dst, old, new):
-    with open(src, "rb") as f:
-        n = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(n))
-        meta = header.pop("__metadata__", None)
-        renamed = {k.replace(f"layers.{old}.", f"layers.{new}."): v for k, v in header.items()}
-        if meta is not None:
-            renamed["__metadata__"] = meta
-        raw = json.dumps(renamed, separators=(",", ":")).encode()
-        raw += b" " * (-len(raw) % 8)
-        with open(dst, "wb") as out:
-            out.write(struct.pack("<Q", len(raw)))
-            out.write(raw)
-            shutil.copyfileobj(f, out, 1 << 24)
+def slim(src, dst, experts, move):
+    tensors = {}
+    with safe_open(str(src), "pt") as f:
+        for name in f.keys():
+            if re.match(r"vision|aligner|mtp", name):
+                continue
+            m = EXPERT.match(name)
+            if m and int(m.group(1)) >= experts:
+                continue
+            t = f.get_tensor(name)
+            if name.endswith(GATE):
+                t = t[:experts].contiguous()
+            if move:
+                name = name.replace(f"layers.{move[0]}.", f"layers.{move[1]}.")
+            tensors[name] = t
+    save_file(tensors, str(dst))
+    return list(tensors)
 
 
-def build(out):
+def build(out, experts):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     snap = snapshot()
@@ -51,29 +58,25 @@ def build(out):
     c["engram_layer_ids"] = [1]
     c["engram_num_embeddings"] = [c["engram_num_embeddings"][0]]
     c["num_nextn_predict_layers"] = 0
+    c["n_routed_experts"] = experts
     (out / "config.json").write_text(json.dumps(raw, indent=2) + "\n")
-    shutil.copy(snap / "tokenizer.json", out / "tokenizer.json")
-    names = {}
-    for n in (2, 43, 3, 4, 5, 47):
-        link = out / shard(snap, n).name
-        if link.exists() or link.is_symlink():
-            link.unlink()
-        link.symlink_to(os.path.realpath(shard(snap, n)))
-        names[link.name] = link
-    moved = out / "model-layer3.safetensors"
-    rename_shard(shard(snap, 23), moved, SOURCE_LAYER, AS_LAYER)
-    index = json.loads((snap / "model.safetensors.index.json").read_text())["weight_map"]
+    (out / "tokenizer.json").write_bytes((snap / "tokenizer.json").read_bytes())
     weight_map = {}
-    keep = set(names) | {moved.name}
-    for name, file in index.items():
-        if file in names and not re.match(r"vision|aligner|mtp", name):
+    for n, move in SMALL_SHARDS.items():
+        file = f"slim-{n:05d}.safetensors"
+        for name in slim(shard(snap, n), out / file, experts, move):
             weight_map[name] = file
+    index = json.loads((snap / "model.safetensors.index.json").read_text())["weight_map"]
+    link = out / shard(snap, ENGRAM_SHARD).name
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(os.path.realpath(shard(snap, ENGRAM_SHARD)))
     for name, file in index.items():
-        if file == shard(snap, 23).name and name.startswith(f"layers.{SOURCE_LAYER}."):
-            weight_map[name.replace(f"layers.{SOURCE_LAYER}.", f"layers.{AS_LAYER}.")] = moved.name
+        if file == link.name:
+            weight_map[name] = file
     (out / "model.safetensors.index.json").write_text(json.dumps({"metadata": {}, "weight_map": weight_map}))
-    print(out, len(weight_map), "tensors in", len(keep), "shards")
+    print(out, len(weight_map), "tensors,", experts, "experts per layer")
 
 
 if __name__ == "__main__":
-    build(sys.argv[1])
+    build(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 64)

@@ -234,7 +234,7 @@ pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
     kir::desc::ATTENTION
         .iter()
-        .filter(|(n, _)| attention_available(n, target))
+        .filter(|(n, _)| attention_available(n, target) && (spec.attention.node.is_empty() || kir::attention::Family::RopeKv.kernels().contains(n)))
         .map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg))
         .collect()
 }
@@ -917,7 +917,8 @@ impl Module {
             ],
             "\n",
         );
-        let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target)).collect();
+        let emitted = |k: &str| spec.attention.node.is_empty() || !kir::attention::Family::ALL.iter().any(|f| f.kernels().contains(&k)) || kir::attention::Family::RopeKv.kernels().contains(&k);
+        let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target) && emitted(k)).collect();
         kernels.extend(store_names);
         for k in kir_kernels.iter().chain(&distinct) {
             if !kernels.contains(&k.name) {
