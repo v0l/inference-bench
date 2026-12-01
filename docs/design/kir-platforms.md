@@ -160,19 +160,19 @@ Rules for every branch until then: append to `Language` and `Feature`, never reo
 
 ## 7. Slices filed
 
-All in backlog with goal g4, chained by `depends_on`; none promoted.
+All in backlog, chained by `depends_on`; none promoted. Goal g4, except the speed slices V5, V6 and I1 (g1).
 
 | Slice | Issue | Depends on |
 |---|---|---|
-| P0 Target registry: `Feature` bit table test, `subgroup` and `matrix` fields, preset table | | #1371 |
-| P1 backend neutral kernel test set | | #1700 |
-| V0 `Language::Spirv`, Vulkan presets, refusals | | P0 |
-| V1 SPIR-V word writer and description bodies, goldens, `spirv-val` | | V0 |
-| V2 Vulkan backend on `ash`, lavapipe numerics | | V1, P1 |
-| V3 prims and ggml decoders as typed loads | | V2 |
-| V4 GEMV from the `kir::ir` rule | | V3 |
-| V5 decode attention, end to end decode, A/B on the 860M | | V4 |
-| V6 cooperative matrix GEMM and flash prefill | | V5 |
-| P2 CI jobs and per platform hand checks | | V2 |
-| I0 Intel presets and XMX atoms in the `fragment` pass, goldens | | V6 |
-| I1 Arc hand check and A/B (needs an Arc card) | | I0 |
+| P0 Target registry: `Feature` bit table test, `subgroup` and `matrix` fields, preset table | #1709 | #1371 |
+| P1 backend neutral kernel test set | #1710 | #1700 |
+| V0 `Language::Spirv`, Vulkan presets, refusals | #1711 | #1709 |
+| V1 SPIR-V word writer and description bodies, goldens, `spirv-val` | #1712 | #1711 |
+| V2 Vulkan backend on `ash`, lavapipe numerics | #1713 | #1712, #1710 |
+| V3 prims and ggml decoders as typed loads | #1715 | #1713 |
+| V4 GEMV from the `kir::ir` rule | #1716 | #1715 |
+| V5 decode attention, end to end decode, A/B on the 860M | #1717 | #1716 |
+| V6 cooperative matrix GEMM and flash prefill | #1718 | #1717 |
+| P2 CI jobs and per platform hand checks | #1714 | #1713 |
+| I0 Intel presets and XMX atoms in the `fragment` pass, goldens | #1719 | #1718 |
+| I1 Arc hand check and A/B (needs an Arc card) | #1720 | #1719 |
