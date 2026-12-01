@@ -11,7 +11,9 @@ The client plus a managed server, not a speech only specrt link.
 | App binary | the client is a blocking HTTP crate with no engine | carries the whole engine (the `inference-bench` CLI is 59.6 MB on Linux and 58.0 MB on Windows, a speech only build was not made) |
 | GPU libraries | in the tool, one copy for every app | in every app |
 | Updates | the launcher updates the tool once | every app rebuilds |
-| Cost | one process and 417 MB resident with Whisper base and Phonon loaded | in process |
+| Cost | one process, 30.1 MB resident before a model loads, 230 MB resident with one speech model running (whisper base on the desktop host CPU), 417 MB resident with Whisper base, turbo and Phonon loaded | in process |
+| Start | the managed server answers /health 0.27 s after spawn on the desktop, before any model is loaded; the first speech request loads its model (29 s for a 2.2 s Phonon sentence, 42 s for 4 s of whisper base on the desktop host CPU, warm requests after that 47 s and 41 s) | in process, model load at first use too |
+| Idle CPU path | without a GPU the engine runs every speech plan on the host CPU (speech.md), 12 to 20 times real time | in process, same |
 
 The bench suite launcher already installs `inference-bench` as a tool, so every app shares one engine and one model cache.
 
