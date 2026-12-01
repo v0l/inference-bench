@@ -139,7 +139,7 @@ pub struct CudaSession {
 
 impl CudaHead {
     pub fn load(stream: &Arc<CudaStream>, jit: &Jit, head: FlowHead, dir: &Path, fuse: bool) -> Result<CudaHead> {
-        let target = crate::codegen::cuda_target(&stream.context())?;
+        let target = crate::codegen::cuda_target(stream.context())?;
         let fused = if fuse { head.gated_epilogues(1, &target)? } else { vec![BTreeSet::new(); head.plan.blocks.len()] };
         let ks = kernels(&head, &target, &fused)?;
         let names = ks.names();

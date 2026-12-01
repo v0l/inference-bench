@@ -15,10 +15,6 @@ pub struct DuplexLoad {
     pub footprint: Result<Footprint, String>,
 }
 
-pub fn is_duplex(m: &LocalModel) -> bool {
-    inference_bench_core::library::is_duplex(m)
-}
-
 impl DuplexLoad {
     pub fn open(app: &App, model: &LocalModel) -> Self {
         let sessions = app.settings.model_seqs.get(&model.name).copied().unwrap_or(4).clamp(1, 32);

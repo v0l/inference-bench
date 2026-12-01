@@ -248,7 +248,7 @@ impl Jit {
             return Ok(None);
         }
         let mut options = self.options.clone();
-        options.push(format!("kir={}", &module.kir_hash));
+        options.push(format!("kir={}", module.kir_hash));
         Ok(Some(versioned_key(&module.source, arch, &options, tool_versions()?)))
     }
 

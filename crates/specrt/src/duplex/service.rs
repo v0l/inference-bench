@@ -241,23 +241,6 @@ pub fn out_of(f: Frame) -> Out {
     Out { audio: f.audio, token: Some(f.token), text: f.text, index: f.index, late: false, done: f.done, error: None, input: None }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_footprint_counts_the_f32_codec_and_grows_with_context() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/haru/tiny");
-        let small = footprint(&dir, 256).unwrap();
-        let big = footprint(&dir, 4096).unwrap();
-        let file = std::fs::metadata(dir.join("model.safetensors")).unwrap().len();
-        assert!(small.weights > file, "the codec runs in f32, so it holds more than the bf16 file");
-        assert!(big.per_session > small.per_session && big.weights == small.weights);
-        assert_eq!(small.total(3), small.weights + 3 * small.per_session);
-        assert_eq!((small.sample_rate, small.card_fields.len()), (24000, 7));
-    }
-}
-
 pub struct Hosted {
     pub engine: Engine,
     pub store: Option<SessionStore>,
@@ -329,5 +312,22 @@ impl FrameEngine for Hosted {
         let key = self.engine.park(id, store, now())?;
         self.sweep(now());
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_footprint_counts_the_f32_codec_and_grows_with_context() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/haru/tiny");
+        let small = footprint(&dir, 256).unwrap();
+        let big = footprint(&dir, 4096).unwrap();
+        let file = std::fs::metadata(dir.join("model.safetensors")).unwrap().len();
+        assert!(small.weights > file, "the codec runs in f32, so it holds more than the bf16 file");
+        assert!(big.per_session > small.per_session && big.weights == small.weights);
+        assert_eq!(small.total(3), small.weights + 3 * small.per_session);
+        assert_eq!((small.sample_rate, small.card_fields.len()), (24000, 7));
     }
 }

@@ -292,7 +292,7 @@ mod tests {
         let mut c = DraftChooser::new(3);
         let cost = [0.010, 0.011, 0.012, 0.013];
         let mut seqs = vec![Positions::default(); 4];
-        let mut run = |c: &mut DraftChooser, seqs: &mut Vec<Positions>, steps: usize, accept: usize| {
+        let run = |c: &mut DraftChooser, seqs: &mut Vec<Positions>, steps: usize, accept: usize| {
             let mut ks = Vec::new();
             for _ in 0..steps {
                 let k = c.choose(seqs);

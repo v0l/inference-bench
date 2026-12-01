@@ -200,14 +200,12 @@ pub fn request_columns(with_cache: bool, width: f32) -> Vec<(&'static str, f32)>
 fn fill(mut cols: Vec<(&'static str, f32)>, extras: &[(&'static str, f32)], width: f32, after: &str) -> Vec<(&'static str, f32)> {
     let at = cols.iter().position(|c| c.0 == after).map_or(1, |i| i + 1);
     let mut used: f32 = cols.iter().map(|c| c.1).sum();
-    let mut added = 0;
-    for &extra in extras {
+    for (added, &extra) in extras.iter().enumerate() {
         if used + extra.1 + 6.0 > width {
             break;
         }
         used += extra.1;
         cols.insert(at + added, extra);
-        added += 1;
     }
     cols
 }

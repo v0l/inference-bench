@@ -146,7 +146,7 @@ impl Denoiser {
     pub fn load_with(stream: &Arc<CudaStream>, jit: &Jit, dir: &std::path::Path, shapes: Shapes, rule: &kir::expr::Expr, guided: bool) -> Result<Denoiser> {
         let graph = DenoiserGraph::for_pipeline(dir)?;
         let plan = graph.sampling_plan(rule, guided)?;
-        Denoiser::load_plan(stream, jit, dir, shapes, graph, plan, Some(rule).filter(|_| !guided))
+        Denoiser::load_plan(stream, jit, dir, shapes, graph, plan, (!guided).then_some(rule))
     }
 
     pub fn load_pipeline(stream: &Arc<CudaStream>, jit: &Jit, dir: &std::path::Path, shapes: Shapes, pipeline: &crate::sampler::Pipeline, guided: bool) -> Result<Denoiser> {
@@ -166,7 +166,7 @@ impl Denoiser {
         let hoisted = crate::denoiser::hoisted(graph, &spec, &plan)?;
         let block_hoisted = crate::denoiser::block_invariant(graph, &spec, &plan)?;
         let ck = Checkpoint::open(&dir.join("transformer"))?;
-        let target = crate::codegen::cuda_target(&stream.context())?;
+        let target = crate::codegen::cuda_target(stream.context())?;
         let head_dim = spec.size("head_dim")?;
         let vk = kir::vision::VisionKernel::new(&target, head_dim, true).map_err(anyhow::Error::msg)?.joint();
         let mut vision_names = kir::vision::KERNELS.to_vec();

@@ -31,7 +31,7 @@ fn the_library_takes_haru_support_from_the_engine() {
     let m = haru();
     let s = m.support_for("specrt").unwrap();
     assert!(s.supported && s.reason.contains("duplex"), "{}", s.reason);
-    assert!(crate::duplex::is_duplex(&m));
+    assert!(inference_bench_core::library::is_duplex(&m));
 }
 
 #[test]
