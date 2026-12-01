@@ -31,5 +31,8 @@ fn emit_names_a_missing_symbol_or_a_bad_target() {
     let e = emit_file("swiglu.kir", &src("swiglu.kir"), "sm_120", &[]).unwrap_err();
     assert!(e.starts_with("swiglu.kir:1:1:") && e.contains("inter"), "{e}");
     assert!(target("sm_9000").unwrap_err().contains("unknown target"));
+    assert_eq!(target("apple7").unwrap().language, kir::Language::Msl);
+    let e = emit_file("swiglu.kir", &src("swiglu.kir"), "apple10", &["inter=3072".to_string(), "mlp_act=silu".to_string()]).unwrap_err();
+    assert!(e.contains("no MSL lowering") || e.contains("no Metal emitter"), "{e}");
     assert!(shape(&["novalue".to_string()]).is_err());
 }

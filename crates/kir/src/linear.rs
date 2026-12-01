@@ -203,6 +203,7 @@ impl LinearKernel {
     pub fn validate(&self) -> Result<(), LinearError> {
         let t = &self.target;
         let bad = |s: String| Err(LinearError(format!("{}: {s}", self.family.block())));
+        t.check_msl(self.family.block(), self.threads, self.smem_bytes, self.family.needs()).map_err(LinearError)?;
         if t.language != Language::Cuda {
             return bad(format!("has no {:?} lowering", t.language));
         }

@@ -377,7 +377,7 @@ enum KirlangCmd {
     },
     #[command(about = "Lower a .kir file and print the emitted kernel source")]
     Emit {
-        #[arg(long, default_value = "sm_120", help = "sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152 or gfx1100")]
+        #[arg(long, default_value = "sm_120", help = "sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152, gfx1100, apple7 or apple10")]
         target: String,
         #[arg(long = "set", help = "A model symbol the kernel names, NAME=VALUE (a number or a word); repeat for each")]
         sets: Vec<String>,

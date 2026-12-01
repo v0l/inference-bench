@@ -4,7 +4,7 @@ pub fn target(name: &str) -> Result<kir::Target, String> {
     match name {
         "wgsl" => Ok(kir::Target::wgpu_baseline().with_subgroups(32)),
         "wgsl-nosubgroups" => Ok(kir::Target::wgpu_baseline()),
-        other => kir::Target::named(other).ok_or_else(|| format!("unknown target {other:?}: sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152 or gfx1100")),
+        other => kir::Target::named(other).ok_or_else(|| format!("unknown target {other:?}: sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152, gfx1100, apple7 or apple10")),
     }
 }
 

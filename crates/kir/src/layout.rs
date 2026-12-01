@@ -104,6 +104,7 @@ pub fn addr_chain(dialect: Dialect, base: &str, steps: &[(&str, &str)]) -> Strin
     let (cast, suf) = match dialect {
         Dialect::Cuda => ("(size_t)", ""),
         Dialect::Wgsl => ("", "u"),
+        Dialect::Msl => ("(ulong)", ""),
     };
     let mut cur = format!("{cast}{base} * {}{suf} + {}{suf}", steps[0].0, steps[0].1);
     for (f, t) in &steps[1..] {
@@ -116,6 +117,7 @@ pub fn addr_regions(dialect: Dialect, count: &str, first: &str, second: &str, co
     let (cast, pad) = match dialect {
         Dialect::Cuda => ("(size_t)", " ".repeat(indent)),
         Dialect::Wgsl => ("", "\n".to_string()),
+        Dialect::Msl => ("(ulong)", " ".repeat(indent)),
     };
     format!(
         "{coord} < {count} ? {cast}{coord} * {first}\n{pad}: {count} * {first} + {cast}({coord} - {count}) * {second}"
@@ -126,6 +128,7 @@ pub fn addr_regions(dialect: Dialect, count: &str, first: &str, second: &str, co
 pub enum Dialect {
     Cuda,
     Wgsl,
+    Msl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,7 +303,7 @@ impl Layout {
             return Err(format!("layout rank {} needs {} coordinate names", self.rank(), self.rank()));
         }
         let u = match dialect {
-            Dialect::Cuda => "",
+            Dialect::Cuda | Dialect::Msl => "",
             Dialect::Wgsl => "u",
         };
         let mut terms = Vec::new();

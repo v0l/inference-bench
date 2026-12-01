@@ -104,5 +104,6 @@ pub fn emit(kernels: &[kir::Kernel]) -> Result<String, String> {
         kir::Language::Cuda => kir::cuda::emit_module(kernels).map(|s| s.into_string()),
         kir::Language::Hip => kir::hip::emit_module(kernels).map(|s| s.into_string()),
         kir::Language::Wgsl => kernels.iter().map(kir::wgsl::emit_kernel).collect::<Result<Vec<_>, _>>().map(|v| v.join("\n")),
+        kir::Language::Msl => Err(format!("{}: kir has no Metal emitter yet; check the kernel against this target with `kirlang::lower`", first.name)),
     }
 }

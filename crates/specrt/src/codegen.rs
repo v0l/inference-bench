@@ -995,6 +995,7 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
             kir::Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
             kir::Language::Wgsl => kir::wgsl::emit_kernel(k),
             kir::Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
+            kir::Language::Msl => Err(format!("{}: kernels have no MSL lowering yet", k.name)),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }
@@ -1012,6 +1013,7 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
             kir::Language::Cuda => kir::cuda::emit_gemm(first).map_err(|e| e.to_string()),
             kir::Language::Wgsl => kir::wgsl::emit_gemm(first),
             kir::Language::Hip => Err(format!("{}: GEMMs have no HIP lowering yet", first.name)),
+            kir::Language::Msl => Err(format!("{}: GEMMs have no MSL lowering yet", first.name)),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }

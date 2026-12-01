@@ -21,7 +21,7 @@ fn shape() -> Shape {
 }
 
 fn targets() -> Vec<Target> {
-    vec![Target::sm_120(), Target::sm_80(), Target::wgpu_baseline(), Target::wgpu_baseline().with_subgroups(32), Target::gfx1152()]
+    vec![Target::sm_120(), Target::sm_80(), Target::wgpu_baseline(), Target::wgpu_baseline().with_subgroups(32), Target::gfx1152(), Target::named("apple7").unwrap()]
 }
 
 fn emit(k: &Result<Kernel, String>) -> Result<String, String> {
@@ -30,6 +30,7 @@ fn emit(k: &Result<Kernel, String>) -> Result<String, String> {
         Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).map(|s| s.into_string()),
         Language::Wgsl => kir::wgsl::emit_kernel(k),
         Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).map(|s| s.into_string()),
+        Language::Msl => Err(format!("{}: no MSL emitter", k.name)),
     }
 }
 
@@ -71,7 +72,7 @@ fn delta_gates_lowers_byte_identical_to_its_toml() {
 fn swiglu_lowers_byte_identical_to_its_toml_on_every_backend() {
     let ok = compare("swiglu", &spec("kir/kernels/compose_swiglu.toml"));
     assert_eq!(ok, ["Cuda", "Cuda", "Wgsl", "Wgsl", "Hip"]);
-    for t in targets() {
+    for t in targets().into_iter().filter(|t| t.language != Language::Msl) {
         let builtin = Description::builtin("swiglu").unwrap().build(&t, &shape());
         assert_eq!(emit(&kirlang("swiglu", &t, &shape())), emit(&builtin), "{}", t.describe());
     }

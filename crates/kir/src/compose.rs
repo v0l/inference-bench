@@ -36,6 +36,7 @@ impl Mat {
         match d {
             Dialect::Cuda => self.cuda,
             Dialect::Wgsl => self.wgsl,
+            Dialect::Msl => false,
         }
     }
 }
@@ -83,7 +84,7 @@ impl Plan {
 
 fn decl(d: Dialect) -> &'static str {
     match d {
-        Dialect::Cuda => "float",
+        Dialect::Cuda | Dialect::Msl => "float",
         Dialect::Wgsl => "let",
     }
 }
@@ -285,6 +286,9 @@ impl Compose {
                 return Err("base addressing needs unit row multiples".into());
             }
         }
+        if t.language == crate::Language::Msl {
+            return Err("compose has no MSL lowering yet".into());
+        }
         let d = if cuda_like { Dialect::Cuda } else { Dialect::Wgsl };
         self.plan(d, params, None)?;
         Ok(())
@@ -463,6 +467,7 @@ impl Compose {
             (Dialect::Wgsl, _, Iter::Grid) if tile.is_none() && *m == 1 => "idx".to_string(),
             (Dialect::Wgsl, _, Iter::Grid) if *m == 1 => format!("t * WIDTH + {local}"),
             (Dialect::Wgsl, _, Iter::Grid) => format!("t * {m}{u} * WIDTH + {local}"),
+            (Dialect::Msl, ..) => return Err("compose has no MSL lowering yet".into()),
         })
     }
 

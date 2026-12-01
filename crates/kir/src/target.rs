@@ -3,6 +3,7 @@ pub enum Language {
     Cuda,
     Wgsl,
     Hip,
+    Msl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,9 +17,11 @@ pub enum Feature {
     Fp8Mma,
     BlockScaledFp4,
     CoopMatrix,
+    SimdgroupMatrix,
+    NeuralAccel,
 }
 
-const FEATURES: [Feature; 9] = [
+const FEATURES: [Feature; 11] = [
     Feature::WarpShuffle,
     Feature::CpAsync,
     Feature::Mma16816,
@@ -28,10 +31,16 @@ const FEATURES: [Feature; 9] = [
     Feature::Fp8Mma,
     Feature::BlockScaledFp4,
     Feature::CoopMatrix,
+    Feature::SimdgroupMatrix,
+    Feature::NeuralAccel,
 ];
 
 const SMEM_RESERVED_PER_BLOCK: u32 = 1024;
 const CUDA_MAX_REGS: u32 = 255;
+pub const NEURAL_ACCEL_FAMILY: u32 = 10;
+pub const MSL_SIMD_WIDTH: u32 = 32;
+pub const MSL_MAX_THREADS: u32 = 1024;
+pub const MSL_CUDA_ONLY: [Feature; 5] = [Feature::Mma16816, Feature::CpAsync, Feature::Tma, Feature::Fp8Mma, Feature::BlockScaledFp4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -131,6 +140,27 @@ impl Target {
         Target::hip(11, 52, 4, 64 * 1024)
     }
 
+    pub fn apple(family: u32, cores: u32, smem_limit: u32, features: u32) -> Target {
+        Target {
+            language: Language::Msl,
+            compute_capability: (family, 0),
+            arch_specific: false,
+            sm_count: cores,
+            warp_size: MSL_SIMD_WIDTH,
+            max_threads: MSL_MAX_THREADS,
+            smem_limit,
+            features,
+            graphs: false,
+            pdl: false,
+            max_regs: u32::MAX,
+        }
+    }
+
+    pub fn apple_features(family: u32) -> u32 {
+        let base = bit(Feature::Subgroups) | bit(Feature::ShaderF16) | bit(Feature::SimdgroupMatrix);
+        if family >= NEURAL_ACCEL_FAMILY { base | bit(Feature::NeuralAccel) } else { base }
+    }
+
     pub fn gfx_name(&self) -> Option<String> {
         (self.language == Language::Hip).then(|| format!("gfx{}{:02}", self.compute_capability.0, self.compute_capability.1))
     }
@@ -143,6 +173,8 @@ impl Target {
             "wgpu-nosubgroups" => Some(Target::wgpu_baseline()),
             "gfx1152" => Some(Target::gfx1152()),
             "gfx1100" => Some(Target::hip(11, 0, 48, 64 * 1024)),
+            "apple7" => Some(Target::apple(7, 16, 32 * 1024, Target::apple_features(7))),
+            "apple10" => Some(Target::apple(10, 16, 32 * 1024, Target::apple_features(10))),
             _ => None,
         }
     }
@@ -172,6 +204,51 @@ impl Target {
 
     pub fn smem_reserved_per_block(&self) -> u32 {
         SMEM_RESERVED_PER_BLOCK
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.language != Language::Msl {
+            return Ok(());
+        }
+        let family = self.compute_capability.0;
+        if self.warp_size != MSL_SIMD_WIDTH {
+            return Err(format!("apple{family}: simdgroup width {} is not {MSL_SIMD_WIDTH}", self.warp_size));
+        }
+        if self.max_threads > MSL_MAX_THREADS {
+            return Err(format!("apple{family}: {} threads per threadgroup exceeds the Metal limit {MSL_MAX_THREADS}", self.max_threads));
+        }
+        if let Some(f) = MSL_CUDA_ONLY.into_iter().find(|f| self.has(*f)) {
+            return Err(format!("apple{family}: {f:?} is a CUDA feature with no MSL form"));
+        }
+        if self.has(Feature::NeuralAccel) && family < NEURAL_ACCEL_FAMILY {
+            return Err(format!("apple{family}: NeuralAccel needs Apple family {NEURAL_ACCEL_FAMILY} or later"));
+        }
+        Ok(())
+    }
+
+    pub fn check_msl(&self, kernel: &str, threads: u32, smem_bytes: u32, needs: &[Feature]) -> Result<(), String> {
+        if self.language != Language::Msl {
+            return Ok(());
+        }
+        self.validate().map_err(|e| format!("{kernel}: {e}"))?;
+        let family = self.compute_capability.0;
+        if let Some(f) = needs.iter().find(|f| MSL_CUDA_ONLY.contains(f)) {
+            return Err(format!("{kernel}: needs {f:?}, a CUDA feature with no MSL form"));
+        }
+        if needs.contains(&Feature::NeuralAccel) && family < NEURAL_ACCEL_FAMILY {
+            return Err(format!("{kernel}: needs NeuralAccel, which Apple family {family} lacks (family {NEURAL_ACCEL_FAMILY} or later)"));
+        }
+        if threads > MSL_MAX_THREADS {
+            return Err(format!("{kernel}: {threads} threads exceed the Metal threadgroup limit {MSL_MAX_THREADS}"));
+        }
+        let simdgroup = needs.iter().any(|f| matches!(f, Feature::WarpShuffle | Feature::Subgroups | Feature::SimdgroupMatrix | Feature::NeuralAccel));
+        if simdgroup && !threads.is_multiple_of(MSL_SIMD_WIDTH) {
+            return Err(format!("{kernel}: {threads} threads are not a multiple of the simdgroup width {MSL_SIMD_WIDTH}"));
+        }
+        if smem_bytes > self.smem_limit {
+            return Err(format!("{kernel}: {smem_bytes} bytes of threadgroup memory exceeds the limit {}", self.smem_limit));
+        }
+        Ok(())
     }
 
     pub fn describe(&self) -> String {
@@ -210,6 +287,7 @@ impl BlockSum {
             Language::Cuda | Language::Hip => BlockSum::WarpShuffle,
             Language::Wgsl if t.has(Feature::Subgroups) => BlockSum::Subgroup,
             Language::Wgsl => BlockSum::SharedTree,
+            Language::Msl => BlockSum::Subgroup,
         }
     }
 
@@ -224,7 +302,7 @@ impl BlockSum {
     pub fn fits(self, language: Language) -> bool {
         match self {
             BlockSum::WarpShuffle => matches!(language, Language::Cuda | Language::Hip),
-            BlockSum::Subgroup | BlockSum::SharedTree => language == Language::Wgsl,
+            BlockSum::Subgroup | BlockSum::SharedTree => matches!(language, Language::Wgsl | Language::Msl),
         }
     }
 }
