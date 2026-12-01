@@ -21,6 +21,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/moe-offload.md](design/moe-offload.md) | MoE kernels and routing; layer streaming, expert cache, NVMe tier | `crates/specrt/src/runtime/moe/`, `crates/kir/src/moe.rs`, `crates/specrt/src/offload.rs`, `diskio.rs` |
 | [design/distributed.md](design/distributed.md) | placement and solve, tensor parallel, pipeline stages, discovery, hosts, RDMA and GPU direct | `crates/specrt/src/placement.rs`, `solve.rs`, `tp.rs`, `allreduce.rs`, `stage.rs`, `wire.rs`, `rdma.rs`, `host.rs` |
 | [design/vision.md](design/vision.md) | image and video preprocessing, encoder, LM splice, media limits | `crates/specrt/src/vision.rs`, `vision_encoder.rs`, `media_encode.rs`, `crates/core/src/media.rs` |
+| [design/apps.md](design/apps.md) | How bench suite apps get speech: client crate, managed server, packaging | `crates/client/` |
 | [design/speech.md](design/speech.md) | Whisper, Phonon text to speech, the audio routes, duplex sessions | `crates/specrt/src/speech/`, `crates/specrt/src/duplex/`, `crates/specrt/src/codec/`, `crates/server/src/audio.rs`, `duplex.rs` |
 | [design/diffusion.md](design/diffusion.md) | text to image and video: denoiser, scheduler, VAE, admission, routes | `crates/specrt/src/denoiser.rs`, `sampler.rs`, `crates/specrt/src/vae/`, `media.rs`, `crates/server/src/images.rs`, `videos.rs` |
 | [design/gguf.md](design/gguf.md) | GGUF loading, quant paths, bounds against llama.cpp | `crates/specrt/src/gguf.rs`, `gguf_iq.rs`, `weights.rs` |
