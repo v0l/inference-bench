@@ -42,6 +42,12 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
 | [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
 
+## perf: measured hardware
+
+| Doc | Covers | Code |
+|---|---|---|
+| [perf/amd-laptop.md](perf/amd-laptop.md) | the Ryzen AI 7 PRO 350 laptop with a Radeon 860M: what the app detects, wgpu against llama.cpp CPU and Vulkan, measured bandwidth | `crates/specrt/src/hardware.rs`, `crates/specrt/tests/wgsl.rs` |
+
 ## guides: how to run, test, bench and add models
 
 | Doc | Covers |
