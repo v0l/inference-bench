@@ -3784,6 +3784,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "inference-bench-client"
+version = "0.2.1"
+dependencies = [
+ "inference-bench-core",
+ "inference-bench-server",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "inference-bench-core"
 version = "0.2.1"
 dependencies = [
