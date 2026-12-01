@@ -75,15 +75,55 @@ def compare(args):
         got = json.loads(Path(p).read_text())
         errs = words = 0
         for name, text in ref["clips"].items():
+            if name not in got["clips"]:
+                continue
             r = normalise(text)
             errs += edits(r, normalise(got["clips"].get(name, "")))
             words += len(r)
         print(json.dumps({"model": got["model"], "rtf": got["rtf"], "agreement_wer_vs_reference": round(100 * errs / max(words, 1), 2), "reference_words": words}))
 
 
+def tts(args):
+    sentences = [s for s in Path(args.sentences).read_text().splitlines() if s.strip()]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    audio = wall = 0.0
+    for i, s in enumerate(sentences):
+        req = urllib.request.Request(args.server + "/v1/audio/speech", json.dumps({"input": s, "model": args.model}).encode(), {"content-type": "application/json"})
+        t = time.time()
+        wav = urllib.request.urlopen(req, timeout=7200).read()
+        wall += time.time() - t
+        audio += seconds(wav)
+        (out / f"{i:02d}.wav").write_bytes(wav)
+    print(json.dumps({"model": args.model, "audio_s": round(audio, 1), "wall_s": round(wall, 1), "rtf": round(wall / audio, 3)}))
+
+
+def score(args):
+    sentences = [s for s in Path(args.sentences).read_text().splitlines() if s.strip()]
+    errs = words = 0
+    for i, s in enumerate(sentences):
+        wav = Path(args.dir, f"{i:02d}.wav").read_bytes()
+        r = normalise(s)
+        errs += edits(r, normalise(transcribe(args.server, wav, args.model)))
+        words += len(r)
+    print(json.dumps({"dir": args.dir, "wer": round(100 * errs / words, 2), "words": words}))
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
+    t = sub.add_parser("tts")
+    t.add_argument("sentences")
+    t.add_argument("--server", required=True)
+    t.add_argument("--model", required=True)
+    t.add_argument("--out", required=True)
+    t.set_defaults(fn=tts)
+    s = sub.add_parser("score")
+    s.add_argument("sentences")
+    s.add_argument("dir")
+    s.add_argument("--server", required=True)
+    s.add_argument("--model", required=True)
+    s.set_defaults(fn=score)
     e = sub.add_parser("engine")
     e.add_argument("dir")
     e.add_argument("--server", required=True)

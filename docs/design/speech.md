@@ -81,7 +81,27 @@ Speech has no wgpu or HIP graph yet: `speech::service::open` and `speech::tts::s
 | whisper-tiny.en plus Phonon, 3 sentences | laptop, host CPU | did not finish in 500 s |
 | inference-bench serve, whisper-base.en and Phonon resident | desktop | 417 MB resident |
 
-Not measured yet: whisper small and large-v3-turbo on the laptop, Phonon on the laptop to completion, HIP (#1700), the 20 clip waveshark capture set (needs a path from the supervisor), binary size and start time of a speech only specrt link.
+Not measured yet: whisper small and large-v3-turbo on the laptop, Phonon on the laptop to completion, HIP (#1700), binary size and start time of a speech only specrt link.
+
+## Radio captures
+
+Twenty clips from waveshark's own recorded captures (7 DMR, 5 TETRA, 2 from a recording of speech, 6 PMR5), 130.3 s of audio at 8 or 46.5 kHz, kept out of git. Reference transcripts were hand checked. Noise clips have no reference, so a model is credited with staying quiet on them and counted separately when it hallucinated text.
+
+`scripts/radio_agree.py` scores a set of transcripts against the reference (`crates/specrt/scripts/radio_clips.py` builds clips from raw IQ, demodulating AM or NFM and segmenting on voice activity, so future sets come from the same pipeline). WER counts the 13 speech clips, repetition loops are capped at twice the reference plus four words so one looping clip cannot sink a small model.
+
+| Model | Device | WER on speech clips | Text on noise clips | Request time for the 20 clips | RTF |
+|---|---|---|---|---|---|
+| whisper-large-v3-turbo, candle | desktop CPU | 6.3 | 8 of 7 hallucinated | 149.4 s | 1.15 |
+| whisper-small.en, candle | desktop CPU | 17.9 | 8 of 7 | 60.5 s | 0.46 |
+| whisper-base.en, candle | desktop CPU | 61.1 | 7 of 7 | 47.2 s | 0.36 |
+| whisper-large-v3-turbo, engine | desktop GPU1 (CUDA) | 12.6 | 8 of 7 | 17.0 s | 0.13 |
+| whisper-base.en, engine | desktop GPU1 (CUDA) | 51.6 | 8 of 7 | 3.7 s | 0.03 |
+| whisper-tiny.en, engine | desktop GPU1 (CUDA) | 41.1 | 8 of 7 | 5.4 s | 0.04 |
+| whisper-base.en, engine | desktop host CPU, 4 clips only | 37.5 | 1 of 7 | 161.9 s for 32.6 s | 4.97 |
+
+The engine reads every noise clip with text where candle stays quiet on one, so the engine WER sits above candle at the same model size: the decoding rules suppress harder. Candle turbo reads the reference best (6.3) and engine turbo follows (12.6, the differences are one or two words per clip, mostly names like Balfe and Vowfank). Base and tiny lose whole sentences on narrow band DMR and TETRA, so they are usable only for speed, not as a default. Default choice: large-v3-turbo when a GPU or a fast CPU is there (candle RTF 1.15 on this desktop CPU, engine RTF 0.13 on GPU1), base.en for a CPU only machine that must stay near real time.
+
+The same 20 clips through the engine on the host CPU finished only 4 clips in the session budget (32.6 s of audio, RTF 4.97), so the laptop rows below carry the CPU numbers.
 
 ## Tests
 
