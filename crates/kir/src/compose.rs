@@ -720,10 +720,10 @@ impl Compose {
         }
         if self.has_sum() {
             let sums = plan.passes.len() - 1;
-            for n in 0..sums {
+            for (n, between) in plan.between.iter().enumerate().take(sums) {
                 s.push_str(if n == 0 { "    float ss = 0.0f;\n" } else { "    ss = 0.0f;\n" });
                 s.push_str(&looped(n));
-                for l in &plan.between[n] {
+                for l in between {
                     s.push_str(&format!("    {l}\n"));
                 }
             }
