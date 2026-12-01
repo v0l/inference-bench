@@ -1,4 +1,4 @@
-use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, LaunchConfig};
 use specrt::codegen::Module;
 use specrt::launch::Launch;
 use specrt::nvfp4::{GROUP, SCALE_HEADER};
@@ -52,29 +52,12 @@ fn tma_fp4_prefill_speed_against_the_cp_async_tile() {
 #[test]
 #[ignore = "needs an sm_120 GPU"]
 fn the_reciprocal_silu_matches_the_ieee_divide_for_every_float() {
-    let s = spec();
     let ctx = CudaContext::new(0).unwrap();
-    let target = specrt::codegen::cuda_target(&ctx).unwrap();
-    let module = Module::generate_kv(&s, 256, 2, &target).unwrap();
-    let sweep = r#"
-extern "C" __global__ void silu_sweep(unsigned long long* bad, unsigned* first) {
-    unsigned long long stride = (unsigned long long)gridDim.x * blockDim.x;
-    for (unsigned long long i = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; i < (1ull << 32); i += stride) {
-        float g = __uint_as_float((unsigned)i);
-        if (isnan(g)) continue;
-        float d = 1.0f + expf(-g);
-        if (__float_as_uint(silu_of(g)) != __float_as_uint(g / d) && atomicAdd(bad, 1ull) == 0) *first = (unsigned)i;
-    }
-}
-"#;
-    let arch = if module.arch_features { "compute_120a" } else { "compute_120" };
-    let opts = cudarc::nvrtc::CompileOptions { arch: Some(arch), options: vec!["--std=c++17".into()], ..Default::default() };
-    let ptx = cudarc::nvrtc::compile_ptx_with_opts(format!("{}\n{sweep}", module.source.as_str()), opts).unwrap();
-    let f = ctx.load_module(ptx).unwrap().load_function("silu_sweep").unwrap();
+    let f = specrt::jit::load_uncached(&ctx, &kir::cuda::emit_silu_sweep()).unwrap().load_function("silu_sweep").unwrap();
     let stream = ctx.default_stream();
     let bad: CudaSlice<u64> = stream.alloc_zeros(1).unwrap();
     let first: CudaSlice<u32> = stream.alloc_zeros(1).unwrap();
-    let mut b = stream.launch_builder(&f);
+    let mut b = Launch::new(&stream, &f, false, 0);
     b.arg(&bad).arg(&first);
     unsafe { b.launch(LaunchConfig { grid_dim: (4096, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     let (bad, first) = (stream.clone_dtoh(&bad).unwrap()[0], stream.clone_dtoh(&first).unwrap()[0]);

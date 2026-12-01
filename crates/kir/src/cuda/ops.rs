@@ -2,6 +2,45 @@ use crate::ops::{OpsShape, f32_literal};
 
 const PRELUDE: &str = include_str!("prelude.cu");
 
+pub fn emit_silu_sweep() -> crate::KirSource {
+    let shape = OpsShape {
+        hidden: 1,
+        inter: 1,
+        vocab: 1,
+        heads: 1,
+        kv_heads: 1,
+        head_dim: 1,
+        qkv_row: 1,
+        q_dim: 1,
+        output_gate: false,
+        qkv_bias: false,
+        o_bias: false,
+        eps: 1e-6,
+        embed_scale: 1.0,
+        gated_gelu: false,
+        q8_group: 32,
+        fp8_block: 128,
+        weight_decoder: String::new(),
+        head_decoder: String::new(),
+        gated: None,
+        mapped: None,
+        expert_gated: None,
+    };
+    let mut s = emit_ops(&shape).expect("the neutral ops shape emits").into_string();
+    s += r#"
+extern "C" __global__ void silu_sweep(unsigned long long* bad, unsigned* first) {
+    unsigned long long stride = (unsigned long long)gridDim.x * blockDim.x;
+    for (unsigned long long i = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; i < (1ull << 32); i += stride) {
+        float g = __uint_as_float((unsigned)i);
+        if (isnan(g)) continue;
+        float d = 1.0f + expf(-g);
+        if (__float_as_uint(silu_of(g)) != __float_as_uint(g / d) && atomicAdd(bad, 1ull) == 0) *first = (unsigned)i;
+    }
+}
+"#;
+    crate::KirSource::emitted(s)
+}
+
 pub fn emit_ops(s: &OpsShape) -> Result<crate::KirSource, String> {
     let gated = match &s.gated {
         Some(g) => g.lower_cuda().map_err(|e| format!("gated activation {:?}: {e}", g.expr))?,
