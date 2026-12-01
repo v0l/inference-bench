@@ -1,6 +1,6 @@
 use crate::expr::{Const, Expr};
 use crate::layout::{Dialect, Layout};
-use crate::{Access, BlockSum, Kernel, Param, Target, lit};
+use crate::{Access, BlockSum, Kernel, Language, Param, Target, lit};
 
 pub const RESERVED: [&str; 16] = ["i", "ss", "base", "scratch", "t", "idx", "src", "dst", "p", "red", "li", "wid", "gid", "sg", "sgs", "lane"];
 
@@ -225,12 +225,8 @@ impl Compose {
         s
     }
 
-    pub fn smem_bytes(&self, threads: u32) -> u32 {
-        match self.sum {
-            None => 0,
-            Some(BlockSum::WarpShuffle) => 32 * 4,
-            Some(BlockSum::Subgroup | BlockSum::SharedTree) => threads * 4,
-        }
+    pub fn smem_bytes(&self, language: Language, threads: u32) -> u32 {
+        self.sum.map(|s| s.scratch_bytes(language, threads)).unwrap_or(0)
     }
 
     pub fn check(&self, t: &Target, params: &[Param]) -> Result<(), String> {
