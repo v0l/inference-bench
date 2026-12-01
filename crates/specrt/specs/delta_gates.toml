@@ -1,0 +1,76 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "delta_gates"
+threads = 64
+
+[args]
+width = "la_value_heads"
+
+[[const]]
+name = "linear"
+value = 20.0
+
+[[param]]
+name = "ba"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "neg_a"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "dt_bias"
+role = "weight"
+access = "read"
+
+[[param]]
+name = "g"
+role = "activation"
+access = "write"
+
+[[param]]
+name = "beta"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "load"
+name = "a"
+src = "ba"
+row = "la_ba_rows"
+offset = "la_value_heads"
+
+[[stage]]
+op = "load"
+name = "b"
+src = "ba"
+row = "la_ba_rows"
+
+[[stage]]
+op = "load"
+name = "na"
+src = "neg_a"
+
+[[stage]]
+op = "load"
+name = "db"
+src = "dt_bias"
+
+[[stage]]
+op = "value"
+name = "x"
+expr = "a + db"
+
+[[stage]]
+op = "store"
+dst = "g"
+value = "na * select(x > linear, x, log1p(exp(x)))"
+row = "la_value_heads"
+
+[[stage]]
+op = "store"
+dst = "beta"
+value = "1.0 / (1.0 + exp(-b))"
+row = "la_value_heads"

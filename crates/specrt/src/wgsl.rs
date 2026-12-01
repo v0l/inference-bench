@@ -47,7 +47,7 @@ pub fn kernels_for(op: &Op, spec: &Spec, tokens: usize) -> Result<Vec<&'static s
         Op::Swiglu => vec!["swiglu"],
         Op::Kernel { .. } | Op::MixKernel { .. } | Op::Gated { .. } | Op::PerLayer { .. } | Op::Prelude { .. } => anyhow::bail!("described kernels are not yet on wgpu"),
         Op::NormAdd { .. } | Op::LogitSoftcap | Op::LogitScale | Op::Split { .. } | Op::QkNorm | Op::ScaledAdd { .. } | Op::Clear { .. } => anyhow::bail!("this op is not yet on wgpu"),
-        Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => anyhow::bail!("delta-net is not yet on wgpu"),
+        Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm | Op::GdnDecode | Op::GdnVerify => anyhow::bail!("delta-net is not yet on wgpu"),
         Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft => anyhow::bail!("MTP is not yet on wgpu"),
         Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => anyhow::bail!("mixture of experts is not yet on wgpu"),
         Op::AllReduce => anyhow::bail!("tensor parallel is not on wgpu"),

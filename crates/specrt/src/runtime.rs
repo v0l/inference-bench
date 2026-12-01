@@ -1,6 +1,7 @@
 use crate::codegen::{Module, PAGE};
 use kir::linear::LinearTuning;
 use crate::jit::{Jit, default_cache_dir};
+use crate::plan::Op;
 use crate::spec::{LinearAttention, Spec};
 use crate::statepool::StatePool;
 use crate::weights::{Checkpoint, Feed, Matrix, Mixer, peak_rss_bytes};
@@ -2585,6 +2586,13 @@ impl Runtime {
     }
 
     fn gdn_prefill_rows(&self, g: &DeviceGdn, n: usize, at: usize) -> Result<()> {
+        for op in [Op::GdnConv, Op::GdnQkNorm, Op::GdnGates, Op::GdnScan, Op::GdnGatedNorm] {
+            self.gdn_prefill_op(op, g, n, at)?;
+        }
+        Ok(())
+    }
+
+    fn gdn_prefill_op(&self, op: Op, g: &DeviceGdn, n: usize, at: usize) -> Result<()> {
         let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
         let la = &gb.la;
         let slot = g.slot + self.seq * self.spec.linear_layers() as i32;
@@ -2595,24 +2603,44 @@ impl Runtime {
         let o = gb.o.slice(at * la.value_dim()..);
         let hi = gb.planes.hi.slice(at * la.value_dim()..);
         let lo = gb.planes.lo.slice(at * la.value_dim()..);
-        let launch = |name: &str, grid_dim: (u32, u32, u32), block: u32, smem: u32| LaunchConfig {
-            grid_dim,
-            block_dim: (block, 1, 1),
-            shared_mem_bytes: if name.is_empty() { 0 } else { smem },
-        };
-        let mut b = self.launcher(self.kernel("gdn_conv_prefill"));
-        b.arg(&lin).arg(&g.conv).arg(&*gb.conv_state).arg(&mix).arg(&slot);
-        unsafe { b.launch(launch("", (grid(la.conv_dim(), 256), n as u32, 1), 256, 0)) }?;
+        let launch = |grid_dim: (u32, u32, u32), block: u32| LaunchConfig { grid_dim, block_dim: (block, 1, 1), shared_mem_bytes: 0 };
         let ntok = n as i32;
-        let mut b = self.launcher(self.kernel("gdn_conv_keep"));
-        b.arg(&lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
-        unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
-        let mut b = self.launcher(self.kernel("gdn_qk_prep"));
-        b.arg(&mix).arg(&gb.qn).arg(&gb.kn);
-        unsafe { b.launch(launch("", (la.key_heads as u32, n as u32, 1), d as u32, 0)) }?;
-        let mut b = self.launcher(self.kernel("gdn_gates"));
-        b.arg(&ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&gb.g).arg(&gb.beta);
-        unsafe { b.launch(cfg(n as u32, 64)) }?;
+        match op {
+            Op::GdnConv => {
+                let mut b = self.launcher(self.kernel("gdn_conv_prefill"));
+                b.arg(&lin).arg(&g.conv).arg(&*gb.conv_state).arg(&mix).arg(&slot);
+                unsafe { b.launch(launch((grid(la.conv_dim(), 256), n as u32, 1), 256)) }?;
+                let mut b = self.launcher(self.kernel("gdn_conv_keep"));
+                b.arg(&lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
+                unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
+            }
+            Op::GdnQkNorm => {
+                let mut b = self.launcher(self.kernel("delta_qk_norm"));
+                b.arg(&mix).arg(&gb.qn).arg(&gb.kn);
+                unsafe { b.launch(launch((la.key_heads as u32, n as u32, 1), d as u32)) }?;
+            }
+            Op::GdnGates => {
+                let mut b = self.launcher(self.kernel("delta_gates"));
+                b.arg(&ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&gb.g).arg(&gb.beta);
+                unsafe { b.launch(launch((1, n as u32, 1), 64)) }?;
+            }
+            Op::GdnScan => self.gdn_scan_rows(&mix, &o, slot, n)?,
+            Op::GdnGatedNorm => {
+                let mut b = self.launcher(self.kernel("delta_gated_norm"));
+                b.arg(&o).arg(&lin).arg(&g.norm).arg(&hi).arg(&lo);
+                unsafe { b.launch(launch((la.value_heads as u32, n as u32, 1), (d / 2) as u32)) }?;
+            }
+            other => unreachable!("{} is not a delta-net prefill op", other.label()),
+        }
+        Ok(())
+    }
+
+    fn gdn_scan_rows(&self, mix: &CudaView<f32>, o: &CudaView<f32>, slot: i32, n: usize) -> Result<()> {
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let la = &gb.la;
+        let d = la.key_head_dim;
+        let ntok = n as i32;
+        let launch = |grid_dim: (u32, u32, u32), block: u32, smem: u32| LaunchConfig { grid_dim, block_dim: (block, 1, 1), shared_mem_bytes: smem };
         let chunks = n.div_ceil(self.linear_tuning.chunk) as u32;
         let ov = &gb.overlap;
         let epoch = ov.next_epoch();
@@ -2623,7 +2651,7 @@ impl Runtime {
         let mut b = self.launcher(self.kernel("gdn_chunk_prep"));
         b.arg(&gb.qn)
             .arg(&gb.kn)
-            .arg(&mix)
+            .arg(mix)
             .arg(&gb.g)
             .arg(&gb.beta)
             .arg(&gb.w)
@@ -2636,10 +2664,10 @@ impl Runtime {
             .arg(&ov.ready)
             .arg(&epoch);
         let smem = self.smem["gdn_chunk_prep"];
-        unsafe { b.launch(launch("prep", (la.value_heads as u32, chunks, 1), 256, smem)) }?;
+        unsafe { b.launch(launch((la.value_heads as u32, chunks, 1), 256, smem)) }?;
         let scan = self.kernel("gdn_chunk_scan");
         let scan_grid = (la.value_heads as u32, (d / self.linear_tuning.cols) as u32, 1);
-        let scan_cfg = launch("", scan_grid, self.linear_tuning.chunk_threads(), 0);
+        let scan_cfg = launch(scan_grid, self.linear_tuning.chunk_threads(), 0);
         let run_scan = || -> Result<(), cudarc::driver::DriverError> {
             let mut b = if ov.concurrent { crate::launch::Launch::new(&ov.side, scan, false, 0) } else { self.launcher(scan) };
             b.arg(&gb.w)
@@ -2649,7 +2677,7 @@ impl Runtime {
                 .arg(&gb.aqk)
                 .arg(&gb.gc)
                 .arg(&*gb.ssm_state)
-                .arg(&o)
+                .arg(o)
                 .arg(&slot)
                 .arg(&ntok)
                 .arg(&ov.ready)
@@ -2663,9 +2691,6 @@ impl Runtime {
         } else {
             run_scan()?;
         }
-        let mut b = self.launcher(self.kernel("gdn_gated_norm"));
-        b.arg(&o).arg(&lin).arg(&g.norm).arg(&hi).arg(&lo);
-        unsafe { b.launch(launch("", (la.value_heads as u32, n as u32, 1), (d / 2) as u32, 0)) }?;
         Ok(())
     }
 
