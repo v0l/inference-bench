@@ -8,7 +8,13 @@ fn specs() -> &'static Path {
 }
 
 fn desc(name: &str) -> Description {
-    Description::parse(&std::fs::read_to_string(specs().join(format!("{name}.toml"))).unwrap()).unwrap()
+    let toml = specs().join(format!("{name}.toml"));
+    if let Ok(text) = std::fs::read_to_string(&toml) {
+        return Description::parse(&text).unwrap();
+    }
+    let src = std::fs::read_to_string(specs().join(format!("{name}.kir"))).unwrap();
+    let module = kirlang::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    Description::parse(&kirlang::toml(&module).unwrap().remove(0)).unwrap()
 }
 
 fn cases() -> Vec<serde_json::Value> {

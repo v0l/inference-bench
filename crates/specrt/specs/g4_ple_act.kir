@@ -1,0 +1,9 @@
+kernel g4_ple_act over ple_dim per group threads 32 {
+    param gate: f32 activation read;
+    param ple: f32 activation read;
+    param layer: i32 value read;
+    param gp: f32 activation write;
+    let g = gate[row * width + i];
+    let t = ple[row * ple_width + grp * width + layer * width + i];
+    gp[row * width + i] = gelu_tanh(g) * t;
+}

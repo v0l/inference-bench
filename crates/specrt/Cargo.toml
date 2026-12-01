@@ -51,3 +51,6 @@ libloading = "0.8"
 
 [dev-dependencies]
 inference-bench-kir = { path = "../kir", features = ["test-text"] }
+
+[build-dependencies]
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }
