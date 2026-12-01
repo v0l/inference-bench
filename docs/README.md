@@ -72,7 +72,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/gemm_select.rs` |
 | [generated/perf/split-compile.md](generated/perf/split-compile.md) | `crates/specrt/tests/kernel_static.rs` (`split_compile_study`) | |
 | [generated/perf/kernel-static-tables.md](generated/perf/kernel-static-tables.md) | `crates/specrt/scripts/kernel_static.sh` | |
-| [generated/perf/kernel-vs-tables.md](generated/perf/kernel-vs-tables.md), [generated/perf/kernel-vs.json](generated/perf/kernel-vs.json) | `crates/specrt/scripts/kernel_vs.sh`, `kernel_vs.py report` | |
+| [generated/perf/kernel-vs-tables.md](generated/perf/kernel-vs-tables.md), [generated/perf/kernel-vs.json](generated/perf/kernel-vs.json) | `crates/specrt/scripts/kernel_vs.sh`, `kernel_vs.py report`; a partial run (`KERNEL_VS_ONLY`) goes in with `kernel_vs.py merge kernel-vs.json <run>/kernel-vs.json --only <filter>`, then `report` | |
 
 ## img
 

@@ -67,25 +67,30 @@ Times are in microseconds: the 10 to 90% trimmed mean, then (median, IQR). The t
 
 | Case | Side | Warm us | Cold us | Warm rate | Cold rate | Error | ours / theirs warm | ours / theirs cold | Verdict warm / cold | Control |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 27b-nvfp4 gate_up_f4a_tma m=512 | ours (fused act) | 163.7 (163.9, 0.0) | 167.2 (168.0, 2.0) | 1115 TFLOP/s | 1091 TFLOP/s | 1.32e+02 / 3.6e-06 | floor 104.0 us, 64% / 62% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.001 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 164.5 (164.9, 1.0) | 167.4 (168.0, 2.0) | 1110 TFLOP/s | 1090 TFLOP/s | 2.99e+01 / 3.1e-03 | 1.01 | 1.00 | on par / on par | |
-| | FlashInfer mm_fp4 b12x | 170.0 (170.0, 0.0) | 176.2 (176.2, 0.0) | 1074 TFLOP/s | 1036 TFLOP/s | 2.99e+01 / 3.1e-03 | 1.04 | 1.05 | on par / ahead | |
-| 27b-nvfp4 gate_up_f4a_tma m=2048 | ours (fused act) | 672.0 (671.8, 2.0) | 675.1 (675.9, 2.0) | 1087 TFLOP/s | 1082 TFLOP/s | 2.00e+02 / 4.5e-06 | floor 416.0 us, 62% / 62% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 662.7 (662.6, 1.1) | 665.7 (665.7, 2.0) | 1102 TFLOP/s | 1097 TFLOP/s | 3.11e+01 / 3.1e-03 | 0.99 | 0.99 | on par / on par | |
-| | FlashInfer mm_fp4 b12x | 691.1 (691.3, 3.1) | 694.8 (694.4, 2.0) | 1057 TFLOP/s | 1051 TFLOP/s | 3.11e+01 / 3.1e-03 | 1.03 | 1.03 | on par / on par | |
-| 27b-nvfp4 gate_up_f4a_tma m=4096 | ours (fused act) | 1406.5 (1406.1, 6.1) | 1355.7 (1355.9, 2.0) | 1038 TFLOP/s | 1077 TFLOP/s | 1.30e+02 / 2.7e-06 | floor 832.1 us, 59% / 61% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 1397.3 (1397.3, 5.1) | 1353.2 (1352.8, 4.1) | 1045 TFLOP/s | 1079 TFLOP/s | 3.06e+01 / 3.4e-03 | 0.99 | 1.00 | on par / on par | |
-| | FlashInfer mm_fp4 b12x | 1535.1 (1535.1, 26.6) | 1422.6 (1421.4, 11.2) | 951 TFLOP/s | 1027 TFLOP/s | 3.06e+01 / 3.4e-03 | 1.09 | 1.05 | ahead / on par | |
-| 27b-nvfp4 down_f4a_tma_mid m=512 | ours | 88.7 (88.8, 0.0) | 102.7 (102.4, 2.0) | 1029 TFLOP/s | 889 TFLOP/s | 1.66e-02 / 1.1e-06 | floor 52.0 us, 59% / 51% of roofline; down_f4a_tma_mid 168 regs 0 B spill | | | 1.000 / 1.001 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 85.3 (85.3, 1.4) | 97.9 (98.3, 0.0) | 1070 TFLOP/s | 933 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.96 | 0.95 | on par / on par | |
-| | FlashInfer mm_fp4 b12x | 84.7 (84.7, 1.4) | 97.8 (98.3, 2.0) | 1077 TFLOP/s | 933 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.95 | 0.95 | on par / on par | |
-| 27b-nvfp4 down_f4a_tma m=2048 | ours | 342.8 (342.0, 2.0) | 361.8 (362.5, 2.0) | 1065 TFLOP/s | 1009 TFLOP/s | 1.66e-02 / 1.0e-06 | floor 208.0 us, 61% / 57% of roofline; down_f4a_tma 168 regs 0 B spill | | | 0.998 / 1.000 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 331.1 (329.8, 2.0) | 343.3 (344.1, 2.0) | 1102 TFLOP/s | 1064 TFLOP/s | 3.20e+01 / 2.0e-03 | 0.97 | 0.95 | on par / close | |
-| | FlashInfer mm_fp4 b12x | 349.3 (350.2, 4.1) | 363.5 (362.5, 2.0) | 1045 TFLOP/s | 1004 TFLOP/s | 3.20e+01 / 2.0e-03 | 1.02 | 1.00 | on par / on par | |
-| 27b-nvfp4 down_f4a_tma m=4096 | ours | 675.2 (674.9, 4.1) | 684.3 (684.1, 2.0) | 1081 TFLOP/s | 1067 TFLOP/s | 1.56e-02 / 1.0e-06 | floor 416.0 us, 62% / 61% of roofline; down_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
-| | FlashInfer mm_fp4 cutlass (autotuned) | 634.0 (634.0, 4.1) | 641.9 (641.1, 2.0) | 1152 TFLOP/s | 1137 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.94 | 0.94 | close / close | |
-| | FlashInfer mm_fp4 b12x | 657.0 (656.5, 4.1) | 677.2 (675.9, 2.1) | 1111 TFLOP/s | 1078 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.97 | 0.99 | on par / on par | |
-| | note: timed in a separate run: 2026-12-01 02:25 UTC, commit 3a38bd58, `crates/specrt/scripts/kernel_vs.sh` with KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=f4a, card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 60, 14.91 W, 760 MiB, 97887 MiB, 0 %, P8` (#1594); `kernel-vs.json` still holds the 29 Nov rows for this table | | | | | | | | | |
+| 27b-nvfp4 gate_up_f4a_tma m=512 | ours (fused act) | 163.2 (162.8, 1.0) | 166.9 (166.0, 2.1) | 1118 TFLOP/s | 1094 TFLOP/s | 1.32e+02 / 3.6e-06 | floor 104.0 us, 64% / 62% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 164.1 (163.9, 0.0) | 167.0 (168.0, 2.0) | 1112 TFLOP/s | 1093 TFLOP/s | 2.99e+01 / 3.1e-03 | 1.01 | 1.00 | on par / on par | |
+| | FlashInfer mm_fp4 b12x | 169.9 (170.0, 1.0) | 176.0 (176.2, 0.0) | 1074 TFLOP/s | 1037 TFLOP/s | 2.99e+01 / 3.1e-03 | 1.04 | 1.05 | on par / ahead | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
+| 27b-nvfp4 gate_up_f4a_tma m=2048 | ours (fused act) | 669.8 (668.7, 2.0) | 672.4 (671.8, 2.0) | 1090 TFLOP/s | 1086 TFLOP/s | 2.00e+02 / 4.5e-06 | floor 416.0 us, 62% / 62% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 660.8 (660.5, 3.0) | 663.0 (663.6, 2.0) | 1105 TFLOP/s | 1101 TFLOP/s | 3.11e+01 / 3.1e-03 | 0.99 | 0.99 | on par / on par | |
+| | FlashInfer mm_fp4 b12x | 688.5 (689.3, 3.1) | 692.4 (692.4, 4.1) | 1060 TFLOP/s | 1055 TFLOP/s | 3.11e+01 / 3.1e-03 | 1.03 | 1.03 | on par / on par | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
+| 27b-nvfp4 gate_up_f4a_tma m=4096 | ours (fused act) | 1401.2 (1402.0, 5.1) | 1354.1 (1353.8, 2.0) | 1042 TFLOP/s | 1078 TFLOP/s | 1.30e+02 / 2.7e-06 | floor 832.1 us, 59% / 61% of roofline; gate_up_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 1393.0 (1392.7, 5.1) | 1350.9 (1350.7, 4.1) | 1048 TFLOP/s | 1081 TFLOP/s | 3.06e+01 / 3.4e-03 | 0.99 | 1.00 | on par / on par | |
+| | FlashInfer mm_fp4 b12x | 1513.9 (1514.6, 18.4) | 1411.3 (1412.2, 9.2) | 965 TFLOP/s | 1035 TFLOP/s | 3.06e+01 / 3.4e-03 | 1.08 | 1.04 | ahead / on par | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
+| 27b-nvfp4 down_f4a_tma_mid m=512 | ours | 88.6 (88.7, 0.7) | 102.8 (102.4, 2.0) | 1030 TFLOP/s | 888 TFLOP/s | 1.66e-02 / 1.1e-06 | floor 52.0 us, 59% / 51% of roofline; down_f4a_tma_mid 168 regs 0 B spill | | | 0.999 / 1.003 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 85.1 (85.3, 0.7) | 97.9 (98.3, 0.0) | 1072 TFLOP/s | 932 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.96 | 0.95 | on par / on par | |
+| | FlashInfer mm_fp4 b12x | 84.4 (84.7, 0.7) | 97.8 (98.3, 2.0) | 1081 TFLOP/s | 933 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.95 | 0.95 | on par / on par | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
+| 27b-nvfp4 down_f4a_tma m=2048 | ours | 340.7 (340.0, 2.0) | 362.0 (362.5, 1.0) | 1071 TFLOP/s | 1009 TFLOP/s | 1.66e-02 / 1.0e-06 | floor 208.0 us, 61% / 57% of roofline; down_f4a_tma 168 regs 0 B spill | | | 0.999 / 1.000 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 328.7 (327.7, 2.0) | 342.9 (342.0, 2.0) | 1111 TFLOP/s | 1065 TFLOP/s | 3.20e+01 / 2.0e-03 | 0.96 | 0.95 | on par / close | |
+| | FlashInfer mm_fp4 b12x | 347.1 (348.2, 2.0) | 363.4 (362.5, 2.0) | 1052 TFLOP/s | 1004 TFLOP/s | 3.20e+01 / 2.0e-03 | 1.02 | 1.00 | on par / on par | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
+| 27b-nvfp4 down_f4a_tma m=4096 | ours | 672.3 (672.8, 2.1) | 680.8 (680.0, 2.0) | 1086 TFLOP/s | 1073 TFLOP/s | 1.56e-02 / 1.0e-06 | floor 416.0 us, 62% / 61% of roofline; down_f4a_tma 168 regs 0 B spill | | | 1.000 / 1.000 |
+| | FlashInfer mm_fp4 cutlass (autotuned) | 629.5 (629.9, 3.1) | 637.9 (637.0, 2.0) | 1160 TFLOP/s | 1145 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.94 | 0.94 | close / close | |
+| | FlashInfer mm_fp4 b12x | 651.8 (652.4, 4.1) | 673.4 (673.9, 2.1) | 1120 TFLOP/s | 1084 TFLOP/s | 3.20e+01 / 2.1e-03 | 0.97 | 0.99 | on par / on par | |
+| | note: timed in a separate run: 2026-12-01 02:58 UTC, commit 26fad12f, `crates/specrt/scripts/kernel_vs.sh /tmp/kvs1594 /tmp/kvs1594-tables.md` with --only 'f4a', card before `1, NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 180 MHz, 405 MHz, 3090 MHz, 59, 15.57 W, 760 MiB, 97887 MiB, 0 %, P8` | | | | | | | | | |
 
 ## 5. bf16 prefill GEMM (gate_up_mma_big), 4B and gpt-oss
 

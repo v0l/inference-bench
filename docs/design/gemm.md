@@ -60,16 +60,16 @@ The rule is measured because no formula fits the sweep within 5 percent (the han
 
 `swap_rows`, same harness, `--a-set runtime.swap_rows=false`, 27B NVFP4, 28 Nov 2026 (#1560): batch 1 1.152 (98.0 to 112.9 tok/s), batch 4 1.117 (331.2 to 369.7), batch 8 1.051 to 1.058 (540.5 to 571.0); prefill 1.087 at every batch. Before #1560 the runtime gave the `Swap` kernels the 100 percent shared memory carveout of the tiled kernels, which left the register streamed weight loads no L1 and made them 15 to 40 percent slower in a round than in the sweep (`down_f4s8` 56 against 44 us, `gate_up_f4s8` 109 against 78), so batch 4 and 8 gained nothing. A speculative round on GPU1 runs at 1,700 to 2,000 MHz under the 300 W cap and the swapped kernels issue on 4 to 6 percent of cycles at 60 to 84 percent of DRAM bandwidth, so they are bandwidth bound at that clock; `crates/specrt/scripts/capped_clock.sh` (`MHZ=1750`) locks GPU1's SM clock around a sweep to reproduce it. Profile a round with `crates/specrt/scripts/nsys1514.sh`.
 
-Kernel level on the 27B NVFP4, quiet GPU1, 1 Dec 2026, commit 3a38bd58, cold L2, `KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=f4a crates/specrt/scripts/kernel_vs.sh` against FlashInfer `mm_fp4` (CUTLASS autotuned) on the same data:
+Kernel level on the 27B NVFP4, quiet GPU1, 1 Dec 2026, commit 26fad12f (#1594 merged with master), cold L2, `KERNEL_VS_JOBS=1 KERNEL_VS_ONLY=f4a crates/specrt/scripts/kernel_vs.sh` against FlashInfer `mm_fp4` (CUTLASS autotuned) on the same data:
 
 | Kernel | m | ours us | TFLOP/s | CUTLASS us | ours / CUTLASS | before #1594 |
 |---|---|---|---|---|---|---|
-| `gate_up_f4a_tma` | 512 | 167.2 | 1,091 | 167.4 | 1.00 | 0.69 |
-| `gate_up_f4a_tma` | 2,048 | 675.1 | 1,082 | 665.7 | 0.99 | 0.72 |
-| `gate_up_f4a_tma` | 4,096 | 1,355.7 | 1,077 | 1,353.2 | 1.00 | 0.75 |
-| `down_f4a_tma_mid` | 512 | 102.7 | 889 | 97.9 | 0.95 | 0.71 |
-| `down_f4a_tma` | 2,048 | 361.8 | 1,009 | 343.3 | 0.95 | 0.77 |
-| `down_f4a_tma` | 4,096 | 684.3 | 1,067 | 641.9 | 0.94 | 0.69 |
+| `gate_up_f4a_tma` | 512 | 166.9 | 1,094 | 167.0 | 1.00 | 0.69 |
+| `gate_up_f4a_tma` | 2,048 | 672.4 | 1,086 | 663.0 | 0.99 | 0.72 |
+| `gate_up_f4a_tma` | 4,096 | 1,354.1 | 1,078 | 1,350.9 | 1.00 | 0.75 |
+| `down_f4a_tma_mid` | 512 | 102.8 | 888 | 97.9 | 0.95 | 0.71 |
+| `down_f4a_tma` | 2,048 | 362.0 | 1,009 | 342.9 | 0.95 | 0.77 |
+| `down_f4a_tma` | 4,096 | 680.8 | 1,073 | 637.9 | 0.94 | 0.69 |
 
 The TMA kernels match `_f4a_big` bit for bit (`crates/specrt/tests/fp4_tma.rs`, the 4,096 row case eight times). What closed the gap: the 16 byte scale boxes were half of all L2 requests (85 percent of the L2 tag rate); 32 byte boxes in their own ring cut the scale loads to one per four k tiles. The per element epilogue stores became 16 byte runs, and the IEEE SiLU divide (a slow path call per element) became a refined reciprocal. When the tiles leave a last wave at most half full (down at 4,096 rows: 640 tiles on 188 SMs), each tail tile runs as two half height items on two blocks, with half height A maps (`xqh_map`, `xsh_map`), so the last wave finishes in half the time. The residual epilogue reads `out` with plain loads: with `ld.global.cs` (`__ldcs`) about one run in three returned stale rows. Shared memory scale bank conflicts (about 20 percent of wavefronts, removable with a 32 byte TMA swizzle), a hardware `cvt.rn.bf16x2` split, a residual prefetch by the producer and a 192 row tile were each measured and gave nothing.
 
