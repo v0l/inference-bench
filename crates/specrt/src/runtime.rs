@@ -60,7 +60,7 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
     let layers: Vec<usize> = (0..spec.layers.count).collect();
     let half = layers.len() / 2;
     for &i in &layers[..half] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     if role.first && !(tied && role.last) {
         push(ck.tensor_names(&[embed]), Work::Embed);
@@ -73,13 +73,14 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
         push(names, Work::Mtp);
     }
     for &i in &layers[half..] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     plan
 }
 
-fn layer_names(ck: &Checkpoint, prefix: &str) -> Vec<String> {
-    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n))).collect()
+fn layer_names(ck: &Checkpoint, spec: &Spec, local: usize, global: usize, prefix: &str) -> Vec<String> {
+    let hosted: Vec<String> = ck.host_prelude_tables(spec, local, global).map(|t| t.into_iter().map(|t| t.name).collect()).unwrap_or_default();
+    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n)) && !hosted.contains(n)).collect()
 }
 
 #[derive(Clone, Copy)]
