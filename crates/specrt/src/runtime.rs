@@ -139,7 +139,13 @@ const RES_HEAD: &str = "block residual output";
 fn upload_prelude_ints(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<std::collections::BTreeMap<String, CudaSlice<i32>>> {
     let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(i).is_some()) else { return Ok(Default::default()) };
     let root = ck.root();
-    p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect()
+    let mut out: std::collections::BTreeMap<String, CudaSlice<i32>> = p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect::<Result<_>>()?;
+    if let Some(t) = &p.token_map {
+        let json = std::fs::read_to_string(crate::weights::find_in_snapshot(&spec.repo, "tokenizer.json")?)?;
+        let (map, _) = crate::weights::build_token_map(&json, &t.normalizer)?;
+        out.insert(t.weight.clone(), stream.clone_htod(&map)?);
+    }
+    Ok(out)
 }
 
 fn upload_gated(stream: &Arc<CudaStream>, weights: &[(String, Vec<f32>)]) -> Result<GatedWeights> {
@@ -182,6 +188,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             window: if spec.block(i).windowed() { spec.layers.window.unwrap_or(0) as i32 } else { 0 },
             nope: spec.nope(i),
             extra: a.extra.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
+            layer: i,
         }),
         Mixer::Linear(g) => DeviceMixer::Linear(DeviceGdn {
             in_proj: up_m(&g.in_proj)?,
@@ -528,6 +535,7 @@ struct DeviceAttn {
     window: i32,
     nope: bool,
     extra: std::collections::BTreeMap<String, CudaSlice<f32>>,
+    layer: usize,
 }
 
 struct DeviceGdn {
@@ -1057,6 +1065,7 @@ struct PrefillBuffers {
     branch: CudaSlice<f32>,
     streams: CudaSlice<f32>,
     hyper_mix: CudaSlice<f32>,
+    hyper_carry: CudaSlice<f32>,
     merged: CudaSlice<f32>,
     qkv: CudaSlice<f32>,
     attn: CudaSlice<f32>,
@@ -1461,6 +1470,7 @@ impl Runtime {
             branch: stream.alloc_zeros(if spec.uses_branch() { chunk * d.hidden } else { 1 })?,
             streams: stream.alloc_zeros(spec.hyper.as_ref().map_or(1, |h| chunk * h.streams * d.hidden))?,
             hyper_mix: stream.alloc_zeros(spec.hyper.as_ref().map_or(1, |h| chunk * (2 + h.streams) * h.streams))?,
+            hyper_carry: stream.alloc_zeros(spec.hyper.as_ref().filter(|h| h.carry).map_or(1, |h| chunk * h.streams))?,
             merged: stream.alloc_zeros(if spec.parallel_moe() { chunk * d.hidden } else { 1 })?,
             qkv: stream.alloc_zeros(chunk * spec.qkv_rows())?,
             attn: stream.alloc_zeros(mma_only(chunk * spec.q_dim().max(spec.o_dim())))?,

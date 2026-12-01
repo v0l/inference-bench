@@ -78,7 +78,7 @@ impl QuantMap {
     }
 
     pub fn renamed(&self, rules: &std::collections::BTreeMap<String, String>) -> QuantMap {
-        QuantMap(self.0.iter().map(|(k, v)| (rules.iter().fold(k.clone(), |n, (from, to)| n.replace(from.as_str(), to)), *v)).collect())
+        QuantMap(self.0.iter().map(|(k, v)| (rules.iter().fold(k.clone(), |n, (from, to)| crate::weights::rename(&n, from, to)), *v)).collect())
     }
 
     pub fn owner<'a>(&self, tensor: &'a str) -> Option<(&'a str, TensorQuant)> {

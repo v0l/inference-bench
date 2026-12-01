@@ -456,8 +456,8 @@ impl Scan {
             const int e = {entry};
             if (e < 0 || e >= visible) continue;
             const int t = e * {ratio} + {ratio} - 1;
-            size_t slot = (((size_t)table[t / PAGE] * {layers} + {slot}) * KV_ROWS + 0) * PAGE + t % PAGE;
-            const bf16_t* kr = {cache} + slot * QK * KV_PLANES;
+            size_t {cell} = (((size_t)table[t / PAGE] * {layers} + {slot}) * KV_ROWS + 0) * PAGE + t % PAGE;
+            const bf16_t* kr = {cache} + {cell} * QK * KV_PLANES;
             float part = 0.0f;
 #pragma unroll
             for (int j = 0; j < QK_LANES; j++) {{
@@ -483,6 +483,7 @@ impl Scan {
                     cache = b.cache,
                     value = value,
                     slot = b.slot.as_deref().unwrap_or("layer"),
+                    cell = if b.slot.is_some() { "cell" } else { "slot" },
                 )
             }
         };

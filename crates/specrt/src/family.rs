@@ -129,6 +129,7 @@ impl FamilyPipeline {
 pub struct FamilyAttention {
     pub node: Vec<crate::graph::Node>,
     pub params: std::collections::BTreeMap<String, ParamSource>,
+    pub layer_values: std::collections::BTreeMap<String, FamilyLayerValue>,
     pub projection: Vec<crate::spec::Projection>,
     pub o_cols: Option<String>,
     pub head_dim: Option<String>,
@@ -146,6 +147,104 @@ pub struct FamilyAttention {
     pub o_tensor: Option<String>,
     pub kinds: Vec<KindRule<crate::spec::AttentionKind>>,
     pub indexer: Option<FamilyIndexer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerPick {
+    At,
+    Member,
+    Below,
+    Rank,
+    Equal,
+    After,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FamilyLayerValue {
+    Pick { list: String, pick: LayerPick, #[serde(default)] default: Option<f64> },
+    Expr { expr: String },
+}
+
+impl FamilyLayerValue {
+    fn pick(list: &str, pick: LayerPick, default: Option<f64>, config: &serde_json::Value, layers: usize) -> Result<Vec<f64>> {
+        let number = |v: &serde_json::Value| v.as_f64().or_else(|| v.as_bool().map(f64::from));
+        let found = dotted(config, list);
+        let missing = || default.with_context(|| format!("layer value reads {list}, which the config does not hold"));
+        let Some(found) = found else {
+            return match pick {
+                LayerPick::Member | LayerPick::Equal | LayerPick::After => Ok(vec![0.0; layers]),
+                _ => Ok(vec![missing()?; layers]),
+            };
+        };
+        let items: Vec<f64> = match found.as_array() {
+            Some(a) => a.iter().map(|v| number(v).with_context(|| format!("{list} holds {v}, not a number"))).collect::<Result<_>>()?,
+            None => vec![number(found).with_context(|| format!("{list} holds {found}, not a number"))?],
+        };
+        (0..layers)
+            .map(|l| {
+                let l = l as f64;
+                let below = items.iter().enumerate().filter(|(_, s)| **s <= l).max_by(|a, b| a.1.total_cmp(b.1));
+                Ok(match pick {
+                    LayerPick::At => match items.get(l as usize) {
+                        Some(v) => *v,
+                        None => missing()?,
+                    },
+                    LayerPick::Member => f64::from(items.contains(&l)),
+                    LayerPick::Below => match below {
+                        Some((_, s)) => *s,
+                        None => missing()?,
+                    },
+                    LayerPick::Rank => match below {
+                        Some((i, _)) => i as f64,
+                        None => missing()?,
+                    },
+                    LayerPick::Equal => f64::from(items.first() == Some(&l)),
+                    LayerPick::After => f64::from(items.first().is_some_and(|s| *s >= 0.0 && l > *s)),
+                })
+            })
+            .collect()
+    }
+
+    pub fn read_all(values: &std::collections::BTreeMap<String, FamilyLayerValue>, params: &std::collections::BTreeMap<String, f64>, config: &serde_json::Value) -> Result<std::collections::BTreeMap<String, Vec<f64>>> {
+        let layers = config.get("num_hidden_layers").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let mut out: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
+        for (n, v) in values {
+            if let FamilyLayerValue::Pick { list, pick, default } = v {
+                out.insert(n.clone(), Self::pick(list, *pick, *default, config, layers).with_context(|| format!("[attention.layer_values] {n}"))?);
+            }
+        }
+        for _ in 0..=values.len() {
+            for (n, v) in values {
+                let FamilyLayerValue::Expr { expr } = v else { continue };
+                if out.contains_key(n) {
+                    continue;
+                }
+                let e = kir::expr::Expr::parse(expr).map_err(anyhow::Error::msg).with_context(|| format!("[attention.layer_values] {n}"))?;
+                let mut names = Vec::new();
+                e.names(&mut names);
+                if names.iter().any(|k| values.contains_key(k) && !out.contains_key(k)) {
+                    continue;
+                }
+                let row = (0..layers)
+                    .map(|l| e.eval(&|k| out.get(k).map(|v| v[l]).or_else(|| params.get(k).copied())).with_context(|| format!("[attention.layer_values] {n} = {expr:?} has no value at layer {l}")))
+                    .collect::<Result<Vec<f64>>>()?;
+                out.insert(n.clone(), row);
+            }
+        }
+        if let Some(n) = values.keys().find(|n| !out.contains_key(*n)) {
+            bail!("[attention.layer_values] {n} depends on itself");
+        }
+        Ok(out)
+    }
+
+    fn keys(&self, out: &mut Vec<String>) {
+        match self {
+            FamilyLayerValue::Pick { list, .. } => out.push(list.clone()),
+            FamilyLayerValue::Expr { expr } => expr_keys(expr, out),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,6 +288,7 @@ pub struct FamilyHyper {
     pub eps: Option<String>,
     pub sites: Vec<String>,
     pub head: Option<String>,
+    pub carry: bool,
 }
 
 impl FamilyHyper {
@@ -200,7 +300,8 @@ impl FamilyHyper {
             sinkhorn_iters: at(&self.sinkhorn_iters).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
             eps: at(&self.eps).and_then(|v| v.as_f64()).unwrap_or(0.0),
             sites: self.sites.clone(),
-            head: self.head.clone(),
+            head: self.head.clone().filter(|h| !h.is_empty()),
+            carry: self.carry,
         })
     }
 
@@ -278,7 +379,17 @@ pub struct FamilyPrelude {
     pub sums: std::collections::BTreeMap<String, String>,
     pub measured: std::collections::BTreeMap<String, String>,
     pub int_weights: std::collections::BTreeMap<String, String>,
+    pub token_map: Option<FamilyTokenMap>,
     pub node: Vec<crate::graph::Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyTokenMap {
+    pub weight: String,
+    pub normalizer: String,
+    pub size: String,
+    pub pad: String,
 }
 
 fn flat_numbers(v: &serde_json::Value, out: &mut Vec<f64>) -> bool {
@@ -305,8 +416,8 @@ impl FamilyPrelude {
         let mut lists = std::collections::BTreeMap::new();
         for (name, template) in &self.lists {
             let mut rows = Vec::new();
-            for v in list {
-                let path = template.replace("{layer}", &v.to_string());
+            for (slot, v) in list.iter().enumerate() {
+                let path = template.replace("{layer}", &v.to_string()).replace("{slot}", &slot.to_string());
                 let mut row = Vec::new();
                 if let Ok(n) = path.parse::<f64>() {
                     rows.push(vec![n]);
@@ -336,6 +447,13 @@ impl FamilyPrelude {
             lists,
             measured: self.measured.clone(),
             int_weights: self.int_weights.clone(),
+            token_map: match &self.token_map {
+                Some(t) => {
+                    let n = |k: &str| dotted(config, k).and_then(|v| v.as_u64()).with_context(|| format!("[prelude.token_map] reads {k}, which the config does not hold"));
+                    Some(crate::spec::TokenMap { weight: t.weight.clone(), normalizer: t.normalizer.clone(), size: n(&t.size)? as usize, pad: n(&t.pad)? as usize })
+                }
+                None => None,
+            },
             node: self.node.clone(),
         }))
     }
@@ -362,6 +480,7 @@ impl Default for FamilyAttention {
         FamilyAttention {
             node: Vec::new(),
             params: Default::default(),
+            layer_values: Default::default(),
             projection: Vec::new(),
             o_cols: None,
             head_dim: None,
@@ -1162,6 +1281,13 @@ impl Family {
         if let Some(k) = self.text_config.as_deref() {
             push(k, &mut out);
         }
+        let mut listed = Vec::new();
+        for v in self.attention.layer_values.values() {
+            v.keys(&mut listed);
+        }
+        for k in &listed {
+            push(k, &mut out);
+        }
         for (key, list) in &self.layer_lists {
             push(key, &mut out);
             for n in list.names() {
@@ -1347,7 +1473,10 @@ impl FamilyLayerList {
 }
 
 fn dotted<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
-    path.split('.').try_fold(value, |v, k| v.get(k))
+    path.split('.').try_fold(value, |v, k| match (v.as_array(), k.parse::<usize>()) {
+        (Some(a), Ok(i)) => a.get(i),
+        _ => v.get(k),
+    })
 }
 
 fn insert_dotted(map: &mut serde_json::Map<String, serde_json::Value>, path: &str, value: serde_json::Value) {

@@ -139,9 +139,7 @@ impl RowBody {
                     out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
                 }
                 Self::slot(params, &mut out);
-                if let RowBody::IndexTopk { candidates, .. } = self
-                    && *candidates > 0
-                {
+                if Self::has(params, "cand") {
                     out.push(("cand", Scalar::I32, Role::Activation, Access::Write));
                     out.push(("cand_mode", Scalar::I32, Role::Value, Access::Read));
                 }
@@ -319,7 +317,9 @@ impl RowBody {
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
             RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
-            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 1024) => Err("index_topk candidates need a positive block, at most 1024 candidate blocks and no expand".into()),
+            RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
+            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into()),
+            RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into()),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
             RowBody::HyperPre { streams, hidden, .. } | RowBody::HyperHead { streams, hidden, .. } | RowBody::HyperPost { streams, hidden } | RowBody::HyperExpand { streams, hidden } | RowBody::HyperMean { streams, hidden }
@@ -395,8 +395,8 @@ impl RowBody {
     const int r = blockIdx.x;
     const int p = pos[row * pos_step] + row * row_step;
     const int* table = seq_table(block_table, slots, row, pages);
-    size_t slot = (((size_t)table[p / PAGE] * {layers} + {layer}) * {rows} + r) * PAGE + p % PAGE;
-    bf16_t* out = dst + slot * {stride} * KV_PLANES;
+    size_t {cell} = (((size_t)table[p / PAGE] * {layers} + {layer}) * {rows} + r) * PAGE + p % PAGE;
+    bf16_t* out = dst + {cell} * {stride} * KV_PLANES;
     const float* in = src + (size_t)row * {src_row} + {src_offset} + (size_t)r * {width};
     for (int d = threadIdx.x; d < {width}; d += blockDim.x) {{
         unsigned hi, lo;
@@ -406,6 +406,7 @@ impl RowBody {
     }}
 ",
                 layer = if Self::has(&k.params, "slot") { "slot" } else { "layer" },
+                cell = if Self::has(&k.params, "slot") { "cell" } else { "slot" },
             ),
             RowBody::LayerNorm { width, row, head, offset, eps } => format!(
                 "    constexpr int WIDTH = {width};
@@ -715,17 +716,20 @@ impl RowBody {
         }}
     }}
     __syncthreads();
-    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
+{swap}    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
     for (int d = threadIdx.x; d < H; d += blockDim.x) {{
         float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += {pre} * s[k * H + d];
+        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
         x[(size_t)row * H + d] = acc;
     }}
-{save}",
+",
                 norm_eps = crate::lit(*norm_eps),
                 eps = crate::lit(*eps),
-                pre = if Self::has(&k.params, "carry") { "carry[(size_t)row * N + k]" } else { "coef[k]" },
-                save = if Self::has(&k.params, "carry") { "    __syncthreads();\n    for (int k = threadIdx.x; k < N; k += blockDim.x) carry[(size_t)row * N + k] = coef[k];\n" } else { "" },
+                swap = if Self::has(&k.params, "carry") {
+                    "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
+                } else {
+                    ""
+                },
             ),
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "    constexpr int N = {streams};

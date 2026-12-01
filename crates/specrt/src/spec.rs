@@ -752,6 +752,8 @@ pub struct Hyper {
     pub sites: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub carry: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -796,7 +798,18 @@ pub struct Prelude {
     pub measured: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub int_weights: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_map: Option<TokenMap>,
     pub node: Vec<crate::graph::Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenMap {
+    pub weight: String,
+    pub normalizer: String,
+    pub size: usize,
+    pub pad: usize,
 }
 
 impl Prelude {
@@ -1441,6 +1454,10 @@ pub struct Attention {
     pub node: Vec<crate::graph::Node>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub params: std::collections::BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layer_values: std::collections::BTreeMap<String, Vec<f64>>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub layer_base: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projection: Vec<Projection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1488,6 +1505,8 @@ pub struct Projection {
     pub when: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub append: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 impl Projection {
@@ -2915,6 +2934,8 @@ impl Spec {
                 fused_qkv: family.attention.fused_qkv,
                 node: family.attention.node.clone(),
                 params: crate::family::read_params(&family.attention.params, &value)?,
+                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value)?, &value)?,
+                layer_base: 0,
                 projection: family.attention.projection.clone(),
                 o_cols: family.attention.o_cols.clone(),
                 o_cols_by: family.attention.o_cols_by.clone(),
@@ -3403,6 +3424,7 @@ impl Spec {
         s.name = format!("{}[{start}..{end}]", self.name);
         s.layers.pattern = (start..end).map(|i| self.block(i)).collect();
         s.layers.count = end - start;
+        s.attention.layer_base = self.attention.layer_base + start;
         s.mlp.quant_until = self.mlp.quant_until.map(|u| u.saturating_sub(start));
         s.quant_map = self.quant_map.stage(start, end);
         if self.quantized_at_load() {
@@ -3593,7 +3615,7 @@ impl Spec {
 
     fn validate_prelude(&self) -> Result<()> {
         let Some(p) = &self.prelude else { return Ok(()) };
-        ensure!(self.gated_residual().is_some() && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] blocks and cannot be combined with [mixer] yet");
+        ensure!((self.gated_residual().is_some() || self.hyper.is_some()) && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] or [hyper] blocks and cannot be combined with [mixer] yet");
         ensure!(!p.module.is_empty() && !p.node.is_empty() && p.node.len() <= 64, "[prelude] needs a module and one to 64 nodes");
         ensure!(p.layers.iter().all(|&l| l < self.layers.count), "[prelude] layers {:?} are not inside the model's {} layers", p.layers, self.layers.count);
         for (n, v) in &p.lists {
@@ -4016,7 +4038,39 @@ impl Spec {
     }
 
     pub fn projection_live(&self, p: &Projection, block: Block, shared: bool) -> bool {
-        p.present_in(block)
+        self.projection_live_at(p, block, shared, None)
+    }
+
+    pub fn layer_value(&self, name: &str, layer: usize) -> Option<f64> {
+        self.attention.layer_values.get(name).and_then(|v| v.get(layer + self.attention.layer_base).copied())
+    }
+
+    pub fn state_slot(&self, binding: &str, layer: usize) -> Result<usize> {
+        let (state, at) = binding.split_once('@').with_context(|| format!("{binding:?} is not state@layer_value"))?;
+        let target = if at.is_empty() {
+            layer
+        } else {
+            let global = self.layer_value(at, layer).with_context(|| format!("{at:?} is not an [attention.layer_values] entry"))?;
+            let local = global as i64 - self.attention.layer_base as i64;
+            ensure!(global >= 0.0 && global.fract() == 0.0 && (0..self.layers.count as i64).contains(&local), "{binding}: layer {layer} reads layer {global}, which is not in this part of the model");
+            local as usize
+        };
+        let s = crate::state::named(self, state).with_context(|| format!("{binding:?} names no [[state]] {state:?}"))?;
+        s.slot(self, target).with_context(|| format!("{binding}: layer {target} keeps no {state} state"))
+    }
+
+    pub fn layer_on(&self, on: Option<&str>, layer: Option<usize>) -> bool {
+        let Some(w) = on else { return true };
+        let Some(layer) = layer else { return true };
+        let (name, want) = match w.strip_prefix('!') {
+            Some(n) => (n, false),
+            None => (w, true),
+        };
+        (self.layer_value(name, layer).unwrap_or(0.0) != 0.0) == want
+    }
+
+    pub fn projection_live_at(&self, p: &Projection, block: Block, shared: bool, layer: Option<usize>) -> bool {
+        self.layer_on(p.on.as_deref(), layer) && p.present_in(block)
             && !(p.kv_owner && shared)
             && p.when.as_deref().is_none_or(|w| {
                 let (name, want) = match w.strip_prefix('!') {

@@ -128,6 +128,7 @@ impl Runtime {
             Op::FlashLegacy => self.flash_legacy(self.attn_of(layer), n),
             Op::DecodeAttention => self.attn_decode_rows(self.attn_of(layer), run.bb.expect("decode runs carry batch buffers"), n, run.qlen),
             Op::DecodeRope => self.decode_rope_rows(self.attn_of(layer), run.bb.expect("decode runs carry batch buffers"), n),
+            Op::Kernel { node } if !self.spec.layer_on(self.spec.attention.node[node as usize].on.as_deref(), layer.and_then(|l| self.attn_layer(l))) => Ok(()),
             Op::Kernel { node } => self.kernel_op(node, self.attn_of(layer), run),
             Op::MixKernel { node } => self.mix_kernel_op(node, layer.expect("mixer ops run inside a layer"), run),
             Op::Gated { node, site } => self.gated_op(node, site, layer, run),
@@ -247,12 +248,16 @@ impl Runtime {
     }
 
     fn hyper_op(&self, op: &Op, layer: Option<&DeviceLayer>, n: usize) -> Result<()> {
-        let (name, threads) = match *op {
-            Op::HyperExpand => ("hyper_expand", 128),
-            Op::HyperPre { .. } => ("hyper_pre", 256),
-            Op::HyperPost => ("hyper_post", 128),
-            Op::HyperHead => ("hyper_head", 256),
-            _ => ("hyper_mean", 128),
+        let carry = self.spec.hyper.as_ref().is_some_and(|h| h.carry);
+        let (name, threads) = match (*op, carry) {
+            (Op::HyperExpand, false) => ("hyper_expand", 128),
+            (Op::HyperExpand, true) => ("hyper_carry_expand", 128),
+            (Op::HyperPre { .. }, false) => ("hyper_pre", 256),
+            (Op::HyperPre { .. }, true) => ("hyper_carry_pre", 256),
+            (Op::HyperPost, _) => ("hyper_post", 128),
+            (Op::HyperHead, _) => ("hyper_head", 256),
+            (_, false) => ("hyper_mean", 128),
+            (_, true) => ("hyper_carry_mean", 128),
         };
         let mut b = self.launcher(self.kernel(name));
         match *op {
@@ -270,6 +275,9 @@ impl Runtime {
             }
             _ => b.arg(&self.pre.streams).arg(&self.pre.x),
         };
+        if carry && !matches!(op, Op::HyperPost | Op::HyperHead) {
+            b.arg(&self.pre.hyper_carry);
+        }
         unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }
@@ -288,7 +296,11 @@ impl Runtime {
                     "window" => l.window as f64,
                     "nope" => f64::from(u8::from(l.nope)),
                     "kind_layer" => f64::from(l.kind_kv),
-                    other => *self.spec.attention.params.get(other).with_context(|| format!("{other:?} is not window, nope, kind_layer or an [attention.params] entry"))?,
+                    slot if slot.contains('@') => self.spec.state_slot(slot, l.layer)? as f64,
+                    other => match self.spec.layer_value(other, l.layer) {
+                        Some(v) => v,
+                        None => *self.spec.attention.params.get(other).with_context(|| format!("{other:?} is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"))?,
+                    },
                 },
                 Bind::Weight { .. } | Bind::Buffer { .. } | Bind::State { .. } => bail!("a weight, buffer or state binding is not a number"),
             })
@@ -497,6 +509,13 @@ impl Runtime {
         }
     }
 
+    fn attn_layer(&self, layer: &DeviceLayer) -> Option<usize> {
+        match &layer.mixer {
+            DeviceMixer::Attention(a) => Some(a.layer),
+            _ => None,
+        }
+    }
+
     pub(super) fn gdn_of<'a>(&self, layer: Option<&'a DeviceLayer>) -> &'a super::DeviceGdn {
         match &layer.expect("linear ops run inside a layer").mixer {
             DeviceMixer::Linear(g) => g,
@@ -687,7 +706,11 @@ impl Runtime {
                 },
                 (_, Some(Bind::Buffer { buffer })) => match buffer.as_str() {
                     "x" => b.arg(&self.pre.x),
-                    "streams" => b.arg(&self.gated.as_ref().context("[prelude] streams needs a [gated_residual]")?.streams),
+                    "streams" => match &self.gated {
+                        Some(g) => b.arg(&g.streams),
+                        None if self.spec.hyper.is_some() => b.arg(&self.pre.streams),
+                        None => bail!("[prelude] streams needs a [gated_residual] or [hyper]"),
+                    },
                     "tokens" => b.arg(&buffers.tokens),
                     other => match buffers.ints.get(other) {
                         Some(ints) => b.arg(ints),

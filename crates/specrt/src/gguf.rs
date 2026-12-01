@@ -615,6 +615,8 @@ impl Gguf {
                 fused_qkv: false,
                 node: Vec::new(),
                 params: Default::default(),
+                layer_values: Default::default(),
+                layer_base: 0,
                 projection: Vec::new(),
                 o_cols: None,
                 o_cols_by: Vec::new(),

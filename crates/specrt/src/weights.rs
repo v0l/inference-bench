@@ -387,7 +387,7 @@ impl Checkpoint {
         for (name, at) in self.names.iter() {
             let mut public = name.clone();
             for (from, to) in rules {
-                public = public.replace(from.as_str(), to);
+                public = crate::weights::rename(&public, from, to);
             }
             names.insert(public, at.clone());
         }
@@ -1341,7 +1341,7 @@ impl Checkpoint {
             let mut layout: Vec<(Option<usize>, usize, usize)> = Vec::new();
             let mut loaded = Vec::new();
             for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live(p, block, shared)).collect();
+                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
                 ensure!(live.len() <= 1, "{attn}: {} projections share one slot in {} layers", live.len(), block.name());
                 match live.first() {
                     Some(p) => {
@@ -1386,7 +1386,7 @@ impl Checkpoint {
         parts.extend(gates);
         if a.projection.iter().any(|p| p.append) {
             for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live(p, block, shared)).collect();
+                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
                 ensure!(live.len() <= 1, "{attn}: {} appended projections share one slot in {} layers", live.len(), block.name());
                 let rows = match live.first() {
                     Some(p) => {
@@ -1423,7 +1423,7 @@ impl Checkpoint {
             (None, None)
         };
         let mut extra = Vec::new();
-        for bind in spec.attention.node.iter().filter(|n| n.present_in(block) && !(shared && n.owner_only())).flat_map(|n| n.bind.values()) {
+        for bind in spec.attention.node.iter().filter(|n| n.present_in(block) && !(shared && n.owner_only()) && spec.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values()) {
             if let crate::graph::Bind::Weight { weight, len } = bind
                 && !extra.iter().any(|(n, _): &(String, Vec<f32>)| n == weight)
             {
@@ -1673,7 +1673,7 @@ impl Checkpoint {
         let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some()) else { return Ok(Vec::new()) };
         pre.weights()
             .into_iter()
-            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32") && !pre.int_weights.values().any(|t| t == w))
+            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32") && !pre.int_weights.values().any(|t| t == w) && pre.token_map.as_ref().is_none_or(|t| &t.weight != w))
             .map(|(w, len)| Ok((w.clone(), self.flat(&format!("{p}.{}.{w}", pre.module), spec.prelude_weight_len(&len, i)?)?)))
             .collect()
     }
@@ -1702,7 +1702,15 @@ impl Checkpoint {
 
     pub fn complete_prelude(&self, spec: &mut Spec, first_layer: usize) -> Result<()> {
         let root = self.root();
+        let repo = spec.repo.clone();
         let Some(pre) = spec.prelude.as_mut() else { return Ok(()) };
+        if let Some(t) = pre.token_map.clone() {
+            let json = std::fs::read_to_string(find_in_snapshot(&repo, "tokenizer.json")?)?;
+            let (map, size) = build_token_map(&json, &t.normalizer)?;
+            ensure!(size == t.size, "[prelude.token_map] the tokenizer gives {size} compressed ids, the config expects {}; every hash multiplier derives from it", t.size);
+            pre.params.insert(format!("{}_len", t.weight), map.len() as f64);
+            pre.params.insert(format!("{}_pad", t.weight), f64::from(*map.get(t.pad).with_context(|| format!("pad token {} is outside the vocabulary", t.pad))?));
+        }
         for (name, measure) in pre.measured.clone() {
             let (how, tensor) = measure.split_once(':').with_context(|| format!("[prelude.measured] {name} = {measure:?} is not max:<tensor> or len:<tensor>"))?;
             let mut rows = Vec::new();
@@ -2286,6 +2294,39 @@ impl Checkpoint {
         let embed = self.bf16(&format!("{}.embed_tokens.weight", self.root()), &[spec.dims.vocab, spec.dims.hidden])?;
         head_rows_matrix(self.head_raw(spec, &embed)?, quant, spec.head_rows(), "mtp lm_head")
     }
+}
+
+pub fn rename(name: &str, from: &str, to: &str) -> String {
+    match from.strip_prefix('^') {
+        Some(head) => match name.strip_prefix(head) {
+            Some(rest) => format!("{to}{rest}"),
+            None => name.to_string(),
+        },
+        None => name.replace(from, to),
+    }
+}
+
+pub fn build_token_map(tokenizer_json: &str, normalizer_json: &str) -> Result<(Vec<i32>, usize)> {
+    use tokenizers::{NormalizedString, Normalizer, Tokenizer};
+    let tok: Tokenizer = std::str::FromStr::from_str(tokenizer_json).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
+    let normalizer: tokenizers::NormalizerWrapper = serde_json::from_str(normalizer_json).context("[prelude.token_map] normalizer")?;
+    let size = tok.get_vocab_size(true);
+    let mut keys: HashMap<String, i32> = HashMap::new();
+    let mut out = Vec::with_capacity(size);
+    for id in 0..size as u32 {
+        let text = tok.decode(&[id], false).map_err(|e| anyhow::anyhow!("decode {id}: {e}"))?;
+        let key = if text.contains('\u{fffd}') {
+            tok.id_to_token(id).unwrap_or_default()
+        } else {
+            let mut n = NormalizedString::from(text.as_str());
+            normalizer.normalize(&mut n).map_err(|e| anyhow::anyhow!("normalize {id}: {e}"))?;
+            let s = n.get().to_string();
+            if s.is_empty() { text } else { s }
+        };
+        let next = keys.len() as i32;
+        out.push(*keys.entry(key).or_insert(next));
+    }
+    Ok((out, keys.len()))
 }
 
 pub fn find_in_snapshot(repo: &str, file: &str) -> Result<PathBuf> {
