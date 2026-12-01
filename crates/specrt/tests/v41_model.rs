@@ -150,3 +150,51 @@ fn the_v41_model_matches_the_reference() {
     let got = rt.generate_batch(std::slice::from_ref(&tokens), greedy.len()).unwrap();
     assert_eq!(got.tokens[0], greedy, "decode greedy");
 }
+
+fn miss(spec: &Spec, what: &str) {
+    let (tokens, _, _, want) = reference();
+    let mut rt = Runtime::load_batched(spec, 256, 1).unwrap();
+    let ours = rt.prompt_logits(&tokens).unwrap();
+    let max_abs = ours.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+    eprintln!("{V41} {what} max_abs {max_abs}");
+    assert!(max_abs > 0.5, "{what}: still within {max_abs} of the reference, so the check does not reach it");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py output in SPECRT_REF_DIR"]
+fn without_engram_the_model_misses_the_reference() {
+    let mut spec = spec();
+    spec.prelude = None;
+    miss(&spec, "no engram");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py output in SPECRT_REF_DIR"]
+fn without_candidate_blocks_the_model_misses_the_reference() {
+    let mut spec = spec();
+    for v in spec.attention.layer_values.get_mut("cand_mode").unwrap() {
+        *v = 0.0;
+    }
+    miss(&spec, "no candidate blocks");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py output in SPECRT_REF_DIR"]
+fn without_the_carried_pre_mix_the_model_misses_the_reference() {
+    let mut spec = spec();
+    spec.hyper.as_mut().unwrap().carry = false;
+    miss(&spec, "no carried pre mix");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py output in SPECRT_REF_DIR"]
+fn reading_the_wrong_kv_source_misses_the_reference() {
+    let mut spec = spec();
+    let first = text("kv_source_layer_ids")[0] as f64;
+    for v in spec.attention.layer_values.get_mut("kv_from").unwrap() {
+        if *v > first {
+            *v = first;
+        }
+    }
+    miss(&spec, "wrong kv source");
+}
