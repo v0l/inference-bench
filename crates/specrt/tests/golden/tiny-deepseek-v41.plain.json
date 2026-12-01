@@ -1,0 +1,911 @@
+{
+  "name": "deepseek_v41",
+  "repo": "",
+  "quant": "bf16",
+  "dims": {
+    "hidden": 256,
+    "intermediate": 128,
+    "vocab": 512,
+    "tie_embeddings": false
+  },
+  "layers": {
+    "count": 6,
+    "pattern": [
+      "sliding",
+      "indexed",
+      "indexed",
+      "indexed",
+      "indexed",
+      "indexed"
+    ],
+    "window": 16
+  },
+  "norm": {
+    "kind": "rmsnorm",
+    "eps": 1e-6
+  },
+  "attention": {
+    "kind": "gqa",
+    "heads": 4,
+    "kv_heads": 1,
+    "head_dim": 64,
+    "qkv_bias": false,
+    "qk_norm": false,
+    "rotary_dim": 16,
+    "node": [
+      {
+        "op": "kernel",
+        "kernel": "v4_q_a_norm",
+        "grid": [
+          "rows"
+        ],
+        "bind": {
+          "out": {
+            "buffer": "qkv"
+          },
+          "weight": {
+            "weight": "q_a_norm.weight",
+            "len": "q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_kv_norm",
+        "grid": [
+          "rows"
+        ],
+        "bind": {
+          "out": {
+            "buffer": "qkv"
+          },
+          "weight": {
+            "weight": "kv_norm.weight",
+            "len": "head_dim"
+          },
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_q_matvec",
+        "grid": [
+          "heads",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "q_b_proj.weight",
+            "len": "heads * head_dim * q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "q_heads"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_q_rope",
+        "grid": [
+          "heads",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "q_heads"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_kv_rope",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_kv_write",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "kv"
+          },
+          "src": {
+            "buffer": "qkv"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_raw_write",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "raw"
+          },
+          "slot": "raw@",
+          "src": {
+            "buffer": "qkv"
+          }
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_pool",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "comp"
+          },
+          "latent": {
+            "buffer": "latent"
+          },
+          "norm": {
+            "weight": "compressor.kv_norm.weight",
+            "len": "head_dim"
+          },
+          "overlap": 0.0,
+          "ratio": "ratio",
+          "raw": {
+            "state": "raw"
+          },
+          "slot": "comp@"
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_ik_proj",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "indexer.k_proj.weight",
+            "len": "index_head_dim * head_dim"
+          },
+          "x": {
+            "buffer": "latent"
+          },
+          "y": {
+            "buffer": "ikey"
+          }
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_ik_norm",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "indexer.k_norm.weight",
+            "len": "index_head_dim"
+          },
+          "x": {
+            "buffer": "ikey"
+          }
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_ik_rope",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "ratio": "ratio",
+          "x": {
+            "buffer": "ikey"
+          }
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_ik_write",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "dst": {
+            "state": "comp_i"
+          },
+          "ratio": "ratio",
+          "slot": "comp_i@",
+          "src": {
+            "buffer": "ikey"
+          }
+        },
+        "on": "own_kv"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_iq_matvec",
+        "grid": [
+          "index_heads",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "indexer.q_b_proj.weight",
+            "len": "index_heads * index_head_dim * q_lora_rank"
+          },
+          "x": {
+            "buffer": "qkv"
+          },
+          "y": {
+            "buffer": "iq"
+          }
+        },
+        "on": "scores"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_iq_rope",
+        "grid": [
+          "index_heads",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "iq"
+          }
+        },
+        "on": "scores"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_topk",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "cand": {
+            "buffer": "cand"
+          },
+          "cand_mode": "cand_mode",
+          "idx": {
+            "buffer": "idx"
+          },
+          "keys": {
+            "state": "comp_i"
+          },
+          "q": {
+            "buffer": "iq"
+          },
+          "ratio": "ratio",
+          "scale": "index_scale",
+          "slot": "comp_i@kv_from",
+          "w": {
+            "buffer": "qkv"
+          },
+          "w_scale": "index_w_scale"
+        },
+        "on": "scores"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_swa_attn",
+        "grid": [
+          "heads",
+          "rows"
+        ],
+        "bind": {
+          "k_cache": {
+            "state": "kv"
+          },
+          "out": {
+            "buffer": "o_heads"
+          },
+          "qh": {
+            "buffer": "q_heads"
+          },
+          "sinks": {
+            "weight": "sinks",
+            "len": "heads"
+          },
+          "softmax_scale": "softmax_scale",
+          "v_cache": {
+            "state": "kv"
+          },
+          "window": "window"
+        },
+        "on": "sliding"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_attn",
+        "grid": [
+          "heads",
+          "rows"
+        ],
+        "bind": {
+          "comp": {
+            "state": "comp"
+          },
+          "idx": {
+            "buffer": "idx"
+          },
+          "k_cache": {
+            "state": "kv"
+          },
+          "out": {
+            "buffer": "o_heads"
+          },
+          "qh": {
+            "buffer": "q_heads"
+          },
+          "ratio": "ratio",
+          "sinks": {
+            "weight": "sinks",
+            "len": "heads"
+          },
+          "softmax_scale": "softmax_scale",
+          "source": "comp@kv_from",
+          "v_cache": {
+            "state": "kv"
+          },
+          "window": "window"
+        },
+        "on": "compressed"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_o_rope",
+        "grid": [
+          "heads",
+          "rows"
+        ],
+        "bind": {
+          "x": {
+            "buffer": "o_heads"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v4_o_group",
+        "grid": [
+          "o_groups",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "o_a_proj.weight",
+            "len": "o_lora_rank * heads * head_dim"
+          },
+          "x": {
+            "buffer": "o_heads"
+          }
+        }
+      }
+    ],
+    "params": {
+      "cand_block": 4.0,
+      "cand_blocks": 3.0,
+      "comp_gate_w": 64.0,
+      "comp_kv_w": 64.0,
+      "csa_ratio": 4.0,
+      "hca_ratio": 128.0,
+      "index_head_dim": 32.0,
+      "index_heads": 8.0,
+      "index_scale": 0.17677669529663687,
+      "index_topk": 6.0,
+      "index_w_scale": 0.35355339059327373,
+      "index_w_w": 8.0,
+      "o_groups": 2.0,
+      "o_lora_rank": 32.0,
+      "q_lora_rank": 64.0,
+      "softmax_scale": 0.125
+    },
+    "layer_values": {
+      "cand_mode": [
+        0.0,
+        1.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0
+      ],
+      "cand_reader": [
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "cand_writer": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "compressed": [
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "index_from": [
+        -1.0,
+        1.0,
+        1.0,
+        3.0,
+        4.0,
+        4.0
+      ],
+      "index_source": [
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "kv_from": [
+        -1.0,
+        1.0,
+        1.0,
+        1.0,
+        4.0,
+        4.0
+      ],
+      "kv_source": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      "own_gate": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "own_kv": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      "ratio": [
+        0.0,
+        2.0,
+        2.0,
+        2.0,
+        1.0,
+        1.0
+      ],
+      "scores": [
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "sliding": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "reads": [
+      "kv_from",
+      "index_from"
+    ],
+    "projection": [
+      {
+        "tensor": "q_a_proj",
+        "rows": "q_lora_rank"
+      },
+      {
+        "tensor": "kv_proj",
+        "rows": "head_dim"
+      },
+      {
+        "tensor": "compressor.kv_proj",
+        "rows": "head_dim",
+        "slot": "comp_kv_w",
+        "on": "own_kv"
+      },
+      {
+        "tensor": "compressor.gate_proj",
+        "rows": "head_dim",
+        "slot": "comp_gate_w",
+        "on": "own_gate"
+      },
+      {
+        "tensor": "indexer.weights_proj",
+        "rows": "index_heads",
+        "slot": "index_w_w",
+        "on": "scores"
+      }
+    ],
+    "o_cols": "o_groups * o_lora_rank",
+    "scratch": {
+      "ikey": "index_head_dim",
+      "iq": "index_heads * index_head_dim",
+      "latent": "head_dim",
+      "o_heads": "heads * head_dim",
+      "q_heads": "heads * head_dim"
+    },
+    "int_scratch": {
+      "cand": "max(cand_blocks, 1)",
+      "idx": "index_topk"
+    },
+    "o_tensor": "o_b_proj"
+  },
+  "rope": {
+    "style": "neox",
+    "theta": 160000.0,
+    "scaling": {
+      "kind": "yarn",
+      "factor": 4.0,
+      "original_max_positions": 128.0,
+      "yarn": {
+        "beta_fast": 32.0,
+        "beta_slow": 1.0,
+        "attention_factor": 1.0,
+        "truncate": true
+      }
+    },
+    "local_theta": 10000.0
+  },
+  "mlp": {
+    "activation": "swiglu",
+    "gated": {
+      "expr": "silu(min(g, limit)) * max(min(u, limit), -limit)",
+      "params": {
+        "limit": 10.0
+      }
+    }
+  },
+  "moe": {
+    "experts": 4,
+    "active": 2,
+    "expert_intermediate": 128,
+    "shared_intermediate": 128,
+    "router": "sqrtsoftplus",
+    "shared_module": "shared_experts",
+    "routed_scale": 1.5,
+    "score_bias": true,
+    "fused_experts": true,
+    "hash_table": "tid2eid"
+  },
+  "hyper": {
+    "streams": 2,
+    "sinkhorn_iters": 20,
+    "eps": 1e-6,
+    "sites": [
+      "hc_attn",
+      "hc_ffn"
+    ],
+    "carry": true
+  },
+  "prelude": {
+    "module": "engram",
+    "layers": [
+      2,
+      4
+    ],
+    "index": "engram_index",
+    "count": "engram_layers",
+    "params": {
+      "engram_cvocab": 449.0,
+      "engram_eps": 1e-6,
+      "engram_gate_scale": 0.0625,
+      "engram_head_dim": 16.0,
+      "engram_heads": 6.0,
+      "engram_ngram": 4.0,
+      "engram_pad": 2.0,
+      "engram_per": 2.0,
+      "engram_vocab": 97.0,
+      "engram_width": 96.0,
+      "streams": 2.0,
+      "token_map_len": 512.0
+    },
+    "scratch": {
+      "engram_emb": "engram_width",
+      "engram_key": "hc_width",
+      "engram_value": "hidden"
+    },
+    "int_scratch": {
+      "engram_ids": "engram_heads"
+    },
+    "stored": {
+      "engram_table": "table.weight"
+    },
+    "lists": {
+      "engram_layer": [
+        [
+          2.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "engram_table_rows": [
+        [
+          630.0
+        ],
+        [
+          834.0
+        ]
+      ]
+    },
+    "token_map": {
+      "weight": "token_map",
+      "normalizer": "{\"type\": \"Sequence\", \"normalizers\": [{\"type\": \"NFKC\"}, {\"type\": \"NFD\"}, {\"type\": \"StripAccents\"}, {\"type\": \"Lowercase\"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"[ \\\\t\\\\r\\\\n]+\"}, \"content\": \" \"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"^ $\"}, \"content\": \"\\ue000\"}, {\"type\": \"Strip\", \"strip_left\": true, \"strip_right\": true}, {\"type\": \"Replace\", \"pattern\": {\"String\": \"\\ue000\"}, \"content\": \" \"}]}",
+      "size": 449,
+      "pad": 2
+    },
+    "node": [
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_hash",
+        "grid": [
+          "seqs"
+        ],
+        "bind": {
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "map": {
+            "weight": "token_map",
+            "len": "token_map_len"
+          },
+          "state": {
+            "state": "engram_history"
+          },
+          "tokens": {
+            "buffer": "tokens"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_gather",
+        "grid": [
+          "engram_heads",
+          "rows"
+        ],
+        "bind": {
+          "emb": {
+            "buffer": "engram_emb"
+          },
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "table": {
+            "weight": "table.weight",
+            "len": "engram_table_rows * engram_head_dim"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_key",
+        "grid": [
+          "streams",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_proj.weight",
+            "len": "(streams + 1) * hidden * engram_width"
+          },
+          "x": {
+            "buffer": "engram_emb"
+          },
+          "y": {
+            "buffer": "engram_key"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_value",
+        "grid": [
+          "1",
+          "rows"
+        ],
+        "bind": {
+          "w": {
+            "weight": "kv_proj.weight",
+            "len": "(streams + 1) * hidden * engram_width"
+          },
+          "x": {
+            "buffer": "engram_emb"
+          },
+          "y": {
+            "buffer": "engram_value"
+          }
+        }
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_gate",
+        "grid": [
+          "streams",
+          "rows"
+        ],
+        "bind": {
+          "k_weight": {
+            "weight": "k_weight",
+            "len": "streams * hidden"
+          },
+          "key": {
+            "buffer": "engram_key"
+          },
+          "out": {
+            "buffer": "streams"
+          },
+          "q_weight": {
+            "weight": "q_weight",
+            "len": "streams * hidden"
+          },
+          "streams": {
+            "buffer": "streams"
+          },
+          "value": {
+            "buffer": "engram_value"
+          }
+        }
+      }
+    ]
+  },
+  "state": [
+    {
+      "name": "kv",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional"
+    },
+    {
+      "name": "raw",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "2 * head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional",
+      "only": "own_kv"
+    },
+    {
+      "name": "comp",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional",
+      "only": "own_kv"
+    },
+    {
+      "name": "comp_i",
+      "per": "token",
+      "layers": "attention",
+      "shape": [
+        "1",
+        "index_head_dim"
+      ],
+      "dtype": "bf16",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "positional",
+      "only": "own_kv"
+    },
+    {
+      "name": "engram_history",
+      "per": "sequence",
+      "layers": "prelude",
+      "shape": [
+        "engram_ngram - 1"
+      ],
+      "dtype": "f32",
+      "snapshot": true,
+      "prefix_share": true,
+      "rollback": "checkpoint"
+    }
+  ],
+  "tensors": {
+    ".attn.": ".self_attn.",
+    ".attn_hc.base": ".hc_attn_base",
+    ".attn_hc.fn": ".hc_attn_fn",
+    ".attn_hc.scale": ".hc_attn_scale",
+    ".attn_norm.": ".input_layernorm.",
+    ".attn_sink": ".sinks",
+    ".compressor.norm.": ".compressor.kv_norm.",
+    ".compressor.wgate.": ".compressor.gate_proj.",
+    ".engram.embed.": ".engram.table.",
+    ".engram.wkv.": ".engram.kv_proj.",
+    ".ffn.": ".mlp.",
+    ".ffn_hc.base": ".hc_ffn_base",
+    ".ffn_hc.fn": ".hc_ffn_fn",
+    ".ffn_hc.scale": ".hc_ffn_scale",
+    ".ffn_norm.": ".post_attention_layernorm.",
+    ".hc_head.hc_base": ".hc_head_base",
+    ".hc_head.hc_fn": ".hc_head_fn",
+    ".hc_head.hc_scale": ".hc_head_scale",
+    ".indexer.wk.": ".indexer.k_proj.",
+    ".indexer.wq_b.": ".indexer.q_b_proj.",
+    ".mlp.gate.bias": ".mlp.gate.e_score_correction_bias",
+    ".q_norm.": ".q_a_norm.",
+    ".w1.": ".gate_proj.",
+    ".w2.": ".down_proj.",
+    ".w3.": ".up_proj.",
+    ".wkv.": ".kv_proj.",
+    ".wo_a.": ".o_a_proj.",
+    ".wo_b.": ".o_b_proj.",
+    ".wq_a.": ".q_a_proj.",
+    ".wq_b.": ".q_b_proj.",
+    "^embed.": "model.embed_tokens.",
+    "^head.": "lm_head.",
+    "^layers.": "model.layers.",
+    "^norm.": "model.norm."
+  }
+}
