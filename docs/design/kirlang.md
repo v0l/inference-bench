@@ -129,7 +129,7 @@ The language never names `blockIdx`, `threadIdx`, `blockDim`, `gridDim`, a warp,
 
 ## Lowering
 
-`kirlang::describe(&Module)` returns one `kir::desc::Description` per kernel, filled exactly as the TOML loader fills it: `family`, `name`, `threads`, `[args]` (`width`, the words, and for the norm form `row`, `head`, `offset`, `eps`), `[[param]]`, `[[const]]`, `[rows]` and `[[stage]]`. `kirlang::lower(&Module, &Target, &Shape)` calls `Description::build` on each, so the size checks, `Kernel::validate` and the emitters are the TOML path's. The `Shape` carries the model symbols, as `codegen::kir_shape` builds it for a spec; kir errors without a position are reported at the kernel's header.
+`kirlang::toml(&Module)` writes one description per kernel in its TOML form and `kirlang::describe(&Module)` parses it with `Description::parse`, so the fields are filled exactly as the TOML loader fills them: `family`, `name`, `threads`, `[args]` (`width`, the words, and for the norm form `row`, `head`, `offset`, `eps`), `[[param]]`, `[[const]]`, `[rows]` and `[[stage]]`. `kirlang::lower(&Module, &Target, &Shape)` calls `Description::build` on each, so the size checks, `Kernel::validate` and the emitters are the TOML path's. The `Shape` carries the model symbols, as `codegen::kir_shape` builds it for a spec; kir errors without a position are reported at the kernel's header.
 
 ## Errors
 
@@ -410,6 +410,7 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 
 | File | What |
 |---|---|
+| `crates/kirlang/src/lib.rs` | `parse`, `toml`, `describe`, `lower`, `emit`, `Diagnostic` |
 | `crates/kirlang/src/lex.rs` | tokens with line and column |
 | `crates/kirlang/src/ast.rs` | the AST and the round trip printer |
 | `crates/kirlang/src/parse.rs` | the recursive descent parser |
@@ -420,7 +421,7 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 
 ```
 inference-bench kirlang check FILE.kir
-inference-bench kirlang emit --target sm_120|sm_80|wgsl|gfx1152 [--set NAME=VALUE ...] FILE.kir
+inference-bench kirlang emit --target sm_120|sm_80|wgsl|wgsl-nosubgroups|gfx1152|gfx1100 [--set NAME=VALUE ...] FILE.kir
 ```
 
-`emit` needs a value for each model symbol the kernel names (`--set inter=3072 --set mlp_act=silu`) and prints the emitted source on the CPU.
+`emit` needs a value for each model symbol the kernel names (`--set inter=3072 --set mlp_act=silu`) and prints the emitted source on the CPU. `--target` defaults to `sm_120`; `wgsl` is the wgpu baseline with 32 wide subgroups. A body kir has no lowering for on the target fails with kir's error (a `group_map` on `wgsl` or `gfx1152`).

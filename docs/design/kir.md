@@ -48,7 +48,7 @@ A kernel description is a TOML file with `kind = "kir-kernel"` (`crates/kir/src/
 - `recurrence` (`recur.rs`): a per head state matrix in registers with stages `key`, `key_sum`, `scalar`, `value`, `decay`, `update`, `read`, `store`; plus `seq_conv` and `group_norm`. One kernel serves prefill and batched decode.
 - `index_topk`: index scores and top k per query row into an i32 buffer.
 
-The embedded descriptions are `crates/kir/kernels/*.toml` and `crates/specrt/specs/*.toml` (the attention, MLA, DSA, Mamba, KDA, DiT, Gemma 3n and other kernels). The spec layers ship them like family specs, the auto updated copy wins (`specrt::kir_kernel::Registry`, `Spec::check` returns `Checked::Kernel`), and the binary falls back to the embedded set. See [specs.md](specs.md).
+The embedded descriptions are `crates/kir/kernels/*.toml` and `crates/specrt/specs/*.toml` (the attention, MLA, DSA, Mamba, KDA, DiT, Gemma 3n and other kernels). The spec layers ship them like family specs, the auto updated copy wins (`specrt::kir_kernel::Registry`, `Spec::check` returns `Checked::Kernel`), and the binary falls back to the embedded set. See [specs.md](specs.md). The same descriptions can be written as text in kirlang, which lowers to them: [kirlang.md](kirlang.md).
 
 ## Graph specs
 

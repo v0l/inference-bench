@@ -3773,6 +3773,7 @@ dependencies = [
  "clap",
  "inference-bench-core",
  "inference-bench-kir",
+ "inference-bench-kirlang",
  "inference-bench-server",
  "inference-bench-specrt",
  "libc",
