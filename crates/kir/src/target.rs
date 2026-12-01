@@ -2,6 +2,7 @@
 pub enum Language {
     Cuda,
     Wgsl,
+    Hip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,12 +111,38 @@ impl Target {
         Target::wgpu(256, 16 * 1024)
     }
 
+    pub fn hip(gfx_major: u32, gfx_minor: u32, compute_units: u32, smem_limit: u32) -> Target {
+        Target {
+            language: Language::Hip,
+            compute_capability: (gfx_major, gfx_minor),
+            arch_specific: false,
+            sm_count: compute_units,
+            warp_size: 32,
+            max_threads: 1024,
+            smem_limit,
+            features: bit(Feature::WarpShuffle) | bit(Feature::ShaderF16),
+            graphs: false,
+            pdl: false,
+            max_regs: u32::MAX,
+        }
+    }
+
+    pub fn gfx1152() -> Target {
+        Target::hip(11, 52, 4, 64 * 1024)
+    }
+
+    pub fn gfx_name(&self) -> Option<String> {
+        (self.language == Language::Hip).then(|| format!("gfx{}{:02}", self.compute_capability.0, self.compute_capability.1))
+    }
+
     pub fn named(name: &str) -> Option<Target> {
         match name {
             "sm_120" => Some(Target::sm_120()),
             "sm_80" => Some(Target::sm_80()),
             "wgpu" => Some(Target::wgpu_baseline().with_subgroups(32).with_feature(Feature::ShaderF16)),
             "wgpu-nosubgroups" => Some(Target::wgpu_baseline()),
+            "gfx1152" => Some(Target::gfx1152()),
+            "gfx1100" => Some(Target::hip(11, 0, 48, 64 * 1024)),
             _ => None,
         }
     }
@@ -180,7 +207,7 @@ pub enum BlockSum {
 impl BlockSum {
     pub fn for_target(t: &Target) -> BlockSum {
         match t.language {
-            Language::Cuda => BlockSum::WarpShuffle,
+            Language::Cuda | Language::Hip => BlockSum::WarpShuffle,
             Language::Wgsl if t.has(Feature::Subgroups) => BlockSum::Subgroup,
             Language::Wgsl => BlockSum::SharedTree,
         }
@@ -194,10 +221,10 @@ impl BlockSum {
         }
     }
 
-    pub fn language(self) -> Language {
+    pub fn fits(self, language: Language) -> bool {
         match self {
-            BlockSum::WarpShuffle => Language::Cuda,
-            BlockSum::Subgroup | BlockSum::SharedTree => Language::Wgsl,
+            BlockSum::WarpShuffle => matches!(language, Language::Cuda | Language::Hip),
+            BlockSum::Subgroup | BlockSum::SharedTree => language == Language::Wgsl,
         }
     }
 }

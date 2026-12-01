@@ -24,6 +24,7 @@ fn emit(k: &Kernel) -> String {
     match k.target.language {
         kir::Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).unwrap().into_string(),
         kir::Language::Wgsl => kir::wgsl::emit_kernel(k).unwrap(),
+        kir::Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).unwrap().into_string(),
     }
 }
 

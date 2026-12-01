@@ -239,10 +239,11 @@ impl Compose {
         if params.is_empty() {
             return Err("compose needs params".into());
         }
-        if sums(&self.stages) > 1 && t.language != crate::Language::Cuda {
+        let cuda_like = matches!(t.language, crate::Language::Cuda | crate::Language::Hip);
+        if sums(&self.stages) > 1 && !cuda_like {
             return Err("compose has more than one block_sum, which only the CUDA lowering runs".into());
         }
-        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && t.language != crate::Language::Cuda {
+        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && !cuda_like {
             return Err("compose row strides and offsets have only a CUDA lowering".into());
         }
         for (n, _) in &self.rows.offset {
@@ -262,7 +263,7 @@ impl Compose {
             return Err("a block_sum needs block iteration".into());
         }
         if let Some(sum) = self.sum
-            && sum.language() != t.language
+            && !sum.fits(t.language)
         {
             return Err(format!("block sum {sum:?} cannot run on {:?}", t.language));
         }
@@ -284,7 +285,7 @@ impl Compose {
                 return Err("base addressing needs unit row multiples".into());
             }
         }
-        let d = if t.language == crate::Language::Cuda { Dialect::Cuda } else { Dialect::Wgsl };
+        let d = if cuda_like { Dialect::Cuda } else { Dialect::Wgsl };
         self.plan(d, params, None)?;
         Ok(())
     }
