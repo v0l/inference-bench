@@ -38,7 +38,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.toml` |
 | [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.toml` |
 | [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.toml`, `family-gemma3n.toml` |
-| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 gaps | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/tests/v4_model.rs` |
+| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/specs/family-deepseek_v41.toml`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
 | [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
 | [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
 

@@ -43,3 +43,21 @@ Notation: token position `p`, layer `l`, `r = compress_ratios[l]`, `rms(v, w) = 
 **Engram** (on `engram_layer_ids`, before the layer's attention mix, on all streams). Token ids go through a compressed map built from the tokenizer (`NFKC, NFD, strip accents, lowercase, collapse whitespace, strip`; a token whose single token decode holds U+FFFD keys by its raw piece), size `engram_compressed_vocab_size`. With `N = engram_max_ngram_size`, multipliers `m_k = 2 numpy default_rng(10007 l).integers(0, max(1, (2^63 - 1) / V_c / 2))[k] + 1`, `k < N`. For order `n = 2 .. N`: `h_n = xor_{k < n} m_k t_{p-k}` (positions before 0 read the mapped `engram_pad_token_id`); head `j` of order `n` gathers row `h_n mod P + O` of the layer's table, where the primes `P` are the primes above `engram_vocab_size - 1` taken in order over (layer, order, head) and `O` sums the earlier primes of the layer. The `(N - 1) engram_n_heads` rows of `engram_head_dim` go through `wkv` to `hc_mult` keys and one value of `hidden_size`; per stream `s`: `g = sum(x_s q_s k_s key_s) rsqrt(mean x_s^2 + eps) rsqrt(mean key_s^2 + eps) / sqrt(hidden)`, `x_s += sigmoid(sign(g) sqrt(max(|g|, 1e-6))) value`.
 
 **Not served:** the vision tower, the `num_nextn_predict_layers` MTP layers and the `dspark_*` draft heads.
+
+### In the family
+
+| Piece | Spec data |
+|---|---|
+| Layer kinds | `compress_ratios` 0 is `sliding`, 1 and 2 are `indexed`; the ratio itself is the layer value `ratio` |
+| Compressor | `v41_raw_write` keeps `[kv ; gate]` rows, `v41_pool` (`block_pool` with no position bias and `overlap = 0`) pools each closed group, writes the roped entry to `comp` and the pre rope latent to scratch; only kv sources (`on = "own_kv"`, `[[state]] only = "own_kv"`) |
+| Index keys | `v41_ik_proj`, `v41_ik_norm`, `v41_ik_rope` (rope at the group start, `ratio`), `v41_ik_write` into `comp_i` |
+| Sharing | `comp@kv_from` and `comp_i@kv_from` bind the slot of the kv source below the layer; index sources run `v41_topk` (`on = "scores"`) and the other layers attend over the `idx` scratch the last index source left |
+| Candidate blocks | `v41_topk` (`index_topk` with `candidates`, `block`) writes the `cand` scratch on the candidate source (`cand_mode` 1) and masks later index sources to it (`cand_mode` 2) |
+| Attention | `v41_attn` (`scan_attention` over the window plus `[blocks]` with `slot`) on compressed layers, `v4_swa_attn` on sliding layers |
+| mHC | `[hyper] carry = true`, `head = ""` |
+| Engram | `[prelude]` on `engram_layer_ids`: `v41_engram_hash` (`token_hash` with the map from `[prelude.token_map]`, orders 2 to 4), `v41_engram_gather`, `v41_engram_key`, `v41_engram_value`, `v41_engram_gate` |
+| Names | `[tensors]` maps the raw DeepSeek names (`layers.N.attn.wq_a`, `ffn.experts.E.w1`) to the V4 ones |
+
+Test: `crates/specrt/tests/v41_model.rs` on `tests/fixtures/tiny-deepseek-v41` (6 layers: ratios 0, 2, 2, 2, 1, 1; kv sources 1 and 4; index sources 1, 3, 4; candidate source 1 with 3 blocks of 4; Engram on layers 2 and 4 with orders 2 to 4; 2 streams). The reference is `scripts/tiny_deepseek_v41.py`, a plain torch port of the vLLM modules run on the CPU, which also writes the fixture and its word level tokenizer. `scripts/check_v41_reference.py` runs vLLM's own kernels (`fused_save_compress_norm` for ratios 1 and 2, `select_candidate_blocks` and `apply_candidate_mask`, `_hash_ids_kernel`, `_fused_engram_post_wkv_kernel`) on GPU1 against the port: compressor 1e-2 (bf16 latent), the rest equal or 4.8e-7. CPU: the nested config, layer kinds and values, slots of shared state, the stage cut rule, the plan, the module and the token map. GPU1: prefill max abs 3.9e-5 and 32 equal greedy decode steps, and four red checks (no Engram, no candidate blocks, no carried pre mix, the wrong kv source) that each miss by more than 1.3.
+
+Coverage: the architecture passes; V4.1-Flash and V4.1-Flash-1017 read UNKNOWN-QUANT on the checkpoint format (fp8 32x32 blocks with e8m0 `.scale`, MXFP4 routed experts, fp8 Engram tables with group scales), #1695.

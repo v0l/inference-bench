@@ -36,6 +36,7 @@ reason = "masked diffusion LM: every step re-runs the whole block bidirectionall
 "compressed-tensors pack-quantized w4i-group, pack-quantized w8i-group weights" = 1200
 "model_type deepseek_v4" = 1201
 "model_type deepseek_v41" = 1201
+"fp8 e4m3 block [32, 32] weights" = 1695
 "model_type unlimited_ocr" = 1202
 "model_type unlimited-ocr" = 1202
 "model_type deepseek_vl_v2" = 1202
