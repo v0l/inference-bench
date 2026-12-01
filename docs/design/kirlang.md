@@ -198,7 +198,7 @@ role = "weight"
 access = "read"
 ```
 
-(`crates/specrt/specs/v41_ik_norm.toml`.)
+(`crates/kirlang/tests/reference/v41_ik_norm.toml`.)
 
 ### Delta rule gates (`delta_gates`)
 
@@ -239,7 +239,7 @@ stage = [
 ]
 ```
 
-(`crates/specrt/specs/delta_gates.toml`, here in inline table form.)
+(`crates/kirlang/tests/reference/delta_gates.toml`, here in inline table form.)
 
 ### Gated activation (`swiglu`)
 
@@ -277,7 +277,7 @@ stage = [
 
 ### Row softmax (`row_softmax`)
 
-No spec ships a standalone row softmax (attention keeps its softmax inside `online_softmax`), so the TOML is written for this proof as `crates/kirlang/tests/kernels/row_softmax.toml`.
+No spec ships a standalone row softmax (attention keeps its softmax inside `online_softmax`), so the TOML is written for this proof as `crates/kirlang/tests/reference/row_softmax.toml`.
 
 ```
 kernel row_softmax over vocab per group threads 256 {
