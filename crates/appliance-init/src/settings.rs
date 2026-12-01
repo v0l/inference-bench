@@ -50,7 +50,10 @@ impl Rdma {
         self.soft_roce.iter().enumerate().map(|(i, n)| (format!("rxe{i}"), n.clone())).collect()
     }
 
-    pub fn parsed_addresses(&self, extra: &[String]) -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>, String> {
+    pub fn parsed_addresses(
+        &self,
+        extra: &[String],
+    ) -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>, String> {
         self.addresses.iter().chain(extra).map(|a| parse_address(a)).collect()
     }
 }
@@ -240,10 +243,12 @@ mod tests {
 
     #[test]
     fn rdma_names_soft_roce_links_and_reads_static_addresses() {
-        let r = Settings::parse("[rdma]\nsoft_roce = ['eth0', 'eth1']\naddresses = ['eth1=10.100.60.2/24']\n")
-            .unwrap()
-            .rdma
-            .unwrap();
+        let r = Settings::parse(
+            "[rdma]\nsoft_roce = ['eth0', 'eth1']\naddresses = ['eth1=10.100.60.2/24']\n",
+        )
+        .unwrap()
+        .rdma
+        .unwrap();
         assert_eq!(
             r.soft_roce_links(),
             vec![("rxe0".into(), "eth0".into()), ("rxe1".into(), "eth1".into())]

@@ -149,7 +149,8 @@ fn bring_up_rdma(settings: &Settings, cmdline: &Cmdline) {
                     say!("rdma: no interface {dev}");
                     continue;
                 }
-                let lease = Lease { address: Some(address), netmask: Some(netmask), ..Lease::default() };
+                let lease =
+                    Lease { address: Some(address), netmask: Some(netmask), ..Lease::default() };
                 apply_lease(&dev, &lease, "rdma");
             }
         }

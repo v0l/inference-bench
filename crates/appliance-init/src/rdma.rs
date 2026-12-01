@@ -47,7 +47,10 @@ pub fn ack_error(reply: &[u8], seq: u32) -> Result<(), io::Error> {
     let kind = u16::from_ne_bytes([head[4], head[5]]);
     let got = u32::from_ne_bytes(head[8..12].try_into().unwrap());
     if kind != NLMSG_ERROR || got != seq {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("netlink reply type {kind} seq {got}")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("netlink reply type {kind} seq {got}"),
+        ));
     }
     match i32::from_ne_bytes(head[16..20].try_into().unwrap()) {
         0 => Ok(()),
@@ -64,7 +67,9 @@ impl Drop for Socket {
 }
 
 pub fn add_link(name: &str, netdev: &str, link_type: &str) -> io::Result<()> {
-    let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_RDMA) };
+    let fd = unsafe {
+        libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_RDMA)
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -184,9 +189,9 @@ pub fn wait_active(class: &Path, wanted: &[String], wait: Duration) -> Vec<Port>
     let until = Instant::now() + wait;
     loop {
         let found = ports(class);
-        let ready = wanted.iter().all(|w| {
-            found.iter().any(|p| &p.device == w && p.active() && !p.ipv4_gids.is_empty())
-        });
+        let ready = wanted
+            .iter()
+            .all(|w| found.iter().any(|p| &p.device == w && p.active() && !p.ipv4_gids.is_empty()));
         if ready || Instant::now() >= until {
             return found;
         }
@@ -265,7 +270,10 @@ mod tests {
         assert!(found[0].active());
         assert_eq!(found[0].ipv4_gids, vec![Ipv4Addr::new(10, 100, 60, 1)]);
         assert_eq!(describe(&found[0]), "rxe0/1 ACTIVE Ethernet on eth0 gids [10.100.60.1]");
-        assert_eq!(ipv4_of_gid("0000:0000:0000:0000:0000:ffff:7f00:0001"), Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(
+            ipv4_of_gid("0000:0000:0000:0000:0000:ffff:7f00:0001"),
+            Some(Ipv4Addr::LOCALHOST)
+        );
         assert_eq!(ipv4_of_gid("fe80:0000:0000:0000:5054:00ff:fe12:3456"), None);
     }
 }
