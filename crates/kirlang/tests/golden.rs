@@ -5,7 +5,17 @@ fn dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/kernels")
 }
 
+fn kir_path(name: &str) -> std::path::PathBuf {
+    let own = dir().join(format!("{name}.kir"));
+    if own.exists() { own } else { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs").join(format!("{name}.kir")) }
+}
+
 fn spec(rel: &str) -> String {
+    let name = rel.rsplit('/').next().unwrap();
+    let reference = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference").join(name);
+    if let Ok(text) = std::fs::read_to_string(&reference) {
+        return text;
+    }
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)).unwrap()
 }
 
@@ -18,6 +28,20 @@ fn shape() -> Shape {
         .num("inter", 3072.0)
         .num("vocab", 4096.0)
         .word("mlp_act", "silu")
+        .num("ngram_heads", 4.0)
+        .num("ple_head_dim", 32.0)
+        .num("ple_embed_dim", 128.0)
+        .num("engram_heads", 8.0)
+        .num("engram_head_dim", 64.0)
+        .num("engram_width", 512.0)
+        .num("engram_norm_eps", 1e-6)
+        .num("ple_dim", 256.0)
+        .num("ple_width", 1024.0)
+        .num("ple_vocab", 5000.0)
+        .num("ple_proj_scale", 0.5)
+        .num("ple_embed_scale", 2.0)
+        .num("ple_mix_scale", 0.7)
+        .num("gate_up_rows", 6144.0)
 }
 
 fn targets() -> Vec<Target> {
@@ -35,7 +59,7 @@ fn emit(k: &Result<Kernel, String>) -> Result<String, String> {
 }
 
 fn kirlang(name: &str, t: &Target, s: &Shape) -> Result<Kernel, String> {
-    let src = std::fs::read_to_string(dir().join(format!("{name}.kir"))).unwrap();
+    let src = std::fs::read_to_string(kir_path(name)).unwrap();
     let m = kirlang::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
     let d = kirlang::describe(&m).unwrap().remove(0);
     d.build(t, s)
@@ -88,8 +112,34 @@ fn swiglu_follows_the_model_activation_word() {
 }
 
 #[test]
+fn indexed_and_planes_kernels_lower_byte_identical_to_their_toml() {
+    for name in ["ple_embed_gather", "engram_gather", "g4_ple_act", "g3n_ple_mix", "g3n_act"] {
+        let toml = spec(&format!("specrt/specs/{name}.toml"));
+        for dtype in [None, Some("bf16"), Some("fp8")] {
+            let mut s = shape();
+            if let Some(d) = dtype {
+                s = s.word("ple_table_dtype", d).word("engram_table_dtype", d);
+            }
+            let t = Target::sm_120();
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} {dtype:?}");
+            assert_eq!(emit(&ours), emit(&theirs), "{name} {dtype:?}");
+            assert!(emit(&ours).is_ok() || dtype.is_some(), "{name}: {:?}", emit(&ours));
+        }
+    }
+}
+
+#[test]
+fn indexed_kernels_agree_with_their_toml_on_every_target() {
+    for name in ["ple_embed_gather", "g4_ple_act", "g3n_act"] {
+        compare(name, &spec(&format!("specrt/specs/{name}.toml")));
+    }
+}
+
+#[test]
 fn row_softmax_lowers_byte_identical_to_its_toml() {
-    let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("row_softmax.toml")).unwrap());
+    let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("../reference/row_softmax.toml")).unwrap());
     assert_eq!(ok, ["Cuda", "Cuda"]);
 }
 
@@ -115,7 +165,7 @@ fn row_softmax_computes_a_softmax_on_the_cpu() {
 
 #[test]
 fn lower_builds_every_kernel_of_a_module_for_the_target() {
-    let src: String = ["v41_ik_norm", "delta_gates", "row_softmax"].iter().map(|n| std::fs::read_to_string(dir().join(format!("{n}.kir"))).unwrap()).collect::<Vec<_>>().join("\n");
+    let src: String = ["v41_ik_norm", "delta_gates", "row_softmax"].iter().map(|n| std::fs::read_to_string(kir_path(n)).unwrap()).collect::<Vec<_>>().join("\n");
     let m = kirlang::parse(&src).unwrap();
     let ks = kirlang::lower(&m, &Target::sm_120(), &shape()).unwrap();
     assert_eq!(ks.iter().map(|k| k.name).collect::<Vec<_>>(), ["v41_ik_norm", "delta_gates", "row_softmax"]);
@@ -125,7 +175,7 @@ fn lower_builds_every_kernel_of_a_module_for_the_target() {
 
 #[test]
 fn a_missing_model_symbol_is_a_lowering_error_at_the_kernel() {
-    let m = kirlang::parse(&std::fs::read_to_string(dir().join("delta_gates.kir")).unwrap()).unwrap();
+    let m = kirlang::parse(&std::fs::read_to_string(kir_path("delta_gates")).unwrap()).unwrap();
     let e = kirlang::lower(&m, &Target::sm_120(), &Shape::new()).unwrap_err();
     assert_eq!((e.0[0].span.line, e.0[0].span.col), (1, 1));
     assert!(e.to_string().contains("la_value_heads"), "{e}");

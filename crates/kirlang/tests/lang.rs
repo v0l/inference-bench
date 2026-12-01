@@ -1,9 +1,10 @@
 use kirlang::{Module, parse};
 
 fn kernels() -> Vec<(String, String)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/kernels");
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out: Vec<(String, String)> = [root.join("tests/kernels"), root.join("../specrt/specs")]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "kir"))
         .map(|p| (p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read_to_string(&p).unwrap()))
@@ -33,7 +34,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 4);
+    assert_eq!(kernels().len(), 9);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -112,8 +113,8 @@ fn a_non_affine_index_is_an_error() {
     assert_err(&OK.replace("y[row * n + i]", "y[row * i]"), 5, 11, "not affine in i, row and grp: row * i");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n + exp(i)]"), 5, 17, "index calls \"exp\"");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n + i / 2]"), 5, 19, "not affine");
-    assert_err(&OK.replace("y[row * n + i]", "y[row * n + v]"), 5, 17, "not an axis or a model symbol");
-    assert_err(&OK.replace("y[row * n + i]", "y[row * n + x[i]]"), 5, 17, "gather");
+    assert_err(&OK.replace("y[row * n + i]", "y[row * n + v]"), 5, 17, "not an axis, a model symbol or a value param");
+    assert_err(&OK.replace("y[row * n + i]", "y[row * n + x[i]]"), 5, 17, "not affine");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n - i]"), 5, 5, "the i term of an index is negative");
 }
 

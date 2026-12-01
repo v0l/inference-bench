@@ -1,5 +1,6 @@
 use crate::ast::*;
-use crate::check::norm_form;
+use crate::check::{PLANES, norm_form};
+use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
 use std::collections::BTreeMap;
@@ -16,6 +17,12 @@ fn size(s: &Size) -> String {
 fn number(text: &str, span: Span) -> R<String> {
     let v: f64 = text.parse().map_err(|_| Diagnostic::new(span, format!("{text} is not a number")))?;
     Ok(format!("{v:?}"))
+}
+
+fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
+    let at = a.terms.iter().position(|(ax, m)| ax.is_none() && m.coeff == 1 && m.syms.len() == 2 && m.syms.iter().any(|s| s == "width") && m.syms.iter().any(|s| value_params.contains(&s.as_str())))?;
+    let (_, m) = a.terms.remove(at);
+    m.syms.into_iter().find(|s| s != "width")
 }
 
 struct Out {
@@ -173,7 +180,12 @@ impl Lower<'_> {
         self.args(&[], out);
         self.decls(out)?;
         let mut elements: Vec<&str> = Vec::new();
-        let at = |a: &Affine, s: Span, fields: &mut Vec<(&str, String)>| -> R<()> {
+        let value_params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, role: Role::Value, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let at = |a: &Affine, s: Span, fields: &mut Vec<(&str, String)>, shift: bool| -> R<()> {
+            let mut a = a.clone();
+            if shift && let Some(p) = take_shift(&mut a, &value_params) {
+                fields.push(("shift", format!("{p:?}")));
+            }
             for (key, axis, what) in [("row", Some(Axis::Row), "row"), ("head", Some(Axis::Grp), "group"), ("offset", None, "offset")] {
                 let c = a.coeff(axis);
                 if !c.is_zero() {
@@ -189,9 +201,16 @@ impl Lower<'_> {
         for item in &self.k.items {
             match item {
                 Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } => {
-                    let ix = self.index(a)?;
+                    let (rest, gather) = split(&a.index)?;
                     let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
-                    at(&ix, a.buf.span, &mut f)?;
+                    if let Some(g) = gather {
+                        let op = self.gather(&g, &affine(&rest, self.extent())?, a.buf.span, &mut f)?;
+                        elements.push(&name.text);
+                        out.stage(op, &f);
+                        continue;
+                    }
+                    let ix = self.index(a)?;
+                    at(&ix, a.buf.span, &mut f, true)?;
                     if ix.has(Axis::I) {
                         elements.push(&name.text);
                         out.stage("load", &f);
@@ -217,14 +236,65 @@ impl Lower<'_> {
                 }
                 Item::Store { dst, value } => {
                     let ix = self.index(dst)?;
-                    let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))];
-                    at(&ix, dst.buf.span, &mut f)?;
-                    out.stage(if ix.has(Axis::I) { "store" } else { "put" }, &f);
+                    let planes = dst.buf.text == PLANES;
+                    let mut f = if planes { vec![("value", self.render(value))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))] };
+                    at(&ix, dst.buf.span, &mut f, false)?;
+                    out.stage(if planes { "planes" } else if ix.has(Axis::I) { "store" } else { "put" }, &f);
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    fn gather(&self, g: &Gather, rest: &Affine, s: Span, f: &mut Vec<(&'static str, String)>) -> R<&'static str> {
+        let ix = self.index(&g.index)?;
+        let scale = match &g.scale {
+            Some(e) => affine(e, self.extent())?,
+            None => affine(&Expr::Num("1".into(), s), None)?,
+        };
+        if scale.terms.iter().any(|(a, _)| a.is_some()) {
+            return Err(Diagnostic::new(s, "the size an index is multiplied by has no axis"));
+        }
+        let scale = scale.coeff(None);
+        let by_row = !ix.has(Axis::Grp);
+        let zero = |a: &Affine, axes: &[Axis]| axes.iter().all(|x| !a.has(*x));
+        if rest.coeff(Some(Axis::I)).int() != Some(1) || !zero(rest, &[Axis::Row]) {
+            return Err(Diagnostic::new(s, "a gathered row is read along i with unit step, past the indexed term"));
+        }
+        if by_row {
+            if ix.coeff(Some(Axis::Row)).int() != Some(1) || ix.terms.len() != 1 {
+                return Err(Diagnostic::new(s, "an index buffer is read at [row] or [row * R + grp]"));
+            }
+            f.push(("row", self.coeff(&scale, s, "row")?));
+            let head = rest.coeff(Some(Axis::Grp));
+            if !head.is_zero() {
+                f.push(("head", self.coeff(&head, s, "group")?));
+            }
+        } else {
+            let grp = ix.coeff(Some(Axis::Grp));
+            if grp.int() != Some(1) || !zero(&ix, &[Axis::I]) || !ix.coeff(None).is_zero() || !zero(rest, &[Axis::Grp]) {
+                return Err(Diagnostic::new(s, "an index buffer is read at [row] or [row * R + grp]"));
+            }
+            let row = ix.coeff(Some(Axis::Row));
+            if !row.is_zero() {
+                f.push(("row", self.coeff(&row, s, "row")?));
+            }
+            f.push(("head", self.coeff(&scale, s, "group")?));
+        }
+        let offset = rest.coeff(None);
+        if !offset.is_zero() {
+            f.push(("offset", self.coeff(&offset, s, "offset")?));
+        }
+        f.push(("index", format!("{:?}", g.index.buf.text)));
+        if let Some(l) = &g.limit {
+            let l = affine(l, self.extent())?;
+            if l.terms.iter().any(|(a, _)| a.is_some()) {
+                return Err(Diagnostic::new(s, "a limit is a size"));
+            }
+            f.push(("limit", self.coeff(&l.coeff(None), s, "limit")?));
+        }
+        Ok(if by_row { "gather_row" } else { "gather" })
     }
 
     fn compose(&self, out: &mut Out) -> R<()> {

@@ -1,6 +1,7 @@
 pub mod ast;
 mod check;
 pub mod cli;
+mod gather;
 mod index;
 mod lex;
 mod lower;
