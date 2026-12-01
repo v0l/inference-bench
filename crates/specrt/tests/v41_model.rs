@@ -172,9 +172,7 @@ fn without_engram_the_model_misses_the_reference() {
 #[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py output in SPECRT_REF_DIR"]
 fn without_candidate_blocks_the_model_misses_the_reference() {
     let mut spec = spec();
-    for v in spec.attention.layer_values.get_mut("cand_mode").unwrap() {
-        *v = 0.0;
-    }
+    spec.attention.layer_values.get_mut("cand_mode").unwrap().fill(0.0);
     miss(&spec, "no candidate blocks");
 }
 
