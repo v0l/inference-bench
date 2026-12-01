@@ -279,25 +279,100 @@ __device__ __forceinline__ void f4a_tma_load(void* dst, const f4a_tmap* map, int
                     "r"((unsigned)__cvta_generic_to_shared(b)) : "memory");
 }
 
-template <int N, int K, int BM, int BN, int WM, int WN, int STAGES, int EPI, int PRODUCER_REGS, int MMA_REGS, int SCALE_SLOTS>
-__device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_tmap* xs_map, const f4a_tmap* w_map, const f4a_tmap* ws_map,
-                                             const unsigned char* wscales, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens) {
-    constexpr int BK = F4A_BK;
-    constexpr int MMA_THREADS = WM * WN * 32;
-    constexpr int TM = BM / WM;
+template <int N, int BM, int BN, int WM, int WN, int EPI>
+__device__ __forceinline__ void f4a_store(float (&acc)[BM / WM / 16][BN / WN / 8][4], float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens, int m0, int n0) {
+    constexpr int NJ = BN / WN / 8;
+    constexpr bool RUNS = (NJ == 4 || NJ == 8) && (EPI == EPI_ACT ? (N / 2) % NJ == 0 : (EPI == EPI_RESIDUAL || EPI == EPI_STORE) && N % (2 * NJ) == 0);
+    if constexpr (RUNS) f4a_runs<N, BM, BN, WM, WN, EPI>(acc, out, out_hi, out_lo, tokens, m0, n0);
+    else gemm_epilogue_at<N, BM, BN, WM, WN, EPI, false>(acc, nullptr, out, out_hi, out_lo, tokens, m0, n0);
+}
+
+template <int SBM, int BN, int CBM, int WM, int WN, int STAGES, int SCALE_SLOTS, int KT>
+__device__ __forceinline__ void f4a_consume(float (&acc)[CBM / WM / 16][BN / WN / 8][4], const unsigned char* gemm_smem, const unsigned char* scale_smem,
+                                            unsigned long long* full, unsigned long long* empty, unsigned long long* sfull, unsigned long long* sempty,
+                                            int& buf, unsigned& phase, int& sbuf, unsigned& sphase, float alpha) {
+    constexpr int TM = CBM / WM;
     constexpr int TN = BN / WN;
     constexpr int MI = TM / 16;
     constexpr int NJ = TN / 8;
-    constexpr int KS = BK / 64;
+    constexpr int KS = F4A_BK / 64;
+    constexpr int STAGE_BYTES = (SBM + BN) * F4A_DATA;
+    constexpr int SCALE_BYTES = (SBM + BN) * F4A_TMA_SCALES;
+    constexpr int SPAN = F4A_TMA_SCALES / F4A_SCALES;
+    static_assert(NJ % 2 == 0, "B fragments come two n tiles per ldmatrix");
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int g = lane >> 2;
+    int wm = warp / WN;
+    int wn = warp % WN;
+"##.to_string(),
+        prim::zero_frag("acc", ("i", "MI"), ("j", "NJ"), 4),
+        r##"    for (int kt = 0; kt < KT; kt++) {
+        if (kt % SPAN == 0) f4a_mbar_wait(sfull + sbuf, sphase);
+        f4a_mbar_wait(full + buf, phase);
+        const unsigned char* as = gemm_smem + buf * STAGE_BYTES;
+        const unsigned char* ws = as + SBM * F4A_DATA;
+        const unsigned char* ass = scale_smem + sbuf * SCALE_BYTES + (kt % SPAN) * F4A_SCALES;
+        const unsigned char* wss = ass + SBM * F4A_TMA_SCALES;
+#pragma unroll
+        for (int ks = 0; ks < KS; ks++) {
+            unsigned a[MI][4], sfa[MI];
+#pragma unroll
+            for (int i = 0; i < MI; i++) {
+                int r = wm * TM + i * 16 + (lane & 15);
+                ldsm_x4(a[i], as + f4a_chunk(r, ks * 2 + (lane >> 4)));
+                sfa[i] = *(const unsigned*)(ass + (wm * TM + i * 16 + g + 8 * (lane & 1)) * F4A_TMA_SCALES + ks * 4);
+            }
+#pragma unroll
+            for (int j = 0; j < NJ; j += 2) {
+                unsigned b[4];
+                int r = wn * TN + j * 8 + (lane & 7) + ((lane >> 4) << 3);
+                ldsm_x4(b, ws + f4a_chunk(r, ks * 2 + ((lane >> 3) & 1)));
+#pragma unroll
+                for (int jj = 0; jj < 2; jj++) {
+                    unsigned sfb = *(const unsigned*)(wss + (wn * TN + (j + jj) * 8 + g) * F4A_TMA_SCALES + ks * 4);
+"##.to_string(),
+        prim::unroll_nest(20, &[("i", "MI")], false, "mma_fp4(acc[i][j + jj], a[i], b[2 * jj], b[2 * jj + 1], sfa[i], sfb);"),
+        r##"                }
+            }
+        }
+        __syncwarp();
+        if (lane == 0) f4a_mbar_arrive(empty + buf);
+        if (++buf == STAGES) {
+            buf = 0;
+            phase ^= 1;
+        }
+        if (kt % SPAN == SPAN - 1 || kt == KT - 1) {
+            if (lane == 0) f4a_mbar_arrive(sempty + sbuf);
+            if (++sbuf == SCALE_SLOTS) {
+                sbuf = 0;
+                sphase ^= 1;
+            }
+        }
+    }
+"##.to_string(),
+        prim::unroll_nest(4, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] *= alpha;"),
+        r##"}
+
+__device__ __forceinline__ int2 f4a_item(int item, int whole, bool halves) {
+    if (!halves || item < whole) return make_int2(item, -1);
+    return make_int2(whole + (item - whole) / 2, (item - whole) & 1);
+}
+
+template <int N, int K, int BM, int BN, int WM, int WN, int STAGES, int EPI, int PRODUCER_REGS, int MMA_REGS, int SCALE_SLOTS>
+__device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_tmap* xs_map, const f4a_tmap* w_map, const f4a_tmap* ws_map,
+                                             const f4a_tmap* xqh_map, const f4a_tmap* xsh_map,
+                                             const unsigned char* wscales, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens) {
+    constexpr int BK = F4A_BK;
+    constexpr int MMA_THREADS = WM * WN * 32;
+    constexpr int HM = BM / 2;
     constexpr int STAGE_BYTES = (BM + BN) * F4A_DATA;
     constexpr int SCALE_BYTES = (BM + BN) * F4A_TMA_SCALES;
     constexpr int SPAN = F4A_TMA_SCALES / F4A_SCALES;
     constexpr int KT = K / BK;
-    constexpr bool RUNS = (NJ == 4 || NJ == 8) && (EPI == EPI_ACT ? (N / 2) % NJ == 0 : (EPI == EPI_RESIDUAL || EPI == EPI_STORE) && N % (2 * NJ) == 0);
     static_assert(K % BK == 0, "K must be a multiple of 128");
-    static_assert(NJ % 2 == 0, "B fragments come two n tiles per ldmatrix");
     static_assert(MMA_THREADS % 128 == 0, "register reallocation works on whole warpgroups");
-    static_assert(STAGE_BYTES % 1024 == 0, "stages keep the 64 byte swizzle phase");
+    static_assert(STAGE_BYTES % 1024 == 0 && (HM * F4A_DATA) % 512 == 0, "stages and half tiles keep the 64 byte swizzle phase");
     static_assert(SCALE_SLOTS >= (STAGES + SPAN - 2) / SPAN + 1, "the scale ring covers every k tile in flight");
     extern __shared__ __align__(16) unsigned char gemm_smem_raw[];
     unsigned char* gemm_smem = gemm_smem_raw + ((1024 - ((unsigned)__cvta_generic_to_shared(gemm_smem_raw) & 1023)) & 1023);
@@ -324,21 +399,30 @@ __device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_t
     const int num_m = (tokens + BM - 1) / BM;
     const int tiles = num_m * num_n;
     const int blocks = gridDim.x;
+    const int whole = tiles / blocks * blocks;
+    const bool halves = whole > 0 && whole < tiles && 2 * (tiles - whole) <= blocks;
+    const int items = halves ? 2 * tiles - whole : tiles;
     int buf = 0, sbuf = 0;
     unsigned phase = 0, sphase = 0;
     if (threadIdx.x >= MMA_THREADS) {
         f4a_regs_dec<PRODUCER_REGS>();
         if (threadIdx.x == MMA_THREADS) {
-            for (int pid = blockIdx.x; pid < tiles; pid += blocks) {
-                int2 tile = f4a_tile_at<N, BN>(pid, num_m, num_n);
-                int m0 = tile.x * BM;
+            for (int item = blockIdx.x; item < items; item += blocks) {
+                const int2 at = f4a_item(item, whole, halves);
+                const bool half = at.y >= 0;
+                const f4a_tmap* aq = half ? xqh_map : xq_map;
+                const f4a_tmap* as_map = half ? xsh_map : xs_map;
+                const unsigned data_bytes = half ? (HM + BN) * F4A_DATA : STAGE_BYTES;
+                const unsigned scale_bytes = half ? (HM + BN) * F4A_TMA_SCALES : SCALE_BYTES;
+                int2 tile = f4a_tile_at<N, BN>(at.x, num_m, num_n);
+                int m0 = tile.x * BM + (half ? at.y * HM : 0);
                 int n0 = tile.y * BN;
                 for (int kt = 0; kt < KT; kt++) {
                     if (kt % SPAN == 0) {
                         f4a_mbar_wait(sempty + sbuf, sphase ^ 1);
                         unsigned char* ss = scale_smem + sbuf * SCALE_BYTES;
-                        f4a_expect_tx(sfull + sbuf, SCALE_BYTES);
-                        f4a_tma_load(ss, xs_map, kt / SPAN * F4A_TMA_SCALES, m0, sfull + sbuf);
+                        f4a_expect_tx(sfull + sbuf, scale_bytes);
+                        f4a_tma_load(ss, as_map, kt / SPAN * F4A_TMA_SCALES, m0, sfull + sbuf);
                         f4a_tma_load(ss + BM * F4A_TMA_SCALES, ws_map, kt / SPAN * F4A_TMA_SCALES, n0, sfull + sbuf);
                         if (++sbuf == SCALE_SLOTS) {
                             sbuf = 0;
@@ -347,8 +431,8 @@ __device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_t
                     }
                     f4a_mbar_wait(empty + buf, phase ^ 1);
                     unsigned char* as = gemm_smem + buf * STAGE_BYTES;
-                    f4a_expect_tx(full + buf, STAGE_BYTES);
-                    f4a_tma_load(as, xq_map, kt * F4A_DATA, m0, full + buf);
+                    f4a_expect_tx(full + buf, data_bytes);
+                    f4a_tma_load(as, aq, kt * F4A_DATA, m0, full + buf);
                     f4a_tma_load(as + BM * F4A_DATA, w_map, kt * F4A_DATA, n0, full + buf);
                     if (++buf == STAGES) {
                         buf = 0;
@@ -360,61 +444,19 @@ __device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_t
         return;
     }
     f4a_regs_inc<MMA_REGS>();
-"##.to_string(),
-        prim::thread_ids(false),
-        r##"    const float alpha = fp4_inv_global(wscales) / __ldg((const float*)wscales + 1);
-    for (int pid = blockIdx.x; pid < tiles; pid += blocks) {
-        float acc[MI][NJ][4];
-"##.to_string(),
-        prim::zero_frag("acc", ("i", "MI"), ("j", "NJ"), 8),
-        r##"        for (int kt = 0; kt < KT; kt++) {
-            if (kt % SPAN == 0) f4a_mbar_wait(sfull + sbuf, sphase);
-            f4a_mbar_wait(full + buf, phase);
-            const unsigned char* as = gemm_smem + buf * STAGE_BYTES;
-            const unsigned char* ws = as + BM * F4A_DATA;
-            const unsigned char* ass = scale_smem + sbuf * SCALE_BYTES + (kt % SPAN) * F4A_SCALES;
-            const unsigned char* wss = ass + BM * F4A_TMA_SCALES;
-#pragma unroll
-            for (int ks = 0; ks < KS; ks++) {
-                unsigned a[MI][4], sfa[MI];
-#pragma unroll
-                for (int i = 0; i < MI; i++) {
-                    int r = wm * TM + i * 16 + (lane & 15);
-                    ldsm_x4(a[i], as + f4a_chunk(r, ks * 2 + (lane >> 4)));
-                    sfa[i] = *(const unsigned*)(ass + (wm * TM + i * 16 + g + 8 * (lane & 1)) * F4A_TMA_SCALES + ks * 4);
-                }
-#pragma unroll
-                for (int j = 0; j < NJ; j += 2) {
-                    unsigned b[4];
-                    int r = wn * TN + j * 8 + (lane & 7) + ((lane >> 4) << 3);
-                    ldsm_x4(b, ws + f4a_chunk(r, ks * 2 + ((lane >> 3) & 1)));
-#pragma unroll
-                    for (int jj = 0; jj < 2; jj++) {
-                        unsigned sfb = *(const unsigned*)(wss + (wn * TN + (j + jj) * 8 + g) * F4A_TMA_SCALES + ks * 4);
-"##.to_string(),
-        prim::unroll_nest(24, &[("i", "MI")], false, "mma_fp4(acc[i][j + jj], a[i], b[2 * jj], b[2 * jj + 1], sfa[i], sfb);"),
-        r##"                    }
-                }
-            }
-            __syncwarp();
-            if (lane == 0) f4a_mbar_arrive(empty + buf);
-            if (++buf == STAGES) {
-                buf = 0;
-                phase ^= 1;
-            }
-            if (kt % SPAN == SPAN - 1 || kt == KT - 1) {
-                if (lane == 0) f4a_mbar_arrive(sempty + sbuf);
-                if (++sbuf == SCALE_SLOTS) {
-                    sbuf = 0;
-                    sphase ^= 1;
-                }
-            }
+    const float alpha = fp4_inv_global(wscales) / __ldg((const float*)wscales + 1);
+    for (int item = blockIdx.x; item < items; item += blocks) {
+        const int2 at = f4a_item(item, whole, halves);
+        int2 tile = f4a_tile_at<N, BN>(at.x, num_m, num_n);
+        if (at.y < 0) {
+            float acc[BM / WM / 16][BN / WN / 8][4];
+            f4a_consume<BM, BN, BM, WM, WN, STAGES, SCALE_SLOTS, KT>(acc, gemm_smem, scale_smem, full, empty, sfull, sempty, buf, phase, sbuf, sphase, alpha);
+            f4a_store<N, BM, BN, WM, WN, EPI>(acc, out, out_hi, out_lo, tokens, tile.x * BM, tile.y * BN);
+        } else {
+            float acc[HM / WM / 16][BN / WN / 8][4];
+            f4a_consume<BM, BN, HM, WM, WN, STAGES, SCALE_SLOTS, KT>(acc, gemm_smem, scale_smem, full, empty, sfull, sempty, buf, phase, sbuf, sphase, alpha);
+            f4a_store<N, HM, BN, WM, WN, EPI>(acc, out, out_hi, out_lo, tokens, tile.x * BM + at.y * HM, tile.y * BN);
         }
-"##.to_string(),
-        prim::unroll_nest(8, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] *= alpha;"),
-        r##"        int2 tile = f4a_tile_at<N, BN>(pid, num_m, num_n);
-        if constexpr (RUNS) f4a_runs<N, BM, BN, WM, WN, EPI>(acc, out, out_hi, out_lo, tokens, tile.x * BM, tile.y * BN);
-        else gemm_epilogue_at<N, BM, BN, WM, WN, EPI, false>(acc, nullptr, out, out_hi, out_lo, tokens, tile.x * BM, tile.y * BN);
     }
 }
 

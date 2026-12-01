@@ -126,6 +126,8 @@ def fp4_maps(xq, xs, w, ws, m, n, kk, tile):
         TensorMap(xs.data_ptr(), kk // 16, m, scale_box, bm, False),
         TensorMap(w.data_ptr(), kk // 2, n, 64, bn, True),
         TensorMap(ws.data_ptr() + 16, kk // 16, n, scale_box, bn, False),
+        TensorMap(xq.data_ptr(), kk // 2, m, 64, bm // 2, True),
+        TensorMap(xs.data_ptr(), kk // 16, m, scale_box, bm // 2, False),
     ]
 
 

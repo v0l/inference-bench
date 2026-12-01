@@ -2463,7 +2463,7 @@ impl Runtime {
             let ptr = |s: &CudaSlice<u8>| s.device_ptr(&self.stream).0;
             let ops = crate::tma::Fp4Operands { xq: ptr(&fa.q), xs: ptr(&fa.scales), w: ptr(packed), ws: ptr(scales) };
             maps = crate::tma::fp4_act_maps(&ops, tokens, rows, k, tile.bm, tile.bn)?;
-            b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(scales);
+            b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(&maps[4]).arg(&maps[5]).arg(scales);
         } else {
             b.arg(packed).arg(scales).arg(&fa.q).arg(&fa.scales);
         }

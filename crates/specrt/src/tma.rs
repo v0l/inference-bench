@@ -42,12 +42,14 @@ pub struct Fp4Operands {
     pub ws: u64,
 }
 
-pub fn fp4_act_maps(p: &Fp4Operands, tokens: usize, n: usize, k: usize, bm: usize, bn: usize) -> Result<[TensorMap; 4]> {
+pub fn fp4_act_maps(p: &Fp4Operands, tokens: usize, n: usize, k: usize, bm: usize, bn: usize) -> Result<[TensorMap; 6]> {
     let (data, scales) = (k / 2, k / crate::nvfp4::GROUP);
     Ok([
         tensor_map(p.xq, data, tokens, DATA_BOX, bm, true)?,
         tensor_map(p.xs, scales, tokens, SCALE_BOX, bm, false)?,
         tensor_map(p.w, data, n, DATA_BOX, bn, true)?,
         tensor_map(p.ws + crate::nvfp4::SCALE_HEADER as u64, scales, n, SCALE_BOX, bn, false)?,
+        tensor_map(p.xq, data, tokens, DATA_BOX, bm / 2, true)?,
+        tensor_map(p.xs, scales, tokens, SCALE_BOX, bm / 2, false)?,
     ])
 }

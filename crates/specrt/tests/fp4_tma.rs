@@ -103,7 +103,7 @@ fn compare(timing: bool) {
                 let ptr = |x: &CudaSlice<u8>| x.device_ptr(&stream).0;
                 let tile = kernel.tile().unwrap();
                 maps = fp4_act_maps(&Fp4Operands { xq: ptr(&xq), xs: ptr(&xs), w: ptr(&w), ws: ptr(&ws) }, tokens, n, k, tile.bm, tile.bn).unwrap();
-                b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(&ws);
+                b.arg(&maps[0]).arg(&maps[1]).arg(&maps[2]).arg(&maps[3]).arg(&maps[4]).arg(&maps[5]).arg(&ws);
             } else {
                 b.arg(&w).arg(&ws).arg(&xq).arg(&xs);
             }
@@ -148,7 +148,7 @@ fn compare(timing: bool) {
                 stream.clone_dtoh(&out).unwrap().iter().map(|v| v.to_bits()).collect()
             }
         };
-        for tokens in [97, 300, 1000, 2049] {
+        for tokens in [97, 300, 600, 1000, 1100, 2049] {
             let want = run(&format!("{linear}_f4a_big"), tokens);
             assert!(want[..tokens * width].iter().any(|&v| v != 0));
             for name in [format!("{linear}_f4a_tma"), format!("{linear}_f4a_tma_mid")] {
@@ -159,5 +159,5 @@ fn compare(timing: bool) {
             }
         }
     }
-    assert!(timing || checked == 16, "{checked}");
+    assert!(timing || checked == 24, "{checked}");
 }
