@@ -239,6 +239,7 @@ crates/appliance/scripts/qemu-tiny-whisper.sh
 crates/appliance/scripts/qemu-slots.sh
 crates/appliance/scripts/qemu-xfs.sh
 crates/appliance/scripts/qemu-netboot.sh
+crates/appliance/scripts/qemu-driver-host.sh
 crates/appliance/scripts/qemu-gpu-payload.sh
 crates/appliance/scripts/qemu-rdma.sh
 crates/appliance/scripts/prebuild-kernels.sh
@@ -254,6 +255,8 @@ The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ex
 - `qemu-gpu-payload.sh`: builds the GPU payload with `gpu-payload.sh` (or takes `IB_GPU_PAYLOAD`), packs the GPU image, checks every payload file against the `.run` and that each library resolves inside the image alone, then boots it with no GPU: `nvidia.ko` loads as far as `No NVIDIA GPU found`, init seeds the prebuilt kernel set (built with `inference-bench prebuild` against the payload's NVRTC) into the JIT cache on the data disk, the server dlopens the image's `libcuda` (`CUDA_ERROR_NO_DEVICE`) and transcribes on the CPU with the fixture's greedy tokens. Needs the kernel headers (`linux-headers-<release>`), `cpio` and `zstd`; the first run downloads about 510 MB into `~/.cache/inference-bench/appliance-gpu` and compiles the modules in about 25 s. It is the `appliance-gpu` CI job.
 - `qemu-rdma.sh`: two guests of the RDMA image on one ethernet segment (QEMU socket netdev, no host bridge or root), soft RoCE (`rdma_rxe`) on each, and `rdmacheck` driving the tiny Qwen3.5 fixture's embed and head stages over the rdma transport: 16 greedy tokens equal the fixture reference and the same chain over TCP, the `tests/rdma.rs` frame sizes round trip equal over rdma and TCP, `auto` picks rdma, a wrong key is refused. Needs `libibverbs1` and `ibverbs-providers` on the host (copied into the image), about 30 s once built.
 - `vfio-gpu-boot.sh --window-granted <pci address>` (under `~/.agents/bin/gpu-run 1 --`): the real GPU boot. Only in a window the owner grants, never GPU0. `--dry-run <pci address>` prints the plan and every `sudo` command and changes nothing; see [appliance.md](../design/appliance.md#gpu-payload).
+- `qemu-driver-host.sh`: the driver host profile (the server built with `--features driver-host` is `/init`), CPU only, about 15 s once built. Boot one checks the server runs as pid 1 and is the only user process, `isolcpus=1 nohz_full=1` on the command line becomes `decode_cpu = 1`, the fixture transcribes and the ACPI power button powers off; boot two adds `max_concurrent = 0` to the data disk config and checks the crash is logged to the console and the box reboots. It runs in the `appliance` CI job.
+- `jitter.sh --debian-only` (under `~/.agents/bin/gpu-run 1 --min-free 12000 --`): step time and ITL p50, p99 and p999 for the Qwen3.5-4B NVFP4 spec (the checkpoint from `bench4b.sh`) from `/v1/bench`, one sequence, 4 x 512 tokens, MTP off, for three arms per round: Debian, a second Debian run as the A/A control and Debian with `decode_cpu` set; 3 alternating rounds, the median p99 ratio to Debian per arm. About 4 min. `--window-granted <pci address>` adds the driver host GPU image (`gpu/driver-host.toml`) booted with the card passed through by VFIO as a fourth arm, its vCPU threads pinned to the last host CPUs, and prints KEEP or DROP against the 5% rule; it needs passwordless sudo and an owner window, like `vfio-gpu-boot.sh`.
 
 ## Tier 4: Qwen3.5-4B NVFP4
 

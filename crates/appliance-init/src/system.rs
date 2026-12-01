@@ -141,9 +141,41 @@ pub fn ensure_dirs(dirs: &[&Path]) -> Vec<String> {
         .collect()
 }
 
+pub fn user_processes(proc_dir: &Path) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = std::fs::read_dir(proc_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let cmdline = std::fs::read(e.path().join("cmdline")).ok()?;
+            let argv0 = cmdline.split(|b| *b == 0).next().filter(|a| !a.is_empty())?;
+            Some((pid, String::from_utf8_lossy(argv0).into_owned()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_threads_with_an_empty_cmdline_are_not_user_processes() {
+        let dir = std::env::temp_dir().join(format!("ib-procs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (pid, cmdline) in [("1", &b"/init\0"[..]), ("2", b""), ("57", b"/usr/bin/x\0-a\0")] {
+            std::fs::create_dir_all(dir.join(pid)).unwrap();
+            std::fs::write(dir.join(pid).join("cmdline"), cmdline).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("self")).unwrap();
+        assert_eq!(
+            user_processes(&dir),
+            vec![(1, "/init".to_string()), (57, "/usr/bin/x".to_string())]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn e2fsck_codes_above_two_leave_errors() {

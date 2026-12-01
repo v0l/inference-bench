@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf systemd-boot-efi ipxe jq socat e2fsprogs xfsprogs busybox linux-image-generic
+            qemu-system-x86 qemu-utils ovmf systemd-boot-efi ipxe jq socat e2fsprogs xfsprogs busybox libibverbs1 ibverbs-providers linux-image-generic
       - name: Open /dev/kvm and the kernel to the runner
         id: kvm
         run: |
@@ -62,6 +62,8 @@ jobs:
       - run: crates/appliance/scripts/qemu-xfs.sh
         if: steps.kvm.outputs.ok == 'true'
       - run: crates/appliance/scripts/qemu-netboot.sh
+        if: steps.kvm.outputs.ok == 'true'
+      - run: crates/appliance/scripts/qemu-driver-host.sh
         if: steps.kvm.outputs.ok == 'true'
 
   appliance-gpu:

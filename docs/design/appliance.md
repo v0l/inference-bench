@@ -1,6 +1,6 @@
 # Appliance image
 
-The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) built the image builder, the PID 1 init and a QEMU check with no GPU. Slice 2 (#1527) added the data partition, a read-only root and A/B image slots with a health good-mark. Slice 4 (#1529) boots the same UKI four ways: iPXE chainload, UEFI HTTP boot, a qcow2 or raw disk for libvirt hosts, and a USB stick, with the host config fetched from the boot server over TLS with a pinned key. Slice 3 (#1528) added the GPU payload: open kernel modules built for the image's kernel, GSP firmware, driver user space and NVRTC, with their licences. Slice 5 (#1531) added RDMA cluster mode: the verbs stack and soft RoCE, checked between two QEMU guests. A trimmed kernel is a later slice.
+The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) built the image builder, the PID 1 init and a QEMU check with no GPU. Slice 2 (#1527) added the data partition, a read-only root and A/B image slots with a health good-mark. Slice 4 (#1529) boots the same UKI four ways: iPXE chainload, UEFI HTTP boot, a qcow2 or raw disk for libvirt hosts, and a USB stick, with the host config fetched from the boot server over TLS with a pinned key. Slice 3 (#1528) added the GPU payload: open kernel modules built for the image's kernel, GSP firmware, driver user space and NVRTC, with their licences. Slice 6 (#1532) added the driver host profile, where the server itself is PID 1. Slice 5 (#1531) added RDMA cluster mode: the verbs stack and soft RoCE, checked between two QEMU guests. A trimmed kernel is a later slice.
 
 ## Image builder
 
@@ -120,13 +120,37 @@ Pipeline stages on separate boxes talk over `[placement.remote] transport = "rdm
 | `wait_secs` | 5 | how long to wait for each netdev and for the named soft RoCE ports to turn `ACTIVE` with an IPv4 GID |
 | `memlock_bytes` | unlimited | `RLIMIT_MEMLOCK` set on init and inherited by the server; each rdma stage connection pins 2 MiB |
 
-Init then logs every RDMA port from `/sys/class/infiniband` (`rdma: rxe0/1 ACTIVE Ethernet on eth0 gids [10.100.60.1]`) and `rdma: <n> of <m> ports active with an IPv4 GID`. A ConnectX port shows up from `mlx5_ib` alone; it needs only its address.
+Init then logs every RDMA port from `/sys/class/infiniband` (`rdma: rxe0/1 ACTIVE Ethernet on eth0 gids [10.100.60.1]`) and `rdma: <n> of <m> ports active with an IPv4 GID`. A ConnectX port shows up from `mlx5_ib` alone; it needs only its address. The step runs in `boot::prepare`, so the driver host profile brings RDMA up the same way: `qemu/driver-host.toml` puts soft RoCE on its NIC and `qemu-driver-host.sh` checks the port comes up `ACTIVE` with the guest's IPv4 GID.
 
 `crates/appliance/scripts/qemu-rdma.sh` checks it with no RDMA hardware. `qemu/rdma.toml` is a small image: the RDMA modules, the verbs libraries, the tiny Qwen3.5 fixture and `rdmacheck` (`crates/specrt/src/bin/rdmacheck.rs`) as the supervised program in place of the server, configured by `qemu/rdmacheck.toml` and `ib.linkcheck.*` command line keys. Two guests boot from it on one ethernet segment (a QEMU socket netdev, so no host bridge, tap or root), each with `rdma.addr=eth0=10.100.60.<n>/24` and soft RoCE on `eth0`. One serves the fixture's embed stage (layers 0..1, the embedding rows) and head stage (layers 1..3, final norm and greedy argmax over `lm_head`) as `wire.rs` stages with `transport = "rdma"` (`specrt::linkcheck`). The other connects a `Chain` over rdma and checks: 16 greedy tokens from a 12 token prompt equal the fixture reference and the same chain over TCP, every `tests/rdma.rs` frame size (0 B to 5 MiB) round trips equal over rdma and TCP, `auto` picks rdma, and a wrong key is refused before the queue pair is set up. The script also checks that `libibverbs` and both providers resolve inside the image alone.
 
 Measured on the desktop (Debian 6.12.115 stock kernel, 2 vCPUs per guest, 1 Dec 2026): initramfs 14.1 MB (29.8 MB unpacked), soft RoCE active 0.5 to 0.9 s after kernel start, 29 to 31 s from QEMU start to the result, most of it the 10 s connect wait and the latency loop. Soft RoCE between two guests is a correctness check, not a speed path: a ping round trip took 44 ms over rdma against 37 us over TCP on the same link. Speed numbers come from RoCE hardware.
 
 The real check is in a window the owner grants: two boxes with ConnectX NICs on a lossless (PFC) link, both booting the GPU image with `rdma.addr=<netdev>=<ip>/<prefix>`, one stage per box with `[placement.remote] transport = "rdma"` and `gpu_direct = true`, then `tests/rdma.rs` and `rdma_dmabuf.rs` (`SPECRT_RDMA_TEST_IP`) and a 27B pipeline split across the two.
+
+## Driver host profile
+
+Option C of [bare-metal.md](bare-metal.md): the server is PID 1. `inference-bench-server` built with `--features driver-host` links `inference_bench_appliance_init::boot` and, when it starts as pid 1, runs the same boot steps as the init (`boot::prepare`: mounts, modules, GPU nodes and the held GPU open, network, data disk, layered config, prebuilt kernels, read-only root, slot trial), then serves in the same process (`crates/server/src/driver_host.rs`). There is no other process: no supervisor, no engine child (`engine_process = true` is turned off and logged), no shell. A manifest makes it by naming the server binary as `[init] path` and `server = "/init"` in `[init.settings]`.
+
+- **Isolated decode CPU.** The init reads `/sys/devices/system/cpu/isolated` and, when the kernel isolated any CPU (`isolcpus=nohz,domain,managed_irq,<cpus> nohz_full=<cpus> rcu_nocbs=<cpus> irqaffinity=0` on the command line), writes the first one as `decode_cpu` into the run config unless the config already names one (`isolate.rs`), and logs `decode thread on cpu N (isolated [..], nohz_full [..])`. The serving thread pins itself there (see [scheduler.md](scheduler.md)). The plain appliance and a Debian host take `decode_cpu` from the config the same way.
+- **Crash policy.** A server that returns an error or panics logs `driver host crashed: <why>; rebooting in 3 s` to the console and reboots; the firmware and the A/B slots take over from there. The kernel's `panic=-1` reboots on a kernel panic and on PID 1 exiting. SIGTERM, SIGINT and the power button stop the server and power off as in the init; SIGUSR1 is ignored, there is no child to restart.
+- **Proof.** Two seconds after start pid 1 lists the user processes from `/proc` (`user processes: 1 (1 /init)`).
+
+`qemu/driver-host.toml` is the slice 1 image in this shape (`isolcpus=1` on 2 vCPUs) and `gpu/driver-host.toml` the GPU payload image with no fixtures, for the jitter bench. Measured with `qemu-driver-host.sh` on the desktop (1 Dec 2026, Debian 6.12.115 kernel): initramfs 19.6 MB, UKI 31.9 MB, `/v1/models` answers 0.60 s after kernel start, the crash boot reboots 3.0 s after the error.
+
+### Jitter
+
+`crates/appliance/scripts/jitter.sh` measures what the profile is for: step time and ITL tails of one decoding sequence, the Qwen3.5-4B NVFP4 spec, MTP off, 4 x 512 tokens per arm, 3 alternating rounds with an A/A control, the median over rounds of each arm's p99 over Debian's. The rule (#1532): keep the driver host profile only if step and ITL p99 both improve by 5% or more.
+
+Debian, RTX PRO 6000 Max-Q on GPU1, Threadripper 9960X, driver 595.112.07, the user's desktop session and GPU0 app running, 1 Dec 2026, commit `d1ecc6f2`:
+
+| Arm | step p50 ms | step p99 ms | step p999 ms | ITL p99 ms | p99 ratio step / ITL |
+|---|---|---|---|---|---|
+| Debian | 4.20 to 4.35 | 4.26 to 4.39 | 6.5 to 6.9 | 4.37 to 4.59 | 1 |
+| Debian, A/A | 4.24 to 4.36 | 4.30 to 4.42 | 6.5 to 6.9 | 4.35 to 4.49 | 1.008 / 0.995 |
+| Debian, `decode_cpu = 47` | 4.28 to 4.36 | 4.34 to 4.42 | 6.5 to 6.8 | 4.34 to 4.54 | 1.006 / 0.995 |
+
+On Debian the step p99 is 1.5% above the p50 and the ITL p99 3.7% above it, so no host profile can take 5% off p99 without making the median step faster, which is GPU time. Pinning the decode thread on Debian moved nothing past the A/A spread. The tail that is there sits at p999 (6.5 to 6.9 ms, about 2 steps in 2,048), which the 5% rule does not count. The driver host arm (`--window-granted`) needs GPU1 passed through by VFIO in an owner window; until it runs, the plain appliance stays the default and the profile stays a build flag.
 
 ## Boot paths
 
