@@ -11,7 +11,7 @@ The part of specrt that serves many requests at once: the paged KV pool, the sch
 | recurrent state | `crates/specrt/src/statepool.rs` | conv and delta-net state per slot (157 MB on the 27B) in a virtual range reserved at load, mapped on admission and unmapped on finish, cancel or preemption |
 | step interface | `crates/specrt/src/runtime/step.rs` | `prefill_slot` and `decode(rows)`; sampling on the device in `sample_rows` |
 | scheduler | `crates/specrt/src/sched.rs` | `BlockPool`, `Scheduler<E: Executor>`, events; no CUDA |
-| serving thread | `crates/specrt/src/serve.rs` | `Core` owns the scheduler on its own thread; `Serving` tokenises, submits and detokenises |
+| serving thread | `crates/specrt/src/serve.rs` | `Core` owns the scheduler on its own thread; `Serving` tokenises, submits and detokenises. With `decode_cpu` in the server config the thread pins itself to that CPU once the model is loaded and the vision encode thread is started, so loader and encode threads keep every CPU (`crates/specrt/src/affinity.rs`). `Stats` keeps the step time and token gap histograms twice: the Prometheus buckets and 1% wide buckets from 0.25 ms to 2 s (`step_secs_fine`, `inter_token_secs_fine`) that `/v1/bench` reads for its p99 |
 | server | `crates/core/src/serving.rs`, `crates/server` | `ServingTarget` shares one `Core`; `/metrics` from `crates/core/src/metrics_text.rs` |
 | load generator | `crates/core/src/loadtest.rs`, `inference-bench loadtest` | open loop Poisson arrivals against any OpenAI compatible URL |
 

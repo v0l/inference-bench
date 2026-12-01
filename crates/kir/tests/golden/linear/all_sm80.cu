@@ -206,29 +206,6 @@ extern "C" __global__ void __launch_bounds__(LA_D * LA_KSPLIT) gdn_step(const fl
     if (ks == 0) out[h * LA_D + v] = norm_w[v] * (o * inv) * silu(lin[LA_Z_OFF + h * LA_D + v]);
 }
 
-extern "C" __global__ void gdn_qk_prep(const float* mix, float* qn, float* kn) {
-    __shared__ float scratch[32];
-    int kh = blockIdx.x;
-    int t = blockIdx.y;
-    int d = threadIdx.x;
-    const float* row = mix + (size_t)t * LA_CONV_DIM;
-    float q = row[kh * LA_D + d];
-    float k = row[LA_KEY_DIM + kh * LA_D + d];
-    float qss = block_reduce<false>(q * q, scratch);
-    float kss = block_reduce<false>(k * k, scratch);
-    size_t at = ((size_t)t * LA_KH + kh) * LA_D + d;
-    qn[at] = l2_q(q, qss);
-    kn[at] = l2_k(k, kss);
-}
-
-extern "C" __global__ void gdn_gates(const float* ba, const float* neg_a, const float* dt_bias, float* g, float* beta) {
-    int t = blockIdx.x;
-    for (int h = threadIdx.x; h < LA_VH; h += blockDim.x) {
-        size_t at = (size_t)t * LA_VH + h;
-        gdn_gate(ba + (size_t)t * LA_BA_ROWS, neg_a, dt_bias, h, g[at], beta[at]);
-    }
-}
-
 template <int KSTEPS, bool LO = true, typename FA, typename FB>
 __device__ __forceinline__ void mma_split_tile(float* c, int m0, int n0, int lane, FA a_at, FB b_at) {
     int g = lane >> 2;
@@ -812,21 +789,6 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
                 if (warp + j * WARPS >= KD) continue;
                 st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)] = sr[j][n][e];
             }
-}
-
-
-extern "C" __global__ void gdn_gated_norm(const float* o, const float* lin, const float* norm_w, bf16_t* hi, bf16_t* lo) {
-    __shared__ float scratch[32];
-    int h = blockIdx.x;
-    int t = blockIdx.y;
-    int d = 2 * threadIdx.x;
-    const float* src = o + ((size_t)t * LA_VH + h) * LA_D;
-    float a = src[d];
-    float b = src[d + 1];
-    float inv = rsqrtf(block_reduce<false>(a * a + b * b, scratch) / LA_D + EPS);
-    const float* z = lin + (size_t)t * LA_IN_ROWS + LA_Z_OFF + h * LA_D;
-    split_store2(hi, lo, (size_t)t * LA_VALUE_DIM + h * LA_D + d, norm_w[d] * (a * inv) * silu(z[d]),
-                 norm_w[d + 1] * (b * inv) * silu(z[d + 1]));
 }
 
 extern "C" __global__ void gdn_conv_verify(const float* lin, const float* w, const float* state, float* mix, float* log,

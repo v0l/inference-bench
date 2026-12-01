@@ -52,6 +52,8 @@ pub struct ServeWire {
     pub tp: usize,
     pub grammar_cache: usize,
     pub solved: Option<Box<specrt::solve::Solved>>,
+    #[serde(default)]
+    pub decode_cpu: Option<usize>,
 }
 
 impl ServeWire {
@@ -82,6 +84,7 @@ impl ServeWire {
             tp: o.tp,
             grammar_cache: o.grammar_cache,
             solved: o.solved.clone(),
+            decode_cpu: o.decode_cpu,
         }
     }
 
@@ -113,6 +116,7 @@ impl ServeWire {
             tp: self.tp,
             grammar_cache: self.grammar_cache,
             solved: self.solved.clone(),
+            decode_cpu: self.decode_cpu,
         }
     }
 }

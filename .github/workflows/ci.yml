@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf systemd-boot-efi ipxe jq socat e2fsprogs xfsprogs busybox linux-image-generic
+            qemu-system-x86 qemu-utils ovmf systemd-boot-efi ipxe jq socat e2fsprogs xfsprogs busybox libibverbs1 ibverbs-providers linux-image-generic
       - name: Open /dev/kvm and the kernel to the runner
         id: kvm
         run: |
@@ -63,6 +63,8 @@ jobs:
         if: steps.kvm.outputs.ok == 'true'
       - run: crates/appliance/scripts/qemu-netboot.sh
         if: steps.kvm.outputs.ok == 'true'
+      - run: crates/appliance/scripts/qemu-driver-host.sh
+        if: steps.kvm.outputs.ok == 'true'
 
   appliance-gpu:
     name: appliance GPU payload
@@ -74,7 +76,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential kmod cpio zstd qemu-system-x86 qemu-utils ovmf systemd-boot-efi jq socat e2fsprogs \
-            linux-image-generic linux-headers-generic
+            libibverbs1 ibverbs-providers linux-image-generic linux-headers-generic
           release=$(ls /lib/modules | grep -- -generic$ | sort -V | tail -1)
           sudo install -m 0644 "/boot/vmlinuz-$release" "$RUNNER_TEMP/vmlinuz"
           echo "IB_KERNEL=$RUNNER_TEMP/vmlinuz" >> "$GITHUB_ENV"
@@ -105,6 +107,42 @@ jobs:
         with:
           key: appliance
       - run: IB_GPU_PAYLOAD="$RUNNER_TEMP/payload" crates/appliance/scripts/qemu-gpu-payload.sh
+        if: steps.kvm.outputs.ok == 'true'
+
+  appliance-rdma:
+    name: appliance soft RoCE between two guests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU, the kernel and the verbs libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 ovmf systemd-boot-efi jq socat e2fsprogs cpio zstd \
+            libibverbs1 ibverbs-providers linux-image-generic
+      - name: Open /dev/kvm and the kernel to the runner
+        id: kvm
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::notice::no /dev/kvm on this runner, skipping the soft RoCE QEMU check"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          release=$(ls /lib/modules | grep -- -generic$ | sort -V | tail -1)
+          sudo install -m 0644 "/boot/vmlinuz-$release" "$RUNNER_TEMP/vmlinuz"
+          echo "IB_KERNEL=$RUNNER_TEMP/vmlinuz" >> "$GITHUB_ENV"
+          echo "IB_KERNEL_RELEASE=$release" >> "$GITHUB_ENV"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.kvm.outputs.ok == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.kvm.outputs.ok == 'true'
+        with:
+          key: appliance
+      - run: crates/appliance/scripts/qemu-rdma.sh
         if: steps.kvm.outputs.ok == 'true'
 
   prebuilt-kernels:

@@ -1556,6 +1556,7 @@ async fn bench(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> R
     };
     let max_tokens = body["max_tokens"].as_u64().unwrap_or(64) as usize;
     let repeat = body["repeat"].as_u64().unwrap_or(1).clamp(1, 100) as usize;
+    let before = state.manager.serving_stats(&model);
     let mut runs = Vec::new();
     let mut ttfts = Vec::new();
     let mut rates = Vec::new();
@@ -1597,6 +1598,14 @@ async fn bench(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> R
     ttfts.sort_by(f64::total_cmp);
     rates.sort_by(f64::total_cmp);
     let wall = started.elapsed().as_secs_f64();
+    let window = state.manager.serving_stats(&model).map(|after| match &before {
+        Some(b) => (after.step_secs_fine.since(&b.step_secs_fine), after.inter_token_secs_fine.since(&b.inter_token_secs_fine)),
+        None => (after.step_secs_fine, after.inter_token_secs_fine),
+    });
+    let (step_ms, itl_ms) = match window {
+        Some((steps, itl)) => (latency_ms(&steps), latency_ms(&itl)),
+        None => (Value::Null, Value::Null),
+    };
     Ok(Json(json!({
         "model": model,
         "runs": runs,
@@ -1609,6 +1618,13 @@ async fn bench(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> R
             "tokens_per_sec": if wall > 0.0 { completion_tokens as f64 / wall } else { 0.0 },
             "ttft_secs": {"p50": percentile(&ttfts, 0.5), "p95": percentile(&ttfts, 0.95)},
             "decode_tok_s": {"p50": percentile(&rates, 0.5), "p95": percentile(&rates, 0.95)},
+            "step_ms": step_ms,
+            "itl_ms": itl_ms,
         },
     })))
+}
+
+fn latency_ms(h: &inference_bench_core::specrt_serve::Histogram) -> Value {
+    let q = |p: f64| h.quantile(p).map(|s| s * 1e3);
+    json!({"count": h.total, "mean": (h.total > 0).then(|| h.sum / h.total as f64 * 1e3), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99), "p999": q(0.999)})
 }
