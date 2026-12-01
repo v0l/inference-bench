@@ -617,6 +617,7 @@ impl Gguf {
                 params: Default::default(),
                 layer_values: Default::default(),
                 layer_base: 0,
+                reads: Vec::new(),
                 projection: Vec::new(),
                 o_cols: None,
                 o_cols_by: Vec::new(),

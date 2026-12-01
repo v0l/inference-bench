@@ -53,6 +53,14 @@ impl Runtime {
     }
 
     fn hand_width(&self) -> usize {
+        self.hand_buf().len() / self.chunk + self.carry_width()
+    }
+
+    fn carry_width(&self) -> usize {
+        self.spec.hyper.as_ref().filter(|h| h.carry).map_or(0, |h| h.streams)
+    }
+
+    fn main_width(&self) -> usize {
         self.hand_buf().len() / self.chunk
     }
 
@@ -61,14 +69,19 @@ impl Runtime {
     }
 
     pub fn export_hidden(&self, rows: usize) -> Result<Vec<f32>> {
-        let n = rows * self.hand_width();
-        Ok(self.stream.clone_dtoh(&self.hand_buf().slice(..n))?)
+        let mut out = self.stream.clone_dtoh(&self.hand_buf().slice(..rows * self.main_width()))?;
+        if self.carry_width() > 0 {
+            out.extend(self.stream.clone_dtoh(&self.pre.hyper_carry.slice(..rows * self.carry_width()))?);
+        }
+        Ok(out)
     }
 
     pub fn import_hidden(&mut self, hidden: &[f32]) -> Result<()> {
         let width = self.hand_width();
         ensure!(!hidden.is_empty() && hidden.len().is_multiple_of(width), "hidden state of {} floats", hidden.len());
         ensure!(hidden.len() <= width * self.chunk, "hidden state of {} floats exceeds the {} the stage holds", hidden.len(), width * self.chunk);
+        let rows = hidden.len() / width;
+        let (main, carry) = hidden.split_at(rows * self.main_width());
         self.stream.synchronize()?;
         let stream = self.stream.clone();
         let dst = match (&mut self.gated, &self.spec.hyper) {
@@ -76,7 +89,10 @@ impl Runtime {
             (None, Some(_)) => &mut self.pre.streams,
             _ => &mut self.pre.x,
         };
-        stream.memcpy_htod(hidden, &mut dst.slice_mut(..hidden.len()))?;
+        stream.memcpy_htod(main, &mut dst.slice_mut(..main.len()))?;
+        if !carry.is_empty() {
+            stream.memcpy_htod(carry, &mut self.pre.hyper_carry.slice_mut(..carry.len()))?;
+        }
         stream.synchronize()?;
         Ok(())
     }
@@ -90,7 +106,7 @@ impl Runtime {
     }
 
     pub fn hidden_capacity_bytes(&self) -> usize {
-        4 * self.hand_buf().len()
+        4 * (self.hand_buf().len() + self.carry_width() * self.chunk)
     }
 
     pub fn export_hidden_device(&self, rows: usize, dst: u64) -> Result<()> {
@@ -99,9 +115,14 @@ impl Runtime {
         ensure!(rows > 0 && bytes <= self.hidden_capacity_bytes(), "hidden state of {rows} rows does not fit the stage");
         self.ctx.bind_to_thread()?;
         self.stream.synchronize()?;
+        let main = rows * self.main_width() * 4;
         {
             let (src, _guard) = self.hand_buf().device_ptr(&self.stream);
-            unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src, bytes, self.stream.cu_stream())? };
+            unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src, main, self.stream.cu_stream())? };
+        }
+        if self.carry_width() > 0 {
+            let (src, _guard) = self.pre.hyper_carry.device_ptr(&self.stream);
+            unsafe { cudarc::driver::result::memcpy_dtod_async(dst + main as u64, src, bytes - main, self.stream.cu_stream())? };
         }
         self.stream.synchronize()?;
         Ok(())
@@ -113,6 +134,7 @@ impl Runtime {
         ensure!(rows > 0 && bytes <= self.hidden_capacity_bytes(), "hidden state of {rows} rows does not fit the stage");
         self.ctx.bind_to_thread()?;
         self.stream.synchronize()?;
+        let main = rows * self.main_width() * 4;
         {
             let stream = self.stream.clone();
             let buf = match (&mut self.gated, &self.spec.hyper) {
@@ -121,7 +143,12 @@ impl Runtime {
                 _ => &mut self.pre.x,
             };
             let (dst, _guard) = buf.device_ptr_mut(&stream);
-            unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src, bytes, self.stream.cu_stream())? };
+            unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src, main, self.stream.cu_stream())? };
+        }
+        if self.carry_width() > 0 {
+            let stream = self.stream.clone();
+            let (dst, _guard) = self.pre.hyper_carry.device_ptr_mut(&stream);
+            unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src + main as u64, bytes - main, self.stream.cu_stream())? };
         }
         self.stream.synchronize()?;
         Ok(())
@@ -133,16 +160,23 @@ impl Runtime {
 
     pub fn hand_off(&self, next: &mut Runtime, rows: usize) -> Result<()> {
         ensure!(self.hand_width() == next.hand_width(), "stages disagree on the hidden size");
-        let n = rows * self.hand_width();
+        let n = rows * self.main_width();
+        let c = rows * self.carry_width();
         if self.device_ordinal() != next.device_ordinal() {
             let link = crate::link::DeviceLink::new(&self.ctx, &next.ctx)?;
             let next_stream = next.stream.clone();
+            if c > 0 {
+                link.copy(&self.pre.hyper_carry, &self.stream, &mut next.pre.hyper_carry, &next_stream, c)?;
+            }
             let (src, dst) = (self.hand_buf(), next.hand_buf_mut());
             return link.copy(src, &self.stream, dst, &next_stream, n);
         }
         ensure!(n <= next.hand_buf().len(), "hidden state of {n} floats exceeds the next stage");
         next.stream.synchronize()?;
         self.stream.synchronize()?;
+        if c > 0 {
+            self.stream.memcpy_dtod(&self.pre.hyper_carry.slice(..c), &mut next.pre.hyper_carry.slice_mut(..c))?;
+        }
         let dst = next.hand_buf_mut();
         self.stream.memcpy_dtod(&self.hand_buf().slice(..n), &mut dst.slice_mut(..n))?;
         self.stream.synchronize()?;

@@ -1,0 +1,39 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "v41_engram_gather"
+threads = 32
+
+[args]
+width = "engram_head_dim"
+
+[[param]]
+name = "idx"
+type = "i32"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "table"
+role = "weight"
+access = "read"
+stored = "engram_table"
+
+[[param]]
+name = "emb"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "gather"
+name = "e"
+src = "table"
+index = "idx"
+row = "engram_heads"
+head = "engram_head_dim"
+
+[[stage]]
+op = "store"
+dst = "emb"
+value = "e"
+row = "engram_width"
+head = "engram_head_dim"

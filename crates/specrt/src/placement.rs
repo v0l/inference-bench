@@ -324,6 +324,7 @@ pub struct CostModel {
     head_counts: Vec<(&'static str, usize)>,
     pub max_tp: usize,
     prelude_layers: Vec<usize>,
+    reads_from: Vec<usize>,
 }
 
 const ALLREDUCES_PER_LAYER: f64 = 2.0;
@@ -399,6 +400,7 @@ impl CostModel {
             hop_bytes_per_element: 4,
             max_tp: usize::MAX,
             prelude_layers: spec.prelude.as_ref().map_or_else(Vec::new, |p| p.layers.clone()),
+            reads_from: (0..spec.layers.count).map(|l| spec.reads_from(l)).collect(),
             head_counts: {
                 let mut counts = vec![("attention heads", spec.attention.heads), ("kv heads", spec.attention.kv_heads)];
                 if let Some(la) = &spec.linear_attention {
@@ -659,6 +661,9 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
     let slice = &model.layers[start..end];
     if start != 0 && model.prelude_layers.iter().any(|l| (start..end).contains(l)) {
         return Err(format!("layers {start}..{end} of {} hold a prelude layer, which needs the token history only the first stage has", model.name));
+    }
+    if let Some(l) = (start..end).find(|&l| model.reads_from.get(l).is_some_and(|&f| f < start)) {
+        return Err(format!("layer {l} of {} reads state of layer {}, which the cut at {start} puts on another stage", model.name, model.reads_from[l]));
     }
     let mut weights: u64 = slice.iter().map(|l| l.weight_bytes).sum();
     if start == 0 {

@@ -1459,6 +1459,8 @@ pub struct Attention {
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub layer_base: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projection: Vec<Projection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o_cols: Option<String>,
@@ -2936,6 +2938,7 @@ impl Spec {
                 params: crate::family::read_params(&family.attention.params, &value)?,
                 layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value)?, &value)?,
                 layer_base: 0,
+                reads: family.attention.reads.clone(),
                 projection: family.attention.projection.clone(),
                 o_cols: family.attention.o_cols.clone(),
                 o_cols_by: family.attention.o_cols_by.clone(),
@@ -4043,6 +4046,23 @@ impl Spec {
 
     pub fn layer_value(&self, name: &str, layer: usize) -> Option<f64> {
         self.attention.layer_values.get(name).and_then(|v| v.get(layer + self.attention.layer_base).copied())
+    }
+
+    pub fn reads_from(&self, layer: usize) -> usize {
+        let mut from = layer;
+        let names = self.attention.node.iter().filter(|n| n.present_in(self.block(layer)) && self.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values());
+        for b in names {
+            if let crate::graph::Bind::Name(n) = b
+                && let Some((_, at)) = n.split_once('@')
+                && let Some(v) = self.layer_value(at, layer).filter(|v| *v >= 0.0)
+            {
+                from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+            }
+        }
+        for v in self.attention.reads.iter().filter_map(|k| self.layer_value(k, layer)).filter(|v| *v >= 0.0) {
+            from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+        }
+        from
     }
 
     pub fn state_slot(&self, binding: &str, layer: usize) -> Result<usize> {

@@ -125,6 +125,9 @@ impl RowBody {
                 out.extend(POSITION);
                 out.extend(PAGED);
                 Self::slot(params, &mut out);
+                if Self::has(params, "ratio") {
+                    out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
+                }
             }
             RowBody::IndexTopk { .. } => {
                 out.push(("q", Scalar::F32, Role::Activation, Access::Read));
@@ -317,6 +320,7 @@ impl RowBody {
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
             RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
+            RowBody::IndexTopk { candidates, block, topk, .. } if *candidates > 0 && candidates * block < *topk => Err("index_topk candidate blocks must hold at least topk keys".into()),
             RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
             RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into()),
             RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into()),
@@ -394,7 +398,7 @@ impl RowBody {
                 "    const int row = blockIdx.y;
     const int r = blockIdx.x;
     const int p = pos[row * pos_step] + row * row_step;
-    const int* table = seq_table(block_table, slots, row, pages);
+{closes}    const int* table = seq_table(block_table, slots, row, pages);
     size_t {cell} = (((size_t)table[p / PAGE] * {layers} + {layer}) * {rows} + r) * PAGE + p % PAGE;
     bf16_t* out = dst + {cell} * {stride} * KV_PLANES;
     const float* in = src + (size_t)row * {src_row} + {src_offset} + (size_t)r * {width};
@@ -407,6 +411,7 @@ impl RowBody {
 ",
                 layer = if Self::has(&k.params, "slot") { "slot" } else { "layer" },
                 cell = if Self::has(&k.params, "slot") { "cell" } else { "slot" },
+                closes = if Self::has(&k.params, "ratio") { "    if (ratio > 1 && (p + 1) % ratio != 0) return;\n" } else { "" },
             ),
             RowBody::LayerNorm { width, row, head, offset, eps } => format!(
                 "    constexpr int WIDTH = {width};
@@ -542,13 +547,14 @@ impl RowBody {
             for (int i = 1; i < warps; i++) {{
                 if (best_v[i] > v || (best_v[i] == v && best_i[i] < at)) {{ v = best_v[i]; at = best_i[i]; }}
             }}
-            bool live = r < n && at < MAX_KEYS;
+            bool live = r < n && at < MAX_KEYS{masked};
             {emit}
             if (live) score[at] = -3.0e30f;
         }}
         __syncthreads();
     }}
-{tail}"
+{tail}",
+                masked = if *candidates > 0 { " && v > -1.0e30f" } else { "" },
                 )
             }
             RowBody::HeadRms { row, head, offset, width, eps } => format!(
