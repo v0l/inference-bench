@@ -19,7 +19,7 @@ fn check_prefixes_errors_with_the_file() {
 fn emit_prints_cuda_wgsl_and_hip() {
     let sets = ["inter=3072".to_string(), "mlp_act=silu".to_string()];
     let cuda = emit_file("swiglu.kir", &src("swiglu.kir"), "sm_120", &sets).unwrap();
-    assert!(cuda.contains("__global__") && cuda.contains("swiglu("), "{cuda}");
+    assert!(cuda.contains("extern \"C\"") && cuda.contains("swiglu("), "{cuda}");
     let wgsl = emit_file("swiglu.kir", &src("swiglu.kir"), "wgsl", &sets).unwrap();
     assert!(wgsl.contains("@compute"), "{wgsl}");
     let hip = emit_file("swiglu.kir", &src("swiglu.kir"), "gfx1152", &sets).unwrap();

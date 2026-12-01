@@ -225,53 +225,21 @@ kind = "kir-kernel"
 family = "group_map"
 name = "delta_gates"
 threads = 64
-
-[args]
-width = "la_value_heads"
-
-[[const]]
-name = "linear"
-value = 20.0
-
-[[param]]
-name = "ba"
-role = "activation"
-access = "read"
-# neg_a and dt_bias: weight read; g and beta: activation write
-
-[[stage]]
-op = "load"
-name = "a"
-src = "ba"
-row = "la_ba_rows"
-offset = "la_value_heads"
-
-[[stage]]
-op = "load"
-name = "b"
-src = "ba"
-row = "la_ba_rows"
-
-# loads of na and db, then
-[[stage]]
-op = "value"
-name = "x"
-expr = "a + db"
-
-[[stage]]
-op = "store"
-dst = "g"
-value = "na * select(x > linear, x, log1p(exp(x)))"
-row = "la_value_heads"
-
-[[stage]]
-op = "store"
-dst = "beta"
-value = "1.0 / (1.0 + exp(-b))"
-row = "la_value_heads"
+args = { width = "la_value_heads" }
+const = [{ name = "linear", value = 20.0 }]
+# [[param]] ba (activation read), neg_a and dt_bias (weight read), g and beta (activation write)
+stage = [
+  { op = "load", name = "a", src = "ba", row = "la_ba_rows", offset = "la_value_heads" },
+  { op = "load", name = "b", src = "ba", row = "la_ba_rows" },
+  { op = "load", name = "na", src = "neg_a" },
+  { op = "load", name = "db", src = "dt_bias" },
+  { op = "value", name = "x", expr = "a + db" },
+  { op = "store", dst = "g", value = "na * select(x > linear, x, log1p(exp(x)))", row = "la_value_heads" },
+  { op = "store", dst = "beta", value = "1.0 / (1.0 + exp(-b))", row = "la_value_heads" },
+]
 ```
 
-(`crates/specrt/specs/delta_gates.toml`, shortened where marked.)
+(`crates/specrt/specs/delta_gates.toml`, here in inline table form.)
 
 ### Gated activation (`swiglu`)
 
@@ -293,48 +261,16 @@ kind = "kir-kernel"
 family = "compose"
 name = "swiglu"
 threads = 256
-
-[args]
-width = "inter"
-act = "mlp_act"
-
-[rows]
-iter = "grid"
-address = "advance"
-per_row = ["gate_up*2", "out"]
-
-# params gate_up (activation read) and out (activation write)
-
-[[stage]]
-op = "tile_load"
-name = "g"
-src = "gate_up"
-layout = "(width,2):(2,1)"
-at = ["i", "0"]
-materialize = "both"
-
-[[stage]]
-op = "epilogue"
-name = "a"
-expr = "${act}(g)"
-materialize = "both"
-
-[[stage]]
-op = "tile_load"
-name = "u"
-src = "gate_up"
-layout = "(width,2):(2,1)"
-at = ["i", "1"]
-
-[[stage]]
-op = "epilogue"
-name = "y"
-expr = "a * u"
-
-[[stage]]
-op = "tile_store"
-dst = "out"
-value = "y"
+args = { width = "inter", act = "mlp_act" }
+rows = { iter = "grid", address = "advance", per_row = ["gate_up*2", "out"] }
+# [[param]] gate_up (activation read), out (activation write)
+stage = [
+  { op = "tile_load", name = "g", src = "gate_up", layout = "(width,2):(2,1)", at = ["i", "0"], materialize = "both" },
+  { op = "epilogue", name = "a", expr = "${act}(g)", materialize = "both" },
+  { op = "tile_load", name = "u", src = "gate_up", layout = "(width,2):(2,1)", at = ["i", "1"] },
+  { op = "epilogue", name = "y", expr = "a * u" },
+  { op = "tile_store", dst = "out", value = "y" },
+]
 ```
 
 (`crates/kir/kernels/compose_swiglu.toml`; the spec's `crates/kir/kernels/swiglu.toml` is `family = "gated_activation"`, which `kir::desc::lowered` turns into this one.)
@@ -360,38 +296,15 @@ kind = "kir-kernel"
 family = "group_map"
 name = "row_softmax"
 threads = 256
-
-[args]
-width = "vocab"
-
-# params x (activation read) and y (activation write)
-
-[[stage]]
-op = "load"
-name = "v"
-src = "x"
-row = "vocab"
-
-[[stage]]
-op = "max"
-name = "m"
-expr = "v"
-
-[[stage]]
-op = "value"
-name = "e"
-expr = "exp(v - m)"
-
-[[stage]]
-op = "sum"
-name = "s"
-expr = "e"
-
-[[stage]]
-op = "store"
-dst = "y"
-value = "e / s"
-row = "vocab"
+args = { width = "vocab" }
+# [[param]] x (activation read), y (activation write)
+stage = [
+  { op = "load", name = "v", src = "x", row = "vocab" },
+  { op = "max", name = "m", expr = "v" },
+  { op = "value", name = "e", expr = "exp(v - m)" },
+  { op = "sum", name = "s", expr = "e" },
+  { op = "store", dst = "y", value = "e / s", row = "vocab" },
+]
 ```
 
 ## Proof and gaps
