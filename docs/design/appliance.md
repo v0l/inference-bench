@@ -1,6 +1,6 @@
 # Appliance image
 
-The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) built the image builder, the PID 1 init and a QEMU check with no GPU. Slice 2 (#1527) added the data partition, a read-only root and A/B image slots with a health good-mark. Slice 4 (#1529) boots the same UKI four ways: iPXE chainload, UEFI HTTP boot, a qcow2 or raw disk for libvirt hosts, and a USB stick, with the host config fetched from the boot server over TLS with a pinned key. Slice 3 (#1528) added the GPU payload: open kernel modules built for the image's kernel, GSP firmware, driver user space and NVRTC, with their licences. A trimmed kernel is a later slice.
+The appliance is option A of [bare-metal.md](bare-metal.md): a Linux kernel and an initramfs that runs `inference-bench-server` with nothing else. Slice 1 (#1526) built the image builder, the PID 1 init and a QEMU check with no GPU. Slice 2 (#1527) added the data partition, a read-only root and A/B image slots with a health good-mark. Slice 4 (#1529) boots the same UKI four ways: iPXE chainload, UEFI HTTP boot, a qcow2 or raw disk for libvirt hosts, and a USB stick, with the host config fetched from the boot server over TLS with a pinned key. Slice 3 (#1528) added the GPU payload: open kernel modules built for the image's kernel, GSP firmware, driver user space and NVRTC, with their licences. Slice 6 (#1532) added the driver host profile, where the server itself is PID 1. A trimmed kernel is a later slice.
 
 ## Image builder
 
@@ -102,6 +102,30 @@ The GPU image also carries the prebuilt kernel set of slice 7 (see Prebuilt kern
 `crates/appliance/scripts/qemu-gpu-payload.sh` checks it with no GPU: the image's NVIDIA files match the payload, every payload library resolves inside the unpacked image alone, the image's kernel set equals the prebuild output, `nvidia.ko` loads as far as `No NVIDIA GPU found` after `drm`, init reports no GPU and seeds the kernel set into the JIT cache on the data disk, and the server dlopens the image's `libcuda`, gets `CUDA_ERROR_NO_DEVICE` and transcribes the fixture on the CPU. It is the `appliance-gpu` CI job, which also builds the payload against the runner's `-generic` kernel.
 
 `crates/appliance/scripts/vfio-gpu-boot.sh --window-granted <pci address>` is the real GPU check, run under `~/.agents/bin/gpu-run 1 --` in a window the owner grants. `--dry-run <pci address>` needs no lock, changes nothing and exits 0: it prints the card, its IOMMU group and current drivers, then every `sudo` command the bind and the give back would run. Both modes refuse GPU0; the real run also refuses a card other than the locked one, a card with compute processes and an IOMMU group with other devices. It first serves the 27B NVFP4 spec (`qwen3.8-27b-nvfp4.toml`) on the host from the Hugging Face cache and records load time, prefill (three distinct 4000 word prompts, prompt tokens over TTFT) and decode (`/v1/bench`, 256 tokens, p50). It then copies the weights to an ext4 data disk image once, hands the card and its audio function to `vfio-pci`, boots the GPU image in QEMU with the card passed through, and records the GSP boot line from the console, the tiny Whisper transcription on the GPU (`/v1/audio/status` `reading_on` is `GPU`), a tiny Qwen3.5 completion, `/metrics` GPU memory, the 27B load (cold and with a warm JIT cache) and the same prefill and decode numbers. On exit it gives the card back to `nvidia` and turns persistence mode on again.
+
+## Driver host profile
+
+Option C of [bare-metal.md](bare-metal.md): the server is PID 1. `inference-bench-server` built with `--features driver-host` links `inference_bench_appliance_init::boot` and, when it starts as pid 1, runs the same boot steps as the init (`boot::prepare`: mounts, modules, GPU nodes and the held GPU open, network, data disk, layered config, prebuilt kernels, read-only root, slot trial), then serves in the same process (`crates/server/src/driver_host.rs`). There is no other process: no supervisor, no engine child (`engine_process = true` is turned off and logged), no shell. A manifest makes it by naming the server binary as `[init] path` and `server = "/init"` in `[init.settings]`.
+
+- **Isolated decode CPU.** The init reads `/sys/devices/system/cpu/isolated` and, when the kernel isolated any CPU (`isolcpus=nohz,domain,managed_irq,<cpus> nohz_full=<cpus> rcu_nocbs=<cpus> irqaffinity=0` on the command line), writes the first one as `decode_cpu` into the run config unless the config already names one (`isolate.rs`), and logs `decode thread on cpu N (isolated [..], nohz_full [..])`. The serving thread pins itself there (see [scheduler.md](scheduler.md)). The plain appliance and a Debian host take `decode_cpu` from the config the same way.
+- **Crash policy.** A server that returns an error or panics logs `driver host crashed: <why>; rebooting in 3 s` to the console and reboots; the firmware and the A/B slots take over from there. The kernel's `panic=-1` reboots on a kernel panic and on PID 1 exiting. SIGTERM, SIGINT and the power button stop the server and power off as in the init; SIGUSR1 is ignored, there is no child to restart.
+- **Proof.** Two seconds after start pid 1 lists the user processes from `/proc` (`user processes: 1 (1 /init)`).
+
+`qemu/driver-host.toml` is the slice 1 image in this shape (`isolcpus=1` on 2 vCPUs) and `gpu/driver-host.toml` the GPU payload image with no fixtures, for the jitter bench. Measured with `qemu-driver-host.sh` on the desktop (1 Dec 2026, Debian 6.12.115 kernel): initramfs 19.6 MB, UKI 31.9 MB, `/v1/models` answers 0.60 s after kernel start, the crash boot reboots 3.0 s after the error.
+
+### Jitter
+
+`crates/appliance/scripts/jitter.sh` measures what the profile is for: step time and ITL tails of one decoding sequence, the Qwen3.5-4B NVFP4 spec, MTP off, 4 x 512 tokens per arm, 3 alternating rounds with an A/A control, the median over rounds of each arm's p99 over Debian's. The rule (#1532): keep the driver host profile only if step and ITL p99 both improve by 5% or more.
+
+Debian, RTX PRO 6000 Max-Q on GPU1, Threadripper 9960X, driver 595.112.07, the user's desktop session and GPU0 app running, 1 Dec 2026, commit `d1ecc6f2`:
+
+| Arm | step p50 ms | step p99 ms | step p999 ms | ITL p99 ms | p99 ratio step / ITL |
+|---|---|---|---|---|---|
+| Debian | 4.20 to 4.35 | 4.26 to 4.39 | 6.5 to 6.9 | 4.37 to 4.59 | 1 |
+| Debian, A/A | 4.24 to 4.36 | 4.30 to 4.42 | 6.5 to 6.9 | 4.35 to 4.49 | 1.008 / 0.995 |
+| Debian, `decode_cpu = 47` | 4.28 to 4.36 | 4.34 to 4.42 | 6.5 to 6.8 | 4.34 to 4.54 | 1.006 / 0.995 |
+
+On Debian the step p99 is 1.5% above the p50 and the ITL p99 3.7% above it, so no host profile can take 5% off p99 without making the median step faster, which is GPU time. Pinning the decode thread on Debian moved nothing past the A/A spread. The tail that is there sits at p999 (6.5 to 6.9 ms, about 2 steps in 2,048), which the 5% rule does not count. The driver host arm (`--window-granted`) needs GPU1 passed through by VFIO in an owner window; until it runs, the plain appliance stays the default and the profile stays a build flag.
 
 ## Boot paths
 

@@ -26,8 +26,8 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/wgpu.md](design/wgpu.md) | the wgpu backend, its kernels and refusals | `crates/specrt/src/backends/`, `crates/specrt/src/wgsl.rs` |
 | [design/specs.md](design/specs.md) | family specs: matching, strict and describe modes, the decision table, family features | `crates/specrt/src/family.rs`, `crates/specrt/specs/` |
 | [design/app.md](design/app.md) | the desktop app: pages, load dialog, hardware and clusters | `crates/ui/src/` |
-| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slices 1, 2, 4 (QEMU part), 7 and 3 (build part) are built | `crates/appliance/`, `crates/appliance-init/` |
-| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB), the GPU payload, the prebuilt kernel set and the QEMU and VFIO checks | `crates/appliance/`, `crates/appliance-init/` |
+| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slices 1, 2, 4 (QEMU part), 7, 3 (build part) and 6 (profile, Debian jitter) are built | `crates/appliance/`, `crates/appliance-init/` |
+| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB), the GPU payload, the prebuilt kernel set, the driver host profile with its jitter numbers and the QEMU and VFIO checks | `crates/appliance/`, `crates/appliance-init/` |
 
 ## models: per model notes
 

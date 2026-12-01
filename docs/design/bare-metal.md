@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4 and the build part of 3 are built; the image builder, init, boot paths, prebuilt kernel set and GPU payload are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4, the build part of 3 and the profile and Debian measurement of 6 are built; the image builder, init, boot paths, prebuilt kernel set, GPU payload and driver host profile are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 
@@ -160,7 +160,7 @@ Against option A this changes very little, because option A was already that. Th
 | Restart on crash | init restarts the server | the kernel panics or reboots on PID 1 exit, so a crash is a reboot (seconds plus POST) |
 | glibc | needed by libcuda in both | same |
 
-C is a build flag of A (init and server in one binary), not a separate design. Taking it further, a "Linux library OS" with Unikraft or a Linux built as a unikernel (UKL), gives little: the GPU still needs `nvidia.ko` in a real kernel, and once a real kernel is there the process boundary costs us nothing measurable at inference time (decode is GPU bound, the host side is one thread per step).
+C is a build flag of A (init and server in one binary), not a separate design. It is built as the `driver-host` feature of the server ([appliance.md](appliance.md#driver-host-profile)). On Debian, decode step p99 is already within 1.5% of the median on the 4B (ITL within 3.7%), so the 5% p99 gain slice 6 asks for has little room; the driver host arm itself waits for a VFIO window. Taking it further, a "Linux library OS" with Unikraft or a Linux built as a unikernel (UKL), gives little: the GPU still needs `nvidia.ko` in a real kernel, and once a real kernel is there the process boundary costs us nothing measurable at inference time (decode is GPU bound, the host side is one thread per step).
 
 ## 5. What each option gains and breaks
 
