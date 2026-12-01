@@ -77,6 +77,7 @@ impl PrimKernel {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
+        t.check_msl(self.name, self.threads, self.smem_bytes(), &[])?;
         if !self.prim.languages().contains(&t.language) {
             return Err(format!("{}: {:?} has no {:?} lowering", self.name, self.prim, t.language));
         }
@@ -122,6 +123,7 @@ impl PrimKernel {
             Language::Cuda => Dialect::Cuda,
             Language::Wgsl => Dialect::Wgsl,
             Language::Hip => return Err(format!("{}: prims have no HIP lowering yet", self.name)),
+            Language::Msl => return Err(format!("{}: prims have no MSL lowering yet", self.name)),
         };
         Ok(match (d, self.prim) {
             (Dialect::Cuda, Prim::RmsSplit { width, eps }) => cuda_rms_split(self.name, width, eps),
@@ -227,6 +229,14 @@ pub fn gumbel(d: Dialect) -> String {
             let _ = writeln!(s, "    let u = (f32(x >> 8u) + 0.5) / 16777216.0;");
             let _ = writeln!(s, "    return -log(-log(u));\n}}");
         }
+        Dialect::Msl => {
+            let _ = writeln!(s, "inline float gumbel(uint seed, uint step, uint i) {{");
+            let _ = writeln!(s, "    uint x = seed * {a}u + step * {b}u + i * {c}u + 1u;");
+            let mix: Vec<String> = HASH_MIX.iter().map(|&(mul, v)| if mul { format!("x *= {v}u;") } else { format!("x ^= x >> {v}u;") }).collect();
+            let _ = writeln!(s, "    {}", mix.join(" "));
+            let _ = writeln!(s, "    float u = (float(x >> 8u) + 0.5f) / 16777216.0f;");
+            let _ = writeln!(s, "    return -metal::log(-metal::log(u));\n}}");
+        }
     }
     s
 }
@@ -235,6 +245,7 @@ fn argmax_tree(d: Dialect, half: &str) -> String {
     let (tid, int, bar, zero, shift, decl_v, decl_i) = match d {
         Dialect::Cuda => ("threadIdx.x", "int s", "__syncthreads();", "0", "1", "float ov", "int oi"),
         Dialect::Wgsl => ("li", "var s", "workgroupBarrier();", "0u", "1u", "let ov", "let oi"),
+        Dialect::Msl => ("li", "uint s", "threadgroup_barrier(mem_flags::mem_threadgroup);", "0u", "1u", "float ov", "uint oi"),
     };
     format!(
         "    best_v[{tid}] = bv;

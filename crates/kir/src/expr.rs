@@ -66,19 +66,19 @@ pub enum Expr {
     Call(&'static str, Vec<Expr>),
 }
 
-const UNARY: [(&str, &str, &str); 12] = [
-    ("erf", "erff", ""),
-    ("log1p", "log1pf", ""),
-    ("floor", "floorf", "floor"),
-    ("ceil", "ceilf", "ceil"),
-    ("sin", "sinf", "sin"),
-    ("cos", "cosf", "cos"),
-    ("tanh", "tanhf", "tanh"),
-    ("exp", "expf", "exp"),
-    ("log", "logf", "log"),
-    ("rsqrt", "rsqrtf", "inverseSqrt"),
-    ("sqrt", "sqrtf", "sqrt"),
-    ("abs", "fabsf", "abs"),
+const UNARY: [(&str, &str, &str, &str); 12] = [
+    ("erf", "erff", "", ""),
+    ("log1p", "log1pf", "", ""),
+    ("floor", "floorf", "floor", "metal::floor"),
+    ("ceil", "ceilf", "ceil", "metal::ceil"),
+    ("sin", "sinf", "sin", "metal::sin"),
+    ("cos", "cosf", "cos", "metal::cos"),
+    ("tanh", "tanhf", "tanh", "metal::tanh"),
+    ("exp", "expf", "exp", "metal::exp"),
+    ("log", "logf", "log", "metal::log"),
+    ("rsqrt", "rsqrtf", "inverseSqrt", "metal::rsqrt"),
+    ("sqrt", "sqrtf", "sqrt", "metal::sqrt"),
+    ("abs", "fabsf", "abs", "metal::abs"),
 ];
 
 const MACROS: [(&str, &str); 6] = [
@@ -98,7 +98,7 @@ pub fn apply_macro(name: &str, arg: Expr) -> Result<Expr, String> {
     Expr::parse(&format!("{name}(v)"))?.subst(&|n| (n == "v").then(|| arg.clone()))
 }
 
-const BINARY: [(&str, &str, &str); 2] = [("min", "fminf", "min"), ("max", "fmaxf", "max")];
+const BINARY: [(&str, &str, &str, &str); 2] = [("min", "fminf", "min", "metal::fmin"), ("max", "fmaxf", "max", "metal::fmax")];
 
 const MODULE: [(&str, usize, &str); 3] = [("gated", 2, "gated_act"), ("mapped", 1, "mapped_act"), ("e4m3", 1, "kir_e4m3_round")];
 
@@ -295,11 +295,11 @@ impl Parser<'_> {
             want(1)?;
             return Ok(Expr::Call("probit", args));
         }
-        if let Some((n, _, _)) = UNARY.iter().find(|(n, _, _)| *n == id && *n != "neg") {
+        if let Some((n, ..)) = UNARY.iter().find(|(n, ..)| *n == id && *n != "neg") {
             want(1)?;
             return Ok(Expr::Call(n, args));
         }
-        if let Some((n, arity, _)) = BINARY.iter().map(|(n, _, _)| (n, 2, "")).chain(MODULE.iter().map(|(n, a, c)| (n, *a, *c))).find(|(n, _, _)| **n == id) {
+        if let Some((n, arity, _)) = BINARY.iter().map(|(n, ..)| (n, 2, "")).chain(MODULE.iter().map(|(n, a, c)| (n, *a, *c))).find(|(n, _, _)| **n == id) {
             want(arity)?;
             return Ok(Expr::Call(n, args));
         }
@@ -438,10 +438,10 @@ impl Expr {
         Ok(match self {
             Expr::Lit(t) => {
                 let t = if t.contains(['.', 'e', 'E']) { t.clone() } else { format!("{t}.0") };
-                if d == Dialect::Cuda { format!("{t}f") } else { t }
+                if d == Dialect::Wgsl { t } else { format!("{t}f") }
             }
             Expr::Const(n, v) => match d {
-                Dialect::Cuda => format!("{}f", lit(*v)),
+                Dialect::Cuda | Dialect::Msl => format!("{}f", lit(*v)),
                 Dialect::Wgsl if wgsl_consts.contains(n) => n.to_uppercase(),
                 Dialect::Wgsl => lit(*v),
             },
@@ -450,31 +450,40 @@ impl Expr {
             Expr::Width => match d {
                 Dialect::Cuda => "WIDTH".into(),
                 Dialect::Wgsl => "f32(WIDTH)".into(),
+                Dialect::Msl => "float(WIDTH)".into(),
             },
             Expr::Neg(e) => format!("-{}", child(e, e.prec() < 6 || matches!(**e, Expr::Neg(_)))?),
             Expr::Bin(op, a, b) => format!("{} {} {}", child(a, a.prec() < op.prec())?, op.text(), child(b, b.prec() <= op.prec())?),
             Expr::Call("select", args) => {
                 let (c, a, b) = (child(&args[0], false)?, child(&args[1], false)?, child(&args[2], false)?);
                 match d {
-                    Dialect::Cuda => format!("({c} ? {a} : {b})"),
+                    Dialect::Cuda | Dialect::Msl => format!("({c} ? {a} : {b})"),
                     Dialect::Wgsl => format!("select({b}, {a}, {c})"),
                 }
             }
             Expr::Call(f, args) if MODULE.iter().any(|(n, _, _)| n == f) => {
                 let (_, _, cu) = MODULE.iter().find(|(n, _, _)| n == f).expect("checked above");
-                if d != Dialect::Cuda {
+                if d == Dialect::Wgsl {
                     return Err(format!("{f} is a CUDA module function with no WGSL lowering"));
+                }
+                if d == Dialect::Msl {
+                    return Err(format!("{f} is a CUDA module function with no MSL lowering"));
                 }
                 let parts: Result<Vec<String>, String> = args.iter().map(|a| child(a, false)).collect();
                 format!("{cu}({})", parts?.join(", "))
             }
             Expr::Call("probit", _) => return Err("probit is evaluated when the spec is read and has no device lowering".into()),
-            Expr::Call("erf", args) if d == Dialect::Wgsl => erf_poly(args[0].clone()).lower(d, wgsl_consts)?,
-            Expr::Call("log1p", _) if d == Dialect::Wgsl => return Err("log1p has only a CUDA lowering".into()),
+            Expr::Call("erf", args) if d != Dialect::Cuda => erf_poly(args[0].clone()).lower(d, wgsl_consts)?,
+            Expr::Call("log1p", _) if d != Dialect::Cuda => return Err("log1p has only a CUDA lowering".into()),
             Expr::Call(f, args) => {
-                let (_, cu, wg) = UNARY.iter().chain(BINARY.iter()).find(|(n, _, _)| n == f).ok_or_else(|| format!("unknown function {f}"))?;
+                let (_, cu, wg, msl) = UNARY.iter().chain(BINARY.iter()).find(|(n, ..)| n == f).ok_or_else(|| format!("unknown function {f}"))?;
                 let parts: Result<Vec<String>, String> = args.iter().map(|a| child(a, false)).collect();
-                format!("{}({})", if d == Dialect::Cuda { cu } else { wg }, parts?.join(", "))
+                let name = match d {
+                    Dialect::Cuda => cu,
+                    Dialect::Wgsl => wg,
+                    Dialect::Msl => msl,
+                };
+                format!("{name}({})", parts?.join(", "))
             }
         })
     }

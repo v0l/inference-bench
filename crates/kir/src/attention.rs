@@ -281,6 +281,7 @@ impl AttentionKernel {
     pub fn validate(&self) -> Result<(), AttentionError> {
         let t = &self.target;
         let bad = |s: String| Err(AttentionError(format!("{}: {s}", self.family.block())));
+        t.check_msl(self.family.block(), self.threads, self.smem_bytes, self.family.needs()).map_err(AttentionError)?;
         if t.language != Language::Cuda {
             return bad(format!("has no {:?} lowering", t.language));
         }

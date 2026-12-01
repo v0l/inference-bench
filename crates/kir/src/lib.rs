@@ -346,6 +346,7 @@ impl Kernel {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
+        t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
         let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
         if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
             return Err(format!(

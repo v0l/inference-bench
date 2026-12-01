@@ -69,21 +69,24 @@ fn wgsl_lit(v: f64) -> String {
 }
 
 const CUDA: Syntax = Syntax { f: "float", fl: cuda_lit, int_to_f: |e| format!("(float)({e})"), pow: "powf", clamp: |e| format!("fminf(fmaxf({e}, 0.0f), 1.0f)") };
+const MSL: Syntax = Syntax { f: "float", fl: cuda_lit, int_to_f: |e| format!("float({e})"), pow: "metal::pow", clamp: |e| format!("metal::clamp({e}, 0.0f, 1.0f)") };
 const WGSL: Syntax = Syntax { f: "f32", fl: wgsl_lit, int_to_f: |e| format!("f32({e})"), pow: "pow", clamp: |e| format!("clamp({e}, 0.0, 1.0)") };
 
 pub fn inv_freq_fn(d: Dialect, kinds: &[u32]) -> String {
     let s = match d {
         Dialect::Cuda => &CUDA,
         Dialect::Wgsl => &WGSL,
+        Dialect::Msl => &MSL,
     };
     let one = (s.fl)(1.0);
     let ramp_i = match d {
         Dialect::Cuda => "(float)i".to_string(),
         Dialect::Wgsl => "f32(i)".to_string(),
+        Dialect::Msl => "float(i)".to_string(),
     };
     let two_i = (s.int_to_f)(match d {
         Dialect::Cuda => "2 * i",
-        Dialect::Wgsl => "2u * i",
+        Dialect::Wgsl | Dialect::Msl => "2u * i",
     });
     let rot = (s.int_to_f)("ROT");
     let two_pi = (s.fl)(std::f64::consts::TAU);
@@ -121,6 +124,7 @@ pub fn inv_freq_fn(d: Dialect, kinds: &[u32]) -> String {
             "",
         ),
         Dialect::Wgsl => ("fn inv_freq(i: u32) -> f32 {\n".to_string(), "var", "u"),
+        Dialect::Msl => ("inline float inv_freq(uint i) {\n".to_string(), "float", "u"),
     };
     let mut out = sig;
     out.push_str(&format!("    {local} f = {one} / {}(THETA, {two_i} / {rot});\n", s.pow));
@@ -133,7 +137,7 @@ pub fn inv_freq_fn(d: Dialect, kinds: &[u32]) -> String {
     }
     out.push_str("    return f;\n}\n");
     let decl = match d {
-        Dialect::Cuda => format!("{} ", s.f),
+        Dialect::Cuda | Dialect::Msl => format!("{} ", s.f),
         Dialect::Wgsl => "let ".to_string(),
     };
     out.replace("let_ ", &decl)

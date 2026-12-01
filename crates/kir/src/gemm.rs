@@ -687,6 +687,10 @@ impl KernelInstance {
                 let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
                 Err(unsupported(name, &kind, "has no HIP lowering yet".to_string()))
             }
+            Language::Msl => {
+                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
+                Err(unsupported(name, &kind, "has no MSL lowering yet".to_string()))
+            }
         }
     }
 
@@ -844,6 +848,7 @@ impl KernelInstance {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return bad("kernel name is not an identifier".into());
         }
+        t.check_msl(&self.name, self.threads, self.smem_bytes, self.needs()).map_err(GemmError::Invalid)?;
         if !self.kind.languages().contains(&t.language) {
             return Err(unsupported(&self.name, &self.kind, format!("has no {:?} lowering", t.language)));
         }
