@@ -406,6 +406,7 @@ impl crate::target::Target for ScriptedServing {
         }
         for v in c.itl.lock().unwrap().iter() {
             s.inter_token_secs.observe(*v);
+            s.inter_token_secs_fine.observe(*v);
         }
         if let Some((plan, stats)) = &self.script.offload {
             s.offload_plan = Some(plan.clone());

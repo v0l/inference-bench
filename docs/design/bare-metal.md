@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1 and the QEMU part of 4 are built; the image builder, init and boot paths are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4, the build part of 3, the soft RoCE part of 5 and the profile and Debian measurement of 6 are built; the image builder, init, boot paths, prebuilt kernel set, GPU payload, RDMA cluster mode and driver host profile are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 
@@ -74,7 +74,7 @@ The spike shows the software side is under half a second to a listening server. 
 | UEFI POST on a server board | 20 to 90 s (memory training, option ROMs, BMC) | the board vendor, not us |
 | UKI load from NVMe or USB | under 1 s; PXE over 1 GbE for 200 MB about 2 s, over 10 GbE well under 1 s | us, by image size |
 | Kernel to init | 0.2 to 0.4 s (spike) | us |
-| `nvidia.ko` load and GSP boot | estimated 1 to 3 s per card (firmware upload and GSP init); not measured here because GPU0 is in use, slice 3 measures it | NVIDIA |
+| `nvidia.ko` load and GSP boot | estimated 1 to 3 s per card (firmware upload and GSP init); not measured yet: `crates/appliance/scripts/vfio-gpu-boot.sh` measures it in a granted window | NVIDIA |
 | Model load | bound by NVMe: 10 GB/s on the Samsung 9100 (`docs/design/moe-offload.md`), so 3 s for the 27B NVFP4 weights, plus the JIT cache (warm) | us |
 
 Against a Debian server boot the win is the 10 to 30 s of distro init and the lack of drift, not the POST.
@@ -95,7 +95,7 @@ Conclusion: an appliance image with open modules, unmodified GSP firmware, drive
 
 ### 2.5 Cheaper still: no NVRTC on the box
 
-NVRTC is the largest single file and only turns CUDA C++ into PTX or cubin. kir already compiles cubins (`jit::cubin_for`) and keeps a disk cache keyed by source, arch and options (`jit::cache_key`). An appliance could ship a cubin set built in CI for each target arch (sm_80, sm_89, sm_90, sm_120) for the specs it serves, and fall back to NVRTC only when a spec or option misses the cache. That drops 39 MB compressed and the JIT time at first load. It is an optimisation for a later slice, not a requirement.
+NVRTC is the largest single file and only turns CUDA C++ into PTX or cubin. kir already compiles cubins (`jit::cubin_for`) and keeps a disk cache keyed by source, arch and options (`jit::cache_key`). An appliance ships a cubin set built in CI for each target GPU for the specs it serves (`inference-bench prebuild`, slice 7, see [engine.md](engine.md#prebuilt-cubins)) and falls back to NVRTC only when a spec, option or GPU misses the set. The kernel source depends on the SM count and shared memory as well as the arch (sm_80, sm_89, sm_90, sm_120), so the set is per GPU model. That drops 39 MB compressed and the JIT time at first load for the GPUs it covers.
 
 ## 3. Option B: a Rust unikernel or microkernel
 
@@ -160,7 +160,7 @@ Against option A this changes very little, because option A was already that. Th
 | Restart on crash | init restarts the server | the kernel panics or reboots on PID 1 exit, so a crash is a reboot (seconds plus POST) |
 | glibc | needed by libcuda in both | same |
 
-C is a build flag of A (init and server in one binary), not a separate design. Taking it further, a "Linux library OS" with Unikraft or a Linux built as a unikernel (UKL), gives little: the GPU still needs `nvidia.ko` in a real kernel, and once a real kernel is there the process boundary costs us nothing measurable at inference time (decode is GPU bound, the host side is one thread per step).
+C is a build flag of A (init and server in one binary), not a separate design. It is built as the `driver-host` feature of the server ([appliance.md](appliance.md#driver-host-profile)). On Debian, decode step p99 is already within 1.5% of the median on the 4B (ITL within 3.7%), so the 5% p99 gain slice 6 asks for has little room; the driver host arm itself waits for a VFIO window. Taking it further, a "Linux library OS" with Unikraft or a Linux built as a unikernel (UKL), gives little: the GPU still needs `nvidia.ko` in a real kernel, and once a real kernel is there the process boundary costs us nothing measurable at inference time (decode is GPU bound, the host side is one thread per step).
 
 ## 5. What each option gains and breaks
 
@@ -173,7 +173,7 @@ C is a build flag of A (init and server in one binary), not a separate design. T
 | Attack surface | full distro, sshd, package manager | kernel, NIC, our server only; read-only root; no shell | smallest, but every driver is new and unaudited code | smallest of the Linux ones |
 | Rented GPU boxes (vast.ai and similar) | works, they hand out containers or VMs | does not apply: you get a container on their kernel. Ship the same files as a container image instead | does not apply | does not apply |
 | Bare-metal rentals and LNVPS marketplace nodes (a Debian 13 libvirt host today) | install a .deb | boot the UKI by PXE or as the OS on the GPU node; a VM with VFIO passthrough of the GPU can boot the same image as a qcow2 | only on hardware we own | as A |
-| RDMA cluster mode (`rdma.rs`, gpu-direct) | works | works if the image has `mlx5_ib`, `ib_uverbs`, `rdma_rxe`, `nvidia-peermem` (9 KB), dma-buf and `libibverbs` plus the provider (`libmlx5`, 0.5 MB) | breaks: needs an RDMA NIC driver and verbs on the new OS | as A |
+| RDMA cluster mode (`rdma.rs`, gpu-direct) | works | works: the image has `ib_core`, `ib_uverbs`, `mlx5_core`, `mlx5_ib`, `rdma_rxe`, dma-buf and `libibverbs` with the `librxe` and `libmlx5` providers. GPU direct goes through dma-buf (`ibv_reg_dmabuf_mr`), so `nvidia-peermem` is not needed; it only loads against MLNX_OFED's peer memory symbols, which a stock kernel lacks | breaks: needs an RDMA NIC driver and verbs on the new OS | as A |
 | NVMe offload (`diskio.rs`, `O_DIRECT`) | works | works, NVMe and ext4 or xfs in the kernel config | breaks until we write NVMe and a filesystem | as A |
 | Desktop app (`inference-bench-ui`) | the product | not on the appliance; the app connects to it over the network as a remote server, as it does with hosts today (`specrt::host`, pairing) | same | same |
 | Spec auto updates | works | works, written to the data partition | needs TLS and a filesystem | as A |

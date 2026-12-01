@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug, Default)]
 pub struct ModuleIndex {
@@ -111,6 +111,86 @@ impl ModuleIndex {
         }
         Ok(out)
     }
+
+    pub fn closure_after(
+        &self,
+        wanted: &[String],
+        soft: &[String],
+        loaded: &[String],
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut seen: BTreeSet<String> = loaded.iter().map(|p| name_of(p)).collect();
+        for s in soft {
+            let targets = self.alias_of.get(s).cloned().unwrap_or_else(|| vec![s.clone()]);
+            for t in targets {
+                if self.aliases.contains_key(&t) {
+                    self.visit(&t, &mut out, &mut seen, true)?;
+                }
+            }
+        }
+        for w in wanted {
+            self.visit(w, &mut out, &mut seen, false)?;
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ModInfo {
+    pub name: String,
+    pub depends: Vec<String>,
+    pub softdep_pre: Vec<String>,
+    pub vermagic: String,
+    pub firmware: Vec<String>,
+}
+
+impl ModInfo {
+    pub fn parse(modinfo: &[u8]) -> Self {
+        let mut info = Self::default();
+        for field in modinfo.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+            let text = String::from_utf8_lossy(field);
+            let Some((key, value)) = text.split_once('=') else { continue };
+            let list = || value.split(',').filter(|v| !v.is_empty()).map(|v| v.replace('-', "_"));
+            match key {
+                "name" => info.name = value.replace('-', "_"),
+                "depends" => info.depends.extend(list()),
+                "vermagic" => info.vermagic = value.trim().to_string(),
+                "firmware" => info.firmware.push(value.to_string()),
+                "softdep" => {
+                    let mut pre = false;
+                    for w in value.split([' ', ',']).filter(|w| !w.is_empty()) {
+                        match w {
+                            "pre:" => pre = true,
+                            "post:" => pre = false,
+                            w if pre => info.softdep_pre.push(w.replace('-', "_")),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        info
+    }
+
+    pub fn read(ko: &[u8]) -> Result<Self> {
+        let Some(section) = crate::elf::section(ko, ".modinfo")? else {
+            bail!("no .modinfo section, not a kernel module")
+        };
+        let info = Self::parse(section);
+        ensure!(!info.name.is_empty(), "the module has no name in .modinfo");
+        Ok(info)
+    }
+
+    pub fn check_release(&self, release: &str) -> Result<()> {
+        let built_for = self.vermagic.split_whitespace().next().unwrap_or_default();
+        ensure!(
+            built_for == release,
+            "module {} was built for kernel {built_for}, the image runs {release}",
+            self.name
+        );
+        Ok(())
+    }
 }
 
 pub fn host_release() -> Result<String> {
@@ -169,6 +249,43 @@ kernel/net/core/failover.ko.xz:
                 "kernel/fs/jbd2/jbd2.ko.xz"
             ]
         );
+    }
+
+    #[test]
+    fn modinfo_gives_name_dependencies_softdeps_and_the_kernel_it_was_built_for() {
+        let raw = b"import_ns=DMA_BUF\0firmware=nvidia/595.112.07/gsp_tu10x.bin\0firmware=nvidia/595.112.07/gsp_ga10x.bin\0softdep=pre: ecdh_generic,ecdsa_generic\0depends=drm\0name=nvidia\0vermagic=6.12.115+deb13.1-amd64 SMP preempt mod_unload modversions \0";
+        let info = ModInfo::parse(raw);
+        assert_eq!(info.name, "nvidia");
+        assert_eq!(info.depends, ["drm"]);
+        assert_eq!(info.softdep_pre, ["ecdh_generic", "ecdsa_generic"]);
+        assert_eq!(info.firmware.len(), 2);
+        info.check_release("6.12.115+deb13.1-amd64").unwrap();
+        let wrong = info.check_release("6.12.74+deb13+1-amd64").unwrap_err().to_string();
+        assert!(wrong.contains("built for kernel 6.12.115+deb13.1-amd64"), "{wrong}");
+        let uvm = ModInfo::parse(b"depends=nvidia\0name=nvidia_uvm\0vermagic=6.12.115+deb13.1-amd64 SMP\0");
+        assert_eq!(uvm.depends, ["nvidia"]);
+        assert!(uvm.softdep_pre.is_empty());
+        let ko = crate::elf::fake::relocatable(&[(".modinfo", raw)]);
+        assert_eq!(ModInfo::read(&ko).unwrap(), info);
+        assert!(ModInfo::read(&crate::elf::fake::relocatable(&[(".text", b"x")])).is_err());
+    }
+
+    #[test]
+    fn an_extra_module_pulls_in_its_tree_dependencies_and_skips_ones_already_loaded() {
+        let dep = "kernel/drivers/gpu/drm/drm.ko.xz:\nkernel/crypto/ecdh_generic.ko.xz:\nkernel/lib/crc16.ko.xz:\n";
+        let idx = ModuleIndex::parse(dep, "", "kernel/crypto/ecdsa_generic.ko\n");
+        let got = idx
+            .closure_after(
+                &["drm".into()],
+                &["ecdh_generic".into(), "ecdsa_generic".into(), "nope".into()],
+                &["kernel/lib/crc16.ko.xz".into()],
+            )
+            .unwrap();
+        assert_eq!(got, ["kernel/crypto/ecdh_generic.ko.xz", "kernel/drivers/gpu/drm/drm.ko.xz"]);
+        let again = idx
+            .closure_after(&["drm".into()], &[], &["kernel/drivers/gpu/drm/drm.ko.xz".into()])
+            .unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]

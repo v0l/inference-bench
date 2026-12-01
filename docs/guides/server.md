@@ -29,7 +29,7 @@ INFERENCE_BENCH_API_KEYS=sk-local ./target/release/inference-bench-server \
 | `POST /v1/responses` | OpenAI Responses, stateless (`previous_response_id` is refused), stream and non-stream, function tools, reasoning items |
 | `GET /props`, `GET /slots` | llama.cpp style model properties (chat template, `chat_template_caps`, generation defaults, context) and slots |
 | `POST /v1/embeddings` | 501: the engine has no embeddings |
-| `POST /v1/bench` | `{"model", "prompts": [...], "max_tokens", "repeat"}` returns per-run and summary stats (tokens/s, TTFT and decode p50/p95) |
+| `POST /v1/bench` | `{"model", "prompts": [...], "max_tokens", "repeat"}` returns per-run and summary stats (tokens/s, TTFT and decode p50/p95, and on the batched engine `step_ms` and `itl_ms` with count, mean, p50, p90, p99 and p999 over the scheduler steps and token gaps of this call, from 1% wide histogram buckets; null on the plain engine) |
 | `GET /health` | Always open |
 | `GET /metrics` | Prometheus text. Open unless `protect_metrics = true` |
 | `POST /load`, `POST /unload` | Load the default model (or `?model=ID`); unload it to give the GPU back. Unload is 409 while a request is running, `?wait=1` waits for them to finish |

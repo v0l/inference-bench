@@ -246,7 +246,7 @@ fn click_settled(h: &mut Harness<'static, App>, label: &str) {
 
 pub(crate) fn with_gpu(h: &mut Harness<'static, App>, used: u64, total: u64) {
     let app = h.state_mut();
-    app.gpu = vec![inference_bench_core::gpu::GpuStats { name: "test".into(), used_bytes: used, total_bytes: total, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None }];
+    app.gpu = vec![inference_bench_core::gpu::GpuStats { name: "test".into(), used_bytes: used, total_bytes: total, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() }];
     app.gpu_at = Some(Instant::now() + Duration::from_secs(600));
     app.gpu_poll = Default::default();
 }
@@ -287,7 +287,7 @@ fn the_27b_config_gives_the_load_dialog_a_262144_maximum() {
 #[test]
 fn the_load_dialog_judges_fit_across_every_gpu_like_discover_does() {
     let mut h = harness("load-three-gpus", Tab::Models);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(24), gpu(24), gpu(24)];
@@ -460,6 +460,109 @@ fn loading_from_the_dialog_uses_the_chosen_context_and_remembers_it() {
     assert_eq!(h.state().tab, Tab::Chat);
     h.state_mut().open_load_dialog(&m);
     assert_eq!(h.state().load.as_ref().unwrap().ctx, 16384);
+}
+
+#[test]
+fn a_refused_model_shows_its_reason_on_the_card_and_the_hidden_count_names_the_filter() {
+    let mut h = harness("refused-reason", Tab::Models);
+    h.run();
+    let hidden = h.state().library.iter().filter(|m| !models::runs_here(m)).count();
+    assert!(hidden > 0);
+    let line = models::hidden_line(hidden, "").unwrap();
+    assert!(line.ends_with("hidden: show unusable"), "{line}");
+    h.get_by_label_contains(&line);
+    h.state_mut().models.show_all = true;
+    h.run();
+    h.get_by_label_contains("not supported: ");
+}
+
+#[test]
+fn a_search_that_matches_only_hidden_models_says_so_and_not_that_nothing_matches() {
+    let root = dir("hidden-query");
+    let m = root.join("GLM-Odd");
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::write(m.join("config.json"), r#"{"architectures":["OddForCausalLM"],"model_type":"odd","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#).unwrap();
+    std::fs::write(m.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+    let found = inference_bench_core::library::scan_folder(&root);
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("hidden-query-ui", Tab::Models, size);
+        h.state_mut().library = found.clone();
+        h.state_mut().models.library_query = "GLM".into();
+        h.run();
+        h.get_by_label_contains("1 model matching GLM is hidden: show unusable");
+        assert!(h.query_by_label_contains("no model matches").is_none());
+        h.state_mut().models.library_query = "nothing-like-this".into();
+        h.run();
+        h.get_by_label_contains("no model matches");
+        assert!(h.query_by_label_contains("hidden: show unusable").is_none());
+    }
+}
+
+#[test]
+fn the_card_says_what_memory_is_missing_and_who_holds_it() {
+    use inference_bench_core::gpu::GpuStats;
+    let m = real_model("Qwen3-0.6B");
+    let mut big = m.clone();
+    big.size_bytes = 160 << 30;
+    let gpu = |others: Vec<(String, u64)>| GpuStats { name: "RTX".into(), used_bytes: 57 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: Some(0), others };
+    let gpus = vec![gpu(vec![("VLLM::EngineCore".into(), 57 << 30)]), gpu(Vec::new())];
+    let line = models::memory_shortfall(&big, &gpus).unwrap();
+    assert_eq!(line, "cannot load now: needs 160.0 GB, 78.0 GB free, 114.0 GB used by other processes: VLLM::EngineCore 57.0 GB");
+    big.size_bytes = 10 << 30;
+    assert!(models::memory_shortfall(&big, &gpus).is_none());
+    assert!(models::memory_shortfall(&m, &[]).is_none());
+}
+
+#[test]
+fn a_failed_specs_update_names_the_status_and_the_last_success() {
+    let t = chrono::DateTime::parse_from_rfc3339("2026-11-18T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    let line = specs::failure_line("spec update failed: https://api.github.com/repos/x/commits/y answered 403 rate limited: set a GitHub token in settings", Some(t));
+    assert!(line.starts_with("specs update failed: 403 rate limited: set a GitHub token in settings, last success 2026-11-1"), "{line}");
+    assert!(specs::failure_line("boom", None).ends_with("last success never"));
+}
+
+#[test]
+fn a_purpose_built_refused_model_shows_its_exact_reason_at_desktop_and_phone_width() {
+    let root = dir("refused-purpose");
+    let m = root.join("Odd-Model");
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::write(m.join("config.json"), r#"{"architectures":["OddForCausalLM"],"model_type":"odd","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#).unwrap();
+    std::fs::write(m.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+    let found = inference_bench_core::library::scan_folder(&root);
+    assert_eq!(found.len(), 1);
+    let reason = found[0].support_for("specrt").unwrap().reason.clone();
+    assert!(!reason.is_empty() && !found[0].support_for("specrt").unwrap().supported);
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("refused-purpose-ui", Tab::Models, size);
+        h.state_mut().library = found.clone();
+        h.run();
+        h.get_by_label_contains("1 model hidden: show unusable");
+        assert!(h.query_by_label_contains("Odd-Model").is_none(), "hidden while the filter is on");
+        h.state_mut().models.show_all = true;
+        h.run();
+        h.get_by_label_contains(&format!("not supported: {reason}"));
+        h.get_by_label_contains("Odd-Model");
+        assert!(h.query_by_label_contains("hidden: show unusable").is_none());
+    }
+}
+
+#[test]
+fn the_load_dialog_says_what_memory_is_missing_and_who_holds_it() {
+    use inference_bench_core::gpu::GpuStats;
+    let mut h = harness("load-shortfall", Tab::Models);
+    let mut m = real_model("Qwen3-0.6B");
+    m.size_bytes = 160 << 30;
+    let gpu = |others: Vec<(String, u64)>| GpuStats { name: "RTX".into(), used_bytes: 57 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: Some(0), others };
+    {
+        let app = h.state_mut();
+        app.gpu = vec![gpu(vec![("VLLM::EngineCore".into(), 57 << 30)])];
+        app.gpu_at = Some(Instant::now() + Duration::from_secs(600));
+        app.gpu_poll = Default::default();
+        app.library[0] = m.clone();
+        app.open_load_dialog(&m);
+    }
+    h.run();
+    h.get_by_label_contains("cannot load now: needs 160.0 GB, 39.0 GB free, 57.0 GB used by other processes: VLLM::EngineCore 57.0 GB");
 }
 
 #[test]
@@ -656,6 +759,32 @@ fn the_agent_chat_shows_the_reasoning_parser_output_as_thinking() {
     assert!(!turns.iter().any(|t| matches!(t, Turn::Fault(_))));
     let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
     assert_eq!(thoughts, ["weigh the options"]);
+}
+
+#[test]
+fn the_agent_chat_splits_a_think_block_the_model_opens_itself_at_desktop_and_phone_width() {
+    use agent_ui::chat::Turn;
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
+        let mut h = harness_at("agent-reasoning-open", Tab::Chat, size);
+        {
+            let app = h.state_mut();
+            let script = Script { chunks: vec!["<thi".into(), "nk>\nweigh it\n</thi".into(), "nk>\n\n".into(), "The answer is 42.".into()], ..script() };
+            let (factory, _) = ScriptedModel::factory_probed(script, inference_bench_core::specrt_chat::Thinking::OpensInPrompt);
+            app.engine = inference_bench_core::engine::Engine::with_factory(app.wake.clone(), factory);
+            let m = app.library[0].clone();
+            app.load_model(&m);
+        }
+        pump_until(&mut h, 10, "model never loaded", |a| a.loaded().is_some());
+        h.run();
+        let (desk, _asks) = agent_core::Desk::new(|| {});
+        h.state_mut().chat.agent.chat.ask("what is the answer", desk);
+        pump_until(&mut h, 20, "agent turn", |a| !a.chat.agent.chat.busy());
+        h.run();
+        let turns = &h.state().chat.agent.chat.turns;
+        let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
+        assert_eq!(thoughts, ["weigh it"], "{size:?}");
+        assert!(turns.iter().any(|t| matches!(t, Turn::Said(s) if s.contains("The answer is 42.") && !s.contains("think>") && !s.contains("weigh"))), "{size:?}");
+    }
 }
 
 #[test]
@@ -2582,6 +2711,63 @@ fn ticking_rope_scaling_allows_native_times_factor_and_unticking_clamps_and_clea
 }
 
 #[test]
+fn yarn_2x_with_about_500k_context_passes_the_engine_limit_and_one_past_2x_does_not() {
+    let mut h = dialog_27b("rope-2x-500k", |_, _| {});
+    h.get_by_label(ROPE_BOX).click();
+    h.run();
+    let d = h.state_mut().load.as_mut().unwrap();
+    d.choice.set("runtime.rope_extension.factor", serde_json::json!(2));
+    d.sync();
+    assert_eq!(d.max, 524288);
+    d.ctx = 500_000;
+    d.sync();
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.model_len(&spec).unwrap(), 500_000);
+    let mut past = opts.clone();
+    past.max_model_len = Some(524289);
+    assert!(past.model_len(&spec).is_err());
+    past.max_model_len = Some(524288);
+    assert_eq!(past.model_len(&spec).unwrap(), 524288);
+}
+
+#[test]
+fn a_model_saved_with_yarn_2x_reopens_with_a_context_above_native_and_the_same_engine_factor() {
+    let h = dialog_27b("rope-saved-2x", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        c.set("runtime.rope_extension.factor", serde_json::json!(2));
+        s.model_engine.insert(name.into(), c);
+        s.model_ctx.insert(name.into(), 500_000);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(2)));
+    assert_eq!(d.max, 524288);
+    assert!(d.ctx > 262144 && d.ctx.abs_diff(500_000) < 1024, "{}", d.ctx);
+    let mut spec = d.view.as_ref().unwrap().spec.clone();
+    spec.repo = d.model.path.display().to_string();
+    let opts = d.serve_options().unwrap();
+    assert_eq!(opts.runtime.as_ref().unwrap().rope_extension.unwrap().factor, 2);
+    assert_eq!(opts.model_len(&spec).unwrap(), d.ctx);
+}
+
+#[test]
+fn yarn_with_no_factor_chosen_means_4x_in_the_dialog_and_the_engine_alike() {
+    let h = dialog_27b("rope-auto", |s, name| {
+        let mut c = s.engine_for(name);
+        c.set("runtime.rope_extension.type", serde_json::json!("yarn"));
+        s.model_engine.insert(name.into(), c);
+        s.model_seqs.insert(name.into(), 1);
+    });
+    let d = h.state().load.as_ref().unwrap();
+    assert_eq!(rope_fields(d), (Some("yarn".into()), Some(4)));
+    assert_eq!(d.max, 262144 * 4);
+    assert_eq!(d.serve_options().unwrap().runtime.unwrap().rope_extension.unwrap().factor, 4);
+}
+
+#[test]
 fn a_model_saved_with_yarn_reads_back_with_the_box_ticked() {
     let h = dialog_27b("rope-saved", |s, name| {
         let mut c = s.engine_for(name);
@@ -2813,7 +2999,7 @@ fn peers_from_fake_announcements_show_name_gpus_memory_and_busy_state() {
 #[test]
 fn switching_a_gpu_off_in_the_hardware_tab_removes_it_from_every_budget() {
     let mut h = hardware_harness("hwswitch", 2);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(24), gpu(24)];
@@ -3096,7 +3282,7 @@ fn screenshot_of_discover() {
 #[test]
 fn the_budget_excludes_this_apps_own_memory_and_a_model_that_fits_then_shows_as_fitting() {
     use inference_bench_core::gpu::{GpuStats, attribute, parse_compute_apps};
-    let mut gpu = vec![GpuStats { name: "RTX".into(), used_bytes: 87 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: None }];
+    let mut gpu = vec![GpuStats { name: "RTX".into(), used_bytes: 87 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: None, others: Vec::new() }];
     attribute(&mut gpu, &parse_compute_apps("GPU-a, 4242, 61440\nGPU-a, 7, 12288\n"), &[4242]);
     let mut h = harness("budget", Tab::Models);
     h.state_mut().gpu = gpu;
@@ -3423,7 +3609,7 @@ fn the_server_tab_lists_saved_sessions_with_restore_strip_and_delete() {
 fn two_card_moe_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> {
     let mut h = harness_at(name, Tab::Models, size);
     let free: u64 = (92.7 * (1u64 << 30) as f64) as u64;
-    let gpu = |uuid: &str| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: (96 << 30) - free, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: 0, display: false, index: None };
+    let gpu = |uuid: &str| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: (96 << 30) - free, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: 0, display: false, index: None, others: Vec::new() };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu("GPU-fake-0"), gpu("GPU-fake-1")];
@@ -3475,7 +3661,7 @@ fn two_gpu_27b_dialog(name: &str) -> Harness<'static, App> {
 
 fn two_gpu_27b_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> {
     let mut h = harness_at(name, Tab::Models, size);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(96), gpu(96)];

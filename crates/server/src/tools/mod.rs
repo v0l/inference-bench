@@ -388,6 +388,11 @@ impl OutputParser {
         }
         match (self.state, t) {
             (Reasoning, ThinkStart) | (Content, ThinkEnd) => {}
+            (Content, ThinkStart) if self.slots.is_empty() && self.content.trim().is_empty() => {
+                self.content.clear();
+                self.deferred_ws.clear();
+                self.state = Reasoning;
+            }
             (Reasoning, ThinkEnd) => self.state = Content,
             (Reasoning | Content | Between, ToolStart) => {
                 self.open_slot(lit);

@@ -1,0 +1,57 @@
+[kernel]
+image = "{{kernel}}"
+release = "{{release}}"
+modules = ["virtio_net", "virtio_blk", "ext4", "vfat", "nls_cp437", "nls_ascii", "button", "evdev"]
+extra_modules = ["{{payload}}/modules/nvidia.ko", "{{payload}}/modules/nvidia-uvm.ko"]
+cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp isolcpus=nohz,domain,managed_irq,{{isolated}} nohz_full={{isolated}} rcu_nocbs={{isolated}} irqaffinity=0 ib.bind=0.0.0.0:8080"
+
+[init]
+path = "{{server}}"
+
+[init.settings]
+server = "/init"
+stop_grace_secs = 10
+
+[init.settings.data]
+label = "ib-data"
+fstype = "auto"
+mount = "/var/lib/inference-bench"
+config = "server.toml"
+wait_secs = 10
+e2fsck = "/usr/sbin/e2fsck"
+
+[[files]]
+src = "{{e2fsck}}"
+dest = "/usr/sbin/e2fsck"
+mode = 0o755
+
+[[files]]
+src = "{{config}}"
+dest = "/etc/inference-bench/server.toml"
+mode = 0o644
+
+[[files]]
+src = "{{payload}}/lib"
+dest = "/usr/lib/x86_64-linux-gnu"
+
+[[files]]
+src = "{{payload}}/firmware/nvidia"
+dest = "/lib/firmware/nvidia"
+libs = false
+
+[[files]]
+src = "{{payload}}/licenses"
+dest = "/usr/share/licenses/nvidia"
+libs = false
+
+[[files]]
+src = "{{payload}}/SHA256SUMS"
+dest = "/usr/share/licenses/nvidia/SHA256SUMS"
+libs = false
+
+[output]
+initramfs = "{{out}}/initramfs.cpio.zst"
+uki = "{{out}}/inference-bench.efi"
+stub = "{{stub}}"
+zstd_level = 12
+os_release = "NAME=inference-bench\nID=inference-bench\nIMAGE_ID=inference-bench-driver-host-gpu\nIMAGE_VERSION={{version}}\n"

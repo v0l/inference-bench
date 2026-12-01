@@ -52,6 +52,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `serve.max_long_in_flight` | `4` | int, 1 to 64 | Prompts over 2048 tokens read at the same time. More starts long prompts together instead of one after another. |
 | `serve.max_overtakes` | `32` | int, 0 to 65536 | A waiting request that does not fit the KV cache yet lets later requests that do fit start ahead of it, at most this many times. Then nothing behind it starts until it does. 0 keeps strict arrival order. |
 | `serve.stall_budget_ms` | `0` | int, 0 to 60000 | Once a running stream has waited this many milliseconds since its last token, each step reads only the prompt tokens that fit in the budget. Below it prefill uses the full burst. 0 turns it off. |
+| `serve.prefill_calls_per_step` | `2` | int, 0 to 64 | Prompt chunks one step reads while other streams decode. Each chunk is as long as the engine reads in one call, so fewer calls keep every stream's wait shorter and long prompts start later. 0 reads up to the step budget. |
 | `serve.min_stall_chunk_tokens` | `0` | int, 0 to 1048576 | Smallest prompt chunk a step reads while the decoder stall cap is active, so the cap never shrinks chunks to where prefill slows down. 0 has no floor. |
 
 ## runtime
@@ -62,6 +63,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. |
 | `runtime.pdl` | `false` | bool | Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer). |
 | `runtime.fuse` | `true` | bool | Fuse neighbouring operations into single kernels. |
+| `runtime.fuse_speculate` |  | bool | With MTP drafting, run a prompt chunk and the speculative verify rows in one pass through every weight instead of two. Same tokens as the separate passes. |
 | `runtime.store_epilogue` |  | bool | In single stream decode, write a branch projection straight to its buffer instead of clearing the buffer first and adding into it. Same results, one launch fewer per branch. |
 | `runtime.pdl_hoist` |  | bool | With programmatic launch, prefetch a kernel's weights into L2 before it waits for the kernel ahead. Off until measured faster. |
 | `runtime.tile` | `"auto"` | auto, small, big, narrow | Tile shape for matrix multiplies. Auto picks per shape. |
