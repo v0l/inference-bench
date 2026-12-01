@@ -1,12 +1,12 @@
 # kir: kernel IR
 
-`crates/kir` (package `inference-bench-kir`) describes every kernel as typed data and emits CUDA or WGSL text from it. It does not depend on specrt, cudarc or wgpu and knows nothing about `Spec`: specrt maps the spec and runtime options to kir values. It builds and tests on CPU (`cargo test -p inference-bench-kir`). The pass pipeline that groups ops into kernels is in [kir-compiler.md](kir-compiler.md); the planned Metal target is in [kir-metal.md](kir-metal.md).
+`crates/kir` (package `inference-bench-kir`) describes every kernel as typed data and emits CUDA or WGSL text from it. It does not depend on specrt, cudarc or wgpu and knows nothing about `Spec`: specrt maps the spec and runtime options to kir values. It builds and tests on CPU (`cargo test -p inference-bench-kir`). The pass pipeline that groups ops into kernels is in [kir-compiler.md](kir-compiler.md); the planned Metal target is in [kir-metal.md](kir-metal.md), the HIP target in [kir-hip.md](kir-hip.md).
 
 Design: CUTLASS 3 and CuTe style pieces, compiled like FlashInfer. kir does not pick layouts or pipelining on its own. A builder picks them from the `Target`, so the output is predictable and every choice is in the source.
 
 ## Target
 
-`kir::Target` (`crates/kir/src/target.rs`) is what a kernel runs on: `Language` (`Cuda`, `Wgsl`), compute capability, SM count, warp or subgroup size, max threads, shared memory limit, max registers, a `Feature` set (`WarpShuffle`, `CpAsync`, `Mma16816`, `Tma`, `Subgroups`, `ShaderF16`, `Fp8Mma`, `BlockScaledFp4`, `CoopMatrix`) and the runtime facts `graphs` and `pdl`.
+`kir::Target` (`crates/kir/src/target.rs`) is what a kernel runs on: `Language` (`Cuda`, `Wgsl`, `Hip`), compute capability, SM count, warp or subgroup size, max threads, shared memory limit, max registers, a `Feature` set (`WarpShuffle`, `CpAsync`, `Mma16816`, `Tma`, `Subgroups`, `ShaderF16`, `Fp8Mma`, `BlockScaledFp4`, `CoopMatrix`) and the runtime facts `graphs` and `pdl`.
 
 specrt fills it from the device: `codegen::cuda_target` reads the CUDA context, and the wgpu backend maps the adapter limits. Tests use fixed targets: `Target::sm_120()`, `sm_80()`, `wgpu_baseline()`, `wgpu_baseline().with_subgroups(32)`, and `Target::named` for the CLI. The target is part of every kernel hash.
 
@@ -27,7 +27,7 @@ Each builder takes the target and a shape, picks threads, tiles, stages and spli
 
 ## Emitters and the cache key
 
-`kir::cuda::emit_module`, `emit_gemms`, `emit_attention`, `emit_weight_quant` and `emit_bandwidth` return a `kir::KirSource`; `kir::wgsl::emit_kernel`, `emit_gemm` and `emit_op` return WGSL. Only kir can build a `KirSource`, and `Jit::load`, `compile_cubin` and `compile_ptx` take nothing else, so every kernel the engine compiles comes from a kir emitter. Tests that patch text use `KirSource::test_text`, behind kir's `test-text` feature, which only specrt's dev dependency enables. NVRTC is called only in `crates/specrt/src/jit.rs`.
+`kir::cuda::emit_module`, `emit_gemms`, `emit_attention`, `emit_weight_quant` and `emit_bandwidth` return a `kir::KirSource`; `kir::hip::emit_module` returns HIP text for the description bodies; `kir::wgsl::emit_kernel`, `emit_gemm` and `emit_op` return WGSL. Only kir can build a `KirSource`, and `Jit::load`, `compile_cubin` and `compile_ptx` take nothing else, so every kernel the engine compiles comes from a kir emitter. Tests that patch text use `KirSource::test_text`, behind kir's `test-text` feature, which only specrt's dev dependency enables. NVRTC is called only in `crates/specrt/src/jit.rs`.
 
 `Kernel::hash()` is FNV-1a over `describe()`, target included; `kir::module_hash` folds a module's kernels in order. specrt keeps it as `Module::kir_hash`, and the JIT cache key includes it.
 
