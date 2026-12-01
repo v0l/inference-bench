@@ -907,6 +907,21 @@ def report(args):
     Path(args.doc).write_text("\n".join(out) + "\n")
 
 
+def merge(args):
+    base = json.loads(Path(args.json).read_text())
+    run = json.loads(Path(args.run).read_text())
+    note = f"timed in a separate run: {run['date']}, commit {run['commit']}, `{run['command']}` with --only {args.only!r}, card before `{run['before']['query']}`"
+    fresh = {c["name"]: c for c in run["cases"]}
+    for i, c in enumerate(base["cases"]):
+        if c["name"] in fresh:
+            f = fresh.pop(c["name"])
+            f["notes"] = f.get("notes", []) + [note]
+            base["cases"][i] = f
+    if fresh:
+        raise SystemExit(f"cases not in {args.json}: {sorted(fresh)}")
+    Path(args.json).write_text(json.dumps(base, indent=1))
+
+
 def prepare(args):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     from flashinfer.jit.attention import modules as m
@@ -939,8 +954,12 @@ def main():
     p = sub.add_parser("report")
     p.add_argument("json")
     p.add_argument("doc")
+    m = sub.add_parser("merge")
+    m.add_argument("json")
+    m.add_argument("run")
+    m.add_argument("--only", default="")
     args = ap.parse_args()
-    {"prepare": prepare, "run": run, "report": report}[args.cmd](args)
+    {"prepare": prepare, "run": run, "report": report, "merge": merge}[args.cmd](args)
 
 
 if __name__ == "__main__":
