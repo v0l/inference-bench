@@ -367,6 +367,7 @@ pub fn delta_symbols(spec: &Spec) -> kir::desc::Shape {
             .num("la_value_dim", la.value_dim() as f64)
             .num("la_value_heads", la.value_heads as f64)
             .num("la_conv_dim", la.conv_dim() as f64)
+            .num("la_conv_k", la.conv_kernel as f64)
             .num("la_in_rows", la.in_proj_rows() as f64)
             .num("la_ba_rows", la.ba_rows() as f64)
             .word("la_gate", if la.gate_sigmoid { "sigmoid" } else { "silu" });
@@ -387,6 +388,33 @@ pub fn delta_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
             d.build(target, &symbols).map_err(anyhow::Error::msg)
         })
         .collect()
+}
+
+pub const DELTA_CONV_QK_NORM: &str = "delta_conv_qk_norm";
+pub const DELTA_GATED_NORM_QUANT: &str = "delta_gated_norm_quant";
+
+fn delta_described(spec: &Spec, target: &kir::Target, name: &str) -> Result<kir::Kernel> {
+    let d = crate::kir_kernel::Registry::active().get(name).cloned().ok_or_else(|| anyhow::anyhow!("no kernel description provides {name}"))?;
+    d.build(target, &delta_symbols(spec)).map_err(anyhow::Error::msg)
+}
+
+pub fn delta_quant_joins(spec: &Spec) -> bool {
+    let policy = crate::gemm::policy(spec);
+    policy.fp8_act && policy.fp8_weights == Some(kir::gemm::Fp8Scale::Channel) && spec.linear_quant("lin_out", 0) == Quant::Fp8Channel
+}
+
+pub fn delta_joins(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    let Some(la) = spec.linear_attention.as_ref().filter(|_| spec.mixer.is_none() && target.language == kir::Language::Cuda) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    if la.conv_dim().is_multiple_of(256) {
+        out.extend(kir::group::join_groups(target, DELTA_CONV_QK_NORM, &delta_described(spec, target, "delta_conv")?, &delta_described(spec, target, "delta_qk_norm")?, &[("mix", "mix")], la.key_heads as u32).ok());
+    }
+    if delta_quant_joins(spec) {
+        let norm = delta_described(spec, target, "delta_gated_norm")?;
+        let quant = delta_described(spec, target, "act_quant_fp8_token")?;
+        out.extend(kir::group::join_rows(target, DELTA_GATED_NORM_QUANT, &norm, &quant, &[("in_hi", "out_hi"), ("in_lo", "out_lo")], la.value_heads as u32).ok());
+    }
+    Ok(out)
 }
 
 pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
@@ -873,7 +901,7 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?) {
+        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?).chain(delta_joins(spec, target)?) {
             if !distinct.iter().any(|d| d.name == k.name) {
                 distinct.push(k);
             }

@@ -4,7 +4,7 @@ from collections import defaultdict
 
 LAYERS = 48
 FIRST = ("gdn_conv_prefill", "delta_conv")
-LAST = ("gdn_gated_norm", "delta_gated_norm")
+LAST = ("lin_out_",)
 
 
 def main(path, rows_per_chunk, chunks):
@@ -23,13 +23,13 @@ def main(path, rows_per_chunk, chunks):
     per = defaultdict(float)
     for a, end in windows:
         for name, _, s, e in rows:
-            if a <= s <= end and name.startswith(("gdn_", "delta_")):
+            if a <= s <= end and (name.startswith(("gdn_", "delta_", "quant_rows")) or name.startswith(LAST)):
                 per[name] += (e - s) / 1e6
     total = 0.0
     for name, ms in sorted(per.items(), key=lambda x: -x[1]):
         total += ms / prompts
         print(f"{ms / prompts:9.2f} ms  {name}")
-    print(f"delta-net kernels busy per prompt {total:.2f} ms")
+    print(f"delta-net kernels through lin_out busy per prompt {total:.2f} ms")
 
 
 main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 2048, int(sys.argv[3]) if len(sys.argv) > 3 else 2)

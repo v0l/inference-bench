@@ -207,7 +207,7 @@ fn class_of(body: &kir::Body) -> Class {
         },
         kir::Body::Recurrence(_) => Class::Scan,
         kir::Body::Seq(kir::recur::SeqBody::Conv { .. }) => Class::Scan,
-        kir::Body::Seq(kir::recur::SeqBody::GroupNorm { .. } | kir::recur::SeqBody::GroupMap(_)) => Class::RowReduce,
+        kir::Body::Seq(kir::recur::SeqBody::GroupNorm { .. } | kir::recur::SeqBody::GroupMap(_) | kir::recur::SeqBody::GroupJoin(_)) => Class::RowReduce,
         kir::Body::Seq(kir::recur::SeqBody::TokenHash(_)) => Class::Gather,
         kir::Body::Seq(kir::recur::SeqBody::GroupSum { .. } | kir::recur::SeqBody::GroupUpdate { .. }) => Class::Elementwise,
     }
@@ -660,7 +660,7 @@ impl<'a> Signer<'a> {
 
     fn fused(&self, members: &[Op], layer: usize) -> Result<Signature> {
         let sigs = members.iter().map(|m| self.signature(m, layer)).collect::<Result<Vec<_>>>()?;
-        let kept = |p: &Place| matches!(p, Place::Buf(Buf::X | Buf::Partial | Buf::Logits | Buf::MtpLogits) | Place::Cache(_) | Place::State(_));
+        let kept = |p: &Place| matches!(p, Place::Buf(Buf::X | Buf::Partial | Buf::Logits | Buf::MtpLogits | Buf::GdnPlanes) | Place::Local(_) | Place::Cache(_) | Place::State(_));
         let mut reads: Vec<Tensor> = Vec::new();
         let mut writes: Vec<Tensor> = Vec::new();
         for (i, s) in sigs.iter().enumerate() {

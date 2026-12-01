@@ -89,6 +89,22 @@ const SPLIT_BF16: &str = "__device__ __forceinline__ void kir_split_bf16(float v
 
 ";
 
+const GROUP_SUM: &str = "__device__ float kir_group_sum(float v, float* scratch, int width) {
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int warps = width >> 5;
+    int first = warp / warps * warps;
+    v = kir_warp_sum(v);
+    __syncthreads();
+    if (lane == 0) scratch[warp] = v;
+    __syncthreads();
+    float r = 0.0f;
+    for (int i = 0; i < warps; i++) r += scratch[first + i];
+    return r;
+}
+
+";
+
 const STORED: &str = "typedef unsigned short bf16_t;
 
 __device__ __forceinline__ float kir_e4m3(unsigned char b) {
@@ -155,8 +171,11 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     if kernels.iter().any(|k| matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. }) || matches!(&k.body, Body::Compose(c) if c.has_sum()) || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. })) || matches!(&k.body, Body::Seq(s) if s.has_sum())) {
         out.push_str(WARP_SUM);
     }
-    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.has_max())) {
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(s) if s.has_max())) {
         out.push_str(BLOCK_MAX);
+    }
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(s) if s.joins())) {
+        out.push_str(GROUP_SUM);
     }
     if kernels.iter().any(|k| matches!(&k.body, Body::Compose(c) if c.splits())) {
         out.push_str(SPLIT_BF16);
