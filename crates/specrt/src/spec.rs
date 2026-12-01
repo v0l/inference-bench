@@ -2852,7 +2852,7 @@ impl Spec {
                     groups: hf.n_group.filter(|g| *g > 1).unwrap_or(0),
                     topk_group: if hf.n_group.is_some_and(|g| g > 1) { hf.topk_group.unwrap_or(1) } else { 0 },
                     score_bias: family.moe.score_bias,
-                    expert_block: family.moe.expert_block,
+                    expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))),
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,
                     expert_bias: family.moe.expert_bias,
