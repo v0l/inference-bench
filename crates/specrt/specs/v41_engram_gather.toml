@@ -19,6 +19,12 @@ access = "read"
 stored = "engram_table"
 
 [[param]]
+name = "table_scale"
+role = "weight"
+access = "read"
+scale_of = "table"
+
+[[param]]
 name = "emb"
 role = "activation"
 access = "write"

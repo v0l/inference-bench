@@ -3634,7 +3634,7 @@ impl Spec {
         }
         for (k, v) in &p.words {
             let prefix = k.strip_suffix("_dtype").filter(|pre| p.stored.contains_key(*pre));
-            ensure!(prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8"), "[prelude.words] {k} = {v:?} is not the f32, bf16 or fp8 dtype of a [prelude.stored] weight");
+            ensure!(prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "absent"), "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0 or absent dtype of a [prelude.stored] weight");
         }
         for (i, n) in p.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[prelude.node]] {i} must be a kernel node with `kernel`");

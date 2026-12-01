@@ -91,6 +91,10 @@ const SPLIT_BF16: &str = "__device__ __forceinline__ void kir_split_bf16(float v
 
 const STORED: &str = "typedef unsigned short bf16_t;
 
+__device__ __forceinline__ float kir_e8m0(unsigned char b) {
+    return b == 0 ? __uint_as_float(0x00400000u) : __uint_as_float(((unsigned)b) << 23);
+}
+
 __device__ __forceinline__ float kir_e4m3(unsigned char b) {
     return __uint_as_float((((unsigned)b & 0x80u) << 24) | (((unsigned)b & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);
 }

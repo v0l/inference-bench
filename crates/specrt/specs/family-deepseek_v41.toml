@@ -379,6 +379,7 @@ engram_table_rows = "engram_num_embeddings.{slot}"
 
 [prelude.stored]
 engram_table = "table.weight"
+engram_table_scale = "table.scale"
 
 [prelude.token_map]
 weight = "token_map"
@@ -394,6 +395,7 @@ engram_heads = { expr = "(engram_ngram - 1) * engram_per" }
 engram_head_dim = { config = "engram_head_dim" }
 engram_width = { expr = "engram_heads * engram_head_dim" }
 engram_pad = { config = "engram_pad_token_id" }
+engram_table_group = { expr = "engram_head_dim" }
 engram_vocab = { config = "engram_vocab_size" }
 engram_cvocab = { config = "engram_compressed_vocab_size" }
 token_map_len = { config = "vocab_size" }
@@ -435,6 +437,7 @@ grid = ["engram_heads", "rows"]
 [prelude.node.bind]
 idx = { buffer = "engram_ids" }
 table = { weight = "table.weight", len = "engram_table_rows * engram_head_dim" }
+table_scale = { weight = "table.scale", len = "engram_table_rows * engram_head_dim / engram_table_group" }
 emb = { buffer = "engram_emb" }
 
 [[prelude.node]]

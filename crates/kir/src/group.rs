@@ -21,6 +21,8 @@ pub struct GroupMap {
     pub consts: Vec<Const>,
     pub stages: Vec<GroupStage>,
     pub scales: Vec<(String, f32)>,
+    pub scale_params: Vec<String>,
+    pub group_scales: Vec<(String, String, u32)>,
 }
 
 const RESERVED: [&str; 8] = ["i", "row", "grp", "scratch", "WIDTH", "width", "hi", "lo"];
@@ -74,6 +76,9 @@ impl GroupMap {
 
     fn element(&self, p: &Param, at: &str) -> String {
         let scale = self.scales.iter().find(|(n, _)| n == p.name).map_or(1.0, |(_, s)| *s);
+        if let Some((_, s, g)) = self.group_scales.iter().find(|(n, _, _)| n == p.name) {
+            return format!("(kir_e4m3({}[{at}]) * kir_e8m0({s}[({at}) / {g}]))", p.name);
+        }
         match p.ty {
             Scalar::Bf16 => format!("__uint_as_float(((unsigned){}[{at}]) << 16)", p.name),
             Scalar::U8 if scale == 1.0 => format!("kir_e4m3({}[{at}])", p.name),
@@ -99,6 +104,8 @@ impl GroupMap {
                 p.ty == Scalar::Bf16 && p.role == Role::Activation && p.access == Access::Write
             } else if shift {
                 p.ty == Scalar::I32 && p.role == Role::Value
+            } else if self.scale_params.iter().any(|n| n == p.name) {
+                p.ty == Scalar::U8 && p.role == Role::Weight && p.access == Access::Read
             } else if self.stored(p) {
                 matches!(p.ty, Scalar::F32 | Scalar::Bf16 | Scalar::U8) && p.role == Role::Weight
             } else {

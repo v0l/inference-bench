@@ -311,6 +311,8 @@ pub struct ParamDesc {
     pub ty: Option<String>,
     #[serde(default)]
     pub stored: Option<String>,
+    #[serde(default)]
+    pub scale_of: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -565,8 +567,16 @@ impl Description {
         })
     }
 
-    fn stored(&self, shape: &Shape, params: &mut [Param]) -> Result<Vec<(String, f32)>, String> {
+    fn stored(&self, shape: &Shape, params: &mut [Param]) -> Result<(Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32)>), String> {
         let mut scales = Vec::new();
+        let mut scale_params = Vec::new();
+        let mut groups = Vec::new();
+        for (p, q) in self.param.iter().zip(params.iter_mut()) {
+            if p.scale_of.is_some() {
+                q.ty = Scalar::U8;
+                scale_params.push(p.name.clone());
+            }
+        }
         for (p, q) in self.param.iter().zip(params.iter_mut()) {
             let Some(prefix) = &p.stored else { continue };
             if p.ty.as_deref().is_some_and(|t| t != "f32") || p.role != "weight" || p.access != "read" {
@@ -580,9 +590,20 @@ impl Description {
             q.ty = match dtype.as_str() {
                 "f32" => Scalar::F32,
                 "bf16" => Scalar::Bf16,
-                "fp8" => Scalar::U8,
-                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16 or fp8", self.name)),
+                "fp8" | "fp8g" => Scalar::U8,
+                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, fp8 or fp8g", self.name)),
             };
+            if dtype == "fp8g" {
+                let group = match shape.get(&format!("{prefix}_group")) {
+                    Some(Value::Integer(i)) if *i > 0 => *i as u32,
+                    Some(Value::Float(f)) if *f > 0.0 && f.fract() == 0.0 => *f as u32,
+                    _ => return Err(format!("{}: {prefix}_dtype fp8g needs a positive {prefix}_group", self.name)),
+                };
+                let scale = self.param.iter().find(|s| s.scale_of.as_deref() == Some(p.name.as_str())).ok_or_else(|| format!("{}: {prefix}_dtype fp8g needs a param with scale_of = {:?}", self.name, p.name))?;
+                groups.push((p.name.clone(), scale.name.clone(), group));
+                scales.push((p.name.clone(), 1.0));
+                continue;
+            }
             let scale = match shape.get(&format!("{prefix}_scale")) {
                 None => 1.0,
                 Some(Value::Float(f)) => *f as f32,
@@ -594,7 +615,7 @@ impl Description {
             }
             scales.push((p.name.clone(), scale));
         }
-        Ok(scales)
+        Ok((scales, scale_params, groups))
     }
 
     fn scalar(&self, p: &ParamDesc) -> Result<Scalar, String> {
@@ -832,7 +853,7 @@ impl Description {
 
     fn group_map(&self, shape: &Shape, words: &[(String, String)], params: &mut [Param]) -> Result<crate::group::GroupMap, String> {
         use crate::group::GroupStage;
-        let scales = self.stored(shape, params)?;
+        let (scales, scale_params, group_scales) = self.stored(shape, params)?;
         let n = self.sizes(shape, &self.args, &["width"], "[args]")?;
         let mut consts = Vec::new();
         for c in &self.consts {
@@ -882,7 +903,7 @@ impl Description {
                 o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put or planes", self.name)),
             });
         }
-        Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales })
+        Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales, scale_params, group_scales })
     }
 
     fn seq_kernel(&self, t: &Target, shape: &Shape) -> Result<Kernel, String> {

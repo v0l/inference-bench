@@ -648,6 +648,7 @@
       "engram_ngram": 4.0,
       "engram_pad": 2.0,
       "engram_per": 2.0,
+      "engram_table_group": 16.0,
       "engram_vocab": 97.0,
       "engram_width": 96.0,
       "streams": 2.0,
@@ -662,7 +663,8 @@
       "engram_ids": "engram_heads"
     },
     "stored": {
-      "engram_table": "table.weight"
+      "engram_table": "table.weight",
+      "engram_table_scale": "table.scale"
     },
     "lists": {
       "engram_layer": [
@@ -728,6 +730,10 @@
           "table": {
             "weight": "table.weight",
             "len": "engram_table_rows * engram_head_dim"
+          },
+          "table_scale": {
+            "weight": "table.scale",
+            "len": "engram_table_rows * engram_head_dim / engram_table_group"
           }
         }
       },

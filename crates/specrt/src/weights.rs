@@ -1730,7 +1730,12 @@ impl Checkpoint {
             let name = format!("{p}.{w}");
             let want = match dtype {
                 "bf16" => Dtype::BF16,
-                "fp8" => Dtype::F8_E4M3,
+                "fp8" | "fp8g" => Dtype::F8_E4M3,
+                "e8m0" => Dtype::F8_E8M0,
+                "absent" => {
+                    out.push((w, StoredParts { elem: 1, parts: vec![&[0u8]] }));
+                    continue;
+                }
                 o => bail!("{name} is stored as {o:?}, which the loader does not keep"),
             };
             let parts: Vec<&[u8]> = self.parts(&name).iter().map(|n| self.full_view(n)).map(|v| v.and_then(|v| if v.dtype == want { Ok(v.data) } else { bail!("{name} holds {:?}, not {want:?}", v.dtype) })).collect::<Result<_>>()?;
@@ -1777,16 +1782,30 @@ impl Checkpoint {
         let layer = first_layer + local;
         for (prefix, weight) in pre.stored.clone() {
             let name = format!("{root}.layers.{layer}.{}.{weight}", pre.module);
-            if self.gguf.is_some() || !self.has(&name) {
+            if self.gguf.is_some() {
                 continue;
             }
+            if !self.has(&name) {
+                if name.ends_with(".scale") {
+                    pre.words.insert(format!("{prefix}_dtype"), "absent".into());
+                }
+                continue;
+            }
+            let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
+                Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
                 Dtype::F8_E4M3 => "fp8",
+                Dtype::F8_E8M0 => "e8m0",
                 _ => "f32",
             };
             pre.words.insert(format!("{prefix}_dtype"), dtype.into());
             pre.params.remove(&format!("{prefix}_scale"));
+            if let ("fp8g", Some(scale)) = (dtype, &grouped) {
+                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
+                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one e8m0 scale per group of {name} {w:?}");
+                pre.params.insert(format!("{prefix}_group"), (w[1] / s[1]) as f64);
+            }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
                 let s = self.floats(&scale_name, &self.view(&scale_name).with_context(|| format!("{name} is fp8 with no {scale_name} beside it"))?.shape)?;
