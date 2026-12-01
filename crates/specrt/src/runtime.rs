@@ -112,6 +112,17 @@ struct Weights {
 type GatedWeights = std::collections::BTreeMap<String, CudaSlice<f32>>;
 type StoredWeights = std::collections::BTreeMap<String, CudaSlice<u8>>;
 
+struct HostRuntime {
+    table: crate::weights::HostTable,
+    ck: Checkpoint,
+    staging: std::sync::Mutex<Option<CudaSlice<u8>>>,
+    iota: std::sync::Mutex<Option<CudaSlice<i32>>>,
+}
+
+fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
+    Ok(ck.host_prelude_tables(spec, i, global)?.into_iter().map(|table| HostRuntime { table, ck: ck.with_staged(None), staging: Default::default(), iota: Default::default() }).collect())
+}
+
 fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<StoredWeights> {
     let mut out = StoredWeights::new();
     for (name, s) in ck.stored_prelude(spec, i, global)? {
@@ -208,7 +219,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             slot: before(true),
         }),
     };
-    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
+    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, prelude_host: host_tables(ck, spec, i, global)?, prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
         Some(w) => Some(DeviceLatent { down: up_m(&w.down)?, up: up_m(&w.up)?, norm: stream.clone_htod(&w.norm)?, shared_gate_up: up_m(&w.shared_gate_up)?, shared_down: up_m(&w.shared_down)? }),
         None => None,
     }, global };
@@ -684,6 +695,7 @@ struct DeviceLayer {
     gated: Vec<GatedWeights>,
     prelude: Option<(i32, GatedWeights)>,
     prelude_stored: StoredWeights,
+    prelude_host: Vec<HostRuntime>,
     prelude_ints: std::collections::BTreeMap<String, CudaSlice<i32>>,
     ple: PleWeights,
     ple_at: i32,
@@ -1314,7 +1326,11 @@ pub fn staged_spec(spec: &Spec, range: StageRange, tp: Option<(usize, usize)>) -
         staged.runtime.graphs = false;
     }
     if staged.prelude.is_some() {
-        Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).complete_prelude(&mut staged, range.start)?;
+        let ck = Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors);
+        ck.complete_prelude(&mut staged, range.start)?;
+        if ck.hosts_prelude(&staged, range.start) {
+            staged.runtime.graphs = false;
+        }
     }
     if staged.mtp.is_some() && Checkpoint::for_repo(&staged.repo)?.renamed(&staged.tensors).drop_absent_mtp(&mut staged) {
         tracing::info!(repo = %staged.repo, "the checkpoint has no MTP layer, speculation is off");

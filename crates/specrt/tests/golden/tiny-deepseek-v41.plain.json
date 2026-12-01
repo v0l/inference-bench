@@ -666,6 +666,18 @@
       "engram_table": "table.weight",
       "engram_table_scale": "table.scale"
     },
+    "host": {
+      "table.scale": {
+        "index": "engram_ids",
+        "row": "engram_head_dim / engram_table_group",
+        "min_bytes": 1073741824
+      },
+      "table.weight": {
+        "index": "engram_ids",
+        "row": "engram_head_dim",
+        "min_bytes": 1073741824
+      }
+    },
     "lists": {
       "engram_layer": [
         [

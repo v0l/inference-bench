@@ -46,6 +46,7 @@ impl DeviceMtp {
             gated: w.layer.gated.iter().map(|s| super::upload_gated(stream, s)).collect::<Result<_>>()?,
             prelude: None,
             prelude_stored: Default::default(),
+            prelude_host: Vec::new(),
             prelude_ints: Default::default(),
             ple: crate::runtime::PleWeights::new(),
             ple_at: -1,

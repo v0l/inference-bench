@@ -381,6 +381,16 @@ engram_table_rows = "engram_num_embeddings.{slot}"
 engram_table = "table.weight"
 engram_table_scale = "table.scale"
 
+[prelude.host."table.weight"]
+index = "engram_ids"
+row = "engram_head_dim"
+min_bytes = 1073741824
+
+[prelude.host."table.scale"]
+index = "engram_ids"
+row = "engram_head_dim / engram_table_group"
+min_bytes = 1073741824
+
 [prelude.token_map]
 weight = "token_map"
 size = "engram_compressed_vocab_size"

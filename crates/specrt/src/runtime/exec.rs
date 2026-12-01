@@ -667,6 +667,36 @@ impl Runtime {
         self.prelude_launch(node, layer.expect("a prelude layer"), &geom, &buffers)
     }
 
+    fn stage_host_rows(&self, hosted: &[&super::HostRuntime], geom: &PreludeGeom, buffers: &PreludeBufs) -> Result<()> {
+        let p = self.spec.prelude.as_ref().expect("a prelude");
+        let rows = geom.seqs * geom.rows_per_seq;
+        let mut bytes = Vec::new();
+        let mut ids_host: Vec<i32> = Vec::new();
+        let mut read_for = String::new();
+        for h in hosted {
+            let ids = buffers.ints.get(&h.table.index).with_context(|| format!("no prelude ids {:?}", h.table.index))?;
+            if read_for != h.table.index {
+                let width = crate::state::dim(&self.spec, p.int_scratch.get(&h.table.index).context("host index is not an int scratch")?)?;
+                self.stream.synchronize()?;
+                ids_host = self.stream.clone_dtoh(&ids.slice(..rows * width))?;
+                read_for.clone_from(&h.table.index);
+            }
+            h.ck.host_rows(&h.table, &ids_host, &mut bytes)?;
+            let mut staging = h.staging.lock().expect("host staging lock");
+            if staging.as_ref().is_none_or(|s| s.len() < bytes.len()) {
+                *staging = Some(self.stream.alloc_zeros(bytes.len())?);
+            }
+            let dst = staging.as_mut().expect("allocated");
+            self.stream.memcpy_htod(&bytes, &mut dst.slice_mut(..bytes.len()))?;
+            let mut iota = h.iota.lock().expect("host iota lock");
+            if iota.as_ref().is_none_or(|s| s.len() < ids_host.len()) {
+                let seq: Vec<i32> = (0..ids_host.len() as i32).collect();
+                *iota = Some(self.stream.clone_htod(&seq)?);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn prelude_launch(&self, node: u8, layer: &DeviceLayer, geom: &PreludeGeom, buffers: &PreludeBufs) -> Result<()> {
         let (slot, weights) = layer.prelude.as_ref().map(|(s, w)| (*s, w)).context("a prelude layer")?;
         let layer = Some(layer);
@@ -674,6 +704,12 @@ impl Runtime {
         let p = self.spec.prelude.as_ref().expect("a prelude");
         let launch = &pb.launch[node as usize];
         let spec_node = &p.node[node as usize];
+        let hosted: Vec<&super::HostRuntime> = layer.map_or(Vec::new(), |l| l.prelude_host.iter().filter(|h| spec_node.bind.values().any(|b| matches!(b, Bind::Weight { weight, .. } if *weight == h.table.weight))).collect());
+        if !hosted.is_empty() {
+            self.stage_host_rows(&hosted, geom, buffers)?;
+        }
+        let staging: Vec<std::sync::MutexGuard<'_, Option<CudaSlice<u8>>>> = hosted.iter().map(|h| h.staging.lock().expect("host staging lock")).collect();
+        let iota = hosted.first().map(|h| h.iota.lock().expect("host iota lock"));
         let variant = crate::codegen::prelude_slot_kernel(launch.name, slot as usize);
         let name = if self.kernels.contains_key(variant.as_str()) { variant.as_str() } else { launch.name };
         let mut b = self.launcher(self.kernel(name));
@@ -698,6 +734,10 @@ impl Runtime {
                     kir::Scalar::F32 => b.arg(float),
                     _ => b.arg(int),
                 },
+                (_, Some(Bind::Weight { weight, .. })) if hosted.iter().any(|h| h.table.weight == *weight) => {
+                    let at = hosted.iter().position(|h| h.table.weight == *weight).expect("checked");
+                    b.arg(staging[at].as_ref().context("host rows were not staged")?)
+                }
                 (_, Some(Bind::Weight { weight, .. })) => match (layer.and_then(|l| l.prelude_stored.get(weight)), layer.and_then(|l| l.prelude_ints.get(weight))) {
                     (Some(stored), _) => b.arg(stored),
                     (None, Some(ints)) => b.arg(ints),
@@ -711,6 +751,7 @@ impl Runtime {
                         None => bail!("[prelude] streams needs a [gated_residual] or [hyper]"),
                     },
                     "tokens" => b.arg(&buffers.tokens),
+                    other if hosted.iter().any(|h| h.table.index == other) => b.arg(iota.as_ref().and_then(|g| g.as_ref()).context("host rows were not staged")?),
                     other => match buffers.ints.get(other) {
                         Some(ints) => b.arg(ints),
                         None => b.arg(buffers.scratch.get(other).with_context(|| format!("no prelude scratch {other:?}"))?),

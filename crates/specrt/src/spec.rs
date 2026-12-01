@@ -793,6 +793,8 @@ pub struct Prelude {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stored: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host: std::collections::BTreeMap<String, HostRows>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub words: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub lists: std::collections::BTreeMap<String, Vec<Vec<f64>>>,
@@ -803,6 +805,15 @@ pub struct Prelude {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_map: Option<TokenMap>,
     pub node: Vec<crate::graph::Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRows {
+    pub index: String,
+    pub row: String,
+    #[serde(default)]
+    pub min_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3631,6 +3642,11 @@ impl Spec {
         let weights = p.weights();
         for (prefix, w) in &p.stored {
             ensure!(weights.iter().any(|(n, _)| n == w), "[prelude.stored] {prefix} names {w:?}, which no [[prelude.node]] binds as a weight");
+        }
+        for (w, h) in &p.host {
+            ensure!(p.stored.values().any(|s| s == w), "[prelude.host] {w} is not a [prelude.stored] weight");
+            ensure!(p.int_scratch.contains_key(&h.index), "[prelude.host] {w} indexes by {:?}, which is not a [prelude.int_scratch] entry", h.index);
+            crate::state::dim(self, &h.row).with_context(|| format!("[prelude.host] {w} row"))?;
         }
         for (k, v) in &p.words {
             let prefix = k.strip_suffix("_dtype").filter(|pre| p.stored.contains_key(*pre));

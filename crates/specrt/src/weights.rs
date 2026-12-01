@@ -271,6 +271,15 @@ pub struct View<'a> {
     pub data: &'a [u8],
 }
 
+#[derive(Clone, Debug)]
+pub struct HostTable {
+    pub weight: String,
+    pub name: String,
+    pub index: String,
+    pub row_bytes: usize,
+    pub rows: usize,
+}
+
 pub struct StoredParts<'a> {
     pub elem: usize,
     pub parts: Vec<&'a [u8]>,
@@ -1721,11 +1730,54 @@ impl Checkpoint {
             .collect()
     }
 
+    pub fn host_prelude_tables(&self, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostTable>> {
+        let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some() && !pre.host.is_empty()) else { return Ok(Vec::new()) };
+        let p = format!("{}.layers.{global}.{}", self.root(), pre.module);
+        let mut out = Vec::new();
+        for (w, h) in &pre.host {
+            let Some((_, dtype)) = pre.stored_as(w).filter(|(_, d)| *d != "f32" && *d != "absent") else { continue };
+            let name = format!("{p}.{w}");
+            ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
+            let elem = match dtype {
+                "bf16" => 2,
+                _ => 1,
+            };
+            let row = spec.prelude_weight_len(&h.row, i)? * elem;
+            let all = self.shape_of(&name)?.iter().product::<usize>() * self.dtype_of(&name)?.bitsize() / 8;
+            ensure!(row > 0 && all.is_multiple_of(row), "{name} holds {all} bytes, not whole rows of {row}");
+            if (all as u64) < h.min_bytes {
+                continue;
+            }
+            out.push(HostTable { weight: w.clone(), name, index: h.index.clone(), row_bytes: row, rows: all / row });
+        }
+        Ok(out)
+    }
+
+    pub fn hosts_prelude(&self, spec: &Spec, first_layer: usize) -> bool {
+        let Some(pre) = spec.prelude.as_ref() else { return false };
+        pre.layers.iter().any(|&l| self.host_prelude_tables(spec, l, first_layer + l).is_ok_and(|t| !t.is_empty()))
+    }
+
+    pub fn host_rows(&self, table: &HostTable, ids: &[i32], out: &mut Vec<u8>) -> Result<()> {
+        let v = self.full_view(&table.name)?;
+        out.clear();
+        out.reserve(ids.len() * table.row_bytes);
+        for &id in ids {
+            let r = usize::try_from(id).ok().filter(|r| *r < table.rows).unwrap_or(0);
+            out.extend_from_slice(&v.data[r * table.row_bytes..(r + 1) * table.row_bytes]);
+        }
+        Ok(())
+    }
+
     pub fn stored_prelude(&self, spec: &Spec, i: usize, global: usize) -> Result<Vec<(String, StoredParts<'_>)>> {
         let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some()) else { return Ok(Vec::new()) };
         let p = format!("{}.layers.{global}.{}", self.root(), pre.module);
         let mut out = Vec::new();
+        let hosted: Vec<String> = self.host_prelude_tables(spec, i, global)?.into_iter().map(|t| t.weight).collect();
         for (w, len) in pre.weights() {
+            if hosted.contains(&w) {
+                continue;
+            }
             let Some((_, dtype)) = pre.stored_as(&w).filter(|(_, d)| *d != "f32") else { continue };
             let name = format!("{p}.{w}");
             let want = match dtype {
