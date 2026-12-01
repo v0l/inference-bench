@@ -101,6 +101,15 @@ Twenty clips from waveshark's own recorded captures (7 DMR, 5 TETRA, 2 from a re
 
 The engine reads every noise clip with text where candle stays quiet on one, so the engine WER sits above candle at the same model size: the decoding rules suppress harder. Candle turbo reads the reference best (6.3) and engine turbo follows (12.6, the differences are one or two words per clip, mostly names like Balfe and Vowfank). Base and tiny lose whole sentences on narrow band DMR and TETRA, so they are usable only for speed, not as a default. Default choice: large-v3-turbo when a GPU or a fast CPU is there (candle RTF 1.15 on this desktop CPU, engine RTF 0.13 on GPU1), base.en for a CPU only machine that must stay near real time.
 
+### Phonon against Kokoro
+
+Twenty agent reply sentences from the radio domain, spoken once by Phonon and once by Kokoro (the candle TTS waveshark serves today), both read back by the engine's whisper-large-v3-turbo and scored against the written sentences. The read back WER is the same 9.35 for both, because both engines render the text faithfully and the errors are shared: the reference sentences spell numbers and units in words (four forty six point zero five megahertz, minus forty dBm), both voices say digits and units (446.05 MHz, minus 40), and the read back normalisation counts that as an error for both. The differences that remain are single words: Kokoro said toned for tuned and dim for dBm, Phonon said decibel for dBm and dropped the s of moved once. Durations land within 2.4 percent of each other (86.3 s of Phonon audio against 88.2 s of Kokoro).
+
+| Case | Value |
+|---|---|
+| Phonon, 20 sentences, 86.3 s of audio, read back by whisper-large-v3-turbo | RTF 0.510 on desktop GPU1, read back WER 9.35 |
+| Kokoro, same 20 sentences, 88.2 s of audio | RTF 0.529 on desktop CPU, read back WER 9.35 |
+
 The same 20 clips through the engine on the host CPU finished only 4 clips in the session budget (32.6 s of audio, RTF 4.97), so the laptop rows below carry the CPU numbers.
 
 ## Tests
