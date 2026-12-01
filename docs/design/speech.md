@@ -66,6 +66,23 @@ Server (`crates/server/src/duplex.rs`): `GET /v1/duplex` (native), `GET /v1/real
 
 The Phonon flow LM still runs on the host decoder, so speech is slower than real time on long text (452.7 s for 361 s of audio in the quality run). The say queue on Haru finished 9 of 20 sentences, so supervisor replies go through text to speech with Haru in `relay` (#1430).
 
+## Speech without CUDA
+
+Speech has no wgpu or HIP graph yet: `speech::service::open` and `speech::tts::service::open` use the CUDA engines when libcuda is present and otherwise run the whole plan on the host (`/v1/audio/status` reports `device: "CPU"`). A Windows machine with no NVIDIA driver therefore gets speech, but on the CPU and far slower than real time. The Windows build (`cargo xwin build --release --target x86_64-pc-windows-msvc -p inference-bench-cli`, 58.0 MB) was run on the Radeon 860M laptop (Ryzen AI 7 PRO 350, 25 GB) under `C:\Users\tess\tools\speech`; the Radeon is not used.
+
+`crates/specrt/scripts/speech_bench.py <librispeech root> --server URL --count N [--tts MODEL --model STT]` posts the first N test-clean utterances to `/v1/audio/transcriptions` (real time factor is wall time over audio time, WER over normalised words) and, with `--tts`, speaks the same sentences and transcribes them back.
+
+| Case | Device | Value |
+|---|---|---|
+| whisper-base.en, 12 clips, 54.0 s of audio | desktop GPU1 (CUDA) | RTF 0.022, WER 4.71 |
+| Phonon 31m, same 12 sentences, read back by whisper-base.en | desktop GPU1 (CUDA) | RTF 1.263, WER 5.29 |
+| whisper-base.en, 12 clips, 54.0 s of audio | laptop, host CPU | RTF 9.31, WER 4.71 (same transcripts as the GPU) |
+| whisper-base.en, 4 clips, 15.8 s | laptop, host CPU | RTF 18.2 (the first clip took 74 s for 4.9 s of audio) |
+| whisper-tiny.en plus Phonon, 3 sentences | laptop, host CPU | did not finish in 500 s |
+| inference-bench serve, whisper-base.en and Phonon resident | desktop | 417 MB resident |
+
+Not measured yet: whisper small and large-v3-turbo on the laptop, Phonon on the laptop to completion, HIP (#1700), the 20 clip waveshark capture set (needs a path from the supervisor), binary size and start time of a speech only specrt link.
+
 ## Tests
 
 `crates/specrt/tests/speech.rs` (CPU and GPU1: refusals, tiny Whisper, Mimi and Phonon fixtures against transformers, decoding rules, the LSD head, the GPU transcriber), the `speech::tts` unit tests, `crates/specrt/tests/haru*.rs` (codec, head, backbone, duplex sessions, the real model against traces), `crates/server/tests/audio.rs`, `speech.rs`, `duplex.rs` (CPU, agentbench's exact bodies) and `audio_gpu.rs`, `speech_gpu.rs`, `duplex_gpu.rs` (GPU1). Fixtures: `tests/fixtures/speech/` (`scripts/tiny_whisper.py`, `tiny_mimi.py`, `tiny_phonon.py`), `tests/fixtures/haru/` (`scripts/tiny_haru.py`). Real model runs: `scripts/whisper_wer.py`, `phonon_reference.py`, `phonon_quality.py`, `agentbench_speech.py`; validation of Haru against its reference: [../guides/haru-validation.md](../guides/haru-validation.md).
