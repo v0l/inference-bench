@@ -1626,5 +1626,5 @@ async fn bench(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> R
 
 fn latency_ms(h: &inference_bench_core::specrt_serve::Histogram) -> Value {
     let q = |p: f64| h.quantile(p).map(|s| s * 1e3);
-    json!({"count": h.total, "mean": (h.total > 0).then(|| h.sum / h.total as f64 * 1e3), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99)})
+    json!({"count": h.total, "mean": (h.total > 0).then(|| h.sum / h.total as f64 * 1e3), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99), "p999": q(0.999)})
 }

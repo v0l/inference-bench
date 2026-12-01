@@ -63,6 +63,8 @@ jobs:
         if: steps.kvm.outputs.ok == 'true'
       - run: crates/appliance/scripts/qemu-netboot.sh
         if: steps.kvm.outputs.ok == 'true'
+      - run: crates/appliance/scripts/qemu-driver-host.sh
+        if: steps.kvm.outputs.ok == 'true'
 
   appliance-gpu:
     name: appliance GPU payload

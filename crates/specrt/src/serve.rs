@@ -222,9 +222,9 @@ pub const WAIT_BUCKETS: [f64; 16] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1
 pub const TOKEN_BUCKETS: [f64; 14] = [0.0, 16.0, 64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0, 65536.0, 131072.0, 262144.0];
 
 pub fn fine_latency_buckets() -> Vec<f64> {
-    let mut b = vec![0.0005];
+    let mut b = vec![0.00025];
     while *b.last().unwrap() < 2.0 {
-        b.push(b.last().unwrap() * 1.02);
+        b.push(b.last().unwrap() * 1.01);
     }
     b
 }
@@ -1716,7 +1716,7 @@ mod histogram_tests {
     use super::*;
 
     #[test]
-    fn fine_buckets_resolve_a_two_percent_tail() {
+    fn fine_buckets_resolve_a_one_percent_tail() {
         let mut h = Histogram::new(&fine_latency_buckets());
         for _ in 0..990 {
             h.observe(0.0100);
@@ -1725,10 +1725,10 @@ mod histogram_tests {
             h.observe(0.0130);
         }
         let p50 = h.quantile(0.5).unwrap();
-        assert!((0.0098..=0.0102).contains(&p50), "{p50}");
+        assert!((0.0099..=0.0101).contains(&p50), "{p50}");
         let p995 = h.quantile(0.995).unwrap();
-        assert!((0.0126..=0.0134).contains(&p995), "{p995}");
-        assert!(fine_latency_buckets().len() < 500);
+        assert!((0.0128..=0.0132).contains(&p995), "{p995}");
+        assert!(fine_latency_buckets().len() < 1000);
     }
 
     #[test]
