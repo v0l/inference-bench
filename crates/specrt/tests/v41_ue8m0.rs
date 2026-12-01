@@ -70,6 +70,20 @@ fn a_hosted_engram_table_is_not_uploaded_and_only_gathered_rows_are_read() {
     assert_eq!(&got[48..], &whole[5 * 16..6 * 16]);
 }
 
+#[test]
+fn the_loader_quantiser_agrees_with_the_generator_on_raw_expert_weights() {
+    let plain = Checkpoint::open(&fixture().with_file_name("tiny-deepseek-v41")).unwrap();
+    let real = Checkpoint::open(&fixture()).unwrap();
+    let name = "layers.0.ffn.experts.0.w1";
+    let bf = plain.bf16(&format!("{name}.weight"), &[128, 256]).unwrap().to_vec();
+    let (packed, scales) = specrt::weights::quantize_block_e2m1(&bf, 256, 32);
+    let stored = real.view(&format!("{name}.weight")).unwrap();
+    let stored_scale = real.view(&format!("{name}.scale")).unwrap();
+    let diff_packed = packed.iter().zip(stored.data).filter(|(a, b)| a != b).count();
+    let diff_scale = scales.iter().zip(stored_scale.data).filter(|(a, b)| a != b).count();
+    assert_eq!((diff_packed, diff_scale), (0, 0), "of {} bytes and {} scales", packed.len(), scales.len());
+}
+
 fn run(spec: &Spec) -> (f32, Vec<u32>) {
     let (tokens, greedy, vocab, want) = reference();
     let mut rt = Runtime::load_batched(spec, 256, 1).unwrap();
