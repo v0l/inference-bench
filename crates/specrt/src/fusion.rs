@@ -755,26 +755,27 @@ impl Lower<'_> {
 
     fn delta(&mut self, i: usize, op: &Op) -> Result<()> {
         let sig = self.signer.signature(op, self.layer)?;
-        let Some(la) = self.spec.linear_attention.as_ref() else {
+        let Some(la) = self.signer.delta_shape() else {
             self.units.push(Unit::new(op.label(), i, sig.class, sig.reads, sig.writes));
             return Ok(());
         };
-        let hd = la.key_head_dim;
+        let hd = la.head;
         let c = Ix::var("c");
         let head = c.clone().over(hd as i64).times(hd as i64);
         let label = op.label();
+        let value_dim = la.value_heads * la.value_head;
         match *op {
             Op::GdnConv => {
-                let width = la.conv_dim();
+                let width = la.conv_width;
                 let tile = CONV_THREADS.min(width);
-                let history = la.conv_kernel - 1;
+                let history = la.history;
                 let (window, state) = (&sig.writes[0], sig.writes[1..].to_vec());
                 let conv = Unit::new(label.clone(), i, Class::Elementwise, sig.reads.clone(), vec![window.clone()]).with_geometry(Some(Geometry::tiled(tile, width.div_ceil(tile), 1))).with_maps(vec![Map::identity(0, width)]).with_history(history);
                 self.units.push(conv);
                 self.units.push(Unit::new(format!("{label} keep"), i, Class::Elementwise, vec![sig.reads[0].clone()], state).with_history(history));
             }
             Op::GdnScan => {
-                let d = la.value_head_dim;
+                let d = la.value_head;
                 let tuning = kir::linear::LinearTuning::for_target(self.target);
                 let chunks = self.local("delta chunks".into(), Rows::Tokens, la.value_heads * (4 * d + tuning.chunk + 1), Form::F32);
                 let ssm: Vec<Tensor> = sig.reads.iter().filter(|t| matches!(t.place, Place::State(_))).cloned().collect();
@@ -785,18 +786,18 @@ impl Lower<'_> {
                 let cols = tuning.cols.min(d);
                 let mut reads = vec![chunks];
                 reads.extend(ssm);
-                let mut scan = Unit::new(label, i, Class::Scan, reads, sig.writes).with_geometry(Some(Geometry::tiled(cols, la.value_dim() / cols, self.count.tokens.max(1)))).with_history(tuning.chunk);
+                let mut scan = Unit::new(label, i, Class::Scan, reads, sig.writes).with_geometry(Some(Geometry::tiled(cols, value_dim / cols, self.count.tokens.max(1)))).with_history(tuning.chunk);
                 scan.bound = false;
                 self.units.push(scan);
             }
             Op::GdnQkNorm => {
-                let kd = la.key_heads * hd;
+                let kd = la.key_dim;
                 let maps = vec![Map::new(0, kd, vec![head.clone()], hd, c.clone()), Map::new(kd, 2 * kd, vec![head], hd, c.clone()).into(1, c.plus(Ix::lit(-(kd as i64))), Ix::var("t"))];
                 self.units.push(Unit::new(label, i, Class::RowReduce, sig.reads, sig.writes).with_row(hd).with_maps(maps));
             }
             _ => {
-                let maps = vec![Map::new(0, la.value_dim(), vec![head], la.value_head_dim, c)];
-                self.units.push(Unit::new(label, i, Class::RowReduce, sig.reads, sig.writes).with_row(la.value_head_dim).with_maps(maps));
+                let maps = vec![Map::new(0, value_dim, vec![head], la.value_head, c)];
+                self.units.push(Unit::new(label, i, Class::RowReduce, sig.reads, sig.writes).with_row(la.value_head).with_maps(maps));
             }
         }
         Ok(())

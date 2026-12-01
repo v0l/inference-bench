@@ -2573,36 +2573,32 @@ impl Runtime {
         let o = gb.o.slice(at * la.value_dim()..);
         let hi = gb.planes.hi.slice(at * la.value_dim()..);
         let lo = gb.planes.lo.slice(at * la.value_dim()..);
-        let launch = |name: &str, grid_dim: (u32, u32, u32), block: u32, smem: u32| LaunchConfig {
-            grid_dim,
-            block_dim: (block, 1, 1),
-            shared_mem_bytes: if name.is_empty() { 0 } else { smem },
-        };
+        let launch = |grid_dim: (u32, u32, u32), block: u32| LaunchConfig { grid_dim, block_dim: (block, 1, 1), shared_mem_bytes: 0 };
         let ntok = n as i32;
         match op {
             Op::GdnConv => {
                 let mut b = self.launcher(self.kernel("gdn_conv_prefill"));
                 b.arg(&lin).arg(&g.conv).arg(&*gb.conv_state).arg(&mix).arg(&slot);
-                unsafe { b.launch(launch("", (grid(la.conv_dim(), 256), n as u32, 1), 256, 0)) }?;
+                unsafe { b.launch(launch((grid(la.conv_dim(), 256), n as u32, 1), 256)) }?;
                 let mut b = self.launcher(self.kernel("gdn_conv_keep"));
                 b.arg(&lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
                 unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
             }
             Op::GdnQkNorm => {
-                let mut b = self.launcher(self.kernel("gdn_qk_prep"));
+                let mut b = self.launcher(self.kernel("delta_qk_norm"));
                 b.arg(&mix).arg(&gb.qn).arg(&gb.kn);
-                unsafe { b.launch(launch("", (la.key_heads as u32, n as u32, 1), d as u32, 0)) }?;
+                unsafe { b.launch(launch((la.key_heads as u32, n as u32, 1), d as u32)) }?;
             }
             Op::GdnGates => {
-                let mut b = self.launcher(self.kernel("gdn_gates"));
+                let mut b = self.launcher(self.kernel("delta_gates"));
                 b.arg(&ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&gb.g).arg(&gb.beta);
-                unsafe { b.launch(cfg(n as u32, 64)) }?;
+                unsafe { b.launch(launch((1, n as u32, 1), 64)) }?;
             }
             Op::GdnScan => self.gdn_scan_rows(&mix, &o, slot, n)?,
             Op::GdnGatedNorm => {
-                let mut b = self.launcher(self.kernel("gdn_gated_norm"));
+                let mut b = self.launcher(self.kernel("delta_gated_norm"));
                 b.arg(&o).arg(&lin).arg(&g.norm).arg(&hi).arg(&lo);
-                unsafe { b.launch(launch("", (la.value_heads as u32, n as u32, 1), (d / 2) as u32, 0)) }?;
+                unsafe { b.launch(launch((la.value_heads as u32, n as u32, 1), (d / 2) as u32)) }?;
             }
             other => unreachable!("{} is not a delta-net prefill op", other.label()),
         }

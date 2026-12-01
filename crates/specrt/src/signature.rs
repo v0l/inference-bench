@@ -68,6 +68,16 @@ pub struct Tensor {
     pub layout: Layout,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeltaShape {
+    pub head: usize,
+    pub key_dim: usize,
+    pub value_heads: usize,
+    pub value_head: usize,
+    pub conv_width: usize,
+    pub history: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signature {
     pub class: Class,
@@ -529,6 +539,11 @@ impl<'a> Signer<'a> {
             }
         }
         Ok(sig)
+    }
+
+    pub(crate) fn delta_shape(&self) -> Option<DeltaShape> {
+        let la = self.spec.linear_attention.as_ref()?;
+        Some(DeltaShape { head: la.key_head_dim, key_dim: la.key_heads * la.key_head_dim, value_heads: la.value_heads, value_head: la.value_head_dim, conv_width: la.conv_dim(), history: la.conv_kernel - 1 })
     }
 
     pub(crate) fn gdn_local(&self, name: &str) -> Tensor {

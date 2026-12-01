@@ -66,8 +66,9 @@ pub enum Expr {
     Call(&'static str, Vec<Expr>),
 }
 
-const UNARY: [(&str, &str, &str); 11] = [
+const UNARY: [(&str, &str, &str); 12] = [
     ("erf", "erff", ""),
+    ("log1p", "log1pf", ""),
     ("floor", "floorf", "floor"),
     ("ceil", "ceilf", "ceil"),
     ("sin", "sinf", "sin"),
@@ -374,6 +375,7 @@ impl Expr {
                     ("tanh", [a]) => a.tanh(),
                     ("exp", [a]) => a.exp(),
                     ("log", [a]) => a.ln(),
+                    ("log1p", [a]) => a.ln_1p(),
                     ("rsqrt", [a]) => 1.0 / a.sqrt(),
                     ("sqrt", [a]) => a.sqrt(),
                     ("abs", [a]) => a.abs(),
@@ -468,6 +470,7 @@ impl Expr {
             }
             Expr::Call("probit", _) => return Err("probit is evaluated when the spec is read and has no device lowering".into()),
             Expr::Call("erf", args) if d == Dialect::Wgsl => erf_poly(args[0].clone()).lower(d, wgsl_consts)?,
+            Expr::Call("log1p", _) if d == Dialect::Wgsl => return Err("log1p has only a CUDA lowering".into()),
             Expr::Call(f, args) => {
                 let (_, cu, wg) = UNARY.iter().chain(BINARY.iter()).find(|(n, _, _)| n == f).ok_or_else(|| format!("unknown function {f}"))?;
                 let parts: Result<Vec<String>, String> = args.iter().map(|a| child(a, false)).collect();
