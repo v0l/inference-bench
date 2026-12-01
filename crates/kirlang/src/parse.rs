@@ -1,0 +1,344 @@
+use crate::ast::*;
+use crate::lex::Tok;
+use crate::{Diagnostic, Span};
+
+pub struct Parser {
+    toks: Vec<(Tok, Span)>,
+    at: usize,
+    end: Span,
+}
+
+type R<T> = Result<T, Diagnostic>;
+
+impl Parser {
+    pub fn new(toks: Vec<(Tok, Span)>, end: Span) -> Parser {
+        Parser { toks, at: 0, end }
+    }
+
+    fn span(&self) -> Span {
+        self.toks.get(self.at).map_or(self.end, |(_, s)| *s)
+    }
+
+    fn found(&self) -> String {
+        self.toks.get(self.at).map_or("the end of the file".to_string(), |(t, _)| t.to_string())
+    }
+
+    fn expected<T>(&self, what: &str) -> R<T> {
+        Err(Diagnostic::new(self.span(), format!("expected {what}, found {}", self.found())))
+    }
+
+    fn sym(&mut self, s: &str) -> bool {
+        if matches!(self.toks.get(self.at), Some((Tok::Sym(x), _)) if *x == s) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn need(&mut self, s: &str) -> R<()> {
+        if self.sym(s) { Ok(()) } else { self.expected(&format!("'{s}'")) }
+    }
+
+    fn keyword(&mut self, k: &str) -> bool {
+        if matches!(self.toks.get(self.at), Some((Tok::Ident(x), _)) if x == k) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn need_keyword(&mut self, k: &str) -> R<()> {
+        if self.keyword(k) { Ok(()) } else { self.expected(&format!("{k:?}")) }
+    }
+
+    fn ident(&mut self) -> R<Name> {
+        match self.toks.get(self.at).cloned() {
+            Some((Tok::Ident(text), span)) => {
+                self.at += 1;
+                Ok(Name { text, span })
+            }
+            _ => self.expected("a name"),
+        }
+    }
+
+    fn peek_ident(&self) -> Option<&str> {
+        match self.toks.get(self.at) {
+            Some((Tok::Ident(x), _)) => Some(x),
+            _ => None,
+        }
+    }
+
+    fn size(&mut self) -> R<Size> {
+        match self.toks.get(self.at).cloned() {
+            Some((Tok::Number(n), span)) => {
+                self.at += 1;
+                n.parse::<u64>().map(Size::Int).map_err(|_| Diagnostic::new(span, format!("{n} is not a whole number")))
+            }
+            Some((Tok::Ident(s), _)) => {
+                self.at += 1;
+                Ok(Size::Sym(s))
+            }
+            _ => self.expected("a size"),
+        }
+    }
+
+    pub fn module(&mut self) -> R<Module> {
+        let mut m = Module::default();
+        while self.at < self.toks.len() {
+            m.kernels.push(self.kernel()?);
+        }
+        Ok(m)
+    }
+
+    fn kernel(&mut self) -> R<Kernel> {
+        let span = self.span();
+        self.need_keyword("kernel")?;
+        let name = self.ident()?;
+        self.need_keyword("over")?;
+        let extent = self.size()?;
+        self.need_keyword("per")?;
+        let shape = if self.keyword("row") {
+            Shape::Row
+        } else if self.keyword("element") {
+            Shape::Element
+        } else if self.keyword("group") {
+            Shape::Group
+        } else {
+            return self.expected("row, element or group");
+        };
+        self.need_keyword("threads")?;
+        let threads = self.size()?;
+        self.need("{")?;
+        let mut items = Vec::new();
+        while !self.sym("}") {
+            if self.at >= self.toks.len() {
+                return self.expected("'}'");
+            }
+            items.push(self.item()?);
+        }
+        Ok(Kernel { name, extent, shape, threads, items, span })
+    }
+
+    fn item(&mut self) -> R<Item> {
+        let item = match self.peek_ident() {
+            Some("param") => {
+                self.at += 1;
+                let name = self.ident()?;
+                self.need(":")?;
+                let ty = self.ty()?;
+                let role = match self.ident()?.text.as_str() {
+                    "activation" => Role::Activation,
+                    "weight" => Role::Weight,
+                    "value" => Role::Value,
+                    _ => {
+                        self.at -= 1;
+                        return self.expected("activation, weight or value");
+                    }
+                };
+                let mode = if self.keyword("read") {
+                    Mode::Read
+                } else if self.keyword("write") {
+                    Mode::Write
+                } else {
+                    return self.expected("read or write");
+                };
+                Item::Param { name, ty, role, mode }
+            }
+            Some("const") => {
+                self.at += 1;
+                let name = self.ident()?;
+                self.need("=")?;
+                let neg = self.sym("-");
+                let value = match self.toks.get(self.at).cloned() {
+                    Some((Tok::Number(n), _)) => {
+                        self.at += 1;
+                        ConstValue::Num(if neg { format!("-{n}") } else { n })
+                    }
+                    Some((Tok::Ident(s), _)) if !neg => {
+                        self.at += 1;
+                        ConstValue::Sym(s)
+                    }
+                    _ => return self.expected("a number or a model symbol"),
+                };
+                Item::Const { name, value }
+            }
+            Some("word") => {
+                self.at += 1;
+                let name = self.ident()?;
+                self.need("=")?;
+                Item::Word { name, value: self.ident()? }
+            }
+            Some(k @ ("let" | "keep")) => {
+                let keep = k == "keep";
+                self.at += 1;
+                let name = self.ident()?;
+                self.need("=")?;
+                let rhs = if self.peek_ident() == Some("reduce") {
+                    let span = self.span();
+                    self.at += 1;
+                    let op = if self.keyword("sum") {
+                        Reduce::Sum
+                    } else if self.keyword("max") {
+                        Reduce::Max
+                    } else {
+                        return self.expected("sum or max");
+                    };
+                    self.need("(")?;
+                    let e = self.expr()?;
+                    self.need(")")?;
+                    Rhs::Reduce(op, e, span)
+                } else {
+                    Rhs::Expr(self.expr()?)
+                };
+                Item::Let { keep, name, rhs }
+            }
+            Some(_) => {
+                let buf = self.ident()?;
+                if !self.sym("[") {
+                    return self.expected("'[' after a buffer name, or param, const, word, let or keep");
+                }
+                let index = self.expr()?;
+                self.need("]")?;
+                self.need("=")?;
+                Item::Store { dst: Access { buf, index }, value: self.expr()? }
+            }
+            None => return self.expected("a declaration or a statement"),
+        };
+        self.need(";")?;
+        Ok(item)
+    }
+
+    fn ty(&mut self) -> R<Type> {
+        let t = self.ident().or_else(|_| self.expected("a type"))?;
+        Ok(match t.text.as_str() {
+            "f32" => Type::F32,
+            "bf16" => Type::Bf16,
+            "i32" => Type::I32,
+            "u32" => Type::U32,
+            w @ ("stored" | "scale") => {
+                self.need("(")?;
+                let p = self.ident()?.text;
+                self.need(")")?;
+                if w == "stored" { Type::Stored(p) } else { Type::Scale(p) }
+            }
+            _ => {
+                self.at -= 1;
+                return self.expected("f32, bf16, i32, u32, stored(...) or scale(...)");
+            }
+        })
+    }
+
+    pub fn expr(&mut self) -> R<Expr> {
+        let mut l = self.and()?;
+        while matches!(self.toks.get(self.at), Some((Tok::Sym("||"), _))) {
+            let span = self.span();
+            self.at += 1;
+            let r = self.and()?;
+            l = Expr::Bin(BinOp::Or, Box::new(l), Box::new(r), span);
+        }
+        Ok(l)
+    }
+
+    fn and(&mut self) -> R<Expr> {
+        let mut l = self.cmp()?;
+        while matches!(self.toks.get(self.at), Some((Tok::Sym("&&"), _))) {
+            let span = self.span();
+            self.at += 1;
+            let r = self.cmp()?;
+            l = Expr::Bin(BinOp::And, Box::new(l), Box::new(r), span);
+        }
+        Ok(l)
+    }
+
+    fn cmp(&mut self) -> R<Expr> {
+        let l = self.sum()?;
+        let span = self.span();
+        for (s, op) in [("<=", BinOp::Le), (">=", BinOp::Ge), ("==", BinOp::Eq), ("!=", BinOp::Ne), ("<", BinOp::Lt), (">", BinOp::Gt)] {
+            if self.sym(s) {
+                let r = self.sum()?;
+                return Ok(Expr::Bin(op, Box::new(l), Box::new(r), span));
+            }
+        }
+        Ok(l)
+    }
+
+    fn sum(&mut self) -> R<Expr> {
+        let mut l = self.prod()?;
+        loop {
+            let span = self.span();
+            let op = if self.sym("+") {
+                BinOp::Add
+            } else if self.sym("-") {
+                BinOp::Sub
+            } else {
+                return Ok(l);
+            };
+            let r = self.prod()?;
+            l = Expr::Bin(op, Box::new(l), Box::new(r), span);
+        }
+    }
+
+    fn prod(&mut self) -> R<Expr> {
+        let mut l = self.unary()?;
+        loop {
+            let span = self.span();
+            let op = if self.sym("*") {
+                BinOp::Mul
+            } else if self.sym("/") {
+                BinOp::Div
+            } else {
+                return Ok(l);
+            };
+            let r = self.unary()?;
+            l = Expr::Bin(op, Box::new(l), Box::new(r), span);
+        }
+    }
+
+    fn unary(&mut self) -> R<Expr> {
+        let span = self.span();
+        if self.sym("-") {
+            return Ok(Expr::Neg(Box::new(self.unary()?), span));
+        }
+        self.atom()
+    }
+
+    fn atom(&mut self) -> R<Expr> {
+        match self.toks.get(self.at).cloned() {
+            Some((Tok::Number(n), span)) => {
+                self.at += 1;
+                Ok(Expr::Num(n, span))
+            }
+            Some((Tok::Sym("("), _)) => {
+                self.at += 1;
+                let e = self.expr()?;
+                self.need(")")?;
+                Ok(e)
+            }
+            Some((Tok::Ident(_), _)) => {
+                let name = self.ident()?;
+                if self.sym("(") {
+                    let mut args = Vec::new();
+                    if !self.sym(")") {
+                        loop {
+                            args.push(self.expr()?);
+                            if self.sym(")") {
+                                break;
+                            }
+                            self.need(",")?;
+                        }
+                    }
+                    return Ok(Expr::Call(name, args));
+                }
+                if self.sym("[") {
+                    let index = self.expr()?;
+                    self.need("]")?;
+                    return Ok(Expr::Index(Box::new(Access { buf: name, index })));
+                }
+                Ok(Expr::Name(name))
+            }
+            _ => self.expected("an expression"),
+        }
+    }
+}

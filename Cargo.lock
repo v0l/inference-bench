@@ -3819,6 +3819,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inference-bench-kirlang"
+version = "0.2.1"
+dependencies = [
+ "inference-bench-kir",
+]
+
+[[package]]
 name = "inference-bench-server"
 version = "0.2.1"
 dependencies = [
