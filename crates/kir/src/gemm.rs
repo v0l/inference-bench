@@ -683,6 +683,10 @@ impl KernelInstance {
                 let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
                 KernelInstance::build(t, name.to_string(), kind, threads, smem)
             }
+            Language::Hip => {
+                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
+                Err(unsupported(name, &kind, "has no HIP lowering yet".to_string()))
+            }
         }
     }
 

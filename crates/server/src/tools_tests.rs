@@ -278,6 +278,89 @@ fn reasoning_splits_at_the_closing_think_tag() {
     assert_eq!((s.reasoning.as_str(), s.content.as_str()), ("Let me think.\nOK.\n", "\n\nThe answer is 4."));
 }
 
+fn all_splits(text: &str) -> Vec<Vec<&str>> {
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+    let mut all = vec![vec![text], by_char(text)];
+    for &a in &bounds {
+        all.push(vec![&text[..a], &text[a..]]);
+        for &b in bounds.iter().filter(|&&b| b > a) {
+            all.push(vec![&text[..a], &text[a..b], &text[b..]]);
+        }
+    }
+    all
+}
+
+#[test]
+fn reasoning_and_content_are_identical_for_every_chunking() {
+    let shapes: [(&str, bool, &str, &str); 7] = [
+        ("opens in prompt", true, "Let me think.\nStep <2> done.\n</think>\n\nThe answer is 4.", "Let me think.\nStep <2> done.\n"),
+        ("model opens the block with reasoning on", true, "<think>\nhmm\n</think>\n\nfour", "\nhmm\n"),
+        ("model opens the block with reasoning off", false, "<think>\nhmm\n</think>\n\nfour", "\nhmm\n"),
+        ("leading whitespace before the open tag", false, "\n<think>hmm</think>four", "hmm"),
+        ("closing tag with a lone bracket", true, "x < y</think>z", "x < y"),
+        ("never closes", true, "still thinking <th", "still thinking <th"),
+        ("no thinking at all", false, "plain <b>answer</b>", ""),
+    ];
+    for (name, reasoning, text, want_reasoning) in shapes {
+        let whole = stream(&[], reasoning, &[text]);
+        assert_eq!(whole.reasoning, want_reasoning, "{name}");
+        assert!(!whole.content.contains("think>"), "{name}: {:?}", whole.content);
+        for chunks in all_splits(text) {
+            let s = stream(&[], reasoning, &chunks);
+            assert_eq!((&s.reasoning, &s.content), (&whole.reasoning, &whole.content), "{name}: {chunks:?}");
+        }
+        let p = OutputParser::parse(&[], true, reasoning, text);
+        assert_eq!(p.reasoning.as_deref().unwrap_or(""), want_reasoning, "{name}");
+    }
+}
+
+#[test]
+fn two_interleaved_streams_parse_independently() {
+    let a = "plan A</think>answer A";
+    let b = "<think>plan B</think>answer B";
+    let ca = by_char(a);
+    let cb = by_char(b);
+    let mut pa = OutputParser::new(&[], true, true);
+    let mut pb = OutputParser::new(&[], true, false);
+    let (mut da, mut db) = (Vec::new(), Vec::new());
+    for i in 0..ca.len().max(cb.len()) {
+        if let Some(c) = ca.get(i) {
+            da.extend(pa.feed(c));
+        }
+        if let Some(c) = cb.get(i) {
+            db.extend(pb.feed(c));
+        }
+    }
+    da.extend(pa.finish());
+    db.extend(pb.finish());
+    let join = |d: &[Delta]| {
+        let mut r = String::new();
+        let mut c = String::new();
+        for x in d {
+            match x {
+                Delta::Reasoning(t) => r.push_str(t),
+                Delta::Content(t) => c.push_str(t),
+                _ => {}
+            }
+        }
+        (r, c)
+    };
+    assert_eq!(join(&da), ("plan A".to_string(), "answer A".to_string()));
+    assert_eq!(join(&db), ("plan B".to_string(), "answer B".to_string()));
+}
+
+#[test]
+fn a_tool_call_after_thinking_leaves_no_reasoning_in_content_or_arguments() {
+    let text = format!("I will check.\n</think>\n\n{DALLAS}");
+    for chunks in all_splits(&text).into_iter().step_by(37) {
+        let s = stream(&weather_tools(), true, &chunks);
+        assert_eq!(s.reasoning, "I will check.\n", "{chunks:?}");
+        assert_eq!(s.content.trim(), "", "{chunks:?}");
+        assert_eq!(s.calls.len(), 1);
+        assert!(!s.calls[0].2.contains("check"), "{chunks:?}");
+    }
+}
+
 #[test]
 fn a_tool_call_ends_reasoning_without_a_closing_tag() {
     let text = format!("<think>I should call it.\n{DALLAS}");

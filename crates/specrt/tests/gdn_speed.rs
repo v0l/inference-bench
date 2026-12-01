@@ -56,7 +56,7 @@ fn check_against_baseline(tokens: usize, name: &str, host: &[f32]) -> String {
         std::fs::write(&path, host.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
         return format!("{hash:016x} saved");
     };
-    let base: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let base: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let scale = base.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     let diff = base.iter().zip(host).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
     let same = base.iter().zip(host).all(|(a, b)| a.to_bits() == b.to_bits());
@@ -277,12 +277,13 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
                 let shared = f.get_attribute(A::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES).unwrap() + dynamic as i32;
                 eprintln!("gdn {class} {name}: {} registers, {local} B local, {shared} B shared, {blocks} blocks of {threads} threads per SM", f.num_regs().unwrap());
             }
-            let w = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
-            let u = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
+            let rows = chunks * c;
+            let w = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
+            let u = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
             let o = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
             let aqk = stream.alloc_zeros::<f32>(chunks * vh * c * c).unwrap();
-            let qe = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
-            let kt = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
+            let qe = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
+            let kt = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
             let gc = stream.alloc_zeros::<f32>(chunks * vh * c).unwrap();
             let state = stream.alloc_zeros::<f32>(vh * d * d).unwrap();
             let ntok = tokens as i32;

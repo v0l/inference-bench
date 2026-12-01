@@ -155,8 +155,32 @@ impl Vector {
     }
 }
 
-const VECTOR_NAMES: [&str; 2] = ["vj", "aligned"];
-const VECTOR_PREFIXES: [&str; 2] = ["vl_", "vs_"];
+const VECTOR_NAMES: [&str; 3] = ["vj", "vr", "aligned"];
+const VECTOR_PREFIXES: [&str; 3] = ["vl_", "vs_", "kr_"];
+const SLOT_RESERVED_REGS: u64 = 32;
+
+#[derive(Clone, Debug, Default)]
+struct PassSlots {
+    keep: Vec<String>,
+    reuse: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Slots {
+    rounds: u64,
+    threads: u32,
+    names: Vec<String>,
+    passes: Vec<PassSlots>,
+}
+
+fn slot_fit(floats: u64, threads: u32) -> bool {
+    let regs = (65536 / threads.max(1) as u64).min(255);
+    floats <= regs.saturating_sub(SLOT_RESERVED_REGS)
+}
+
+fn chunk_type(c: u64) -> &'static str {
+    if c == 4 { "float4" } else { "float2" }
+}
 
 fn scalar_flags(stages: &[Stage], consts: &[Const]) -> Vec<bool> {
     let mut scalars: Vec<String> = Vec::new();
@@ -215,10 +239,11 @@ impl Compose {
         if params.is_empty() {
             return Err("compose needs params".into());
         }
-        if sums(&self.stages) > 1 && t.language != crate::Language::Cuda {
+        let cuda_like = matches!(t.language, crate::Language::Cuda | crate::Language::Hip);
+        if sums(&self.stages) > 1 && !cuda_like {
             return Err("compose has more than one block_sum, which only the CUDA lowering runs".into());
         }
-        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && t.language != crate::Language::Cuda {
+        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && !cuda_like {
             return Err("compose row strides and offsets have only a CUDA lowering".into());
         }
         for (n, _) in &self.rows.offset {
@@ -238,7 +263,7 @@ impl Compose {
             return Err("a block_sum needs block iteration".into());
         }
         if let Some(sum) = self.sum
-            && sum.language() != t.language
+            && !sum.fits(t.language)
         {
             return Err(format!("block sum {sum:?} cannot run on {:?}", t.language));
         }
@@ -260,7 +285,7 @@ impl Compose {
                 return Err("base addressing needs unit row multiples".into());
             }
         }
-        let d = if t.language == crate::Language::Cuda { Dialect::Cuda } else { Dialect::Wgsl };
+        let d = if cuda_like { Dialect::Cuda } else { Dialect::Wgsl };
         self.plan(d, params, None)?;
         Ok(())
     }
@@ -300,19 +325,71 @@ impl Compose {
         if self.rows.address == Address::Base && row { format!("({p} + base)") } else { p.to_string() }
     }
 
-    fn vector_pass(&self, v: &Vector, lines: &[String], head: &str, indent: &str) -> String {
+    fn slots(&self, v: &Vector, passes: &[Vec<String>], threads: u32) -> Option<Slots> {
+        if self.rows.iter != Iter::Block || passes.len() < 2 || threads == 0 {
+            return None;
+        }
+        let rounds = (self.width as u64 / v.lanes).div_ceil(threads as u64);
+        let uses = |pre: &str, name: &str, p: usize| passes[p].iter().any(|x| names_word(x, &format!("{pre}{name}")));
+        let mut out = Slots { rounds, threads, names: Vec::new(), passes: vec![PassSlots::default(); passes.len()] };
+        let mut floats = 0;
+        for l in &v.access {
+            let Some(first) = (0..passes.len()).find(|p| uses("vl_", &l.name, *p) || uses("vs_", &l.name, *p)) else { continue };
+            let mut reuse = Vec::new();
+            for q in first + 1..passes.len() {
+                if uses("vl_", &l.name, q) {
+                    reuse.push(q);
+                }
+                if uses("vs_", &l.name, q) {
+                    break;
+                }
+            }
+            if reuse.is_empty() || !slot_fit(floats + v.floats(l) * rounds, threads) {
+                continue;
+            }
+            floats += v.floats(l) * rounds;
+            out.names.push(l.name.clone());
+            out.passes[first].keep.push(l.name.clone());
+            for q in reuse {
+                out.passes[q].reuse.push(l.name.clone());
+            }
+        }
+        (!out.names.is_empty()).then_some(out)
+    }
+
+    fn vector_pass(&self, v: &Vector, lines: &[String], head: &str, indent: &str, slot: Option<(&Slots, usize)>) -> String {
+        let (kept, reused) = match slot {
+            Some((s, p)) => (s.passes[p].keep.as_slice(), s.passes[p].reuse.as_slice()),
+            None => (&[][..], &[][..]),
+        };
         let n = v.lanes;
         let named = |pre: &str| -> Vec<&Lanes> { v.access.iter().filter(|l| lines.iter().any(|x| names_word(x, &format!("{pre}{}", l.name)))).collect() };
         let (loads, stores) = (named("vl_"), named("vs_"));
-        let ty = |c: u64| if c == 4 { "float4" } else { "float2" };
-        let mut s = format!("{indent}{head} {{\n");
+        let ty = chunk_type;
+        let mut s = String::new();
+        if let Some((sl, _)) = slot {
+            s.push_str(&format!("{indent}#pragma unroll\n{indent}for (int vr = 0; vr < {}; vr++) {{\n", sl.rounds));
+            s.push_str(&format!("{indent}    int vj = threadIdx.x + vr * {};\n{indent}    if (vj >= WIDTH / {n}) break;\n", sl.threads));
+        } else {
+            s.push_str(&format!("{indent}{head} {{\n"));
+        }
         let inner = format!("{indent}    ");
         for l in &loads {
             let (f, c) = (v.floats(l), v.chunk(l));
             s.push_str(&format!("{inner}alignas({}) float vl_{}[{f}];\n", c * 4, l.name));
             for q in 0..f / c {
                 let at = if f / c == 1 { "vj".to_string() } else { format!("{} * vj + {q}", f / c) };
-                s.push_str(&format!("{inner}(({t}*)vl_{n})[{q}] = ((const {t}*){p})[{at}];\n", t = ty(c), n = l.name, p = self.pointer(&l.name)));
+                if reused.contains(&l.name) {
+                    s.push_str(&format!("{inner}(({t}*)vl_{n})[{q}] = (({t}*)kr_{n}[vr])[{q}];\n", t = ty(c), n = l.name));
+                } else {
+                    s.push_str(&format!("{inner}(({t}*)vl_{n})[{q}] = ((const {t}*){p})[{at}];\n", t = ty(c), n = l.name, p = self.pointer(&l.name)));
+                }
+            }
+        }
+        for l in loads.iter().filter(|l| kept.contains(&l.name) && !stores.iter().any(|st| st.name == l.name)) {
+            let (f, c) = (v.floats(l), v.chunk(l));
+            for q in 0..f / c {
+                s.push_str(&format!("{inner}(({t}*)kr_{n}[vr])[{q}] = (({t}*)vl_{n})[{q}];\n", t = ty(c), n = l.name));
             }
         }
         for l in &stores {
@@ -331,6 +408,9 @@ impl Compose {
             for q in 0..f / c {
                 let at = if f / c == 1 { "vj".to_string() } else { format!("{} * vj + {q}", f / c) };
                 s.push_str(&format!("{inner}(({t}*){p})[{at}] = (({t}*)vs_{n})[{q}];\n", t = ty(c), n = l.name, p = self.pointer(&l.name)));
+                if kept.contains(&l.name) {
+                    s.push_str(&format!("{inner}(({t}*)kr_{n}[vr])[{q}] = (({t}*)vs_{n})[{q}];\n", t = ty(c), n = l.name));
+                }
             }
         }
         s.push_str(&format!("{indent}}}\n"));
@@ -345,6 +425,16 @@ impl Compose {
             }
         }
         format!("({}) == 0", terms.join(" | "))
+    }
+
+    fn slot_decls(&self, v: &Vector, slots: &Slots) -> String {
+        let mut s = String::new();
+        for n in &slots.names {
+            if let Ok(l) = v.of(n) {
+                s.push_str(&format!("    alignas({}) float kr_{n}[{}][{}];\n", v.chunk(l) * 4, slots.rounds, v.floats(l)));
+            }
+        }
+        s
     }
 
     fn named(&self) -> Vec<String> {
@@ -558,6 +648,7 @@ impl Compose {
             Some(v) => Some((v, self.plan(Dialect::Cuda, &k.params, Some(v))?)),
             None => None,
         };
+        let slots = lanes.as_ref().and_then(|(v, vp)| self.slots(v, &vp.passes, k.threads));
         let sig: Vec<String> = k
             .params
             .iter()
@@ -605,7 +696,8 @@ impl Compose {
             let scalar = plan.passes.get(pass).map_or(&[][..], |p| p.as_slice());
             let Some((v, vp)) = &lanes else { return scalar_loop(scalar, "    ", loop_head) };
             let mut s = String::from("    if (aligned) {\n");
-            s.push_str(&self.vector_pass(v, &vp.passes[pass], &vector_head(v.lanes), "        "));
+            let slot = slots.as_ref().filter(|sl| !sl.passes[pass].keep.is_empty() || !sl.passes[pass].reuse.is_empty()).map(|sl| (sl, pass));
+            s.push_str(&self.vector_pass(v, &vp.passes[pass], &vector_head(v.lanes), "        ", slot));
             s.push_str("    } else {\n");
             if scalar.iter().any(|l| l.starts_with("ss += ")) {
                 let n = v.lanes;
@@ -623,13 +715,16 @@ impl Compose {
         if let Some((v, vp)) = &lanes {
             let all: Vec<String> = vp.passes.iter().flatten().cloned().collect();
             s.push_str(&format!("    const bool aligned = {};\n", self.aligned(v, &all)));
+            if let Some(sl) = &slots {
+                s.push_str(&self.slot_decls(v, sl));
+            }
         }
         if self.has_sum() {
             let sums = plan.passes.len() - 1;
-            for n in 0..sums {
+            for (n, between) in plan.between.iter().enumerate().take(sums) {
                 s.push_str(if n == 0 { "    float ss = 0.0f;\n" } else { "    ss = 0.0f;\n" });
                 s.push_str(&looped(n));
-                for l in &plan.between[n] {
+                for l in between {
                     s.push_str(&format!("    {l}\n"));
                 }
             }

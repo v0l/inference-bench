@@ -17,6 +17,11 @@ path = "src/main.rs"
 default = ["tls", "cuda-probe"]
 tls = ["dep:axum-server", "dep:rustls"]
 cuda-probe = ["dep:cudarc"]
+driver-host = ["dep:inference-bench-appliance-init", "dep:libc"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inference-bench-appliance-init = { path = "../appliance-init", optional = true }
+libc = { version = "0.2", optional = true }
 
 [dependencies]
 inference-bench-core.workspace = true

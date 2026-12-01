@@ -6,11 +6,12 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 
 | Doc | Covers | Code |
 |---|---|---|
-| [design/engine.md](design/engine.md) | crate map, backends, option schema and profiles, kernel cache, weight loading, cold start | `crates/specrt/src/runtime.rs`, `engine.rs`, `jit.rs`, `loader.rs`, `options.rs` |
+| [design/engine.md](design/engine.md) | crate map, backends, option schema and profiles, kernel cache, prebuilt cubins, weight loading, cold start | `crates/specrt/src/runtime.rs`, `engine.rs`, `jit.rs`, `prebuild.rs`, `loader.rs`, `options.rs` |
 | [design/kir.md](design/kir.md) | kir: targets, kernel kinds, emitters, the kir only guards, kernel descriptions, graph specs, state kinds | `crates/kir/src/`, `crates/specrt/src/codegen.rs`, `graph.rs`, `plan.rs`, `state.rs` |
 | [design/kir-compiler.md](design/kir-compiler.md) | plan signatures, the fusion engine and cost model, compile passes, the pass contract, the greedy gap table read by `fusion_exhaustive`, open kernel gaps | `crates/specrt/src/signature.rs`, `fusion.rs`, `compile.rs`, `crates/kir/src/heavy.rs` |
 | [design/kir-ir.md](design/kir-ir.md) | plan for one block-level IR down to the mainloop, fusion by index maps, the pass list and the slices (#1587 to #1593), not built | `crates/kir/src/heavy.rs`, `compose.rs`, `layout.rs`, `crates/specrt/src/fusion.rs`, `compile.rs` |
 | [design/kir-metal.md](design/kir-metal.md) | plan for a Metal target and backend (#1371 to #1381), not built | `crates/kir/src/wgsl.rs`, `crates/specrt/src/backends/` |
+| [design/kir-hip.md](design/kir-hip.md) | a HIP target for AMD GPUs: what ROCm offers for gfx1152, the prelude mapping, compile path, model classes, slices; slice H1 built | `crates/kir/src/hip.rs`, `crates/kir/src/target.rs`, `crates/specrt/tests/hip.rs` |
 | [design/gemm.md](design/gemm.md) | weight GEMM and GEMV families, tiles and splits, measured GEMM selection | `crates/kir/src/gemm.rs`, `crates/kir/src/cuda/gemm/`, `crates/specrt/src/gemm.rs`, `crates/specrt/src/runtime/tune.rs` |
 | [design/quantisation.md](design/quantisation.md) | weight formats, activation quant, output and draft heads, KV dtype, requant, quantise at load, quantcheck, quantised weight cache | `crates/specrt/src/nvfp4.rs`, `quantize.rs`, `quantcheck.rs`, `quant_cache.rs`, `spec.rs` |
 | [design/scheduler.md](design/scheduler.md) | paged KV, steps, prefill budget, admission, preemption and swap, structured output, defaults and why | `crates/specrt/src/sched.rs`, `serve.rs`, `statepool.rs`, `grammar.rs`, `crates/core/src/serving.rs` |
@@ -26,8 +27,8 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/wgpu.md](design/wgpu.md) | the wgpu backend, its kernels and refusals | `crates/specrt/src/backends/`, `crates/specrt/src/wgsl.rs` |
 | [design/specs.md](design/specs.md) | family specs: matching, strict and describe modes, the decision table, family features | `crates/specrt/src/family.rs`, `crates/specrt/specs/` |
 | [design/app.md](design/app.md) | the desktop app: pages, load dialog, hardware and clusters | `crates/ui/src/` |
-| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slice 1 is built | `crates/appliance/`, `crates/appliance-init/` |
-| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init and the QEMU check | `crates/appliance/`, `crates/appliance-init/` |
+| [design/bare-metal.md](design/bare-metal.md) | plan for a bare metal appliance (#1525 to #1532); slices 1, 2, 4 (QEMU part), 7, 3 (build part), 5 (soft RoCE part) and 6 (profile, Debian jitter) are built | `crates/appliance/`, `crates/appliance-init/` |
+| [design/appliance.md](design/appliance.md) | the appliance image builder, the PID 1 init, the boot paths (iPXE, UEFI HTTP, qcow2, USB), the GPU payload, RDMA cluster mode, the prebuilt kernel set, the driver host profile with its jitter numbers and the QEMU and VFIO checks | `crates/appliance/`, `crates/appliance-init/` |
 
 ## models: per model notes
 
@@ -41,6 +42,12 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 gaps | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/tests/v4_model.rs` |
 | [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
 | [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
+
+## perf: measured hardware
+
+| Doc | Covers | Code |
+|---|---|---|
+| [perf/amd-laptop.md](perf/amd-laptop.md) | the Ryzen AI 7 PRO 350 laptop with a Radeon 860M: what the app detects, wgpu against llama.cpp CPU and Vulkan, measured bandwidth | `crates/specrt/src/hardware.rs`, `crates/specrt/tests/wgsl.rs` |
 
 ## guides: how to run, test, bench and add models
 

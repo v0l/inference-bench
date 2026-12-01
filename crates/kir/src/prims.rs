@@ -121,6 +121,7 @@ impl PrimKernel {
         let d = match self.target.language {
             Language::Cuda => Dialect::Cuda,
             Language::Wgsl => Dialect::Wgsl,
+            Language::Hip => return Err(format!("{}: prims have no HIP lowering yet", self.name)),
         };
         Ok(match (d, self.prim) {
             (Dialect::Cuda, Prim::RmsSplit { width, eps }) => cuda_rms_split(self.name, width, eps),

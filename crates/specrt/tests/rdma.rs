@@ -1,3 +1,4 @@
+use specrt::linkcheck::{FRAME_SIZES, payload};
 use specrt::rdma::{LinkOptions, Transport, Verbs};
 use specrt::wire::{Input, Message, StageClient, StageHandler, StageServer};
 use std::sync::Arc;
@@ -80,10 +81,6 @@ fn setup() -> Option<(String, Held)> {
     Some((addr, Held { _server: server, _guard: guard }))
 }
 
-fn payload(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i * 31 + 7) as u8).collect()
-}
-
 #[test]
 fn rdma_frames_round_trip_like_tcp() {
     let Some((addr, _server)) = setup() else { return };
@@ -91,7 +88,7 @@ fn rdma_frames_round_trip_like_tcp() {
     let mut tcp = StageClient::connect(&addr, KEY, Duration::from_secs(5)).unwrap();
     assert!(rdma.is_rdma() && !tcp.is_rdma());
     assert_eq!(rdma.ready, tcp.ready);
-    for bytes in [0usize, 4, 20 * 1024, (1 << 20) - 3, 1 << 20, (1 << 20) + 1, 5 << 20] {
+    for bytes in FRAME_SIZES {
         let data = payload(bytes);
         let message = Message::Forward { slot: 1, position: 3, input: Input::Hidden { rows: (bytes / 4) as u32, data: data.clone() }, decode: false };
         let a = rdma.call(&message).unwrap();
@@ -126,6 +123,26 @@ fn dead_peer_fails_cleanly() {
     let err = client.ping().unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
     eprintln!("dead peer: {err:#}");
+}
+
+#[test]
+fn fixture_stages_generate_the_reference_over_rdma() {
+    let Some((_, held)) = setup() else { return };
+    let ip = held._server.addr().ip().to_string();
+    let fixture = std::sync::Arc::new(specrt::linkcheck::Fixture::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5")).unwrap());
+    let stages = specrt::linkcheck::serve(fixture.clone(), &ip, [0, 0], KEY, &link(Transport::Rdma)).unwrap();
+    let drive = specrt::linkcheck::Drive {
+        fixture: &fixture,
+        stages: [stages.embed.addr().to_string(), stages.head.addr().to_string()],
+        key: KEY,
+        transport: Transport::Rdma,
+        connect_wait: Duration::from_secs(5),
+        prompt_len: 12,
+        new_tokens: 8,
+        pings: 50,
+    };
+    let report = drive.run().unwrap();
+    assert!(report.lines[0].contains("rdma [true, true]"), "{:?}", report.lines);
 }
 
 #[test]

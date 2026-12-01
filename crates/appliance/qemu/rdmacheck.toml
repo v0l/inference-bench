@@ -1,0 +1,10 @@
+[linkcheck]
+role = "serve"
+fixture = "/models/tiny-qwen3.5"
+key = "rdma-qemu-check"
+transport = "rdma"
+ports = [7101, 7102]
+connect_wait_secs = 120
+prompt_len = 12
+new_tokens = 16
+pings = 200

@@ -256,6 +256,8 @@ enum Cmd {
         prefixes: usize,
         #[arg(long, default_value_t = 0.8, help = "Share of each prompt that is its conversation's shared context, with --prefixes")]
         prefix_share: f64,
+        #[arg(long, default_value_t = 0.0, help = "Share of requests sent with a unique prompt that no other request shares, with --prefixes")]
+        fresh: f64,
         #[arg(long, help = "Print the report as JSON")]
         json: bool,
     },
@@ -309,6 +311,17 @@ enum Cmd {
         text: usize,
         #[arg(long, default_value_t = 1, help = "With --graph vae: latent frames of a video vae; with --graph codec: latent frames per call")]
         frames: usize,
+    },
+    #[command(about = "Compile the kernels of every model in a server config to cubins for the named GPUs, so a load on those GPUs needs no NVRTC")]
+    Prebuild {
+        #[arg(long, help = "Server config TOML whose [[models]] to build for")]
+        config: PathBuf,
+        #[arg(long = "gpu", required = true, help = "GPU to build for: all, a name from the table (a100, rtx-4090, l4, l40s, h100-sxm, h100-pcie, rtx-5090, rtx-pro-6000) or sm_XY:SMS:SMEM; repeatable")]
+        gpus: Vec<String>,
+        #[arg(long, help = "Kernel cache directory to write, the image's [runtime] cache_dir")]
+        out: PathBuf,
+        #[arg(long, help = "Read absolute model paths under this folder, the image tree on the build host")]
+        root: Option<PathBuf>,
     },
     #[command(about = "Compile and cache the kernels of a spec without loading weights")]
     Warmup {
@@ -612,6 +625,46 @@ fn vae_kernels_command(dir: &Path, target: Option<&str>, size: &str, frames: usi
     Ok(())
 }
 
+fn prebuild_command(config: &Path, gpus: &[String], out: &Path, root: Option<&Path>) -> Result<()> {
+    let config = inference_bench_server::ServerConfig::load(config)?;
+    let gpus = match gpus {
+        [one] if one == "all" => specrt::prebuild::GPUS.to_vec(),
+        _ => gpus.iter().map(|g| specrt::prebuild::Gpu::parse(g)).collect::<Result<Vec<_>>>()?,
+    };
+    for m in &config.models {
+        let name = config.specs.resolve(m.upstream_name());
+        let name = match root {
+            Some(r) if Path::new(&name).is_absolute() => r.join(name.trim_start_matches('/')).display().to_string(),
+            _ => name,
+        };
+        let spec = match specrt::engine::resolve_spec(&name) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{} skipped: {e:#}", m.id);
+                continue;
+            }
+        };
+        for gpu in &gpus {
+            let target = gpu.target();
+            let modules = match config.serve_options(m) {
+                Some(opts) => specrt::serve::serving_modules(&spec, &opts, &target),
+                None => specrt::engine::native_modules(&spec, config.max_ctx_for(m), config.runtime.as_ref(), &target),
+            };
+            let modules = match modules {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("{} on {} skipped: {e:#}", m.id, gpu.name);
+                    continue;
+                }
+            };
+            for path in specrt::prebuild::write(&modules, gpu, out)? {
+                println!("{} {} {}", m.id, gpu.name, path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn warmup_command(data: &Path, spec: &str, max_ctx: usize, slots: usize) -> Result<()> {
     let path = resolve_spec_names(data, spec);
     let spec = specrt::engine::resolve_spec(&path)?;
@@ -856,7 +909,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Results { json } => print_results(&store::load_all(&data), *json)?,
-        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, prefixes, prefix_share, json } => {
+        Cmd::Loadtest { url, model, api_key, requests, rate, clients, mix, max_prompt, output, seed, media, prefixes, prefix_share, fresh, json } => {
             use inference_bench_core::loadtest::{LengthMix, LoadConfig, MediaLoad, run};
             let media = media.as_deref().map(MediaLoad::parse).transpose().map_err(anyhow::Error::msg)?;
             let mut mix = LengthMix::parse(mix).map_err(anyhow::Error::msg)?;
@@ -881,6 +934,7 @@ fn main() -> Result<()> {
                 media,
                 prefixes: *prefixes,
                 prefix_share: *prefix_share,
+                fresh: *fresh,
             };
             let quiet = *json;
             let report = run(&cfg, &mut |i, o| {
@@ -917,6 +971,7 @@ fn main() -> Result<()> {
         Cmd::Spec { model, out, expect_act_quant } => spec_command(model, out.as_deref(), expect_act_quant.as_deref())?,
         Cmd::Quantcheck { model, formats, kl, budget_gb, out, max_ctx } => quantcheck_command(&data, model, formats, kl, *budget_gb, out.as_deref(), *max_ctx)?,
         Cmd::Warmup { spec, max_ctx, slots } => warmup_command(&data, spec, *max_ctx, *slots)?,
+        Cmd::Prebuild { config, gpus, out, root } => prebuild_command(config, gpus, out, root.as_deref())?,
         Cmd::Kernels { spec, target, plan, fusion, compiled, tokens, context, phase, graph, size, text, frames } => {
             if (*fusion || *compiled) && !*plan {
                 bail!("--fusion and --compiled need --plan");

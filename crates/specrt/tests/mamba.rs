@@ -48,7 +48,7 @@ fn mixer_layers_plan_the_described_nodes_and_attention_layers_stay_stock() {
         let plan = Plan::build(&spec, phase, true);
         let mix: Vec<&Op> = plan.layer(Block::Linear).iter().filter(|o| matches!(o, Op::MixKernel { .. })).collect();
         assert_eq!(mix.len(), 3, "{phase:?}");
-        assert!(!plan.layer(Block::Linear).iter().any(|o| matches!(o, Op::GdnPrefill | Op::GdnDecode)));
+        assert!(!plan.layer(Block::Linear).iter().any(|o| matches!(o, Op::GdnScan | Op::GdnDecode)));
         assert!(plan.layer(Block::Full).iter().any(|o| matches!(o, Op::Flash | Op::DecodeAttention)));
     }
 }

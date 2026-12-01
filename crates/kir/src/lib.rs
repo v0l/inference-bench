@@ -16,6 +16,7 @@ pub mod ggml;
 pub mod group;
 pub mod hash;
 pub mod heavy;
+pub mod hip;
 pub mod int;
 pub mod ir;
 pub mod iq_tables;
@@ -366,7 +367,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad add_rmsnorm width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[
@@ -381,7 +382,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad norm_add width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Read), (Role::Activation, Access::Write)]
@@ -405,7 +406,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad rmsnorm width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write)]
@@ -414,7 +415,7 @@ impl Kernel {
                 if *width == 0 || start + width > *stride || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad segment norm width, stride, start or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write)]

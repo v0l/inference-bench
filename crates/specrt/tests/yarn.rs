@@ -198,6 +198,36 @@ fn past_a_million(spec: &Spec, reversed: bool) -> Vec<f32> {
     logits
 }
 
+fn run_prompt(core: &specrt::serve::Core, len: usize) -> Result<(usize, usize), String> {
+    use specrt::sched::Request;
+    use specrt::serve::{Job, SeqEvent};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let prompt: Vec<u32> = (0..len as u32).map(|i| (i * 37 + 11) % 1024).collect();
+    let request = Request { prompt, max_tokens: 4, sampling: specrt::runtime::Sampling::GREEDY, stop: Vec::new(), salt: String::new(), media: Vec::new(), grammar: None };
+    core.submit(Job { request, events: tx, cancel: Default::default() }).map_err(|e| e.to_string())?;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap() {
+            SeqEvent::Finished { prompt_tokens, completion_tokens, .. } => return Ok((prompt_tokens, completion_tokens)),
+            SeqEvent::Failed(e) => return Err(e),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 2 GB free"]
+fn a_prompt_above_the_native_length_is_served_with_yarn_2x_and_refused_past_2x() {
+    let spec = tiny_spec();
+    let opts = specrt::serve::ServeOptions { max_model_len: Some(8192), max_num_seqs: 1, runtime: Some(extended(2)), ..Default::default() };
+    let core = specrt::serve::Core::start(&spec, opts).unwrap();
+    assert_eq!(core.max_model_len(), 8192);
+    assert_eq!(run_prompt(&core, 6000), Ok((6000, 4)));
+    let err = run_prompt(&core, 8190).unwrap_err();
+    assert!(err.contains("exceeds the context of 8192"), "{err}");
+    let off = specrt::serve::ServeOptions { max_model_len: Some(8192), max_num_seqs: 1, ..Default::default() };
+    assert!(specrt::serve::Core::start(&spec, off).is_err());
+}
+
 #[test]
 #[ignore = "needs a CUDA GPU with 2 GB free"]
 fn yarn_paging_and_index_maths_hold_past_a_million_positions() {

@@ -174,6 +174,11 @@ enum Out<'a> {
     Split(&'a mut Planes),
 }
 
+pub fn encoder_module(cfg: &VisionConfig, precision: VisionPrecision, target: &kir::Target) -> Result<Module> {
+    let head_dim = cfg.hidden_size / cfg.num_heads.max(1);
+    module(head_dim, precision == VisionPrecision::Exact, cfg.tiled(), target)
+}
+
 fn module(head_dim: usize, precise: bool, tiled: bool, target: &kir::Target) -> Result<Module> {
     let mut k = kir::vision::VisionKernel::new(target, head_dim, precise).map_err(anyhow::Error::msg)?;
     let mut kernels = KERNELS.to_vec();
@@ -499,7 +504,7 @@ impl VisionEncoder {
         let head_dim = cfg.hidden_size / cfg.num_heads;
         ensure!(head_dim.is_multiple_of(8) && head_dim <= 128, "vision head_dim {head_dim} is not supported");
         let act = Act::from_config(cfg.hidden_act.as_deref())?;
-        let loaded = jit.load(&module(head_dim, precise, cfg.tiled(), &crate::codegen::cuda_target(ctx)?)?)?;
+        let loaded = jit.load(&encoder_module(cfg, precision, &crate::codegen::cuda_target(ctx)?)?)?;
         let mut tiled = None;
         let (mut patch, pos_embed, mut blocks, mut main, mut deepstack, mut pool) = if cfg.tiled() {
             let (patch, pos_embed, blocks, t) = tiled_parts(stream, ck, cfg, &loaded)?;

@@ -27,7 +27,7 @@ impl ScaleSearch {
     pub fn validate(&self) -> Result<(), String> {
         self.quant.validate()?;
         let t = &self.quant.target;
-        if self.row_threads == 0 || self.row_threads > t.max_threads || self.row_threads % t.warp_size != 0 {
+        if self.row_threads == 0 || self.row_threads > t.max_threads || !self.row_threads.is_multiple_of(t.warp_size) {
             return Err(format!("scale search: {} row threads does not fit the target", self.row_threads));
         }
         if self.fp8_factors.is_empty() || self.fp8_factors.iter().any(|f| !f.is_finite() || *f <= 0.0) {

@@ -112,6 +112,33 @@ pub fn parse(b: &[u8]) -> Result<Elf> {
     Ok(elf)
 }
 
+pub fn section<'a>(b: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
+    ensure!(is_elf(b), "not an ELF file");
+    ensure!(
+        b.get(4) == Some(&2) && b.get(5) == Some(&1),
+        "only 64-bit little endian ELF is supported"
+    );
+    let shoff = u64_at(b, 40)? as usize;
+    let shentsize = u16_at(b, 58)? as usize;
+    let shnum = u16_at(b, 60)? as usize;
+    let shstrndx = u16_at(b, 62)? as usize;
+    let header = |i: usize| -> Result<(u32, usize, usize)> {
+        let at = shoff + i * shentsize;
+        Ok((u32_at(b, at)?, u64_at(b, at + 24)? as usize, u64_at(b, at + 32)? as usize))
+    };
+    ensure!(shstrndx < shnum, "ELF section name table index out of range");
+    let (_, names_off, _) = header(shstrndx)?;
+    for i in 0..shnum {
+        let (name_at, off, size) = header(i)?;
+        if c_str(b, names_off + name_at as usize)? == name {
+            return Ok(Some(
+                b.get(off..off + size).ok_or_else(|| anyhow::anyhow!("ELF section {name} truncated"))?,
+            ));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 pub mod fake {
     use super::*;
@@ -174,6 +201,44 @@ pub mod fake {
         }
         b
     }
+
+    pub fn relocatable(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut names = vec![0u8];
+        let mut name_at = Vec::new();
+        for n in sections.iter().map(|s| s.0).chain([".shstrtab"]) {
+            name_at.push(names.len() as u32);
+            names.extend(n.as_bytes());
+            names.push(0);
+        }
+        let mut b = vec![0u8; 64];
+        let mut placed = vec![(0u32, 0usize, 0usize)];
+        for (i, (_, data)) in sections.iter().enumerate() {
+            placed.push((name_at[i], b.len(), data.len()));
+            b.extend(*data);
+        }
+        placed.push((name_at[sections.len()], b.len(), names.len()));
+        b.extend(&names);
+        let shoff = b.len().next_multiple_of(8);
+        b.resize(shoff, 0);
+        for (name, off, size) in &placed {
+            let mut h = [0u8; 64];
+            h[0..4].copy_from_slice(&name.to_le_bytes());
+            h[24..32].copy_from_slice(&(*off as u64).to_le_bytes());
+            h[32..40].copy_from_slice(&(*size as u64).to_le_bytes());
+            b.extend(h);
+        }
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2;
+        b[5] = 1;
+        b[6] = 1;
+        b[16..18].copy_from_slice(&1u16.to_le_bytes());
+        b[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
+        b[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+        b[58..60].copy_from_slice(&64u16.to_le_bytes());
+        b[60..62].copy_from_slice(&(placed.len() as u16).to_le_bytes());
+        b[62..64].copy_from_slice(&((placed.len() - 1) as u16).to_le_bytes());
+        b
+    }
 }
 
 #[cfg(test)]
@@ -204,5 +269,13 @@ mod tests {
         assert!(e.needed.iter().any(|n| n.starts_with("libc.so")), "{e:?}");
         assert!(e.interp.is_some());
         assert!(parse(b"#!/bin/sh\n").is_err());
+    }
+
+    #[test]
+    fn a_named_section_is_found_in_a_relocatable_object() {
+        let b = fake::relocatable(&[(".text", b"\x90\x90"), (".modinfo", b"name=x\0")]);
+        assert_eq!(section(&b, ".modinfo").unwrap(), Some(&b"name=x\0"[..]));
+        assert_eq!(section(&b, ".text").unwrap(), Some(&b"\x90\x90"[..]));
+        assert_eq!(section(&b, ".data").unwrap(), None);
     }
 }

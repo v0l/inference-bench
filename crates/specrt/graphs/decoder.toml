@@ -980,7 +980,23 @@ out = "ba"
 in = "xn_planes"
 
 [[block.node]]
-op = "gdn_prefill"
+op = "gdn_conv"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_qk_norm"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gates"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_scan"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gated_norm"
 phase = "prefill"
 
 [[block.node]]
@@ -1556,7 +1572,27 @@ when = "tensor_core"
 in = "xn_planes"
 
 [[block.node]]
-op = "gdn_prefill"
+op = "gdn_conv"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_qk_norm"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gates"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_scan"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gated_norm"
 when = "tensor_core"
 phase = "prefill"
 
@@ -2155,7 +2191,27 @@ when = "tensor_core"
 in = "xn_planes"
 
 [[block.node]]
-op = "gdn_prefill"
+op = "gdn_conv"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_qk_norm"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gates"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_scan"
+when = "tensor_core"
+phase = "prefill"
+
+[[block.node]]
+op = "gdn_gated_norm"
 when = "tensor_core"
 phase = "prefill"
 

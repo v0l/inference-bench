@@ -27,6 +27,7 @@ pub struct SpecsConfig {
     pub max_download: u64,
     pub max_spec: u64,
     pub timeout: Duration,
+    pub token: String,
 }
 
 impl Default for SpecsConfig {
@@ -41,6 +42,7 @@ impl Default for SpecsConfig {
             max_download: 8 << 20,
             max_spec: 256 << 10,
             timeout: Duration::from_secs(60),
+            token: String::new(),
         }
     }
 }
@@ -369,18 +371,36 @@ fn encode_path(text: &str) -> String {
     out
 }
 
-fn get(agent: &ureq::Agent, url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>> {
-    let resp = agent.get(url).header("Accept", accept).header("User-Agent", "inference-bench").call().with_context(|| format!("fetching {url}"))?;
+pub fn status_reason(status: u16, authenticated: bool) -> String {
+    match status {
+        403 | 429 if authenticated => format!("{status} rate limited or token refused"),
+        403 | 429 => format!("{status} rate limited: set a GitHub token in settings"),
+        401 => "401 token refused".into(),
+        404 => "404 not found".into(),
+        s => s.to_string(),
+    }
+}
+
+fn with_token(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, token: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    match token.trim() {
+        "" => req,
+        t => req.header("Authorization", &format!("Bearer {t}")),
+    }
+}
+
+fn get(cfg: &SpecsConfig, agent: &ureq::Agent, url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    let req = with_token(agent.get(url).header("Accept", accept).header("User-Agent", "inference-bench"), &cfg.token);
+    let resp = req.call().with_context(|| format!("fetching {url}"))?;
     let status = resp.status().as_u16();
     if status != 200 {
-        bail!("{url} answered {status}");
+        bail!("{url} answered {}", status_reason(status, !cfg.token.trim().is_empty()));
     }
     Ok(resp)
 }
 
 fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extracted> {
     let listing_url = cfg.contents_url(commit, None);
-    let mut resp = get(agent, &listing_url, "application/vnd.github+json")?;
+    let mut resp = get(cfg, agent, &listing_url, "application/vnd.github+json")?;
     let text = resp
         .body_mut()
         .with_config()
@@ -414,7 +434,7 @@ fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extr
     }
     for name in wanted {
         let url = cfg.contents_url(commit, Some(&name));
-        let mut resp = get(agent, &url, "application/vnd.github.raw+json")?;
+        let mut resp = get(cfg, agent, &url, "application/vnd.github.raw+json")?;
         let mut buf = Vec::new();
         resp.body_mut().as_reader().take(cfg.max_spec + 1).read_to_end(&mut buf).with_context(|| format!("reading {url}"))?;
         if buf.len() as u64 > cfg.max_spec {
@@ -623,7 +643,7 @@ impl SpecStore {
         let url = cfg.url();
         let etag = std::fs::read_to_string(self.etag_path()).ok().filter(|e| !e.trim().is_empty());
         let agent = agent(cfg.timeout);
-        let mut req = agent.get(&url).header("Accept", "application/vnd.github.sha").header("User-Agent", "inference-bench");
+        let mut req = with_token(agent.get(&url).header("Accept", "application/vnd.github.sha").header("User-Agent", "inference-bench"), &cfg.token);
         if let Some(tag) = etag.as_deref().filter(|_| same_source && self.current().is_dir()) {
             req = req.header("If-None-Match", tag.trim());
         }
@@ -634,7 +654,7 @@ impl SpecStore {
             return Ok(Outcome::Unchanged);
         }
         if status != 200 {
-            bail!("{url} answered {status}");
+            bail!("{url} answered {}", status_reason(status, !cfg.token.trim().is_empty()));
         }
         let new_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
         let commit = resp.body_mut().with_config().limit(256).read_to_string().with_context(|| format!("reading {url}"))?.trim().to_string();

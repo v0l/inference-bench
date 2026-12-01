@@ -7,7 +7,7 @@ pub struct SpinForever {
 
 impl SpinForever {
     pub fn validate(&self) -> Result<(), String> {
-        if self.threads == 0 || self.threads > 1024 || self.threads % 32 != 0 {
+        if self.threads == 0 || self.threads > 1024 || !self.threads.is_multiple_of(32) {
             return Err(format!("spin_forever: {} threads must be a warp multiple up to 1024", self.threads));
         }
         Ok(())

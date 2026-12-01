@@ -1,13 +1,24 @@
 #![cfg(target_os = "linux")]
 
 pub mod cmdline;
+pub mod boot;
 pub mod dhcp;
+pub mod disks;
+pub mod efivar;
+pub mod fetch;
+pub mod gpt;
+pub mod isolate;
+pub mod kernels;
 pub mod layers;
 pub mod log;
 pub mod modules;
 pub mod net;
+pub mod nvidia;
 pub mod power;
+pub mod rdma;
 pub mod run;
 pub mod settings;
+pub mod slots;
 pub mod supervise;
 pub mod system;
+pub mod trial;

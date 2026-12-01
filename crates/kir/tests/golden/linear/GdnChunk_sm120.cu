@@ -128,6 +128,32 @@ __device__ __forceinline__ void gdn_frag_put(unsigned* base, int m, int k, float
     if (LO) base[rec * 8 + 4 + reg] = lo;
 }
 
+template <int KSTEPS, bool LO = true>
+__device__ __forceinline__ void gdn_frag_put_rows(unsigned* base, int m, int k, const float* v) {
+    uint2 hi, lo;
+    gdn_pack2(v[0], v[1], hi.x, lo.x);
+    gdn_pack2(v[2], v[3], hi.y, lo.y);
+    int rec = ((m >> 4) * KSTEPS + (k >> 4)) * 32 + (m & 7) * 4 + ((k & 7) >> 1);
+    int reg = 2 * ((k >> 3) & 1);
+    *(uint2*)(base + rec * (LO ? 8 : 4) + reg) = hi;
+    if (LO) *(uint2*)(base + rec * 8 + 4 + reg) = lo;
+}
+
+template <bool LO = true>
+__device__ __forceinline__ void gdn_frag_rec(unsigned* base, int rec, const float* v) {
+    uint4 hi, lo;
+    gdn_pack2(v[0], v[1], hi.x, lo.x);
+    gdn_pack2(v[2], v[3], hi.y, lo.y);
+    gdn_pack2(v[4], v[5], hi.z, lo.z);
+    gdn_pack2(v[6], v[7], hi.w, lo.w);
+    if (LO) {
+        ((uint4*)base)[rec * 2] = hi;
+        ((uint4*)base)[rec * 2 + 1] = lo;
+    } else {
+        ((uint4*)base)[rec] = hi;
+    }
+}
+
 __device__ __forceinline__ void gdn_publish(unsigned* flag, unsigned epoch) {
     __threadfence();
     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(flag), "r"(epoch) : "memory");
@@ -427,37 +453,57 @@ extern "C" __global__ void __launch_bounds__(256, 2) gdn_chunk_prep(const float*
                 }
             }
 #pragma unroll
-            for (int mb = 0; mb < MB; mb++)
+            for (int mb = 0; mb < MB; mb++) {
 #pragma unroll
                 for (int e = 0; e < 4; e += 2) {
                     int i = mb * 16 + g8 + (e >> 1) * 8;
                     int d = nt * 8 + 2 * t4;
                     size_t at = ((size_t)(t0 + i) * LA_VH + h) * LA_D + d;
-                    u[at] = uu[mb][e];
-                    u[at + 1] = uu[mb][e + 1];
-                    gdn_frag_put<LA_D / 16, LA_LO_WS>(wp, i, d, ww[mb][e], ww[mb][e + 1]);
+                    *(float2*)(u + at) = make_float2(uu[mb][e], uu[mb][e + 1]);
                 }
+                gdn_frag_put_rows<LA_D / 16, LA_LO_WS>(wp, mb * 16 + g8, nt * 8 + 2 * t4, ww[mb]);
+            }
         }
     }
     if (tid < C) gc[(size_t)(c * LA_VH + h) * C + tid] = gs[tid];
     float glast = gs[C - 1];
     unsigned* qp = (unsigned*)qe + (size_t)(c * LA_VH + h) * C * LA_D;
     unsigned* kp = (unsigned*)kt + (size_t)(c * LA_VH + h) * C * LA_D;
-    for (int p = tid; p < C * LA_D / 2; p += blockDim.x) {
-        int m = p / (LA_D / 2);
-        int k = (p % (LA_D / 2)) * 2;
-        float2 q = t0 + m < tokens ? *(const float2*)(qn + ((size_t)(t0 + m) * LA_KH + kh) * LA_D + k) : make_float2(0.0f, 0.0f);
-        float eg = t0 + m < tokens ? expf(gs[m]) : 0.0f;
-        gdn_frag_put<LA_D / 16, LA_LO_QS>(qp, m, k, q.x * eg, q.y * eg);
+    for (int p = tid; p < C * LA_D / 8; p += blockDim.x) {
+        int lane_r = p & 31;
+        int tile = p >> 5;
+        int m0 = (tile / (LA_D / 16)) * 16 + (lane_r >> 2);
+        int k0 = (tile % (LA_D / 16)) * 16 + 2 * (lane_r & 3);
+        float v[8];
+#pragma unroll
+        for (int r = 0; r < 4; r++) {
+            int m = m0 + (r & 1) * 8;
+            int k = k0 + (r >> 1) * 8;
+            float2 q = t0 + m < tokens ? *(const float2*)(qn + ((size_t)(t0 + m) * LA_KH + kh) * LA_D + k) : make_float2(0.0f, 0.0f);
+            float eg = t0 + m < tokens ? expf(gs[m]) : 0.0f;
+            v[2 * r] = q.x * eg;
+            v[2 * r + 1] = q.y * eg;
+        }
+        gdn_frag_rec<LA_LO_QS>(qp, p, v);
     }
-    for (int p = tid; p < C * LA_D / 2; p += blockDim.x) {
-        int d = p % LA_D;
-        int k = (p / LA_D) * 2;
-        float v0 = ks[k * LA_KS + d] * expf(glast - gs[k]);
-        float v1 = ks[(k + 1) * LA_KS + d] * expf(glast - gs[k + 1]);
-        if (t0 + k >= tokens) v0 = 0.0f;
-        if (t0 + k + 1 >= tokens) v1 = 0.0f;
-        gdn_frag_put<C / 16, LA_LO_KV>(kp, d, k, v0, v1);
+    for (int p = tid; p < C * LA_D / 8; p += blockDim.x) {
+        int lane_r = p & 31;
+        int tile = p >> 5;
+        int d0 = (tile / (C / 16)) * 16 + (lane_r >> 2);
+        int k0 = (tile % (C / 16)) * 16 + 2 * (lane_r & 3);
+        float v[8];
+#pragma unroll
+        for (int r = 0; r < 4; r++) {
+            int d = d0 + (r & 1) * 8;
+            int k = k0 + (r >> 1) * 8;
+            float v0 = ks[k * LA_KS + d] * expf(glast - gs[k]);
+            float v1 = ks[(k + 1) * LA_KS + d] * expf(glast - gs[k + 1]);
+            if (t0 + k >= tokens) v0 = 0.0f;
+            if (t0 + k + 1 >= tokens) v1 = 0.0f;
+            v[2 * r] = v0;
+            v[2 * r + 1] = v1;
+        }
+        gdn_frag_rec<LA_LO_KV>(kp, p, v);
     }
     __syncthreads();
     if (tid == 0) gdn_publish(ready + c * LA_VH + h, epoch);
@@ -612,19 +658,4 @@ extern "C" __global__ void __launch_bounds__(LA_CHUNK * 2) gdn_chunk_scan(const 
                 if (warp + j * WARPS >= KD) continue;
                 st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)] = sr[j][n][e];
             }
-}
-
-
-extern "C" __global__ void gdn_gated_norm(const float* o, const float* lin, const float* norm_w, bf16_t* hi, bf16_t* lo) {
-    __shared__ float scratch[32];
-    int h = blockIdx.x;
-    int t = blockIdx.y;
-    int d = 2 * threadIdx.x;
-    const float* src = o + ((size_t)t * LA_VH + h) * LA_D;
-    float a = src[d];
-    float b = src[d + 1];
-    float inv = rsqrtf(block_reduce<false>(a * a + b * b, scratch) / LA_D + EPS);
-    const float* z = lin + (size_t)t * LA_IN_ROWS + LA_Z_OFF + h * LA_D;
-    split_store2(hi, lo, (size_t)t * LA_VALUE_DIM + h * LA_D + d, norm_w[d] * (a * inv) * silu(z[d]),
-                 norm_w[d + 1] * (b * inv) * silu(z[d + 1]));
 }

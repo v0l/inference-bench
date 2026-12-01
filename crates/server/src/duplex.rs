@@ -477,10 +477,10 @@ async fn pump<D: Dialect>(ws: &mut WebSocket, state: &AppState, mut live: Live, 
             if !o.audio.is_empty() {
                 tally.frames_out += 1;
             }
-            if let Some(a) = audio {
-                if ws.send(a).await.is_err() {
-                    break Ending::Dropped;
-                }
+            if let Some(a) = audio
+                && ws.send(a).await.is_err()
+            {
+                break Ending::Dropped;
             }
             let mut ok = true;
             for e in events {

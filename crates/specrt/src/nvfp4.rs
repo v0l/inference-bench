@@ -140,6 +140,17 @@ pub fn quantize_on_device(
     quantize_rows_on_device(stream, cache_dir, w, cols, 0..w.len() / cols.max(1))
 }
 
+pub fn weight_quant_module(target: &kir::Target) -> Result<crate::codegen::Module> {
+    let quant = kir::weight_quant::WeightQuant::nvfp4(target).map_err(anyhow::Error::msg)?;
+    Ok(crate::codegen::Module {
+        source: kir::cuda::emit_weight_quant(&quant).map_err(anyhow::Error::msg)?,
+        kernels: kir::weight_quant::KERNELS.to_vec(),
+        smem: std::collections::BTreeMap::new(),
+        arch_features: false,
+        kir_hash: quant.hash(),
+    })
+}
+
 pub fn quantize_rows_on_device(
     stream: &std::sync::Arc<cudarc::driver::CudaStream>,
     cache_dir: &std::path::Path,
@@ -153,13 +164,7 @@ pub fn quantize_rows_on_device(
     let ctx = stream.context();
     let target = crate::codegen::cuda_target(ctx)?;
     let quant = kir::weight_quant::WeightQuant::nvfp4(&target).map_err(anyhow::Error::msg)?;
-    let module = crate::codegen::Module {
-        source: kir::cuda::emit_weight_quant(&quant).map_err(anyhow::Error::msg)?,
-        kernels: kir::weight_quant::KERNELS.to_vec(),
-        smem: std::collections::BTreeMap::new(),
-        arch_features: false,
-        kir_hash: quant.hash(),
-    };
+    let module = weight_quant_module(&target)?;
     let loaded = crate::jit::Jit::new(ctx.clone(), cache_dir.to_path_buf())?.load(&module)?;
     let amax_kernel = loaded.function(kir::weight_quant::AMAX)?;
     let quant_kernel = loaded.function(kir::weight_quant::QUANTIZE)?;
