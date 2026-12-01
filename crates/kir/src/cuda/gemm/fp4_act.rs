@@ -251,7 +251,7 @@ __device__ __forceinline__ void f4a_runs(float (&acc)[BM / WM / 16][BN / WN / 8]
                     float4* o = (float4*)(out + (size_t)m * N + col);
                     float4 p[NJ / 2];
 #pragma unroll
-                    for (int c = 0; c < NJ / 2; c++) p[c] = EPI == EPI_RESIDUAL ? __ldcs(o + c) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    for (int c = 0; c < NJ / 2; c++) p[c] = EPI == EPI_RESIDUAL ? o[c] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 #pragma unroll
                     for (int c = 0; c < NJ / 2; c++) {
                         float4 r = make_float4(f4a_run_at<NJ>(a, 2 * c), f4a_run_at<NJ>(b, 2 * c), f4a_run_at<NJ>(a, 2 * c + 1), f4a_run_at<NJ>(b, 2 * c + 1));

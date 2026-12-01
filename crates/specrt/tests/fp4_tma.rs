@@ -73,7 +73,7 @@ fn compare(timing: bool) {
     let loaded = jit.load(&module).unwrap();
     let stream = ctx.default_stream();
     let set = specrt::gemm::gemm_kernels(&s, &target).unwrap();
-    let most = if timing { 8192 } else { 2304 };
+    let most = if timing { 8192 } else { 4096 };
     let mut checked = 0;
     for linear in ["gate_up", "down"] {
         let shape = specrt::gemm::linear_shape(&s, linear);
@@ -148,16 +148,18 @@ fn compare(timing: bool) {
                 stream.clone_dtoh(&out).unwrap().iter().map(|v| v.to_bits()).collect()
             }
         };
-        for tokens in [97, 300, 600, 1000, 1100, 2049] {
+        for tokens in [97, 300, 600, 1000, 1100, 2049, 4096] {
             let want = run(&format!("{linear}_f4a_big"), tokens);
             assert!(want[..tokens * width].iter().any(|&v| v != 0));
             for name in [format!("{linear}_f4a_tma"), format!("{linear}_f4a_tma_mid")] {
-                let got = run(&name, tokens);
-                let diff = (0..most * width).find(|&i| got[i] != want[i]);
-                assert!(diff.is_none(), "{name} at {tokens} rows differs from {linear}_f4a_big at element {diff:?}");
+                for again in 0..if tokens == 4096 { 8 } else { 1 } {
+                    let got = run(&name, tokens);
+                    let diff = (0..most * width).find(|&i| got[i] != want[i]);
+                    assert!(diff.is_none(), "{name} at {tokens} rows, run {again}, differs from {linear}_f4a_big at element {diff:?}");
+                }
                 checked += 1;
             }
         }
     }
-    assert!(timing || checked == 24, "{checked}");
+    assert!(timing || checked == 28, "{checked}");
 }
