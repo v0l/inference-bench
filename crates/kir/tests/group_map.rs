@@ -48,8 +48,39 @@ fn a_limited_gather_reads_row_zero_for_ids_past_the_table() {
 fn a_stepped_load_feeds_the_planes_stage() {
     let text = format!("{HEAD}{}{}{}\n[[stage]]\nop = \"load\"\nname = \"v\"\nsrc = \"x\"\nrow = 16\nstep = 2\n\n[[stage]]\nop = \"planes\"\nvalue = \"v + 1.0\"\nrow = 8\n", param("x", "f32", "activation", "read"), param("out_hi", "bf16", "activation", "write"), param("out_lo", "bf16", "activation", "write"));
     let src = build(&text, &Shape::new()).unwrap();
-    assert!(src.contains("split_hi_lo(x[(size_t)row * 16 + (size_t)i * 2] + 1.0f, hi, lo);"), "{src}");
+    assert!(src.contains("const float v = live ? x[(size_t)row * 16 + (size_t)i * 2] : 0.0f;"), "{src}");
+    assert!(src.contains("split_hi_lo(v + 1.0f, hi, lo);"), "{src}");
     assert!(src.contains("out_hi[(size_t)row * 8 + i] = (bf16_t)hi;"), "{src}");
+    let looped = build(&text.replace("threads = 32", "threads = 4"), &Shape::new()).unwrap();
+    assert!(looped.contains("split_hi_lo(x[(size_t)row * 16 + (size_t)i * 2] + 1.0f, hi, lo);"), "{looped}");
+}
+
+#[test]
+fn a_block_as_wide_as_the_group_loads_each_element_once_into_a_register() {
+    let text = format!("{HEAD}{}{}\n[[stage]]\nop = \"load\"\nname = \"v\"\nsrc = \"x\"\nrow = 8\n\n[[stage]]\nop = \"sum\"\nname = \"ss\"\nexpr = \"v * v\"\n\n[[stage]]\nop = \"store\"\ndst = \"y\"\nvalue = \"v * rsqrt(ss)\"\nrow = 8\n", param("x", "f32", "activation", "read"), param("y", "f32", "activation", "write"));
+    let src = build(&text, &Shape::new()).unwrap();
+    assert_eq!(src.matches("x[(size_t)").count(), 1, "{src}");
+    assert!(src.contains("const float ss = kir_block_sum(live ? v * v : 0.0f, scratch);"), "{src}");
+    assert!(src.contains("if (live) y[(size_t)row * 8 + i] = v * rsqrtf(ss);"), "{src}");
+    let body = src.split("probe(").nth(1).unwrap();
+    assert!(!body.contains("for (int i"), "{src}");
+}
+
+#[test]
+fn two_planes_stages_of_neighbouring_columns_store_as_one_pair() {
+    let text = format!("{HEAD}{}{}{}\n[[stage]]\nop = \"load\"\nname = \"a\"\nsrc = \"x\"\nrow = 16\nstep = 2\n\n[[stage]]\nop = \"load\"\nname = \"b\"\nsrc = \"x\"\nrow = 16\noffset = 1\nstep = 2\n\n[[stage]]\nop = \"planes\"\nvalue = \"a\"\nrow = 16\nstep = 2\n\n[[stage]]\nop = \"planes\"\nvalue = \"b\"\nrow = 16\noffset = 1\nstep = 2\n", param("x", "f32", "activation", "read"), param("out_hi", "bf16", "activation", "write"), param("out_lo", "bf16", "activation", "write"));
+    let src = build(&text, &Shape::new()).unwrap();
+    assert!(src.contains("if (live) split_store2(out_hi, out_lo, (size_t)row * 16 + (size_t)i * 2, a, b);"), "{src}");
+    assert!(!src.contains("split_hi_lo"), "{src}");
+}
+
+#[test]
+fn log1p_lowers_to_cuda_and_evaluates_on_the_host() {
+    let e = kir::expr::Expr::parse("log1p(0.5)").unwrap();
+    assert_eq!(e.lower(kir::layout::Dialect::Cuda, &[]).unwrap(), "log1pf(0.5f)");
+    assert!(e.lower(kir::layout::Dialect::Wgsl, &[]).is_err());
+    let v = kir::expr::Expr::parse("log1p(x)").unwrap().eval(&|n| (n == "x").then_some(1e-8)).unwrap();
+    assert!((v - 1e-8).abs() < 1e-15, "{v}");
 }
 
 #[test]

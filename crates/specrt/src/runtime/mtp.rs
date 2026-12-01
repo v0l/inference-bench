@@ -225,7 +225,7 @@ impl MtpState {
             rows,
             vb: BatchBuffers {
                 tokens: zi(vb_rows)?,
-                logits: z(rows * s.dims.vocab)?,
+                logits: z((rows + 1) * s.dims.vocab)?,
                 history: zi(1)?,
                 part_acc: z(parts * s.attention.head_dim)?,
                 part_ml: z(parts * 2)?,
@@ -702,19 +702,47 @@ impl Runtime {
         let h = self.mtp_width();
         let m = self.mtp();
         self.copy_rows(&self.hidden_source().slice(..n * h), &m.vx.slice(..n * h), n * h)?;
+        self.mtp_prompt_rows(slot, n, start, 0)
+    }
+
+    pub(super) fn verify_buffers(&self) -> &BatchBuffers {
+        &self.mtp().vb
+    }
+
+    pub(super) fn verify_tokens_to_prompt_rows(&mut self, nv: usize) -> Result<()> {
+        let m = self.mtp.as_ref().expect("an MTP spec");
+        self.stream.memcpy_dtod(&m.vb.tokens.slice(..nv), &mut self.pre.tokens.slice_mut(..nv))?;
+        Ok(())
+    }
+
+    pub(super) fn verify_logits_to_prefill(&mut self, row: usize) -> Result<()> {
+        let vocab = self.spec.dims.vocab;
+        let m = self.mtp.as_ref().expect("an MTP spec");
+        self.stream.memcpy_dtod(&m.vb.logits.slice(row * vocab..(row + 1) * vocab), &mut self.buf.logits)?;
+        Ok(())
+    }
+
+    pub(super) fn save_prompt_hidden(&self, at: usize, n: usize) -> Result<()> {
+        let h = self.mtp_width();
+        let m = self.mtp();
+        self.copy_rows(&self.hidden_source().slice(at * h..(at + n) * h), &m.vx.slice(at * h..(at + n) * h), n * h)
+    }
+
+    pub(super) fn mtp_prompt_rows(&mut self, slot: usize, n: usize, start: usize, at: usize) -> Result<()> {
+        let m = self.mtp();
         let (from, mut hidx) = if start == 0 { (1, Vec::new()) } else { (0, vec![-1 - slot as i32]) };
-        hidx.extend((0..n.saturating_sub(1)) .map(|i| i as i32));
+        hidx.extend((0..n.saturating_sub(1)).map(|i| (at + i) as i32));
         let rows = hidx.len();
         if rows > 0 {
             self.up_i32(&hidx, &m.hidx)?;
             self.stream.memcpy_htod(&[(start + from - 1) as i32], &mut self.buf.pos)?;
             self.seq = slot as i32;
-            let ran = self.mtp_layer(&self.pre.tokens.slice(from..from + rows), &self.mtp().hidx.as_view(), &self.mtp().vx, &self.norm, rows, Attn::Contiguous);
+            let ran = self.mtp_layer(&self.pre.tokens.slice(at + from..at + from + rows), &self.mtp().hidx.as_view(), &self.mtp().vx, &self.norm, rows, Attn::Contiguous);
             self.seq = 0;
             ran?;
         }
         let m = self.mtp();
-        self.copy_hidden(&m.vx, &[n as i32 - 1], &m.pending, &[slot as i32])?;
+        self.copy_hidden(&m.vx, &[(at + n) as i32 - 1], &m.pending, &[slot as i32])?;
         self.mtp_forget(slot);
         Ok(())
     }
@@ -796,18 +824,30 @@ impl Runtime {
     }
 
     fn round_body(&self, n: usize, k: usize) -> Result<()> {
+        self.round_head(n, k)?;
+        self.verify_rows(n, k)?;
+        self.round_tail(n, k)
+    }
+
+    pub(super) fn round_head(&self, n: usize, k: usize) -> Result<()> {
         let m = self.mtp();
         let k1 = k + 1;
-        let h = self.mtp_width();
         let (n_i, k_i, stride_i) = (n as i32, k as i32, m.k as i32);
         let rin = m.rin.slice(..);
-        let accepted = m.res.slice(..n);
-        let vout = m.res.slice(m.pcap..m.pcap + n * k1);
         let mut b = self.launcher(self.kernel("mtp_round_in"));
         b.arg(&rin).arg(&m.drafts).arg(&n_i).arg(&k_i).arg(&stride_i).arg(&m.vb.tokens).arg(&m.vb.pos).arg(&m.vb.slots);
         unsafe { b.launch(cfg(n as u32, k1 as u32)) }?;
-        self.save_prelude(n, k1)?;
-        self.verify_rows(n, k)?;
+        self.save_prelude(n, k1)
+    }
+
+    pub(super) fn round_tail(&self, n: usize, k: usize) -> Result<()> {
+        let m = self.mtp();
+        let k1 = k + 1;
+        let h = self.mtp_width();
+        let k_i = k as i32;
+        let rin = m.rin.slice(..);
+        let accepted = m.res.slice(..n);
+        let vout = m.res.slice(m.pcap..m.pcap + n * k1);
         self.copy_rows(&self.hidden_source().slice(..n * k1 * h), &m.vx.slice(..n * k1 * h), n * k1 * h)?;
         let maxa = rin.slice(3 * n..4 * n);
         let params = rin.slice(4 * n..10 * n);
@@ -838,10 +878,10 @@ impl Runtime {
         self.speculate_k(rows, k)
     }
 
-    pub fn speculate_k(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+    pub(super) fn check_round(&self, rows: &[SpecRow], k: usize) -> Result<()> {
         ensure!(self.mtp.is_some(), "speculation needs an [mtp] spec with speculate = true");
         ensure!(self.use_mma, "speculation needs the tensor core path");
-        let (kmax, cap, pcap) = (self.mtp().k, self.mtp().cap, self.mtp().pcap);
+        let (kmax, cap) = (self.mtp().k, self.mtp().cap);
         ensure!((1..=kmax).contains(&k), "{k} draft tokens for a maximum of {kmax}");
         let live = rows.len();
         ensure!(live >= 1 && live <= cap, "{live} speculative rows for a cap of {cap}");
@@ -851,10 +891,11 @@ impl Runtime {
         );
         let mut seen = vec![false; self.slots];
         ensure!(rows.iter().all(|r| !std::mem::replace(&mut seen[r.slot], true)), "a slot twice in one step");
+        Ok(())
+    }
+
+    pub(super) fn stage_round(&mut self, rows: &[SpecRow], k: usize, n: usize) -> Result<()> {
         self.prime(rows)?;
-        let k1 = k + 1;
-        let graphs = self.mtp().use_graphs && super::step::pad_rows(live) <= pcap;
-        let n = if graphs { super::step::pad_rows(live) } else { live };
         let pad = SpecRow { slot: self.slots, token: 0, pos: 0, sampling: Sampling::GREEDY, step: 0, max_accept: 0 };
         let padded: Vec<SpecRow> = rows.iter().copied().chain(std::iter::repeat(pad)).take(n).collect();
         let mut rin: Vec<i32> = Vec::with_capacity(10 * n);
@@ -864,23 +905,12 @@ impl Runtime {
         rin.extend(padded.iter().map(|r| r.max_accept.min(k) as i32));
         rin.extend(padded.iter().flat_map(|r| super::step::params(r.sampling, r.step)));
         let m = self.mtp();
-        self.up_i32(&rin, &m.rin)?;
-        if graphs {
-            if !m.graphs.contains_key(&(n, k)) {
-                let started = std::time::Instant::now();
-                let graph = self.capture_round(n, k)?;
-                graph.upload()?;
-                self.stream.synchronize()?;
-                let secs = started.elapsed().as_secs_f64();
-                tracing::info!(rows = n, k, capture_secs = secs, "speculation graph captured");
-                let m = self.mtp.as_mut().expect("an MTP spec");
-                m.capture_secs.push((n, secs));
-                m.graphs.insert((n, k), graph);
-            }
-            self.mtp().graphs[&(n, k)].launch()?;
-        } else {
-            self.round_body(n, k)?;
-        }
+        self.up_i32(&rin, &m.rin)
+    }
+
+    pub(super) fn finish_round(&mut self, rows: &[SpecRow], n: usize, k: usize) -> Result<Vec<Vec<u32>>> {
+        let live = rows.len();
+        let k1 = k + 1;
         let m = self.mtp();
         m.syncs.set(m.syncs.get() + 1);
         if self.gdn.is_some() {
@@ -912,6 +942,33 @@ impl Runtime {
             }
         }
         Ok(emitted)
+    }
+
+    pub fn speculate_k(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+        self.check_round(rows, k)?;
+        let pcap = self.mtp().pcap;
+        let live = rows.len();
+        let graphs = self.mtp().use_graphs && super::step::pad_rows(live) <= pcap;
+        let n = if graphs { super::step::pad_rows(live) } else { live };
+        self.stage_round(rows, k, n)?;
+        let m = self.mtp();
+        if graphs {
+            if !m.graphs.contains_key(&(n, k)) {
+                let started = std::time::Instant::now();
+                let graph = self.capture_round(n, k)?;
+                graph.upload()?;
+                self.stream.synchronize()?;
+                let secs = started.elapsed().as_secs_f64();
+                tracing::info!(rows = n, k, capture_secs = secs, "speculation graph captured");
+                let m = self.mtp.as_mut().expect("an MTP spec");
+                m.capture_secs.push((n, secs));
+                m.graphs.insert((n, k), graph);
+            }
+            self.mtp().graphs[&(n, k)].launch()?;
+        } else {
+            self.round_body(n, k)?;
+        }
+        self.finish_round(rows, n, k)
     }
 
     pub fn mtp_prompt_logits(&mut self, tokens: &[u32]) -> Result<(Vec<f32>, Vec<u32>)> {

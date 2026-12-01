@@ -286,11 +286,36 @@ fn route_logits_compiles_without_arch_features() {
         let plain = specrt::jit::cubin_for(&m.source, "sm_120", 1);
         if let Err(e) = plain {
             assert!(!format!("{e:#}").contains("moe_route_logits"), "{name} sm_120: {e:#}");
-            eprintln!("{name} plain sm_120 fails for other reasons: {}", format!("{e:#}").lines().filter(|l| l.contains("error")).next().unwrap_or(""));
+            eprintln!("{name} plain sm_120 fails for other reasons: {}", format!("{e:#}").lines().find(|l| l.contains("error")).unwrap_or(""));
         } else {
             eprintln!("{name} plain sm_120 builds");
         }
     }
+}
+
+#[test]
+#[ignore = "compiles four modules at jobs 1 and 8, three times each, into SPLIT_STUDY_OUT, with wall times; no GPU"]
+fn split_compile_study() {
+    let Some(out) = std::env::var_os("SPLIT_STUDY_OUT") else { return };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let t = &gpus()[0].target;
+    let mut times = String::new();
+    for spec in specs().into_iter().filter(|s| ["27b-nvfp4", "4b-bf16", "122b-nvfp4", "122b-e128"].contains(&s.name.as_str())) {
+        let m = Module::generate_kv(&spec, DECODE_CTX, kv_planes(&spec), t).unwrap();
+        let sm = sm_name(t, m.arch_features);
+        for jobs in [1usize, 8] {
+            for run in 0..3 {
+                let start = std::time::Instant::now();
+                let bytes = specrt::jit::cubin_for(&m.source, &sm, jobs).unwrap();
+                let secs = start.elapsed().as_secs_f64();
+                std::fs::write(out.join(format!("{}_j{jobs}_{run}.cubin", spec.name)), bytes).unwrap();
+                times.push_str(&format!("{}\t{jobs}\t{run}\t{secs:.2}\n", spec.name));
+                eprintln!("{} jobs {jobs} run {run}: {secs:.2}s", spec.name);
+            }
+        }
+    }
+    std::fs::write(out.join("times.tsv"), times).unwrap();
 }
 
 #[test]

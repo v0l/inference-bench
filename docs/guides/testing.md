@@ -85,6 +85,8 @@ $G cargo test -p inference-bench-specrt --release \
 
 The Qwen3-0.6B and Qwen2.5-0.5B tests need the HF weights in the HF cache (`generate`, `head_quant`, `logits`, `pipeline`, `serving`, `wgsl`).
 
+Prebuilt kernels: `tests/prebuild.rs` (CPU) checks that `prebuild` writes the keys a serving and a native load compute for each GPU in `prebuild::GPUS`. `tests/prebuilt_gpu.rs` (GPU1, needs `bwrap`) loads the tiny Qwen3.5 fixture with NVRTC, writes the prebuilt set, reruns itself under `bwrap` with every `libnvrtc` bound to `/dev/null`, and checks the load hit the prebuilt key and the 12,288 logits are bit identical; `SPECRT_PREBUILT_DIR=<dir>` takes the cubin from a set built elsewhere (for example the CI script's output) instead of building it. Run it directly, not under the `systemd-run` wrapper: `~/.agents/bin/gpu-run 1 --min-free 2000 -- <prebuilt_gpu test binary> --include-ignored`.
+
 ### Reference data
 
 References come from transformers (`scripts/reference.py`) or vLLM and are checked against by the engine. They are not in git. If a file is missing the test panics on `unwrap`, so a panic at `logits.rs:20` means a missing `<name>.ref.json`.
@@ -186,7 +188,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | `fp8_act.rs`, `fp4_act.rs` | act-quant GEMM end to end | 2 | 2, 1 | `SPECRT_REF_DIR` with `tiny-fp8`, `tiny-nvfp4` | 2 GB, 15 s |
 | `fp8_gemm.rs`, `fp8_batch.rs`, `fp4_batch.rs` | block-scaled GEMMs at 27B shapes, random weights | 3 | all | sm_120 GPU | 2 to 4 GB, seconds |
 | `swap_rows.rs` | swapped act quant row kernels against the `_narrow` act tile at 2 to 24 rows, and their launch attributes as the runtime sets them (no full shared memory carveout) | 3 | 4 | sm_120 GPU | 2 GB, seconds |
-| `fp4_tma.rs` | the TMA warp specialized NVFP4 prefill kernels against the cp.async `_f4a_big` tile bit for bit at 97 to 2,049 rows, nothing written past the live rows; registration and selection on CPU; `tma_fp4_prefill_speed_against_the_cp_async_tile` times both (ignored) | 1, 3 | 1 | CPU, sm_120 GPU | 3 GB, seconds |
+| `fp4_tma.rs` | the TMA warp specialized NVFP4 prefill kernels against the cp.async `_f4a_big` tile bit for bit at 97 to 4,096 rows (the half tile tail at 600, 1,100 and 4,096; 4,096 eight times), nothing written past the live rows; `the_reciprocal_silu_matches_the_ieee_divide_for_every_float` sweeps the prelude `silu_of` over all 2^32 inputs; registration and selection on CPU; `tma_fp4_prefill_speed_against_the_cp_async_tile` times both (ignored) | 1, 3 | 1 | CPU, sm_120 GPU | 3 GB, seconds |
 | `mtp.rs` | MTP drafting, acceptance, greedy identity, chi-square sampling | 2 | 15 | `SPECRT_REF_DIR` with `tiny-mtp` | 3 GB, 90 s |
 | `head_quant.rs` | `head_quant` fp8 and nvfp4 lm_head | 2 | 8 | Qwen3-0.6B HF weights | 3 GB, 90 s |
 | `envelope.rs` | single plane bf16 activations against vLLM's recorded KL from fp32 for llama, gemma3, granite, smollm3, phi3 (#821); the exact `split_activations = true` path at fp32 distance | CPU (2), 2 (2) | 4 | `SPECRT_ENVELOPE_DIR` (`scripts/envelope.sh` output), `SPECRT_ENVELOPE_MODELS` | 6 GB, 85 s |
@@ -235,9 +237,27 @@ GPU server tests: `cargo test -p inference-bench-server --release --test serving
 ```bash
 cargo test -p inference-bench-appliance -p inference-bench-appliance-init
 crates/appliance/scripts/qemu-tiny-whisper.sh
+crates/appliance/scripts/qemu-slots.sh
+crates/appliance/scripts/qemu-xfs.sh
+crates/appliance/scripts/qemu-netboot.sh
+crates/appliance/scripts/qemu-driver-host.sh
+crates/appliance/scripts/qemu-gpu-payload.sh
+crates/appliance/scripts/qemu-rdma.sh
+crates/appliance/scripts/prebuild-kernels.sh
 ```
 
-The script needs `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and the systemd-boot stub (`IB_UKI_STUB`, else it fetches `systemd-boot-efi` with `apt-get download` into its temp dir). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with `console.log`. It prints `kernel_start_to_serving_s` and `PASS`. CPU only, about 10 s once built. Details: [appliance.md](../design/appliance.md).
+The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ext4` and `e2fsck` and the systemd-boot stub (`IB_UKI_STUB`, else they fetch `systemd-boot-efi` with `apt-get download` into the temp dir; `qemu-slots.sh` also takes `systemd-bootx64.efi` from beside the stub). `IB_KERNEL` and `IB_KERNEL_RELEASE` pick the kernel (default the running one); `KEEP=1` keeps the work dir with the console logs. CPU only. Details: [appliance.md](../design/appliance.md).
+
+- `qemu-tiny-whisper.sh`: one boot with a labelled ext4 data disk, the fixture transcription, `kernel_start_to_serving_s`, about 10 s once built.
+- `qemu-slots.sh`: two virtio disks (a GPT boot disk with systemd-boot and the slots, an ext4 data disk) and six boots, about 55 s. A model and a spec update fetched from a local `busybox httpd` (`busybox`, `debugfs`) survive a reboot; an image whose server exits at start falls back to the good slot on the next boot; a healthy image is marked good.
+- `qemu-xfs.sh`: the same as the first on an xfs data disk (`mkfs.xfs`, or `IB_MKFS_XFS`).
+- `prebuild-kernels.sh`: no QEMU and no GPU; needs `curl` and `xz` to fetch NVRTC 13.0.88 (or `IB_NVRTC_LIB`), builds the cubin set for every GPU in `prebuild::GPUS`, about 90 s once built.
+- `qemu-netboot.sh`: boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built.
+- `qemu-gpu-payload.sh`: builds the GPU payload with `gpu-payload.sh` (or takes `IB_GPU_PAYLOAD`), packs the GPU image, checks every payload file against the `.run` and that each library resolves inside the image alone, then boots it with no GPU: `nvidia.ko` loads as far as `No NVIDIA GPU found`, init seeds the prebuilt kernel set (built with `inference-bench prebuild` against the payload's NVRTC) into the JIT cache on the data disk, the server dlopens the image's `libcuda` (`CUDA_ERROR_NO_DEVICE`) and transcribes on the CPU with the fixture's greedy tokens. Needs the kernel headers (`linux-headers-<release>`), `cpio` and `zstd`; the first run downloads about 510 MB into `~/.cache/inference-bench/appliance-gpu` and compiles the modules in about 25 s. It is the `appliance-gpu` CI job.
+- `qemu-rdma.sh`: two guests of the RDMA image on one ethernet segment (QEMU socket netdev, no host bridge or root), soft RoCE (`rdma_rxe`) on each, and `rdmacheck` driving the tiny Qwen3.5 fixture's embed and head stages over the rdma transport: 16 greedy tokens equal the fixture reference and the same chain over TCP, the `tests/rdma.rs` frame sizes round trip equal over rdma and TCP, `auto` picks rdma, a wrong key is refused. Needs `libibverbs1` and `ibverbs-providers` on the host (copied into the image), about 30 s once built.
+- `vfio-gpu-boot.sh --window-granted <pci address>` (under `~/.agents/bin/gpu-run 1 --`): the real GPU boot. Only in a window the owner grants, never GPU0. `--dry-run <pci address>` prints the plan and every `sudo` command and changes nothing; see [appliance.md](../design/appliance.md#gpu-payload).
+- `qemu-driver-host.sh`: the driver host profile (the server built with `--features driver-host` is `/init`), CPU only, about 15 s once built. Boot one checks the server runs as pid 1 and is the only user process, `isolcpus=1 nohz_full=1` on the command line becomes `decode_cpu = 1`, the fixture transcribes and the ACPI power button powers off; boot two adds `max_concurrent = 0` to the data disk config and checks the crash is logged to the console and the box reboots. It runs in the `appliance` CI job.
+- `jitter.sh --debian-only` (under `~/.agents/bin/gpu-run 1 --min-free 12000 --`): step time and ITL p50, p99 and p999 for the Qwen3.5-4B NVFP4 spec (the checkpoint from `bench4b.sh`) from `/v1/bench`, one sequence, 4 x 512 tokens, MTP off, for three arms per round: Debian, a second Debian run as the A/A control and Debian with `decode_cpu` set; 3 alternating rounds, the median p99 ratio to Debian per arm. About 4 min. `--window-granted <pci address>` adds the driver host GPU image (`gpu/driver-host.toml`) booted with the card passed through by VFIO as a fourth arm, its vCPU threads pinned to the last host CPUs, and prints KEEP or DROP against the 5% rule; it needs passwordless sudo and an owner window, like `vfio-gpu-boot.sh`.
 
 ## Tier 4: Qwen3.5-4B NVFP4
 

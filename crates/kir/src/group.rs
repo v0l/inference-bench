@@ -10,8 +10,8 @@ pub enum GroupStage {
     Sum { dst: String, expr: Expr },
     Max { dst: String, expr: Expr },
     Scalar { dst: String, expr: Expr },
-    Store { dst: String, value: Expr, row: u32, group: u32, offset: u32 },
-    Planes { value: Expr, row: u32, group: u32, offset: u32 },
+    Store { dst: String, value: Expr, row: u32, group: u32, offset: u32, step: u32 },
+    Planes { value: Expr, row: u32, group: u32, offset: u32, step: u32 },
     Put { dst: String, value: Expr, row: u32, group: u32, offset: u32 },
 }
 
@@ -27,8 +27,13 @@ const RESERVED: [&str; 8] = ["i", "row", "grp", "scratch", "WIDTH", "width", "hi
 
 const PLANES: [&str; 2] = ["out_hi", "out_lo"];
 
-fn address(row: u32, group: u32, offset: u32) -> String {
-    stepped(row, group, offset, 1)
+fn paired_second(stages: &[GroupStage], k: usize) -> bool {
+    match (k.checked_sub(1).and_then(|j| stages.get(j)), stages.get(k)) {
+        (Some(GroupStage::Planes { row, group, offset, step: 2, .. }), Some(GroupStage::Planes { row: r, group: g, offset: o, step: 2, .. })) => {
+            row.is_multiple_of(2) && group.is_multiple_of(2) && row == r && group == g && offset.is_multiple_of(2) && *o == offset + 1 && !paired_second(stages, k - 1)
+        }
+        _ => false,
+    }
 }
 
 fn stepped(row: u32, group: u32, offset: u32, step: u32) -> String {
@@ -110,15 +115,19 @@ impl GroupMap {
         if !self.stages.iter().any(|s| matches!(s, GroupStage::Store { .. } | GroupStage::Planes { .. } | GroupStage::Put { .. })) {
             return Err("group_map has no store".into());
         }
-        self.body(params)?;
+        self.body(params, 0)?;
         Ok(())
     }
 
-    fn body(&self, params: &[Param]) -> Result<String, String> {
+    fn body(&self, params: &[Param], threads: u32) -> Result<String, String> {
+        let flat = threads >= self.width;
         let mut elements: Vec<(String, Expr)> = Vec::new();
         let mut scalars: Vec<String> = Vec::new();
         let mut defined: Vec<String> = Vec::new();
         let mut out = String::new();
+        if flat {
+            out.push_str("    const int i = threadIdx.x;\n    const bool live = i < WIDTH;\n");
+        }
         let value_param = |n: &str| params.iter().find(|p| p.name == n && p.role == Role::Value).map(|p| Expr::Raw(p.name.to_string()));
         let ok = |n: &str, defined: &[String]| {
             !n.is_empty()
@@ -132,7 +141,10 @@ impl GroupMap {
         };
         let readable = |src: &str| matches!(params.iter().find(|p| p.name == src), Some(p) if p.role != Role::Value && p.access == Access::Read && p.ty == Scalar::F32);
         let loop_head = "    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x)";
-        for s in &self.stages {
+        for (k, s) in self.stages.iter().enumerate() {
+            if flat && paired_second(&self.stages, k) {
+                continue;
+            }
             let element = |e: &Expr, elements: &[(String, Expr)], scalars: &[String]| -> Result<String, String> {
                 let env = |n: &str| elements.iter().find(|(k, _)| k == n).map(|(_, x)| x.clone()).or_else(|| scalars.iter().find(|k| *k == n).map(|k| Expr::Raw(k.clone()))).or_else(|| value_param(n));
                 e.clone().bind(&self.consts).subst(&env)?.lower(Dialect::Cuda, &[])
@@ -175,7 +187,13 @@ impl GroupMap {
                             }
                         }
                     };
-                    elements.push((dst.clone(), Expr::Raw(self.element(source, &at))));
+                    let text = self.element(source, &at);
+                    if flat {
+                        out.push_str(&format!("    const float {dst} = live ? {text} : 0.0f;\n"));
+                        elements.push((dst.clone(), Expr::Raw(dst.clone())));
+                    } else {
+                        elements.push((dst.clone(), Expr::Raw(text)));
+                    }
                     defined.push(dst.clone());
                 }
                 GroupStage::Pick { dst, src, row, group, offset } => {
@@ -195,6 +213,24 @@ impl GroupMap {
                     }
                     let text = element(expr, &elements, &scalars)?;
                     elements.push((dst.clone(), Expr::Raw(format!("({text})"))));
+                    defined.push(dst.clone());
+                }
+                GroupStage::Sum { dst, expr } if flat => {
+                    if !ok(dst, &defined) {
+                        return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
+                    }
+                    let text = element(expr, &elements, &scalars)?;
+                    out.push_str(&format!("    const float {dst} = kir_block_sum(live ? {text} : 0.0f, scratch);\n"));
+                    scalars.push(dst.clone());
+                    defined.push(dst.clone());
+                }
+                GroupStage::Max { dst, expr } if flat => {
+                    if !ok(dst, &defined) {
+                        return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
+                    }
+                    let text = element(expr, &elements, &scalars)?;
+                    out.push_str(&format!("    const float {dst} = kir_block_max(live ? {text} : -3.0e38f, scratch);\n"));
+                    scalars.push(dst.clone());
                     defined.push(dst.clone());
                 }
                 GroupStage::Sum { dst, expr } => {
@@ -232,18 +268,33 @@ impl GroupMap {
                     let text = element(value, &[], &scalars).map_err(|e| format!("group_map put {dst:?}: {e}"))?;
                     out.push_str(&format!("    if (threadIdx.x == 0) {dst}[{}] = {text};\n", fixed(*row, *group, *offset)));
                 }
-                GroupStage::Store { dst, value, row, group, offset } => {
+                GroupStage::Store { dst, value, row, group, offset, step } => {
                     match params.iter().find(|p| p.name == dst) {
                         Some(p) if p.role == Role::Activation && p.access == Access::Write => {}
                         _ => return Err(format!("group_map store to {dst:?}, which is not a written activation param")),
                     }
                     let text = element(value, &elements, &scalars)?;
-                    out.push_str(&format!("{loop_head} {dst}[{}] = {text};\n", address(*row, *group, *offset)));
+                    let at = stepped(*row, *group, *offset, *step);
+                    if flat {
+                        out.push_str(&format!("    if (live) {dst}[{at}] = {text};\n"));
+                    } else {
+                        out.push_str(&format!("{loop_head} {dst}[{at}] = {text};\n"));
+                    }
                 }
-                GroupStage::Planes { value, row, group, offset } => {
+                GroupStage::Planes { value, row, group, offset, step } => {
                     let text = element(value, &elements, &scalars)?;
-                    let at = address(*row, *group, *offset);
-                    out.push_str(&format!("{loop_head} {{\n        unsigned hi, lo;\n        split_hi_lo({text}, hi, lo);\n        out_hi[{at}] = (bf16_t)hi;\n        out_lo[{at}] = (bf16_t)lo;\n    }}\n"));
+                    let at = stepped(*row, *group, *offset, *step);
+                    if flat && let Some(GroupStage::Planes { value: next, .. }) = self.stages.get(k + 1).filter(|_| paired_second(&self.stages, k + 1)) {
+                        let second = element(next, &elements, &scalars)?;
+                        out.push_str(&format!("    if (live) split_store2(out_hi, out_lo, {at}, {text}, {second});\n"));
+                        continue;
+                    }
+                    let split = format!("{{\n        unsigned hi, lo;\n        split_hi_lo({text}, hi, lo);\n        out_hi[{at}] = (bf16_t)hi;\n        out_lo[{at}] = (bf16_t)lo;\n    }}\n");
+                    if flat {
+                        out.push_str(&format!("    if (live) {split}"));
+                    } else {
+                        out.push_str(&format!("{loop_head} {split}"));
+                    }
                 }
             }
         }
@@ -252,7 +303,7 @@ impl GroupMap {
 
     pub fn emit(&self, k: &Kernel, head: &str) -> Result<String, String> {
         let scratch = if self.has_sum() { "    __shared__ float scratch[32];\n" } else { "" };
-        Ok(format!("{head}    constexpr int WIDTH = {};\n{scratch}    const int grp = blockIdx.x;\n    const int row = blockIdx.y;\n{}}}\n\n", self.width, self.body(&k.params)?))
+        Ok(format!("{head}    constexpr int WIDTH = {};\n{scratch}    const int grp = blockIdx.x;\n    const int row = blockIdx.y;\n{}}}\n\n", self.width, self.body(&k.params, k.threads)?))
     }
 
     pub fn eval(&self, params: &[Param], grid: (usize, usize), bufs: &mut [&mut [f32]]) -> Result<(), String> {
@@ -300,11 +351,11 @@ impl GroupMap {
                             let v = element(expr, &[], &scalars, 0)?;
                             scalars.push((dst.clone(), v));
                         }
-                        GroupStage::Store { dst, value, row: r, group: g, offset: o } => {
+                        GroupStage::Store { dst, value, row: r, group: g, offset: o, step } => {
                             let v = (0..width).map(|i| element(value, &elements, &scalars, i)).collect::<Result<Vec<_>, _>>()?;
                             let b = &mut bufs[at(dst)?];
                             for (i, x) in v.into_iter().enumerate() {
-                                let p = row * *r as usize + grp * *g as usize + *o as usize + i;
+                                let p = row * *r as usize + grp * *g as usize + *o as usize + i * *step as usize;
                                 *b.get_mut(p).ok_or_else(|| format!("group_map store writes past {dst}"))? = x as f32;
                             }
                         }

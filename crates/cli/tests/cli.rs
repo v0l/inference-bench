@@ -327,6 +327,14 @@ fn launch_without_yes_refuses_to_start_on_a_script() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("--yes"));
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn doctor_on_a_machine_without_cuda_has_the_wgpu_fallback_built_in() {
+    let o = bin().arg("doctor").output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!text.contains("no wgpu support"), "{text}");
+}
+
 #[test]
 fn connect_prints_a_config_for_every_app_and_check_reports_a_dead_server() {
     let out = tmp("connect");

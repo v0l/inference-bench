@@ -867,7 +867,8 @@ impl Description {
                 "scalar" => GroupStage::Scalar { dst: dst()?, expr: e()? },
                 "store" => {
                     let (row, group, offset) = at()?;
-                    GroupStage::Store { dst: need(&s.dst, "dst", &s.op)?, value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset }
+                    let step = s.step.as_ref().map_or(Ok(1), |v| self.size(shape, v, "step"))?;
+                    GroupStage::Store { dst: need(&s.dst, "dst", &s.op)?, value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset, step }
                 }
                 "put" => {
                     let (row, group, offset) = at()?;
@@ -875,7 +876,8 @@ impl Description {
                 }
                 "planes" => {
                     let (row, group, offset) = at()?;
-                    GroupStage::Planes { value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset }
+                    let step = s.step.as_ref().map_or(Ok(1), |v| self.size(shape, v, "step"))?;
+                    GroupStage::Planes { value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset, step }
                 }
                 o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put or planes", self.name)),
             });
@@ -886,7 +888,14 @@ impl Description {
     fn seq_kernel(&self, t: &Target, shape: &Shape) -> Result<Kernel, String> {
         use crate::recur::{Input, Recurrence, SeqBody, Space, Stage as RStage};
         let params = self.params()?;
-        let words: Vec<(String, String)> = self.args.iter().filter_map(|(k, v)| v.as_str().filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(|s| (k.clone(), s.to_string()))).collect();
+        let words: Vec<(String, String)> = self
+            .args
+            .iter()
+            .filter_map(|(k, v)| v.as_str().filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(|s| (k.clone(), match shape.get(s) {
+                Some(Value::String(w)) => w.clone(),
+                _ => s.to_string(),
+            })))
+            .collect();
         let fail = |e: String| if e.starts_with(&format!("{}:", self.name)) { e } else { format!("{}: {e}", self.name) };
         match self.family.as_str() {
             "seq_conv" => {

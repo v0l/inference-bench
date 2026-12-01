@@ -28,7 +28,7 @@ struct Load {
 fn load(spec: &Spec, prompts: &[(String, Vec<u32>)]) -> Load {
     let mut rt = Runtime::load(spec, 512).unwrap();
     let logits = prompts.iter().map(|(_, ids)| rt.prompt_logits(ids).unwrap()).collect();
-    Load { logits, secs: rt.load_secs, bytes_read: rt.bytes_read, weight_bytes: rt.weight_bytes as u64, tensors: rt.quantized.tensors, quantize_secs: rt.quantized.secs }
+    Load { logits, secs: rt.load_secs, bytes_read: rt.bytes_read, weight_bytes: rt.weight_bytes, tensors: rt.quantized.tensors, quantize_secs: rt.quantized.secs }
 }
 
 #[test]

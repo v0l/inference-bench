@@ -134,7 +134,7 @@ impl Runtime {
             Op::Gated { node, site } => self.gated_op(node, site, layer, run),
             Op::Prelude { node } => self.prelude_op(node, layer, run),
             Op::Swiglu => self.swiglu_legacy(n),
-            Op::GdnPrefill => self.gdn_prefill_rows(self.gdn_of(layer), n, 0),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm => self.gdn_prefill_op(*op, self.gdn_of(layer), n, 0),
             Op::GdnDecode => self.gdn_decode_rows(self.gdn_of(layer), &run.bb.expect("decode runs carry batch buffers").slots, n),
             Op::GdnVerify => self.gdn_verify_op(self.gdn_of(layer), run),
             Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft => self.mtp_op(op, run),
@@ -374,13 +374,12 @@ impl Runtime {
             let rows = crate::codegen::flash_rows(a.head_dim, self.kv_planes);
             let tokens = run.n as i32;
             let splits = crate::codegen::decode_splits(self.max_ctx) as i32;
-            let config = if run.bb.is_none() {
-                b.arg(&tokens);
-                LaunchConfig { grid_dim: (grid(run.n, rows), a.heads as u32, 1), block_dim: (rows as u32 * 2, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
-            } else {
-                let bb = run.bb.expect("tile decode runs on batch buffers");
+            let config = if let Some(bb) = run.bb {
                 b.arg(&bb.part_acc).arg(&bb.part_ml).arg(&splits);
                 LaunchConfig { grid_dim: (a.kv_heads as u32, run.n as u32, splits as u32), block_dim: (128, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
+            } else {
+                b.arg(&tokens);
+                LaunchConfig { grid_dim: (grid(run.n, rows), a.heads as u32, 1), block_dim: (rows as u32 * 2, 1, 1), shared_mem_bytes: self.smem["flash_mma"] }
             };
             unsafe { b.launch(config) }?;
             if let Some(bb) = run.bb {

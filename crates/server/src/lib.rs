@@ -5,6 +5,8 @@ pub mod capabilities;
 pub mod config;
 pub mod connect;
 pub mod dialects;
+#[cfg(all(feature = "driver-host", target_os = "linux"))]
+pub mod driver_host;
 pub mod duplex;
 pub mod engine_backend;
 pub mod error;

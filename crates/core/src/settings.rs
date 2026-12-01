@@ -48,6 +48,8 @@ pub struct Settings {
     #[serde(default)]
     pub hf_token: String,
     #[serde(default)]
+    pub github_token: String,
+    #[serde(default)]
     pub spec_folders: Vec<PathBuf>,
     #[serde(default = "yes")]
     pub specs_auto_update: bool,
@@ -163,6 +165,7 @@ impl Default for Settings {
             model_kv_gb: BTreeMap::new(),
             model_served_names: BTreeMap::new(),
             hf_token: String::new(),
+            github_token: String::new(),
             spec_folders: Vec::new(),
             specs_auto_update: true,
             specs_repo: default_specs_repo(),
@@ -230,6 +233,7 @@ impl Settings {
             branch: self.specs_branch.clone(),
             tag: self.specs_tag.clone(),
             update_hours: self.specs_update_hours,
+            token: self.github_token.clone(),
             ..crate::specs::SpecsConfig::default()
         }
     }

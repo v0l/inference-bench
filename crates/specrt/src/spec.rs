@@ -193,6 +193,8 @@ pub struct RuntimeOptions {
     #[serde(skip_serializing_if = "is_false")]
     pub pdl: bool,
     pub fuse: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub fuse_speculate: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub store_epilogue: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -516,7 +518,7 @@ impl PrefixCacheOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
-        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, wide_heads: true, fp4_tma: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
+        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, fuse_speculate: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, wide_heads: true, fp4_tma: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
     }
 }
 
@@ -3549,9 +3551,6 @@ impl Spec {
                 }
             }
         }
-        for (w, _how) in &p.scratch {
-            let _ = w;
-        }
         Ok(())
     }
 
@@ -3677,7 +3676,7 @@ impl Spec {
         ensure!(r.blocks(self.layers.count) <= MAX_RESIDUAL_BLOCKS, "[block_residual] keeps {} blocks, more than the {MAX_RESIDUAL_BLOCKS} the kernel holds", r.blocks(self.layers.count));
         ensure!(self.hyper.is_none() && self.gated_residual.is_none() && !self.uses_branch() && !self.layers.split && self.norm.pre, "[block_residual] replaces the plain pre-norm residual and takes no hyper, gated, sandwich, scaled or split layers");
         ensure!(self.speculative().is_none(), "[block_residual] cannot be combined with [mtp] yet");
-        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && m.shared_gate == false), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
+        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && !m.shared_gate), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
         Ok(())
     }
 

@@ -361,6 +361,41 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .collect()
 }
 
+pub const DELTA_KERNELS: [&str; 3] = ["delta_qk_norm", "delta_gates", "delta_gated_norm"];
+
+pub fn delta_symbols(spec: &Spec) -> kir::desc::Shape {
+    let mut s = kir_shape(spec);
+    if let Some(la) = &spec.linear_attention {
+        let d = la.key_head_dim;
+        s = s
+            .num("la_head_dim", d as f64)
+            .num("la_half_dim", (d / 2) as f64)
+            .num("la_key_dim", (la.key_heads * d) as f64)
+            .num("la_value_dim", la.value_dim() as f64)
+            .num("la_value_heads", la.value_heads as f64)
+            .num("la_conv_dim", la.conv_dim() as f64)
+            .num("la_in_rows", la.in_proj_rows() as f64)
+            .num("la_ba_rows", la.ba_rows() as f64)
+            .word("la_gate", if la.gate_sigmoid { "sigmoid" } else { "silu" });
+    }
+    s
+}
+
+pub fn delta_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    if spec.linear_attention.is_none() || spec.mixer.is_some() || target.language != kir::Language::Cuda {
+        return Ok(Vec::new());
+    }
+    let symbols = delta_symbols(spec);
+    let registry = crate::kir_kernel::Registry::active();
+    DELTA_KERNELS
+        .iter()
+        .map(|n| {
+            let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
+            d.build(target, &symbols).map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
 pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let mut names: Vec<&str> = Vec::new();
     if spec.block_residual.is_some() {
@@ -848,7 +883,7 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?) {
+        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?) {
             if !distinct.iter().any(|d| d.name == k.name) {
                 distinct.push(k);
             }
@@ -959,6 +994,7 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
         let source = match target.language {
             kir::Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
             kir::Language::Wgsl => kir::wgsl::emit_kernel(k),
+            kir::Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }
@@ -975,6 +1011,7 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
         let source = match target.language {
             kir::Language::Cuda => kir::cuda::emit_gemm(first).map_err(|e| e.to_string()),
             kir::Language::Wgsl => kir::wgsl::emit_gemm(first),
+            kir::Language::Hip => Err(format!("{}: GEMMs have no HIP lowering yet", first.name)),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }

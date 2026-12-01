@@ -3,7 +3,6 @@ max_concurrent = 1
 
 [specs]
 auto_update = false
-data_dir = "/var/lib/inference-bench/specs"
 
 [[models]]
 id = "tiny-whisper"

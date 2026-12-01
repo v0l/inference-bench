@@ -43,7 +43,7 @@ Legality is footprint inclusion ([kir-ir.md](kir-ir.md) section 3), checked on t
 
 Tile negotiation: when inclusion fails only on block width, `Engine::negotiate` tries the producer tilings `gemm::tilings` lists for the same path (wider GEMV row blocks, the wider tile variants), cheapest first by `kir::gemm::estimate` over the selected one, within the slot budget, and keeps the first that passes. The extra time is a penalty, so a whole row GEMV for a post attention norm is priced out rather than refused. The negotiated tiling is a dry run decision: the compiled plans do not change, because the passes emit no rope or row norm epilogue on a GEMV (`Ctx::emit` returns none).
 
-Legality refusals are `Reason` values printed by `--fusion`: `Opaque`, `Barrier`, `GridBarrier`, `Boundary`, `Footprint`, `Schedule`, `Path`, `NotElementwise`, `Duplicated` (a duplicated prologue with a light reader), `Live` (a duplicated prologue whose output is live after the group), `Smem`, `Regs`, `Cost`, `Outscored`, `NoKernel` (the passes emit no kernel for the group), `Layout`, `SlotFit`. `TwoHeavy`, `Rows`, `Ownership` and `Readers` stay in the enum and in `describe` but the engine no longer emits them.
+Legality refusals are `Reason` values printed by `--fusion`: `Opaque`, `Barrier`, `GridBarrier`, `Boundary`, `Footprint`, `Schedule`, `Path`, `NotElementwise`, `Duplicated` (a duplicated prologue with a light reader), `Live` (a duplicated prologue whose output is live after the group), `Smem`, `Regs`, `Cost`, `Outscored`, `NoKernel` (the passes emit no kernel for the group), `Layout`, `SlotFit`, `Rows` (a unit with a token `history`, such as a causal conv or a chunk scan, reads earlier token rows that other row blocks write, so it takes no in-group producer). `TwoHeavy`, `Ownership` and `Readers` stay in the enum and in `describe` but the engine no longer emits them.
 
 One ordering rule stays: an epilogue merge whose consumer is the producer of a legal prologue that saves more waits for the prologue phase, so a norm stays free to be a prologue of the next GEMV.
 
@@ -120,7 +120,7 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 |---|---|---|
 | 27B batch decode attention, 8 seqs, 1k / 32k | 0.95 / 0.96 (29 Nov 2026, commit 910f1edb) | |
 | 122B single seq decode (`batch_decode_attention` with `decode_step_combine`, hd256, group 16), 1k / 8k / 32k | 1.13 / 1.00 / 1.10 (29 Nov 2026, commit 910f1edb) | #1421 |
-| NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.69 to 0.77 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 29 Nov 2026) | #1162 |
+| NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.94 to 1.00 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 1 Dec 2026, 26fad12f) | #1594 |
 | `flash_mma` prefill, 27B, 1k / 16k queries; 4k queries at 32k / 128k keys | 0.69 / 0.96; 0.95 / 0.94 (29 Nov 2026, d7e40366). The kernel's q norm, rope and store with one key take 75% of its cold time at 1k and 2% at 32k keys | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
 | bf16 GEMM, 4B gate_up | 0.79 to 0.84 of cuBLAS | #1422 |

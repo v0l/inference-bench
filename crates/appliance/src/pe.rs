@@ -50,6 +50,11 @@ fn layout(pe: &[u8]) -> Result<Layout> {
     })
 }
 
+pub fn machine(pe: &[u8]) -> Result<u16> {
+    layout(pe)?;
+    Ok(u16_at(pe, u32_at(pe, 0x3c) as usize + 4))
+}
+
 pub fn sections(pe: &[u8]) -> Result<Vec<Section>> {
     let l = layout(pe)?;
     Ok((0..l.count)

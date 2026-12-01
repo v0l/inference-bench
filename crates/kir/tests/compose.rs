@@ -24,6 +24,7 @@ fn emit(k: &Kernel) -> String {
     match k.target.language {
         kir::Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).unwrap().into_string(),
         kir::Language::Wgsl => kir::wgsl::emit_kernel(k).unwrap(),
+        kir::Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).unwrap().into_string(),
     }
 }
 
@@ -371,6 +372,28 @@ fn cuda(k: &Kernel) -> String {
 }
 
 #[test]
+fn the_norm_row_stays_in_registers_between_the_two_passes() {
+    let t = Target::sm_120();
+    let add = cuda(&Kernel::add_rmsnorm(&t, 5120, 1e-6, 0.0, 1024).unwrap());
+    assert!(add.contains("alignas(16) float kr_sum[2][4];"), "{add}");
+    assert!(add.contains("((float4*)kr_sum[vr])[0] = ((float4*)vs_sum)[0];"), "{add}");
+    assert!(add.contains("((float4*)vl_sum)[0] = ((float4*)kr_sum[vr])[0];"), "{add}");
+    assert!(!add.contains("((const float4*)(sum + base))"), "{add}");
+    let na = cuda(&Kernel::norm_add(&t, 5120, 1e-6, 0.0, 1024).unwrap());
+    assert!(na.contains("kr_delta[2][4]") && na.contains("((float4*)vl_delta)[0] = ((float4*)kr_delta[vr])[0];"), "{na}");
+    assert_eq!(na.matches("((const float4*)(delta + base))").count(), 1, "{na}");
+    assert!(!na.contains("kr_weight") && !na.contains("kr_resid"), "{na}");
+}
+
+#[test]
+fn rows_too_wide_for_the_register_budget_reload_from_memory() {
+    let t = Target::sm_120();
+    let wide = cuda(&Kernel::add_rmsnorm(&t, 20480, 1e-6, 0.0, 32).unwrap());
+    assert!(!wide.contains("kr_"), "{wide}");
+    assert!(wide.contains("((const float4*)(sum + base))[vj]"), "{wide}");
+}
+
+#[test]
 fn the_vectorise_pass_widens_norm_rows_to_float4_behind_an_alignment_guard() {
     let t = Target::sm_120();
     for k in [Kernel::rmsnorm(&t, 5120, 1e-6, 1024).unwrap(), Kernel::add_rmsnorm(&t, 5120, 1e-6, 0.0, 1024).unwrap(), Kernel::norm_add(&t, 5120, 1e-6, 0.0, 1024).unwrap()] {
@@ -390,7 +413,7 @@ fn a_vector_reduction_keeps_the_scalar_sum_order_on_the_unaligned_path() {
     let src = cuda(&Kernel::rmsnorm(&Target::sm_120(), 1024, 1e-6, 1024).unwrap());
     let first = src.find("float ss = 0.0f;").unwrap();
     let pass = &src[first..src.find("kir_block_sum(ss").unwrap()];
-    assert_eq!(pass.matches("for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x)").count(), 2, "{pass}");
+    assert_eq!(pass.matches("for (int vj = threadIdx.x; vj < WIDTH / 4; vj += blockDim.x)").count(), 1, "{pass}");
     assert!(pass.contains("int i = 4 * vj + lane;\n                ss += x[i] * x[i];"), "{pass}");
 }
 

@@ -61,9 +61,12 @@ struct Ref {
             norm(NormKind::Input, Buf::XnPlanes),
             lin(Weight::LinIn, Buf::XnPlanes, Buf::PreLin),
             lin(Weight::LinBa, Buf::XnPlanes, Buf::PreBa),
-            if prefill { Op::GdnPrefill } else { Op::GdnDecode },
-            lin(Weight::LinOut, Buf::GdnPlanes, Buf::X),
+            if prefill { Op::GdnConv } else { Op::GdnDecode },
         ];
+        if prefill {
+            linear.extend([Op::GdnQkNorm, Op::GdnGates, Op::GdnScan, Op::GdnGatedNorm]);
+        }
+        linear.push(lin(Weight::LinOut, Buf::GdnPlanes, Buf::X));
         linear.extend(mlp);
         let moe = [Op::MoeRoute, Op::MoeExperts, Op::MoeCombine];
         let swap = |ops: &[Op]| -> Vec<Op> { ops[..ops.len() - mlp.len()].iter().copied().chain(moe).collect() };

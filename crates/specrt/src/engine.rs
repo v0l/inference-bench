@@ -68,6 +68,19 @@ pub fn output_budget(requested: usize, prompt: usize, ctx: usize, reserve: usize
     configured.map_or(room, |n| n.min(room))
 }
 
+pub fn native_spec(mut spec: Spec, max_ctx: Option<usize>, runtime: Option<&crate::spec::RuntimeOptions>) -> Result<(Spec, usize)> {
+    if let Some(r) = runtime {
+        spec.runtime = r.clone();
+    }
+    let max_ctx = limit_context(max_ctx.unwrap_or(DEFAULT_CTX), model_max_context(&spec))?;
+    Ok((spec.for_kv_context(max_ctx), max_ctx))
+}
+
+pub fn native_modules(spec: &Spec, max_ctx: Option<usize>, runtime: Option<&crate::spec::RuntimeOptions>, target: &kir::Target) -> Result<Vec<crate::codegen::Module>> {
+    let (spec, max_ctx) = native_spec(spec.clone(), max_ctx, runtime)?;
+    crate::runtime::load_modules(&spec, crate::runtime::Layout::contiguous(max_ctx, 1), target)
+}
+
 pub fn resolve_spec(model: &str) -> Result<Spec> {
     if model.ends_with(".toml") {
         let mut spec = Spec::load(Path::new(model))?;
@@ -462,13 +475,8 @@ impl Engine {
     }
 
     pub fn load_with(model: &str, max_ctx: Option<usize>, runtime: Option<&crate::spec::RuntimeOptions>) -> Result<Self> {
-        let Assets { mut spec, tokenizer, chat, stop, sampling, media, .. } = Assets::load(model)?;
-        if let Some(r) = runtime {
-            spec.runtime = r.clone();
-        }
-        let model_max = model_max_context(&spec);
-        let max_ctx = limit_context(max_ctx.unwrap_or(DEFAULT_CTX), model_max)?;
-        let spec = spec.for_kv_context(max_ctx);
+        let Assets { spec, tokenizer, chat, stop, sampling, media, .. } = Assets::load(model)?;
+        let (spec, max_ctx) = native_spec(spec, max_ctx, runtime)?;
         tracing::info!(model, spec = %spec.name, max_ctx, "loading model");
         let runtime = Device::load(&spec, max_ctx)?;
         Ok(Self { spec, tokenizer, chat, runtime, max_ctx, stop, sampling, media })

@@ -42,7 +42,7 @@ impl FrameEngine for Echo {
             .map(|(id, f)| {
                 let n = self.frames.entry(*id).or_default();
                 *n += 1;
-                let text = if *n % 2 == 0 { format!("w{n} ") } else { String::new() };
+                let text = if (*n).is_multiple_of(2) { format!("w{n} ") } else { String::new() };
                 (*id, Out { audio: f.iter().map(|v| v * 0.5).collect(), token: Some(1), text, index: *n, late: false, done: limit > 0 && *n >= limit, error: None, input: None })
             })
             .collect())
