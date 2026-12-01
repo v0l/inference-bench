@@ -56,7 +56,7 @@ fn check_against_baseline(tokens: usize, name: &str, host: &[f32]) -> String {
         std::fs::write(&path, host.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
         return format!("{hash:016x} saved");
     };
-    let base: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let base: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let scale = base.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     let diff = base.iter().zip(host).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
     let same = base.iter().zip(host).all(|(a, b)| a.to_bits() == b.to_bits());

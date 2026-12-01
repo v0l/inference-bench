@@ -226,7 +226,7 @@ fn speculative_greedy_equals_plain(name: &str) {
     let new = 48;
     let mut plain = with_nextn(name);
     plain.mtp.as_mut().unwrap().speculate = false;
-    let mut rt = Runtime::load_layout(&plain, layout.clone()).unwrap();
+    let mut rt = Runtime::load_layout(&plain, layout).unwrap();
     rt.set_block_table(0, &blocks).unwrap();
     let mut st = rt.stepper().unwrap();
     let mut want = vec![rt.prefill_slot(&mut st, 0, &prompt, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()];

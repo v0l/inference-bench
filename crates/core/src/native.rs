@@ -144,7 +144,7 @@ pub type Factory = Arc<dyn Fn(&str, Option<usize>) -> anyhow::Result<Box<dyn Mod
 pub type DuplexLoader = Arc<dyn Fn(&std::path::Path, specrt::duplex::service::ServiceOptions, usize) -> anyhow::Result<Arc<specrt::duplex::service::Service>> + Send + Sync>;
 
 pub fn specrt_duplex_loader() -> DuplexLoader {
-    Arc::new(|dir, opts, device| specrt::duplex::service::Service::load(dir, opts, device))
+    Arc::new(specrt::duplex::service::Service::load)
 }
 
 pub type SpeechLoader = Arc<dyn Fn(&std::path::Path, Option<usize>) -> anyhow::Result<Arc<specrt::speech::service::Service>> + Send + Sync>;

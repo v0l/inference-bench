@@ -150,7 +150,7 @@ impl<'a> HostDenoiser<'a> {
         if decl == "joint" { self.span(rows, x) } else { (0, match rows { Stream::Image | Stream::Latent => x.image, Stream::Text => x.text_rows, Stream::Joint => x.image + x.text_rows, Stream::Seqs => 1 }) }
     }
 
-    fn op(&self, d: &DitOp, block: Option<usize>, x: &Inputs, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut Vec<f32>) -> Result<()> {
+    fn op(&self, d: &DitOp, block: Option<usize>, x: &Inputs, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut [f32]) -> Result<()> {
         let h = self.spec.hidden();
         let width = |name: &str| -> Result<usize> { self.spec.size(&self.graph.decl(name).with_context(|| format!("no buffer {name}"))?.cols) };
         let eps = self.spec.get("norm_eps")? as f32;
