@@ -1,5 +1,6 @@
 pub const CONFIG_KEY: &str = "ib.config";
 pub const PIN_KEY: &str = "ib.config_pin";
+pub const RDMA_ADDR_KEY: &str = "rdma.addr";
 
 #[derive(Debug, Default, Clone)]
 pub struct Cmdline {
@@ -47,6 +48,10 @@ impl Cmdline {
         self.words.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_deref().unwrap_or(""))
     }
 
+    pub fn all(&self, key: &str) -> Vec<String> {
+        self.words.iter().filter(|(k, _)| k == key).filter_map(|(_, v)| v.clone()).collect()
+    }
+
     pub fn server_keys(&self) -> Vec<(String, String)> {
         self.words
             .iter()
@@ -82,6 +87,9 @@ mod tests {
         assert_eq!(c.get(CONFIG_KEY), Some("/data/a.toml"));
         assert_eq!(c.get(PIN_KEY), Some("sha256//x"));
         assert_eq!(c.get("missing"), None);
+        let r = Cmdline::parse("rdma.addr=eth1=10.0.0.1/24 x rdma.addr=eth2=10.0.1.1/24");
+        assert_eq!(r.all(RDMA_ADDR_KEY), vec!["eth1=10.0.0.1/24", "eth2=10.0.1.1/24"]);
+        assert!(r.server_keys().is_empty());
     }
 
     #[test]

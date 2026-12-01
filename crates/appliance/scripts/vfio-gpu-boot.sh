@@ -166,6 +166,7 @@ echo "== image and data disk"
     --var payload="$payload" --var kernels="$results/kernels" --var whisper="$fixture" \
     --var qwen="$repo/crates/specrt/tests/fixtures/tiny-qwen3.5" \
     --var tokenizer="$repo/crates/appliance/gpu/tiny-tokenizer.json" \
+    --var libdir="${IB_VERBS_LIBDIR:-/usr/lib/x86_64-linux-gnu}" --var driver_dir="${IB_VERBS_DRIVERS:-/etc/libibverbs.d}" \
     --var stub="$stub" --var data_wait_secs=10 --var version=1 --var out="$results/out") | tee "$results/build.txt"
 "$appliance" disk "$results/out/inference-bench.efi" --out "$results/boot.raw" >/dev/null
 data=$store/data

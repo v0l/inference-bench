@@ -1,7 +1,7 @@
 [kernel]
 image = "{{kernel}}"
 release = "{{release}}"
-modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_ascii", "efivarfs", "button", "evdev"]
+modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_ascii", "efivarfs", "button", "evdev", "crc32_generic", "ib_uverbs", "rdma_rxe"]
 cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp isolcpus=nohz,domain,managed_irq,1 nohz_full=1 rcu_nocbs=1 irqaffinity=0 ib.bind=0.0.0.0:8080"
 
 [init]
@@ -18,6 +18,23 @@ mount = "/var/lib/inference-bench"
 config = "server.toml"
 wait_secs = 3
 e2fsck = "/usr/sbin/e2fsck"
+
+[init.settings.rdma]
+soft_roce = ["eth0"]
+wait_secs = 5
+
+[[files]]
+src = "{{libdir}}/libibverbs.so.1"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs.so.1"
+
+[[files]]
+src = "{{libdir}}/libibverbs/librxe-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/librxe-rdmav34.so"
+
+[[files]]
+src = "{{driver_dir}}/rxe.driver"
+dest = "/etc/libibverbs.d/rxe.driver"
+libs = false
 
 [[files]]
 src = "{{e2fsck}}"

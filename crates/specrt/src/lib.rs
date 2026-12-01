@@ -40,6 +40,7 @@ pub mod grammar;
 pub mod jit;
 pub mod launch;
 pub mod link;
+pub mod linkcheck;
 pub mod loops;
 pub mod media;
 pub mod loader;

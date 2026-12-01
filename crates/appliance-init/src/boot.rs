@@ -4,15 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::cmdline::{CONFIG_KEY, Cmdline, PIN_KEY};
+use crate::cmdline::{CONFIG_KEY, Cmdline, PIN_KEY, RDMA_ADDR_KEY};
 use crate::gpt::Guid;
 use crate::net::{IpArg, Lease};
 use crate::run::{Event, STOP, block_signals, describe, next_signal, reap};
 use crate::settings::{DataPaths, SETTINGS_PATH, Settings, Slots};
 use crate::supervise::{Backoff, Launch, answers};
 use crate::{
-    dhcp, disks, efivar, fetch, isolate, kernels, layers, modules, net, nvidia, power, run, say,
-    system, trial,
+    dhcp, disks, efivar, fetch, isolate, kernels, layers, modules, net, nvidia, power, rdma, run,
+    say, system, trial,
 };
 
 fn load_settings() -> Settings {
@@ -132,6 +132,52 @@ fn bring_up_network(settings: &Settings, cmdline: &Cmdline) -> Option<String> {
         }
     }
     Some(device)
+}
+
+fn bring_up_rdma(settings: &Settings, cmdline: &Cmdline) {
+    let Some(r) = &settings.rdma else { return };
+    if let Err(e) = rdma::raise_memlock(r.memlock_bytes) {
+        say!("rdma: memlock limit: {e}");
+    }
+    let wait = Duration::from_secs(r.wait_secs);
+    match r.parsed_addresses(&cmdline.all(RDMA_ADDR_KEY)) {
+        Ok(list) => {
+            for (dev, address, netmask) in list {
+                if net::wait_for_interface(Some(&dev), wait).is_none() {
+                    say!("rdma: no interface {dev}");
+                    continue;
+                }
+                let lease =
+                    Lease { address: Some(address), netmask: Some(netmask), ..Lease::default() };
+                apply_lease(&dev, &lease, "rdma");
+            }
+        }
+        Err(e) => say!("{e}"),
+    }
+    let mut wanted = Vec::new();
+    for (name, dev) in r.soft_roce_links() {
+        if net::wait_for_interface(Some(&dev), wait).is_none() {
+            say!("rdma: no interface {dev} for {name}");
+            continue;
+        }
+        let _ = net::link_up(&dev);
+        match rdma::add_link(&name, &dev, "rxe") {
+            Ok(()) => say!("rdma: soft RoCE {name} on {dev}"),
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+            Err(e) => {
+                say!("rdma: soft RoCE {name} on {dev}: {e}");
+                continue;
+            }
+        }
+        wanted.push(name);
+    }
+    let class = Path::new("/sys/class/infiniband");
+    let ports = rdma::wait_active(class, &wanted, wait);
+    for p in &ports {
+        say!("rdma: {}", rdma::describe(p));
+    }
+    let active = ports.iter().filter(|p| p.active() && !p.ipv4_gids.is_empty()).count();
+    say!("rdma: {active} of {} ports active with an IPv4 GID", ports.len());
 }
 
 fn fetch_config(settings: &Settings, url: &str, device: Option<&str>) -> Result<PathBuf, String> {
@@ -475,6 +521,7 @@ pub fn prepare() -> Prepared {
     let gpus = bring_up_gpus(&settings);
     let _ = system::set_hostname(&settings.hostname);
     let device = bring_up_network(&settings, &cmdline);
+    bring_up_rdma(&settings, &cmdline);
     let data = mount_data(&settings);
     if !system::is_mount_point(&settings.home) {
         match system::mount(
