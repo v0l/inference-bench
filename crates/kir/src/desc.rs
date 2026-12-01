@@ -410,6 +410,8 @@ pub fn intern_public(name: &str) -> &'static str {
     intern(name)
 }
 
+type StoredScales = (Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32)>);
+
 pub(crate) fn intern(name: &str) -> &'static str {
     static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let mut guard = NAMES.lock().unwrap();
@@ -567,7 +569,7 @@ impl Description {
         })
     }
 
-    fn stored(&self, shape: &Shape, params: &mut [Param]) -> Result<(Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32)>), String> {
+    fn stored(&self, shape: &Shape, params: &mut [Param]) -> Result<StoredScales, String> {
         let mut scales = Vec::new();
         let mut scale_params = Vec::new();
         let mut groups = Vec::new();
