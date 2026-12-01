@@ -240,6 +240,7 @@ crates/appliance/scripts/qemu-slots.sh
 crates/appliance/scripts/qemu-xfs.sh
 crates/appliance/scripts/qemu-netboot.sh
 crates/appliance/scripts/qemu-gpu-payload.sh
+crates/appliance/scripts/qemu-rdma.sh
 crates/appliance/scripts/prebuild-kernels.sh
 ```
 
@@ -251,6 +252,7 @@ The scripts need `/dev/kvm`, `qemu-system-x86_64`, OVMF, `jq`, `socat`, `mkfs.ex
 - `prebuild-kernels.sh`: no QEMU and no GPU; needs `curl` and `xz` to fetch NVRTC 13.0.88 (or `IB_NVRTC_LIB`), builds the cubin set for every GPU in `prebuild::GPUS`, about 90 s once built.
 - `qemu-netboot.sh`: boots the same image by iPXE chainload, UEFI HTTP boot, a qcow2 and a USB stick and waits for `/v1/models` on each; it also needs `qemu-img` and iPXE (`IB_IPXE_EFI`, else `/usr/lib/ipxe/ipxe.efi`, else `apt-get download ipxe`), about 30 s once built.
 - `qemu-gpu-payload.sh`: builds the GPU payload with `gpu-payload.sh` (or takes `IB_GPU_PAYLOAD`), packs the GPU image, checks every payload file against the `.run` and that each library resolves inside the image alone, then boots it with no GPU: `nvidia.ko` loads as far as `No NVIDIA GPU found`, init seeds the prebuilt kernel set (built with `inference-bench prebuild` against the payload's NVRTC) into the JIT cache on the data disk, the server dlopens the image's `libcuda` (`CUDA_ERROR_NO_DEVICE`) and transcribes on the CPU with the fixture's greedy tokens. Needs the kernel headers (`linux-headers-<release>`), `cpio` and `zstd`; the first run downloads about 510 MB into `~/.cache/inference-bench/appliance-gpu` and compiles the modules in about 25 s. It is the `appliance-gpu` CI job.
+- `qemu-rdma.sh`: two guests of the RDMA image on one ethernet segment (QEMU socket netdev, no host bridge or root), soft RoCE (`rdma_rxe`) on each, and `rdmacheck` driving the tiny Qwen3.5 fixture's embed and head stages over the rdma transport: 16 greedy tokens equal the fixture reference and the same chain over TCP, the `tests/rdma.rs` frame sizes round trip equal over rdma and TCP, `auto` picks rdma, a wrong key is refused. Needs `libibverbs1` and `ibverbs-providers` on the host (copied into the image), about 30 s once built.
 - `vfio-gpu-boot.sh --window-granted <pci address>` (under `~/.agents/bin/gpu-run 1 --`): the real GPU boot. Only in a window the owner grants, never GPU0. `--dry-run <pci address>` prints the plan and every `sudo` command and changes nothing; see [appliance.md](../design/appliance.md#gpu-payload).
 
 ## Tier 4: Qwen3.5-4B NVFP4

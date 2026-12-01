@@ -1,6 +1,6 @@
 # Bare metal inference-bench (plan)
 
-The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4 and the build part of 3 are built; the image builder, init, boot paths, prebuilt kernel set and GPU payload are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
+The plan behind #1525 to #1532: a tiny OS or microkernel that runs inference-bench straight on the hardware. It compares the options, says which one to build, and lists the slices. Slices 0, 1, 2, 7, the QEMU part of 4, the build part of 3 and the soft RoCE part of 5 are built; the image builder, init, boot paths, prebuilt kernel set, GPU payload and RDMA cluster mode are described in [appliance.md](appliance.md). The QEMU numbers in section 2 come from a throwaway spike with no GPU.
 
 ## 1. The constraint
 
@@ -173,7 +173,7 @@ C is a build flag of A (init and server in one binary), not a separate design. T
 | Attack surface | full distro, sshd, package manager | kernel, NIC, our server only; read-only root; no shell | smallest, but every driver is new and unaudited code | smallest of the Linux ones |
 | Rented GPU boxes (vast.ai and similar) | works, they hand out containers or VMs | does not apply: you get a container on their kernel. Ship the same files as a container image instead | does not apply | does not apply |
 | Bare-metal rentals and LNVPS marketplace nodes (a Debian 13 libvirt host today) | install a .deb | boot the UKI by PXE or as the OS on the GPU node; a VM with VFIO passthrough of the GPU can boot the same image as a qcow2 | only on hardware we own | as A |
-| RDMA cluster mode (`rdma.rs`, gpu-direct) | works | works if the image has `mlx5_ib`, `ib_uverbs`, `rdma_rxe`, `nvidia-peermem` (9 KB), dma-buf and `libibverbs` plus the provider (`libmlx5`, 0.5 MB) | breaks: needs an RDMA NIC driver and verbs on the new OS | as A |
+| RDMA cluster mode (`rdma.rs`, gpu-direct) | works | works: the image has `ib_core`, `ib_uverbs`, `mlx5_core`, `mlx5_ib`, `rdma_rxe`, dma-buf and `libibverbs` with the `librxe` and `libmlx5` providers. GPU direct goes through dma-buf (`ibv_reg_dmabuf_mr`), so `nvidia-peermem` is not needed; it only loads against MLNX_OFED's peer memory symbols, which a stock kernel lacks | breaks: needs an RDMA NIC driver and verbs on the new OS | as A |
 | NVMe offload (`diskio.rs`, `O_DIRECT`) | works | works, NVMe and ext4 or xfs in the kernel config | breaks until we write NVMe and a filesystem | as A |
 | Desktop app (`inference-bench-ui`) | the product | not on the appliance; the app connects to it over the network as a remote server, as it does with hosts today (`specrt::host`, pairing) | same | same |
 | Spec auto updates | works | works, written to the data partition | needs TLS and a filesystem | as A |
