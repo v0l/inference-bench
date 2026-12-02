@@ -65,7 +65,7 @@ fn bad_recurrence_descriptions_are_refused_with_the_kernel_name() {
     assert!(e.contains("store") || e.contains("state"), "{e}");
     let e = build(&SCAN.replace("name = \"slot_step\"", "name = \"slot_stepz\"")).unwrap_err();
     assert!(e.contains("slot_step"), "{e}");
-    let e = build(&SCAN.replace("space = \"scalar\"\nrow = 0", "space = \"lane\"\nrow = 0")).unwrap_err();
+    let e = build(&SCAN.replace("row = 0\nspace = \"scalar\"", "row = 0\nspace = \"lane\"")).unwrap_err();
     assert!(e.contains("lane"), "{e}");
     let e = Description::parse(&SCAN).unwrap().build(&Target::wgpu_baseline(), &shape()).unwrap_err();
     assert!(e.contains("CUDA") || e.contains("WarpShuffle"), "{e}");
@@ -99,7 +99,7 @@ fn group_families_check_their_expressions_and_params() {
     assert!(e.contains("hc_mix") && e.contains("\"q\""), "{e}");
     let e = build(&EXPAND.replace("expr = \"a\"", "expr = \"a * c\"")).unwrap_err();
     assert!(e.contains("hc_expand") && e.contains("\"c\""), "{e}");
-    let e = build(&INJECT.replace("name = \"x\"\nrole = \"activation\"\naccess = \"write\"", "name = \"x\"\nrole = \"activation\"\naccess = \"read\"")).unwrap_err();
+    let e = build(&INJECT.replace("access = \"write\"\nname = \"x\"\nrole = \"activation\"", "access = \"read\"\nname = \"x\"\nrole = \"activation\"")).unwrap_err();
     assert!(e.contains("\"x\""), "{e}");
     let e = build(&MIX.replace("groups = \"hc_streams\"", "groups = 0")).unwrap_err();
     assert!(e.contains("group_sum"), "{e}");
