@@ -90,3 +90,24 @@ fn half_precision_scales_decode() {
     let b = Affine::mlx(8, 32, Scalar::Bf16);
     assert_eq!(b.value(&row, &0x3f00u16.to_le_bytes(), &0x3f80u16.to_le_bytes(), 0), 0.5 * 2.0 + 1.0);
 }
+
+#[test]
+fn a_real_mlx_community_tensor_matches_the_numpy_unpack_bit_for_bit() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mlx_affine");
+    let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+    let (weight, scales, biases, want) = (read("weight.bin"), read("scales.bin"), read("biases.bin"), read("want.f32"));
+    let (rows, k) = (16usize, 896usize);
+    let a = Affine::mlx(4, 64, Scalar::F16);
+    a.validate(k).unwrap();
+    let row_bytes = a.row_bytes(k);
+    let per_row = a.groups(k) * 2;
+    assert_eq!(weight.len(), rows * row_bytes);
+    for r in 0..rows {
+        for i in 0..k {
+            let got = a.value(&weight[r * row_bytes..(r + 1) * row_bytes], &scales[r * per_row..(r + 1) * per_row], &biases[r * per_row..(r + 1) * per_row], i);
+            let at = (r * k + i) * 4;
+            let w = f32::from_le_bytes(want[at..at + 4].try_into().unwrap());
+            assert_eq!(got.to_bits(), w.to_bits(), "row {r} col {i}");
+        }
+    }
+}
