@@ -48,7 +48,7 @@ fn a_toml_file_converts_to_a_module_and_a_kernel_file_is_left_alone() {
     let kir = convert("name = \"m\"\nkind = \"family\"\n[match]\nmodel_types = [\"a\"]\n").unwrap();
     assert!(kir.starts_with("family m {"), "{kir}");
     let text = std::fs::read_to_string(root().join("kirlang/tests/kernels/swiglu.kir")).unwrap();
-    assert_eq!(kirlang::convert::normalize(&text).unwrap().contains("family = \"compose\""), true);
+    assert!(kirlang::convert::normalize(&text).unwrap().contains("family = \"compose\""));
 }
 
 #[test]
