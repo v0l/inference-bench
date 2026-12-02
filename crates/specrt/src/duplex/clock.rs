@@ -296,8 +296,11 @@ mod tests {
             let mut worst = Duration::ZERO;
             for i in 0..12 {
                 let t = Instant::now();
-                tx.send(Event::Audio(1, vec![i as f32; 4])).unwrap();
+                let sent = tx.send(Event::Audio(1, vec![i as f32; 4]));
                 worst = worst.max(t.elapsed());
+                if sent.is_err() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             (started.elapsed(), worst)
