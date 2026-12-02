@@ -21,7 +21,7 @@ pub use debug::emit_spin_forever;
 pub use bandwidth::emit_bandwidth;
 pub use weight_quant::{emit_scale_search, emit_weight_quant};
 pub use dequant::emit_block_dequant;
-pub use affine::{decoder as affine_decoder, half_helper as affine_half_helper};
+pub use affine::{decoder as affine_decoder, dequant_kernel as affine_dequant_kernel, half_helper as affine_half_helper};
 
 pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
 pub use attention::emit_attention;

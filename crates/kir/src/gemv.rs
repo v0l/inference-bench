@@ -199,6 +199,7 @@ pub fn emit_gemvs(kernels: &[GemvKernel]) -> Result<crate::KirSource, String> {
     }
     if !affines.is_empty() {
         out.push_str(&crate::cuda::affine_half_helper());
+        out.push_str(&crate::cuda::affine_dequant_kernel());
         for a in &affines {
             out.push_str(&crate::cuda::affine_decoder(a));
         }

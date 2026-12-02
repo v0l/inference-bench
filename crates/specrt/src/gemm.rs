@@ -454,7 +454,10 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         let wf = match linear {
             "lm_head" => head_format(spec),
             "lin_ba" => WeightFormat::Bf16,
-            _ => weight_format(spec, spec.quant),
+            _ => match weight_format(spec, spec.quant) {
+                WeightFormat::Affine(_) => WeightFormat::Bf16,
+                other => other,
+            },
         };
         set.tiles(t, &format!("{linear}_mma"), linear_shape(spec, linear), wf, split(spec, linear, wf), false, &tuning)?;
     }

@@ -1011,6 +1011,9 @@ impl Module {
         if spec.quant == Quant::Gguf {
             kernels.push("gg_dequant_bf16");
         }
+        if spec.quant == Quant::Affine {
+            kernels.push("affine_dequant_bf16");
+        }
         kernels.extend(gemms.names());
         smem.extend(gemms.smem());
         let arch_features = moe_arch || kir::cuda::needs_arch_features(&gemms.kernels);

@@ -994,6 +994,7 @@ pub fn instances_hash(kernels: &[KernelInstance]) -> String {
 pub enum GemmPath {
     Mma,
     Ggb,
+    Affb,
     F4w,
     F4a,
     F8a,
@@ -1057,6 +1058,7 @@ fn decoder_for(path: GemmPath, weight: WeightFormat) -> &'static str {
         GemmPath::Ggv => "ggml gemv",
         GemmPath::Rows => "bf16 one block per row",
         GemmPath::Ggb => "ggml to bf16 scratch",
+        GemmPath::Affb => "affine to bf16 scratch",
         GemmPath::Mma | GemmPath::F4w => weight.decoder(),
     }
 }
@@ -1448,6 +1450,12 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             let name = format!("{}_ggb{suffix}", r.linear);
             let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, true)?;
             Choice { quant: Some("gg_dequant_bf16"), ..plain(name, GemmPath::Ggb, tile, Some(k)) }
+        }
+        WeightFormat::Affine(_) => {
+            let name = format!("{}_mma{suffix}", r.linear);
+            let tile = tuning.mma_tile(t, variant, WeightFormat::Bf16, r.shape.n);
+            let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, false)?;
+            Choice { quant: Some("affine_dequant_bf16"), ..plain(name, GemmPath::Affb, tile, Some(k)) }
         }
         w => {
             let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !head { "f8w" } else { "mma" };
