@@ -44,6 +44,7 @@ pub fn msl_decoder() -> String {
     for (name, body) in [("dequant_q4_k", msl_k_quant(16, false)), ("dequant_q5_k", msl_k_quant(48, true)), ("dequant_q6_k", MSL_Q6K.to_string()), ("dequant_q8_0", MSL_Q8_0.to_string())] {
         s.push_str(&format!("inline float {name}(device const uchar* w, ulong sb, uint i) {{\n{body}}}\n\n"));
     }
+    s.push_str(MSL_PACKED);
     s.push_str("inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {\n    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);\n}\n\n");
     s.push_str("inline float dequant_f16(device const uchar* w, ulong sb, uint i) {\n    return wf16(w, sb + 2ul * i);\n}\n\n");
     s.push_str("inline uint block_bytes(uint code) {\n    switch (code) {\n");
@@ -125,6 +126,55 @@ const MSL_Q6K: &str = "    float d = wf16(w, sb + 208ul);
     uint top = (hi_byte >> (2u * seg)) & 3u;
     int q = int(nib | (top << 4u)) - 32;
     return d * wi8(w, sc + isc + 2u * seg) * float(q);
+";
+
+const MSL_PACKED: &str = "inline uint2 wpair(device const uchar* w, ulong i) {
+    return *reinterpret_cast<device const uint2*>(w + i);
+}
+
+inline float nibbles8(uint2 q, thread const float* xc) {
+    float s = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        s += float((q.x >> (8u * t)) & 0xfu) * xc[t] + float((q.y >> (8u * t)) & 0xfu) * xc[4u + t];
+    }
+    return s;
+}
+
+inline float dot8_q4_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
+    uint j = i0 / 64u;
+    uint within = i0 % 64u;
+    bool hi = within >= 32u;
+    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint2 q = wpair(w, sb + 16ul + 32ul * j + (within % 32u));
+    if (hi) {
+        q >>= 4u;
+    }
+    float sx = 0.0f;
+    for (uint t = 0u; t < 8u; t++) {
+        sx += xc[t];
+    }
+    return wf16(w, sb) * float(sm.x) * nibbles8(q, xc) - wf16(w, sb + 2ul) * float(sm.y) * sx;
+}
+
+inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
+    uint hr = i0 / 128u;
+    uint r = i0 % 128u;
+    uint seg = r / 32u;
+    uint l = r % 32u;
+    uint2 lo = wpair(w, sb + 64ul * hr + l + ((seg & 1u) == 1u ? 32u : 0u));
+    uint2 top = wpair(w, sb + 128ul + 32ul * hr + l);
+    if (seg >= 2u) {
+        lo >>= 4u;
+    }
+    top >>= 2u * seg;
+    float s = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        s += float(int(((lo.x >> (8u * t)) & 0xfu) | (((top.x >> (8u * t)) & 3u) << 4u)) - 32) * xc[t];
+        s += float(int(((lo.y >> (8u * t)) & 0xfu) | (((top.y >> (8u * t)) & 3u) << 4u)) - 32) * xc[4u + t];
+    }
+    return wf16(w, sb + 208ul) * wi8(w, sb + 192ul + 8ul * hr + l / 16u + 2u * seg) * s;
+}
+
 ";
 
 const MSL_Q8_0: &str = "    ulong b = sb + (ulong)(i / 32u) * 34ul;

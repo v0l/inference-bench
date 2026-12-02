@@ -83,6 +83,53 @@ inline float dequant_q8_0(device const uchar* w, ulong sb, uint i) {
     return d * wi8(w, b + 2ul + (i % 32u));
 }
 
+inline uint2 wpair(device const uchar* w, ulong i) {
+    return *reinterpret_cast<device const uint2*>(w + i);
+}
+
+inline float nibbles8(uint2 q, thread const float* xc) {
+    float s = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        s += float((q.x >> (8u * t)) & 0xfu) * xc[t] + float((q.y >> (8u * t)) & 0xfu) * xc[4u + t];
+    }
+    return s;
+}
+
+inline float dot8_q4_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
+    uint j = i0 / 64u;
+    uint within = i0 % 64u;
+    bool hi = within >= 32u;
+    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint2 q = wpair(w, sb + 16ul + 32ul * j + (within % 32u));
+    if (hi) {
+        q >>= 4u;
+    }
+    float sx = 0.0f;
+    for (uint t = 0u; t < 8u; t++) {
+        sx += xc[t];
+    }
+    return wf16(w, sb) * float(sm.x) * nibbles8(q, xc) - wf16(w, sb + 2ul) * float(sm.y) * sx;
+}
+
+inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
+    uint hr = i0 / 128u;
+    uint r = i0 % 128u;
+    uint seg = r / 32u;
+    uint l = r % 32u;
+    uint2 lo = wpair(w, sb + 64ul * hr + l + ((seg & 1u) == 1u ? 32u : 0u));
+    uint2 top = wpair(w, sb + 128ul + 32ul * hr + l);
+    if (seg >= 2u) {
+        lo >>= 4u;
+    }
+    top >>= 2u * seg;
+    float s = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        s += float(int(((lo.x >> (8u * t)) & 0xfu) | (((top.x >> (8u * t)) & 3u) << 4u)) - 32) * xc[t];
+        s += float(int(((lo.y >> (8u * t)) & 0xfu) | (((top.y >> (8u * t)) & 3u) << 4u)) - 32) * xc[4u + t];
+    }
+    return wf16(w, sb + 208ul) * wi8(w, sb + 192ul + 8ul * hr + l / 16u + 2u * seg) * s;
+}
+
 inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {
     return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);
 }

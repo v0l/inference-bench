@@ -133,6 +133,7 @@ fn gated(act: Activation) -> Result<String, String> {
 }
 
 const GGML_DOTS: [&str; 5] = ["dequant_q4_k", "dequant_q5_k", "dequant_q6_k", "dequant_q8_0", "dequant_bf16"];
+const PACKED_DOTS: [(&str, &str); 2] = [("dequant_q4_k", "dot8_q4_k"), ("dequant_q6_k", "dot8_q6_k")];
 
 fn dot_body(weights: Weights) -> String {
     match weights {
@@ -140,6 +141,10 @@ fn dot_body(weights: Weights) -> String {
         Weights::Ggml => {
             let mut s = String::from("            switch (code[r]) {\n");
             for (c, f) in GGML_DOTS.iter().enumerate() {
+                if let Some(packed) = PACKED_DOTS.iter().find(|(name, _)| name == f).map(|(_, p)| p) {
+                    s.push_str(&format!("                case {c}u:\n                    acc[r] += {packed}(w, sbp, i0, xc);\n                    break;\n"));
+                    continue;
+                }
                 s.push_str(&format!("                case {c}u:\n                    for (uint j = 0u; j < 8u; j++) {{\n                        acc[r] += {f}(w, sbp, i0 + j) * xc[j];\n                    }}\n                    break;\n"));
             }
             s.push_str("                default:\n                    for (uint j = 0u; j < 8u; j++) {\n                        acc[r] += dequant_f16(w, sbp, i0 + j) * xc[j];\n                    }\n                    break;\n            }\n");
