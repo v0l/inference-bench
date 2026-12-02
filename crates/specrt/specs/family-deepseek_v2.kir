@@ -1,0 +1,77 @@
+family deepseek_v2 {
+    attention {
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_latent_norm", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "mla_rope_q", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "mla_rope_k", op = "kernel" },
+            { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "mla_latent_write", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_latent" } }, grid = ["heads", "rows"], kernel = "mla_absorb_q", op = "kernel" },
+            { bind = { k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" } }, grid = ["heads", "rows"], kernel = "mla_attention", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" } }, grid = ["heads", "rows"], kernel = "mla_expand_v", op = "kernel" },
+        ];
+        o_cols = "heads * v_head_dim";
+        params {
+            kv_lora_rank {
+                config = "kv_lora_rank";
+            }
+            mscale_all_dim {
+                alt = "rope_scaling.mscale_all_dim";
+                config = "rope_parameters.mscale_all_dim";
+                default = 0.0;
+            }
+            qk_nope_head_dim {
+                config = "qk_nope_head_dim";
+            }
+            qk_rope_head_dim {
+                config = "qk_rope_head_dim";
+            }
+            softmax_scale {
+                expr = "yarn_mscale * yarn_mscale * rsqrt(qk_nope_head_dim + qk_rope_head_dim)";
+            }
+            v_head_dim {
+                config = "v_head_dim";
+            }
+            yarn_factor {
+                alt = "rope_scaling.factor";
+                config = "rope_parameters.factor";
+                default = 1.0;
+            }
+            yarn_mscale {
+                expr = "select(yarn_factor > 1.0 && mscale_all_dim > 0.0, 0.1 * mscale_all_dim * log(yarn_factor) + 1.0, 1.0)";
+            }
+        }
+        projection = [
+            { rows = "heads * (qk_nope_head_dim + qk_rope_head_dim)", tensor = "q_proj" },
+            { rows = "kv_lora_rank + qk_rope_head_dim", tensor = "kv_a_proj_with_mqa" },
+        ];
+        scratch {
+            o_latent = "heads * kv_lora_rank";
+            q_latent = "heads * kv_lora_rank";
+        }
+    }
+    extends = "base";
+    fields {
+        num_experts = ["n_routed_experts"];
+    }
+    match {
+        architectures = ["DeepseekV2ForCausalLM"];
+        model_types = ["deepseek_v2"];
+    }
+    min_engine = 10;
+    moe {
+        shared_gate = false;
+        shared_module = "shared_experts";
+    }
+    norm {
+        unit_offset = false;
+    }
+    rope {
+        rotary_dim_key = "qk_rope_head_dim";
+    }
+    runtime {
+        split_activations = true;
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+    ];
+}

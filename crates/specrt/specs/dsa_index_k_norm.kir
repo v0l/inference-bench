@@ -1,0 +1,16 @@
+kir-kernel dsa_index_k_norm {
+    args {
+        eps = 1e-6;
+        head = 0;
+        offset = "q_lora_rank + kv_lora_rank + qk_rope_head_dim";
+        row = "qkv_row";
+        width = "index_head_dim";
+    }
+    family = "layernorm_segment";
+    param = [
+        { access = "write", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "w", role = "weight", type = "f32" },
+        { access = "read", name = "b", role = "weight", type = "f32" },
+    ];
+    threads = 64;
+}

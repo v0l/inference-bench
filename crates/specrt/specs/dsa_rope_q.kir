@@ -1,0 +1,18 @@
+kir-kernel dsa_rope_q {
+    args {
+        head = "qk_nope_head_dim + qk_rope_head_dim";
+        offset = "qk_nope_head_dim";
+        rot = "qk_rope_head_dim";
+        row = "heads * (qk_nope_head_dim + qk_rope_head_dim)";
+        style = "pairs";
+    }
+    family = "span_rope";
+    param = [
+        { access = "write", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+    ];
+    threads = 32;
+}

@@ -1,0 +1,35 @@
+kir-kernel add_rmsnorm {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps", wgsl_const = true },
+        { fold = true, name = "offset", value = 0 },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "delta", role = "activation" },
+        { access = "read", name = "weight", role = "weight" },
+        { access = "write", name = "sum", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "base";
+        iter = "block";
+        per_row = ["x", "delta", "sum", "out"];
+    }
+    stage = [
+        { name = "a", op = "tile_load", src = "x" },
+        { name = "b", op = "tile_load", src = "delta" },
+        { expr = "a + b", materialize = "both", name = "v", op = "epilogue" },
+        { dst = "sum", op = "tile_store", value = "v" },
+        { expr = "v * v", name = "total", op = "block_sum" },
+        { expr = "rsqrt(total / width + eps)", name = "inv", op = "epilogue" },
+        { name = "sv", op = "tile_load", src = "sum" },
+        { name = "w", op = "tile_load", src = "weight" },
+        { expr = "(w + offset) * (sv * inv)", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 1024;
+}

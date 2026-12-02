@@ -1,0 +1,12 @@
+kir-kernel hyper_mean {
+    args {
+        hidden = "hidden";
+        streams = "hc_streams";
+    }
+    family = "hyper_mean";
+    param = [
+        { access = "read", name = "streams", role = "activation" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    threads = 128;
+}

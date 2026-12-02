@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-pub const GRAPH: &str = include_str!("../../graphs/codec.toml");
+pub const GRAPH: &str = include_str!("../../graphs/codec.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,7 +250,7 @@ impl CodecPlan {
 }
 
 fn graph() -> Result<GraphFile> {
-    let g: GraphFile = toml::from_str(GRAPH).context("graphs/codec.toml")?;
+    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/codec.toml")?;
     ensure!(g.kind == "graph" && g.name == "codec", "graphs/codec.toml is not the codec graph");
     Ok(g)
 }

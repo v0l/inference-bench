@@ -1,0 +1,21 @@
+family phi3 {
+    attention {
+        fused_qkv = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["Phi3ForCausalLM"];
+        model_types = ["phi3"];
+    }
+    mlp {
+        fused_gate_up = true;
+    }
+    rope {
+        types {
+            longrope = "longrope";
+        }
+    }
+    runtime {
+        split_activations = false;
+    }
+}

@@ -83,7 +83,7 @@ pub struct Graph {
     pub window: Vec<Node>,
 }
 
-pub const DECODER: &str = include_str!("../graphs/decoder.toml");
+pub const DECODER: &str = include_str!("../graphs/decoder.kir");
 
 fn buffer(name: &str) -> Result<Buf> {
     Ok(match name {
@@ -475,7 +475,7 @@ impl Graph {
     }
 
     pub fn parse(text: &str) -> Result<Graph> {
-        let graph: Graph = toml::from_str(text)?;
+        let graph: Graph = toml::from_str(&crate::spec::normalize(text)?)?;
         if graph.kind != "graph" {
             bail!("{} is not a graph spec", graph.name);
         }

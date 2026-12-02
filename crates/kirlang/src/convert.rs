@@ -18,6 +18,10 @@ fn with_kind(mut table: toml::Table) -> toml::Table {
     table
 }
 
+pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    if module::is_native_kernel(text) || module::is_module(text) { to_toml(text).map(Into::into) } else { Ok(text.into()) }
+}
+
 pub fn to_toml(src: &str) -> Result<String, String> {
     if module::is_native_kernel(src) {
         let m = crate::parse(src).map_err(|e| e.to_string())?;

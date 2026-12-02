@@ -1,0 +1,26 @@
+kir-kernel dit_table_add {
+    args {
+        width = "table_out";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "table", role = "activation" },
+        { access = "read", name = "temb", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["out"];
+        stride {
+            temb = "table_in";
+        }
+    }
+    stage = [
+        { name = "tab", op = "tile_load", src = "table" },
+        { at = ["i"], layout = "((table_in,table_rep)):((1,0))", name = "e", op = "tile_load", src = "temb" },
+        { expr = "tab + e", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 256;
+}

@@ -5,8 +5,8 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub const DENOISER: &str = include_str!("../graphs/denoiser.toml");
-pub const DENOISER_CROSS: &str = include_str!("../graphs/denoiser-cross.toml");
+pub const DENOISER: &str = include_str!("../graphs/denoiser.kir");
+pub const DENOISER_CROSS: &str = include_str!("../graphs/denoiser-cross.kir");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,7 +375,7 @@ impl DenoiserGraph {
     }
 
     pub fn parse_kind(text: &str, kind: &str) -> Result<DenoiserGraph> {
-        let g: DenoiserGraph = toml::from_str(text)?;
+        let g: DenoiserGraph = toml::from_str(&crate::spec::normalize(text)?)?;
         ensure!(g.kind == kind, "{} is not a {kind}", g.name);
         Ok(g)
     }

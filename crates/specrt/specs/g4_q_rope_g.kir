@@ -1,0 +1,19 @@
+kir-kernel g4_q_rope_g {
+    args {
+        angles = "angles_g";
+        head = "hd_g";
+        offset = 0;
+        rot = "hd_g";
+        row = "qkv_row";
+        theta = "theta_g";
+    }
+    family = "span_rope";
+    param = [
+        { access = "write", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+    ];
+    threads = 64;
+}

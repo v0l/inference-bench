@@ -1,0 +1,25 @@
+kir-kernel g3n_laurel_left {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps" },
+    ];
+    family = "group_map";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "n", role = "weight" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "low", role = "activation" },
+    ];
+    stage = [
+        { name = "v", op = "load", row = "hidden", src = "x" },
+        { expr = "v * v", name = "ss", op = "sum" },
+        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
+        { name = "nv", op = "load", src = "n" },
+        { head = "hidden", name = "wv", op = "load", src = "w" },
+        { expr = "v * inv * nv * wv", name = "d", op = "sum" },
+        { dst = "low", head = 1, op = "put", row = "laurel_rank", value = "d" },
+    ];
+    threads = 256;
+}

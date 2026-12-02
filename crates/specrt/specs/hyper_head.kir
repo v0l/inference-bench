@@ -1,0 +1,17 @@
+kir-kernel hyper_head {
+    args {
+        eps = "norm_eps";
+        hidden = "hidden";
+        mix_eps = "hc_eps";
+        streams = "hc_streams";
+    }
+    family = "hyper_head";
+    param = [
+        { access = "read", name = "streams", role = "activation" },
+        { access = "read", name = "proj", role = "weight" },
+        { access = "read", name = "base", role = "weight" },
+        { access = "read", name = "scale", role = "weight" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    threads = 256;
+}

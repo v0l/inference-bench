@@ -216,14 +216,18 @@ impl Listed {
 fn toml_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut paths: Vec<PathBuf> =
-        entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect();
+        entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir")).collect();
     paths.sort();
     paths
 }
 
+pub fn table_of(text: &str) -> Option<toml::Table> {
+    toml::from_str(&specrt::spec::normalize(text).ok()?).ok()
+}
+
 fn read_listed(path: &Path, dir: &SpecDir) -> Option<Listed> {
     let text = std::fs::read_to_string(path).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
+    let table = table_of(&text)?;
     let name = table.get("name").and_then(|v| v.as_str())?.to_string();
     let problem = match check(&text) {
         Ok(Checked::Ready(_) | Checked::Family(_) | Checked::Kernel(_)) => None,
@@ -289,7 +293,7 @@ fn family_texts(layers: &[SpecDir]) -> Vec<(String, SpecOrigin)> {
     for layer in layers {
         for path in toml_files(&layer.path) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            if toml::from_str::<toml::Table>(&text).is_ok_and(|t| specrt::family::is_family(&t)) {
+            if table_of(&text).is_some_and(|t| specrt::family::is_family(&t)) {
                 out.push((text, layer.origin.clone()));
             }
         }
@@ -302,7 +306,7 @@ fn kernel_texts(layers: &[SpecDir]) -> Vec<String> {
     for layer in layers {
         for path in toml_files(&layer.path) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            if toml::from_str::<toml::Table>(&text).is_ok_and(|t| specrt::family::is_kernel(&t)) {
+            if table_of(&text).is_some_and(|t| specrt::family::is_kernel(&t)) {
                 out.push(text);
             }
         }
@@ -339,14 +343,14 @@ pub fn family_source(layers: &[SpecDir], model_type: Option<&str>, gguf_arch: Op
     }?;
     let origin = texts
         .into_iter()
-        .find(|(t, _)| toml::from_str::<toml::Table>(t).ok().and_then(|t| t.get("name").and_then(|n| n.as_str().map(String::from))).as_deref() == Some(family.name.as_str()))
+        .find(|(t, _)| table_of(t).and_then(|t| t.get("name").and_then(|n| n.as_str().map(String::from))).as_deref() == Some(family.name.as_str()))
         .map(|(_, o)| o)?;
     Some(FamilySource { family: family.name.clone(), origin })
 }
 
 fn plain_toml(name: &str) -> bool {
-    name.len() > 5
-        && name.ends_with(".toml")
+    let stem = name.strip_suffix(".kir").or_else(|| name.strip_suffix(".toml")).unwrap_or("");
+    !stem.is_empty()
         && !name.starts_with('.')
         && !name.contains("..")
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -447,10 +451,9 @@ fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extr
 }
 
 fn spec_name(file: &str, text: &str) -> String {
-    toml::from_str::<toml::Table>(text)
-        .ok()
+    table_of(text)
         .and_then(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
-        .unwrap_or_else(|| file.trim_end_matches(".toml").to_string())
+        .unwrap_or_else(|| file.trim_end_matches(".toml").trim_end_matches(".kir").to_string())
 }
 
 fn read_dir_files(dir: &Path) -> BTreeMap<String, String> {
@@ -474,7 +477,7 @@ fn stamp(now: DateTime<Utc>) -> String {
 }
 
 pub fn resolve_model(data: &Path, folders: &[PathBuf], model: &str) -> String {
-    if model.ends_with(".toml") || model.contains('/') || model.contains('\\') {
+    if model.ends_with(".toml") || model.ends_with(".kir") || model.contains('/') || model.contains('\\') {
         return model.to_string();
     }
     match find(model, &standard_layers(data, folders)) {

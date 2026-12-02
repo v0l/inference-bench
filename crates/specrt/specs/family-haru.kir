@@ -1,0 +1,152 @@
+family haru {
+    duplex {
+        card {
+            fields = [
+                { header = "[Your Persona]", name = "persona" },
+                { header = "[Your Name]", name = "name" },
+                { header = "[Your Gender]", name = "gender", values = { female = "female", male = "male" } },
+                { header = "[Your Backchannels]", name = "backchannel", values = { high = "frequent", low = "sparse", mid = "moderate" } },
+                { header = "[The Other Person's Name]", name = "other_name" },
+                { header = "[Relationship]", name = "relationship" },
+                { header = "[Situation]", name = "situation" },
+            ];
+            lead = "You are the person described below, talking with the other person by voice.";
+        }
+        card_template = "<|im_start|>system\n{card}<|im_end|>\n";
+        params {
+            frame_samples {
+                config = "frame_samples";
+            }
+            guidance {
+                config = "head.guidance_scale";
+            }
+            latent_dim {
+                config = "latent_dim";
+            }
+            latent_std {
+                config = "codec.latent_std";
+            }
+            max_frames = 27000;
+            noise_divisor = 0.8;
+            prefill_chunk = 512;
+            reference_seconds = 180;
+            sample_rate {
+                config = "sample_rate";
+            }
+            silence_frames = 16;
+            trim_dbfs = -45;
+            trim_margin_seconds = 0.2;
+            window_frames = 0;
+        }
+        sampling {
+            dry {
+                allowed_length = 1;
+                base = 1.75;
+                exempt = ["pad", "eop", "eos"];
+                lookback = 1024;
+                max_match = 32;
+                max_penalty = 32.0;
+                multiplier = 0.8;
+            }
+            eop_bias = 0.0;
+            exact = ["pad", "eop"];
+            forced_bans = ["pad", "eop", "eos"];
+            forced_text = 1;
+            silent = ["pad", "eop"];
+            temperature = 0.7;
+            top_k = 25;
+            top_p = 1.0;
+        }
+        state = ["kv", "recurrent", "codec", "sampler", "frame"];
+        tokens {
+            eop {
+                config = "eop_token_id";
+            }
+            eos {
+                config = "lm.eos_token_id";
+            }
+            pad {
+                config = "pad_token_id";
+            }
+        }
+    }
+    extends = "qwen3_5";
+    head {
+        graph = "meanflow";
+        params {
+            ffn_ratio {
+                config = "head.ffn_ratio";
+            }
+            freq = 256;
+            guidance {
+                config = "head.guidance_scale";
+            }
+            guidance_max {
+                config = "head.guidance_range.1";
+            }
+            guidance_min {
+                config = "head.guidance_range.0";
+            }
+            hidden {
+                config = "head.hidden_size";
+            }
+            interval_embed {
+                config = "head.interval_embed";
+            }
+            latent_dim {
+                config = "head.latent_dim";
+            }
+            layers {
+                config = "head.num_layers";
+            }
+            mlp {
+                expr = "floor(hidden * ffn_ratio)";
+            }
+            norm_eps {
+                config = "head.norm_eps";
+            }
+            num_steps {
+                config = "head.num_steps";
+                default = 1;
+            }
+            time_scale = 1;
+        }
+        root = "head";
+    }
+    inputs {
+        node = [
+            { bind = { b = { len = "hidden", weight = "model_audio_proj.fc1.bias" }, raw = { buffer = "model_latent" }, scale = { len = "1", weight = "latent_scale" }, shift = { len = "1", weight = "latent_bias" }, w = { len = "hidden * latent_dim", weight = "model_audio_proj.fc1.weight" }, y = { buffer = "proj_h" } }, grid = ["hidden", "rows"], kernel = "latent_proj_in", op = "input" },
+            { bind = { h = { buffer = "proj_h" }, w = { len = "hidden", weight = "model_audio_proj.norm.weight" }, y = { buffer = "proj_n" } }, grid = ["1", "rows"], kernel = "latent_proj_norm", op = "input" },
+            { bind = { b = { len = "hidden", weight = "model_audio_proj.fc2.bias" }, h = { buffer = "proj_n" }, m = { buffer = "model_mask" }, w = { len = "hidden * hidden", weight = "model_audio_proj.fc2.weight" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["hidden", "rows"], kernel = "latent_proj_out", op = "input" },
+            { bind = { b = { len = "hidden", weight = "user_audio_proj.fc1.bias" }, raw = { buffer = "user_latent" }, scale = { len = "1", weight = "latent_scale" }, shift = { len = "1", weight = "latent_bias" }, w = { len = "hidden * latent_dim", weight = "user_audio_proj.fc1.weight" }, y = { buffer = "proj_h" } }, grid = ["hidden", "rows"], kernel = "latent_proj_in", op = "input" },
+            { bind = { h = { buffer = "proj_h" }, w = { len = "hidden", weight = "user_audio_proj.norm.weight" }, y = { buffer = "proj_n" } }, grid = ["1", "rows"], kernel = "latent_proj_norm", op = "input" },
+            { bind = { b = { len = "hidden", weight = "user_audio_proj.fc2.bias" }, h = { buffer = "proj_n" }, m = { buffer = "user_mask" }, w = { len = "hidden * hidden", weight = "user_audio_proj.fc2.weight" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["hidden", "rows"], kernel = "latent_proj_out", op = "input" },
+        ];
+        params {
+            latent_dim {
+                config = "latent_dim";
+            }
+            proj_eps = 1e-6;
+        }
+        scratch {
+            proj_h = "hidden";
+            proj_n = "hidden";
+        }
+        streams = [
+            { mask = "model_mask", name = "model_latent", width = "latent_dim" },
+            { mask = "user_mask", name = "user_latent", width = "latent_dim" },
+        ];
+    }
+    match {
+        architectures = ["HaruForConditionalGeneration"];
+        model_types = ["haru"];
+    }
+    min_engine = 8;
+    refuse = [
+        { message = "Haru-4B is a full duplex speech model: it runs as duplex sessions over the /v1/duplex websocket (frames of audio in and out), not as text chat", part = "text", when = "hidden_size > 0" },
+    ];
+    tensors {
+        "lm." = "model.";
+    }
+    text_config = "lm";
+}

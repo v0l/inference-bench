@@ -1,0 +1,52 @@
+family generic {
+    attention {
+        indexer {
+            head_dim = "index_head_dim";
+            heads = "index_n_heads";
+            kpool = "index_kpool";
+            topk = "index_topk";
+        }
+        kinds = [
+            { keys = ["kv_lora_rank", "index_topk"], kind = "dsa" },
+            { keys = ["kv_lora_rank"], kind = "mla" },
+        ];
+    }
+    blocks {
+        kind = "from_config";
+    }
+    extends = "base";
+    fields {
+        hc_mult = ["hc_count"];
+        index_head_dim = ["indexer_head_dim"];
+        index_kpool = ["indexer_compress_ratio"];
+        index_n_heads = ["indexer_n_heads"];
+        index_topk = ["indexer_budget"];
+        linear_conv_kernel_dim = ["linear_attn_config.short_conv_kernel_size"];
+        linear_key_head_dim = ["linear_attn_config.head_dim"];
+        linear_num_key_heads = ["linear_attn_config.num_heads"];
+        linear_num_value_heads = ["linear_attn_config.num_heads"];
+        linear_value_head_dim = ["linear_attn_config.head_dim"];
+        mtp_num_hidden_layers = ["num_nextn_predict_layers"];
+        num_experts = ["n_routed_experts"];
+    }
+    hyper {
+        eps = "hc_eps";
+        sinkhorn_iters = "hc_sinkhorn_iters";
+        streams = "hc_mult";
+    }
+    linear {
+        kinds = [
+            { keys = ["linear_attn_config.kda_layers"], kind = "kda" },
+        ];
+    }
+    moe {
+        shared_gate_key = "shared_expert_intermediate_size";
+    }
+    mtp = true;
+    norm {
+        no_offset_keys = ["linear_attn_config.kda_layers"];
+    }
+    rope {
+        nope_zero_key = "qk_rope_head_dim";
+    }
+}

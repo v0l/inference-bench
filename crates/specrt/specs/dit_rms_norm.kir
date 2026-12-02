@@ -1,0 +1,29 @@
+kir-kernel dit_rms_norm {
+    args {
+        width = "row_width";
+    }
+    const = [
+        { name = "eps", value = "row_eps" },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "gamma", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "block";
+        per_row = ["x", "out"];
+    }
+    stage = [
+        { name = "v", op = "tile_load", src = "x" },
+        { expr = "v * v", name = "total", op = "block_sum" },
+        { expr = "rsqrt(total / width + eps)", name = "inv", op = "epilogue" },
+        { name = "u", op = "tile_load", src = "x" },
+        { name = "g", op = "tile_load", src = "gamma" },
+        { expr = "g * u * inv", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 256;
+}

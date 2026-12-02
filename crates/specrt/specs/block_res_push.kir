@@ -1,0 +1,14 @@
+kir-kernel block_res_push {
+    args {
+        blocks = "res_blocks";
+        hidden = "hidden";
+        mode = "push";
+    }
+    family = "block_res";
+    param = [
+        { access = "write", name = "stack", role = "activation" },
+        { access = "read", name = "prefix", role = "activation" },
+        { access = "read", name = "slot", role = "value", type = "i32" },
+    ];
+    threads = 256;
+}

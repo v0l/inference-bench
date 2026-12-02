@@ -1,0 +1,9 @@
+kir-kernel logit_softcap {
+    args {
+        op = "softcap";
+        value = "logit_softcap";
+        width = "vocab";
+    }
+    family = "pointwise";
+    threads = 256;
+}

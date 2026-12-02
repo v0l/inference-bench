@@ -1536,7 +1536,8 @@ impl Registry {
     pub fn from_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Registry> {
         let mut tables: Vec<toml::Table> = Vec::new();
         for text in texts {
-            let table: toml::Table = toml::from_str(text)?;
+            let text = crate::spec::normalize(text)?;
+            let table: toml::Table = toml::from_str(&text)?;
             if is_family(&table) {
                 tables.push(table);
             }

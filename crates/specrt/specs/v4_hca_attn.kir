@@ -1,0 +1,47 @@
+kir-kernel v4_hca_attn {
+    blocks {
+        cache = "comp";
+        layers = "comp_layers";
+        ratio = "ratio";
+        topk = 0;
+    }
+    family = "scan_attention";
+    geometry {
+        k_width = "head_dim";
+        kv_rows = 1;
+        layers = "kv_layers";
+        out_head = "head_dim";
+        out_offset = 0;
+        out_row = "heads * head_dim";
+        v_offset = 0;
+        v_stride = "head_dim";
+        v_width = "head_dim";
+    }
+    param = [
+        { access = "read", name = "qh", role = "activation", type = "f32" },
+        { access = "read", name = "k_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "v_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "write", name = "out", role = "activation", type = "f32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "sinks", role = "weight", type = "f32" },
+        { access = "read", name = "window", role = "value", type = "i32" },
+        { access = "read", name = "softmax_scale", role = "value", type = "f32" },
+        { access = "read", name = "comp", role = "activation", type = "bf16" },
+        { access = "read", name = "ratio", role = "value", type = "i32" },
+    ];
+    query = [
+        { head = "head_dim", offset = 0, row = "heads * head_dim", src = "qh", width = "head_dim" },
+    ];
+    stage = [
+        { expr = "s * softmax_scale", name = "score", op = "epilogue" },
+        { expr = "window <= 0 || k_pos > q_pos - window", op = "mask" },
+        { op = "online_softmax", sink = "sinks", value = "score" },
+    ];
+    threads = 128;
+}

@@ -1,0 +1,22 @@
+kir-kernel ple_add {
+    args {
+        width = "hidden";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "gated", role = "activation" },
+        { access = "read", name = "conv", role = "activation" },
+        { access = "write", name = "ple", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    stage = [
+        { head = "hidden", name = "a", op = "load", row = "streams * hidden", src = "x" },
+        { head = "hidden", name = "g", op = "load", row = "streams * hidden", src = "gated" },
+        { head = "hidden", name = "c", op = "load", row = "streams * hidden", src = "conv" },
+        { expr = "g + c", name = "p", op = "value" },
+        { dst = "ple", head = "hidden", op = "store", row = "streams * hidden", value = "p" },
+        { dst = "out", head = "hidden", op = "store", row = "streams * hidden", value = "a + p" },
+    ];
+    threads = 128;
+}

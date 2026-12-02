@@ -1,0 +1,23 @@
+kir-kernel g3n_laurel_right {
+    args {
+        inner = "laurel_rank";
+        out = "hidden";
+        w_head = 0;
+        w_inner = 1;
+        w_offset = 0;
+        w_out = "laurel_rank";
+        x_head = 0;
+        x_offset = 0;
+        x_row = "laurel_rank";
+        y_head = 0;
+        y_offset = 0;
+        y_row = "hidden";
+    }
+    family = "head_matvec";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

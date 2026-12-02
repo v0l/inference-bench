@@ -1,0 +1,26 @@
+kir-kernel ple_conv {
+    args {
+        act = "silu(v)";
+        channels = "streams * hidden";
+        dilation = "ngram_size";
+        layers = "ple_layers";
+        taps = "ple_conv_taps";
+        x_offset = 0;
+        x_row = "streams * hidden";
+        y_offset = 0;
+        y_row = "streams * hidden";
+    }
+    family = "seq_conv";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+        { access = "write", name = "state", role = "activation" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "slot_base", role = "value", type = "i32" },
+        { access = "read", name = "slot_step", role = "value", type = "i32" },
+        { access = "read", name = "rows_per_seq", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

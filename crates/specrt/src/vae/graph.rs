@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const GRAPH: &str = include_str!("../../graphs/vae.toml");
+pub const GRAPH: &str = include_str!("../../graphs/vae.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -207,7 +207,7 @@ impl VaePlan {
 }
 
 fn graph() -> Result<GraphFile> {
-    let g: GraphFile = toml::from_str(GRAPH).context("graphs/vae.toml")?;
+    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/vae.toml")?;
     ensure!(g.kind == "graph" && g.name == "vae", "graphs/vae.toml is not the vae graph");
     Ok(g)
 }

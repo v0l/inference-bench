@@ -1,0 +1,17 @@
+family flux2_klein {
+    match {
+        pipelines = ["Flux2KleinPipeline"];
+    }
+    min_engine = 20;
+    pipeline {
+        components = ["text_encoder", "transformer", "vae"];
+        default_size = "1024x1024";
+        graph = "flow-euler";
+        kind = "image";
+        max_images = 4;
+        resident = ["transformer", "vae"];
+        samplers = ["euler"];
+        sizes = ["512x512", "768x768", "1024x1024", "1024x768", "768x1024", "1280x720", "720x1280"];
+        text_encoder_family = "qwen3";
+    }
+}

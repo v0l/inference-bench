@@ -1,0 +1,18 @@
+kir-kernel delta_conv {
+    args {
+        width = 256;
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "lin", role = "activation" },
+        { access = "read", name = "conv_w", role = "weight" },
+        { access = "read", name = "conv_state", role = "activation" },
+        { access = "read", name = "slot", role = "value", type = "i32" },
+        { access = "write", name = "mix", role = "activation" },
+    ];
+    stage = [
+        { channels = "la_conv_dim", expr = "silu(x)", head = 256, name = "v", op = "conv", row = "la_in_rows", slot = "slot", src = "lin", state = "conv_state", taps = "la_conv_k", weight = "conv_w" },
+        { dst = "mix", head = 256, op = "store", row = "la_conv_dim", value = "v" },
+    ];
+    threads = 256;
+}

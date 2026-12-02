@@ -1,0 +1,102 @@
+family granitemoehybrid {
+    blocks {
+        kind = "hybrid";
+        layer_types {
+            attention = "full";
+            mamba = "linear";
+        }
+        types_key = "layer_types";
+    }
+    extends = "base";
+    fields {
+        moe_intermediate_size = ["intermediate_size"];
+        num_experts = ["num_local_experts"];
+        shared_expert_intermediate_size = ["shared_intermediate_size"];
+    }
+    match {
+        architectures = ["GraniteMoeHybridForCausalLM"];
+        model_types = ["granitemoehybrid"];
+    }
+    min_engine = 11;
+    mixer {
+        module = "mamba";
+        node = [
+            { bind = { bias = { len = "ssm_conv", weight = "conv1d.bias" }, state = { state = "conv" }, w = { len = "ssm_conv * ssm_taps", weight = "conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "xbc" } }, grid = ["ssm_conv_blocks", "seqs"], kernel = "mamba2_conv", op = "kernel" },
+            { bind = { a_log = { len = "ssm_heads", weight = "A_log" }, dt_bias = { len = "ssm_heads", weight = "dt_bias" }, mix = { buffer = "mix" }, skip = { len = "ssm_heads", weight = "D" }, ssm = { state = "ssm" }, xbc = { buffer = "xbc" }, y = { buffer = "ssm_y" } }, grid = ["ssm_heads", "seqs"], kernel = "mamba2_scan", op = "kernel" },
+            { bind = { g = { buffer = "mix" }, w = { len = "ssm_inner", weight = "norm.weight" }, x = { buffer = "ssm_y" } }, grid = ["ssm_groups", "rows"], kernel = "mamba2_gated_norm", op = "kernel" },
+        ];
+        out_cols = "ssm_inner";
+        out_tensor = "out_proj";
+        params {
+            ssm_conv {
+                expr = "ssm_inner + 2 * ssm_groups * ssm_state";
+            }
+            ssm_conv_blocks {
+                expr = "floor((ssm_conv + 127) / 128)";
+            }
+            ssm_groups {
+                config = "mamba_n_groups";
+            }
+            ssm_head_dim {
+                config = "mamba_d_head";
+            }
+            ssm_heads {
+                config = "mamba_n_heads";
+            }
+            ssm_in {
+                expr = "ssm_inner + ssm_conv + ssm_heads";
+            }
+            ssm_inner {
+                expr = "mamba_expand * hidden_size";
+            }
+            ssm_state {
+                config = "mamba_d_state";
+            }
+            ssm_taps {
+                config = "mamba_d_conv";
+            }
+        }
+        projection = [
+            { rows = "ssm_in", tensor = "in_proj" },
+        ];
+        scratch {
+            ssm_y = "ssm_inner";
+            xbc = "ssm_conv";
+        }
+    }
+    moe {
+        fused_experts = true;
+        norm_topk = true;
+        router_module = "router";
+        shared_gate = false;
+        shared_module = "shared_mlp";
+    }
+    multipliers {
+        attention = "attention_multiplier";
+        embedding = "embedding_multiplier";
+        logits_divisor = "logits_scaling";
+        residual = "residual_multiplier";
+    }
+    norm {
+        unit_offset = false;
+    }
+    rope {
+        nope_key = "position_embedding_type";
+        nope_value = "nope";
+    }
+    runtime {
+        split_activations = false;
+    }
+    state = [
+        { dtype = "f32", layers = "linear", name = "conv", per = "sequence", rollback = "checkpoint", shape = ["ssm_conv", "ssm_taps - 1"] },
+        { dtype = "f32", layers = "linear", name = "ssm", per = "sequence", rollback = "checkpoint", shape = ["ssm_heads", "ssm_state", "ssm_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+    ];
+    tensors {
+        ".block_sparse_moe.input_linear." = ".mlp.experts.gate_up_proj.";
+        ".block_sparse_moe.output_linear." = ".mlp.experts.down_proj.";
+        ".block_sparse_moe.router.layer." = ".mlp.router.";
+        ".shared_mlp." = ".mlp.shared_mlp.";
+    }
+}

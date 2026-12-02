@@ -1,0 +1,42 @@
+kir-kernel mamba2_scan {
+    family = "recurrence";
+    input = [
+        { head = "ssm_state", name = "b", offset = "ssm_inner", per = "ssm_heads / ssm_groups", row = "ssm_conv", space = "key", src = "xbc" },
+        { head = "ssm_state", name = "c", offset = "ssm_inner + ssm_groups * ssm_state", per = "ssm_heads / ssm_groups", row = "ssm_conv", space = "key", src = "xbc" },
+        { head = "ssm_head_dim", name = "x", offset = 0, row = "ssm_conv", space = "value", src = "xbc" },
+        { head = 1, name = "dt_raw", offset = "ssm_inner + ssm_conv", row = "ssm_in", space = "scalar", src = "mix" },
+        { head = 1, name = "a", offset = 0, row = 0, space = "scalar", src = "a_log" },
+        { head = 1, name = "dtb", offset = 0, row = 0, space = "scalar", src = "dt_bias" },
+        { head = 1, name = "d", offset = 0, row = 0, space = "scalar", src = "skip" },
+    ];
+    param = [
+        { access = "read", name = "mix", role = "activation" },
+        { access = "read", name = "xbc", role = "activation" },
+        { access = "read", name = "a_log", role = "weight" },
+        { access = "read", name = "dt_bias", role = "weight" },
+        { access = "read", name = "skip", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+        { access = "write", name = "ssm", role = "activation" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "slot_base", role = "value", type = "i32" },
+        { access = "read", name = "slot_step", role = "value", type = "i32" },
+        { access = "read", name = "rows_per_seq", role = "value", type = "i32" },
+    ];
+    recurrence {
+        keys = "ssm_state";
+        ksplit = 4;
+        layers = "linear_layers";
+        state = "ssm";
+        values = "ssm_head_dim";
+    }
+    stage = [
+        { expr = "softplus(dt_raw + dtb)", name = "dt", op = "scalar" },
+        { expr = "exp(-exp(a) * dt)", name = "keep", op = "scalar" },
+        { expr = "dt * x", name = "u", op = "value" },
+        { expr = "keep", op = "decay" },
+        { key = "b", op = "update", value = "u" },
+        { key = "c", name = "o", op = "read" },
+        { dst = "y", head = "ssm_head_dim", offset = 0, op = "store", row = "ssm_inner", value = "o + d * x" },
+    ];
+}

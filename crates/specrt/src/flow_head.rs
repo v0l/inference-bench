@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub const MEANFLOW: &str = include_str!("../graphs/meanflow.toml");
-pub const LSD: &str = include_str!("../graphs/lsd.toml");
+pub const MEANFLOW: &str = include_str!("../graphs/meanflow.kir");
+pub const LSD: &str = include_str!("../graphs/lsd.kir");
 pub const KIND: &str = "flow-head-graph";
 
 pub fn graphs() -> &'static [DenoiserGraph] {

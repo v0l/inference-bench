@@ -1,0 +1,15 @@
+kir-kernel hc_expand {
+    args {
+        a_row = "hidden";
+        expr = "a";
+        groups = "hc_streams";
+        width = "hidden";
+        x_row = "hc_width";
+    }
+    family = "group_update";
+    param = [
+        { access = "write", name = "x", role = "activation" },
+        { access = "read", name = "a", role = "activation" },
+    ];
+    threads = 128;
+}

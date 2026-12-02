@@ -1,0 +1,15 @@
+family llama {
+    extends = "base";
+    gguf {
+        permuted_qk = true;
+    }
+    match {
+        architectures = ["LlamaForCausalLM", "MistralForCausalLM"];
+        gguf = ["llama"];
+        model_types = ["llama", "mistral"];
+    }
+    min_engine = 8;
+    runtime {
+        split_activations = false;
+    }
+}

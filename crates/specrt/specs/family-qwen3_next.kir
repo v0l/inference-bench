@@ -1,0 +1,13 @@
+family qwen3_next {
+    attention {
+        output_gate = true;
+    }
+    extends = "qwen3_5";
+    linear {
+        fused_interleaved = true;
+    }
+    match {
+        architectures = ["Qwen3NextForCausalLM"];
+        model_types = ["qwen3_next"];
+    }
+}

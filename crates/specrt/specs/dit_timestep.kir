@@ -1,0 +1,33 @@
+kir-kernel dit_timestep {
+    args {
+        width = "freq";
+    }
+    const = [
+        { name = "scale", value = "time_scale" },
+        { name = "log_period", value = 9.210340371976184 },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "steps", role = "activation" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["out_hi", "out_lo"];
+        stride {
+            steps = 1;
+        }
+    }
+    stage = [
+        { name = "col", op = "index" },
+        { at = ["i"], layout = "(width):(0)", name = "ts", op = "tile_load", src = "steps" },
+        { expr = "width / 2.0", name = "half", op = "epilogue" },
+        { expr = "select(col < half, col, col - half)", name = "j", op = "epilogue" },
+        { expr = "ts * scale * exp(-log_period * j / half)", name = "angle", op = "epilogue" },
+        { expr = "select(col < half, cos(angle), sin(angle))", name = "y", op = "epilogue" },
+        { dst = "out_hi", lo = "out_lo", op = "split_store", value = "y" },
+    ];
+    threads = 256;
+}

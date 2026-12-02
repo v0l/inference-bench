@@ -1,0 +1,26 @@
+kir-kernel attn_sinks {
+    family = "scan_attention";
+    param = [
+        { access = "read", name = "qkv", role = "activation", type = "f32" },
+        { access = "read", name = "k_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "v_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "sinks", role = "weight", type = "f32" },
+        { access = "read", name = "window", role = "value", type = "i32" },
+        { access = "read", name = "softcap", role = "value", type = "f32" },
+    ];
+    stage = [
+        { expr = "select(softcap > 0.0, softcap * tanh(s * scale / softcap), s * scale)", name = "score", op = "epilogue" },
+        { expr = "window <= 0 || k_pos > q_pos - window", op = "mask" },
+        { op = "online_softmax", sink = "sinks", value = "score" },
+    ];
+    threads = 128;
+}

@@ -1,0 +1,18 @@
+kir-kernel hy4_iq_rope {
+    args {
+        head = "index_head_dim";
+        offset = "index_head_dim - qk_rope_head_dim";
+        rot = "qk_rope_head_dim";
+        row = "iq_w";
+        style = "pairs";
+    }
+    family = "span_rope";
+    param = [
+        { access = "write", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+    ];
+    threads = 32;
+}

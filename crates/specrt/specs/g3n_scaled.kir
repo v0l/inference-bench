@@ -1,0 +1,17 @@
+kir-kernel g3n_scaled {
+    args {
+        width = "hidden";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "streams", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    stage = [
+        { name = "v", op = "load", row = "hc_width", src = "streams" },
+        { name = "wv", op = "load", src = "w" },
+        { dst = "x", op = "store", row = "hidden", value = "v * wv" },
+    ];
+    threads = 256;
+}

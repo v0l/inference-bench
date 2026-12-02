@@ -1,0 +1,27 @@
+kir-kernel hy4_ik_pool {
+    args {
+        dim = "index_head_dim";
+        eps = "norm_eps";
+        gate_offset = "index_head_dim";
+        layers = "comp_i_layers";
+        raw_width = "2 * index_head_dim";
+        rot = "qk_rope_head_dim";
+    }
+    family = "block_pool";
+    param = [
+        { access = "read", name = "raw", role = "activation", type = "bf16" },
+        { access = "read", name = "bias", role = "weight", type = "f32" },
+        { access = "read", name = "norm", role = "weight", type = "f32" },
+        { access = "write", name = "dst", role = "activation", type = "bf16" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "ratio", role = "value", type = "i32" },
+        { access = "read", name = "overlap", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

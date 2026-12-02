@@ -1,0 +1,45 @@
+kir-kernel g3n_predict {
+    args {
+        width = "hidden";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "s", role = "activation" },
+        { access = "read", name = "m", role = "activation" },
+        { access = "read", name = "p", role = "weight" },
+        { access = "write", name = "pred", role = "activation" },
+    ];
+    stage = [
+        { name = "m0", offset = 0, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m1", offset = 1, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m2", offset = 2, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m3", offset = 3, op = "pick", row = "hc_streams", src = "m" },
+        { head = 16, name = "p00", offset = 0, op = "pick", src = "p" },
+        { head = 16, name = "p01", offset = 1, op = "pick", src = "p" },
+        { head = 16, name = "p02", offset = 2, op = "pick", src = "p" },
+        { head = 16, name = "p03", offset = 3, op = "pick", src = "p" },
+        { head = 16, name = "p10", offset = 4, op = "pick", src = "p" },
+        { head = 16, name = "p11", offset = 5, op = "pick", src = "p" },
+        { head = 16, name = "p12", offset = 6, op = "pick", src = "p" },
+        { head = 16, name = "p13", offset = 7, op = "pick", src = "p" },
+        { head = 16, name = "p20", offset = 8, op = "pick", src = "p" },
+        { head = 16, name = "p21", offset = 9, op = "pick", src = "p" },
+        { head = 16, name = "p22", offset = 10, op = "pick", src = "p" },
+        { head = 16, name = "p23", offset = 11, op = "pick", src = "p" },
+        { head = 16, name = "p30", offset = 12, op = "pick", src = "p" },
+        { head = 16, name = "p31", offset = 13, op = "pick", src = "p" },
+        { head = 16, name = "p32", offset = 14, op = "pick", src = "p" },
+        { head = 16, name = "p33", offset = 15, op = "pick", src = "p" },
+        { expr = "p00 * m0 + p01 * m1 + p02 * m2 + p03 * m3", name = "c0", op = "scalar" },
+        { expr = "p10 * m0 + p11 * m1 + p12 * m2 + p13 * m3", name = "c1", op = "scalar" },
+        { expr = "p20 * m0 + p21 * m1 + p22 * m2 + p23 * m3", name = "c2", op = "scalar" },
+        { expr = "p30 * m0 + p31 * m1 + p32 * m2 + p33 * m3", name = "c3", op = "scalar" },
+        { name = "s0", op = "load", row = "hc_width", src = "s" },
+        { name = "s1", offset = "hidden", op = "load", row = "hc_width", src = "s" },
+        { name = "s2", offset = "2 * hidden", op = "load", row = "hc_width", src = "s" },
+        { name = "s3", offset = "3 * hidden", op = "load", row = "hc_width", src = "s" },
+        { head = "hidden", name = "own", op = "load", row = "hc_width", src = "s" },
+        { dst = "pred", head = "hidden", op = "store", row = "hc_width", value = "c0 * s0 + c1 * s1 + c2 * s2 + c3 * s3 + own" },
+    ];
+    threads = 256;
+}

@@ -1,0 +1,22 @@
+kir-kernel dsa_index_write {
+    args {
+        layers = "index_key_layers";
+        rows = 1;
+        src_offset = "q_lora_rank + kv_lora_rank + qk_rope_head_dim";
+        src_row = "qkv_row";
+        width = "index_head_dim";
+    }
+    family = "state_write";
+    param = [
+        { access = "read", name = "src", role = "activation", type = "f32" },
+        { access = "write", name = "dst", role = "activation", type = "bf16" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

@@ -1,0 +1,266 @@
+family deepseek_v41 {
+    attention {
+        int_scratch {
+            cand = "max(cand_blocks, 1)";
+            idx = "index_topk";
+        }
+        layer_values {
+            cand_mode {
+                expr = "select(cand_writer, 1, select(cand_reader, 2, 0))";
+            }
+            cand_reader {
+                list = "candidate_source_layer_id";
+                pick = "after";
+            }
+            cand_writer {
+                list = "candidate_source_layer_id";
+                pick = "equal";
+            }
+            compressed {
+                expr = "ratio > 0";
+            }
+            index_from {
+                default = -1.0;
+                list = "index_source_layer_ids";
+                pick = "below";
+            }
+            index_source {
+                list = "index_source_layer_ids";
+                pick = "member";
+            }
+            kv_from {
+                default = -1.0;
+                list = "kv_source_layer_ids";
+                pick = "below";
+            }
+            kv_source {
+                list = "kv_source_layer_ids";
+                pick = "member";
+            }
+            own_gate {
+                expr = "kv_source * (ratio > 1)";
+            }
+            own_kv {
+                expr = "kv_source * (ratio > 0)";
+            }
+            ratio {
+                default = 0.0;
+                list = "compress_ratios";
+                pick = "at";
+            }
+            scores {
+                expr = "index_source * (ratio > 0)";
+            }
+            sliding {
+                expr = "ratio == 0";
+            }
+        }
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_q_a_norm", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "head_dim", weight = "kv_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_kv_norm", op = "kernel" },
+            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_matvec", op = "kernel" },
+            { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rope", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_rope", op = "kernel" },
+            { bind = { dst = { state = "kv" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_write", op = "kernel" },
+            { bind = { dst = { state = "raw" }, slot = "raw@", src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v41_raw_write", on = "own_kv", op = "kernel" },
+            { bind = { dst = { state = "comp" }, latent = { buffer = "latent" }, norm = { len = "head_dim", weight = "compressor.kv_norm.weight" }, overlap = 0, ratio = "ratio", raw = { state = "raw" }, slot = "comp@" }, grid = ["1", "rows"], kernel = "v41_pool", on = "own_kv", op = "kernel" },
+            { bind = { w = { len = "index_head_dim * head_dim", weight = "indexer.k_proj.weight" }, x = { buffer = "latent" }, y = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_proj", on = "own_kv", op = "kernel" },
+            { bind = { w = { len = "index_head_dim", weight = "indexer.k_norm.weight" }, x = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_norm", on = "own_kv", op = "kernel" },
+            { bind = { ratio = "ratio", x = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_rope", on = "own_kv", op = "kernel" },
+            { bind = { dst = { state = "comp_i" }, ratio = "ratio", slot = "comp_i@", src = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_write", on = "own_kv", op = "kernel" },
+            { bind = { w = { len = "index_heads * index_head_dim * q_lora_rank", weight = "indexer.q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "iq" } }, grid = ["index_heads", "rows"], kernel = "v4_iq_matvec", on = "scores", op = "kernel" },
+            { bind = { x = { buffer = "iq" } }, grid = ["index_heads", "rows"], kernel = "v4_iq_rope", on = "scores", op = "kernel" },
+            { bind = { cand = { buffer = "cand" }, cand_mode = "cand_mode", idx = { buffer = "idx" }, keys = { state = "comp_i" }, q = { buffer = "iq" }, ratio = "ratio", scale = "index_scale", slot = "comp_i@kv_from", w = { buffer = "qkv" }, w_scale = "index_w_scale" }, grid = ["1", "rows"], kernel = "v41_topk", on = "scores", op = "kernel" },
+            { bind = { k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_swa_attn", on = "sliding", op = "kernel" },
+            { bind = { comp = { state = "comp" }, idx = { buffer = "idx" }, k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, ratio = "ratio", sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", source = "comp@kv_from", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v41_attn", on = "compressed", op = "kernel" },
+            { bind = { x = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "v4_o_rope", op = "kernel" },
+            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows"], kernel = "v4_o_group", op = "kernel" },
+        ];
+        params {
+            cand_block {
+                config = "candidate_block_size";
+                default = 1.0;
+            }
+            cand_blocks {
+                config = "candidate_topk_blocks";
+                default = 0.0;
+            }
+            comp_gate_w {
+                config = "head_dim";
+            }
+            comp_kv_w {
+                config = "head_dim";
+            }
+            index_w_w {
+                config = "index_n_heads";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "head_dim", tensor = "kv_proj" },
+            { on = "own_kv", rows = "head_dim", slot = "comp_kv_w", tensor = "compressor.kv_proj" },
+            { on = "own_gate", rows = "head_dim", slot = "comp_gate_w", tensor = "compressor.gate_proj" },
+            { on = "scores", rows = "index_heads", slot = "index_w_w", tensor = "indexer.weights_proj" },
+        ];
+        reads = ["kv_from", "index_from"];
+        scratch {
+            ikey = "index_head_dim";
+            iq = "index_heads * index_head_dim";
+            latent = "head_dim";
+            o_heads = "heads * head_dim";
+            q_heads = "heads * head_dim";
+        }
+    }
+    blocks {
+        layer_types {
+            "0" = "sliding";
+            "1" = "indexed";
+            "2" = "indexed";
+        }
+    }
+    extends = "deepseek_v4";
+    hyper {
+        carry = true;
+        eps = "hc_eps";
+        head = "";
+        sinkhorn_iters = "hc_sinkhorn_iters";
+        sites = ["hc_attn", "hc_ffn"];
+        streams = "hc_mult";
+    }
+    match {
+        architectures = ["DeepseekV41ForCausalLM"];
+        model_types = ["deepseek_v41"];
+    }
+    min_engine = 20;
+    mtp = false;
+    prelude {
+        count = "engram_layers";
+        host {
+            "table.scale" {
+                index = "engram_ids";
+                min_bytes = 1073741824;
+                row = "engram_head_dim / engram_table_group";
+            }
+            "table.weight" {
+                index = "engram_ids";
+                min_bytes = 1073741824;
+                row = "engram_head_dim";
+            }
+        }
+        index = "engram_index";
+        int_scratch {
+            engram_ids = "engram_heads";
+        }
+        layers_base = 0;
+        layers_key = "engram_layer_ids";
+        lists {
+            engram_layer = "{layer}";
+            engram_table_rows = "engram_num_embeddings.{slot}";
+        }
+        module = "engram";
+        node = [
+            { bind = { idx = { buffer = "engram_ids" }, map = { len = "token_map_len", weight = "token_map" }, state = { state = "engram_history" }, tokens = { buffer = "tokens" } }, grid = ["seqs"], kernel = "v41_engram_hash", op = "kernel" },
+            { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, table = { len = "engram_table_rows * engram_head_dim", weight = "table.weight" }, table_scale = { len = "engram_table_rows * engram_head_dim / engram_table_group", weight = "table.scale" } }, grid = ["engram_heads", "rows"], kernel = "v41_engram_gather", op = "kernel" },
+            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_key" } }, grid = ["streams", "rows"], kernel = "v41_engram_key", op = "kernel" },
+            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_value" } }, grid = ["1", "rows"], kernel = "v41_engram_value", op = "kernel" },
+            { bind = { k_weight = { len = "streams * hidden", weight = "k_weight" }, key = { buffer = "engram_key" }, out = { buffer = "streams" }, q_weight = { len = "streams * hidden", weight = "q_weight" }, streams = { buffer = "streams" }, value = { buffer = "engram_value" } }, grid = ["streams", "rows"], kernel = "v41_engram_gate", op = "kernel" },
+        ];
+        params {
+            engram_cvocab {
+                config = "engram_compressed_vocab_size";
+            }
+            engram_eps {
+                config = "rms_norm_eps";
+            }
+            engram_gate_scale {
+                expr = "rsqrt(hidden_size)";
+            }
+            engram_head_dim {
+                config = "engram_head_dim";
+            }
+            engram_heads {
+                expr = "(engram_ngram - 1) * engram_per";
+            }
+            engram_ngram {
+                config = "engram_max_ngram_size";
+            }
+            engram_pad {
+                config = "engram_pad_token_id";
+            }
+            engram_per {
+                config = "engram_n_heads";
+            }
+            engram_table_group {
+                expr = "engram_head_dim";
+            }
+            engram_vocab {
+                config = "engram_vocab_size";
+            }
+            engram_width {
+                expr = "engram_heads * engram_head_dim";
+            }
+            streams {
+                config = "hc_mult";
+            }
+            token_map_len {
+                config = "vocab_size";
+            }
+        }
+        scratch {
+            engram_emb = "engram_width";
+            engram_key = "hc_width";
+            engram_value = "hidden";
+        }
+        stored {
+            engram_table = "table.weight";
+            engram_table_scale = "table.scale";
+        }
+        token_map {
+            normalizer = "{\"type\": \"Sequence\", \"normalizers\": [{\"type\": \"NFKC\"}, {\"type\": \"NFD\"}, {\"type\": \"StripAccents\"}, {\"type\": \"Lowercase\"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"[ \\\\t\\\\r\\\\n]+\"}, \"content\": \" \"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"^ $\"}, \"content\": \"\\ue000\"}, {\"type\": \"Strip\", \"strip_left\": true, \"strip_right\": true}, {\"type\": \"Replace\", \"pattern\": {\"String\": \"\\ue000\"}, \"content\": \" \"}]}";
+            pad = "engram_pad_token_id";
+            size = "engram_compressed_vocab_size";
+            weight = "token_map";
+        }
+    }
+    refuse = [
+        { message = "DeepSeek V4.1 Engram with n-gram orders other than 2 to 4 (engram_max_ngram_size) is not supported yet", when = "engram_max_ngram_size > 0 && engram_max_ngram_size != 4" },
+    ];
+    state = [
+        { dtype = "bf16", layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "raw", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "2 * head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "comp", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "comp_i", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
+        { dtype = "f32", layers = "prelude", name = "engram_history", per = "sequence", rollback = "checkpoint", shape = ["engram_ngram - 1"] },
+    ];
+    tensors {
+        ".attn." = ".self_attn.";
+        ".attn_norm." = ".input_layernorm.";
+        ".attn_sink" = ".sinks";
+        ".compressor.norm." = ".compressor.kv_norm.";
+        ".compressor.wgate." = ".compressor.gate_proj.";
+        ".engram.embed." = ".engram.table.";
+        ".engram.wkv." = ".engram.kv_proj.";
+        ".ffn." = ".mlp.";
+        ".ffn_norm." = ".post_attention_layernorm.";
+        ".indexer.wk." = ".indexer.k_proj.";
+        ".indexer.wq_b." = ".indexer.q_b_proj.";
+        ".mlp.gate.bias" = ".mlp.gate.e_score_correction_bias";
+        ".q_norm." = ".q_a_norm.";
+        ".w1." = ".gate_proj.";
+        ".w2." = ".down_proj.";
+        ".w3." = ".up_proj.";
+        ".wkv." = ".kv_proj.";
+        ".wo_a." = ".o_a_proj.";
+        ".wo_b." = ".o_b_proj.";
+        ".wq_a." = ".q_a_proj.";
+        ".wq_b." = ".q_b_proj.";
+        "^embed." = "model.embed_tokens.";
+        "^head." = "lm_head.";
+        "^layers." = "model.layers.";
+        "^norm." = "model.norm.";
+    }
+    text_config = "text_config";
+    vision {
+        ignore = true;
+    }
+}
