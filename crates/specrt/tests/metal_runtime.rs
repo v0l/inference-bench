@@ -83,6 +83,32 @@ fn load_weights_only() {
 }
 
 #[test]
+#[ignore = "idle latency measurement, IDLE_S=<seconds> KEEP_WARM=<seconds>"]
+fn first_dispatch_after_idle() {
+    let idle: u64 = std::env::var("IDLE_S").unwrap().parse().unwrap();
+    let warm: u32 = std::env::var("KEEP_WARM").unwrap().parse().unwrap();
+    let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let mut m = Metal::with_options(None, MetalOptions { keep_warm_s: warm, ..MetalOptions::default() }).unwrap();
+    m.compile(&specrt::wgsl::generate_msl(&spec, &m.target()).unwrap()).unwrap();
+    let width = spec.dims.hidden;
+    let rows = 64usize;
+    let x = m.alloc((rows * width * 4) as u64).unwrap();
+    let w = m.alloc((width * 4) as u64).unwrap();
+    let o = m.alloc((rows * width * 4) as u64).unwrap();
+    let resident: Vec<_> = (0..24).map(|_| m.alloc(128 << 20).unwrap()).collect();
+    let mut run = |m: &mut Metal| {
+        let started = std::time::Instant::now();
+        m.dispatch("rmsnorm", &[&x, &w, &o], [0; 8], [rows as u32, 1, 1]).unwrap();
+        m.submit().unwrap();
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    let hot = (0..5).map(|_| run(&mut m)).fold(f64::MAX, f64::min);
+    std::thread::sleep(std::time::Duration::from_secs(idle));
+    let after = run(&mut m);
+    println!("IDLE idle_s={idle} keep_warm_s={warm} hot_ms={hot:.3} first_ms={after:.3} ticks={} resident={}", m.keep_warm_ticks(), resident.len());
+}
+
+#[test]
 fn the_default_limit_is_the_shared_budget() {
     let m = Metal::new(None).unwrap();
     assert_eq!(Some(m.working_set_limit()), specrt::backends::metal::working_set_budget());
