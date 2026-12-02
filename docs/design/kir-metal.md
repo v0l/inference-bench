@@ -128,6 +128,8 @@ One check is not static: Metal may lower `maxTotalThreadsPerThreadgroup` below t
 
 ### Where the MSL runs
 
+Built (#1373): `backends/metal.rs` (`Metal`, feature `metal`, macOS) implements `Backend` on objc2-metal 0.3. `compile` builds a library per kernel, reads `maxTotalThreadsPerThreadgroup` and `staticThreadgroupMemoryLength` and fails naming the kernel when they are below what kir asked; sources and an `MTLBinaryArchive` are cached under `[runtime] cache_dir`. `Backend::target` gives the live `Target::apple` (family from `supportsFamily`, threadgroup memory from the device, cores from IORegistry). `[runtime] backend = "metal"` selects it; `wgpu` stays the default. `wgsl::generate` on an MSL target emits only `wgsl::MSL_LANDED` kernels and refuses the `MSL_PENDING` ones by name, so `Dense` loads nothing on Metal until M2 to M4 land. Tests: `crates/specrt/tests/msl.rs` on the Mac with `--features metal` (and `metal,wgpu` for the wgpu cross check).
+
 Two ways to get MSL onto the GPU were read:
 
 - wgpu passthrough (`Features::PASSTHROUGH_SHADERS`, `Device::create_shader_module_passthrough` with `msl` source, wgpu-hal 30 compiles it with `newLibraryWithSource`). wgpu-types documents it as "you shouldn't expect this to work with bindings except on SPIR-V": the buffer indices wgpu assigns are not ours to choose. It also leaves ICB, residency sets and NoCopy buffers out of reach.

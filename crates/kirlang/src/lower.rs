@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANES, PLANE_PARAMS, norm_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, e4m3_pair, norm_form, row_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -10,7 +10,7 @@ type R<T> = Result<T, Diagnostic>;
 fn size(s: &Size) -> String {
     match s {
         Size::Int(n) => n.to_string(),
-        Size::Sym(t) => format!("{t:?}"),
+        other => format!("{:?}", other.text()),
     }
 }
 
@@ -26,10 +26,7 @@ fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
 }
 
 fn size_of(s: &Size) -> String {
-    match s {
-        Size::Int(n) => n.to_string(),
-        Size::Sym(t) => format!("{t:?}"),
-    }
+    size(s)
 }
 
 fn n_span(e: &Expr) -> Span {
@@ -61,10 +58,7 @@ struct Lower<'a> {
 }
 
 pub fn toml(k: &Kernel) -> R<String> {
-    let width = match &k.extent {
-        Size::Int(n) => n.to_string(),
-        Size::Sym(s) => s.clone(),
-    };
+    let width = k.extent.text();
     Lower { k, width }.run()
 }
 
@@ -72,7 +66,7 @@ impl Lower<'_> {
     fn extent(&self) -> Option<&str> {
         match &self.k.extent {
             Size::Sym(s) => Some(s),
-            Size::Int(_) => None,
+            _ => None,
         }
     }
 
@@ -127,6 +121,8 @@ impl Lower<'_> {
                         Type::Bf16 => out.line("type = \"bf16\""),
                         Type::I32 => out.line("type = \"i32\""),
                         Type::U32 => out.line("type = \"u32\""),
+                        Type::U8 => out.line("type = \"u8\""),
+                        Type::F16 => out.line("type = \"f16\""),
                         Type::Stored(p) => out.line(format!("stored = {p:?}")),
                         Type::Scale(w) => out.line(format!("scale_of = {w:?}")),
                     }
@@ -205,6 +201,10 @@ impl Lower<'_> {
             self.conv(&mut out)?;
             return Ok(out.text);
         }
+        if let Some((dst, form)) = self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { row_form(value).map(|f| (dst, f)) } else { None }) {
+            self.row_family(dst, form, &mut out)?;
+            return Ok(out.text);
+        }
         match self.k.shape {
             Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
@@ -213,6 +213,71 @@ impl Lower<'_> {
             Shape::Row | Shape::Element => self.compose(&mut out)?,
         }
         Ok(out.text)
+    }
+
+    fn size_expr(&self, e: &Expr, what: &str) -> R<String> {
+        let a = affine(e, self.extent())?;
+        if a.terms.iter().any(|(ax, _)| ax.is_some()) {
+            return Err(Diagnostic::new(e.span(), format!("the {what} is a size with no axis")));
+        }
+        self.coeff(&a.coeff(None), e.span(), what)
+    }
+
+    fn number_expr(&self, e: &Expr, what: &str) -> R<String> {
+        match e {
+            Expr::Num(n, s) => number(n, *s),
+            Expr::Name(n) => Ok(format!("{:?}", n.text)),
+            other => Err(Diagnostic::new(other.span(), format!("the {what} is a number or a model symbol"))),
+        }
+    }
+
+    fn row_family(&self, dst: &Access, form: RowForm, out: &mut Out) -> R<()> {
+        let s = dst.buf.span;
+        let place = |a: &Access| -> R<Vec<(&str, String)>> {
+            let ix = self.index(a)?;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                return Err(Diagnostic::new(a.buf.span, "a row family runs over i with unit step"));
+            }
+            Ok(vec![("row", self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?), ("head", self.coeff(&ix.coeff(Some(Axis::Grp)), s, "group")?), ("offset", ix.coeff(None).render(&self.width))])
+        };
+        let (family, fields) = match form {
+            RowForm::Rope { at, rot, style, invert, trig } => {
+                let mut f = place(at)?;
+                f.push(("rot", self.size_expr(rot, "rope span")?));
+                f.push(("style", format!("{:?}", style.text)));
+                if invert {
+                    f.push(("invert", "true".into()));
+                }
+                if let Some((theta, angles)) = trig {
+                    f.push(("theta", format!("{:?}", theta.text)));
+                    f.push(("angles", format!("{:?}", angles.text)));
+                }
+                ("span_rope", f)
+            }
+            RowForm::LayerNorm { at, eps, .. } => {
+                let mut f = vec![("width", size(&self.k.extent))];
+                f.extend(place(at)?);
+                f.push(("eps", self.number_expr(eps, "layer_norm eps")?));
+                ("layernorm_segment", f)
+            }
+            RowForm::Pool { rot, layers, raw_width, gate_offset, eps } => {
+                let f = vec![
+                    ("dim", size(&self.k.extent)),
+                    ("rot", self.size_expr(rot, "pool rotary span")?),
+                    ("layers", self.size_expr(layers, "pool layers")?),
+                    ("raw_width", self.size_expr(raw_width, "pool raw width")?),
+                    ("gate_offset", self.size_expr(gate_offset, "pool gate offset")?),
+                    ("eps", self.number_expr(eps, "pool eps")?),
+                ];
+                ("block_pool", f)
+            }
+        };
+        self.head(family, out);
+        out.line("\n[args]");
+        for (k, v) in &fields {
+            out.line(format!("{k} = {v}"));
+        }
+        self.decls(out)
     }
 
     fn norm(&self, dst: &Access, eps: &Expr, w: Option<&Access>, out: &mut Out) -> R<()> {
@@ -269,7 +334,12 @@ impl Lower<'_> {
             match item {
                 Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } => {
                     let (rest, gather) = split(&a.index)?;
-                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
+                    let planes = a.buf.text == PLANES;
+                    let src = if planes { PLANE_INPUTS[0] } else { a.buf.text.as_str() };
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{src:?}"))];
+                    if planes {
+                        f.push(("lo", format!("{:?}", PLANE_INPUTS[1])));
+                    }
                     if let Some(g) = gather {
                         let op = self.gather(&g, &affine(&rest, self.extent())?, a.buf.span, &mut f)?;
                         elements.push(&name.text);
@@ -280,7 +350,7 @@ impl Lower<'_> {
                     at(&ix, a.buf.span, &mut f, true)?;
                     if ix.has(Axis::I) {
                         elements.push(&name.text);
-                        out.stage("load", &f);
+                        out.stage(if planes { "planes_load" } else { "load" }, &f);
                     } else {
                         out.stage("pick", &f);
                     }
@@ -303,6 +373,12 @@ impl Lower<'_> {
                 }
                 Item::Store { dst, value } => {
                     let ix = self.index(dst)?;
+                    if let Some((first, second)) = e4m3_pair(value) {
+                        let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(first)), ("second", self.render(second))];
+                        at(&ix, dst.buf.span, &mut f, false)?;
+                        out.stage("e4m3", &f);
+                        continue;
+                    }
                     let planes = dst.buf.text == PLANES;
                     let mut f = if planes { vec![("value", self.render(value))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))] };
                     at(&ix, dst.buf.span, &mut f, false)?;

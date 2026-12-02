@@ -1,18 +1,8 @@
-kir-kernel v4_kv_rope {
-    args {
-        head = "head_dim";
-        offset = "q_lora_rank + head_dim - rotary_dim";
-        rot = "rotary_dim";
-        row = "qkv_row";
-        style = "pairs";
-    }
-    family = "span_rope";
-    param = [
-        { access = "write", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-    ];
-    threads = 32;
+kernel v4_kv_rope over rotary_dim per group threads 32 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * qkv_row + grp * head_dim + q_lora_rank + head_dim - rotary_dim + i] = rope(x[row * qkv_row + grp * head_dim + q_lora_rank + head_dim - rotary_dim + i], rotary_dim, pairs);
 }

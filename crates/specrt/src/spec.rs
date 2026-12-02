@@ -201,6 +201,7 @@ pub enum BackendChoice {
     Auto,
     Cuda,
     Wgpu,
+    Metal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

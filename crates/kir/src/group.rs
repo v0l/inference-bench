@@ -103,6 +103,7 @@ impl GroupMap {
         }
         match p.ty {
             Scalar::Bf16 => format!("__uint_as_float(((unsigned){}[{at}]) << 16)", p.name),
+            Scalar::F16 => format!("kir_f16({}[{at}])", p.name),
             Scalar::U8 if scale == 1.0 => format!("kir_e4m3({}[{at}])", p.name),
             Scalar::U8 => format!("(kir_e4m3({}[{at}]) * {}f)", p.name, crate::lit(scale)),
             _ => format!("{}[{at}]", p.name),
@@ -135,7 +136,9 @@ impl GroupMap {
             } else if self.scale_params.iter().any(|n| n == p.name) {
                 p.ty == Scalar::U8 && p.role == Role::Weight && p.access == Access::Read
             } else if self.stored(p) {
-                matches!(p.ty, Scalar::F32 | Scalar::Bf16 | Scalar::U8) && p.role == Role::Weight
+                matches!(p.ty, Scalar::F32 | Scalar::Bf16 | Scalar::U8 | Scalar::F16) && p.role == Role::Weight
+            } else if p.ty == Scalar::F16 {
+                p.role == Role::Activation && p.access == Access::Read
             } else {
                 p.ty == Scalar::F32
             };
@@ -200,7 +203,7 @@ impl GroupMap {
                         return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
                     }
                     let source = match params.iter().find(|p| p.name == src) {
-                        Some(p) if p.role != Role::Value && (p.access == Access::Read || through(p)) && (p.ty == Scalar::F32 || self.stored(p)) => p,
+                        Some(p) if p.role != Role::Value && (p.access == Access::Read || through(p)) && (p.ty == Scalar::F32 || self.stored(p) || (p.ty == Scalar::F16 && p.role == Role::Activation)) => p,
                         _ => return Err(format!("group_map load from {src:?}, which is not a read f32 or stored weight param")),
                     };
                     if *step == 0 || (*step != 1 && index.is_some()) || (limit.is_some() && index.is_none()) {

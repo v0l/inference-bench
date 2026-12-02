@@ -1,18 +1,8 @@
-kir-kernel v32_index_rope_k {
-    args {
-        head = "index_head_dim";
-        offset = "q_lora_rank + kv_lora_rank + qk_rope_head_dim";
-        rot = "qk_rope_head_dim";
-        row = "qkv_row";
-        style = "halves";
-    }
-    family = "span_rope";
-    param = [
-        { access = "write", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-    ];
-    threads = 32;
+kernel v32_index_rope_k over qk_rope_head_dim per group threads 32 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * qkv_row + grp * index_head_dim + q_lora_rank + kv_lora_rank + qk_rope_head_dim + i] = rope(x[row * qkv_row + grp * index_head_dim + q_lora_rank + kv_lora_rank + qk_rope_head_dim + i], qk_rope_head_dim, halves);
 }

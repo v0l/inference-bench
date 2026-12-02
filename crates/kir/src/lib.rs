@@ -56,6 +56,7 @@ pub enum Scalar {
     Bf16,
     I32,
     U8,
+    F16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

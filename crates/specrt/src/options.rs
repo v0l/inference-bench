@@ -375,7 +375,7 @@ const META: &[Meta] = &[
     Meta { key: "runtime.prefix_cache.max_snapshots", label: "max snapshots", group: Group::PrefixCache, help: "Recurrent state snapshots kept in host memory. 0 keeps none.", choices: &[], range: (0, 4096) },
     Meta { key: "runtime.prefix_cache.max_blocks", label: "max blocks", group: Group::PrefixCache, help: "KV blocks the cache may hold. 0 means no limit beyond the pool.", choices: &[], range: (0, 1 << 24) },
     Meta { key: "runtime.prefix_cache.async_snapshots", label: "async snapshots", group: Group::PrefixCache, help: "Copy snapshots to the host on a side stream instead of stalling the step.", choices: &[], range: (0, 0) },
-    Meta { key: "runtime.backend", label: "backend", group: Group::Runtime, help: "Which compute backend runs the model. Auto picks CUDA when there is a card.", choices: &["auto", "cuda", "wgpu"], range: (0, 0) },
+    Meta { key: "runtime.backend", label: "backend", group: Group::Runtime, help: "Which compute backend runs the model. Auto picks CUDA when there is a card.", choices: &["auto", "cuda", "wgpu", "metal"], range: (0, 0) },
     Meta { key: "runtime.graphs", label: "cuda graphs", group: Group::Runtime, help: "Capture decode steps as CUDA graphs to cut launch overhead.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.pdl", label: "programmatic launch", group: Group::Runtime, help: "Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer).", choices: &[], range: (0, 0) },
     Meta { key: "runtime.fuse", label: "fused kernels", group: Group::Runtime, help: "Fuse neighbouring operations into single kernels.", choices: &[], range: (0, 0) },

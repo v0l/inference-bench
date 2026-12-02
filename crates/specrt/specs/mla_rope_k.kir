@@ -1,18 +1,8 @@
-kir-kernel mla_rope_k {
-    args {
-        head = "qk_rope_head_dim";
-        offset = "heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank";
-        rot = "qk_rope_head_dim";
-        row = "heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank + qk_rope_head_dim";
-        style = "pairs";
-    }
-    family = "span_rope";
-    param = [
-        { access = "write", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-    ];
-    threads = 32;
+kernel mla_rope_k over qk_rope_head_dim per group threads 32 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * (heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank + qk_rope_head_dim) + grp * qk_rope_head_dim + heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank + i] = rope(x[row * (heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank + qk_rope_head_dim) + grp * qk_rope_head_dim + heads * (qk_nope_head_dim + qk_rope_head_dim) + kv_lora_rank + i], qk_rope_head_dim, pairs);
 }

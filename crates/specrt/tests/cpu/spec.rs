@@ -500,7 +500,7 @@ fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     let bad = |extra: &str| format!("{:#}", Spec::parse(&format!("{base}\n[runtime]\n{extra}\n")).unwrap_err());
     assert!(bad("tile = \"huge\"").contains("huge"));
     assert!(bad("bogus = 1").contains("bogus"));
-    assert!(bad("backend = \"metal\"").contains("metal"));
+    assert!(bad("backend = \"tpu\"").contains("tpu"));
     assert!(bad("unsplit = [\"nope\"]").contains("nope"));
     assert!(bad("big_tile = [60, 128, 2, 4]").contains("big_tile"));
     assert!(bad("fp4_tile = [60, 128, 2, 4]").contains("fp4_tile"));

@@ -607,7 +607,8 @@ impl Description {
                 "f32" => Scalar::F32,
                 "bf16" => Scalar::Bf16,
                 "fp8" | "fp8g" => Scalar::U8,
-                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, fp8 or fp8g", self.name)),
+                "f16" => Scalar::F16,
+                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, f16, fp8 or fp8g", self.name)),
             };
             if dtype == "fp8g" {
                 let group = match shape.get(&format!("{prefix}_group")) {
@@ -641,7 +642,8 @@ impl Description {
             Some("bf16") => Scalar::Bf16,
             Some("i32") => Scalar::I32,
             Some("u8") => Scalar::U8,
-            Some(o) => return Err(format!("{}: param type {o:?} is not f32, u32, bf16, i32 or u8", self.name)),
+            Some("f16") => Scalar::F16,
+            Some(o) => return Err(format!("{}: param type {o:?} is not f32, u32, bf16, i32, u8 or f16", self.name)),
         })
     }
 

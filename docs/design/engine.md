@@ -18,7 +18,7 @@
 | `crates/specrt/src/options.rs` | the option schema, profiles |
 | `crates/specrt/src/backends/` | the wgpu backend (`wgpu.rs`, `dense.rs`), see [wgpu.md](wgpu.md) |
 
-`[runtime] backend` is `auto` (CUDA when a CUDA device is present, else wgpu), `cuda` or `wgpu`.
+`[runtime] backend` is `auto` (CUDA when a CUDA device is present, else wgpu), `cuda`, `wgpu` or `metal` (macOS, build with `--features metal`, see [kir-metal.md](kir-metal.md)).
 
 Decode steps and batched decode at each captured row count run as CUDA graphs (`[runtime] graphs`, on). Graph capture is 2 to 5 ms per size and happens at load. `[runtime] pdl` (off) launches through programmatic dependent launch on cc 9.0 and up.
 

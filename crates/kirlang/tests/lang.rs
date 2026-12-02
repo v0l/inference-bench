@@ -35,7 +35,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 33);
+    assert_eq!(kernels().len(), 60);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -63,6 +63,23 @@ fn lowering_a_printed_module_gives_the_same_description() {
         let again = parse(&m.to_string()).unwrap();
         assert_eq!(kirlang::toml(&m).unwrap(), kirlang::toml(&again).unwrap(), "{name}");
     }
+}
+
+#[test]
+fn storage_types_parse_and_print() {
+    for ty in ["f16", "u8", "bf16"] {
+        let src = OK.replace("param x: f32", &format!("param x: {ty}"));
+        let m = parse(&src).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        assert_eq!(m.to_string(), src);
+        assert!(kirlang::toml(&m).unwrap()[0].contains(&format!("type = \"{ty}\"")));
+    }
+}
+
+#[test]
+fn a_kernel_extent_is_a_product_of_sizes() {
+    let m = parse(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/ple_conv.kir")).unwrap()).unwrap();
+    assert_eq!(m.kernels[0].extent.text(), "streams * hidden");
+    assert_err(&OK.replace("over n ", "over n * 1.5 "), 1, 19, "not a whole number");
 }
 
 #[test]

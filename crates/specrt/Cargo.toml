@@ -12,6 +12,7 @@ name = "specrt"
 [features]
 default = []
 wgpu = ["dep:wgpu", "dep:pollster"]
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 
 [dependencies]
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
@@ -46,6 +47,11 @@ tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 minijinja = { version = "2", features = ["json", "serde_json", "preserve_order", "loop_controls"] }
 minijinja-contrib = { version = "2", features = ["pycompat"] }
 fancy-regex = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-metal = { version = "0.3", optional = true }
 
 [target.'cfg(any(windows, unix))'.dependencies]
 libloading = "0.8"

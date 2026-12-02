@@ -1,19 +1,8 @@
-kir-kernel g4_k_rope_s {
-    args {
-        angles = "angles_s";
-        head = "hd_s";
-        offset = "q_w";
-        rot = "hd_s";
-        row = "qkv_row";
-        theta = "theta_s";
-    }
-    family = "span_rope";
-    param = [
-        { access = "write", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-    ];
-    threads = 64;
+kernel g4_k_rope_s over hd_s per group threads 64 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * qkv_row + grp * hd_s + q_w + i] = rope(x[row * qkv_row + grp * hd_s + q_w + i], hd_s, halves, theta_s, angles_s);
 }
