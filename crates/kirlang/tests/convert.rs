@@ -5,12 +5,16 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn tomls() -> Vec<PathBuf> {
+fn modules() -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for dir in ["specrt/specs", "specrt/graphs", "kir/kernels"] {
         for e in std::fs::read_dir(root().join(dir)).unwrap().flatten() {
-            if e.path().extension().is_some_and(|x| x == "toml") {
-                out.push(e.path());
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "kir") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                if !kir::module::is_native_kernel(&text) {
+                    out.push((p, text));
+                }
             }
         }
     }
@@ -19,32 +23,15 @@ fn tomls() -> Vec<PathBuf> {
 }
 
 #[test]
-fn every_toml_converts_and_loads_back_equal() {
-    let files = tomls();
+fn every_module_file_loads_and_prints_back_to_itself() {
+    let files = modules();
     assert!(files.len() > 250, "{}", files.len());
-    for path in files {
-        let text = std::fs::read_to_string(&path).unwrap();
-        let kir = convert(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let back: toml::Table = toml::from_str(&to_toml(&kir).unwrap()).unwrap();
-        let want: toml::Table = toml::from_str(&text).unwrap();
-        assert_eq!(back.get("name"), want.get("name"), "{}", path.display());
-        let want_kind = want.get("kind");
-        assert_eq!(back.get("kind").or(want_kind.filter(|k| k.as_str() == Some("spec"))), want_kind, "{}", path.display());
-        let mut a = back.clone();
-        let mut b = want.clone();
-        a.remove("kind");
-        b.remove("kind");
-        assert_eq!(a, b, "{}", path.display());
-    }
-}
-
-#[test]
-fn conversion_is_stable() {
-    for path in tomls() {
-        let text = std::fs::read_to_string(&path).unwrap();
-        let once = convert(&text).unwrap();
-        let again = convert(&to_toml(&once).unwrap()).unwrap();
-        assert_eq!(once, again, "{}", path.display());
+    for (path, text) in files {
+        let toml = to_toml(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let table: toml::Table = toml::from_str(&toml).unwrap();
+        assert!(table.contains_key("name"), "{}", path.display());
+        let back = convert(&toml).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(back, text, "{}", path.display());
     }
 }
 
@@ -54,6 +41,14 @@ fn strings_with_quotes_and_escapes_survive() {
     let kir = convert(toml).unwrap();
     let back: toml::Table = toml::from_str(&to_toml(&kir).unwrap()).unwrap();
     assert_eq!(back, toml::from_str::<toml::Table>(toml).unwrap());
+}
+
+#[test]
+fn a_toml_file_converts_to_a_module_and_a_kernel_file_is_left_alone() {
+    let kir = convert("name = \"m\"\nkind = \"family\"\n[match]\nmodel_types = [\"a\"]\n").unwrap();
+    assert!(kir.starts_with("family m {"), "{kir}");
+    let text = std::fs::read_to_string(root().join("kirlang/tests/kernels/swiglu.kir")).unwrap();
+    assert_eq!(kirlang::convert::normalize(&text).unwrap().contains("family = \"compose\""), true);
 }
 
 #[test]

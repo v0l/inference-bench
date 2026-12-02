@@ -1,12 +1,16 @@
 use kir::desc::{Description, Shape};
 use kir::{Body, Target};
 
-const SCAN: &str = include_str!("../../specrt/specs/mamba2_scan.kir");
-const CONV: &str = include_str!("../../kirlang/tests/reference/mamba2_conv.toml");
-const NORM: &str = include_str!("../../specrt/specs/mamba2_gated_norm.kir");
-const MIX: &str = include_str!("../../specrt/specs/hc_mix.kir");
-const INJECT: &str = include_str!("../../specrt/specs/hc_inject_add.kir");
-const EXPAND: &str = include_str!("../../specrt/specs/hc_expand.kir");
+fn as_toml(text: &str) -> String {
+    kirlang::convert::normalize(text).unwrap().into_owned()
+}
+
+static SCAN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../specrt/specs/mamba2_scan.kir")));
+static CONV: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../kirlang/tests/reference/mamba2_conv.toml")));
+static NORM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../specrt/specs/mamba2_gated_norm.kir")));
+static MIX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../specrt/specs/hc_mix.kir")));
+static INJECT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../specrt/specs/hc_inject_add.kir")));
+static EXPAND: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| as_toml(include_str!("../../specrt/specs/hc_expand.kir")));
 
 fn shape() -> Shape {
     Shape::new()
@@ -31,10 +35,10 @@ fn build(text: &str) -> Result<kir::Kernel, String> {
 
 #[test]
 fn the_mamba2_descriptions_build_recurrence_and_sequence_bodies() {
-    let scan = build(SCAN).unwrap();
+    let scan = build(&SCAN).unwrap();
     assert!(matches!(scan.body, Body::Recurrence(_)));
     assert_eq!(scan.threads, 32 * 4);
-    let src = kir::cuda::emit_module(&[scan, build(CONV).unwrap(), build(NORM).unwrap()]).unwrap();
+    let src = kir::cuda::emit_module(&[scan, build(&CONV).unwrap(), build(&NORM).unwrap()]).unwrap();
     assert!(src.contains("s[j] *= r_keep;"), "{src}");
     assert!(src.contains("(size_t)(head / 8) * 16"), "{src}");
     assert!(src.contains("float win[TAPS];"), "{src}");
@@ -43,10 +47,10 @@ fn the_mamba2_descriptions_build_recurrence_and_sequence_bodies() {
 
 #[test]
 fn the_hash_follows_the_recurrence_stages() {
-    let a = build(SCAN).unwrap();
+    let a = build(&SCAN).unwrap();
     let b = build(&SCAN.replace("o + d * x", "o")).unwrap();
     assert_ne!(a.hash(), b.hash());
-    assert_eq!(a.hash(), build(SCAN).unwrap().hash());
+    assert_eq!(a.hash(), build(&SCAN).unwrap().hash());
 }
 
 #[test]
@@ -63,7 +67,7 @@ fn bad_recurrence_descriptions_are_refused_with_the_kernel_name() {
     assert!(e.contains("slot_step"), "{e}");
     let e = build(&SCAN.replace("space = \"scalar\"\nrow = 0", "space = \"lane\"\nrow = 0")).unwrap_err();
     assert!(e.contains("lane"), "{e}");
-    let e = Description::parse(SCAN).unwrap().build(&Target::wgpu_baseline(), &shape()).unwrap_err();
+    let e = Description::parse(&SCAN).unwrap().build(&Target::wgpu_baseline(), &shape()).unwrap_err();
     assert!(e.contains("CUDA") || e.contains("WarpShuffle"), "{e}");
     let e = build(&CONV.replace("taps = \"ssm_taps\"", "taps = 9")).unwrap_err();
     assert!(e.contains("mamba2_conv") && e.contains("taps"), "{e}");
@@ -73,7 +77,7 @@ fn bad_recurrence_descriptions_are_refused_with_the_kernel_name() {
 
 #[test]
 fn group_sum_reduces_each_column_over_the_stream_groups() {
-    let k = build(MIX).unwrap();
+    let k = build(&MIX).unwrap();
     assert!(matches!(k.body, Body::Seq(_)));
     let src = kir::cuda::emit_module(&[k]).unwrap().into_string();
     assert!(src.contains("for (int g = 0; g < 4; g++)"), "{src}");
@@ -83,7 +87,7 @@ fn group_sum_reduces_each_column_over_the_stream_groups() {
 
 #[test]
 fn group_update_writes_every_stream_from_one_column_and_a_per_group_scalar() {
-    let src = kir::cuda::emit_module(&[build(INJECT).unwrap(), build(EXPAND).unwrap()]).unwrap().into_string();
+    let src = kir::cuda::emit_module(&[build(&INJECT).unwrap(), build(&EXPAND).unwrap()]).unwrap().into_string();
     assert!(src.contains("const float cv = c[(size_t)row * 4 + g];"), "{src}");
     assert!(src.contains("float* xs = x + (size_t)row * 512 + (size_t)g * 128 + h;"), "{src}");
     assert!(src.contains("hc_expand(float* x, const float* a)"), "{src}");
