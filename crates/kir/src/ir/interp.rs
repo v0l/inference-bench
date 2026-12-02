@@ -214,7 +214,13 @@ impl Block<'_> {
                             let form = self.buffer(&sa.buf)?.form;
                             scale *= code(form, self.read(t, sa)?[0]);
                         }
-                        let v = raw.iter().map(|r| code(*format, *r) * scale).collect();
+                        let v = match (format, scales.len()) {
+                            (Form::Affine(a), 2) if a.bias.is_some() => {
+                                let (s, b) = (self.read(t, &scales[0])?[0], self.read(t, &scales[1])?[0]);
+                                raw.iter().map(|r| s * r + b).collect()
+                            }
+                            _ => raw.iter().map(|r| code(*format, *r) * scale).collect(),
+                        };
                         self.threads[t].regs.insert(dst.clone(), v);
                     }
                 }

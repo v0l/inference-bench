@@ -51,7 +51,7 @@ mod source;
 
 use std::fmt::{self, Write as _};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scalar {
     F32,
     U32,

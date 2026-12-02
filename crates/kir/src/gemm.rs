@@ -106,6 +106,7 @@ pub enum WeightFormat {
     Fp8,
     Ggml,
     Fp4,
+    Affine(crate::dequant::Affine),
 }
 
 impl WeightFormat {
@@ -116,10 +117,21 @@ impl WeightFormat {
             WeightFormat::Fp8 => "DecFp8",
             WeightFormat::Ggml => "DecGgml",
             WeightFormat::Fp4 => "DecFp4",
+            WeightFormat::Affine(_) => "DecAffine",
+        }
+    }
+
+    pub fn decoder_text(self) -> String {
+        match self {
+            WeightFormat::Affine(a) => a.name(),
+            other => other.decoder().to_string(),
         }
     }
 
     pub fn from_decoder(decoder: &str) -> Option<WeightFormat> {
+        if let Some(a) = crate::dequant::Affine::from_name(decoder) {
+            return Some(WeightFormat::Affine(a));
+        }
         [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].into_iter().find(|w| w.decoder() == decoder)
     }
 
@@ -137,6 +149,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => "fp8",
             WeightFormat::Ggml => "ggml",
             WeightFormat::Fp4 => "nvfp4",
+            WeightFormat::Affine(_) => "affine",
         }
     }
 
@@ -151,6 +164,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => 1.0 + 4.0 / FP8_BLOCK as f64,
             WeightFormat::Fp4 => 0.5 + 1.0 / FP4_GROUP as f64,
             WeightFormat::Ggml => 0.5625,
+            WeightFormat::Affine(a) => a.bytes_per_weight(),
         }
     }
 
@@ -158,7 +172,7 @@ impl WeightFormat {
         match self {
             WeightFormat::Q8 | WeightFormat::Fp8 => bk + 16,
             WeightFormat::Fp4 => F4W_ROW,
-            WeightFormat::Bf16 | WeightFormat::Ggml => bk * 2,
+            WeightFormat::Bf16 | WeightFormat::Ggml | WeightFormat::Affine(_) => bk * 2,
         }
     }
 }

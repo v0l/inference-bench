@@ -100,7 +100,7 @@ impl BlockDequant {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Pack {
     Lsb,
     Awq,
@@ -108,7 +108,7 @@ pub enum Pack {
 
 const AWQ_SLOT: [usize; 8] = [0, 4, 1, 5, 2, 6, 3, 7];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Affine {
     pub bits: u8,
     pub group: u16,
@@ -183,12 +183,17 @@ impl Affine {
         k / self.group as usize
     }
 
-    pub fn code(&self, row: &[u8], i: usize) -> u32 {
+    pub fn bit_at(&self, i: usize) -> usize {
         let bits = self.bits as usize;
-        let at = match self.order {
+        match self.order {
             Pack::Lsb => i * bits,
             Pack::Awq => (i / 8 * 8 + AWQ_SLOT[i % 8]) * bits,
-        };
+        }
+    }
+
+    pub fn code(&self, row: &[u8], i: usize) -> u32 {
+        let bits = self.bits as usize;
+        let at = self.bit_at(i);
         let mut v = 0u32;
         for b in 0..bits {
             let p = at + b;
@@ -205,5 +210,52 @@ impl Affine {
 
     pub fn describe(&self) -> String {
         format!("affine bits={} group={} scale={:?} bias={:?} order={:?}", self.bits, self.group, self.scale, self.bias, self.order)
+    }
+
+    pub fn name(&self) -> String {
+        let ty = match self.scale {
+            crate::Scalar::F32 => "f32",
+            crate::Scalar::Bf16 => "bf16",
+            _ => "f16",
+        };
+        let order = if self.order == Pack::Awq { "awq" } else { "lsb" };
+        let bias = if self.bias.is_some() { "bias" } else { "nobias" };
+        format!("DecAffine_b{}_g{}_{ty}_{bias}_{order}", self.bits, self.group)
+    }
+
+    pub fn from_name(name: &str) -> Option<Affine> {
+        let mut parts = name.strip_prefix("DecAffine_b")?.split('_');
+        let bits: u8 = parts.next()?.parse().ok()?;
+        let group: u16 = parts.next()?.strip_prefix('g')?.parse().ok()?;
+        let scale = match parts.next()? {
+            "f32" => crate::Scalar::F32,
+            "bf16" => crate::Scalar::Bf16,
+            "f16" => crate::Scalar::F16,
+            _ => return None,
+        };
+        let bias = match parts.next()? {
+            "bias" => Some(scale),
+            "nobias" => None,
+            _ => return None,
+        };
+        let order = match parts.next()? {
+            "lsb" => Pack::Lsb,
+            "awq" => Pack::Awq,
+            _ => return None,
+        };
+        let a = Affine { bits, group, scale, bias, order };
+        (parts.next().is_none() && a.name() == name).then_some(a)
+    }
+
+    pub fn scale_bytes(&self) -> usize {
+        scalar_bytes(self.scale).unwrap_or(4)
+    }
+
+    pub fn params_per_row(&self, k: usize) -> usize {
+        self.groups(k) * if self.bias.is_some() { 2 } else { 1 }
+    }
+
+    pub fn bytes_per_weight(&self) -> f64 {
+        self.bits as f64 / 8.0 + (self.params_per_row(self.group as usize) * self.scale_bytes()) as f64 / self.group as f64
     }
 }

@@ -73,7 +73,7 @@ impl GemvKernel {
 
     pub fn validate(&self) -> Result<(), String> {
         let msl_ok = match &self.op {
-            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } => matches!(crate::gemm::WeightFormat::from_decoder(decoder), Some(crate::gemm::WeightFormat::Bf16 | crate::gemm::WeightFormat::Ggml)),
+            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } => matches!(crate::gemm::WeightFormat::from_decoder(decoder), Some(crate::gemm::WeightFormat::Bf16 | crate::gemm::WeightFormat::Ggml | crate::gemm::WeightFormat::Affine(_))),
             _ => false,
         };
         let language_ok = match self.target.language {
@@ -88,7 +88,12 @@ impl GemvKernel {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
         let ok = match &self.op {
-            Gemv::Linear { decoder, n, k, .. } | Gemv::Tiled { decoder, n, k, .. } => !decoder.is_empty() && *n > 0 && *k > 0,
+            Gemv::Linear { decoder, n, k, .. } | Gemv::Tiled { decoder, n, k, .. } => {
+                if let Some(a) = crate::dequant::Affine::from_name(decoder) {
+                    a.validate(*k).map_err(|e| format!("{}: {e}", self.name))?;
+                }
+                !decoder.is_empty() && *n > 0 && *k > 0
+            }
             Gemv::Norm { decoder, n, .. } => !decoder.is_empty() && *n > 0,
             Gemv::GateUpAct { decoder } => !decoder.is_empty(),
             Gemv::Bf16Rows { n, k } => *n > 0 && k.is_multiple_of(8),
@@ -175,6 +180,25 @@ pub fn gemv_hash(kernels: &[GemvKernel]) -> String {
 
 pub fn emit_gemvs(kernels: &[GemvKernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
+    let mut affines: Vec<crate::dequant::Affine> = Vec::new();
+    for k in kernels {
+        let decoder = match &k.op {
+            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } | Gemv::Tiled { decoder, .. } => decoder.as_str(),
+            _ => continue,
+        };
+        if let Some(a) = crate::dequant::Affine::from_name(decoder)
+            && k.target.language == Language::Cuda
+            && !affines.contains(&a)
+        {
+            affines.push(a);
+        }
+    }
+    if !affines.is_empty() {
+        out.push_str(&crate::cuda::affine_half_helper());
+        for a in &affines {
+            out.push_str(&crate::cuda::affine_decoder(a));
+        }
+    }
     for k in kernels {
         out.push_str(&k.emit()?);
     }
