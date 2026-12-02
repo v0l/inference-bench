@@ -909,7 +909,7 @@ fn report() -> Report {
         if is_excluded(&rows[i], &skip) {
             continue;
         }
-        if let Some(g) = v.gap.as_ref().map(&fold).filter(|g| !parked.contains_key(&g.key)) {
+        if let Some(g) = v.gap.as_ref().map(fold).filter(|g| !parked.contains_key(&g.key)) {
             let e = gaps.entry(g).or_default();
             e.0 += weight[i];
             e.1.push(i);

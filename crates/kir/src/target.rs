@@ -299,6 +299,14 @@ impl BlockSum {
         }
     }
 
+    pub fn scratch_bytes(self, language: Language, threads: u32) -> u32 {
+        match (self, language) {
+            (BlockSum::WarpShuffle, _) => 32 * 4,
+            (BlockSum::Subgroup, Language::Msl) => threads.div_ceil(MSL_SIMD_WIDTH) * 4,
+            (BlockSum::Subgroup | BlockSum::SharedTree, _) => threads * 4,
+        }
+    }
+
     pub fn fits(self, language: Language) -> bool {
         match self {
             BlockSum::WarpShuffle => matches!(language, Language::Cuda | Language::Hip),

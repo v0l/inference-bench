@@ -14,8 +14,9 @@ serde.workspace = true
 toml.workspace = true
 
 [features]
-default = ["cuda", "wgsl"]
+default = ["cuda", "msl", "wgsl"]
 cuda = []
+msl = []
 wgsl = []
 test-text = []
 
