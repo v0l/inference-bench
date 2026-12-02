@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn a_missing_shard_is_refused() {
-        let text = crate::graph::DECODER.replacen("shard = \"column\"\n", "", 1);
+        let text = crate::spec::normalize(crate::graph::DECODER).unwrap().replacen("shard = \"column\"\n", "", 1);
         assert!(crate::graph::Graph::parse(&text).unwrap().shards().is_err());
     }
 

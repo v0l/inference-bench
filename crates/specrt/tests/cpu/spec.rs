@@ -175,12 +175,12 @@ fn matches_hf(spec_file: &str, fixture: &str) {
 
 #[test]
 fn llama32_spec_matches_hf_config() {
-    matches_hf("llama-3.2-1b.toml", "llama-3.2-1b.config.json");
+    matches_hf("llama-3.2-1b.kir", "llama-3.2-1b.config.json");
 }
 
 #[test]
 fn mistral_f16_spec_matches_hf_config() {
-    matches_hf("tinymistral-248m.toml", "tinymistral-248m.config.json");
+    matches_hf("tinymistral-248m.kir", "tinymistral-248m.config.json");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
     assert!(e.contains("[mlp] only"), "{e}");
     let e = format!("{:#}", Spec::parse(&mlp("fp8")).unwrap_err());
     assert!(e.contains("[mlp] act_quant"), "{e}");
-    let bf16 = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
+    let bf16 = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     let e = format!("{:#}", Spec::parse(&bf16.replace("[dims]", "act_quant = \"fp8\"\n\n[dims]")).unwrap_err());
     assert!(e.contains("needs fp8 weights"), "{e}");
     let e = format!("{:#}", Spec::parse(&hybrid_text().replace("activation = \"swiglu\"", "activation = \"swiglu\"\nact_quant = \"fp4\"")).unwrap_err());
@@ -460,7 +460,7 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
 
 #[test]
 fn offload_table_parses_round_trips_and_defaults_off() {
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert!(!Spec::parse(&base).unwrap().runtime.offload.enabled());
     let s = Spec::parse(&format!("{base}\n[runtime.offload]\nvram_budget = 100\nprefetch_depth = 2\npolicy = \"frequency\"\n")).unwrap();
     assert_eq!((s.runtime.offload.vram_budget, s.runtime.offload.prefetch_depth), (100, 2));
@@ -471,7 +471,7 @@ fn offload_table_parses_round_trips_and_defaults_off() {
 #[test]
 fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     use specrt::spec::{RuntimeOptions, TileChoice};
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert_eq!(Spec::parse(&base).unwrap().runtime, RuntimeOptions::default());
     let d = RuntimeOptions::default();
     assert!(d.graphs && d.fuse && !d.gemm_fp32 && d.tile == TileChoice::Auto && d.cache_dir.is_none());
@@ -561,7 +561,7 @@ fn dense_specs_serialize_without_the_hybrid_fields() {
 
 #[test]
 fn min_engine_defaults_to_zero_and_a_newer_one_is_refused_by_name() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
+    let text = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert_eq!(Spec::parse(&text).unwrap().min_engine, 0);
     let current = format!("min_engine = {SPEC_FORMAT}\n{text}");
     assert_eq!(Spec::parse(&current).unwrap().min_engine, SPEC_FORMAT);

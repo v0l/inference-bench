@@ -28,7 +28,7 @@ fn specs() -> Vec<Spec> {
         ("tests/fixtures/tiny-qwen3.5-27b/config.json", 1),
         ("tests/fixtures/tiny-qwen3.5-fp8/config.json", 1),
     ] {
-        let mut spec = if file.ends_with(".toml") {
+        let mut spec = if file.ends_with(".kir") {
             Spec::load(&root.join(file)).unwrap()
         } else {
             let mut s = Spec::from_hf_config(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
@@ -112,7 +112,7 @@ fn embedded_kernel_descriptions_parse_and_are_delivered() {
     }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
     for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
-        let text = std::fs::read_to_string(dir.join(format!("{name}.toml"))).unwrap();
+        let text = std::fs::read_to_string(dir.join(format!("{name}.kir"))).unwrap();
         assert!(matches!(check(&text), Ok(Checked::Kernel(_))), "{name}");
     }
 }
