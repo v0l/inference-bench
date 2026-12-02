@@ -296,16 +296,13 @@ mod tests {
             let mut worst = Duration::ZERO;
             for i in 0..12 {
                 let t = Instant::now();
-                let sent = tx.send(Event::Audio(1, vec![i as f32; 4]));
+                tx.send(Event::Audio(1, vec![i as f32; 4])).unwrap();
                 worst = worst.max(t.elapsed());
-                if sent.is_err() {
-                    break;
-                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             (started.elapsed(), worst)
         });
-        let stats = run(&mut e, &clock(), rx, otx, Some(Instant::now() + Duration::from_millis(260))).unwrap();
+        let stats = run(&mut e, &clock(), rx, otx, Some(Instant::now() + Duration::from_secs(5))).unwrap();
         let (_, worst_send) = sender.join().unwrap();
         let outs: Vec<(SessionId, Out)> = orx.try_iter().collect();
         assert!(worst_send < Duration::from_millis(5), "sending input waited {worst_send:?}");
@@ -313,6 +310,8 @@ mod tests {
         assert!(outs.iter().any(|o| o.1.late));
         assert!(stats.dropped_input >= 1, "the backlog is cut so latency comes back");
         assert!(outs.iter().filter(|o| !o.1.late).count() >= 3, "frames after the slow step are on time again");
+        let newest = outs.iter().filter_map(|o| o.1.input).max().unwrap();
+        assert!(newest >= 8, "input sent while the engine was late still arrives, newest {newest}");
     }
 
     #[test]
