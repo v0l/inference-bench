@@ -240,6 +240,14 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
             o.push_str("                }\n");
         }
         o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
+        let all_q6k = (0..s.rows).map(|r| format!("code[{r}] == 2u")).collect::<Vec<_>>().join(" && ");
+        o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
+        if let Some(n) = &nx {
+            o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
+        } else {
+            o.push_str("                xs[t] = xv;\n");
+        }
+        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
     }
     o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
     if let Some(n) = &nx {
@@ -252,7 +260,7 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str(&dot_body(s.weights));
     o.push_str("        }\n    }\n");
     if wide {
-        o.push_str("    }\n");
+        o.push_str("    }\n    }\n");
     }
     o.push_str("    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
     o.push_str(&store(s)?);

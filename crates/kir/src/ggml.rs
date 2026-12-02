@@ -194,6 +194,29 @@ inline float dot16_q4_k(device const uchar* w, ulong sb, uint j, uint hh, thread
     return d * (float(s_lo.x) * lo + float(s_hi.x) * hi) - dmin * (float(s_lo.y) * sxl + float(s_hi.y) * sxh);
 }
 
+inline float dot16_q6_k(device const uchar* w, ulong sb, uint hr, uint lh, thread const float* xs) {
+    uint4 qa = *reinterpret_cast<device const uint4*>(w + sb + 64ul * hr + 16ul * lh);
+    uint4 qb = *reinterpret_cast<device const uint4*>(w + sb + 64ul * hr + 32ul + 16ul * lh);
+    uint4 qh = *reinterpret_cast<device const uint4*>(w + sb + 128ul + 32ul * hr + 16ul * lh);
+    ulong sc = sb + 192ul + 8ul * hr + lh;
+    float s0 = 0.0f;
+    float s1 = 0.0f;
+    float s2 = 0.0f;
+    float s3 = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        uint h = qh[t];
+        float4 c0 = float4(as_type<uchar4>((qa[t] & 0x0f0f0f0fu) | ((h & 0x03030303u) << 4u))) - 32.0f;
+        float4 c1 = float4(as_type<uchar4>((qb[t] & 0x0f0f0f0fu) | (((h >> 2u) & 0x03030303u) << 4u))) - 32.0f;
+        float4 c2 = float4(as_type<uchar4>(((qa[t] >> 4u) & 0x0f0f0f0fu) | (((h >> 4u) & 0x03030303u) << 4u))) - 32.0f;
+        float4 c3 = float4(as_type<uchar4>(((qb[t] >> 4u) & 0x0f0f0f0fu) | (((h >> 6u) & 0x03030303u) << 4u))) - 32.0f;
+        s0 += dot(c0, float4(xs[4u * t], xs[4u * t + 1u], xs[4u * t + 2u], xs[4u * t + 3u]));
+        s1 += dot(c1, float4(xs[16u + 4u * t], xs[16u + 4u * t + 1u], xs[16u + 4u * t + 2u], xs[16u + 4u * t + 3u]));
+        s2 += dot(c2, float4(xs[32u + 4u * t], xs[32u + 4u * t + 1u], xs[32u + 4u * t + 2u], xs[32u + 4u * t + 3u]));
+        s3 += dot(c3, float4(xs[48u + 4u * t], xs[48u + 4u * t + 1u], xs[48u + 4u * t + 2u], xs[48u + 4u * t + 3u]));
+    }
+    return wf16(w, sb + 208ul) * (wi8(w, sc) * s0 + wi8(w, sc + 2ul) * s1 + wi8(w, sc + 4ul) * s2 + wi8(w, sc + 6ul) * s3);
+}
+
 inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
     uint hr = i0 / 128u;
     uint r = i0 % 128u;
