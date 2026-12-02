@@ -68,6 +68,19 @@ fn msl_rope_small_shape_for_the_mac_harness() {
 }
 
 #[test]
+fn msl_mac_harness_kernels() {
+    for kind in 0..4 {
+        for hd in [64, 128, 256] {
+            let s = WgslShape { heads: 4, kv_heads: 2, max_ctx: 16, q_dim: 4 * hd, qkv_row: 8 * hd, rope_mscale: if kind == 3 { 1.25 } else { 1.0 }, ..shape(kind, hd) };
+            golden(&format!("msl_ops/rope_k{kind}_h{hd}.metal"), &emit_op(MslOp::Rope, &s).unwrap());
+        }
+    }
+    let t = Target::named("apple7").unwrap();
+    let bf16 = PrimKernel::new(&t, "embed", Prim::Embed { width: 1024, scale: 2.0, source: RowSource::Bf16 }).unwrap();
+    golden("msl_ops/embed_bf16.metal", &bf16.emit().unwrap());
+}
+
+#[test]
 fn msl_ggml_decoders_are_typed_loads() {
     let src = kir::ggml::GgmlKernel::new(&Target::named("apple7").unwrap()).emit().unwrap();
     assert!(src.contains("device const uchar*") && src.contains("device const half*"));

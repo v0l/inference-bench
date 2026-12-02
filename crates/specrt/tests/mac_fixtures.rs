@@ -64,6 +64,8 @@ fn write_ggml_dequant_fixtures_for_the_mac() {
         write_case(&dir, name, &DeviceRows::pack(kind, &data, rows, cols).unwrap());
     }
     let mut rng = Lcg(3);
-    let vals: Vec<u16> = (0..4 * 512).map(|_| specrt::weights::f32_to_bf16(rng.unit() * 3.0)).collect();
-    write_case(&dir, "bf16", &DeviceRows::from_bf16(&vals, 512).unwrap());
+    let vals: Vec<u16> = (0..4 * 1024).map(|_| specrt::weights::f32_to_bf16(rng.unit() * 3.0)).collect();
+    write_case(&dir, "bf16", &DeviceRows::from_bf16(&vals, 1024).unwrap());
+    let f16_bytes: Vec<u8> = (0..4 * 1024).flat_map(|_| half(rng.unit() * 3.0)).collect();
+    write_case(&dir, "f16", &DeviceRows::pack(GgmlType::F16, &f16_bytes, 4, 1024).unwrap());
 }
