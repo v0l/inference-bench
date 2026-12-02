@@ -27,7 +27,7 @@ fn specs_dir() -> std::path::PathBuf {
 }
 
 fn spec() -> Spec {
-    Spec::load(&specs_dir().join("qwen3-0.6b.toml")).unwrap()
+    Spec::load(&specs_dir().join("qwen3-0.6b.kir")).unwrap()
 }
 
 fn setup(spec: &Spec) -> (Metal, Vec<wgsl::WgslKernel>) {
@@ -126,7 +126,7 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
     let mut checked = 0;
     for entry in std::fs::read_dir(specs_dir()).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
+        if path.extension().is_none_or(|e| e != "kir") {
             continue;
         }
         let Ok(spec) = Spec::load(&path) else { continue };
@@ -253,7 +253,7 @@ fn compare_with_cuda(spec: &Spec, mean_bound: f64, max_bound: f64, greedy: usize
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let vocab = spec.dims.vocab;
     let (cuda_logits, cuda_tokens) = reference(spec);
-    let mut dense = specrt::backends::dense::Dense::load(Metal::new(None).unwrap(), spec, 256).unwrap();
+    let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: std::env::var("MSL_COPY").is_err(), ..Default::default() }).unwrap(), spec, 256).unwrap();
     let ours = dense.prompt_logits(&PROMPT).unwrap();
     let rows = PROMPT.len();
     let kls: Vec<f64> = (0..rows).map(|r| kl(&cuda_logits[r * vocab..(r + 1) * vocab], &ours[r * vocab..(r + 1) * vocab])).collect();
@@ -356,6 +356,7 @@ fn park_then_resume_on_metal_is_bit_identical() {
 }
 
 #[test]
+#[ignore = "needs the Qwen2.5-7B CUDA reference from write_the_qwen2_5_7b_q4_k_m_cuda_reference copied to ~/.cache/specrt-wgpu-ref"]
 fn qwen2_5_7b_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
     let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
     let s = Spec::from_gguf_file(&path).unwrap();

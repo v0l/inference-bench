@@ -103,7 +103,7 @@ struct GemvWanted<'a> {
 }
 
 fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str, bf16: bool, gemv: Option<GemvWanted>) -> Result<WMat<B>> {
-    let mapped = matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
+    let mapped = gemv.is_none() && matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
     let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
     let data = be.alloc_weights(&parts, mapped).with_context(|| format!("{what} weights"))?;
     let table = be.alloc(rows.rows.len() as u64 * 4)?;

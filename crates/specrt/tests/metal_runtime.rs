@@ -87,9 +87,9 @@ fn load_weights_only() {
 fn first_dispatch_after_idle() {
     let idle: u64 = std::env::var("IDLE_S").unwrap().parse().unwrap();
     let warm: u32 = std::env::var("KEEP_WARM").unwrap().parse().unwrap();
-    let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     let mut m = Metal::with_options(None, MetalOptions { keep_warm_s: warm, ..MetalOptions::default() }).unwrap();
-    m.compile(&specrt::wgsl::generate_msl(&spec, &m.target()).unwrap()).unwrap();
+    m.compile(&specrt::wgsl::generate_msl(&spec, 64, &m.target()).unwrap()).unwrap();
     let width = spec.dims.hidden;
     let rows = 64usize;
     let x = m.alloc((rows * width * 4) as u64).unwrap();
