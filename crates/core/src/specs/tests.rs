@@ -298,6 +298,24 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
 }
 
 #[test]
+fn a_kir_listing_downloads_installs_and_lists_with_a_legacy_toml_beside_it() {
+    let r = rig();
+    let data = temp("kirlisting");
+    let store = SpecStore::new(&data);
+    let base = EMBEDDED.iter().find(|(n, _)| *n == "family-qwen3.kir").unwrap().1;
+    let legacy = kir::module::to_toml(&spec_text("legacy-one", 2)).unwrap();
+    r.publish(&[file("family-qwen3.kir", base), file("fresh.kir", &spec_text("fresh", 3)), file("legacy-one.toml", &legacy)], "v1", "c1");
+    let Outcome::Updated(c) = store.update(&r.cfg).unwrap() else { panic!() };
+    assert_eq!(c.added.len(), 3, "{c:?}");
+    assert_eq!(names(&store.current()), vec!["family-qwen3.kir", "fresh.kir", "legacy-one.toml"]);
+    let all = list(&layers(&store, &[], &[]));
+    for n in ["fresh", "legacy-one", "qwen3"] {
+        assert!(all.iter().any(|l| l.name == n && l.loadable()), "{n}: {:?}", all.iter().map(|l| (l.name.clone(), l.problem.clone())).collect::<Vec<_>>());
+    }
+    assert!(!family_texts(&layers(&store, &[], &[])).is_empty());
+}
+
+#[test]
 fn fetched_family_base_parses() {
     let base = EMBEDDED.iter().find(|(n, _)| *n == "family-base.kir").unwrap().1;
     let r = rig();
