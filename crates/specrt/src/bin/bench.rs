@@ -178,6 +178,10 @@ fn main() -> Result<()> {
     if wgpu {
         args.remove(0);
     }
+    let metal = args.first().is_some_and(|a| a == "--metal");
+    if metal {
+        args.remove(0);
+    }
     if args.first().is_some_and(|a| a == "--text") {
         let model = args.get(1).context("--text <model> <prompt> [tokens]")?;
         let prompt = args.get(2).context("--text <model> <prompt> [tokens]")?;
@@ -212,6 +216,9 @@ fn main() -> Result<()> {
     let longest = *prompts.iter().max().context(usage)?;
     if wgpu {
         return bench_wgpu(&spec, &prompts, new_tokens);
+    }
+    if metal {
+        return bench_metal(&spec, &prompts, new_tokens);
     }
     if speculative {
         return bench_spec(&spec, new_tokens, batch.max(1), longest, sampled);
@@ -534,8 +541,22 @@ fn bench_batch(spec: &Spec, prompt_len: usize, new_tokens: usize, batch: usize) 
 
 #[cfg(feature = "wgpu")]
 fn bench_wgpu(spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> {
+    bench_dense(specrt::backends::wgpu::Wgpu::new(None)?, spec, prompts, new_tokens)
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn bench_metal(spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> {
+    bench_dense(specrt::backends::metal::Metal::new(None)?, spec, prompts, new_tokens)
+}
+
+#[cfg(not(all(feature = "metal", target_os = "macos")))]
+fn bench_metal(_: &Spec, _: &[usize], _: usize) -> Result<()> {
+    anyhow::bail!("build with --features metal on macOS")
+}
+
+#[cfg(any(feature = "wgpu", all(feature = "metal", target_os = "macos")))]
+fn bench_dense<B: specrt::backends::Backend + 'static>(be: B, spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> {
     let started = std::time::Instant::now();
-    let be = specrt::backends::wgpu::Wgpu::new(None)?;
     let mut dense = specrt::backends::dense::Dense::load(be, spec, prompts.iter().max().copied().unwrap_or(128) + new_tokens)?;
     println!("{} adapter={} load={:.2}s weights={:.2} GB", spec.name, dense.description(), started.elapsed().as_secs_f64(), dense.weight_bytes() as f64 / 1e9);
     for &prompt_len in prompts {
