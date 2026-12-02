@@ -22,6 +22,7 @@ struct Scope<'a> {
     kernel: &'a Kernel,
     defs: Vec<(String, Def)>,
     errors: Vec<Diagnostic>,
+    stored: Vec<String>,
 }
 
 pub fn check(m: &Module) -> Vec<Diagnostic> {
@@ -30,7 +31,7 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
         if m.kernels[..n].iter().any(|o| o.name.text == k.name.text) {
             errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
         }
-        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new() };
+        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new(), stored: Vec::new() };
         s.kernel();
         errors.extend(s.errors);
     }
@@ -115,7 +116,12 @@ impl Scope<'_> {
                         _ => {}
                     }
                 }
-                Item::Const { name, value } => {
+                Item::Address { span } => {
+                    if k.shape == Shape::Group || norm {
+                        self.err(*span, "address base is for per row and per element kernels");
+                    }
+                }
+                Item::Const { name, value, .. } => {
                     if let ConstValue::Sym(s) = value {
                         self.gpu(&Name { text: s.clone(), span: name.span });
                     }
@@ -126,10 +132,11 @@ impl Scope<'_> {
                     self.define(name, Def::Word)
                 }
                 Item::Let { keep, name, rhs } => {
-                    if *keep && k.shape == Shape::Group {
+                    if *keep != Keep::No && k.shape == Shape::Group {
                         self.err(name.span, "keep is for per row and per element kernels; a per group kernel picks registers itself");
                     }
                     match rhs {
+                        Rhs::Expr(Expr::Name(n)) if n.text == "i" && name.text == "col" && k.shape != Shape::Group => {}
                         Rhs::Expr(Expr::Index(a)) => self.read(a),
                         Rhs::Expr(e) => self.value(e),
                         Rhs::Reduce(op, e, span) => {
@@ -165,7 +172,7 @@ impl Scope<'_> {
                 }
             }
         }
-        if norm && k.items.iter().any(|i| matches!(i, Item::Let { .. } | Item::Const { .. } | Item::Word { .. })) || norm && stores > 1 {
+        if norm && k.items.iter().any(|i| matches!(i, Item::Let { .. } | Item::Const { .. } | Item::Word { .. } | Item::Address { .. })) || norm && stores > 1 {
             self.err(k.span, format!("kernel {:?}: an rms_norm kernel holds only its params and the one norm store", k.name.text));
         }
         if stores == 0 {
@@ -202,7 +209,7 @@ impl Scope<'_> {
         let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
         match self.param(a) {
             Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
-            Some((Mode::Write, _)) if !norm => self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text)),
+            Some((Mode::Write, _)) if !norm && !(self.kernel.shape != Shape::Group && self.stored.contains(&a.buf.text)) => self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text)),
             _ => {}
         }
         self.index(&a.index);
@@ -216,9 +223,6 @@ impl Scope<'_> {
                     break;
                 }
             }
-            if self.kernel.shape != Shape::Group {
-                self.err(a.buf.span, "planes is a store of a per group kernel");
-            }
             self.index(&a.index);
             return;
         }
@@ -227,6 +231,7 @@ impl Scope<'_> {
             Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
             _ => {}
         }
+        self.stored.push(a.buf.text.clone());
         self.index(&a.index);
     }
 

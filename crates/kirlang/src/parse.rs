@@ -162,7 +162,17 @@ impl Parser {
                     }
                     _ => return self.expected("a number or a model symbol"),
                 };
-                Item::Const { name, value }
+                let fold = self.keyword("fold");
+                let wgsl = self.keyword("wgsl");
+                Item::Const { name, value, fold, wgsl }
+            }
+            Some("address") => {
+                let span = self.span();
+                self.at += 1;
+                if !self.keyword("base") {
+                    return self.expected("base");
+                }
+                Item::Address { span }
             }
             Some("word") => {
                 self.at += 1;
@@ -171,8 +181,15 @@ impl Parser {
                 Item::Word { name, value: self.ident()? }
             }
             Some(k @ ("let" | "keep")) => {
-                let keep = k == "keep";
+                let mut keep = if k == "keep" { Keep::Both } else { Keep::No };
                 self.at += 1;
+                if keep == Keep::Both && matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) {
+                    if self.keyword("cuda") {
+                        keep = Keep::Cuda;
+                    } else if self.keyword("wgsl") {
+                        keep = Keep::Wgsl;
+                    }
+                }
                 let name = self.ident()?;
                 self.need("=")?;
                 let rhs = if self.peek_ident() == Some("reduce") {

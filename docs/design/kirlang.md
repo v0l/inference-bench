@@ -102,6 +102,12 @@ Names in a value expression are `let` and `keep` names, `const` names, value par
 | `let m = reduce max(EXPR);` | row max | refused (no compose stage) | `max` |
 | `y[INDEX] = EXPR;` | store | `tile_store` (an expression gets an `epilogue` named `y_value` first) | `store` (index has `i`) or `put` (no `i`) |
 | `x[INDEX] = rms_norm(x[INDEX], EPS) * w[i];` | in place rms norm over `i` | refused | the whole body: `family = "head_rms"` |
+| `keep cuda v = ...;` and `keep wgsl v = ...;` | hold in a register on one backend only | `materialize = "cuda"` or `"wgsl"` | refused |
+| `address base;` | rows addressed from a `base` offset | `[rows] address = "base"` | refused |
+| `const c = V fold;` and `const c = V wgsl;` | fold identity values away; name the constant in WGSL | `fold = true`, `wgsl_const = true` | not used |
+| `planes[INDEX] = EXPR;` | bf16 hi and lo split store into `out_hi` and `out_lo` | `split_store` | `planes` |
+| `let col = i;` | the column index as a value | `index` stage (only a kernel name `col`) | refused |
+| `let s = x[row];` | a value broadcast along `i` | `tile_load` with layout `(width):(0)` | `pick` |
 
 A buffer read is the whole right side of a `let` or `keep`, or the argument of `rms_norm`; it does not appear inside a larger expression. Statements run in order and each name is defined once.
 
@@ -315,7 +321,7 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 
 1. Indexed access: `gather`, `gather_row` (with `limit`), `lookup`, `scatter`, `load` with `shift`. They need an index that reads another buffer (`table[idx[row] * G + i]`).
 2. Other description families: the row families besides `head_rms` (`span_rope`, `layernorm_segment`, `block_pool`, ...), `recurrence`, `seq_conv`, `group_norm`, `group_sum`, `group_update`, `token_hash`, `scan_attention` (a `scan` statement over KV rows with `online_softmax`) and the attention families. Each is a named parametric prim; a statement form per family, like `rms_norm` for `head_rms`, is the path.
-3. Emitter hints: `materialize = "cuda"` or `"wgsl"`, `address = "base"`, `const` with `fold` or `wgsl_const`, `split_store`, `index` stages. `rmsnorm`, `add_rmsnorm`, `norm_add` and `residual_add` use them, so their compose TOMLs cannot be written as `.kir` with the same text.
+3. Emitter hints are all source, written as annotations: `keep cuda` and `keep wgsl` (materialize), `address base`, `const ... fold` and `const ... wgsl`, `planes` (split store) and `let col = i` (index stage). None is derived yet: deriving `fold` from an identity value and `materialize` from use counts is the compiler pass work of the kir fusion issue, and removing the annotation needs the golden to show the same text. `rmsnorm`, `add_rmsnorm`, `norm_add`, `residual_add`, `logit_scale` and `dit_split` are byte identical to their TOMLs on every target in `golden.rs`.
 4. Storage types `f16`, packed `u8` and fp4 params.
 5. `planes` (the bf16 hi and lo split store of a group_map).
 

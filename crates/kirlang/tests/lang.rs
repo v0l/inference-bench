@@ -34,7 +34,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 9);
+    assert_eq!(kernels().len(), 16);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -134,6 +134,18 @@ fn naming_the_gpu_is_refused() {
     assert_err(&OK.replace("threads 32", "threads warpSize"), 1, 1, "warpSize names the GPU");
     assert_err(&OK.replace("= v;", "= v * lane;"), 5, 26, "lane names the GPU");
     assert_err(&OK.replace("param y", "param threadIdx").replace("y[", "threadIdx["), 3, 11, "threadIdx names the GPU");
+}
+
+#[test]
+fn emitter_hints_are_checked() {
+    assert_err(&OK.replace("    param x", "    address base;\n    param x"), 2, 5, "address base is for per row");
+    assert_err(&OK.replace("    param x", "    address top;\n    param x"), 2, 13, "expected base");
+    assert_err(&OK.replace("let v", "keep cuda v"), 4, 15, "keep is for per row");
+    let src = OK.replace("per group", "per row").replace("    param x", "    const c = 2 fold wgsl;\n    address base;\n    param x").replace("let v", "keep wgsl v");
+    let m = parse(&src).unwrap();
+    assert_eq!(m.to_string(), src.replace("param x: f32 activation read;\n    param y", "param x: f32 activation read;\n    param y"));
+    let toml = kirlang::toml(&m).unwrap().remove(0);
+    assert!(toml.contains("fold = true") && toml.contains("wgsl_const = true") && toml.contains("address = \"base\"") && toml.contains("materialize = \"wgsl\""), "{toml}");
 }
 
 #[test]

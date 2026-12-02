@@ -55,6 +55,25 @@ pub enum ConstValue {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    No,
+    Both,
+    Cuda,
+    Wgsl,
+}
+
+impl Keep {
+    pub fn word(self) -> &'static str {
+        match self {
+            Keep::No => "let",
+            Keep::Both => "keep",
+            Keep::Cuda => "keep cuda",
+            Keep::Wgsl => "keep wgsl",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reduce {
     Sum,
     Max,
@@ -130,9 +149,10 @@ pub enum Rhs {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Param { name: Name, ty: Type, role: Role, mode: Mode },
-    Const { name: Name, value: ConstValue },
+    Const { name: Name, value: ConstValue, fold: bool, wgsl: bool },
     Word { name: Name, value: Name },
-    Let { keep: bool, name: Name, rhs: Rhs },
+    Address { span: Span },
+    Let { keep: Keep, name: Name, rhs: Rhs },
     Store { dst: Access, value: Expr },
 }
 
@@ -237,6 +257,7 @@ impl Module {
             for item in &mut k.items {
                 match item {
                     Item::Param { name, .. } | Item::Const { name, .. } => name.span = Span::default(),
+                    Item::Address { span } => *span = Span::default(),
                     Item::Word { name, value } => {
                         name.span = Span::default();
                         value.span = Span::default();
@@ -328,7 +349,8 @@ impl fmt::Display for Module {
             for item in &k.items {
                 match item {
                     Item::Param { name, ty, role, mode } => writeln!(f, "    param {}: {ty} {} {};", name.text, role.word(), mode.word())?,
-                    Item::Const { name, value: ConstValue::Num(v) | ConstValue::Sym(v) } => writeln!(f, "    const {} = {v};", name.text)?,
+                    Item::Const { name, value: ConstValue::Num(v) | ConstValue::Sym(v), fold, wgsl } => writeln!(f, "    const {} = {v}{}{};", name.text, if *fold { " fold" } else { "" }, if *wgsl { " wgsl" } else { "" })?,
+                    Item::Address { .. } => writeln!(f, "    address base;")?,
                     Item::Word { name, value } => writeln!(f, "    word {} = {};", name.text, value.text)?,
                     Item::Let { keep, name, rhs } => {
                         let rhs = match rhs {
@@ -336,7 +358,7 @@ impl fmt::Display for Module {
                             Rhs::Reduce(Reduce::Sum, e, _) => format!("reduce sum({e})"),
                             Rhs::Reduce(Reduce::Max, e, _) => format!("reduce max({e})"),
                         };
-                        writeln!(f, "    {} {} = {rhs};", if *keep { "keep" } else { "let" }, name.text)?
+                        writeln!(f, "    {} {} = {rhs};", keep.word(), name.text)?
                     }
                     Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.index)?,
                 }

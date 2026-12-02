@@ -1,0 +1,7 @@
+kernel dit_split over split_width per element threads 256 {
+    param x: f32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    let v = x[row * width + i];
+    planes[row * width + i] = v;
+}

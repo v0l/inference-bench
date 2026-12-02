@@ -42,6 +42,12 @@ fn shape() -> Shape {
         .num("ple_embed_scale", 2.0)
         .num("ple_mix_scale", 0.7)
         .num("gate_up_rows", 6144.0)
+        .num("hidden", 2048.0)
+        .num("residual_scale", 0.5)
+        .num("logit_scale", 0.25)
+        .num("split_width", 512.0)
+        .num("freq", 256.0)
+        .num("time_scale", 1000.0)
 }
 
 fn targets() -> Vec<Target> {
@@ -135,6 +141,26 @@ fn indexed_kernels_agree_with_their_toml_on_every_target() {
     for name in ["ple_embed_gather", "g4_ple_act", "g3n_act"] {
         compare(name, &spec(&format!("specrt/specs/{name}.toml")));
     }
+}
+
+#[test]
+fn emitter_hints_lower_byte_identical_to_the_compose_tomls() {
+    for name in ["rmsnorm", "add_rmsnorm", "norm_add", "residual_add", "logit_scale"] {
+        compare(name, &spec(&format!("kir/kernels/compose_{name}.toml")));
+    }
+    compare("dit_split", &spec("specrt/specs/dit_split.toml"));
+    compare("dit_timestep", &spec("specrt/specs/dit_timestep.toml"));
+}
+
+#[test]
+fn hints_reach_the_emitted_text() {
+    let t = Target::wgpu_baseline();
+    let rms = emit(&kirlang("rmsnorm", &t, &shape())).unwrap();
+    assert!(rms.contains("EPS"), "{rms}");
+    let cuda = emit(&kirlang("add_rmsnorm", &Target::sm_120(), &shape())).unwrap();
+    assert!(cuda.contains("base") && cuda.contains("kir_block_sum"), "{cuda}");
+    let split = emit(&kirlang("dit_split", &Target::sm_120(), &shape())).unwrap();
+    assert!(split.contains("kir_split_bf16"), "{split}");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANES, norm_form};
+use crate::check::{PLANES, PLANE_PARAMS, norm_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -122,9 +122,15 @@ impl Lower<'_> {
                     out.line(format!("role = {:?}", role.word()));
                     out.line(format!("access = {:?}", mode.word()));
                 }
-                Item::Const { name, value } => {
+                Item::Const { name, value, fold, wgsl } => {
                     out.line("\n[[const]]");
                     out.line(format!("name = {:?}", name.text));
+                    if *fold {
+                        out.line("fold = true");
+                    }
+                    if *wgsl {
+                        out.line("wgsl_const = true");
+                    }
                     match value {
                         ConstValue::Num(n) => out.line(format!("value = {}", number(n, name.span)?)),
                         ConstValue::Sym(s) => out.line(format!("value = {s:?}")),
@@ -317,42 +323,50 @@ impl Lower<'_> {
         for a in &accesses {
             let s = a.buf.span;
             let ix = self.index(a)?;
-            let buf = a.buf.text.clone();
+            let planes = a.buf.text == PLANES;
+            let bufs: Vec<String> = if planes { PLANE_PARAMS.iter().map(|p| p.to_string()).collect() } else { vec![a.buf.text.clone()] };
             let row = ix.coeff(Some(Axis::Row));
             let row_text = row.text();
-            match rows.get(&buf) {
-                Some((t, _)) if *t != row_text => return Err(Diagnostic::new(s, format!("{buf:?} is read with row term {row_text} here and {t} before; one buffer advances by one row step"))),
-                Some(_) => {}
-                None => {
-                    rows.insert(buf.clone(), (row_text, s));
-                    if !row.is_zero() {
-                        match row.without("width").and_then(|m| m.int()) {
-                            Some(m) if m > 0 => per_row.push((buf.clone(), if m == 1 { buf.clone() } else { format!("{buf}*{m}") })),
-                            _ => {
-                                strides.insert(buf.clone(), self.coeff(&row, s, "row")?);
+            for buf in &bufs {
+                match rows.get(buf) {
+                    Some((t, _)) if *t != row_text => return Err(Diagnostic::new(s, format!("{buf:?} is read with row term {row_text} here and {t} before; one buffer advances by one row step"))),
+                    Some(_) => {}
+                    None => {
+                        rows.insert(buf.clone(), (row_text.clone(), s));
+                        if !row.is_zero() {
+                            match row.without("width").and_then(|m| m.int()) {
+                                Some(m) if m > 0 => per_row.push((buf.clone(), if m == 1 { buf.clone() } else { format!("{buf}*{m}") })),
+                                _ => {
+                                    strides.insert(buf.clone(), self.coeff(&row, s, "row")?);
+                                }
                             }
                         }
                     }
                 }
             }
             let step = ix.coeff(Some(Axis::I));
+            let broadcast = step.is_zero() && ix.coeff(None).is_zero();
             let step = match step.int() {
+                Some(0) if broadcast => 1,
                 Some(n) if n > 0 => n,
                 _ => return Err(Diagnostic::new(s, format!("the i term of an index is a positive whole number, not {}", step.text()))),
             };
             let c = ix.coeff(None);
             let (tile, rest) = match c.int() {
+                _ if broadcast => (Some(("\"(width):(0)\"".to_string(), "[\"i\"]".to_string())), String::from("0")),
                 Some(c) if step > 1 && (0..step).contains(&c) => (Some((format!("\"(width,{step}):({step},1)\""), format!("[\"i\", \"{c}\"]"))), String::from("0")),
                 _ if step > 1 => return Err(Diagnostic::new(s, format!("a strided index {step} * i takes a whole offset below {step}"))),
                 _ => (None, c.text()),
             };
-            match offsets.get(&buf) {
-                Some((t, _)) if *t != rest => return Err(Diagnostic::new(s, format!("{buf:?} is read at offset {rest} here and {t} before; one buffer has one row offset"))),
-                Some(_) => {}
-                None => {
-                    offsets.insert(buf.clone(), (rest.clone(), s));
-                    if !c.is_zero() && tile.is_none() {
-                        offset.insert(buf.clone(), self.coeff(&c, s, "offset")?);
+            for buf in &bufs {
+                match offsets.get(buf) {
+                    Some((t, _)) if *t != rest => return Err(Diagnostic::new(s, format!("{buf:?} is read at offset {rest} here and {t} before; one buffer has one row offset"))),
+                    Some(_) => {}
+                    None => {
+                        offsets.insert(buf.clone(), (rest.clone(), s));
+                        if !c.is_zero() && tile.is_none() {
+                            offset.insert(buf.clone(), self.coeff(&c, s, "offset")?);
+                        }
                     }
                 }
             }
@@ -364,7 +378,7 @@ impl Lower<'_> {
         self.args(&[], out);
         out.line("\n[rows]");
         out.line(format!("iter = {:?}", if self.k.shape == Shape::Row { "block" } else { "grid" }));
-        out.line("address = \"advance\"");
+        out.line(format!("address = {:?}", if self.k.items.iter().any(|i| matches!(i, Item::Address { .. })) { "base" } else { "advance" }));
         out.line(format!("per_row = [{}]", per_row.iter().map(|(_, p)| format!("{p:?}")).collect::<Vec<_>>().join(", ")));
         if !strides.is_empty() {
             out.line("\n[rows.stride]");
@@ -381,10 +395,11 @@ impl Lower<'_> {
         self.decls(out)?;
         let mut tiles = tiles.into_iter();
         let values: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Let { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
-        let mat = |keep: bool, f: &mut Vec<(&str, String)>| {
-            if keep {
-                f.push(("materialize", "\"both\"".into()));
-            }
+        let mat = |keep: Keep, f: &mut Vec<(&str, String)>| match keep {
+            Keep::No => {}
+            Keep::Both => f.push(("materialize", "\"both\"".into())),
+            Keep::Cuda => f.push(("materialize", "\"cuda\"".into())),
+            Keep::Wgsl => f.push(("materialize", "\"wgsl\"".into())),
         };
         let tile = |t: Option<(String, String)>, f: &mut Vec<(&str, String)>| {
             if let Some((layout, at)) = t {
@@ -394,6 +409,7 @@ impl Lower<'_> {
         };
         for item in &self.k.items {
             match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Name(n)), .. } if n.text == "i" => out.stage("index", &[("name", format!("{:?}", name.text))]),
                 Item::Let { keep, name, rhs: Rhs::Expr(Expr::Index(a)) } => {
                     let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
                     tile(tiles.next().flatten(), &mut f);
@@ -418,9 +434,9 @@ impl Lower<'_> {
                             held
                         }
                     };
-                    let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))];
+                    let mut f = if dst.buf.text == PLANES { vec![("dst", format!("{:?}", PLANE_PARAMS[0])), ("lo", format!("{:?}", PLANE_PARAMS[1])), ("value", format!("{value:?}"))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))] };
                     tile(tiles.next().flatten(), &mut f);
-                    out.stage("tile_store", &f);
+                    out.stage(if dst.buf.text == PLANES { "split_store" } else { "tile_store" }, &f);
                 }
                 _ => {}
             }
