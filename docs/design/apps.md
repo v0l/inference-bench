@@ -34,4 +34,4 @@ An app MSI carries only the app and the client. It does not bundle the tool or G
 
 ## Use case fit
 
-Not measured here: the 20 clip waveshark capture set (the path was never supplied, and audio stays out of git), Whisper small and large-v3-turbo on narrow band radio, Phonon against Kokoro. On LibriSpeech the engine's Whisper matches transformers (speech.md), so large-v3-turbo is the proposed default for accuracy and base.en for CPU only machines, to be confirmed on the capture set.
+Decided: client plus managed server. The capture set, the model choice and the Phonon against Kokoro comparison are in speech.md (Radio captures): large-v3-turbo by default when a GPU is present, base.en for CPU only machines that must stay near real time, Phonon in place of Kokoro. On the laptop host CPU even whisper-small takes 235 s for a 3.4 s clip, so a machine with no GPU is not served until #1743, #1744 or the CPU decision #1746 land.
