@@ -18,6 +18,7 @@ pub struct Stats {
     pub requests: Mutex<Vec<ChatRequest>>,
     pub loaded_names: Mutex<Vec<String>>,
     pub hung: AtomicBool,
+    pub hold: AtomicBool,
     pub refusal: Mutex<Option<String>>,
     pub consumed: AtomicUsize,
     pub sessions: Mutex<Option<Arc<inference_bench_core::specrt_sessions::Shared>>>,
@@ -86,6 +87,10 @@ impl Fake {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Generation, BackendError> {
         self.stats.prompts.lock().unwrap().push(prompt.to_string());
+        let held_until = Instant::now() + Duration::from_secs(60);
+        while self.stats.hold.load(Ordering::SeqCst) && Instant::now() < held_until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let started = Instant::now();
         std::thread::sleep(Duration::from_millis(self.first_delay_ms));
         let ttft = started.elapsed().as_secs_f64();

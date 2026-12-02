@@ -235,8 +235,9 @@ fn keys_from_the_environment_are_accepted() {
 
 #[test]
 fn full_queue_returns_429_with_retry_after() {
-    let shape = Shape { tokens: 3, first_delay_ms: 600, token_delay_ms: 1, ..Shape::default() };
+    let shape = Shape { tokens: 3, first_delay_ms: 0, token_delay_ms: 1, ..Shape::default() };
     let rig = start(config("max_concurrent = 1\nqueue_depth = 1\nretry_after_secs = 7\n[[models]]\nid='m'"), shape);
+    rig.stats.hold.store(true, Ordering::SeqCst);
     let mut held = Vec::new();
     for _ in 0..2 {
         held.push(rig.raw_post("/v1/chat/completions", &chat("m", true).to_string()));
@@ -245,6 +246,7 @@ fn full_queue_returns_429_with_retry_after() {
     let (status, _, headers) = rig.post("/v1/chat/completions", None, chat("m", false));
     assert_eq!(status, 429);
     assert_eq!(header(&headers, "retry-after"), Some("7"));
+    rig.stats.hold.store(false, Ordering::SeqCst);
     for mut s in held {
         assert!(read_until(&mut s, "[DONE]").contains("[DONE]"));
     }
