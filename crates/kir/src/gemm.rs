@@ -582,6 +582,7 @@ impl Kind {
     pub fn languages(&self) -> &'static [Language] {
         match self {
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Language::Wgsl],
+            Kind::GgmlGemv { .. } => &[Language::Cuda, Language::Msl],
             _ => &[Language::Cuda],
         }
     }
@@ -839,6 +840,9 @@ impl KernelInstance {
     }
 
     pub fn needs(&self) -> &'static [Feature] {
+        if matches!(self.kind, Kind::GgmlGemv { .. }) && self.target.language == Language::Msl {
+            return &[Feature::Subgroups];
+        }
         self.kind.needs()
     }
 

@@ -335,8 +335,12 @@ impl Heavy {
     }
 
     pub fn lower_gemv(&self, t: &Target) -> Result<GemvKernel, String> {
-        let Family::Gemv { wf } = self.family else { return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)) };
-        let (normed, epi, bias) = self.spell_ir(Some(OUT))?;
+        let wf = match self.family {
+            Family::Gemv { wf } => wf,
+            Family::GgmlGemv { .. } if t.language == crate::Language::Msl => WeightFormat::Ggml,
+            _ => return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)),
+        };
+        let (normed, epi, bias) = self.spell_ir(if matches!(self.family, Family::GgmlGemv { .. }) { None } else { Some(OUT) })?;
         let decoder = wf.decoder().to_string();
         let (n, k) = (self.problem.n, self.problem.k);
         let op = match (normed, epi) {
@@ -448,7 +452,11 @@ impl Heavy {
     }
 
     fn mainloop(&self, t: &Target, pass: &str) -> Result<(u32, u32, usize, usize), HeavyError> {
-        if let Family::Gemv { wf } = self.family {
+        if matches!(self.family, Family::Gemv { .. }) || (matches!(self.family, Family::GgmlGemv { .. }) && t.language == crate::Language::Msl) {
+            let wf = match self.family {
+                Family::Gemv { wf } => wf,
+                _ => WeightFormat::Ggml,
+            };
             let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder().into(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
                 .map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })?;
             return Ok((g.threads(), 0, 1, g.threads() as usize));
@@ -494,6 +502,7 @@ impl Heavy {
     fn check(&self, t: &Target, pass: &str) -> Result<(), HeavyError> {
         match self.family {
             Family::Gemv { .. } => self.compile_gemv(t, pass).map(|_| ()),
+            Family::GgmlGemv { .. } if t.language == crate::Language::Msl => self.compile_gemv(t, pass).map(|_| ()),
             Family::Tile { .. } if !self.prologue.is_empty() => {
                 self.budget(t, pass)?;
                 self.ir_for(t).map(|_| ()).map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })
