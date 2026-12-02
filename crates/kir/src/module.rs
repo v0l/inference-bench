@@ -212,8 +212,6 @@ fn lex(src: &str) -> Result<Vec<(Tok, u32, u32)>, String> {
                     text.push(d);
                 } else if exp_sign {
                     text.push(d);
-                } else if d.is_ascii_alphabetic() || d == '_' {
-                    break;
                 } else {
                     break;
                 }
