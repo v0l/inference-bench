@@ -51,7 +51,7 @@ api_keys_env = "INFERENCE_BENCH_API_KEYS"
 protect_metrics = false
 cors_origins = ["https://app.example"]   # "*" allows any origin
 tls = { cert = "cert.pem", key = "key.pem" }
-models_dir = "specs/"                # every *.toml becomes a model named after the file
+models_dir = "specs/"                # every *.kir or *.toml becomes a model named after the file
 default_model = "qwen3-0.6b"
 max_concurrent = 1                   # generations running at once
 queue_depth = 16                     # waiting requests before 429
