@@ -1,5 +1,6 @@
 pub mod ast;
 mod check;
+pub mod convert;
 pub mod cli;
 mod gather;
 mod index;

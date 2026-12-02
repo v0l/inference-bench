@@ -11,3 +11,4 @@ name = "kirlang"
 
 [dependencies]
 inference-bench-kir = { path = "../kir" }
+toml.workspace = true

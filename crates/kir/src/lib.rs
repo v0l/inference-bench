@@ -20,6 +20,7 @@ pub mod ir;
 pub mod iq_tables;
 pub mod layout;
 pub mod linear;
+pub mod module;
 pub mod mel;
 pub mod moe;
 pub mod ops;

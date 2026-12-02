@@ -438,7 +438,8 @@ pub(crate) fn intern(name: &str) -> &'static str {
 
 impl Description {
     pub fn parse(text: &str) -> Result<Description, String> {
-        let d: Description = toml::from_str(text).map_err(|e| format!("kernel description: {e}"))?;
+        let text = crate::module::normalize(text)?;
+        let d: Description = toml::from_str(&text).map_err(|e| format!("kernel description: {e}"))?;
         if d.kind != KIND {
             return Err(format!("kernel description {}: kind {:?} is not {KIND:?}", d.name, d.kind));
         }

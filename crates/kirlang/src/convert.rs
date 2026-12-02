@@ -1,0 +1,32 @@
+use kir::module;
+
+pub fn convert(toml_text: &str) -> Result<String, String> {
+    let kir_text = module::from_toml(toml_text)?;
+    let back = module::to_table(&kir_text).map_err(|e| format!("the converted text does not parse: {e}"))?;
+    let want: toml::Table = toml::from_str(toml_text).map_err(|e| e.to_string())?;
+    let want = with_kind(want);
+    if back != want {
+        return Err("the converted text loads to different data".into());
+    }
+    Ok(kir_text)
+}
+
+fn with_kind(mut table: toml::Table) -> toml::Table {
+    table.remove("kind").filter(|k| k.as_str() != Some(module::PLAIN_KIND)).into_iter().for_each(|k| {
+        table.insert("kind".into(), k);
+    });
+    table
+}
+
+pub fn to_toml(src: &str) -> Result<String, String> {
+    if module::is_native_kernel(src) {
+        let m = crate::parse(src).map_err(|e| e.to_string())?;
+        let texts = crate::toml(&m).map_err(|e| e.to_string())?;
+        let [text] = texts.as_slice() else { return Err("a spec file holds one kernel".into()) };
+        return Ok(text.clone());
+    }
+    if module::is_module(src) {
+        return module::to_toml(src);
+    }
+    Err("not a .kir file: it starts with neither a kernel nor a spec header".into())
+}
