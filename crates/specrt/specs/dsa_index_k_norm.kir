@@ -1,0 +1,6 @@
+kernel dsa_index_k_norm over index_head_dim per group threads 64 {
+    param x: f32 activation write;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    x[row * qkv_row + q_lora_rank + kv_lora_rank + qk_rope_head_dim + i] = layer_norm(x[row * qkv_row + q_lora_rank + kv_lora_rank + qk_rope_head_dim + i], 1e-6) * w[i] + b[i];
+}

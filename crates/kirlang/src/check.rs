@@ -49,6 +49,42 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
     errors
 }
 
+pub const ROPE: &str = "rope";
+pub const ROPE_INVERSE: &str = "rope_inverse";
+pub const LAYER_NORM: &str = "layer_norm";
+pub const BLOCK_POOL: &str = "block_pool";
+
+pub enum RowForm<'a> {
+    Rope { at: &'a Access, rot: &'a Expr, style: &'a Name, invert: bool, trig: Option<(&'a Name, &'a Name)> },
+    LayerNorm { at: &'a Access, eps: &'a Expr, w: &'a Access, b: &'a Access },
+    Pool { rot: &'a Expr, layers: &'a Expr, raw_width: &'a Expr, gate_offset: &'a Expr, eps: &'a Expr },
+}
+
+pub fn row_form(value: &Expr) -> Option<RowForm<'_>> {
+    match value {
+        Expr::Call(n, args) if n.text == ROPE || n.text == ROPE_INVERSE => match args.as_slice() {
+            [Expr::Index(at), rot, Expr::Name(style)] => Some(RowForm::Rope { at, rot, style, invert: n.text == ROPE_INVERSE, trig: None }),
+            [Expr::Index(at), rot, Expr::Name(style), Expr::Name(theta), Expr::Name(angles)] => Some(RowForm::Rope { at, rot, style, invert: n.text == ROPE_INVERSE, trig: Some((theta, angles)) }),
+            _ => None,
+        },
+        Expr::Call(n, args) if n.text == BLOCK_POOL => match args.as_slice() {
+            [rot, layers, raw_width, gate_offset, eps] => Some(RowForm::Pool { rot, layers, raw_width, gate_offset, eps }),
+            _ => None,
+        },
+        Expr::Bin(BinOp::Add, l, r, _) => match (&**l, &**r) {
+            (Expr::Bin(BinOp::Mul, n, w, _), Expr::Index(b)) => match (&**n, &**w) {
+                (Expr::Call(f, args), Expr::Index(w)) if f.text == LAYER_NORM => match args.as_slice() {
+                    [Expr::Index(at), eps] => Some(RowForm::LayerNorm { at, eps, w, b }),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn norm_form(value: &Expr) -> Option<(&Access, &Expr, Option<&Access>)> {
     fn norm(e: &Expr) -> Option<(&Access, &Expr)> {
         match e {
@@ -92,7 +128,7 @@ impl Scope<'_> {
         if self.gpu(n) {
             return;
         }
-        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == PLANES {
+        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PLANES {
             self.err(n.span, format!("{:?} is an axis or a builtin and cannot be redefined", n.text));
         } else if self.def(&n.text).is_some() {
             self.err(n.span, format!("{:?} is defined twice", n.text));
@@ -112,7 +148,7 @@ impl Scope<'_> {
         self.gpu(&k.name);
         self.size(&k.extent, k.span);
         self.size(&k.threads, k.span);
-        let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
+        let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         let mut stores = 0;
         for item in &k.items {
             match item {
@@ -187,6 +223,10 @@ impl Scope<'_> {
                         self.write(dst);
                         continue;
                     }
+                    if let Some(form) = row_form(value) {
+                        self.row_form(k, dst, form);
+                        continue;
+                    }
                     if let Some((first, second)) = e4m3_pair(value) {
                         if k.shape != Shape::Group {
                             self.err(dst.buf.span, "pack_e4m3 needs a per group kernel");
@@ -207,6 +247,44 @@ impl Scope<'_> {
         if stores == 0 {
             self.err(k.span, format!("kernel {:?} stores nothing", k.name.text));
         }
+    }
+
+    fn row_form(&mut self, k: &Kernel, dst: &Access, form: RowForm) {
+        if k.shape != Shape::Group {
+            self.err(dst.buf.span, "rope, layer_norm and block_pool need a per group kernel");
+        }
+        match form {
+            RowForm::Rope { at, rot, style, trig, .. } => {
+                if !matches!(style.text.as_str(), "pairs" | "halves") {
+                    self.err(style.span, "a rope style is pairs or halves");
+                }
+                if at.buf.text != dst.buf.text || at.index.to_string() != dst.index.to_string() {
+                    self.err(at.buf.span, "rope rotates in place: its access must equal the store's");
+                }
+                self.index(&at.index);
+                self.plain(rot);
+                for n in trig.iter().flat_map(|(a, b)| [*a, *b]) {
+                    self.eps(&Expr::Name(n.clone()));
+                }
+            }
+            RowForm::LayerNorm { at, eps, w, b } => {
+                if at.buf.text != dst.buf.text || at.index.to_string() != dst.index.to_string() {
+                    self.err(at.buf.span, "layer_norm normalises in place: its access must equal the store's");
+                }
+                self.index(&at.index);
+                self.eps(eps);
+                self.read(w);
+                self.read(b);
+            }
+            RowForm::Pool { rot, layers, raw_width, gate_offset, eps } => {
+                for e in [rot, layers, raw_width, gate_offset] {
+                    self.plain(e);
+                }
+                self.eps(eps);
+                self.index(&dst.index);
+            }
+        }
+        self.write(dst);
     }
 
     fn eps(&mut self, e: &Expr) {
@@ -245,7 +323,7 @@ impl Scope<'_> {
             self.index(&a.index);
             return;
         }
-        let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
+        let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         match self.param(a) {
             Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
             Some((Mode::Write, _)) if !norm && !(self.kernel.shape != Shape::Group && self.stored.contains(&a.buf.text)) => self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text)),
@@ -337,6 +415,9 @@ impl Scope<'_> {
     fn call(&self, n: &Name, arity: usize) -> Option<Diagnostic> {
         if GPU_NAMES.contains(&n.text.as_str()) {
             return Some(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text)));
+        }
+        if n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL {
+            return Some(Diagnostic::new(n.span, format!("{} is only the whole value of an in place store", n.text)));
         }
         if n.text == "rms_norm" {
             return Some(Diagnostic::new(n.span, "rms_norm is only the whole value of an in place store, x[...] = rms_norm(x[...], eps) * w[i]"));

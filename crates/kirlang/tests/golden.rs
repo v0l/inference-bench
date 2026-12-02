@@ -233,6 +233,47 @@ fn f16_params_load_through_the_f16_path() {
 }
 
 #[test]
+fn rope_layernorm_and_pool_lower_byte_identical_to_their_toml() {
+    let s = shape()
+        .num("qk_rope_head_dim", 64.0)
+        .num("q_lora_rank", 512.0)
+        .num("kv_lora_rank", 512.0)
+        .num("index_head_dim", 128.0)
+        .num("qkv_row", 4096.0)
+        .num("index_q_row", 2048.0)
+        .num("qk_nope_head_dim", 128.0)
+        .num("heads", 8.0)
+        .num("hd_g", 256.0)
+        .num("hd_s", 128.0)
+        .num("q_w", 2048.0)
+        .num("theta_g", 1000000.0)
+        .num("theta_s", 10000.0)
+        .num("angles_g", 128.0)
+        .num("angles_s", 64.0)
+        .num("iq_w", 1024.0)
+        .num("qr_w", 1536.0)
+        .num("qk", 192.0)
+        .num("rotary_dim", 64.0)
+        .num("head_dim", 128.0)
+        .num("index_heads", 8.0)
+        .num("comp_i_layers", 4.0)
+        .num("comp_layers", 4.0)
+        .num("raw_layers", 4.0);
+    let names = [
+        "dsa_index_rope_k", "dsa_index_rope_q", "dsa_rope_k", "dsa_rope_q", "g4_k_rope_g", "g4_k_rope_s", "g4_q_rope_g", "g4_q_rope_s", "hy4_iq_rope", "hy4_rope_q", "mla_rope_k", "mla_rope_q", "v32_index_rope_k",
+        "v32_index_rope_q", "v41_ik_rope", "v4_iq_rope", "v4_kv_rope", "v4_o_rope", "v4_q_rope", "dsa_index_k_norm", "hy4_ik_pool", "v41_pool", "v4_csa_pool", "v4_hca_pool", "v4_idx_pool",
+    ];
+    for name in names {
+        let theirs = Description::parse(&spec(&format!("specrt/specs/{name}.toml"))).unwrap().build(&Target::sm_120(), &s);
+        let ours = kirlang(name, &Target::sm_120(), &s);
+        assert!(theirs.is_ok(), "{name}: {theirs:?}");
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(emit(&ours), emit(&theirs), "{name}");
+        assert!(emit(&ours).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn a_kernel_extent_product_lowers_ple_conv_byte_identical_to_its_toml() {
     let s = shape().num("streams", 4.0).num("ple_conv_taps", 4.0).num("ngram_size", 3.0).num("ple_layers", 1.0);
     let theirs = Description::parse(&spec("specrt/specs/ple_conv.toml")).unwrap().build(&Target::sm_120(), &s);

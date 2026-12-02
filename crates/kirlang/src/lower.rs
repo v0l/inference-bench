@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, e4m3_pair, norm_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, e4m3_pair, norm_form, row_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -201,6 +201,10 @@ impl Lower<'_> {
             self.conv(&mut out)?;
             return Ok(out.text);
         }
+        if let Some((dst, form)) = self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { row_form(value).map(|f| (dst, f)) } else { None }) {
+            self.row_family(dst, form, &mut out)?;
+            return Ok(out.text);
+        }
         match self.k.shape {
             Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
@@ -209,6 +213,71 @@ impl Lower<'_> {
             Shape::Row | Shape::Element => self.compose(&mut out)?,
         }
         Ok(out.text)
+    }
+
+    fn size_expr(&self, e: &Expr, what: &str) -> R<String> {
+        let a = affine(e, self.extent())?;
+        if a.terms.iter().any(|(ax, _)| ax.is_some()) {
+            return Err(Diagnostic::new(e.span(), format!("the {what} is a size with no axis")));
+        }
+        self.coeff(&a.coeff(None), e.span(), what)
+    }
+
+    fn number_expr(&self, e: &Expr, what: &str) -> R<String> {
+        match e {
+            Expr::Num(n, s) => number(n, *s),
+            Expr::Name(n) => Ok(format!("{:?}", n.text)),
+            other => Err(Diagnostic::new(other.span(), format!("the {what} is a number or a model symbol"))),
+        }
+    }
+
+    fn row_family(&self, dst: &Access, form: RowForm, out: &mut Out) -> R<()> {
+        let s = dst.buf.span;
+        let place = |a: &Access| -> R<Vec<(&str, String)>> {
+            let ix = self.index(a)?;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                return Err(Diagnostic::new(a.buf.span, "a row family runs over i with unit step"));
+            }
+            Ok(vec![("row", self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?), ("head", self.coeff(&ix.coeff(Some(Axis::Grp)), s, "group")?), ("offset", ix.coeff(None).render(&self.width))])
+        };
+        let (family, fields) = match form {
+            RowForm::Rope { at, rot, style, invert, trig } => {
+                let mut f = place(at)?;
+                f.push(("rot", self.size_expr(rot, "rope span")?));
+                f.push(("style", format!("{:?}", style.text)));
+                if invert {
+                    f.push(("invert", "true".into()));
+                }
+                if let Some((theta, angles)) = trig {
+                    f.push(("theta", format!("{:?}", theta.text)));
+                    f.push(("angles", format!("{:?}", angles.text)));
+                }
+                ("span_rope", f)
+            }
+            RowForm::LayerNorm { at, eps, .. } => {
+                let mut f = vec![("width", size(&self.k.extent))];
+                f.extend(place(at)?);
+                f.push(("eps", self.number_expr(eps, "layer_norm eps")?));
+                ("layernorm_segment", f)
+            }
+            RowForm::Pool { rot, layers, raw_width, gate_offset, eps } => {
+                let f = vec![
+                    ("dim", size(&self.k.extent)),
+                    ("rot", self.size_expr(rot, "pool rotary span")?),
+                    ("layers", self.size_expr(layers, "pool layers")?),
+                    ("raw_width", self.size_expr(raw_width, "pool raw width")?),
+                    ("gate_offset", self.size_expr(gate_offset, "pool gate offset")?),
+                    ("eps", self.number_expr(eps, "pool eps")?),
+                ];
+                ("block_pool", f)
+            }
+        };
+        self.head(family, out);
+        out.line("\n[args]");
+        for (k, v) in &fields {
+            out.line(format!("{k} = {v}"));
+        }
+        self.decls(out)
     }
 
     fn norm(&self, dst: &Access, eps: &Expr, w: Option<&Access>, out: &mut Out) -> R<()> {

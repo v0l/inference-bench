@@ -1,0 +1,8 @@
+kernel g4_k_rope_g over hd_g per group threads 64 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * qkv_row + grp * hd_g + q_w + i] = rope(x[row * qkv_row + grp * hd_g + q_w + i], hd_g, halves, theta_g, angles_g);
+}
