@@ -71,6 +71,7 @@ struct Model<B: Backend> {
 pub struct Dense<B: Backend> {
     be: B,
     m: Model<B>,
+    _mapped: Checkpoint,
 }
 
 fn rows_of<'a>(m: &'a Matrix, nrows: usize, cols: usize, what: &str) -> Result<DeviceRows<'a>> {
@@ -81,7 +82,10 @@ fn rows_of<'a>(m: &'a Matrix, nrows: usize, cols: usize, what: &str) -> Result<D
         }
         Matrix::Ggml(g) => {
             ensure!(g.rows.len() == nrows && g.cols == cols, "{what} is {}x{}, expected {nrows}x{cols}", g.rows.len(), g.cols);
-            Ok(DeviceRows { parts: g.parts.iter().map(|p| std::borrow::Cow::Borrowed(p.as_ref())).collect(), rows: g.rows.clone(), cols })
+            Ok(DeviceRows { parts: g.parts.iter().map(|p| match p {
+                std::borrow::Cow::Borrowed(b) => std::borrow::Cow::Borrowed(*b),
+                std::borrow::Cow::Owned(v) => std::borrow::Cow::Owned(v.clone()),
+            }).collect(), rows: g.rows.clone(), cols })
         }
         _ => bail!("{what} uses weights that are not yet on wgpu"),
     }
@@ -103,7 +107,7 @@ struct GemvWanted<'a> {
 }
 
 fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str, bf16: bool, gemv: Option<GemvWanted>) -> Result<WMat<B>> {
-    let mapped = gemv.is_none() && matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
+    let mapped = matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
     let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
     let data = be.alloc_weights(&parts, mapped).with_context(|| format!("{what} weights"))?;
     let table = be.alloc(rows.rows.len() as u64 * 4)?;
@@ -392,7 +396,7 @@ impl<B: Backend> Dense<B> {
         }
         let prefill = stage_plan(&staged, Phase::Prefill, first, last);
         let decode = stage_plan(&staged, Phase::Decode, first, last);
-        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl } })
+        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl }, _mapped: checkpoint })
     }
 
     pub fn hidden(&self) -> usize {
@@ -400,7 +404,7 @@ impl<B: Backend> Dense<B> {
     }
 
     pub fn stage_forward(&mut self, slot: usize, pos0: usize, input: StageInput<'_>, decode: bool, sample: bool) -> Result<StageOutput> {
-        let Self { be, m } = self;
+        let Self { be, m, .. } = self;
         ensure!(slot < m.slots, "slot {slot} out of {}", m.slots);
         let hidden = m.spec.dims.hidden;
         let n = match &input {
@@ -516,7 +520,7 @@ impl<B: Backend> Dense<B> {
     }
 
     fn prefill(&mut self, prompt: &[u32], all_logits: bool, sampling: Sampling) -> Result<Vec<f32>> {
-        let Self { be, m } = self;
+        let Self { be, m, .. } = self;
         let vocab = m.spec.dims.vocab;
         be.upload(&m.scratch.tokens, 0, &words(prompt));
         let mut logits = Vec::new();
@@ -590,7 +594,7 @@ impl<B: Backend> Dense<B> {
             }
             let steps = DECODE_STEPS_PER_SUBMIT.min(new_tokens - tokens.len());
             let base = n + tokens.len() - 1;
-            let Self { be, m } = self;
+            let Self { be, m, .. } = self;
             for k in 0..steps {
                 Self::decode_step(be, m, base + k, sampling)?;
             }
