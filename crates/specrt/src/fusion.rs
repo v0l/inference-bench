@@ -15,6 +15,9 @@ const CUDA_LAUNCH_US: f64 = 2.0;
 const CUDA_ROUND_TRIP_US: f64 = 0.8;
 const CUDA_REREAD_RATE: f64 = 0.25;
 const WGSL_GBS: f64 = 200.0;
+const MSL_GBS: f64 = WGSL_GBS;
+const MSL_LAUNCH_US: f64 = WGSL_LAUNCH_US;
+const MSL_ROUND_TRIP_US: f64 = WGSL_ROUND_TRIP_US;
 const WGSL_LAUNCH_US: f64 = 5.0;
 const WGSL_ROUND_TRIP_US: f64 = 2.0;
 const FP4_ACT_GROUP: usize = 16;
@@ -62,7 +65,16 @@ impl Costs {
                 max_regs: t.max_regs,
                 peak_flops_per_byte: None,
             },
-            kir::Language::Wgsl | kir::Language::Hip | kir::Language::Msl => Costs {
+            kir::Language::Msl => Costs {
+                launch_bytes: us_bytes(MSL_LAUNCH_US, MSL_GBS),
+                round_trip_bytes: us_bytes(MSL_ROUND_TRIP_US, MSL_GBS),
+                reread_rate: 1.0,
+                reread_overlap: 0.0,
+                smem_limit: t.smem_limit as u64,
+                max_regs: t.max_regs,
+                peak_flops_per_byte: None,
+            },
+            kir::Language::Wgsl | kir::Language::Hip => Costs {
                 launch_bytes: us_bytes(WGSL_LAUNCH_US, WGSL_GBS),
                 round_trip_bytes: us_bytes(WGSL_ROUND_TRIP_US, WGSL_GBS),
                 reread_rate: 1.0,
