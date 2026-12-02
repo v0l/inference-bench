@@ -168,7 +168,7 @@ fn the_gather_reads_its_table_in_the_stored_dtype_with_one_fp8_scale() {
 
 #[test]
 fn an_undilated_seq_conv_emits_the_same_text_as_before() {
-    let text = std::fs::read_to_string(specs().join("mamba2_conv.toml")).unwrap();
+    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kirlang/tests/reference/mamba2_conv.toml")).unwrap();
     let shape = Shape::new().num("ssm_in", 300.0).num("ssm_inner", 64.0).num("ssm_conv", 96.0).num("ssm_taps", 4.0).num("linear_layers", 2.0);
     let plain = Description::parse(&text).unwrap().build(&Target::sm_120(), &shape).unwrap();
     let one = Description::parse(&text.replace("taps = \"ssm_taps\"", "taps = \"ssm_taps\"\ndilation = 1")).unwrap().build(&Target::sm_120(), &shape).unwrap();
