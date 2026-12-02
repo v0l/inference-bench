@@ -289,6 +289,14 @@ kernel/net/core/failover.ko.xz:
     }
 
     #[test]
+    fn a_built_in_dependency_is_not_a_module_to_load() {
+        let dep = "extra/nvidia.ko: kernel/drivers/gpu/drm/drm.ko\n";
+        let idx = ModuleIndex::parse(dep, "", "kernel/drivers/gpu/drm/drm.ko\n");
+        let got = idx.closure(&["drm".into(), "nvidia".into()]).unwrap();
+        assert_eq!(got, ["extra/nvidia.ko"]);
+    }
+
+    #[test]
     fn the_host_module_index_reads() {
         let Ok(release) = host_release() else { return };
         let dir = PathBuf::from("/lib/modules").join(release);
