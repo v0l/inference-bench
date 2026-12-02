@@ -119,7 +119,7 @@ fn swiglu_follows_the_model_activation_word() {
 
 #[test]
 fn indexed_and_planes_kernels_lower_byte_identical_to_their_toml() {
-    for name in ["ple_embed_gather", "engram_gather", "g4_ple_act", "g3n_ple_mix", "g3n_act"] {
+    for name in ["ple_embed_gather", "engram_gather", "g4_ple_act", "g3n_ple_mix", "g3n_act", "g4_ple_mix", "v41_engram_gather", "engram_gather_fp8"] {
         let toml = spec(&format!("specrt/specs/{name}.toml"));
         for dtype in [None, Some("bf16"), Some("fp8")] {
             let mut s = shape();
