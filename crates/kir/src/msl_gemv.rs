@@ -226,6 +226,21 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("    float acc[ROWS];\n    ulong base[ROWS];\n    uint code[ROWS];\n    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = 0.0f;\n");
     o.push_str(row_setup(s.weights));
     o.push_str("    }\n");
+    let wide = s.weights == Weights::Ggml;
+    if wide {
+        let all_q4k = (0..s.rows).map(|r| format!("code[{r}] == 0u")).collect::<Vec<_>>().join(" && ");
+        o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
+        for (name, off) in [("xl", ""), ("xh", " + 32u")] {
+            o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
+            if let Some(n) = &nx {
+                o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
+            } else {
+                o.push_str(&format!("                    {name}[t] = xv;\n"));
+            }
+            o.push_str("                }\n");
+        }
+        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
+    }
     o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
     if let Some(n) = &nx {
         o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
@@ -235,7 +250,11 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
     o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
     o.push_str(&dot_body(s.weights));
-    o.push_str("        }\n    }\n    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
+    o.push_str("        }\n    }\n");
+    if wide {
+        o.push_str("    }\n");
+    }
+    o.push_str("    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
     o.push_str(&store(s)?);
     o.push_str("    }\n}\n");
     Ok(MslGemv { name: s.name.clone(), source: o, buffers: bufs, constants: constants(s), threads, rows_per_threadgroup: sgs as usize * s.rows })

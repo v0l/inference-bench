@@ -171,6 +171,29 @@ inline float dot8_q4_k(device const uchar* w, ulong sb, uint i0, thread const fl
     return d * float(sm.x) * nibbles8(q, xc) - dmin * float(sm.y) * sx;
 }
 
+inline float dot16_q4_k(device const uchar* w, ulong sb, uint j, uint hh, thread const float* xl, thread const float* xh) {
+    uint3 sw = uint3(wu32(w, sb + 4ul), wu32(w, sb + 8ul), wu32(w, sb + 12ul));
+    uint dd = wu32(w, sb);
+    float d = float(as_type<half>(ushort(dd & 0xffffu)));
+    float dmin = float(as_type<half>(ushort(dd >> 16u)));
+    uint2 s_lo = scale_min_words(sw, 2u * j);
+    uint2 s_hi = scale_min_words(sw, 2u * j + 1u);
+    uint4 q = *reinterpret_cast<device const uint4*>(w + sb + 16ul + 32ul * j + 16ul * hh);
+    float lo = 0.0f;
+    float hi = 0.0f;
+    float sxl = 0.0f;
+    float sxh = 0.0f;
+    for (uint t = 0u; t < 4u; t++) {
+        float4 a = float4(xl[4u * t], xl[4u * t + 1u], xl[4u * t + 2u], xl[4u * t + 3u]);
+        float4 b = float4(xh[4u * t], xh[4u * t + 1u], xh[4u * t + 2u], xh[4u * t + 3u]);
+        lo += dot(float4(as_type<uchar4>(q[t] & 0x0f0f0f0fu)), a);
+        hi += dot(float4(as_type<uchar4>((q[t] >> 4u) & 0x0f0f0f0fu)), b);
+        sxl += a.x + a.y + a.z + a.w;
+        sxh += b.x + b.y + b.z + b.w;
+    }
+    return d * (float(s_lo.x) * lo + float(s_hi.x) * hi) - dmin * (float(s_lo.y) * sxl + float(s_hi.y) * sxh);
+}
+
 inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
     uint hr = i0 / 128u;
     uint r = i0 % 128u;
