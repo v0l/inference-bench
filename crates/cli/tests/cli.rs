@@ -181,8 +181,8 @@ fn an_unknown_flag_or_target_is_a_clear_error() {
 }
 
 fn spec_body(name: &str, layers: u32) -> String {
-    let base = specrt_spec("qwen3-0.6b.toml");
-    base.replace("name = \"qwen3-0.6b\"", &format!("name = \"{name}\"")).replace("count = 28", &format!("count = {layers}"))
+    let base = specrt_spec("qwen3-0.6b.kir");
+    base.replace("spec \"qwen3-0.6b\" {", &format!("spec \"{name}\" {{")).replace("count = 28;", &format!("count = {layers};"))
 }
 
 fn specrt_spec(file: &str) -> String {
@@ -211,11 +211,11 @@ fn specs_update_status_and_rollback() {
     assert!(text.contains("cache        empty, using the embedded snapshot"), "{text}");
     assert!(text.lines().any(|l| l.starts_with("llama-3.2-1b") && l.contains("embedded")), "{text}");
 
-    publish(&script, &[("qwen3-0.6b.toml", spec_body("qwen3-0.6b", 2)), ("new-model.toml", spec_body("new-model", 3))], "v1", "aaaaaaa1111");
+    publish(&script, &[("qwen3-0.6b.kir", spec_body("qwen3-0.6b", 2)), ("new-model.kir", spec_body("new-model", 3))], "v1", "aaaaaaa1111");
     let o = specs_cmd(&out, &s.url, &["update"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(stdout(&o).trim(), "specs updated: added new-model, qwen3-0.6b");
-    publish(&script, &[("qwen3-0.6b.toml", spec_body("qwen3-0.6b", 4)), ("new-model.toml", spec_body("new-model", 3))], "v2", "bbbbbbb2222");
+    publish(&script, &[("qwen3-0.6b.kir", spec_body("qwen3-0.6b", 4)), ("new-model.kir", spec_body("new-model", 3))], "v2", "bbbbbbb2222");
     assert_eq!(stdout(&specs_cmd(&out, &s.url, &["update"])).trim(), "specs updated: updated qwen3-0.6b");
     assert_eq!(stdout(&specs_cmd(&out, &s.url, &["update"])).trim(), "specs are up to date");
 
