@@ -1,5 +1,3 @@
-#[cfg(feature = "cuda")]
-pub mod cuda;
 pub mod allreduce;
 pub mod attention;
 pub mod bandwidth;
@@ -33,12 +31,16 @@ pub mod scan;
 pub mod target;
 pub mod vision;
 pub mod weight_quant;
+#[cfg(feature = "cuda")]
+pub mod cuda;
+#[cfg(feature = "msl")]
+pub mod msl;
 #[cfg(feature = "wgsl")]
 pub mod wgsl;
 
 pub use layout::{Dialect, Layout};
 pub use source::KirSource;
-pub use target::{BlockSum, Feature, Language, Target};
+pub use target::{BlockSum, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 mod source;
 

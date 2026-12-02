@@ -99,7 +99,7 @@ fn every_emitter_refuses_msl_by_name() {
     assert!(prim.emit().unwrap_err().contains("has no Msl lowering"));
 
     let compose = kir::desc::Description::composed("swiglu").unwrap().build(&t, &kir::desc::Shape::new().num("inter", 3072.0).word("mlp_act", "silu"));
-    assert!(compose.unwrap_err().contains("compose has no MSL lowering yet"));
+    assert!(compose.is_ok());
 }
 
 #[test]
@@ -224,5 +224,75 @@ fn moe_shape() -> kir::moe::MoeShape {
         split_input: false,
         expert_scale: false,
         fp8_channel: false,
+    }
+}
+
+fn m1_kernels() -> Vec<(String, Kernel)> {
+    let t = apple7();
+    let shape = kir::desc::Shape::new()
+        .num("hidden", 1024.0)
+        .num("inter", 3072.0)
+        .num("vocab", 4096.0)
+        .num("norm_eps", 1e-6)
+        .num("residual_scale", 0.22)
+        .num("logit_scale", 0.5)
+        .num("logit_softcap", 30.0)
+        .word("mlp_act", "silu");
+    let mut out: Vec<(String, Kernel)> = kir::desc::COMPOSED
+        .iter()
+        .map(|(n, _)| (format!("compose_{n}"), kir::desc::Description::composed(n).unwrap().build(&t, &shape).unwrap()))
+        .collect();
+    out.push(("rmsnorm".into(), Kernel::rmsnorm(&t, 1024, 1e-6, 256).unwrap()));
+    out.push(("rmsnorm_segment".into(), Kernel::rmsnorm_segment(&t, "q_norm_rows", 64, 128, 0, 1e-6, 256).unwrap()));
+    out.push(("add_rmsnorm".into(), Kernel::add_rmsnorm(&t, 1024, 1e-6, 1.0, 256).unwrap()));
+    out.push(("norm_add".into(), Kernel::norm_add(&t, 1024, 1e-6, 0.0, 256).unwrap()));
+    out.push(("add".into(), Kernel::add_scaled(&t, "residual_add", 1024, 0.5, 256).unwrap()));
+    out.push(("scale".into(), Kernel::pointwise(&t, "logit_scale", 4096, kir::Pointwise::Scale(0.5), 256).unwrap()));
+    out.push(("softcap".into(), Kernel::pointwise(&t, "logit_softcap", 4096, kir::Pointwise::SoftCap(30.0), 256).unwrap()));
+    out.push(("fill".into(), Kernel::pointwise(&t, "clear_branch", 1024, kir::Pointwise::Fill(0.0), 256).unwrap()));
+    out.push(("swiglu".into(), Kernel::gated_activation(&t, "swiglu", 3072, Activation::Silu, 256).unwrap()));
+    out.push(("geglu".into(), Kernel::gated_activation(&t, "geglu", 3072, Activation::GeluTanh, 256).unwrap()));
+    out
+}
+
+fn golden(name: &str, actual: &str) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
+    if std::env::var_os("KIR_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}, run with KIR_BLESS=1"));
+    assert_eq!(actual, want, "golden {name} differs");
+}
+
+#[test]
+fn msl_emission_terminates_for_every_m1_body() {
+    for (name, k) in m1_kernels() {
+        kir::msl::emit_kernel(&k).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn msl_goldens() {
+    for (name, k) in m1_kernels() {
+        golden(&format!("msl/{name}.metal"), &kir::msl::emit_kernel(&k).unwrap());
+    }
+}
+
+#[test]
+fn msl_kernels_pass_the_static_check() {
+    for (name, k) in m1_kernels() {
+        let src = kir::msl::emit_kernel(&k).unwrap();
+        assert_eq!(src.matches("kernel void ").count(), 1, "{name}");
+        let indices: Vec<usize> = src.split("[[buffer(").skip(1).map(|r| r.split(")]]").next().unwrap().parse().unwrap()).collect();
+        assert_eq!(indices, (0..indices.len()).collect::<Vec<_>>(), "{name}");
+        assert!(indices.len() <= 31, "{name}");
+        assert_eq!(indices.len(), k.params.len() + 1, "{name}");
+        let bytes: u32 = src
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("threadgroup float red["))
+            .map(|r| r.split(']').next().unwrap().parse::<u32>().unwrap() * 4)
+            .sum();
+        assert_eq!(bytes, k.smem_bytes, "{name}");
     }
 }

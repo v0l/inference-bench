@@ -562,10 +562,11 @@ impl Description {
     fn mat(&self, m: &Option<String>) -> Result<Mat, String> {
         Ok(match m.as_deref() {
             None | Some("none") => Mat::default(),
-            Some("both") => Mat { cuda: true, wgsl: true },
-            Some("cuda") => Mat { cuda: true, wgsl: false },
-            Some("wgsl") => Mat { cuda: false, wgsl: true },
-            Some(o) => return Err(format!("{}: materialize {o:?} is not none, cuda, wgsl or both", self.name)),
+            Some("both") => Mat { cuda: true, wgsl: true, msl: true },
+            Some("cuda") => Mat { cuda: true, wgsl: false, msl: false },
+            Some("wgsl") => Mat { cuda: false, wgsl: true, msl: false },
+            Some("msl") => Mat { cuda: false, wgsl: false, msl: true },
+            Some(o) => return Err(format!("{}: materialize {o:?} is not none, cuda, msl, wgsl or both", self.name)),
         })
     }
 
