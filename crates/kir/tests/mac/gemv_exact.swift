@@ -134,4 +134,28 @@ for k in [1024, 1032, 3584] {
     _ = run(sr, [buf(wbits), buf(bias), buf(x), resid], groups: (n + 3) / 4)
     check("linear bf16 bias residual n=\(n) k=\(k)", floats(resid, n), (0..<n).map { Double(base[$0]) + Double(bias[$0]) + dot(wd[$0], x) }, tol: 2e-4)
 }
+func bench(_ label: String, _ file: String, name: String, n: Int, k: Int, rowBytes: Int, code: UInt32) throws {
+    let bytes = n * rowBytes
+    let wbuf = device.makeBuffer(length: bytes, options: .storageModeShared)!
+    memset(wbuf.contents(), 0x3c, bytes)
+    let table = (0..<n).map { UInt32(($0 * rowBytes) / 16) << 3 | code }
+    var x = [Float](repeating: 0.5, count: k)
+    x[0] = 1
+    let out = device.makeBuffer(length: 4 * n, options: .storageModeShared)!
+    let st = try pipeline(file, name: name, n: UInt32(n), k: UInt32(k), eps: nil)
+    let args = [wbuf, buf(table), buf(x), out]
+    _ = run(st, args, groups: (n + 7) / 8, reps: 3)
+    let reps = 100
+    let t = run(st, args, groups: (n + 7) / 8, reps: reps) / Double(reps)
+    print(String(format: "msl %@ m=%d k=%d: %.3f ms %.1f GB/s weights", label, n, k, t * 1e3, Double(bytes) / t / 1e9))
+}
+
+if CommandLine.arguments.count > 3 {
+    for (n, k) in [(4608, 3584), (18944, 3584), (3584, 18944)] {
+        try bench("bf16", "linear_ggml", name: "linear_ggml", n: n, k: k, rowBytes: 2 * k, code: 4)
+        try bench("q4_k", "linear_ggml", name: "linear_ggml", n: n, k: k, rowBytes: k / 256 * 144, code: 0)
+        try bench("q6_k", "linear_ggml", name: "linear_ggml", n: n, k: k, rowBytes: k / 256 * 224, code: 2)
+        try bench("q8_0", "linear_ggml", name: "linear_ggml", n: n, k: k, rowBytes: k / 256 * 272, code: 3)
+    }
+}
 exit(failed == 0 ? 0 : 1)
