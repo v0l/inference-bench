@@ -9,6 +9,12 @@ pub enum Access {
     Uniform,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Constant {
+    Uint(u32),
+    Float(f32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WgslKernel {
     pub name: &'static str,
@@ -16,6 +22,8 @@ pub struct WgslKernel {
     pub bindings: Vec<Access>,
     pub threads: u32,
     pub smem_bytes: u32,
+    pub constants: Vec<(u32, Constant)>,
+    pub entry: Option<&'static str>,
 }
 
 pub const LINEAR_TOKENS: usize = 8;
@@ -154,7 +162,7 @@ pub fn generate_msl(spec: &Spec, target: &kir::Target) -> Result<Vec<WgslKernel>
             .collect();
         msl_require(k.name)?;
         let source = kir::msl::emit_kernel(&k).map_err(anyhow::Error::msg)?;
-        out.push(WgslKernel { name: k.name, source, bindings, threads: k.threads, smem_bytes: k.smem_bytes });
+        out.push(WgslKernel { name: k.name, source, bindings, threads: k.threads, smem_bytes: k.smem_bytes, constants: Vec::new(), entry: None });
     }
     Ok(out)
 }
@@ -194,7 +202,7 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
     };
     use Access::*;
     use kir::wgsl::OpKind;
-    let op = |name: &'static str, kind: OpKind, bindings: &[Access]| WgslKernel { name, source: kir::wgsl::emit_op(kind, &shape), bindings: bindings.to_vec(), threads: 0, smem_bytes: 0 };
+    let op = |name: &'static str, kind: OpKind, bindings: &[Access]| WgslKernel { name, source: kir::wgsl::emit_op(kind, &shape), bindings: bindings.to_vec(), threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None };
     let mut out = vec![
         op("embed", OpKind::Embed, &[Read, Read, Read, Write, Uniform]),
         op("rope", OpKind::Rope, &[Write, Read, Read, Write, Write, Uniform]),
@@ -212,25 +220,25 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
                 kir::wgsl::Binding::Uniform => Uniform,
             })
             .collect();
-        out.push(WgslKernel { name: k.name, source: kir::wgsl::emit_kernel(&k).map_err(anyhow::Error::msg)?, bindings, threads: 0, smem_bytes: 0 });
+        out.push(WgslKernel { name: k.name, source: kir::wgsl::emit_kernel(&k).map_err(anyhow::Error::msg)?, bindings, threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
     }
     for (name, tokens) in [("linear", 1), ("linear_t8", LINEAR_TOKENS)] {
-        out.push(WgslKernel { name, source: kir::wgsl::emit_linear_op(&shape, tokens, LINEAR_WORKGROUP), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0 });
+        out.push(WgslKernel { name, source: kir::wgsl::emit_linear_op(&shape, tokens, LINEAR_WORKGROUP), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
     }
-    out.push(WgslKernel { name: "linear_tile", source: kir::wgsl::emit_linear_tile_op(&shape), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0 });
+    out.push(WgslKernel { name: "linear_tile", source: kir::wgsl::emit_linear_tile_op(&shape), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
     if target.has(kir::Feature::Subgroups) && target.warp_size == 32 {
-        out.push(WgslKernel { name: "flash", source: kir::wgsl::emit_flash_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0 });
-        out.push(WgslKernel { name: "flash_decode", source: kir::wgsl::emit_flash_decode_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0 });
+        out.push(WgslKernel { name: "flash", source: kir::wgsl::emit_flash_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
+        out.push(WgslKernel { name: "flash_decode", source: kir::wgsl::emit_flash_decode_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
         for (name, variant) in [("linear_sg", SgVariant::Any), ("linear_sg_bf16", SgVariant::Bf16), ("linear_sg_q4k", SgVariant::Q4K), ("linear_sg_q6k", SgVariant::Q6K)] {
-            out.push(WgslKernel { name, source: kir::wgsl::emit_linear_sg_op(&shape, variant), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0 });
+            out.push(WgslKernel { name, source: kir::wgsl::emit_linear_sg_op(&shape, variant), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
         }
     }
     if target.has(kir::Feature::CoopMatrix) {
         if spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
-            out.push(WgslKernel { name: "flash_coop", source: kir::wgsl::emit_flash_coop_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0 });
+            out.push(WgslKernel { name: "flash_coop", source: kir::wgsl::emit_flash_coop_op(&shape), bindings: vec![Read, Read, Read, Write, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
         }
         for (name, variant) in [("linear_coop", SgVariant::Any), ("linear_coop_bf16", SgVariant::Bf16), ("linear_coop_q4k", SgVariant::Q4K), ("linear_coop_q6k", SgVariant::Q6K)] {
-            out.push(WgslKernel { name, source: kir::wgsl::emit_linear_coop_op(&shape, variant), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0 });
+            out.push(WgslKernel { name, source: kir::wgsl::emit_linear_coop_op(&shape, variant), bindings: vec![Read, Write, Read, Read, Uniform], threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
         }
     }
     for k in crate::gemm::gemm_kernels(spec, target)?.kernels {
@@ -243,7 +251,7 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
             })
             .collect();
         let source = kir::wgsl::emit_gemm(&k).map_err(anyhow::Error::msg)?;
-        out.push(WgslKernel { name: crate::gemm::intern(&k.name), source, bindings, threads: 0, smem_bytes: 0 });
+        out.push(WgslKernel { name: crate::gemm::intern(&k.name), source, bindings, threads: 0, smem_bytes: 0, constants: Vec::new(), entry: None });
     }
     Ok(out)
 }

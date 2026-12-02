@@ -41,9 +41,26 @@ fn shape(rope_kind: u32, head_dim: usize) -> WgslShape {
 
 #[test]
 fn msl_prim_goldens() {
-    for (op, tag) in [(MslOp::Embed, "embed"), (MslOp::Rope, "rope"), (MslOp::Bias, "bias"), (MslOp::Argmax, "argmax"), (MslOp::Dequant, "dequant")] {
+    for (op, tag) in [(MslOp::Embed, "embed"), (MslOp::Rope, "rope"), (MslOp::FlashDecode, "flash_decode"), (MslOp::Bias, "bias"), (MslOp::Argmax, "argmax"), (MslOp::Dequant, "dequant")] {
         golden(&format!("msl_ops/{tag}.metal"), &emit_op(op, &shape(0, 128)).unwrap());
     }
+}
+
+#[test]
+fn msl_flash_decode_splits_keys_over_simdgroups_and_merges_in_threadgroup_memory() {
+    let src = emit_op(MslOp::FlashDecode, &shape(0, 128)).unwrap();
+    assert_eq!(src.matches("kernel void ").count(), 1);
+    for needle in ["simd_shuffle_xor", "simd_max", "simd_sum", "threadgroup float sm_acc[NSG * HEAD_DIM]", "device const float4* k_cache"] {
+        assert!(src.contains(needle), "{needle}");
+    }
+    let indices: Vec<usize> = src.split("[[buffer(").skip(1).map(|r| r.split(")]]").next().unwrap().parse().unwrap()).collect();
+    assert_eq!(indices, vec![0, 1, 2, 3, 4]);
+    assert_eq!(kir::msl_ops::decode_smem_bytes(128), 8 * (2 + 128) * 4);
+    assert!(kir::msl_ops::decode_smem_bytes(256) <= Target::named("apple7").unwrap().smem_limit);
+    let bad = WgslShape { head_dim: 72, ..shape(0, 128) };
+    assert!(emit_op(MslOp::FlashDecode, &bad).is_err());
+    let wide = WgslShape { head_dim: 512, ..shape(0, 128) };
+    assert!(emit_op(MslOp::FlashDecode, &wide).is_err());
 }
 
 #[test]
