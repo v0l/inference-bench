@@ -201,6 +201,8 @@ M3 status: `kir/src/msl_gemv.rs` lowers `Gemv::Linear`, `Norm` and `GateUpAct` f
 
 M2 status: `kir/src/msl_ops.rs` lowers embed (bf16 and ggml rows), rope with qk norm and KV write, argmax with seeded gumbel, bias and dequant rows; `ggml::msl_decoder` reads `device const uchar*` and `half` directly. Run on the M1 Pro with `tests/mac/compile_msl.swift`, `dequant_exact.swift` (fixtures from `specrt/tests/mac_fixtures.rs`, `MAC_FIXTURE_DIR`) and `prims_exact.swift`: dequant bit exact for Q4_K, Q5_K, Q6_K, Q8_0 and bf16, argmax and gumbel equal to the CPU, rope within 6e-7.
 
+M4 status: `kir/src/msl_ops.rs` lowers `MslOp::FlashDecode` (8 simdgroups split the keys, partials merged in threadgroup memory, f32 `float4` caches) beside embed, rope with qk norm and KV write, and argmax; `wgsl::generate` on an MSL target now emits those plus the description kernels, and `Dense` builds one `msl_gemv` kernel per matrix shape (function constants) and runs decode and prefill one token at a time on `[runtime] backend = "metal"`. Mac (M1 Pro, `tests/msl.rs`): Qwen3-0.6B bf16 mean KL 1.1e-10 against the CUDA reference with 64 of 64 greedy tokens equal, Q4_K_M mean KL 7.3e-5 max 2.4e-4 with 32 of 32 equal. Not done: the llama.cpp text check on 7B, prefix resume on Metal, the speed A/B (the Mac load average was 14 with other jobs running), so the `[runtime] backend` default stays `wgpu`.
+
 7. Model: greedy text equal to CUDA and to llama.cpp on Qwen3-0.6B bf16, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M (the gate #818 to 8 used), and KL inside the existing `compare_with_cuda` bounds.
 
 TensorFold's gates, mapped to tests that exist (CUDA) and run on the Metal backend once it serves them:
