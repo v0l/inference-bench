@@ -210,6 +210,17 @@ fn seq_conv_lowers_byte_identical_to_its_toml() {
 }
 
 #[test]
+fn a_kernel_extent_product_lowers_ple_conv_byte_identical_to_its_toml() {
+    let s = shape().num("streams", 4.0).num("ple_conv_taps", 4.0).num("ngram_size", 3.0).num("ple_layers", 1.0);
+    let theirs = Description::parse(&spec("specrt/specs/ple_conv.toml")).unwrap().build(&Target::sm_120(), &s);
+    let ours = kirlang("ple_conv", &Target::sm_120(), &s);
+    assert!(theirs.is_ok(), "{theirs:?}");
+    assert_eq!(ours, theirs);
+    assert_eq!(emit(&ours), emit(&theirs));
+    assert!(emit(&ours).is_ok());
+}
+
+#[test]
 fn row_softmax_lowers_byte_identical_to_its_toml() {
     let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("../reference/row_softmax.toml")).unwrap());
     assert_eq!(ok, ["Cuda", "Cuda"]);

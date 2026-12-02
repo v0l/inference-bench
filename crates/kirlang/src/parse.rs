@@ -71,6 +71,15 @@ impl Parser {
     }
 
     fn size(&mut self) -> R<Size> {
+        let mut l = self.size_atom()?;
+        while self.sym("*") {
+            let r = self.size_atom()?;
+            l = Size::Mul(Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+
+    fn size_atom(&mut self) -> R<Size> {
         match self.toks.get(self.at).cloned() {
             Some((Tok::Number(n), span)) => {
                 self.at += 1;

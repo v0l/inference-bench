@@ -91,8 +91,8 @@ impl Scope<'_> {
     }
 
     fn size(&mut self, s: &Size, span: Span) {
-        if let Size::Sym(t) = s {
-            self.gpu(&Name { text: t.clone(), span });
+        for t in s.symbols() {
+            self.gpu(&Name { text: t.to_string(), span });
         }
     }
 

@@ -16,6 +16,25 @@ pub struct Name {
 pub enum Size {
     Int(u64),
     Sym(String),
+    Mul(Box<Size>, Box<Size>),
+}
+
+impl Size {
+    pub fn text(&self) -> String {
+        match self {
+            Size::Int(n) => n.to_string(),
+            Size::Sym(s) => s.clone(),
+            Size::Mul(a, b) => format!("{} * {}", a.text(), b.text()),
+        }
+    }
+
+    pub fn symbols(&self) -> Vec<&str> {
+        match self {
+            Size::Int(_) => Vec::new(),
+            Size::Sym(s) => vec![s.as_str()],
+            Size::Mul(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,8 +304,7 @@ impl Module {
 impl fmt::Display for Size {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Size::Int(n) => write!(f, "{n}"),
-            Size::Sym(s) => write!(f, "{s}"),
+            _ => write!(f, "{}", self.text()),
         }
     }
 }

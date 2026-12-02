@@ -10,7 +10,7 @@ type R<T> = Result<T, Diagnostic>;
 fn size(s: &Size) -> String {
     match s {
         Size::Int(n) => n.to_string(),
-        Size::Sym(t) => format!("{t:?}"),
+        other => format!("{:?}", other.text()),
     }
 }
 
@@ -26,10 +26,7 @@ fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
 }
 
 fn size_of(s: &Size) -> String {
-    match s {
-        Size::Int(n) => n.to_string(),
-        Size::Sym(t) => format!("{t:?}"),
-    }
+    size(s)
 }
 
 fn n_span(e: &Expr) -> Span {
@@ -61,10 +58,7 @@ struct Lower<'a> {
 }
 
 pub fn toml(k: &Kernel) -> R<String> {
-    let width = match &k.extent {
-        Size::Int(n) => n.to_string(),
-        Size::Sym(s) => s.clone(),
-    };
+    let width = k.extent.text();
     Lower { k, width }.run()
 }
 
@@ -72,7 +66,7 @@ impl Lower<'_> {
     fn extent(&self) -> Option<&str> {
         match &self.k.extent {
             Size::Sym(s) => Some(s),
-            Size::Int(_) => None,
+            _ => None,
         }
     }
 
