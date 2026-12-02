@@ -7,6 +7,8 @@ use crate::{Activation, Feature, Language, Target, MSL_SIMD_WIDTH};
 pub const MSL_GEMV_SIMDGROUPS: u32 = 4;
 pub const SUPER_BLOCK: usize = 256;
 pub const LANE_ELEMS: usize = 8;
+pub const FORMAT_Q4_K: u32 = 0;
+pub const FORMAT_Q6_K: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weights {
@@ -44,6 +46,7 @@ pub struct MslConstant {
     pub name: &'static str,
     pub index: u32,
     pub kind: ConstantKind,
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,9 +93,12 @@ fn buffers(s: &MslGemvSpec) -> Vec<MslBuffer> {
 }
 
 fn constants(s: &MslGemvSpec) -> Vec<MslConstant> {
-    let mut c = vec![MslConstant { name: "N", index: 0, kind: ConstantKind::Uint }, MslConstant { name: "K", index: 1, kind: ConstantKind::Uint }];
+    let mut c = vec![MslConstant { name: "N", index: 0, kind: ConstantKind::Uint, optional: false }, MslConstant { name: "K", index: 1, kind: ConstantKind::Uint, optional: false }];
     if normed(s) {
-        c.push(MslConstant { name: "EPS", index: 2, kind: ConstantKind::Float });
+        c.push(MslConstant { name: "EPS", index: 2, kind: ConstantKind::Float, optional: false });
+    }
+    if s.weights == Weights::Ggml {
+        c.push(MslConstant { name: "FORMAT", index: 3, kind: ConstantKind::Uint, optional: true });
     }
     c
 }
@@ -206,6 +212,9 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
         let ty = if c.kind == ConstantKind::Uint { "uint" } else { "float" };
         o.push_str(&format!("constant {ty} {} [[function_constant({})]];\n", c.name, c.index));
     }
+    if s.weights == Weights::Ggml {
+        o.push_str(&format!("constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n", FORMAT_Q4_K, FORMAT_Q6_K));
+    }
     o.push_str(&format!("constant bool ALIGNED = (K % {SUPER_BLOCK}u) == 0u;\nconstant uint WIDTH = K;\nconstant uint BLOCKS = (K + {}u) / {SUPER_BLOCK}u;\nconstexpr constant uint ROWS = {}u;\nconstexpr constant uint SIMDGROUPS = {sgs}u;\n\n", SUPER_BLOCK - 1, s.rows));
     o.push_str(&format!("kernel void {}(\n", s.name));
     for (i, b) in bufs.iter().enumerate() {
@@ -228,7 +237,7 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("    }\n");
     let wide = s.weights == Weights::Ggml;
     if wide {
-        let all_q4k = (0..s.rows).map(|r| format!("code[{r}] == 0u")).collect::<Vec<_>>().join(" && ");
+        let all_q4k = "WIDE_Q4_K";
         o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
         for (name, off) in [("xl", ""), ("xh", " + 32u")] {
             o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
@@ -240,7 +249,7 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
             o.push_str("                }\n");
         }
         o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
-        let all_q6k = (0..s.rows).map(|r| format!("code[{r}] == 2u")).collect::<Vec<_>>().join(" && ");
+        let all_q6k = "WIDE_Q6_K";
         o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
         if let Some(n) = &nx {
             o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));

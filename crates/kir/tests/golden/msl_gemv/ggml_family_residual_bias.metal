@@ -223,6 +223,9 @@ inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const fl
 
 constant uint N [[function_constant(0)]];
 constant uint K [[function_constant(1)]];
+constant uint FORMAT [[function_constant(3)]];
+constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == 0u;
+constant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == 2u;
 constant bool ALIGNED = (K % 256u) == 0u;
 constant uint WIDTH = K;
 constant uint BLOCKS = (K + 255u) / 256u;
@@ -251,7 +254,7 @@ kernel void ggml_residual_bias(
         base[r] = (ulong)(entry >> 3u) * 16ul;
         code[r] = entry & 7u;
     }
-    if (code[0] == 0u && code[1] == 0u) {
+    if (WIDE_Q4_K) {
         uint wib = lane >> 3u;
         uint wj = (lane >> 1u) & 3u;
         uint wh = lane & 1u;
@@ -274,7 +277,7 @@ kernel void ggml_residual_bias(
             }
         }
     } else {
-    if (code[0] == 2u && code[1] == 2u) {
+    if (WIDE_Q6_K) {
         uint wib = lane >> 2u;
         uint whr = (lane >> 1u) & 1u;
         uint wlh = lane & 1u;

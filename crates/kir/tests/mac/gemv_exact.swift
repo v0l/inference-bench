@@ -19,7 +19,7 @@ struct Lcg {
     }
 }
 
-func pipeline(_ file: String, name: String, n: UInt32, k: UInt32, eps: Float?) throws -> MTLComputePipelineState {
+func pipeline(_ file: String, name: String, n: UInt32, k: UInt32, eps: Float?, format: UInt32? = nil) throws -> MTLComputePipelineState {
     let src = try String(contentsOfFile: "\(kernelDir)/\(file).metal", encoding: .utf8)
     let lib = try device.makeLibrary(source: src, options: nil)
     let cv = MTLFunctionConstantValues()
@@ -28,6 +28,9 @@ func pipeline(_ file: String, name: String, n: UInt32, k: UInt32, eps: Float?) t
     cv.setConstantValue(&kk, type: .uint, index: 1)
     if var e = eps {
         cv.setConstantValue(&e, type: .float, index: 2)
+    }
+    if var f = format, ProcessInfo.processInfo.environment["GENERIC"] == nil {
+        cv.setConstantValue(&f, type: .uint, index: 3)
     }
     return try device.makeComputePipelineState(function: try lib.makeFunction(name: name, constantValues: cv))
 }
@@ -83,6 +86,7 @@ func ggml(_ name: String) throws -> Weights {
 func dot(_ w: [Double], _ x: [Float]) -> Double { zip(w, x).reduce(0) { $0 + $1.0 * Double($1.1) } }
 
 var rng = Lcg(s: 21)
+let formatCode: [String: UInt32] = ["q4_k": 0, "q6_k": 2, "q8_0": 3]
 for name in ["bf16", "q8_0", "q4_k", "q6_k"] {
     let w = try ggml(name)
     let n = w.want.count, k = w.want[0].count
@@ -97,15 +101,15 @@ for name in ["bf16", "q8_0", "q4_k", "q6_k"] {
     let normed = (0..<k).map { Float(Double(nw[$0]) * Double(x[$0]) * inv) }
     let viaNorm = w.want.map { dot($0, normed) }
     let tol = 2e-4
-    let st = try pipeline("linear_ggml", name: "linear_ggml", n: UInt32(n), k: UInt32(k), eps: nil)
+    let st = try pipeline("linear_ggml", name: "linear_ggml", n: UInt32(n), k: UInt32(k), eps: nil, format: formatCode[name])
     _ = run(st, [dataBuf, rowsBuf, buf(x), out], groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd))
     check("linear \(name)", floats(out, n), plain, tol: tol)
-    let sn = try pipeline("norm_ggml", name: "norm_ggml", n: UInt32(n), k: UInt32(k), eps: 1e-6)
+    let sn = try pipeline("norm_ggml", name: "norm_ggml", n: UInt32(n), k: UInt32(k), eps: 1e-6, format: formatCode[name])
     _ = run(sn, [dataBuf, rowsBuf, buf(x), buf(nw), out], groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd))
     check("norm then gemv \(name)", floats(out, n), viaNorm, tol: tol)
     let pairs = n / 2
     let gate = device.makeBuffer(length: 4 * pairs, options: .storageModeShared)!
-    let sg = try pipeline("gate_up_act_ggml", name: "gate_up_ggml", n: UInt32(2 * pairs), k: UInt32(k), eps: 1e-6)
+    let sg = try pipeline("gate_up_act_ggml", name: "gate_up_ggml", n: UInt32(2 * pairs), k: UInt32(k), eps: 1e-6, format: formatCode[name])
     _ = run(sg, [dataBuf, rowsBuf, buf(x), buf(nw), gate], groups: (pairs + 3) / 4)
     check("norm gemv swiglu \(name)", floats(gate, pairs), (0..<pairs).map { silu(viaNorm[2 * $0]) * viaNorm[2 * $0 + 1] }, tol: tol)
 }
@@ -143,7 +147,7 @@ func bench(_ label: String, _ file: String, name: String, n: Int, k: Int, rowByt
     var x = [Float](repeating: 0.5, count: k)
     x[0] = 1
     let out = device.makeBuffer(length: 4 * n, options: .storageModeShared)!
-    let st = try pipeline(file, name: name, n: UInt32(n), k: UInt32(k), eps: nil)
+    let st = try pipeline(file, name: name, n: UInt32(n), k: UInt32(k), eps: nil, format: code == 4 ? nil : code)
     let args = [wbuf, buf(table), buf(x), out]
     _ = run(st, args, groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd), reps: 3)
     let reps = 100
