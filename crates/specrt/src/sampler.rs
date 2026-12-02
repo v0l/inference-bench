@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const GRAPH: &str = include_str!("../graphs/pipeline.toml");
+pub const GRAPH: &str = include_str!("../graphs/pipeline.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -241,13 +241,13 @@ impl Pipeline {
     }
 
     pub fn from_configs(configs: &BTreeMap<String, serde_json::Value>) -> Result<Pipeline> {
-        let g: GraphFile = toml::from_str(GRAPH).context("graphs/pipeline.toml")?;
-        ensure!(g.kind == "pipeline-graph" && g.name == "pipeline", "graphs/pipeline.toml is not the pipeline graph");
+        let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/pipeline.kir")?;
+        ensure!(g.kind == "pipeline-graph" && g.name == "pipeline", "graphs/pipeline.kir is not the pipeline graph");
         let class = configs.get("pipeline").and_then(|p| p["_class_name"].as_str()).context("model_index.json has no _class_name")?;
         let scheduler = class_of(configs, "scheduler").context("the pipeline names no scheduler")?;
         let Some(d) = g.pipeline.iter().find(|p| p.classes.iter().any(|c| c == class)) else {
             let known: Vec<&str> = g.pipeline.iter().flat_map(|p| p.classes.iter().map(String::as_str)).collect();
-            bail!("no pipeline graph for {class} (graphs/pipeline.toml has {})", known.join(", "));
+            bail!("no pipeline graph for {class} (graphs/pipeline.kir has {})", known.join(", "));
         };
         ensure!(d.schedulers.contains(&scheduler), "the {} pipeline runs {}, not {scheduler}", d.name, d.schedulers.join(", "));
         for (path, want) in &d.require {

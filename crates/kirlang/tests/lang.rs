@@ -8,6 +8,7 @@ fn kernels() -> Vec<(String, String)> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "kir"))
         .map(|p| (p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read_to_string(&p).unwrap()))
+        .filter(|(_, src)| kir::module::is_native_kernel(src))
         .collect();
     out.sort();
     out

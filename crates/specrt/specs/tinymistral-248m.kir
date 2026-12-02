@@ -1,0 +1,33 @@
+spec tinymistral-248m {
+    attention {
+        head_dim = 32;
+        heads = 32;
+        kind = "gqa";
+        kv_heads = 8;
+        qk_norm = false;
+        qkv_bias = false;
+    }
+    dims {
+        hidden = 1024;
+        intermediate = 4096;
+        tie_embeddings = false;
+        vocab = 32005;
+    }
+    layers {
+        count = 12;
+        pattern = ["dense"];
+    }
+    mlp {
+        activation = "swiglu";
+    }
+    norm {
+        eps = 1e-6;
+        kind = "rmsnorm";
+    }
+    quant = "bf16";
+    repo = "Locutusque/TinyMistral-248M";
+    rope {
+        style = "neox";
+        theta = 10000.0;
+    }
+}

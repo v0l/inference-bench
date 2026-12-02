@@ -4,7 +4,7 @@ How a checkpoint becomes a `Spec`. The kernel side of a spec (graph nodes, `[[st
 
 A family spec is a TOML file that says how one architecture family turns a `config.json` (or GGUF
 metadata) into a `Spec`. The Rust mapper in `crates/specrt/src/family.rs` has no architecture names:
-everything per family is data. Families ship in `crates/specrt/specs/family-*.toml`, are embedded in
+everything per family is data. Families ship in `crates/specrt/specs/family-*.kir`, are embedded in
 the binary and are delivered by the specs updater like any other spec file.
 
 ## Layers
@@ -26,7 +26,7 @@ corrected from tensor names by `apply_structure`.
 ## Decision table
 
 Every decision the Rust code used to make per family, and the family field that now carries it.
-Shared defaults live in `family-base.toml`; the other families `extends = "base"`.
+Shared defaults live in `family-base.kir`; the other families `extends = "base"`.
 
 | Decision | Family field |
 |---|---|
@@ -80,7 +80,7 @@ hidden_size = ["n_embd"]
 
 Mistral Small 3 (`mistral`, sliding window off), Phi-4 and Phi-3 (`phi3`), SmolLM3 (`smollm3`),
 OLMo 2 (`olmo2`) and Granite 3 (`granite`) run from a family file each, with no per-architecture
-Rust. Mistral needed no change: `family-llama.toml` already matches it and `sliding_window = null`
+Rust. Mistral needed no change: `family-llama.kir` already matches it and `sliding_window = null`
 leaves the window off. The generic additions were:
 
 | Field | What it does |
@@ -101,7 +101,7 @@ Real checks: Phi-4-mini (partial rotary 0.75 plus longrope), Phi-3-mini, OLMo-2-
 
 ## Two attention shapes per layer kind (Gemma 4)
 
-Gemma 4 sliding layers use `head_dim` and `num_key_value_heads`, full layers use `global_head_dim` and `num_global_key_value_heads`, and with `attention_k_eq_v` the full layers have no `v_proj` (keys are the values). `family-gemma4.toml` extends `gemma3` and describes this with data only:
+Gemma 4 sliding layers use `head_dim` and `num_key_value_heads`, full layers use `global_head_dim` and `num_global_key_value_heads`, and with `attention_k_eq_v` the full layers have no `v_proj` (keys are the values). `family-gemma4.kir` extends `gemma3` and describes this with data only:
 
 | Field | What it does |
 |---|---|
@@ -122,7 +122,7 @@ Tests: `tests/gemma4.rs` (31B and 12B mapping, the E2B and E4B configs mapping t
 
 ## A prelude before chosen layers, partial refusals (Qwen3.8-Flash-Next)
 
-`family-qwen4_exp.toml` extends `qwen3_5` and adds three tables, all data: `[gated_residual]` (four streams with a low rank gate, #1277), the QSA indexer as `[[attention.node]]` (#1278) and the PLE as a `[prelude]` (#1279). Details in [../models/qwen4exp.md](../models/qwen4exp.md).
+`family-qwen4_exp.kir` extends `qwen3_5` and adds three tables, all data: `[gated_residual]` (four streams with a low rank gate, #1277), the QSA indexer as `[[attention.node]]` (#1278) and the PLE as a `[prelude]` (#1279). Details in [../models/qwen4exp.md](../models/qwen4exp.md).
 
 | Field | What it does |
 |---|---|
@@ -137,7 +137,7 @@ The gated residual runs prefill and decode as separate steps (no fused prefill p
 
 ## Several prelude layers, measured and per layer symbols, routed expert expressions (Hy4-flash)
 
-`family-hy_v4_flash.toml` adds no table of its own; it extends these. Details in [../models/hy4-flash.md](../models/hy4-flash.md).
+`family-hy_v4_flash.kir` adds no table of its own; it extends these. Details in [../models/hy4-flash.md](../models/hy4-flash.md).
 
 | Field | What it does |
 |---|---|
@@ -153,7 +153,7 @@ The gated residual runs prefill and decode as separate steps (no fused prefill p
 
 ## Layers that read other layers' state (DeepSeek V4.1)
 
-`family-deepseek_v41.toml` extends `deepseek_v4`; the math is in [../models/deepseek-v4.md](../models/deepseek-v4.md). Every piece is data:
+`family-deepseek_v41.kir` extends `deepseek_v4`; the math is in [../models/deepseek-v4.md](../models/deepseek-v4.md). Every piece is data:
 
 | Key | Meaning |
 |---|---|
@@ -170,7 +170,7 @@ The gated residual runs prefill and decode as separate steps (no fused prefill p
 
 ## Kimi K3
 
-`family-kimi_k3.toml` extends `kimi_linear` for `kimi_k3` and `kimi_k31`. The reference is the checkpoint's own `modeling_kimi_linear.py` (moonshotai/Kimi-K3 at c7945ea0, sha256 pinned in `scripts/tiny_kimi_k3.py`), run with `fla` stubbed by the torch fallbacks of transformers' `kimi_linear`. The stub reproduces transformers on `tiny-kimi-linear` (prefill 5.3e-5, decode 4.0e-5) before it builds `tests/fixtures/tiny-kimi-k3` (6 layers, all six pieces).
+`family-kimi_k3.kir` extends `kimi_linear` for `kimi_k3` and `kimi_k31`. The reference is the checkpoint's own `modeling_kimi_linear.py` (moonshotai/Kimi-K3 at c7945ea0, sha256 pinned in `scripts/tiny_kimi_k3.py`), run with `fla` stubbed by the torch fallbacks of transformers' `kimi_linear`. The stub reproduces transformers on `tiny-kimi-linear` (prefill 5.3e-5, decode 4.0e-5) before it builds `tests/fixtures/tiny-kimi-k3` (6 layers, all six pieces).
 
 | Piece | Family data | Engine |
 |---|---|---|
@@ -189,7 +189,7 @@ The logit checks are relative to the largest logit (bound 1e-4, about 5e-3 absol
 
 ## DeepSeek V3, V3.2, GLM-4.7-Flash, Kimi K2
 
-`family-deepseek_v3.toml` extends `deepseek_v2` for `deepseek_v3`, `glm4_moe_lite` (GLM-4.7-Flash) and `kimi_k2`; `family-kimi_k25.toml` extends it for the `kimi_k25` wrapper (the text model under `text_config`, the vision tower ignored); `family-deepseek_v32.toml` extends it with the DSA indexer. No Rust: every piece already existed.
+`family-deepseek_v3.kir` extends `deepseek_v2` for `deepseek_v3`, `glm4_moe_lite` (GLM-4.7-Flash) and `kimi_k2`; `family-kimi_k25.kir` extends it for the `kimi_k25` wrapper (the text model under `text_config`, the vision tower ignored); `family-deepseek_v32.kir` extends it with the DSA indexer. No Rust: every piece already existed.
 
 | Piece | Family data |
 |---|---|

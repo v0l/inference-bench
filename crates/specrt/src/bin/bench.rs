@@ -826,7 +826,7 @@ fn bench_logits(args: Vec<String>) -> Result<()> {
 
 fn looks_like_spec(arg: &str) -> bool {
     let p = Path::new(arg);
-    p.is_dir() || p.extension().is_some_and(|e| e == "toml" || e == "gguf")
+    p.is_dir() || p.extension().is_some_and(|e| e == "toml" || e == "kir" || e == "gguf")
 }
 
 struct Round {

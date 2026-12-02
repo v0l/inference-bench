@@ -1,0 +1,19 @@
+kir-kernel ihc_collapse {
+    args {
+        a_row = "hc_width";
+        b_row = 0;
+        c_row = "hc_streams";
+        groups = "hc_streams";
+        input = "c * a";
+        output = "s";
+        width = "hidden";
+        y_row = "hidden";
+    }
+    family = "group_sum";
+    param = [
+        { access = "read", name = "a", role = "activation" },
+        { access = "read", name = "c", role = "activation" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

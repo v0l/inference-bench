@@ -12,7 +12,7 @@ fn derived(fixture: &str) -> Spec {
 
 #[test]
 fn qwen3_spec_matches_hf_config() {
-    let spec = Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let spec = Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap();
     let mut from_hf = derived("qwen3-0.6b.config.json");
     from_hf.name = spec.name.clone();
     from_hf.repo = spec.repo.clone();
@@ -24,7 +24,7 @@ fn qwen3_spec_matches_hf_config() {
 
 #[test]
 fn qwen25_spec_matches_hf_config() {
-    let spec = Spec::load(&root().join("specs/qwen2.5-0.5b.toml")).unwrap();
+    let spec = Spec::load(&root().join("specs/qwen2.5-0.5b.kir")).unwrap();
     let mut from_hf = derived("qwen2.5-0.5b.config.json");
     from_hf.name = spec.name.clone();
     from_hf.repo = spec.repo.clone();
@@ -43,7 +43,7 @@ fn spec_round_trips_through_toml() {
 
 #[test]
 fn quant_override_parses() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml"))
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
         .unwrap()
         .replace("quant = \"bf16\"", "quant = \"q8\"");
     assert_eq!(Spec::parse(&text).unwrap().quant, Quant::Q8);
@@ -60,7 +60,7 @@ fn fp8_block_checkpoints_derive_the_fp8_quant_and_others_are_refused() {
     assert!(Spec::from_hf_config(&v.to_string()).is_err());
     v["quantization_config"] = serde_json::json!({"quant_method": "compressed-tensors"});
     assert!(Spec::from_hf_config(&v.to_string()).is_err());
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml"))
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
         .unwrap()
         .replace("quant = \"bf16\"", "quant = \"fp8_block128\"")
         .replace("intermediate = 3072", "intermediate = 3000");
@@ -102,7 +102,7 @@ fn yarn_rope_scaling_is_parsed_with_the_transformers_defaults() {
 
 #[test]
 fn rejects_non_dividing_gqa_groups() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml"))
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
         .unwrap()
         .replace("kv_heads = 8", "kv_heads = 5");
     assert!(Spec::parse(&text).is_err());
@@ -132,7 +132,7 @@ fn llama3_rope_scaling_is_parsed() {
 #[test]
 fn an_old_llama3_rope_scaling_kind_in_a_spec_still_loads_as_banded() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join("specs/llama-3.2-1b.toml")).unwrap();
+    let text = std::fs::read_to_string(root.join("specs/llama-3.2-1b.kir")).unwrap();
     assert!(text.contains("kind = \"banded\""));
     let old = text.replace("kind = \"banded\"", "kind = \"llama3\"");
     assert_eq!(Spec::parse(&old).unwrap(), Spec::parse(&text).unwrap());
@@ -175,12 +175,12 @@ fn matches_hf(spec_file: &str, fixture: &str) {
 
 #[test]
 fn llama32_spec_matches_hf_config() {
-    matches_hf("llama-3.2-1b.toml", "llama-3.2-1b.config.json");
+    matches_hf("llama-3.2-1b.kir", "llama-3.2-1b.config.json");
 }
 
 #[test]
 fn mistral_f16_spec_matches_hf_config() {
-    matches_hf("tinymistral-248m.toml", "tinymistral-248m.config.json");
+    matches_hf("tinymistral-248m.kir", "tinymistral-248m.config.json");
 }
 
 #[test]
@@ -206,17 +206,11 @@ fn the_embedded_snapshot_equals_the_specs_folder() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().into_string().unwrap())
-        .filter(|n| n.ends_with(".toml"))
+        .filter(|n| n.ends_with(".kir"))
         .map(|n| (n.clone(), std::fs::read_to_string(root().join("specs").join(&n)).unwrap()))
         .collect();
     on_disk.sort();
-    let sources: Vec<String> = std::fs::read_dir(root().join("specs")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter_map(|n| n.strip_suffix(".kir").map(|s| format!("{s}.toml"))).collect();
-    assert!(!sources.is_empty());
-    for s in &sources {
-        assert!(EMBEDDED.iter().any(|(n, _)| n == s), "{s} is a .kir spec and must be embedded");
-    }
-    let embedded: Vec<(String, String)> =
-        EMBEDDED.iter().filter(|(n, _)| !sources.iter().any(|s| s == n)).map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    let embedded: Vec<(String, String)> = EMBEDDED.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
     assert_eq!(embedded, on_disk);
     assert!(embedded.len() >= 7);
     for (name, text) in EMBEDDED {
@@ -342,7 +336,7 @@ fn head_quant_defaults_to_the_checkpoint_head_round_trips_and_rejects_other_form
     let text = nvfp4_text();
     let plain = Spec::parse(&text).unwrap();
     assert_eq!((plain.head_quant, plain.lm_head_quant()), (None, Quant::Bf16));
-    assert_eq!(Spec::parse(&std::fs::read_to_string(root().join("specs/qwen3-0.6b-q8.toml")).unwrap()).unwrap().lm_head_quant(), Quant::Q8);
+    assert_eq!(Spec::parse(&std::fs::read_to_string(root().join("specs/qwen3-0.6b-q8.kir")).unwrap()).unwrap().lm_head_quant(), Quant::Q8);
     let with = |v: &str| text.replace("quant = \"fp8_channel\"\n", &format!("quant = \"fp8_channel\"\nhead_quant = {v:?}\n"));
     for (v, q) in [("bf16", Quant::Bf16), ("fp8_channel", Quant::Fp8Channel), ("nvfp4_g16", Quant::Nvfp4G16)] {
         let s = Spec::parse(&with(v)).unwrap();
@@ -457,8 +451,8 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
     assert!(e.contains("[mlp] only"), "{e}");
     let e = format!("{:#}", Spec::parse(&mlp("fp8")).unwrap_err());
     assert!(e.contains("[mlp] act_quant"), "{e}");
-    let bf16 = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
-    let e = format!("{:#}", Spec::parse(&bf16.replace("[dims]", "act_quant = \"fp8\"\n\n[dims]")).unwrap_err());
+    let bf16 = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
+    let e = format!("{:#}", Spec::parse(&format!("act_quant = \"fp8\"\n{bf16}")).unwrap_err());
     assert!(e.contains("needs fp8 weights"), "{e}");
     let e = format!("{:#}", Spec::parse(&hybrid_text().replace("activation = \"swiglu\"", "activation = \"swiglu\"\nact_quant = \"fp4\"")).unwrap_err());
     assert!(e.contains("nvfp4_g16"), "{e}");
@@ -466,7 +460,7 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
 
 #[test]
 fn offload_table_parses_round_trips_and_defaults_off() {
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert!(!Spec::parse(&base).unwrap().runtime.offload.enabled());
     let s = Spec::parse(&format!("{base}\n[runtime.offload]\nvram_budget = 100\nprefetch_depth = 2\npolicy = \"frequency\"\n")).unwrap();
     assert_eq!((s.runtime.offload.vram_budget, s.runtime.offload.prefetch_depth), (100, 2));
@@ -477,7 +471,7 @@ fn offload_table_parses_round_trips_and_defaults_off() {
 #[test]
 fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     use specrt::spec::{RuntimeOptions, TileChoice};
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert_eq!(Spec::parse(&base).unwrap().runtime, RuntimeOptions::default());
     let d = RuntimeOptions::default();
     assert!(d.graphs && d.fuse && !d.gemm_fp32 && d.tile == TileChoice::Auto && d.cache_dir.is_none());
@@ -567,7 +561,7 @@ fn dense_specs_serialize_without_the_hybrid_fields() {
 
 #[test]
 fn min_engine_defaults_to_zero_and_a_newer_one_is_refused_by_name() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let text = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     assert_eq!(Spec::parse(&text).unwrap().min_engine, 0);
     let current = format!("min_engine = {SPEC_FORMAT}\n{text}");
     assert_eq!(Spec::parse(&current).unwrap().min_engine, SPEC_FORMAT);

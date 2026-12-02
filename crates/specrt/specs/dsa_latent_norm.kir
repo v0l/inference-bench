@@ -1,0 +1,10 @@
+kir-kernel dsa_latent_norm {
+    args {
+        eps = 1e-6;
+        start = "q_lora_rank";
+        stride = "qkv_row";
+        width = "kv_lora_rank";
+    }
+    family = "rmsnorm_segment";
+    threads = 256;
+}

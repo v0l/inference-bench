@@ -1,0 +1,93 @@
+family llama4 {
+    attention {
+        node = [
+            { op = "qk_rope", phase = "prefill" },
+            { bind = { attn_scale = "attn_scale", chunk = "window", floor_scale = "floor_scale", nope = "nope", tuning = "tuning" }, grid = ["heads", "rows"], kernel = "attn_chunked", op = "kernel", phase = "prefill" },
+            { op = "decode_rope", phase = "rows" },
+            { bind = { attn_scale = "attn_scale", chunk = "window", floor_scale = "floor_scale", nope = "nope", tuning = "tuning" }, grid = ["heads", "rows"], kernel = "attn_chunked", op = "kernel", phase = "rows" },
+        ];
+        params {
+            attn_scale {
+                config = "attn_scale";
+                default = 0.1;
+            }
+            floor_scale {
+                config = "floor_scale";
+                default = 8192;
+            }
+            tuning {
+                config = "attn_temperature_tuning";
+                default = 1;
+            }
+        }
+        qk_norm {
+            config = "use_qk_norm";
+            default = true;
+        }
+        qk_norm_unit = true;
+    }
+    blocks {
+        layer_types {
+            "0" = "full";
+            "1" = "sliding";
+        }
+        sparse_layers_key = "moe_layers";
+        types_key = "no_rope_layers";
+    }
+    extends = "base";
+    fields {
+        decoder_sparse_step = ["interleave_moe_layer_step"];
+        moe_intermediate_size = ["intermediate_size"];
+        num_experts = ["num_local_experts"];
+        shared_expert_intermediate_size = ["intermediate_size"];
+        sliding_window = ["attention_chunk_size"];
+    }
+    layer_lists {
+        no_rope_layers {
+            defaults {
+                no_rope_layer_interval = 4;
+            }
+            int = "min((layer + 1) % no_rope_layer_interval, 1)";
+        }
+    }
+    match {
+        architectures = ["Llama4ForConditionalGeneration", "Llama4ForCausalLM"];
+        model_types = ["llama4", "llama4_text"];
+    }
+    mlp {
+        dense_intermediate_key = "intermediate_size_mlp";
+    }
+    moe {
+        experts_transposed = true;
+        input_scaled = true;
+        norm_topk = false;
+        router = "sigmoid";
+        router_module = "router";
+        shared_gate = false;
+    }
+    rope {
+        interleaved = true;
+        nope_flags = "no_rope_layers";
+    }
+    runtime {
+        split_activations = true;
+    }
+    tensors {
+        ".feed_forward." = ".mlp.";
+    }
+    vision {
+        grid_tokens {
+            global = "<|image|>";
+            tile_x = "<|tile_x_separator|>";
+            tile_y = "<|tile_y_separator|>";
+        }
+        placeholder = "<|image|>";
+        tiled = true;
+        token_keys {
+            end = "eoi_token_index";
+            image = "image_token_index";
+            start = "boi_token_index";
+            video = "";
+        }
+    }
+}

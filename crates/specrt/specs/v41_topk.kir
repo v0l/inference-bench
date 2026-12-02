@@ -1,0 +1,37 @@
+kir-kernel v41_topk {
+    args {
+        block = "cand_block";
+        candidates = "cand_blocks";
+        dim = "index_head_dim";
+        heads = "index_heads";
+        layers = "comp_i_layers";
+        max_keys = "max_context + 1";
+        out_row = "index_topk";
+        q_offset = 0;
+        q_row = "index_heads * index_head_dim";
+        topk = "index_topk";
+        w_offset = "q_lora_rank + 3 * head_dim";
+        w_row = "qkv_row";
+    }
+    family = "index_topk";
+    param = [
+        { access = "read", name = "q", role = "activation", type = "f32" },
+        { access = "read", name = "w", role = "activation", type = "f32" },
+        { access = "read", name = "keys", role = "activation", type = "bf16" },
+        { access = "write", name = "idx", role = "activation", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "scale", role = "value", type = "f32" },
+        { access = "read", name = "w_scale", role = "value", type = "f32" },
+        { access = "read", name = "ratio", role = "value", type = "i32" },
+        { access = "read", name = "slot", role = "value", type = "i32" },
+        { access = "write", name = "cand", role = "activation", type = "i32" },
+        { access = "read", name = "cand_mode", role = "value", type = "i32" },
+    ];
+    threads = 256;
+}

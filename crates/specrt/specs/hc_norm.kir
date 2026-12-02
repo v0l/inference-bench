@@ -1,0 +1,22 @@
+kir-kernel hc_norm {
+    args {
+        eps = "norm_eps";
+        g_offset = 0;
+        g_row = "hc_width";
+        input = "x";
+        out_row = "hc_width";
+        output = "(1.0 + w) * n";
+        w_group = "hidden";
+        width = "hidden";
+        x_offset = 0;
+        x_row = "hc_width";
+    }
+    family = "group_norm";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "g", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

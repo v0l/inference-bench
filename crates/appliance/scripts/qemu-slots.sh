@@ -44,10 +44,10 @@ truncate -s 128M "$work/data.img"
 "$mkfs_ext4" -q -F -L ib-data -d "$work/data" "$work/data.img" || die "mkfs.ext4 failed"
 cp "$ovmf_vars" "$work/vars.fd"
 
-spec=slot-check.toml
+spec=slot-check.kir
 www=$work/www
 mkdir -p "$www/repos/ib/specs/commits/refs/heads" "$www/repos/ib/specs/contents/crates/specrt/specs"
-sed 's/^name = "qwen3-0.6b"/name = "slot-check"/' "$repo/crates/specrt/specs/qwen3-0.6b.toml" >"$www/repos/ib/specs/contents/crates/specrt/specs/$spec"
+sed 's/^spec "qwen3-0.6b" {/spec "slot-check" {/' "$repo/crates/specrt/specs/qwen3-0.6b.kir" >"$www/repos/ib/specs/contents/crates/specrt/specs/$spec"
 echo 5107c0ffee >"$www/repos/ib/specs/commits/refs/heads/main"
 printf '[{"name":"%s","type":"file","size":%d}]' "$spec" "$(stat -c %s "$www/repos/ib/specs/contents/crates/specrt/specs/$spec")" \
     >"$www/repos/ib/specs/contents/crates/specrt/specs/index.html"

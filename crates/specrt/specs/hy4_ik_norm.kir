@@ -1,0 +1,10 @@
+kir-kernel hy4_ik_norm {
+    args {
+        eps = "norm_eps";
+        start = "index_k_offset";
+        stride = "qkv_row";
+        width = "index_head_dim";
+    }
+    family = "rmsnorm_segment";
+    threads = 128;
+}

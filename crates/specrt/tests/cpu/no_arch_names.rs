@@ -32,7 +32,7 @@ const ALLOWED: &[Entry] = &[
     Entry { path: "core/src/report.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "core/src/result.rs", lines: 1, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "core/src/settings.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/specs/tests.rs", lines: 16, kind: Kind::Permanent, note: "spec catalogue tests" },
+    Entry { path: "core/src/specs/tests.rs", lines: 20, kind: Kind::Permanent, note: "spec catalogue tests" },
     Entry { path: "core/src/store.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "server/src/app.rs", lines: 2, kind: Kind::Permanent, note: "route docs name the llama.cpp dialect" },
     Entry { path: "server/src/config.rs", lines: 12, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },

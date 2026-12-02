@@ -16,7 +16,11 @@ fn spec(rel: &str) -> String {
     if let Ok(text) = std::fs::read_to_string(&reference) {
         return text;
     }
-    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)).unwrap()
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => kirlang::convert::to_toml(&std::fs::read_to_string(path.with_extension("kir")).unwrap()).unwrap(),
+    }
 }
 
 fn shape() -> Shape {

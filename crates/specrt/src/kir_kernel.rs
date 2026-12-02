@@ -14,6 +14,8 @@ impl Registry {
     pub fn from_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Registry> {
         let mut out = Registry::default();
         for text in texts {
+            let text = crate::spec::normalize(text)?;
+            let text = text.as_ref();
             let table: toml::Table = toml::from_str(text)?;
             if table.get("kind").and_then(|k| k.as_str()) != Some(kir::desc::KIND) {
                 continue;

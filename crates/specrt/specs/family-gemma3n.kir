@@ -1,0 +1,100 @@
+family gemma3n {
+    attention {
+        params {
+            theta_g {
+                alt = "rope_theta";
+                config = "rope_parameters.full_attention.rope_theta";
+                default = 1000000.0;
+            }
+            theta_s {
+                alt = "rope_local_base_freq";
+                config = "rope_parameters.sliding_attention.rope_theta";
+                default = 10000.0;
+            }
+        }
+    }
+    extends = "gemma4";
+    gated_residual {
+        final_norm = true;
+        layer_params {
+            sparse_cut {
+                config = "activation_sparsity_pattern";
+                map = "select(v > 0, probit(v), 0)";
+            }
+            sparse_on {
+                config = "activation_sparsity_pattern";
+                map = "select(v > 0, 1, 0)";
+            }
+        }
+        module = ".";
+        node = [
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.0.weight" }, x = { buffer = "x" }, y = { buffer = "a1" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.1.weight" }, x = { buffer = "x" }, y = { buffer = "a2" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.2.weight" }, x = { buffer = "x" }, y = { buffer = "a3" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { a1 = { buffer = "a1" }, a2 = { buffer = "a2" }, a3 = { buffer = "a3" }, streams = { buffer = "streams" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_expand", op = "expand" },
+            { bind = { m = { buffer = "mod" }, n = { len = "hidden", weight = "altup.router_norm.weight" }, w = { len = "hc_streams * hidden", weight = "altup.modality_router.weight" }, x = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "g3n_router_s", op = "predict" },
+            { bind = { m = { buffer = "mod" }, p = { len = "hc_streams * hc_streams * hc_streams", weight = "altup.prediction_coefs.weight" }, pred = { buffer = "pred" }, s = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "g3n_predict", op = "predict" },
+            { bind = { pred = { buffer = "pred" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_take", op = "predict" },
+            { bind = { low = { buffer = "laurel_lo" }, n = { len = "hidden", weight = "input_layernorm.weight" }, w = { len = "laurel_rank * hidden", weight = "laurel.linear_left.weight" }, x = { buffer = "x" } }, grid = ["laurel_rank", "rows"], kernel = "g3n_laurel_left", op = "laurel" },
+            { bind = { w = { len = "hidden * laurel_rank", weight = "laurel.linear_right.weight" }, x = { buffer = "laurel_lo" }, y = { buffer = "laurel_hi" } }, grid = ["1", "rows"], kernel = "g3n_laurel_right", op = "laurel" },
+            { bind = { lr = { buffer = "laurel_hi" }, n = { len = "hidden", weight = "input_layernorm.weight" }, pn = { len = "hidden", weight = "laurel.post_laurel_norm.weight" }, pred = { buffer = "pred" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_laurel_add", op = "laurel_add" },
+            { bind = { cut = "sparse_cut", gate = { buffer = "gate_up" }, on = "sparse_on", out_hi = { buffer = "act_hi" }, out_lo = { buffer = "act_lo" } }, grid = ["1", "rows"], kernel = "g3n_act", op = "act" },
+            { bind = { m = { buffer = "mod" }, n = { len = "hidden", weight = "altup.router_norm.weight" }, w = { len = "hc_streams * hidden", weight = "altup.modality_router.weight" }, x = { buffer = "x" } }, grid = ["hc_streams", "rows"], kernel = "g3n_router_x", op = "correct" },
+            { bind = { c = { len = "hc_streams * hc_streams", weight = "altup.correction_coefs.weight" }, m = { buffer = "mod" }, pred = { buffer = "pred" }, streams = { buffer = "streams" }, x = { buffer = "x" } }, grid = ["hc_streams", "rows"], kernel = "g3n_correct", op = "correct" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.0.weight" }, x = { buffer = "streams" }, y = { buffer = "a1" } }, grid = ["1", "rows"], kernel = "g3n_unembed_1", op = "collapse" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.1.weight" }, x = { buffer = "streams" }, y = { buffer = "a2" } }, grid = ["1", "rows"], kernel = "g3n_unembed_2", op = "collapse" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.2.weight" }, x = { buffer = "streams" }, y = { buffer = "a3" } }, grid = ["1", "rows"], kernel = "g3n_unembed_3", op = "collapse" },
+            { bind = { streams = { buffer = "streams" }, u1 = { buffer = "a1" }, u2 = { buffer = "a2" }, u3 = { buffer = "a3" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_collapse", op = "collapse" },
+        ];
+        params {
+            laurel_rank {
+                config = "laurel_rank";
+            }
+        }
+        scratch {
+            a1 = "hidden";
+            a2 = "hidden";
+            a3 = "hidden";
+            laurel_hi = "hidden";
+            laurel_lo = "laurel_rank";
+            mod = "hc_streams";
+            pred = "hc_width";
+        }
+        sites = ["."];
+        streams = "altup_num_inputs";
+    }
+    match {
+        architectures = ["Gemma3nForConditionalGeneration", "Gemma3nForCausalLM"];
+        model_types = ["gemma3n", "gemma3n_text"];
+    }
+    min_engine = 19;
+    mlp {
+        stored_gate_up = true;
+    }
+    norm {
+        layer_scale = "";
+        unit_offset = false;
+    }
+    per_layer {
+        node = [
+            { bind = { w = { len = "ple_width * hidden", weight = "per_layer_model_projection.weight" }, x = { buffer = "x" }, y = { buffer = "ple_proj" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_proj", op = "head" },
+            { bind = { idx = { buffer = "tokens" }, ple = { buffer = "ple" }, proj = { buffer = "ple_proj" }, table = { len = "ple_vocab * ple_width", weight = "embed_tokens_per_layer.weight" }, w = { len = "ple_dim", weight = "per_layer_projection_norm.weight" } }, grid = ["ple_layers", "rows"], kernel = "g3n_ple_mix", op = "head" },
+            { bind = { streams = { buffer = "streams" }, w = { len = "hidden", weight = "altup.correct_output_scale" }, x = { buffer = "ple_x" } }, grid = ["1", "rows"], kernel = "g3n_scaled", op = "layer" },
+            { bind = { w = { len = "ple_dim * hidden", weight = "per_layer_input_gate.weight" }, x = { buffer = "ple_x" }, y = { buffer = "ple_gate" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_gate", op = "layer" },
+            { bind = { gate = { buffer = "ple_gate" }, gp = { buffer = "ple_gate" }, layer = "layer", ple = { buffer = "ple" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_act", op = "layer" },
+            { bind = { w = { len = "ple_dim * hidden", weight = "per_layer_projection.weight" }, x = { buffer = "ple_gate" }, y = { buffer = "ple_out" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_out", op = "layer" },
+            { bind = { pout = { buffer = "ple_out" }, sin = { buffer = "streams" }, streams = { buffer = "streams" }, w = { len = "hidden", weight = "post_per_layer_input_norm.weight" } }, grid = ["hc_streams - 1", "rows"], kernel = "g3n_ple_add", op = "layer" },
+        ];
+        scratch {
+            ple_x = "hidden";
+        }
+    }
+    refuse = [
+        { message = "Gemma 3n AltUp with other than 4 residual streams (altup_num_inputs) is not supported yet", when = "altup_num_inputs != 4" },
+        { message = "Gemma 3n AltUp with an active stream other than 0 (altup_active_idx) is not supported yet", when = "altup_active_idx != 0" },
+        { message = "Gemma 3n AltUp without the corrected output scale (altup_correct_scale) is not supported yet", when = "altup_correct_scale == 0" },
+    ];
+    vision {
+        ignore = true;
+    }
+}

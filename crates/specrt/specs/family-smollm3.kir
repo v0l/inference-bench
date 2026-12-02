@@ -1,0 +1,13 @@
+family smollm3 {
+    extends = "base";
+    match {
+        architectures = ["SmolLM3ForCausalLM"];
+        model_types = ["smollm3"];
+    }
+    rope {
+        nope_flags = "no_rope_layers";
+    }
+    runtime {
+        split_activations = false;
+    }
+}

@@ -1,0 +1,20 @@
+kir-kernel dit_unpatchify_last {
+    args {
+        width = "grid_elems";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "tokens", role = "activation" },
+        { access = "write", name = "velocity", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["velocity"];
+    }
+    stage = [
+        { at = ["i"], layout = "((latent_patch,patch_w,latent_patch,patch_h,grid_channels)):((grid_channels,in_channels,latent_patch * grid_channels,patch_w * in_channels,1))", name = "v", op = "tile_load", src = "tokens" },
+        { dst = "velocity", op = "tile_store", value = "v" },
+    ];
+    threads = 256;
+}

@@ -1,0 +1,24 @@
+kir-kernel g3n_ple_add {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps" },
+    ];
+    family = "group_map";
+    param = [
+        { access = "read", name = "pout", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "read", name = "sin", role = "activation" },
+        { access = "write", name = "streams", role = "activation" },
+    ];
+    stage = [
+        { name = "p", op = "load", row = "hidden", src = "pout" },
+        { expr = "p * p", name = "ss", op = "sum" },
+        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
+        { name = "wv", op = "load", src = "w" },
+        { head = "hidden", name = "s", offset = "hidden", op = "load", row = "hc_width", src = "sin" },
+        { dst = "streams", head = "hidden", offset = "hidden", op = "store", row = "hc_width", value = "s + p * inv * wv" },
+    ];
+    threads = 256;
+}

@@ -42,7 +42,7 @@ impl ModelConfig {
 }
 
 pub fn spec_hash_of(name: &str) -> String {
-    let bytes = match name.ends_with(".toml") {
+    let bytes = match name.ends_with(".toml") || name.ends_with(".kir") {
         true => std::fs::read(name).unwrap_or_else(|_| name.as_bytes().to_vec()),
         false => name.as_bytes().to_vec(),
     };
@@ -387,7 +387,7 @@ impl ServerConfig {
             .with_context(|| dir.display().to_string())?
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir"))
             .collect();
         found.sort();
         for path in found {
@@ -536,7 +536,7 @@ max_ctx = 4096
 
 [[models]]
 id = "qwen"
-model = "specs/qwen3-0.6b.toml"
+model = "specs/qwen3-0.6b.kir"
 vram_bytes = 2000000000
 
 [[models]]
@@ -747,10 +747,13 @@ python = "python3"
         let dir = std::env::temp_dir().join(format!("ib-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("tiny.toml"), "x = 1").unwrap();
+        std::fs::write(dir.join("modern.kir"), "spec modern {\n}\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "").unwrap();
         let c = ServerConfig::parse(&format!("models_dir = {:?}", dir.display().to_string())).unwrap();
-        assert_eq!(c.models.len(), 1);
-        assert_eq!(c.models[0].id, "tiny");
-        assert!(c.models[0].upstream_name().ends_with("tiny.toml"));
+        assert_eq!(c.models.len(), 2);
+        assert_eq!(c.models[0].id, "modern");
+        assert_eq!(c.models[1].id, "tiny");
+        assert!(c.models[1].upstream_name().ends_with("tiny.toml"));
+        assert!(c.models[0].upstream_name().ends_with("modern.kir"));
     }
 }

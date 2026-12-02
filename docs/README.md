@@ -12,6 +12,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/kir-ir.md](design/kir-ir.md) | plan for one block-level IR down to the mainloop, fusion by index maps, the pass list and the slices (#1587 to #1593), not built | `crates/kir/src/heavy.rs`, `compose.rs`, `layout.rs`, `crates/specrt/src/fusion.rs`, `compile.rs` |
 | [design/kir-metal.md](design/kir-metal.md) | plan for a Metal target and backend (#1371 to #1381); slice M0 built (target, features, refusals) | `crates/kir/src/target.rs`, `crates/kir/tests/msl.rs`, `crates/kir/src/wgsl.rs`, `crates/specrt/src/backends/` |
 | [design/kir-hip.md](design/kir-hip.md) | a HIP target for AMD GPUs: what ROCm offers for gfx1152, the prelude mapping, compile path, model classes, slices; slice H1 built | `crates/kir/src/hip.rs`, `crates/kir/src/target.rs`, `crates/specrt/tests/hip.rs` |
+| [design/kirlang-modules.md](design/kirlang-modules.md) | the `.kir` block form for specs, families and graphs, every TOML key against its `.kir` form, loaders and `kirlang convert` | `crates/kir/src/module.rs`, `crates/kirlang/src/convert.rs` |
 | [design/kirlang.md](design/kirlang.md) | kirlang: the `.kir` text language for kir kernels, grammar, types, statements, index maps, lowering to descriptions, errors, refusals, four example kernels and the gaps | `crates/kirlang/src/`, `crates/kir/src/desc.rs` |
 | [design/kir-platforms.md](design/kir-platforms.md) | plan for kir on CUDA, Vulkan, HIP, Intel Arc and Metal: capability matrix, native SPIR-V and Vulkan backend, Intel path, shared Target and test plan, merge order, slices (#1703), not built | `crates/kir/src/target.rs`, `crates/specrt/src/backends/` |
 | [design/gemm.md](design/gemm.md) | weight GEMM and GEMV families, tiles and splits, measured GEMM selection | `crates/kir/src/gemm.rs`, `crates/kir/src/cuda/gemm/`, `crates/specrt/src/gemm.rs`, `crates/specrt/src/runtime/tune.rs` |
@@ -38,13 +39,13 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | Doc | Covers | Code |
 |---|---|---|
 | [models/qwen3.8-27b.md](models/qwen3.8-27b.md) | the 27B FP8 and NVFP4 checkpoints, specs, memory, current speed and gates | `crates/specrt/tests/fixtures/qwen3.8-27b-nvfp4.toml`, `crates/specrt/tests/real27b.rs` |
-| [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.toml`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
-| [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.toml` |
-| [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.toml` |
-| [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.toml`, `family-gemma3n.toml` |
-| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/specs/family-deepseek_v41.toml`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
-| [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
-| [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
+| [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.kir`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
+| [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.kir` |
+| [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.kir` |
+| [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.kir`, `family-gemma3n.kir` |
+| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.kir`, `crates/specrt/specs/family-deepseek_v41.kir`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
+| [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.kir` |
+| [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.kir`, `crates/specrt/graphs/codec.kir`, `meanflow.kir` |
 
 ## perf: measured hardware
 

@@ -422,12 +422,12 @@ fn delta_net_row_kernels_come_from_descriptions_bound_to_the_spec() {
     s.linear_attention.as_mut().unwrap().gate_sigmoid = true;
     let sig = Module::generate_kv(&s, 4096, 1, &t).unwrap();
     assert!(norm(&sig).contains("(1.0f / (1.0f + expf(-za)))"), "{}", norm(&sig));
-    assert!(specrt::codegen::delta_kernels(&spec("qwen3-0.6b.toml"), &t).unwrap().is_empty());
+    assert!(specrt::codegen::delta_kernels(&spec("qwen3-0.6b.kir"), &t).unwrap().is_empty());
 }
 
 #[test]
 fn module_bakes_spec_constants() {
-    let m = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
+    let m = Module::generate(&spec("qwen3-0.6b.kir"), 256).unwrap();
     assert!(!m.source.contains("{{"));
     assert!(m.source.contains("constexpr int HEAD_DIM = 128;"));
     assert!(m.source.contains("constexpr int GROUP = 2;"));
@@ -439,8 +439,8 @@ fn module_bakes_spec_constants() {
 
 #[test]
 fn second_model_differs_only_by_spec() {
-    let a = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
-    let b = Module::generate(&spec("qwen2.5-0.5b.toml"), 256).unwrap();
+    let a = Module::generate(&spec("qwen3-0.6b.kir"), 256).unwrap();
+    let b = Module::generate(&spec("qwen2.5-0.5b.kir"), 256).unwrap();
     assert_ne!(a.source, b.source);
     assert_eq!(a.kernels, b.kernels);
     assert!(b.source.contains("constexpr bool QK_NORM = false;"));
@@ -449,7 +449,7 @@ fn second_model_differs_only_by_spec() {
 
 #[test]
 fn q8_spec_selects_q8_linears() {
-    let mut s = spec("qwen3-0.6b.toml");
+    let mut s = spec("qwen3-0.6b.kir");
     s.quant = Quant::Q8;
     let m = Module::generate(&s, 256).unwrap();
     assert!(m.source.contains("linear_w<DecQ8, 4096, 1024, false, false>"));
@@ -459,9 +459,9 @@ fn q8_spec_selects_q8_linears() {
 
 #[test]
 fn bf16_prefill_splits_activations_and_q8_does_not() {
-    let bf16 = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
+    let bf16 = Module::generate(&spec("qwen3-0.6b.kir"), 256).unwrap();
     assert!(bf16.source.contains("EPI_ACT, false, DecBf16, true, false>"));
-    let mut s = spec("qwen3-0.6b.toml");
+    let mut s = spec("qwen3-0.6b.kir");
     s.quant = Quant::Q8;
     let q8 = Module::generate(&s, 256).unwrap();
     assert!(q8.source.contains("EPI_ACT, false, DecQ8, false, false>"));
@@ -514,7 +514,7 @@ fn head_quant_picks_the_head_kernels_and_bf16_stays_the_master_source() {
     }
     assert!(m.source.contains("gemm_tc<248320, 5120, 128, 128, 2, 4, 64, 2, EPI_STORE, false, DecFp4, true, false>"));
     assert!(m.source.contains("head_norm_f4<248320, 5120, 2>"));
-    let dense = spec("qwen3-0.6b.toml");
+    let dense = spec("qwen3-0.6b.kir");
     let mut dense_fp4 = dense.clone();
     dense_fp4.head_quant = Some(Quant::Nvfp4G16);
     let m = Module::generate(&dense_fp4, 256).unwrap();
@@ -524,7 +524,7 @@ fn head_quant_picks_the_head_kernels_and_bf16_stays_the_master_source() {
 
 #[test]
 fn generation_is_deterministic() {
-    let s = spec("qwen3-0.6b.toml");
+    let s = spec("qwen3-0.6b.kir");
     assert_eq!(
         Module::generate(&s, 256).unwrap().source,
         Module::generate(&s, 256).unwrap().source
@@ -533,7 +533,7 @@ fn generation_is_deterministic() {
 
 #[test]
 fn module_has_batched_gemm_for_every_linear() {
-    let m = Module::generate(&spec("qwen2.5-0.5b.toml"), 256).unwrap();
+    let m = Module::generate(&spec("qwen2.5-0.5b.kir"), 256).unwrap();
     for name in ["qkv_gemm", "o_gemm", "gate_up_gemm", "down_gemm", "lm_head_gemm"] {
         assert!(m.kernels.contains(&name), "{name}");
         assert!(m.source.contains(&format!("void {name}(")), "{name}");
@@ -558,7 +558,7 @@ fn hybrid_spec_adds_the_delta_net_kernels_and_dense_specs_do_not() {
     assert!(hybrid.source.contains("constexpr bool OUT_GATE = true;"));
     assert!(hybrid.source.contains("constexpr int LA_VH = 6;"));
     assert!(hybrid.smem.contains_key("gdn_chunk_prep"));
-    let dense = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
+    let dense = Module::generate(&spec("qwen3-0.6b.kir"), 256).unwrap();
     assert!(!dense.source.contains("gdn_step"));
     assert!(dense.kernels.iter().all(|k| !k.starts_with("gdn_") && !k.starts_with("lin_")));
     assert!(dense.source.contains("constexpr int ROT = 128;"));
@@ -578,11 +578,11 @@ fn dispatch_specs() -> Vec<(String, Spec)> {
     files.sort();
     for path in files {
         let name = path.strip_prefix(root).unwrap().display().to_string();
-        if name.ends_with(".toml") {
+        if name.ends_with(".toml") || name.ends_with(".kir") {
             if name.contains("family-") {
                 continue;
             }
-            if std::fs::read_to_string(&path).map(|t| t.contains("kind = \"kir-kernel\"")).unwrap_or(false) {
+            if std::fs::read_to_string(&path).map(|t| t.contains("kind = \"kir-kernel\"") || t.starts_with("kir-kernel ") || t.starts_with("kernel ")).unwrap_or(false) {
                 continue;
             }
             out.push((name, Spec::load(&path).unwrap()));
@@ -715,7 +715,7 @@ fn every_dispatched_kernel_is_generated_on_sm_80() {
 
 #[test]
 fn rope_scaling_and_activation_are_baked() {
-    let mut s = spec("qwen3-0.6b.toml");
+    let mut s = spec("qwen3-0.6b.kir");
     let plain = Module::generate(&s, 256).unwrap();
     assert!(plain.source.contains("constexpr int ROPE_KIND = 0;"));
     assert!(plain.source.contains("constexpr int ACT_KIND = 0;"));
@@ -737,19 +737,19 @@ fn rope_scaling_and_activation_are_baked() {
 
 #[test]
 fn kir_kernels_are_emitted_and_hashed_into_the_module() {
-    let s = spec("qwen3-0.6b.toml");
+    let s = spec("qwen3-0.6b.kir");
     let m = Module::generate(&s, 256).unwrap();
     assert!(m.source.contains("kir_block_sum"));
     assert!(m.source.contains("extern \"C\" __global__ void __launch_bounds__(1024) rmsnorm("));
     assert!(m.source.contains("constexpr int WIDTH = 1024;"));
-    let other = Module::generate(&spec("qwen2.5-0.5b.toml"), 256).unwrap();
+    let other = Module::generate(&spec("qwen2.5-0.5b.kir"), 256).unwrap();
     assert_ne!(m.kir_hash, other.kir_hash);
     assert_eq!(m.kir_hash, Module::generate(&s, 256).unwrap().kir_hash);
 }
 
 #[test]
 fn kir_kernels_follow_the_target() {
-    let s = spec("qwen3-0.6b.toml");
+    let s = spec("qwen3-0.6b.kir");
     let tree = specrt::codegen::kir_kernels(&s, &kir::Target::wgpu_baseline()).unwrap();
     let sub = specrt::codegen::kir_kernels(&s, &kir::Target::wgpu_baseline().with_subgroups(32)).unwrap();
     assert_ne!(kir::module_hash(&tree), kir::module_hash(&sub));

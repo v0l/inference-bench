@@ -281,7 +281,7 @@ stage = [
 ]
 ```
 
-(`crates/kir/kernels/compose_swiglu.toml`; the spec's `crates/kir/kernels/swiglu.toml` is `family = "gated_activation"`, which `kir::desc::lowered` turns into this one.)
+(`crates/kir/kernels/compose_swiglu.kir`; the spec's `crates/kir/kernels/swiglu.kir` is `family = "gated_activation"`, which `kir::desc::lowered` turns into this one.)
 
 ### Row softmax (`row_softmax`)
 
@@ -327,6 +327,10 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 4. Storage types are closed: `f16` and `u8` are param types (`param q: u8 activation write;`), `f16` loads through `kir_f16` (a `cvt.f32.f16`) and `stored(p)` also takes `p_dtype = f16`. `act_quant_fp8_token` is the golden for `u8`: `planes[...]` on the right of a let reads the `in_hi` and `in_lo` bf16 pair, `pack_e4m3(a, b)` stores two e4m3 bytes, and a kernel extent may divide (`la_value_dim / 2`). Packed fp4 and ggml blocks stay `stored(...)` and `scale(...)`.
 5. `planes` (the bf16 hi and lo split store of a group_map).
 
+## Module level forms
+
+Specs, families and graphs are `.kir` modules in a block form that maps the TOML data model one to one, with the table of every TOML key against its `.kir` form, the loaders and `kirlang convert`: see [kirlang-modules.md](kirlang-modules.md).
+
 ## Code
 
 | File | What |
@@ -339,6 +343,8 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 | `crates/kirlang/src/index.rs` | affine index analysis |
 | `crates/kirlang/src/lower.rs` | lowering to `kir::desc::Description` and build |
 | `crates/kirlang/src/cli.rs` | `inference-bench kirlang check` and `emit` |
+| `crates/kirlang/src/convert.rs` | `convert`, `normalize`, `to_toml`: TOML to `.kir` with the equal data check |
+| `crates/kir/src/module.rs` | the module level block form: lexer, parser, printer |
 
 ```
 inference-bench kirlang check FILE.kir

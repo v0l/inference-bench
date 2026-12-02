@@ -1,0 +1,22 @@
+kir-kernel latent_proj_norm {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "proj_eps" },
+    ];
+    family = "group_map";
+    param = [
+        { access = "read", name = "h", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    stage = [
+        { name = "v", op = "load", row = "hidden", src = "h" },
+        { expr = "v * v", name = "ss", op = "sum" },
+        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
+        { name = "g", op = "load", src = "w" },
+        { dst = "y", op = "store", row = "hidden", value = "v * inv * g" },
+    ];
+    threads = 256;
+}

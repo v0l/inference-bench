@@ -1,0 +1,23 @@
+kir-kernel v4_csa_raw_write {
+    args {
+        layers = "raw_layers";
+        rows = 1;
+        src_offset = "q_lora_rank + 3 * head_dim";
+        src_row = "qkv_row";
+        stride = "4 * head_dim";
+        width = "4 * head_dim";
+    }
+    family = "state_write";
+    param = [
+        { access = "read", name = "src", role = "activation", type = "f32" },
+        { access = "write", name = "dst", role = "activation", type = "bf16" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

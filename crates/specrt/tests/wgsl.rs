@@ -24,7 +24,7 @@ impl Lcg {
 }
 
 fn spec() -> Spec {
-    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn device() -> Wgpu {

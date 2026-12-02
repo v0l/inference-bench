@@ -4,7 +4,7 @@ use serde_json::json;
 use std::path::Path;
 
 fn spec() -> Spec {
-    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn prompt(n: usize) -> Vec<u32> {
@@ -30,7 +30,7 @@ fn seeded_sampling_reproduces_and_greedy_is_the_default() {
 #[test]
 #[ignore = "needs a CUDA GPU and the HF weights"]
 fn batch_decode_matches_single_sequence_greedy() {
-    for file in ["specs/qwen3-0.6b.toml", "specs/qwen2.5-0.5b.toml"] {
+    for file in ["specs/qwen3-0.6b.kir", "specs/qwen2.5-0.5b.kir"] {
         let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
         let prompts: Vec<Vec<u32>> = (0..4u32)
             .map(|s| (0..40u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect())

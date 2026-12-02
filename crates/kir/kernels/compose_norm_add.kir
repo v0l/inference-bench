@@ -1,0 +1,31 @@
+kir-kernel norm_add {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps", wgsl_const = true },
+        { fold = true, name = "offset", value = 0 },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "delta", role = "activation" },
+        { access = "read", name = "weight", role = "weight" },
+        { access = "read", name = "resid", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "base";
+        iter = "block";
+        per_row = ["delta", "resid", "out"];
+    }
+    stage = [
+        { name = "d", op = "tile_load", src = "delta" },
+        { expr = "d * d", name = "total", op = "block_sum" },
+        { expr = "rsqrt(total / width + eps)", name = "inv", op = "epilogue" },
+        { name = "w", op = "tile_load", src = "weight" },
+        { name = "r", op = "tile_load", src = "resid" },
+        { expr = "r + (w + offset) * (d * inv)", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 1024;
+}

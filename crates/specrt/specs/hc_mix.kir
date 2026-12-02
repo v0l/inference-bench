@@ -1,0 +1,18 @@
+kir-kernel hc_mix {
+    args {
+        a_row = "hc_width";
+        b_row = "hc_width";
+        groups = "hc_streams";
+        input = "sigmoid(a) * b";
+        output = "s / groups";
+        width = "hidden";
+        y_row = "hidden";
+    }
+    family = "group_sum";
+    param = [
+        { access = "read", name = "a", role = "activation" },
+        { access = "read", name = "b", role = "activation" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

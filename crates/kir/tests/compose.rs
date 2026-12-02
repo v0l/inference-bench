@@ -332,7 +332,7 @@ fn indexed_access_checks_the_index_buffer_and_has_no_wgsl_lowering() {
     assert!(wgsl.is_err(), "{wgsl:?}");
 }
 
-const MODULATE: &str = include_str!("../../specrt/specs/dit_modulate.toml");
+const MODULATE: &str = include_str!("../../specrt/specs/dit_modulate.kir");
 
 #[test]
 fn two_block_sums_give_a_layernorm_in_three_passes() {

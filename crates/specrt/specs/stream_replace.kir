@@ -1,0 +1,24 @@
+kir-kernel stream_replace {
+    args {
+        width = "latent_dim";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "raw", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "read", name = "b", role = "weight" },
+        { access = "read", name = "m", role = "activation" },
+        { access = "read", name = "xin", role = "activation" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    stage = [
+        { name = "r", op = "load", row = "latent_dim", src = "raw" },
+        { head = "latent_dim", name = "wv", op = "load", src = "w" },
+        { expr = "r * wv", name = "d", op = "sum" },
+        { head = 1, name = "bv", op = "pick", row = 0, src = "b" },
+        { head = 0, name = "mv", op = "pick", row = 1, src = "m" },
+        { head = 1, name = "xv", op = "pick", row = "hidden", src = "xin" },
+        { dst = "x", head = 1, op = "put", row = "hidden", value = "xv + mv * (d + bv - xv)" },
+    ];
+    threads = 64;
+}

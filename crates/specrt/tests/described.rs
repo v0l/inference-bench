@@ -40,7 +40,7 @@ fn install() {
 }
 
 fn spec_with(nodes: &str) -> Spec {
-    let base = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     Spec::parse(&format!("{base}\n{nodes}")).unwrap_or_else(|e| panic!("{e:#}"))
 }
 
@@ -117,7 +117,7 @@ fn the_module_carries_the_described_kernel_once() {
 #[test]
 fn bad_nodes_are_refused_when_the_spec_loads_or_the_module_builds() {
     install();
-    let base = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = specrt::spec::normalize(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
     let parse = |nodes: &str| Spec::parse(&format!("{base}\n{nodes}")).map(|_| ()).unwrap_err().to_string();
     assert!(parse("[[attention.node]]\nop = \"flash\"\n").contains("not qk_rope"));
     assert!(parse("[[attention.node]]\nop = \"qk_rope\"\n").contains("no kernel node"));

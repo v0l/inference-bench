@@ -1,0 +1,20 @@
+family wan {
+    match {
+        pipelines = ["WanPipeline"];
+    }
+    min_engine = 21;
+    pipeline {
+        components = ["text_encoder", "transformer", "vae"];
+        default_frames = 81;
+        default_size = "832x480";
+        fps = 16;
+        frames = [17, 33, 49, 65, 81];
+        graph = "unipc";
+        kind = "video";
+        max_images = 1;
+        resident = ["transformer", "vae"];
+        samplers = ["unipc"];
+        sizes = ["832x480", "480x832", "640x640", "512x512", "320x192", "256x256", "32x32"];
+        text_encoder_graph = "t5";
+    }
+}

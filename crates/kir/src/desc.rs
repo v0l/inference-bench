@@ -15,39 +15,39 @@ pub const ROW_FAMILIES: [&str; 16] = ["span_rope", "state_write", "head_matvec",
 pub const SEQ_FAMILIES: [&str; 7] = ["recurrence", "seq_conv", "group_norm", "token_hash", "group_map", "group_sum", "group_update"];
 
 pub const BUILTIN: [(&str, &str); 10] = [
-    ("rmsnorm", include_str!("../kernels/rmsnorm.toml")),
-    ("swiglu", include_str!("../kernels/swiglu.toml")),
-    ("norm_add", include_str!("../kernels/norm_add.toml")),
-    ("add_rmsnorm", include_str!("../kernels/add_rmsnorm.toml")),
-    ("clear_branch", include_str!("../kernels/clear_branch.toml")),
-    ("residual_add", include_str!("../kernels/residual_add.toml")),
-    ("q_norm_rows", include_str!("../kernels/q_norm_rows.toml")),
-    ("k_norm_rows", include_str!("../kernels/k_norm_rows.toml")),
-    ("logit_scale", include_str!("../kernels/logit_scale.toml")),
-    ("logit_softcap", include_str!("../kernels/logit_softcap.toml")),
+    ("rmsnorm", include_str!("../kernels/rmsnorm.kir")),
+    ("swiglu", include_str!("../kernels/swiglu.kir")),
+    ("norm_add", include_str!("../kernels/norm_add.kir")),
+    ("add_rmsnorm", include_str!("../kernels/add_rmsnorm.kir")),
+    ("clear_branch", include_str!("../kernels/clear_branch.kir")),
+    ("residual_add", include_str!("../kernels/residual_add.kir")),
+    ("q_norm_rows", include_str!("../kernels/q_norm_rows.kir")),
+    ("k_norm_rows", include_str!("../kernels/k_norm_rows.kir")),
+    ("logit_scale", include_str!("../kernels/logit_scale.kir")),
+    ("logit_softcap", include_str!("../kernels/logit_softcap.kir")),
 ];
 
 pub const COMPOSED: [(&str, &str); 8] = [
-    ("rmsnorm", include_str!("../kernels/compose_rmsnorm.toml")),
-    ("norm_add", include_str!("../kernels/compose_norm_add.toml")),
-    ("add_rmsnorm", include_str!("../kernels/compose_add_rmsnorm.toml")),
-    ("swiglu", include_str!("../kernels/compose_swiglu.toml")),
-    ("residual_add", include_str!("../kernels/compose_residual_add.toml")),
-    ("logit_softcap", include_str!("../kernels/compose_logit_softcap.toml")),
-    ("logit_scale", include_str!("../kernels/compose_logit_scale.toml")),
-    ("clear_branch", include_str!("../kernels/compose_clear_branch.toml")),
+    ("rmsnorm", include_str!("../kernels/compose_rmsnorm.kir")),
+    ("norm_add", include_str!("../kernels/compose_norm_add.kir")),
+    ("add_rmsnorm", include_str!("../kernels/compose_add_rmsnorm.kir")),
+    ("swiglu", include_str!("../kernels/compose_swiglu.kir")),
+    ("residual_add", include_str!("../kernels/compose_residual_add.kir")),
+    ("logit_softcap", include_str!("../kernels/compose_logit_softcap.kir")),
+    ("logit_scale", include_str!("../kernels/compose_logit_scale.kir")),
+    ("clear_branch", include_str!("../kernels/compose_clear_branch.kir")),
 ];
 
 pub const ATTENTION: [(&str, &str); 9] = [
-    ("qk_norm_rope", include_str!("../kernels/qk_norm_rope.toml")),
-    ("kv_norm_rope", include_str!("../kernels/kv_norm_rope.toml")),
-    ("attention_split", include_str!("../kernels/attention_split.toml")),
-    ("attention_reduce", include_str!("../kernels/attention_reduce.toml")),
-    ("flash_attention", include_str!("../kernels/flash_attention.toml")),
-    ("flash_mma", include_str!("../kernels/flash_mma.toml")),
-    ("batch_decode_attention", include_str!("../kernels/batch_decode_attention.toml")),
-    ("batch_decode_combine", include_str!("../kernels/batch_decode_combine.toml")),
-    ("decode_step_combine", include_str!("../kernels/decode_step_combine.toml")),
+    ("qk_norm_rope", include_str!("../kernels/qk_norm_rope.kir")),
+    ("kv_norm_rope", include_str!("../kernels/kv_norm_rope.kir")),
+    ("attention_split", include_str!("../kernels/attention_split.kir")),
+    ("attention_reduce", include_str!("../kernels/attention_reduce.kir")),
+    ("flash_attention", include_str!("../kernels/flash_attention.kir")),
+    ("flash_mma", include_str!("../kernels/flash_mma.kir")),
+    ("batch_decode_attention", include_str!("../kernels/batch_decode_attention.kir")),
+    ("batch_decode_combine", include_str!("../kernels/batch_decode_combine.kir")),
+    ("decode_step_combine", include_str!("../kernels/decode_step_combine.kir")),
 ];
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -438,7 +438,8 @@ pub(crate) fn intern(name: &str) -> &'static str {
 
 impl Description {
     pub fn parse(text: &str) -> Result<Description, String> {
-        let d: Description = toml::from_str(text).map_err(|e| format!("kernel description: {e}"))?;
+        let text = crate::module::normalize(text)?;
+        let d: Description = toml::from_str(&text).map_err(|e| format!("kernel description: {e}"))?;
         if d.kind != KIND {
             return Err(format!("kernel description {}: kind {:?} is not {KIND:?}", d.name, d.kind));
         }

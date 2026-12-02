@@ -383,10 +383,30 @@ enum KirlangCmd {
         sets: Vec<String>,
         file: PathBuf,
     },
+    #[command(about = "Convert a spec, graph or kernel TOML to .kir, checking it loads back equal; prints it, or writes FILE.kir beside it with --write")]
+    Convert {
+        #[arg(long, help = "Write FILE with a .kir extension instead of printing")]
+        write: bool,
+        file: PathBuf,
+    },
+}
+
+fn kirlang_convert(file: &PathBuf, write: bool) -> Result<()> {
+    let src = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+    let out = kirlang::convert::convert(&src).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+    if write {
+        let to = file.with_extension("kir");
+        std::fs::write(&to, out).with_context(|| to.display().to_string())?;
+        println!("{}", to.display());
+    } else {
+        print!("{out}");
+    }
+    Ok(())
 }
 
 fn kirlang_command(cmd: &KirlangCmd) -> Result<()> {
     let file = match cmd {
+        KirlangCmd::Convert { file, write } => return kirlang_convert(file, *write),
         KirlangCmd::Check { file } | KirlangCmd::Emit { file, .. } => file,
     };
     let src = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
@@ -394,6 +414,7 @@ fn kirlang_command(cmd: &KirlangCmd) -> Result<()> {
     let out = match cmd {
         KirlangCmd::Check { .. } => kirlang::cli::check(&path, &src),
         KirlangCmd::Emit { target, sets, .. } => kirlang::cli::emit_file(&path, &src, target, sets),
+        KirlangCmd::Convert { .. } => unreachable!(),
     };
     match out {
         Ok(text) => print!("{text}"),

@@ -82,7 +82,7 @@ pub fn native_modules(spec: &Spec, max_ctx: Option<usize>, runtime: Option<&crat
 }
 
 pub fn resolve_spec(model: &str) -> Result<Spec> {
-    if model.ends_with(".toml") {
+    if model.ends_with(".toml") || model.ends_with(".kir") {
         let mut spec = Spec::load(Path::new(model))?;
         complete_spec(&mut spec)?;
         return Ok(spec);
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn spec_files_resolve_by_path() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/qwen3-0.6b.toml");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/qwen3-0.6b.kir");
         assert_eq!(resolve_spec(path).unwrap().repo, "Qwen/Qwen3-0.6B");
     }
 }

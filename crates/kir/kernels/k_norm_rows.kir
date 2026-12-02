@@ -1,0 +1,10 @@
+kir-kernel k_norm_rows {
+    args {
+        eps = "norm_eps";
+        start = "q_dim";
+        stride = "qkv_row";
+        width = "kv_dim";
+    }
+    family = "rmsnorm_segment";
+    threads = 1024;
+}

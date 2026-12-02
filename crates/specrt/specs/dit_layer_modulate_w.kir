@@ -1,0 +1,45 @@
+kir-kernel dit_layer_modulate_w {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps" },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "shift", role = "activation" },
+        { access = "read", name = "scale", role = "activation" },
+        { access = "read", name = "gamma", role = "activation" },
+        { access = "read", name = "beta", role = "activation" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+    ];
+    rows {
+        address = "advance";
+        iter = "block";
+        per_row = ["x"];
+        stride {
+            out_hi = "hidden";
+            out_lo = "hidden";
+            scale = "mod_stride";
+            shift = "mod_stride";
+        }
+    }
+    stage = [
+        { name = "v", op = "tile_load", src = "x" },
+        { expr = "v", name = "total", op = "block_sum" },
+        { expr = "total / width", name = "mean", op = "epilogue" },
+        { name = "w", op = "tile_load", src = "x" },
+        { expr = "(w - mean) * (w - mean)", name = "spread", op = "block_sum" },
+        { expr = "rsqrt(spread / width + eps)", name = "inv", op = "epilogue" },
+        { name = "u", op = "tile_load", src = "x" },
+        { name = "g", op = "tile_load", src = "gamma" },
+        { name = "be", op = "tile_load", src = "beta" },
+        { name = "b", op = "tile_load", src = "shift" },
+        { name = "s", op = "tile_load", src = "scale" },
+        { expr = "((u - mean) * inv * g + be) * (1.0 + s) + b", name = "y", op = "epilogue" },
+        { dst = "out_hi", lo = "out_lo", op = "split_store", value = "y" },
+    ];
+    threads = 256;
+}

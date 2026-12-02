@@ -1,0 +1,127 @@
+family kimi_k3 {
+    activation {
+        map {
+            situ = "swiglu";
+        }
+    }
+    attention {
+        head_dim = "qk_nope_head_dim + qk_rope_head_dim";
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_q_lora_norm_e6", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_kv_lora_norm_e6", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["1", "rows"], kernel = "dsa_q_b", op = "kernel" },
+            { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_latent_write", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads", "rows"], kernel = "dsa_absorb_q", op = "kernel" },
+            { bind = { k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, qr = { buffer = "qr" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" } }, grid = ["heads", "rows"], kernel = "mla_lora_attention", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" }, y = { buffer = "v_out" } }, grid = ["heads", "rows"], kernel = "mla_expand_v_rows", op = "kernel" },
+            { bind = { attn = { buffer = "v_out" }, gate = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "mla_out_gate", op = "kernel" },
+        ];
+        o_cols = "heads * v_head_dim";
+        params {
+            mla_gate_offset {
+                expr = "q_lora_rank + kv_lora_rank + qk_rope_head_dim";
+            }
+            mla_lora_eps = 1e-6;
+            mla_output_gate {
+                config = "mla_use_output_gate";
+            }
+            q_lora_rank {
+                config = "q_lora_rank";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "kv_lora_rank + qk_rope_head_dim", tensor = "kv_a_proj_with_mqa" },
+            { rows = "heads * v_head_dim", tensor = "g_proj" },
+        ];
+        scratch {
+            qr = "heads * (qk_nope_head_dim + qk_rope_head_dim)";
+            v_out = "heads * v_head_dim";
+        }
+    }
+    block_residual {
+        output = "output_attn_res";
+        sites = ["self_attention_res", "mlp_res"];
+        size = "attn_res_block_size";
+    }
+    extends = "kimi_linear";
+    fields {
+        dsa_index_topk = ["dsa_config.index_topk"];
+        kda_full_rank_gate = ["linear_attn_config.use_full_rank_gate"];
+    }
+    match {
+        architectures = ["KimiK3ForConditionalGeneration"];
+        model_types = ["kimi_k3", "kimi_k31"];
+    }
+    min_engine = 17;
+    mixer {
+        node = [
+            { bind = { state = { state = "conv_q" }, w = { len = "kda_qkv * kda_taps", weight = "q_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_q", op = "kernel" },
+            { bind = { state = { state = "conv_k" }, w = { len = "kda_qkv * kda_taps", weight = "k_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_k", op = "kernel" },
+            { bind = { state = { state = "conv_v" }, w = { len = "kda_qkv * kda_taps", weight = "v_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_v", op = "kernel" },
+            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "f_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "gate" } }, grid = ["1", "rows"], kernel = "kda_forget_up", op = "kernel" },
+            { bind = { a_log = { len = "kda_heads", weight = "A_log" }, betas = { buffer = "mix" }, dt_bias = { len = "kda_qkv", weight = "dt_bias" }, gates = { buffer = "gate" }, kda = { state = "kda" }, mix = { buffer = "conv" }, y = { buffer = "core" } }, grid = ["kda_heads", "seqs"], kernel = "kda_recurrence", op = "kernel" },
+            { bind = { g = { buffer = "mix" }, w = { len = "kda_head_dim", weight = "o_norm.weight" }, x = { buffer = "core" } }, grid = ["kda_heads", "rows"], kernel = "kda_gated_norm_mix", op = "kernel" },
+        ];
+        params {
+            kda_beta_offset {
+                expr = "4 * kda_qkv + kda_head_dim";
+            }
+            kda_beta_row {
+                expr = "4 * kda_qkv + kda_head_dim + kda_heads";
+            }
+            kda_full_rank {
+                config = "linear_attn_config.use_full_rank_gate";
+            }
+            kda_g_offset {
+                expr = "3 * kda_qkv + kda_head_dim";
+            }
+            kda_lower_bound {
+                config = "linear_attn_config.gate_lower_bound";
+            }
+        }
+        projection = [
+            { rows = "kda_qkv", tensor = "q_proj" },
+            { rows = "kda_qkv", tensor = "k_proj" },
+            { rows = "kda_qkv", tensor = "v_proj" },
+            { rows = "kda_head_dim", tensor = "f_a_proj" },
+            { rows = "kda_qkv", tensor = "g_proj" },
+            { rows = "kda_heads", tensor = "b_proj" },
+        ];
+        scratch {
+            ogate = "1";
+        }
+    }
+    mlp {
+        gated {
+            act = "situ";
+            expr = "beta * tanh(g / beta) * sigmoid(g) * linear_beta * tanh(u / linear_beta)";
+            params {
+                beta {
+                    config = "activation_situ_beta";
+                    default = 1.0;
+                }
+                linear_beta {
+                    config = "activation_situ_linear_beta";
+                }
+            }
+        }
+    }
+    moe {
+        latent {
+            down = "routed_expert_down_proj";
+            norm = "routed_expert_norm";
+            norm_key = "latent_moe_use_norm";
+            up = "routed_expert_up_proj";
+            width = "routed_expert_hidden_size";
+        }
+    }
+    refuse = [
+        { message = "the kimi_k3 family describes MLA with the output gate; this config turns mla_use_output_gate off", when = "mla_use_output_gate == 0" },
+        { message = "the kimi_k3 family describes the full rank KDA output gate; this config turns use_full_rank_gate off", when = "kda_full_rank_gate == 0" },
+        { message = "Kimi K3.1 sparse attention (dsa_config) on the MLA layers is not supported yet (#1361)", when = "dsa_index_topk > 0" },
+    ];
+    vision {
+        ignore = true;
+    }
+}

@@ -1,0 +1,97 @@
+flow-head-graph meanflow {
+    block = [
+        { count = "layers", name = "layers", node = [{ in = "c", op = "linear", out = "mod", rows = "seqs", weight = "ada" }, { in = "x", norm = "rms", op = "modulate", out = "xn", rows = "seqs", scale = 1, set = "mod", shift = 0, weight = "norm" }, { in = "xn", op = "linear", out = "gate_up", rows = "seqs", weight = "ffn.gate_proj+ffn.up_proj" }, { in = "gate_up", op = "glu", out = "act", rows = "seqs" }, { in = "act", op = "linear", out = "branch", rows = "seqs", weight = "ffn.down_proj" }, { gate = 2, in = "branch", op = "gated_add", rows = "seqs", set = "mod" }], prefix = "layers" },
+    ];
+    buffer = [
+        { cols = "hidden", name = "hidden_planes", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "cond", rows = "seqs" },
+        { cols = "freq", name = "t_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "t_mid", rows = "seqs" },
+        { cols = "hidden", name = "t_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "t_emb", rows = "seqs" },
+        { cols = "freq", name = "dt_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "dt_mid", rows = "seqs" },
+        { cols = "hidden", name = "dt_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "dt_emb", rows = "seqs" },
+        { cols = "freq", name = "h_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "h_mid", rows = "seqs" },
+        { cols = "hidden", name = "h_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "h_emb", rows = "seqs" },
+        { cols = "freq", name = "omega_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "omega_mid", rows = "seqs" },
+        { cols = "hidden", name = "omega_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "omega_emb", rows = "seqs" },
+        { cols = "hidden", name = "emb", rows = "seqs" },
+        { cols = "hidden", name = "c", planes = true, rows = "seqs" },
+        { cols = "latent_dim", name = "z", rows = "seqs" },
+        { cols = "latent_dim", name = "z_planes", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "x", rows = "seqs" },
+        { cols = "hidden", name = "xn", planes = true, rows = "seqs" },
+        { cols = "mod3", name = "mod", rows = "seqs" },
+        { cols = "gate_up", name = "gate_up", rows = "seqs" },
+        { cols = "mlp", name = "act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "branch", rows = "seqs" },
+        { cols = "mod2", name = "mod_out", rows = "seqs" },
+        { cols = "latent_dim", name = "u", rows = "seqs" },
+    ];
+    constants = ["latent_scale", "latent_bias"];
+    finish = [
+        { expr = "z / latent_scale - latent_bias", op = "map", out = "latent", rows = "seqs" },
+    ];
+    frame = ["hidden", "noise"];
+    head = [
+        { in = "t", op = "timestep", out = "t_freq" },
+        { in = "t_freq", op = "linear", out = "t_mid", rows = "seqs", weight = "t_embed.fc1" },
+        { in = "t_mid", op = "silu_split", out = "t_act", rows = "seqs" },
+        { in = "t_act", op = "linear", out = "t_emb", rows = "seqs", weight = "t_embed.fc2" },
+        { in = "dt", op = "timestep", out = "dt_freq" },
+        { in = "dt_freq", op = "linear", out = "dt_mid", rows = "seqs", weight = "dt_embed.fc1" },
+        { in = "dt_mid", op = "silu_split", out = "dt_act", rows = "seqs" },
+        { in = "dt_act", op = "linear", out = "dt_emb", rows = "seqs", weight = "dt_embed.fc2" },
+        { in = "h_step", op = "timestep", out = "h_freq" },
+        { in = "h_freq", op = "linear", out = "h_mid", rows = "seqs", weight = "h_embed.fc1" },
+        { in = "h_mid", op = "silu_split", out = "h_act", rows = "seqs" },
+        { in = "h_act", op = "linear", out = "h_emb", rows = "seqs", weight = "h_embed.fc2" },
+        { in = "omega", op = "timestep", out = "omega_freq" },
+        { in = "omega_freq", op = "linear", out = "omega_mid", rows = "seqs", weight = "omega_embed.fc1" },
+        { in = "omega_mid", op = "silu_split", out = "omega_act", rows = "seqs" },
+        { in = "omega_act", op = "linear", out = "omega_emb", rows = "seqs", weight = "omega_embed.fc2" },
+        { expr = "t_emb + dt_emb + h_emb + omega_emb", op = "map", out = "emb", rows = "seqs" },
+        { in = "hidden", op = "split", out = "hidden_planes", rows = "seqs" },
+        { in = "hidden_planes", op = "linear", out = "cond", rows = "seqs", weight = "cond_proj" },
+        { expr = "silu(cond + emb)", op = "map", out = "c", rows = "seqs" },
+        { in = "z", op = "split", out = "z_planes", rows = "seqs" },
+        { in = "z_planes", op = "linear", out = "x", rows = "seqs", weight = "latent_proj" },
+    ];
+    input = [
+        { cols = "hidden", name = "hidden", rows = "seqs" },
+        { cols = "latent_dim", name = "noise", rows = "seqs" },
+        { cols = "1", name = "t", rows = "seqs" },
+        { cols = "1", name = "dt", rows = "seqs" },
+        { cols = "1", name = "h_step", rows = "seqs" },
+        { cols = "1", name = "omega", rows = "seqs" },
+    ];
+    output = [
+        { cols = "latent_dim", name = "latent", rows = "seqs" },
+    ];
+    scalars {
+        dt = "interval_embed";
+        h_step = "1 / num_steps";
+        omega = "1 - 1 / guidance";
+        t = "step / num_steps";
+    }
+    start = [
+        { in = "noise", op = "copy", out = "z", rows = "seqs" },
+    ];
+    symbols {
+        gate_up = "2 * mlp";
+        mod2 = "2 * hidden";
+        mod3 = "3 * hidden";
+    }
+    tail = [
+        { in = "c", op = "linear", out = "mod_out", rows = "seqs", weight = "final.ada" },
+        { in = "x", norm = "rms", op = "modulate", out = "xn", rows = "seqs", scale = 1, set = "mod_out", shift = 0 },
+        { in = "xn", op = "linear", out = "u", rows = "seqs", weight = "final.proj" },
+        { expr = "z + h_step * u", op = "map", out = "z", rows = "seqs" },
+    ];
+}

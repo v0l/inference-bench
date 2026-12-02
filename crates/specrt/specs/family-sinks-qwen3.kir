@@ -1,0 +1,21 @@
+family sinks_qwen3 {
+    attention {
+        node = [
+            { op = "qk_rope", phase = "prefill" },
+            { bind = { sinks = { len = "heads", weight = "sinks" }, softcap = "softcap", window = "window" }, grid = ["heads", "rows"], kernel = "attn_sinks", op = "kernel", phase = "prefill" },
+            { op = "decode_rope", phase = "rows" },
+            { bind = { sinks = { len = "heads", weight = "sinks" }, softcap = "softcap", window = "window" }, grid = ["heads", "rows"], kernel = "attn_sinks", op = "kernel", phase = "rows" },
+        ];
+        params {
+            softcap {
+                config = "attn_logit_softcapping";
+                default = 0.0;
+            }
+        }
+    }
+    extends = "qwen3";
+    match {
+        architectures = ["SinksQwen3ForCausalLM"];
+        model_types = ["sinks_qwen3"];
+    }
+}

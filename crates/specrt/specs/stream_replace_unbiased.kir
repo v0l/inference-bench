@@ -1,0 +1,22 @@
+kir-kernel stream_replace_unbiased {
+    args {
+        width = "prompt_dim";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "raw", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "read", name = "m", role = "activation" },
+        { access = "read", name = "xin", role = "activation" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    stage = [
+        { name = "r", op = "load", row = "prompt_dim", src = "raw" },
+        { head = "prompt_dim", name = "wv", op = "load", src = "w" },
+        { expr = "r * wv", name = "d", op = "sum" },
+        { head = 0, name = "mv", op = "pick", row = 1, src = "m" },
+        { head = 1, name = "xv", op = "pick", row = "hidden", src = "xin" },
+        { dst = "x", head = 1, op = "put", row = "hidden", value = "xv + mv * (d - xv)" },
+    ];
+    threads = 256;
+}

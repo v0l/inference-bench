@@ -1,0 +1,29 @@
+kir-kernel g3n_correct {
+    args {
+        width = "hidden";
+    }
+    family = "group_map";
+    param = [
+        { access = "read", name = "pred", role = "activation" },
+        { access = "read", name = "m", role = "activation" },
+        { access = "read", name = "c", role = "weight" },
+        { access = "read", name = "x", role = "activation" },
+        { access = "write", name = "streams", role = "activation" },
+    ];
+    stage = [
+        { name = "m0", offset = 0, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m1", offset = 1, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m2", offset = 2, op = "pick", row = "hc_streams", src = "m" },
+        { name = "m3", offset = 3, op = "pick", row = "hc_streams", src = "m" },
+        { head = 4, name = "c0", offset = 0, op = "pick", src = "c" },
+        { head = 4, name = "c1", offset = 1, op = "pick", src = "c" },
+        { head = 4, name = "c2", offset = 2, op = "pick", src = "c" },
+        { head = 4, name = "c3", offset = 3, op = "pick", src = "c" },
+        { expr = "1.0 + c0 * m0 + c1 * m1 + c2 * m2 + c3 * m3", name = "k", op = "scalar" },
+        { head = "hidden", name = "own", op = "load", row = "hc_width", src = "pred" },
+        { name = "p0", op = "load", row = "hc_width", src = "pred" },
+        { name = "a", op = "load", row = "hidden", src = "x" },
+        { dst = "streams", head = "hidden", op = "store", row = "hc_width", value = "own + k * (a - p0)" },
+    ];
+    threads = 256;
+}

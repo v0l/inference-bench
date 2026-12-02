@@ -1,0 +1,33 @@
+spec "qwen3-0.6b" {
+    attention {
+        head_dim = 128;
+        heads = 16;
+        kind = "gqa";
+        kv_heads = 8;
+        qk_norm = true;
+        qkv_bias = false;
+    }
+    dims {
+        hidden = 1024;
+        intermediate = 3072;
+        tie_embeddings = true;
+        vocab = 151936;
+    }
+    layers {
+        count = 28;
+        pattern = ["dense"];
+    }
+    mlp {
+        activation = "swiglu";
+    }
+    norm {
+        eps = 1e-6;
+        kind = "rmsnorm";
+    }
+    quant = "bf16";
+    repo = "Qwen/Qwen3-0.6B";
+    rope {
+        style = "neox";
+        theta = 1000000.0;
+    }
+}

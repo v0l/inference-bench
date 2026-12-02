@@ -25,7 +25,7 @@ fn all_specs() -> Vec<(String, Spec)> {
             Spec::from_hf_config_serving(&json).or_else(|_| Spec::describe_hf_config(&json)).ok()
         } else if p.is_dir() && p.join("config.json").exists() {
             Spec::from_hf_config_serving(&std::fs::read_to_string(p.join("config.json")).unwrap()).ok()
-        } else if name.ends_with(".toml") && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"")) {
+        } else if (name.ends_with(".toml") || name.ends_with(".kir")) && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel ")) {
             Spec::load(&p).ok()
         } else {
             None
@@ -42,7 +42,7 @@ fn fixture(name: &str) -> Spec {
 }
 
 fn dense() -> Spec {
-    Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn hand_tp(ops: &[Op], shards: &std::collections::BTreeMap<String, specrt::tp::Shard>, fuse: bool) -> Vec<Op> {

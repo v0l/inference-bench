@@ -12,6 +12,16 @@ pub fn modelopt_verified() -> bool {
 
 pub const EMBEDDED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded_specs.rs"));
 
+pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>> {
+    kirlang::convert::normalize(text).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+pub const TOML_SPECS_ACCEPTED: bool = true;
+
+pub fn is_kir_text(text: &str) -> bool {
+    kir::module::is_module(text) || kir::module::is_native_kernel(text)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Checked {
     Ready(Box<Spec>),
@@ -36,6 +46,14 @@ fn rename_old_ids(value: &toml::Table) -> Option<toml::Table> {
 }
 
 pub fn check(text: &str) -> Result<Checked> {
+    if !is_kir_text(text) {
+        if !TOML_SPECS_ACCEPTED {
+            bail!("TOML specs are no longer read: convert this file with `inference-bench kirlang convert --write FILE.toml` and use the .kir file");
+        }
+        tracing::warn!("a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`");
+    }
+    let text = normalize(text)?;
+    let text = text.as_ref();
     let value: toml::Table = toml::from_str(text)?;
     let renamed = rename_old_ids(&value);
     let renamed_text;

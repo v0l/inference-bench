@@ -745,7 +745,7 @@ pub fn scan_hub(hub: &Path) -> Vec<LocalModel> {
 
 pub fn local_model_at(path: &Path) -> Option<LocalModel> {
     let parent = path.parent().unwrap_or(path);
-    if path.extension().is_some_and(|e| e == "toml") {
+    if path.extension().is_some_and(|e| e == "toml" || e == "kir") {
         return scan_specs(parent, &hub_dir()).into_iter().find(|m| m.path == path);
     }
     if path.is_dir() {
@@ -1290,17 +1290,17 @@ mod tests {
         let hub = temp("spechub");
         hf_model(&hub, "Qwen/Qwen3-0.6B", r#"{"architectures":["Qwen3ForCausalLM"],"model_type":"qwen3"}"#);
         let specs = temp("specs");
-        let real = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.toml").unwrap().1;
-        std::fs::write(specs.join("a.toml"), real).unwrap();
-        std::fs::write(specs.join("b.toml"), real.replace("qwen3-0.6b", "missing").replace("Qwen/Qwen3-0.6B", "x/y")).unwrap();
-        std::fs::write(specs.join("c.toml"), "name = \"half\"\nrepo = \"Qwen/Qwen3-0.6B\"\n").unwrap();
+        let real = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.kir").unwrap().1;
+        std::fs::write(specs.join("a.kir"), real).unwrap();
+        std::fs::write(specs.join("b.kir"), real.replace("spec \"qwen3-0.6b\" {", "spec \"missing\" {").replace("Qwen/Qwen3-0.6B", "x/y")).unwrap();
+        std::fs::write(specs.join("c.kir"), "spec \"half\" {\n    repo = \"Qwen/Qwen3-0.6B\";\n}\n").unwrap();
         let found = scan_specs(&specs, &hub);
         assert_eq!(found.len(), 3);
         assert!(found[0].support_for("specrt").unwrap().supported);
         assert!(!found[1].support_for("specrt").unwrap().supported);
         assert!(found[2].support_for("specrt").unwrap().reason.starts_with("spec does not parse"));
         assert_eq!(found[0].architecture, "spec, 28 layers");
-        assert_eq!(found[0].model_id("specrt"), specs.join("a.toml").display().to_string());
+        assert_eq!(found[0].model_id("specrt"), specs.join("a.kir").display().to_string());
         assert_eq!(found[0].origin, Some(SpecOrigin::Folder));
     }
 
@@ -1311,7 +1311,7 @@ mod tests {
         let data = temp("newerdata");
         let mine = data.join("mine");
         std::fs::create_dir_all(&mine).unwrap();
-        std::fs::write(mine.join("f.toml"), "min_engine = 50\nname = \"future-moe\"\nrepo = \"Qwen/Qwen3-0.6B\"\n[moe]\nexperts = 8\n").unwrap();
+        std::fs::write(mine.join("f.kir"), "spec \"future-moe\" {\n    min_engine = 50;\n    repo = \"Qwen/Qwen3-0.6B\";\n    moe {\n        experts = 8;\n    }\n}\n").unwrap();
         let sources = Sources { hub: hub.clone(), folders: vec![], specs: specs::layers(&specs::SpecStore::new(&data), &[mine], &[]) };
         let all = scan(&sources);
         let future = all.iter().find(|m| m.name == "future-moe").unwrap();

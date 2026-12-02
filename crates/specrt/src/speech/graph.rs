@@ -5,7 +5,7 @@ use kir::mel::{LogMel, MelScale, Norm, Pad, Window};
 use serde::Deserialize;
 use std::path::Path;
 
-pub const GRAPH: &str = include_str!("../../graphs/speech.toml");
+pub const GRAPH: &str = include_str!("../../graphs/speech.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,8 +133,8 @@ impl SpeechPlan {
 }
 
 fn graph() -> Result<GraphFile> {
-    let g: GraphFile = toml::from_str(GRAPH).context("graphs/speech.toml")?;
-    ensure!(g.kind == "graph" && g.name == "speech", "graphs/speech.toml is not the speech graph");
+    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/speech.kir")?;
+    ensure!(g.kind == "graph" && g.name == "speech", "graphs/speech.kir is not the speech graph");
     Ok(g)
 }
 

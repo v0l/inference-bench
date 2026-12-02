@@ -167,7 +167,7 @@ fn gemma3n_without_the_altup_correction_misses_transformers() {
     let d = max_abs(&trace.layers[..per], &r.streams[..per]);
     eprintln!("tiny-gemma3n correcting with the wrong layer output: layer 0 streams max_abs {d}");
     assert!(d >= 2e-2 * 25.0, "the stream bound must catch a correction fed the wrong innovation, max abs {d}");
-    let texts: Vec<String> = specrt::spec::EMBEDDED.iter().map(|(n, t)| if *n == "g3n_correct.toml" { t.replace("1.0 + c0", "c0") } else { t.to_string() }).collect();
+    let texts: Vec<String> = specrt::spec::EMBEDDED.iter().map(|(n, t)| if *n == "g3n_correct.kir" { t.replace("1.0 + c0", "c0") } else { t.to_string() }).collect();
     assert!(texts.iter().any(|t| t.contains("expr = \"c0 * m0")), "the red edit hit g3n_correct");
     specrt::kir_kernel::Registry::install(specrt::kir_kernel::Registry::from_texts(texts.iter().map(String::as_str)).unwrap());
     let ran = std::panic::catch_unwind(|| prompt_logits(&tiny(), &r.tokens));
@@ -209,7 +209,7 @@ fn the_e2b_attention_scores_are_not_scaled_by_the_head_dim() {
     let kernels: Vec<&str> = spec.attention.node.iter().filter_map(|n| n.kernel.as_deref()).filter(|k| k.contains("attn")).collect();
     assert_eq!(kernels, ["g4_attn_s", "g4_attn_g"]);
     for k in kernels {
-        let text = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == format!("{k}.toml")).unwrap().1;
+        let text = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == format!("{k}.kir")).unwrap().1;
         let d = kir::desc::Description::parse(text).unwrap();
         let score = d.stage.iter().find(|s| s.name.as_deref() == Some("score")).and_then(|s| s.expr.clone());
         assert_eq!(score.as_deref(), Some("s"), "{k} scores q.k as is, like scaling = 1.0");

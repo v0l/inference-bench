@@ -1,0 +1,69 @@
+family gpt_oss {
+    attention {
+        node = [
+            { op = "qk_rope", phase = "prefill" },
+            { bind = { sinks = { len = "heads", weight = "sinks" }, softcap = "softcap", window = "window" }, grid = ["heads", "rows"], kernel = "attn_sinks", op = "kernel", phase = "prefill" },
+            { op = "decode_rope", phase = "rows" },
+            { bind = { sinks = { len = "heads", weight = "sinks" }, softcap = "softcap", window = "window" }, grid = ["heads", "rows"], kernel = "attn_sinks", op = "kernel", phase = "rows" },
+        ];
+        o_bias {
+            config = "attention_bias";
+            default = false;
+        }
+        params {
+            softcap = 0.0;
+        }
+        qkv_bias {
+            config = "attention_bias";
+            default = false;
+        }
+    }
+    extends = "base";
+    fields {
+        moe_intermediate_size = ["intermediate_size"];
+        num_experts = ["num_local_experts"];
+    }
+    match {
+        architectures = ["GptOssForCausalLM"];
+        model_types = ["gpt_oss"];
+    }
+    min_engine = 10;
+    mlp {
+        gated {
+            expr = "(max(min(u, limit), -limit) + 1.0) * (min(g, limit) * sigmoid(min(g, limit) * alpha))";
+            params {
+                alpha {
+                    config = "swiglu_alpha";
+                    default = 1.702;
+                }
+                limit {
+                    config = "swiglu_limit";
+                    default = 7.0;
+                }
+            }
+        }
+    }
+    moe {
+        act_planes = 2;
+        act_quant = "fp4";
+        expert_bias = true;
+        expert_block {
+            elem = "e2m1";
+            group = 32;
+            scale = "e8m0";
+        }
+        gate_up_interleaved = true;
+        norm_topk = true;
+        router_bias = true;
+        router_module = "router";
+        shared_gate = false;
+    }
+    norm {
+        unit_offset = false;
+    }
+    quantization {
+        flat_rules = [
+            { quant = "bf16", when = { quant_method = "mxfp4" } },
+        ];
+    }
+}

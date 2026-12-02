@@ -1,0 +1,15 @@
+family olmo2 {
+    attention {
+        qk_norm = true;
+        qk_norm_full = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["Olmo2ForCausalLM"];
+        model_types = ["olmo2"];
+    }
+    norm {
+        pre = false;
+        sandwich = true;
+    }
+}

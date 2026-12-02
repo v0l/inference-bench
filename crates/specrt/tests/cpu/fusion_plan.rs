@@ -9,7 +9,7 @@ fn root() -> &'static Path {
 }
 
 fn dense() -> Spec {
-    Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn hybrid() -> Spec {
@@ -141,7 +141,7 @@ fn legality_does_not_depend_on_the_merge_order() {
 
 #[test]
 fn neox_rope_on_a_tile_narrower_than_its_partner_is_refused_by_the_column_footprint() {
-    let spec = Spec::load(&root().join("specs/llama-3.2-1b.toml")).unwrap();
+    let spec = Spec::load(&root().join("specs/llama-3.2-1b.kir")).unwrap();
     let r = report(&spec, Phase::Prefill, 1, &sm120());
     let layer = section(&r, "layer");
     assert!(layer.group_of("rope").iter().all(|g| !g.units.iter().any(|u| u == "qkv")), "{}", r.render());

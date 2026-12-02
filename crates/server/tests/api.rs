@@ -511,11 +511,11 @@ fn the_server_checks_specs_at_start_reports_them_and_loads_a_new_spec_by_name() 
     use inference_bench_core::fake::{FakeServer, Script, publish_specs};
     let data = std::env::temp_dir().join(format!("ib-server-specs-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
-    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml")).unwrap();
-    let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"brand-new\"");
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
+    let fresh = base.replace("spec \"qwen3-0.6b\" {", "spec \"brand-new\" {");
     let script = Script::default();
     let github = FakeServer::start(script.clone());
-    publish_specs(&script, "v0l/inference-bench", "refs/heads/master", "cafe123", "e1", &[("brand-new.toml", fresh.as_bytes())]);
+    publish_specs(&script, "v0l/inference-bench", "refs/heads/master", "cafe123", "e1", &[("brand-new.kir", fresh.as_bytes())]);
     let extra = format!(
         "[[models]]\nid = 'new'\nmodel = 'brand-new'\n[specs]\nurl = {:?}\ndata_dir = {:?}\n",
         github.url,
@@ -536,7 +536,7 @@ fn the_server_checks_specs_at_start_reports_them_and_loads_a_new_spec_by_name() 
     assert!(v["specs"].as_array().unwrap().iter().any(|s| s["name"] == "llama-3.2-1b" && s["origin"] == "embedded"));
     assert_eq!(rig.post("/v1/chat/completions", None, chat("new", false)).0, 200);
     let loaded = rig.stats.loaded_names.lock().unwrap().clone();
-    assert_eq!(loaded, vec![data.join("specs/current/brand-new.toml").display().to_string()]);
+    assert_eq!(loaded, vec![data.join("specs/current/brand-new.kir").display().to_string()]);
     rig.stop();
 }
 

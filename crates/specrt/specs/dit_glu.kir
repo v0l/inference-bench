@@ -1,0 +1,29 @@
+kir-kernel dit_glu {
+    args {
+        width = "mlp";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "fused", role = "activation" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        offset {
+            fused = "glu_offset";
+        }
+        per_row = ["out_hi", "out_lo"];
+        stride {
+            fused = "glu_stride";
+        }
+    }
+    stage = [
+        { at = ["i", "0"], layout = "(width,2):(1,width)", name = "g", op = "tile_load", src = "fused" },
+        { at = ["i", "1"], layout = "(width,2):(1,width)", name = "u", op = "tile_load", src = "fused" },
+        { expr = "silu(g) * u", name = "y", op = "epilogue" },
+        { dst = "out_hi", lo = "out_lo", op = "split_store", value = "y" },
+    ];
+    threads = 256;
+}

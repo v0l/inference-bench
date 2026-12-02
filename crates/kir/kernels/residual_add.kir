@@ -1,0 +1,8 @@
+kir-kernel residual_add {
+    args {
+        scale = "residual_scale";
+        width = "hidden";
+    }
+    family = "add";
+    threads = 256;
+}

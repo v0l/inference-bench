@@ -8,13 +8,8 @@ fn specs() -> &'static Path {
 }
 
 fn desc(name: &str) -> Description {
-    let toml = specs().join(format!("{name}.toml"));
-    if let Ok(text) = std::fs::read_to_string(&toml) {
-        return Description::parse(&text).unwrap();
-    }
     let src = std::fs::read_to_string(specs().join(format!("{name}.kir"))).unwrap();
-    let module = kirlang::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Description::parse(&kirlang::toml(&module).unwrap().remove(0)).unwrap()
+    Description::parse(&kirlang::convert::normalize(&src).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap()
 }
 
 fn cases() -> Vec<serde_json::Value> {
@@ -162,7 +157,7 @@ fn the_gather_reads_its_table_in_the_stored_dtype_with_one_fp8_scale() {
     let bad = |shape: Shape| desc("ple_embed_gather").build(&t, &shape).unwrap_err();
     assert!(bad(ple_shape().word("ple_table_dtype", "int4")).contains("int4"));
     assert!(bad(ple_shape().word("ple_table_dtype", "bf16").num("ple_table_scale", 0.5)).contains("only fp8"));
-    let wrong = std::fs::read_to_string(specs().join("ple_key_proj.toml")).unwrap().replacen("access = \"read\"", "access = \"read\"\nstored = \"x\"", 1);
+    let wrong = kirlang::convert::normalize(&std::fs::read_to_string(specs().join("ple_key_proj.kir")).unwrap()).unwrap().replacen("access = \"read\"", "access = \"read\"\nstored = \"x\"", 1);
     assert!(Description::parse(&wrong).unwrap().build(&t, &ple_shape()).unwrap_err().contains("stored"));
 }
 
