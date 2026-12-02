@@ -10,7 +10,7 @@ fn temp(name: &str) -> PathBuf {
 
 fn spec_text(name: &str, layers: u32) -> String {
     let base = EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.kir").unwrap().1;
-    base.replace("name = \"qwen3-0.6b\"", &format!("name = \"{name}\"")).replace("count = 28", &format!("count = {layers}"))
+    base.replace("spec \"qwen3-0.6b\" {", &format!("spec \"{name}\" {{")).replace("count = 28;", &format!("count = {layers};"))
 }
 
 struct Rig {
@@ -52,10 +52,10 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn an_update_takes_good_specs_and_keeps_the_old_copy_of_a_bad_one() {    let r = rig();
     let store = SpecStore::new(&temp("bad"));
-    r.publish(&[file("a.toml", &spec_text("a", 2)), file("c.toml", &spec_text("c", 2))], "v1", "1111111aaaa");
+    r.publish(&[file("a.kir", &spec_text("a", 2)), file("c.kir", &spec_text("c", 2))], "v1", "1111111aaaa");
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
     r.publish(
-        &[file("a.toml", &spec_text("a", 3)), file("b.toml", &spec_text("b", 4)), file("c.toml", "name = \"c\"\nbroken = [")],
+        &[file("a.kir", &spec_text("a", 3)), file("b.kir", &spec_text("b", 4)), file("c.kir", "spec \"c\" {\n    broken = [\n}")],
         "v2",
         "2222222bbbb",
     );
@@ -64,10 +64,10 @@ fn an_update_takes_good_specs_and_keeps_the_old_copy_of_a_bad_one() {    let r =
     assert_eq!(changes.updated, vec!["a"]);
     assert!(changes.removed.is_empty());
     assert_eq!(changes.skipped.len(), 1);
-    assert_eq!(changes.skipped[0].0, "c.toml");
-    assert_eq!(names(&store.current()), vec!["a.toml", "b.toml", "c.toml"]);
-    assert_eq!(std::fs::read_to_string(store.current().join("c.toml")).unwrap(), spec_text("c", 2));
-    assert!(std::fs::read_to_string(store.current().join("a.toml")).unwrap().contains("count = 3"));
+    assert_eq!(changes.skipped[0].0, "c.kir");
+    assert_eq!(names(&store.current()), vec!["a.kir", "b.kir", "c.kir"]);
+    assert_eq!(std::fs::read_to_string(store.current().join("c.kir")).unwrap(), spec_text("c", 2));
+    assert!(std::fs::read_to_string(store.current().join("a.kir")).unwrap().contains("count = 3"));
     let g = store.generation().unwrap();
     assert_eq!((g.commit.as_deref(), g.source.as_str()), (Some("2222222bbbb"), "v0l/inference-bench@master"));
     assert!(store.state().last_ok);
@@ -78,7 +78,7 @@ fn a_matching_etag_makes_no_change() {
     let r = rig();
     let data = temp("etag");
     let store = SpecStore::new(&data);
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "same", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "same", "c1");
     store.update(&r.cfg).unwrap();
     let before = store.generation().unwrap();
     assert_eq!(std::fs::read_to_string(data.join("specs/.etag")).unwrap(), "\"same\"");
@@ -96,21 +96,21 @@ fn traversal_names_nested_paths_and_non_toml_files_are_ignored() {
     let good = spec_text("good", 2);
     r.publish(
         &[
-            file("good.toml", &good),
-            file("../../../escape.toml", &spec_text("escape", 2)),
-            file("sub/nested.toml", &spec_text("nested", 2)),
+            file("good.kir", &good),
+            file("../../../escape.kir", &spec_text("escape", 2)),
+            file("sub/nested.kir", &spec_text("nested", 2)),
             file("notes.md", "hello"),
             file("run.sh", "rm -rf /"),
-            file(".hidden.toml", &spec_text("hidden", 2)),
-            file("we ird.toml", &spec_text("weird", 2)),
+            file(".hidden.kir", &spec_text("hidden", 2)),
+            file("we ird.kir", &spec_text("weird", 2)),
             ("../crates/specrt/specs/outside.kir".into(), good.as_bytes().to_vec()),
         ],
         "t",
         "c",
     );
     store.update(&r.cfg).unwrap();
-    assert_eq!(names(&store.current()), vec!["good.toml"]);
-    assert!(!data.join("escape.toml").exists() && !data.join("specs/escape.kir").exists());
+    assert_eq!(names(&store.current()), vec!["good.kir"]);
+    assert!(!data.join("escape.kir").exists() && !data.join("specs/escape.kir").exists());
     assert!(!store.current().join("sub").exists());
 }
 
@@ -120,11 +120,11 @@ fn files_and_downloads_over_the_size_caps_are_refused() {
     let store = SpecStore::new(&temp("cap"));
     let mut big = spec_text("big", 2);
     big.push_str(&format!("\n# {}\n", "x".repeat(4096)));
-    r.publish(&[file("small.toml", &spec_text("small", 2)), file("big.toml", &big)], "c1", "c1");
+    r.publish(&[file("small.kir", &spec_text("small", 2)), file("big.kir", &big)], "c1", "c1");
     let cfg = SpecsConfig { max_spec: 2048, ..r.cfg.clone() };
     let Outcome::Updated(changes) = store.update(&cfg).unwrap() else { panic!() };
-    assert_eq!(names(&store.current()), vec!["small.toml"]);
-    assert_eq!(changes.skipped[0].0, "big.toml");
+    assert_eq!(names(&store.current()), vec!["small.kir"]);
+    assert_eq!(changes.skipped[0].0, "big.kir");
     let tiny = SpecsConfig { max_download: 64, ..r.cfg.clone() };
     let store2 = SpecStore::new(&temp("cap2"));
     assert!(store2.update(&tiny).is_err());
@@ -140,12 +140,12 @@ fn a_repo_far_bigger_than_the_download_limit_still_updates_its_specs() {
     for path in ["/v0l/inference-bench/tar.gz/refs/heads/master", "/repos/v0l/inference-bench/tarball/refs/heads/master"] {
         r.script.serve_file(FakeFile { path: path.into(), body: whole_repo.clone(), etag: Some("\"big\"".into()), status: None });
     }
-    r.publish(&[file("a.toml", &spec_text("a", 2)), file("b.toml", &spec_text("b", 3))], "v1", "9999999ffff");
+    r.publish(&[file("a.kir", &spec_text("a", 2)), file("b.kir", &spec_text("b", 3))], "v1", "9999999ffff");
     let cfg = SpecsConfig { max_download: 64 << 10, ..r.cfg.clone() };
     assert!(whole_repo.len() as u64 > 10 * cfg.max_download);
     let Outcome::Updated(changes) = store.update(&cfg).unwrap() else { panic!("expected an update") };
     assert_eq!(changes.added, vec!["a", "b"]);
-    assert_eq!(names(&store.current()), vec!["a.toml", "b.toml"]);
+    assert_eq!(names(&store.current()), vec!["a.kir", "b.kir"]);
     assert_eq!(store.generation().unwrap().commit.as_deref(), Some("9999999ffff"));
     assert!(r.server.requests.lock().unwrap().iter().all(|q| !q.contains("tar")));
     assert!(store.state().last_ok);
@@ -155,7 +155,7 @@ fn a_repo_far_bigger_than_the_download_limit_still_updates_its_specs() {
 fn an_unchanged_commit_downloads_no_spec_files() {
     let r = rig();
     let store = SpecStore::new(&temp("nofiles"));
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "same", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "same", "c1");
     store.update(&r.cfg).unwrap();
     let before = r.requests();
     assert_eq!(store.update(&r.cfg).unwrap(), Outcome::Unchanged);
@@ -167,13 +167,13 @@ fn a_failed_update_leaves_the_old_folder_in_place() {
     let r = rig();
     let data = temp("fail");
     let store = SpecStore::new(&data);
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "v1", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "v1", "c1");
     store.update(&r.cfg).unwrap();
     let before = read_dir_files(&store.current());
-    r.publish(&[file("a.toml", "name = \"a\"\nnot a spec = 1")], "v2", "c2");
+    r.publish(&[file("a.kir", "spec \"a\" {\n    not_a_spec = 1;\n}")], "v2", "c2");
     assert_eq!(store.update(&r.cfg).unwrap(), Outcome::Unchanged);
     assert_eq!(read_dir_files(&store.current()), before);
-    r.publish(&[file("a.toml", &spec_text("a", 7))], "v2b", "c2b");
+    r.publish(&[file("a.kir", &spec_text("a", 7))], "v2b", "c2b");
     std::fs::write(store.root().join(".history"), "in the way").unwrap();
     assert!(store.update(&r.cfg).is_err());
     assert_eq!(read_dir_files(&store.current()), before);
@@ -190,7 +190,7 @@ fn a_failed_update_leaves_the_old_folder_in_place() {
     assert_eq!(read_dir_files(&store.current()), before);
     assert_eq!(std::fs::read_to_string(data.join("specs/.etag")).unwrap(), "\"v2\"");
     let fresh = SpecStore::new(&temp("fail-fresh"));
-    r.publish(&[file("a.toml", "name = \"a\"\nnot a spec = 1")], "v4", "c4");
+    r.publish(&[file("a.kir", "spec \"a\" {\n    not_a_spec = 1;\n}")], "v4", "c4");
     assert!(fresh.update(&r.cfg).is_err());
     assert!(!fresh.current().exists());
     let leftovers: Vec<_> = std::fs::read_dir(store.root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".incoming")).collect();
@@ -201,7 +201,7 @@ fn a_failed_update_leaves_the_old_folder_in_place() {
 fn auto_update_off_makes_no_request() {
     let r = rig();
     let store = SpecStore::new(&temp("off"));
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "v1", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "v1", "c1");
     let cfg = SpecsConfig { auto_update: false, ..r.cfg.clone() };
     assert_eq!(store.auto_update(&cfg).unwrap(), Outcome::Disabled);
     assert!(!store.due(&cfg, Utc::now()));
@@ -214,7 +214,7 @@ fn rollback_restores_the_previous_generation_and_history_keeps_three() {
     let r = rig();
     let store = SpecStore::new(&temp("rollback"));
     for n in 1..=5 {
-        r.publish(&[file("a.toml", &spec_text("a", n))], &format!("v{n}"), &format!("commit{n}"));
+        r.publish(&[file("a.kir", &spec_text("a", n))], &format!("v{n}"), &format!("commit{n}"));
         store.update(&r.cfg).unwrap();
     }
     assert_eq!(store.history().len(), KEEP_GENERATIONS);
@@ -222,7 +222,7 @@ fn rollback_restores_the_previous_generation_and_history_keeps_three() {
     let back = store.rollback().unwrap();
     assert_eq!(back.commit.as_deref(), Some("commit4"));
     assert_eq!(store.generation().unwrap().commit.as_deref(), Some("commit4"));
-    assert!(std::fs::read_to_string(store.current().join("a.toml")).unwrap().contains("count = 4"));
+    assert!(std::fs::read_to_string(store.current().join("a.kir")).unwrap().contains("count = 4"));
     store.rollback().unwrap();
     store.rollback().unwrap();
     assert_eq!(store.generation().unwrap().commit.as_deref(), Some("commit2"));
@@ -233,9 +233,9 @@ fn rollback_restores_the_previous_generation_and_history_keeps_three() {
 fn a_removed_spec_is_reported_and_the_list_follows() {
     let r = rig();
     let store = SpecStore::new(&temp("removed"));
-    r.publish(&[file("a.toml", &spec_text("a", 2)), file("b.toml", &spec_text("b", 2))], "v1", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2)), file("b.kir", &spec_text("b", 2))], "v1", "c1");
     store.update(&r.cfg).unwrap();
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "v2", "c2");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "v2", "c2");
     let Outcome::Updated(c) = store.update(&r.cfg).unwrap() else { panic!() };
     assert_eq!(c.removed, vec!["b"]);
     assert_eq!(c.summary(), "removed b");
@@ -249,7 +249,7 @@ fn a_pinned_tag_fetches_the_tag_ref() {
     let branch = SpecsConfig { base: "https://x".into(), ..SpecsConfig::default() };
     assert_eq!(branch.url(), "https://x/repos/v0l/inference-bench/commits/refs/heads/master");
     assert_eq!(
-        branch.contents_url("abc1234", Some("a.toml")),
+        branch.contents_url("abc1234", Some("a.kir")),
         "https://x/repos/v0l/inference-bench/contents/crates/specrt/specs/a.kir?ref=abc1234"
     );
 }
@@ -260,7 +260,7 @@ fn a_check_is_due_after_the_interval_or_when_the_source_changes() {
     let store = SpecStore::new(&temp("due"));
     let now = Utc::now();
     assert!(store.due(&r.cfg, now));
-    r.publish(&[file("a.toml", &spec_text("a", 2))], "v1", "c1");
+    r.publish(&[file("a.kir", &spec_text("a", 2))], "v1", "c1");
     store.update(&r.cfg).unwrap();
     assert!(!store.due(&r.cfg, Utc::now()));
     assert!(store.due(&r.cfg, Utc::now() + chrono::Duration::hours(25)));
@@ -275,7 +275,7 @@ fn put(dir: &Path, file: &str, text: &str) {
 }
 
 fn kernel_text(name: &str) -> String {
-    EMBEDDED.iter().find(|(n, _)| *n == "attention_split.kir").unwrap().1.replace("name = \"attention_split\"", &format!("name = \"{name}\""))
+    EMBEDDED.iter().find(|(n, _)| *n == "attention_split.kir").unwrap().1.replace("kir-kernel attention_split {", &format!("kir-kernel {name} {{"))
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
     let r = rig();
     let data = temp("kerneldesc");
     let store = SpecStore::new(&data);
-    r.publish(&[file("attention_split.toml", &kernel_text("attention_split")), file("my_split.toml", &kernel_text("my_split"))], "v1", "c1");
+    r.publish(&[file("attention_split.kir", &kernel_text("attention_split")), file("my_split.kir", &kernel_text("my_split"))], "v1", "c1");
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
     let all = list(&layers(&store, &[], &[]));
     assert!(all.iter().any(|l| l.name == "my_split" && l.loadable()), "kernel description listed: {:?}", all.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
@@ -303,7 +303,7 @@ fn fetched_family_base_parses() {
     let r = rig();
     let data = temp("familybase");
     let store = SpecStore::new(&data);
-    r.publish(&[file("family-base.toml", base)], "v1", "c1");
+    r.publish(&[file("family-base.kir", base)], "v1", "c1");
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
     let texts = family_texts(&layers(&store, &[], &[]));
     assert!(!texts.is_empty());
@@ -315,13 +315,13 @@ fn a_folder_beats_the_cache_beats_embedded_beats_the_checkout() {
     let r = rig();
     let data = temp("priority");
     let store = SpecStore::new(&data);
-    r.publish(&[file("qwen3-0.6b.toml", &spec_text("qwen3-0.6b", 5)), file("cached.toml", &spec_text("cached", 5))], "v1", "c1");
+    r.publish(&[file("qwen3-0.6b.kir", &spec_text("qwen3-0.6b", 5)), file("cached.kir", &spec_text("cached", 5))], "v1", "c1");
     store.update(&r.cfg).unwrap();
     let folder = data.join("mine");
-    put(&folder, "q.toml", &spec_text("qwen3-0.6b", 1));
+    put(&folder, "q.kir", &spec_text("qwen3-0.6b", 1));
     let checkout = data.join("checkout");
-    put(&checkout, "llama-3.2-1b.toml", &spec_text("llama-3.2-1b", 9));
-    put(&checkout, "devonly.toml", &spec_text("devonly", 9));
+    put(&checkout, "llama-3.2-1b.kir", &spec_text("llama-3.2-1b", 9));
+    put(&checkout, "devonly.kir", &spec_text("devonly", 9));
     let all = list(&layers(&store, std::slice::from_ref(&folder), std::slice::from_ref(&checkout)));
     let by = |n: &str| all.iter().find(|l| l.name == n).unwrap();
     assert_eq!(all.iter().filter(|l| l.name == "qwen3-0.6b").count(), 1);
@@ -331,8 +331,8 @@ fn a_folder_beats_the_cache_beats_embedded_beats_the_checkout() {
     assert_eq!(by("devonly").origin, SpecOrigin::Checkout);
     assert_eq!(by("qwen3-0.6b").origin.label(), "your folder");
     assert!(by("cached").origin.label().starts_with("updated from GitHub v0l/inference-bench@master (c1) at "));
-    assert_eq!(find("qwen3-0.6b", &layers(&store, std::slice::from_ref(&folder), &[])), Some(folder.join("q.toml")));
-    assert_eq!(std::fs::read_to_string(folder.join("q.toml")).unwrap(), spec_text("qwen3-0.6b", 1));
+    assert_eq!(find("qwen3-0.6b", &layers(&store, std::slice::from_ref(&folder), &[])), Some(folder.join("q.kir")));
+    assert_eq!(std::fs::read_to_string(folder.join("q.kir")).unwrap(), spec_text("qwen3-0.6b", 1));
 }
 
 #[test]
@@ -340,9 +340,9 @@ fn a_spec_needing_a_newer_engine_is_listed_but_not_loadable_and_does_not_hide_an
     let data = temp("newer");
     let store = SpecStore::new(&data);
     let folder = data.join("mine");
-    let future = format!("min_engine = 99\n{}", spec_text("future", 2).replace("[mlp]", "[moe]\nexperts = 8\n[mlp]"));
-    put(&folder, "future.toml", &future);
-    put(&folder, "q.toml", &format!("min_engine = 99\n{}", spec_text("qwen3-0.6b", 2)));
+    let future = spec_text("future", 2).replace("spec \"future\" {", "spec \"future\" {\n    min_engine = 99;\n    moe {\n        experts = 8;\n    }");
+    put(&folder, "future.kir", &future);
+    put(&folder, "q.kir", &spec_text("qwen3-0.6b", 2).replace("spec \"qwen3-0.6b\" {", "spec \"qwen3-0.6b\" {\n    min_engine = 99;"));
     let all = list(&layers(&store, &[folder], &[]));
     let f = all.iter().find(|l| l.name == "future").unwrap();
     assert!(!f.loadable());
@@ -361,7 +361,7 @@ fn offline_uses_the_cache_then_the_embedded_snapshot() {
     let fresh = list(&layers(&store, &[], &[]));
     assert_eq!(fresh.len(), EMBEDDED.len());
     assert!(fresh.iter().all(|l| l.origin == SpecOrigin::Embedded && l.loadable()));
-    r.publish(&[file("qwen3-0.6b.toml", &spec_text("qwen3-0.6b", 3))], "v1", "c1");
+    r.publish(&[file("qwen3-0.6b.kir", &spec_text("qwen3-0.6b", 3))], "v1", "c1");
     store.update(&r.cfg).unwrap();
     let dead = SpecsConfig { base: "http://127.0.0.1:9".into(), timeout: Duration::from_secs(2), ..r.cfg.clone() };
     assert!(store.update(&dead).is_err());

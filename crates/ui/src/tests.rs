@@ -1530,10 +1530,10 @@ fn there_is_no_bench_tab() {
 fn the_model_list_refreshes_when_a_spec_update_lands() {
     use inference_bench_core::fake::publish_specs;
     let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
-    let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"landed-from-github\"");
+    let fresh = base.replace("spec \"qwen3-0.6b\" {", "spec \"landed-from-github\" {");
     let gh = Script::default();
     let server = FakeServer::start(gh.clone());
-    publish_specs(&gh, "v0l/inference-bench", "refs/heads/master", "feed42a", "x", &[("landed.toml", fresh.as_bytes())]);
+    publish_specs(&gh, "v0l/inference-bench", "refs/heads/master", "feed42a", "x", &[("landed.kir", fresh.as_bytes())]);
     let mut h = harness("specs-landed", Tab::Models);
     h.state_mut().specs.base = Some(server.url.clone());
     h.state_mut().rescan();
@@ -1614,8 +1614,8 @@ fn screenshot_of_spec_provenance_and_update_settings() {
     std::fs::create_dir_all(&out).unwrap();
     let specs_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs");
     let read = |f: &str| std::fs::read_to_string(format!("{specs_dir}/{f}")).unwrap();
-    let newer = read("qwen3-0.6b.toml").replace("name = \"qwen3-0.6b\"", "name = \"qwen3-0.6b-new\"");
-    let future = format!("min_engine = 3\n{}", read("qwen2.5-0.5b.toml").replace("name = \"qwen2.5-0.5b\"", "name = \"qwen2.5-0.5b-moe\""));
+    let newer = read("qwen3-0.6b.kir").replace("spec \"qwen3-0.6b\" {", "spec \"qwen3-0.6b-new\" {");
+    let future = read("qwen2.5-0.5b.kir").replace("spec \"qwen2.5-0.5b\" {", "spec \"qwen2.5-0.5b-moe\" {\n    min_engine = 3;");
     let gh = Script::default();
     let server = FakeServer::start(gh.clone());
     publish_specs(
@@ -1624,12 +1624,12 @@ fn screenshot_of_spec_provenance_and_update_settings() {
         "refs/heads/master",
         "5f9d34982b950f61d8f0a238aff52c4676d8b9b1",
         "s",
-        &[("qwen3-0.6b.toml", read("qwen3-0.6b.toml").as_bytes()), ("qwen3-0.6b-new.toml", newer.as_bytes()), ("qwen2.5-0.5b-moe.toml", future.as_bytes())],
+        &[("qwen3-0.6b.kir", read("qwen3-0.6b.kir").as_bytes()), ("qwen3-0.6b-new.kir", newer.as_bytes()), ("qwen2.5-0.5b-moe.kir", future.as_bytes())],
     );
     let d = dir("spec-shot");
     let mine = d.join("my-specs");
     std::fs::create_dir_all(&mine).unwrap();
-    std::fs::write(mine.join("llama.toml"), read("llama-3.2-1b.toml")).unwrap();
+    std::fs::write(mine.join("llama.kir"), read("llama-3.2-1b.kir")).unwrap();
     let size = egui::vec2(1280.0, 1000.0);
     let mut h = Harness::builder().with_size(size).with_accessibility_check(false).allow_missing_glyphs().wgpu().build_eframe(move |cc| {
         egui_bench::install(&cc.egui_ctx);
