@@ -1,10 +1,12 @@
 use crate::wgsl::WgslKernel;
 use anyhow::Result;
 
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", all(feature = "metal", target_os = "macos")))]
 pub mod dense;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub mod metal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceLimits {
@@ -32,6 +34,9 @@ pub trait Backend {
 
     fn description(&self) -> String;
     fn limits(&self) -> DeviceLimits;
+    fn target(&self) -> kir::Target {
+        self.limits().target()
+    }
     fn alloc(&self, bytes: u64) -> Result<Self::Buffer>;
     fn upload(&self, buffer: &Self::Buffer, offset: u64, data: &[u8]);
     fn alloc_filled(&self, parts: &[&[u8]]) -> Result<Self::Buffer> {

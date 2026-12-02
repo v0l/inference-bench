@@ -374,6 +374,8 @@ enum Device {
     Cuda(Runtime),
     #[cfg(feature = "wgpu")]
     Wgpu(crate::backends::dense::Dense<crate::backends::wgpu::Wgpu>),
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    Metal(crate::backends::dense::Dense<crate::backends::metal::Metal>),
 }
 
 impl Device {
@@ -381,6 +383,7 @@ impl Device {
         match spec.runtime.backend {
             BackendChoice::Cuda => Ok(Device::Cuda(Runtime::load(spec, max_ctx)?)),
             BackendChoice::Wgpu => Self::wgpu(spec, max_ctx),
+            BackendChoice::Metal => Self::metal(spec, max_ctx),
             BackendChoice::Auto if !crate::hardware::cuda_present() => Self::wgpu(spec, max_ctx),
             BackendChoice::Auto => match Runtime::load(spec, max_ctx) {
                 Ok(rt) => Ok(Device::Cuda(rt)),
@@ -393,6 +396,17 @@ impl Device {
     fn wgpu(spec: &Spec, max_ctx: usize) -> Result<Self> {
         let be = crate::backends::wgpu::Wgpu::new(spec.runtime.cache_dir.clone().or_else(|| Some(crate::jit::default_cache_dir())))?;
         Ok(Device::Wgpu(crate::backends::dense::Dense::load(be, spec, max_ctx)?))
+    }
+
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    fn metal(spec: &Spec, max_ctx: usize) -> Result<Self> {
+        let be = crate::backends::metal::Metal::new(spec.runtime.cache_dir.clone().or_else(|| Some(crate::jit::default_cache_dir())))?;
+        Ok(Device::Metal(crate::backends::dense::Dense::load(be, spec, max_ctx)?))
+    }
+
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    fn metal(_: &Spec, _: usize) -> Result<Self> {
+        bail!("backend metal was requested but this build has no Metal support (macOS, build with --features metal)")
     }
 
     #[cfg(not(feature = "wgpu"))]
@@ -413,6 +427,8 @@ impl Device {
             Device::Cuda(r) => r.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(d) => d.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(d) => d.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
         }
     }
 
@@ -421,6 +437,8 @@ impl Device {
             Device::Cuda(r) => r.has_vision(),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => false,
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => false,
         }
     }
 
@@ -429,6 +447,8 @@ impl Device {
             Device::Cuda(r) => r.set_media(0, plan),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => bail!("the wgpu backend has no vision encoder"),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => bail!("the metal backend has no vision encoder"),
         }
     }
 
@@ -437,6 +457,8 @@ impl Device {
             Device::Cuda(r) => r.plan_media(prompt, media),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => bail!("the wgpu backend has no vision encoder"),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => bail!("the metal backend has no vision encoder"),
         }
     }
 
@@ -445,6 +467,8 @@ impl Device {
             Device::Cuda(r) => r.prompt_logits(tokens),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(d) => d.prompt_logits(tokens),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(d) => d.prompt_logits(tokens),
         }
     }
 }

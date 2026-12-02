@@ -1,0 +1,264 @@
+#![cfg(all(feature = "metal", target_os = "macos"))]
+
+use specrt::backends::metal::{Buffer, Metal};
+use specrt::backends::Backend;
+use specrt::spec::Spec;
+use specrt::wgsl;
+use std::path::Path;
+use std::sync::Mutex;
+
+static GPU: Mutex<()> = Mutex::new(());
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u32
+    }
+
+    fn unit(&mut self) -> f32 {
+        self.next() as f32 / (1u32 << 31) as f32 * 2.0 - 1.0
+    }
+}
+
+fn specs_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("specs")
+}
+
+fn spec() -> Spec {
+    Spec::load(&specs_dir().join("qwen3-0.6b.toml")).unwrap()
+}
+
+fn setup(spec: &Spec) -> (Metal, Vec<wgsl::WgslKernel>) {
+    let mut m = Metal::new(None).expect("a Metal device is required");
+    eprintln!("device {}", m.description());
+    let kernels = wgsl::generate_msl(spec, &m.target()).unwrap();
+    m.compile(&kernels).unwrap();
+    (m, kernels)
+}
+
+fn f32_buf(m: &Metal, v: &[f32]) -> Buffer {
+    let b = m.alloc(v.len() as u64 * 4).unwrap();
+    m.upload(&b, 0, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+    b
+}
+
+fn read_f32(m: &Metal, b: &Buffer, n: usize) -> Vec<f32> {
+    m.download(b, 0, n as u64 * 4).unwrap().as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+}
+
+fn close(got: &[f32], want: &[f32], tol: f32, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what} length");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() <= tol * w.abs().max(1.0), "{what}[{i}]: got {g}, want {w}");
+    }
+}
+
+struct Case {
+    x: Vec<f32>,
+    weight: Vec<f32>,
+    rows: usize,
+    width: usize,
+    eps: f64,
+}
+
+fn norm_case(s: &Spec) -> Case {
+    let mut rng = Lcg(5);
+    let (rows, width) = (3, s.dims.hidden);
+    Case { x: (0..rows * width).map(|_| rng.unit() * 4.0).collect(), weight: (0..width).map(|_| rng.unit() + 1.5).collect(), rows, width, eps: s.norm.eps }
+}
+
+fn norm_reference(c: &Case) -> Vec<f32> {
+    let mut want = Vec::new();
+    for r in 0..c.rows {
+        let row = &c.x[r * c.width..(r + 1) * c.width];
+        let inv = 1.0 / (row.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / c.width as f64 + c.eps).sqrt();
+        want.extend(row.iter().zip(&c.weight).map(|(v, w)| (*w as f64 * (*v as f64 * inv)) as f32));
+    }
+    want
+}
+
+fn run_norm(c: &Case, s: &Spec) -> Vec<f32> {
+    let (mut m, _) = setup(s);
+    let (xb, wb, ob) = (f32_buf(&m, &c.x), f32_buf(&m, &c.weight), f32_buf(&m, &vec![0.0; c.rows * c.width]));
+    m.dispatch("rmsnorm", &[&xb, &wb, &ob], [0; 8], [c.rows as u32, 1, 1]).unwrap();
+    m.submit().unwrap();
+    read_f32(&m, &ob, c.rows * c.width)
+}
+
+struct Glu {
+    gu: Vec<f32>,
+    tokens: usize,
+    inter: usize,
+}
+
+fn glu_case(s: &Spec) -> Glu {
+    let mut rng = Lcg(9);
+    let (tokens, inter) = (3, s.dims.intermediate);
+    Glu { gu: (0..tokens * 2 * inter).map(|_| rng.unit() * 5.0).collect(), tokens, inter }
+}
+
+fn glu_reference(c: &Glu) -> Vec<f32> {
+    let mut want = vec![0f32; c.tokens * c.inter];
+    for t in 0..c.tokens {
+        for i in 0..c.inter {
+            let g = c.gu[t * 2 * c.inter + 2 * i] as f64;
+            want[t * c.inter + i] = (g / (1.0 + (-g).exp()) * c.gu[t * 2 * c.inter + 2 * i + 1] as f64) as f32;
+        }
+    }
+    want
+}
+
+fn run_glu(c: &Glu, s: &Spec) -> Vec<f32> {
+    let (mut m, kernels) = setup(s);
+    let threads = kernels.iter().find(|k| k.name == "swiglu").unwrap().threads as usize;
+    let items = c.tokens * c.inter;
+    let (gb, ob) = (f32_buf(&m, &c.gu), f32_buf(&m, &vec![0.0; items]));
+    m.dispatch("swiglu", &[&gb, &ob], [c.tokens as u32, 0, 0, 0, 0, 0, 0, 0], [items.div_ceil(threads) as u32, 1, 1]).unwrap();
+    m.submit().unwrap();
+    read_f32(&m, &ob, items)
+}
+
+#[test]
+fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut checked = 0;
+    for entry in std::fs::read_dir(specs_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let Ok(spec) = Spec::load(&path) else { continue };
+        if wgsl::unsupported(&spec).is_some() {
+            continue;
+        }
+        let mut m = Metal::new(None).unwrap();
+        let kernels = wgsl::generate_msl(&spec, &m.target()).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        assert!(kernels.iter().any(|k| k.name == "rmsnorm") && kernels.iter().any(|k| k.name == "swiglu"), "{}", path.display());
+        for k in &kernels {
+            assert!(wgsl::MSL_LANDED.contains(&k.name), "{} is not a landed kernel", k.name);
+        }
+        m.compile(&kernels).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        checked += 1;
+    }
+    assert!(checked >= 1, "no fixture spec was supported");
+    eprintln!("compiled the landed kernels for {checked} specs");
+}
+
+#[test]
+fn kernels_without_an_msl_twin_are_refused_by_name() {
+    let m = Metal::new(None).unwrap();
+    let err = wgsl::generate(&spec(), 64, &m.target()).unwrap_err().to_string();
+    assert!(err.contains("has no MSL lowering yet"), "{err}");
+    assert!(err.contains(wgsl::MSL_PENDING[0]), "{err}");
+}
+
+#[test]
+fn the_live_target_comes_from_the_device() {
+    let m = Metal::new(None).unwrap();
+    let t = m.target();
+    assert_eq!(t.language, kir::Language::Msl);
+    assert_eq!(t.compute_capability, (m.family(), 0));
+    assert_eq!(t.warp_size, 32);
+    assert_eq!(t.smem_limit, m.limits().max_workgroup_storage);
+    assert!(t.validate().is_ok());
+    assert!(t.sm_count >= 1);
+}
+
+#[test]
+fn a_kernel_asking_for_too_many_threads_fails_naming_the_kernel() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut m, kernels) = setup(&spec());
+    let mut k = kernels.into_iter().find(|k| k.name == "rmsnorm").unwrap();
+    k.threads = 4096;
+    let err = m.compile(&[k]).unwrap_err().to_string();
+    assert!(err.contains("rmsnorm") && err.contains("4096"), "{err}");
+}
+
+#[test]
+fn a_bad_source_fails_naming_the_kernel() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut m, kernels) = setup(&spec());
+    let mut k = kernels.into_iter().find(|k| k.name == "swiglu").unwrap();
+    k.source = "kernel void swiglu( {".into();
+    let err = m.compile(&[k]).unwrap_err().to_string();
+    assert!(err.contains("swiglu") && err.contains("failed to compile"), "{err}");
+}
+
+#[test]
+fn compiled_sources_and_the_archive_are_cached_under_the_cache_dir() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("specrt-msl-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = spec();
+    {
+        let mut m = Metal::new(Some(dir.clone())).unwrap();
+        m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+        assert!(m.archive_path().unwrap().exists());
+    }
+    let sources = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "metal")).count();
+    assert!(sources >= 2);
+    let mut m = Metal::new(Some(dir.clone())).unwrap();
+    m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rmsnorm_matches_a_cpu_reference() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let c = norm_case(&s);
+    close(&run_norm(&c, &s), &norm_reference(&c), 1e-5, "rmsnorm");
+}
+
+#[test]
+fn swiglu_matches_a_cpu_reference() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let c = glu_case(&s);
+    close(&run_glu(&c, &s), &glu_reference(&c), 1e-5, "swiglu");
+}
+
+#[cfg(feature = "wgpu")]
+mod against_wgpu {
+    use super::*;
+    use specrt::backends::wgpu::Wgpu;
+
+    fn wgpu_run(s: &Spec, name: &'static str, inputs: &[&[f32]], out_len: usize, params: [u32; 8], grid: [u32; 3]) -> Vec<f32> {
+        let mut w = Wgpu::new(None).expect("a wgpu adapter is required");
+        w.compile(&wgsl::generate(s, 64, &w.limits().target()).unwrap()).unwrap();
+        let mut bufs: Vec<specrt::backends::wgpu::Buffer> = inputs
+            .iter()
+            .map(|v| {
+                let b = w.alloc(v.len() as u64 * 4).unwrap();
+                w.upload(&b, 0, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+                b
+            })
+            .collect();
+        bufs.push(w.alloc(out_len as u64 * 4).unwrap());
+        let refs: Vec<&specrt::backends::wgpu::Buffer> = bufs.iter().collect();
+        w.dispatch(name, &refs, params, grid).unwrap();
+        w.submit().unwrap();
+        w.download(bufs.last().unwrap(), 0, out_len as u64 * 4).unwrap().as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    }
+
+    #[test]
+    fn rmsnorm_agrees_with_the_wgpu_backend_on_this_mac() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let s = spec();
+        let c = norm_case(&s);
+        let theirs = wgpu_run(&s, "rmsnorm", &[&c.x, &c.weight], c.rows * c.width, [0; 8], [c.rows as u32, 1, 1]);
+        close(&run_norm(&c, &s), &theirs, 1e-5, "rmsnorm vs wgpu");
+    }
+
+    #[test]
+    fn swiglu_agrees_with_the_wgpu_backend_on_this_mac() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let s = spec();
+        let c = glu_case(&s);
+        let items = c.tokens * c.inter;
+        let theirs = wgpu_run(&s, "swiglu", &[&c.gu], items, [c.tokens as u32, 0, 0, 0, 0, 0, 0, 0], [items.div_ceil(256) as u32, 1, 1]);
+        close(&run_glu(&c, &s), &theirs, 1e-5, "swiglu vs wgpu");
+    }
+}
