@@ -4,6 +4,25 @@ __device__ __forceinline__ float half_bits_f32(unsigned short h) {
     return r;
 }
 
+extern "C" __global__ void affine_dequant_bf16(const unsigned char* w, const unsigned char* s, bf16_t* out, int rows, int cols, int bits, int group, int has_bias, int awq) {
+    size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (size_t)rows * cols) return;
+    int row = (int)(idx / cols);
+    int i = (int)(idx % cols);
+    int groups = cols / group;
+    const unsigned* words = (const unsigned*)(w + (size_t)row * cols * bits / 8);
+    const float* params = (const float*)s + (size_t)row * groups * (has_bias ? 2 : 1);
+    int j = awq ? (i & ~7) + (((i & 1) << 2) | ((i & 7) >> 1)) : i;
+    int at = j * bits;
+    int lo = at >> 5;
+    int sh = at & 31;
+    unsigned v = words[lo] >> sh;
+    if (sh + bits > 32) v |= words[lo + 1] << (32 - sh);
+    v &= (1u << bits) - 1u;
+    int g = i / group;
+    float value = __fadd_rn(__fmul_rn(params[g], (float)v), has_bias ? params[groups + g] : 0.0f);
+    out[idx] = (bf16_t)bf16_bits_rn(value);
+}
 struct DecAffine_b4_g64_f16_bias_lsb : DecBase<DecAffine_b4_g64_f16_bias_lsb> {
     static constexpr int BITS = 4;
     static constexpr int GROUP = 64;
