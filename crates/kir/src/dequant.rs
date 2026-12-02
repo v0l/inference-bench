@@ -99,3 +99,111 @@ impl BlockDequant {
         fnv(self.describe().bytes())
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pack {
+    Lsb,
+    Awq,
+}
+
+const AWQ_SLOT: [usize; 8] = [0, 4, 1, 5, 2, 6, 3, 7];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Affine {
+    pub bits: u8,
+    pub group: u16,
+    pub scale: crate::Scalar,
+    pub bias: Option<crate::Scalar>,
+    pub order: Pack,
+}
+
+pub fn scalar_bytes(ty: crate::Scalar) -> Option<usize> {
+    match ty {
+        crate::Scalar::F32 => Some(4),
+        crate::Scalar::Bf16 | crate::Scalar::F16 => Some(2),
+        _ => None,
+    }
+}
+
+pub fn scalar_at(ty: crate::Scalar, bytes: &[u8], i: usize) -> f32 {
+    match ty {
+        crate::Scalar::F32 => f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()),
+        crate::Scalar::Bf16 => f32::from_bits((u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]) as u32) << 16),
+        crate::Scalar::F16 => f16_to_f32(u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]])),
+        _ => f32::NAN,
+    }
+}
+
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) as u32) << 31;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = match (exp, man) {
+        (0, 0) => sign,
+        (0, m) => {
+            let shift = m.leading_zeros() - 21;
+            sign | ((113 - shift) << 23) | (((m << shift) & 0x3ff) << 13)
+        }
+        (31, 0) => sign | 0x7f80_0000,
+        (31, m) => sign | 0x7f80_0000 | (m << 13),
+        (e, m) => sign | ((e + 112) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
+impl Affine {
+    pub fn mlx(bits: u8, group: u16, scale: crate::Scalar) -> Affine {
+        Affine { bits, group, scale, bias: Some(scale), order: Pack::Lsb }
+    }
+
+    pub fn validate(&self, k: usize) -> Result<(), String> {
+        if ![2, 3, 4, 5, 6, 8].contains(&self.bits) {
+            return Err(format!("affine quant: {} bits is not one of 2, 3, 4, 5, 6, 8", self.bits));
+        }
+        if ![32, 64, 128].contains(&self.group) {
+            return Err(format!("affine quant: group {} is not 32, 64 or 128", self.group));
+        }
+        if k == 0 || !k.is_multiple_of(self.group as usize) || !k.is_multiple_of(32) {
+            return Err(format!("affine quant: k {k} is not a multiple of the group {} and of 32", self.group));
+        }
+        if scalar_bytes(self.scale).is_none() || self.bias.is_some_and(|b| b != self.scale) {
+            return Err(format!("affine quant: scale {:?} and bias {:?} must be one float dtype", self.scale, self.bias));
+        }
+        if self.order == Pack::Awq && self.bits != 4 {
+            return Err(format!("affine quant: the AWQ nibble order needs 4 bits, not {}", self.bits));
+        }
+        Ok(())
+    }
+
+    pub fn row_bytes(&self, k: usize) -> usize {
+        k * self.bits as usize / 8
+    }
+
+    pub fn groups(&self, k: usize) -> usize {
+        k / self.group as usize
+    }
+
+    pub fn code(&self, row: &[u8], i: usize) -> u32 {
+        let bits = self.bits as usize;
+        let at = match self.order {
+            Pack::Lsb => i * bits,
+            Pack::Awq => (i / 8 * 8 + AWQ_SLOT[i % 8]) * bits,
+        };
+        let mut v = 0u32;
+        for b in 0..bits {
+            let p = at + b;
+            v |= (((row[p / 8] >> (p % 8)) & 1) as u32) << b;
+        }
+        v
+    }
+
+    pub fn value(&self, row: &[u8], scales: &[u8], biases: &[u8], i: usize) -> f32 {
+        let g = i / self.group as usize;
+        let bias = self.bias.map_or(0.0, |ty| scalar_at(ty, biases, g));
+        scalar_at(self.scale, scales, g) * self.code(row, i) as f32 + bias
+    }
+
+    pub fn describe(&self) -> String {
+        format!("affine bits={} group={} scale={:?} bias={:?} order={:?}", self.bits, self.group, self.scale, self.bias, self.order)
+    }
+}
