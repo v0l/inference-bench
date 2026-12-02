@@ -87,7 +87,7 @@ fn every_emitter_refuses_msl_by_name() {
     assert_eq!(gemv, "lm_head: gemv has no Msl lowering");
 
     let ggml = kir::ggml::GgmlKernel::new(&t);
-    assert_eq!(ggml.emit().unwrap_err(), "ggml: no MSL lowering yet");
+    assert!(ggml.emit().unwrap().contains("dequant_at"));
     assert_eq!(ggml.emit_cuda().unwrap_err(), "ggml: the CUDA emitter cannot target Msl");
 
     let dequant = kir::dequant::BlockDequant::new(&t, kir::dequant::Elem::E2m1, kir::dequant::Scale::E4m3, 16).unwrap_err();

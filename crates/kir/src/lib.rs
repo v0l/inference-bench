@@ -35,6 +35,8 @@ pub mod weight_quant;
 pub mod cuda;
 #[cfg(feature = "msl")]
 pub mod msl;
+#[cfg(feature = "msl")]
+pub mod msl_ops;
 #[cfg(feature = "wgsl")]
 pub mod wgsl;
 

@@ -27,7 +27,7 @@ impl GgmlKernel {
             Language::Cuda => Ok(crate::cuda::emit_ggml().into_string()),
             Language::Wgsl => Ok(wgsl_decoder()),
             Language::Hip => Err("ggml: no HIP lowering yet".to_string()),
-            Language::Msl => Err("ggml: no MSL lowering yet".to_string()),
+            Language::Msl => Ok(msl_decoder()),
         }
     }
 
@@ -38,6 +38,99 @@ impl GgmlKernel {
         }
     }
 }
+
+pub fn msl_decoder() -> String {
+    let mut s = String::from(MSL_BYTES);
+    for (name, body) in [("dequant_q4_k", msl_k_quant(16, false)), ("dequant_q5_k", msl_k_quant(48, true)), ("dequant_q6_k", MSL_Q6K.to_string()), ("dequant_q8_0", MSL_Q8_0.to_string())] {
+        s.push_str(&format!("inline float {name}(device const uchar* w, ulong sb, uint i) {{\n{body}}}\n\n"));
+    }
+    s.push_str("inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {\n    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);\n}\n\n");
+    s.push_str("inline float dequant_f16(device const uchar* w, ulong sb, uint i) {\n    return wf16(w, sb + 2ul * i);\n}\n\n");
+    s.push_str("inline uint block_bytes(uint code) {\n    switch (code) {\n");
+    for (code, (_, bytes)) in BLOCK_BYTES.iter().enumerate() {
+        s.push_str(&format!("        case {code}u: return {bytes}u;\n"));
+    }
+    s.push_str(&format!("        default: return {}u;\n    }}\n}}\n\n", 2 * SUPER_BLOCK));
+    s.push_str(&format!("inline float dequant_at(device const uchar* w, ulong row_base, uint code, uint e) {{\n    ulong sb = row_base + (ulong)(e / {SUPER_BLOCK}u) * block_bytes(code);\n    uint i = e % {SUPER_BLOCK}u;\n    switch (code) {{\n"));
+    for (code, f) in ["dequant_q4_k", "dequant_q5_k", "dequant_q6_k", "dequant_q8_0", "dequant_bf16"].iter().enumerate() {
+        s.push_str(&format!("        case {code}u: return {f}(w, sb, i);\n"));
+    }
+    s.push_str("        default: return dequant_f16(w, sb, i);\n    }\n}\n");
+    s
+}
+
+const MSL_BYTES: &str = "inline uint wbyte(device const uchar* w, ulong i) {
+    return uint(w[i]);
+}
+
+inline float wi8(device const uchar* w, ulong i) {
+    return float(*reinterpret_cast<device const char*>(w + i));
+}
+
+inline ushort wu16(device const uchar* w, ulong i) {
+    return *reinterpret_cast<device const ushort*>(w + i);
+}
+
+inline float wf16(device const uchar* w, ulong i) {
+    return float(*reinterpret_cast<device const half*>(w + i));
+}
+
+inline uint2 scale_min_k4(device const uchar* w, uint j, ulong sb) {
+    if (j < 4u) {
+        return uint2(wbyte(w, sb + 4ul + j) & 63u, wbyte(w, sb + 8ul + j) & 63u);
+    }
+    uint a = wbyte(w, sb + 4ul + j + 4ul);
+    uint lo = wbyte(w, sb + 4ul + j - 4ul);
+    uint hi = wbyte(w, sb + 4ul + j);
+    return uint2((a & 0xfu) | ((lo >> 6u) << 4u), (a >> 4u) | ((hi >> 6u) << 4u));
+}
+
+";
+
+fn msl_k_quant(qs: usize, high_bits: bool) -> String {
+    let (nib, high) = if high_bits {
+        ("\n    uint bit = hi ? (2u << (2u * j)) : (1u << (2u * j));\n    uint high = (wbyte(w, sb + 16ul + l) & bit) != 0u ? 16u : 0u;", "nib + high")
+    } else {
+        ("", "nib")
+    };
+    format!(
+        "    float d = wf16(w, sb);
+    float dmin = wf16(w, sb + 2ul);
+    uint j = i / 64u;
+    uint within = i % 64u;
+    uint l = within % 32u;
+    bool hi = within >= 32u;
+    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint q = wbyte(w, sb + {qs}ul + 32ul * j + l);
+    uint nib = hi ? (q >> 4u) : (q & 0xfu);{nib}
+    float d1 = d * float(sm.x);
+    float mm = dmin * float(sm.y);
+    return d1 * float({high}) - mm;
+"
+    )
+}
+
+const MSL_Q6K: &str = "    float d = wf16(w, sb + 208ul);
+    uint hr = i / 128u;
+    uint r = i % 128u;
+    uint seg = r / 32u;
+    uint l = r % 32u;
+    ulong ql = sb + 64ul * hr;
+    ulong qh = sb + 128ul + 32ul * hr;
+    ulong sc = sb + 192ul + 8ul * hr;
+    uint isc = l / 16u;
+    uint lo_byte = wbyte(w, ql + l + ((seg & 1u) == 1u ? 32u : 0u));
+    uint hi_byte = wbyte(w, qh + l);
+    uint nib = seg >= 2u ? (lo_byte >> 4u) : (lo_byte & 0xfu);
+    uint top = (hi_byte >> (2u * seg)) & 3u;
+    int q = int(nib | (top << 4u)) - 32;
+    return d * wi8(w, sc + isc + 2u * seg) * float(q);
+";
+
+const MSL_Q8_0: &str = "    ulong b = sb + (ulong)(i / 32u) * 34ul;
+    float d = wf16(w, b);
+    return d * wi8(w, b + 2ul + (i % 32u));
+";
 
 const WGSL_BYTES: &str = "fn wbyte(i: u32) -> u32 {
     return (wdata[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu;

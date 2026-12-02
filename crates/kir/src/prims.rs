@@ -41,8 +41,8 @@ pub enum Prim {
 impl Prim {
     pub fn languages(&self) -> &'static [Language] {
         match self {
-            Prim::Embed { source: RowSource::Bf16, .. } => &[Language::Cuda],
-            Prim::Embed { source: RowSource::Ggml, .. } | Prim::Sample { .. } | Prim::DequantRows | Prim::AddBias => &[Language::Wgsl],
+            Prim::Embed { source: RowSource::Bf16, .. } => &[Language::Cuda, Language::Msl],
+            Prim::Embed { source: RowSource::Ggml, .. } | Prim::Sample { .. } | Prim::DequantRows | Prim::AddBias => &[Language::Wgsl, Language::Msl],
             _ => &[Language::Cuda],
         }
     }
@@ -123,7 +123,7 @@ impl PrimKernel {
             Language::Cuda => Dialect::Cuda,
             Language::Wgsl => Dialect::Wgsl,
             Language::Hip => return Err(format!("{}: prims have no HIP lowering yet", self.name)),
-            Language::Msl => return Err(format!("{}: prims have no MSL lowering yet", self.name)),
+            Language::Msl => return crate::msl_ops::prim_module(self),
         };
         Ok(match (d, self.prim) {
             (Dialect::Cuda, Prim::RmsSplit { width, eps }) => cuda_rms_split(self.name, width, eps),
@@ -241,7 +241,7 @@ pub fn gumbel(d: Dialect) -> String {
     s
 }
 
-fn argmax_tree(d: Dialect, half: &str) -> String {
+pub(crate) fn argmax_tree(d: Dialect, half: &str) -> String {
     let (tid, int, bar, zero, shift, decl_v, decl_i) = match d {
         Dialect::Cuda => ("threadIdx.x", "int s", "__syncthreads();", "0", "1", "float ov", "int oi"),
         Dialect::Wgsl => ("li", "var s", "workgroupBarrier();", "0u", "1u", "let ov", "let oi"),
