@@ -147,6 +147,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 - `yarn_reference.json` in the fixtures dir serves `yarn.rs` and is checked in.
 - bf16 activation planes: `[runtime] split_activations = false` (single plane) is the default for the llama, mistral, gemma3, granite, smollm3 and phi3 families, set in their family specs: single plane stays at or under vLLM's own KL from fp32 transformers on each (#821, `tests/envelope.rs` with `crates/specrt/scripts/envelope.sh`, recorded in `crates/specrt/tests/golden/envelope.json`). The 1e-3 fp32 tests (`logits.rs`, `families.rs`, `gemma3.rs`, `sliding.rs`) set `split_activations = true` so the exact path stays proven.
 - GGUF: `scripts/gguf_reference.c` builds the llama.cpp logit reference, `gguf_kl.py` and `dumpall.sh` compare.
+- Old against new logits: `scripts/logits_ab.sh` (tiny hybrids) and `scripts/logits_ab_27b.sh` (real 27B NVFP4 at 17, 1,100 and 4,096 tokens) run two `logitdump` builds under `gpu-run 1` and print `same` when every hash matches.
 - Never build, modify or rebuild vLLM, FlashInfer or anything in `~/.venv-vllm`, `~/.cache/flashinfer`, `~/.cache/vllm`. Read only.
 
 ### Test files in `crates/specrt/tests/`
