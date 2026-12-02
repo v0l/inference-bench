@@ -117,6 +117,16 @@ __device__ __forceinline__ float kir_e4m3(unsigned char b) {
 
 ";
 
+const F16_STORED: &str = "typedef unsigned short f16_t;
+
+__device__ __forceinline__ float kir_f16(f16_t b) {
+    float f;
+    asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"(b));
+    return f;
+}
+
+";
+
 fn check(k: &Kernel) -> Result<(), String> {
     k.validate()?;
     if k.target.language != Language::Cuda {
@@ -186,6 +196,9 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     }
     if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16))) {
         out.push_str(STORED);
+    }
+    if kernels.iter().any(|k| k.params.iter().any(|p| p.ty == crate::Scalar::F16)) {
+        out.push_str(F16_STORED);
     }
     for k in kernels {
         out.push_str(&emit_kernel(k)?);

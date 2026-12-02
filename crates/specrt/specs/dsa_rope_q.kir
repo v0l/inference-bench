@@ -1,0 +1,8 @@
+kernel dsa_rope_q over qk_rope_head_dim per group threads 32 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * heads * (qk_nope_head_dim + qk_rope_head_dim) + grp * (qk_nope_head_dim + qk_rope_head_dim) + qk_nope_head_dim + i] = rope(x[row * heads * (qk_nope_head_dim + qk_rope_head_dim) + grp * (qk_nope_head_dim + qk_rope_head_dim) + qk_nope_head_dim + i], qk_rope_head_dim, pairs);
+}

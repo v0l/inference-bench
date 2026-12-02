@@ -1,0 +1,16 @@
+kernel hy4_ik_pool over index_head_dim per group threads 128 {
+    param raw: bf16 activation read;
+    param bias: f32 weight read;
+    param norm: f32 weight read;
+    param dst: bf16 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param block_table: i32 activation read;
+    param slots: i32 activation read;
+    param pages: i32 value read;
+    param ratio: i32 value read;
+    param overlap: i32 value read;
+    dst[row] = block_pool(qk_rope_head_dim, comp_i_layers, 2 * index_head_dim, index_head_dim, norm_eps);
+}

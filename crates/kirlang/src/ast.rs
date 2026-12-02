@@ -16,6 +16,27 @@ pub struct Name {
 pub enum Size {
     Int(u64),
     Sym(String),
+    Mul(Box<Size>, Box<Size>),
+    Div(Box<Size>, Box<Size>),
+}
+
+impl Size {
+    pub fn text(&self) -> String {
+        match self {
+            Size::Int(n) => n.to_string(),
+            Size::Sym(s) => s.clone(),
+            Size::Mul(a, b) => format!("{} * {}", a.text(), b.text()),
+            Size::Div(a, b) => format!("{} / {}", a.text(), b.text()),
+        }
+    }
+
+    pub fn symbols(&self) -> Vec<&str> {
+        match self {
+            Size::Int(_) => Vec::new(),
+            Size::Sym(s) => vec![s.as_str()],
+            Size::Mul(a, b) | Size::Div(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +52,8 @@ pub enum Type {
     Bf16,
     I32,
     U32,
+    U8,
+    F16,
     Stored(String),
     Scale(String),
 }
@@ -284,10 +307,7 @@ impl Module {
 
 impl fmt::Display for Size {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Size::Int(n) => write!(f, "{n}"),
-            Size::Sym(s) => write!(f, "{s}"),
-        }
+        write!(f, "{}", self.text())
     }
 }
 
@@ -298,6 +318,8 @@ impl fmt::Display for Type {
             Type::Bf16 => write!(f, "bf16"),
             Type::I32 => write!(f, "i32"),
             Type::U32 => write!(f, "u32"),
+            Type::U8 => write!(f, "u8"),
+            Type::F16 => write!(f, "f16"),
             Type::Stored(p) => write!(f, "stored({p})"),
             Type::Scale(p) => write!(f, "scale({p})"),
         }
