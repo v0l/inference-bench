@@ -1,6 +1,6 @@
 # Haru-4B
 
-Full duplex speech to speech: `higurashi-ai/Haru-4B` and its reference code `github.com/higurashi-ai/Haru` at commit `7fe6b766`. How the engine runs it (sessions, the frame clock, the websocket, measured step times) is in [../design/speech.md](../design/speech.md); validation against the reference is [../guides/haru-validation.md](../guides/haru-validation.md). Fixture and tests: `crates/specrt/tests/fixtures/haru/`, `crates/specrt/tests/haru.rs` and the `haru_*_gpu.rs` suites.
+Full duplex speech to speech: `higurashi-ai/Haru-4B` and its reference code `github.com/higurashi-ai/Haru` at commit `7fe6b766`. How the engine runs it (sessions, the frame clock, the websocket, measured step times) is in [../design/speech.md](../design/speech.md); validation against the reference is [../guides/haru-validation.md](../guides/haru-validation.md). Fixture and tests: `crates/specrt/tests/fixtures/haru/`, `crates/specrt/tests/cpu/haru.rs` and the `haru_*_gpu.rs` suites.
 
 ## 1. What it is
 
@@ -193,7 +193,7 @@ cd crates/specrt && systemd-run --user --wait --collect -P -q -p MemoryMax=8G --
   - `codec.*`: the reference clip, its whole clip encode and decode, and the silence latent.
   - `checks`: chunked prefill against one call (5e-6), streaming encode and decode against whole clip (under 3e-6 relative), and the codec state sizes.
 
-`tests/haru.rs` (CPU, no GPU, 0.02 s): the real parameter split and shapes, the backbone layout, the `lm` sub-config accepted as a Qwen3.5 spec while the `haru` wrapper is refused, the tiny tensor kinds, the three stream sum and the user noise rebuilt in Rust from the fixture weights (1e-5), the tied text logits and greedy tokens (1e-5), the MeanFlow head (1e-4), the codec state sizes from the config, and the size cap.
+`tests/cpu/haru.rs` (CPU, no GPU, 0.02 s): the real parameter split and shapes, the backbone layout, the `lm` sub-config accepted as a Qwen3.5 spec while the `haru` wrapper is refused, the tiny tensor kinds, the three stream sum and the user noise rebuilt in Rust from the fixture weights (1e-5), the tied text logits and greedy tokens (1e-5), the MeanFlow head (1e-4), the codec state sizes from the config, and the size cap.
 
 ## 8. Feasibility on one RTX PRO 6000 (1,640 GB/s read ceiling, about 1.5 TB/s reached by our decode GEMVs)
 

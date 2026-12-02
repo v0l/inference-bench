@@ -10,8 +10,10 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [design/kir.md](design/kir.md) | kir: targets, kernel kinds, emitters, the kir only guards, kernel descriptions, graph specs, state kinds | `crates/kir/src/`, `crates/specrt/src/codegen.rs`, `graph.rs`, `plan.rs`, `state.rs` |
 | [design/kir-compiler.md](design/kir-compiler.md) | plan signatures, the fusion engine and cost model, compile passes, the pass contract, the greedy gap table read by `fusion_exhaustive`, open kernel gaps | `crates/specrt/src/signature.rs`, `fusion.rs`, `compile.rs`, `crates/kir/src/heavy.rs` |
 | [design/kir-ir.md](design/kir-ir.md) | plan for one block-level IR down to the mainloop, fusion by index maps, the pass list and the slices (#1587 to #1593), not built | `crates/kir/src/heavy.rs`, `compose.rs`, `layout.rs`, `crates/specrt/src/fusion.rs`, `compile.rs` |
-| [design/kir-metal.md](design/kir-metal.md) | plan for a Metal target and backend (#1371 to #1381), not built | `crates/kir/src/wgsl.rs`, `crates/specrt/src/backends/` |
+| [design/kir-metal.md](design/kir-metal.md) | plan for a Metal target and backend (#1371 to #1381); slice M0 built (target, features, refusals) | `crates/kir/src/target.rs`, `crates/kir/tests/msl.rs`, `crates/kir/src/wgsl.rs`, `crates/specrt/src/backends/` |
 | [design/kir-hip.md](design/kir-hip.md) | a HIP target for AMD GPUs: what ROCm offers for gfx1152, the prelude mapping, compile path, model classes, slices; slice H1 built | `crates/kir/src/hip.rs`, `crates/kir/src/target.rs`, `crates/specrt/tests/hip.rs` |
+| [design/kirlang.md](design/kirlang.md) | kirlang: the `.kir` text language for kir kernels, grammar, types, statements, index maps, lowering to descriptions, errors, refusals, four example kernels and the gaps | `crates/kirlang/src/`, `crates/kir/src/desc.rs` |
+| [design/kir-platforms.md](design/kir-platforms.md) | plan for kir on CUDA, Vulkan, HIP, Intel Arc and Metal: capability matrix, native SPIR-V and Vulkan backend, Intel path, shared Target and test plan, merge order, slices (#1703), not built | `crates/kir/src/target.rs`, `crates/specrt/src/backends/` |
 | [design/gemm.md](design/gemm.md) | weight GEMM and GEMV families, tiles and splits, measured GEMM selection | `crates/kir/src/gemm.rs`, `crates/kir/src/cuda/gemm/`, `crates/specrt/src/gemm.rs`, `crates/specrt/src/runtime/tune.rs` |
 | [design/quantisation.md](design/quantisation.md) | weight formats, activation quant, output and draft heads, KV dtype, requant, quantise at load, quantcheck, quantised weight cache | `crates/specrt/src/nvfp4.rs`, `quantize.rs`, `quantcheck.rs`, `quant_cache.rs`, `spec.rs` |
 | [design/scheduler.md](design/scheduler.md) | paged KV, steps, prefill budget, admission, preemption and swap, structured output, defaults and why | `crates/specrt/src/sched.rs`, `serve.rs`, `statepool.rs`, `grammar.rs`, `crates/core/src/serving.rs` |
@@ -66,11 +68,11 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | File | Written by | Read by |
 |---|---|---|
 | [generated/model-coverage.md](generated/model-coverage.md) | `crates/specrt/scripts/model_coverage.sh` (`POPULAR_WRITE=1`) | `crates/specrt/tests/popular_models.rs` |
-| [generated/engine-options.md](generated/engine-options.md) | `crates/specrt/tests/options_doc.rs` (`OPTIONS_WRITE=1`) | the same test |
+| [generated/engine-options.md](generated/engine-options.md) | `crates/specrt/tests/cpu/options_doc.rs` (`OPTIONS_WRITE=1`) | the same test |
 | [generated/qwen27-baseline.md](generated/qwen27-baseline.md) | `crates/specrt/scripts/specrt_baseline.sh` through `baseline_report.py --update-doc` | |
-| [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/baseline_report.rs`, `baseline_report.py` |
+| [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/cpu/baseline_report.rs`, `baseline_report.py` |
 | [generated/perf/scoreboard.md](generated/perf/scoreboard.md) | `crates/specrt/scripts/perfpass.sh` through `perfpass_report.py merge`; the paired A/B claims by hand | |
-| [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/gemm_select.rs` |
+| [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/cpu/gemm_select.rs` |
 | [generated/perf/split-compile.md](generated/perf/split-compile.md) | `crates/specrt/tests/kernel_static.rs` (`split_compile_study`) | |
 | [generated/perf/kernel-static-tables.md](generated/perf/kernel-static-tables.md) | `crates/specrt/scripts/kernel_static.sh` | |
 | [generated/perf/kernel-vs-tables.md](generated/perf/kernel-vs-tables.md), [generated/perf/kernel-vs.json](generated/perf/kernel-vs.json) | `crates/specrt/scripts/kernel_vs.sh`, `kernel_vs.py report`; a partial run (`KERNEL_VS_ONLY`) goes in with `kernel_vs.py merge kernel-vs.json <run>/kernel-vs.json --only <filter>`, then `report` | |

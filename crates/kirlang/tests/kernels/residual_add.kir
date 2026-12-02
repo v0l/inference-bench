@@ -1,0 +1,11 @@
+kernel residual_add over hidden per element threads 256 {
+    address base;
+    param x: f32 activation read;
+    param delta: f32 activation read;
+    param out: f32 activation write;
+    const scale = residual_scale fold;
+    let a = x[row * width + i];
+    let b = delta[row * width + i];
+    let y = a + scale * b;
+    out[row * width + i] = y;
+}

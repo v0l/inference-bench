@@ -8,7 +8,13 @@ fn specs() -> &'static Path {
 }
 
 fn desc(name: &str) -> Description {
-    Description::parse(&std::fs::read_to_string(specs().join(format!("{name}.toml"))).unwrap()).unwrap()
+    let toml = specs().join(format!("{name}.toml"));
+    if let Ok(text) = std::fs::read_to_string(&toml) {
+        return Description::parse(&text).unwrap();
+    }
+    let src = std::fs::read_to_string(specs().join(format!("{name}.kir"))).unwrap();
+    let module = kirlang::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    Description::parse(&kirlang::toml(&module).unwrap().remove(0)).unwrap()
 }
 
 fn cases() -> Vec<serde_json::Value> {
@@ -162,7 +168,7 @@ fn the_gather_reads_its_table_in_the_stored_dtype_with_one_fp8_scale() {
 
 #[test]
 fn an_undilated_seq_conv_emits_the_same_text_as_before() {
-    let text = std::fs::read_to_string(specs().join("mamba2_conv.toml")).unwrap();
+    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kirlang/tests/reference/mamba2_conv.toml")).unwrap();
     let shape = Shape::new().num("ssm_in", 300.0).num("ssm_inner", 64.0).num("ssm_conv", 96.0).num("ssm_taps", 4.0).num("linear_layers", 2.0);
     let plain = Description::parse(&text).unwrap().build(&Target::sm_120(), &shape).unwrap();
     let one = Description::parse(&text.replace("taps = \"ssm_taps\"", "taps = \"ssm_taps\"\ndilation = 1")).unwrap().build(&Target::sm_120(), &shape).unwrap();

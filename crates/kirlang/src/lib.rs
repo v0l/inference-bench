@@ -1,0 +1,110 @@
+pub mod ast;
+mod check;
+pub mod cli;
+mod gather;
+mod index;
+mod lex;
+mod lower;
+mod parse;
+
+pub use ast::{Module, Span};
+pub use kir::desc::{Description, Shape};
+
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub span: Span,
+    pub message: String,
+}
+
+impl Diagnostic {
+    pub fn new(span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic { span, message: message.into() }
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.span.line, self.span.col, self.message)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Diagnostics(pub Vec<Diagnostic>);
+
+impl fmt::Display for Diagnostics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (n, d) in self.0.iter().enumerate() {
+            if n > 0 {
+                writeln!(f)?;
+            }
+            write!(f, "{d}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Diagnostics {}
+
+impl From<Diagnostic> for Diagnostics {
+    fn from(d: Diagnostic) -> Diagnostics {
+        Diagnostics(vec![d])
+    }
+}
+
+pub fn parse(src: &str) -> Result<Module, Diagnostics> {
+    let toks = lex::tokens(src)?;
+    let lines = src.split('\n').count() as u32;
+    let last = src.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32;
+    let module = parse::Parser::new(toks, Span { line: lines, col: last + 1 }).module()?;
+    let mut errors = check::check(&module);
+    if errors.is_empty() {
+        for k in &module.kernels {
+            if let Err(e) = lower::toml(k) {
+                errors.push(e);
+            }
+        }
+    }
+    errors.sort_by_key(|d| d.span);
+    if errors.is_empty() { Ok(module) } else { Err(Diagnostics(errors)) }
+}
+
+pub fn toml(module: &Module) -> Result<Vec<String>, Diagnostics> {
+    module.kernels.iter().map(|k| lower::toml(k).map_err(Diagnostics::from)).collect()
+}
+
+pub fn describe(module: &Module) -> Result<Vec<Description>, Diagnostics> {
+    module
+        .kernels
+        .iter()
+        .map(|k| {
+            let text = lower::toml(k)?;
+            Description::parse(&text).map_err(|e| Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text)))
+        })
+        .collect::<Result<_, Diagnostic>>()
+        .map_err(Diagnostics::from)
+}
+
+pub fn lower(module: &Module, target: &kir::Target, shape: &Shape) -> Result<Vec<kir::Kernel>, Diagnostics> {
+    let descs = describe(module)?;
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for (k, d) in module.kernels.iter().zip(descs) {
+        match d.build(target, shape) {
+            Ok(built) => out.push(built),
+            Err(e) => errors.push(Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text))),
+        }
+    }
+    if errors.is_empty() { Ok(out) } else { Err(Diagnostics(errors)) }
+}
+
+pub fn emit(kernels: &[kir::Kernel]) -> Result<String, String> {
+    let Some(first) = kernels.first() else { return Ok(String::new()) };
+    match first.target.language {
+        kir::Language::Cuda => kir::cuda::emit_module(kernels).map(|s| s.into_string()),
+        kir::Language::Hip => kir::hip::emit_module(kernels).map(|s| s.into_string()),
+        kir::Language::Wgsl => kernels.iter().map(kir::wgsl::emit_kernel).collect::<Result<Vec<_>, _>>().map(|v| v.join("\n")),
+        kir::Language::Msl => Err(format!("{}: kir has no Metal emitter yet; check the kernel against this target with `kirlang::lower`", first.name)),
+    }
+}

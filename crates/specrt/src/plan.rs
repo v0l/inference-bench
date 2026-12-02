@@ -808,7 +808,15 @@ impl Op {
             Op::MoeCombine | Op::MoeCombineInto { .. } => names(&["moe_combine"]),
             Op::AllReduce => vec![crate::allreduce::kernel_name(crate::allreduce::pick_mode(tokens * spec.dims.hidden * 4), kir::allreduce::Dtype::F32)],
             Op::Fused(f) => match f.at(layer) {
-                Some(e) => vec![e.kernel.to_string()],
+                Some(e) => {
+                    let mut out = vec![e.kernel.to_string()];
+                    match f.members[..] {
+                        [Op::GdnConv, _] => out.push("gdn_conv_keep".into()),
+                        [Op::GdnGatedNorm, linear @ Op::Linear { .. }] => out.extend(linear.kernels(spec, layer, tokens, target).into_iter().filter(|k| !k.starts_with("quant_rows"))),
+                        _ => {}
+                    }
+                    out
+                }
                 None => vec![format!("unsupported: no kernel was emitted for {} at layer {layer}", self.label())],
             },
             Op::StepAttention if crate::codegen::attention_available("decode_step_combine", target) => names(&["qk_norm_rope", "batch_decode_attention", "decode_step_combine"]),

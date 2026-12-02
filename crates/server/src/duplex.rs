@@ -277,6 +277,7 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
     let request = match build(&service) {
         Ok(r) => r,
         Err(m) => {
+            drop((permit, ticket));
             refuse(ws, state, "invalid", m).await;
             return None;
         }
@@ -288,7 +289,7 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
             match key {
                 Some(key) => StartRequest { resume: Some(key), ..request },
                 None => {
-                    drop(permit);
+                    drop((permit, ticket));
                     refuse(ws, state, "resume", format!("no parked session {token}: it expired, was resumed already, or this server keeps none")).await;
                     return None;
                 }
@@ -301,10 +302,12 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
     let mut session = match started {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
+            drop((permit, ticket));
             refuse(ws, state, "start", format!("{e:#}")).await;
             return None;
         }
         Err(e) => {
+            drop((permit, ticket));
             refuse(ws, state, "start", format!("start task failed: {e}")).await;
             return None;
         }

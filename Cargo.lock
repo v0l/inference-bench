@@ -3733,7 +3733,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-appliance"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3751,7 +3751,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-appliance-init"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -3765,7 +3765,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3773,6 +3773,7 @@ dependencies = [
  "clap",
  "inference-bench-core",
  "inference-bench-kir",
+ "inference-bench-kirlang",
  "inference-bench-server",
  "inference-bench-specrt",
  "libc",
@@ -3785,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-client"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "inference-bench-core",
  "inference-bench-server",
@@ -3797,7 +3798,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3822,8 +3823,9 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-kir"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
+ "inference-bench-kirlang",
  "naga",
  "serde",
  "serde_json",
@@ -3831,8 +3833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inference-bench-kirlang"
+version = "0.3.0"
+dependencies = [
+ "inference-bench-kir",
+]
+
+[[package]]
 name = "inference-bench-server"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3862,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-specrt"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3876,6 +3885,7 @@ dependencies = [
  "if-addrs",
  "image",
  "inference-bench-kir",
+ "inference-bench-kirlang",
  "libc",
  "libloading 0.8.9",
  "mdns-sd",
@@ -3900,7 +3910,7 @@ dependencies = [
 
 [[package]]
 name = "inference-bench-ui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agent-core",
  "agent-ui",

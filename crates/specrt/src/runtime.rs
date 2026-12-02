@@ -1675,7 +1675,7 @@ impl Runtime {
             plans: {
                 let opts = match tp {
                     Some(_) => crate::compile::Options::ranked(crate::graph::Graph::decoder().shards()?, spec.runtime.fuse, max_ctx),
-                    None => crate::compile::Options::planes(max_ctx),
+                    None => crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins),
                 };
                 Plans::compile(spec, use_mma, &target, &opts, role)?
             },
@@ -1749,7 +1749,7 @@ impl Runtime {
             rt.fill_tune_inputs()?;
             let picks = rt.tune_gemms()?;
             if !picks.is_empty() {
-                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx), role)?;
+                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins), role)?;
             }
             let measured = picks.iter().filter(|p| !p.cached).count();
             rt.gemm_tune_secs = started.elapsed().as_secs_f64();
@@ -1890,7 +1890,7 @@ impl Runtime {
         let bytes = fresh.bytes();
         self.weight_bytes = self.weight_bytes - self.layers[layer].bytes() + bytes;
         self.layers[layer] = fresh;
-        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx), self.role)?;
+        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx).with_delta_joins(spec.runtime.delta_joins), self.role)?;
         self.spec = spec;
         Ok(bytes)
     }
@@ -2658,6 +2658,51 @@ impl Runtime {
             }
             other => unreachable!("{} is not a delta-net prefill op", other.label()),
         }
+        Ok(())
+    }
+
+    fn gdn_conv_qk_norm(&self, g: &DeviceGdn, threads: u32, n: usize) -> Result<()> {
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let la = &gb.la;
+        let slot = g.slot + self.seq * self.spec.linear_layers() as i32;
+        let ntok = n as i32;
+        let mut b = self.launcher(self.kernel(crate::codegen::DELTA_CONV_QK_NORM));
+        b.arg(&gb.pre_lin).arg(&g.conv).arg(&*gb.conv_state).arg(&slot).arg(&gb.pre_mix).arg(&gb.qn).arg(&gb.kn);
+        unsafe { b.launch(LaunchConfig { grid_dim: (la.conv_dim().div_ceil(threads as usize) as u32, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
+        let mut b = self.launcher(self.kernel("gdn_conv_keep"));
+        b.arg(&gb.pre_lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
+        unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
+        Ok(())
+    }
+
+    fn gdn_norm_quant(&self, g: &DeviceGdn, weight: crate::plan::Weight, threads: u32, n: usize) -> Result<bool> {
+        let choice = crate::codegen::select_act(&self.spec, &self.target, weight.name(), n, g.out.kind(), true)?;
+        let (Some(fa), crate::codegen::GemmPath::F8a, Some("quant_rows_fp8_token")) = (&self.fp8_act, choice.path, choice.quant) else { return Ok(false) };
+        if !fa.per_token || !self.kernels.contains_key(crate::codegen::DELTA_GATED_NORM_QUANT) {
+            return Ok(false);
+        }
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let mut b = self.launcher(self.kernel(crate::codegen::DELTA_GATED_NORM_QUANT));
+        b.arg(&gb.o).arg(&gb.pre_lin).arg(&g.norm).arg(&gb.planes.hi).arg(&gb.planes.lo).arg(&fa.q).arg(&fa.scale);
+        unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
+        Ok(true)
+    }
+
+    fn tc_quantised(&self, name: &str, w: &DeviceMatrix, bias: Option<&CudaSlice<f32>>, out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
+        let choice = crate::codegen::select_act(&self.spec, &self.target, name, tokens, w.kind(), true)?;
+        let fa = self.fp8_act.as_ref().context("a quantised input needs fp8 act buffers")?;
+        let (kernel, tile) = (choice.name.as_str(), choice.tile);
+        let mut b = self.launcher(self.kernel(kernel));
+        w.args(&mut b, &self.buf.dummy);
+        b.arg(bias.unwrap_or(&self.buf.dummy)).arg(&fa.q).arg(&fa.scale);
+        match out {
+            GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
+            GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
+        };
+        let n = tokens as i32;
+        b.arg(&n);
+        let config = LaunchConfig { grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
+        unsafe { b.launch(config) }?;
         Ok(())
     }
 

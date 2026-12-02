@@ -26,19 +26,24 @@ pub struct Options {
     pub context: usize,
     pub capture_groups: bool,
     pub probe: Option<Probe>,
+    pub delta_joins: bool,
 }
 
 impl Options {
     pub fn planes(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
     }
 
     pub fn ranked(shards: BTreeMap<String, Shard>, fuse: bool, context: usize) -> Options {
-        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
+    }
+
+    pub fn with_delta_joins(self, on: bool) -> Options {
+        Options { delta_joins: on, ..self }
     }
 
     pub fn gemv(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None, delta_joins: false }
     }
 }
 
@@ -123,6 +128,7 @@ struct Ctx<'a> {
     ops: &'a [Op],
     layers: &'a [usize],
     writes_x: Vec<bool>,
+    joins: Vec<Emitted>,
 }
 
 impl Ctx<'_> {
@@ -150,6 +156,30 @@ impl Ctx<'_> {
         Some(Ctx::fused(vec![Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }], vec![(0, e)]))
     }
 
+    fn joined(&self, kernel: &str, members: Vec<Op>) -> Option<Op> {
+        let e = self.joins.iter().find(|e| e.kernel == kernel)?;
+        Some(Ctx::fused(members, vec![(0, *e)]))
+    }
+
+    fn delta(&self, a: usize, b: usize, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
+        if self.opts.family != Family::Planes || b != a + 1 {
+            return None;
+        }
+        match (self.ops[a], self.ops[b]) {
+            (Op::GdnConv, Op::GdnQkNorm) if units.iter().all(|u| u.part == Part::Whole) && units.iter().any(|u| u.op == a) => Some((b, vec![self.joined(crate::codegen::DELTA_CONV_QK_NORM, vec![Op::GdnConv, Op::GdnQkNorm])?])),
+            (Op::GdnGatedNorm, linear @ Op::Linear { weight: Weight::LinOut, input: Buf::GdnPlanes, .. }) => {
+                let quant = units.iter().filter(|u| u.op == b).all(|u| u.part == Part::Quant);
+                (quant && units.iter().any(|u| u.op == b)).then_some(())?;
+                Some((b, vec![self.joined(crate::codegen::DELTA_GATED_NORM_QUANT, vec![Op::GdnGatedNorm, linear])?]))
+            }
+            _ => None,
+        }
+    }
+
+    fn whole(&self, ops: &[usize]) -> bool {
+        matches!(ops, [a, b] if self.opts.family == Family::Planes && matches!((self.ops[*a], self.ops[*b]), (Op::GdnConv, Op::GdnQkNorm) | (Op::GdnGatedNorm, Op::Linear { .. })))
+    }
+
     fn emit(&self, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
         let ops: BTreeSet<usize> = units.iter().map(|u| u.op).collect();
         let ops: Vec<usize> = ops.into_iter().collect();
@@ -173,7 +203,7 @@ impl Ctx<'_> {
                     let emitted = self.gemvs(weight, quant, false, true, false).filter(|_| whole)?;
                     Some((b, vec![Ctx::fused(vec![clear, linear], emitted)]))
                 }
-                _ => None,
+                _ => self.delta(a, b, units),
             },
             _ => None,
         }
@@ -222,16 +252,17 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
         return Ok((Vec::new(), None));
     }
     let writes_x = ops.iter().map(|o| writes_x(signer, o, layer)).collect::<Result<Vec<bool>>>()?;
-    let ctx = Ctx { spec, target, opts, ops, layers, writes_x };
+    let joins = if opts.delta_joins && opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() { crate::codegen::delta_join_launches(spec, target).unwrap_or_default() } else { Vec::new() };
+    let ctx = Ctx { spec, target, opts, ops, layers, writes_x, joins };
     let emits = |units: &[&Unit]| ctx.launches(units);
-    let count = Count::new(phase, 1, opts.context);
+    let count = Count::new(phase, if phase == Phase::Prefill { prefill_tokens(spec, opts) } else { 1 }, opts.context);
     let section = Section { name, repeats: layers.len(), phase, layer, ops };
     let fused = fusion::fuse_ops_probed(spec, signer, target, count, costs, section, Some(&emits), opts.probe)?;
     let mut at: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut dropped: BTreeSet<usize> = BTreeSet::new();
     for g in fused.groups.iter().filter(|g| g.ops.len() > 1) {
         let units: Vec<&Unit> = g.members.iter().map(|&u| &fused.units[u]).collect();
-        let complete = fused.units.iter().filter(|u| g.ops.contains(&u.op)).count() == units.len();
+        let complete = fused.units.iter().filter(|u| g.ops.contains(&u.op)).count() == units.len() || ctx.whole(&g.ops);
         let Some((pos, emitted)) = ctx.emit(&units).filter(|_| complete) else {
             bail!("pass {FUSE}: the passes emit no kernel for group [{}]", g.units.join(" + "));
         };
@@ -248,6 +279,12 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
     }
     Ok((out, Some(fused)))
 }
+
+fn prefill_tokens(spec: &Spec, opts: &Options) -> usize {
+    spec.runtime.prefill_chunk.unwrap_or(PREFILL_TOKENS).min(opts.context.max(1))
+}
+
+const PREFILL_TOKENS: usize = 2048;
 
 fn sections_mut<'p>(spec: &Spec, plan: &'p mut Plan) -> Vec<(String, Vec<usize>, &'p mut Vec<Op>)> {
     let count = spec.layers.count;
@@ -295,7 +332,7 @@ pub fn compile_traced(spec: &Spec, plan: Plan, target: &kir::Target, opts: &Opti
     let costs = Costs::for_target(target);
     let phase = plan.phase;
     let mut report = FusionReport { phase, count: Count::new(phase, 1, opts.context), costs, sections: Vec::new(), capture: Vec::new() };
-    if opts.family == Family::Planes && !(opts.fuse && ranked(&plan)) {
+    if opts.family == Family::Planes && !opts.fuse {
         return Ok((plan, report));
     }
     for (name, layers, ops) in sections_mut(spec, &mut plan) {

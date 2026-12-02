@@ -366,6 +366,18 @@ pub struct StageDesc {
     pub limit: Option<Value>,
     #[serde(default)]
     pub lo: Option<String>,
+    #[serde(default)]
+    pub second: Option<String>,
+    #[serde(default)]
+    pub weight: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub slot: Option<String>,
+    #[serde(default)]
+    pub taps: Option<Value>,
+    #[serde(default)]
+    pub channels: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -562,10 +574,11 @@ impl Description {
     fn mat(&self, m: &Option<String>) -> Result<Mat, String> {
         Ok(match m.as_deref() {
             None | Some("none") => Mat::default(),
-            Some("both") => Mat { cuda: true, wgsl: true },
-            Some("cuda") => Mat { cuda: true, wgsl: false },
-            Some("wgsl") => Mat { cuda: false, wgsl: true },
-            Some(o) => return Err(format!("{}: materialize {o:?} is not none, cuda, wgsl or both", self.name)),
+            Some("both") => Mat { cuda: true, wgsl: true, msl: true },
+            Some("cuda") => Mat { cuda: true, wgsl: false, msl: false },
+            Some("wgsl") => Mat { cuda: false, wgsl: true, msl: false },
+            Some("msl") => Mat { cuda: false, wgsl: false, msl: true },
+            Some(o) => return Err(format!("{}: materialize {o:?} is not none, cuda, msl, wgsl or both", self.name)),
         })
     }
 
@@ -626,7 +639,8 @@ impl Description {
             Some("u32") => Scalar::U32,
             Some("bf16") => Scalar::Bf16,
             Some("i32") => Scalar::I32,
-            Some(o) => return Err(format!("{}: param type {o:?} is not f32, u32, bf16 or i32", self.name)),
+            Some("u8") => Scalar::U8,
+            Some(o) => return Err(format!("{}: param type {o:?} is not f32, u32, bf16, i32 or u8", self.name)),
         })
     }
 
@@ -902,7 +916,34 @@ impl Description {
                     let step = s.step.as_ref().map_or(Ok(1), |v| self.size(shape, v, "step"))?;
                     GroupStage::Planes { value: parse(need(&s.value, "value", &s.op)?)?, row, group, offset, step }
                 }
-                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put or planes", self.name)),
+                "planes_load" => {
+                    let (row, group, offset) = at()?;
+                    let step = s.step.as_ref().map_or(Ok(1), |v| self.size(shape, v, "step"))?;
+                    GroupStage::PlanesLoad { dst: dst()?, hi: need(&s.src, "src", &s.op)?, lo: need(&s.lo, "lo", &s.op)?, row, group, offset, step }
+                }
+                "conv" => {
+                    let (row, group, offset) = at()?;
+                    let count = |v: &Option<Value>, key: &str| v.as_ref().ok_or_else(|| format!("{}: stage conv needs {key}", self.name)).and_then(|v| self.size(shape, v, key));
+                    GroupStage::Conv {
+                        dst: dst()?,
+                        src: need(&s.src, "src", &s.op)?,
+                        weight: need(&s.weight, "weight", &s.op)?,
+                        state: need(&s.state, "state", &s.op)?,
+                        slot: need(&s.slot, "slot", &s.op)?,
+                        taps: count(&s.taps, "taps")?,
+                        channels: count(&s.channels, "channels")?,
+                        row,
+                        group,
+                        offset,
+                        act: s.expr.as_ref().map_or_else(|| Ok(Expr::Name("x".into())), |e| parse(e.clone()))?,
+                    }
+                }
+                "e4m3" => {
+                    let (row, group, offset) = at()?;
+                    let step = s.step.as_ref().map_or(Ok(1), |v| self.size(shape, v, "step"))?;
+                    GroupStage::E4m3 { dst: need(&s.dst, "dst", &s.op)?, first: parse(need(&s.value, "value", &s.op)?)?, second: parse(need(&s.second, "second", &s.op)?)?, row, group, offset, step }
+                }
+                o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put, planes, planes_load, conv or e4m3", self.name)),
             });
         }
         Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales, scale_params, group_scales })

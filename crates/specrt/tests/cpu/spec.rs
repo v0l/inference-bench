@@ -210,8 +210,13 @@ fn the_embedded_snapshot_equals_the_specs_folder() {
         .map(|n| (n.clone(), std::fs::read_to_string(root().join("specs").join(&n)).unwrap()))
         .collect();
     on_disk.sort();
+    let sources: Vec<String> = std::fs::read_dir(root().join("specs")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter_map(|n| n.strip_suffix(".kir").map(|s| format!("{s}.toml"))).collect();
+    assert!(!sources.is_empty());
+    for s in &sources {
+        assert!(EMBEDDED.iter().any(|(n, _)| n == s), "{s} is a .kir spec and must be embedded");
+    }
     let embedded: Vec<(String, String)> =
-        EMBEDDED.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+        EMBEDDED.iter().filter(|(n, _)| !sources.iter().any(|s| s == n)).map(|(n, t)| (n.to_string(), t.to_string())).collect();
     assert_eq!(embedded, on_disk);
     assert!(embedded.len() >= 7);
     for (name, text) in EMBEDDED {

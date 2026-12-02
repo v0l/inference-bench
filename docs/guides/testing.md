@@ -47,21 +47,53 @@ Without `SPECRT_REF_DIR` the tiny-fixture tests in `linear` (the ten `moe_*` one
 
 ## Tier 1: CPU
 
+Tier 1 is what CI runs, and `scripts/ci-local.sh` runs the same commands on this box with the GPUs hidden: `cargo clippy --locked --workspace --all-targets -- -D warnings`, then `cargo nextest run --locked --workspace --profile ci --fail-fast` (profile in `.config/nextest.toml`: no retries, fail fast). Run it before reporting a branch done:
+
 ```bash
-systemd-run --user --wait --collect -P -q -p MemoryMax=10G --working-directory=$PWD \
-  -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS cargo test -p inference-bench-specrt
+systemd-run --user --wait --collect -P -q -p MemoryMax=14G --working-directory=$PWD \
+  -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E PATH -E HOME scripts/ci-local.sh
 ```
 
-Ignored tests are skipped. `fp4_gemv.rs` is not ignored and opens the GPU, so run it on a box with a card or skip it with `--test` selection.
+Install nextest once with `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`. Extra arguments go to nextest, so `scripts/ci-local.sh -E 'package(inference-bench-ui)'` runs one crate. Ignored tests are skipped. A failing test is fixed, never retried: CI has no retries and no `continue-on-error`.
+
+CI builds only the test targets with at least one test that is not ignored (`scripts/ci-test-targets.sh`, plus every lib, bin and `tests/*/main.rs`); test binaries whose tests are all `#[ignore]` are skipped, which cuts about a fifth of the build. The test jobs need only `ffmpeg`, `mesa-vulkan-drivers`, `libvulkan1` and `python3` at run time. A test that spawns a workspace binary reads `NEXTEST_BIN_EXE_<name>` before `CARGO_BIN_EXE_<name>`, since the archive runs on another machine.
+
+CI and `scripts/ci-local.sh` build tests with `.config/cargo-ci.toml`: specrt at opt-level 1, kir at 3, every dependency at 2. Measured on 4 cores against the default (specrt 3, deps 0): build 180 s to 102 s, partitions 54/60/44 s to 44/58/40 s. Day to day `cargo test` keeps the workspace profile.
+
+The specrt CPU only integration tests share one binary, `crates/specrt/tests/cpu/main.rs`, with one module per former file (`tests/cpu/spec.rs`, `codegen.rs`, `vision.rs` and the rest), because 165 separate binaries filled the CI runner's disk. Each test keeps its name under its module path, so select one file with a module filter:
+
+```bash
+cargo test -p inference-bench-specrt --test cpu spec::
+cargo test -p inference-bench-specrt --test cpu -- codegen:: golden::
+```
+
+The GPU and mixed files stay one binary each (`--test linear`, `--test real27b`, and so on). `fp4_gemv.rs` is not ignored and opens the GPU, so run it on a box with a card or skip it with `--test` selection.
+
+Wall clock budgets in CPU tests break on a loaded runner. Assert counts (rows drawn, cache probes, source reads, chunks in flight) or use a virtual clock; a test that truly needs a quiet machine is `#[ignore = "timing: run locally"]` and listed under Known flaky tests below.
 
 The other crates:
 
 ```bash
-cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir
+cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir -p inference-bench-kirlang
 cargo test -p inference-bench-ui
 ```
 
 Five server tests in `crates/server/tests/serving.rs` and two in `crates/core/tests/live_hf.rs` are `#[ignore]` (GPU and Qwen3-0.6B, or the network).
+
+kirlang (`crates/kirlang`, see [kirlang.md](../design/kirlang.md)) is CPU only:
+
+| Test | Checks |
+|---|---|
+| `crates/kirlang/tests/golden.rs` | the four `.kir` kernels in `crates/kirlang/tests/kernels/` build the same `kir::Kernel` as their TOML and emit byte identical CUDA (sm_120, sm_80), WGSL and HIP where kir has a lowering; the row softmax against a CPU softmax through `GroupMap::eval` |
+| `crates/kirlang/tests/lang.rs` | parse, print, parse round trips; every error class with its line and column; random token streams and mutated examples never panic; no GPU or model architecture names in the crate |
+| `crates/kirlang/tests/cli.rs` | `check` and `emit` as the CLI runs them |
+
+By hand, on the CPU:
+
+```bash
+inference-bench kirlang check crates/kirlang/tests/kernels/swiglu.kir
+inference-bench kirlang emit --target wgsl --set inter=3072 --set mlp_act=silu crates/kirlang/tests/kernels/swiglu.kir
+```
 
 ## Tier 2 and 3: GPU tests
 
@@ -115,16 +147,17 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 - `yarn_reference.json` in the fixtures dir serves `yarn.rs` and is checked in.
 - bf16 activation planes: `[runtime] split_activations = false` (single plane) is the default for the llama, mistral, gemma3, granite, smollm3 and phi3 families, set in their family specs: single plane stays at or under vLLM's own KL from fp32 transformers on each (#821, `tests/envelope.rs` with `crates/specrt/scripts/envelope.sh`, recorded in `crates/specrt/tests/golden/envelope.json`). The 1e-3 fp32 tests (`logits.rs`, `families.rs`, `gemma3.rs`, `sliding.rs`) set `split_activations = true` so the exact path stays proven.
 - GGUF: `scripts/gguf_reference.c` builds the llama.cpp logit reference, `gguf_kl.py` and `dumpall.sh` compare.
+- Old against new logits: `scripts/logits_ab.sh` (tiny hybrids) and `scripts/logits_ab_27b.sh` (real 27B NVFP4 at 17, 1,100 and 4,096 tokens) run two `logitdump` builds under `gpu-run 1` and print `same` when every hash matches.
 - Never build, modify or rebuild vLLM, FlashInfer or anything in `~/.venv-vllm`, `~/.cache/flashinfer`, `~/.cache/vllm`. Read only.
 
 ### Test files in `crates/specrt/tests/`
 
-"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory.
+"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory. Files with no ignored test live in `tests/cpu/` and run as modules of the `cpu` binary (`--test cpu <file>::`).
 
 | File | Covers | Tier | ign | Env, data | Memory, time |
 |---|---|---|---|---|---|
 | `chat.rs` | chat templates | CPU | 0 | none | none, 1 s |
-| `codegen.rs` | generated CUDA source text | CPU | 0 | none | none, about 3 min (`every_dispatched_kernel_is_generated`) |
+| `codegen.rs` | generated CUDA source text | CPU | 0 | none | none, about 70 s (`every_dispatched_kernel_is_generated_on_sm_120` and `_on_sm_80`, run in parallel) |
 | `discovery.rs` | LAN discovery (mdns) | CPU, 1 ign | 1 | none; the ignored one needs a GPU | 2 GB, 4 s |
 | `spec.rs` | spec TOML parsing, `Spec::from_hf_config` for every fixture config | CPU | 0 | none | none |
 | `plan_check.rs` | kir compiler slice 1 (#1053): `signature::validate_plan` on every fixture and spec plan (tensor core, legacy, TP, MTP, every phase); broken plans fail naming the node (read before write, shape, plane form); `kernels --plan` bytes and launches on tiny-mistral against hand counts | CPU | 0 | none | none, 5 s |

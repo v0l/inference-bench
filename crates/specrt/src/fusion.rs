@@ -62,7 +62,7 @@ impl Costs {
                 max_regs: t.max_regs,
                 peak_flops_per_byte: None,
             },
-            kir::Language::Wgsl | kir::Language::Hip => Costs {
+            kir::Language::Wgsl | kir::Language::Hip | kir::Language::Msl => Costs {
                 launch_bytes: us_bytes(WGSL_LAUNCH_US, WGSL_GBS),
                 round_trip_bytes: us_bytes(WGSL_ROUND_TRIP_US, WGSL_GBS),
                 reread_rate: 1.0,

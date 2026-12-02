@@ -2,7 +2,7 @@ use kir::desc::{Description, Shape};
 use kir::{Body, Target};
 
 const SCAN: &str = include_str!("../../specrt/specs/mamba2_scan.toml");
-const CONV: &str = include_str!("../../specrt/specs/mamba2_conv.toml");
+const CONV: &str = include_str!("../../kirlang/tests/reference/mamba2_conv.toml");
 const NORM: &str = include_str!("../../specrt/specs/mamba2_gated_norm.toml");
 const MIX: &str = include_str!("../../specrt/specs/hc_mix.toml");
 const INJECT: &str = include_str!("../../specrt/specs/hc_inject_add.toml");

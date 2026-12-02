@@ -24,7 +24,7 @@ Decode steps and batched decode at each captured row count run as CUDA graphs (`
 
 ## Options and profiles
 
-Every engine option is a field of `ServeOptions`, `SpeculativeOptions`, `RuntimeOptions`, `PrefixCacheOptions` or `LoaderOptions`. `options::schema()` flattens them into key, kind, default, group, label and help; the load dialog and `bench --a-set/--b-set` read it, and a test fails when an option has no label, help or group. The full table with defaults is [../generated/engine-options.md](../generated/engine-options.md), written by `crates/specrt/tests/options_doc.rs`.
+Every engine option is a field of `ServeOptions`, `SpeculativeOptions`, `RuntimeOptions`, `PrefixCacheOptions` or `LoaderOptions`. `options::schema()` flattens them into key, kind, default, group, label and help; the load dialog and `bench --a-set/--b-set` read it, and a test fails when an option has no label, help or group. The full table with defaults is [../generated/engine-options.md](../generated/engine-options.md), written by `crates/specrt/tests/cpu/options_doc.rs`.
 
 | Profile | Sets |
 |---|---|

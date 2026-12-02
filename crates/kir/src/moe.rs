@@ -143,6 +143,7 @@ impl MoeKernel {
         let t = &self.target;
         let s = &self.shape;
         let bad = |m: String| Err(format!("moe {:?}: {m}", self.family));
+        t.check_msl(&format!("moe {:?}", self.family), 0, 0, self.family.needs())?;
         if t.language != Language::Cuda {
             return bad(format!("has no {:?} lowering", t.language));
         }

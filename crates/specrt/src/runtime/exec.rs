@@ -144,6 +144,7 @@ impl Runtime {
             Op::MoeCombineInto { into } => self.moe_combine(self.f32_buf(into, run), n),
             Op::AllReduce => self.allreduce_op(n),
             Op::Fused(f) if f.members.first() == Some(&Op::AllReduce) => self.allreduce_norm_op(f.norm().context("a fused allreduce runs with its norm")?, layer, n),
+            Op::Fused(f) if matches!(f.members.first(), Some(Op::GdnConv | Op::GdnGatedNorm)) => self.gdn_joined_op(f, layer, run),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
             Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => self.hyper_op(op, layer, n),
             Op::PerLayer { node, stage } => self.per_layer_op(node, stage, layer, run),
@@ -487,6 +488,27 @@ impl Runtime {
 
     fn comm(&self) -> &crate::allreduce::Comm {
         self.comm.as_ref().expect("allreduce ops run on a tensor parallel rank")
+    }
+
+    fn gdn_joined_op(&self, f: &crate::plan::Fused, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
+        let g = self.gdn_of(layer);
+        let n = run.n;
+        match f.members[..] {
+            [Op::GdnConv, Op::GdnQkNorm] => self.gdn_conv_qk_norm(g, f.at(0).context("a joined conv has its kernel")?.threads, n),
+            [Op::GdnGatedNorm, Op::Linear { weight, input, output, .. }] => {
+                if !self.gdn_norm_quant(g, weight, f.at(0).context("a joined norm has its kernel")?.threads, n)? {
+                    self.gdn_prefill_op(Op::GdnGatedNorm, g, n, 0)?;
+                    return self.linear_op(weight, input, output, layer, run);
+                }
+                let (w, bias) = self.weight_of(weight, layer);
+                let out = match output {
+                    Buf::ActPlanes => GemmOut::Planes(&self.pre.act_planes),
+                    other => GemmOut::F32(self.f32_buf(other, run)),
+                };
+                self.tc_quantised(weight.name(), w, bias, out, weight.rows(&self.spec), n)
+            }
+            _ => bail!("no runtime for the fused group {:?}", f.members),
+        }
     }
 
     fn allreduce_op(&self, rows: usize) -> Result<()> {

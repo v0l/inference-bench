@@ -64,6 +64,7 @@ pub enum SeqBody {
     GroupMap(crate::group::GroupMap),
     GroupSum { groups: u32, width: u32, a_row: u32, b_row: u32, y_row: u32, c_row: u32, input: Expr, output: Expr },
     GroupUpdate { groups: u32, width: u32, x_row: u32, a_row: u32, c_row: u32, expr: Expr },
+    GroupJoin(Box<crate::group::GroupJoin>),
 }
 
 fn ident(n: &str) -> bool {
@@ -179,6 +180,7 @@ impl SeqBody {
             SeqBody::GroupMap(_) => "group_map",
             SeqBody::GroupSum { .. } => "group_sum",
             SeqBody::GroupUpdate { .. } => "group_update",
+            SeqBody::GroupJoin(_) => "group_join",
         }
     }
 
@@ -200,14 +202,22 @@ impl SeqBody {
             SeqBody::GroupNorm { .. } if Self::planes(params) => vec!["x", "g", "w", "out_hi", "out_lo"],
             SeqBody::GroupNorm { .. } => vec!["x", "g", "w", "y"],
             SeqBody::TokenHash(_) => crate::hash::TokenHash::allowed(),
-            SeqBody::GroupMap(_) => params.iter().map(|p| p.name).collect(),
+            SeqBody::GroupMap(_) | SeqBody::GroupJoin(_) => params.iter().map(|p| p.name).collect(),
             SeqBody::GroupSum { .. } => vec!["a", "b", "c", "y"],
             SeqBody::GroupUpdate { .. } => vec!["x", "a", "c"],
         }
     }
 
     pub fn has_sum(&self) -> bool {
-        matches!(self, SeqBody::GroupMap(g) if g.has_sum())
+        matches!(self, SeqBody::GroupMap(g) if g.has_sum()) || matches!(self, SeqBody::GroupJoin(_))
+    }
+
+    pub fn has_max(&self) -> bool {
+        matches!(self, SeqBody::GroupMap(g) if g.has_max()) || matches!(self, SeqBody::GroupJoin(j) if j.has_max())
+    }
+
+    pub fn joins(&self) -> bool {
+        matches!(self, SeqBody::GroupJoin(_))
     }
 
     pub fn check(&self, t: &Target, threads: u32, params: &[Param]) -> Result<(), String> {
@@ -217,7 +227,8 @@ impl SeqBody {
         }
         match self {
             SeqBody::TokenHash(h) => return h.check(t, threads, params),
-            SeqBody::GroupMap(g) => return g.check(t, params),
+            SeqBody::GroupMap(g) => return g.check(t, threads, params),
+            SeqBody::GroupJoin(j) => return j.check(t, threads, params),
             _ => {}
         }
         let allowed = self.allowed(params);
@@ -263,7 +274,7 @@ impl SeqBody {
                 lower_with(input, &[("x", "xv[i]".into()), ("g", "gv[i]".into())], params)?;
                 lower_with(output, &[("n", "nv".into()), ("w", "wv[i]".into()), ("g", "gv[i]".into()), ("x", "xv[i]".into())], params)?;
             }
-            SeqBody::TokenHash(_) | SeqBody::GroupMap(_) => {}
+            SeqBody::TokenHash(_) | SeqBody::GroupMap(_) | SeqBody::GroupJoin(_) => {}
             SeqBody::GroupSum { groups, width, input, output, .. } => {
                 f("a", Role::Activation, Access::Read)?;
                 f("y", Role::Activation, Access::Write)?;
@@ -299,6 +310,7 @@ impl SeqBody {
         let body = match self {
             SeqBody::TokenHash(h) => return h.emit(k, &head),
             SeqBody::GroupMap(g) => return g.emit(k, &head),
+            SeqBody::GroupJoin(j) => return j.emit(k, &head),
             SeqBody::Conv { x_row, x_offset, channels, taps, dilation, y_row, y_offset, layers, expr } if *dilation > 1 => {
                 let act = lower_with(expr, &[("v", "v".into())], &k.params)?;
                 let bias = if find(&k.params, "bias").is_some() { "bias[c]" } else { "0.0f" };

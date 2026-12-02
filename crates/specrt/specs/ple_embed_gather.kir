@@ -1,0 +1,7 @@
+kernel ple_embed_gather over ple_head_dim per group threads 32 {
+    param idx: i32 activation read;
+    param table: stored(ple_table) weight read;
+    param emb: f32 activation write;
+    let e = table[idx[row * ngram_heads + grp] * width + i];
+    emb[row * ple_embed_dim + grp * ple_head_dim + i] = e;
+}

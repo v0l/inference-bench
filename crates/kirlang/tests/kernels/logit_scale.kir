@@ -1,0 +1,8 @@
+kernel logit_scale over vocab per element threads 256 {
+    param x: f32 activation read;
+    param out: f32 activation write;
+    const factor = logit_scale;
+    keep cuda v = x[row * width + i];
+    let y = v * factor;
+    out[row * width + i] = y;
+}

@@ -1,0 +1,8 @@
+kernel pick_rows over 64 per element threads 256 {
+    param ids: i32 activation read;
+    param table: f32 activation read;
+    param out: f32 activation write;
+    let v = table[ids[row]];
+    let y = v * 2.0;
+    out[row * width + i] = y;
+}

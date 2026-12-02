@@ -1,5 +1,3 @@
-#[cfg(feature = "cuda")]
-pub mod cuda;
 pub mod allreduce;
 pub mod attention;
 pub mod bandwidth;
@@ -33,12 +31,16 @@ pub mod scan;
 pub mod target;
 pub mod vision;
 pub mod weight_quant;
+#[cfg(feature = "cuda")]
+pub mod cuda;
+#[cfg(feature = "msl")]
+pub mod msl;
 #[cfg(feature = "wgsl")]
 pub mod wgsl;
 
 pub use layout::{Dialect, Layout};
 pub use source::KirSource;
-pub use target::{BlockSum, Feature, Language, Target};
+pub use target::{BlockSum, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 mod source;
 
@@ -134,10 +136,7 @@ impl Kernel {
     pub fn rmsnorm_offset(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "rmsnorm",
             target: *t,
@@ -157,10 +156,7 @@ impl Kernel {
     pub fn rmsnorm_segment(t: &Target, name: &'static str, width: u32, stride: u32, start: u32, eps: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name,
             target: *t,
@@ -180,10 +176,7 @@ impl Kernel {
     pub fn add_rmsnorm(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "add_rmsnorm",
             target: *t,
@@ -229,10 +222,7 @@ impl Kernel {
     pub fn norm_add(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "norm_add",
             target: *t,
@@ -281,7 +271,7 @@ impl Kernel {
 
     pub fn compose(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: compose::Compose) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
-        let smem_bytes = body.smem_bytes(threads);
+        let smem_bytes = body.smem_bytes(t.language, threads);
         let k = Kernel { name, target: *t, params, threads, smem_bytes, body: Body::Compose(body) };
         k.validate()?;
         Ok(k)
@@ -346,6 +336,7 @@ impl Kernel {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
+        t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
         let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
         if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
             return Err(format!(
