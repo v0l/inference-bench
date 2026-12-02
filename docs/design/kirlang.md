@@ -319,10 +319,10 @@ stage = [
 
 Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 
-1. Indexed access: `gather`, `gather_row` (with `limit`), `lookup`, `scatter`, `load` with `shift`. They need an index that reads another buffer (`table[idx[row] * G + i]`).
+1. Indexed access is closed: `gather`, `gather_row` with `limit`, `load` with `shift` (per group, proven on `ple_embed_gather`, `engram_gather`, `g4_ple_mix`, `g3n_ple_mix`, `v41_engram_gather`, `engram_gather_fp8`) and compose `gather`, `lookup`, `scatter` (`embed_rows`, `pick_rows`, `scatter_rows` in `golden.rs`). The compose forms take `idx[row]` with no `limit`.
 2. Other description families: the row families besides `head_rms` (`span_rope`, `layernorm_segment`, `block_pool`, ...), `recurrence`, `seq_conv`, `group_norm`, `group_sum`, `group_update`, `token_hash`, `scan_attention` (a `scan` statement over KV rows with `online_softmax`) and the attention families. Each is a named parametric prim; a statement form per family, like `rms_norm` for `head_rms`, is the path.
 3. Emitter hints are all source, written as annotations: `keep cuda` and `keep wgsl` (materialize), `address base`, `const ... fold` and `const ... wgsl`, `planes` (split store) and `let col = i` (index stage). None is derived yet: deriving `fold` from an identity value and `materialize` from use counts is the compiler pass work of the kir fusion issue, and removing the annotation needs the golden to show the same text. `rmsnorm`, `add_rmsnorm`, `norm_add`, `residual_add`, `logit_scale` and `dit_split` are byte identical to their TOMLs on every target in `golden.rs`.
-4. Storage types `f16`, packed `u8` and fp4 params.
+4. Storage types: no TOML in the repo declares `f16`, `u8` or fp4 params. Quantised storage is already `stored(prefix)` and `scale(param)`, which cover the packed and fp4 tables. `f16` and `u8` params wait for a kir `Scalar` that a TOML can name (`kir::Scalar::U8` exists, the description parser does not accept it yet).
 5. `planes` (the bf16 hi and lo split store of a group_map).
 
 ## Code
