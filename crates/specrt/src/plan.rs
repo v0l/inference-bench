@@ -494,8 +494,9 @@ pub const PLE_LAYER: u8 = 1;
 pub const GATED_MODULE: u8 = u8::MAX;
 pub const GATED_DRAFT: u8 = u8::MAX - 1;
 
-pub fn weight_kind(q: Quant) -> WeightKind {
+pub fn weight_kind(spec: &Spec, q: Quant) -> WeightKind {
     match q {
+        Quant::Affine => WeightKind::Affine(spec.affine.unwrap_or(crate::affine_quant::AffineQuant { bits: 4, group: 64 })),
         Quant::Bf16 => WeightKind::Bf16,
         Quant::Q8 => WeightKind::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightKind::Fp8,
@@ -746,7 +747,7 @@ impl Op {
     pub fn decoder(&self, spec: &Spec, layer: usize, tokens: usize, target: &kir::Target) -> Option<&'static str> {
         match self {
             Op::Linear { weight, quant, .. } => {
-                let kind = weight_kind(quant.resolve_for(spec, layer, *weight));
+                let kind = weight_kind(spec, quant.resolve_for(spec, layer, *weight));
                 select(spec, target, weight.name(), tokens, kind).ok().map(|c| c.decoder)
             }
             _ => None,
@@ -770,7 +771,7 @@ impl Op {
             Op::ScaledAdd { .. } => names(&["residual_add"]),
             Op::Linear { weight, quant, .. } => {
                 let w = *weight;
-                let kind = weight_kind(quant.resolve_for(spec, layer, w));
+                let kind = weight_kind(spec, quant.resolve_for(spec, layer, w));
                 let choice = match select(spec, target, w.name(), tokens, kind) {
                     Ok(c) => c,
                     Err(e) => return vec![format!("unsupported: {e}")],

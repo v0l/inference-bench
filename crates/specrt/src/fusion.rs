@@ -603,7 +603,7 @@ impl Lower<'_> {
             return Some((Geometry::tiled(per, n.div_ceil(per), rows_block), GemmPath::Mma, Vec::new()));
         }
         let q = quant.resolve_for(self.spec, self.layer, weight);
-        let kind = weight_kind(q);
+        let kind = weight_kind(self.spec, q);
         let choice = gemm::select(self.spec, self.target, weight.name(), tokens, kind).ok()?;
         let gemv = tokens == 1 && self.phase == Phase::Decode && choice.path != GemmPath::Ggv;
         if gemv || choice.path == GemmPath::Ggv {
@@ -686,7 +686,7 @@ impl Lower<'_> {
             let t = self.local(format!("{label} act quant"), input.rows, s.k, form);
             self.units.push(Unit::new(format!("{label} quant"), i, Class::RowReduce, vec![input], vec![t.clone()]).with_row(row).with_part(Part::Quant));
             reads[0] = t;
-        } else if path == GemmPath::Ggb {
+        } else if path == GemmPath::Ggb || path == GemmPath::Affb {
             let w = reads[1].clone();
             let staged = self.local(format!("{label} dequant"), Rows::Fixed(s.n), s.k, Form::Bf16);
             self.units.push(Unit::new(format!("{label} dequant"), i, Class::Gather, vec![w], vec![staged.clone()]).with_part(Part::Dequant));

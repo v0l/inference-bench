@@ -474,6 +474,7 @@ enum DeviceMatrix {
     Fp8 { values: CudaSlice<u8>, scales: CudaSlice<f32> },
     Fp4 { packed: CudaSlice<u8>, scales: CudaSlice<u8>, act: bool },
     Ggml { data: CudaSlice<u8>, table: CudaSlice<u32> },
+    Affine { words: CudaSlice<u8>, params: CudaSlice<u8>, affine: kir::dequant::Affine, cols: usize },
 }
 
 impl DeviceMatrix {
@@ -487,6 +488,7 @@ impl DeviceMatrix {
                 DeviceMatrix::Fp8 { values: stream.clone_htod(values.as_ref())?, scales: stream.clone_htod(scales)? }
             }
             Matrix::Ggml(m) => DeviceMatrix::Ggml { data: stream.clone_htod(m.data().as_ref())?, table: stream.clone_htod(&m.rows)? },
+            Matrix::Affine { affine, cols, words, params } => DeviceMatrix::Affine { words: stream.clone_htod(words.as_ref())?, params: stream.clone_htod(params)?, affine: *affine, cols: *cols },
             Matrix::Fp4(m) => DeviceMatrix::Fp4 {
                 packed: stream.clone_htod(m.packed.as_ref())?,
                 scales: stream.clone_htod(&m.device_scales())?,
@@ -502,6 +504,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => values.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Fp4 { packed, scales, .. } => packed.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Ggml { data, table } => data.num_bytes() + table.num_bytes(),
+            DeviceMatrix::Affine { words, params, .. } => words.num_bytes() + params.num_bytes(),
         }) as u64
     }
 
@@ -513,6 +516,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { .. } => WeightKind::Fp8,
             DeviceMatrix::Fp4 { .. } => WeightKind::Fp4,
             DeviceMatrix::Ggml { .. } => WeightKind::Ggml,
+            DeviceMatrix::Affine { affine, .. } => WeightKind::Affine(crate::affine_quant::AffineQuant { bits: affine.bits, group: affine.group }),
         }
     }
 
@@ -523,6 +527,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => b.arg(values).arg(scales),
             DeviceMatrix::Fp4 { packed, scales, .. } => b.arg(packed).arg(scales),
             DeviceMatrix::Ggml { data, table } => b.arg(data).arg(table),
+            DeviceMatrix::Affine { words, params, .. } => b.arg(words).arg(params),
         };
     }
 }
@@ -1658,7 +1663,7 @@ impl Runtime {
             fp4_act,
             f4b_part,
             f8b_part,
-            ggb_scratch: stream.alloc_zeros(if spec.quant == crate::spec::Quant::Gguf { crate::codegen::ggb_scratch_len(spec) } else { 8 })?,
+            ggb_scratch: stream.alloc_zeros(if matches!(spec.quant, crate::spec::Quant::Gguf | crate::spec::Quant::Affine) { crate::codegen::ggb_scratch_len(spec) } else { 8 })?,
             chunk,
             prefill_limit,
             seq: 0,
@@ -2142,6 +2147,7 @@ impl Runtime {
             (GemmPath::Ggr, _, _) => return self.tc_ggr(choice, w, bias, x, out, rows, tokens),
             (GemmPath::Ggv, _, _) => return self.tc_ggv(choice, w, bias, x, out, rows),
             (GemmPath::Ggb, _, _) => return self.tc_ggb(choice, w, bias, x, out, rows, tokens),
+            (GemmPath::Affb, _, _) => return self.tc_affb(choice, w, bias, x, out, rows, tokens),
             _ => {}
         }
         let (kernel, tile) = (choice.name.as_str(), choice.tile);
@@ -2218,6 +2224,42 @@ impl Runtime {
         b.arg(&n);
         let config = LaunchConfig {
             grid_dim: (grid(tokens, tile.bm), grid(rows, tile.bn), 1),
+            block_dim: (tile.threads(), 1, 1),
+            shared_mem_bytes: self.smem[kernel],
+        };
+        unsafe { b.launch(config) }?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tc_affb(
+        &self,
+        choice: &crate::codegen::KernelChoice,
+        w: &DeviceMatrix,
+        bias: Option<&CudaSlice<f32>>,
+        x: (CudaView<u16>, CudaView<u16>),
+        out: GemmOut,
+        rows: usize,
+        tokens: usize,
+    ) -> Result<()> {
+        let DeviceMatrix::Affine { words, params, affine, cols } = w else { unreachable!("tc_affb takes affine weights") };
+        let (r, c, bits, group, has_bias, awq) = (rows as i32, *cols as i32, affine.bits as i32, affine.group as i32, affine.bias.is_some() as i32, (affine.order == kir::dequant::Pack::Awq) as i32);
+        let mut b = self.launcher(self.kernel("affine_dequant_bf16"));
+        b.arg(words).arg(params).arg(&self.ggb_scratch).arg(&r).arg(&c).arg(&bits).arg(&group).arg(&has_bias).arg(&awq);
+        unsafe { b.launch(cfg(grid(rows * cols, 256), 256)) }?;
+        let tile = choice.tile;
+        let kernel = choice.name.as_str();
+        let mut b = self.launcher(self.kernel(kernel));
+        b.arg(&self.ggb_scratch).arg(&self.buf.dummy);
+        b.arg(bias.unwrap_or(&self.buf.dummy)).arg(&x.0).arg(&x.1);
+        match out {
+            GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
+            GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
+        };
+        let n = tokens as i32;
+        b.arg(&n);
+        let config = LaunchConfig {
+            grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1),
             block_dim: (tile.threads(), 1, 1),
             shared_mem_bytes: self.smem[kernel],
         };

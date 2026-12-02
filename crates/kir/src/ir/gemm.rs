@@ -86,6 +86,7 @@ fn wscale(wf: WeightFormat) -> WScale {
         WeightFormat::Q8 => WScale::Group(Q8_GROUP as u64),
         WeightFormat::Fp8 => WScale::Group(FP8_BLOCK as u64),
         WeightFormat::Fp4 => WScale::Fp4(FP4_GROUP as u64),
+        WeightFormat::Affine(a) => WScale::Group(a.group as u64),
         WeightFormat::Bf16 | WeightFormat::Ggml => WScale::None,
     }
 }
@@ -106,6 +107,7 @@ pub fn fold(t: &Target, tile: Tile, k: usize, wf: WeightFormat) -> u64 {
     let _ = t;
     (match wf {
         WeightFormat::Q8 => Q8_GROUP,
+        WeightFormat::Affine(a) => a.group as usize,
         WeightFormat::Fp4 => F4W_BK,
         WeightFormat::Fp8 if tile.bm == Tile::TINY.bm => FP8_BLOCK,
         WeightFormat::Fp8 => 64,

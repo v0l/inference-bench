@@ -135,7 +135,7 @@ impl Ctx<'_> {
     fn gemvs(&self, weight: Weight, quant: QuantSource, normed: bool, store: bool, act: bool) -> Option<Vec<(usize, Emitted)>> {
         let mut out: Vec<(usize, Emitted)> = Vec::new();
         for &l in self.layers {
-            let e = gemm::emit_gemv(self.spec, self.target, weight.name(), weight_kind(quant.resolve_for(self.spec, l, weight)), normed, store, act)?;
+            let e = gemm::emit_gemv(self.spec, self.target, weight.name(), weight_kind(self.spec, quant.resolve_for(self.spec, l, weight)), normed, store, act)?;
             out.push((l, e));
         }
         if out.windows(2).all(|w| w[0].1 == w[1].1) {

@@ -119,6 +119,7 @@ pub fn unsupported(spec: &Spec) -> Option<String> {
             Quant::Q8 => return Some("q8 safetensors weights are not yet on wgpu (GGUF Q8_0 is)".into()),
             Quant::Fp8Block128 | Quant::Fp8Channel => return Some("FP8 weights are not yet on wgpu".into()),
             Quant::Nvfp4G16 => return Some("NVFP4 weights are not yet on wgpu".into()),
+            Quant::Affine => return Some("MLX affine weights are not yet on wgpu".into()),
         }
     }
     if spec.rope_constants().kind == 4 {

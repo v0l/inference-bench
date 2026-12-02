@@ -113,7 +113,7 @@ impl Runtime {
         let (weight, quant, input, output) = f.linear().with_context(|| format!("{:?} has no single row launch", f.members))?;
         let e = f.at(index).with_context(|| format!("no kernel was emitted for {} at layer {index}", weight.name()))?;
         let (w, bias): (&DeviceMatrix, _) = self.weight_of(weight, layer);
-        let kind = weight_kind(quant.resolve_for(&self.spec, index, weight));
+        let kind = weight_kind(&self.spec, quant.resolve_for(&self.spec, index, weight));
         ensure!(w.kind() == kind, "{} is planned as {kind:?} but loaded as {:?}", weight.name(), w.kind());
         let input = if f.norm().is_some() { Buf::X } else { input };
         let mut b = self.launcher(self.kernel(e.kernel));

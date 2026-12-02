@@ -341,7 +341,7 @@ impl Heavy {
             _ => return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)),
         };
         let (normed, epi, bias) = self.spell_ir(if matches!(self.family, Family::GgmlGemv { .. }) { None } else { Some(OUT) })?;
-        let decoder = wf.decoder().to_string();
+        let decoder = wf.decoder_text();
         let (n, k) = (self.problem.n, self.problem.k);
         let op = match (normed, epi) {
             (false, Epilogue::Store | Epilogue::Residual) => Gemv::Linear { decoder, n, k, bias, residual: epi == Epilogue::Residual },
@@ -457,7 +457,7 @@ impl Heavy {
                 Family::Gemv { wf } => wf,
                 _ => WeightFormat::Ggml,
             };
-            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder().into(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
+            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder_text(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
                 .map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })?;
             return Ok((g.threads(), 0, 1, g.threads() as usize));
         }

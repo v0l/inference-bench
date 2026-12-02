@@ -195,7 +195,7 @@ fn wv(n: u32, c: u32) -> f32 {{
             kg = k / crate::gemm::FP4_GROUP,
             group = crate::gemm::FP4_GROUP
         ),
-        W::Q8 | W::Ggml => return Err(format!("block DequantF16 has no {} decoder", wf.label())),
+        W::Q8 | W::Ggml | W::Affine(_) => return Err(format!("block DequantF16 has no {} decoder", wf.label())),
     })
 }
 

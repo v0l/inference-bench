@@ -230,6 +230,7 @@ pub enum Form {
     Fp8 { block: u64 },
     Fp4 { group: u64 },
     Ggml,
+    Affine(crate::dequant::Affine),
     Planes { split: bool },
     F16,
     Mbarrier,
@@ -242,6 +243,7 @@ impl Form {
             Form::Bf16 | Form::Planes { .. } | Form::F16 => 16,
             Form::Fp4 { .. } => 4,
             Form::Mbarrier => 64,
+            Form::Affine(a) => a.bits as u64,
             Form::Q8 { .. } | Form::Fp8 { .. } | Form::Ggml => 8,
         }
     }
@@ -256,6 +258,7 @@ impl fmt::Display for Form {
             Form::Fp8 { block } => write!(f, "fp8/{block}"),
             Form::Fp4 { group } => write!(f, "fp4/{group}"),
             Form::Ggml => f.write_str("ggml"),
+            Form::Affine(a) => write!(f, "affine/b{}g{}", a.bits, a.group),
             Form::Planes { split: true } => f.write_str("planes hi lo"),
             Form::Planes { split: false } => f.write_str("planes hi"),
             Form::F16 => f.write_str("f16"),

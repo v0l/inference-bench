@@ -100,6 +100,10 @@ family base {
             { act = "fp4", when = { "input_activations.dynamic" = { any = [true, "local"] }, "input_activations.group_size" = 16, "input_activations.num_bits" = 4, "input_activations.strategy" = "tensor_group", "input_activations.type" = "float" } },
             { act = "fp4", when = { quant_algo = "NVFP4", quant_method = "modelopt" } },
         ];
+        affine_default_bits = 4;
+        affine_default_group = 64;
+        affine_keys = ["quantization", "quantization_config"];
+        affine_modes = ["affine"];
         all_linear_target = "Linear";
         attention_marker = "self_attn.";
         expert_block_rules = [

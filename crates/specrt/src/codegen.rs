@@ -827,8 +827,8 @@ pub fn ops_shape(spec: &Spec) -> kir::ops::OpsShape {
         gated: spec.mlp.gated.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         mapped: spec.mlp.mapped.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         expert_gated: spec.moe.as_ref().and_then(|m| m.gated.as_ref()).map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
-        weight_decoder: crate::gemm::weight_format(spec.quant).decoder().to_string(),
-        head_decoder: crate::gemm::head_format(spec).decoder().to_string(),
+        weight_decoder: crate::gemm::weight_format(spec, spec.quant).decoder_text(),
+        head_decoder: crate::gemm::head_format(spec).decoder_text(),
     }
 }
 
@@ -1010,6 +1010,9 @@ impl Module {
         };
         if spec.quant == Quant::Gguf {
             kernels.push("gg_dequant_bf16");
+        }
+        if spec.quant == Quant::Affine {
+            kernels.push("affine_dequant_bf16");
         }
         kernels.extend(gemms.names());
         smem.extend(gemms.smem());

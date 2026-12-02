@@ -41,6 +41,7 @@ pub fn format(wf: WeightFormat) -> Form {
         WeightFormat::Fp8 => Form::Fp8 { block: crate::gemm::FP8_BLOCK as u64 },
         WeightFormat::Ggml => Form::Ggml,
         WeightFormat::Fp4 => Form::Fp4 { group: crate::gemm::FP4_GROUP as u64 },
+        WeightFormat::Affine(a) => Form::Affine(a),
     }
 }
 
@@ -49,6 +50,7 @@ pub fn atom(format: Form) -> (u64, u32) {
         Form::Bf16 => (8, 8),
         Form::Q8 { .. } | Form::Fp8 { .. } => (16, 2),
         Form::Ggml => (8, 4),
+        Form::Affine(_) => (32, 1),
         Form::Fp4 { .. } => (16, 4),
         Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier => (4, 1),
     }
@@ -106,6 +108,15 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
         Form::Q8 { group } => vec![grid(group, Form::F32)?],
         Form::Fp8 { block } => vec![grid(block, Form::F32)?],
         Form::Fp4 { group } => vec![grid(group, Form::Fp8 { block: group })?, Buffer::flat(SG, Space::Global, &[1], Form::F32)?],
+        Form::Affine(a) => {
+            let ty = match a.scale {
+                crate::Scalar::F32 => Form::F32,
+                crate::Scalar::Bf16 => Form::Bf16,
+                _ => Form::F16,
+            };
+            let per = if a.bias.is_some() { 2 } else { 1 };
+            vec![Buffer::flat(S, Space::Global, &[n, per * k.div_ceil(a.group as u64)], ty)?]
+        }
         _ => Vec::new(),
     })
 }
@@ -113,6 +124,14 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
 fn scale_access(format: Form, row: &Ix) -> Vec<Access> {
     match format {
         Form::Q8 { group: g } | Form::Fp4 { group: g } | Form::Fp8 { block: g } => vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g as i64)])],
+        Form::Affine(a) => {
+            let g = a.group as i64;
+            let mut v = vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g)])];
+            if a.bias.is_some() {
+                v.push(Access::new(S, vec![row.clone(), Ix::var("k").over(g).plus(Ix::var("kk").over(g))]));
+            }
+            v
+        }
         _ => Vec::new(),
     }
 }

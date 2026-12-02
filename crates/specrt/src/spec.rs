@@ -98,6 +98,7 @@ pub enum Quant {
     #[serde(rename = "nvfp4_g16")]
     Nvfp4G16,
     Gguf,
+    Affine,
 }
 
 impl Quant {
@@ -106,7 +107,7 @@ impl Quant {
     }
 
     pub fn quantised_checkpoint(self) -> bool {
-        matches!(self, Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Nvfp4G16)
+        matches!(self, Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Nvfp4G16 | Quant::Affine)
     }
 }
 
@@ -1689,6 +1690,8 @@ pub struct Spec {
     pub plain_activations: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub iq_quants: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affine: Option<crate::affine_quant::AffineQuant>,
     #[serde(default, skip_serializing_if = "crate::quant_map::QuantMap::is_empty")]
     pub quant_map: crate::quant_map::QuantMap,
     #[serde(default, skip_serializing_if = "QuantKeep::is_default")]
@@ -2724,6 +2727,8 @@ impl Spec {
             (Err(e), true) => return Err(e),
             (Err(_), false) => Quantization::weights(Quant::Bf16),
         };
+        let affine = crate::affine_quant::AffinePlan::from_config(&family.quantization, &outer)?.map(|p| p.global);
+        let quant = if affine.is_some() { Quant::Affine } else { quant };
         let block_act = family.moe.expert_block.is_some_and(|b| b.native_mma()) && family.moe.act_quant == Some(ActQuant::Fp4);
         let mlp_act = if block_act { ActQuant::Fp4 } else { mlp_act };
         let experts_nvfp4 = quant == Quant::Nvfp4G16;
@@ -3028,6 +3033,7 @@ impl Spec {
             runtime: RuntimeOptions::default(),
             plain_activations: !family.runtime.split_activations,
             iq_quants: false,
+            affine,
             quant_map,
             quant_keep: family.quantization.keep.clone(),
             quant_plan: QuantPlan::default(),

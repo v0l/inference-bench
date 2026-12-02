@@ -22,6 +22,7 @@ pub enum WeightKind {
     Fp8,
     Fp4,
     Ggml,
+    Affine(crate::affine_quant::AffineQuant),
 }
 
 impl WeightKind {
@@ -32,12 +33,14 @@ impl WeightKind {
             WeightKind::Fp8 => WeightFormat::Fp8,
             WeightKind::Fp4 => WeightFormat::Fp4,
             WeightKind::Ggml => WeightFormat::Ggml,
+            WeightKind::Affine(q) => WeightFormat::Affine(q.affine()),
         }
     }
 }
 
-pub fn weight_format(quant: Quant) -> WeightFormat {
+pub fn weight_format(spec: &Spec, quant: Quant) -> WeightFormat {
     match quant {
+        Quant::Affine => WeightFormat::Affine(spec.affine.unwrap_or(crate::affine_quant::AffineQuant { bits: 4, group: 64 }).affine()),
         Quant::Bf16 => WeightFormat::Bf16,
         Quant::Q8 => WeightFormat::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightFormat::Fp8,
@@ -49,7 +52,7 @@ pub fn weight_format(quant: Quant) -> WeightFormat {
 pub fn head_format(spec: &Spec) -> WeightFormat {
     match spec.lm_head_quant() {
         Quant::Nvfp4G16 => WeightFormat::Bf16,
-        q => weight_format(q),
+        q => weight_format(spec, q),
     }
 }
 
@@ -451,7 +454,10 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         let wf = match linear {
             "lm_head" => head_format(spec),
             "lin_ba" => WeightFormat::Bf16,
-            _ => weight_format(spec.quant),
+            _ => match weight_format(spec, spec.quant) {
+                WeightFormat::Affine(_) => WeightFormat::Bf16,
+                other => other,
+            },
         };
         set.tiles(t, &format!("{linear}_mma"), linear_shape(spec, linear), wf, split(spec, linear, wf), false, &tuning)?;
     }
@@ -573,7 +579,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
     }
     if let Some(q) = spec.draft_head_quant() {
         let shape = linear_shape(spec, "lm_head");
-        let (name, wf) = if q == Quant::Nvfp4G16 { ("mtp_head_f4w", WeightFormat::Fp4) } else { ("mtp_head_mma", weight_format(q)) };
+        let (name, wf) = if q == Quant::Nvfp4G16 { ("mtp_head_f4w", WeightFormat::Fp4) } else { ("mtp_head_mma", weight_format(spec, q)) };
         set.tiles(t, name, shape, wf, true, false, &tuning)?;
         if wf == WeightFormat::Fp4 {
             for tokens in BATCH_VARIANTS {
