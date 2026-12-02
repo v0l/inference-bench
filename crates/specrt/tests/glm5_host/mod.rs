@@ -315,8 +315,8 @@ impl<'a> Host<'a> {
         for ch in 0..3 * qkv {
             let w = &convs[ch / qkv][(ch % qkv) * taps..(ch % qkv + 1) * taps];
             let mut acc = w[taps - 1] * pre[ch];
-            for j in 0..taps - 1 {
-                acc += w[j] * st.history[j][ch];
+            for (j, h) in st.history.iter().enumerate().take(taps - 1) {
+                acc += w[j] * h[ch];
             }
             mixed[ch] = silu(acc);
         }

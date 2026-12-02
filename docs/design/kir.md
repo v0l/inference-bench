@@ -33,7 +33,7 @@ Each builder takes the target and a shape, picks threads, tiles, stages and spli
 
 What stays as `.cu` text under `crates/kir/src/cuda` is the prim library: thin wrappers over one PTX instruction or conversion (`mma.sync`, `cp.async`, `ldmatrix`, `cvt` to e4m3, e2m1 and bf16, warp and block reductions) and the `Dec*` weight decoders the GEMM templates are written against. The shared memory swizzles `swz<CPR>` (`prelude.cu`) and `gemm::prim::swizzle` are still hand written.
 
-Guard tests in `crates/specrt/tests/codegen.rs` (`every_kernel_comes_from_kir`, `the_kernel_text_guards_catch_a_new_offender`, `moe_builders_use_shared_prims_unless_listed`, `launch_geometry_comes_from_kir_builders`) fail on an `include_str!` of `.cu`, `.cuh` or `.wgsl` outside kir, a `__global__` outside the emitters, NVRTC outside `jit.rs`, a `KirSource` built from raw text, library code reading `crates/specrt/tools/`, or a changed allowlist. Hand compiled dev benches live in `crates/specrt/tools/cuda/`.
+Guard tests in `crates/specrt/tests/cpu/codegen.rs` (`every_kernel_comes_from_kir`, `the_kernel_text_guards_catch_a_new_offender`, `moe_builders_use_shared_prims_unless_listed`, `launch_geometry_comes_from_kir_builders`) fail on an `include_str!` of `.cu`, `.cuh` or `.wgsl` outside kir, a `__global__` outside the emitters, NVRTC outside `jit.rs`, a `KirSource` built from raw text, library code reading `crates/specrt/tools/`, or a changed allowlist. Hand compiled dev benches live in `crates/specrt/tools/cuda/`.
 
 Goldens are under `crates/kir/tests/golden/` per kernel, family, backend and target (WGSL goldens are also validated with naga). `KIR_BLESS=1 cargo test -p inference-bench-kir` rewrites them; review the diff.
 
@@ -41,7 +41,7 @@ Goldens are under `crates/kir/tests/golden/` per kernel, family, backend and tar
 
 A kernel description is a TOML file with `kind = "kir-kernel"` (`crates/kir/src/desc.rs`). It names a `family` and its `args`; argument values are literals or shape symbols that `codegen::kir_shape` and `attention_symbols` build from the model config and spec (`hidden`, `inter`, `vocab`, `norm_eps`, `q_dim`, `kv_dim`, `qkv_row`, `mlp_act`, `residual_scale`, `logit_scale`, `logit_softcap`, the attention and rope constants). Unknown keys, families or symbols are load errors naming the kernel, then `Kernel::validate` runs against the live target. The hash is of the resolved kernel, not the file.
 
-- Level 1 families name an existing builder: `rmsnorm`, `add_rmsnorm`, `norm_add`, `rmsnorm_segment`, `add`, `pointwise`, `gated_activation` and the eight attention kernels (`build_attention`). Tests assert the description builds the same kernel and hash as the Rust builder on every target (`crates/kir/tests/desc.rs`, `crates/specrt/tests/kernel_desc.rs`).
+- Level 1 families name an existing builder: `rmsnorm`, `add_rmsnorm`, `norm_add`, `rmsnorm_segment`, `add`, `pointwise`, `gated_activation` and the eight attention kernels (`build_attention`). Tests assert the description builds the same kernel and hash as the Rust builder on every target (`crates/kir/tests/desc.rs`, `crates/specrt/tests/cpu/kernel_desc.rs`).
 - `family = "compose"` is a body of stages: `tile_load`, `epilogue`, `block_sum`, `tile_store`, `gather`, `scatter`, `lookup` over the expression language in `expr.rs` (arithmetic, comparisons, `&&`, `||`, `tanh exp log rsqrt sqrt abs min max floor select softplus`, macros `sigmoid silu gelu_tanh`). rmsnorm, norm_add, swiglu, residual add, logit scale and softcap and `clear_branch` are composed bodies (`crates/kir/kernels/compose_*.toml`) whose text equals the builders byte for byte (`crates/kir/tests/compose.rs`).
 - `scan_attention` (`scan.rs`): a query row scan over paged KV with stages `epilogue`, `mask`, `online_softmax` (optional `sink`), `select_from` (keep keys named in an index buffer), split QK and V widths through `[geometry]` segments, and compressed `[blocks]` folded into the same softmax. CUDA only, scalar.
 - `rows` (`rows.rs`): `span_rope`, `state_write`, `head_matvec`, `layernorm_segment`, `block_pool`, `head_rms`.
@@ -55,7 +55,7 @@ The embedded descriptions are `crates/kir/kernels/*.toml` and `crates/specrt/spe
 `crates/specrt/graphs/*.toml` (`kind = "graph"`) describe a computation: a head, one `[[block]]` per layer kind, a tail, and for decoders `[[mtp]]` and `[[mtp_head]]`. `graphs/decoder.toml` is the decoder graph; the others are the encoder, codec, speech, MeanFlow, LSD, denoiser, VAE and image pipeline graphs.
 
 - A node has `op`, optional `weight`, `quant`, `in`, `out` and `phase` (`prefill`, `decode`, `verify` or `rows`). Blocks carry `layers` and `when` conditions (`plain`, `sandwich`, `tensor_core`, `legacy`, `logit_softcap`, `speculative`, `stock`, joined with `+`) and `mlp = "dense" | "sparse"`.
-- `Plan::build` lowers the graph through `graph.rs` into a flat `Vec<Op>` (`plan.rs`, which holds no block kind or op sequence code). Unknown ops, buffers and weights fail at lowering. `tests/graph.rs` checks the lowered plans for every fixture.
+- `Plan::build` lowers the graph through `graph.rs` into a flat `Vec<Op>` (`plan.rs`, which holds no block kind or op sequence code). Unknown ops, buffers and weights fail at lowering. `tests/cpu/graph.rs` checks the lowered plans for every fixture.
 - A `linear` node's `quant` is `attn`, `mlp`, `bf16`, `head` or `draft_head`; `Op::Linear` resolves it and calls `gemm::select`.
 - Spec nodes: `[[attention.node]]`, `[[attention.projection]]`, `[attention.params]`, `[attention.scratch]`, `[attention.int_scratch]` and `[[mixer.node]]` put described kernels into a layer (`Op::Kernel`), with bindings to buffers, `{ state = name }`, weights, numbers and params; `attention_nodes` in the graph expands them and the stock attention ops are guarded by `when = "stock"`.
 - State kinds: `[[state]]` tables (`crates/specrt/src/state.rs`) declare a buffer with `per = token | sequence | layer`, `layers`, `shape` over model symbols, `dtype`, `snapshot`, `prefix_share`, `rollback = positional | checkpoint` and `owner`. `family-base.toml` declares the stock `k`, `v`, `conv` and `ssm` states. The pool, snapshots, prefix cache, swap and the memory fit all read the declared states.
@@ -67,10 +67,10 @@ The current spec format is `SPEC_FORMAT` in `crates/specrt/src/spec.rs`.
 | Test | Checks |
 |---|---|
 | `crates/kir/tests/*.rs` | goldens, desc equals builder, compose, scan, rows, layouts |
-| `crates/specrt/tests/codegen.rs` | the kir only guards |
-| `crates/specrt/tests/golden.rs`, `linear_unchanged.rs` | specrt module goldens stay byte identical |
-| `crates/specrt/tests/kernel_desc.rs`, `graph.rs`, `variants.rs`, `mamba.rs`, `v4_attention.rs` | descriptions, graph lowering, spec only variants against transformers |
-| `crates/specrt/tests/no_arch_names.rs` | no architecture names in engine Rust |
+| `crates/specrt/tests/cpu/codegen.rs` | the kir only guards |
+| `crates/specrt/tests/cpu/golden.rs`, `linear_unchanged.rs` | specrt module goldens stay byte identical |
+| `crates/specrt/tests/cpu/kernel_desc.rs`, `graph.rs`, `variants.rs`, `mamba.rs`, `v4_attention.rs` | descriptions, graph lowering, spec only variants against transformers |
+| `crates/specrt/tests/cpu/no_arch_names.rs` | no architecture names in engine Rust |
 
 ```
 inference-bench kernels --spec qwen3.8-27b-nvfp4 --target sm_120

@@ -1,6 +1,6 @@
 # Qwen3.8 27B: specrt against vLLM
 
-The vLLM baseline for the 27B NVFP4 and specrt on the same harness. The last section is written by `crates/specrt/scripts/baseline_report.py docs/generated/qwen27-run --update-doc docs/generated/qwen27-baseline.md` (run by `specrt_baseline.sh`); `crates/specrt/tests/baseline_report.rs` checks it against the JSON in `qwen27-run/`.
+The vLLM baseline for the 27B NVFP4 and specrt on the same harness. The last section is written by `crates/specrt/scripts/baseline_report.py docs/generated/qwen27-run --update-doc docs/generated/qwen27-baseline.md` (run by `specrt_baseline.sh`); `crates/specrt/tests/cpu/baseline_report.rs` checks it against the JSON in `qwen27-run/`.
 
 ## The vLLM run
 

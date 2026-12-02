@@ -115,6 +115,6 @@ Settings has a "roll back" button that does the same as `specs rollback`.
 
 ## Release check
 
-`crates/specrt/tests/spec.rs` `the_embedded_snapshot_equals_the_specs_folder` compares the
+`crates/specrt/tests/cpu/spec.rs` `the_embedded_snapshot_equals_the_specs_folder` compares the
 embedded table with `crates/specrt/specs` and parses every entry. The release workflow runs it
 before building, so a release always embeds the specs at its tag.
