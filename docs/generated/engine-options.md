@@ -59,7 +59,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 
 | key | default | kind | what it does |
 |---|---|---|---|
-| `runtime.backend` | `"auto"` | auto, cuda, wgpu | Which compute backend runs the model. Auto picks CUDA when there is a card. |
+| `runtime.backend` | `"auto"` | auto, cuda, wgpu, metal | Which compute backend runs the model. Auto picks CUDA when there is a card. |
 | `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. |
 | `runtime.pdl` | `false` | bool | Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer). |
 | `runtime.fuse` | `true` | bool | Fuse neighbouring operations into single kernels. |
