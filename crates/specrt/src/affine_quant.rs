@@ -5,10 +5,16 @@ use kir::dequant::Affine;
 use safetensors::Dtype;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AffineQuant {
     pub bits: u8,
     pub group: u16,
+}
+
+impl AffineQuant {
+    pub fn affine(self) -> Affine {
+        Affine { bits: self.bits, group: self.group, scale: Scalar::F32, bias: Some(Scalar::F32), order: kir::dequant::Pack::Lsb }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -474,6 +474,7 @@ enum DeviceMatrix {
     Fp8 { values: CudaSlice<u8>, scales: CudaSlice<f32> },
     Fp4 { packed: CudaSlice<u8>, scales: CudaSlice<u8>, act: bool },
     Ggml { data: CudaSlice<u8>, table: CudaSlice<u32> },
+    Affine { words: CudaSlice<u8>, params: CudaSlice<u8>, affine: kir::dequant::Affine, cols: usize },
 }
 
 impl DeviceMatrix {
@@ -487,6 +488,7 @@ impl DeviceMatrix {
                 DeviceMatrix::Fp8 { values: stream.clone_htod(values.as_ref())?, scales: stream.clone_htod(scales)? }
             }
             Matrix::Ggml(m) => DeviceMatrix::Ggml { data: stream.clone_htod(m.data().as_ref())?, table: stream.clone_htod(&m.rows)? },
+            Matrix::Affine { affine, cols, words, params } => DeviceMatrix::Affine { words: stream.clone_htod(words.as_ref())?, params: stream.clone_htod(params)?, affine: *affine, cols: *cols },
             Matrix::Fp4(m) => DeviceMatrix::Fp4 {
                 packed: stream.clone_htod(m.packed.as_ref())?,
                 scales: stream.clone_htod(&m.device_scales())?,
@@ -502,6 +504,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => values.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Fp4 { packed, scales, .. } => packed.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Ggml { data, table } => data.num_bytes() + table.num_bytes(),
+            DeviceMatrix::Affine { words, params, .. } => words.num_bytes() + params.num_bytes(),
         }) as u64
     }
 
@@ -513,6 +516,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { .. } => WeightKind::Fp8,
             DeviceMatrix::Fp4 { .. } => WeightKind::Fp4,
             DeviceMatrix::Ggml { .. } => WeightKind::Ggml,
+            DeviceMatrix::Affine { affine, .. } => WeightKind::Affine(crate::affine_quant::AffineQuant { bits: affine.bits, group: affine.group }),
         }
     }
 
@@ -523,6 +527,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => b.arg(values).arg(scales),
             DeviceMatrix::Fp4 { packed, scales, .. } => b.arg(packed).arg(scales),
             DeviceMatrix::Ggml { data, table } => b.arg(data).arg(table),
+            DeviceMatrix::Affine { words, params, .. } => b.arg(words).arg(params),
         };
     }
 }

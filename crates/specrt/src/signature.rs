@@ -1252,7 +1252,7 @@ pub struct PlanReport {
 
 fn linear_launches(spec: &Spec, weight: Weight, quant: crate::plan::QuantSource, layer: usize, tokens: usize, target: &kir::Target, listed: usize) -> usize {
     use crate::codegen::{BatchShape, GemmPath};
-    let kind = weight_kind(quant.resolve_for(spec, layer, weight));
+    let kind = weight_kind(spec, quant.resolve_for(spec, layer, weight));
     let Ok(choice) = crate::codegen::select(spec, target, weight.name(), tokens, kind) else { return listed };
     let s = crate::gemm::linear_shape(spec, weight.name());
     let unsplit = match choice.path {

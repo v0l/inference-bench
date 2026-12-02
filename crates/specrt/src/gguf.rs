@@ -648,6 +648,7 @@ impl Gguf {
             vision: None,
             plain_activations: false,
             iq_quants: self.tensors.values().any(|t| matches!(t.kind, GgmlType::Iq(_))),
+            affine: None,
             quant_map: Default::default(),
             quant_keep: Default::default(),
             quant_plan: Default::default(),

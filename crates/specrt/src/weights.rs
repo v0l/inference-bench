@@ -17,6 +17,7 @@ pub enum Matrix<'a> {
     Fp8 { values: Cow<'a, [u8]>, scales: Vec<f32> },
     Fp4(crate::nvfp4::Fp4<'a>),
     Ggml(DeviceRows<'a>),
+    Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
 }
 
 pub struct Attn<'a> {
@@ -235,6 +236,7 @@ pub struct Checkpoint {
     quant_store: Option<std::sync::Arc<crate::quant_cache::Store>>,
     quant_writer: Option<std::sync::Arc<crate::quant_cache::Writer>>,
     pub files: Vec<PathBuf>,
+    affine: std::sync::Arc<std::sync::OnceLock<Option<crate::affine_quant::AffinePlan>>>,
 }
 
 #[derive(Default)]
@@ -344,7 +346,7 @@ fn shard_files(dir: &Path) -> Result<Vec<PathBuf>> {
 impl Checkpoint {
     pub fn open(dir: &Path) -> Result<Self> {
         if dir.extension().is_some_and(|e| e == "gguf") {
-            return Ok(Checkpoint { gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)), shards: Default::default(), names: Default::default(), joined: Default::default(), staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files: vec![dir.to_path_buf()] });
+            return Ok(Checkpoint { gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)), shards: Default::default(), names: Default::default(), joined: Default::default(), staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files: vec![dir.to_path_buf()], affine: Default::default() });
         }
         let files = shard_files(dir)?;
         let mut shards = Vec::with_capacity(files.len());
@@ -362,7 +364,7 @@ impl Checkpoint {
             shards.push(Shard { map, data_start: 8 + header, meta });
         }
         let joined = std::sync::Arc::new(join_row_shards(&names));
-        Ok(Checkpoint { gguf: None, shards: std::sync::Arc::new(shards), names: std::sync::Arc::new(names), joined, staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files })
+        Ok(Checkpoint { gguf: None, shards: std::sync::Arc::new(shards), names: std::sync::Arc::new(names), joined, staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files, affine: Default::default() })
     }
 
     pub fn for_rank(&self, cut: crate::tp::RankCut) -> Result<Checkpoint> {
@@ -604,7 +606,7 @@ impl Checkpoint {
     }
 
     pub fn with_staged(&self, batch: Option<crate::loader::Batch>) -> Checkpoint {
-        Checkpoint { gguf: self.gguf.clone(), shards: self.shards.clone(), names: self.names.clone(), joined: self.joined.clone(), staged: batch, cut: self.cut.clone(), owned: Default::default(), quantized: self.quantized.clone(), quant_store: self.quant_store.clone(), quant_writer: self.quant_writer.clone(), files: self.files.clone() }
+        Checkpoint { gguf: self.gguf.clone(), shards: self.shards.clone(), names: self.names.clone(), joined: self.joined.clone(), staged: batch, cut: self.cut.clone(), owned: Default::default(), quantized: self.quantized.clone(), quant_store: self.quant_store.clone(), quant_writer: self.quant_writer.clone(), files: self.files.clone(), affine: self.affine.clone() }
     }
 
     pub fn with_quant_cache(mut self, attached: crate::quant_cache::Attached) -> Checkpoint {
@@ -700,9 +702,68 @@ impl Checkpoint {
         Ok(v)
     }
 
+    pub fn affine_plan(&self) -> Result<Option<&crate::affine_quant::AffinePlan>> {
+        if self.affine.get().is_none() {
+            let plan = match self.files.first().and_then(|f| f.parent()).filter(|_| self.gguf.is_none()).map(|d| d.join("config.json")).filter(|p| p.is_file()) {
+                Some(path) => {
+                    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| path.display().to_string())?)?;
+                    let family = crate::family::Registry::embedded().describing()?;
+                    crate::affine_quant::AffinePlan::from_config(&family.quantization, &config)?
+                }
+                None => None,
+            };
+            let _ = self.affine.set(plan);
+        }
+        Ok(self.affine.get().and_then(Option::as_ref))
+    }
+
+    fn affine_raw(&self, weight: &str, rows: usize, cols: usize) -> Result<Option<Raw<'_>>> {
+        let Some(module) = weight.strip_suffix(".weight") else { return Ok(None) };
+        let (scales, biases) = (format!("{module}.scales"), format!("{module}.biases"));
+        if self.gguf.is_some() || !self.has(&scales) || self.dtype_of(weight)? != Dtype::U32 {
+            return Ok(None);
+        }
+        let plan = self.affine_plan()?.with_context(|| format!("{module} has scales but config.json has no quantization"))?;
+        let q = plan.module(module).with_context(|| format!("{module} stores scales but config.json leaves it unquantised"))?;
+        let info = |name: &str| -> Result<crate::quant_map::Tensor> {
+            let v = self.view(name)?;
+            Ok(crate::quant_map::Tensor { dtype: v.dtype, shape: v.shape })
+        };
+        let have_biases = self.has(&biases);
+        let bias_info = if have_biases { Some(info(&biases)?) } else { None };
+        let m = crate::affine_quant::read_matrix(module, q, &info(weight)?, &info(&scales)?, bias_info.as_ref())?;
+        ensure!(m.rows == rows && m.cols == cols, "{weight} holds {}x{} values, expected {rows}x{cols}", m.rows, m.cols);
+        let to_f32 = |name: &str| -> Result<Vec<f32>> {
+            let v = self.view(name)?;
+            Ok(match v.dtype {
+                Dtype::F32 => v.data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                Dtype::F16 => v.data.as_chunks::<2>().0.iter().map(|b| f16_to_f32(u16::from_le_bytes(*b))).collect(),
+                _ => v.data.as_chunks::<2>().0.iter().map(|b| bf16_to_f32(u16::from_le_bytes(*b))).collect(),
+            })
+        };
+        let s = to_f32(&scales)?;
+        let b = if have_biases { Some(to_f32(&biases)?) } else { None };
+        let groups = m.affine.groups(cols);
+        let mut params = Vec::with_capacity(s.len() * 4 * if have_biases { 2 } else { 1 });
+        for r in 0..rows {
+            params.extend(s[r * groups..(r + 1) * groups].iter().flat_map(|v| v.to_le_bytes()));
+            if let Some(b) = &b {
+                params.extend(b[r * groups..(r + 1) * groups].iter().flat_map(|v| v.to_le_bytes()));
+            }
+        }
+        let affine = kir::dequant::Affine { scale: kir::Scalar::F32, bias: have_biases.then_some(kir::Scalar::F32), ..m.affine };
+        Ok(Some(Raw::Affine { affine, cols, words: Cow::Borrowed(self.view(weight)?.data), params }))
+    }
+
     pub fn bf16(&self, name: &str, shape: &[usize]) -> Result<Cow<'_, [u16]>> {
         if let Some(g) = &self.gguf {
             return Ok(Cow::Owned(self.gguf_f32(g, name, shape)?.into_iter().map(f32_to_bf16).collect()));
+        }
+        if shape.len() == 2 && let Some(raw) = self.affine_raw(name, shape[0], shape[1])? {
+            return match raw.dequantized() {
+                Raw::Bf16 { w, .. } => Ok(w),
+                _ => bail!("{name} did not dequantise to bf16"),
+            };
         }
         let v = self.shaped(name, shape)?;
         let pairs = || v.data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]]));
@@ -784,6 +845,9 @@ impl Checkpoint {
             && self.is_fp4(module)
         {
             return Ok(Raw::Fp4(self.fp4(module, rows, cols)?));
+        }
+        if let Some(raw) = self.affine_raw(weight, rows, cols)? {
+            return Ok(raw);
         }
         let v = self.view(weight)?;
         if v.dtype != Dtype::F8_E4M3 {
@@ -896,6 +960,16 @@ enum Raw<'a> {
     Ggml(DeviceRows<'a>),
     Fp8 { w: Cow<'a, [u8]>, grid: Vec<f32>, map: Vec<u32>, cols: usize },
     Fp4(crate::nvfp4::Fp4<'a>),
+    Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
+}
+
+fn affine_row_bytes(a: &kir::dequant::Affine, cols: usize) -> (usize, usize) {
+    (a.row_bytes(cols), a.params_per_row(cols) * 4)
+}
+
+fn affine_fuses(parts: &[Raw<'_>]) -> bool {
+    let mats: Vec<crate::affine_quant::AffineMatrix> = parts.iter().filter_map(|p| if let Raw::Affine { affine, cols, .. } = p { Some(crate::affine_quant::AffineMatrix { affine: *affine, rows: p.rows(), cols: *cols }) } else { None }).collect();
+    mats.len() == parts.len() && crate::affine_quant::can_fuse(&mats)
 }
 
 fn pad_cols(raw: Raw<'_>, cols: usize) -> Raw<'_> {
@@ -931,6 +1005,10 @@ impl Raw<'_> {
         match self {
             Raw::Q8 { .. } => Raw::Q8 { values: vec![0; rows * cols], scales: vec![0.0; rows * cols / Q8_GROUP], cols },
             Raw::Fp8 { .. } => Raw::Fp8 { w: Cow::Owned(vec![0; rows * cols]), grid: vec![1.0; cols.div_ceil(FP8_BLOCK)], map: vec![0; rows], cols },
+            Raw::Affine { affine, .. } => {
+                let (rb, pb) = affine_row_bytes(affine, cols);
+                Raw::Affine { affine: *affine, cols, words: Cow::Owned(vec![0; rows * rb]), params: vec![0; rows * pb] }
+            }
             Raw::Bf16 { .. } | Raw::Ggml(_) | Raw::Fp4(_) => Raw::Bf16 { w: Cow::Owned(vec![0; rows * cols]), cols },
         }
     }
@@ -944,7 +1022,7 @@ pub fn fp8_scales(grid: &[f32], map: &[u32]) -> Vec<f32> {
 impl<'a> Raw<'a> {
     fn cols(&self) -> usize {
         match self {
-            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } => *cols,
+            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } | Raw::Affine { cols, .. } => *cols,
             Raw::Fp4(f) => f.cols,
             Raw::Ggml(d) => d.cols,
         }
@@ -957,6 +1035,7 @@ impl<'a> Raw<'a> {
             Raw::Ggml(d) => d.rows.len(),
             Raw::Fp8 { w, cols, .. } => w.len() / cols,
             Raw::Fp4(f) => f.rows(),
+            Raw::Affine { affine, cols, words, .. } => words.len() / affine.row_bytes(*cols),
         }
     }
 
@@ -969,6 +1048,10 @@ impl<'a> Raw<'a> {
             }
             Raw::Ggml(d) => Raw::Ggml(DeviceRows { parts: d.parts.clone(), rows: d.rows[from..to].to_vec(), cols: d.cols }),
             Raw::Fp4(f) => Raw::Fp4(f.slice_rows(from, to)),
+            Raw::Affine { affine, cols, words, params } => {
+                let (rb, pb) = affine_row_bytes(affine, *cols);
+                Raw::Affine { affine: *affine, cols: *cols, words: Cow::Owned(words[from * rb..to * rb].to_vec()), params: params[from * pb..to * pb].to_vec() }
+            }
             Raw::Fp8 { w, grid, map, cols } => {
                 let kb = cols.div_ceil(FP8_BLOCK) as u32;
                 let map = &map[from..to];
@@ -1027,6 +1110,19 @@ impl<'a> Raw<'a> {
                 let out = (0..f.rows()).flat_map(|r| f.dequant_row(r)).map(f32_to_bf16).collect();
                 Raw::Bf16 { w: Cow::Owned(out), cols: f.cols }
             }
+            Raw::Affine { affine, cols, words, params } => {
+                let (rb, pb) = affine_row_bytes(&affine, cols);
+                let half = if affine.bias.is_some() { pb / 2 } else { pb };
+                let out = words
+                    .chunks(rb)
+                    .zip(params.chunks(pb))
+                    .flat_map(|(row, p)| {
+                        let (s, b) = p.split_at(half);
+                        (0..cols).map(move |i| f32_to_bf16(affine.value(row, s, b, i)))
+                    })
+                    .collect();
+                Raw::Bf16 { w: Cow::Owned(out), cols }
+            }
             bf16 => bf16,
         }
     }
@@ -1055,6 +1151,9 @@ impl<'a> Raw<'a> {
         if parts.iter().any(|p| matches!(p, Raw::Q8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Q8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
         }
+        if parts.iter().any(|p| matches!(p, Raw::Affine { .. })) && !affine_fuses(&parts) {
+            parts = parts.into_iter().map(Raw::dequantized).collect();
+        }
         if parts.iter().any(|p| matches!(p, Raw::Fp8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Fp8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
         }
@@ -1075,6 +1174,10 @@ impl<'a> Raw<'a> {
                     scales.extend(s);
                 }
                 (Raw::Bf16 { w, .. }, Raw::Bf16 { w: more, .. }) => w.to_mut().extend_from_slice(&more),
+                (Raw::Affine { words, params, .. }, Raw::Affine { words: w, params: p, .. }) => {
+                    words.to_mut().extend_from_slice(&w);
+                    params.extend(p);
+                }
                 (Raw::Fp8 { w, grid, map, .. }, Raw::Fp8 { w: more, grid: g, map: m, .. }) => {
                     w.to_mut().extend_from_slice(&more);
                     let base = grid.len() as u32;
@@ -1102,6 +1205,11 @@ impl<'a> Raw<'a> {
                 scales: interleave_rows(&sa, &sb, cols / Q8_GROUP),
                 cols,
             },
+            (Raw::Affine { affine, cols, words: wa, params: pa }, Raw::Affine { affine: other, words: wb, params: pb, .. }) if affine == other => {
+                let (rb, pbytes) = affine_row_bytes(&affine, cols);
+                Raw::Affine { affine, cols, words: Cow::Owned(interleave_rows(&wa, &wb, rb)), params: interleave_rows(&pa, &pb, pbytes) }
+            }
+            (a @ Raw::Affine { .. }, b) | (a, b @ Raw::Affine { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Q8 { .. }, b) | (a, b @ Raw::Q8 { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Fp4(_), b) | (a, b @ Raw::Fp4(_)) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (Raw::Bf16 { w: a, cols }, Raw::Bf16 { w: b, .. }) => {
@@ -1124,6 +1232,12 @@ impl<'a> Raw<'a> {
     fn into_matrix(self, quant: Quant, what: &str) -> Result<Matrix<'a>> {
         if matches!(self, Raw::Q8 { .. } | Raw::Ggml(_)) && !matches!(quant, Quant::Q8 | Quant::Gguf) {
             return self.dequantized().into_matrix(quant, what);
+        }
+        if let Raw::Affine { affine, cols, words, params } = self {
+            return match quant {
+                Quant::Affine => Ok(Matrix::Affine { affine, cols, words, params }),
+                _ => Raw::Affine { affine, cols, words, params }.dequantized().into_matrix(quant, what),
+            };
         }
         if quant == Quant::Gguf {
             return Ok(Matrix::Ggml(self.into_ggml()?));
@@ -1158,7 +1272,7 @@ impl<'a> Raw<'a> {
                 Matrix::Fp8 { values: Cow::Owned(values), scales: fp8_scales(&grid, &map) }
             }
             (Raw::Bf16 { .. }, q) => bail!("{what} is bf16 but the spec says {q:?}"),
-            (Raw::Ggml(_) | Raw::Fp4(_), _) => unreachable!("ggml rows and nvfp4 are handled above"),
+            (Raw::Ggml(_) | Raw::Fp4(_) | Raw::Affine { .. }, _) => unreachable!("ggml rows, nvfp4 and affine are handled above"),
             (Raw::Fp8 { .. }, _) => bail!("{what} is FP8; use quant = \"fp8_block128\" or \"fp8_channel\""),
         })
     }

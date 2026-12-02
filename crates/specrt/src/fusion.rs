@@ -603,7 +603,7 @@ impl Lower<'_> {
             return Some((Geometry::tiled(per, n.div_ceil(per), rows_block), GemmPath::Mma, Vec::new()));
         }
         let q = quant.resolve_for(self.spec, self.layer, weight);
-        let kind = weight_kind(q);
+        let kind = weight_kind(self.spec, q);
         let choice = gemm::select(self.spec, self.target, weight.name(), tokens, kind).ok()?;
         let gemv = tokens == 1 && self.phase == Phase::Decode && choice.path != GemmPath::Ggv;
         if gemv || choice.path == GemmPath::Ggv {
