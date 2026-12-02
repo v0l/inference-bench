@@ -172,7 +172,7 @@ fn a_family_with_its_own_key_names_and_activation_builds_by_toml_alone() {
 
 #[test]
 fn a_gguf_architecture_needs_only_a_family_toml() {
-    let family = Registry::from_texts(EMBEDDED.iter().map(|(_, t)| *t).chain([include_str!("fixtures/family-acme.toml")])).unwrap();
+    let family = Registry::from_texts(EMBEDDED.iter().map(|(_, t)| *t).chain([include_str!("../fixtures/family-acme.toml")])).unwrap();
     assert!(family.for_gguf("acmelm").is_none());
     let acme = std::fs::read_to_string(fixtures().join("family-acme.toml")).unwrap() + "\n";
     let with_gguf = acme.replace("model_types = [\"acmelm\"]", "model_types = [\"acmelm\"]\ngguf = [\"acmelm\"]");

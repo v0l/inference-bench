@@ -90,9 +90,14 @@ fn quantize_cache_load_time_on_qwen3_0_6b() {
     std::fs::remove_dir_all(&dir).ok();
     let drop_page_cache = |paths: &[std::path::PathBuf]| {
         for p in paths {
-            let f = std::fs::File::open(p).unwrap();
-            use std::os::fd::AsRawFd;
-            unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+            #[cfg(target_os = "linux")]
+            {
+                let f = std::fs::File::open(p).unwrap();
+                use std::os::fd::AsRawFd;
+                unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = p;
         }
     };
     let cache_files = |d: &std::path::Path| -> Vec<std::path::PathBuf> { std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default() };

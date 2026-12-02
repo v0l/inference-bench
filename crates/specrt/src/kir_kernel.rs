@@ -25,7 +25,8 @@ impl Registry {
     }
 
     pub fn embedded() -> Registry {
-        Registry::from_texts(crate::spec::EMBEDDED.iter().map(|(_, t)| *t)).expect("the embedded kernel descriptions parse")
+        static EMBEDDED_KERNELS: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+        EMBEDDED_KERNELS.get_or_init(|| Registry::from_texts(crate::spec::EMBEDDED.iter().map(|(_, t)| *t)).expect("the embedded kernel descriptions parse")).clone()
     }
 
     pub fn install(registry: Registry) {

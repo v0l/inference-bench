@@ -12,7 +12,8 @@ fn child(heartbeat_timeout: Duration) -> ChildTarget {
 }
 
 fn child_on(heartbeat_timeout: Duration, wire: TargetWire, watchdog: Option<Duration>) -> ChildTarget {
-    let mut cfg = ChildConfig::new(env!("CARGO_BIN_EXE_fake-engine-child").into(), Vec::new());
+    let exe = std::env::var_os("NEXTEST_BIN_EXE_fake-engine-child").unwrap_or_else(|| env!("CARGO_BIN_EXE_fake-engine-child").into());
+    let mut cfg = ChildConfig::new(exe.into(), Vec::new());
     cfg.heartbeat = Duration::from_millis(50);
     cfg.heartbeat_timeout = heartbeat_timeout;
     cfg.restart_wait = Duration::from_secs(20);

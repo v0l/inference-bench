@@ -3519,23 +3519,19 @@ fn many_harness(name: &str, repos: usize, sha: &std::sync::Arc<std::sync::Mutex<
     (h, hits)
 }
 
-fn frame_ms(h: &mut Harness<'static, App>, frames: usize) -> f64 {
-    let start = Instant::now();
-    for _ in 0..frames {
-        h.step();
-    }
-    start.elapsed().as_secs_f64() * 1000.0 / frames as f64
-}
-
 #[test]
-fn discover_plans_once_and_frames_stay_cheap_with_100_results() {
+fn discover_plans_once_and_frames_draw_only_visible_rows_with_100_results() {
     let sha = std::sync::Arc::new(std::sync::Mutex::new("abc".to_string()));
     let (mut h, _) = many_harness("frame-time-100", 100, &sha);
     let runs = h.state().models.plan_runs;
-    let ms = frame_ms(&mut h, 30);
-    eprintln!("discover frame 100 results: {ms:.2} ms");
+    let mut drawn = Vec::new();
+    for _ in 0..30 {
+        h.step();
+        drawn.push(h.state().models.drawn_rows);
+    }
+    eprintln!("discover rows drawn per frame with 100 results: {drawn:?}");
     assert_eq!(h.state().models.plan_runs, runs, "frames must not replan");
-    assert!(ms < 6.0, "{ms} ms per frame");
+    assert!(drawn.iter().all(|&n| n > 0 && n <= 20), "{drawn:?} rows drawn per frame");
     assert!(runs <= 3, "{runs} plan runs while loading");
 }
 

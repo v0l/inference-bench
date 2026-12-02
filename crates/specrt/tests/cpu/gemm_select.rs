@@ -16,7 +16,7 @@ fn fixture(name: &str) -> Spec {
 }
 
 fn four_b(act: bool) -> Spec {
-    let text = include_str!("../scripts/qwen3.5-4b-nvfp4.toml.in").replace("@CHECKPOINT@", "qwen3.5-4b-nvfp4");
+    let text = include_str!("../../scripts/qwen3.5-4b-nvfp4.toml.in").replace("@CHECKPOINT@", "qwen3.5-4b-nvfp4");
     let text = if act { text } else { text.lines().filter(|l| !l.starts_with("act_quant")).collect::<Vec<_>>().join("\n") };
     Spec::parse(&text).unwrap()
 }
