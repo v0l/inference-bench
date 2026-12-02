@@ -122,10 +122,24 @@ __device__ __forceinline__ float dot_fp8(const void* w, const float* scales, int
     return dot_fp8_scaled<K>((const unsigned char*)w + (size_t)row * K, fp8_row_scales(scales, row), x, lane);
 }
 
+__device__ __forceinline__ float silu_of(float g) {
+    float d = 1.0f + expf(-g);
+    bool big = d >= 0x1p126f;
+    float ds = big ? d * 0x1p-64f : d;
+    float gs = big ? g * 0x1p-64f : g;
+    float r;
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(ds));
+    r = fmaf(r, fmaf(-ds, r, 1.0f), r);
+    float q = gs * r;
+    q = fmaf(fmaf(-ds, q, gs), r, q);
+    q = isinf(d) ? g * 0.0f : q;
+    return g == 0.0f || g == __int_as_float(0x7f800000) ? g : q;
+}
+
 __device__ __forceinline__ float activation(float g) {
     return ACT_KIND == 1
         ? 0.5f * g * (1.0f + tanhf(0.7978845608028654f * (g + 0.044715f * g * g * g)))
-        : g / (1.0f + expf(-g));
+        : silu_of(g);
 }
 
 __device__ __forceinline__ float gated_act(float g, float u) {

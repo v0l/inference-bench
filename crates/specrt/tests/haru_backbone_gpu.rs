@@ -175,9 +175,9 @@ fn the_tiny_haru_prompt_fed_one_embedding_row_at_a_time_matches_whole_prefill() 
     set(&mut rt, 0);
     rt.prefill_slot(&mut st, 0, &tokens[..1], 0, None).unwrap();
     let mut got = rt.normed_rows(1).unwrap();
-    for i in 1..tokens.len() {
+    for (i, &token) in tokens.iter().enumerate().skip(1) {
         set(&mut rt, i);
-        rt.decode(&mut st, &[DecodeRow { slot: 0, token: tokens[i], pos: i, sampling: Sampling::GREEDY, step: i as u32 }]).unwrap();
+        rt.decode(&mut st, &[DecodeRow { slot: 0, token, pos: i, sampling: Sampling::GREEDY, step: i as u32 }]).unwrap();
         got.extend(rt.normed_rows(1).unwrap());
     }
     let r = max_rel(&got, &want);

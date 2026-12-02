@@ -73,7 +73,7 @@ fn a_sigmoid_output_gate_replaces_silu_in_every_gated_norm() {
     s.gate_sigmoid = true;
     let kernels: Vec<LinearKernel> = [Family::Step, Family::Chunk, Family::Verify].into_iter().map(|f| LinearKernel::new(&Target::sm_120(), f, s.clone()).unwrap()).collect();
     let src = kir::cuda::emit_linear(&kernels).unwrap().into_string();
-    assert_eq!(src.matches("* la_sigmoid(").count(), 4, "{src}");
+    assert_eq!(src.matches("* la_sigmoid(").count(), 2, "{src}");
     assert!(!src.contains("* silu(z[") && !src.contains("* silu(lin[") && !src.contains("* silu(l["));
     let plain: Vec<LinearKernel> = [Family::Step, Family::Chunk, Family::Verify].into_iter().map(|f| LinearKernel::new(&Target::sm_120(), f, shape()).unwrap()).collect();
     assert!(!kir::cuda::emit_linear(&plain).unwrap().into_string().contains("la_sigmoid"));

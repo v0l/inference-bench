@@ -236,6 +236,7 @@ pub fn state_tile_store(n: usize, st: St) -> String {
     nest(n, &FRAG, &format!("{FRAG_ROW}\nif (warp + j * WARPS >= KD) continue;\n{}\n", st.st("st[(size_t)d * LA_D + c0 + n * 8 + 2 * t4 + (e & 1)]", "sr[j][n][e]")))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn split_plane_store(n: usize, hi: &str, lo: &str, pitch: &str, row: &str, col: &str, value: &str, keep_lo: &str) -> String {
     at(
         n,
@@ -280,6 +281,7 @@ float acc[NT][4];
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn mma_planes(n: usize, k: &str, acc: &str, frag: &str, hi: &str, lo: &str, pitch: &str, exact: &str) -> String {
     at(n, &format!("gdn_mma_planes<{k}, NT, {exact}>({acc}, {frag}, {hi}, {lo}, {pitch}, g, t4);\n"))
 }

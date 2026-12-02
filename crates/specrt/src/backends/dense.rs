@@ -225,7 +225,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             Op::Kernel { .. } | Op::MixKernel { .. } | Op::DecodeRope | Op::PerLayer { .. } | Op::Gated { .. } => bail!("described kernels are not yet on wgpu"),
             Op::NormAdd { .. } | Op::Clear { .. } | Op::Split { .. } | Op::QkNorm | Op::ScaledAdd { .. } | Op::LogitScale | Op::LogitSoftcap => bail!("{} is not yet on wgpu", op.label()),
             Op::Splice | Op::Input { .. } => bail!("vision and input streams are not yet on wgpu"),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => bail!("delta-net is not yet on wgpu"),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm | Op::GdnDecode | Op::GdnVerify => bail!("delta-net is not yet on wgpu"),
             Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft => bail!("MTP is not yet on wgpu"),
             Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => bail!("mixture of experts is not yet on wgpu"),
             Op::AllReduce => bail!("tensor parallel is not on wgpu"),

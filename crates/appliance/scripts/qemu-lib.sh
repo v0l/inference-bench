@@ -63,6 +63,20 @@ build_binaries() {
     (cd "$repo" && cargo build --release -p inference-bench-server -p inference-bench-appliance-init -p inference-bench-appliance)
 }
 
+prebuild_kernels() {
+    local nvrtc_lib=$1 out=$2 gpus=${IB_PREBUILD_GPUS:-rtx-pro-6000} args=()
+    echo "== prebuilt kernels for $gpus"
+    (cd "$repo" && cargo build --release -p inference-bench-cli)
+    mkdir -p "$work/prebuild-root/models/tiny-qwen3.5" "$work/prebuild-home"
+    cp "$repo/crates/specrt/tests/fixtures/tiny-qwen3.5/"* "$work/prebuild-root/models/tiny-qwen3.5/"
+    for g in $gpus; do args+=(--gpu "$g"); done
+    LD_LIBRARY_PATH=$nvrtc_lib HOME=$work/prebuild-home "$target/release/inference-bench" prebuild \
+        --config "$repo/crates/appliance/gpu/server.toml" --root "$work/prebuild-root" "${args[@]}" --out "$out" | tee "$work/prebuild.txt"
+    for g in $gpus; do
+        grep -q "^tiny-qwen3.5 $g " "$work/prebuild.txt" || die "no prebuilt kernels for tiny-qwen3.5 on $g"
+    done
+}
+
 le32() { printf "\\x$(printf %02x $(($1 & 255)))\\x$(printf %02x $((($1 >> 8) & 255)))\\x$(printf %02x $((($1 >> 16) & 255)))\\x$(printf %02x $((($1 >> 24) & 255)))"; }
 le16() { printf "\\x$(printf %02x $(($1 & 255)))\\x$(printf %02x $((($1 >> 8) & 255)))"; }
 fixture_wav() {

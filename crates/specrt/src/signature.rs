@@ -68,6 +68,16 @@ pub struct Tensor {
     pub layout: Layout,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeltaShape {
+    pub head: usize,
+    pub key_dim: usize,
+    pub value_heads: usize,
+    pub value_head: usize,
+    pub conv_width: usize,
+    pub history: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signature {
     pub class: Class,
@@ -493,7 +503,8 @@ impl<'a> Signer<'a> {
                 *weight = format!("{}.{weight}", p.module);
             }
         }
-        let width = self.spec.gated_residual().map_or(1, |h| h.width(self.hidden()));
+        let width = self.spec.gated_residual().map(|h| h.width(self.hidden())).or(self.spec.hyper.as_ref().map(|h| h.streams * self.hidden())).unwrap_or(1);
+        let streams_place = if self.spec.gated_residual().is_none() && self.spec.hyper.is_some() { Tensor::buf(Buf::Streams, Rows::Tokens, width) } else { Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32) };
         let mut sig = Signature { class: class_of(&kernel.body), reads: Vec::new(), writes: Vec::new() };
         for q in kernel.params.iter().filter(|q| q.role != kir::Role::Value) {
             let t = match bind.get(q.name) {
@@ -501,14 +512,14 @@ impl<'a> Signer<'a> {
                     let form = match p.stored_as(&weight[p.module.len() + 1..]).map(|(_, d)| d) {
                         Some("bf16") => Form::Bf16,
                         Some("fp8") => Form::Weight(crate::spec::Quant::Fp8Block128),
-                        _ if p.int_weights.values().any(|t| *t == weight[p.module.len() + 1..]) => Form::I32,
+                        _ if p.int_weights.values().any(|t| *t == weight[p.module.len() + 1..]) || p.token_map.as_ref().is_some_and(|t| t.weight == weight[p.module.len() + 1..]) => Form::I32,
                         _ => Form::F32,
                     };
                     Tensor::weight(weight.clone(), 1, self.spec.weight_len(len)?, form)
                 }
                 Some(Bind::Buffer { buffer }) => match buffer.as_str() {
                     "x" => self.x(),
-                    "streams" => Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32),
+                    "streams" => streams_place.clone(),
                     "tokens" => Tensor::new(Place::Input("tokens"), Rows::Tokens, 1, Form::I32),
                     name if p.int_scratch.contains_key(name) => Tensor::new(Place::Local(name.into()), Rows::Tokens, crate::state::dim(self.spec, &p.int_scratch[name])?, Form::I32),
                     name => Tensor::new(Place::Local(name.into()), Rows::Tokens, crate::state::dim(self.spec, &p.scratch[name])?, Form::F32),
@@ -529,6 +540,66 @@ impl<'a> Signer<'a> {
             }
         }
         Ok(sig)
+    }
+
+    pub(crate) fn delta_shape(&self) -> Option<DeltaShape> {
+        let la = self.spec.linear_attention.as_ref()?;
+        Some(DeltaShape { head: la.key_head_dim, key_dim: la.key_heads * la.key_head_dim, value_heads: la.value_heads, value_head: la.value_head_dim, conv_width: la.conv_dim(), history: la.conv_kernel - 1 })
+    }
+
+    pub(crate) fn gdn_local(&self, name: &str) -> Tensor {
+        let la = self.spec.linear_attention.as_ref().expect("delta-net ops need [linear_attention]");
+        let cols = match name {
+            "delta mix" => la.conv_dim(),
+            "delta qn" | "delta kn" => la.key_heads * la.key_head_dim,
+            "delta g" | "delta beta" => la.value_heads,
+            _ => la.value_dim(),
+        };
+        Tensor::new(Place::Local(name.into()), Rows::Tokens, cols, Form::F32)
+    }
+
+    fn gdn_prefill(&self, op: &Op) -> Signature {
+        let Some(la) = &self.spec.linear_attention else {
+            return Signature { class: Class::Scan, reads: Vec::new(), writes: Vec::new() };
+        };
+        let state = |name: &str| -> Vec<Tensor> {
+            crate::state::sequence(self.spec)
+                .filter(|s| s.layers == crate::state::Layers::Linear && s.name == name)
+                .map(|s| Tensor::new(Place::State(s.name.clone()), Rows::Seqs, s.elements(self.spec).unwrap_or(0), Form::F32))
+                .collect()
+        };
+        let local = |n: &str| self.gdn_local(n);
+        let lin = Tensor::buf(Buf::PreLin, Rows::Tokens, la.in_proj_rows());
+        let sig = |class, reads, writes| Signature { class, reads, writes };
+        match op {
+            Op::GdnConv => {
+                let conv = state("conv");
+                let mut reads = vec![lin, Tensor::weight("linear_attn.conv1d.weight", la.conv_dim(), la.conv_kernel, Form::F32)];
+                reads.extend(conv.iter().cloned());
+                let mut writes = vec![local("delta mix")];
+                writes.extend(conv);
+                sig(Class::Scan, reads, writes)
+            }
+            Op::GdnQkNorm => sig(Class::RowReduce, vec![local("delta mix")], vec![local("delta qn"), local("delta kn")]),
+            Op::GdnGates => sig(
+                Class::Elementwise,
+                vec![Tensor::buf(Buf::PreBa, Rows::Tokens, la.ba_rows()), Tensor::weight("linear_attn.A_log", 1, la.value_heads, Form::F32), Tensor::weight("linear_attn.dt_bias", 1, la.value_heads, Form::F32)],
+                vec![local("delta g"), local("delta beta")],
+            ),
+            Op::GdnScan => {
+                let ssm = state("ssm");
+                let mut reads = vec![local("delta qn"), local("delta kn"), local("delta mix"), local("delta g"), local("delta beta")];
+                reads.extend(ssm.iter().cloned());
+                let mut writes = vec![local("delta o")];
+                writes.extend(ssm);
+                sig(Class::Scan, reads, writes)
+            }
+            _ => sig(
+                Class::RowReduce,
+                vec![local("delta o"), lin, Tensor::weight("linear_attn.norm.weight", 1, la.value_head_dim, Form::F32)],
+                vec![Tensor::buf(Buf::GdnPlanes, Rows::Tokens, la.value_dim())],
+            ),
+        }
     }
 
     fn gdn(&self) -> Signature {
@@ -661,7 +732,8 @@ impl<'a> Signer<'a> {
             Op::Gated { node, site } => self.gated_node(node, site)?,
             Op::Prelude { node } => self.prelude_node(node)?,
             Op::Swiglu => sig(Class::Elementwise, vec![Tensor::buf(Buf::GateUp, Rows::Tokens, 2 * spec.dims.intermediate)], vec![Tensor::buf(Buf::Act, Rows::Tokens, spec.dims.intermediate)]),
-            Op::GdnPrefill | Op::GdnDecode | Op::GdnVerify => self.gdn(),
+            Op::GdnDecode | Op::GdnVerify => self.gdn(),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm => self.gdn_prefill(op),
             Op::MtpIn if spec.streamed_mtp() => {
                 let width = spec.draft_width();
                 sig(
@@ -695,10 +767,19 @@ impl<'a> Signer<'a> {
                 let n = spec.hyper.as_ref().map_or(1, |hc| hc.streams);
                 let streams = Tensor::buf(Buf::Streams, Rows::Tokens, n * h);
                 let mix = Tensor::new(Place::Local("hyper weights".into()), Rows::Tokens, (2 + n) * n, Form::F32);
+                let carried = spec.hyper.as_ref().is_some_and(|hc| hc.carry);
+                let carry = Tensor::new(Place::Local("hyper carry".into()), Rows::Tokens, n, Form::F32);
+                let with = |mut v: Vec<Tensor>| {
+                    if carried {
+                        v.push(carry.clone());
+                    }
+                    v
+                };
                 match *op {
-                    Op::HyperExpand => sig(Class::Elementwise, vec![self.x()], vec![streams]),
-                    Op::HyperPre { .. } => sig(Class::RowReduce, vec![streams, Tensor::weight("hyper fn", (2 + n) * n, n * h, Form::Bf16)], vec![self.x(), mix]),
+                    Op::HyperExpand => sig(Class::Elementwise, vec![self.x()], with(vec![streams])),
+                    Op::HyperPre { .. } => sig(Class::RowReduce, with(vec![streams, Tensor::weight("hyper fn", (2 + n) * n, n * h, Form::Bf16)]), with(vec![self.x(), mix])),
                     Op::HyperPost => sig(Class::Elementwise, vec![self.x(), mix, streams.clone()], vec![streams]),
+                    Op::HyperMean => sig(Class::Elementwise, with(vec![streams]), vec![self.x()]),
                     _ => sig(Class::Elementwise, vec![streams], vec![self.x()]),
                 }
             }

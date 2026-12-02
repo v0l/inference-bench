@@ -368,3 +368,22 @@ fn a_norm_beside_a_light_neighbour_still_becomes_the_gemv_prologue() {
         assert_groups(&r, prefix, want);
     }
 }
+
+fn nvfp4_27b() -> Spec {
+    Spec::load(&root().join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap()
+}
+
+#[test]
+fn delta_net_prefill_row_ops_fuse_with_their_neighbours() {
+    for tokens in [512, 4096] {
+        let r = report(&nvfp4_27b(), Phase::Prefill, tokens, &sm120());
+        assert_groups(&r, "layer linear", &[&["delta conv", "delta qk norm"], &["lin_ba", "delta gates"], &["delta gated norm", "lin_out quant"]]);
+        let s = section(&r, "layer linear");
+        assert!(matches!(kept_apart(s, "lin_in", "delta conv"), Reason::Rows), "{}", r.render());
+        assert!(matches!(kept_apart(s, "delta rule prep", "delta rule"), Reason::Rows), "{}", r.render());
+        match kept_apart(s, "delta rule", "delta gated norm") {
+            Reason::Footprint { value, dim: Dim::Cols, need: 128, owned: 32 } if value == "delta o" => {}
+            other => panic!("{other:?}\n{}", r.render()),
+        }
+    }
+}

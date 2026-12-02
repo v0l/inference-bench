@@ -25,6 +25,9 @@ fn spec_updates(app: &mut App, ui: &mut egui::Ui) {
         row(ui, "pin to tag", |ui| {
             field(ui, &mut app.settings.specs_tag, "empty follows the branch, e.g. v0.2.0");
         });
+        row(ui, "github token", |ui| {
+            field(ui, &mut app.settings.github_token, "optional, lifts the GitHub rate limit");
+        });
         row(ui, "every (hours)", |ui| {
             ui.add(egui::DragValue::new(&mut app.settings.specs_update_hours).range(0..=720));
         });

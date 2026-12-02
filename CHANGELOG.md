@@ -6,6 +6,29 @@ All notable changes to Inference Bench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- DeepSeek V4.1 family: its checkpoint format, fp8 32x32 and MXFP4 expert loading, Engram tables kept on the host, a tiny fixture and goldens.
+- Fused speculative step, on by default (`runtime.fuse_speculate`), and a prebuilt set of CUBINs so a load does not need NVRTC unless a kernel is missing.
+- Appliance images: a boot disk with A/B slots and a trial boot, a data disk found by label, xfs, netboot, qcow2 and USB images, a GPU image with the NVIDIA modules and prebuilt kernels, a driver host profile, and soft RoCE and RDMA bring-up in init. QEMU checks cover each of these and run in CI.
+- kir: a Metal target (MSL), a HIP target design, a plan for every major platform, and a new `kirlang` crate with `inference-bench kirlang check` and `emit`.
+- Delta-net prefill and row kernels, the SiLU sweep and the NVFP4 TMA GEMM are built by kir from descriptions, with new epilogues and a split last partial wave.
+- YaRN rope extension is solved at server load, with a proof script.
+- Windows wgpu probe reports host memory and one adapter per GPU, and wgpu is built into the Windows CLI and UI.
+
+### Changed
+- Prefill makes one call per step beside decoders, with a long prompt burst limit.
+- The reciprocal SiLU is bit identical to the divide.
+- The loadtest reports step gaps, time weighted ITL and fresh share.
+
+### Fixed
+- Think blocks the model opens itself are parsed, and the block is split when thinking is off.
+- The load dialog memory line and process name fallbacks.
+- The appliance mounts the boot partition again: the initramfs now carries `nls_iso8859_1`, which the FAT driver needs.
+- The GPU payload check accepts a kernel that has `drm` built in.
+- Workspace clippy errors are fixed and clippy is gated in CI.
+
 ## [0.2.1] - 2026-11-25
 
 v0.2.0 was not published: the release did not build on aarch64 Linux, macOS or Windows. This release carries the same changes as 0.2.0 plus these fixes.

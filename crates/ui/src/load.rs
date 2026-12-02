@@ -1054,6 +1054,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         if let Some(why) = &alongside_block {
             status(ui, false, &format!("cannot load alongside: {why}"));
         }
+        if let Some(line) = crate::models::memory_shortfall(&d.model, &app.gpu) {
+            status(ui, false, &line);
+        }
         footer(ui, |ui| {
             let label = if loaded_now.is_empty() { "load model" } else { "replace current" };
             if ui.add(Key::new(label).solid(READOUT).min_width(120.0).id_salt("load-replace")).clicked() {

@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 pub struct Jit {
     ctx: Arc<CudaContext>,
     dir: PathBuf,
+    cc: (u32, u32),
     arch: &'static str,
     options: Vec<String>,
     max_bytes: u64,
@@ -73,6 +74,31 @@ pub fn versioned_key(source: &str, arch: &str, options: &[String], versions: Too
     all.push(format!("nvrtc={}.{}", versions.nvrtc.0, versions.nvrtc.1));
     all.push(format!("driver={}", versions.driver));
     cache_key(source, arch, &all)
+}
+
+pub fn arch_name(compute_capability: (u32, u32), arch_features: bool) -> String {
+    let (major, minor) = compute_capability;
+    let suffix = if arch_features && major == 12 && minor <= 1 { "a" } else { "" };
+    format!("compute_{major}{minor}{suffix}")
+}
+
+pub fn prebuilt_key(source: &str, arch: &str, kir_hash: &str) -> String {
+    cache_key(source, arch, &["--std=c++17".to_string(), format!("kir={kir_hash}"), "prebuilt".to_string()])
+}
+
+pub fn prebuilt_key_for(module: &Module, compute_capability: (u32, u32)) -> String {
+    prebuilt_key(&module.source, &arch_name(compute_capability, module.arch_features), &module.kir_hash)
+}
+
+pub fn prebuild(module: &Module, compute_capability: (u32, u32), dir: &Path) -> Result<PathBuf> {
+    let arch = arch_name(compute_capability, module.arch_features);
+    let bytes = cubin_for(&module.source, &arch.replacen("compute_", "sm_", 1), 1)?;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.cubin", prebuilt_key(&module.source, &arch, &module.kir_hash)));
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
 }
 
 pub fn evict_oldest(dir: &Path, max_bytes: u64, keep: Option<&Path>) -> u64 {
@@ -176,7 +202,7 @@ impl Jit {
         let (major, minor) = ctx.compute_capability()?;
         let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
         std::fs::create_dir_all(&dir)?;
-        Ok(Jit { ctx, dir, arch, options: vec!["--std=c++17".to_string()], max_bytes: DEFAULT_CACHE_MAX_BYTES, jobs: default_compile_jobs() })
+        Ok(Jit { ctx, dir, cc: (major as u32, minor as u32), arch, options: vec!["--std=c++17".to_string()], max_bytes: DEFAULT_CACHE_MAX_BYTES, jobs: default_compile_jobs() })
     }
 
     pub fn with_limits(mut self, max_bytes: u64, jobs: usize) -> Self {
@@ -190,7 +216,11 @@ impl Jit {
     }
 
     pub fn arch_for(&self, module: &Module) -> &'static str {
-        if module.arch_features && matches!(self.arch, "compute_120" | "compute_121") { if self.arch == "compute_120" { "compute_120a" } else { "compute_121a" } } else { self.arch }
+        match arch_name(self.cc, module.arch_features).as_str() {
+            "compute_120a" => "compute_120a",
+            "compute_121a" => "compute_121a",
+            _ => self.arch,
+        }
     }
 
     fn touch(path: &Path) {
@@ -213,14 +243,48 @@ impl Jit {
         Ok(ptx)
     }
 
-    pub fn load(&self, module: &Module) -> Result<Loaded> {
-        let arch = self.arch_for(module);
+    fn versioned_key_for(&self, module: &Module, arch: &str) -> Result<Option<String>> {
+        if !crate::hardware::nvrtc_present() {
+            return Ok(None);
+        }
         let mut options = self.options.clone();
         options.push(format!("kir={}", module.kir_hash));
-        let key = versioned_key(&module.source, arch, &options, tool_versions()?);
+        Ok(Some(versioned_key(&module.source, arch, &options, tool_versions()?)))
+    }
+
+    fn load_prebuilt(&self, module: &Module, compile_started: std::time::Instant) -> Option<Loaded> {
+        let key = prebuilt_key_for(module, self.cc);
+        let path = self.dir.join(format!("{key}.cubin"));
+        let bytes = std::fs::read(&path).ok()?;
+        Self::touch(&path);
+        let compile_secs = compile_started.elapsed().as_secs_f64();
+        let module_started = std::time::Instant::now();
+        match self.ctx.load_module(Ptx::from_binary(bytes)) {
+            Ok(loaded) => Some(Loaded { module: loaded, cache_hit: true, key, compile_secs, module_secs: module_started.elapsed().as_secs_f64(), binary: true }),
+            Err(e) => {
+                tracing::warn!(cubin = %path.display(), "prebuilt kernels do not load on this driver: {e:?}");
+                None
+            }
+        }
+    }
+
+    pub fn load(&self, module: &Module) -> Result<Loaded> {
+        let arch = self.arch_for(module);
+        let compile_started = std::time::Instant::now();
+        let versioned = self.versioned_key_for(module, arch)?;
+        let cached = versioned.as_ref().is_some_and(|k| self.dir.join(format!("{k}.cubin")).exists() || self.dir.join(format!("{k}.ptx")).exists());
+        if !cached && let Some(loaded) = self.load_prebuilt(module, compile_started) {
+            return Ok(loaded);
+        }
+        let key = match versioned {
+            Some(k) => k,
+            None => {
+                crate::hardware::ensure_nvrtc(&self.dir)?;
+                self.versioned_key_for(module, arch)?.ok_or_else(|| anyhow!(crate::hardware::nvrtc_missing_message()))?
+            }
+        };
         let cubin_path = self.dir.join(format!("{key}.cubin"));
         let ptx_path = self.dir.join(format!("{key}.ptx"));
-        let compile_started = std::time::Instant::now();
         let mut cache_hit = true;
         let mut cubin = std::fs::read(&cubin_path).ok();
         let mut ptx = if cubin.is_none() { std::fs::read_to_string(&ptx_path).ok() } else { None };

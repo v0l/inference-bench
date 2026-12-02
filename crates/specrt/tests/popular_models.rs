@@ -436,7 +436,7 @@ fn machine(man: &Value) -> Machine {
 }
 
 fn offload_need(gb: f64, m: &Machine, spec: Option<&Spec>) -> Offload {
-    let usable = card_room(&m);
+    let usable = card_room(m);
     let cards = ((gb / usable).ceil() as u64).clamp(1, m.cards);
     let rest = (gb - cards as f64 * usable).max(0.0);
     let host_budget = m.ram_available_gb * m.host_share;
@@ -471,7 +471,7 @@ fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine, host_budget_gb: f64) -> b
 }
 
 fn sized(v: Verdict, row: &Row, m: &Machine, config: Option<&str>) -> Verdict {
-    let Some(gb) = row.size().filter(|gb| *gb > card_room(&m)) else { return v };
+    let Some(gb) = row.size().filter(|gb| *gb > card_room(m)) else { return v };
     match v.class {
         Class::Loads | Class::TextOnly => {
             let spec = config.and_then(|c| serde_json::from_str::<Value>(c).ok()).and_then(|j| serving(&j).ok());
@@ -608,7 +608,7 @@ fn classify_pipeline(row: &Row, m: &Machine, committed_only: bool) -> Option<Ver
     let resident: f64 = family.pipeline.resident.iter().map(|c| part(c)).sum();
     let encoder = part("text_encoder");
     let peak = resident + encoder;
-    let usable = card_room(&m);
+    let usable = card_room(m);
     let what = format!("{} image pipeline, family {}, {} steps; weights {:.1} GB (text encoder {encoder:.1}, resident {resident:.1}); peak {peak:.1} GB on 1 card with the text encoder released after encoding, 0 GB host RAM", family.pipeline.graph, family.name, pipeline.steps, row.size().unwrap_or(0.0));
     if peak <= usable {
         return Some(Verdict::new(Class::Loads, what, None));

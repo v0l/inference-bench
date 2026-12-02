@@ -1,0 +1,123 @@
+[kernel]
+image = "{{kernel}}"
+release = "{{release}}"
+modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_iso8859_1", "nls_ascii", "efivarfs", "button", "evdev", "crc32_generic", "ib_uverbs", "rdma_rxe", "mlx5_ib"]
+extra_modules = ["{{payload}}/modules/nvidia.ko", "{{payload}}/modules/nvidia-uvm.ko"]
+cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp ib.bind=0.0.0.0:8080"
+
+[init]
+path = "{{init}}"
+
+[init.settings]
+restart_min_secs = 1
+restart_max_secs = 10
+stop_grace_secs = 10
+server_args = []
+kernels = "/usr/share/inference-bench/kernels"
+
+[init.settings.data]
+label = "ib-data"
+fstype = "auto"
+mount = "/var/lib/inference-bench"
+config = "server.toml"
+wait_secs = {{data_wait_secs}}
+e2fsck = "/usr/sbin/e2fsck"
+
+[init.settings.rdma]
+wait_secs = 5
+
+[[files]]
+src = "{{libdir}}/libibverbs.so.1"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs.so.1"
+
+[[files]]
+src = "{{libdir}}/libibverbs/librxe-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/librxe-rdmav34.so"
+
+[[files]]
+src = "{{libdir}}/libibverbs/libmlx5-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/libmlx5-rdmav34.so"
+
+[[files]]
+src = "{{driver_dir}}/rxe.driver"
+dest = "/etc/libibverbs.d/rxe.driver"
+libs = false
+
+[[files]]
+src = "{{driver_dir}}/mlx5.driver"
+dest = "/etc/libibverbs.d/mlx5.driver"
+libs = false
+
+[[files]]
+src = "{{e2fsck}}"
+dest = "/usr/sbin/e2fsck"
+mode = 0o755
+
+[[files]]
+src = "{{server}}"
+dest = "/usr/bin/inference-bench-server"
+mode = 0o755
+
+[[files]]
+src = "{{config}}"
+dest = "/etc/inference-bench/server.toml"
+mode = 0o644
+
+[[files]]
+src = "{{payload}}/lib"
+dest = "/usr/lib/x86_64-linux-gnu"
+
+[[files]]
+src = "{{payload}}/firmware/nvidia"
+dest = "/lib/firmware/nvidia"
+libs = false
+
+[[files]]
+src = "{{payload}}/licenses"
+dest = "/usr/share/licenses/nvidia"
+libs = false
+
+[[files]]
+src = "{{payload}}/SHA256SUMS"
+dest = "/usr/share/licenses/nvidia/SHA256SUMS"
+libs = false
+
+[[files]]
+src = "{{kernels}}"
+dest = "/usr/share/inference-bench/kernels"
+libs = false
+
+[[files]]
+src = "{{whisper}}/config.json"
+dest = "/models/tiny-whisper/config.json"
+
+[[files]]
+src = "{{whisper}}/generation_config.json"
+dest = "/models/tiny-whisper/generation_config.json"
+
+[[files]]
+src = "{{whisper}}/preprocessor_config.json"
+dest = "/models/tiny-whisper/preprocessor_config.json"
+
+[[files]]
+src = "{{whisper}}/model.safetensors"
+dest = "/models/tiny-whisper/model.safetensors"
+
+[[files]]
+src = "{{qwen}}/config.json"
+dest = "/models/tiny-qwen3.5/config.json"
+
+[[files]]
+src = "{{qwen}}/model.safetensors"
+dest = "/models/tiny-qwen3.5/model.safetensors"
+
+[[files]]
+src = "{{tokenizer}}"
+dest = "/models/tiny-qwen3.5/tokenizer.json"
+
+[output]
+initramfs = "{{out}}/initramfs.cpio.zst"
+uki = "{{out}}/inference-bench.efi"
+stub = "{{stub}}"
+zstd_level = 12
+os_release = "NAME=inference-bench\nID=inference-bench\nIMAGE_ID=inference-bench-gpu\nIMAGE_VERSION={{version}}\n"

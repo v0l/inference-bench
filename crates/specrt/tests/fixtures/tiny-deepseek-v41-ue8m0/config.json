@@ -1,0 +1,104 @@
+{
+  "architectures": [
+    "DeepseekV41ForCausalLM"
+  ],
+  "model_type": "deepseek_v41",
+  "dtype": "bfloat16",
+  "bos_token_id": 0,
+  "eos_token_id": 1,
+  "pad_token_id": 2,
+  "text_config": {
+    "model_type": "deepseek_v41_text",
+    "vocab_size": 512,
+    "hidden_size": 256,
+    "moe_intermediate_size": 128,
+    "num_hidden_layers": 6,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 1,
+    "head_dim": 64,
+    "qk_rope_head_dim": 16,
+    "q_lora_rank": 64,
+    "o_lora_rank": 32,
+    "o_groups": 2,
+    "hidden_act": "silu",
+    "swiglu_limit": 10.0,
+    "rms_norm_eps": 1e-06,
+    "attention_bias": false,
+    "tie_word_embeddings": false,
+    "max_position_embeddings": 512,
+    "rope_theta": 10000,
+    "rope_scaling": {
+      "rope_type": "yarn",
+      "factor": 4,
+      "beta_fast": 32,
+      "beta_slow": 1,
+      "original_max_position_embeddings": 128
+    },
+    "n_routed_experts": 4,
+    "n_shared_experts": 1,
+    "num_experts_per_tok": 2,
+    "scoring_func": "sqrtsoftplus",
+    "topk_method": "noaux_tc",
+    "norm_topk_prob": true,
+    "routed_scaling_factor": 1.5,
+    "sliding_window": 16,
+    "compress_ratios": [
+      0,
+      2,
+      2,
+      2,
+      1,
+      1,
+      0
+    ],
+    "compress_rope_theta": 160000,
+    "kv_source_layer_ids": [
+      1,
+      4
+    ],
+    "index_source_layer_ids": [
+      1,
+      3,
+      4
+    ],
+    "index_n_heads": 8,
+    "index_head_dim": 32,
+    "index_topk": 6,
+    "candidate_source_layer_id": 1,
+    "candidate_topk_blocks": 3,
+    "candidate_block_size": 4,
+    "hc_mult": 2,
+    "hc_sinkhorn_iters": 20,
+    "hc_eps": 1e-06,
+    "engram_layer_ids": [
+      2,
+      4
+    ],
+    "engram_num_embeddings": [
+      630,
+      834
+    ],
+    "engram_max_ngram_size": 4,
+    "engram_vocab_size": 97,
+    "engram_n_heads": 2,
+    "engram_head_dim": 16,
+    "engram_pad_token_id": 2,
+    "engram_compressed_vocab_size": 449,
+    "num_nextn_predict_layers": 0
+  },
+  "vision_config": {
+    "model_type": "deepseek_v41_vision",
+    "num_hidden_layers": 1,
+    "hidden_size": 32
+  },
+  "quantization_config": {
+    "quant_method": "fp8",
+    "activation_scheme": "dynamic",
+    "weight_block_size": [
+      32,
+      32
+    ],
+    "scale_fmt": "ue8m0",
+    "expert_dtype": "fp4"
+  }
+}

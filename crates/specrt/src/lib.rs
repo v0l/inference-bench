@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments, clippy::large_enum_variant, clippy::type_complexity, clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
 pub mod abstats;
+pub mod affinity;
 pub mod allreduce;
 pub mod bandwidth;
 pub mod anatomy;
@@ -39,6 +40,7 @@ pub mod grammar;
 pub mod jit;
 pub mod launch;
 pub mod link;
+pub mod linkcheck;
 pub mod loops;
 pub mod media;
 pub mod loader;
@@ -49,6 +51,7 @@ pub mod dequant;
 pub mod drafts;
 pub mod nvfp4;
 pub mod nvrtc;
+pub mod prebuild;
 pub mod options;
 pub mod pairing;
 pub mod csf;

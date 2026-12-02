@@ -379,6 +379,7 @@ const META: &[Meta] = &[
     Meta { key: "runtime.graphs", label: "cuda graphs", group: Group::Runtime, help: "Capture decode steps as CUDA graphs to cut launch overhead.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.pdl", label: "programmatic launch", group: Group::Runtime, help: "Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer).", choices: &[], range: (0, 0) },
     Meta { key: "runtime.fuse", label: "fused kernels", group: Group::Runtime, help: "Fuse neighbouring operations into single kernels.", choices: &[], range: (0, 0) },
+    Meta { key: "runtime.fuse_speculate", label: "fused speculative step", group: Group::Runtime, help: "With MTP drafting, run a prompt chunk and the speculative verify rows in one pass through every weight instead of two. Same tokens as the separate passes.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.store_epilogue", label: "store epilogue", group: Group::Runtime, help: "In single stream decode, write a branch projection straight to its buffer instead of clearing the buffer first and adding into it. Same results, one launch fewer per branch.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.pdl_hoist", label: "hoist weight loads", group: Group::Runtime, help: "With programmatic launch, prefetch a kernel's weights into L2 before it waits for the kernel ahead. Off until measured faster.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.tile", label: "gemm tile", group: Group::Runtime, help: "Tile shape for matrix multiplies. Auto picks per shape.", choices: &["auto", "small", "big", "narrow"], range: (0, 0) },
@@ -461,7 +462,7 @@ struct ServeKnobs {
 }
 
 fn knobs(o: &ServeOptions) -> ServeKnobs {
-    let ServeOptions { max_model_len, max_num_seqs, kv_cache_bytes, kv_cache_tokens: _, max_batched_tokens, itl_target, step_cost, whole_prompt_tokens, min_prefill_tokens, swap_space_gb, admit_lookahead, prefill_burst_tokens, max_long_in_flight, max_overtakes, stall_budget, min_stall_chunk_tokens, prefill_calls_per_step, runtime: _, speculative: _, placement: _, progress: _, watchdog: _, sessions: _, tp, grammar_cache: _, solved: _ } = o;
+    let ServeOptions { max_model_len, max_num_seqs, kv_cache_bytes, kv_cache_tokens: _, max_batched_tokens, itl_target, step_cost, whole_prompt_tokens, min_prefill_tokens, swap_space_gb, admit_lookahead, prefill_burst_tokens, max_long_in_flight, max_overtakes, stall_budget, min_stall_chunk_tokens, prefill_calls_per_step, runtime: _, speculative: _, placement: _, progress: _, watchdog: _, sessions: _, tp, grammar_cache: _, solved: _, decode_cpu: _ } = o;
     ServeKnobs { max_model_len: *max_model_len, max_num_seqs: *max_num_seqs, kv_cache_bytes: *kv_cache_bytes, max_batched_tokens: *max_batched_tokens, itl_target_ms: itl_target.as_millis() as u64, step_cost: *step_cost, whole_prompt_tokens: *whole_prompt_tokens, min_prefill_tokens: *min_prefill_tokens, swap_space_gb: *swap_space_gb, admit_lookahead: *admit_lookahead, prefill_burst_tokens: *prefill_burst_tokens, max_long_in_flight: *max_long_in_flight, max_overtakes: *max_overtakes, stall_budget_ms: stall_budget.as_millis() as u64, min_stall_chunk_tokens: *min_stall_chunk_tokens, prefill_calls_per_step: *prefill_calls_per_step, tp: *tp }
 }
 
@@ -475,6 +476,7 @@ fn populated_runtime() -> RuntimeOptions {
         graphs: true,
         pdl: true,
         fuse: true,
+        fuse_speculate: false,
         store_epilogue: true,
         pdl_hoist: true,
         tile: TileChoice::Big,

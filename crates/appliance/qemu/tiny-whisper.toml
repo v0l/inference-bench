@@ -1,7 +1,7 @@
 [kernel]
 image = "{{kernel}}"
 release = "{{release}}"
-modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_ascii", "efivarfs", "button", "evdev"]
+modules = ["virtio_net", "virtio_blk", "ext4", "xfs", "vfat", "nls_cp437", "nls_iso8859_1", "nls_ascii", "efivarfs", "button", "evdev"]
 cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=dhcp ib.bind=0.0.0.0:8080"
 
 [init]

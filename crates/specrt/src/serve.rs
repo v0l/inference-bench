@@ -107,6 +107,7 @@ pub struct ServeOptions {
     pub tp: usize,
     pub grammar_cache: usize,
     pub solved: Option<Box<crate::solve::Solved>>,
+    pub decode_cpu: Option<usize>,
 }
 
 impl Default for ServeOptions {
@@ -138,6 +139,7 @@ impl Default for ServeOptions {
             tp: 1,
             grammar_cache: 32,
             solved: None,
+            decode_cpu: None,
         }
     }
 }
@@ -218,6 +220,14 @@ pub const LATENCY_BUCKETS: [f64; 14] =
 pub const COUNT_BUCKETS: [f64; 12] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 256.0, 1024.0, 4096.0, 8192.0, 16384.0];
 pub const WAIT_BUCKETS: [f64; 16] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
 pub const TOKEN_BUCKETS: [f64; 14] = [0.0, 16.0, 64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0, 65536.0, 131072.0, 262144.0];
+
+pub fn fine_latency_buckets() -> Vec<f64> {
+    let mut b = vec![0.00025];
+    while *b.last().unwrap() < 2.0 {
+        b.push(b.last().unwrap() * 1.01);
+    }
+    b
+}
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Histogram {
@@ -313,6 +323,10 @@ pub struct Stats {
     pub sessions: Option<crate::sessions::Stats>,
     pub offload: Option<crate::offload::OffloadStats>,
     pub offload_plan: Option<crate::offload::OffloadPlan>,
+    #[serde(default)]
+    pub step_secs_fine: Histogram,
+    #[serde(default)]
+    pub inter_token_secs_fine: Histogram,
 }
 
 impl Default for Stats {
@@ -356,6 +370,8 @@ impl Default for Stats {
             sessions: None,
             offload: None,
             offload_plan: None,
+            step_secs_fine: Histogram::new(&fine_latency_buckets()),
+            inter_token_secs_fine: Histogram::new(&fine_latency_buckets()),
         }
     }
 }
@@ -587,11 +603,12 @@ fn open_sessions(spec: &Spec, opts: &ServeOptions) -> Result<Option<Arc<crate::s
 }
 
 fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::sessions::Shared>>, ready: Sender<Result<bool>>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) -> Result<()> {
+    let decode_cpu = opts.decode_cpu;
     if opts.placement.as_ref().is_some_and(|p| p.remote.is_some()) {
         match build_remote(spec, &opts) {
             Ok(mut sched) => {
                 let _ = ready.send(Ok(false));
-                run(&mut sched, inbox, stats, pulse);
+                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
             }
             Err(e) => {
                 let _ = ready.send(Err(e.context("[placement.remote]")));
@@ -613,7 +630,7 @@ fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::ses
                     sched.enable_sessions(shared);
                 }
                 let _ = ready.send(Ok(sched.exec.rt.has_vision()));
-                run(&mut sched, inbox, stats, pulse);
+                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -627,7 +644,7 @@ fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::ses
         match build_tp(spec, &opts, &solved) {
             Ok(mut sched) => {
                 let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
-                run(&mut sched, inbox, stats, pulse);
+                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -640,7 +657,7 @@ fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::ses
         match build_pipeline(spec, &opts, &solved.placement, micro_batch) {
             Ok(mut sched) => {
                 let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
-                run(&mut sched, inbox, stats, pulse);
+                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -655,7 +672,7 @@ fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::ses
                 sched.enable_sessions(shared);
             }
             let _ = ready.send(Ok(sched.exec.rt.has_vision()));
-            run(&mut sched, inbox, stats, pulse);
+            run_on(decode_cpu, &mut sched, inbox, stats, pulse);
         }
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -779,14 +796,26 @@ pub fn scheduler(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Sched
     build(spec, opts, device)
 }
 
-fn build(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
+fn single_device(spec: &Spec, opts: &ServeOptions) -> Result<(Spec, Layout)> {
     let mut spec = spec.clone();
     if let Some(r) = &opts.runtime {
         spec.runtime = r.clone();
     }
     opts.speculative.apply(&mut spec)?;
+    let layout = opts.layout(&spec);
+    Ok((spec, layout))
+}
+
+pub fn serving_modules(spec: &Spec, opts: &ServeOptions, target: &kir::Target) -> Result<Vec<crate::codegen::Module>> {
+    let max_model_len = opts.model_len(spec)?;
+    let (spec, opts) = opts.for_kv_context(spec, max_model_len);
+    let (spec, layout) = single_device(&spec, &opts)?;
+    crate::runtime::load_modules(&spec, layout, target)
+}
+
+fn build(spec: &Spec, opts: ServeOptions, device: usize) -> Result<Scheduler<GpuExecutor>> {
+    let (spec, layout) = single_device(spec, &opts)?;
     let spec = &spec;
-    let layout = opts.layout(spec);
     let rt = Runtime::load_stage(spec, layout, crate::runtime::StageRange { device, ..crate::runtime::StageRange::whole(spec) })?;
     check_pool_tokens(rt.kv_blocks() * crate::codegen::PAGE, layout.max_ctx)?;
     let block = kv_block_bytes(spec, 1) as u64;
@@ -893,7 +922,12 @@ fn cancelled(job: &Job) {
     let _ = job.events.send(SeqEvent::Finished { finish: Finish::Cancelled, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 });
 }
 
+#[cfg(test)]
 fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) {
+    run_on(None, sched, inbox, stats, pulse)
+}
+
+fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) {
     let mut live: HashMap<SeqId, Live> = HashMap::new();
     let mut open = true;
     {
@@ -908,6 +942,7 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
         }
         None => None,
     };
+    crate::affinity::pin_decode_thread(cpu);
     let encoding = |lane: &Option<EncodeLane>| lane.as_ref().map_or(0, |l| l.pending);
     while open || !live.is_empty() || encoding(&lane) > 0 {
         let mut ready: Vec<Encoded> = Vec::new();
@@ -1027,9 +1062,11 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
             s.spec_drafted += r.drafted as u64;
             s.spec_accepted += r.accepted as u64;
             s.step_secs.observe(started.elapsed().as_secs_f64());
+            s.step_secs_fine.observe(started.elapsed().as_secs_f64());
             tracing::debug!(
                 rows = r.decode_rows,
                 mtp = r.speculated,
+                fused = r.fused,
                 prefill_tokens = r.prefill_tokens,
                 step_ms = started.elapsed().as_secs_f64() * 1e3,
                 "step"
@@ -1058,6 +1095,7 @@ fn run<E: Executor>(sched: &mut Scheduler<E>, inbox: Receiver<Job>, stats: Arc<M
                     if let Some(l) = live.get_mut(&id) {
                         if let Some(prev) = l.last_token {
                             s.inter_token_secs.observe(now.duration_since(prev).as_secs_f64());
+                            s.inter_token_secs_fine.observe(now.duration_since(prev).as_secs_f64());
                         }
                         l.last_token = Some(now);
                     }
@@ -1676,6 +1714,31 @@ mod watchdog_tests {
 #[cfg(test)]
 mod histogram_tests {
     use super::*;
+
+    #[test]
+    fn fine_buckets_resolve_a_one_percent_tail() {
+        let mut h = Histogram::new(&fine_latency_buckets());
+        for _ in 0..990 {
+            h.observe(0.0100);
+        }
+        for _ in 0..10 {
+            h.observe(0.0130);
+        }
+        let p50 = h.quantile(0.5).unwrap();
+        assert!((0.0099..=0.0101).contains(&p50), "{p50}");
+        let p995 = h.quantile(0.995).unwrap();
+        assert!((0.0128..=0.0132).contains(&p995), "{p995}");
+        assert!(fine_latency_buckets().len() < 1000);
+    }
+
+    #[test]
+    fn stats_from_an_older_engine_child_still_decode() {
+        let mut v = serde_json::to_value(Stats::default()).unwrap();
+        v.as_object_mut().unwrap().remove("step_secs_fine");
+        v.as_object_mut().unwrap().remove("inter_token_secs_fine");
+        let s: Stats = serde_json::from_value(v).unwrap();
+        assert_eq!(s.step_secs_fine.quantile(0.5), None);
+    }
 
     #[test]
     fn quantiles_interpolate_inside_the_bucket() {

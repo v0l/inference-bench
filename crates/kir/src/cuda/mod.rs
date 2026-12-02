@@ -30,7 +30,7 @@ pub use vision::{emit_vision, emit_vision_step};
 pub use conv::{emit_line, emit_vae};
 pub use duplex::emit_duplex;
 pub use mel::emit_mel;
-pub use ops::emit_ops;
+pub use ops::{emit_ops, emit_silu_sweep};
 pub use moe::emit_moe;
 pub use gemm::{fp4_act_source, emit_gemm, emit_gemms, gemm_library, needs_arch_features};
 
@@ -90,6 +90,10 @@ const SPLIT_BF16: &str = "__device__ __forceinline__ void kir_split_bf16(float v
 ";
 
 const STORED: &str = "typedef unsigned short bf16_t;
+
+__device__ __forceinline__ float kir_e8m0(unsigned char b) {
+    return b == 0 ? __uint_as_float(0x00400000u) : __uint_as_float(((unsigned)b) << 23);
+}
 
 __device__ __forceinline__ float kir_e4m3(unsigned char b) {
     return __uint_as_float((((unsigned)b & 0x80u) << 24) | (((unsigned)b & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);

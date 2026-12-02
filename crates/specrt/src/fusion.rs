@@ -18,6 +18,7 @@ const WGSL_GBS: f64 = 200.0;
 const WGSL_LAUNCH_US: f64 = 5.0;
 const WGSL_ROUND_TRIP_US: f64 = 2.0;
 const FP4_ACT_GROUP: usize = 16;
+const CONV_THREADS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Costs {
@@ -61,7 +62,7 @@ impl Costs {
                 max_regs: t.max_regs,
                 peak_flops_per_byte: None,
             },
-            kir::Language::Wgsl => Costs {
+            kir::Language::Wgsl | kir::Language::Hip | kir::Language::Msl => Costs {
                 launch_bytes: us_bytes(WGSL_LAUNCH_US, WGSL_GBS),
                 round_trip_bytes: us_bytes(WGSL_ROUND_TRIP_US, WGSL_GBS),
                 reread_rate: 1.0,
@@ -277,12 +278,17 @@ pub struct Unit {
     pub flops: u64,
     pub maps: Vec<Map>,
     pub tilings: Vec<(Geometry, u64)>,
+    pub history: usize,
 }
 
 impl Unit {
     pub fn new(label: impl Into<String>, op: usize, class: Class, reads: Vec<Tensor>, writes: Vec<Tensor>) -> Unit {
         let row = writes.first().map_or(1, |t| t.cols);
-        Unit { label: label.into(), op, part: Part::Whole, class, reads, writes, launches: 1, geometry: None, barrier: false, bound: matches!(class, Class::Attention | Class::Scan), row, flops: 0, maps: Vec::new(), tilings: Vec::new() }
+        Unit { label: label.into(), op, part: Part::Whole, class, reads, writes, launches: 1, geometry: None, barrier: false, bound: matches!(class, Class::Attention | Class::Scan), row, flops: 0, maps: Vec::new(), tilings: Vec::new(), history: 0 }
+    }
+
+    pub fn with_history(self, history: usize) -> Unit {
+        Unit { history, ..self }
     }
 
     pub fn with_maps(self, maps: Vec<Map>) -> Unit {
@@ -402,7 +408,7 @@ impl Reason {
             Reason::TwoHeavy => "a group holds at most one op with its own block geometry".into(),
             Reason::Barrier => "the consumer waits on a device-wide barrier".into(),
             Reason::Boundary => "attention and scan units fuse only inside their own op".into(),
-            Reason::Rows => "the consumer reads rows other blocks write".into(),
+            Reason::Rows => "the consumer reads earlier token rows, which other row blocks write".into(),
             Reason::Schedule => "the row reductions do not share a row schedule".into(),
             Reason::Path => "another group sits on a path between them".into(),
             Reason::NotElementwise => "an epilogue takes only elementwise and row ops".into(),
@@ -747,6 +753,56 @@ impl Lower<'_> {
         }
     }
 
+    fn delta(&mut self, i: usize, op: &Op) -> Result<()> {
+        let sig = self.signer.signature(op, self.layer)?;
+        let Some(la) = self.signer.delta_shape() else {
+            self.units.push(Unit::new(op.label(), i, sig.class, sig.reads, sig.writes));
+            return Ok(());
+        };
+        let hd = la.head;
+        let c = Ix::var("c");
+        let head = c.clone().over(hd as i64).times(hd as i64);
+        let label = op.label();
+        let value_dim = la.value_heads * la.value_head;
+        match *op {
+            Op::GdnConv => {
+                let width = la.conv_width;
+                let tile = CONV_THREADS.min(width);
+                let history = la.history;
+                let (window, state) = (&sig.writes[0], sig.writes[1..].to_vec());
+                let conv = Unit::new(label.clone(), i, Class::Elementwise, sig.reads.clone(), vec![window.clone()]).with_geometry(Some(Geometry::tiled(tile, width.div_ceil(tile), 1))).with_maps(vec![Map::identity(0, width)]).with_history(history);
+                self.units.push(conv);
+                self.units.push(Unit::new(format!("{label} keep"), i, Class::Elementwise, vec![sig.reads[0].clone()], state).with_history(history));
+            }
+            Op::GdnScan => {
+                let d = la.value_head;
+                let tuning = kir::linear::LinearTuning::for_target(self.target);
+                let chunks = self.local("delta chunks".into(), Rows::Tokens, la.value_heads * (4 * d + tuning.chunk + 1), Form::F32);
+                let ssm: Vec<Tensor> = sig.reads.iter().filter(|t| matches!(t.place, Place::State(_))).cloned().collect();
+                let inputs: Vec<Tensor> = sig.reads.iter().filter(|t| !matches!(t.place, Place::State(_))).cloned().collect();
+                let mut prep = Unit::new(format!("{label} prep"), i, Class::Scan, inputs, vec![chunks.clone()]).with_geometry(Some(Geometry::tiled(d, la.value_heads, tuning.chunk)));
+                prep.launches = 1;
+                self.units.push(prep);
+                let cols = tuning.cols.min(d);
+                let mut reads = vec![chunks];
+                reads.extend(ssm);
+                let mut scan = Unit::new(label, i, Class::Scan, reads, sig.writes).with_geometry(Some(Geometry::tiled(cols, value_dim / cols, self.count.tokens.max(1)))).with_history(tuning.chunk);
+                scan.bound = false;
+                self.units.push(scan);
+            }
+            Op::GdnQkNorm => {
+                let kd = la.key_dim;
+                let maps = vec![Map::new(0, kd, vec![head.clone()], hd, c.clone()), Map::new(kd, 2 * kd, vec![head], hd, c.clone()).into(1, c.plus(Ix::lit(-(kd as i64))), Ix::var("t"))];
+                self.units.push(Unit::new(label, i, Class::RowReduce, sig.reads, sig.writes).with_row(hd).with_maps(maps));
+            }
+            _ => {
+                let maps = vec![Map::new(0, value_dim, vec![head], la.value_head, c)];
+                self.units.push(Unit::new(label, i, Class::RowReduce, sig.reads, sig.writes).with_row(la.value_head).with_maps(maps));
+            }
+        }
+        Ok(())
+    }
+
     fn decode_attention(&mut self, i: usize, op: &Op) -> Result<()> {
         self.rope(i);
         let a = &self.spec.attention;
@@ -772,6 +828,7 @@ impl Lower<'_> {
                 Ok(())
             }
             Op::DecodeAttention => self.decode_attention(i, op),
+            Op::GdnConv | Op::GdnQkNorm | Op::GdnScan | Op::GdnGatedNorm => self.delta(i, op),
             _ => {
                 let sig = self.signer.signature(op, self.layer)?;
                 let mut u = Unit::new(op.label(), i, sig.class, sig.reads, sig.writes);
@@ -1008,6 +1065,9 @@ impl Engine<'_> {
                 }
                 let o = own.get(&v).cloned().unwrap_or(Own::Whole);
                 let (need, have) = (self.count.rows(unit.reads[i].rows), self.count.rows(value.tensor.rows));
+                if unit.history > 0 {
+                    return Err((Reason::Rows, false));
+                }
                 if need != have || o == Own::Scattered {
                     return Err((Reason::Footprint { value: value_name(&value.tensor), dim: Dim::Rows, need, owned: have }, false));
                 }

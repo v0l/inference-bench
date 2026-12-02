@@ -312,6 +312,17 @@ enum Cmd {
         #[arg(long, default_value_t = 1, help = "With --graph vae: latent frames of a video vae; with --graph codec: latent frames per call")]
         frames: usize,
     },
+    #[command(about = "Compile the kernels of every model in a server config to cubins for the named GPUs, so a load on those GPUs needs no NVRTC")]
+    Prebuild {
+        #[arg(long, help = "Server config TOML whose [[models]] to build for")]
+        config: PathBuf,
+        #[arg(long = "gpu", required = true, help = "GPU to build for: all, a name from the table (a100, rtx-4090, l4, l40s, h100-sxm, h100-pcie, rtx-5090, rtx-pro-6000) or sm_XY:SMS:SMEM; repeatable")]
+        gpus: Vec<String>,
+        #[arg(long, help = "Kernel cache directory to write, the image's [runtime] cache_dir")]
+        out: PathBuf,
+        #[arg(long, help = "Read absolute model paths under this folder, the image tree on the build host")]
+        root: Option<PathBuf>,
+    },
     #[command(about = "Compile and cache the kernels of a spec without loading weights")]
     Warmup {
         #[arg(long, help = "Spec name or path")]
@@ -351,6 +362,44 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SpecsCmd,
     },
+    #[command(about = "Check a .kir kernel file, or print the source it emits for a target (CPU only)")]
+    Kirlang {
+        #[command(subcommand)]
+        cmd: KirlangCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum KirlangCmd {
+    #[command(about = "Parse and check a .kir file; errors print as FILE:LINE:COL")]
+    Check {
+        file: PathBuf,
+    },
+    #[command(about = "Lower a .kir file and print the emitted kernel source")]
+    Emit {
+        #[arg(long, default_value = "sm_120", help = "sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152, gfx1100, apple7 or apple10")]
+        target: String,
+        #[arg(long = "set", help = "A model symbol the kernel names, NAME=VALUE (a number or a word); repeat for each")]
+        sets: Vec<String>,
+        file: PathBuf,
+    },
+}
+
+fn kirlang_command(cmd: &KirlangCmd) -> Result<()> {
+    let file = match cmd {
+        KirlangCmd::Check { file } | KirlangCmd::Emit { file, .. } => file,
+    };
+    let src = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+    let path = file.display().to_string();
+    let out = match cmd {
+        KirlangCmd::Check { .. } => kirlang::cli::check(&path, &src),
+        KirlangCmd::Emit { target, sets, .. } => kirlang::cli::emit_file(&path, &src, target, sets),
+    };
+    match out {
+        Ok(text) => print!("{text}"),
+        Err(e) => bail!("{e}"),
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -610,6 +659,46 @@ fn vae_kernels_command(dir: &Path, target: Option<&str>, size: &str, frames: usi
     }
     if plan.temporal {
         println!("latent frames {frames} decode to {} frames", plan.output_frames(frames));
+    }
+    Ok(())
+}
+
+fn prebuild_command(config: &Path, gpus: &[String], out: &Path, root: Option<&Path>) -> Result<()> {
+    let config = inference_bench_server::ServerConfig::load(config)?;
+    let gpus = match gpus {
+        [one] if one == "all" => specrt::prebuild::GPUS.to_vec(),
+        _ => gpus.iter().map(|g| specrt::prebuild::Gpu::parse(g)).collect::<Result<Vec<_>>>()?,
+    };
+    for m in &config.models {
+        let name = config.specs.resolve(m.upstream_name());
+        let name = match root {
+            Some(r) if Path::new(&name).is_absolute() => r.join(name.trim_start_matches('/')).display().to_string(),
+            _ => name,
+        };
+        let spec = match specrt::engine::resolve_spec(&name) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{} skipped: {e:#}", m.id);
+                continue;
+            }
+        };
+        for gpu in &gpus {
+            let target = gpu.target();
+            let modules = match config.serve_options(m) {
+                Some(opts) => specrt::serve::serving_modules(&spec, &opts, &target),
+                None => specrt::engine::native_modules(&spec, config.max_ctx_for(m), config.runtime.as_ref(), &target),
+            };
+            let modules = match modules {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("{} on {} skipped: {e:#}", m.id, gpu.name);
+                    continue;
+                }
+            };
+            for path in specrt::prebuild::write(&modules, gpu, out)? {
+                println!("{} {} {}", m.id, gpu.name, path.display());
+            }
+        }
     }
     Ok(())
 }
@@ -908,6 +997,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         Cmd::Host(args) => hostcmd::run(args, &data)?,
         Cmd::Specs { cmd } => specs_command(&data, cmd)?,
+        Cmd::Kirlang { cmd } => kirlang_command(cmd)?,
         Cmd::Doctor { model, json } => {
             let model = model.as_deref().map(|m| resolve_spec_names(&data, m));
             let report = inference_bench_core::doctor::report(&inference_bench_core::doctor::Environment::detect(), model.as_deref());
@@ -920,6 +1010,7 @@ fn main() -> Result<()> {
         Cmd::Spec { model, out, expect_act_quant } => spec_command(model, out.as_deref(), expect_act_quant.as_deref())?,
         Cmd::Quantcheck { model, formats, kl, budget_gb, out, max_ctx } => quantcheck_command(&data, model, formats, kl, *budget_gb, out.as_deref(), *max_ctx)?,
         Cmd::Warmup { spec, max_ctx, slots } => warmup_command(&data, spec, *max_ctx, *slots)?,
+        Cmd::Prebuild { config, gpus, out, root } => prebuild_command(config, gpus, out, root.as_deref())?,
         Cmd::Kernels { spec, target, plan, fusion, compiled, tokens, context, phase, graph, size, text, frames } => {
             if (*fusion || *compiled) && !*plan {
                 bail!("--fusion and --compiled need --plan");

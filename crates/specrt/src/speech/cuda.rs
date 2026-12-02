@@ -36,7 +36,7 @@ pub struct CudaCrossRows {
 impl CudaCrossRows {
     pub fn load(stream: &Arc<CudaStream>, jit: &Jit, spec: &crate::spec::Spec) -> Result<CudaCrossRows> {
         let c = spec.cross.as_ref().context("the spec has no [cross] section")?;
-        let target = crate::codegen::cuda_target(&stream.context())?;
+        let target = crate::codegen::cuda_target(stream.context())?;
         let vk = kir::vision::VisionKernel::new(&target, spec.attention.head_dim, true).map_err(anyhow::Error::msg)?.joint();
         let mut names = kir::vision::KERNELS.to_vec();
         names.extend_from_slice(kir::vision::JOINT_KERNELS);
@@ -141,7 +141,7 @@ fn flat(n: usize) -> LaunchConfig {
 
 impl CudaSpeech {
     pub fn load(stream: &Arc<CudaStream>, jit: &Jit, host: &HostSpeech) -> Result<CudaSpeech> {
-        let target = crate::codegen::cuda_target(&stream.context())?;
+        let target = crate::codegen::cuda_target(stream.context())?;
         let (m, steps, convs) = module(host, &target)?;
         let loaded = jit.load(&m)?;
         let mut fns = BTreeMap::new();

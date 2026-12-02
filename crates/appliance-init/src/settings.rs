@@ -1,3 +1,4 @@
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,46 @@ pub struct Settings {
     pub config_pins: Vec<String>,
     pub config_fetch_secs: u64,
     pub fetched_config: PathBuf,
+    pub kernels: Option<PathBuf>,
+    pub rdma: Option<Rdma>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rdma {
+    pub soft_roce: Vec<String>,
+    pub addresses: Vec<String>,
+    pub wait_secs: u64,
+    pub memlock_bytes: Option<u64>,
+}
+
+impl Default for Rdma {
+    fn default() -> Self {
+        Self { soft_roce: Vec::new(), addresses: Vec::new(), wait_secs: 5, memlock_bytes: None }
+    }
+}
+
+impl Rdma {
+    pub fn soft_roce_links(&self) -> Vec<(String, String)> {
+        self.soft_roce.iter().enumerate().map(|(i, n)| (format!("rxe{i}"), n.clone())).collect()
+    }
+
+    pub fn parsed_addresses(
+        &self,
+        extra: &[String],
+    ) -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>, String> {
+        self.addresses.iter().chain(extra).map(|a| parse_address(a)).collect()
+    }
+}
+
+pub fn parse_address(a: &str) -> Result<(String, Ipv4Addr, Ipv4Addr), String> {
+    let bad = || format!("rdma address {a:?} is not <device>=<ipv4>/<prefix>");
+    let (dev, cidr) = a.split_once('=').ok_or_else(bad)?;
+    let (ip, prefix) = cidr.split_once('/').ok_or_else(bad)?;
+    let ip: Ipv4Addr = ip.parse().map_err(|_| bad())?;
+    let prefix: u32 = prefix.parse().ok().filter(|p| *p <= 32).ok_or_else(bad)?;
+    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+    Ok((dev.to_string(), ip, Ipv4Addr::from(mask)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,6 +113,8 @@ impl Default for Settings {
             config_pins: Vec::new(),
             config_fetch_secs: 60,
             fetched_config: "/run/inference-bench/boot-server.toml".into(),
+            kernels: None,
+            rdma: None,
         }
     }
 }
@@ -196,6 +239,32 @@ mod tests {
             (s.trial_secs, s.health_path.as_str(), s.reboot_on_failure),
             (30, "/health", true)
         );
+    }
+
+    #[test]
+    fn rdma_names_soft_roce_links_and_reads_static_addresses() {
+        let r = Settings::parse(
+            "[rdma]\nsoft_roce = ['eth0', 'eth1']\naddresses = ['eth1=10.100.60.2/24']\n",
+        )
+        .unwrap()
+        .rdma
+        .unwrap();
+        assert_eq!(
+            r.soft_roce_links(),
+            vec![("rxe0".into(), "eth0".into()), ("rxe1".into(), "eth1".into())]
+        );
+        assert_eq!(
+            r.parsed_addresses(&["eth0=10.100.60.1/24".into()]).unwrap(),
+            vec![
+                ("eth1".into(), Ipv4Addr::new(10, 100, 60, 2), Ipv4Addr::new(255, 255, 255, 0)),
+                ("eth0".into(), Ipv4Addr::new(10, 100, 60, 1), Ipv4Addr::new(255, 255, 255, 0))
+            ]
+        );
+        assert_eq!((r.wait_secs, r.memlock_bytes), (5, None));
+        let bad = Rdma { addresses: vec!["eth1=10.0.0.1".into()], ..Rdma::default() };
+        assert!(bad.parsed_addresses(&[]).unwrap_err().contains("eth1=10.0.0.1"));
+        assert!(parse_address("eth1=10.0.0.1/33").is_err());
+        assert_eq!(parse_address("e=1.2.3.4/0").unwrap().2, Ipv4Addr::UNSPECIFIED);
     }
 
     #[test]

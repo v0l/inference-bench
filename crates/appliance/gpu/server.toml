@@ -1,0 +1,17 @@
+bind = "127.0.0.1:8080"
+max_concurrent = 1
+max_num_seqs = 1
+max_model_len = 4096
+
+[specs]
+auto_update = false
+
+[[models]]
+id = "tiny-whisper"
+model = "/models/tiny-whisper"
+preload = true
+
+[[models]]
+id = "tiny-qwen3.5"
+model = "/models/tiny-qwen3.5"
+preload = false

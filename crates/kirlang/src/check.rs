@@ -1,0 +1,273 @@
+use crate::ast::*;
+use crate::index::Axis;
+use crate::{Diagnostic, Span};
+
+const GPU_NAMES: [&str; 9] = ["blockIdx", "threadIdx", "blockDim", "gridDim", "warp", "lane", "subgroup", "warpSize", "__syncthreads"];
+
+const AXES: [&str; 4] = ["i", "row", "grp", "width"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Def {
+    Param(Mode, Role),
+    Const,
+    Word,
+    Value,
+}
+
+struct Scope<'a> {
+    kernel: &'a Kernel,
+    defs: Vec<(String, Def)>,
+    errors: Vec<Diagnostic>,
+}
+
+pub fn check(m: &Module) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for (n, k) in m.kernels.iter().enumerate() {
+        if m.kernels[..n].iter().any(|o| o.name.text == k.name.text) {
+            errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
+        }
+        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new() };
+        s.kernel();
+        errors.extend(s.errors);
+    }
+    errors
+}
+
+pub fn norm_form(value: &Expr) -> Option<(&Access, &Expr, Option<&Access>)> {
+    fn norm(e: &Expr) -> Option<(&Access, &Expr)> {
+        match e {
+            Expr::Call(n, args) if n.text == "rms_norm" && args.len() == 2 => match &args[0] {
+                Expr::Index(a) => Some((&**a, &args[1])),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    if let Some((a, eps)) = norm(value) {
+        return Some((a, eps, None));
+    }
+    match value {
+        Expr::Bin(BinOp::Mul, l, r, _) => match (norm(l), &**r) {
+            (Some((a, eps)), Expr::Index(w)) => Some((a, eps, Some(&**w))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl Scope<'_> {
+    fn err(&mut self, span: Span, msg: impl Into<String>) {
+        self.errors.push(Diagnostic::new(span, msg));
+    }
+
+    fn def(&self, n: &str) -> Option<Def> {
+        self.defs.iter().find(|(m, _)| m == n).map(|(_, d)| *d)
+    }
+
+    fn gpu(&mut self, n: &Name) -> bool {
+        if GPU_NAMES.contains(&n.text.as_str()) {
+            self.err(n.span, format!("{} names the GPU; the target decides the launch", n.text));
+            return true;
+        }
+        false
+    }
+
+    fn define(&mut self, n: &Name, d: Def) {
+        if self.gpu(n) {
+            return;
+        }
+        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" {
+            self.err(n.span, format!("{:?} is an axis or a builtin and cannot be redefined", n.text));
+        } else if self.def(&n.text).is_some() {
+            self.err(n.span, format!("{:?} is defined twice", n.text));
+        } else {
+            self.defs.push((n.text.clone(), d));
+        }
+    }
+
+    fn size(&mut self, s: &Size, span: Span) {
+        if let Size::Sym(t) = s {
+            self.gpu(&Name { text: t.clone(), span });
+        }
+    }
+
+    fn kernel(&mut self) {
+        let k = self.kernel;
+        self.gpu(&k.name);
+        self.size(&k.extent, k.span);
+        self.size(&k.threads, k.span);
+        let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
+        let mut stores = 0;
+        for item in &k.items {
+            match item {
+                Item::Param { name, ty, role, mode } => {
+                    self.define(name, Def::Param(*mode, *role));
+                    match ty {
+                        Type::Stored(_) | Type::Scale(_) if k.shape != Shape::Group => self.err(name.span, "stored and scale params are read only by a per group kernel"),
+                        Type::Stored(_) if *role != Role::Weight || *mode != Mode::Read => self.err(name.span, format!("stored param {:?} must be a read weight", name.text)),
+                        Type::Scale(w) if !k.items.iter().any(|i| matches!(i, Item::Param { name: n, ty: Type::Stored(_), .. } if n.text == *w)) => {
+                            self.err(name.span, format!("scale({w}) names no stored param"))
+                        }
+                        _ => {}
+                    }
+                }
+                Item::Const { name, value } => {
+                    if let ConstValue::Sym(s) = value {
+                        self.gpu(&Name { text: s.clone(), span: name.span });
+                    }
+                    self.define(name, Def::Const)
+                }
+                Item::Word { name, value } => {
+                    self.gpu(value);
+                    self.define(name, Def::Word)
+                }
+                Item::Let { keep, name, rhs } => {
+                    if *keep && k.shape == Shape::Group {
+                        self.err(name.span, "keep is for per row and per element kernels; a per group kernel picks registers itself");
+                    }
+                    match rhs {
+                        Rhs::Expr(Expr::Index(a)) => self.read(a),
+                        Rhs::Expr(e) => self.value(e),
+                        Rhs::Reduce(op, e, span) => {
+                            match (k.shape, op) {
+                                (Shape::Element, _) => self.err(*span, "a per element kernel has no reduce; use per row or per group"),
+                                (Shape::Row, Reduce::Max) => self.err(*span, "reduce max needs a per group kernel"),
+                                _ => {}
+                            }
+                            self.value(e)
+                        }
+                    }
+                    self.define(name, Def::Value);
+                }
+                Item::Store { dst, value } => {
+                    stores += 1;
+                    if let Some((src, eps, w)) = norm_form(value) {
+                        if k.shape != Shape::Group {
+                            self.err(dst.buf.span, "rms_norm in place needs a per group kernel");
+                        }
+                        if src.buf.text != dst.buf.text || src.index.to_string() != dst.index.to_string() {
+                            self.err(src.buf.span, "rms_norm normalises in place: its access must equal the store's");
+                        }
+                        self.index(&src.index);
+                        self.eps(eps);
+                        if let Some(w) = w {
+                            self.read(w);
+                        }
+                        self.write(dst);
+                        continue;
+                    }
+                    self.value(value);
+                    self.write(dst);
+                }
+            }
+        }
+        if norm && k.items.iter().any(|i| matches!(i, Item::Let { .. } | Item::Const { .. } | Item::Word { .. })) || norm && stores > 1 {
+            self.err(k.span, format!("kernel {:?}: an rms_norm kernel holds only its params and the one norm store", k.name.text));
+        }
+        if stores == 0 {
+            self.err(k.span, format!("kernel {:?} stores nothing", k.name.text));
+        }
+    }
+
+    fn eps(&mut self, e: &Expr) {
+        match e {
+            Expr::Num(..) => {}
+            Expr::Name(n) if !self.gpu(n) && self.def(&n.text).is_none() && Axis::of(&n.text).is_none() => {}
+            other => self.err(other.span(), "the rms_norm eps is a number or a model symbol"),
+        }
+    }
+
+    fn param(&mut self, a: &Access) -> Option<(Mode, Role)> {
+        if self.gpu(&a.buf) {
+            return None;
+        }
+        match self.def(&a.buf.text) {
+            Some(Def::Param(m, r)) => Some((m, r)),
+            Some(_) => {
+                self.err(a.buf.span, format!("{:?} is not a buffer param", a.buf.text));
+                None
+            }
+            None => {
+                self.err(a.buf.span, format!("unknown buffer {:?}", a.buf.text));
+                None
+            }
+        }
+    }
+
+    fn read(&mut self, a: &Access) {
+        let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
+        match self.param(a) {
+            Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
+            Some((Mode::Write, _)) if !norm => self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text)),
+            _ => {}
+        }
+        self.index(&a.index);
+    }
+
+    fn write(&mut self, a: &Access) {
+        match self.param(a) {
+            Some((Mode::Read, _)) => self.err(a.buf.span, format!("store to {:?}, which is a read param", a.buf.text)),
+            Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
+            _ => {}
+        }
+        self.index(&a.index);
+    }
+
+    fn index(&mut self, e: &Expr) {
+        let shape = self.kernel.shape;
+        let mut errs = Vec::new();
+        e.walk(&mut |x| match x {
+            Expr::Name(n) if GPU_NAMES.contains(&n.text.as_str()) => errs.push(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text))),
+            Expr::Name(n) if n.text == "grp" && shape != Shape::Group => errs.push(Diagnostic::new(n.span, "grp is only an axis of a per group kernel")),
+            Expr::Name(n) if self.def(&n.text).is_some() => errs.push(Diagnostic::new(n.span, format!("index names {:?}, which is not an axis or a model symbol", n.text))),
+            Expr::Index(a) => errs.push(Diagnostic::new(a.buf.span, "an index that reads a buffer (a gather) is not in kirlang yet")),
+            Expr::Call(n, _) => errs.push(Diagnostic::new(n.span, format!("index calls {:?}; an index is affine in i, row and grp", n.text))),
+            _ => {}
+        });
+        self.errors.extend(errs);
+    }
+
+    fn value(&mut self, e: &Expr) {
+        let mut errs = Vec::new();
+        e.walk(&mut |x| match x {
+            Expr::Name(n) if GPU_NAMES.contains(&n.text.as_str()) => errs.push(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text))),
+            Expr::Name(n) => match self.def(&n.text) {
+                Some(Def::Value | Def::Const | Def::Param(_, Role::Value)) => {}
+                None if n.text == "width" => {}
+                Some(Def::Param(..)) => errs.push(Diagnostic::new(n.span, format!("{:?} is a buffer; read it with {}[...] in a let", n.text, n.text))),
+                Some(Def::Word) => errs.push(Diagnostic::new(n.span, format!("{:?} is a function word; call it", n.text))),
+                None if Axis::of(&n.text).is_some() => errs.push(Diagnostic::new(n.span, format!("the axis {} is only an index", n.text))),
+                None => errs.push(Diagnostic::new(n.span, format!("unknown name {:?}", n.text))),
+            },
+            Expr::Index(a) => errs.push(Diagnostic::new(a.buf.span, "a buffer read is the whole right side of a let")),
+            Expr::Call(n, args) => {
+                if let Some(e) = self.call(n, args.len()) {
+                    errs.push(e);
+                }
+            }
+            _ => {}
+        });
+        self.errors.extend(errs);
+    }
+
+    fn call(&self, n: &Name, arity: usize) -> Option<Diagnostic> {
+        if GPU_NAMES.contains(&n.text.as_str()) {
+            return Some(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text)));
+        }
+        if n.text == "rms_norm" {
+            return Some(Diagnostic::new(n.span, "rms_norm is only the whole value of an in place store, x[...] = rms_norm(x[...], eps) * w[i]"));
+        }
+        if self.def(&n.text) == Some(Def::Word) {
+            return (arity != 1).then(|| Diagnostic::new(n.span, format!("{} takes 1 arguments", n.text)));
+        }
+        if self.def(&n.text).is_some() {
+            return Some(Diagnostic::new(n.span, format!("{:?} is not a function", n.text)));
+        }
+        let probe = format!("{}({})", n.text, vec!["1.0"; arity].join(", "));
+        match kir::expr::Expr::parse(&probe) {
+            Ok(_) => None,
+            Err(e) if e.contains("unknown function") => Some(Diagnostic::new(n.span, format!("unknown function {:?}", n.text))),
+            Err(e) => Some(Diagnostic::new(n.span, e.split(": ").last().unwrap_or(&e).to_string())),
+        }
+    }
+}

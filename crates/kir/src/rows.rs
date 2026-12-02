@@ -14,7 +14,7 @@ pub enum RowBody {
     GroupPool { dim: u32, rot: u32, layers: u32, ratio: u32, eps: f32, unit: bool },
     GroupTopk { heads: u32, dim: u32, rot: u32, topk: u32, ratio: u32, max_groups: u32, q_row: u32, q_offset: u32, layers: u32, eps: f32, unit: bool },
     StateWrite { src_row: u32, src_offset: u32, layers: u32, rows: u32, width: u32, stride: u32 },
-    IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32 },
+    IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32, candidates: u32, block: u32 },
     LayerNorm { width: u32, row: u32, head: u32, offset: u32, eps: f32 },
     HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32 },
     HyperPre { streams: u32, hidden: u32, iters: u32, norm_eps: f32, eps: f32 },
@@ -99,18 +99,35 @@ impl RowBody {
         params.iter().any(|p| p.name == "out_hi")
     }
 
+    fn has(params: &[Param], name: &str) -> bool {
+        params.iter().any(|p| p.name == name)
+    }
+
+    fn slot(params: &[Param], out: &mut Vec<(&'static str, Scalar, Role, Access)>) {
+        if Self::has(params, "slot") {
+            out.push(("slot", Scalar::I32, Role::Value, Access::Read));
+        }
+    }
+
     fn required(&self, params: &[Param]) -> Vec<(&'static str, Scalar, Role, Access)> {
         let mut out = Vec::new();
         match self {
             RowBody::SpanRope { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
                 out.extend(POSITION);
+                if Self::has(params, "ratio") {
+                    out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
+                }
             }
             RowBody::StateWrite { .. } => {
                 out.push(("src", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("dst", Scalar::Bf16, Role::Activation, Access::Write));
                 out.extend(POSITION);
                 out.extend(PAGED);
+                Self::slot(params, &mut out);
+                if Self::has(params, "ratio") {
+                    out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
+                }
             }
             RowBody::IndexTopk { .. } => {
                 out.push(("q", Scalar::F32, Role::Activation, Access::Read));
@@ -124,6 +141,11 @@ impl RowBody {
                 if params.iter().any(|p| p.name == "ratio") {
                     out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
                 }
+                Self::slot(params, &mut out);
+                if Self::has(params, "cand") {
+                    out.push(("cand", Scalar::I32, Role::Activation, Access::Write));
+                    out.push(("cand_mode", Scalar::I32, Role::Value, Access::Read));
+                }
             }
             RowBody::HeadRms { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
@@ -133,13 +155,19 @@ impl RowBody {
             }
             RowBody::BlockPool { .. } => {
                 out.push(("raw", Scalar::Bf16, Role::Activation, Access::Read));
-                out.push(("bias", Scalar::F32, Role::Weight, Access::Read));
+                if Self::has(params, "bias") {
+                    out.push(("bias", Scalar::F32, Role::Weight, Access::Read));
+                }
                 out.push(("norm", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("dst", Scalar::Bf16, Role::Activation, Access::Write));
                 out.extend(POSITION);
                 out.extend(PAGED);
                 out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
                 out.push(("overlap", Scalar::I32, Role::Value, Access::Read));
+                Self::slot(params, &mut out);
+                if Self::has(params, "latent") {
+                    out.push(("latent", Scalar::F32, Role::Activation, Access::Write));
+                }
             }
             RowBody::GroupPool { .. } => {
                 out.push(("raw", Scalar::Bf16, Role::Activation, Access::Read));
@@ -172,6 +200,9 @@ impl RowBody {
                 out.push(("scale", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
                 out.push(("mix", Scalar::F32, Role::Activation, Access::Write));
+                if Self::has(params, "carry") {
+                    out.push(("carry", Scalar::F32, Role::Activation, Access::Write));
+                }
             }
             RowBody::HyperHead { .. } => {
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
@@ -188,10 +219,16 @@ impl RowBody {
             RowBody::HyperExpand { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Write));
+                if Self::has(params, "carry") {
+                    out.push(("carry", Scalar::F32, Role::Activation, Access::Write));
+                }
             }
             RowBody::HyperMean { .. } => {
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
+                if Self::has(params, "carry") {
+                    out.push(("carry", Scalar::F32, Role::Activation, Access::Read));
+                }
             }
             RowBody::PoolTopk { .. } => {
                 out.push(("q", Scalar::F32, Role::Activation, Access::Read));
@@ -283,6 +320,10 @@ impl RowBody {
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
             RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
+            RowBody::IndexTopk { candidates, block, topk, .. } if *candidates > 0 && candidates * block < *topk => Err("index_topk candidate blocks must hold at least topk keys".into()),
+            RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
+            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into()),
+            RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into()),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
             RowBody::HyperPre { streams, hidden, .. } | RowBody::HyperHead { streams, hidden, .. } | RowBody::HyperPost { streams, hidden } | RowBody::HyperExpand { streams, hidden } | RowBody::HyperMean { streams, hidden }
@@ -334,13 +375,14 @@ impl RowBody {
                     None => ("rope_inv_freq(i, layer)".to_string(), "ROPE_MSCALE"),
                 };
                 let count = angles.unwrap_or(rot / 2);
+                let at = if Self::has(&k.params, "ratio") { "(ratio > 1 ? p / ratio * ratio : p)" } else { "p" };
                 format!(
                     "    constexpr int ROT_SPAN = {rot};
     const int row = blockIdx.y;
     const int p = pos[row * pos_step] + row * row_step;
     float* v = x + (size_t)row * {row} + (size_t)blockIdx.x * {stride} + {offset};
     for (int i = threadIdx.x; i < {count}; i += blockDim.x) {{
-        float angle = (float)p * {freq};
+        float angle = (float){at} * {freq};
         float c = cosf(angle) * {mscale};
         float s = {sign}sinf(angle) * {mscale};
         float a = v[{a}];
@@ -356,9 +398,9 @@ impl RowBody {
                 "    const int row = blockIdx.y;
     const int r = blockIdx.x;
     const int p = pos[row * pos_step] + row * row_step;
-    const int* table = seq_table(block_table, slots, row, pages);
-    size_t slot = (((size_t)table[p / PAGE] * {layers} + layer) * {rows} + r) * PAGE + p % PAGE;
-    bf16_t* out = dst + slot * {stride} * KV_PLANES;
+{closes}    const int* table = seq_table(block_table, slots, row, pages);
+    size_t {cell} = (((size_t)table[p / PAGE] * {layers} + {layer}) * {rows} + r) * PAGE + p % PAGE;
+    bf16_t* out = dst + {cell} * {stride} * KV_PLANES;
     const float* in = src + (size_t)row * {src_row} + {src_offset} + (size_t)r * {width};
     for (int d = threadIdx.x; d < {width}; d += blockDim.x) {{
         unsigned hi, lo;
@@ -366,7 +408,10 @@ impl RowBody {
         out[d] = (bf16_t)hi;
         if (KV_PLANES == 2) out[{stride} + d] = (bf16_t)lo;
     }}
-"
+",
+                layer = if Self::has(&k.params, "slot") { "slot" } else { "layer" },
+                cell = if Self::has(&k.params, "slot") { "cell" } else { "slot" },
+                closes = if Self::has(&k.params, "ratio") { "    if (ratio > 1 && (p + 1) % ratio != 0) return;\n" } else { "" },
             ),
             RowBody::LayerNorm { width, row, head, offset, eps } => format!(
                 "    constexpr int WIDTH = {width};
@@ -382,8 +427,9 @@ impl RowBody {
 ",
                 eps = crate::lit(*eps),
             ),
-            RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, out_row, layers, expand } => {
+            RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, out_row, layers, expand, candidates, block } => {
                 let compressed = k.params.iter().any(|p| p.name == "ratio");
+                let key_layer = if Self::has(&k.params, "slot") { "slot" } else { "layer" };
                 let (count, entry) = match (compressed, *expand > 0) {
                     (true, true) => ("(pos[row * pos_step] + row * row_step) / ratio", "t * ratio + ratio - 1"),
                     (true, false) => ("(pos[row * pos_step] + row * row_step + 1) / ratio", "t * ratio + ratio - 1"),
@@ -407,6 +453,49 @@ impl RowBody {
                 } else {
                     (format!("idx[(size_t)row * {out_row} + r] = live ? at : -1;"), String::new())
                 };
+                let filter = if *candidates > 0 {
+                    format!(
+                        "    if (cand_mode != 0) {{
+        constexpr int CB = {block};
+        constexpr int CK = {candidates};
+        int* cr = cand + (size_t)row * CK;
+        const int blocks = (n + CB - 1) / CB;
+        if (cand_mode == 1) {{
+            if (blocks > CK) {{
+                __shared__ float bscore[(MAX_KEYS + CB - 1) / CB];
+                for (int b = threadIdx.x; b < blocks; b += blockDim.x) {{
+                    float m = -3.0e30f;
+                    for (int j = b * CB; j < min(n, b * CB + CB); j++) m = fmaxf(m, score[j]);
+                    bscore[b] = b == blocks - 1 ? 3.0e38f : m;
+                }}
+                __syncthreads();
+                for (int b = threadIdx.x; b < blocks; b += blockDim.x) {{
+                    int above = 0;
+                    for (int o = 0; o < blocks; o++) above += bscore[o] > bscore[b] || (bscore[o] == bscore[b] && o < b);
+                    if (above < CK) cr[above] = b;
+                }}
+            }} else {{
+                for (int c = threadIdx.x; c < CK; c += blockDim.x) cr[c] = c < blocks ? c : -1;
+            }}
+            __syncthreads();
+        }} else {{
+            __shared__ unsigned char keep[(MAX_KEYS + CB - 1) / CB];
+            for (int b = threadIdx.x; b < (MAX_KEYS + CB - 1) / CB; b += blockDim.x) keep[b] = 0;
+            __syncthreads();
+            for (int c = threadIdx.x; c < CK; c += blockDim.x) {{
+                const int b = cr[c];
+                if (b >= 0 && b < blocks) keep[b] = 1;
+            }}
+            __syncthreads();
+            for (int t = threadIdx.x; t < n; t += blockDim.x) if (!keep[t / CB]) score[t] = -3.0e30f;
+            __syncthreads();
+        }}
+    }}
+"
+                    )
+                } else {
+                    String::new()
+                };
                 format!(
                 "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
@@ -424,7 +513,7 @@ impl RowBody {
         float s = -3.0e30f;
         if (t < n) {{
             const int tp = {entry};
-            size_t at = (((size_t)table[tp / PAGE] * {layers} + layer)) * PAGE + tp % PAGE;
+            size_t at = (((size_t)table[tp / PAGE] * {layers} + {key_layer})) * PAGE + tp % PAGE;
             const bf16_t* kr = keys + at * DIM * KV_PLANES;
             s = 0.0f;
             for (int h = 0; h < HEADS; h++) {{
@@ -436,7 +525,7 @@ impl RowBody {
         score[t] = s;
     }}
     __syncthreads();
-    const int lane = threadIdx.x & 31;
+{filter}    const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     const int warps = (blockDim.x + 31) >> 5;
     for (int r = 0; r < TOPK; r++) {{
@@ -458,13 +547,14 @@ impl RowBody {
             for (int i = 1; i < warps; i++) {{
                 if (best_v[i] > v || (best_v[i] == v && best_i[i] < at)) {{ v = best_v[i]; at = best_i[i]; }}
             }}
-            bool live = r < n && at < MAX_KEYS;
+            bool live = r < n && at < MAX_KEYS{masked};
             {emit}
             if (live) score[at] = -3.0e30f;
         }}
         __syncthreads();
     }}
-{tail}"
+{tail}",
+                masked = if *candidates > 0 { " && v > -1.0e30f" } else { "" },
                 )
             }
             RowBody::HeadRms { row, head, offset, width, eps } => format!(
@@ -484,7 +574,11 @@ impl RowBody {
                 eps = crate::lit(*eps),
                 weight = if k.params.iter().any(|p| p.name == "w") { " * w[i]" } else { "" },
             ),
-            RowBody::BlockPool { dim, rot, layers, raw_width, gate_offset, eps } => format!(
+            RowBody::BlockPool { dim, rot, layers, raw_width, gate_offset, eps } => {
+                let state = if Self::has(&k.params, "slot") { "slot" } else { "layer" };
+                let bias = if Self::has(&k.params, "bias") { " + bias[(size_t)j * stride + col]" } else { "" };
+                let latent = if Self::has(&k.params, "latent") { "    for (int d = threadIdx.x; d < DIM; d += blockDim.x) latent[(size_t)row * DIM + d] = pooled[d];\n" } else { "" };
+                format!(
                 "    constexpr int DIM = {dim};
     constexpr int ROT = {rot};
     constexpr int RAW = {raw_width};
@@ -506,8 +600,8 @@ impl RowBody {
             const int s = previous ? (e - 1) * ratio + k : e * ratio + (k - (overlap ? ratio : 0));
             const int col = (overlap && !previous ? DIM : 0) + d;
             const int j = previous ? k : k - (overlap ? ratio : 0);
-            const bf16_t* rr = raw + (((size_t)table[s / PAGE] * {layers} + layer) * PAGE + s % PAGE) * RAW * KV_PLANES;
-            float g = attn_float(rr[{gate_offset} + col]) + (KV_PLANES == 2 ? attn_float(rr[RAW + {gate_offset} + col]) : 0.0f) + bias[(size_t)j * stride + col];
+            const bf16_t* rr = raw + (((size_t)table[s / PAGE] * {layers} + {state}) * PAGE + s % PAGE) * RAW * KV_PLANES;
+            float g = attn_float(rr[{gate_offset} + col]) + (KV_PLANES == 2 ? attn_float(rr[RAW + {gate_offset} + col]) : 0.0f){bias};
             top = fmaxf(top, g);
         }}
         float denom = 0.0f;
@@ -518,8 +612,8 @@ impl RowBody {
             const int s = previous ? (e - 1) * ratio + k : e * ratio + (k - (overlap ? ratio : 0));
             const int col = (overlap && !previous ? DIM : 0) + d;
             const int j = previous ? k : k - (overlap ? ratio : 0);
-            const bf16_t* rr = raw + (((size_t)table[s / PAGE] * {layers} + layer) * PAGE + s % PAGE) * RAW * KV_PLANES;
-            float g = attn_float(rr[{gate_offset} + col]) + (KV_PLANES == 2 ? attn_float(rr[RAW + {gate_offset} + col]) : 0.0f) + bias[(size_t)j * stride + col];
+            const bf16_t* rr = raw + (((size_t)table[s / PAGE] * {layers} + {state}) * PAGE + s % PAGE) * RAW * KV_PLANES;
+            float g = attn_float(rr[{gate_offset} + col]) + (KV_PLANES == 2 ? attn_float(rr[RAW + {gate_offset} + col]) : 0.0f){bias};
             float w = expf(g - top);
             float v = attn_float(rr[col]) + (KV_PLANES == 2 ? attn_float(rr[RAW + col]) : 0.0f);
             denom += w;
@@ -537,7 +631,7 @@ impl RowBody {
     const float inv = rsqrtf(total / (float)DIM + {eps}f);
     for (int d = threadIdx.x; d < DIM; d += blockDim.x) pooled[d] = norm[d] * (pooled[d] * inv);
     __syncthreads();
-    bf16_t* out = dst + (((size_t)table[p / PAGE] * {layers} + layer) * PAGE + p % PAGE) * DIM * KV_PLANES;
+{latent}    bf16_t* out = dst + (((size_t)table[p / PAGE] * {layers} + {state}) * PAGE + p % PAGE) * DIM * KV_PLANES;
     for (int d = threadIdx.x; d < DIM - ROT; d += blockDim.x) {{
         unsigned hi, lo;
         attn_split(pooled[d], hi, lo);
@@ -562,7 +656,8 @@ impl RowBody {
     }}
 ",
                 eps = crate::lit(*eps),
-            ),
+            )
+            }
             RowBody::HyperPre { streams, hidden, iters, norm_eps, eps } => format!(
                 "    constexpr int N = {streams};
     constexpr int H = {hidden};
@@ -627,7 +722,7 @@ impl RowBody {
         }}
     }}
     __syncthreads();
-    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
+{swap}    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
     for (int d = threadIdx.x; d < H; d += blockDim.x) {{
         float acc = 0.0f;
         for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
@@ -636,6 +731,11 @@ impl RowBody {
 ",
                 norm_eps = crate::lit(*norm_eps),
                 eps = crate::lit(*eps),
+                swap = if Self::has(&k.params, "carry") {
+                    "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
+                } else {
+                    ""
+                },
             ),
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "    constexpr int N = {streams};
@@ -705,7 +805,8 @@ impl RowBody {
         const float v = x[(size_t)row * H + d];
         for (int k = 0; k < N; k++) streams[((size_t)row * N + k) * H + d] = v;
     }}
-"
+{reset}",
+                reset = if Self::has(&k.params, "carry") { "    for (int k = threadIdx.x; k < N; k += blockDim.x) carry[(size_t)row * N + k] = k == 0 ? 1.0f : 0.0f;\n" } else { "" },
             ),
             RowBody::HyperMean { streams, hidden } => format!(
                 "    constexpr int N = {streams};
@@ -713,10 +814,12 @@ impl RowBody {
     const int row = blockIdx.y;
     for (int d = threadIdx.x; d < H; d += blockDim.x) {{
         float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += streams[((size_t)row * N + k) * H + d];
-        x[(size_t)row * H + d] = acc / N;
+        for (int k = 0; k < N; k++) acc += {term};
+        x[(size_t)row * H + d] = {total};
     }}
-"
+",
+                term = if Self::has(&k.params, "carry") { "carry[(size_t)row * N + k] * streams[((size_t)row * N + k) * H + d]" } else { "streams[((size_t)row * N + k) * H + d]" },
+                total = if Self::has(&k.params, "carry") { "acc" } else { "acc / N" },
             ),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, q_row, q_offset, w_row, w_offset, out_row, layers, tail } => format!(
                 "    constexpr int HEADS = {heads};

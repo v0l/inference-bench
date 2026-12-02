@@ -41,6 +41,8 @@ pub struct Node {
     pub when: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -221,7 +223,11 @@ impl Node {
             "qk_rope" => Op::QkRope,
             "flash_legacy" => Op::FlashLegacy,
             "swiglu" => Op::Swiglu,
-            "gdn_prefill" => Op::GdnPrefill,
+            "gdn_conv" => Op::GdnConv,
+            "gdn_qk_norm" => Op::GdnQkNorm,
+            "gdn_gates" => Op::GdnGates,
+            "gdn_scan" => Op::GdnScan,
+            "gdn_gated_norm" => Op::GdnGatedNorm,
             "gdn_decode" => Op::GdnDecode,
             "gdn_verify" => Op::GdnVerify,
             "mtp_in" => Op::MtpIn,

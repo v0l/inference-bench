@@ -49,6 +49,8 @@ pub struct State {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
 }
 
 fn yes() -> bool {
@@ -56,7 +58,7 @@ fn yes() -> bool {
 }
 
 fn declared(name: &str, per: Per, layers: Layers, shape: &[&str], dtype: Dtype, rollback: Rollback) -> State {
-    State { name: name.into(), per, layers, shape: shape.iter().map(|s| s.to_string()).collect(), dtype, snapshot: true, prefix_share: true, rollback, owner: None, blocks: Vec::new() }
+    State { name: name.into(), per, layers, shape: shape.iter().map(|s| s.to_string()).collect(), dtype, snapshot: true, prefix_share: true, rollback, owner: None, blocks: Vec::new(), only: None }
 }
 
 pub fn stock() -> Vec<State> {
@@ -89,7 +91,7 @@ fn symbol(spec: &Spec, name: &str) -> Option<usize> {
         "key_head_dim" => la?.key_head_dim,
         "value_head_dim" => la?.value_head_dim,
         "hc_streams" => spec.gated_residual().map(|g| g.streams).or(spec.hyper.as_ref().map(|h| h.streams))?,
-        "hc_width" => spec.gated_residual()?.width(spec.dims.hidden),
+        "hc_width" => spec.gated_residual().map(|g| g.width(spec.dims.hidden)).or(spec.hyper.as_ref().map(|h| h.streams * spec.dims.hidden))?,
         "cross_rows" => spec.cross.as_ref()?.rows,
         other => match other.parse::<usize>() {
             Ok(n) => n,
@@ -142,11 +144,15 @@ fn sized(spec: &Spec, text: &str, max_context: Option<usize>) -> Result<usize> {
 impl State {
     pub fn layer_count(&self, spec: &Spec) -> usize {
         match self.layers {
-            Layers::Attention if !self.blocks.is_empty() => (0..spec.layers.count).filter(|&i| spec.owns_kv(i) && self.blocks.iter().any(|b| b == spec.block(i).name())).count(),
+            Layers::Attention if !self.blocks.is_empty() || self.only.is_some() => (0..spec.layers.count).filter(|&i| spec.owns_kv(i) && self.keeps(spec, Some(i))).count(),
             Layers::Attention => spec.kv_layers(),
             Layers::Linear => spec.linear_layers(),
             Layers::Prelude => spec.prelude.as_ref().map_or(0, |p| p.layers.len()),
         }
+    }
+
+    pub fn slot(&self, spec: &Spec, layer: usize) -> Option<usize> {
+        (self.layers == Layers::Attention && self.keeps(spec, Some(layer))).then(|| (0..layer).filter(|&i| spec.owns_kv(i) && self.keeps(spec, Some(i))).count())
     }
 
     pub fn dims(&self, spec: &Spec) -> Result<Vec<usize>> {
@@ -168,7 +174,9 @@ impl State {
     }
 
     pub fn keeps(&self, spec: &Spec, layer: Option<usize>) -> bool {
-        self.blocks.is_empty() || layer.is_some_and(|l| self.blocks.iter().any(|b| b == spec.block(l).name()))
+        let by_block = self.blocks.is_empty() || layer.is_some_and(|l| self.blocks.iter().any(|b| b == spec.block(l).name()));
+        let by_value = self.only.is_none() || layer.is_some_and(|l| spec.layer_on(self.only.as_deref(), Some(l)));
+        by_block && by_value
     }
 
     pub fn token_layer_bytes(&self, spec: &Spec, attention_index: usize, planes: usize) -> usize {
@@ -265,7 +273,10 @@ pub fn validate(spec: &Spec) -> Result<()> {
             let kind = crate::spec::Block::parse(b).with_context(|| at.clone())?;
             ensure!(s.layers == Layers::Attention && kind.is_attention(), "{at} blocks {b:?} must name attention layer kinds of an attention state");
         }
-        ensure!(s.blocks.is_empty() || spec.speculative().is_none(), "{at} is kept for some layer kinds only, which [mtp] does not support yet");
+        ensure!((s.blocks.is_empty() && s.only.is_none()) || spec.speculative().is_none(), "{at} is kept for some layers only, which [mtp] does not support yet");
+        if let Some(o) = &s.only {
+            ensure!(s.layers == Layers::Attention && spec.attention.layer_values.contains_key(o.strip_prefix('!').unwrap_or(o)), "{at} only {o:?} must name an [attention.layer_values] entry of an attention state");
+        }
         if s.layer_count(spec) > 0 {
             let d = s.dims(spec).with_context(|| at.clone())?;
             ensure!(d.iter().all(|&x| x > 0), "{at} has a zero sized axis");
