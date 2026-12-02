@@ -57,11 +57,26 @@ Ignored tests are skipped. `fp4_gemv.rs` is not ignored and opens the GPU, so ru
 The other crates:
 
 ```bash
-cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir
+cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir -p inference-bench-kirlang
 cargo test -p inference-bench-ui
 ```
 
 Five server tests in `crates/server/tests/serving.rs` and two in `crates/core/tests/live_hf.rs` are `#[ignore]` (GPU and Qwen3-0.6B, or the network).
+
+kirlang (`crates/kirlang`, see [kirlang.md](../design/kirlang.md)) is CPU only:
+
+| Test | Checks |
+|---|---|
+| `crates/kirlang/tests/golden.rs` | the four `.kir` kernels in `crates/kirlang/tests/kernels/` build the same `kir::Kernel` as their TOML and emit byte identical CUDA (sm_120, sm_80), WGSL and HIP where kir has a lowering; the row softmax against a CPU softmax through `GroupMap::eval` |
+| `crates/kirlang/tests/lang.rs` | parse, print, parse round trips; every error class with its line and column; random token streams and mutated examples never panic; no GPU or model architecture names in the crate |
+| `crates/kirlang/tests/cli.rs` | `check` and `emit` as the CLI runs them |
+
+By hand, on the CPU:
+
+```bash
+inference-bench kirlang check crates/kirlang/tests/kernels/swiglu.kir
+inference-bench kirlang emit --target wgsl --set inter=3072 --set mlp_act=silu crates/kirlang/tests/kernels/swiglu.kir
+```
 
 ## Tier 2 and 3: GPU tests
 

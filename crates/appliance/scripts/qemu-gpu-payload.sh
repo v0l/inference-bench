@@ -35,7 +35,12 @@ echo "== image"
     --var data_wait_secs=3 \
     --var version=1 \
     --var out="$work/out") | tee "$work/build.txt"
-for m in extra/nvidia.ko extra/nvidia_uvm.ko kernel/drivers/gpu/drm/drm.ko \
+drm_builtin=false
+grep -q '/drm\.ko' "/lib/modules/$release/modules.builtin" 2>/dev/null && drm_builtin=true
+if ! $drm_builtin; then
+    grep -q "^module kernel/drivers/gpu/drm/drm.ko" "$work/build.txt" || die "the image has no drm.ko and the kernel does not build it in"
+fi
+for m in extra/nvidia.ko extra/nvidia_uvm.ko \
     kernel/drivers/infiniband/core/ib_uverbs.ko kernel/drivers/infiniband/sw/rxe/rdma_rxe.ko kernel/drivers/infiniband/hw/mlx5/mlx5_ib.ko \
     kernel/drivers/net/ethernet/mellanox/mlx5/core/mlx5_core.ko; do
     grep -q "^module $m" "$work/build.txt" || die "the image has no $m"
@@ -94,7 +99,7 @@ echo "== boot with no GPU"
     -no-reboot &
 qemu_pid=$!
 wait_models "$port" "$key" "$boot_timeout" 1
-grep -aq "appliance-init .* module drm loaded" "$work/console.log" || die "drm was not loaded before nvidia"
+$drm_builtin || grep -aq "appliance-init .* module drm loaded" "$work/console.log" || die "drm was not loaded before nvidia"
 grep -aq "appliance-init .* module /lib/modules/$release/extra/nvidia.ko: No such device" "$work/console.log" ||
     die "nvidia.ko did not load as far as finding no GPU: $(grep -a 'nvidia' "$work/console.log" | head -5)"
 grep -aq "appliance-init .* nvidia: no GPU" "$work/console.log" || die "init did not report that no GPU came up"
