@@ -280,6 +280,88 @@ fn qwen3_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
     compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
 }
 
+fn attention_case(pos0: usize) {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let ctx = 300;
+    let mut m = Metal::new(None).expect("a Metal device is required");
+    m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+    let a = &s.attention;
+    let hd = a.head_dim;
+    let row_len = s.qkv_rows();
+    let mut rng = Lcg(33);
+    let qkv: Vec<f32> = (0..row_len).map(|_| rng.unit()).collect();
+    let kv_len = a.kv_heads * ctx * hd;
+    let kcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let vcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kcache), f32_buf(&m, &vcache));
+    let ob = f32_buf(&m, &vec![0.0; a.heads * hd]);
+    m.dispatch("flash_decode", &[&qb, &kc, &vc, &ob], [pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [a.heads as u32, 1, 1]).unwrap();
+    m.submit().unwrap();
+    let got = read_f32(&m, &ob, a.heads * hd);
+    let len = pos0 + 1;
+    let mut want = vec![0f32; a.heads * hd];
+    for h in 0..a.heads {
+        let kvh = h / (a.heads / a.kv_heads);
+        let q = &qkv[h * hd..(h + 1) * hd];
+        let scores: Vec<f64> = (0..len).map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
+        let mx = scores.iter().cloned().fold(f64::MIN, f64::max);
+        let e: Vec<f64> = scores.iter().map(|x| (x - mx).exp()).collect();
+        let z: f64 = e.iter().sum();
+        for d in 0..hd {
+            want[h * hd + d] = ((0..len).map(|k| e[k] * vcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / z) as f32;
+        }
+    }
+    close(&got, &want, 2e-4, "flash_decode");
+}
+
+#[test]
+fn decode_attention_matches_a_cpu_softmax_reference_at_partial_key_tiles() {
+    for pos0 in [0, 1, 7, 8, 63, 64, 200, 299] {
+        attention_case(pos0);
+    }
+}
+
+fn run_tokens(dense: &mut specrt::backends::dense::Dense<Metal>, pos: usize, tokens: &[u32], decode: bool) -> u32 {
+    use specrt::backends::dense::{StageInput, StageOutput};
+    let StageOutput::Token(t) = dense.stage_forward(0, pos, StageInput::Tokens(tokens), decode, true).unwrap() else { panic!("a full model returns a token") };
+    t
+}
+
+fn parked_run(s: &Spec, park_after: Option<usize>) -> Vec<u32> {
+    let mut dense = specrt::backends::dense::Dense::load(Metal::new(None).unwrap(), s, 128).unwrap();
+    let mut got = vec![run_tokens(&mut dense, 0, &PROMPT, false)];
+    while got.len() < 12 {
+        if park_after == Some(got.len() - 1) {
+            let positions = PROMPT.len() + got.len() - 1;
+            let parked = dense.park(0, positions).unwrap();
+            dense = specrt::backends::dense::Dense::load(Metal::new(None).unwrap(), s, 128).unwrap();
+            dense.resume(0, positions, &parked).unwrap();
+        }
+        let pos = PROMPT.len() + got.len() - 1;
+        let next = run_tokens(&mut dense, pos, &[*got.last().unwrap()], true);
+        got.push(next);
+    }
+    got
+}
+
+#[test]
+fn park_then_resume_on_metal_is_bit_identical() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let straight = parked_run(&s, None);
+    for at in [0, 3, 7] {
+        assert_eq!(parked_run(&s, Some(at)), straight, "park after {at} decode steps");
+    }
+}
+
+#[test]
+fn qwen2_5_7b_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
+    let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    let s = Spec::from_gguf_file(&path).unwrap();
+    compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
+}
+
 #[cfg(feature = "wgpu")]
 mod against_wgpu {
     use super::*;

@@ -255,7 +255,7 @@ fn rope(s: &WgslShape) -> String {
 }
 
 fn flash_decode(s: &WgslShape) -> Result<String, String> {
-    if s.head_dim == 0 || !s.head_dim.is_multiple_of(16) || s.head_dim as u32 > MSL_DECODE_THREADS || s.heads % s.kv_heads.max(1) != 0 {
+    if s.head_dim == 0 || !s.head_dim.is_multiple_of(16) || s.head_dim as u32 > MSL_DECODE_THREADS || !s.heads.is_multiple_of(s.kv_heads.max(1)) {
         return Err(format!("flash_decode: head_dim {} must be a multiple of 16 and at most {MSL_DECODE_THREADS}, heads a multiple of kv heads", s.head_dim));
     }
     let nsg = MSL_DECODE_SIMDGROUPS;

@@ -447,6 +447,40 @@ impl<B: Backend> Dense<B> {
         Ok(if m.last { StageOutput::Token(token) } else { StageOutput::Hidden(carried) })
     }
 
+    pub fn park(&self, slot: usize, positions: usize) -> Result<Vec<Vec<u8>>> {
+        let m = &self.m;
+        ensure!(slot < m.slots && positions <= m.max_ctx, "cannot park slot {slot} with {positions} positions");
+        let a = &m.spec.attention;
+        let mut out = Vec::new();
+        for l in &m.layers {
+            for cache in [&l.k_cache[slot], &l.v_cache[slot]] {
+                let mut kept = Vec::with_capacity(a.kv_heads * positions * a.head_dim * 4);
+                for h in 0..a.kv_heads {
+                    kept.extend(self.be.download(cache, (h * m.max_ctx * a.head_dim * 4) as u64, (positions * a.head_dim * 4) as u64)?);
+                }
+                out.push(kept);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn resume(&mut self, slot: usize, positions: usize, parked: &[Vec<u8>]) -> Result<()> {
+        let m = &self.m;
+        ensure!(slot < m.slots && parked.len() == 2 * m.layers.len(), "parked state does not fit this model");
+        let a = &m.spec.attention;
+        let per_head = positions * a.head_dim * 4;
+        for (i, l) in m.layers.iter().enumerate() {
+            for (j, cache) in [&l.k_cache[slot], &l.v_cache[slot]].into_iter().enumerate() {
+                let kept = &parked[2 * i + j];
+                ensure!(kept.len() == a.kv_heads * per_head, "parked cache has {} bytes", kept.len());
+                for h in 0..a.kv_heads {
+                    self.be.upload(cache, (h * m.max_ctx * a.head_dim * 4) as u64, &kept[h * per_head..(h + 1) * per_head]);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn stage_role(&self) -> (bool, bool) {
         (self.m.first, self.m.last)
     }
