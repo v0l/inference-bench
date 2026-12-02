@@ -25,6 +25,17 @@ fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
     m.syms.into_iter().find(|s| s != "width")
 }
 
+fn size_of(s: &Size) -> String {
+    match s {
+        Size::Int(n) => n.to_string(),
+        Size::Sym(t) => format!("{t:?}"),
+    }
+}
+
+fn n_span(e: &Expr) -> Span {
+    e.span()
+}
+
 struct Out {
     text: String,
 }
@@ -142,8 +153,58 @@ impl Lower<'_> {
         Ok(())
     }
 
+    fn conv(&self, out: &mut Out) -> R<()> {
+        let mut call = None;
+        let mut store = None;
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Call(n, args)), .. } if n.text == "conv" => call = Some((name, args)),
+                Item::Store { dst, value } => store = Some((dst, value)),
+                _ => {}
+            }
+        }
+        let ((name, args), (dst, act)) = call.zip(store).ok_or_else(|| Diagnostic::new(self.k.span, "a conv kernel has a conv let and one store"))?;
+        if name.text != "v" {
+            return Err(Diagnostic::new(name.span, "the conv result is named v"));
+        }
+        let Expr::Index(x) = &args[0] else { return Err(Diagnostic::new(n_span(&args[0]), "conv reads a buffer: conv(x[INDEX], taps, dilation, layers)")) };
+        let at = |a: &Access, what: &str| -> R<(String, String)> {
+            let ix = self.index(a)?;
+            let s = a.buf.span;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) || ix.has(Axis::Grp) {
+                return Err(Diagnostic::new(s, format!("the {what} of a conv is read along i with unit step")));
+            }
+            Ok((self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?, self.coeff(&ix.coeff(None), s, "offset")?))
+        };
+        let (x_row, x_offset) = at(x, "input")?;
+        let (y_row, y_offset) = at(dst, "output")?;
+        let size = |e: &Expr| -> R<String> {
+            let a = affine(e, self.extent())?;
+            if a.terms.iter().any(|(ax, _)| ax.is_some()) {
+                return Err(Diagnostic::new(e.span(), "a conv size has no axis"));
+            }
+            self.coeff(&a.coeff(None), e.span(), "size")
+        };
+        self.head("seq_conv", out);
+        out.line("\n[args]");
+        out.line(format!("x_row = {x_row}"));
+        out.line(format!("x_offset = {x_offset}"));
+        out.line(format!("channels = {}", size_of(&self.k.extent)));
+        out.line(format!("taps = {}", size(&args[1])?));
+        out.line(format!("dilation = {}", size(&args[2])?));
+        out.line(format!("y_row = {y_row}"));
+        out.line(format!("y_offset = {y_offset}"));
+        out.line(format!("layers = {}", size(&args[3])?));
+        out.line(format!("act = {}", self.render(act)));
+        self.decls(out)
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Expr(Expr::Call(n, _)), .. } if n.text == "conv")) {
+            self.conv(&mut out)?;
+            return Ok(out.text);
+        }
         match self.k.shape {
             Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,

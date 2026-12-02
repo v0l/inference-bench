@@ -197,6 +197,19 @@ fn head_rms_variants_lower_byte_identical_to_their_toml() {
 }
 
 #[test]
+fn seq_conv_lowers_byte_identical_to_its_toml() {
+    let s = shape().num("mix_in", 6144.0).num("kda_qkv", 2048.0).num("kda_taps", 4.0).num("linear_layers", 48.0).num("ssm_in", 8192.0).num("ssm_inner", 4096.0).num("ssm_conv", 6144.0).num("ssm_taps", 4.0);
+    for name in ["kda_conv_q", "kda_conv_k", "kda_conv_v", "mamba2_conv"] {
+        let theirs = Description::parse(&spec(&format!("specrt/specs/{name}.toml"))).unwrap().build(&Target::sm_120(), &s);
+        let ours = kirlang(name, &Target::sm_120(), &s);
+        assert!(theirs.is_ok(), "{name}: {theirs:?}");
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(emit(&ours), emit(&theirs), "{name}");
+        assert!(emit(&ours).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn row_softmax_lowers_byte_identical_to_its_toml() {
     let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("../reference/row_softmax.toml")).unwrap());
     assert_eq!(ok, ["Cuda", "Cuda"]);

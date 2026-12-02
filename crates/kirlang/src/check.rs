@@ -138,6 +138,15 @@ impl Scope<'_> {
                     match rhs {
                         Rhs::Expr(Expr::Name(n)) if n.text == "i" && name.text == "col" && k.shape != Shape::Group => {}
                         Rhs::Expr(Expr::Index(a)) => self.read(a),
+                        Rhs::Expr(Expr::Call(n, args)) if n.text == "conv" => match args.as_slice() {
+                            [Expr::Index(a), taps, dilation, layers] => {
+                                self.read(a);
+                                for e in [taps, dilation, layers] {
+                                    self.plain(e);
+                                }
+                            }
+                            _ => self.err(n.span, "conv takes conv(x[INDEX], taps, dilation, layers)"),
+                        },
                         Rhs::Expr(e) => self.value(e),
                         Rhs::Reduce(op, e, span) => {
                             match (k.shape, op) {
