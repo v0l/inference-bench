@@ -650,6 +650,14 @@ fn qwen3_q4_k_m_gguf_logits_match_cuda_within_the_kl_bound() {
 }
 
 #[test]
+#[ignore = "needs the CUDA backend and the Qwen2.5-7B Q4_K_M GGUF; writes the reference the Metal test reads"]
+fn write_the_qwen2_5_7b_q4_k_m_cuda_reference() {
+    let s = Spec::from_gguf_file(&gguf_dir().join("Qwen2.5-7B-Instruct-Q4_K_M.gguf")).unwrap();
+    let (logits, tokens) = cuda_reference(&s, 32);
+    assert!(!logits.is_empty() && tokens.len() >= 32);
+}
+
+#[test]
 #[ignore = "needs a GPU adapter, the CUDA backend and the Llama-3.2-1B Q4_K_M GGUF in ~/.cache/specrt-gguf"]
 fn llama_3_2_1b_q4_k_m_gguf_logits_match_cuda_within_the_kl_bound() {
     let s = Spec::from_gguf_file(&gguf_dir().join("Llama-3.2-1B-Instruct-Q4_K_M.gguf")).unwrap();
