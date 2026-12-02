@@ -20,7 +20,7 @@ fn gpu_module(spec: &Spec) -> (std::sync::Arc<cudarc::driver::CudaStream>, std::
     let module = specrt::codegen::Module::generate_kv(spec, 4096, 1, &target).unwrap();
     let arch: &'static str = Box::leak(format!("compute_{major}{minor}{}", if module.arch_features { "a" } else { "" }).into_boxed_str());
     let opts = cudarc::nvrtc::CompileOptions { arch: Some(arch), options: vec!["--std=c++17".into()], ..Default::default() };
-    let ptx = cudarc::nvrtc::compile_ptx_with_opts(module.source.to_string(), opts).unwrap();
+    let ptx = cudarc::nvrtc::compile_ptx_with_opts(module.source.as_str(), opts).unwrap();
     let stream = ctx.default_stream();
     let m = ctx.load_module(ptx).unwrap();
     (stream, m, module)
