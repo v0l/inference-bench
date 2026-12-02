@@ -57,7 +57,7 @@ fn write_case(dir: &PathBuf, name: &str, rows: &DeviceRows) {
 #[ignore = "writes the fixtures the Mac Metal harness reads, MAC_FIXTURE_DIR"]
 fn write_ggml_dequant_fixtures_for_the_mac() {
     let dir = PathBuf::from(std::env::var("MAC_FIXTURE_DIR").expect("MAC_FIXTURE_DIR"));
-    let (rows, cols) = (5, 1024);
+    let (rows, cols) = (6, 1024);
     for (name, kind) in [("q8_0", GgmlType::Q8_0), ("q4_k", GgmlType::Q4K), ("q5_k", GgmlType::Q5K), ("q6_k", GgmlType::Q6K)] {
         let mut rng = Lcg(7 + cols as u64);
         let data = random_blocks(kind, rows, cols, &mut rng);
