@@ -38,7 +38,7 @@ fn kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
         specrt::gemm::WeightFormat::Fp4 => WeightKind::Fp4,
         specrt::gemm::WeightFormat::Q8 => WeightKind::Q8,
         specrt::gemm::WeightFormat::Ggml => WeightKind::Ggml,
-        specrt::gemm::WeightFormat::Bf16 => WeightKind::Bf16,
+        specrt::gemm::WeightFormat::Bf16 | specrt::gemm::WeightFormat::Affine(_) => WeightKind::Bf16,
     }];
     if matches!(linear, "gate_up" | "down") && spec.mlp.quant == Some(specrt::spec::Quant::Nvfp4G16) {
         out.insert(0, WeightKind::Fp4);

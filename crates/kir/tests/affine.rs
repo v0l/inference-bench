@@ -43,9 +43,9 @@ fn every_width_reads_back_what_was_packed() {
         let a = Affine::mlx(bits as u8, 32, Scalar::F32);
         let scales: Vec<u8> = scale.iter().flat_map(|v| v.to_le_bytes()).collect();
         let biases: Vec<u8> = bias.iter().flat_map(|v| v.to_le_bytes()).collect();
-        for i in 0..k {
+        for (i, &code) in codes.iter().enumerate() {
             let g = i / 32;
-            assert_eq!(a.value(&row, &scales, &biases, i), scale[g] * codes[i] as f32 + bias[g], "{bits} bits at {i}");
+            assert_eq!(a.value(&row, &scales, &biases, i), scale[g] * code as f32 + bias[g], "{bits} bits at {i}");
         }
     }
 }
@@ -69,8 +69,8 @@ fn awq_stores_logical_columns_in_nibble_order_0_2_4_6_1_3_5_7() {
         }
     }
     let row = pack(4, &slots);
-    for i in 0..32 {
-        assert_eq!(a.code(&row, i), logical[i]);
+    for (i, &want) in logical.iter().enumerate() {
+        assert_eq!(a.code(&row, i), want);
     }
 }
 
