@@ -1,6 +1,6 @@
 # DeepSeek V4
 
-`family-deepseek_v4.toml` extends `family-deepseek_v4_attention.toml` (compressed sparse, heavily compressed and sliding attention) and adds the rest of the model, all from the config and the spec.
+`family-deepseek_v4.kir` extends `family-deepseek_v4_attention.kir` (compressed sparse, heavily compressed and sliding attention) and adds the rest of the model, all from the config and the spec.
 
 | Piece | Where |
 |---|---|
@@ -16,7 +16,7 @@ Real checkpoints are over one card (V4-Flash 160 GB), so they load through place
 
 ## V4.1 (`deepseek_v41`)
 
-`family-deepseek_v41.toml` extends this family. The checkpoint config nests the text model under `text_config` beside a `vision_config`; the family reads `text_config` and ignores the vision tower. Reference: vLLM `vllm/models/deepseek_v41/` (`attention.py`, `compressor.py`, `common/ops/fused_compress_quant_cache.py`, `common/ops/indexer_k_store.py`, `common/engram.py`, `nvidia/model.py`) and `model_executor/kernels/attention/dsa/candidate_blocks.py`. There is no transformers class.
+`family-deepseek_v41.kir` extends this family. The checkpoint config nests the text model under `text_config` beside a `vision_config`; the family reads `text_config` and ignores the vision tower. Reference: vLLM `vllm/models/deepseek_v41/` (`attention.py`, `compressor.py`, `common/ops/fused_compress_quant_cache.py`, `common/ops/indexer_k_store.py`, `common/engram.py`, `nvidia/model.py`) and `model_executor/kernels/attention/dsa/candidate_blocks.py`. There is no transformers class.
 
 ### The math
 

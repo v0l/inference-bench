@@ -17,7 +17,7 @@ specrt loads a llama.cpp GGUF file directly: `model` is the `.gguf` path in the 
 - `crates/specrt/src/weights.rs`: `Checkpoint` answers HF tensor names by mapping them to `blk.N.*`. Shapes are stored `[cols, rows]` and reversed.
 - `llama` files store Q and K rows permuted for interleaved rope; the reader undoes it by reordering whole rows (works on quantised rows). Llama 3 rope scaling comes from `rope_freqs.weight`, checked against the recomputed factors.
 - `general.file_type` is not trusted: the spec quant comes from the tensor types.
-- qwen35: `family-qwen3_5.toml` maps metadata keys (`[gguf.keys]` in `family-base.toml`), tensor names (`[gguf.layer]`, `[gguf.mtp]`) and converter changes (`a_stored_negated`, norms already carrying `+1`, output gate, interleaved mrope). llama.cpp tiles the value heads; specrt keeps the tensors as stored and sets `[linear_attention] v_heads = "tiled"`, so the kernels read the key head of value head `h` as `h % key_heads`.
+- qwen35: `family-qwen3_5.kir` maps metadata keys (`[gguf.keys]` in `family-base.kir`), tensor names (`[gguf.layer]`, `[gguf.mtp]`) and converter changes (`a_stored_negated`, norms already carrying `+1`, output gate, interleaved mrope). llama.cpp tiles the value heads; specrt keeps the tensors as stored and sets `[linear_attention] v_heads = "tiled"`, so the kernels read the key head of value head `h` as `h % key_heads`.
 
 ## Quant paths
 

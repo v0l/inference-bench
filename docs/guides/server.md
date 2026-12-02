@@ -5,7 +5,7 @@
 ```sh
 cargo build --release -p inference-bench-server
 INFERENCE_BENCH_API_KEYS=sk-local ./target/release/inference-bench-server \
-    --model crates/specrt/specs/qwen3-0.6b.toml --bind 127.0.0.1:8080
+    --model crates/specrt/specs/qwen3-0.6b.kir --bind 127.0.0.1:8080
 ```
 
 `inference-bench serve ...` (alias `server`) takes the same flags.
@@ -71,7 +71,7 @@ max_ctx = 4096                       # context the engine allocates, per model w
 
 [[models]]
 id = "qwen3-0.6b"
-model = "specs/qwen3-0.6b.toml"
+model = "specs/qwen3-0.6b.kir"
 vram_bytes = 4000000000              # used for the budget until the measured value is known
 preload = true
 served_names = ["qwen3.8-27b"]       # extra names a request may use, like vLLM's --served-model-name
@@ -95,9 +95,9 @@ partial_images = 0                   # preview every k steps on stream when the 
 max_audio_bytes = 67108864           # POST /v1/audio/transcriptions file limit, 64 MB: a 30 minute 16 kHz PCM16 WAV is 57.6 MB
 ```
 
-A speech to text model is a Whisper checkpoint folder (`config.json`, `generation_config.json`, `model.safetensors`, `tokenizer.json`), matched to `specs/family-whisper.toml` through `Spec::from_hf_config_speech`; point `model` at the folder or the hub repo id. It runs on the kir GPU engine (`speech::gpu`) and falls back to the host engine when no CUDA device opens. Audio over one 30 s window is decoded long form with timestamps, as [../design/speech.md](../design/speech.md) describes.
+A speech to text model is a Whisper checkpoint folder (`config.json`, `generation_config.json`, `model.safetensors`, `tokenizer.json`), matched to `specs/family-whisper.kir` through `Spec::from_hf_config_speech`; point `model` at the folder or the hub repo id. It runs on the kir GPU engine (`speech::gpu`) and falls back to the host engine when no CUDA device opens. Audio over one 30 s window is decoded long form with timestamps, as [../design/speech.md](../design/speech.md) describes.
 
-An image model is a diffusers pipeline folder (`model_index.json` at the top), matched to a family file by its pipeline class (`specs/family-flux2_klein.toml`). Point `model` at the folder or a hub repo id. Before a job runs, the engine checks the denoiser weights plus its activation arena against free GPU memory: when the VAE does not fit it decodes in the largest tile that does, when guidance does not fit it runs the two passes one after the other in one arena, otherwise the request is a 400 naming the bytes. The text encoder is loaded per prompt and released before the steps unless the load page or the request keeps it.
+An image model is a diffusers pipeline folder (`model_index.json` at the top), matched to a family file by its pipeline class (`specs/family-flux2_klein.kir`). Point `model` at the folder or a hub repo id. Before a job runs, the engine checks the denoiser weights plus its activation arena against free GPU memory: when the VAE does not fit it decodes in the largest tile that does, when guidance does not fit it runs the two passes one after the other in one arena, otherwise the request is a 400 naming the bytes. The text encoder is loaded per prompt and released before the steps unless the load page or the request keeps it.
 
 A model's `model` can be a spec name such as `qwen3-0.6b`: it is looked up in `[specs].folders`, then the updated cache, then the specs built into the binary.
 
@@ -149,7 +149,7 @@ For running beside vLLM or other GPU jobs, in the server config:
 ```sh
 inference-bench launch Qwen/Qwen3-0.6B --plan                  # what it would download and run, changes nothing
 inference-bench launch Qwen/Qwen3-0.6B --yes --no-tui          # download, load, serve, print addresses and key
-inference-bench launch crates/specrt/specs/qwen3-0.6b.toml --yes --access lan --detach --output json
+inference-bench launch crates/specrt/specs/qwen3-0.6b.kir --yes --access lan --detach --output json
 inference-bench launch --status                                # also --stop, --output json
 inference-bench connect claude-code --write                    # or codex, opencode, pi, agentbench; no app prints all
 inference-bench connect --check                                # one prompt and one tool call per app, exit 1 on a failure

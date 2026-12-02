@@ -38,13 +38,13 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | Doc | Covers | Code |
 |---|---|---|
 | [models/qwen3.8-27b.md](models/qwen3.8-27b.md) | the 27B FP8 and NVFP4 checkpoints, specs, memory, current speed and gates | `crates/specrt/tests/fixtures/qwen3.8-27b-nvfp4.toml`, `crates/specrt/tests/real27b.rs` |
-| [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.toml`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
-| [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.toml` |
-| [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.toml` |
-| [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.toml`, `family-gemma3n.toml` |
-| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.toml`, `crates/specrt/specs/family-deepseek_v41.toml`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
-| [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.toml` |
-| [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.toml`, `crates/specrt/graphs/codec.toml`, `meanflow.toml` |
+| [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.kir`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
+| [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.kir` |
+| [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.kir` |
+| [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.kir`, `family-gemma3n.kir` |
+| [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.kir`, `crates/specrt/specs/family-deepseek_v41.kir`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
+| [models/llama4.md](models/llama4.md) | Llama 4: chunked attention, NoPE layers, top 1 MoE, tiled vision | `crates/specrt/specs/family-llama4.kir` |
+| [models/haru-4b.md](models/haru-4b.md) | Haru-4B: tensors, streams, MeanFlow head, codec, prompt, feasibility | `crates/specrt/specs/family-haru.kir`, `crates/specrt/graphs/codec.kir`, `meanflow.kir` |
 
 ## perf: measured hardware
 

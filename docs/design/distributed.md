@@ -24,7 +24,7 @@ inference-bench plan --spec <spec.toml> --config <server.toml> [--objective late
 
 `serve.tp = N` (default 1). No NCCL: a kir allreduce joins the ranks twice per layer.
 
-- Shards are declared on every `linear` node of `graphs/decoder.toml`: `column` (by head: qkv, gate_up, lin_in, lin_ba), `row` (input columns, then an allreduce: o, down, lin_out), `replicate` (`mtp_fc`), `vocab` (lm_head and the MTP head: each rank computes a vocabulary slice, rounded to 16 rows, and `ar_gather_f32` rebuilds the full row on every rank). `Graph::shards()` refuses a linear without a shard.
+- Shards are declared on every `linear` node of `graphs/decoder.kir`: `column` (by head: qkv, gate_up, lin_in, lin_ba), `row` (input columns, then an allreduce: o, down, lin_out), `replicate` (`mtp_fc`), `vocab` (lm_head and the MTP head: each rank computes a vocabulary slice, rounded to 16 rows, and `ar_gather_f32` rebuilds the full row on every rank). `Graph::shards()` refuses a linear without a shard.
 - `tp::RankCut` cuts checkpoint tensors by head, segment (fused qkv and gate_up, the delta-net q, k, v, z, a, b) and block format (NVFP4 packed and group scales, FP8 channel scales, FP8 128 blocks on block edges). `Checkpoint::for_rank` applies them in `view()`, so every loader path reads only its slice. `tp::rank_spec` divides heads and widths; a rank runs the kernels of a smaller model.
 - MoE: `[moe] tp_split = "auto" | "experts" | "columns"` (`tp::plan_moe`; auto picks columns when each rank keeps at least 256 columns per expert).
 - `tp::supports` refuses with the reason: head counts tp does not divide, GGUF, sandwich or scaled residual norms, full width qk norms, tiled delta-net value heads, widths not a multiple of 16.
