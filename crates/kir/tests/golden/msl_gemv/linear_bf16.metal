@@ -1,0 +1,170 @@
+#include <metal_stdlib>
+using namespace metal;
+
+inline uint wbyte(device const uchar* w, ulong i) {
+    return uint(w[i]);
+}
+
+inline float wi8(device const uchar* w, ulong i) {
+    return float(*reinterpret_cast<device const char*>(w + i));
+}
+
+inline ushort wu16(device const uchar* w, ulong i) {
+    return *reinterpret_cast<device const ushort*>(w + i);
+}
+
+inline float wf16(device const uchar* w, ulong i) {
+    return float(*reinterpret_cast<device const half*>(w + i));
+}
+
+inline uint2 scale_min_k4(device const uchar* w, uint j, ulong sb) {
+    if (j < 4u) {
+        return uint2(wbyte(w, sb + 4ul + j) & 63u, wbyte(w, sb + 8ul + j) & 63u);
+    }
+    uint a = wbyte(w, sb + 4ul + j + 4ul);
+    uint lo = wbyte(w, sb + 4ul + j - 4ul);
+    uint hi = wbyte(w, sb + 4ul + j);
+    return uint2((a & 0xfu) | ((lo >> 6u) << 4u), (a >> 4u) | ((hi >> 6u) << 4u));
+}
+
+inline float dequant_q4_k(device const uchar* w, ulong sb, uint i) {
+    float d = wf16(w, sb);
+    float dmin = wf16(w, sb + 2ul);
+    uint j = i / 64u;
+    uint within = i % 64u;
+    uint l = within % 32u;
+    bool hi = within >= 32u;
+    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint q = wbyte(w, sb + 16ul + 32ul * j + l);
+    uint nib = hi ? (q >> 4u) : (q & 0xfu);
+    float d1 = d * float(sm.x);
+    float mm = dmin * float(sm.y);
+    return d1 * float(nib) - mm;
+}
+
+inline float dequant_q5_k(device const uchar* w, ulong sb, uint i) {
+    float d = wf16(w, sb);
+    float dmin = wf16(w, sb + 2ul);
+    uint j = i / 64u;
+    uint within = i % 64u;
+    uint l = within % 32u;
+    bool hi = within >= 32u;
+    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint q = wbyte(w, sb + 48ul + 32ul * j + l);
+    uint nib = hi ? (q >> 4u) : (q & 0xfu);
+    uint bit = hi ? (2u << (2u * j)) : (1u << (2u * j));
+    uint high = (wbyte(w, sb + 16ul + l) & bit) != 0u ? 16u : 0u;
+    float d1 = d * float(sm.x);
+    float mm = dmin * float(sm.y);
+    return d1 * float(nib + high) - mm;
+}
+
+inline float dequant_q6_k(device const uchar* w, ulong sb, uint i) {
+    float d = wf16(w, sb + 208ul);
+    uint hr = i / 128u;
+    uint r = i % 128u;
+    uint seg = r / 32u;
+    uint l = r % 32u;
+    ulong ql = sb + 64ul * hr;
+    ulong qh = sb + 128ul + 32ul * hr;
+    ulong sc = sb + 192ul + 8ul * hr;
+    uint isc = l / 16u;
+    uint lo_byte = wbyte(w, ql + l + ((seg & 1u) == 1u ? 32u : 0u));
+    uint hi_byte = wbyte(w, qh + l);
+    uint nib = seg >= 2u ? (lo_byte >> 4u) : (lo_byte & 0xfu);
+    uint top = (hi_byte >> (2u * seg)) & 3u;
+    int q = int(nib | (top << 4u)) - 32;
+    return d * wi8(w, sc + isc + 2u * seg) * float(q);
+}
+
+inline float dequant_q8_0(device const uchar* w, ulong sb, uint i) {
+    ulong b = sb + (ulong)(i / 32u) * 34ul;
+    float d = wf16(w, b);
+    return d * wi8(w, b + 2ul + (i % 32u));
+}
+
+inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {
+    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);
+}
+
+inline float dequant_f16(device const uchar* w, ulong sb, uint i) {
+    return wf16(w, sb + 2ul * i);
+}
+
+inline uint block_bytes(uint code) {
+    switch (code) {
+        case 0u: return 144u;
+        case 1u: return 176u;
+        case 2u: return 224u;
+        case 3u: return 272u;
+        default: return 512u;
+    }
+}
+
+inline float dequant_at(device const uchar* w, ulong row_base, uint code, uint e) {
+    ulong sb = row_base + (ulong)(e / 256u) * block_bytes(code);
+    uint i = e % 256u;
+    switch (code) {
+        case 0u: return dequant_q4_k(w, sb, i);
+        case 1u: return dequant_q5_k(w, sb, i);
+        case 2u: return dequant_q6_k(w, sb, i);
+        case 3u: return dequant_q8_0(w, sb, i);
+        case 4u: return dequant_bf16(w, sb, i);
+        default: return dequant_f16(w, sb, i);
+    }
+}
+
+constant uint N [[function_constant(0)]];
+constant uint K [[function_constant(1)]];
+constant bool ALIGNED = (K % 256u) == 0u;
+constant uint WIDTH = K;
+constant uint BLOCKS = (K + 255u) / 256u;
+constexpr constant uint ROWS = 1u;
+constexpr constant uint SIMDGROUPS = 4u;
+
+kernel void linear_bf16(
+    device const uchar* w [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    uint3 wid [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    uint first = (wid.x * SIMDGROUPS + sg) * ROWS;
+    if (first >= N) {
+        return;
+    }
+    float acc[ROWS];
+    ulong base[ROWS];
+    uint code[ROWS];
+    for (uint r = 0u; r < ROWS; r++) {
+        acc[r] = 0.0f;
+        base[r] = (ulong)(first + r) * K * 2ul;
+        code[r] = 4u;
+    }
+    for (uint sb = 0u; sb < BLOCKS; sb++) {
+        uint i0 = lane * 8u;
+        uint e0 = sb * 256u + i0;
+        if (!ALIGNED && e0 >= K) {
+            continue;
+        }
+        float xc[8];
+        for (uint j = 0u; j < 8u; j++) {
+            float xv = x[e0 + j];
+            xc[j] = xv;
+        }
+        for (uint r = 0u; r < ROWS; r++) {
+            ulong sbp = base[r] + (ulong)sb * 512ul;
+            for (uint j = 0u; j < 8u; j++) {
+                acc[r] += dequant_bf16(w, sbp, i0 + j) * xc[j];
+            }
+        }
+    }
+    for (uint r = 0u; r < ROWS; r++) {
+        acc[r] = simd_sum(acc[r]);
+    }
+    if (lane == 0u) {
+        for (uint r = 0u; r < ROWS; r++) {
+            out[first + r] = acc[r];
+        }
+    }
+}

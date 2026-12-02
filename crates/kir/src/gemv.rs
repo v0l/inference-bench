@@ -72,7 +72,16 @@ impl GemvKernel {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.target.language != Language::Cuda {
+        let msl_ok = match &self.op {
+            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } => matches!(crate::gemm::WeightFormat::from_decoder(decoder), Some(crate::gemm::WeightFormat::Bf16 | crate::gemm::WeightFormat::Ggml)),
+            _ => false,
+        };
+        let language_ok = match self.target.language {
+            Language::Cuda => true,
+            Language::Msl => msl_ok,
+            _ => false,
+        };
+        if !language_ok {
             return Err(format!("{}: gemv has no {:?} lowering", self.name, self.target.language));
         }
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -110,6 +119,23 @@ impl GemvKernel {
         }
     }
 
+    #[cfg(feature = "msl")]
+    pub fn msl(&self) -> Result<crate::msl_gemv::MslGemv, String> {
+        use crate::gemm::{Epilogue, WeightFormat};
+        use crate::msl_gemv::{MslGemvSpec, Weights};
+        self.validate()?;
+        let (decoder, n, k, bias, epilogue, normed) = match &self.op {
+            Gemv::Linear { decoder, n, k, bias, residual } => (decoder, *n, *k, *bias, if *residual { Epilogue::Residual } else { Epilogue::Store }, false),
+            Gemv::Norm { decoder, n, bias } => (decoder, *n, 0, *bias, Epilogue::Store, true),
+            Gemv::GateUpAct { decoder } => (decoder, 0, 0, false, Epilogue::Act, true),
+            _ => return Err(format!("{}: gemv has no Msl lowering", self.name)),
+        };
+        let weights = if WeightFormat::from_decoder(decoder) == Some(WeightFormat::Bf16) { Weights::Bf16 } else { Weights::Ggml };
+        let rows = if epilogue == Epilogue::Act { 2 } else { crate::msl_gemv::rows_per_simdgroup(weights, n) };
+        let prologue = if normed { crate::heavy::norm_prologue() } else { Vec::new() };
+        crate::msl_gemv::emit(&self.target, &MslGemvSpec { name: self.name.clone(), weights, n, k, rows, prologue, epilogue, bias, act: crate::Activation::Silu })
+    }
+
     pub fn describe(&self) -> String {
         format!("{}\ngemv {} threads={}\n  {:?}", self.target.describe(), self.name, self.threads(), self.op)
     }
@@ -120,6 +146,9 @@ impl GemvKernel {
 
     pub fn emit(&self) -> Result<String, String> {
         self.validate()?;
+        if self.target.language == Language::Msl {
+            return Ok(self.msl()?.source);
+        }
         let name = &self.name;
         Ok(match &self.op {
             Gemv::Linear { decoder, n, k, bias, residual } => format!(
