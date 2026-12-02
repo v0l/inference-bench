@@ -45,12 +45,12 @@ kernel void flash_decode(
     uint slot = lane / 4u;
     uint part = lane % 4u;
     uint kvh = head / GROUP;
-    uint len = p.a[0] + 1u;
+    uint len = p.a[0] + wid.y + 1u;
     ulong head_base4 = (ulong)kvh * MAX_CTX * HD4;
     float scale = metal::rsqrt(float(HEAD_DIM));
     float4 q[HPL];
     for (uint i = 0u; i < HPL; i++) {
-        ulong qb = (ulong)head * HEAD_DIM + (part * HPL + i) * 4u;
+        ulong qb = (ulong)wid.y * QKV_ROW + (ulong)head * HEAD_DIM + (part * HPL + i) * 4u;
         q[i] = float4(qkv[qb], qkv[qb + 1u], qkv[qb + 2u], qkv[qb + 3u]) * scale;
     }
     float4 acc[HPL];
@@ -116,6 +116,6 @@ kernel void flash_decode(
             num += w * sm_acc[j * HEAD_DIM + li];
             den += w * sm_l[j];
         }
-        out[(ulong)head * HEAD_DIM + li] = num / den;
+        out[((ulong)wid.y * HEADS + head) * HEAD_DIM + li] = num / den;
     }
 }
