@@ -158,7 +158,7 @@ impl Ctx<'_> {
 
     fn joined(&self, kernel: &str, members: Vec<Op>) -> Option<Op> {
         let e = self.joins.iter().find(|e| e.kernel == kernel)?;
-        Some(Ctx::fused(members, vec![(0, e.clone())]))
+        Some(Ctx::fused(members, vec![(0, *e)]))
     }
 
     fn delta(&self, a: usize, b: usize, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
