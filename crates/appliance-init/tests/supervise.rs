@@ -12,7 +12,7 @@ fn a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm() {
     let dir = std::env::temp_dir().join(format!("appliance-init-run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let script = "n=$(cat runs 2>/dev/null || echo 0); echo $((n + 1)) > runs; [ $n -ge 2 ] || exit 3; trap 'echo stopped > stopped; exit 0' TERM; while :; do sleep 0.05; done";
+    let script = "n=$(cat runs 2>/dev/null || echo 0); echo $((n + 1)) > runs; [ $n -ge 2 ] || exit 3; trap 'echo stopped > stopped; exit 0' TERM; echo ready > ready.tmp; mv ready.tmp ready; while :; do sleep 0.05; done";
     let launch = Launch {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
@@ -31,12 +31,16 @@ fn a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm() {
         if matches!(e, Event::Started { .. })
             && events.iter().filter(|e| matches!(e, Event::Started { .. })).count() == 3
         {
+            let ready = dir.join("ready");
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !ready.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 unsafe { libc::kill(me, libc::SIGTERM) };
             });
         }
-        started.elapsed() < Duration::from_secs(10)
+        started.elapsed() < Duration::from_secs(60)
     });
     let exits: Vec<_> = events
         .iter()
@@ -54,7 +58,7 @@ fn a_crashing_server_is_restarted_with_backoff_and_stops_on_sigterm() {
         "{events:?}"
     );
     let pid = survivor.expect("the third start is still running when SIGTERM arrives");
-    assert!(run::stop(pid, Duration::from_secs(5)), "the server ignored SIGTERM");
+    assert!(run::stop(pid, Duration::from_secs(30)), "the server ignored SIGTERM");
     assert_eq!(std::fs::read_to_string(dir.join("stopped")).unwrap().trim(), "stopped");
     assert_eq!(std::fs::read_to_string(dir.join("runs")).unwrap().trim(), "3");
     std::fs::remove_dir_all(dir).unwrap();
