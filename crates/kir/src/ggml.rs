@@ -44,7 +44,6 @@ pub fn msl_decoder() -> String {
     for (name, body) in [("dequant_q4_k", msl_k_quant(16, false)), ("dequant_q5_k", msl_k_quant(48, true)), ("dequant_q6_k", MSL_Q6K.to_string()), ("dequant_q8_0", MSL_Q8_0.to_string())] {
         s.push_str(&format!("inline float {name}(device const uchar* w, ulong sb, uint i) {{\n{body}}}\n\n"));
     }
-    s.push_str(MSL_PACKED);
     s.push_str("inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {\n    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);\n}\n\n");
     s.push_str("inline float dequant_f16(device const uchar* w, ulong sb, uint i) {\n    return wf16(w, sb + 2ul * i);\n}\n\n");
     s.push_str("inline uint block_bytes(uint code) {\n    switch (code) {\n");
@@ -128,7 +127,7 @@ const MSL_Q6K: &str = "    float d = wf16(w, sb + 208ul);
     return d * wi8(w, sc + isc + 2u * seg) * float(q);
 ";
 
-const MSL_PACKED: &str = "inline uint2 wpair(device const uchar* w, ulong i) {
+pub const MSL_PACKED: &str = "inline uint2 wpair(device const uchar* w, ulong i) {
     return *reinterpret_cast<device const uint2*>(w + i);
 }
 

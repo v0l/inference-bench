@@ -199,6 +199,9 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
     o.push_str(&crate::ggml::msl_decoder());
     o.push('\n');
+    if s.weights == Weights::Ggml {
+        o.push_str(crate::ggml::MSL_PACKED);
+    }
     for c in constants(s) {
         let ty = if c.kind == ConstantKind::Uint { "uint" } else { "float" };
         o.push_str(&format!("constant {ty} {} [[function_constant({})]];\n", c.name, c.index));

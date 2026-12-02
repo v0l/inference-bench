@@ -83,6 +83,37 @@ inline float dequant_q8_0(device const uchar* w, ulong sb, uint i) {
     return d * wi8(w, b + 2ul + (i % 32u));
 }
 
+inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {
+    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);
+}
+
+inline float dequant_f16(device const uchar* w, ulong sb, uint i) {
+    return wf16(w, sb + 2ul * i);
+}
+
+inline uint block_bytes(uint code) {
+    switch (code) {
+        case 0u: return 144u;
+        case 1u: return 176u;
+        case 2u: return 224u;
+        case 3u: return 272u;
+        default: return 512u;
+    }
+}
+
+inline float dequant_at(device const uchar* w, ulong row_base, uint code, uint e) {
+    ulong sb = row_base + (ulong)(e / 256u) * block_bytes(code);
+    uint i = e % 256u;
+    switch (code) {
+        case 0u: return dequant_q4_k(w, sb, i);
+        case 1u: return dequant_q5_k(w, sb, i);
+        case 2u: return dequant_q6_k(w, sb, i);
+        case 3u: return dequant_q8_0(w, sb, i);
+        case 4u: return dequant_bf16(w, sb, i);
+        default: return dequant_f16(w, sb, i);
+    }
+}
+
 inline uint2 wpair(device const uchar* w, ulong i) {
     return *reinterpret_cast<device const uint2*>(w + i);
 }
@@ -146,37 +177,6 @@ inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const fl
         s += float(int(((lo.y >> (8u * t)) & 0xfu) | (((top.y >> (8u * t)) & 3u) << 4u)) - 32) * xc[4u + t];
     }
     return wf16(w, sb + 208ul) * wi8(w, sb + 192ul + 8ul * hr + l / 16u + 2u * seg) * s;
-}
-
-inline float dequant_bf16(device const uchar* w, ulong sb, uint i) {
-    return as_type<float>(uint(wu16(w, sb + 2ul * i)) << 16u);
-}
-
-inline float dequant_f16(device const uchar* w, ulong sb, uint i) {
-    return wf16(w, sb + 2ul * i);
-}
-
-inline uint block_bytes(uint code) {
-    switch (code) {
-        case 0u: return 144u;
-        case 1u: return 176u;
-        case 2u: return 224u;
-        case 3u: return 272u;
-        default: return 512u;
-    }
-}
-
-inline float dequant_at(device const uchar* w, ulong row_base, uint code, uint e) {
-    ulong sb = row_base + (ulong)(e / 256u) * block_bytes(code);
-    uint i = e % 256u;
-    switch (code) {
-        case 0u: return dequant_q4_k(w, sb, i);
-        case 1u: return dequant_q5_k(w, sb, i);
-        case 2u: return dequant_q6_k(w, sb, i);
-        case 3u: return dequant_q8_0(w, sb, i);
-        case 4u: return dequant_bf16(w, sb, i);
-        default: return dequant_f16(w, sb, i);
-    }
 }
 
 constant uint N [[function_constant(0)]];
