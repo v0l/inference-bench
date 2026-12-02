@@ -56,6 +56,7 @@ pub mod options;
 pub mod pairing;
 pub mod csf;
 pub mod quant_map;
+pub mod affine_quant;
 pub mod quantize;
 pub mod quant_cache;
 pub mod quantcheck;

@@ -948,6 +948,10 @@ pub struct Rule<T> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FamilyQuant {
+    pub affine_default_bits: u8,
+    pub affine_default_group: u16,
+    pub affine_keys: Vec<String>,
+    pub affine_modes: Vec<String>,
     pub method_key: String,
     pub grouped_methods: Vec<String>,
     pub groups_key: String,
