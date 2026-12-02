@@ -1,0 +1,132 @@
+use kir::desc::{Description, Shape};
+use kir::{Kernel, Language, Target};
+
+fn dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/kernels")
+}
+
+fn spec(rel: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)).unwrap()
+}
+
+fn shape() -> Shape {
+    Shape::new()
+        .num("index_head_dim", 128.0)
+        .num("norm_eps", 1e-6)
+        .num("la_value_heads", 32.0)
+        .num("la_ba_rows", 64.0)
+        .num("inter", 3072.0)
+        .num("vocab", 4096.0)
+        .word("mlp_act", "silu")
+}
+
+fn targets() -> Vec<Target> {
+    vec![Target::sm_120(), Target::sm_80(), Target::wgpu_baseline(), Target::wgpu_baseline().with_subgroups(32), Target::gfx1152(), Target::named("apple7").unwrap()]
+}
+
+fn emit(k: &Result<Kernel, String>) -> Result<String, String> {
+    let k = k.as_ref().map_err(|e| e.clone())?;
+    match k.target.language {
+        Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).map(|s| s.into_string()),
+        Language::Wgsl => kir::wgsl::emit_kernel(k),
+        Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).map(|s| s.into_string()),
+        Language::Msl => Err(format!("{}: no MSL emitter", k.name)),
+    }
+}
+
+fn kirlang(name: &str, t: &Target, s: &Shape) -> Result<Kernel, String> {
+    let src = std::fs::read_to_string(dir().join(format!("{name}.kir"))).unwrap();
+    let m = kirlang::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let d = kirlang::describe(&m).unwrap().remove(0);
+    d.build(t, s)
+}
+
+fn compare(name: &str, toml: &str) -> Vec<String> {
+    let mut identical = Vec::new();
+    for t in targets() {
+        let theirs = Description::parse(toml).unwrap().build(&t, &shape());
+        let ours = kirlang(name, &t, &shape());
+        assert_eq!(ours, theirs, "{name} on {}: the built kernels differ", t.describe());
+        let (a, b) = (emit(&ours), emit(&theirs));
+        assert_eq!(a, b, "{name} on {}", t.describe());
+        if a.is_ok() {
+            identical.push(format!("{:?}", t.language));
+        }
+    }
+    identical
+}
+
+#[test]
+fn head_rms_lowers_byte_identical_to_its_toml() {
+    let ok = compare("v41_ik_norm", &spec("specrt/specs/v41_ik_norm.toml"));
+    assert_eq!(ok, ["Cuda", "Cuda"]);
+}
+
+#[test]
+fn delta_gates_lowers_byte_identical_to_its_toml() {
+    let ok = compare("delta_gates", &spec("specrt/specs/delta_gates.toml"));
+    assert_eq!(ok, ["Cuda", "Cuda"]);
+}
+
+#[test]
+fn swiglu_lowers_byte_identical_to_its_toml_on_every_backend() {
+    let ok = compare("swiglu", &spec("kir/kernels/compose_swiglu.toml"));
+    assert_eq!(ok, ["Cuda", "Cuda", "Wgsl", "Wgsl", "Hip"]);
+    for t in targets().into_iter().filter(|t| t.language != Language::Msl) {
+        let builtin = Description::builtin("swiglu").unwrap().build(&t, &shape());
+        assert_eq!(emit(&kirlang("swiglu", &t, &shape())), emit(&builtin), "{}", t.describe());
+    }
+}
+
+#[test]
+fn swiglu_follows_the_model_activation_word() {
+    let s = shape().word("mlp_act", "gelu_tanh");
+    let t = Target::sm_120();
+    let theirs = Description::parse(&spec("kir/kernels/compose_swiglu.toml")).unwrap().build(&t, &s);
+    assert_eq!(emit(&kirlang("swiglu", &t, &s)), emit(&theirs));
+    assert!(emit(&theirs).unwrap().contains("tanhf"));
+}
+
+#[test]
+fn row_softmax_lowers_byte_identical_to_its_toml() {
+    let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("row_softmax.toml")).unwrap());
+    assert_eq!(ok, ["Cuda", "Cuda"]);
+}
+
+#[test]
+fn row_softmax_computes_a_softmax_on_the_cpu() {
+    let s = Shape::new().num("vocab", 8.0);
+    let k = kirlang("row_softmax", &Target::sm_120(), &s).unwrap();
+    let kir::Body::Seq(kir::recur::SeqBody::GroupMap(g)) = &k.body else { panic!("{:?}", k.body) };
+    let mut x: Vec<f32> = (0..16).map(|v| (v as f32 * 0.37).sin() * 3.0).collect();
+    let mut y = vec![0.0f32; 16];
+    g.eval(&k.params, (1, 2), &mut [&mut x, &mut y]).unwrap();
+    for r in 0..2 {
+        let row = &x[r * 8..r * 8 + 8];
+        let m = row.iter().cloned().fold(f32::MIN, f32::max);
+        let total: f32 = row.iter().map(|v| (v - m).exp()).sum();
+        for i in 0..8 {
+            let want = (row[i] - m).exp() / total;
+            assert!((y[r * 8 + i] - want).abs() < 1e-6, "{r} {i}: {} vs {want}", y[r * 8 + i]);
+        }
+        assert!((y[r * 8..r * 8 + 8].iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn lower_builds_every_kernel_of_a_module_for_the_target() {
+    let src: String = ["v41_ik_norm", "delta_gates", "row_softmax"].iter().map(|n| std::fs::read_to_string(dir().join(format!("{n}.kir"))).unwrap()).collect::<Vec<_>>().join("\n");
+    let m = kirlang::parse(&src).unwrap();
+    let ks = kirlang::lower(&m, &Target::sm_120(), &shape()).unwrap();
+    assert_eq!(ks.iter().map(|k| k.name).collect::<Vec<_>>(), ["v41_ik_norm", "delta_gates", "row_softmax"]);
+    let text = kirlang::emit(&ks).unwrap();
+    assert!(text.contains("kir_block_max") && text.contains("v41_ik_norm(") && text.contains("delta_gates("));
+}
+
+#[test]
+fn a_missing_model_symbol_is_a_lowering_error_at_the_kernel() {
+    let m = kirlang::parse(&std::fs::read_to_string(dir().join("delta_gates.kir")).unwrap()).unwrap();
+    let e = kirlang::lower(&m, &Target::sm_120(), &Shape::new()).unwrap_err();
+    assert_eq!((e.0[0].span.line, e.0[0].span.col), (1, 1));
+    assert!(e.to_string().contains("la_value_heads"), "{e}");
+}

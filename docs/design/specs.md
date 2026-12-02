@@ -151,6 +151,23 @@ The gated residual runs prefill and decode as separate steps (no fused prefill p
 | untagged `[gated_residual]` collapse nodes | the module's own collapse before the tail, as with tagged nodes |
 | latent experts without `[block_residual]` | `[moe.latent]` with the norm key absent moves the latent sum straight to planes |
 
+## Layers that read other layers' state (DeepSeek V4.1)
+
+`family-deepseek_v41.toml` extends `deepseek_v4`; the math is in [../models/deepseek-v4.md](../models/deepseek-v4.md). Every piece is data:
+
+| Key | Meaning |
+|---|---|
+| `[attention.layer_values]` | Per layer numbers from config lists: `pick = "at"` (entry `l`), `"member"` (1 when `l` is listed), `"below"` (the largest listed id at or below `l`), `"rank"` (its position), `"equal"` and `"after"` (against the first entry); `expr` combines earlier values and `[attention.params]`. A kernel node binds one by name as a value. |
+| `[[attention.node]] on`, `[[attention.projection]] on` | A layer value that must be non zero (`!name` for zero) for the node to launch or the projection to load on that layer |
+| `[[state]] only` | Keep the state only on layers where the value is non zero; `layer_count` and the cache shrink to those layers |
+| `"<state>@<value>"` | Bound to a value param: the slot of `<state>` on the layer the value names (`"<state>@"` is the layer itself), so a layer reads another layer's cache |
+| `[attention] reads` | Layer values naming source layers; placement refuses a stage cut between a layer and a source it reads |
+| `[hyper] carry` | Each `hyper_pre` collapses with the pre mix the previous sublayer kept and keeps its own (`hyper_carry_*` descriptions); the tail collapses with the last one; `head = ""` means no learned head |
+| `[prelude]` in a `[hyper]` model | Prelude nodes run before the layer's first `hyper_pre` and bind `streams` to the hyper streams |
+| `[prelude.token_map]` | An i32 token map built at load from `tokenizer.json`: each token decoded alone, normalised with the given tokenizers normalizer JSON, equal keys share an id; the count must equal the config's `size` key |
+| `[prelude.lists]` `{slot}` | The prelude layer's position, for lists indexed by order (`engram_num_embeddings.{slot}`) |
+| `[tensors]` key starting with `^` | Rename only at the start of the name (`^layers.` to `model.layers.`) |
+
 ## Kimi K3
 
 `family-kimi_k3.toml` extends `kimi_linear` for `kimi_k3` and `kimi_k31`. The reference is the checkpoint's own `modeling_kimi_linear.py` (moonshotai/Kimi-K3 at c7945ea0, sha256 pinned in `scripts/tiny_kimi_k3.py`), run with `fla` stubbed by the torch fallbacks of transformers' `kimi_linear`. The stub reproduces transformers on `tiny-kimi-linear` (prefill 5.3e-5, decode 4.0e-5) before it builds `tests/fixtures/tiny-kimi-k3` (6 layers, all six pieces).

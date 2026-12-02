@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 pub const ENGINE_CHILD_ARG: &str = "--engine-child";
 
+fn default_prefill_calls() -> usize {
+    ServeOptions::default().prefill_calls_per_step
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServeWire {
     pub max_model_len: Option<usize>,
@@ -38,6 +42,8 @@ pub struct ServeWire {
     pub max_overtakes: usize,
     pub stall_budget_ms: u64,
     pub min_stall_chunk_tokens: usize,
+    #[serde(default = "default_prefill_calls")]
+    pub prefill_calls_per_step: usize,
     pub runtime: Option<RuntimeOptions>,
     pub speculative: SpeculativeOptions,
     pub placement: Option<specrt::placement::PlacementConfig>,
@@ -46,6 +52,8 @@ pub struct ServeWire {
     pub tp: usize,
     pub grammar_cache: usize,
     pub solved: Option<Box<specrt::solve::Solved>>,
+    #[serde(default)]
+    pub decode_cpu: Option<usize>,
 }
 
 impl ServeWire {
@@ -67,6 +75,7 @@ impl ServeWire {
             max_overtakes: o.max_overtakes,
             stall_budget_ms: o.stall_budget.as_millis() as u64,
             min_stall_chunk_tokens: o.min_stall_chunk_tokens,
+            prefill_calls_per_step: o.prefill_calls_per_step,
             runtime: o.runtime.clone(),
             speculative: o.speculative,
             placement: o.placement.clone(),
@@ -75,6 +84,7 @@ impl ServeWire {
             tp: o.tp,
             grammar_cache: o.grammar_cache,
             solved: o.solved.clone(),
+            decode_cpu: o.decode_cpu,
         }
     }
 
@@ -96,6 +106,7 @@ impl ServeWire {
             max_overtakes: self.max_overtakes,
             stall_budget: Duration::from_millis(self.stall_budget_ms),
             min_stall_chunk_tokens: self.min_stall_chunk_tokens,
+            prefill_calls_per_step: self.prefill_calls_per_step,
             runtime: self.runtime.clone(),
             speculative: self.speculative,
             placement: self.placement.clone(),
@@ -105,6 +116,7 @@ impl ServeWire {
             tp: self.tp,
             grammar_cache: self.grammar_cache,
             solved: self.solved.clone(),
+            decode_cpu: self.decode_cpu,
         }
     }
 }

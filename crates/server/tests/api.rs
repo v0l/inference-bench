@@ -405,6 +405,7 @@ fn bench_runs_a_prompt_set_and_returns_stats() {
     assert_eq!(v["summary"]["completion_tokens"], 20);
     assert!(v["summary"]["tokens_per_sec"].as_f64().unwrap() > 0.0);
     assert!(v["summary"]["ttft_secs"]["p95"].as_f64().unwrap() >= v["summary"]["ttft_secs"]["p50"].as_f64().unwrap());
+    assert!(v["summary"]["step_ms"].is_null() && v["summary"]["itl_ms"].is_null(), "{body}");
     rig.stop();
 }
 

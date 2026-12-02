@@ -449,8 +449,8 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
         eprintln!("{}", l.trim());
     }
     let mut extra = String::new();
-    type Probe = Box<dyn Fn(usize) -> Option<HeadProbe>>;
-    let mut probes: Vec<(String, Probe)> = Vec::new();
+    #[allow(clippy::type_complexity)]
+    let mut probes: Vec<(String, Box<dyn Fn(usize) -> Option<HeadProbe>>)> = Vec::new();
     for t in tiles.iter().filter(|t| !t.is_empty()) {
         let (p, src) = head_tile_probe(&target, n, k, 1, t);
         if p.smem > target.smem_limit {

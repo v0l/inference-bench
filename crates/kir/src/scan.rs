@@ -58,6 +58,7 @@ pub struct Blocks {
     pub ratio: String,
     pub topk: u32,
     pub index: Option<String>,
+    pub slot: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +223,12 @@ impl Scan {
             match params.iter().find(|p| p.name == b.ratio) {
                 Some(p) if p.ty == Scalar::I32 && p.role == Role::Value && p.access == Access::Read => {}
                 _ => return Err(format!("block ratio {:?} must be an i32 value param", b.ratio)),
+            }
+            if let Some(s) = &b.slot {
+                match params.iter().find(|p| p.name == *s) {
+                    Some(p) if p.ty == Scalar::I32 && p.role == Role::Value && p.access == Access::Read => {}
+                    _ => return Err(format!("block slot {s:?} must be an i32 value param")),
+                }
             }
             if b.layers == 0 || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
                 return Err("a block source needs positive layers and keys equal to values".into());
@@ -449,8 +456,8 @@ impl Scan {
             const int e = {entry};
             if (e < 0 || e >= visible) continue;
             const int t = e * {ratio} + {ratio} - 1;
-            size_t slot = (((size_t)table[t / PAGE] * {layers} + layer) * KV_ROWS + 0) * PAGE + t % PAGE;
-            const bf16_t* kr = {cache} + slot * QK * KV_PLANES;
+            size_t {cell} = (((size_t)table[t / PAGE] * {layers} + {slot}) * KV_ROWS + 0) * PAGE + t % PAGE;
+            const bf16_t* kr = {cache} + {cell} * QK * KV_PLANES;
             float part = 0.0f;
 #pragma unroll
             for (int j = 0; j < QK_LANES; j++) {{
@@ -475,6 +482,8 @@ impl Scan {
                     layers = b.layers,
                     cache = b.cache,
                     value = value,
+                    slot = b.slot.as_deref().unwrap_or("layer"),
+                    cell = if b.slot.is_some() { "cell" } else { "slot" },
                 )
             }
         };

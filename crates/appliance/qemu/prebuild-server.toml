@@ -1,0 +1,14 @@
+bind = "127.0.0.1:8080"
+max_num_seqs = 4
+max_model_len = 512
+
+[runtime]
+cache_dir = "/usr/share/inference-bench/kernels"
+
+[specs]
+auto_update = false
+data_dir = "/var/lib/inference-bench/specs"
+
+[[models]]
+id = "tiny-qwen3.5"
+model = "/models/tiny-qwen3.5"

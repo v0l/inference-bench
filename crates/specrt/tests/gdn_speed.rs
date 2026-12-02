@@ -277,12 +277,13 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
                 let shared = f.get_attribute(A::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES).unwrap() + dynamic as i32;
                 eprintln!("gdn {class} {name}: {} registers, {local} B local, {shared} B shared, {blocks} blocks of {threads} threads per SM", f.num_regs().unwrap());
             }
-            let w = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
-            let u = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
+            let rows = chunks * c;
+            let w = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
+            let u = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
             let o = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
             let aqk = stream.alloc_zeros::<f32>(chunks * vh * c * c).unwrap();
-            let qe = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
-            let kt = stream.alloc_zeros::<f32>(tokens * vh * d).unwrap();
+            let qe = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
+            let kt = stream.alloc_zeros::<f32>(rows * vh * d).unwrap();
             let gc = stream.alloc_zeros::<f32>(chunks * vh * c).unwrap();
             let state = stream.alloc_zeros::<f32>(vh * d * d).unwrap();
             let ntok = tokens as i32;

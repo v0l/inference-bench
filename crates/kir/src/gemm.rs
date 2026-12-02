@@ -17,6 +17,7 @@ pub const F4A_PRODUCER_REGS: u32 = 40;
 pub const F4A_BK: usize = 128;
 pub const F4A_TMA_ALIGN: u32 = 1024;
 pub const F4A_TMA_MAX_BOX: usize = 256;
+pub const F4A_TMA_SCALE_BOX: usize = 32;
 const F4A_TMA_K_STEP: usize = 256;
 const F4A_BIG_FILL: (usize, usize) = (4, 5);
 const REGS_PER_SM: u32 = 65536;
@@ -307,11 +308,15 @@ impl Fp4Pipe {
     }
 }
 
+pub fn f4a_tma_scale_slots(stages: usize) -> usize {
+    crate::ir::pass::scale_slots(stages as u32, F4A_BK as i64, (F4A_TMA_SCALE_BOX * FP4_GROUP) as i64) as usize
+}
+
 pub fn f4a_tma_smem(tile: Tile, stages: usize) -> u32 {
-    use crate::ir::gemm as rule;
-    let r = rule::fp4_act_rule("mainloop", tile.bn as u64, F4A_TMA_K_STEP as u64, tile, Fp4Pipe::Tma, Some(1), &rule::bare(tile.bn));
-    let t = Target::sm_120();
-    (rule::stage_bytes(&r, &t).expect("the fp4 tma rule stages") * stages as u64) as u32 + F4A_TMA_ALIGN
+    let data = (tile.bm + tile.bn) * F4A_BK / 2;
+    let scales = (tile.bm + tile.bn) * F4A_TMA_SCALE_BOX;
+    let bars = 2 * (stages + f4a_tma_scale_slots(stages)) * 8;
+    (stages * data + f4a_tma_scale_slots(stages) * scales + bars) as u32 + F4A_TMA_ALIGN
 }
 
 pub fn f4a_tma_stages(t: &Target, tile: Tile, cap: Option<usize>) -> usize {
@@ -678,6 +683,14 @@ impl KernelInstance {
                 let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
                 KernelInstance::build(t, name.to_string(), kind, threads, smem)
             }
+            Language::Hip => {
+                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
+                Err(unsupported(name, &kind, "has no HIP lowering yet".to_string()))
+            }
+            Language::Msl => {
+                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
+                Err(unsupported(name, &kind, "has no MSL lowering yet".to_string()))
+            }
         }
     }
 
@@ -835,6 +848,7 @@ impl KernelInstance {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return bad("kernel name is not an identifier".into());
         }
+        t.check_msl(&self.name, self.threads, self.smem_bytes, self.needs()).map_err(GemmError::Invalid)?;
         if !self.kind.languages().contains(&t.language) {
             return Err(unsupported(&self.name, &self.kind, format!("has no {:?} lowering", t.language)));
         }

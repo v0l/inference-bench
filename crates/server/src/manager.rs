@@ -448,6 +448,12 @@ impl Manager {
         self.loaded.lock().unwrap().get(id).map(|m| m.tools).unwrap_or_default()
     }
 
+    pub fn serving_stats(&self, id: &str) -> Option<inference_bench_core::specrt_serve::Stats> {
+        let loaded = self.loaded.lock().unwrap();
+        let m = loaded.get(id)?;
+        m.stats.lock().unwrap().as_ref().and_then(|t| t.stats())
+    }
+
     pub fn props(&self, id: &str) -> Option<serde_json::Value> {
         let loaded = self.loaded.lock().unwrap();
         let m = loaded.get(id)?;

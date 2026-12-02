@@ -107,6 +107,14 @@ quant = "fp8_block128"
 when = { quant_method = "fp8", fmt = "e4m3", weight_block_size = [128, 128] }
 defaults = { fmt = "e4m3" }
 
+[[quantization.flat_rules]]
+quant = "bf16"
+when = { quant_method = "fp8", weight_block_size = [32, 32], scale_fmt = "ue8m0" }
+
+[[quantization.expert_block_rules]]
+block = { elem = "e2m1", scale = "e8m0", group = 32 }
+when = { quant_method = "fp8", expert_dtype = "fp4" }
+
 [[quantization.act_rules]]
 act = "fp8"
 when = { "input_activations.type" = "float", "input_activations.dynamic" = { any = [true, "local"] }, "input_activations.num_bits" = 8, "input_activations.strategy" = "token" }

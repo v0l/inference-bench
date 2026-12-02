@@ -1,6 +1,6 @@
 # A Metal target for kir
 
-Plan for #1371 to #1381; none of it is built yet, so the backend file and test names below are planned names. It was read from the tree, from the Mac speed work in [wgpu.md](wgpu.md), and from TensorFold (github.com/ashhart/TensorFold, Apache-2.0) and MLX (github.com/ml-explore/mlx, MIT) read on the web. No code from either project is copied into this repo; what is taken is ideas, re-derived below as kir descriptions.
+Plan for #1371 to #1381. Slice M0 is built: `Language::Msl`, `Dialect::Msl` (the `metal::` column of `expr.rs`'s function table), `Feature::SimdgroupMatrix` and `Feature::NeuralAccel`, `Target::apple` with `Target::named("apple7")` and `"apple10"`, `BlockSum::Subgroup` on Msl, every emitter refusing Msl by name, and the `validate` refusals below (`Target::validate`, `Target::check_msl`, tested in `crates/kir/tests/msl.rs`). The rest is not built, so the backend file and test names below are planned names. It was read from the tree, from the Mac speed work in [wgpu.md](wgpu.md), and from TensorFold (github.com/ashhart/TensorFold, Apache-2.0) and MLX (github.com/ml-explore/mlx, MIT) read on the web. No code from either project is copied into this repo; what is taken is ideas, re-derived below as kir descriptions.
 
 Today the Mac runs kir's WGSL emitter, wgpu 30 and naga 30, which translates the WGSL to MSL inside the driver call. The plan here adds `Language::Msl`: kir writes MSL itself and a small Metal backend runs it.
 
@@ -94,7 +94,7 @@ Target::apple(family, cores, smem, features)
   max_regs            u32::MAX (Metal reports spills per pipeline, not a limit kir can use)
 ```
 
-`Feature` gets `SimdgroupMatrix` and `NeuralAccel`, appended after `CoopMatrix` so every existing bit position and every `describe()` string stays the same. That keeps every CUDA and WGSL golden and `kir_hash` byte identical. `Target::named` gets `apple7` (M1 class, the Mac we have) and `apple10` for goldens. The live Target is built from the device (`supportsFamily`, `maxThreadgroupMemoryLength`, core count from IORegistry or the config), never from a model name. `layout::Dialect` gets `Msl`; `expr.rs`'s function table gets a third column (`rsqrt` is `metal::rsqrt`, `exp` is `metal::exp`, and so on). `BlockSum::Subgroup` lowers to `simd_sum` on MSL, and `BlockSum::language` becomes `BlockSum::fits(Language)`.
+`Feature` gets `SimdgroupMatrix` and `NeuralAccel`, appended after `CoopMatrix` so every existing bit position and every `describe()` string stays the same. That keeps every CUDA and WGSL golden and `kir_hash` byte identical. `Target::named` gets `apple7` (M1 class, the Mac we have) and `apple10` for goldens. The live Target is built from the device (`supportsFamily`, `maxThreadgroupMemoryLength`, core count from IORegistry or the config), never from a model name. `layout::Dialect` gets `Msl`; `expr.rs`'s function table gets a third column (`rsqrt` is `metal::rsqrt`, `exp` is `metal::exp`, and so on). `BlockSum::Subgroup` lowers to `simd_sum` on MSL, and `BlockSum::fits(Language)` accepts Msl for `Subgroup` and `SharedTree`.
 
 ### What lowers first
 
@@ -114,7 +114,7 @@ The tile, splits and rows per block come from formulas over the Target (smem, wa
 
 ### What `validate` must refuse
 
-Each with the kernel and the number in the message, as the CUDA side does:
+Each with the kernel and the number in the message, as the CUDA side does. M0 checks the threadgroup memory, thread count, CUDA only feature and `NeuralAccel` rules; the tile, buffer count and atomic rules land with the first emitter that can break them:
 
 - threadgroup memory over `smem_limit` (the existing check), counted over every `threadgroup` array the emitter declares;
 - threads over 1024, or not a multiple of 32 in a kernel that uses simdgroup functions;

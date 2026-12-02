@@ -16,6 +16,7 @@ pub mod ggml;
 pub mod group;
 pub mod hash;
 pub mod heavy;
+pub mod hip;
 pub mod int;
 pub mod ir;
 pub mod iq_tables;
@@ -345,6 +346,7 @@ impl Kernel {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
+        t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
         let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
         if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
             return Err(format!(
@@ -366,7 +368,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad add_rmsnorm width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[
@@ -381,7 +383,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad norm_add width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Read), (Role::Activation, Access::Write)]
@@ -405,7 +407,7 @@ impl Kernel {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad rmsnorm width or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write)]
@@ -414,7 +416,7 @@ impl Kernel {
                 if *width == 0 || start + width > *stride || !eps.is_finite() || *eps < 0.0 {
                     return Err(format!("{}: bad segment norm width, stride, start or eps", self.name));
                 }
-                if sum.language() != t.language {
+                if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
                 &[(Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write)]

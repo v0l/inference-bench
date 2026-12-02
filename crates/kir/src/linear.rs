@@ -130,8 +130,8 @@ impl Family {
     pub fn kernels(self) -> &'static [&'static str] {
         match self {
             Family::Conv => &["gdn_conv_step", "gdn_conv_prefill", "gdn_conv_keep"],
-            Family::Step => &["gdn_step", "gdn_qk_prep", "gdn_gates"],
-            Family::Chunk => &["gdn_chunk_prep", "gdn_chunk_scan", "gdn_gated_norm"],
+            Family::Step => &["gdn_step"],
+            Family::Chunk => &["gdn_chunk_prep", "gdn_chunk_scan"],
             Family::Verify => &["gdn_conv_verify", "gdn_conv_commit", "gdn_verify", "gdn_commit", "gdn_defer"],
             Family::Draft => &[
                 "mtp_fc_in",
@@ -203,6 +203,7 @@ impl LinearKernel {
     pub fn validate(&self) -> Result<(), LinearError> {
         let t = &self.target;
         let bad = |s: String| Err(LinearError(format!("{}: {s}", self.family.block())));
+        t.check_msl(self.family.block(), self.threads, self.smem_bytes, self.family.needs()).map_err(LinearError)?;
         if t.language != Language::Cuda {
             return bad(format!("has no {:?} lowering", t.language));
         }

@@ -80,3 +80,9 @@ nsys export -t sqlite -o /tmp/r16.sqlite /tmp/r16.nsys-rep
 python3 crates/specrt/scripts/nsys_rounds.py /tmp/r16.sqlite 28 16
 python3 crates/specrt/scripts/nsys_rounds.py /tmp/r16.sqlite 28 16 --plain
 ```
+
+Delta-net prefill kernels per 4,096 token prompt (two 2,048 row chunk passes), one binary per run so an old against old control is two runs of the same `BIN`:
+
+```bash
+BIN=<target>/release/bench NAME=a1 crates/specrt/scripts/nsys_gdn_prefill.sh   # TOKENS, SPEC, OUT override
+```

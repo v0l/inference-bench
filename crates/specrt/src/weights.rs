@@ -271,6 +271,15 @@ pub struct View<'a> {
     pub data: &'a [u8],
 }
 
+#[derive(Clone, Debug)]
+pub struct HostTable {
+    pub weight: String,
+    pub name: String,
+    pub index: String,
+    pub row_bytes: usize,
+    pub rows: usize,
+}
+
 pub struct StoredParts<'a> {
     pub elem: usize,
     pub parts: Vec<&'a [u8]>,
@@ -387,7 +396,7 @@ impl Checkpoint {
         for (name, at) in self.names.iter() {
             let mut public = name.clone();
             for (from, to) in rules {
-                public = public.replace(from.as_str(), to);
+                public = crate::weights::rename(&public, from, to);
             }
             names.insert(public, at.clone());
         }
@@ -706,7 +715,7 @@ impl Checkpoint {
             Dtype::F32 => Cow::Owned(
                 v.data.as_chunks::<4>().0.iter().map(|b| f32_to_bf16(f32::from_le_bytes(*b))).collect(),
             ),
-            Dtype::F8_E4M3 if shape.len() == 2 && (self.has(&format!("{name}_scale")) || self.has(&format!("{name}_scale_inv"))) => match self.raw(name, shape[0], shape[1])?.dequantized() {
+            Dtype::F8_E4M3 if shape.len() == 2 && (self.has(&format!("{name}_scale")) || self.has(&format!("{name}_scale_inv")) || self.block_scale(name).is_some()) => match self.raw(name, shape[0], shape[1])?.dequantized() {
                 Raw::Bf16 { w, .. } => w,
                 _ => bail!("{name} did not decode to bf16"),
             },
@@ -745,6 +754,28 @@ impl Checkpoint {
         self.floats(name, &shape)
     }
 
+    fn block_scale(&self, weight: &str) -> Option<String> {
+        let name = format!("{}.scale", weight.strip_suffix(".weight")?);
+        (self.has(&name) && self.view(&name).is_ok_and(|v| v.dtype == Dtype::F8_E8M0)).then_some(name)
+    }
+
+    fn scale_rows(&self, weight: &str, scale: &str, rows: usize, cols: usize) -> Result<Vec<u8>> {
+        let s = self.view(scale)?;
+        let group = crate::dequant::MXFP8.group;
+        ensure!(s.shape.len() == 2 && cols.is_multiple_of(group) && s.shape[1] == cols / group, "{scale} has shape {:?}, expected [_, {}] for {weight}", s.shape, cols / group);
+        let sr = s.shape[0];
+        ensure!(sr > 0 && rows.is_multiple_of(sr), "{scale} has {sr} scale rows for the {rows} rows of {weight}");
+        let per = rows / sr;
+        let width = s.shape[1];
+        Ok((0..rows).flat_map(|r| s.data[r / per * width..(r / per + 1) * width].iter().copied()).collect())
+    }
+
+    fn decode_scaled_fp8(&self, weight: &str, scale: &str, rows: usize, cols: usize) -> Result<Vec<u16>> {
+        let w = self.shaped(weight, &[rows, cols])?;
+        let per_row = self.scale_rows(weight, scale, rows, cols)?;
+        crate::dequant::MXFP8.decode_bf16(w.data, &per_row).with_context(|| weight.to_string())
+    }
+
     fn raw(&self, weight: &str, rows: usize, cols: usize) -> Result<Raw<'_>> {
         if let Some(g) = &self.gguf {
             return self.gguf_raw(g, weight, rows, cols);
@@ -759,6 +790,9 @@ impl Checkpoint {
             return Ok(Raw::Bf16 { w: self.bf16(weight, &[rows, cols])?, cols });
         }
         ensure!(v.shape == [rows, cols], "{weight} has shape {:?}, expected {:?}", v.shape, [rows, cols]);
+        if let Some(scale) = self.block_scale(weight) {
+            return Ok(Raw::Bf16 { w: Cow::Owned(self.decode_scaled_fp8(weight, &scale, rows, cols)?), cols });
+        }
         let kb = cols.div_ceil(FP8_BLOCK);
         let channel = format!("{weight}_scale");
         if self.has(&channel) && self.view(&channel)?.dtype == Dtype::U8 {
@@ -1197,6 +1231,24 @@ fn par_rows<A: Send, B: Send>(
     });
 }
 
+pub fn quantize_block_e2m1(w: &[u16], cols: usize, group: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut packed = Vec::with_capacity(w.len() / 2);
+    let mut scales = Vec::with_capacity(w.len() / group);
+    for block in w.chunks(group) {
+        let amax = block.iter().map(|&b| bf16_to_f32(b).abs()).fold(0f32, f32::max);
+        let exp = if amax > 0.0 { (amax / 6.0).log2().ceil().clamp(-126.0, 127.0) as i32 } else { 0 };
+        scales.push((exp + 127) as u8);
+        let inv = 2f32.powi(-exp);
+        for pair in block.chunks(2) {
+            let lo = crate::nvfp4::f32_to_e2m1(bf16_to_f32(pair[0]) * inv);
+            let hi = crate::nvfp4::f32_to_e2m1(bf16_to_f32(pair[1]) * inv);
+            packed.push(lo | hi << 4);
+        }
+    }
+    debug_assert!(cols.is_multiple_of(group));
+    (packed, scales)
+}
+
 pub fn quantize_fp8_block128(w: &[u16], cols: usize) -> (Vec<u8>, Vec<f32>, Vec<u32>) {
     let rows = w.len() / cols;
     let kb = cols.div_ceil(FP8_BLOCK);
@@ -1341,7 +1393,7 @@ impl Checkpoint {
             let mut layout: Vec<(Option<usize>, usize, usize)> = Vec::new();
             let mut loaded = Vec::new();
             for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live(p, block, shared)).collect();
+                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
                 ensure!(live.len() <= 1, "{attn}: {} projections share one slot in {} layers", live.len(), block.name());
                 match live.first() {
                     Some(p) => {
@@ -1386,7 +1438,7 @@ impl Checkpoint {
         parts.extend(gates);
         if a.projection.iter().any(|p| p.append) {
             for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live(p, block, shared)).collect();
+                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
                 ensure!(live.len() <= 1, "{attn}: {} appended projections share one slot in {} layers", live.len(), block.name());
                 let rows = match live.first() {
                     Some(p) => {
@@ -1423,7 +1475,7 @@ impl Checkpoint {
             (None, None)
         };
         let mut extra = Vec::new();
-        for bind in spec.attention.node.iter().filter(|n| n.present_in(block) && !(shared && n.owner_only())).flat_map(|n| n.bind.values()) {
+        for bind in spec.attention.node.iter().filter(|n| n.present_in(block) && !(shared && n.owner_only()) && spec.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values()) {
             if let crate::graph::Bind::Weight { weight, len } = bind
                 && !extra.iter().any(|(n, _): &(String, Vec<f32>)| n == weight)
             {
@@ -1673,21 +1725,69 @@ impl Checkpoint {
         let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some()) else { return Ok(Vec::new()) };
         pre.weights()
             .into_iter()
-            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32") && !pre.int_weights.values().any(|t| t == w))
+            .filter(|(w, _)| pre.stored_as(w).is_none_or(|(_, dtype)| dtype == "f32") && !pre.int_weights.values().any(|t| t == w) && pre.token_map.as_ref().is_none_or(|t| &t.weight != w))
             .map(|(w, len)| Ok((w.clone(), self.flat(&format!("{p}.{}.{w}", pre.module), spec.prelude_weight_len(&len, i)?)?)))
             .collect()
+    }
+
+    pub fn host_prelude_tables(&self, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostTable>> {
+        let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some() && !pre.host.is_empty()) else { return Ok(Vec::new()) };
+        let p = format!("{}.layers.{global}.{}", self.root(), pre.module);
+        let mut out = Vec::new();
+        for (w, h) in &pre.host {
+            let Some((_, dtype)) = pre.stored_as(w).filter(|(_, d)| *d != "f32" && *d != "absent") else { continue };
+            let name = format!("{p}.{w}");
+            ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
+            let elem = match dtype {
+                "bf16" => 2,
+                _ => 1,
+            };
+            let row = spec.prelude_weight_len(&h.row, i)? * elem;
+            let all = self.shape_of(&name)?.iter().product::<usize>() * self.dtype_of(&name)?.bitsize() / 8;
+            ensure!(row > 0 && all.is_multiple_of(row), "{name} holds {all} bytes, not whole rows of {row}");
+            if (all as u64) < h.min_bytes {
+                continue;
+            }
+            out.push(HostTable { weight: w.clone(), name, index: h.index.clone(), row_bytes: row, rows: all / row });
+        }
+        Ok(out)
+    }
+
+    pub fn hosts_prelude(&self, spec: &Spec, first_layer: usize) -> bool {
+        let Some(pre) = spec.prelude.as_ref() else { return false };
+        pre.layers.iter().any(|&l| self.host_prelude_tables(spec, l, first_layer + l).is_ok_and(|t| !t.is_empty()))
+    }
+
+    pub fn host_rows(&self, table: &HostTable, ids: &[i32], out: &mut Vec<u8>) -> Result<()> {
+        let v = self.full_view(&table.name)?;
+        out.clear();
+        out.reserve(ids.len() * table.row_bytes);
+        for &id in ids {
+            let r = usize::try_from(id).ok().filter(|r| *r < table.rows).unwrap_or(0);
+            out.extend_from_slice(&v.data[r * table.row_bytes..(r + 1) * table.row_bytes]);
+        }
+        Ok(())
     }
 
     pub fn stored_prelude(&self, spec: &Spec, i: usize, global: usize) -> Result<Vec<(String, StoredParts<'_>)>> {
         let Some(pre) = spec.prelude.as_ref().filter(|pre| pre.slot(i).is_some()) else { return Ok(Vec::new()) };
         let p = format!("{}.layers.{global}.{}", self.root(), pre.module);
         let mut out = Vec::new();
+        let hosted: Vec<String> = self.host_prelude_tables(spec, i, global)?.into_iter().map(|t| t.weight).collect();
         for (w, len) in pre.weights() {
+            if hosted.contains(&w) {
+                continue;
+            }
             let Some((_, dtype)) = pre.stored_as(&w).filter(|(_, d)| *d != "f32") else { continue };
             let name = format!("{p}.{w}");
             let want = match dtype {
                 "bf16" => Dtype::BF16,
-                "fp8" => Dtype::F8_E4M3,
+                "fp8" | "fp8g" => Dtype::F8_E4M3,
+                "e8m0" => Dtype::F8_E8M0,
+                "absent" => {
+                    out.push((w, StoredParts { elem: 1, parts: vec![&[0u8]] }));
+                    continue;
+                }
                 o => bail!("{name} is stored as {o:?}, which the loader does not keep"),
             };
             let parts: Vec<&[u8]> = self.parts(&name).iter().map(|n| self.full_view(n)).map(|v| v.and_then(|v| if v.dtype == want { Ok(v.data) } else { bail!("{name} holds {:?}, not {want:?}", v.dtype) })).collect::<Result<_>>()?;
@@ -1702,7 +1802,15 @@ impl Checkpoint {
 
     pub fn complete_prelude(&self, spec: &mut Spec, first_layer: usize) -> Result<()> {
         let root = self.root();
+        let repo = spec.repo.clone();
         let Some(pre) = spec.prelude.as_mut() else { return Ok(()) };
+        if let Some(t) = pre.token_map.clone() {
+            let json = std::fs::read_to_string(find_in_snapshot(&repo, "tokenizer.json")?)?;
+            let (map, size) = build_token_map(&json, &t.normalizer)?;
+            ensure!(size == t.size, "[prelude.token_map] the tokenizer gives {size} compressed ids, the config expects {}; every hash multiplier derives from it", t.size);
+            pre.params.insert(format!("{}_len", t.weight), map.len() as f64);
+            pre.params.insert(format!("{}_pad", t.weight), f64::from(*map.get(t.pad).with_context(|| format!("pad token {} is outside the vocabulary", t.pad))?));
+        }
         for (name, measure) in pre.measured.clone() {
             let (how, tensor) = measure.split_once(':').with_context(|| format!("[prelude.measured] {name} = {measure:?} is not max:<tensor> or len:<tensor>"))?;
             let mut rows = Vec::new();
@@ -1726,16 +1834,30 @@ impl Checkpoint {
         let layer = first_layer + local;
         for (prefix, weight) in pre.stored.clone() {
             let name = format!("{root}.layers.{layer}.{}.{weight}", pre.module);
-            if self.gguf.is_some() || !self.has(&name) {
+            if self.gguf.is_some() {
                 continue;
             }
+            if !self.has(&name) {
+                if name.ends_with(".scale") {
+                    pre.words.insert(format!("{prefix}_dtype"), "absent".into());
+                }
+                continue;
+            }
+            let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
+                Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
                 Dtype::F8_E4M3 => "fp8",
+                Dtype::F8_E8M0 => "e8m0",
                 _ => "f32",
             };
             pre.words.insert(format!("{prefix}_dtype"), dtype.into());
             pre.params.remove(&format!("{prefix}_scale"));
+            if let ("fp8g", Some(scale)) = (dtype, &grouped) {
+                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
+                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one e8m0 scale per group of {name} {w:?}");
+                pre.params.insert(format!("{prefix}_group"), (w[1] / s[1]) as f64);
+            }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
                 let s = self.floats(&scale_name, &self.view(&scale_name).with_context(|| format!("{name} is fp8 with no {scale_name} beside it"))?.shape)?;
@@ -1910,9 +2032,19 @@ impl Checkpoint {
         let shared_gate = if m.shared_gate { Some(self.floats(&format!("{shared_module}_gate.weight"), &[1, router_cols])?) } else { None };
         let (gate, up, down) = match &m.expert_block {
             Some(format) => {
-                ensure!(shared_slots == 0 && local == e, "block quantised experts support neither shared experts nor an expert split yet");
-                let (gate, up) = self.block_gate_up(format, &format!("{p}.mlp.experts.gate_up_proj"), e, inter, h, m.gate_up_interleaved)?;
-                (gate, up, self.block_stack(format, &format!("{p}.mlp.experts.down_proj"), e, h, inter)?)
+                let per_expert = self.has(&format!("{p}.mlp.experts.0.gate_proj.weight"));
+                ensure!(local == e && (shared_slots == 0 || (per_expert && shared_slots == 1)), "block quantised experts support neither wide shared experts nor an expert split yet");
+                if per_expert {
+                    let both = ["gate", "up", "down"].map(|which| {
+                        let (rows, cols) = if which == "down" { (h, inter) } else { (inter, h) };
+                        self.block_per_expert(format, &module, local, shared_slots, which, rows, cols)
+                    });
+                    let [gate, up, down] = both;
+                    (gate?, up?, down?)
+                } else {
+                    let (gate, up) = self.block_gate_up(format, &format!("{p}.mlp.experts.gate_up_proj"), e, inter, h, m.gate_up_interleaved)?;
+                    (gate, up, self.block_stack(format, &format!("{p}.mlp.experts.down_proj"), e, h, inter)?)
+                }
             }
             None if m.experts_transposed && self.has(&format!("{p}.mlp.experts.gate_up_proj")) => {
                 ensure!(quant == Quant::Bf16, "transposed fused experts are bf16 only");
@@ -2035,6 +2167,25 @@ impl Checkpoint {
             Dtype::I32 => Ok(v.data.as_chunks::<4>().0.iter().map(|b| i32::from_le_bytes(*b)).collect()),
             other => bail!("{name} is {other:?}, expected an integer table"),
         }
+    }
+
+    fn block_per_expert(&self, format: &crate::dequant::BlockFormat, module: &dyn Fn(usize, &str) -> String, local: usize, shared: usize, which: &str, rows: usize, cols: usize) -> Result<Stacked> {
+        ensure!(format.device_packed() && cols.is_multiple_of(format.group), "{which} experts with {cols} columns do not fit {format:?}");
+        let padded = format.padded_cols(cols);
+        let (mut packed, mut scales) = (Vec::new(), Vec::new());
+        for i in 0..local + shared {
+            let name = format!("{}.weight", module(i, which));
+            let scale = format!("{}.scale", module(i, which));
+            let (p, s) = if self.has(&scale) && self.view(&scale)?.dtype == Dtype::F8_E8M0 && matches!(self.view(&name)?.dtype, Dtype::I8 | Dtype::U8) {
+                let (w, s) = (self.shaped(&name, &[rows, cols / 2])?, self.shaped(&scale, &[rows, cols / format.group])?);
+                (w.data.to_vec(), s.data.to_vec())
+            } else {
+                quantize_block_e2m1(&self.bf16(&name, &[rows, cols])?, cols, format.group)
+            };
+            packed.extend(format.pad_rows(&p, cols / 2, padded / 2));
+            scales.extend(format.pad_rows(&s, cols / format.group, padded / format.group));
+        }
+        Ok(Stacked::Block { packed, scales })
     }
 
     fn block_stack(&self, format: &crate::dequant::BlockFormat, name: &str, experts: usize, rows: usize, cols: usize) -> Result<Stacked> {
@@ -2286,6 +2437,39 @@ impl Checkpoint {
         let embed = self.bf16(&format!("{}.embed_tokens.weight", self.root()), &[spec.dims.vocab, spec.dims.hidden])?;
         head_rows_matrix(self.head_raw(spec, &embed)?, quant, spec.head_rows(), "mtp lm_head")
     }
+}
+
+pub fn rename(name: &str, from: &str, to: &str) -> String {
+    match from.strip_prefix('^') {
+        Some(head) => match name.strip_prefix(head) {
+            Some(rest) => format!("{to}{rest}"),
+            None => name.to_string(),
+        },
+        None => name.replace(from, to),
+    }
+}
+
+pub fn build_token_map(tokenizer_json: &str, normalizer_json: &str) -> Result<(Vec<i32>, usize)> {
+    use tokenizers::{NormalizedString, Normalizer, Tokenizer};
+    let tok: Tokenizer = std::str::FromStr::from_str(tokenizer_json).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
+    let normalizer: tokenizers::NormalizerWrapper = serde_json::from_str(normalizer_json).context("[prelude.token_map] normalizer")?;
+    let size = tok.get_vocab_size(true);
+    let mut keys: HashMap<String, i32> = HashMap::new();
+    let mut out = Vec::with_capacity(size);
+    for id in 0..size as u32 {
+        let text = tok.decode(&[id], false).map_err(|e| anyhow::anyhow!("decode {id}: {e}"))?;
+        let key = if text.contains('\u{fffd}') {
+            tok.id_to_token(id).unwrap_or_default()
+        } else {
+            let mut n = NormalizedString::from(text.as_str());
+            normalizer.normalize(&mut n).map_err(|e| anyhow::anyhow!("normalize {id}: {e}"))?;
+            let s = n.get().to_string();
+            if s.is_empty() { text } else { s }
+        };
+        let next = keys.len() as i32;
+        out.push(*keys.entry(key).or_insert(next));
+    }
+    Ok((out, keys.len()))
 }
 
 pub fn find_in_snapshot(repo: &str, file: &str) -> Result<PathBuf> {
@@ -2762,6 +2946,43 @@ mod per_expert_transposed_tests {
         let Stacked::Fp4 { packed, inv_global, .. } = &w.gate else { panic!("an fp4 stack") };
         assert_eq!(packed.len(), (e + 1) * inter * h / 2);
         assert_eq!(inv_global.len(), e + 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod ue8m0_checkpoint_tests {
+    use super::*;
+    use safetensors::tensor::TensorView;
+
+    #[test]
+    fn fp8_32x32_weights_decode_with_the_dot_scale_grid_and_mxfp4_experts_stay_packed() {
+        let (rows, cols) = (64usize, 64usize);
+        let dir = std::env::temp_dir().join(format!("ue8m0-ck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = vec![0x38u8; rows * cols];
+        let mut grid = vec![127u8; rows / 32 * (cols / 32)];
+        grid[1] = 128;
+        let packed = vec![0x22u8; rows * cols / 2];
+        let scales = vec![127u8; rows * cols / 32];
+        let views = vec![
+            ("layers.0.attn.wq_a.weight".to_string(), TensorView::new(Dtype::F8_E4M3, vec![rows, cols], &w).unwrap()),
+            ("layers.0.attn.wq_a.scale".to_string(), TensorView::new(Dtype::F8_E8M0, vec![rows / 32, cols / 32], &grid).unwrap()),
+            ("layers.0.ffn.experts.0.w1.weight".to_string(), TensorView::new(Dtype::I8, vec![rows, cols / 2], &packed).unwrap()),
+            ("layers.0.ffn.experts.0.w1.scale".to_string(), TensorView::new(Dtype::F8_E8M0, vec![rows, cols / 32], &scales).unwrap()),
+        ];
+        safetensors::serialize_to_file(views, None, &dir.join("model.safetensors")).unwrap();
+        let ck = Checkpoint::open(&dir).unwrap();
+        let got = ck.bf16("layers.0.attn.wq_a.weight", &[rows, cols]).unwrap();
+        let one = e4m3_to_f32(0x38);
+        assert_eq!(bf16_to_f32(got[0]), one);
+        assert_eq!(bf16_to_f32(got[32]), one * 2.0);
+        assert_eq!(bf16_to_f32(got[32 * cols]), one);
+        let module = |i: usize, which: &str| format!("layers.0.ffn.experts.{i}.{which}");
+        let fmt = crate::dequant::MXFP4;
+        let Stacked::Block { packed: p, scales: s } = ck.block_per_expert(&fmt, &module, 1, 0, "w1", rows, cols).unwrap() else { panic!("packed") };
+        assert_eq!((p.len(), s.len()), (rows * fmt.padded_cols(cols) / 2, rows * fmt.padded_cols(cols) / 32));
+        assert!(p.chunks(fmt.padded_cols(cols) / 2).all(|r| r[..cols / 2].iter().all(|b| *b == 0x22)));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

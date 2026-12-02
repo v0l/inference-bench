@@ -182,6 +182,9 @@ fn apply_values(values: &BTreeMap<String, Value>, sparse: &BTreeMap<String, Valu
         if let Some(v) = values.get("serve.min_stall_chunk_tokens").and_then(Value::as_u64) {
             opts.min_stall_chunk_tokens = v as usize;
         }
+        if let Some(v) = values.get("serve.prefill_calls_per_step").and_then(Value::as_u64) {
+            opts.prefill_calls_per_step = v as usize;
+        }
         if let Some(v) = values.get("serve.tp").and_then(Value::as_u64) {
             opts.tp = v as usize;
         }
@@ -361,6 +364,7 @@ const META: &[Meta] = &[
     Meta { key: "serve.max_long_in_flight", label: "long prompts at once", group: Group::Serving, help: "Prompts over 2048 tokens read at the same time. More starts long prompts together instead of one after another.", choices: &[], range: (1, 64) },
     Meta { key: "serve.max_overtakes", label: "queue overtakes", group: Group::Serving, help: "A waiting request that does not fit the KV cache yet lets later requests that do fit start ahead of it, at most this many times. Then nothing behind it starts until it does. 0 keeps strict arrival order.", choices: &[], range: (0, 1 << 16) },
     Meta { key: "serve.stall_budget_ms", label: "decoder stall budget", group: Group::Serving, help: "Once a running stream has waited this many milliseconds since its last token, each step reads only the prompt tokens that fit in the budget. Below it prefill uses the full burst. 0 turns it off.", choices: &[], range: (0, 60_000) },
+    Meta { key: "serve.prefill_calls_per_step", label: "prefill calls per step", group: Group::Serving, help: "Prompt chunks one step reads while other streams decode. Each chunk is as long as the engine reads in one call, so fewer calls keep every stream's wait shorter and long prompts start later. 0 reads up to the step budget.", choices: &[], range: (0, 64) },
     Meta { key: "serve.min_stall_chunk_tokens", label: "stall cap floor", group: Group::Serving, help: "Smallest prompt chunk a step reads while the decoder stall cap is active, so the cap never shrinks chunks to where prefill slows down. 0 has no floor.", choices: &[], range: (0, 1 << 20) },
     Meta { key: "speculative.enabled", label: "mtp", group: Group::Mtp, help: "Draft tokens with the model's own MTP head and verify them in one step. Output is unchanged.", choices: &[], range: (0, 0) },
     Meta { key: "speculative.draft_tokens", label: "draft tokens", group: Group::Mtp, help: "Tokens drafted per step. Auto (the default) picks the count per step from measured step time and acceptance.", choices: &[], range: (1, crate::spec::MAX_DRAFT_TOKENS as u64) },
@@ -375,6 +379,7 @@ const META: &[Meta] = &[
     Meta { key: "runtime.graphs", label: "cuda graphs", group: Group::Runtime, help: "Capture decode steps as CUDA graphs to cut launch overhead.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.pdl", label: "programmatic launch", group: Group::Runtime, help: "Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer).", choices: &[], range: (0, 0) },
     Meta { key: "runtime.fuse", label: "fused kernels", group: Group::Runtime, help: "Fuse neighbouring operations into single kernels.", choices: &[], range: (0, 0) },
+    Meta { key: "runtime.fuse_speculate", label: "fused speculative step", group: Group::Runtime, help: "With MTP drafting, run a prompt chunk and the speculative verify rows in one pass through every weight instead of two. Same tokens as the separate passes.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.store_epilogue", label: "store epilogue", group: Group::Runtime, help: "In single stream decode, write a branch projection straight to its buffer instead of clearing the buffer first and adding into it. Same results, one launch fewer per branch.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.pdl_hoist", label: "hoist weight loads", group: Group::Runtime, help: "With programmatic launch, prefetch a kernel's weights into L2 before it waits for the kernel ahead. Off until measured faster.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.tile", label: "gemm tile", group: Group::Runtime, help: "Tile shape for matrix multiplies. Auto picks per shape.", choices: &["auto", "small", "big", "narrow"], range: (0, 0) },
@@ -411,7 +416,7 @@ const META: &[Meta] = &[
     Meta { key: "runtime.quantize_cache", label: "keep quantised weights", group: Group::Runtime, help: "Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.cache_dir", label: "kernel cache", group: Group::Runtime, help: "Where compiled kernels are kept. Auto uses the user cache folder.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.cache_max_bytes", label: "kernel cache size", group: Group::Runtime, help: "Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB.", choices: &[], range: (1, u64::MAX) },
-    Meta { key: "runtime.compile_jobs", label: "compile jobs", group: Group::Runtime, help: "Threads NVRTC may use to compile one kernel module. Auto uses the CPU count, at most 8.", choices: &[], range: (1, 64) },
+    Meta { key: "runtime.compile_jobs", label: "compile jobs", group: Group::Runtime, help: "Threads NVRTC may use to compile one kernel module. Auto is 1, because more than 1 makes register allocation at the 255 limit depend on the other kernels in the module (#1164).", choices: &[], range: (1, 64) },
     Meta { key: "runtime.loader.enabled", label: "fast loader", group: Group::Loader, help: "Read weights with parallel readers straight to the card.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.loader.direct", label: "direct reads", group: Group::Loader, help: "Bypass the page cache with O_DIRECT reads.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.loader.chunk_mb", label: "chunk size", group: Group::Loader, help: "Megabytes per read.", choices: &[], range: (1, 1024) },
@@ -452,16 +457,17 @@ struct ServeKnobs {
     max_overtakes: usize,
     stall_budget_ms: u64,
     min_stall_chunk_tokens: usize,
+    prefill_calls_per_step: usize,
     tp: usize,
 }
 
 fn knobs(o: &ServeOptions) -> ServeKnobs {
-    let ServeOptions { max_model_len, max_num_seqs, kv_cache_bytes, kv_cache_tokens: _, max_batched_tokens, itl_target, step_cost, whole_prompt_tokens, min_prefill_tokens, swap_space_gb, admit_lookahead, prefill_burst_tokens, max_long_in_flight, max_overtakes, stall_budget, min_stall_chunk_tokens, runtime: _, speculative: _, placement: _, progress: _, watchdog: _, sessions: _, tp, grammar_cache: _, solved: _ } = o;
-    ServeKnobs { max_model_len: *max_model_len, max_num_seqs: *max_num_seqs, kv_cache_bytes: *kv_cache_bytes, max_batched_tokens: *max_batched_tokens, itl_target_ms: itl_target.as_millis() as u64, step_cost: *step_cost, whole_prompt_tokens: *whole_prompt_tokens, min_prefill_tokens: *min_prefill_tokens, swap_space_gb: *swap_space_gb, admit_lookahead: *admit_lookahead, prefill_burst_tokens: *prefill_burst_tokens, max_long_in_flight: *max_long_in_flight, max_overtakes: *max_overtakes, stall_budget_ms: stall_budget.as_millis() as u64, min_stall_chunk_tokens: *min_stall_chunk_tokens, tp: *tp }
+    let ServeOptions { max_model_len, max_num_seqs, kv_cache_bytes, kv_cache_tokens: _, max_batched_tokens, itl_target, step_cost, whole_prompt_tokens, min_prefill_tokens, swap_space_gb, admit_lookahead, prefill_burst_tokens, max_long_in_flight, max_overtakes, stall_budget, min_stall_chunk_tokens, prefill_calls_per_step, runtime: _, speculative: _, placement: _, progress: _, watchdog: _, sessions: _, tp, grammar_cache: _, solved: _, decode_cpu: _ } = o;
+    ServeKnobs { max_model_len: *max_model_len, max_num_seqs: *max_num_seqs, kv_cache_bytes: *kv_cache_bytes, max_batched_tokens: *max_batched_tokens, itl_target_ms: itl_target.as_millis() as u64, step_cost: *step_cost, whole_prompt_tokens: *whole_prompt_tokens, min_prefill_tokens: *min_prefill_tokens, swap_space_gb: *swap_space_gb, admit_lookahead: *admit_lookahead, prefill_burst_tokens: *prefill_burst_tokens, max_long_in_flight: *max_long_in_flight, max_overtakes: *max_overtakes, stall_budget_ms: stall_budget.as_millis() as u64, min_stall_chunk_tokens: *min_stall_chunk_tokens, prefill_calls_per_step: *prefill_calls_per_step, tp: *tp }
 }
 
 fn populated_knobs() -> ServeKnobs {
-    ServeKnobs { max_model_len: Some(1), max_num_seqs: 1, kv_cache_bytes: Some(1), max_batched_tokens: 1, itl_target_ms: 1, step_cost: 1.0, whole_prompt_tokens: 1, min_prefill_tokens: 1, swap_space_gb: 1.0, admit_lookahead: 1, prefill_burst_tokens: 1, max_long_in_flight: 1, max_overtakes: 1, stall_budget_ms: 1, min_stall_chunk_tokens: 1, tp: 1 }
+    ServeKnobs { max_model_len: Some(1), max_num_seqs: 1, kv_cache_bytes: Some(1), max_batched_tokens: 1, itl_target_ms: 1, step_cost: 1.0, whole_prompt_tokens: 1, min_prefill_tokens: 1, swap_space_gb: 1.0, admit_lookahead: 1, prefill_burst_tokens: 1, max_long_in_flight: 1, max_overtakes: 1, stall_budget_ms: 1, min_stall_chunk_tokens: 1, prefill_calls_per_step: 1, tp: 1 }
 }
 
 fn populated_runtime() -> RuntimeOptions {
@@ -470,6 +476,7 @@ fn populated_runtime() -> RuntimeOptions {
         graphs: true,
         pdl: true,
         fuse: true,
+        fuse_speculate: false,
         store_epilogue: true,
         pdl_hoist: true,
         tile: TileChoice::Big,

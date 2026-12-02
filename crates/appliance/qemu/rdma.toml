@@ -1,0 +1,67 @@
+[kernel]
+image = "{{kernel}}"
+release = "{{release}}"
+modules = ["virtio_net", "crc32_generic", "ib_uverbs", "rdma_rxe", "mlx5_ib", "button", "evdev"]
+cmdline = "console=ttyS0 quiet loglevel=4 panic=-1 ip=off"
+
+[init]
+path = "{{init}}"
+
+[init.settings]
+server = "/usr/bin/rdmacheck"
+server_config = "/etc/inference-bench/rdmacheck.toml"
+restart_min_secs = 1
+restart_max_secs = 5
+stop_grace_secs = 5
+server_args = []
+
+[init.settings.rdma]
+soft_roce = ["eth0"]
+wait_secs = 10
+
+[[files]]
+src = "{{rdmacheck}}"
+dest = "/usr/bin/rdmacheck"
+mode = 0o755
+
+[[files]]
+src = "{{config}}"
+dest = "/etc/inference-bench/rdmacheck.toml"
+mode = 0o644
+
+[[files]]
+src = "{{libdir}}/libibverbs.so.1"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs.so.1"
+
+[[files]]
+src = "{{libdir}}/libibverbs/librxe-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/librxe-rdmav34.so"
+
+[[files]]
+src = "{{libdir}}/libibverbs/libmlx5-rdmav34.so"
+dest = "/usr/lib/x86_64-linux-gnu/libibverbs/libmlx5-rdmav34.so"
+
+[[files]]
+src = "{{driver_dir}}/rxe.driver"
+dest = "/etc/libibverbs.d/rxe.driver"
+libs = false
+
+[[files]]
+src = "{{driver_dir}}/mlx5.driver"
+dest = "/etc/libibverbs.d/mlx5.driver"
+libs = false
+
+[[files]]
+src = "{{qwen}}/config.json"
+dest = "/models/tiny-qwen3.5/config.json"
+
+[[files]]
+src = "{{qwen}}/model.safetensors"
+dest = "/models/tiny-qwen3.5/model.safetensors"
+
+[output]
+initramfs = "{{out}}/initramfs.cpio.zst"
+uki = "{{out}}/inference-bench.efi"
+stub = "{{stub}}"
+zstd_level = 12
+os_release = "NAME=inference-bench\nID=inference-bench\nIMAGE_ID=inference-bench-rdma\nIMAGE_VERSION={{version}}\n"

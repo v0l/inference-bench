@@ -460,15 +460,59 @@ pub fn unified_memory() -> Option<(u64, u64)> {
     Some((total, free.min(total / 4 * 3)))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[repr(C)]
+struct MemoryStatusEx {
+    length: u32,
+    memory_load: u32,
+    total_phys: u64,
+    avail_phys: u64,
+    total_page_file: u64,
+    avail_page_file: u64,
+    total_virtual: u64,
+    avail_virtual: u64,
+    avail_extended_virtual: u64,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+}
+
+#[cfg(windows)]
+pub fn unified_memory() -> Option<(u64, u64)> {
+    let mut s = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0, total_phys: 0, avail_phys: 0, total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0 };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut s) } != 0;
+    (ok && s.total_phys > 0).then_some((s.total_phys, s.avail_phys))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn unified_memory() -> Option<(u64, u64)> {
     None
 }
 
 #[cfg(feature = "wgpu")]
 pub fn probe_wgpu() -> Result<Machine> {
-    let adapters: Vec<_> = crate::backends::wgpu::adapters().into_iter().filter(|a| a.device_type != wgpu::DeviceType::Cpu).collect();
-    machine_from_adapters(adapters.iter().map(|a| (a.name.clone(), wgpu_backend(a.backend))).collect(), unified_memory())
+    let found: Vec<_> = crate::backends::wgpu::adapters().into_iter().filter(|a| a.device_type != wgpu::DeviceType::Cpu).collect();
+    for a in &found {
+        tracing::debug!(name = %a.name, vendor = a.vendor, device = a.device, backend = ?a.backend, bus = %a.device_pci_bus_id, driver = %a.driver, "wgpu adapter");
+    }
+    let integrated = found.iter().any(|a| a.device_type == wgpu::DeviceType::IntegratedGpu || a.backend == wgpu::Backend::Metal);
+    let adapters = distinct_adapters(found.iter().map(|a| ((a.vendor, a.device, a.name.clone()), (a.name.clone(), wgpu_backend(a.backend)))).collect());
+    machine_from_adapters(adapters, if integrated { unified_memory() } else { None })
+}
+
+pub fn distinct_adapters<K: PartialEq>(found: Vec<(K, (String, GpuBackend))>) -> Vec<(String, GpuBackend)> {
+    let mut seen: Vec<K> = Vec::new();
+    let mut out = Vec::new();
+    for (key, adapter) in found {
+        if !seen.contains(&key) {
+            seen.push(key);
+            out.push(adapter);
+        }
+    }
+    out
 }
 
 #[cfg(feature = "wgpu")]
@@ -615,5 +659,26 @@ mod tests {
         let devices = metal_machine().devices(&[]);
         assert!(devices[0].wgpu);
         assert!(!fake_gpus("box", 1, true).devices(&[])[0].wgpu);
+    }
+
+    #[test]
+    fn one_gpu_seen_through_vulkan_dx12_and_a_vendor_layer_is_one_device() {
+        let radeon = "AMD Radeon(TM) 860M Graphics".to_string();
+        let found = vec![
+            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan)),
+            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Dx12)),
+            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan)),
+        ];
+        assert_eq!(distinct_adapters(found), vec![(radeon, GpuBackend::Vulkan)]);
+        let two = vec![((0x10de, 1), ("a".to_string(), GpuBackend::Vulkan)), ((0x10de, 2), ("b".to_string(), GpuBackend::Vulkan))];
+        assert_eq!(distinct_adapters(two).len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_host_memory() {
+        let (total, free) = unified_memory().unwrap();
+        assert!(total > 1 << 30 && free > 0 && free <= total);
+        assert!(machine_with(Vec::new(), Vec::new()).ram_total_bytes > 0);
     }
 }

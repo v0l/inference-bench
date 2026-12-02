@@ -32,6 +32,7 @@ assets = [
 [dependencies]
 specrt = { package = "inference-bench-specrt", path = "../specrt" }
 inference-bench-kir = { path = "../kir" }
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }
 inference-bench-core.workspace = true
 inference-bench-server = { path = "../server" }
 tracing.workspace = true
@@ -44,7 +45,7 @@ ureq.workspace = true
 libc = "0.2"
 base64 = "0.22"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 specrt = { package = "inference-bench-specrt", path = "../specrt", features = ["wgpu"] }
 
 [dev-dependencies]

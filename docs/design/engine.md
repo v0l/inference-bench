@@ -36,9 +36,15 @@ The app keeps the choice per model in `settings.json` (`model_engine`) with a de
 
 ## Kernel cache
 
-`Jit::load` compiles a module with NVRTC to a CUBIN for the exact `sm_XX` (`nvrtcGetCUBIN`) and stores `<key>.cubin` under `[runtime] cache_dir` (default `~/.cache/specrt`), so the driver never JITs PTX; PTX is the fallback when NVRTC cannot emit a CUBIN. The key hashes the source, arch, options, `kir_hash`, and the NVRTC and driver versions. `[runtime] cache_max_bytes` (default 4 GB) evicts the oldest files by mtime. `[runtime] compile_jobs` sets `--split-compile` (default the CPU count, at most 8): a cold 27B FP8 compile takes 5.0 s with 8 jobs against 11.6 to 12.3 s with 1 (#398).
+`Jit::load` compiles a module with NVRTC to a CUBIN for the exact `sm_XX` (`nvrtcGetCUBIN`) and stores `<key>.cubin` under `[runtime] cache_dir` (default `~/.cache/specrt`), so the driver never JITs PTX; PTX is the fallback when NVRTC cannot emit a CUBIN. The key hashes the source, arch, options, `kir_hash`, and the NVRTC and driver versions. `[runtime] cache_max_bytes` (default 4 GB) evicts the oldest files by mtime. `[runtime] compile_jobs` sets `--split-compile` (default 1, which omits it). With 2 or more jobs NVRTC register allocation of kernels at the 255 register limit depends on the other kernels in the module and changes between identical builds (`flash_mma` stack 32 to 192 B, `batch_decode_attention` 120 to 164 regs), so the default is the deterministic setting; the price is a longer first compile, see `docs/generated/perf/split-compile.md` (#1164).
 
 `inference-bench warmup --spec <spec> --max-ctx N --slots N` builds every module without loading weights. It completes the spec from the checkpoint config first (`runtime::warmup_spec`), so the server's later load hits the cache; `max_ctx`, `slots` and `kv_planes` are part of the key, the prefill chunk is not.
+
+### Prebuilt cubins
+
+`inference-bench prebuild --config <server.toml> --gpu <name or sm_XY:SMS:SMEM> --out <dir> [--root <image tree>]` writes the cubins of every `[[models]]` entry for each named GPU, with no GPU on the build host (only NVRTC). The module is built the way that config loads it: `serve::serving_modules` with `max_num_seqs` set, else `engine::native_modules`, both through `runtime::load_modules` (the decoder module, the NVFP4 draft head quantiser when the spec has one, the vision encoder). The kernel source depends on the SM count and the opt-in shared memory, not only the arch, so the target is a GPU model; `prebuild::GPUS` lists a100, rtx-4090, l4, l40s, h100-sxm, h100-pcie, rtx-5090 and rtx-pro-6000, and `--gpu all` builds them all.
+
+A prebuilt cubin is named by `jit::prebuilt_key` (source, `arch_name`, `kir_hash`, no tool versions) so it stays valid on any driver that runs the arch. `Jit::load` reads, in order: the versioned cubin or PTX when NVRTC is present; the prebuilt cubin; then compiles with NVRTC. NVRTC is only loaded on a miss, and the load fails with the NVRTC message only then. A prebuilt cubin the driver refuses is logged and NVRTC compiles instead.
 
 ## Weight loading
 

@@ -161,8 +161,9 @@ fn seed_pool(seed: u64) -> [u32; 4] {
         }
     }
     for &e in entropy.iter().skip(4) {
-        for p in pool.iter_mut() {
-            *p = mix(*p, hashmix(e));
+        for slot in pool.iter_mut() {
+            let h = hashmix(e);
+            *slot = mix(*slot, h);
         }
     }
     pool

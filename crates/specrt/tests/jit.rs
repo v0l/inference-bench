@@ -89,6 +89,50 @@ fn draft_tokens_do_not_change_the_module() {
 }
 
 #[test]
+fn default_compile_is_single_job() {
+    assert_eq!(specrt::jit::default_compile_jobs(), 1);
+}
+
+#[test]
+#[ignore = "needs NVRTC and cuobjdump"]
+fn default_compile_keeps_register_use_across_builds() {
+    assert_register_use_stable(specrt::jit::default_compile_jobs());
+}
+
+fn assert_register_use_stable(jobs: usize) {
+    let target = kir::Target::cuda(12, 0, 188, 99 * 1024);
+    let m = Module::generate_kv(&nvfp4_27b(), 32768, 1, &target).unwrap();
+    let other = Module::generate_kv(&nvfp4_27b(), 8192, 1, &kir::Target::cuda(12, 0, 188, 99 * 1024)).unwrap();
+    let (a, b) = std::thread::scope(|s| {
+        let noise = s.spawn(|| specrt::jit::cubin_for(&other.source, "sm_120a", jobs).unwrap());
+        let a = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+        let b = specrt::jit::cubin_for(&m.source, "sm_120a", jobs).unwrap();
+        noise.join().unwrap();
+        (a, b)
+    });
+    assert!(res_usage(&a) == res_usage(&b), "register and stack use differ between two builds at {jobs} jobs");
+}
+
+fn cuobjdump() -> std::path::PathBuf {
+    let from_home = std::env::var_os("CUDA_HOME").map(|h| Path::new(&h).join("bin/cuobjdump"));
+    let from_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("cuobjdump")).find(|f| f.is_file()));
+    from_home
+        .filter(|f| f.is_file())
+        .or(from_path)
+        .or_else(|| Some(Path::new("/usr/local/cuda/bin/cuobjdump").to_path_buf()).filter(|f| f.is_file()))
+        .expect("cuobjdump not found in CUDA_HOME/bin, PATH or /usr/local/cuda/bin")
+}
+
+fn res_usage(cubin: &[u8]) -> String {
+    let path = std::env::temp_dir().join(format!("specrt-res-{}-{:x}.cubin", std::process::id(), cubin.len()));
+    std::fs::write(&path, cubin).unwrap();
+    let out = std::process::Command::new(cuobjdump()).arg("-res-usage").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
 fn warmup_resolves_the_spec_the_server_loads() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml");
     let raw = Spec::load(&path).unwrap();

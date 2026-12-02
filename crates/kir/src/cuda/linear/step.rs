@@ -34,31 +34,6 @@ int ks = tid / LA_D;
     o.push_str(&delta_update(4, st, true));
     o.push_str(&at(4, "__syncthreads();\n"));
     o.push_str(&gated_output(4, "out[h * LA_D + v]", "lin[LA_Z_OFF + h * LA_D + v]", out_gate));
-    o.push_str("}\n\n");
-    o.push_str(
-        "extern \"C\" __global__ void gdn_qk_prep(const float* mix, float* qn, float* kn) {
-    __shared__ float scratch[32];
-    int kh = blockIdx.x;
-    int t = blockIdx.y;
-    int d = threadIdx.x;
-    const float* row = mix + (size_t)t * LA_CONV_DIM;
-    float q = row[kh * LA_D + d];
-    float k = row[LA_KEY_DIM + kh * LA_D + d];
-    float qss = block_reduce<false>(q * q, scratch);
-    float kss = block_reduce<false>(k * k, scratch);
-    size_t at = ((size_t)t * LA_KH + kh) * LA_D + d;
-    qn[at] = l2_q(q, qss);
-    kn[at] = l2_k(k, kss);
-}
-
-extern \"C\" __global__ void gdn_gates(const float* ba, const float* neg_a, const float* dt_bias, float* g, float* beta) {
-    int t = blockIdx.x;
-    for (int h = threadIdx.x; h < LA_VH; h += blockDim.x) {
-        size_t at = (size_t)t * LA_VH + h;
-        gdn_gate(ba + (size_t)t * LA_BA_ROWS, neg_a, dt_bias, h, g[at], beta[at]);
-    }
-}
-",
-    );
+    o.push_str("}\n");
     o
 }

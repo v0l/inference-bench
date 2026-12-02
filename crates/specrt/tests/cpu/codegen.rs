@@ -404,6 +404,28 @@ fn launch_geometry_comes_from_kir_builders() {
 }
 
 #[test]
+fn delta_net_row_kernels_come_from_descriptions_bound_to_the_spec() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml");
+    let mut s = Spec::load(&path).unwrap();
+    let t = kir::Target::sm_120();
+    let ks = specrt::codegen::delta_kernels(&s, &t).unwrap();
+    assert_eq!(ks.iter().map(|k| k.name).collect::<Vec<_>>(), specrt::codegen::DELTA_KERNELS);
+    let m = Module::generate_kv(&s, 4096, 1, &t).unwrap();
+    for name in specrt::codegen::DELTA_KERNELS {
+        assert!(m.kernels.contains(&name), "{name} is not in the module");
+    }
+    for gone in ["gdn_qk_prep", "gdn_gates", "gdn_gated_norm"] {
+        assert!(!m.source.contains(&format!(" {gone}(")), "{gone} is still hand written");
+    }
+    let norm = |m: &Module| m.source.split("delta_gated_norm(").nth(1).unwrap().split("\n}\n").next().unwrap().to_string();
+    assert!(norm(&m).contains("expf(-za)") && !norm(&m).contains("1.0f / (1.0f + expf(-za))"));
+    s.linear_attention.as_mut().unwrap().gate_sigmoid = true;
+    let sig = Module::generate_kv(&s, 4096, 1, &t).unwrap();
+    assert!(norm(&sig).contains("(1.0f / (1.0f + expf(-za)))"), "{}", norm(&sig));
+    assert!(specrt::codegen::delta_kernels(&spec("qwen3-0.6b.toml"), &t).unwrap().is_empty());
+}
+
+#[test]
 fn module_bakes_spec_constants() {
     let m = Module::generate(&spec("qwen3-0.6b.toml"), 256).unwrap();
     assert!(!m.source.contains("{{"));

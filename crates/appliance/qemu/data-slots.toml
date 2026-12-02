@@ -1,0 +1,13 @@
+api_keys = ["sk-appliance-slots"]
+
+[specs]
+auto_update = true
+url = "{{specs_url}}"
+repo = "ib/specs"
+branch = "main"
+update_hours = 24
+
+[[models]]
+id = "data-whisper"
+model = "/var/lib/inference-bench/models/data-whisper"
+preload = true

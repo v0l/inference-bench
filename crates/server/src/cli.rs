@@ -53,6 +53,8 @@ pub struct ServeArgs {
     pub stall_budget_ms: Option<u64>,
     #[arg(long, help = "Smallest prompt chunk per step while the stall cap is active (default 0, no floor)")]
     pub min_stall_chunk_tokens: Option<usize>,
+    #[arg(long, help = "Prefill calls one step makes while streams decode (default 2, 0 is no limit)")]
+    pub prefill_calls_per_step: Option<usize>,
     #[arg(long, help = "Seconds before an idle model is unloaded")]
     pub idle_unload_secs: Option<u64>,
     #[arg(long, help = "Write an access log (JSON lines) here")]
@@ -108,6 +110,7 @@ impl ServeArgs {
         config.max_overtakes = self.max_overtakes.or(config.max_overtakes);
         config.stall_budget_ms = self.stall_budget_ms.or(config.stall_budget_ms);
         config.min_stall_chunk_tokens = self.min_stall_chunk_tokens.or(config.min_stall_chunk_tokens);
+        config.prefill_calls_per_step = self.prefill_calls_per_step.or(config.prefill_calls_per_step);
         if let Some(n) = self.idle_unload_secs {
             config.idle_unload_secs = Some(n);
         }
@@ -135,12 +138,16 @@ impl ServeArgs {
     }
 
     pub fn run_initialised(&self, log: &LogArgs) -> Result<()> {
+        self.run_until(log, shutdown_signal())
+    }
+
+    pub fn run_until(&self, log: &LogArgs, stop: impl std::future::Future<Output = Result<()>>) -> Result<()> {
         let config = self.into_config(log.log_prompts)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         runtime.block_on(async move {
             let handle = Server::new(config).start().await?;
             tokio::select! {
-                r = shutdown_signal() => r?,
+                r = stop => r?,
                 _ = wait_forever() => {}
             }
             handle.stop().await
