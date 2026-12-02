@@ -34,7 +34,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 22);
+    assert_eq!(kernels().len(), 29);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -143,7 +143,7 @@ fn emitter_hints_are_checked() {
     assert_err(&OK.replace("let v", "keep cuda v"), 4, 15, "keep is for per row");
     let src = OK.replace("per group", "per row").replace("    param x", "    const c = 2 fold wgsl;\n    address base;\n    param x").replace("let v", "keep wgsl v");
     let m = parse(&src).unwrap();
-    assert_eq!(m.to_string(), src.replace("param x: f32 activation read;\n    param y", "param x: f32 activation read;\n    param y"));
+    assert_eq!(m.to_string(), src);
     let toml = kirlang::toml(&m).unwrap().remove(0);
     assert!(toml.contains("fold = true") && toml.contains("wgsl_const = true") && toml.contains("address = \"base\"") && toml.contains("materialize = \"wgsl\""), "{toml}");
 }

@@ -174,13 +174,25 @@ fn compose_gather_lookup_and_scatter_match_the_stage_toml() {
         ("scatter_rows", "\"rows\"", "rows", "[[stage]]\nop = \"tile_load\"\nname = \"v\"\nsrc = \"rows\"\n", store.replace("op = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"", "op = \"scatter\"\ndst = \"out\"\nvalue = \"y\"\nindex = \"ids\"")),
     ];
     for (name, rows, table, load, tail) in cases {
-        let toml = format!("{}{}{}{}{load}{tail}", head(name, rows), param(table, "read"), if table == "rows" { param("out", "write") } else { param("out", "write") }, "");
+        let toml = format!("{}{}{}{load}{tail}", head(name, rows), param(table, "read"), param("out", "write"));
         let t = Target::sm_120();
         let theirs = Description::parse(&toml).unwrap().build(&t, &shape());
         let ours = kirlang(name, &t, &shape());
         assert_eq!(ours, theirs, "{name}");
         assert_eq!(emit(&ours), emit(&theirs), "{name}");
         assert!(emit(&ours).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn head_rms_variants_lower_byte_identical_to_their_toml() {
+    let s = shape().num("qkv_row", 4096.0).num("hd_g", 256.0).num("hd_s", 128.0).num("q_w", 2048.0).num("kv_w", 512.0).num("heads", 8.0).num("head_dim", 128.0);
+    for name in ["g4_k_norm_g", "g4_k_norm_s", "g4_q_norm_g", "g4_q_norm_s", "g4_v_norm_g", "g4_v_norm_s", "v4_q_rms"] {
+        let theirs = Description::parse(&spec(&format!("specrt/specs/{name}.toml"))).unwrap().build(&Target::sm_120(), &s);
+        let ours = kirlang(name, &Target::sm_120(), &s);
+        assert!(theirs.is_ok(), "{name}: {theirs:?}");
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(emit(&ours), emit(&theirs), "{name}");
     }
 }
 

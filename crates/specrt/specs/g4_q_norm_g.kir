@@ -1,0 +1,5 @@
+kernel g4_q_norm_g over hd_g per group threads 128 {
+    param x: f32 activation write;
+    param w: f32 weight read;
+    x[row * qkv_row + grp * hd_g + i] = rms_norm(x[row * qkv_row + grp * hd_g + i], norm_eps) * w[i];
+}
