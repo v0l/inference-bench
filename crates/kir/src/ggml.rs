@@ -140,11 +140,29 @@ inline float nibbles8(uint2 q, thread const float* xc) {
     return s;
 }
 
+inline uint wu32(device const uchar* w, ulong i) {
+    return *reinterpret_cast<device const uint*>(w + i);
+}
+
+inline uint2 scale_min_words(uint3 sw, uint j) {
+    uint s0 = (sw[(j + 4u) >> 2u] >> (8u * ((j + 4u) & 3u))) & 0xffu;
+    if (j < 4u) {
+        return uint2((sw[j >> 2u] >> (8u * (j & 3u))) & 63u, s0 & 63u);
+    }
+    uint lo = (sw[(j - 4u) >> 2u] >> (8u * ((j - 4u) & 3u))) & 0xffu;
+    uint hi = (sw[j >> 2u] >> (8u * (j & 3u))) & 0xffu;
+    return uint2((s0 & 0xfu) | ((lo >> 6u) << 4u), (s0 >> 4u) | ((hi >> 6u) << 4u));
+}
+
 inline float dot8_q4_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {
     uint j = i0 / 64u;
     uint within = i0 % 64u;
     bool hi = within >= 32u;
-    uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+    uint3 sw = uint3(wu32(w, sb + 4ul), wu32(w, sb + 8ul), wu32(w, sb + 12ul));
+    uint2 sm = scale_min_words(sw, 2u * j + (hi ? 1u : 0u));
+    uint dd = wu32(w, sb);
+    float d = float(as_type<half>(ushort(dd & 0xffffu)));
+    float dmin = float(as_type<half>(ushort(dd >> 16u)));
     uint2 q = wpair(w, sb + 16ul + 32ul * j + (within % 32u));
     if (hi) {
         q >>= 4u;
@@ -153,7 +171,7 @@ inline float dot8_q4_k(device const uchar* w, ulong sb, uint i0, thread const fl
     for (uint t = 0u; t < 8u; t++) {
         sx += xc[t];
     }
-    return wf16(w, sb) * float(sm.x) * nibbles8(q, xc) - wf16(w, sb + 2ul) * float(sm.y) * sx;
+    return d * float(sm.x) * nibbles8(q, xc) - dmin * float(sm.y) * sx;
 }
 
 inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const float* xc) {

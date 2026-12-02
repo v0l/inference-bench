@@ -9,6 +9,7 @@ let kernelDir = CommandLine.arguments[1]
 let fixtureDir = CommandLine.arguments[2]
 let queue = device.makeCommandQueue()!
 var failed = 0
+let rowsPerSimd = Int(ProcessInfo.processInfo.environment["ROWS"] ?? "2")!
 
 struct Lcg {
     var s: UInt64
@@ -97,10 +98,10 @@ for name in ["bf16", "q8_0", "q4_k", "q6_k"] {
     let viaNorm = w.want.map { dot($0, normed) }
     let tol = 2e-4
     let st = try pipeline("linear_ggml", name: "linear_ggml", n: UInt32(n), k: UInt32(k), eps: nil)
-    _ = run(st, [dataBuf, rowsBuf, buf(x), out], groups: (n + 7) / 8)
+    _ = run(st, [dataBuf, rowsBuf, buf(x), out], groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd))
     check("linear \(name)", floats(out, n), plain, tol: tol)
     let sn = try pipeline("norm_ggml", name: "norm_ggml", n: UInt32(n), k: UInt32(k), eps: 1e-6)
-    _ = run(sn, [dataBuf, rowsBuf, buf(x), buf(nw), out], groups: (n + 7) / 8)
+    _ = run(sn, [dataBuf, rowsBuf, buf(x), buf(nw), out], groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd))
     check("norm then gemv \(name)", floats(out, n), viaNorm, tol: tol)
     let pairs = n / 2
     let gate = device.makeBuffer(length: 4 * pairs, options: .storageModeShared)!
@@ -144,9 +145,9 @@ func bench(_ label: String, _ file: String, name: String, n: Int, k: Int, rowByt
     let out = device.makeBuffer(length: 4 * n, options: .storageModeShared)!
     let st = try pipeline(file, name: name, n: UInt32(n), k: UInt32(k), eps: nil)
     let args = [wbuf, buf(table), buf(x), out]
-    _ = run(st, args, groups: (n + 7) / 8, reps: 3)
+    _ = run(st, args, groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd), reps: 3)
     let reps = 100
-    let t = run(st, args, groups: (n + 7) / 8, reps: reps) / Double(reps)
+    let t = run(st, args, groups: (n + 4 * rowsPerSimd - 1) / (4 * rowsPerSimd), reps: reps) / Double(reps)
     print(String(format: "msl %@ m=%d k=%d: %.3f ms %.1f GB/s weights", label, n, k, t * 1e3, Double(bytes) / t / 1e9))
 }
 
