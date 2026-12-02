@@ -135,7 +135,11 @@ impl GemvKernel {
             Gemv::GateUpAct { decoder } => (decoder, 0, 0, false, Epilogue::Act, true),
             _ => return Err(format!("{}: gemv has no Msl lowering", self.name)),
         };
-        let weights = if WeightFormat::from_decoder(decoder) == Some(WeightFormat::Bf16) { Weights::Bf16 } else { Weights::Ggml };
+        let weights = match WeightFormat::from_decoder(decoder) {
+            Some(WeightFormat::Bf16) => Weights::Bf16,
+            Some(WeightFormat::Affine(a)) => Weights::Affine(a),
+            _ => Weights::Ggml,
+        };
         let rows = if epilogue == Epilogue::Act { 2 } else { crate::msl_gemv::rows_per_simdgroup(weights, n) };
         let prologue = if normed { crate::heavy::norm_prologue() } else { Vec::new() };
         crate::msl_gemv::emit(&self.target, &MslGemvSpec { name: self.name.clone(), weights, n, k, rows, prologue, epilogue, bias, act: crate::Activation::Silu })
