@@ -119,11 +119,9 @@ inline uint2 wpair(device const uchar* w, ulong i) {
 }
 
 inline float nibbles8(uint2 q, thread const float* xc) {
-    float s = 0.0f;
-    for (uint t = 0u; t < 4u; t++) {
-        s += float((q.x >> (8u * t)) & 0xfu) * xc[t] + float((q.y >> (8u * t)) & 0xfu) * xc[4u + t];
-    }
-    return s;
+    float4 a = float4(as_type<uchar4>(q.x & 0x0f0f0f0fu));
+    float4 b = float4(as_type<uchar4>(q.y & 0x0f0f0f0fu));
+    return dot(a, float4(xc[0], xc[1], xc[2], xc[3])) + dot(b, float4(xc[4], xc[5], xc[6], xc[7]));
 }
 
 inline uint wu32(device const uchar* w, ulong i) {
@@ -171,11 +169,9 @@ inline float dot8_q6_k(device const uchar* w, ulong sb, uint i0, thread const fl
         lo >>= 4u;
     }
     top >>= 2u * seg;
-    float s = 0.0f;
-    for (uint t = 0u; t < 4u; t++) {
-        s += float(int(((lo.x >> (8u * t)) & 0xfu) | (((top.x >> (8u * t)) & 3u) << 4u)) - 32) * xc[t];
-        s += float(int(((lo.y >> (8u * t)) & 0xfu) | (((top.y >> (8u * t)) & 3u) << 4u)) - 32) * xc[4u + t];
-    }
+    float4 a = float4(as_type<uchar4>((lo.x & 0x0f0f0f0fu) | ((top.x & 0x03030303u) << 4u))) - 32.0f;
+    float4 b = float4(as_type<uchar4>((lo.y & 0x0f0f0f0fu) | ((top.y & 0x03030303u) << 4u))) - 32.0f;
+    float s = dot(a, float4(xc[0], xc[1], xc[2], xc[3])) + dot(b, float4(xc[4], xc[5], xc[6], xc[7]));
     return wf16(w, sb + 208ul) * wi8(w, sb + 192ul + 8ul * hr + l / 16u + 2u * seg) * s;
 }
 
