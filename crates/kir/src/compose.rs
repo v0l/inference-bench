@@ -905,9 +905,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 if self.has_sum() {
                     return Err(format!("{}: a block_sum needs block iteration", k.name));
                 }
-                s.push_str(&format!(
-                    "    if (gid.x >= p.a[0] * WIDTH) {{\n        return;\n    }}\n    uint t = gid.x / WIDTH;\n    uint i = gid.x % WIDTH;\n    uint idx = gid.x;\n"
-                ));
+                s.push_str("    if (gid.x >= p.a[0] * WIDTH) {\n        return;\n    }\n    uint t = gid.x / WIDTH;\n    uint i = gid.x % WIDTH;\n    uint idx = gid.x;\n");
                 for l in plan.final_pass() {
                     s.push_str(&format!("    {l}\n"));
                 }
