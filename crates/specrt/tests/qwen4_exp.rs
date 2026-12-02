@@ -216,7 +216,7 @@ fn a_gated_residual_is_checked_against_the_spec() {
     let both = harness_family().replace("[norm]\npre = false", "[norm]\npre = false\n\n[hyper]\nstreams = \"hc_count\"");
     assert!(format!("{:#}", harness_with(&both).unwrap_err()).contains("[hyper]"));
     assert!(bad("op = \"post\"", "op = \"pre\"").contains("Post"));
-    assert!(bad("b = { buffer = \"hc_normed\" }", "b = { buffer = \"nowhere\" }").contains("nowhere"));
+    assert!(bad("b]\nbuffer = \"hc_normed\"", "b]\nbuffer = \"nowhere\"").contains("nowhere"));
     assert!(bad("hc_inject = \"hc_streams\"", "hc_inject = \"hc_nothing\"").contains("hc_nothing"));
     let missing = harness_with(&harness_family().replacen("kernel = \"hc_up\"", "kernel = \"hc_missing\"", 1)).unwrap();
     let e = specrt::codegen::gated_kernels(&missing, &kir::Target::sm_120()).unwrap_err().to_string();
@@ -329,10 +329,10 @@ fn the_plan_runs_the_ple_prelude_before_the_attn_residual_of_each_block() {
 fn a_prelude_is_checked_against_the_spec() {
     let bad = |from: &str, to: &str| format!("{:#}", harness_with(&harness_family().replacen(from, to, 1)).unwrap_err());
     assert!(bad("ple_ids = \"ngram_heads\"", "ple_ids = \"ngram_nothing\"").contains("ngram_nothing"));
-    assert!(bad("idx = { buffer = \"ple_ids\" }", "idx = { buffer = \"nowhere\" }").contains("nowhere"));
-    assert!(bad("state = { state = \"ngram_history\" }", "state = { state = \"ssm\" }").contains("prelude layers"));
+    assert!(bad("idx]\nbuffer = \"ple_ids\"", "idx]\nbuffer = \"nowhere\"").contains("nowhere"));
+    assert!(bad("state = \"ngram_history\"", "state = \"ssm\"").contains("prelude layers"));
     assert!(bad("layers_base = 1", "layers_base = 3").contains("ple_layer_ids"));
-    let wrong = harness_with(&harness_family().replacen("idx = { buffer = \"ple_ids\" }", "idx = { buffer = \"ple_emb\" }", 1)).unwrap();
+    let wrong = harness_with(&harness_family().replacen("[prelude.node.bind.idx]\nbuffer = \"ple_ids\"", "[prelude.node.bind.idx]\nbuffer = \"ple_emb\"", 1)).unwrap();
     let e = specrt::codegen::prelude_kernels(&wrong, 256, &kir::Target::sm_120()).unwrap_err().to_string();
     assert!(e.contains("wrong kind"), "{e}");
     let mut two = config().replace("\"ple_layer_ids\": [\n      2\n    ]", "\"ple_layer_ids\": [2, 3]");
