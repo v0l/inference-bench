@@ -54,6 +54,8 @@ The fusion dry run (`inference-bench kernels --plan --phase prefill --tokens 409
   - `delta_conv_qk_norm`: `kir::group::join_groups` runs `delta_conv` (`conv` stage: the history window over earlier token rows of `lin`, then the conv state) as a 256 thread block, syncs, and hands each block's two 128 column heads to `delta_qk_norm`. The head sums use `kir_group_sum`, the warp order of `kir_block_sum` over each 128 thread half, so qn and kn keep their bits. `gdn_conv_keep` still runs after it.
   - `delta_gated_norm_quant`: `kir::group::join_rows` runs the 48 heads of `delta_gated_norm` as 64 thread groups of one 1,024 thread row block, then `act_quant_fp8_token` (`planes_load`, a block max, the scale `amax / 448` put once per row, `e4m3` pair stores) over the same row. The `lin_out` GEMM then reads that fp8 row and scale straight away; the GEMM's own `quant_rows_fp8_token` launch is gone. Only for per token fp8 `lin_out` (`codegen::delta_quant_joins`).
 
+  Both joins are off by default: `[runtime] delta_joins = true` turns them on (`compile::Options::with_delta_joins`), because nsys shows them no faster than the two kernel path (#1749 tunes them; the switch goes on by default once a paired A/B shows 5 percent or better).
+
   `delta_join.rs` checks the plan, the kernel text and, on a GPU, that both joined kernels give the same bits as the kernels they replace. `lin_ba + delta gates` still runs as two launches.
 - `[runtime] chunked_scan` (on) reads long prompts through described recurrent mixers with tensor core chunk kernels.
 

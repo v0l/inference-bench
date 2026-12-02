@@ -137,12 +137,24 @@ fn tensor_parallel_passes_reproduce_the_hand_rewrite() {
 }
 
 #[test]
-fn passes_leave_single_rank_plans_alone_but_the_delta_joins() {
-    let mut joined = 0;
+fn passes_leave_single_rank_plans_alone() {
     for (name, spec) in all_specs() {
         for phase in [Phase::Prefill, Phase::Decode, Phase::Verify] {
             let plan = Plan::build(&spec, phase, true);
-            let got = compile(&spec, plan.clone(), &sm120(), &Options::planes(4096)).unwrap();
+            assert_eq!(compile(&spec, plan.clone(), &sm120(), &Options::planes(4096)).unwrap(), plan, "{name} {phase:?}");
+        }
+    }
+}
+
+#[test]
+fn passes_leave_single_rank_plans_alone_but_the_delta_joins() {
+    let mut joined = 0;
+    for (name, spec) in all_specs() {
+        let mut spec = spec;
+        spec.runtime.delta_joins = true;
+        for phase in [Phase::Prefill, Phase::Decode, Phase::Verify] {
+            let plan = Plan::build(&spec, phase, true);
+            let got = compile(&spec, plan.clone(), &sm120(), &Options::planes(4096).with_delta_joins(true)).unwrap();
             let fused: Vec<&specrt::plan::Fused> = all_ops(&got).into_iter().filter_map(|o| match o {
                 Op::Fused(f) => Some(f),
                 _ => None,

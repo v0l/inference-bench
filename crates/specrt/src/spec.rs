@@ -193,6 +193,8 @@ pub struct RuntimeOptions {
     #[serde(skip_serializing_if = "is_false")]
     pub pdl: bool,
     pub fuse: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub delta_joins: bool,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub fuse_speculate: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -518,7 +520,7 @@ impl PrefixCacheOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
-        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, fuse_speculate: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, wide_heads: true, fp4_tma: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
+        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, delta_joins: false, fuse_speculate: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, wide_heads: true, fp4_tma: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
     }
 }
 

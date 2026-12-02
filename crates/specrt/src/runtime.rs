@@ -1675,7 +1675,7 @@ impl Runtime {
             plans: {
                 let opts = match tp {
                     Some(_) => crate::compile::Options::ranked(crate::graph::Graph::decoder().shards()?, spec.runtime.fuse, max_ctx),
-                    None => crate::compile::Options::planes(max_ctx),
+                    None => crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins),
                 };
                 Plans::compile(spec, use_mma, &target, &opts, role)?
             },
@@ -1749,7 +1749,7 @@ impl Runtime {
             rt.fill_tune_inputs()?;
             let picks = rt.tune_gemms()?;
             if !picks.is_empty() {
-                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx), role)?;
+                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins), role)?;
             }
             let measured = picks.iter().filter(|p| !p.cached).count();
             rt.gemm_tune_secs = started.elapsed().as_secs_f64();
@@ -1890,7 +1890,7 @@ impl Runtime {
         let bytes = fresh.bytes();
         self.weight_bytes = self.weight_bytes - self.layers[layer].bytes() + bytes;
         self.layers[layer] = fresh;
-        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx), self.role)?;
+        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx).with_delta_joins(spec.runtime.delta_joins), self.role)?;
         self.spec = spec;
         Ok(bytes)
     }

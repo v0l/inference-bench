@@ -26,19 +26,24 @@ pub struct Options {
     pub context: usize,
     pub capture_groups: bool,
     pub probe: Option<Probe>,
+    pub delta_joins: bool,
 }
 
 impl Options {
     pub fn planes(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
     }
 
     pub fn ranked(shards: BTreeMap<String, Shard>, fuse: bool, context: usize) -> Options {
-        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
+    }
+
+    pub fn with_delta_joins(self, on: bool) -> Options {
+        Options { delta_joins: on, ..self }
     }
 
     pub fn gemv(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None, delta_joins: false }
     }
 }
 
@@ -123,7 +128,7 @@ struct Ctx<'a> {
     ops: &'a [Op],
     layers: &'a [usize],
     writes_x: Vec<bool>,
-    joins: Vec<(&'static str, u32)>,
+    joins: Vec<Emitted>,
 }
 
 impl Ctx<'_> {
@@ -152,11 +157,8 @@ impl Ctx<'_> {
     }
 
     fn joined(&self, kernel: &str, members: Vec<Op>) -> Option<Op> {
-        let la = self.spec.linear_attention.as_ref()?;
-        let (k, threads) = self.joins.iter().copied().find(|(k, _)| *k == kernel)?;
-        let (rows, per) = if kernel == crate::codegen::DELTA_CONV_QK_NORM { (la.conv_dim(), threads as usize) } else { (la.value_dim(), la.value_dim()) };
-        let params: &'static [&'static str] = if kernel == crate::codegen::DELTA_CONV_QK_NORM { &["lin", "conv_w", "conv_state", "slot", "mix", "qn", "kn"] } else { &["o", "lin", "norm_w", "out_hi", "out_lo", "q", "scale"] };
-        Some(Ctx::fused(members, vec![(0, Emitted { kernel: k, params, threads, rows, rows_per_block: per, blocks_per_sm: None })]))
+        let e = self.joins.iter().find(|e| e.kernel == kernel)?;
+        Some(Ctx::fused(members, vec![(0, e.clone())]))
     }
 
     fn delta(&self, a: usize, b: usize, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
@@ -250,7 +252,7 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
         return Ok((Vec::new(), None));
     }
     let writes_x = ops.iter().map(|o| writes_x(signer, o, layer)).collect::<Result<Vec<bool>>>()?;
-    let joins = if opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() { crate::codegen::delta_joins(spec, target).map(|ks| ks.iter().map(|k| (k.name, k.threads)).collect()).unwrap_or_default() } else { Vec::new() };
+    let joins = if opts.delta_joins && opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() { crate::codegen::delta_join_launches(spec, target).unwrap_or_default() } else { Vec::new() };
     let ctx = Ctx { spec, target, opts, ops, layers, writes_x, joins };
     let emits = |units: &[&Unit]| ctx.launches(units);
     let count = Count::new(phase, if phase == Phase::Prefill { prefill_tokens(spec, opts) } else { 1 }, opts.context);

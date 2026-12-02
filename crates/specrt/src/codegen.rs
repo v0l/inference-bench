@@ -424,6 +424,19 @@ pub fn delta_joins(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>
     Ok(out)
 }
 
+pub fn delta_join_launches(spec: &Spec, target: &kir::Target) -> Result<Vec<crate::plan::Emitted>> {
+    let Some(la) = spec.linear_attention.as_ref() else { return Ok(Vec::new()) };
+    Ok(delta_joins(spec, target)?
+        .iter()
+        .map(|k| {
+            let conv = k.name == DELTA_CONV_QK_NORM;
+            let params: &'static [&'static str] = if conv { &["lin", "conv_w", "conv_state", "slot", "mix", "qn", "kn"] } else { &["o", "lin", "norm_w", "out_hi", "out_lo", "q", "scale"] };
+            let (rows, per) = if conv { (la.conv_dim(), k.threads as usize) } else { (la.value_dim(), la.value_dim()) };
+            crate::plan::Emitted { kernel: k.name, params, threads: k.threads, rows, rows_per_block: per, blocks_per_sm: None }
+        })
+        .collect())
+}
+
 pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let mut names: Vec<&str> = Vec::new();
     if spec.block_residual.is_some() {
@@ -911,7 +924,7 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?).chain(delta_joins(spec, target)?) {
+        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?).chain(if spec.runtime.delta_joins { delta_joins(spec, target)? } else { Vec::new() }) {
             if !distinct.iter().any(|d| d.name == k.name) {
                 distinct.push(k);
             }

@@ -35,7 +35,8 @@ fn bits_differ<T: PartialEq>(a: &[T], b: &[T]) -> usize {
 #[ignore = "needs a CUDA GPU"]
 fn joined_delta_kernels_are_bit_identical_to_the_kernels_they_replace() {
     use cudarc::driver::{LaunchConfig, PushKernelArg};
-    let spec = nvfp4_27b();
+    let mut spec = nvfp4_27b();
+    spec.runtime.delta_joins = true;
     let la = spec.linear_attention.clone().unwrap();
     let (stream, m, module) = gpu_module(&spec);
     let f = |n: &str| m.load_function(n).unwrap();
@@ -126,9 +127,10 @@ fn the_join_pass_builds_gated_norm_and_token_quant_as_one_kernel() {
 
 #[test]
 fn the_compiled_planes_prefill_plan_runs_both_delta_joins() {
-    let s = nvfp4_27b();
+    let mut s = nvfp4_27b();
+    s.runtime.delta_joins = true;
     let t = kir::Target::sm_120();
-    let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096)).unwrap();
+    let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096).with_delta_joins(true)).unwrap();
     let ops = plan.layer(specrt::spec::Block::Linear);
     let kernels: Vec<&str> = ops.iter().filter_map(|o| match o {
         specrt::plan::Op::Fused(f) => Some(f.emitted[0].1.kernel),
@@ -148,17 +150,30 @@ fn tiny_hybrid_fixtures_get_the_joins_their_quant_allows() {
     let t = kir::Target::sm_120();
     for (dir, want) in [("tiny-qwen3.5", 1), ("tiny-qwen3.5-27b", 1), ("tiny-qwen3.5-nvfp4", 1), ("tiny-qwen3.5-moe", 1)] {
         let json = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir).join("config.json")).unwrap();
-        let s = Spec::from_hf_config(&json).unwrap();
-        let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096)).unwrap();
+        let mut s = Spec::from_hf_config(&json).unwrap();
+        s.runtime.delta_joins = true;
+        let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096).with_delta_joins(true)).unwrap();
         let fused = plan.layer(specrt::spec::Block::Linear).iter().filter(|o| matches!(o, specrt::plan::Op::Fused(_))).count();
         assert_eq!(fused, want, "{dir}");
     }
 }
 
 #[test]
+fn the_joins_are_off_unless_the_runtime_asks_for_them() {
+    let s = nvfp4_27b();
+    let t = kir::Target::sm_120();
+    assert!(!s.runtime.delta_joins);
+    let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096)).unwrap();
+    assert_eq!(plan, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true));
+    let module = specrt::codegen::Module::generate_kv(&s, 4096, 1, &t).unwrap();
+    assert!(!module.kernels.contains(&specrt::codegen::DELTA_CONV_QK_NORM) && !module.kernels.contains(&specrt::codegen::DELTA_GATED_NORM_QUANT));
+}
+
+#[test]
 fn the_join_pass_refuses_a_consumer_that_sums_over_the_whole_row() {
     let t = kir::Target::sm_120();
-    let s = nvfp4_27b();
+    let mut s = nvfp4_27b();
+    s.runtime.delta_joins = true;
     let r = specrt::kir_kernel::Registry::active();
     let sym = specrt::codegen::delta_symbols(&s);
     let norm = r.get("delta_gated_norm").unwrap().build(&t, &sym).unwrap();
