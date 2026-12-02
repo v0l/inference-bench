@@ -210,6 +210,7 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
         o.push_str(&format!("    {ty} {} [[buffer({i})]],\n", b.name));
     }
     o.push_str("    uint3 wid [[threadgroup_position_in_grid]],\n    uint sg [[simdgroup_index_in_threadgroup]],\n    uint lane [[thread_index_in_simdgroup]]) {\n");
+    o.push_str(&format!("    x += (ulong)wid.z * K;\n    out += (ulong)wid.z * {};\n", if s.epilogue == Epilogue::Act { "(N / 2u)" } else { "N" }));
     o.push_str("    uint first = (wid.x * SIMDGROUPS + sg) * ROWS;\n    if (first >= N) {\n        return;\n    }\n");
     let nx = if normed(s) { Some(norm_exprs(&s.prologue)?) } else { None };
     if let Some(n) = &nx {

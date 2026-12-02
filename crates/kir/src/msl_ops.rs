@@ -279,12 +279,12 @@ fn flash_decode(s: &WgslShape) -> Result<String, String> {
     uint slot = lane / 4u;
     uint part = lane % 4u;
     uint kvh = head / GROUP;
-    uint len = p.a[0] + 1u;
+    uint len = p.a[0] + wid.y + 1u;
     ulong head_base4 = (ulong)kvh * MAX_CTX * HD4;
     float scale = metal::rsqrt(float(HEAD_DIM));
     float4 q[HPL];
     for (uint i = 0u; i < HPL; i++) {{
-        ulong qb = (ulong)head * HEAD_DIM + (part * HPL + i) * 4u;
+        ulong qb = (ulong)wid.y * QKV_ROW + (ulong)head * HEAD_DIM + (part * HPL + i) * 4u;
         q[i] = float4(qkv[qb], qkv[qb + 1u], qkv[qb + 2u], qkv[qb + 3u]) * scale;
     }}
     float4 acc[HPL];
@@ -350,7 +350,7 @@ fn flash_decode(s: &WgslShape) -> Result<String, String> {
             num += w * sm_acc[j * HEAD_DIM + li];
             den += w * sm_l[j];
         }}
-        out[(ulong)head * HEAD_DIM + li] = num / den;
+        out[((ulong)wid.y * HEADS + head) * HEAD_DIM + li] = num / den;
     }}
 }}
 "
@@ -360,6 +360,19 @@ fn flash_decode(s: &WgslShape) -> Result<String, String> {
 
 pub fn decode_smem_bytes(head_dim: usize) -> u32 {
     (MSL_DECODE_SIMDGROUPS as usize * (2 + head_dim) * 4) as u32
+}
+
+pub fn op_launch(op: MslOp, s: &WgslShape) -> Result<(u32, u32), String> {
+    let t = crate::Target::named("apple7").ok_or("no apple7 target")?;
+    let prim = |p: Prim| PrimKernel::new(&t, "op", p).map(|k| (k.threads, k.smem_bytes()));
+    match op {
+        MslOp::Embed => prim(Prim::Embed { width: s.hidden, scale: 1.0, source: RowSource::Ggml }),
+        MslOp::Rope => Ok((MSL_ROPE_THREADS, (MSL_ROPE_THREADS as usize + s.head_dim) as u32 * 4)),
+        MslOp::FlashDecode => Ok((MSL_DECODE_THREADS, decode_smem_bytes(s.head_dim))),
+        MslOp::Bias => prim(Prim::AddBias),
+        MslOp::Argmax => prim(Prim::Sample { vocab: s.vocab }),
+        MslOp::Dequant => prim(Prim::DequantRows),
+    }
 }
 
 pub fn emit_op(op: MslOp, s: &WgslShape) -> Result<String, String> {

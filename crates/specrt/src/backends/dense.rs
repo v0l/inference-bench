@@ -5,7 +5,7 @@ use crate::executor::PlanBackend;
 use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::spec::{Block, Spec};
 use crate::weights::{Checkpoint, Matrix, Mixer};
-use crate::wgsl::{self, LINEAR_TOKENS, ROW_SPAN};
+use crate::wgsl::{self, LINEAR_TOKENS, ROW_SPAN, WgslKernel};
 use anyhow::{Context, Result, bail, ensure};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -13,6 +13,7 @@ use std::time::Instant;
 
 const PREFILL_CHUNK: usize = 512;
 const DECODE_STEPS_PER_SUBMIT: usize = 4;
+const METAL_PREFILL_STEPS_PER_SUBMIT: usize = 16;
 
 pub struct WMat<B: Backend> {
     data: B::Buffer,
@@ -22,6 +23,7 @@ pub struct WMat<B: Backend> {
     bytes: u64,
     sg_kernel: &'static str,
     coop_kernel: &'static str,
+    gemv: Option<wgsl::GemvLaunch>,
 }
 
 struct LayerBuffers<B: Backend> {
@@ -63,6 +65,7 @@ struct Model<B: Backend> {
     weight_bytes: u64,
     prefill: Plan,
     decode: Plan,
+    msl: bool,
 }
 
 pub struct Dense<B: Backend> {
@@ -92,7 +95,14 @@ fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str) -> Result<WMat<B>> {
+struct GemvWanted<'a> {
+    target: &'a kir::Target,
+    residual: bool,
+    bias: bool,
+    pending: &'a mut Vec<WgslKernel>,
+}
+
+fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str, bf16: bool, gemv: Option<GemvWanted>) -> Result<WMat<B>> {
     let mapped = matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
     let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
     let data = be.alloc_weights(&parts, mapped).with_context(|| format!("{what} weights"))?;
@@ -100,7 +110,18 @@ fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str) -
     be.upload(&table, 0, &words(&rows.rows));
     let sg_kernel = wgsl::sg_kernel_for(&rows.rows);
     let coop_kernel = wgsl::coop_kernel_for(&rows.rows);
-    Ok(WMat { bytes: rows.len_bytes() as u64 + rows.rows.len() as u64 * 4, sg_kernel, coop_kernel, data, rows: table, nrows: nrows as u32, cols: rows.cols as u32 })
+    let gemv = match gemv {
+        Some(w) => {
+            let key = wgsl::GemvKey { bf16, n: nrows, k: rows.cols, residual: w.residual, bias: w.bias };
+            let (kernel, launch) = wgsl::msl_gemv(w.target, key)?;
+            if !w.pending.iter().any(|k| k.name == kernel.name) {
+                w.pending.push(kernel);
+            }
+            Some(launch)
+        }
+        None => None,
+    };
+    Ok(WMat { bytes: rows.len_bytes() as u64 + rows.rows.len() as u64 * 4, sg_kernel, coop_kernel, gemv, data, rows: table, nrows: nrows as u32, cols: rows.cols as u32 })
 }
 
 fn upload_floats<B: Backend>(be: &B, v: &[f32]) -> Result<B::Buffer> {
@@ -180,6 +201,25 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 };
                 be.dispatch(kernels[0], &[&m.scratch.x, w, self.buf(into)], [row0 as u32, 0, 0, 0, 0, 0, 0, 0], [r, 1, 1])
             }
+            Op::Linear { weight, input, output, .. } if m.msl => {
+                if rows == 0 {
+                    return Ok(());
+                }
+                let w = self.weight(weight, l);
+                let launch = w.gemv.context("the metal backend has no gemv kernel for this matrix")?;
+                let bf16 = launch.name.starts_with("gemv_bf16");
+                let bias = l.and_then(|l| l.bias.as_ref()).filter(|_| weight == Weight::Qkv);
+                let mut buffers: Vec<&B::Buffer> = vec![&w.data];
+                if !bf16 {
+                    buffers.push(&w.rows);
+                }
+                if let Some(b) = bias {
+                    buffers.push(b);
+                }
+                buffers.push(self.buf(input));
+                buffers.push(self.buf(output));
+                be.dispatch(launch.name, &buffers, [0; 8], [w.nrows.div_ceil(launch.rows_per_group), 1, 1])
+            }
             Op::Linear { weight, input, output, .. } => {
                 let w = self.weight(weight, l);
                 let coop = kernels[0] == "linear_tile" && be.limits().coop_matrix;
@@ -221,7 +261,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 }
                 be.dispatch(kernels[0], &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r, 1])
             }
-            Op::Swiglu if rows == 1 && be.limits().subgroup_size == 32 => Ok(()),
+            Op::Swiglu if rows == 1 && be.limits().subgroup_size == 32 && !m.msl => Ok(()),
             Op::Swiglu => be.dispatch(kernels[0], &[&m.scratch.gate_up, &m.scratch.act], [r, 0, 0, 0, 0, 0, 0, 0], grid_1d(rows * spec.dims.intermediate)),
             Op::Kernel { .. } | Op::MixKernel { .. } | Op::DecodeRope | Op::PerLayer { .. } | Op::Gated { .. } => bail!("described kernels are not yet on wgpu"),
             Op::NormAdd { .. } | Op::Clear { .. } | Op::Split { .. } | Op::QkNorm | Op::ScaledAdd { .. } | Op::LogitScale | Op::LogitSoftcap => bail!("{} is not yet on wgpu", op.label()),
@@ -246,8 +286,8 @@ fn grid_1d(items: usize) -> [u32; 3] {
     [groups.min(ROW_SPAN), groups.div_ceil(ROW_SPAN), 1]
 }
 
-fn mat<B: Backend>(be: &B, m: &Matrix, nrows: usize, cols: usize, what: &str) -> Result<WMat<B>> {
-    upload_rows(be, rows_of(m, nrows, cols, what)?, nrows, what)
+fn mat<B: Backend>(be: &B, m: &Matrix, nrows: usize, cols: usize, what: &str, gemv: Option<GemvWanted>) -> Result<WMat<B>> {
+    upload_rows(be, rows_of(m, nrows, cols, what)?, nrows, what, matches!(m, Matrix::Bf16(_)), gemv)
 }
 
 pub enum StageInput<'a> {
@@ -283,23 +323,30 @@ impl<B: Backend> Dense<B> {
         }
         ensure!(start < end && end <= spec.layers.count && slots >= 1, "stage layers {start}..{end} with {slots} slots do not fit the {} layers of {}", spec.layers.count, spec.name);
         let (first, last) = (start == 0, end == spec.layers.count);
+        let msl = be.target().language == kir::Language::Msl;
+        ensure!(!msl || (first && last), "the metal backend runs the whole model on one device");
         let staged = if first && last { spec.clone() } else { Spec { vision: None, ..spec.stage(start, end) } };
         let limits = be.limits();
         ensure!(limits.max_storage_buffers >= 5, "this adapter allows {} storage buffers per stage, specrt needs 5", limits.max_storage_buffers);
         be.compile(&wgsl::generate(&staged, max_ctx, &be.target())?)?;
+        let target = be.target();
+        let mut pending: Vec<WgslKernel> = Vec::new();
+        fn want<'a>(msl: bool, target: &'a kir::Target, residual: bool, bias: bool, pending: &'a mut Vec<WgslKernel>) -> Option<GemvWanted<'a>> {
+            msl.then_some(GemvWanted { target, residual, bias, pending })
+        }
         let checkpoint = Checkpoint::for_repo(&spec.repo)?;
         let d = &spec.dims;
         let a = &spec.attention;
         let (mut embed, mut head, mut final_norm, mut weight_bytes) = (None, None, None, 0);
         if first || last {
             if first {
-                let e = upload_rows(&be, checkpoint.embedding_rows(spec)?, d.vocab, "embed")?;
+                let e = upload_rows(&be, checkpoint.embedding_rows(spec)?, d.vocab, "embed", false, None)?;
                 weight_bytes += e.bytes;
                 embed = Some(e);
             }
             if last {
                 let (norm, lm_head) = checkpoint.head(spec)?;
-                let h = mat(&be, &lm_head, d.vocab, d.hidden, "lm_head")?;
+                let h = mat(&be, &lm_head, d.vocab, d.hidden, "lm_head", want(msl, &target, false, false, &mut pending))?;
                 weight_bytes += h.bytes;
                 head = Some(h);
                 final_norm = Some(upload_floats(&be, &norm)?);
@@ -316,13 +363,13 @@ impl<B: Backend> Dense<B> {
             let lb = LayerBuffers {
                 ln1: upload_floats(&be, &l.ln1)?,
                 ln2: upload_floats(&be, &l.ln2)?,
-                qkv: mat(&be, &at.qkv, spec.qkv_rows(), d.hidden, "qkv")?,
+                qkv: mat(&be, &at.qkv, spec.qkv_rows(), d.hidden, "qkv", want(msl, &target, false, at.qkv_bias.is_some(), &mut pending))?,
                 bias: at.qkv_bias.as_ref().map(|b| upload_floats(&be, b)).transpose()?,
                 q_norm: norm(&at.q_norm)?,
                 k_norm: norm(&at.k_norm)?,
-                o: mat(&be, &at.o, d.hidden, spec.q_dim(), "o")?,
-                gate_up: mat(&be, &l.gate_up, 2 * d.intermediate, d.hidden, "gate_up")?,
-                down: mat(&be, &l.down, d.hidden, d.intermediate, "down")?,
+                o: mat(&be, &at.o, d.hidden, spec.q_dim(), "o", want(msl, &target, true, false, &mut pending))?,
+                gate_up: mat(&be, &l.gate_up, 2 * d.intermediate, d.hidden, "gate_up", want(msl, &target, false, false, &mut pending))?,
+                down: mat(&be, &l.down, d.hidden, d.intermediate, "down", want(msl, &target, true, false, &mut pending))?,
                 k_cache: caches(&be)?,
                 v_cache: caches(&be)?,
             };
@@ -340,9 +387,12 @@ impl<B: Backend> Dense<B> {
             logits: be.alloc(if last { (rows * d.vocab * 4) as u64 } else { 16 }).context("logits buffer")?,
             tokens: be.alloc(((max_ctx + 2) * 4) as u64)?,
         };
+        if !pending.is_empty() {
+            be.compile(&pending)?;
+        }
         let prefill = stage_plan(&staged, Phase::Prefill, first, last);
         let decode = stage_plan(&staged, Phase::Decode, first, last);
-        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode } })
+        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl } })
     }
 
     pub fn hidden(&self) -> usize {
@@ -365,12 +415,13 @@ impl<B: Backend> Dense<B> {
             }
         };
         ensure!(n >= 1 && pos0 + n <= m.max_ctx, "{n} rows at position {pos0} exceed max_ctx {}", m.max_ctx);
+        let chunk = if m.msl { 1 } else { PREFILL_CHUNK };
         let plan = if decode { &m.decode } else { &m.prefill };
         let mut carried = Vec::new();
         let mut token = 0;
         let mut c0 = 0;
         while c0 < n {
-            let rows = PREFILL_CHUNK.min(n - c0);
+            let rows = chunk.min(n - c0);
             let last_chunk = c0 + rows == n;
             match &input {
                 StageInput::Tokens(t) => be.upload(&m.scratch.tokens, ((pos0 + c0) * 4) as u64, &words(&t[c0..c0 + rows])),
@@ -437,8 +488,9 @@ impl<B: Backend> Dense<B> {
         let mut logits = Vec::new();
         let n = prompt.len();
         let mut c0 = 0;
+        let chunk = if m.msl { 1 } else { PREFILL_CHUNK };
         while c0 < n {
-            let rows = PREFILL_CHUNK.min(n - c0);
+            let rows = chunk.min(n - c0);
             let last = c0 + rows == n;
             let head = if all_logits { 0..rows } else if last { rows - 1..rows } else { 0..0 };
             Self::run(be, m, &m.prefill, 0, c0, rows, head)?;
@@ -450,7 +502,9 @@ impl<B: Backend> Dense<B> {
                 if last {
                     Self::argmax(be, m, sampling, 0, n)?;
                 }
-                be.submit()?;
+                if !m.msl || last || (c0 + 1) % METAL_PREFILL_STEPS_PER_SUBMIT == 0 {
+                    be.submit()?;
+                }
             }
             c0 += rows;
         }

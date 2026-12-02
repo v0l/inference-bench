@@ -33,7 +33,7 @@ fn spec() -> Spec {
 fn setup(spec: &Spec) -> (Metal, Vec<wgsl::WgslKernel>) {
     let mut m = Metal::new(None).expect("a Metal device is required");
     eprintln!("device {}", m.description());
-    let kernels = wgsl::generate_msl(spec, &m.target()).unwrap();
+    let kernels = wgsl::generate_msl(spec, 64, &m.target()).unwrap();
     m.compile(&kernels).unwrap();
     (m, kernels)
 }
@@ -134,7 +134,7 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
             continue;
         }
         let mut m = Metal::new(None).unwrap();
-        let kernels = wgsl::generate_msl(&spec, &m.target()).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        let kernels = wgsl::generate_msl(&spec, 64, &m.target()).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
         assert!(kernels.iter().any(|k| k.name == "rmsnorm") && kernels.iter().any(|k| k.name == "swiglu"), "{}", path.display());
         for k in &kernels {
             assert!(wgsl::MSL_LANDED.contains(&k.name), "{} is not a landed kernel", k.name);
@@ -147,11 +147,15 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
 }
 
 #[test]
-fn kernels_without_an_msl_twin_are_refused_by_name() {
+fn the_prefill_only_wgsl_kernels_are_not_generated_for_metal() {
     let m = Metal::new(None).unwrap();
-    let err = wgsl::generate(&spec(), 64, &m.target()).unwrap_err().to_string();
-    assert!(err.contains("has no MSL lowering yet"), "{err}");
-    assert!(err.contains(wgsl::MSL_PENDING[0]), "{err}");
+    let names: Vec<&str> = wgsl::generate(&spec(), 64, &m.target()).unwrap().iter().map(|k| k.name).collect();
+    for want in ["embed", "rope", "flash_decode", "argmax", "rmsnorm", "swiglu"] {
+        assert!(names.contains(&want), "{want}");
+    }
+    for refused in ["flash", "flash_coop", "linear_tile", "linear_sg"] {
+        assert!(!names.contains(&refused), "{refused}");
+    }
 }
 
 #[test]
@@ -194,13 +198,13 @@ fn compiled_sources_and_the_archive_are_cached_under_the_cache_dir() {
     let s = spec();
     {
         let mut m = Metal::new(Some(dir.clone())).unwrap();
-        m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+        m.compile(&wgsl::generate_msl(&s, 64, &m.target()).unwrap()).unwrap();
         assert!(m.archive_path().unwrap().exists());
     }
     let sources = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "metal")).count();
     assert!(sources >= 2);
     let mut m = Metal::new(Some(dir.clone())).unwrap();
-    m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+    m.compile(&wgsl::generate_msl(&s, 64, &m.target()).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
