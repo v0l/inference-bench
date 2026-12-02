@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANES, PLANE_PARAMS, norm_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, e4m3_pair, norm_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -121,6 +121,8 @@ impl Lower<'_> {
                         Type::Bf16 => out.line("type = \"bf16\""),
                         Type::I32 => out.line("type = \"i32\""),
                         Type::U32 => out.line("type = \"u32\""),
+                        Type::U8 => out.line("type = \"u8\""),
+                        Type::F16 => out.line("type = \"f16\""),
                         Type::Stored(p) => out.line(format!("stored = {p:?}")),
                         Type::Scale(w) => out.line(format!("scale_of = {w:?}")),
                     }
@@ -263,7 +265,12 @@ impl Lower<'_> {
             match item {
                 Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } => {
                     let (rest, gather) = split(&a.index)?;
-                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
+                    let planes = a.buf.text == PLANES;
+                    let src = if planes { PLANE_INPUTS[0] } else { a.buf.text.as_str() };
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{src:?}"))];
+                    if planes {
+                        f.push(("lo", format!("{:?}", PLANE_INPUTS[1])));
+                    }
                     if let Some(g) = gather {
                         let op = self.gather(&g, &affine(&rest, self.extent())?, a.buf.span, &mut f)?;
                         elements.push(&name.text);
@@ -274,7 +281,7 @@ impl Lower<'_> {
                     at(&ix, a.buf.span, &mut f, true)?;
                     if ix.has(Axis::I) {
                         elements.push(&name.text);
-                        out.stage("load", &f);
+                        out.stage(if planes { "planes_load" } else { "load" }, &f);
                     } else {
                         out.stage("pick", &f);
                     }
@@ -297,6 +304,12 @@ impl Lower<'_> {
                 }
                 Item::Store { dst, value } => {
                     let ix = self.index(dst)?;
+                    if let Some((first, second)) = e4m3_pair(value) {
+                        let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(first)), ("second", self.render(second))];
+                        at(&ix, dst.buf.span, &mut f, false)?;
+                        out.stage("e4m3", &f);
+                        continue;
+                    }
                     let planes = dst.buf.text == PLANES;
                     let mut f = if planes { vec![("value", self.render(value))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))] };
                     at(&ix, dst.buf.span, &mut f, false)?;

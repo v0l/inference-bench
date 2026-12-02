@@ -27,7 +27,7 @@ kernel   = "kernel" ident "over" size "per" shape "threads" ( int | ident ) "{" 
 shape    = "row" | "element" | "group" ;
 item     = param | const | word | stmt ;
 param    = "param" ident ":" type role mode ";" ;
-type     = "f32" | "bf16" | "i32" | "u32" | "stored" "(" ident ")" | "scale" "(" ident ")" ;
+type     = "f32" | "bf16" | "f16" | "i32" | "u32" | "u8" | "stored" "(" ident ")" | "scale" "(" ident ")" ;
 role     = "activation" | "weight" | "value" ;
 mode     = "read" | "write" ;
 const    = "const" ident "=" ( number | "-" number | ident ) ";" ;
@@ -58,10 +58,12 @@ Whitespace separates tokens; `//` starts a comment to the end of the line. Keywo
 | `bf16` | 2 bytes, the high half of an f32 | `type = "bf16"` | read as `__uint_as_float(x << 16)` by the emitters |
 | `i32` | 4 bytes | `type = "i32"` | index buffers and value params (shifts) |
 | `u32` | 4 bytes | `type = "u32"` | value params |
+| `f16` | 2 bytes, IEEE half | `type = "f16"` | read by `kir_f16` (`cvt.f32.f16`) in a per group kernel, activation read only |
+| `u8` | 1 byte | `type = "u8"` | written by `pack_e4m3(a, b)`, two e4m3 bytes per store |
 | `stored(p)` | f32, bf16, fp8 e4m3 or fp8 with e8m0 group scales, picked by the model config symbol `p_dtype` | `stored = "p"` | the storage format is model data, not kernel text: `p_scale` is the per tensor fp8 scale, `p_group` the group size of `fp8g` |
 | `scale(w)` | u8, one e8m0 per group | `scale_of = "w"` | the group scales of a `stored` weight `w` |
 
-`f16` and the packed `u8` formats (ggml blocks, fp4 e2m1 with e4m3 group scales) are storage types of the GEMM families, decoded by `kir::dequant`; kirlang refuses them as params until a description family reads them (gap 4 below). fp8 and fp4 are never compute types: a load decodes to f32, a store of a quantised form is a family of its own (`planes` bf16 hi and lo is the only split store a description has).
+The packed formats (ggml blocks, fp4 e2m1 with e4m3 group scales) are storage types of the GEMM families, decoded by `kir::dequant`; kirlang has them only as `stored(...)` and `scale(...)`. fp8 and fp4 are never compute types: a load decodes to f32, a store of a quantised form is a family of its own (`planes` bf16 hi and lo is the only split store a description has).
 
 ## Kernel header
 
@@ -322,7 +324,7 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 1. Indexed access is closed: `gather`, `gather_row` with `limit`, `load` with `shift` (per group, proven on `ple_embed_gather`, `engram_gather`, `g4_ple_mix`, `g3n_ple_mix`, `v41_engram_gather`, `engram_gather_fp8`) and compose `gather`, `lookup`, `scatter` (`embed_rows`, `pick_rows`, `scatter_rows` in `golden.rs`). The compose forms take `idx[row]` with no `limit`.
 2. Other description families, partly closed: `head_rms` (all seven variants) and `seq_conv` (`conv(x[INDEX], taps, dilation, layers)` in a per element kernel; `kda_conv_q`, `kda_conv_k`, `kda_conv_v`, `mamba2_conv`, and `ple_conv` whose extent is the product `streams * hidden`) are byte identical to their TOMLs in `golden.rs`. A kernel extent is one size or a product of sizes. Still open: the row families besides `head_rms` (`span_rope`, `layernorm_segment`, `block_pool`, ...), `recurrence`, `group_norm`, `group_sum`, `group_update`, `token_hash`, `scan_attention` (a `scan` statement over KV rows with `online_softmax`) and the attention families. Each is a named parametric prim; a statement form per family, like `rms_norm` for `head_rms`, is the path.
 3. Emitter hints are all source, written as annotations: `keep cuda` and `keep wgsl` (materialize), `address base`, `const ... fold` and `const ... wgsl`, `planes` (split store) and `let col = i` (index stage). None is derived yet: deriving `fold` from an identity value and `materialize` from use counts is the compiler pass work of the kir fusion issue, and removing the annotation needs the golden to show the same text. `rmsnorm`, `add_rmsnorm`, `norm_add`, `residual_add`, `logit_scale` and `dit_split` are byte identical to their TOMLs on every target in `golden.rs`.
-4. Storage types: no TOML in the repo declares `f16`, `u8` or fp4 params. Quantised storage is already `stored(prefix)` and `scale(param)`, which cover the packed and fp4 tables. `f16` and `u8` params wait for a kir `Scalar` that a TOML can name (`kir::Scalar::U8` exists, the description parser does not accept it yet).
+4. Storage types are closed: `f16` and `u8` are param types (`param q: u8 activation write;`), `f16` loads through `kir_f16` (a `cvt.f32.f16`) and `stored(p)` also takes `p_dtype = f16`. `act_quant_fp8_token` is the golden for `u8`: `planes[...]` on the right of a let reads the `in_hi` and `in_lo` bf16 pair, `pack_e4m3(a, b)` stores two e4m3 bytes, and a kernel extent may divide (`la_value_dim / 2`). Packed fp4 and ggml blocks stay `stored(...)` and `scale(...)`.
 5. `planes` (the bf16 hi and lo split store of a group_map).
 
 ## Code

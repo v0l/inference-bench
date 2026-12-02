@@ -34,7 +34,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 34);
+    assert_eq!(kernels().len(), 35);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -61,6 +61,16 @@ fn lowering_a_printed_module_gives_the_same_description() {
         let m = parse(&src).unwrap();
         let again = parse(&m.to_string()).unwrap();
         assert_eq!(kirlang::toml(&m).unwrap(), kirlang::toml(&again).unwrap(), "{name}");
+    }
+}
+
+#[test]
+fn storage_types_parse_and_print() {
+    for ty in ["f16", "u8", "bf16"] {
+        let src = OK.replace("param x: f32", &format!("param x: {ty}"));
+        let m = parse(&src).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        assert_eq!(m.to_string(), src);
+        assert!(kirlang::toml(&m).unwrap()[0].contains(&format!("type = \"{ty}\"")));
     }
 }
 

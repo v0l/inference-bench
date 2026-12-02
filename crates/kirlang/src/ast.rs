@@ -17,6 +17,7 @@ pub enum Size {
     Int(u64),
     Sym(String),
     Mul(Box<Size>, Box<Size>),
+    Div(Box<Size>, Box<Size>),
 }
 
 impl Size {
@@ -25,6 +26,7 @@ impl Size {
             Size::Int(n) => n.to_string(),
             Size::Sym(s) => s.clone(),
             Size::Mul(a, b) => format!("{} * {}", a.text(), b.text()),
+            Size::Div(a, b) => format!("{} / {}", a.text(), b.text()),
         }
     }
 
@@ -32,7 +34,7 @@ impl Size {
         match self {
             Size::Int(_) => Vec::new(),
             Size::Sym(s) => vec![s.as_str()],
-            Size::Mul(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
+            Size::Mul(a, b) | Size::Div(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
         }
     }
 }
@@ -50,6 +52,8 @@ pub enum Type {
     Bf16,
     I32,
     U32,
+    U8,
+    F16,
     Stored(String),
     Scale(String),
 }
@@ -316,6 +320,8 @@ impl fmt::Display for Type {
             Type::Bf16 => write!(f, "bf16"),
             Type::I32 => write!(f, "i32"),
             Type::U32 => write!(f, "u32"),
+            Type::U8 => write!(f, "u8"),
+            Type::F16 => write!(f, "f16"),
             Type::Stored(p) => write!(f, "stored({p})"),
             Type::Scale(p) => write!(f, "scale({p})"),
         }

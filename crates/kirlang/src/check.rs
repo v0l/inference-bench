@@ -10,6 +10,17 @@ pub const PLANES: &str = "planes";
 
 pub const PLANE_PARAMS: [&str; 2] = ["out_hi", "out_lo"];
 
+pub const PLANE_INPUTS: [&str; 2] = ["in_hi", "in_lo"];
+
+pub const PACK_E4M3: &str = "pack_e4m3";
+
+pub fn e4m3_pair(value: &Expr) -> Option<(&Expr, &Expr)> {
+    match value {
+        Expr::Call(n, args) if n.text == PACK_E4M3 && args.len() == 2 => Some((&args[0], &args[1])),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Def {
     Param(Mode, Role),
@@ -176,6 +187,15 @@ impl Scope<'_> {
                         self.write(dst);
                         continue;
                     }
+                    if let Some((first, second)) = e4m3_pair(value) {
+                        if k.shape != Shape::Group {
+                            self.err(dst.buf.span, "pack_e4m3 needs a per group kernel");
+                        }
+                        self.value(first);
+                        self.value(second);
+                        self.write(dst);
+                        continue;
+                    }
                     self.value(value);
                     self.write(dst);
                 }
@@ -215,6 +235,16 @@ impl Scope<'_> {
     }
 
     fn read(&mut self, a: &Access) {
+        if a.buf.text == PLANES {
+            for half in PLANE_INPUTS {
+                if !matches!(self.def(half), Some(Def::Param(Mode::Read, Role::Activation))) {
+                    self.err(a.buf.span, format!("planes reads the read params {} and {}", PLANE_INPUTS[0], PLANE_INPUTS[1]));
+                    break;
+                }
+            }
+            self.index(&a.index);
+            return;
+        }
         let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some()));
         match self.param(a) {
             Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),

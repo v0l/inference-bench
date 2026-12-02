@@ -1,0 +1,12 @@
+kernel act_quant_fp8_token over la_value_dim / 2 per group threads 1024 {
+    param in_hi: bf16 activation read;
+    param in_lo: bf16 activation read;
+    param q: u8 activation write;
+    param scale: f32 activation write;
+    let a = planes[row * la_value_dim + 2 * i];
+    let b = planes[row * la_value_dim + 2 * i + 1];
+    let amax = reduce max(max(abs(a), abs(b)));
+    let s = select(amax > 0.0, amax / 448.0, 1.0);
+    scale[row] = s;
+    q[row * la_value_dim + 2 * i] = pack_e4m3(a / s, b / s);
+}

@@ -72,9 +72,13 @@ impl Parser {
 
     fn size(&mut self) -> R<Size> {
         let mut l = self.size_atom()?;
-        while self.sym("*") {
+        loop {
+            let mul = self.sym("*");
+            if !mul && !self.sym("/") {
+                break;
+            }
             let r = self.size_atom()?;
-            l = Size::Mul(Box::new(l), Box::new(r));
+            l = if mul { Size::Mul(Box::new(l), Box::new(r)) } else { Size::Div(Box::new(l), Box::new(r)) };
         }
         Ok(l)
     }
@@ -243,6 +247,8 @@ impl Parser {
             "bf16" => Type::Bf16,
             "i32" => Type::I32,
             "u32" => Type::U32,
+            "u8" => Type::U8,
+            "f16" => Type::F16,
             w @ ("stored" | "scale") => {
                 self.need("(")?;
                 let p = self.ident()?.text;
@@ -251,7 +257,7 @@ impl Parser {
             }
             _ => {
                 self.at -= 1;
-                return self.expected("f32, bf16, i32, u32, stored(...) or scale(...)");
+                return self.expected("f32, bf16, f16, i32, u32, u8, stored(...) or scale(...)");
             }
         })
     }
