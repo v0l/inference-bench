@@ -287,7 +287,10 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
                 | (kir::Role::Activation | kir::Role::Scratch, crate::graph::Bind::Weight { .. } | crate::graph::Bind::Number(_) | crate::graph::Bind::Name(_)) => {
                     anyhow::bail!("[[attention.node]] {i} binds {b:?} to the wrong kind of value")
                 }
-                (_, crate::graph::Bind::Name(n)) => anyhow::ensure!(matches!(n.as_str(), "window" | "nope" | "kind_layer") || spec.attention.params.contains_key(n), "[[attention.node]] {i} binds {b:?} to {n:?}, which is not window, nope, kind_layer or an [attention.params] entry"),
+                (_, crate::graph::Bind::Name(n)) => anyhow::ensure!(
+                    matches!(n.as_str(), "window" | "nope" | "kind_layer") || spec.attention.params.contains_key(n) || spec.attention.layer_values.contains_key(n) || n.split_once('@').is_some_and(|(s, at)| crate::state::named(spec, s).is_some() && (at.is_empty() || spec.attention.layer_values.contains_key(at))),
+                    "[[attention.node]] {i} binds {b:?} to {n:?}, which is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"
+                ),
                 _ => {}
             }
         }
@@ -344,7 +347,11 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
     let Some(h) = &spec.hyper else { return Ok(Vec::new()) };
     let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps);
     let registry = crate::kir_kernel::Registry::active();
-    let names: &[&str] = if h.head.is_some() { &["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"] } else { &["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"] };
+    let names: &[&str] = match (h.carry, h.head.is_some()) {
+        (true, _) => &["hyper_carry_expand", "hyper_carry_pre", "hyper_post", "hyper_carry_mean"],
+        (false, true) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"],
+        (false, false) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"],
+    };
     names
         .iter()
         .map(|n| {
@@ -444,6 +451,9 @@ pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Ke
 
 pub fn gated_symbols(spec: &Spec) -> kir::desc::Shape {
     let mut symbols = kir_shape(spec);
+    if let (None, Some(h)) = (spec.gated_residual(), spec.hyper.as_ref()) {
+        symbols = symbols.num("hc_streams", h.streams as f64).num("hc_width", (h.streams * spec.dims.hidden) as f64);
+    }
     if let Some(h) = spec.gated_residual() {
         symbols = symbols.num("hc_streams", h.streams as f64).num("hc_width", h.width(spec.dims.hidden) as f64).num("gate_up_rows", crate::gemm::linear_shape(spec, "gate_up").n as f64);
         for (n, v) in &h.params {
@@ -1012,6 +1022,8 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
         let source = match target.language {
             kir::Language::Cuda => kir::cuda::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
             kir::Language::Wgsl => kir::wgsl::emit_kernel(k),
+            kir::Language::Hip => kir::hip::emit_module(std::slice::from_ref(k)).map(kir::KirSource::into_string),
+            kir::Language::Msl => Err(format!("{}: kernels have no MSL lowering yet", k.name)),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }
@@ -1028,6 +1040,8 @@ pub fn kernels_report(spec: &Spec, target: &kir::Target) -> Result<String> {
         let source = match target.language {
             kir::Language::Cuda => kir::cuda::emit_gemm(first).map_err(|e| e.to_string()),
             kir::Language::Wgsl => kir::wgsl::emit_gemm(first),
+            kir::Language::Hip => Err(format!("{}: GEMMs have no HIP lowering yet", first.name)),
+            kir::Language::Msl => Err(format!("{}: GEMMs have no MSL lowering yet", first.name)),
         };
         out.push_str(&source.map_err(anyhow::Error::msg)?);
     }

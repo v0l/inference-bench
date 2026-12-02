@@ -754,6 +754,8 @@ pub struct Hyper {
     pub sites: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub carry: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -791,6 +793,8 @@ pub struct Prelude {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stored: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host: std::collections::BTreeMap<String, HostRows>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub words: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub lists: std::collections::BTreeMap<String, Vec<Vec<f64>>>,
@@ -798,7 +802,27 @@ pub struct Prelude {
     pub measured: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub int_weights: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_map: Option<TokenMap>,
     pub node: Vec<crate::graph::Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRows {
+    pub index: String,
+    pub row: String,
+    #[serde(default)]
+    pub min_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenMap {
+    pub weight: String,
+    pub normalizer: String,
+    pub size: usize,
+    pub pad: usize,
 }
 
 impl Prelude {
@@ -1443,6 +1467,12 @@ pub struct Attention {
     pub node: Vec<crate::graph::Node>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub params: std::collections::BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layer_values: std::collections::BTreeMap<String, Vec<f64>>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub layer_base: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projection: Vec<Projection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1490,6 +1520,8 @@ pub struct Projection {
     pub when: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub append: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 impl Projection {
@@ -2831,7 +2863,7 @@ impl Spec {
                     groups: hf.n_group.filter(|g| *g > 1).unwrap_or(0),
                     topk_group: if hf.n_group.is_some_and(|g| g > 1) { hf.topk_group.unwrap_or(1) } else { 0 },
                     score_bias: family.moe.score_bias,
-                    expert_block: family.moe.expert_block,
+                    expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))),
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,
                     expert_bias: family.moe.expert_bias,
@@ -2917,6 +2949,9 @@ impl Spec {
                 fused_qkv: family.attention.fused_qkv,
                 node: family.attention.node.clone(),
                 params: crate::family::read_params(&family.attention.params, &value)?,
+                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value)?, &value)?,
+                layer_base: 0,
+                reads: family.attention.reads.clone(),
                 projection: family.attention.projection.clone(),
                 o_cols: family.attention.o_cols.clone(),
                 o_cols_by: family.attention.o_cols_by.clone(),
@@ -3405,6 +3440,7 @@ impl Spec {
         s.name = format!("{}[{start}..{end}]", self.name);
         s.layers.pattern = (start..end).map(|i| self.block(i)).collect();
         s.layers.count = end - start;
+        s.attention.layer_base = self.attention.layer_base + start;
         s.mlp.quant_until = self.mlp.quant_until.map(|u| u.saturating_sub(start));
         s.quant_map = self.quant_map.stage(start, end);
         if self.quantized_at_load() {
@@ -3526,9 +3562,6 @@ impl Spec {
                 }
             }
         }
-        for (w, _how) in &p.scratch {
-            let _ = w;
-        }
         Ok(())
     }
 
@@ -3595,7 +3628,7 @@ impl Spec {
 
     fn validate_prelude(&self) -> Result<()> {
         let Some(p) = &self.prelude else { return Ok(()) };
-        ensure!(self.gated_residual().is_some() && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] blocks and cannot be combined with [mixer] yet");
+        ensure!((self.gated_residual().is_some() || self.hyper.is_some()) && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] or [hyper] blocks and cannot be combined with [mixer] yet");
         ensure!(!p.module.is_empty() && !p.node.is_empty() && p.node.len() <= 64, "[prelude] needs a module and one to 64 nodes");
         ensure!(p.layers.iter().all(|&l| l < self.layers.count), "[prelude] layers {:?} are not inside the model's {} layers", p.layers, self.layers.count);
         for (n, v) in &p.lists {
@@ -3610,9 +3643,14 @@ impl Spec {
         for (prefix, w) in &p.stored {
             ensure!(weights.iter().any(|(n, _)| n == w), "[prelude.stored] {prefix} names {w:?}, which no [[prelude.node]] binds as a weight");
         }
+        for (w, h) in &p.host {
+            ensure!(p.stored.values().any(|s| s == w), "[prelude.host] {w} is not a [prelude.stored] weight");
+            ensure!(p.int_scratch.contains_key(&h.index), "[prelude.host] {w} indexes by {:?}, which is not a [prelude.int_scratch] entry", h.index);
+            crate::state::dim(self, &h.row).with_context(|| format!("[prelude.host] {w} row"))?;
+        }
         for (k, v) in &p.words {
             let prefix = k.strip_suffix("_dtype").filter(|pre| p.stored.contains_key(*pre));
-            ensure!(prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8"), "[prelude.words] {k} = {v:?} is not the f32, bf16 or fp8 dtype of a [prelude.stored] weight");
+            ensure!(prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "absent"), "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0 or absent dtype of a [prelude.stored] weight");
         }
         for (i, n) in p.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[prelude.node]] {i} must be a kernel node with `kernel`");
@@ -3654,7 +3692,7 @@ impl Spec {
         ensure!(r.blocks(self.layers.count) <= MAX_RESIDUAL_BLOCKS, "[block_residual] keeps {} blocks, more than the {MAX_RESIDUAL_BLOCKS} the kernel holds", r.blocks(self.layers.count));
         ensure!(self.hyper.is_none() && self.gated_residual.is_none() && !self.uses_branch() && !self.layers.split && self.norm.pre, "[block_residual] replaces the plain pre-norm residual and takes no hyper, gated, sandwich, scaled or split layers");
         ensure!(self.speculative().is_none(), "[block_residual] cannot be combined with [mtp] yet");
-        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && m.shared_gate == false), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
+        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && !m.shared_gate), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
         Ok(())
     }
 
@@ -4018,7 +4056,56 @@ impl Spec {
     }
 
     pub fn projection_live(&self, p: &Projection, block: Block, shared: bool) -> bool {
-        p.present_in(block)
+        self.projection_live_at(p, block, shared, None)
+    }
+
+    pub fn layer_value(&self, name: &str, layer: usize) -> Option<f64> {
+        self.attention.layer_values.get(name).and_then(|v| v.get(layer + self.attention.layer_base).copied())
+    }
+
+    pub fn reads_from(&self, layer: usize) -> usize {
+        let mut from = layer;
+        let names = self.attention.node.iter().filter(|n| n.present_in(self.block(layer)) && self.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values());
+        for b in names {
+            if let crate::graph::Bind::Name(n) = b
+                && let Some((_, at)) = n.split_once('@')
+                && let Some(v) = self.layer_value(at, layer).filter(|v| *v >= 0.0)
+            {
+                from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+            }
+        }
+        for v in self.attention.reads.iter().filter_map(|k| self.layer_value(k, layer)).filter(|v| *v >= 0.0) {
+            from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+        }
+        from
+    }
+
+    pub fn state_slot(&self, binding: &str, layer: usize) -> Result<usize> {
+        let (state, at) = binding.split_once('@').with_context(|| format!("{binding:?} is not state@layer_value"))?;
+        let target = if at.is_empty() {
+            layer
+        } else {
+            let global = self.layer_value(at, layer).with_context(|| format!("{at:?} is not an [attention.layer_values] entry"))?;
+            let local = global as i64 - self.attention.layer_base as i64;
+            ensure!(global >= 0.0 && global.fract() == 0.0 && (0..self.layers.count as i64).contains(&local), "{binding}: layer {layer} reads layer {global}, which is not in this part of the model");
+            local as usize
+        };
+        let s = crate::state::named(self, state).with_context(|| format!("{binding:?} names no [[state]] {state:?}"))?;
+        s.slot(self, target).with_context(|| format!("{binding}: layer {target} keeps no {state} state"))
+    }
+
+    pub fn layer_on(&self, on: Option<&str>, layer: Option<usize>) -> bool {
+        let Some(w) = on else { return true };
+        let Some(layer) = layer else { return true };
+        let (name, want) = match w.strip_prefix('!') {
+            Some(n) => (n, false),
+            None => (w, true),
+        };
+        (self.layer_value(name, layer).unwrap_or(0.0) != 0.0) == want
+    }
+
+    pub fn projection_live_at(&self, p: &Projection, block: Block, shared: bool, layer: Option<usize>) -> bool {
+        self.layer_on(p.on.as_deref(), layer) && p.present_in(block)
             && !(p.kv_owner && shared)
             && p.when.as_deref().is_none_or(|w| {
                 let (name, want) = match w.strip_prefix('!') {

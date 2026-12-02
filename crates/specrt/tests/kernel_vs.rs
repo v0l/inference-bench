@@ -100,7 +100,7 @@ fn cases_for(spec: &Spec, m: &Module, t: &Target) -> Vec<Value> {
                 let ki = c.kernel.as_ref().unwrap();
                 let mut l = launch(&c.name, { let g = ki.grid(n, tokens); [g.0 as usize, g.1 as usize, g.2 as usize] }, ki.threads as usize, m.smem[c.name.as_str()]);
                 if ki.fp4_pipe() == Some(kir::gemm::Fp4Pipe::Tma) {
-                    l["tma"] = json!([c.tile.bm, c.tile.bn]);
+                    l["tma"] = json!([c.tile.bm, c.tile.bn, kir::gemm::F4A_TMA_SCALE_BOX]);
                 }
                 let l = vec![l];
                 let p = json!({ "kind": "fp4_gemm", "linear": linear, "m": tokens, "n": n, "k": k, "tile": [c.tile.bm, c.tile.bn, c.tile.wm, c.tile.wn] });

@@ -305,6 +305,36 @@ fn swiglu_matches_a_cpu_reference() {
     close(&read_f32(&w, &ob, items), &want, 1e-5, "swiglu");
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; prints the memory bandwidth of the streaming swiglu kernel"]
+fn swiglu_stream_bandwidth() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let mut w = setup(&s, 64);
+    let inter = s.dims.intermediate;
+    let tokens = (60_000 * 256) / inter;
+    let items = tokens * inter;
+    let (gb, ob) = (f32_buf(&w, &vec![0.5; tokens * 2 * inter]), f32_buf(&w, &vec![0.0; items]));
+    let params = [tokens as u32, 0, 0, 0, 0, 0, 0, 0];
+    let grid = [items.div_ceil(256) as u32, 1, 1];
+    for _ in 0..5 {
+        w.dispatch("swiglu", &[&gb, &ob], params, grid).unwrap();
+    }
+    w.submit().unwrap();
+    read_f32(&w, &ob, 1);
+    let reps = 50;
+    let t = std::time::Instant::now();
+    for _ in 0..reps {
+        w.dispatch("swiglu", &[&gb, &ob], params, grid).unwrap();
+    }
+    w.submit().unwrap();
+    read_f32(&w, &ob, 1);
+    let secs = t.elapsed().as_secs_f64() / reps as f64;
+    let bytes = (items * 12) as f64;
+    eprintln!("BANDWIDTH swiglu {:.0} MB per pass: {:.3} ms, {:.1} GB/s", bytes / 1e6, secs * 1e3, bytes / secs / 1e9);
+    assert!(secs > 0.0);
+}
+
 fn rope_inv_freq(s: &Spec, i: usize) -> f64 {
     1.0 / s.theta().powf(2.0 * i as f64 / s.rotary_dim() as f64)
 }
@@ -742,6 +772,9 @@ fn linear_coop_time_per_dispatch() {
 fn linear_sg_time_per_dispatch() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let mut w = setup(&spec(), 64);
+    if specrt::backends::Backend::limits(&w).subgroup_size == 0 {
+        return;
+    }
     let mut rng = Lcg(7);
     for kind in [GgmlType::Bf16, GgmlType::Q4K, GgmlType::Q6K] {
         for (nrows, cols) in [(4608usize, 3584usize), (18944, 3584), (3584, 18944)] {

@@ -26,13 +26,15 @@ impl GgmlKernel {
         match self.target.language {
             Language::Cuda => Ok(crate::cuda::emit_ggml().into_string()),
             Language::Wgsl => Ok(wgsl_decoder()),
+            Language::Hip => Err("ggml: no HIP lowering yet".to_string()),
+            Language::Msl => Err("ggml: no MSL lowering yet".to_string()),
         }
     }
 
     pub fn emit_cuda(&self) -> Result<crate::KirSource, String> {
         match self.target.language {
             Language::Cuda => Ok(crate::cuda::emit_ggml()),
-            Language::Wgsl => Err("ggml: the CUDA emitter cannot target wgsl".to_string()),
+            Language::Wgsl | Language::Hip | Language::Msl => Err(format!("ggml: the CUDA emitter cannot target {:?}", self.target.language)),
         }
     }
 }

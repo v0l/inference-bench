@@ -36,6 +36,7 @@ impl Mat {
         match d {
             Dialect::Cuda => self.cuda,
             Dialect::Wgsl => self.wgsl,
+            Dialect::Msl => false,
         }
     }
 }
@@ -83,7 +84,7 @@ impl Plan {
 
 fn decl(d: Dialect) -> &'static str {
     match d {
-        Dialect::Cuda => "float",
+        Dialect::Cuda | Dialect::Msl => "float",
         Dialect::Wgsl => "let",
     }
 }
@@ -239,10 +240,11 @@ impl Compose {
         if params.is_empty() {
             return Err("compose needs params".into());
         }
-        if sums(&self.stages) > 1 && t.language != crate::Language::Cuda {
+        let cuda_like = matches!(t.language, crate::Language::Cuda | crate::Language::Hip);
+        if sums(&self.stages) > 1 && !cuda_like {
             return Err("compose has more than one block_sum, which only the CUDA lowering runs".into());
         }
-        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && t.language != crate::Language::Cuda {
+        if (!self.rows.stride.is_empty() || !self.rows.offset.is_empty()) && !cuda_like {
             return Err("compose row strides and offsets have only a CUDA lowering".into());
         }
         for (n, _) in &self.rows.offset {
@@ -262,7 +264,7 @@ impl Compose {
             return Err("a block_sum needs block iteration".into());
         }
         if let Some(sum) = self.sum
-            && sum.language() != t.language
+            && !sum.fits(t.language)
         {
             return Err(format!("block sum {sum:?} cannot run on {:?}", t.language));
         }
@@ -284,7 +286,10 @@ impl Compose {
                 return Err("base addressing needs unit row multiples".into());
             }
         }
-        let d = if t.language == crate::Language::Cuda { Dialect::Cuda } else { Dialect::Wgsl };
+        if t.language == crate::Language::Msl {
+            return Err("compose has no MSL lowering yet".into());
+        }
+        let d = if cuda_like { Dialect::Cuda } else { Dialect::Wgsl };
         self.plan(d, params, None)?;
         Ok(())
     }
@@ -462,6 +467,7 @@ impl Compose {
             (Dialect::Wgsl, _, Iter::Grid) if tile.is_none() && *m == 1 => "idx".to_string(),
             (Dialect::Wgsl, _, Iter::Grid) if *m == 1 => format!("t * WIDTH + {local}"),
             (Dialect::Wgsl, _, Iter::Grid) => format!("t * {m}{u} * WIDTH + {local}"),
+            (Dialect::Msl, ..) => return Err("compose has no MSL lowering yet".into()),
         })
     }
 
@@ -720,10 +726,10 @@ impl Compose {
         }
         if self.has_sum() {
             let sums = plan.passes.len() - 1;
-            for n in 0..sums {
+            for (n, between) in plan.between.iter().enumerate().take(sums) {
                 s.push_str(if n == 0 { "    float ss = 0.0f;\n" } else { "    ss = 0.0f;\n" });
                 s.push_str(&looped(n));
-                for l in &plan.between[n] {
+                for l in between {
                     s.push_str(&format!("    {l}\n"));
                 }
             }

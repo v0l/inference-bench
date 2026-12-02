@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/core", "crates/cli", "crates/ui", "crates/specrt", "crates/server", "crates/kir", "crates/appliance", "crates/appliance-init"]
+members = ["crates/core", "crates/cli", "crates/ui", "crates/specrt", "crates/server", "crates/kir", "crates/kirlang", "crates/appliance", "crates/appliance-init"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/v0l/inference-bench"

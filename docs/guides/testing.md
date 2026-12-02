@@ -57,11 +57,26 @@ Ignored tests are skipped. `fp4_gemv.rs` is not ignored and opens the GPU, so ru
 The other crates:
 
 ```bash
-cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir
+cargo test -p inference-bench-server -p inference-bench-core -p inference-bench-cli -p inference-bench-kir -p inference-bench-kirlang
 cargo test -p inference-bench-ui
 ```
 
 Five server tests in `crates/server/tests/serving.rs` and two in `crates/core/tests/live_hf.rs` are `#[ignore]` (GPU and Qwen3-0.6B, or the network).
+
+kirlang (`crates/kirlang`, see [kirlang.md](../design/kirlang.md)) is CPU only:
+
+| Test | Checks |
+|---|---|
+| `crates/kirlang/tests/golden.rs` | the four `.kir` kernels in `crates/kirlang/tests/kernels/` build the same `kir::Kernel` as their TOML and emit byte identical CUDA (sm_120, sm_80), WGSL and HIP where kir has a lowering; the row softmax against a CPU softmax through `GroupMap::eval` |
+| `crates/kirlang/tests/lang.rs` | parse, print, parse round trips; every error class with its line and column; random token streams and mutated examples never panic; no GPU or model architecture names in the crate |
+| `crates/kirlang/tests/cli.rs` | `check` and `emit` as the CLI runs them |
+
+By hand, on the CPU:
+
+```bash
+inference-bench kirlang check crates/kirlang/tests/kernels/swiglu.kir
+inference-bench kirlang emit --target wgsl --set inter=3072 --set mlp_act=silu crates/kirlang/tests/kernels/swiglu.kir
+```
 
 ## Tier 2 and 3: GPU tests
 
@@ -150,6 +165,8 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | `yarn.rs` | YaRN rope against `yarn_reference.json` | CPU, 1 ign | 1 | none | 2 GB |
 | `gguf.rs` | GGUF parse, spec from GGUF | CPU, 3 ign | 3 | GGUF files in `~/.cache/specrt-gguf` | 2 GB |
 | `qwen4_exp.rs` | Qwen3.8-Flash-Next (`family-qwen4_exp.toml`, #1280) on `tiny-qwen4-exp` (3 delta-net layers, 1 QSA indexed attention layer, 8 experts top 2 plus a shared expert, 4 stream gated residual, PLE on layer 2): CPU checks that the family serves the tiny and the real configs (FP8 and NVFP4 copies too, the MTP layer refused by name), the `[prelude]` and `[gated_residual]` validation, plan order, module kernels and loader names; on GPU1 the hidden streams of layers 0, 1 and 3 (all 30 rows, the indexer selects from row 19), prefill logits and 4 greedy decode steps against transformers at 1e-3 (measured 2.5e-4 and 2.0e-4), the in engine PLE against #1279's capture, two served slots side by side against greedy and against the same prompt alone, and a state snapshot carried to another slot. Regenerate with `~/.venv-vllm/bin/python crates/specrt/scripts/tiny_qwen4_exp.py` | CPU (12), 2 (5) | 5 | checked in (`fixtures/tiny-qwen4-exp/reference`) | under 1 GB, 2 s |
+| `v41_ue8m0.rs` | the real checkpoint format of V4.1 (#1695) on `tiny-deepseek-v41-ue8m0`: CPU checks of the quant rule, the `fp8g` table dtype and group, and that a hosted Engram table is not uploaded and a gather reads only its rows; on GPU1 prefill logits and 32 greedy steps from the dequantised reference (measured 2.6e-5), the same with the Engram tables hosted, and a red check with every scale grid shifted. Regenerate with `~/.venv-vllm/bin/python crates/specrt/scripts/tiny_deepseek_v41.py <dir> real` | CPU (2), 1 (3) | 3 | `SPECRT_REF_DIR` | under 1 GB, 5 s |
+| `v41_model.rs` | DeepSeek V4.1 (`family-deepseek_v41.toml`, #1646) on `tiny-deepseek-v41` (6 layers: compress ratios 0, 1 and 2, shared KV and index state, candidate blocks, Engram on two layers, carried mHC pre mix): CPU checks of the nested text config, layer values and state slots, the stage cut rule, plan validation, module kernels and the tokenizer built token map; on GPU1 prefill logits and 32 greedy decode steps against the torch port of the vLLM modules (tolerance 5e-2, measured 3.9e-5) and four red checks. Regenerate with `~/.venv-vllm/bin/python crates/specrt/scripts/tiny_deepseek_v41.py <dir>`; `crates/specrt/scripts/check_v41_reference.py` checks the port against vLLM's kernels on GPU1 | CPU (6), 1 (5) | 5 | `SPECRT_REF_DIR` | under 1 GB, 10 s |
 | `hy4_flash.rs` | Hy4-flash (`family-hy_v4_flash.toml`, #1289) on `tiny-hy4-flash` (5 layers: iHC 4 streams, gated MLA with sinks on sliding and compressed indexer layers, latent MoE with the routed expert clamp, Engram on layers 1 and 3): CPU checks that the three released configs serve, plan validation and module kernels, the Engram hash ids against transformers on both Engram layers, the released tensor names; on GPU1 streams after every layer, prefill logits and 4 greedy decode steps against transformers PR 50903 with Engram, without Engram and with the Engram fp8 round trip (tolerance 5e-4 on streams per unit of scale and on logits relative to the largest logit; measured 1.8e-4 and 1.7e-5), and four red checks. Regenerate with `PYTHONPATH=<transformers PR 50903 checkout>/src ~/.venv-vllm/bin/python crates/specrt/scripts/tiny_hy4_flash.py` | CPU (6), 2 (4) | 4 | checked in (`fixtures/tiny-hy4-flash/reference`) | under 1 GB, 20 s |
 | `qwen4_exp_checkpoint.rs` | Qwen3.8-Flash-Next real checkpoint tensors (#1349), from `fixtures/qwen4-exp-real/headers.json` (the three repos' shard headers): the 128 n-gram table shards join through the loader name map into the table the family reads, the folded hash constants equal the real `ngram_heads_offsets`, `ngram_heads_vocab_sizes` and `layer_multipliers`, an fp8 sharded tiny table loads in its stored bytes, fused bf16 experts with no `.weight` suffix load like per expert names; on GPU1 the fp8 and bf16 gathers against the f32 one, and the engine on bf16 shards, fp8 shards and fused experts against the original fixture and the decoded table (all bit exact) | CPU (6), 2 (2) | 2 | checked in | under 1 GB, 7 s |
 | `qwen4_exp_mtp.rs` | Qwen4Exp MTP layer (#1350) on `tiny-qwen4-exp-mtp` (the `tiny-qwen4-exp` shard plus `mtp.safetensors`, shared through its index): CPU checks of the streamed `[mtp.layout]` (fc_hidden, mixer), the draft plan (expand, fc_hidden into the four streams, gated attention and MoE sites, draft mixer before the head), the loader and the kernels; on GPU the chained draft logits against the reference from `scripts/tiny_qwen4_exp.py mtp` at 1e-3 (k = 2 and 3, drafts equal), and speculative greedy equal to plain greedy for k = 1 to 3, batch 1 and 2, with MTP, oracle and rotating wrong drafts | 2 | 6 | none | 1 GB, 20 s |
@@ -188,7 +205,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | `fp8_act.rs`, `fp4_act.rs` | act-quant GEMM end to end | 2 | 2, 1 | `SPECRT_REF_DIR` with `tiny-fp8`, `tiny-nvfp4` | 2 GB, 15 s |
 | `fp8_gemm.rs`, `fp8_batch.rs`, `fp4_batch.rs` | block-scaled GEMMs at 27B shapes, random weights | 3 | all | sm_120 GPU | 2 to 4 GB, seconds |
 | `swap_rows.rs` | swapped act quant row kernels against the `_narrow` act tile at 2 to 24 rows, and their launch attributes as the runtime sets them (no full shared memory carveout) | 3 | 4 | sm_120 GPU | 2 GB, seconds |
-| `fp4_tma.rs` | the TMA warp specialized NVFP4 prefill kernels against the cp.async `_f4a_big` tile bit for bit at 97 to 2,049 rows, nothing written past the live rows; registration and selection on CPU; `tma_fp4_prefill_speed_against_the_cp_async_tile` times both (ignored) | 1, 3 | 1 | CPU, sm_120 GPU | 3 GB, seconds |
+| `fp4_tma.rs` | the TMA warp specialized NVFP4 prefill kernels against the cp.async `_f4a_big` tile bit for bit at 97 to 4,096 rows (the half tile tail at 600, 1,100 and 4,096; 4,096 eight times), nothing written past the live rows; `the_reciprocal_silu_matches_the_ieee_divide_for_every_float` sweeps the prelude `silu_of` over all 2^32 inputs; registration and selection on CPU; `tma_fp4_prefill_speed_against_the_cp_async_tile` times both (ignored) | 1, 3 | 1 | CPU, sm_120 GPU | 3 GB, seconds |
 | `mtp.rs` | MTP drafting, acceptance, greedy identity, chi-square sampling | 2 | 15 | `SPECRT_REF_DIR` with `tiny-mtp` | 3 GB, 90 s |
 | `head_quant.rs` | `head_quant` fp8 and nvfp4 lm_head | 2 | 8 | Qwen3-0.6B HF weights | 3 GB, 90 s |
 | `envelope.rs` | single plane bf16 activations against vLLM's recorded KL from fp32 for llama, gemma3, granite, smollm3, phi3 (#821); the exact `split_activations = true` path at fp32 distance | CPU (2), 2 (2) | 4 | `SPECRT_ENVELOPE_DIR` (`scripts/envelope.sh` output), `SPECRT_ENVELOPE_MODELS` | 6 GB, 85 s |

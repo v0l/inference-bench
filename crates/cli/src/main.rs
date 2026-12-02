@@ -362,6 +362,44 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SpecsCmd,
     },
+    #[command(about = "Check a .kir kernel file, or print the source it emits for a target (CPU only)")]
+    Kirlang {
+        #[command(subcommand)]
+        cmd: KirlangCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum KirlangCmd {
+    #[command(about = "Parse and check a .kir file; errors print as FILE:LINE:COL")]
+    Check {
+        file: PathBuf,
+    },
+    #[command(about = "Lower a .kir file and print the emitted kernel source")]
+    Emit {
+        #[arg(long, default_value = "sm_120", help = "sm_120, sm_80, wgsl, wgsl-nosubgroups, gfx1152, gfx1100, apple7 or apple10")]
+        target: String,
+        #[arg(long = "set", help = "A model symbol the kernel names, NAME=VALUE (a number or a word); repeat for each")]
+        sets: Vec<String>,
+        file: PathBuf,
+    },
+}
+
+fn kirlang_command(cmd: &KirlangCmd) -> Result<()> {
+    let file = match cmd {
+        KirlangCmd::Check { file } | KirlangCmd::Emit { file, .. } => file,
+    };
+    let src = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+    let path = file.display().to_string();
+    let out = match cmd {
+        KirlangCmd::Check { .. } => kirlang::cli::check(&path, &src),
+        KirlangCmd::Emit { target, sets, .. } => kirlang::cli::emit_file(&path, &src, target, sets),
+    };
+    match out {
+        Ok(text) => print!("{text}"),
+        Err(e) => bail!("{e}"),
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -959,6 +997,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         Cmd::Host(args) => hostcmd::run(args, &data)?,
         Cmd::Specs { cmd } => specs_command(&data, cmd)?,
+        Cmd::Kirlang { cmd } => kirlang_command(cmd)?,
         Cmd::Doctor { model, json } => {
             let model = model.as_deref().map(|m| resolve_spec_names(&data, m));
             let report = inference_bench_core::doctor::report(&inference_bench_core::doctor::Environment::detect(), model.as_deref());

@@ -13,8 +13,8 @@ fn check(name: &str, block_bytes: usize, f: fn(&[u8], &mut [f32])) {
     for (n, rec) in data.chunks_exact(record).enumerate() {
         let mut out = [0f32; 256];
         f(&rec[..block_bytes], &mut out);
-        for (i, want) in rec[block_bytes..].chunks_exact(4).enumerate() {
-            let want = f32::from_le_bytes(want.try_into().unwrap());
+        for (i, want) in rec[block_bytes..].as_chunks::<4>().0.iter().enumerate() {
+            let want = f32::from_le_bytes(*want);
             assert_eq!(out[i].to_bits(), want.to_bits(), "{name} block {n} element {i}: {} vs {want}", out[i]);
         }
     }

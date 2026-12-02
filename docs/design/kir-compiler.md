@@ -108,6 +108,7 @@ Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 51
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
 | tiny-deepseek-v4 | prefill | 12.55 | 12.55 | the sparse MoE block with mHC: greedy keeps `[hyper pre 0 + input norm]` apart from `[o + o residual + hyper post + hyper pre 1]`, the best pick is one group of all five. Same family of cause as B, on the MoE block where `hyper pre 1` has no GEMV to feed |
+| tiny-deepseek-v41 | prefill | 4.04 | 4.04 | the sparse MoE block with mHC and the Engram prelude: greedy builds `[described prelude kernel 5 + hyper pre 0 + input norm + qkv]` (the Engram gate, which writes the streams, joined to the attention input), the best pick leaves all four unfused. The same hyper site as tiny-deepseek-v4, reached through the prelude; #1696 |
 | tiny-hy4-flash | decode | capped | capped | the sliding MoE layer section holds 49 units (Engram prelude, two iHC sites, gated MLA, latent MoE); #1642 |
 | tiny-hy4-flash | prefill | capped | capped | as decode |
 
@@ -119,7 +120,7 @@ From the static and timed kernel comparison against FlashInfer, vLLM, CUTLASS, c
 |---|---|---|
 | 27B batch decode attention, 8 seqs, 1k / 32k | 0.95 / 0.96 (29 Nov 2026, commit 910f1edb) | |
 | 122B single seq decode (`batch_decode_attention` with `decode_step_combine`, hd256, group 16), 1k / 8k / 32k | 1.13 / 1.00 / 1.10 (29 Nov 2026, commit 910f1edb) | #1421 |
-| NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.69 to 0.77 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 29 Nov 2026) | #1162 |
+| NVFP4 prefill GEMM, 27B gate_up and down at 512 to 4,096 rows | 0.94 to 1.00 of CUTLASS (`_f4a_tma`, `_f4a_tma_mid`, 1 Dec 2026, 26fad12f) | #1594 |
 | `flash_mma` prefill, 27B, 1k / 16k queries; 4k queries at 32k / 128k keys | 0.69 / 0.96; 0.95 / 0.94 (29 Nov 2026, d7e40366). The kernel's q norm, rope and store with one key take 75% of its cold time at 1k and 2% at 32k keys | #1423 |
 | rmsnorm and add_rmsnorm, 4096 rows | 0.32 to 0.49 (f32 rows move twice the bytes) | #1161 |
 | bf16 GEMM, 4B gate_up | 0.79 to 0.84 of cuBLAS | #1422 |

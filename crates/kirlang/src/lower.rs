@@ -1,0 +1,360 @@
+use crate::ast::*;
+use crate::check::norm_form;
+use crate::index::{Affine, Axis, Coeff, affine};
+use crate::{Diagnostic, Span};
+use std::collections::BTreeMap;
+
+type R<T> = Result<T, Diagnostic>;
+
+fn size(s: &Size) -> String {
+    match s {
+        Size::Int(n) => n.to_string(),
+        Size::Sym(t) => format!("{t:?}"),
+    }
+}
+
+fn number(text: &str, span: Span) -> R<String> {
+    let v: f64 = text.parse().map_err(|_| Diagnostic::new(span, format!("{text} is not a number")))?;
+    Ok(format!("{v:?}"))
+}
+
+struct Out {
+    text: String,
+}
+
+impl Out {
+    fn line(&mut self, s: impl AsRef<str>) {
+        self.text.push_str(s.as_ref());
+        self.text.push('\n');
+    }
+
+    fn stage(&mut self, op: &str, fields: &[(&str, String)]) {
+        self.line("\n[[stage]]");
+        self.line(format!("op = {op:?}"));
+        for (k, v) in fields {
+            self.line(format!("{k} = {v}"));
+        }
+    }
+}
+
+struct Lower<'a> {
+    k: &'a Kernel,
+    width: String,
+}
+
+pub fn toml(k: &Kernel) -> R<String> {
+    let width = match &k.extent {
+        Size::Int(n) => n.to_string(),
+        Size::Sym(s) => s.clone(),
+    };
+    Lower { k, width }.run()
+}
+
+impl Lower<'_> {
+    fn extent(&self) -> Option<&str> {
+        match &self.k.extent {
+            Size::Sym(s) => Some(s),
+            Size::Int(_) => None,
+        }
+    }
+
+    fn words(&self) -> Vec<&str> {
+        self.k.items.iter().filter_map(|i| if let Item::Word { name, .. } = i { Some(name.text.as_str()) } else { None }).collect()
+    }
+
+    fn render(&self, e: &Expr) -> String {
+        let words = self.words();
+        format!("{:?}", e.render(&|n| if words.contains(&n) { format!("${{{n}}}") } else { n.to_string() }))
+    }
+
+    fn index(&self, a: &Access) -> R<Affine> {
+        affine(&a.index, self.extent())
+    }
+
+    fn coeff(&self, c: &Coeff, span: Span, what: &str) -> R<String> {
+        if c.negative() {
+            return Err(Diagnostic::new(span, format!("the {what} term of an index is negative: {}", c.text())));
+        }
+        Ok(c.render(&self.width))
+    }
+
+    fn head(&self, family: &str, out: &mut Out) {
+        out.line("kind = \"kir-kernel\"");
+        out.line(format!("family = {family:?}"));
+        out.line(format!("name = {:?}", self.k.name.text));
+        out.line(format!("threads = {}", size(&self.k.threads)));
+    }
+
+    fn args(&self, extra: &[(&str, String)], out: &mut Out) {
+        out.line("\n[args]");
+        out.line(format!("width = {}", size(&self.k.extent)));
+        for i in &self.k.items {
+            if let Item::Word { name, value } = i {
+                out.line(format!("{} = {:?}", name.text, value.text));
+            }
+        }
+        for (k, v) in extra {
+            out.line(format!("{k} = {v}"));
+        }
+    }
+
+    fn decls(&self, out: &mut Out) -> R<()> {
+        for i in &self.k.items {
+            match i {
+                Item::Param { name, ty, role, mode } => {
+                    out.line("\n[[param]]");
+                    out.line(format!("name = {:?}", name.text));
+                    match ty {
+                        Type::F32 => out.line("type = \"f32\""),
+                        Type::Bf16 => out.line("type = \"bf16\""),
+                        Type::I32 => out.line("type = \"i32\""),
+                        Type::U32 => out.line("type = \"u32\""),
+                        Type::Stored(p) => out.line(format!("stored = {p:?}")),
+                        Type::Scale(w) => out.line(format!("scale_of = {w:?}")),
+                    }
+                    out.line(format!("role = {:?}", role.word()));
+                    out.line(format!("access = {:?}", mode.word()));
+                }
+                Item::Const { name, value } => {
+                    out.line("\n[[const]]");
+                    out.line(format!("name = {:?}", name.text));
+                    match value {
+                        ConstValue::Num(n) => out.line(format!("value = {}", number(n, name.span)?)),
+                        ConstValue::Sym(s) => out.line(format!("value = {s:?}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&self) -> R<String> {
+        let mut out = Out { text: String::new() };
+        match self.k.shape {
+            Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
+                Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
+                None => self.group(&mut out)?,
+            },
+            Shape::Row | Shape::Element => self.compose(&mut out)?,
+        }
+        Ok(out.text)
+    }
+
+    fn norm(&self, dst: &Access, eps: &Expr, w: Option<&Access>, out: &mut Out) -> R<()> {
+        let a = self.index(dst)?;
+        if a.coeff(Some(Axis::I)).int() != Some(1) {
+            return Err(Diagnostic::new(dst.buf.span, "rms_norm runs over i with unit step: the index has i once"));
+        }
+        if let Some(w) = w
+            && self.index(w)? != affine(&Expr::Name(Name { text: "i".into(), span: w.buf.span }), None)?
+        {
+            return Err(Diagnostic::new(w.buf.span, "the rms_norm weight is read at [i]"));
+        }
+        let eps = match eps {
+            Expr::Num(n, s) => number(n, *s)?,
+            Expr::Name(n) => format!("{:?}", n.text),
+            other => return Err(Diagnostic::new(other.span(), "the rms_norm eps is a number or a model symbol")),
+        };
+        let s = dst.buf.span;
+        let fields = [
+            ("row", self.coeff(&a.coeff(Some(Axis::Row)), s, "row")?),
+            ("head", self.coeff(&a.coeff(Some(Axis::Grp)), s, "group")?),
+            ("offset", self.coeff(&a.coeff(None), s, "offset")?),
+            ("eps", eps),
+        ];
+        self.head("head_rms", out);
+        self.args(&fields, out);
+        self.decls(out)
+    }
+
+    fn group(&self, out: &mut Out) -> R<()> {
+        self.head("group_map", out);
+        self.args(&[], out);
+        self.decls(out)?;
+        let mut elements: Vec<&str> = Vec::new();
+        let at = |a: &Affine, s: Span, fields: &mut Vec<(&str, String)>| -> R<()> {
+            for (key, axis, what) in [("row", Some(Axis::Row), "row"), ("head", Some(Axis::Grp), "group"), ("offset", None, "offset")] {
+                let c = a.coeff(axis);
+                if !c.is_zero() {
+                    fields.push((key, self.coeff(&c, s, what)?));
+                }
+            }
+            let step = a.coeff(Some(Axis::I));
+            if !step.is_zero() && step.int() != Some(1) {
+                fields.push(("step", self.coeff(&step, s, "i")?));
+            }
+            Ok(())
+        };
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } => {
+                    let ix = self.index(a)?;
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
+                    at(&ix, a.buf.span, &mut f)?;
+                    if ix.has(Axis::I) {
+                        elements.push(&name.text);
+                        out.stage("load", &f);
+                    } else {
+                        out.stage("pick", &f);
+                    }
+                }
+                Item::Let { name, rhs: Rhs::Expr(e), .. } => {
+                    let mut names = Vec::new();
+                    e.walk(&mut |x| {
+                        if let Expr::Name(n) = x {
+                            names.push(n.text.clone());
+                        }
+                    });
+                    let element = names.iter().any(|n| elements.contains(&n.as_str()));
+                    if element {
+                        elements.push(&name.text);
+                    }
+                    out.stage(if element { "value" } else { "scalar" }, &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]);
+                }
+                Item::Let { name, rhs: Rhs::Reduce(op, e, _), .. } => {
+                    out.stage(if *op == Reduce::Sum { "sum" } else { "max" }, &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]);
+                }
+                Item::Store { dst, value } => {
+                    let ix = self.index(dst)?;
+                    let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))];
+                    at(&ix, dst.buf.span, &mut f)?;
+                    out.stage(if ix.has(Axis::I) { "store" } else { "put" }, &f);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn compose(&self, out: &mut Out) -> R<()> {
+        let mut rows: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        let mut offsets: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        let mut per_row: Vec<(String, String)> = Vec::new();
+        let mut strides: BTreeMap<String, String> = BTreeMap::new();
+        let mut offset: BTreeMap<String, String> = BTreeMap::new();
+        let mut tiles: Vec<Option<(String, String)>> = Vec::new();
+        let accesses: Vec<&Access> = self
+            .k
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Let { rhs: Rhs::Expr(Expr::Index(a)), .. } => Some(&**a),
+                Item::Store { dst, .. } => Some(dst),
+                _ => None,
+            })
+            .collect();
+        for a in &accesses {
+            let s = a.buf.span;
+            let ix = self.index(a)?;
+            let buf = a.buf.text.clone();
+            let row = ix.coeff(Some(Axis::Row));
+            let row_text = row.text();
+            match rows.get(&buf) {
+                Some((t, _)) if *t != row_text => return Err(Diagnostic::new(s, format!("{buf:?} is read with row term {row_text} here and {t} before; one buffer advances by one row step"))),
+                Some(_) => {}
+                None => {
+                    rows.insert(buf.clone(), (row_text, s));
+                    if !row.is_zero() {
+                        match row.without("width").and_then(|m| m.int()) {
+                            Some(m) if m > 0 => per_row.push((buf.clone(), if m == 1 { buf.clone() } else { format!("{buf}*{m}") })),
+                            _ => {
+                                strides.insert(buf.clone(), self.coeff(&row, s, "row")?);
+                            }
+                        }
+                    }
+                }
+            }
+            let step = ix.coeff(Some(Axis::I));
+            let step = match step.int() {
+                Some(n) if n > 0 => n,
+                _ => return Err(Diagnostic::new(s, format!("the i term of an index is a positive whole number, not {}", step.text()))),
+            };
+            let c = ix.coeff(None);
+            let (tile, rest) = match c.int() {
+                Some(c) if step > 1 && (0..step).contains(&c) => (Some((format!("\"(width,{step}):({step},1)\""), format!("[\"i\", \"{c}\"]"))), String::from("0")),
+                _ if step > 1 => return Err(Diagnostic::new(s, format!("a strided index {step} * i takes a whole offset below {step}"))),
+                _ => (None, c.text()),
+            };
+            match offsets.get(&buf) {
+                Some((t, _)) if *t != rest => return Err(Diagnostic::new(s, format!("{buf:?} is read at offset {rest} here and {t} before; one buffer has one row offset"))),
+                Some(_) => {}
+                None => {
+                    offsets.insert(buf.clone(), (rest.clone(), s));
+                    if !c.is_zero() && tile.is_none() {
+                        offset.insert(buf.clone(), self.coeff(&c, s, "offset")?);
+                    }
+                }
+            }
+            tiles.push(tile);
+        }
+        let order: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        per_row.sort_by_key(|(b, _)| order.iter().position(|o| o == b));
+        self.head("compose", out);
+        self.args(&[], out);
+        out.line("\n[rows]");
+        out.line(format!("iter = {:?}", if self.k.shape == Shape::Row { "block" } else { "grid" }));
+        out.line("address = \"advance\"");
+        out.line(format!("per_row = [{}]", per_row.iter().map(|(_, p)| format!("{p:?}")).collect::<Vec<_>>().join(", ")));
+        if !strides.is_empty() {
+            out.line("\n[rows.stride]");
+            for (b, v) in &strides {
+                out.line(format!("{b} = {v}"));
+            }
+        }
+        if !offset.is_empty() {
+            out.line("\n[rows.offset]");
+            for (b, v) in &offset {
+                out.line(format!("{b} = {v}"));
+            }
+        }
+        self.decls(out)?;
+        let mut tiles = tiles.into_iter();
+        let values: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Let { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let mat = |keep: bool, f: &mut Vec<(&str, String)>| {
+            if keep {
+                f.push(("materialize", "\"both\"".into()));
+            }
+        };
+        let tile = |t: Option<(String, String)>, f: &mut Vec<(&str, String)>| {
+            if let Some((layout, at)) = t {
+                f.push(("layout", layout));
+                f.push(("at", at));
+            }
+        };
+        for item in &self.k.items {
+            match item {
+                Item::Let { keep, name, rhs: Rhs::Expr(Expr::Index(a)) } => {
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
+                    tile(tiles.next().flatten(), &mut f);
+                    mat(*keep, &mut f);
+                    out.stage("tile_load", &f);
+                }
+                Item::Let { keep, name, rhs: Rhs::Expr(e) } => {
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("expr", self.render(e))];
+                    mat(*keep, &mut f);
+                    out.stage("epilogue", &f);
+                }
+                Item::Let { name, rhs: Rhs::Reduce(_, e, _), .. } => out.stage("block_sum", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
+                Item::Store { dst, value } => {
+                    let value = match value {
+                        Expr::Name(n) if values.contains(&n.text.as_str()) => n.text.clone(),
+                        e => {
+                            let held = format!("{}_value", dst.buf.text);
+                            if values.contains(&held.as_str()) {
+                                return Err(Diagnostic::new(dst.buf.span, format!("the store needs a value named {held:?}, which the kernel already defines")));
+                            }
+                            out.stage("epilogue", &[("name", format!("{held:?}")), ("expr", self.render(e))]);
+                            held
+                        }
+                    };
+                    let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))];
+                    tile(tiles.next().flatten(), &mut f);
+                    out.stage("tile_store", &f);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

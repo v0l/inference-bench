@@ -541,7 +541,7 @@ mod tests {
     }
 
     fn hub_models() -> Vec<LocalModel> {
-        let hubs = vec![hub_dir()];
+        let hubs = [hub_dir()];
         hubs.iter().flat_map(|h| scan_hub(h)).filter(|m| m.format == Format::Safetensors).collect()
     }
 

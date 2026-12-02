@@ -503,7 +503,8 @@ impl<'a> Signer<'a> {
                 *weight = format!("{}.{weight}", p.module);
             }
         }
-        let width = self.spec.gated_residual().map_or(1, |h| h.width(self.hidden()));
+        let width = self.spec.gated_residual().map(|h| h.width(self.hidden())).or(self.spec.hyper.as_ref().map(|h| h.streams * self.hidden())).unwrap_or(1);
+        let streams_place = if self.spec.gated_residual().is_none() && self.spec.hyper.is_some() { Tensor::buf(Buf::Streams, Rows::Tokens, width) } else { Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32) };
         let mut sig = Signature { class: class_of(&kernel.body), reads: Vec::new(), writes: Vec::new() };
         for q in kernel.params.iter().filter(|q| q.role != kir::Role::Value) {
             let t = match bind.get(q.name) {
@@ -511,14 +512,14 @@ impl<'a> Signer<'a> {
                     let form = match p.stored_as(&weight[p.module.len() + 1..]).map(|(_, d)| d) {
                         Some("bf16") => Form::Bf16,
                         Some("fp8") => Form::Weight(crate::spec::Quant::Fp8Block128),
-                        _ if p.int_weights.values().any(|t| *t == weight[p.module.len() + 1..]) => Form::I32,
+                        _ if p.int_weights.values().any(|t| *t == weight[p.module.len() + 1..]) || p.token_map.as_ref().is_some_and(|t| t.weight == weight[p.module.len() + 1..]) => Form::I32,
                         _ => Form::F32,
                     };
                     Tensor::weight(weight.clone(), 1, self.spec.weight_len(len)?, form)
                 }
                 Some(Bind::Buffer { buffer }) => match buffer.as_str() {
                     "x" => self.x(),
-                    "streams" => Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32),
+                    "streams" => streams_place.clone(),
                     "tokens" => Tensor::new(Place::Input("tokens"), Rows::Tokens, 1, Form::I32),
                     name if p.int_scratch.contains_key(name) => Tensor::new(Place::Local(name.into()), Rows::Tokens, crate::state::dim(self.spec, &p.int_scratch[name])?, Form::I32),
                     name => Tensor::new(Place::Local(name.into()), Rows::Tokens, crate::state::dim(self.spec, &p.scratch[name])?, Form::F32),
@@ -766,10 +767,19 @@ impl<'a> Signer<'a> {
                 let n = spec.hyper.as_ref().map_or(1, |hc| hc.streams);
                 let streams = Tensor::buf(Buf::Streams, Rows::Tokens, n * h);
                 let mix = Tensor::new(Place::Local("hyper weights".into()), Rows::Tokens, (2 + n) * n, Form::F32);
+                let carried = spec.hyper.as_ref().is_some_and(|hc| hc.carry);
+                let carry = Tensor::new(Place::Local("hyper carry".into()), Rows::Tokens, n, Form::F32);
+                let with = |mut v: Vec<Tensor>| {
+                    if carried {
+                        v.push(carry.clone());
+                    }
+                    v
+                };
                 match *op {
-                    Op::HyperExpand => sig(Class::Elementwise, vec![self.x()], vec![streams]),
-                    Op::HyperPre { .. } => sig(Class::RowReduce, vec![streams, Tensor::weight("hyper fn", (2 + n) * n, n * h, Form::Bf16)], vec![self.x(), mix]),
+                    Op::HyperExpand => sig(Class::Elementwise, vec![self.x()], with(vec![streams])),
+                    Op::HyperPre { .. } => sig(Class::RowReduce, with(vec![streams, Tensor::weight("hyper fn", (2 + n) * n, n * h, Form::Bf16)]), with(vec![self.x(), mix])),
                     Op::HyperPost => sig(Class::Elementwise, vec![self.x(), mix, streams.clone()], vec![streams]),
+                    Op::HyperMean => sig(Class::Elementwise, with(vec![streams]), vec![self.x()]),
                     _ => sig(Class::Elementwise, vec![streams], vec![self.x()]),
                 }
             }

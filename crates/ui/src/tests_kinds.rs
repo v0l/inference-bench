@@ -222,7 +222,7 @@ fn the_speech_pages_offer_the_gpu_and_the_cpu_and_pick_the_freest_gpu() {
     assert_eq!(h.state().speech_load.as_ref().unwrap().device, crate::loadpage::Device::Gpu(1));
     let o = h.state().speech_load.as_ref().unwrap().overrides();
     assert_eq!(o.get(specrt::media::DEVICE_KEY), Some(&serde_json::json!(1)));
-    assert!(o.get(specrt::speech::service::LANGUAGE_KEY).is_none(), "auto writes no language");
+    assert!(!o.contains_key(specrt::speech::service::LANGUAGE_KEY), "auto writes no language");
 }
 
 fn chip_counts(h: &Harness<'static, App>) -> Vec<String> {

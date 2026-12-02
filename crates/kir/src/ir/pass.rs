@@ -10,8 +10,10 @@ pub const PART: &str = "part";
 pub const RED: &str = "red";
 pub const FULL: &str = "full";
 pub const EMPTY: &str = "empty";
+pub const SCALE_FULL: &str = "sfull";
+pub const SCALE_EMPTY: &str = "sempty";
 const TMA_ALIGN: u64 = 1024;
-const TMA_MIN_BOX_BITS: u64 = 128;
+const TMA_MIN_BOX_BITS: u64 = crate::gemm::F4A_TMA_SCALE_BOX as u64 * 8;
 const CHUNK_BITS: u64 = 128;
 const PAD_BITS: u64 = 128;
 
@@ -171,7 +173,7 @@ pub fn stage(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
                 read,
                 Stage::Store { dst: Access::wide(&name, dst, vec as u32), value: "v".into(), form, by: super::By::All },
             ];
-            copies.push(Stage::Loop {
+            let copy = Stage::Loop {
                 var: COPY.into(),
                 axis: "k".into(),
                 start: Ix::var("thread"),
@@ -180,13 +182,19 @@ pub fn stage(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
                 schedule: Schedule::Thread,
                 owner: Owner::Thread,
                 body,
-            });
+            };
+            copies.push(if width > region.width { Stage::When { lhs: Ix::var(&kt).modulo(span_k(width, &region)), rhs: Ix::lit(1), body: vec![copy] } } else { copy });
         }
         staged.push(Staged { region, name, base, form });
     }
     if tma {
         for b in [FULL, EMPTY] {
             k.buffers.push(Buffer::flat(b, Space::Staged, &[1], Form::Mbarrier)?);
+        }
+        if staged.iter().any(|s| s.region.role == Role::Scales) {
+            for b in [SCALE_FULL, SCALE_EMPTY] {
+                k.buffers.push(Buffer::flat(b, Space::Staged, &[1], Form::Mbarrier)?);
+            }
         }
         k.align = TMA_ALIGN;
     }
@@ -251,6 +259,51 @@ fn ring(stages: Vec<Stage>, names: &[String], slot: &Ix) -> Vec<Stage> {
     Stage::map_access(stages, &|a| if names.contains(&a.buf) { Access { map: std::iter::once(slot.clone()).chain(a.map).collect(), ..a } } else { a })
 }
 
+fn span_k(width: u64, region: &Region) -> i64 {
+    (width * region.per_k) as i64
+}
+
+fn tma_on(k: &Kernel, t: &Target) -> bool {
+    k.hints.is_some_and(|h| h.tma) && t.has(Feature::Tma)
+}
+
+pub fn scale_slots(depth: u32, bk: i64, span: i64) -> u64 {
+    ((depth as i64 - 1) * bk + span - 1).div_euclid(span) as u64 + 1
+}
+
+fn ring_bytes(k: &Kernel, names: &[String], scales: Option<&(Vec<String>, i64)>, d: u32, bk: i64) -> u64 {
+    let slots = scales.map_or(1, |s| scale_slots(d, bk, s.1));
+    k.buffers
+        .iter()
+        .filter(|b| b.space == Space::Staged && b.inside.is_none())
+        .map(|b| {
+            let ring = if names.contains(&b.name) {
+                d as u64
+            } else if scales.is_some_and(|s| s.0.contains(&b.name)) {
+                slots
+            } else {
+                1
+            };
+            Buffer { ring, ..b.clone() }.bytes()
+        })
+        .sum::<u64>()
+        + k.align
+}
+
+fn scale_ring(k: &Kernel) -> Option<(Vec<String>, i64)> {
+    let wide: Vec<(String, i64)> = k
+        .regions
+        .iter()
+        .filter(|r| r.role == Role::Scales)
+        .filter_map(|r| k.buffer(&Region::staged(&r.bufs[0])).filter(|b| b.dims[b.dims.len() - 1] > r.width).map(|b| (b.name.clone(), span_k(b.dims[b.dims.len() - 1], r))))
+        .collect();
+    let span = wide.first()?.1;
+    if wide.iter().any(|(_, s)| *s != span) || k.buffer(SCALE_FULL).is_none() {
+        return None;
+    }
+    Some((wide.into_iter().map(|(n, _)| n).chain([SCALE_FULL.to_string(), SCALE_EMPTY.to_string()]).collect(), span))
+}
+
 fn subst_all(stages: Vec<Stage>, var: &str, with: &Ix) -> Vec<Stage> {
     Stage::map_ix(stages, &|i| i.subst(var, with))
 }
@@ -282,6 +335,10 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
             names.push(b.name.clone());
         }
     }
+    let scales = if tma_on(&k, t) { scale_ring(&k) } else { None };
+    if let Some((wide, _)) = &scales {
+        names.retain(|n| !wide.contains(n));
+    }
     if names.is_empty() {
         if let Stage::Loop { schedule, .. } = &mut k.body[kl]
             && h.want > 1
@@ -290,10 +347,9 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
         }
         return Ok(k);
     }
-    let per: u64 = k.buffers.iter().filter(|b| names.contains(&b.name) && b.inside.is_none()).map(Buffer::bytes).sum();
-    let fixed = k.staged_bytes() - per;
-    let fit = (t.smem_limit as u64).saturating_sub(fixed).checked_div(per).unwrap_or(h.want as u64) as u32;
-    let d = h.want.min(fit).max(h.floor);
+    let Stage::Loop { step, .. } = &k.body[kl] else { unreachable!() };
+    let bk = step.lit_value().unwrap_or(1);
+    let d = (h.floor.max(1)..=h.want).rev().find(|&d| ring_bytes(&k, &names, scales.as_ref(), d, bk) <= t.smem_limit as u64).unwrap_or(h.floor);
     if d <= 1 {
         return Ok(k);
     }
@@ -301,8 +357,16 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
     let split = body.iter().position(|s| matches!(s, Stage::Barrier { .. })).ok_or_else(|| format!("pass pipeline: {} has no staged loads in its k loop", k.name))?;
     let copies: Vec<Stage> = body[..split].to_vec();
     let compute: Vec<Stage> = body[split + 1..].iter().filter(|s| !matches!(s, Stage::Barrier { .. })).cloned().collect();
-    let copies_at = |at: Ix, slot: Ix| ring(subst_all(copies.clone(), &kt, &at), &names, &slot);
-    let tma = h.tma && t.has(Feature::Tma);
+    let scale_slot = |at: Ix, s: &(Vec<String>, i64)| at.over(s.1).modulo(scale_slots(d, bk, s.1) as i64);
+    let rings = |v: Vec<Stage>, at: Ix, slot: Ix| {
+        let v = ring(v, &names, &slot);
+        match &scales {
+            Some(s) => ring(v, &s.0, &scale_slot(at, s)),
+            None => v,
+        }
+    };
+    let copies_at = |at: Ix, slot: Ix| rings(subst_all(copies.clone(), &kt, &at), at, slot);
+    let tma = tma_on(&k, t);
     let consumers = k.grid.threads() as i64;
     let producer = |s: Vec<Stage>| -> Vec<Stage> {
         if !tma {
@@ -332,7 +396,7 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
         Stage::Let { var: "kn".into(), value: Ix::var(&kt).plus(Ix::lit((d as i64 - 1) * step.lit_value().unwrap_or(1))) },
         Stage::When { lhs: kn.clone(), rhs: end.clone(), body: producer(copies_at(kn, it.clone().plus(Ix::lit(d as i64 - 1)).modulo(d as i64))) },
     ];
-    inner.extend(consumer(ring(compute, &names, &it.modulo(d as i64))));
+    inner.extend(consumer(rings(compute, Ix::var(&kt), it.modulo(d as i64))));
     let main = Stage::Loop { var: kt, axis, start, end, step, schedule: Schedule::Pipelined { depth: d }, owner, body: inner };
     let before: Vec<Stage> = k.body.drain(..kl).collect();
     let after: Vec<Stage> = std::mem::take(&mut k.body);
@@ -343,6 +407,12 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
     k.body.extend(wrap(after));
     for b in k.buffers.iter_mut().filter(|b| names.contains(&b.name)) {
         b.ring = d as u64;
+    }
+    if let Some((wide, span)) = &scales {
+        let slots = scale_slots(d, bk, *span);
+        for b in k.buffers.iter_mut().filter(|b| wide.contains(&b.name)) {
+            b.ring = slots;
+        }
     }
     if tma {
         k.grid.warps += rule::producer_warps();
