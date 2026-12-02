@@ -307,9 +307,7 @@ impl Module {
 
 impl fmt::Display for Size {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            _ => write!(f, "{}", self.text()),
-        }
+        write!(f, "{}", self.text())
     }
 }
 
