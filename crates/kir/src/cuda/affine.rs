@@ -27,8 +27,7 @@ fn slot(a: &Affine) -> String {
 }
 
 pub fn dequant_kernel() -> String {
-    format!(
-        "extern \"C\" __global__ void affine_dequant_bf16(const unsigned char* w, const unsigned char* s, bf16_t* out, int rows, int cols, int bits, int group, int has_bias, int awq) {{
+    "extern \"C\" __global__ void affine_dequant_bf16(const unsigned char* w, const unsigned char* s, bf16_t* out, int rows, int cols, int bits, int group, int has_bias, int awq) {
     size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= (size_t)rows * cols) return;
     int row = (int)(idx / cols);
@@ -46,9 +45,9 @@ pub fn dequant_kernel() -> String {
     int g = i / group;
     float value = __fadd_rn(__fmul_rn(params[g], (float)v), has_bias ? params[groups + g] : 0.0f);
     out[idx] = (bf16_t)bf16_bits_rn(value);
-}}
+}
 "
-    )
+    .to_string()
 }
 
 pub fn decoder(a: &Affine) -> String {

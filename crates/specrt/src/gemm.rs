@@ -40,7 +40,7 @@ impl WeightKind {
 
 pub fn weight_format(spec: &Spec, quant: Quant) -> WeightFormat {
     match quant {
-        Quant::Affine => WeightFormat::Affine(spec.affine.map_or_else(|| crate::affine_quant::AffineQuant { bits: 4, group: 64 }, |q| q).affine()),
+        Quant::Affine => WeightFormat::Affine(spec.affine.unwrap_or(crate::affine_quant::AffineQuant { bits: 4, group: 64 }).affine()),
         Quant::Bf16 => WeightFormat::Bf16,
         Quant::Q8 => WeightFormat::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightFormat::Fp8,
