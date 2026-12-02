@@ -25,7 +25,7 @@ fn configs() -> Vec<(String, Spec)> {
         } else {
             None
         };
-        if name.ends_with(".toml") && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"")) {
+        if (name.ends_with(".toml") || name.ends_with(".kir")) && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel ")) {
             if let Ok(spec) = Spec::load(&p) {
                 out.push((name, spec));
             }

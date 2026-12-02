@@ -85,8 +85,8 @@ pub fn supports(class: &str) -> bool {
 
 impl HostEncoder {
     pub fn open(dir: &Path) -> Result<HostEncoder> {
-        let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/encoder.toml")?;
-        ensure!(g.kind == "encoder-graph" && g.name == "encoder", "graphs/encoder.toml is not the encoder graph");
+        let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/encoder.kir")?;
+        ensure!(g.kind == "encoder-graph" && g.name == "encoder", "graphs/encoder.kir is not the encoder graph");
         let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
         let class = class_of(dir)?;
         let decl = g.encoder.into_iter().find(|e| e.classes.contains(&class)).with_context(|| format!("no encoder graph runs {class}"))?;

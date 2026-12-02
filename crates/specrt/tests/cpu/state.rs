@@ -9,7 +9,7 @@ fn root() -> &'static Path {
 }
 
 fn qwen3() -> Spec {
-    Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn hybrid() -> Spec {
@@ -83,7 +83,7 @@ fn a_16_bit_ssm_dtype_halves_the_recurrent_state_and_keeps_conv_f32() {
 
 #[test]
 fn a_declared_latent_cache_sizes_the_kv_block_and_the_fit() {
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
     let s = Spec::parse(&format!("{base}\n{LATENT}")).unwrap();
     assert_eq!(s.state.len(), 1);
     let per_token = s.kv_layers() * 576 * 2;
@@ -95,7 +95,7 @@ fn a_declared_latent_cache_sizes_the_kv_block_and_the_fit() {
 
 #[test]
 fn bad_state_declarations_are_load_errors() {
-    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let base = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap();
     let parse = |extra: &str| Spec::parse(&format!("{base}\n{extra}")).map(|_| ()).map_err(|e| format!("{e:#}")).unwrap_err();
     let e = parse(&LATENT.replace("rollback = \"positional\"", "rollback = \"checkpoint\""));
     assert!(e.contains("positional"), "{e}");

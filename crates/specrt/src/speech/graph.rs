@@ -133,8 +133,8 @@ impl SpeechPlan {
 }
 
 fn graph() -> Result<GraphFile> {
-    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/speech.toml")?;
-    ensure!(g.kind == "graph" && g.name == "speech", "graphs/speech.toml is not the speech graph");
+    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/speech.kir")?;
+    ensure!(g.kind == "graph" && g.name == "speech", "graphs/speech.kir is not the speech graph");
     Ok(g)
 }
 

@@ -12,7 +12,7 @@ fn fixture_dir(dir: &str) -> PathBuf {
 
 fn spec_for(dir: &str, head: Option<Quant>) -> Spec {
     let mut spec = match dir {
-        "qwen3-0.6b" => Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap(),
+        "qwen3-0.6b" => Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap(),
         _ => {
             let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
             let mut spec = Spec::from_hf_config(&json).unwrap();

@@ -27,7 +27,7 @@ fn specs() -> Vec<(&'static str, &'static str, Spec)> {
         ("27b", "exact", fixture("qwen3.8-27b-nvfp4-exact")),
         ("4b", "act", four_b(true)),
         ("4b", "exact", four_b(false)),
-        ("0.6b", "exact", Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap()),
+        ("0.6b", "exact", Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()),
     ]
 }
 

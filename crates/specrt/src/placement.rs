@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     fn qwen3() -> Spec {
-        Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap()
+        Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()
     }
 
     #[test]
@@ -1187,7 +1187,7 @@ mod tests {
 
     #[test]
     fn two_planner_devices_can_share_a_cuda_ordinal() {
-        let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+        let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
         let toml_text = r#"
             context = 512
             [[devices]]

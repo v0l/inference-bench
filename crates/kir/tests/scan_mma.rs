@@ -2,8 +2,8 @@ use kir::desc::{Description, Shape};
 use kir::expr::Expr;
 use kir::{Body, Kernel, Target};
 
-const SINKS: &str = include_str!("../../specrt/specs/attn_sinks.toml");
-const CHUNKED: &str = include_str!("../../specrt/specs/attn_chunked.toml");
+const SINKS: &str = include_str!("../../specrt/specs/attn_sinks.kir");
+const CHUNKED: &str = include_str!("../../specrt/specs/attn_chunked.kir");
 const GOLDEN: &str = "tests/golden/scan_mma_sinks.cu";
 
 fn shape() -> Shape {

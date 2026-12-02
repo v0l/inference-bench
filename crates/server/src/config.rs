@@ -536,7 +536,7 @@ max_ctx = 4096
 
 [[models]]
 id = "qwen"
-model = "specs/qwen3-0.6b.toml"
+model = "specs/qwen3-0.6b.kir"
 vram_bytes = 2000000000
 
 [[models]]

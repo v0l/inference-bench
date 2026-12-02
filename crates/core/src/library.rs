@@ -745,7 +745,7 @@ pub fn scan_hub(hub: &Path) -> Vec<LocalModel> {
 
 pub fn local_model_at(path: &Path) -> Option<LocalModel> {
     let parent = path.parent().unwrap_or(path);
-    if path.extension().is_some_and(|e| e == "toml") {
+    if path.extension().is_some_and(|e| e == "toml" || e == "kir") {
         return scan_specs(parent, &hub_dir()).into_iter().find(|m| m.path == path);
     }
     if path.is_dir() {
@@ -1290,7 +1290,7 @@ mod tests {
         let hub = temp("spechub");
         hf_model(&hub, "Qwen/Qwen3-0.6B", r#"{"architectures":["Qwen3ForCausalLM"],"model_type":"qwen3"}"#);
         let specs = temp("specs");
-        let real = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.toml").unwrap().1;
+        let real = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.kir").unwrap().1;
         std::fs::write(specs.join("a.toml"), real).unwrap();
         std::fs::write(specs.join("b.toml"), real.replace("qwen3-0.6b", "missing").replace("Qwen/Qwen3-0.6B", "x/y")).unwrap();
         std::fs::write(specs.join("c.toml"), "name = \"half\"\nrepo = \"Qwen/Qwen3-0.6B\"\n").unwrap();

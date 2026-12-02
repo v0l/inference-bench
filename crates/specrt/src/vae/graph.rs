@@ -207,8 +207,8 @@ impl VaePlan {
 }
 
 fn graph() -> Result<GraphFile> {
-    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/vae.toml")?;
-    ensure!(g.kind == "graph" && g.name == "vae", "graphs/vae.toml is not the vae graph");
+    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/vae.kir")?;
+    ensure!(g.kind == "graph" && g.name == "vae", "graphs/vae.kir is not the vae graph");
     Ok(g)
 }
 

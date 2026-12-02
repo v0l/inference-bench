@@ -24,7 +24,7 @@ fn specs() -> Vec<Spec> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     for (file, _) in [
-        ("specs/qwen3-0.6b.toml", 1),
+        ("specs/qwen3-0.6b.kir", 1),
         ("tests/fixtures/tiny-qwen3.5-27b/config.json", 1),
         ("tests/fixtures/tiny-qwen3.5-fp8/config.json", 1),
     ] {
@@ -119,14 +119,14 @@ fn embedded_kernel_descriptions_parse_and_are_delivered() {
 
 #[test]
 fn a_kernel_description_is_never_a_model_spec() {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/attention_split.toml")).unwrap();
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/attention_split.kir")).unwrap();
     assert!(Spec::parse(&text).is_err());
     assert!(matches!(check(&text), Ok(Checked::Kernel(_))));
 }
 
 #[test]
 fn a_downloaded_kernel_description_installs_into_the_registry() {
-    let extra = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/batch_decode_combine.toml")).unwrap();
+    let extra = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/batch_decode_combine.kir")).unwrap();
     let registry = Registry::from_texts([extra.as_str()]).unwrap();
     assert_eq!(registry.descriptions().count(), 1);
     assert!(registry.get("batch_decode_combine").is_some());

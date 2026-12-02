@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 fn serving_rig(extra: &str) -> Rig {
-    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml");
+    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir");
     start_with(
         config(&format!("max_num_seqs = 8\nmax_model_len = 4096\nkv_cache_gb = 0.75\n{extra}[[models]]\nid='q'\nmodel={model:?}\n")),
         inference_bench_server::NativeFactory,

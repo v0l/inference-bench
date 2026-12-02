@@ -511,7 +511,7 @@ fn the_server_checks_specs_at_start_reports_them_and_loads_a_new_spec_by_name() 
     use inference_bench_core::fake::{FakeServer, Script, publish_specs};
     let data = std::env::temp_dir().join(format!("ib-server-specs-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
-    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml")).unwrap();
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
     let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"brand-new\"");
     let script = Script::default();
     let github = FakeServer::start(script.clone());

@@ -82,7 +82,7 @@ fn the_bamba_module_compiles_through_nvrtc() {
 
 #[test]
 fn the_kda_description_builds_from_the_spec_file() {
-    let text = std::fs::read_to_string(root().join("specs/kda_recurrence.toml")).unwrap();
+    let text = std::fs::read_to_string(root().join("specs/kda_recurrence.kir")).unwrap();
     let d = kir::desc::Description::parse(&text).unwrap();
     let shape = kir::desc::Shape::new()
         .num("kda_head_dim", 128.0)
@@ -188,7 +188,7 @@ fn the_kda_kernel_matches_the_kimi_delta_rule() {
     use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
     let (heads, d, rows, lower) = (4usize, 64usize, 12usize, -5.0f32);
     let row = 4 * heads * d + heads;
-    let text = std::fs::read_to_string(root().join("specs/kda_recurrence.toml")).unwrap();
+    let text = std::fs::read_to_string(root().join("specs/kda_recurrence.kir")).unwrap();
     let shape = kir::desc::Shape::new()
         .num("kda_head_dim", d as f64)
         .num("kda_heads", heads as f64)

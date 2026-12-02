@@ -76,7 +76,7 @@ fn the_kimi_linear_plan_and_module_build() {
 
 #[test]
 fn the_softplus_gate_decays_by_exp_minus_a_times_softplus() {
-    let text = std::fs::read_to_string(root().join("specs/kda_softplus_recurrence.toml")).unwrap();
+    let text = std::fs::read_to_string(root().join("specs/kda_softplus_recurrence.kir")).unwrap();
     let d = kir::desc::Description::parse(&text).unwrap();
     let shape = kir::desc::Shape::new()
         .num("kda_head_dim", 64.0)

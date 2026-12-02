@@ -246,7 +246,7 @@ fn a_failed_specs_update_exits_nonzero_and_status_shows_it() {
 }
 
 fn kernels_output(target: &str) -> String {
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.toml");
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.kir");
     let o = bin().args(["kernels", "--spec", spec.to_str().unwrap(), "--target", target]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     stdout(&o)
@@ -276,7 +276,7 @@ fn kernels_prints_wgsl_with_and_without_subgroups() {
 
 #[test]
 fn kernels_rejects_an_unknown_target() {
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.toml");
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.kir");
     let o = bin().args(["kernels", "--spec", spec.to_str().unwrap(), "--target", "sm_50"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("sm_50"));

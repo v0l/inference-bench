@@ -4,7 +4,7 @@ use specrt::spec::{QuantizeChoice, Spec};
 use std::path::Path;
 
 fn spec(quantize: QuantizeChoice) -> Spec {
-    let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     spec.runtime.quantize = quantize;
     spec.validate().unwrap();
     spec

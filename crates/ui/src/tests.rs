@@ -1529,7 +1529,7 @@ fn there_is_no_bench_tab() {
 #[test]
 fn the_model_list_refreshes_when_a_spec_update_lands() {
     use inference_bench_core::fake::publish_specs;
-    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml")).unwrap();
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
     let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"landed-from-github\"");
     let gh = Script::default();
     let server = FakeServer::start(gh.clone());
@@ -1850,7 +1850,7 @@ fn screenshots_of_the_model_detail_view() {
         ("27b-nvfp4", detail_view("qwen3.8-27b-nvfp4", Some("qwen3.8-27b-nvfp4-exact.toml")), None),
         ("27b-fp8", detail_view("qwen3.8-27b", Some("qwen3.8-27b-exact.toml")), None),
         ("qwen3-0.6b", {
-            let spec = specrt::spec::Spec::load(&fixtures().join("../../specs/qwen3-0.6b.toml")).unwrap();
+            let spec = specrt::spec::Spec::load(&fixtures().join("../../specs/qwen3-0.6b.kir")).unwrap();
             detail::View::new("Qwen3-0.6B", spec, detail::Source::SpecToml, 0, Some(40960)).with_structure(header_structure("qwen3-0.6b"))
         }, None),
         ("llama", {

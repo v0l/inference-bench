@@ -47,7 +47,7 @@ cp "$ovmf_vars" "$work/vars.fd"
 spec=slot-check.toml
 www=$work/www
 mkdir -p "$www/repos/ib/specs/commits/refs/heads" "$www/repos/ib/specs/contents/crates/specrt/specs"
-sed 's/^name = "qwen3-0.6b"/name = "slot-check"/' "$repo/crates/specrt/specs/qwen3-0.6b.toml" >"$www/repos/ib/specs/contents/crates/specrt/specs/$spec"
+sed 's/^name = "qwen3-0.6b"/name = "slot-check"/' "$repo/crates/specrt/specs/qwen3-0.6b.kir" >"$www/repos/ib/specs/contents/crates/specrt/specs/$spec"
 echo 5107c0ffee >"$www/repos/ib/specs/commits/refs/heads/main"
 printf '[{"name":"%s","type":"file","size":%d}]' "$spec" "$(stat -c %s "$www/repos/ib/specs/contents/crates/specrt/specs/$spec")" \
     >"$www/repos/ib/specs/contents/crates/specrt/specs/index.html"

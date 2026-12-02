@@ -9,7 +9,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 fn spec_text(name: &str, layers: u32) -> String {
-    let base = EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.toml").unwrap().1;
+    let base = EMBEDDED.iter().find(|(n, _)| *n == "qwen3-0.6b.kir").unwrap().1;
     base.replace("name = \"qwen3-0.6b\"", &format!("name = \"{name}\"")).replace("count = 28", &format!("count = {layers}"))
 }
 
@@ -103,14 +103,14 @@ fn traversal_names_nested_paths_and_non_toml_files_are_ignored() {
             file("run.sh", "rm -rf /"),
             file(".hidden.toml", &spec_text("hidden", 2)),
             file("we ird.toml", &spec_text("weird", 2)),
-            ("../crates/specrt/specs/outside.toml".into(), good.as_bytes().to_vec()),
+            ("../crates/specrt/specs/outside.kir".into(), good.as_bytes().to_vec()),
         ],
         "t",
         "c",
     );
     store.update(&r.cfg).unwrap();
     assert_eq!(names(&store.current()), vec!["good.toml"]);
-    assert!(!data.join("escape.toml").exists() && !data.join("specs/escape.toml").exists());
+    assert!(!data.join("escape.toml").exists() && !data.join("specs/escape.kir").exists());
     assert!(!store.current().join("sub").exists());
 }
 
@@ -250,7 +250,7 @@ fn a_pinned_tag_fetches_the_tag_ref() {
     assert_eq!(branch.url(), "https://x/repos/v0l/inference-bench/commits/refs/heads/master");
     assert_eq!(
         branch.contents_url("abc1234", Some("a.toml")),
-        "https://x/repos/v0l/inference-bench/contents/crates/specrt/specs/a.toml?ref=abc1234"
+        "https://x/repos/v0l/inference-bench/contents/crates/specrt/specs/a.kir?ref=abc1234"
     );
 }
 
@@ -275,7 +275,7 @@ fn put(dir: &Path, file: &str, text: &str) {
 }
 
 fn kernel_text(name: &str) -> String {
-    EMBEDDED.iter().find(|(n, _)| *n == "attention_split.toml").unwrap().1.replace("name = \"attention_split\"", &format!("name = \"{name}\""))
+    EMBEDDED.iter().find(|(n, _)| *n == "attention_split.kir").unwrap().1.replace("name = \"attention_split\"", &format!("name = \"{name}\""))
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
 
 #[test]
 fn fetched_family_base_parses() {
-    let base = EMBEDDED.iter().find(|(n, _)| *n == "family-base.toml").unwrap().1;
+    let base = EMBEDDED.iter().find(|(n, _)| *n == "family-base.kir").unwrap().1;
     let r = rig();
     let data = temp("familybase");
     let store = SpecStore::new(&data);

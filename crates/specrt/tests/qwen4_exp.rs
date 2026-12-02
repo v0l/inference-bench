@@ -180,12 +180,12 @@ fn engine() -> Spec {
 }
 
 fn harness_family() -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.toml")).unwrap();
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.kir")).unwrap();
     text.replacen("name = \"qwen4_exp\"", "name = \"edited\"", 1)
 }
 
 fn harness_with(family: &str) -> anyhow::Result<Spec> {
-    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| *n != "family-qwen4_exp.toml").map(|(_, t)| *t).chain([family]))?;
+    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| *n != "family-qwen4_exp.kir").map(|(_, t)| *t).chain([family]))?;
     let mut s = Spec::from_hf_config_serving_in(&registry, &config())?;
     s.repo = fixture().display().to_string();
     s.runtime.split_activations = Some(true);

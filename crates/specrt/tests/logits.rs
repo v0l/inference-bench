@@ -120,7 +120,7 @@ fn qwen25_bf16_logits_match_transformers() {
 #[test]
 #[ignore = "needs a CUDA GPU, the HF weights and scripts/reference.py output"]
 fn qwen3_q8_logits_stay_close_to_transformers() {
-    let spec = Spec::load(&root().join("specs/qwen3-0.6b-q8.toml")).unwrap();
+    let spec = Spec::load(&root().join("specs/qwen3-0.6b-q8.kir")).unwrap();
     let reference = reference("qwen3-0.6b");
     let mut rt = Runtime::load(&spec, 256).unwrap();
     let d = diff(&rt.prompt_logits(&reference.tokens).unwrap(), &reference);

@@ -68,7 +68,7 @@ fn pdl_hoist_on_and_off_are_bit_identical_on_tiny_fixtures() {
 #[test]
 #[ignore = "needs a CUDA GPU and the HF weights"]
 fn pdl_on_and_off_are_bit_identical_on_qwen3_0_6b() {
-    let spec = Spec::load(&root().join("specs/qwen3-0.6b.toml")).unwrap();
+    let spec = Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap();
     same_with_and_without_pdl(&spec, &(0..64u32).map(|i| 1000 + i * 7 % 5000).collect::<Vec<_>>());
 }
 
