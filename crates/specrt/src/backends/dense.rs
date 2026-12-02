@@ -412,6 +412,10 @@ impl<B: Backend> Dense<B> {
         self.m.max_ctx
     }
 
+    pub fn backend(&self) -> &B {
+        &self.be
+    }
+
     pub fn weight_bytes(&self) -> u64 {
         self.m.weight_bytes
     }
