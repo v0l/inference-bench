@@ -1,24 +1,147 @@
+use super::admission::{Admission, budget};
 use super::{Backend, DeviceLimits};
 use crate::wgsl::{Access, WgslKernel};
 use anyhow::{Context, Result, anyhow, bail};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
-    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily,
-    MTLLibrary, MTLPipelineOption, MTLResourceOptions, MTLSize,
+    MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+const OFFSET_ALIGN: u64 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetalOptions {
+    pub keep_warm_s: u32,
+    pub nocopy_weights: bool,
+    pub working_set_limit: Option<u64>,
+}
+
+impl Default for MetalOptions {
+    fn default() -> Self {
+        MetalOptions { keep_warm_s: 0, nocopy_weights: true, working_set_limit: None }
+    }
+}
+
+pub fn working_set_budget() -> Option<u64> {
+    MTLCreateSystemDefaultDevice().map(|d| budget(d.recommendedMaxWorkingSetSize()))
+}
+
+struct Residency(Retained<ProtocolObject<dyn MTLResidencySet>>);
+
+unsafe impl Send for Residency {}
+unsafe impl Sync for Residency {}
+
+struct Shared {
+    admission: Admission,
+    residency: Option<Residency>,
+    dirty: AtomicBool,
+    started: Instant,
+    last_submit_ms: AtomicU64,
+    ticks: AtomicU64,
+    no_copy_buffers: AtomicU64,
+}
+
+impl Shared {
+    fn track(&self, raw: &Retained<ProtocolObject<dyn MTLBuffer>>) {
+        if let Some(r) = &self.residency {
+            r.0.addAllocation(ProtocolObject::from_ref(&**raw));
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn untrack(&self, raw: &Retained<ProtocolObject<dyn MTLBuffer>>) {
+        if let Some(r) = &self.residency {
+            r.0.removeAllocation(ProtocolObject::from_ref(&**raw));
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn commit_residency(&self) {
+        if let Some(r) = &self.residency
+            && self.dirty.swap(false, Ordering::Relaxed)
+        {
+            r.0.commit();
+            r.0.requestResidency();
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+}
+
+struct Warm {
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    scratch: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+unsafe impl Send for Warm {}
+
+impl Warm {
+    fn tick(&self) {
+        let Some(command) = self.queue.commandBuffer() else { return };
+        let Some(blit) = command.blitCommandEncoder() else { return };
+        blit.fillBuffer_range_value(&self.scratch, NSRange { location: 0, length: 16 }, 0);
+        blit.endEncoding();
+        command.commit();
+        command.waitUntilCompleted();
+    }
+}
+
+fn keep_warm(shared: &Arc<Shared>, warm: Warm, every: Duration) -> Sender<()> {
+    let (stop, rx) = channel::<()>();
+    let weak: Weak<Shared> = Arc::downgrade(shared);
+    std::thread::spawn(move || {
+        while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
+            let Some(shared) = weak.upgrade() else { break };
+            let idle_ms = shared.now_ms().saturating_sub(shared.last_submit_ms.load(Ordering::Relaxed));
+            if idle_ms >= every.as_millis() as u64 {
+                shared.commit_residency();
+                warm.tick();
+                shared.ticks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    stop
+}
+
+fn page_size() -> u64 {
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+}
 
 const MAX_BUFFERS: u32 = 31;
 const FAMILIES: [(MTLGPUFamily, u32); 4] = [(MTLGPUFamily::Apple10, 10), (MTLGPUFamily::Apple9, 9), (MTLGPUFamily::Apple8, 8), (MTLGPUFamily::Apple7, 7)];
 
 pub struct Buffer {
     raw: Retained<ProtocolObject<dyn MTLBuffer>>,
+    offset: u64,
     bytes: u64,
+    held: u64,
+    shared: Arc<Shared>,
+}
+
+impl Buffer {
+    fn base(&self) -> *mut u8 {
+        unsafe { self.raw.contents().as_ptr().cast::<u8>().add(self.offset as usize) }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.shared.untrack(&self.raw);
+        self.shared.admission.release(self.held);
+    }
 }
 
 unsafe impl Send for Buffer {}
@@ -42,6 +165,9 @@ pub struct Metal {
     cache_dir: Option<PathBuf>,
     archive: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
     archive_path: Option<PathBuf>,
+    shared: Arc<Shared>,
+    options: MetalOptions,
+    _stop_warm: Option<Sender<()>>,
 }
 
 unsafe impl Send for Metal {}
@@ -63,6 +189,10 @@ fn gpu_cores(name: &str) -> u32 {
 
 impl Metal {
     pub fn new(cache_dir: Option<PathBuf>) -> Result<Self> {
+        Self::with_options(cache_dir, MetalOptions::default())
+    }
+
+    pub fn with_options(cache_dir: Option<PathBuf>, options: MetalOptions) -> Result<Self> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| anyhow!("no Metal device is available"))?;
         let family = FAMILIES
             .iter()
@@ -91,7 +221,84 @@ impl Metal {
             }
             None => (None, None),
         };
-        Ok(Metal { device, queue, family, cores, limits, pipelines: HashMap::new(), command: None, encoder: None, cache_dir, archive, archive_path })
+        let residency = Self::residency_set(&device, &queue);
+        let limit = options.working_set_limit.unwrap_or_else(|| budget(device.recommendedMaxWorkingSetSize()));
+        let shared = Arc::new(Shared {
+            admission: Admission::new(name, limit),
+            residency,
+            dirty: AtomicBool::new(false),
+            started: Instant::now(),
+            last_submit_ms: AtomicU64::new(0),
+            ticks: AtomicU64::new(0),
+            no_copy_buffers: AtomicU64::new(0),
+        });
+        let stop_warm = if options.keep_warm_s > 0 {
+            let scratch = device
+                .newBufferWithLength_options(16, MTLResourceOptions::StorageModeShared)
+                .ok_or_else(|| anyhow!("Metal could not allocate the keep warm buffer on {}", device.name()))?;
+            shared.track(&scratch);
+            Some(keep_warm(&shared, Warm { queue: queue.clone(), scratch }, Duration::from_secs(options.keep_warm_s as u64)))
+        } else {
+            None
+        };
+        Ok(Metal { device, queue, family, cores, limits, pipelines: HashMap::new(), command: None, encoder: None, cache_dir, archive, archive_path, shared, options, _stop_warm: stop_warm })
+    }
+
+    fn residency_set(device: &ProtocolObject<dyn MTLDevice>, queue: &ProtocolObject<dyn MTLCommandQueue>) -> Option<Residency> {
+        let sequoia = NSOperatingSystemVersion { majorVersion: 15, minorVersion: 0, patchVersion: 0 };
+        if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(sequoia) {
+            return None;
+        }
+        let set = device.newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new()).ok()?;
+        queue.addResidencySet(&set);
+        Some(Residency(set))
+    }
+
+    pub fn working_set_limit(&self) -> u64 {
+        self.shared.admission.limit()
+    }
+
+    pub fn resident_bytes(&self) -> u64 {
+        self.shared.admission.resident()
+    }
+
+    pub fn keep_warm_ticks(&self) -> u64 {
+        self.shared.ticks.load(Ordering::Relaxed)
+    }
+
+    pub fn no_copy_buffers(&self) -> u64 {
+        self.shared.no_copy_buffers.load(Ordering::Relaxed)
+    }
+
+    pub fn has_residency_set(&self) -> bool {
+        self.shared.residency.is_some()
+    }
+
+    fn buffer(&self, raw: Retained<ProtocolObject<dyn MTLBuffer>>, offset: u64, bytes: u64, held: u64) -> Buffer {
+        self.shared.track(&raw);
+        Buffer { raw, offset, bytes, held, shared: self.shared.clone() }
+    }
+
+    fn no_copy(&self, part: &[u8]) -> Option<Result<Buffer>> {
+        let page = page_size();
+        let at = part.as_ptr() as u64;
+        let start = at / page * page;
+        let offset = at - start;
+        let held = (offset + part.len() as u64).next_multiple_of(page);
+        if part.is_empty() || !offset.is_multiple_of(OFFSET_ALIGN) || held > self.limits.max_buffer_bytes {
+            return None;
+        }
+        Some((|| {
+            self.shared.admission.admit(held)?;
+            let ptr = NonNull::new(start as *mut std::ffi::c_void).expect("a mapped page");
+            let raw = unsafe { self.device.newBufferWithBytesNoCopy_length_options_deallocator(ptr, held as usize, MTLResourceOptions::StorageModeShared, None) };
+            let Some(raw) = raw else {
+                self.shared.admission.release(held);
+                bail!("Metal refused a no copy buffer of {held} bytes on {}", self.device.name());
+            };
+            self.shared.no_copy_buffers.fetch_add(1, Ordering::Relaxed);
+            Ok(self.buffer(raw, offset, part.len() as u64, held))
+        })())
     }
 
     fn open_archive(device: &ProtocolObject<dyn MTLDevice>, path: &std::path::Path) -> Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>> {
@@ -196,17 +403,29 @@ impl Backend for Metal {
         if padded > self.limits.max_buffer_bytes {
             bail!("a {padded} byte buffer exceeds maxBufferLength {} on {}", self.limits.max_buffer_bytes, self.device.name());
         }
-        let raw = self
-            .device
-            .newBufferWithLength_options(padded as usize, MTLResourceOptions::StorageModeShared)
-            .ok_or_else(|| anyhow!("Metal could not allocate {padded} bytes on {}", self.device.name()))?;
+        self.shared.admission.admit(padded)?;
+        let Some(raw) = self.device.newBufferWithLength_options(padded as usize, MTLResourceOptions::StorageModeShared) else {
+            self.shared.admission.release(padded);
+            bail!("Metal could not allocate {padded} bytes on {}", self.device.name());
+        };
         unsafe { std::ptr::write_bytes(raw.contents().as_ptr().cast::<u8>(), 0, padded as usize) };
-        Ok(Buffer { raw, bytes: padded })
+        Ok(self.buffer(raw, 0, padded, padded))
+    }
+
+    fn alloc_weights(&self, parts: &[&[u8]], mapped: bool) -> Result<Buffer> {
+        if mapped
+            && self.options.nocopy_weights
+            && let [part] = parts
+            && let Some(buffer) = self.no_copy(part)
+        {
+            return buffer;
+        }
+        self.alloc_filled(parts)
     }
 
     fn upload(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
         assert!(offset + data.len() as u64 <= buffer.bytes, "upload of {} bytes at {offset} overruns a {} byte buffer", data.len(), buffer.bytes);
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.raw.contents().as_ptr().cast::<u8>().add(offset as usize), data.len()) };
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.base().add(offset as usize), data.len()) };
     }
 
     fn download(&self, buffer: &Buffer, offset: u64, len: u64) -> Result<Vec<u8>> {
@@ -214,7 +433,7 @@ impl Backend for Metal {
             bail!("reading {len} bytes at {offset} overruns a {} byte buffer", buffer.bytes);
         }
         let mut out = vec![0u8; len as usize];
-        unsafe { std::ptr::copy_nonoverlapping(buffer.raw.contents().as_ptr().cast::<u8>().add(offset as usize), out.as_mut_ptr(), len as usize) };
+        unsafe { std::ptr::copy_nonoverlapping(buffer.base().add(offset as usize), out.as_mut_ptr(), len as usize) };
         Ok(out)
     }
 
@@ -248,7 +467,7 @@ impl Backend for Metal {
                 unsafe { encoder.setBytes_length_atIndex(NonNull::new(bytes.as_ptr() as *mut _).expect("params"), bytes.len(), i) };
             } else {
                 let b = data.next().with_context(|| format!("kernel {kernel} needs a buffer for binding {i}"))?;
-                unsafe { encoder.setBuffer_offset_atIndex(Some(&b.raw), 0, i) };
+                unsafe { encoder.setBuffer_offset_atIndex(Some(&b.raw), b.offset as usize, i) };
             }
         }
         encoder.dispatchThreadgroups_threadsPerThreadgroup(
@@ -262,8 +481,10 @@ impl Backend for Metal {
         let Some(encoder) = self.encoder.take() else { return Ok(()) };
         encoder.endEncoding();
         let command = self.command.take().expect("a command buffer is open");
+        self.shared.commit_residency();
         command.commit();
         command.waitUntilCompleted();
+        self.shared.last_submit_ms.store(self.shared.now_ms(), Ordering::Relaxed);
         if command.status() != MTLCommandBufferStatus::Completed {
             let why = command.error().map(|e| e.localizedDescription().to_string()).unwrap_or_default();
             bail!("submitting work on {} failed: {why}", self.device.name());

@@ -98,6 +98,8 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.requant.lm_head` |  | bf16, fp8_channel, nvfp4_g16 | Reformat the output head at load. Auto keeps the checkpoint format. |
 | `runtime.quantize` |  | off, auto, nvfp4_g16, fp8_channel, recipe | Quantise the large linear and expert weights of a bf16 checkpoint while they load, with a small scale search per group. Embeddings, the output head, routers, norms and the first and last two layers stay bf16. Off keeps the checkpoint format; auto picks nvfp4_g16; recipe follows the per layer recipe quantcheck wrote (quantize recipe). |
 | `runtime.quantize_recipe` |  | text | The recipe file `inference-bench quantcheck` wrote (<model>.quantrecipe.toml). Used when quantize is recipe. A recipe for another model, layer count or format version is refused. |
+| `runtime.keep_warm_s` |  | int, 0 to 86400 | On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. 0 is off. |
+| `runtime.nocopy_weights` |  | bool | On Metal, wrap the memory mapped checkpoint pages as GPU buffers instead of copying them at load. Off copies every tensor. |
 | `runtime.quantize_cache` |  | bool | Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time. |
 | `runtime.cache_dir` |  | text | Where compiled kernels are kept. Auto uses the user cache folder. |
 | `runtime.cache_max_bytes` |  | int, from 1 | Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB. |
