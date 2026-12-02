@@ -1,6 +1,7 @@
 use crate::wgsl::WgslKernel;
 use anyhow::Result;
 
+pub mod admission;
 #[cfg(any(feature = "wgpu", all(feature = "metal", target_os = "macos")))]
 pub mod dense;
 #[cfg(feature = "wgpu")]
@@ -48,6 +49,9 @@ pub trait Backend {
             at += part.len() as u64;
         }
         Ok(buffer)
+    }
+    fn alloc_weights(&self, parts: &[&[u8]], _mapped: bool) -> Result<Self::Buffer> {
+        self.alloc_filled(parts)
     }
     fn download(&self, buffer: &Self::Buffer, offset: u64, len: u64) -> Result<Vec<u8>>;
     fn compile(&mut self, kernels: &[WgslKernel]) -> Result<()>;

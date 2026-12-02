@@ -93,8 +93,9 @@ fn floats(v: &[f32]) -> Vec<u8> {
 }
 
 fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str) -> Result<WMat<B>> {
+    let mapped = matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]);
     let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
-    let data = be.alloc_filled(&parts).with_context(|| format!("{what} weights"))?;
+    let data = be.alloc_weights(&parts, mapped).with_context(|| format!("{what} weights"))?;
     let table = be.alloc(rows.rows.len() as u64 * 4)?;
     be.upload(&table, 0, &words(&rows.rows));
     let sg_kernel = wgsl::sg_kernel_for(&rows.rows);

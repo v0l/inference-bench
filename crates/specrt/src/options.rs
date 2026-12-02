@@ -414,6 +414,8 @@ const META: &[Meta] = &[
     Meta { key: "runtime.requant.lm_head", label: "requant lm head", group: Group::Runtime, help: "Reformat the output head at load. Auto keeps the checkpoint format.", choices: QUANTS, range: (0, 0) },
     Meta { key: "runtime.quantize", label: "quantize at load", group: Group::Runtime, help: "Quantise the large linear and expert weights of a bf16 checkpoint while they load, with a small scale search per group. Embeddings, the output head, routers, norms and the first and last two layers stay bf16. Off keeps the checkpoint format; auto picks nvfp4_g16; recipe follows the per layer recipe quantcheck wrote (quantize recipe).", choices: &["off", "auto", "nvfp4_g16", "fp8_channel", "recipe"], range: (0, 0) },
     Meta { key: "runtime.quantize_recipe", label: "quantize recipe", group: Group::Runtime, help: "The recipe file `inference-bench quantcheck` wrote (<model>.quantrecipe.toml). Used when quantize is recipe. A recipe for another model, layer count or format version is refused.", choices: &[], range: (0, 0) },
+    Meta { key: "runtime.keep_warm_s", label: "keep warm", group: Group::Runtime, help: "On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. 0 is off.", choices: &[], range: (0, 86400) },
+    Meta { key: "runtime.nocopy_weights", label: "map weights without copying", group: Group::Runtime, help: "On Metal, wrap the memory mapped checkpoint pages as GPU buffers instead of copying them at load. Off copies every tensor.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.quantize_cache", label: "keep quantised weights", group: Group::Runtime, help: "Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.cache_dir", label: "kernel cache", group: Group::Runtime, help: "Where compiled kernels are kept. Auto uses the user cache folder.", choices: &[], range: (0, 0) },
     Meta { key: "runtime.cache_max_bytes", label: "kernel cache size", group: Group::Runtime, help: "Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB.", choices: &[], range: (1, u64::MAX) },
@@ -510,6 +512,8 @@ fn populated_runtime() -> RuntimeOptions {
         quantize: crate::spec::QuantizeChoice::Auto,
         quantize_recipe: Some("x".into()),
         quantize_cache: true,
+        keep_warm_s: 1,
+        nocopy_weights: false,
     }
 }
 
