@@ -362,6 +362,19 @@ fn qwen2_5_7b_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
     compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
 }
 
+#[test]
+#[ignore = "prints the greedy text of the metal engine for comparison with llama-completion"]
+fn greedy_text_on_the_metal_engine() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let model = std::env::var("MSL_TEXT_MODEL").expect("MSL_TEXT_MODEL names a GGUF");
+    let prompt = std::env::var("MSL_TEXT_PROMPT").unwrap_or_else(|_| "The capital of France is".into());
+    let mut runtime = Spec::from_gguf_file(Path::new(&model)).unwrap().runtime;
+    runtime.backend = specrt::spec::BackendChoice::Metal;
+    let mut engine = specrt::engine::Engine::load_with(&model, Some(512), Some(&runtime)).unwrap();
+    let reply = engine.generate(&prompt, 48, specrt::runtime::Sampling::GREEDY).unwrap();
+    println!("TEXT_BEGIN{}TEXT_END", reply.text);
+}
+
 #[cfg(feature = "wgpu")]
 mod against_wgpu {
     use super::*;
