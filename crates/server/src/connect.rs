@@ -244,11 +244,7 @@ impl CheckReport {
 const WEATHER: &str = "get_weather";
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(900)))
-        .build()
-        .into()
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(900))).build().into()
 }
 
 fn post(e: &Endpoint, app: App, path: &str, body: &Value) -> Result<Value, String> {
@@ -308,7 +304,9 @@ fn reply_text(app: App, v: &Value) -> String {
         App::ClaudeCode => v["content"].as_array().map(|a| a.iter().filter_map(|c| c["text"].as_str()).collect::<String>()).unwrap_or_default(),
         App::Codex => v["output"]
             .as_array()
-            .map(|a| a.iter().filter(|i| i["type"] == "message").flat_map(|i| i["content"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["text"].as_str().map(String::from)).collect::<String>())
+            .map(|a| {
+                a.iter().filter(|i| i["type"] == "message").flat_map(|i| i["content"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["text"].as_str().map(String::from)).collect::<String>()
+            })
             .unwrap_or_default(),
         _ => v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string(),
     }
@@ -335,25 +333,23 @@ pub fn check(app: App, e: &Endpoint) -> CheckReport {
     steps.push(match post(e, app, path, &body) {
         Ok(v) => {
             let text = reply_text(app, &v);
-            Step { name: "one prompt".into(), passed: !text.trim().is_empty(), detail: match text.trim().is_empty() {
-                true => "the reply had no text".into(),
-                false => format!("replied: {}", text.trim().chars().take(60).collect::<String>()),
-            } }
+            Step {
+                name: "one prompt".into(),
+                passed: !text.trim().is_empty(),
+                detail: match text.trim().is_empty() {
+                    true => "the reply had no text".into(),
+                    false => format!("replied: {}", text.trim().chars().take(60).collect::<String>()),
+                },
+            }
         }
         Err(e) => Step { name: "one prompt".into(), passed: false, detail: e },
     });
     let (path, body) = tool_request(app, &e.model);
     steps.push(match post(e, app, path, &body) {
         Ok(v) => match tool_call(app, &v) {
-            Some((name, args)) if name == WEATHER && args.is_object() => {
-                Step { name: "one tool call".into(), passed: true, detail: format!("called {name} with {args}") }
-            }
+            Some((name, args)) if name == WEATHER && args.is_object() => Step { name: "one tool call".into(), passed: true, detail: format!("called {name} with {args}") },
             Some((name, _)) => Step { name: "one tool call".into(), passed: false, detail: format!("called {name:?} instead of {WEATHER} with usable arguments") },
-            None => Step {
-                name: "one tool call".into(),
-                passed: false,
-                detail: format!("no tool call came back: {}", reply_text(app, &v).trim().chars().take(80).collect::<String>()),
-            },
+            None => Step { name: "one tool call".into(), passed: false, detail: format!("no tool call came back: {}", reply_text(app, &v).trim().chars().take(80).collect::<String>()) },
         },
         Err(e) => Step { name: "one tool call".into(), passed: false, detail: e },
     });

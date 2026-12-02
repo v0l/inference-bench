@@ -1,9 +1,6 @@
 use std::path::{Path, PathBuf};
 
-const NAMES: &[&str] = &[
-    "deepseek", "glm", "gpt_oss", "gptoss", "mamba", "llama", "mixtral", "gemma", "phi3", "falcon",
-    "olmo", "minimax", "kimi", "nemotron", "granite", "qwen",
-];
+const NAMES: &[&str] = &["deepseek", "glm", "gpt_oss", "gptoss", "mamba", "llama", "mixtral", "gemma", "phi3", "falcon", "olmo", "minimax", "kimi", "nemotron", "granite", "qwen"];
 
 #[derive(PartialEq)]
 enum Kind {
@@ -26,7 +23,12 @@ const ALLOWED: &[Entry] = &[
     Entry { path: "core/src/inventory.rs", lines: 1, kind: Kind::Permanent, note: "tests only: a real config fixture" },
     Entry { path: "core/src/discover.rs", lines: 29, kind: Kind::Permanent, note: "discovery of model repos; tests name real repos" },
     Entry { path: "core/src/hf.rs", lines: 11, kind: Kind::Permanent, note: "Hugging Face client tests use real repo names" },
-    Entry { path: "core/src/library.rs", lines: 96, kind: Kind::Permanent, note: "production lines are the supported architecture lists and backend names; the last 3 added are tests using the qwen3-0.6b config fixture and a GLM-5.3-Flash nested checkout folder" },
+    Entry {
+        path: "core/src/library.rs",
+        lines: 96,
+        kind: Kind::Permanent,
+        note: "production lines are the supported architecture lists and backend names; the last 3 added are tests using the qwen3-0.6b config fixture and a GLM-5.3-Flash nested checkout folder",
+    },
     Entry { path: "core/src/matrix.rs", lines: 5, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "core/src/openai.rs", lines: 16, kind: Kind::Permanent, note: "OpenAI client tests use model ids" },
     Entry { path: "core/src/report.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
@@ -60,7 +62,12 @@ const ALLOWED: &[Entry] = &[
     Entry { path: "ui/src/models.rs", lines: 1, kind: Kind::Permanent, note: "example model name shown as a hint" },
     Entry { path: "core/src/fit.rs", lines: 1, kind: Kind::Permanent, note: "fit tests over a real model fixture" },
     Entry { path: "ui/src/table.rs", lines: 3, kind: Kind::Permanent, note: "UI tests over real model fixtures" },
-    Entry { path: "ui/src/tests.rs", lines: 159, kind: Kind::Permanent, note: "UI tests over real model fixtures; the last 5 added are the GLM-Odd folder and GLM hidden-models query tests and the Qwen3-0.6B real_model tests" },
+    Entry {
+        path: "ui/src/tests.rs",
+        lines: 159,
+        kind: Kind::Permanent,
+        note: "UI tests over real model fixtures; the last 5 added are the GLM-Odd folder and GLM hidden-models query tests and the Qwen3-0.6B real_model tests",
+    },
 ];
 
 fn allowed(rel: &str) -> usize {
@@ -158,10 +165,7 @@ fn runtime_lines(path: &Path) -> usize {
     if name == "tests.rs" || name.ends_with("_tests.rs") {
         return 0;
     }
-    let runtime: Vec<&str> = text
-        .lines()
-        .take_while(|l| !l.starts_with("#[cfg(test)]") && !l.starts_with("mod tests"))
-        .collect();
+    let runtime: Vec<&str> = text.lines().take_while(|l| !l.starts_with("#[cfg(test)]") && !l.starts_with("mod tests")).collect();
     runtime
         .iter()
         .filter(|line| {

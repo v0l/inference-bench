@@ -212,7 +212,15 @@ mod tests {
         let mut d = fake_gpus(host, 1, true).devices(&[]).remove(0);
         d.name = device_name(host, 0);
         d.memory_gib = 100.0;
-        Peer { version: ANNOUNCEMENT_VERSION, host: host.into(), app_version: None, busy: false, serving: None, control: None, gpus: vec![PeerGpu { device: d, gpu_name: "NVIDIA GB10".into(), backend: specrt::hardware::GpuBackend::Cuda }] }
+        Peer {
+            version: ANNOUNCEMENT_VERSION,
+            host: host.into(),
+            app_version: None,
+            busy: false,
+            serving: None,
+            control: None,
+            gpus: vec![PeerGpu { device: d, gpu_name: "NVIDIA GB10".into(), backend: specrt::hardware::GpuBackend::Cuda }],
+        }
     }
 
     #[test]

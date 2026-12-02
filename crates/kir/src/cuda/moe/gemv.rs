@@ -86,8 +86,9 @@ fn up_impl(name: &str, dot: &str, table: bool) -> String {
             "void",
             name,
             &format!("{UP_ARGS}, const float* xn, const int* idx, float* act{extra}"),
-            &by_id(format!(
-                r##"    __shared__ __align__(16) float xs[MOE_WIDTH];
+            &by_id(
+                format!(
+                    r##"    __shared__ __align__(16) float xs[MOE_WIDTH];
     int pair = blockIdx.x;
     int t = MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS;
     int expert = idx[pair];
@@ -104,9 +105,11 @@ fn up_impl(name: &str, dot: &str, table: bool) -> String {
     }}
     if (lane == 0) act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
 "##,
-                resolve,
-                prim::warp_ids()
-            ), table)
+                    resolve,
+                    prim::warp_ids()
+                ),
+                table
+            )
         )
     )
 }
@@ -121,8 +124,9 @@ fn down_impl(name: &str, dot: &str, table: bool) -> String {
             "void",
             name,
             &args,
-            &by_id(format!(
-                r##"    __shared__ __align__(16) float xs[MOE_INTER];
+            &by_id(
+                format!(
+                    r##"    __shared__ __align__(16) float xs[MOE_INTER];
     int pair = blockIdx.x;
     int expert = idx[pair];
     if (expert < 0) return;
@@ -134,9 +138,11 @@ fn down_impl(name: &str, dot: &str, table: bool) -> String {
     if (MOE_EBIAS) v += db[(size_t)expert * MOE_WIDTH + row];
     if (lane == 0) out[(size_t)pair * MOE_WIDTH + row] = v;
 "##,
-                resolve,
-                prim::warp_ids()
-            ), table)
+                    resolve,
+                    prim::warp_ids()
+                ),
+                table
+            )
         )
     )
 }
@@ -257,7 +263,13 @@ pub fn table_entries() -> String {
 pub fn pair_entries() -> String {
     let mut out = String::new();
     entries(&mut out, "moe_up", &format!("{UP_ARGS}, const float* xn, const int* idx, float* act"), "moe_up_impl", &format!("{UP_CALL}, xn, idx, act"));
-    entries(&mut out, "moe_down", "const void* w, const unsigned char* s, const float* g, const float* db, const float* act, const int* idx, float* out", "moe_down_impl", "w, s, g, db, act, idx, out");
+    entries(
+        &mut out,
+        "moe_down",
+        "const void* w, const unsigned char* s, const float* g, const float* db, const float* act, const int* idx, float* out",
+        "moe_down_impl",
+        "w, s, g, db, act, idx, out",
+    );
     out
 }
 
@@ -318,9 +330,21 @@ pub fn ggml_experts() -> String {
     let t = crate::moe::EXPERT_THREADS;
     out.push_str(&prim::delegate(t, "moe_up_gg", &format!("{GG_UP_ARGS}, const float* xn, const int* idx, float* act"), "moe_up_gg_impl<4>", &format!("{UP_CALL}, xn, idx, act")));
     out.push_str(&prim::delegate(t, "moe_down_gg", &down("const int* idx"), "moe_down_gg_impl<4>", "w, s, g, db, act, idx, out"));
-    out.push_str(&prim::delegate(t, "moe_up_t_gg", &format!("{GG_UP_ARGS}, const float* xn, const int* idx, float* act, const int* tbl"), "moe_up_gg_tbl_impl<4>", &format!("{UP_CALL}, xn, idx, act, tbl")));
+    out.push_str(&prim::delegate(
+        t,
+        "moe_up_t_gg",
+        &format!("{GG_UP_ARGS}, const float* xn, const int* idx, float* act, const int* tbl"),
+        "moe_up_gg_tbl_impl<4>",
+        &format!("{UP_CALL}, xn, idx, act, tbl"),
+    ));
     out.push_str(&prim::delegate(t, "moe_down_t_gg", &down("const int* idx").replace(", float* out", ", float* out, const int* tbl"), "moe_down_gg_tbl_impl<4>", "w, s, g, db, act, idx, out, tbl"));
-    out.push_str(&prim::delegate(t, "moe_group_up_gg", &format!("{GG_UP_ARGS}, const float* xn, const int* offsets, const int* sorted, float* act"), "moe_group_up_gg_impl<4>", &format!("{UP_CALL}, xn, offsets, sorted, act")));
+    out.push_str(&prim::delegate(
+        t,
+        "moe_group_up_gg",
+        &format!("{GG_UP_ARGS}, const float* xn, const int* offsets, const int* sorted, float* act"),
+        "moe_group_up_gg_impl<4>",
+        &format!("{UP_CALL}, xn, offsets, sorted, act"),
+    ));
     out.push_str(&prim::delegate(t, "moe_group_down_gg", &down("const int* offsets, const int* sorted"), "moe_group_down_gg_impl<4>", "w, s, g, db, act, offsets, sorted, out"));
     out
 }

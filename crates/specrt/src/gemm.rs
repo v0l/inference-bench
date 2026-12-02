@@ -3,9 +3,9 @@ use anyhow::Result;
 use kir::gemm::{self as kg, Epilogue, Fp4Gemv, Fp8Scale, GemmShape, KernelInstance, Policy, Request, Tuning, Variant};
 use std::collections::BTreeMap;
 
-pub use kg::{BatchShape, GemmPath, MmaShape, Tile, WeightFormat};
-pub use kg::{BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, FP4_GEMV_THREADS, GGB_LINEARS, GGB_MIN_TOKENS, GGML_GEMV_THREADS, ROWS_MAX_TOKENS};
 pub use kg::ggml_gemv_rows;
+pub use kg::{BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, FP4_GEMV_THREADS, GGB_LINEARS, GGB_MIN_TOKENS, GGML_GEMV_THREADS, ROWS_MAX_TOKENS};
+pub use kg::{BatchShape, GemmPath, MmaShape, Tile, WeightFormat};
 
 pub const MMA_LINEARS: [&str; 5] = ["qkv", "o", "gate_up", "down", "lm_head"];
 pub const GDN_LINEARS: [&str; 3] = ["lin_in", "lin_out", "lin_ba"];
@@ -322,13 +322,7 @@ pub fn batch_part_len(spec: &Spec, target: &kir::Target, fp4: bool) -> usize {
     } else {
         kg::BATCH_LINEARS.iter().copied().filter(|l| spec.linear_attention.is_some() || !l.starts_with("lin_")).collect()
     };
-    let most = linears
-        .into_iter()
-        .map(|l| linear_shape(spec, l))
-        .chain(fp4.then(|| linear_shape(spec, "lm_head")))
-        .map(|s| kg::batch_part_len(target, s.n, s.k))
-        .max()
-        .unwrap_or(1);
+    let most = linears.into_iter().map(|l| linear_shape(spec, l)).chain(fp4.then(|| linear_shape(spec, "lm_head"))).map(|s| kg::batch_part_len(target, s.n, s.k)).max().unwrap_or(1);
     most.max(BATCH_MAX_TOKENS)
 }
 
@@ -445,12 +439,23 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
     let la = spec.linear_attention.is_some();
     let dequant = t.language == kir::Language::Wgsl;
     let mut set = GemmSet { kernels: Vec::new(), refused: Vec::new(), lenient: dequant };
-    let gdn: &[&str] = if la { &GDN_LINEARS } else if spec.mixer.is_some() { &MIX_LINEARS } else { &[] };
+    let gdn: &[&str] = if la {
+        &GDN_LINEARS
+    } else if spec.mixer.is_some() {
+        &MIX_LINEARS
+    } else {
+        &[]
+    };
     let mma = t.has(kir::Feature::Mma16816);
     if !mma && !dequant {
         return Ok(set);
     }
-    for linear in wide_of(spec, &MMA_LINEARS).into_iter().chain(gdn.iter().copied()).chain(if spec.moe.as_ref().is_some_and(|m| m.latent.is_some()) { &LATENT_LINEARS[..] } else { &[] }.iter().copied()).collect::<Vec<_>>() {
+    for linear in wide_of(spec, &MMA_LINEARS)
+        .into_iter()
+        .chain(gdn.iter().copied())
+        .chain(if spec.moe.as_ref().is_some_and(|m| m.latent.is_some()) { &LATENT_LINEARS[..] } else { &[] }.iter().copied())
+        .collect::<Vec<_>>()
+    {
         let wf = match linear {
             "lm_head" => head_format(spec),
             "lin_ba" => WeightFormat::Bf16,

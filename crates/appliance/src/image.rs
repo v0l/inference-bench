@@ -58,9 +58,7 @@ impl Adder<'_> {
             return Ok(());
         }
         let found = self.resolver.resolve(binary)?;
-        let dir = multiarch(e.machine)
-            .map(|t| format!("usr/lib/{t}"))
-            .unwrap_or_else(|| "usr/lib".into());
+        let dir = multiarch(e.machine).map(|t| format!("usr/lib/{t}")).unwrap_or_else(|| "usr/lib".into());
         if let Some(interp) = &found.interp {
             let host = self.resolver.root.join(interp.strip_prefix("/").unwrap_or(interp));
             let data = std::fs::read(&host).with_context(|| interp.display().to_string())?;
@@ -82,8 +80,7 @@ impl Adder<'_> {
         let meta = std::fs::metadata(src).with_context(|| src.display().to_string())?;
         if meta.is_dir() {
             self.tree.dir(dest);
-            let mut entries: Vec<_> =
-                std::fs::read_dir(src)?.flatten().map(|e| e.file_name()).collect();
+            let mut entries: Vec<_> = std::fs::read_dir(src)?.flatten().map(|e| e.file_name()).collect();
             entries.sort();
             for name in entries {
                 let child_dest = format!("{dest}/{}", name.to_string_lossy());
@@ -106,13 +103,7 @@ fn sibling_link(p: &Path) -> Option<String> {
     (!target.contains('/') && p.parent()?.join(target).is_file()).then(|| target.to_string())
 }
 
-fn add_extra_modules(
-    m: &Manifest,
-    base: &Path,
-    release: &str,
-    index: Option<&ModuleIndex>,
-    in_tree: &[String],
-) -> Result<Vec<(String, Vec<u8>)>> {
+fn add_extra_modules(m: &Manifest, base: &Path, release: &str, index: Option<&ModuleIndex>, in_tree: &[String]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();
     let mut extra_names: Vec<String> = Vec::new();
     for path in &m.kernel.extra_modules {
@@ -120,16 +111,11 @@ fn add_extra_modules(
         let data = std::fs::read(&src).with_context(|| format!("module {}", src.display()))?;
         let info = ModInfo::read(&data).with_context(|| src.display().to_string())?;
         info.check_release(release)?;
-        let missing: Vec<String> =
-            info.depends.iter().filter(|d| !extra_names.contains(d)).cloned().collect();
-        let soft: Vec<String> =
-            info.softdep_pre.iter().filter(|d| !extra_names.contains(d)).cloned().collect();
+        let missing: Vec<String> = info.depends.iter().filter(|d| !extra_names.contains(d)).cloned().collect();
+        let soft: Vec<String> = info.softdep_pre.iter().filter(|d| !extra_names.contains(d)).cloned().collect();
         if !missing.is_empty() || !soft.is_empty() {
-            let Some(index) = index else {
-                bail!("module {} needs {missing:?}, but the kernel has no modules.dep", info.name)
-            };
-            let loaded: Vec<String> =
-                in_tree.iter().cloned().chain(out.iter().map(|(p, _)| p.clone())).collect();
+            let Some(index) = index else { bail!("module {} needs {missing:?}, but the kernel has no modules.dep", info.name) };
+            let loaded: Vec<String> = in_tree.iter().cloned().chain(out.iter().map(|(p, _)| p.clone())).collect();
             for rel in index.closure_after(&missing, &soft, &loaded)? {
                 let dir = modules_dir(m, base, release);
                 let bytes = std::fs::read(dir.join(&rel)).with_context(|| format!("module {rel}"))?;
@@ -143,38 +129,15 @@ fn add_extra_modules(
 }
 
 fn modules_dir(m: &Manifest, base: &Path, release: &str) -> PathBuf {
-    m.kernel
-        .modules_dir
-        .as_ref()
-        .map(|d| relative_to(base, d))
-        .unwrap_or_else(|| PathBuf::from("/lib/modules").join(release))
+    m.kernel.modules_dir.as_ref().map(|d| relative_to(base, d)).unwrap_or_else(|| PathBuf::from("/lib/modules").join(release))
 }
 
-pub fn assemble(
-    m: &Manifest,
-    base: &Path,
-    resolver: &Resolver,
-) -> Result<(Built, Vec<String>, Vec<String>)> {
-    let release =
-        if m.kernel.release == "host" { host_release()? } else { m.kernel.release.clone() };
-    let kernel_path = if m.kernel.image == "host" {
-        host_kernel(&release)
-    } else {
-        relative_to(base, &m.kernel.image)
-    };
-    let kernel =
-        std::fs::read(&kernel_path).with_context(|| format!("kernel {}", kernel_path.display()))?;
+pub fn assemble(m: &Manifest, base: &Path, resolver: &Resolver) -> Result<(Built, Vec<String>, Vec<String>)> {
+    let release = if m.kernel.release == "host" { host_release()? } else { m.kernel.release.clone() };
+    let kernel_path = if m.kernel.image == "host" { host_kernel(&release) } else { relative_to(base, &m.kernel.image) };
+    let kernel = std::fs::read(&kernel_path).with_context(|| format!("kernel {}", kernel_path.display()))?;
     let mut tree = Tree::default();
-    for d in [
-        "dev",
-        "proc",
-        "sys",
-        "run",
-        "tmp",
-        "etc/inference-bench",
-        "var/lib/inference-bench",
-        "usr/bin",
-    ] {
+    for d in ["dev", "proc", "sys", "run", "tmp", "etc/inference-bench", "var/lib/inference-bench", "usr/bin"] {
         tree.dir(d);
     }
     tree.insert("dev/console", Node::CharDev { major: 5, minor: 1, mode: 0o600 });
@@ -217,16 +180,8 @@ pub fn assemble(
     if let Some(os) = &m.output.os_release {
         tree.insert("etc/os-release", Node::File { data: os.clone().into_bytes(), mode: 0o644 });
     }
-    ensure!(
-        tree.nodes.contains_key(&clean(&settings.server.to_string_lossy())),
-        "the image has no server at {} (add it under [[files]])",
-        settings.server.display()
-    );
-    Ok((
-        Built { tree, kernel, kernel_path, cmdline: m.kernel.cmdline.clone(), release },
-        libs,
-        module_list,
-    ))
+    ensure!(tree.nodes.contains_key(&clean(&settings.server.to_string_lossy())), "the image has no server at {} (add it under [[files]])", settings.server.display());
+    Ok((Built { tree, kernel, kernel_path, cmdline: m.kernel.cmdline.clone(), release }, libs, module_list))
 }
 
 pub fn compress(cpio: &[u8], level: i32) -> Result<Vec<u8>> {
@@ -244,28 +199,11 @@ pub fn kernel_image_size(kernel: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(kernel.get(at + 24 + 56..at + 24 + 60)?.try_into().ok()?))
 }
 
-pub fn uki(
-    stub: &[u8],
-    kernel: &[u8],
-    initrd: &[u8],
-    cmdline: &str,
-    os_release: &str,
-) -> Result<Vec<u8>> {
-    ensure!(
-        kernel_image_size(kernel).is_some(),
-        "the kernel is not an EFI stub image (CONFIG_EFI_STUB)"
-    );
+pub fn uki(stub: &[u8], kernel: &[u8], initrd: &[u8], cmdline: &str, os_release: &str) -> Result<Vec<u8>> {
+    ensure!(kernel_image_size(kernel).is_some(), "the kernel is not an EFI stub image (CONFIG_EFI_STUB)");
     let mut cmd = cmdline.as_bytes().to_vec();
     cmd.push(0);
-    pe::add_sections(
-        stub,
-        &[
-            (".osrel", os_release.as_bytes()),
-            (".cmdline", &cmd),
-            (".initrd", initrd),
-            (".linux", kernel),
-        ],
-    )
+    pe::add_sections(stub, &[(".osrel", os_release.as_bytes()), (".cmdline", &cmd), (".initrd", initrd), (".linux", kernel)])
 }
 
 pub fn write(path: &Path, data: &[u8]) -> Result<()> {
@@ -283,25 +221,11 @@ pub fn build(m: &Manifest, base: &Path, resolver: &Resolver) -> Result<Report> {
     let cpio = crate::cpio::newc(&built.tree);
     let initramfs = compress(&cpio, m.output.zstd_level)?;
     write(&relative_to(base, &m.output.initramfs), &initramfs)?;
-    let mut report = Report {
-        kernel: built.kernel_path.clone(),
-        files: built.tree.nodes.len(),
-        unpacked: built.tree.file_bytes(),
-        initramfs: initramfs.len() as u64,
-        uki: None,
-        libs,
-        modules,
-    };
+    let mut report = Report { kernel: built.kernel_path.clone(), files: built.tree.nodes.len(), unpacked: built.tree.file_bytes(), initramfs: initramfs.len() as u64, uki: None, libs, modules };
     if let Some(out) = &m.output.uki {
         let stub_path = relative_to(base, &m.output.stub);
-        let stub = std::fs::read(&stub_path)
-            .with_context(|| format!("UKI stub {} (from systemd-boot-efi)", stub_path.display()))?;
-        let os = m.output.os_release.clone().unwrap_or_else(|| {
-            format!(
-                "NAME=inference-bench\nID=inference-bench\nVERSION_ID={}\n",
-                env!("CARGO_PKG_VERSION")
-            )
-        });
+        let stub = std::fs::read(&stub_path).with_context(|| format!("UKI stub {} (from systemd-boot-efi)", stub_path.display()))?;
+        let os = m.output.os_release.clone().unwrap_or_else(|| format!("NAME=inference-bench\nID=inference-bench\nVERSION_ID={}\n", env!("CARGO_PKG_VERSION")));
         let image = uki(&stub, &built.kernel, &initramfs, &built.cmdline, &os)?;
         write(&relative_to(base, out), &image)?;
         report.uki = Some(image.len() as u64);
@@ -352,33 +276,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         base(d);
-        put(
-            d,
-            "mods/modules.dep",
-            b"kernel/drivers/gpu/drm/drm.ko.xz:\nkernel/crypto/ecdh_generic.ko.xz:\n",
-        );
+        put(d, "mods/modules.dep", b"kernel/drivers/gpu/drm/drm.ko.xz:\nkernel/crypto/ecdh_generic.ko.xz:\n");
         put(d, "mods/kernel/drivers/gpu/drm/drm.ko.xz", b"drm");
         put(d, "mods/kernel/crypto/ecdh_generic.ko.xz", b"ecdh");
-        put(
-            d,
-            "payload/nvidia.ko",
-            &module("nvidia", "6.1.0-t", "softdep=pre: ecdh_generic,ecdsa_generic\0depends=drm\0"),
-        );
+        put(d, "payload/nvidia.ko", &module("nvidia", "6.1.0-t", "softdep=pre: ecdh_generic,ecdsa_generic\0depends=drm\0"));
         put(d, "payload/nvidia-uvm.ko", &module("nvidia_uvm", "6.1.0-t", "depends=nvidia\0"));
-        std::os::unix::fs::symlink("libcuda.so.595.1", d.join("payload/lib/libcuda.so.1"))
-            .unwrap();
+        std::os::unix::fs::symlink("libcuda.so.595.1", d.join("payload/lib/libcuda.so.1")).unwrap();
         std::os::unix::fs::symlink("../../vmlinuz", d.join("payload/lib/outside")).unwrap();
         let m = manifest(&["payload/nvidia.ko", "payload/nvidia-uvm.ko"]);
         let (built, _, modules) = assemble(&m, d, &Resolver::host()).unwrap();
-        assert_eq!(
-            modules,
-            [
-                "kernel/crypto/ecdh_generic.ko.xz",
-                "kernel/drivers/gpu/drm/drm.ko.xz",
-                "extra/nvidia.ko",
-                "extra/nvidia_uvm.ko"
-            ]
-        );
+        assert_eq!(modules, ["kernel/crypto/ecdh_generic.ko.xz", "kernel/drivers/gpu/drm/drm.ko.xz", "extra/nvidia.ko", "extra/nvidia_uvm.ko"]);
         assert!(matches!(
             built.tree.nodes.get("usr/lib/x86_64-linux-gnu/libcuda.so.1"),
             Some(Node::Symlink(t)) if t == "libcuda.so.595.1"

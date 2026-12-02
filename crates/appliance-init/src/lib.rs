@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 
-pub mod cmdline;
 pub mod boot;
+pub mod cmdline;
 pub mod dhcp;
 pub mod disks;
 pub mod efivar;

@@ -73,7 +73,9 @@ impl GemvKernel {
 
     pub fn validate(&self) -> Result<(), String> {
         let msl_ok = match &self.op {
-            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } => matches!(crate::gemm::WeightFormat::from_decoder(decoder), Some(crate::gemm::WeightFormat::Bf16 | crate::gemm::WeightFormat::Ggml | crate::gemm::WeightFormat::Affine(_))),
+            Gemv::Linear { decoder, .. } | Gemv::Norm { decoder, .. } | Gemv::GateUpAct { decoder } => {
+                matches!(crate::gemm::WeightFormat::from_decoder(decoder), Some(crate::gemm::WeightFormat::Bf16 | crate::gemm::WeightFormat::Ggml | crate::gemm::WeightFormat::Affine(_)))
+            }
             _ => false,
         };
         let language_ok = match self.target.language {

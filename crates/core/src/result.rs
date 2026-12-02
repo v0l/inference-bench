@@ -58,12 +58,8 @@ impl BackendError {
     pub fn classify(message: impl Into<String>) -> Self {
         let message = message.into();
         let lower = message.to_lowercase();
-        let unsupported = ["unsupported architecture", "unknown model architecture", "architecture"]
-            .iter()
-            .any(|n| lower.contains(n))
-            && ["not supported", "unsupported", "unknown", "does not recognize", "not recognized"]
-                .iter()
-                .any(|n| lower.contains(n));
+        let unsupported = ["unsupported architecture", "unknown model architecture", "architecture"].iter().any(|n| lower.contains(n))
+            && ["not supported", "unsupported", "unknown", "does not recognize", "not recognized"].iter().any(|n| lower.contains(n));
         match unsupported {
             true => Self::unsupported(message),
             false => Self::failed(message),
@@ -161,14 +157,7 @@ mod tests {
 
     #[test]
     fn rates_come_from_tokens_and_seconds() {
-        let g = Generation {
-            prompt_tokens: 100,
-            completion_tokens: 11,
-            ttft_secs: 0.5,
-            prefill_secs: 0.5,
-            decode_secs: 2.0,
-            ..Default::default()
-        };
+        let g = Generation { prompt_tokens: 100, completion_tokens: 11, ttft_secs: 0.5, prefill_secs: 0.5, decode_secs: 2.0, ..Default::default() };
         let r = RunResult::ok("b", "m", Utc::now(), g);
         assert_eq!(r.prefill_tok_s, Some(200.0));
         assert_eq!(r.decode_tok_s, Some(5.0));
@@ -183,19 +172,10 @@ mod tests {
 
     #[test]
     fn architecture_errors_are_told_apart() {
-        assert_eq!(
-            BackendError::classify("The checkpoint you are trying to load has model type `foo` but Transformers does not recognize this architecture").kind,
-            ErrorKind::UnsupportedArchitecture
-        );
-        assert_eq!(
-            BackendError::classify("llama_model_load: error loading model: unknown model architecture: 'qwen35'").kind,
-            ErrorKind::UnsupportedArchitecture
-        );
+        assert_eq!(BackendError::classify("The checkpoint you are trying to load has model type `foo` but Transformers does not recognize this architecture").kind, ErrorKind::UnsupportedArchitecture);
+        assert_eq!(BackendError::classify("llama_model_load: error loading model: unknown model architecture: 'qwen35'").kind, ErrorKind::UnsupportedArchitecture);
         assert_eq!(BackendError::classify("connection reset").kind, ErrorKind::Failed);
-        assert_eq!(
-            BackendError::classify("Model architectures ['X'] failed to be inspected").kind,
-            ErrorKind::Failed
-        );
+        assert_eq!(BackendError::classify("Model architectures ['X'] failed to be inspected").kind, ErrorKind::Failed);
     }
 
     #[test]

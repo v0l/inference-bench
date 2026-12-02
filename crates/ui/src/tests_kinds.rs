@@ -215,7 +215,17 @@ fn a_speaker_loads_on_the_cpu_with_the_picked_default_voice() {
 fn the_speech_pages_offer_the_gpu_and_the_cpu_and_pick_the_freest_gpu() {
     let mut h = kinds_app("kinds-device", egui::vec2(1280.0, 800.0));
     with_gpu(&mut h, 0, 96 << 30);
-    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats { name: format!("card{i}"), used_bytes: used, total_bytes: 96 << 30, util_percent: None, uuid: format!("GPU-{i}"), own_bytes: 0, display: false, index: Some(i as u32), others: Vec::new() };
+    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats {
+        name: format!("card{i}"),
+        used_bytes: used,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: format!("GPU-{i}"),
+        own_bytes: 0,
+        display: false,
+        index: Some(i as u32),
+        others: Vec::new(),
+    };
     h.state_mut().gpu = vec![mk(0, 90 << 30), mk(1, 1 << 30)];
     h.state_mut().open_load_dialog(&whisper());
     h.run();
@@ -226,13 +236,21 @@ fn the_speech_pages_offer_the_gpu_and_the_cpu_and_pick_the_freest_gpu() {
 }
 
 fn chip_counts(h: &Harness<'static, App>) -> Vec<String> {
-    crate::kinds::ALL.iter().filter_map(|k| {
-        let name = match k {
-            ModelKind::Duplex => "duplex",
-            k => crate::kinds::label(*k),
-        };
-        h.query_all(egui_kittest::kittest::by().predicate(move |n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(name) && l[name.len()..].trim().parse::<usize>().is_ok()))).next().and_then(|n| n.accesskit_node().label().map(|l| l.to_string()))
-    }).collect()
+    crate::kinds::ALL
+        .iter()
+        .filter_map(|k| {
+            let name = match k {
+                ModelKind::Duplex => "duplex",
+                k => crate::kinds::label(*k),
+            };
+            h.query_all(
+                egui_kittest::kittest::by()
+                    .predicate(move |n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(name) && l[name.len()..].trim().parse::<usize>().is_ok())),
+            )
+            .next()
+            .and_then(|n| n.accesskit_node().label().map(|l| l.to_string()))
+        })
+        .collect()
 }
 
 fn cards(h: &Harness<'static, App>) -> Vec<String> {

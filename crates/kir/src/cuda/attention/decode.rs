@@ -94,7 +94,8 @@ pub fn body() -> String {
             return;
         }
         bf16_t* st = kvs + buf * 2 * KV_PLANES * PLANE;
-"##.to_string(),
+"##
+        .to_string(),
         prim::load_kv_planes(&prim::TileLoad { table: "table", bound: "len", stride: "blockDim.x", unroll: false }),
         r##"    };
 #pragma unroll
@@ -114,7 +115,8 @@ pub fn body() -> String {
         const bf16_t* k_lo = k_hi + PLANE;
         const bf16_t* v_hi = k_hi + KV_PLANES * PLANE;
         const bf16_t* v_lo = v_hi + PLANE;
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_scores().to_string(),
         r##""##.to_string(),
         prim::qk_scores_from("KB", "(dw * KB + kb)", "mma_dec", DEC_K_FRAG),
@@ -143,7 +145,8 @@ pub fn body() -> String {
 #pragma unroll
                 for (int e = 0; e < 4; e++) s[nb][e] *= tile_scales[nb * 8 + 2 * t + (e & 1)];
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::online_softmax(&Mask { pos: "kpos", live: "key < key_end && key <= kpos && (window <= 0 || key > kpos - window)" }),
         r##"        if (kv_q(layer)) {
 #pragma unroll
@@ -151,11 +154,13 @@ pub fn body() -> String {
 #pragma unroll
                 for (int e = 0; e < 4; e++) s[nb][e] *= tile_scales[DM_BK + nb * 8 + 2 * t + (e & 1)];
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::rescale_acc("nb", "NB"),
         r##"#pragma unroll
         for (int kb = 0; kb < SB / 2; kb++) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::pack_probs("DM_SPLIT || KV_PLANES == 2"),
         r##""##.to_string(),
         prim::pv_accumulate_from("NB", "(dw * NB / 2 + np)", "mma_dec", DEC_V_FRAG),
@@ -175,7 +180,8 @@ pub fn body() -> String {
         if (pos1 >= 0) *(float2*)&part_ml[base1 * 2] = make_float2(m1, l1);
     }
 }
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

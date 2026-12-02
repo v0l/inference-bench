@@ -34,7 +34,6 @@ pub struct HardwareState {
     announced: Option<String>,
 }
 
-
 impl HardwareState {
     pub fn selection(&self, settings: &inference_bench_core::settings::ClusterSettings) -> Selection {
         Selection { peers: settings.peers_in_use.clone(), excluded: settings.disabled_gpus.clone() }
@@ -236,14 +235,35 @@ pub fn load_devices(app: &App) -> Vec<specrt::placement::DeviceConfig> {
     app.inventory().devices(app.hardware.machine.as_ref(), app.settings.cluster.network_link())
 }
 
-pub fn load_spanning(app: &mut App, model: &inference_bench_core::library::LocalModel, planned: Planned, ctx: usize, seqs: usize, kv_cache_bytes: Option<u64>, served_names: Vec<String>, engine: specrt::options::EngineChoice) -> Result<(), String> {
+pub fn load_spanning(
+    app: &mut App,
+    model: &inference_bench_core::library::LocalModel,
+    planned: Planned,
+    ctx: usize,
+    seqs: usize,
+    kv_cache_bytes: Option<u64>,
+    served_names: Vec<String>,
+    engine: specrt::options::EngineChoice,
+) -> Result<(), String> {
     let machine = planning_machine(app).ok_or_else(|| "no GPU reading yet".to_string())?;
     let id = model.model_id(inference_bench_core::target::NATIVE);
     app.hardware.release();
     let own = machine.host.clone();
     let peers: Vec<Peer> = app.hardware.peer_list(&own);
     let key_file = inference_bench_core::cluster::key_path(&app.dir);
-    let prepared = inference_bench_core::cluster::prepare(&Run { model_id: &id, ctx: planned.ctx, slots: planned.slots, sizing: planned.sizing, placement: &planned.placement, devices: &planned.devices, local: &machine, peers: &peers, settings: &app.settings.cluster, key_file: &key_file }).map_err(|e| format!("{e:#}"))?;
+    let prepared = inference_bench_core::cluster::prepare(&Run {
+        model_id: &id,
+        ctx: planned.ctx,
+        slots: planned.slots,
+        sizing: planned.sizing,
+        placement: &planned.placement,
+        devices: &planned.devices,
+        local: &machine,
+        peers: &peers,
+        settings: &app.settings.cluster,
+        key_file: &key_file,
+    })
+    .map_err(|e| format!("{e:#}"))?;
     *app.hardware.slot.lock().unwrap() = Some(prepared.placement.clone());
     app.hardware.run_label = Some(format!("{} on {} stages", model.name, prepared.placement.stages.len()));
     app.hardware.run = Some(prepared);

@@ -6,11 +6,7 @@ fn root() -> PathBuf {
 }
 
 fn report(dir: &Path) -> String {
-    let out = Command::new("python3")
-        .arg(root().join("crates/specrt/scripts/baseline_report.py"))
-        .arg(dir)
-        .output()
-        .expect("python3 runs");
+    let out = Command::new("python3").arg(root().join("crates/specrt/scripts/baseline_report.py")).arg(dir).output().expect("python3 runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }

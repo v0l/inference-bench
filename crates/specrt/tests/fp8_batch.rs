@@ -1,7 +1,5 @@
 use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
-use specrt::codegen::{
-    BATCH_REDUCE_BLOCK as F8B_REDUCE_BLOCK, BATCH_VARIANTS as F8B_VARIANTS, BatchShape, FP8_BLOCK, Module, Tile,
-};
+use specrt::codegen::{BATCH_REDUCE_BLOCK as F8B_REDUCE_BLOCK, BATCH_VARIANTS as F8B_VARIANTS, BatchShape, FP8_BLOCK, Module, Tile};
 use specrt::jit::Jit;
 use specrt::spec::Spec;
 use specrt::weights::{bf16_to_f32, e4m3_to_f32, f32_to_bf16, fp8_scales};
@@ -158,11 +156,7 @@ fn read(g: &Gpu, d: &Device, act: bool, n: usize) -> Vec<f32> {
 fn run_tiny(g: &Gpu, d: &mut Device, rows: usize, tokens: usize, act: bool) -> Run {
     let t = Tile::TINY;
     let n = tokens as i32;
-    let config = LaunchConfig {
-        grid_dim: (rows.div_ceil(t.bn) as u32, tokens.div_ceil(t.bm) as u32, 1),
-        block_dim: (t.threads(), 1, 1),
-        shared_mem_bytes: g.tiny_smem,
-    };
+    let config = LaunchConfig { grid_dim: (rows.div_ceil(t.bn) as u32, tokens.div_ceil(t.bm) as u32, 1), block_dim: (t.threads(), 1, 1), shared_mem_bytes: g.tiny_smem };
     let micros = time(g, d, |d| {
         let mut b = g.stream.launch_builder(&g.tiny);
         b.arg(&d.w).arg(&d.s).arg(&d.dummy).arg(&d.hi).arg(&d.lo).arg(&d.out).arg(&d.oh).arg(&d.ol).arg(&n);
@@ -176,17 +170,9 @@ fn run_batch(g: &Gpu, d: &mut Device, rows: usize, cols: usize, tokens: usize, a
     let shape = BatchShape::for_tokens(tokens);
     let splits = shape.splits(&g.target, rows, cols);
     let (n, s) = (tokens as i32, splits as i32);
-    let config = LaunchConfig {
-        grid_dim: (rows.div_ceil(shape.rows()) as u32, splits as u32, 1),
-        block_dim: (shape.threads(), 1, 1),
-        shared_mem_bytes: shape.smem(),
-    };
+    let config = LaunchConfig { grid_dim: (rows.div_ceil(shape.rows()) as u32, splits as u32, 1), block_dim: (shape.threads(), 1, 1), shared_mem_bytes: shape.smem() };
     let outs = if act { tokens * rows / 2 } else { tokens * rows };
-    let reduce = LaunchConfig {
-        grid_dim: (outs.div_ceil(F8B_REDUCE_BLOCK) as u32, 1, 1),
-        block_dim: (F8B_REDUCE_BLOCK as u32, 1, 1),
-        shared_mem_bytes: 0,
-    };
+    let reduce = LaunchConfig { grid_dim: (outs.div_ceil(F8B_REDUCE_BLOCK) as u32, 1, 1), block_dim: (F8B_REDUCE_BLOCK as u32, 1, 1), shared_mem_bytes: 0 };
     let kernel = &g.batch[F8B_VARIANTS.iter().position(|&v| v == BatchShape::for_tokens(tokens).tokens).unwrap()];
     let micros = time(g, d, |d| {
         let mut b = g.stream.launch_builder(kernel);

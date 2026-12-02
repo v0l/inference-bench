@@ -201,11 +201,9 @@ fn cache_check(dir: &Path, checks: &mut Vec<Check>) {
     let writable = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&probe, b"ok")).and_then(|_| std::fs::remove_file(&probe));
     match writable {
         Ok(()) => checks.push(Check::ok("jit_cache", format!("{} is writable", dir.display()))),
-        Err(e) => checks.push(Check::fail(
-            "jit_cache",
-            format!("{} is not writable: {e}", dir.display()),
-            "Make the directory writable, or set [runtime] cache_dir in the model spec to a folder you own",
-        )),
+        Err(e) => {
+            checks.push(Check::fail("jit_cache", format!("{} is not writable: {e}", dir.display()), "Make the directory writable, or set [runtime] cache_dir in the model spec to a folder you own"))
+        }
     }
 }
 
@@ -222,11 +220,7 @@ fn memory_check(env: &Environment, f: &ModelFeatures, checks: &mut Vec<Check>) {
     let usable = crate::fit::usable(free);
     let detail = format!("needs about {} (weights {}, one {}-token request), {} free", gib(need), gib(f.weights_bytes), crate::fit::TYPICAL_REQUEST.min(f.max_context), gib(free));
     if need > usable {
-        checks.push(Check::fail(
-            "memory",
-            detail,
-            "Free GPU memory (`nvidia-smi` shows what holds it), pick a smaller quantisation, or add a GPU",
-        ));
+        checks.push(Check::fail("memory", detail, "Free GPU memory (`nvidia-smi` shows what holds it), pick a smaller quantisation, or add a GPU"));
     } else if need as f64 > usable as f64 * 0.85 {
         checks.push(Check::warn("memory", detail, "The context will be short: use fp8 KV or free GPU memory for more"));
     } else {
@@ -238,22 +232,14 @@ fn model_checks(model: &str, env: &Environment, checks: &mut Vec<Check>) -> Opti
     let (spec, f) = match features(model) {
         Ok(x) => x,
         Err(e) => {
-            checks.push(Check::fail(
-                "spec",
-                e,
-                "Check the name: pass a spec .toml, a HF repo that is downloaded, or a checkpoint folder with config.json",
-            ));
+            checks.push(Check::fail("spec", e, "Check the name: pass a spec .toml, a HF repo that is downloaded, or a checkpoint folder with config.json"));
             return None;
         }
     };
     checks.push(Check::ok("spec", format!("{} parses: quant {}, head_quant {}, act_quant {}, max context {}", spec.name, f.quant, f.head_quant, f.act_quant, f.max_context)));
     match weights_on_disk(&spec.repo, &env.hub_dir) {
         Ok(bytes) => checks.push(Check::ok("weights", format!("{} on disk for {}", gib(bytes), spec.repo))),
-        Err(e) => checks.push(Check::fail(
-            "weights",
-            e,
-            format!("Download {} in the app, or run `huggingface-cli download {}`", spec.repo, spec.repo),
-        )),
+        Err(e) => checks.push(Check::fail("weights", e, format!("Download {} in the app, or run `huggingface-cli download {}`", spec.repo, spec.repo))),
     }
     memory_check(env, &f, checks);
     Some(f)
@@ -269,12 +255,7 @@ pub fn report(env: &Environment, model: Option<&str>) -> Value {
     let devices: Vec<Value> = env
         .machine
         .as_ref()
-        .map(|m| {
-            m.gpus
-                .iter()
-                .map(|g| json!({"ordinal": g.ordinal, "name": g.name, "arch": g.arch(), "total_bytes": g.total_bytes, "free_bytes": g.free_bytes}))
-                .collect()
-        })
+        .map(|m| m.gpus.iter().map(|g| json!({"ordinal": g.ordinal, "name": g.name, "arch": g.arch(), "total_bytes": g.total_bytes, "free_bytes": g.free_bytes})).collect())
         .unwrap_or_default();
     json!({
         "exit": exit,
@@ -324,7 +305,10 @@ mod tests {
         dirs.into_iter()
             .find(|d| {
                 let config = std::fs::read_to_string(d.join("config.json")).unwrap();
-                config.contains("mtp_num_hidden_layers") == mtp && config.contains("\"num_hidden_layers\"") && features(d.to_str().unwrap()).is_ok_and(|(_, f)| f.mtp.is_some() == mtp) && weights_on_disk(d.to_str().unwrap(), Path::new("")).is_ok()
+                config.contains("mtp_num_hidden_layers") == mtp
+                    && config.contains("\"num_hidden_layers\"")
+                    && features(d.to_str().unwrap()).is_ok_and(|(_, f)| f.mtp.is_some() == mtp)
+                    && weights_on_disk(d.to_str().unwrap(), Path::new("")).is_ok()
             })
             .unwrap()
             .display()

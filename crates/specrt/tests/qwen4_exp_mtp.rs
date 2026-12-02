@@ -212,7 +212,14 @@ fn speculative(s: &Spec, ps: &[Vec<u32>], want: &[Vec<u32>], drafts: Drafts, bat
             }
             let rows: Vec<SpecRow> = live
                 .iter()
-                .map(|&i| SpecRow { slot: i, token: *out[i].last().unwrap(), pos: group[i].len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32, max_accept: NEW - out[i].len() - 1 })
+                .map(|&i| SpecRow {
+                    slot: i,
+                    token: *out[i].last().unwrap(),
+                    pos: group[i].len() + out[i].len() - 1,
+                    sampling: Sampling::GREEDY,
+                    step: out[i].len() as u32,
+                    max_accept: NEW - out[i].len() - 1,
+                })
                 .collect();
             for (&i, e) in live.iter().zip(rt.speculate(&rows).unwrap()) {
                 out[i].extend(e);

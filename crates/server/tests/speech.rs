@@ -4,9 +4,9 @@ use common::*;
 use inference_bench_core::result::{BackendError, Generation};
 use inference_bench_core::specrt_duplex::wav;
 use inference_bench_core::specrt_media::ModelKind;
+use inference_bench_core::specrt_spec::TtsVoices;
 use inference_bench_core::specrt_speech::tts::service::{Job, Service, Speak, SpeakerInfo, Spoken};
 use inference_bench_core::specrt_speech::tts::voices::Catalogue;
-use inference_bench_core::specrt_spec::TtsVoices;
 use inference_bench_core::target::{Capabilities, Request, Target};
 use serde_json::{Value, json};
 use std::io::Read;
@@ -185,7 +185,8 @@ fn reader_outcome(a: &Answer) -> Result<u32, String> {
     if a.status == 401 {
         return Err("the server refused the token, so it cannot read aloud".into());
     }
-    let said = serde_json::from_slice::<Value>(&a.body).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string)).unwrap_or_else(|| String::from_utf8_lossy(&a.body).trim().to_string());
+    let said =
+        serde_json::from_slice::<Value>(&a.body).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string)).unwrap_or_else(|| String::from_utf8_lossy(&a.body).trim().to_string());
     Err(format!("the server could not read that aloud: {}: {said}", a.status))
 }
 
@@ -282,7 +283,12 @@ fn the_first_frame_arrives_before_the_sentence_is_done_and_a_dropped_listener_st
     let (rig, seen) = rig("");
     seen.frames.store(4, Ordering::SeqCst);
     seen.hold_after_first.store(true, Ordering::SeqCst);
-    let resp = agent().post(format!("{}/v1/audio/speech", rig.url)).header("content-type", "application/json").header("accept-encoding", "identity").send(reader_body("A long sentence.", "").to_string()).unwrap();
+    let resp = agent()
+        .post(format!("{}/v1/audio/speech", rig.url))
+        .header("content-type", "application/json")
+        .header("accept-encoding", "identity")
+        .send(reader_body("A long sentence.", "").to_string())
+        .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
     let mut body = resp.into_body().into_reader();
     let mut first = vec![0u8; 2 * FRAME];
@@ -384,7 +390,11 @@ fn tiny_phonon_folder() -> PathBuf {
         }
     }
     std::fs::write(d.join("model.safetensors.index.json"), json!({"weight_map": map}).to_string()).unwrap();
-    std::fs::write(d.join("voices.jsonl"), "{\"filename\": \"voices/tiny.safetensors\", \"name\": \"Hadley\", \"voice_id\": \"tiny\", \"language\": \"en\", \"locale\": \"en-us\", \"gender\": \"female\"}\n").unwrap();
+    std::fs::write(
+        d.join("voices.jsonl"),
+        "{\"filename\": \"voices/tiny.safetensors\", \"name\": \"Hadley\", \"voice_id\": \"tiny\", \"language\": \"en\", \"locale\": \"en-us\", \"gender\": \"female\"}\n",
+    )
+    .unwrap();
     d
 }
 
@@ -414,11 +424,12 @@ fn the_tiny_phonon_fixture_served_on_the_host_engine_streams_the_speaker_samples
     let mut speaker = Speaker::open_host(&dir).unwrap();
     let mut want = Vec::new();
     let job = Job { text: text.into(), voice: Some(dir.join("voices/tiny.safetensors")), seed: 9 };
-    speaker.speak(&job, &mut |f| {
-        want.extend_from_slice(f);
-        true
-    })
-    .unwrap();
+    speaker
+        .speak(&job, &mut |f| {
+            want.extend_from_slice(f);
+            true
+        })
+        .unwrap();
     assert!(want.len() >= 2 * FRAME);
     assert_eq!(a.body, wav::f32_to_pcm16(&want), "streamed bytes are the engine samples rounded to PCM16");
     let mut wav_body = client_speak_body(text, "Hadley");

@@ -1,5 +1,5 @@
-use crate::target::{Target, TargetConfig, Request};
 use crate::result::RunResult;
+use crate::target::{Request, Target, TargetConfig};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,14 +59,7 @@ impl MatrixSpec {
     }
 }
 
-pub fn run_model(
-    backend: &mut dyn Target,
-    label: &str,
-    display_model: &str,
-    model_id: &str,
-    request: &Request,
-    on_text: &mut dyn FnMut(&str),
-) -> RunResult {
+pub fn run_model(backend: &mut dyn Target, label: &str, display_model: &str, model_id: &str, request: &Request, on_text: &mut dyn FnMut(&str)) -> RunResult {
     let started = Utc::now();
     let outcome = backend.load(model_id).and_then(|_| backend.generate(request, on_text));
     match outcome {
@@ -75,11 +68,7 @@ pub fn run_model(
     }
 }
 
-pub fn run_matrix(
-    spec: &MatrixSpec,
-    request: &Request,
-    on_result: &mut dyn FnMut(RunResult),
-) {
+pub fn run_matrix(spec: &MatrixSpec, request: &Request, on_result: &mut dyn FnMut(RunResult)) {
     for entry in &spec.backends {
         let mut backend = entry.config.build();
         for model in &spec.models {
@@ -147,19 +136,10 @@ ids = { specrt = "Qwen/Qwen3-0.6B" }
             prompt_file: None,
             max_tokens: 3,
             backends: vec![
-                BackendEntry {
-                    label: "good".into(),
-                    config: TargetConfig::Openai { url: good.url.clone(), api_key: None, label: None },
-                },
-                BackendEntry {
-                    label: "partial".into(),
-                    config: TargetConfig::Openai { url: partial.url.clone(), api_key: None, label: None },
-                },
+                BackendEntry { label: "good".into(), config: TargetConfig::Openai { url: good.url.clone(), api_key: None, label: None } },
+                BackendEntry { label: "partial".into(), config: TargetConfig::Openai { url: partial.url.clone(), api_key: None, label: None } },
             ],
-            models: vec![
-                ModelEntry { name: "m1".into(), ids: Default::default() },
-                ModelEntry { name: "m2".into(), ids: Default::default() },
-            ],
+            models: vec![ModelEntry { name: "m1".into(), ids: Default::default() }, ModelEntry { name: "m2".into(), ids: Default::default() }],
         };
         let mut results = Vec::new();
         run_matrix(&spec, &Request { prompt: "hello".into(), max_tokens: 3 }, &mut |r| results.push(r));

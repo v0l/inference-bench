@@ -1,11 +1,8 @@
-
 use super::split_suffix;
 use crate::speech::tts::text::Lang;
 pub(super) fn dashed_digits(word: &str, lang: Lang) -> Option<String> {
     let (body, suffix) = split_suffix(word);
-    if !body.chars().all(|c| c.is_ascii_digit() || is_separator(c))
-        || body.matches(is_separator).count() < 2
-    {
+    if !body.chars().all(|c| c.is_ascii_digit() || is_separator(c)) || body.matches(is_separator).count() < 2 {
         return None;
     }
     let groups = groups(body)?;
@@ -51,17 +48,12 @@ fn looks_like_date(groups: &[(&str, Option<char>)]) -> bool {
             return false;
         }
         match (x.parse::<u32>(), y.parse::<u32>()) {
-            (Ok(x), Ok(y)) => {
-                ((1..=31).contains(&x) && (1..=12).contains(&y))
-                    || ((1..=12).contains(&x) && (1..=31).contains(&y))
-            }
+            (Ok(x), Ok(y)) => ((1..=31).contains(&x) && (1..=12).contains(&y)) || ((1..=12).contains(&x) && (1..=31).contains(&y)),
             _ => false,
         }
     }
     match groups {
-        [(a, _), (b, _), (c, _)] => {
-            (a.len() == 4 && day_month(b, c)) || ((c.len() == 4 || c.len() == 2) && day_month(a, b))
-        }
+        [(a, _), (b, _), (c, _)] => (a.len() == 4 && day_month(b, c)) || ((c.len() == 4 || c.len() == 2) && day_month(a, b)),
         _ => false,
     }
 }
@@ -130,9 +122,6 @@ mod tests {
         for input in declined {
             assert_eq!(r(input), None, "{input:?}");
         }
-        assert_eq!(
-            dashed_digits("555_123_4567", Lang::Es).as_deref(),
-            Some("555 guion bajo 123 guion bajo 4 5 6 7")
-        );
+        assert_eq!(dashed_digits("555_123_4567", Lang::Es).as_deref(), Some("555 guion bajo 123 guion bajo 4 5 6 7"));
     }
 }

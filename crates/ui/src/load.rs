@@ -3,15 +3,14 @@ use crate::{App, Tab};
 use eframe::egui;
 use egui_bench::prelude::*;
 use inference_bench_core::cluster::{Planned, Sizing};
-use specrt::solve::{PIN_POOL, PIN_SLOTS, PlacementRequest, Solved, Target};
 use inference_bench_core::library::{LocalModel, human_size};
 use serde_json::{Value, json};
 use specrt::anatomy::ModelAnatomy;
 use specrt::options::{EngineChoice, Field, Kind, Profile};
+use specrt::solve::{PIN_POOL, PIN_SLOTS, PlacementRequest, Solved, Target};
 use std::collections::BTreeMap;
 
 pub use inference_bench_core::fit::*;
-
 
 pub fn parse_names(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -121,9 +120,10 @@ fn edit_field(ui: &mut egui::Ui, f: &Field, choice: &mut EngineChoice, texts: &m
             let buf = texts.entry(f.key.clone()).or_insert_with(|| if current.is_null() { String::new() } else { display_value(&current) });
             let r = ui.add(egui::TextEdit::singleline(buf).hint_text("auto").desired_width(180.0));
             if r.changed()
-                && let Some(v) = parse_text(f, buf) {
-                    choice.set(&f.key, v);
-                }
+                && let Some(v) = parse_text(f, buf)
+            {
+                choice.set(&f.key, v);
+            }
         }
     }
 }
@@ -174,21 +174,53 @@ impl LoadDialog {
             _ => (ctx, kv_gb),
         };
         let pin_kv = app.settings.kv_gb_for(&model.name).is_some() && seqs > 1;
-        let mut dialog = Self { model: model.clone(), view, ctx, max, seqs, kv_gb, served_names, remember: true, choice, advanced: false, open_sections: Default::default(), search: String::new(), details: false, texts: BTreeMap::new(), anatomy: None, pin_seqs: remembered_seqs.is_some(), pin_kv, solved: None, solve_key: String::new(), native_max: max };
+        let mut dialog = Self {
+            model: model.clone(),
+            view,
+            ctx,
+            max,
+            seqs,
+            kv_gb,
+            served_names,
+            remember: true,
+            choice,
+            advanced: false,
+            open_sections: Default::default(),
+            search: String::new(),
+            details: false,
+            texts: BTreeMap::new(),
+            anatomy: None,
+            pin_seqs: remembered_seqs.is_some(),
+            pin_kv,
+            solved: None,
+            solve_key: String::new(),
+            native_max: max,
+        };
         dialog.sync();
         dialog.resolve(&crate::hardware::load_devices(app));
         dialog
     }
 
     fn key(&self, devices: &[specrt::placement::DeviceConfig]) -> String {
-        format!("{:?}|{}|{}|{}|{}|{}|{:?}|{:?}", self.choice.profile, self.ctx, self.seqs, self.kv_gb, self.pin_seqs, self.pin_kv, self.choice.overrides, devices.iter().map(|d| (d.name.clone(), d.memory_gib.to_bits())).collect::<Vec<_>>())
+        format!(
+            "{:?}|{}|{}|{}|{}|{}|{:?}|{:?}",
+            self.choice.profile,
+            self.ctx,
+            self.seqs,
+            self.kv_gb,
+            self.pin_seqs,
+            self.pin_kv,
+            self.choice.overrides,
+            devices.iter().map(|d| (d.name.clone(), d.memory_gib.to_bits())).collect::<Vec<_>>()
+        )
     }
 
     pub fn resolve(&mut self, devices: &[specrt::placement::DeviceConfig]) {
         if self.key(devices) == self.solve_key {
             return;
         }
-        if !self.pin_kv && !self.pin_seqs
+        if !self.pin_kv
+            && !self.pin_seqs
             && let Some(Ok(p)) = self.place(devices, BTreeMap::new())
             && let Some(a) = self.anatomy()
         {
@@ -203,9 +235,11 @@ impl LoadDialog {
         }
         self.solved = self.solve(devices);
         if let Some(Ok(s)) = &self.solved
-            && self.pin_kv && !self.pin_seqs {
-                self.seqs = s.slots;
-            }
+            && self.pin_kv
+            && !self.pin_seqs
+        {
+            self.seqs = s.slots;
+        }
         self.solve_key = self.key(devices);
     }
 
@@ -233,7 +267,14 @@ impl LoadDialog {
 
     pub fn planned(&self, devices: &[specrt::placement::DeviceConfig]) -> Option<Result<Planned, String>> {
         let solved = self.solved.as_ref()?;
-        Some(solved.clone().map(|s| Planned { sizing: Sizing { weight_bytes: self.anatomy().map(|a| a.total_bytes), kv_pool_bytes: Some(s.kv_pool_bytes) }, ctx: s.context, slots: s.slots, objective: specrt::placement::Objective::Throughput, devices: devices.to_vec(), placement: s.placement }))
+        Some(solved.clone().map(|s| Planned {
+            sizing: Sizing { weight_bytes: self.anatomy().map(|a| a.total_bytes), kv_pool_bytes: Some(s.kv_pool_bytes) },
+            ctx: s.context,
+            slots: s.slots,
+            objective: specrt::placement::Objective::Throughput,
+            devices: devices.to_vec(),
+            placement: s.placement,
+        }))
     }
 
     pub fn anatomy(&self) -> Option<&ModelAnatomy> {
@@ -382,9 +423,10 @@ impl LoadDialog {
         self.choice.reset(key);
         self.texts.remove(key);
         if key == "serve.max_num_seqs"
-            && let Some(n) = specrt::options::default_of(key).and_then(|d| d.as_u64()) {
-                self.seqs = n as usize;
-            }
+            && let Some(n) = specrt::options::default_of(key).and_then(|d| d.as_u64())
+        {
+            self.seqs = n as usize;
+        }
     }
 
     pub fn serve_options(&self) -> Option<specrt::serve::ServeOptions> {
@@ -597,7 +639,13 @@ fn context_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field, env: &Env) {
                         value = n.max(lo);
                     }
                 }
-                let note = if cap < d.max { format!("the pinned kv cache holds {} per request", tokens(cap)) } else if rope { format!("trained {}, up to {} with YaRN", tokens(native), tokens(max)) } else { format!("trained length {}", tokens(max)) };
+                let note = if cap < d.max {
+                    format!("the pinned kv cache holds {} per request", tokens(cap))
+                } else if rope {
+                    format!("trained {}, up to {} with YaRN", tokens(native), tokens(max))
+                } else {
+                    format!("trained length {}", tokens(max))
+                };
                 Line::new().note(note).size(10.5).show(ui);
             });
             if can_extend {
@@ -672,7 +720,11 @@ fn kv_size_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field, env: &Env) {
     let token_cap = d.max.max(1) * d.seqs.max(1);
     let (mut gb_changed, mut tok_changed, mut flip) = (false, false, false);
     let each = if d.seqs > 1 { format!("{} tokens for each of {} parallel requests", tokens(d.ctx), d.seqs) } else { format!("{} tokens for one request", tokens(d.ctx)) };
-    let help = if locked { format!("Follows the context length, the parallel requests and the kv cache type: {each}. Unlock to set the size yourself.") } else { format!("Set by hand and shared by {} parallel request(s). The context length is capped so one request always fits.", d.seqs) };
+    let help = if locked {
+        format!("Follows the context length, the parallel requests and the kv cache type: {each}. Unlock to set the size yourself.")
+    } else {
+        format!("Set by hand and shared by {} parallel request(s). The context length is capped so one request always fits.", d.seqs)
+    };
     let changed = !is_default(d, f);
     let reset = grid_row(ui, "kv cache size", &help, changed, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -724,7 +776,11 @@ fn offload_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field) {
     let mut on_gpu = if budget == 0 { total } else { (budget as f64 / GB).min(total) };
     let before = on_gpu;
     let lo = 0.5f64.min(total);
-    let help = if budget > 0 { format!("The other {:.1} GB of weights stay in host memory and stream in while earlier layers compute.", (total - budget as f64 / GB).max(0.0)) } else { "Every layer lives on the GPU, the fastest setting. Lower it to stream the rest from host memory.".to_string() };
+    let help = if budget > 0 {
+        format!("The other {:.1} GB of weights stay in host memory and stream in while earlier layers compute.", (total - budget as f64 / GB).max(0.0))
+    } else {
+        "Every layer lives on the GPU, the fastest setting. Lower it to stream the rest from host memory.".to_string()
+    };
     let changed = !is_default(d, f);
     let reset = grid_row(ui, "gpu offload", &help, changed, |ui| {
         slider_width(ui);
@@ -779,15 +835,18 @@ fn profile_block(ui: &mut egui::Ui, d: &mut LoadDialog) {
     }
     segments(ui, &mut pick, &options);
     if pick != before
-        && let ProfilePick::Profile(p) = pick {
-            d.choice.select(p);
-            d.pin_seqs = false;
-            d.pin_kv = false;
-            d.solve_key.clear();
-        }
+        && let ProfilePick::Profile(p) = pick
+    {
+        d.choice.select(p);
+        d.pin_seqs = false;
+        d.pin_kv = false;
+        d.solve_key.clear();
+    }
     match d.choice.profile {
         Profile::MaxPerformance if !d.choice.is_custom() => hint(ui, "MTP, CUDA graphs, fused kernels, the fast loader and the prefix cache are on."),
-        Profile::LowMemory if !d.choice.is_custom() => hint(ui, "fp8 KV cache, 2 parallel requests, smaller batches and prefill chunks, no MTP draft head, no prefix cache, small loader and image budgets."),
+        Profile::LowMemory if !d.choice.is_custom() => {
+            hint(ui, "fp8 KV cache, 2 parallel requests, smaller batches and prefill chunks, no MTP draft head, no prefix cache, small loader and image budgets.")
+        }
         _ => hint(ui, &format!("{} advanced option(s) changed from the profile.", d.choice.overrides.len())),
     }
 }
@@ -870,13 +929,18 @@ fn fit_line(d: &LoadDialog, env: &Env, e: &Estimate, spread: &Option<Result<Plan
         Some(_) if env.gpus.len() > 1 => match spread {
             Some(Ok(p)) => {
                 let largest = env.gpus.iter().copied().max().unwrap_or(0);
-                Some((true, if p.spans() && e.total() > largest {
-                    format!("{} is more than the largest gpu ({}): it will span {} gpus, split as below", human_size(e.total()), human_size(largest), p.placement.stages.len())
-                } else {
-                    format!("fits across {} gpus in {} stage(s)", env.gpus.len(), p.placement.stages.len())
-                }))
+                Some((
+                    true,
+                    if p.spans() && e.total() > largest {
+                        format!("{} is more than the largest gpu ({}): it will span {} gpus, split as below", human_size(e.total()), human_size(largest), p.placement.stages.len())
+                    } else {
+                        format!("fits across {} gpus in {} stage(s)", env.gpus.len(), p.placement.stages.len())
+                    },
+                ))
             }
-            Some(Err(why)) if e.total() > env.gpus.iter().copied().max().unwrap_or(0) => Some((false, format!("the planner says it does not fit across {} gpus: {why}. Loading is blocked: lower the memory, the context or the parallel requests.", env.gpus.len()))),
+            Some(Err(why)) if e.total() > env.gpus.iter().copied().max().unwrap_or(0) => {
+                Some((false, format!("the planner says it does not fit across {} gpus: {why}. Loading is blocked: lower the memory, the context or the parallel requests.", env.gpus.len())))
+            }
             Some(Err(why)) => Some((false, format!("the planner says it does not fit across {} gpus: {why}. You can still try to load it.", env.gpus.len()))),
             None => None,
         },
@@ -904,100 +968,109 @@ fn tile(ui: &mut egui::Ui, width: f32, label: &str, value: String, tint: egui::C
 
 fn result_card(ui: &mut egui::Ui, d: &LoadDialog, env: &Env, spread: &Option<Result<Planned, String>>, compact: bool, details: &mut bool) {
     let est = d.estimate(env.free);
-    card(ui, Some(READOUT), |ui| {
-        ui.add(egui::Label::new(egui::RichText::new("WHAT YOU WILL GET").font(legend_font(13.0)).extra_letter_spacing(1.5).color(VALUE)).truncate());
-        if !compact {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                Line::new().note("updates as you change settings").size(10.5).elided(ui);
-            });
-        }
-    }, |ui| {
-        let Some(e) = &est else {
-            note(ui, "No estimate: the model's layout could not be read.", LEGEND);
-            return;
-        };
-        let a = d.anatomy().unwrap();
-        let fits = d.max_that_fits(env.free);
-        let offload = d.choice.value("runtime.offload.vram_budget").as_u64().unwrap_or(0);
-        let total_tint = if e.fits() == Some(false) { FAULT } else { VALUE };
-        let kv_tint = VALUE;
-        let tiles = [
-            ("gpu memory", human_size(e.total()), total_tint),
-            ("context", format!("{} tokens", tokens(d.ctx)), VALUE),
-            ("max that fits", fits.map_or("-".to_string(), |n| format!("{} tokens", tokens(n))), VALUE),
-            ("kv cache", human_size(e.kv), kv_tint),
-        ];
-        let gap = 8.0;
-        let across = if ui.available_width() >= 400.0 { 4 } else { 2 };
-        let w = (ui.available_width() - gap * (across as f32 - 1.0)) / across as f32;
-        for row in tiles.chunks(across) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (label, value, tint) in row {
-                    tile(ui, w, label, value.clone(), *tint);
-                }
-            });
-            ui.add_space(4.0);
-        }
-        if let Some((ok, text)) = fit_line(d, env, e, spread) {
-            status(ui, ok, &text);
-            if !ok && let Some(total) = d.view.as_ref().ok().and_then(|v| quantised_fit(&v.spec, e)) {
-                status(ui, true, &format!("fits if quantised to nvfp4 (est. {})", human_size(total)));
+    card(
+        ui,
+        Some(READOUT),
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new("WHAT YOU WILL GET").font(legend_font(13.0)).extra_letter_spacing(1.5).color(VALUE)).truncate());
+            if !compact {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    Line::new().note("updates as you change settings").size(10.5).elided(ui);
+                });
             }
-        } else {
-            note(ui, "No GPU reading yet, so the estimate cannot be checked against free memory.", LEGEND);
-        }
-        if let Some((ok, text)) = d.kv_note() {
-            status(ui, ok, &text);
-        }
-        if compact {
-            let label = if *details { "hide details" } else { "details" };
-            if ui.add(Key::new(label).outline(VALUE).id_salt("result-details")).clicked() {
-                *details = !*details;
-            }
-            if !*details {
+        },
+        |ui| {
+            let Some(e) = &est else {
+                note(ui, "No estimate: the model's layout could not be read.", LEGEND);
                 return;
+            };
+            let a = d.anatomy().unwrap();
+            let fits = d.max_that_fits(env.free);
+            let offload = d.choice.value("runtime.offload.vram_budget").as_u64().unwrap_or(0);
+            let total_tint = if e.fits() == Some(false) { FAULT } else { VALUE };
+            let kv_tint = VALUE;
+            let tiles = [
+                ("gpu memory", human_size(e.total()), total_tint),
+                ("context", format!("{} tokens", tokens(d.ctx)), VALUE),
+                ("max that fits", fits.map_or("-".to_string(), |n| format!("{} tokens", tokens(n))), VALUE),
+                ("kv cache", human_size(e.kv), kv_tint),
+            ];
+            let gap = 8.0;
+            let across = if ui.available_width() >= 400.0 { 4 } else { 2 };
+            let w = (ui.available_width() - gap * (across as f32 - 1.0)) / across as f32;
+            for row in tiles.chunks(across) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (label, value, tint) in row {
+                        tile(ui, w, label, value.clone(), *tint);
+                    }
+                });
+                ui.add_space(4.0);
             }
-        }
-        ui.add_space(4.0);
-        let kv_text = if d.seqs > 1 { format!("{} tokens shared by {} requests", tokens(pool_tokens(a, e.kv)), d.seqs) } else { format!("{} tokens", tokens(d.ctx)) };
-        let r = Line::new().legend("weights").column(ui, 120.0).value(human_size(e.weights)).show(ui);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("weights {}", human_size(e.weights))));
-        Line::new().legend("kv cache").column(ui, 120.0).note(kv_text).show(ui);
-        Line::new().legend("offload").column(ui, 120.0).value(if offload > 0 { human_size(a.total_bytes.saturating_sub(offload)) } else { "none".to_string() }).show(ui);
-        let full = concurrency(a, e.kv, d.ctx);
-        let typical = concurrency(a, e.kv, TYPICAL_REQUEST.min(d.ctx));
-        let words = if d.ctx > TYPICAL_REQUEST && typical >= 1.0 { format!("{}, or {} at {} tokens each", concurrency_text(full, d.ctx), typical.floor() as usize, tokens(TYPICAL_REQUEST)) } else { concurrency_text(full, d.ctx) };
-        Line::new().legend("concurrency").column(ui, 120.0).note(words).wrapped(ui);
-        if e.state > 0 {
-            let each = if d.seqs > 1 { format!("{} each", human_size(e.state / d.seqs as u64)) } else { String::new() };
-            Line::new().legend("recurrent state").column(ui, 120.0).value(human_size(e.state)).gap(8.0).note(each).show(ui);
-        }
-        if let Some(f) = e.free {
-            if env.gpus.len() > 1 {
-                let label = format!("free on {} gpus", env.gpus.len());
-                let r = Line::new().legend(&label).column(ui, 120.0).measured(human_size(f)).show(ui);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
+            if let Some((ok, text)) = fit_line(d, env, e, spread) {
+                status(ui, ok, &text);
+                if !ok && let Some(total) = d.view.as_ref().ok().and_then(|v| quantised_fit(&v.spec, e)) {
+                    status(ui, true, &format!("fits if quantised to nvfp4 (est. {})", human_size(total)));
+                }
             } else {
-                Line::new().legend("free on the gpu").column(ui, 120.0).measured(human_size(f)).show(ui);
+                note(ui, "No GPU reading yet, so the estimate cannot be checked against free memory.", LEGEND);
             }
-        }
-        match &d.solved {
-            Some(Ok(s)) => {
-                let r = Line::new().legend("placement").column(ui, 120.0).value(s.strategy.clone()).size(11.0).show(ui);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("placement {}", s.strategy)));
-                for why in &s.reasons {
-                    hint(ui, why);
-                }
-                if let Some(short) = &s.shortfall {
-                    status(ui, false, short);
-                }
-                placement_bars(ui, &env.inv, s);
+            if let Some((ok, text)) = d.kv_note() {
+                status(ui, ok, &text);
             }
-            Some(Err(why)) => status(ui, false, &format!("no placement fits: {why}")),
-            None => {}
-        }
-    });
+            if compact {
+                let label = if *details { "hide details" } else { "details" };
+                if ui.add(Key::new(label).outline(VALUE).id_salt("result-details")).clicked() {
+                    *details = !*details;
+                }
+                if !*details {
+                    return;
+                }
+            }
+            ui.add_space(4.0);
+            let kv_text = if d.seqs > 1 { format!("{} tokens shared by {} requests", tokens(pool_tokens(a, e.kv)), d.seqs) } else { format!("{} tokens", tokens(d.ctx)) };
+            let r = Line::new().legend("weights").column(ui, 120.0).value(human_size(e.weights)).show(ui);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("weights {}", human_size(e.weights))));
+            Line::new().legend("kv cache").column(ui, 120.0).note(kv_text).show(ui);
+            Line::new().legend("offload").column(ui, 120.0).value(if offload > 0 { human_size(a.total_bytes.saturating_sub(offload)) } else { "none".to_string() }).show(ui);
+            let full = concurrency(a, e.kv, d.ctx);
+            let typical = concurrency(a, e.kv, TYPICAL_REQUEST.min(d.ctx));
+            let words = if d.ctx > TYPICAL_REQUEST && typical >= 1.0 {
+                format!("{}, or {} at {} tokens each", concurrency_text(full, d.ctx), typical.floor() as usize, tokens(TYPICAL_REQUEST))
+            } else {
+                concurrency_text(full, d.ctx)
+            };
+            Line::new().legend("concurrency").column(ui, 120.0).note(words).wrapped(ui);
+            if e.state > 0 {
+                let each = if d.seqs > 1 { format!("{} each", human_size(e.state / d.seqs as u64)) } else { String::new() };
+                Line::new().legend("recurrent state").column(ui, 120.0).value(human_size(e.state)).gap(8.0).note(each).show(ui);
+            }
+            if let Some(f) = e.free {
+                if env.gpus.len() > 1 {
+                    let label = format!("free on {} gpus", env.gpus.len());
+                    let r = Line::new().legend(&label).column(ui, 120.0).measured(human_size(f)).show(ui);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
+                } else {
+                    Line::new().legend("free on the gpu").column(ui, 120.0).measured(human_size(f)).show(ui);
+                }
+            }
+            match &d.solved {
+                Some(Ok(s)) => {
+                    let r = Line::new().legend("placement").column(ui, 120.0).value(s.strategy.clone()).size(11.0).show(ui);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("placement {}", s.strategy)));
+                    for why in &s.reasons {
+                        hint(ui, why);
+                    }
+                    if let Some(short) = &s.shortfall {
+                        status(ui, false, short);
+                    }
+                    placement_bars(ui, &env.inv, s);
+                }
+                Some(Err(why)) => status(ui, false, &format!("no placement fits: {why}")),
+                None => {}
+            }
+        },
+    );
 }
 
 fn header(ui: &mut egui::Ui, d: &LoadDialog, back: &mut bool) {
@@ -1036,7 +1109,12 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     let env = Env { inv, free, gpus, devices, has_mtp };
     let est = d.estimate(free);
     let loaded_now = app.loaded_all();
-    let alongside_block = (!loaded_now.is_empty()).then(|| app.alongside_blocked().or_else(|| est.as_ref().filter(|e| e.fits() == Some(false)).map(|e| format!("{} more than the free memory: unload a model first", human_size(e.total() - e.free.unwrap_or(0)))))).flatten();
+    let alongside_block = (!loaded_now.is_empty())
+        .then(|| {
+            app.alongside_blocked()
+                .or_else(|| est.as_ref().filter(|e| e.fits() == Some(false)).map(|e| format!("{} more than the free memory: unload a model first", human_size(e.total() - e.free.unwrap_or(0)))))
+        })
+        .flatten();
     let (mut go, mut back, mut alongside) = (false, false, false);
     let typing = ui.ctx().egui_wants_keyboard_input();
     if !typing && !egui::Popup::is_any_open(ui.ctx()) {
@@ -1078,9 +1156,12 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     if wide {
-        egui::Panel::left("load-result").exact_size(SIDE_W).resizable(false).frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 8, top: 4, bottom: 4 })).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| result_card(ui, &d, &env, &spread, false, &mut details));
-        });
+        egui::Panel::left("load-result").exact_size(SIDE_W).resizable(false).frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 8, top: 4, bottom: 4 })).show(
+            ui,
+            |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| result_card(ui, &d, &env, &spread, false, &mut details));
+            },
+        );
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 12, top: 4, bottom: 4 }).show(ui, |ui| {
                 let w = ui.available_width();
@@ -1156,7 +1237,9 @@ fn launch(app: &mut App, dialog: &LoadDialog, alongside: bool, env: &Env) {
         }
         Some(Err(why)) => Err(format!("not loaded: {why}")),
         None if load_devices.is_empty() && !inv.cards.is_empty() => Err("not loaded: no gpu selected. Tick a gpu under GPU selection on this page".to_string()),
-        None if inv.local().any(|c| c.ordinal == Some(0) && !c.selected) => Err("not loaded: there is no placement plan for this model, and without one it would load on GPU 0, which is switched off".to_string()),
+        None if inv.local().any(|c| c.ordinal == Some(0) && !c.selected) => {
+            Err("not loaded: there is no placement plan for this model, and without one it would load on GPU 0, which is switched off".to_string())
+        }
         None => {
             let kv = dialog.engine_pool();
             app.load_model_placed(&model, dialog.ctx, dialog.seqs, kv, names, dialog.choice.clone(), alongside);

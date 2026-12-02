@@ -10,7 +10,8 @@ __device__ __forceinline__ unsigned ggr_pack(float lo, float hi) {
     return r;
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_store("ggr"),
         r##"
 template <int N, int K, int EPI, bool BIAS, bool SPLIT, int NT, int WARPS, int STAGES, int MJ>
@@ -39,11 +40,13 @@ __device__ __forceinline__ void gemv_ggr(const void* w, const unsigned* table, c
     int last = max(tokens - 1, 0);
     const unsigned char* wrow[MJ][2];
     int wtype[MJ][2];
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_row_ptrs(4, &["wrow[i][h] = gg_row(w, table, r, wtype[i][h]);".to_string()]),
         prim::batch_stage("GGR_KC", "cp_async8", "ggr"),
         r##"    float acc[MJ][NT][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MJ"), ("n", "NT"), 4),
         prim::pipeline_prologue("nc", "stage(st, c_begin + st)"),
         prim::batch_loop_head(),
@@ -51,7 +54,8 @@ __device__ __forceinline__ void gemv_ggr(const void* w, const unsigned* table, c
         const bf16_t* xl = xh + PLANE;
         int chunk = c_begin + it;
         unsigned a[MJ][2][16];
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(
             8,
             &[("i", "MJ"), ("h", "2")],
@@ -84,7 +88,8 @@ for (int q = 0; q < 4; q++) {
             }
         }
     }
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_epilogue("ggr", "acc[i][n][e]", "BIAS ? v + bias[r] : v"),
         prim::batch_reduce("ggr", true),
     ]

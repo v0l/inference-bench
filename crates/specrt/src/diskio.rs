@@ -304,7 +304,6 @@ impl Appender {
         Ok(self.path)
     }
 
-
     pub fn append(&mut self, bytes: &[u8]) -> Result<u64> {
         use std::io::Write;
         let start = self.at;

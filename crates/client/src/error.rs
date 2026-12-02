@@ -22,7 +22,11 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::NotInstalled { looked } => write!(f, "speech needs the inference-bench tool and it is not installed (looked in {}). Install it from the Bench Suite launcher, or set INFERENCE_BENCH_BIN to the inference-bench program", looked.join(", ")),
+            Error::NotInstalled { looked } => write!(
+                f,
+                "speech needs the inference-bench tool and it is not installed (looked in {}). Install it from the Bench Suite launcher, or set INFERENCE_BENCH_BIN to the inference-bench program",
+                looked.join(", ")
+            ),
             Error::Unreachable { base, reason } => write!(f, "no inference-bench server answered at {base}: {reason}"),
             Error::NotReady { status } => write!(f, "the inference-bench server is up but not ready (status {status:?})"),
             Error::Server { status, message } => write!(f, "the inference-bench server refused the request ({status}): {message}"),

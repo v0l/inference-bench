@@ -267,11 +267,14 @@ impl HostDecoder {
 
     fn per_seq<'b>(tokens: &[Vec<u32>], buf: &'b [f32], width: usize) -> Vec<&'b [f32]> {
         let mut at = 0;
-        tokens.iter().map(|t| {
-            let s = &buf[at * width..(at + t.len()) * width];
-            at += t.len();
-            s
-        }).collect()
+        tokens
+            .iter()
+            .map(|t| {
+                let s = &buf[at * width..(at + t.len()) * width];
+                at += t.len();
+                s
+            })
+            .collect()
     }
 
     fn op(&self, op: &Op, layer: Option<usize>, rows: &mut Rows, bufs: &mut BTreeMap<Buf, Vec<f32>>) -> Result<()> {

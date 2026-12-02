@@ -17,21 +17,11 @@ impl Entry {
         if name.is_empty() {
             return None;
         }
-        let plain = Entry {
-            file: base.to_string(),
-            stem: name.to_string(),
-            tries_left: None,
-            tries_done: 0,
-        };
+        let plain = Entry { file: base.to_string(), stem: name.to_string(), tries_left: None, tries_done: 0 };
         let Some((stem, counter)) = name.rsplit_once('+') else { return Some(plain) };
         let (left, done) = counter.split_once('-').unwrap_or((counter, "0"));
         match (left.parse::<u32>(), done.parse::<u32>()) {
-            (Ok(l), Ok(d)) if !stem.is_empty() => Some(Entry {
-                file: base.to_string(),
-                stem: stem.to_string(),
-                tries_left: Some(l),
-                tries_done: d,
-            }),
+            (Ok(l), Ok(d)) if !stem.is_empty() => Some(Entry { file: base.to_string(), stem: stem.to_string(), tries_left: Some(l), tries_done: d }),
             _ => Some(plain),
         }
     }
@@ -91,10 +81,7 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 }
 
 pub fn current(entries: &[Entry]) -> Option<&Entry> {
-    entries
-        .iter()
-        .filter(|e| e.good())
-        .max_by(|a, b| compare_versions(a.version(), b.version()).then_with(|| a.stem.cmp(&b.stem)))
+    entries.iter().filter(|e| e.good()).max_by(|a, b| compare_versions(a.version(), b.version()).then_with(|| a.stem.cmp(&b.stem)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,34 +100,22 @@ pub fn plan_install(existing: &[String], new_file: &str) -> Result<Plan, String>
         && new.tries_left.is_some()
         && compare_versions(new.version(), k.version()) != Ordering::Greater
     {
-        return Err(format!(
-            "{} is not newer than the good slot {}, the boot loader would not try it",
-            new.version(),
-            k.file
-        ));
+        return Err(format!("{} is not newer than the good slot {}, the boot loader would not try it", new.version(), k.file));
     }
-    let remove = entries
-        .iter()
-        .filter(|e| keep.as_ref().is_none_or(|k| k.file != e.file))
-        .map(|e| e.file.clone())
-        .collect();
+    let remove = entries.iter().filter(|e| keep.as_ref().is_none_or(|k| k.file != e.file)).map(|e| e.file.clone()).collect();
     Ok(Plan { keep: keep.map(|k| k.file), remove, write: new.file })
 }
 
 pub fn os_release_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once('=')?;
-        (k.trim() == key)
-            .then(|| v.trim().trim_matches('"').trim_matches('\''))
-            .filter(|v| !v.is_empty())
+        (k.trim() == key).then(|| v.trim().trim_matches('"').trim_matches('\'')).filter(|v| !v.is_empty())
     })
 }
 
 pub fn image_identity(os_release: &str) -> Option<(String, String)> {
-    let id =
-        os_release_value(os_release, "IMAGE_ID").or_else(|| os_release_value(os_release, "ID"))?;
-    let version = os_release_value(os_release, "IMAGE_VERSION")
-        .or_else(|| os_release_value(os_release, "VERSION_ID"))?;
+    let id = os_release_value(os_release, "IMAGE_ID").or_else(|| os_release_value(os_release, "ID"))?;
+    let version = os_release_value(os_release, "IMAGE_VERSION").or_else(|| os_release_value(os_release, "VERSION_ID"))?;
     Some((id.to_string(), version.to_string()))
 }
 
@@ -151,15 +126,9 @@ mod tests {
     #[test]
     fn counters_follow_the_boot_loader_names() {
         let e = Entry::parse("inference-bench-2+1.efi").unwrap();
-        assert_eq!(
-            (e.stem.as_str(), e.tries_left, e.tries_done),
-            ("inference-bench-2", Some(1), 0)
-        );
+        assert_eq!((e.stem.as_str(), e.tries_left, e.tries_done), ("inference-bench-2", Some(1), 0));
         let e = Entry::parse("\\EFI\\Linux\\inference-bench-2+0-1.efi").unwrap();
-        assert_eq!(
-            (e.file.as_str(), e.tries_left, e.tries_done),
-            ("inference-bench-2+0-1.efi", Some(0), 1)
-        );
+        assert_eq!((e.file.as_str(), e.tries_left, e.tries_done), ("inference-bench-2+0-1.efi", Some(0), 1));
         assert!(e.failed());
         assert_eq!(e.blessed(), "inference-bench-2.efi");
         assert_eq!(e.version(), "2");
@@ -179,8 +148,7 @@ mod tests {
 
     #[test]
     fn an_install_keeps_the_good_slot_and_drops_the_rest() {
-        let existing: Vec<String> =
-            ["ib-1.efi", "ib-2+0-1.efi", "ib-0.efi"].iter().map(|s| s.to_string()).collect();
+        let existing: Vec<String> = ["ib-1.efi", "ib-2+0-1.efi", "ib-0.efi"].iter().map(|s| s.to_string()).collect();
         let p = plan_install(&existing, "ib-3+1.efi").unwrap();
         assert_eq!(p.keep.as_deref(), Some("ib-1.efi"));
         assert_eq!(p.remove, vec!["ib-2+0-1.efi".to_string(), "ib-0.efi".to_string()]);

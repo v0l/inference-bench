@@ -1,5 +1,5 @@
-use specrt::weights::{Checkpoint, Matrix, Mixer};
 use specrt::spec::Spec;
+use specrt::weights::{Checkpoint, Matrix, Mixer};
 use std::path::PathBuf;
 
 #[test]
@@ -36,7 +36,12 @@ fn dump_the_loaded_qkv_affine_matrix_for_the_mac_gemv_check() {
     std::fs::write(out.join("params.bin"), params).unwrap();
     std::fs::write(out.join("x.f32"), bytes(&x)).unwrap();
     std::fs::write(out.join("y.f32"), bytes(&y)).unwrap();
-    let msl = kir::gemv::GemvKernel::new(&kir::Target::named("apple7").unwrap(), "loaded_qkv", kir::gemv::Gemv::Linear { decoder: kir::gemm::WeightFormat::Affine(*affine).decoder_text(), n: rows, k: *cols, bias: false, residual: false }).unwrap();
+    let msl = kir::gemv::GemvKernel::new(
+        &kir::Target::named("apple7").unwrap(),
+        "loaded_qkv",
+        kir::gemv::Gemv::Linear { decoder: kir::gemm::WeightFormat::Affine(*affine).decoder_text(), n: rows, k: *cols, bias: false, residual: false },
+    )
+    .unwrap();
     std::fs::write(out.join("loaded_qkv.metal"), msl.emit().unwrap()).unwrap();
     std::fs::write(out.join("meta.json"), format!("{{\"n\":{rows},\"k\":{cols},\"bits\":{},\"group\":{}}}", affine.bits, affine.group)).unwrap();
 }

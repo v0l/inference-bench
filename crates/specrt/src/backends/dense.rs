@@ -1,8 +1,8 @@
 use super::Backend;
-use crate::gguf::DeviceRows;
-use crate::runtime::{Generation, Sampling};
 use crate::executor::PlanBackend;
+use crate::gguf::DeviceRows;
 use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
+use crate::runtime::{Generation, Sampling};
 use crate::spec::{Block, Spec};
 use crate::weights::{Checkpoint, Matrix, Mixer};
 use crate::wgsl::{self, LINEAR_TOKENS, ROW_SPAN};
@@ -169,7 +169,12 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
         let kernels = wgsl::kernels_for(op, spec, rows)?;
         let r = rows as u32;
         match *op {
-            Op::Embed => be.dispatch(kernels[0], &[&m.scratch.tokens, &m.embed.as_ref().expect("the first stage owns the embedding").data, &m.embed.as_ref().expect("the first stage owns the embedding").rows, &m.scratch.x], [0, run.pos0 as u32, 0, 0, 0, 0, 0, 0], [r, 1, 1]),
+            Op::Embed => be.dispatch(
+                kernels[0],
+                &[&m.scratch.tokens, &m.embed.as_ref().expect("the first stage owns the embedding").data, &m.embed.as_ref().expect("the first stage owns the embedding").rows, &m.scratch.x],
+                [0, run.pos0 as u32, 0, 0, 0, 0, 0, 0],
+                [r, 1, 1],
+            ),
             Op::Norm { which, into } => {
                 let w = match which {
                     NormKind::Input => &l.expect("layer norm needs a layer").ln1,
@@ -184,7 +189,13 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 let w = self.weight(weight, l);
                 let coop = kernels[0] == "linear_tile" && be.limits().coop_matrix;
                 let sg = rows == 1 && be.limits().subgroup_size == 32;
-                let kernel = if coop { w.coop_kernel } else if sg { w.sg_kernel } else { kernels[0] };
+                let kernel = if coop {
+                    w.coop_kernel
+                } else if sg {
+                    w.sg_kernel
+                } else {
+                    kernels[0]
+                };
                 let grid = if sg {
                     let groups = w.nrows.div_ceil(wgsl::SG_ROWS);
                     [groups.min(ROW_SPAN), groups.div_ceil(ROW_SPAN), 1]
@@ -206,18 +217,38 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             Op::KvRope | Op::QkRope => {
                 let l = l.expect("rope needs a layer");
                 let a = &spec.attention;
-                be.dispatch(kernels[0], &[&m.scratch.qkv, &l.q_norm, &l.k_norm, &l.k_cache[run.slot], &l.v_cache[run.slot]], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [(a.heads + 2 * a.kv_heads) as u32, r, 1])
+                be.dispatch(
+                    kernels[0],
+                    &[&m.scratch.qkv, &l.q_norm, &l.k_norm, &l.k_cache[run.slot], &l.v_cache[run.slot]],
+                    [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0],
+                    [(a.heads + 2 * a.kv_heads) as u32, r, 1],
+                )
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention => {
                 let l = l.expect("attention needs a layer");
                 if rows > 1 && be.limits().coop_matrix && spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
-                    return be.dispatch("flash_coop", &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, r, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_COOP_QUERIES), 1]);
+                    return be.dispatch(
+                        "flash_coop",
+                        &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
+                        [run.pos0 as u32, r, 0, 0, 0, 0, 0, 0],
+                        [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_COOP_QUERIES), 1],
+                    );
                 }
                 if rows > 1 && be.limits().subgroup_size == 32 {
-                    return be.dispatch("flash", &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, r, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_TOKENS), 1]);
+                    return be.dispatch(
+                        "flash",
+                        &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
+                        [run.pos0 as u32, r, 0, 0, 0, 0, 0, 0],
+                        [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_TOKENS), 1],
+                    );
                 }
                 if rows == 1 && be.limits().subgroup_size == 32 && spec.attention.head_dim.is_multiple_of(16) && spec.attention.head_dim <= 256 {
-                    return be.dispatch("flash_decode", &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, 1, 1]);
+                    return be.dispatch(
+                        "flash_decode",
+                        &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
+                        [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0],
+                        [spec.attention.heads as u32, 1, 1],
+                    );
                 }
                 be.dispatch(kernels[0], &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r, 1])
             }
@@ -232,7 +263,9 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             Op::AllReduce => bail!("tensor parallel is not on wgpu"),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => bail!("the single row cuda plan is not on wgpu"),
             Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => bail!("hyper-connections are not yet on wgpu"),
-            Op::Prelude { .. } | Op::Dit(_) | Op::BlockRes { .. } | Op::LatentNorm | Op::PositionAdd | Op::CrossKv | Op::CrossAttention { .. } => bail!("{} is not supported on the wgpu backend", op.label()),
+            Op::Prelude { .. } | Op::Dit(_) | Op::BlockRes { .. } | Op::LatentNorm | Op::PositionAdd | Op::CrossKv | Op::CrossAttention { .. } => {
+                bail!("{} is not supported on the wgpu backend", op.label())
+            }
         }
     }
 }
@@ -440,7 +473,13 @@ impl<B: Backend> Dense<B> {
         while c0 < n {
             let rows = PREFILL_CHUNK.min(n - c0);
             let last = c0 + rows == n;
-            let head = if all_logits { 0..rows } else if last { rows - 1..rows } else { 0..0 };
+            let head = if all_logits {
+                0..rows
+            } else if last {
+                rows - 1..rows
+            } else {
+                0..0
+            };
             Self::run(be, m, &m.prefill, 0, c0, rows, head)?;
             if all_logits {
                 be.submit()?;
@@ -471,15 +510,7 @@ impl<B: Backend> Dense<B> {
         self.generate_with(prompt, new_tokens, sampling, &[], false, &mut |_| true)
     }
 
-    pub fn generate_with(
-        &mut self,
-        prompt: &[u32],
-        new_tokens: usize,
-        sampling: Sampling,
-        stop: &[u32],
-        _chunked: bool,
-        on_tokens: &mut dyn FnMut(&[u32]) -> bool,
-    ) -> Result<Generation> {
+    pub fn generate_with(&mut self, prompt: &[u32], new_tokens: usize, sampling: Sampling, stop: &[u32], _chunked: bool, on_tokens: &mut dyn FnMut(&[u32]) -> bool) -> Result<Generation> {
         ensure!(!prompt.is_empty() && new_tokens > 0, "empty prompt or nothing to generate");
         ensure!(prompt.len() + new_tokens <= self.m.max_ctx, "prompt plus generation exceeds max_ctx");
         let n = prompt.len();

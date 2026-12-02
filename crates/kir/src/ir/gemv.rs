@@ -213,14 +213,32 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
         Stage::Decode { dst: "wv".into(), src: Access::wide(W, vec![row.clone(), Ix::var("kk")], width), scales: scale_access(r.format, &row), format: r.format, via: Via::Plain },
         Stage::Dot { acc: reg("acc"), a: "wv".into(), b: Access::wide(x_name, vec![Ix::var("kk")], width), atom: Atom::Fma },
     ];
-    let k_loop = Stage::Loop { var: "kk".into(), axis: "k".into(), start: Ix::var("lane").times(r.vec as i64), end: Ix::var("k"), step: Ix::lit(32 * r.vec as i64), schedule: Schedule::Unroll(r.unroll), owner: Owner::Lane, body: dot };
+    let k_loop = Stage::Loop {
+        var: "kk".into(),
+        axis: "k".into(),
+        start: Ix::var("lane").times(r.vec as i64),
+        end: Ix::var("k"),
+        step: Ix::lit(32 * r.vec as i64),
+        schedule: Schedule::Unroll(r.unroll),
+        owner: Owner::Lane,
+        body: dot,
+    };
     let mut per_row = vec![Stage::Map { dst: "acc".into(), expr: Expr::Lit("0".into()) }, k_loop, Stage::Reduce { dst: reg("acc"), value: reg("acc"), scope: Scope::Warp, op: ReduceOp::Sum }];
     if matches!(r.format, Form::Fp4 { .. }) {
         per_row.push(Stage::Load { dst: "gs".into(), src: Access::new(SG, vec![Ix::lit(0)]), via: Via::Plain });
         per_row.push(Stage::Map { dst: "acc".into(), expr: Expr::parse("acc * gs").expect("scale parses") });
     }
     per_row.push(Stage::Store { dst: Access::new(FRAG, vec![row]), value: "acc".into(), form: Form::F32, by: By::Lane0 });
-    let rows_loop = Stage::Loop { var: "j".into(), axis: "n".into(), start: Ix::lit(0), end: Ix::lit(r.rows as i64), step: Ix::lit(1), schedule: Schedule::Unroll(r.rows as u32), owner: Owner::Warp, body: per_row };
+    let rows_loop = Stage::Loop {
+        var: "j".into(),
+        axis: "n".into(),
+        start: Ix::lit(0),
+        end: Ix::lit(r.rows as i64),
+        step: Ix::lit(1),
+        schedule: Schedule::Unroll(r.rows as u32),
+        owner: Owner::Warp,
+        body: per_row,
+    };
     let mut epi = Vec::new();
     if needs_acc(&r.epilogue) {
         epi.push(Stage::Load { dst: ACC.into(), src: Access::new(FRAG, vec![Ix::var("i")]), via: Via::Plain });

@@ -4,7 +4,8 @@ pub const CHUNK_THREADS: u32 = 256;
 const CHUNK_ROWS: u32 = 128;
 const SUB_ROWS: u32 = 64;
 const SLICE_ROWS: u32 = 32;
-const RESERVED: [&str; 28] = ["tile", "m0", "n0", "warp", "lane", "WARPS", "C", "M", "N", "SUBS", "RK", "RV", "THREADS", "BP", "UP", "COLG", "NTO", "NTS", "MTS", "PL", "i", "e", "j", "o", "n", "s", "v", "m"];
+const RESERVED: [&str; 28] =
+    ["tile", "m0", "n0", "warp", "lane", "WARPS", "C", "M", "N", "SUBS", "RK", "RV", "THREADS", "BP", "UP", "COLG", "NTO", "NTS", "MTS", "PL", "i", "e", "j", "o", "n", "s", "v", "m"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkForm {
@@ -103,9 +104,7 @@ impl Recurrence {
         if let Some(p) = params.iter().find(|p| p.name.starts_with("ck_") || RESERVED.contains(&p.name)) {
             return Err(format!("param {:?} is a chunked scan local", p.name));
         }
-        let (Stage::Update { key: ukey, .. }, Stage::Read { key: rkey, .. }) = (&self.stages[update[0]], &self.stages[read[0]]) else {
-            unreachable!("stage indices come from their kinds")
-        };
+        let (Stage::Update { key: ukey, .. }, Stage::Read { key: rkey, .. }) = (&self.stages[update[0]], &self.stages[read[0]]) else { unreachable!("stage indices come from their kinds") };
         let key = |e: &Expr| -> Result<KeyLoad, String> {
             match e {
                 Expr::Name(n) => match self.inputs.iter().find(|i| i.space == Space::Key && i.name == *n) {

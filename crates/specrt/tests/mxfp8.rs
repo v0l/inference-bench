@@ -65,8 +65,7 @@ fn the_dequant_block_comes_from_kir_and_follows_the_format() {
 fn tiny_checkpoint(tag: &str, tensors: Vec<(String, safetensors::Dtype, Vec<usize>, Vec<u8>)>) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("specrt-mxfp8-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let views: Vec<(String, safetensors::tensor::TensorView)> =
-        tensors.iter().map(|(n, d, s, b)| (n.clone(), safetensors::tensor::TensorView::new(*d, s.clone(), b).unwrap())).collect();
+    let views: Vec<(String, safetensors::tensor::TensorView)> = tensors.iter().map(|(n, d, s, b)| (n.clone(), safetensors::tensor::TensorView::new(*d, s.clone(), b).unwrap())).collect();
     safetensors::serialize_to_file(views, None, &dir.join("model.safetensors")).unwrap();
     dir
 }

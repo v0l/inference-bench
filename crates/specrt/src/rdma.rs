@@ -322,9 +322,10 @@ fn select_device(verbs: &Verbs, local: IpAddr) -> Result<Selected> {
                     };
                     if better && (exact || best.as_ref().is_none_or(|(_, e)| !e)) {
                         if let Some((old, _)) = best.take()
-                            && old.ctx != ctx {
-                                (verbs.close_device)(old.ctx);
-                            }
+                            && old.ctx != ctx
+                        {
+                            (verbs.close_device)(old.ctx);
+                        }
                         best = Some((Selected { ctx, name: name.clone(), port, gid_index: index, gid, mtu }, exact));
                         keep = true;
                     }

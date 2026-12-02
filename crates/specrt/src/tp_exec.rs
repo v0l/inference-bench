@@ -138,7 +138,16 @@ impl TpExecutor {
         if let Some(e) = failed {
             return Err(e);
         }
-        let facts = exec.all(|r| Ok(Reply::Tokens(vec![r.rt.max_ctx() as u32, r.rt.slots() as u32, r.rt.kv_blocks() as u32, r.rt.prefill_chunk_limit() as u32, r.rt.draft_tokens().unwrap_or(0) as u32, r.rt.speculation_cap() as u32])))?;
+        let facts = exec.all(|r| {
+            Ok(Reply::Tokens(vec![
+                r.rt.max_ctx() as u32,
+                r.rt.slots() as u32,
+                r.rt.kv_blocks() as u32,
+                r.rt.prefill_chunk_limit() as u32,
+                r.rt.draft_tokens().unwrap_or(0) as u32,
+                r.rt.speculation_cap() as u32,
+            ]))
+        })?;
         let first = match &facts[0] {
             Reply::Tokens(v) => v.clone(),
             _ => unreachable!(),
@@ -237,7 +246,6 @@ impl TpExecutor {
         }
     }
 
-
     pub fn set_graphs(&self, on: bool) -> Result<()> {
         self.all(move |r| {
             r.st.set_graphs(on);
@@ -303,10 +311,15 @@ impl Executor for TpExecutor {
             let Rank { rt, st } = r;
             Ok(Reply::Token(rt.prefill_slot(st, slot, &tokens, start, sample)?))
         })?;
-        let tokens = Self::agree_tokens(replies.into_iter().map(|r| match r {
-            Reply::Token(t) => Reply::Tokens(t.into_iter().collect()),
-            other => other,
-        }).collect())?;
+        let tokens = Self::agree_tokens(
+            replies
+                .into_iter()
+                .map(|r| match r {
+                    Reply::Token(t) => Reply::Tokens(t.into_iter().collect()),
+                    other => other,
+                })
+                .collect(),
+        )?;
         Ok(tokens.first().copied())
     }
 
@@ -395,10 +408,13 @@ impl Executor for TpExecutor {
 
     fn snapshot(&mut self, slot: usize) -> Result<StateSnapshot> {
         let replies = self.all(move |r| Ok(Reply::Snapshot(r.rt.snapshot_state(slot)?)))?;
-        let parts: Vec<StateSnapshot> = replies.into_iter().map(|r| match r {
-            Reply::Snapshot(s) => s,
-            _ => unreachable!(),
-        }).collect();
+        let parts: Vec<StateSnapshot> = replies
+            .into_iter()
+            .map(|r| match r {
+                Reply::Snapshot(s) => s,
+                _ => unreachable!(),
+            })
+            .collect();
         Ok(StateSnapshot::stacked(parts))
     }
 

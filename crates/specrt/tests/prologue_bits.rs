@@ -109,7 +109,9 @@ fn cases<'a>(spec: &Spec, layers: &'a [specrt::weights::Layer<'a>], head: &'a (V
 fn reference_source(cases: &[Case]) -> String {
     let mut s = String::from("\n");
     if cases.iter().any(|c| matches!(c.matrix, Matrix::Fp4(_))) {
-        s.push_str("extern \"C\" __global__ void prologue_bits_fp4_t(const float* x, float* xt) {\n    for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) xt[fp4_t(i, HIDDEN / FP4_GROUP)] = x[i];\n}\n");
+        s.push_str(
+            "extern \"C\" __global__ void prologue_bits_fp4_t(const float* x, float* xt) {\n    for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) xt[fp4_t(i, HIDDEN / FP4_GROUP)] = x[i];\n}\n",
+        );
     }
     for c in cases {
         let d = decoder(c.matrix);

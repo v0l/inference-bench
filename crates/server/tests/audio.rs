@@ -35,7 +35,14 @@ impl Transcribe for Echo {
         let text = format!("heard {} samples", pcm.len());
         let duration = pcm.len() as f64 / 16_000.0;
         let segment = Segment { id: 0, seek: 0, start: 0.0, end: duration, text: text.clone(), tokens: vec![1, 2], temperature: 0.0, avg_logprob: -0.1, compression_ratio: 1.0, no_speech_prob: 0.01 };
-        Ok(Heard { text, language: request.language.clone().or(Some("en".into())), task: request.task.clone().unwrap_or_else(|| "transcribe".into()), duration, segments: vec![segment], tokens: vec![1, 2] })
+        Ok(Heard {
+            text,
+            language: request.language.clone().or(Some("en".into())),
+            task: request.task.clone().unwrap_or_else(|| "transcribe".into()),
+            duration,
+            segments: vec![segment],
+            tokens: vec![1, 2],
+        })
     }
 }
 
@@ -240,7 +247,10 @@ fn audio_models_status_v1_models_and_capabilities_describe_the_transcription_mod
     let data = v["data"].as_array().unwrap();
     assert_eq!(data.len(), 1);
     let m = &data[0];
-    assert_eq!((m["id"].as_str(), m["object"].as_str(), m["label"].as_str(), m["installed"].as_bool(), m["default"].as_bool()), (Some("whisper-base.en"), Some("model"), Some("whisper-base.en"), Some(true), Some(true)));
+    assert_eq!(
+        (m["id"].as_str(), m["object"].as_str(), m["label"].as_str(), m["installed"].as_bool(), m["default"].as_bool()),
+        (Some("whisper-base.en"), Some("model"), Some("whisper-base.en"), Some(true), Some(true))
+    );
     assert!(m["size_mb"].is_u64(), "{m}");
     let models = json(&rig.get("/v1/models", Some("sk-a")).1);
     assert_eq!(models["data"][0]["type"], "transcription");

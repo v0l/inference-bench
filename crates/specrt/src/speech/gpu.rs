@@ -1,8 +1,8 @@
 use super::cuda::CudaSpeech;
 use super::decoder::HostDecoder;
+use super::graph::SpeechPlan;
 use super::host::{HostEncoder, HostSpeech};
 use super::transcribe::{Engine, Transcriber, log_mel_clip, rules_for};
-use super::graph::SpeechPlan;
 use crate::codegen::Module;
 use crate::jit::Jit;
 use crate::plan::{Buf, DitOp, NormKind, Op, Weight};
@@ -220,7 +220,13 @@ impl GpuEngine {
             wants.push((n, k, epi, rows_family(n, k, rows)));
             Ok(Lin { w: up(&w)?, b: up(&b)?, n, k })
         };
-        let lower_dec = |ops: &[Op], layer: Option<usize>, dec: &mut Vec<DecStep>, sizes: &mut BTreeMap<Buf, usize>, wants: &mut Vec<LineKey>, up: &mut dyn FnMut(&[f32]) -> Result<CudaSlice<f32>>| -> Result<()> {
+        let lower_dec = |ops: &[Op],
+                         layer: Option<usize>,
+                         dec: &mut Vec<DecStep>,
+                         sizes: &mut BTreeMap<Buf, usize>,
+                         wants: &mut Vec<LineKey>,
+                         up: &mut dyn FnMut(&[f32]) -> Result<CudaSlice<f32>>|
+         -> Result<()> {
             for op in ops {
                 dec.push(match *op {
                     Op::Embed => DecStep::Embed,
@@ -281,7 +287,13 @@ impl GpuEngine {
         }
         let list: Vec<ConvKernel> = convs.values().map(|(_, k)| k.clone()).collect();
         let names: Vec<&'static str> = list.iter().map(|k| &*Box::leak(k.name().into_boxed_str())).collect();
-        let module = jit.load(&Module { source: kir::cuda::emit_line(&list).map_err(anyhow::Error::msg)?, kernels: names, smem: BTreeMap::new(), arch_features: false, kir_hash: kir::fold_hashes(list.iter().map(ConvKernel::hash)) })?;
+        let module = jit.load(&Module {
+            source: kir::cuda::emit_line(&list).map_err(anyhow::Error::msg)?,
+            kernels: names,
+            smem: BTreeMap::new(),
+            arch_features: false,
+            kir_hash: kir::fold_hashes(list.iter().map(ConvKernel::hash)),
+        })?;
         let mut line = BTreeMap::new();
         for (key, k) in convs.into_values() {
             let f = module.function(&k.name())?;
@@ -296,8 +308,16 @@ impl GpuEngine {
         let mut rows_kernels = Vec::new();
         for (wd, e) in [(eh, enc_eps), (h, eps)] {
             let name: &'static str = Box::leak(format!("speech_layernorm_{wd}_{}", e.to_bits()).into_boxed_str());
-            let params = vec![Param { name: "x", ty: Scalar::F32, role: Role::Activation, access: Access::Write }, Param { name: "w", ty: Scalar::F32, role: Role::Weight, access: Access::Read }, Param { name: "b", ty: Scalar::F32, role: Role::Weight, access: Access::Read }];
-            rows_kernels.push((wd, e, kir::Kernel::rows(&target, name, threads, params, kir::rows::RowBody::LayerNorm { width: wd as u32, row: wd as u32, head: 0, offset: 0, eps: e }).map_err(anyhow::Error::msg)?));
+            let params = vec![
+                Param { name: "x", ty: Scalar::F32, role: Role::Activation, access: Access::Write },
+                Param { name: "w", ty: Scalar::F32, role: Role::Weight, access: Access::Read },
+                Param { name: "b", ty: Scalar::F32, role: Role::Weight, access: Access::Read },
+            ];
+            rows_kernels.push((
+                wd,
+                e,
+                kir::Kernel::rows(&target, name, threads, params, kir::rows::RowBody::LayerNorm { width: wd as u32, row: wd as u32, head: 0, offset: 0, eps: e }).map_err(anyhow::Error::msg)?,
+            ));
         }
         let mut add_kernels = Vec::new();
         for wd in [eh, h] {
@@ -308,7 +328,13 @@ impl GpuEngine {
         kernels.sort_by_key(|k| k.name);
         kernels.dedup_by_key(|k| k.name);
         let names: Vec<&'static str> = kernels.iter().map(|k| k.name).collect();
-        let rows_mod = jit.load(&Module { source: kir::cuda::emit_module(&kernels).map_err(anyhow::Error::msg)?, kernels: names, smem: BTreeMap::new(), arch_features: false, kir_hash: kir::module_hash(&kernels) })?;
+        let rows_mod = jit.load(&Module {
+            source: kir::cuda::emit_module(&kernels).map_err(anyhow::Error::msg)?,
+            kernels: names,
+            smem: BTreeMap::new(),
+            arch_features: false,
+            kir_hash: kir::module_hash(&kernels),
+        })?;
         let mut norms = BTreeMap::new();
         for (wd, e, k) in &rows_kernels {
             norms.insert((*wd, e.to_bits()), rows_mod.function(k.name)?);
@@ -323,7 +349,8 @@ impl GpuEngine {
         let vk = kir::vision::VisionKernel::new(&target, enc_head_dim, true).map_err(anyhow::Error::msg)?.joint();
         let mut vnames = kir::vision::KERNELS.to_vec();
         vnames.extend_from_slice(kir::vision::JOINT_KERNELS);
-        let vision = jit.load(&Module { source: kir::cuda::emit_vision(&vk).map_err(anyhow::Error::msg)?, kernels: vnames, smem: BTreeMap::new(), arch_features: false, kir_hash: kir::fnv_hash(&vk.hash()) })?;
+        let vision =
+            jit.load(&Module { source: kir::cuda::emit_vision(&vk).map_err(anyhow::Error::msg)?, kernels: vnames, smem: BTreeMap::new(), arch_features: false, kir_hash: kir::fnv_hash(&vk.hash()) })?;
         let attend = vision.function("vis_flash_kv_rows")?;
         {
             use cudarc::driver::sys::CUfunction_attribute as A;

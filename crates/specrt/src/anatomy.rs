@@ -138,7 +138,13 @@ struct Counts {
 fn attention_counts(spec: &Spec) -> Counts {
     let h = spec.dims.hidden as u64;
     let a = &spec.attention;
-    let bias = if a.qkv_bias { (spec.qkv_rows() + spec.dims.hidden) as u64 } else if a.o_bias { spec.dims.hidden as u64 } else { 0 };
+    let bias = if a.qkv_bias {
+        (spec.qkv_rows() + spec.dims.hidden) as u64
+    } else if a.o_bias {
+        spec.dims.hidden as u64
+    } else {
+        0
+    };
     let norms = match (a.qk_norm, a.qk_norm_full) {
         (true, true) => (spec.q_dim() + spec.kv_dim()) as u64,
         (true, false) if !a.qk_norm_unit => 2 * a.head_dim as u64,
@@ -182,10 +188,7 @@ fn delta_counts(spec: &Spec) -> Counts {
     let value = la.value_dim() as u64;
     let conv = la.conv_dim() as u64;
     let heads = la.value_heads as u64;
-    Counts {
-        quantised: conv * h + value * h + h * value,
-        plain: 2 * heads * h + conv * la.conv_kernel as u64 + 2 * heads + la.value_head_dim as u64,
-    }
+    Counts { quantised: conv * h + value * h + h * value, plain: 2 * heads * h + conv * la.conv_kernel as u64 + 2 * heads + la.value_head_dim as u64 }
 }
 
 struct MlpParts {
@@ -254,7 +257,13 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         LayerKind::Mlp => Counts { quantised: 0, plain: 0 },
     };
     let quantized = spec.quantized_at_load();
-    let mixer_quant = if quantized && kind != LayerKind::DeltaNet { spec.linear_quant("qkv", index) } else if quantized { spec.linear_quant("lin_in", index) } else { spec.quant };
+    let mixer_quant = if quantized && kind != LayerKind::DeltaNet {
+        spec.linear_quant("qkv", index)
+    } else if quantized {
+        spec.linear_quant("lin_in", index)
+    } else {
+        spec.quant
+    };
     let mlp_quant = match spec.moe.as_ref() {
         _ if !quantized => spec.mlp_quant(index),
         Some(m) if m.is_sparse(index) => spec.expert_quant(index),

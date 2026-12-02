@@ -108,21 +108,12 @@ mod tests {
     use chrono::{Duration, Utc};
 
     fn ok(b: &str, m: &str, at: i64, text: &str) -> RunResult {
-        RunResult::ok(
-            b,
-            m,
-            Utc::now() + Duration::seconds(at),
-            Generation { text: text.into(), ..Default::default() },
-        )
+        RunResult::ok(b, m, Utc::now() + Duration::seconds(at), Generation { text: text.into(), ..Default::default() })
     }
 
     #[test]
     fn the_grid_keeps_the_newest_run_of_each_cell() {
-        let runs = vec![
-            ok("vllm", "a", 5, "new"),
-            ok("vllm", "a", 1, "old"),
-            RunResult::failed("llama", "b", Utc::now(), BackendError::unsupported("x")),
-        ];
+        let runs = vec![ok("vllm", "a", 5, "new"), ok("vllm", "a", 1, "old"), RunResult::failed("llama", "b", Utc::now(), BackendError::unsupported("x"))];
         let g = Grid::latest(&runs);
         assert_eq!(g.models, vec!["a", "b"]);
         assert_eq!(g.backends, vec!["vllm", "llama"]);

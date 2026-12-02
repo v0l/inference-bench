@@ -66,13 +66,38 @@ fn three_guided_steps_and_the_causal_vae_give_the_reference_video() {
     use specrt::generate::{Generator, Plan, Request, VideoHooks, VideoRequest};
     let (ctx, jit) = gpu();
     let mut g = Generator::open(ctx, jit, &fixture(), 64).unwrap();
-    let prompt = |key: &str| specrt::sampler::Prompt { ids: floats(&format!("{key}.ids")).iter().map(|v| *v as u32).collect(), mask: floats(&format!("{key}.mask")).iter().map(|v| *v as u8).collect() };
+    let prompt =
+        |key: &str| specrt::sampler::Prompt { ids: floats(&format!("{key}.ids")).iter().map(|v| *v as u32).collect(), mask: floats(&format!("{key}.mask")).iter().map(|v| *v as u8).collect() };
     let m = meta();
-    let request = Request { prompt: prompt("text"), negative: Some(prompt("negative")), height: 32, width: 32, steps: Some(3), guidance: Some(m["guidance"].as_f64().unwrap() as f32), seed: m["seed"].as_u64().unwrap() };
+    let request = Request {
+        prompt: prompt("text"),
+        negative: Some(prompt("negative")),
+        height: 32,
+        width: 32,
+        steps: Some(3),
+        guidance: Some(m["guidance"].as_f64().unwrap() as f32),
+        seed: m["seed"].as_u64().unwrap(),
+    };
     let req = VideoRequest { request, frames: 5 };
     let mut steps = Vec::new();
     let mut decoded = Vec::new();
-    let run = |g: &mut Generator, plan: Plan, steps: &mut Vec<(usize, usize)>, decoded: &mut Vec<(usize, usize)>| g.generate_video(&req, plan, &mut VideoHooks { on_step: &mut |i, n, _| { steps.push((i, n)); true }, on_frames: &mut |f, n| { decoded.push((f, n)); true } }).unwrap();
+    let run = |g: &mut Generator, plan: Plan, steps: &mut Vec<(usize, usize)>, decoded: &mut Vec<(usize, usize)>| {
+        g.generate_video(
+            &req,
+            plan,
+            &mut VideoHooks {
+                on_step: &mut |i, n, _| {
+                    steps.push((i, n));
+                    true
+                },
+                on_frames: &mut |f, n| {
+                    decoded.push((f, n));
+                    true
+                },
+            },
+        )
+        .unwrap()
+    };
     let v = run(&mut g, Plan::default(), &mut steps, &mut decoded);
     assert_eq!(steps, vec![(1, 3), (2, 3), (3, 3)]);
     assert_eq!(decoded, vec![(1, 5), (3, 5), (5, 5)], "one latent frame decodes to 1 then 2 output frames through the causal cache");
@@ -101,7 +126,10 @@ fn three_guided_steps_and_the_causal_vae_give_the_reference_video() {
     let whole = run(&mut g, Plan::default(), &mut Vec::new(), &mut Vec::new());
     let whole_secs = t1.elapsed().as_secs_f64();
     let db = psnr(&tiled.frames.concat(), &whole.frames.concat());
-    eprintln!("spatial VAE tiles on the video (tile 6, overlap 4 latent pixels): PSNR {db:.1} dB against whole frames, vae arena {} against {}, run {tiled_secs:.3} s against {whole_secs:.3} s", tiled.memory.vae_arena, whole.memory.vae_arena);
+    eprintln!(
+        "spatial VAE tiles on the video (tile 6, overlap 4 latent pixels): PSNR {db:.1} dB against whole frames, vae arena {} against {}, run {tiled_secs:.3} s against {whole_secs:.3} s",
+        tiled.memory.vae_arena, whole.memory.vae_arena
+    );
     assert_eq!(tiled.frames.len(), 5);
     assert!(db > 20.0, "{db}");
     assert!(tiled.memory.vae_arena < whole.memory.vae_arena);

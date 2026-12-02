@@ -43,9 +43,7 @@ fn spec_round_trips_through_toml() {
 
 #[test]
 fn quant_override_parses() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
-        .unwrap()
-        .replace("quant = \"bf16\"", "quant = \"q8\"");
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap().replace("quant = \"bf16\"", "quant = \"q8\"");
     assert_eq!(Spec::parse(&text).unwrap().quant, Quant::Q8);
 }
 
@@ -60,21 +58,13 @@ fn fp8_block_checkpoints_derive_the_fp8_quant_and_others_are_refused() {
     assert!(Spec::from_hf_config(&v.to_string()).is_err());
     v["quantization_config"] = serde_json::json!({"quant_method": "compressed-tensors"});
     assert!(Spec::from_hf_config(&v.to_string()).is_err());
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
-        .unwrap()
-        .replace("quant = \"bf16\"", "quant = \"fp8_block128\"")
-        .replace("intermediate = 3072", "intermediate = 3000");
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap().replace("quant = \"bf16\"", "quant = \"fp8_block128\"").replace("intermediate = 3072", "intermediate = 3000");
     assert!(Spec::parse(&text).is_err(), "fp8 blocks need dims that are multiples of 128");
 }
 
 #[test]
 fn rejects_unsupported_rope_scaling() {
-    let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3-0.6b.config.json"))
-        .unwrap()
-        .replace(
-            "\"rope_scaling\": null",
-            "\"rope_scaling\": {\"type\": \"dynamic\", \"factor\": 4.0}",
-        );
+    let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3-0.6b.config.json")).unwrap().replace("\"rope_scaling\": null", "\"rope_scaling\": {\"type\": \"dynamic\", \"factor\": 4.0}");
     assert!(Spec::from_hf_config(&json).is_err());
 }
 
@@ -86,10 +76,7 @@ fn yarn_without_the_original_context_is_refused() {
 
 #[test]
 fn yarn_rope_scaling_is_parsed_with_the_transformers_defaults() {
-    let json = fixture_with(
-        "\"rope_scaling\": null",
-        "\"rope_scaling\": {\"rope_type\": \"yarn\", \"factor\": 4.0, \"original_max_position_embeddings\": 262144}",
-    );
+    let json = fixture_with("\"rope_scaling\": null", "\"rope_scaling\": {\"rope_type\": \"yarn\", \"factor\": 4.0, \"original_max_position_embeddings\": 262144}");
     let spec = Spec::from_hf_config(&json).unwrap();
     let s = spec.rope.scaling.clone().unwrap();
     assert_eq!(s.kind, specrt::spec::RopeScalingKind::Yarn);
@@ -102,15 +89,12 @@ fn yarn_rope_scaling_is_parsed_with_the_transformers_defaults() {
 
 #[test]
 fn rejects_non_dividing_gqa_groups() {
-    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir"))
-        .unwrap()
-        .replace("kv_heads = 8", "kv_heads = 5");
+    let text = std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap().replace("kv_heads = 8", "kv_heads = 5");
     assert!(Spec::parse(&text).is_err());
 }
 
 fn fixture_with(from: &str, to: &str) -> String {
-    let json =
-        std::fs::read_to_string(root().join("tests/fixtures/qwen3-0.6b.config.json")).unwrap();
+    let json = std::fs::read_to_string(root().join("tests/fixtures/qwen3-0.6b.config.json")).unwrap();
     assert!(json.contains(from), "{from}");
     json.replace(from, to)
 }
@@ -140,18 +124,14 @@ fn an_old_llama3_rope_scaling_kind_in_a_spec_still_loads_as_banded() {
 
 #[test]
 fn linear_rope_scaling_is_parsed() {
-    let json = fixture_with(
-        "\"rope_scaling\": null",
-        "\"rope_scaling\": {\"type\": \"linear\", \"factor\": 4.0}",
-    );
+    let json = fixture_with("\"rope_scaling\": null", "\"rope_scaling\": {\"type\": \"linear\", \"factor\": 4.0}");
     let s = Spec::from_hf_config(&json).unwrap().rope.scaling.unwrap();
     assert_eq!(s.kind, specrt::spec::RopeScalingKind::Linear);
 }
 
 #[test]
 fn gelu_activation_and_f16_dtype_are_accepted() {
-    let json = fixture_with("\"hidden_act\": \"silu\"", "\"hidden_act\": \"gelu_pytorch_tanh\"")
-        .replace("\"bfloat16\"", "\"float16\"");
+    let json = fixture_with("\"hidden_act\": \"silu\"", "\"hidden_act\": \"gelu_pytorch_tanh\"").replace("\"bfloat16\"", "\"float16\"");
     let spec = Spec::from_hf_config(&json).unwrap();
     assert_eq!(spec.mlp.activation, specrt::spec::Activation::Geglu);
 }
@@ -186,8 +166,7 @@ fn mistral_f16_spec_matches_hf_config() {
 #[test]
 fn gemma2_and_unknown_types_stay_unsupported_with_the_model_type_in_the_error() {
     for model_type in ["gemma2", "not_a_model"] {
-        let json =
-            fixture_with("\"model_type\": \"qwen3\"", &format!("\"model_type\": \"{model_type}\""));
+        let json = fixture_with("\"model_type\": \"qwen3\"", &format!("\"model_type\": \"{model_type}\""));
         let e = Spec::from_hf_config(&json).unwrap_err().to_string();
         assert_eq!(e, format!("model_type {model_type} is not supported"));
     }
@@ -475,7 +454,9 @@ fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     assert_eq!(Spec::parse(&base).unwrap().runtime, RuntimeOptions::default());
     let d = RuntimeOptions::default();
     assert!(d.graphs && d.fuse && !d.gemm_fp32 && d.tile == TileChoice::Auto && d.cache_dir.is_none());
-    let with = format!("{base}\n[runtime]\nbackend = \"wgpu\"\ngraphs = false\nfuse = false\ntile = \"big\"\nbig_tile = [64, 128, 2, 4]\nfp4_tile = [64, 256, 2, 4]\nfp4_stages = 4\nprefill_chunk = 4096\nunsplit = [\"lm_head\"]\ngemm_fp32 = true\ncache_dir = \"/tmp/x\"\n");
+    let with = format!(
+        "{base}\n[runtime]\nbackend = \"wgpu\"\ngraphs = false\nfuse = false\ntile = \"big\"\nbig_tile = [64, 128, 2, 4]\nfp4_tile = [64, 256, 2, 4]\nfp4_stages = 4\nprefill_chunk = 4096\nunsplit = [\"lm_head\"]\ngemm_fp32 = true\ncache_dir = \"/tmp/x\"\n"
+    );
     let s = Spec::parse(&with).unwrap();
     assert_eq!(
         s.runtime,
@@ -507,10 +488,7 @@ fn runtime_table_defaults_round_trips_and_rejects_bad_values() {
     assert!(bad("fp4_tile = [64, 32, 2, 4]").contains("16 * wn"));
     assert!(bad("fp4_stages = 1").contains("fp4_stages"));
     let vision = Spec::parse(&format!("{base}\n[runtime.vision]\nprecision = \"exact\"\ncache_mb = 64\nmax_batch = 2\n")).unwrap();
-    assert_eq!(
-        vision.runtime.vision,
-        specrt::spec::VisionOptions { precision: specrt::vision_encoder::VisionPrecision::Exact, cache_mb: 64, max_batch: 2, pan_and_scan: false }
-    );
+    assert_eq!(vision.runtime.vision, specrt::spec::VisionOptions { precision: specrt::vision_encoder::VisionPrecision::Exact, cache_mb: 64, max_batch: 2, pan_and_scan: false });
     assert_eq!(Spec::parse(&vision.to_toml().unwrap()).unwrap(), vision);
     assert!(format!("{:#}", Spec::parse(&format!("{base}\n[runtime.vision]\nprecision = \"half\"\n")).unwrap_err()).contains("half"));
     assert!(format!("{:#}", Spec::parse(&format!("{base}\n[runtime.vision]\nmax_batch = 0\n")).unwrap_err()).contains("max_batch"));
@@ -566,10 +544,7 @@ fn min_engine_defaults_to_zero_and_a_newer_one_is_refused_by_name() {
     let current = format!("min_engine = {SPEC_FORMAT}\n{text}");
     assert_eq!(Spec::parse(&current).unwrap().min_engine, SPEC_FORMAT);
     let newer = format!("min_engine = {}\n{}", SPEC_FORMAT + 1, text.replace("[mlp]", "[future]\nthing = 1\n[mlp]"));
-    assert_eq!(
-        check(&newer).unwrap(),
-        Checked::NeedsNewer { name: "qwen3-0.6b".into(), min_engine: SPEC_FORMAT + 1 }
-    );
+    assert_eq!(check(&newer).unwrap(), Checked::NeedsNewer { name: "qwen3-0.6b".into(), min_engine: SPEC_FORMAT + 1 });
     let e = Spec::parse(&newer).unwrap_err().to_string();
     assert!(e.contains("needs a newer inference-bench"), "{e}");
     assert!(check("min_engine = -1\nname = \"x\"").is_err());
@@ -595,8 +570,7 @@ fn mtp_block_defaults_to_two_draft_tokens_and_rejects_what_cannot_run() {
     for bad in ["layers = 2\n", "layers = 1\ndraft_tokens = 0\n", "layers = 1\ndraft_tokens = 4\n", "layers = 1\nmax_batch = 0\n", "layers = 1\nbogus = 1\n"] {
         assert!(nvfp4_with_mtp(bad).is_err(), "{bad}");
     }
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(root().join("tests/fixtures/qwen3.8-27b-nvfp4.config.json")).unwrap()).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root().join("tests/fixtures/qwen3.8-27b-nvfp4.config.json")).unwrap()).unwrap();
     v["text_config"]["mtp_num_hidden_layers"] = serde_json::json!(0);
     assert_eq!(Spec::from_hf_config(&v.to_string()).unwrap().mtp, None);
 }
@@ -739,7 +713,8 @@ fn overlapping_compressed_tensors_groups_take_the_first_group_that_matches() {
     let tiny = std::fs::read_to_string(root().join("tests/fixtures/tiny-qwen3.5-27b/config.json")).unwrap();
     let mut regex: serde_json::Value = serde_json::from_str(&tiny).unwrap();
     let groups = &mut regex["quantization_config"]["config_groups"];
-    groups["group_0"]["targets"] = serde_json::json!(["re:.*self_attn\\.(q|k|v|o)_proj$", "re:.*linear_attn\\.(in_proj_qkv|in_proj_z|out_proj)$", "re:.*lm_head", "re:.*layers\\.(3)\\.mlp\\.(gate|up|down)_proj$"]);
+    groups["group_0"]["targets"] =
+        serde_json::json!(["re:.*self_attn\\.(q|k|v|o)_proj$", "re:.*linear_attn\\.(in_proj_qkv|in_proj_z|out_proj)$", "re:.*lm_head", "re:.*layers\\.(3)\\.mlp\\.(gate|up|down)_proj$"]);
     groups["group_1"]["targets"] = serde_json::json!(["re:.*mlp\\.(gate|up|down)_proj$"]);
     assert_eq!(Spec::from_hf_config_serving(&regex.to_string()).unwrap(), Spec::from_hf_config_serving(&tiny).unwrap(), "the tiny 27b fixture in the overlapping layout");
 }
@@ -898,7 +873,9 @@ fn the_quantize_keep_list_comes_from_the_family_and_keeps_edges_embeddings_heads
     assert!(keep.keeps_layer(0, layers) && keep.keeps_layer(1, layers));
     assert!(!keep.keeps_layer(2, layers) && !keep.keeps_layer(25, layers));
     assert!(keep.keeps_layer(26, layers) && keep.keeps_layer(27, layers));
-    for name in ["model.embed_tokens.weight", "lm_head.weight", "model.norm.weight", "model.layers.9.input_layernorm.weight", "model.layers.9.mlp.gate.weight", "model.layers.9.mlp.shared_expert_gate.weight"] {
+    for name in
+        ["model.embed_tokens.weight", "lm_head.weight", "model.norm.weight", "model.layers.9.input_layernorm.weight", "model.layers.9.mlp.gate.weight", "model.layers.9.mlp.shared_expert_gate.weight"]
+    {
         assert!(keep.keeps(Some(9), layers, name), "{name} should stay bf16");
     }
     for name in ["model.layers.9.self_attn.q_proj.weight", "model.layers.9.mlp.gate_proj.weight", "model.layers.9.mlp.experts.3.down_proj.weight"] {

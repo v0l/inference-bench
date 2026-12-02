@@ -334,7 +334,21 @@ fn the_dsa_config_reads_indexer_layers_states_and_nodes_from_the_family_toml() {
 #[test]
 fn the_dsa_module_builds_with_no_binary_support() {
     let module = specrt::codegen::Module::generate_kv(&spec(DSA), 256, 1, &kir::Target::sm_120()).unwrap();
-    for k in ["dsa_q_norm", "dsa_latent_norm", "dsa_q_b", "dsa_rope_q", "dsa_latent_write", "dsa_absorb_q", "dsa_index_q", "dsa_index_rope_q", "dsa_index_k_norm", "dsa_index_rope_k", "dsa_index_write", "dsa_index_topk", "dsa_attention"] {
+    for k in [
+        "dsa_q_norm",
+        "dsa_latent_norm",
+        "dsa_q_b",
+        "dsa_rope_q",
+        "dsa_latent_write",
+        "dsa_absorb_q",
+        "dsa_index_q",
+        "dsa_index_rope_q",
+        "dsa_index_k_norm",
+        "dsa_index_rope_k",
+        "dsa_index_write",
+        "dsa_index_topk",
+        "dsa_attention",
+    ] {
         assert!(module.kernels.contains(&k), "{k}");
         assert!(module.source.contains(&format!("{k}(")), "{k}");
     }
@@ -480,7 +494,16 @@ fn sinks_scan_scalar_versus_tile_speed() {
         let n = 5.0;
         eprintln!(
             "len {len}: scalar prefill {:.2} ms decode {:.2} ms | tile prefill {:.2} ms decode {:.2} ms | scalar again prefill {:.2} ms decode {:.2} ms | A/A prefill {:.3} decode {:.3} | tile/scalar prefill {:.3} decode {:.3}",
-            sa.0 / n, sa.1 / n, sb.0 / n, sb.1 / n, sc.0 / n, sc.1 / n, sc.0 / sa.0, sc.1 / sa.1, sb.0 / sa.0, sb.1 / sa.1
+            sa.0 / n,
+            sa.1 / n,
+            sb.0 / n,
+            sb.1 / n,
+            sc.0 / n,
+            sc.1 / n,
+            sc.0 / sa.0,
+            sc.1 / sa.1,
+            sb.0 / sa.0,
+            sb.1 / sa.1
         );
     }
 }

@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct SizeBounds {
@@ -296,10 +296,7 @@ fn preprocess_frames(cfg: &Preprocessor, frames: &[Frame], temporal: usize) -> R
     ensure!(!frames.is_empty(), "no frames");
     let (h, w) = (frames[0].height, frames[0].width);
     let (nh, nw) = smart_resize(frames.len().max(temporal), temporal, h, w, cfg.factor(), cfg.size.shortest_edge, cfg.size.longest_edge)?;
-    let resized: Vec<Vec<u8>> = frames
-        .iter()
-        .map(|f| if (nh, nw) == (h, w) { f.rgb.clone() } else { resize_bicubic(&f.rgb, h, w, nh, nw) })
-        .collect();
+    let resized: Vec<Vec<u8>> = frames.iter().map(|f| if (nh, nw) == (h, w) { f.rgb.clone() } else { resize_bicubic(&f.rgb, h, w, nh, nw) }).collect();
     Ok(patchify(cfg, &resized, nh, nw))
 }
 
@@ -329,21 +326,13 @@ pub fn timestamps(indices: &[usize], fps: f64, temporal: usize) -> Vec<f64> {
 }
 
 fn run_tool(program: &str, command: &mut Command) -> Result<std::process::Output> {
-    command.output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!("{program} not found: install ffmpeg")
-        } else {
-            anyhow::anyhow!("run {program}: {e}")
-        }
-    })
+    command.output().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { anyhow::anyhow!("{program} not found: install ffmpeg") } else { anyhow::anyhow!("run {program}: {e}") })
 }
 
 pub fn probe_video(path: &Path) -> Result<VideoInfo> {
     let out = run_tool(
         "ffprobe",
-        Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=width,height,r_frame_rate,nb_read_frames", "-of", "json"])
-            .arg(path),
+        Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=width,height,r_frame_rate,nb_read_frames", "-of", "json"]).arg(path),
     )?;
     ensure!(out.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&out.stderr));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
@@ -353,12 +342,7 @@ pub fn probe_video(path: &Path) -> Result<VideoInfo> {
     let fps = num.parse::<f64>()? / den.parse::<f64>()?;
     ensure!(fps > 0.0, "video has no frame rate");
     let int = |k: &str| s[k].as_u64().map(|v| v as usize).or_else(|| s[k].as_str().and_then(|v| v.parse().ok()));
-    Ok(VideoInfo {
-        width: int("width").context("width")?,
-        height: int("height").context("height")?,
-        fps,
-        frames: int("nb_read_frames").context("frame count")?,
-    })
+    Ok(VideoInfo { width: int("width").context("width")?, height: int("height").context("height")?, fps, frames: int("nb_read_frames").context("frame count")? })
 }
 
 pub fn decode_frames(path: &Path, info: &VideoInfo, indices: &[usize]) -> Result<Vec<Frame>> {
@@ -366,15 +350,8 @@ pub fn decode_frames(path: &Path, info: &VideoInfo, indices: &[usize]) -> Result
     unique.dedup();
     let select: Vec<String> = unique.iter().map(|i| format!("eq(n\\,{i})")).collect();
     let filter = format!("select='{}'", select.join("+"));
-    let decode = |sync_flag: &str| {
-        run_tool(
-            "ffmpeg",
-            Command::new("ffmpeg")
-                .args(["-v", "error", "-i"])
-                .arg(path)
-                .args(["-vf", &filter, sync_flag, "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]),
-        )
-    };
+    let decode =
+        |sync_flag: &str| run_tool("ffmpeg", Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-vf", &filter, sync_flag, "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]));
     let mut out = decode("-fps_mode")?;
     if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Unrecognized option 'fps_mode'") {
         out = decode("-vsync")?;
@@ -567,10 +544,7 @@ pub fn preprocess_tiles(cfg: &TileConfig, patch: usize, bytes: &[u8], pan: Optio
         sources.extend(pan_and_scan_boxes(h, w, p).into_iter().map(|b| crop_rgb(&whole, b)));
     }
     let (th, tw) = (cfg.size.height, cfg.size.width);
-    let tiles: Vec<Vec<u8>> = sources
-        .iter()
-        .map(|f| if (f.height, f.width) == (th, tw) { f.rgb.clone() } else { resize_bilinear(&f.rgb, f.height, f.width, th, tw) })
-        .collect();
+    let tiles: Vec<Vec<u8>> = sources.iter().map(|f| if (f.height, f.width) == (th, tw) { f.rgb.clone() } else { resize_bilinear(&f.rgb, f.height, f.width, th, tw) }).collect();
     Ok(tile_patches(cfg, patch, &tiles))
 }
 
@@ -608,11 +582,7 @@ pub fn best_canvas(height: usize, width: usize, options: &[(usize, usize)], max_
 
 fn fit_without_distortion(height: usize, width: usize, target: (usize, usize)) -> (usize, usize) {
     let (sw, sh) = (target.1 as f64 / width as f64, target.0 as f64 / height as f64);
-    if sw < sh {
-        (((height as f64 * sw).floor() as usize).min(target.0).max(1), target.1.max(1))
-    } else {
-        (target.0.max(1), ((width as f64 * sh).floor() as usize).min(target.1).max(1))
-    }
+    if sw < sh { (((height as f64 * sw).floor() as usize).min(target.0).max(1), target.1.max(1)) } else { (target.0.max(1), ((width as f64 * sh).floor() as usize).min(target.1).max(1)) }
 }
 
 pub fn preprocess_canvas(cfg: &TileConfig, patch: usize, bytes: &[u8]) -> Result<Patches> {
@@ -668,11 +638,8 @@ pub fn expand_tiles(prompt: &str, tokens: &MediaTokens, media: &[Media]) -> Resu
     for item in media {
         let Media::Image(p) = item else { bail!("the model takes images only") };
         let crops = p.grid[0] - 1;
-        let expansion = if crops == 0 {
-            sequence.clone()
-        } else {
-            format!("Here is the original image {sequence} and here are some crops to help you see better {}", vec![sequence.as_str(); crops].join(" "))
-        };
+        let expansion =
+            if crops == 0 { sequence.clone() } else { format!("Here is the original image {sequence} and here are some crops to help you see better {}", vec![sequence.as_str(); crops].join(" ")) };
         let at = rest.find(slot).context("prompt has fewer media placeholders than media items")?;
         out.push_str(&rest[..at]);
         out.push_str(&expansion);
@@ -917,12 +884,7 @@ impl Vision {
         }
         let id = |k: &str| top.get(k).and_then(|v| v.as_u64()).map(|v| v as u32).with_context(|| format!("config.json has no {k}"));
         let keys = &spec.token_keys;
-        let tokens = VisionTokens {
-            image: id(&keys.image)?,
-            video: if keys.video.is_empty() { u32::MAX } else { id(&keys.video)? },
-            start: id(&keys.start)?,
-            end: id(&keys.end)?,
-        };
+        let tokens = VisionTokens { image: id(&keys.image)?, video: if keys.video.is_empty() { u32::MAX } else { id(&keys.video)? }, start: id(&keys.start)?, end: id(&keys.end)? };
         Ok(Some(Vision { config, tokens }))
     }
 }
@@ -1119,7 +1081,15 @@ fn tag(hash: &[u8; 32], row: usize) -> u32 {
 
 pub fn plan_media(ids: &[u32], vis: &VisionTokens, merge: usize, processed: &[Processed], hashes: &[[u8; 32]]) -> Result<MediaPlan> {
     ensure!(processed.len() == hashes.len(), "one hash per media item");
-    let modality = |t: u32| if t == vis.image { 1 } else if t == vis.video { 2 } else { 0 };
+    let modality = |t: u32| {
+        if t == vis.image {
+            1
+        } else if t == vis.video {
+            2
+        } else {
+            0
+        }
+    };
     let mut positions = vec![[0i32; 4]; ids.len()];
     let mut tags = vec![0u32; ids.len()];
     let mut cur = 0i32;

@@ -187,7 +187,11 @@ impl GroupMap {
                 && !defined.iter().any(|d| d == n)
         };
         let readable = |src: &str| matches!(params.iter().find(|p| p.name == src), Some(p) if p.role != Role::Value && p.access == Access::Read && p.ty == Scalar::F32);
-        let loop_head = if frame.reps > 0 { format!("#pragma unroll\n    for (int r = 0, i = threadIdx.x; r < {}; r++, i += blockDim.x)", frame.reps) } else { "    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x)".to_string() };
+        let loop_head = if frame.reps > 0 {
+            format!("#pragma unroll\n    for (int r = 0, i = threadIdx.x; r < {}; r++, i += blockDim.x)", frame.reps)
+        } else {
+            "    for (int i = threadIdx.x; i < WIDTH; i += blockDim.x)".to_string()
+        };
         let cached = |dst: &str, text: &str| format!("    float {dst}[{}];\n{loop_head} {dst}[r] = {text};\n", frame.reps);
         for (k, s) in self.stages.iter().enumerate() {
             if flat && paired_second(&self.stages, k) {
@@ -203,7 +207,11 @@ impl GroupMap {
                         return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
                     }
                     let source = match params.iter().find(|p| p.name == src) {
-                        Some(p) if p.role != Role::Value && (p.access == Access::Read || through(p)) && (p.ty == Scalar::F32 || self.stored(p) || (p.ty == Scalar::F16 && p.role == Role::Activation)) => p,
+                        Some(p)
+                            if p.role != Role::Value && (p.access == Access::Read || through(p)) && (p.ty == Scalar::F32 || self.stored(p) || (p.ty == Scalar::F16 && p.role == Role::Activation)) =>
+                        {
+                            p
+                        }
                         _ => return Err(format!("group_map load from {src:?}, which is not a read f32 or stored weight param")),
                     };
                     if *step == 0 || (*step != 1 && index.is_some()) || (limit.is_some() && index.is_none()) {
@@ -228,11 +236,7 @@ impl GroupMap {
                                 Some(l) => format!("({at} < {l} ? {at} : 0)"),
                                 None => at,
                             };
-                            if *by_row {
-                                format!("(size_t){at} * {row} + (size_t)grp * {group} + {offset} + i")
-                            } else {
-                                format!("(size_t){at} * {group} + {offset} + i")
-                            }
+                            if *by_row { format!("(size_t){at} * {row} + (size_t)grp * {group} + {offset} + i") } else { format!("(size_t){at} * {group} + {offset} + i") }
                         }
                     };
                     let text = self.element(source, &at);
@@ -703,7 +707,18 @@ impl GroupMap {
         if params.len() != bufs.len() {
             return Err(format!("group_map eval takes one buffer per param, {} for {}", bufs.len(), params.len()));
         }
-        if self.stages.iter().any(|s| matches!(s, GroupStage::Load { index: Some(_), .. } | GroupStage::Load { shift: Some(_), .. } | GroupStage::Planes { .. } | GroupStage::PlanesLoad { .. } | GroupStage::Conv { .. } | GroupStage::E4m3 { .. })) || !self.scales.is_empty() {
+        if self.stages.iter().any(|s| {
+            matches!(
+                s,
+                GroupStage::Load { index: Some(_), .. }
+                    | GroupStage::Load { shift: Some(_), .. }
+                    | GroupStage::Planes { .. }
+                    | GroupStage::PlanesLoad { .. }
+                    | GroupStage::Conv { .. }
+                    | GroupStage::E4m3 { .. }
+            )
+        }) || !self.scales.is_empty()
+        {
             return Err("group_map eval runs plain loads, picks, sums, values, scalars, stores and puts".into());
         }
         let at = |name: &str| params.iter().position(|p| p.name == name).ok_or_else(|| format!("group_map names unknown param {name:?}"));
@@ -714,13 +729,23 @@ impl GroupMap {
                 let mut elements: Vec<(String, Vec<f64>)> = Vec::new();
                 let mut scalars: Vec<(String, f64)> = Vec::new();
                 let element = |e: &Expr, elements: &[(String, Vec<f64>)], scalars: &[(String, f64)], i: usize| -> Result<f64, String> {
-                    e.clone().bind(&consts).eval(&|n| elements.iter().find(|(k, _)| k == n).map(|(_, v)| v[i]).or_else(|| scalars.iter().find(|(k, _)| k == n).map(|(_, v)| *v))).ok_or_else(|| format!("group_map expression {e} does not evaluate"))
+                    e.clone()
+                        .bind(&consts)
+                        .eval(&|n| elements.iter().find(|(k, _)| k == n).map(|(_, v)| v[i]).or_else(|| scalars.iter().find(|(k, _)| k == n).map(|(_, v)| *v)))
+                        .ok_or_else(|| format!("group_map expression {e} does not evaluate"))
                 };
                 for s in &self.stages {
                     match s {
                         GroupStage::Load { dst, src, row: r, group: g, offset: o, step, .. } => {
                             let b = &bufs[at(src)?];
-                            let v = (0..width).map(|i| b.get(row * *r as usize + grp * *g as usize + *o as usize + i * *step as usize).copied().map(f64::from).ok_or_else(|| format!("group_map load {dst} reads past {src}"))).collect::<Result<Vec<_>, _>>()?;
+                            let v = (0..width)
+                                .map(|i| {
+                                    b.get(row * *r as usize + grp * *g as usize + *o as usize + i * *step as usize)
+                                        .copied()
+                                        .map(f64::from)
+                                        .ok_or_else(|| format!("group_map load {dst} reads past {src}"))
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
                             elements.push((dst.clone(), v));
                         }
                         GroupStage::Pick { dst, src, row: r, group: g, offset: o } => {

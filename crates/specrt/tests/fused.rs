@@ -33,11 +33,7 @@ fn max_abs(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn mixed_prompts() -> Vec<Vec<u32>> {
-    [5usize, 40, 129, 300]
-        .iter()
-        .enumerate()
-        .map(|(q, &n)| (0..n as u32).map(|i| (i * 7 + q as u32 * 131 + 3) % 1024).collect())
-        .collect()
+    [5usize, 40, 129, 300].iter().enumerate().map(|(q, &n)| (0..n as u32).map(|i| (i * 7 + q as u32 * 131 + 3) % 1024).collect()).collect()
 }
 
 fn fused_pair(dir: &str, tile: Option<specrt::spec::TileChoice>, bound: f32) {

@@ -9,8 +9,7 @@ pub enum Binding {
 }
 
 pub fn bindings(k: &Kernel) -> Vec<Binding> {
-    let mut b: Vec<Binding> =
-        k.params.iter().map(|p| if p.access == Access::Write { Binding::Write } else { Binding::Read }).collect();
+    let mut b: Vec<Binding> = k.params.iter().map(|p| if p.access == Access::Write { Binding::Write } else { Binding::Read }).collect();
     b.push(Binding::Uniform);
     b
 }
@@ -99,7 +98,9 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         return Err(format!("{}: the WGSL emitter cannot target {:?}", k.name, k.target.language));
     }
     Ok(match &k.body {
-        Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } => return Err(format!("{}: no WGSL emitter for this body yet", k.name)),
+        Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } => {
+            return Err(format!("{}: no WGSL emitter for this body yet", k.name));
+        }
         Body::Scan(_) | Body::Rows(_) | Body::Recurrence(_) | Body::Seq(_) => return Err(format!("{}: a scan, row or recurrence body has no WGSL lowering yet", k.name)),
         Body::Compose(c) => c.emit_wgsl(k, &header(k, ""))?,
         Body::RmsNorm { width, eps, sum, offset } => {

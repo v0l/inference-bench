@@ -1,10 +1,7 @@
 use std::process::Command;
 
 pub fn smi_used_bytes() -> Option<u64> {
-    let out = Command::new("nvidia-smi")
-        .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
-        .output()
-        .ok()?;
+    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -35,10 +32,7 @@ pub fn used_bytes() -> Option<u64> {
 }
 
 pub fn smi_total_bytes() -> Option<u64> {
-    let out = Command::new("nvidia-smi")
-        .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
-        .output()
-        .ok()?;
+    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).output().ok()?;
     if !out.status.success() {
         return None;
     }

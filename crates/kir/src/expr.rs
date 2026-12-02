@@ -365,7 +365,13 @@ impl Expr {
             Expr::Call(f, args) => {
                 let v: Vec<f64> = args.iter().map(|a| a.eval(env)).collect::<Option<_>>()?;
                 match (*f, v.as_slice()) {
-                    ("select", [c, a, b]) => if *c != 0.0 { *a } else { *b },
+                    ("select", [c, a, b]) => {
+                        if *c != 0.0 {
+                            *a
+                        } else {
+                            *b
+                        }
+                    }
                     ("min", [a, b]) => a.min(*b),
                     ("max", [a, b]) => a.max(*b),
                     ("floor", [a]) => a.floor(),
@@ -527,11 +533,14 @@ pub fn erf(x: f64) -> f64 {
 pub fn erf_poly(x: Expr) -> Expr {
     let body = "select(x < 0.0, -1.0, 1.0) * (1.0 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x))";
     let t = Expr::parse("1.0 / (1.0 + 0.3275911 * abs(x))").expect("erf polynomial").subst(&|n| (n == "x").then(|| x.clone())).expect("erf polynomial");
-    Expr::parse(body).expect("erf polynomial").subst(&|n| match n {
-        "x" => Some(x.clone()),
-        "t" => Some(t.clone()),
-        _ => None,
-    }).expect("erf polynomial")
+    Expr::parse(body)
+        .expect("erf polynomial")
+        .subst(&|n| match n {
+            "x" => Some(x.clone()),
+            "t" => Some(t.clone()),
+            _ => None,
+        })
+        .expect("erf polynomial")
 }
 
 pub fn probit(p: f64) -> Option<f64> {

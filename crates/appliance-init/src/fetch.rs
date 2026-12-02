@@ -44,9 +44,7 @@ impl Url {
             (h.to_string(), port)
         } else {
             match authority.rsplit_once(':') {
-                Some((h, p)) => {
-                    (h.to_string(), p.parse().map_err(|_| format!("{text}: bad port"))?)
-                }
+                Some((h, p)) => (h.to_string(), p.parse().map_err(|_| format!("{text}: bad port"))?),
                 None => (authority.to_string(), default),
             }
         };
@@ -66,12 +64,8 @@ pub fn parse_pins(text: &str) -> Result<Vec<[u8; 32]>, String> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(|p| {
-            let b64 = p
-                .strip_prefix(PIN_PREFIX)
-                .ok_or_else(|| format!("pin {p}: expected {PIN_PREFIX}<base64 sha256>"))?;
-            let raw = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| format!("pin {p}: {e}"))?;
+            let b64 = p.strip_prefix(PIN_PREFIX).ok_or_else(|| format!("pin {p}: expected {PIN_PREFIX}<base64 sha256>"))?;
+            let raw = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| format!("pin {p}: {e}"))?;
             raw.try_into().map_err(|_| format!("pin {p}: not 32 bytes"))
         })
         .collect()
@@ -105,28 +99,14 @@ impl ServerCertVerifier for PinnedKey {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let cert = ParsedCertificate::try_from(end_entity)?;
         let digest: [u8; 32] = Sha256::digest(cert.subject_public_key_info().as_ref()).into();
-        if self.pins.contains(&digest) {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure))
-        }
+        if self.pins.contains(&digest) { Ok(ServerCertVerified::assertion()) } else { Err(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)) }
     }
 
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
         verify_tls12_signature(message, cert, dss, &self.algs)
     }
 
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
         verify_tls13_signature(message, cert, dss, &self.algs)
     }
 
@@ -156,8 +136,7 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         let end = find(body, b"\r\n").ok_or("truncated chunk header")?;
         let line = std::str::from_utf8(&body[..end]).map_err(|_| "bad chunk header")?;
-        let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| format!("bad chunk size {line}"))?;
+        let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| format!("bad chunk size {line}"))?;
         body = &body[end + 2..];
         if size == 0 {
             return Ok(out);
@@ -200,10 +179,7 @@ pub fn parse_response(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 fn exchange<S: Read + Write>(stream: &mut S, url: &Url) -> Result<Vec<u8>, String> {
     let host = if url.host.contains(':') { format!("[{}]", url.host) } else { url.host.clone() };
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {host}:{}\r\nUser-Agent: appliance-init\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        url.path, url.port
-    );
+    let req = format!("GET {} HTTP/1.1\r\nHost: {host}:{}\r\nUser-Agent: appliance-init\r\nAccept: */*\r\nConnection: close\r\n\r\n", url.path, url.port);
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     match stream.read_to_end(&mut raw) {
@@ -218,11 +194,7 @@ pub fn get(url: &Url, pins: &[[u8; 32]], timeout: Duration) -> Result<Vec<u8>, S
     if url.tls && pins.is_empty() {
         return Err("https needs a pinned key (ib.config_pin= or config_pins)".into());
     }
-    let addr = (url.host.as_str(), url.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("{}: {e}", url.host))?
-        .next()
-        .ok_or_else(|| format!("{}: no address", url.host))?;
+    let addr = (url.host.as_str(), url.port).to_socket_addrs().map_err(|e| format!("{}: {e}", url.host))?.next().ok_or_else(|| format!("{}: no address", url.host))?;
     let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("{addr}: {e}"))?;
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
@@ -234,8 +206,7 @@ pub fn get(url: &Url, pins: &[[u8; 32]], timeout: Duration) -> Result<Vec<u8>, S
         Ok(ip) => ServerName::IpAddress(ip.into()),
         Err(_) => ServerName::try_from(url.host.clone()).map_err(|e| e.to_string())?,
     };
-    let conn = rustls::ClientConnection::new(Arc::new(client_config(pins.to_vec())?), name)
-        .map_err(|e| e.to_string())?;
+    let conn = rustls::ClientConnection::new(Arc::new(client_config(pins.to_vec())?), name).map_err(|e| e.to_string())?;
     let mut tls = rustls::StreamOwned::new(conn, tcp);
     exchange(&mut tls, url)
 }
@@ -254,14 +225,8 @@ mod tests {
 
     #[test]
     fn urls_split_into_scheme_host_port_and_path() {
-        assert_eq!(
-            Url::parse("https://10.0.2.2:8443/hosts/a.toml").unwrap(),
-            Url { tls: true, host: "10.0.2.2".into(), port: 8443, path: "/hosts/a.toml".into() }
-        );
-        assert_eq!(
-            Url::parse("http://boot.lan").unwrap(),
-            Url { tls: false, host: "boot.lan".into(), port: 80, path: "/".into() }
-        );
+        assert_eq!(Url::parse("https://10.0.2.2:8443/hosts/a.toml").unwrap(), Url { tls: true, host: "10.0.2.2".into(), port: 8443, path: "/hosts/a.toml".into() });
+        assert_eq!(Url::parse("http://boot.lan").unwrap(), Url { tls: false, host: "boot.lan".into(), port: 80, path: "/".into() });
         assert_eq!(Url::parse("https://[fd00::1]/x").unwrap().port, 443);
         assert!(Url::parse("ftp://x/").is_err());
         assert!(Url::parse("http://:80/").is_err());
@@ -280,26 +245,14 @@ mod tests {
 
     #[test]
     fn responses_honour_length_and_chunks_and_refuse_errors() {
-        assert_eq!(
-            parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef").unwrap(),
-            b"abc"
-        );
-        assert_eq!(
-            parse_response(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\n\r\n"
-            )
-            .unwrap(),
-            b"abcde"
-        );
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef").unwrap(), b"abc");
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\n\r\n").unwrap(), b"abcde");
         assert!(parse_response(b"HTTP/1.0 404 Not Found\r\n\r\n").unwrap_err().contains("404"));
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab").is_err());
     }
 
     #[test]
     fn the_mac_fills_the_url_template() {
-        assert_eq!(
-            expand("https://b/hosts/{mac}.toml", Some(&mac_hyphens("52:54:00:AB:cd:01\n"))),
-            "https://b/hosts/52-54-00-ab-cd-01.toml"
-        );
+        assert_eq!(expand("https://b/hosts/{mac}.toml", Some(&mac_hyphens("52:54:00:AB:cd:01\n"))), "https://b/hosts/52-54-00-ab-cd-01.toml");
     }
 }

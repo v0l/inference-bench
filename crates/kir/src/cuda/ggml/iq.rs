@@ -4,17 +4,7 @@ use crate::iq_tables::*;
 pub const EXT_CODE: usize = 7;
 pub const FIRST_ID: usize = 8;
 pub const HEADER_BYTES: usize = 16;
-pub const FORMATS: [(&str, usize); 9] = [
-    ("IQ2XXS", 66),
-    ("IQ2XS", 74),
-    ("IQ2S", 82),
-    ("IQ3XXS", 98),
-    ("IQ3S", 110),
-    ("IQ1S", 50),
-    ("IQ1M", 56),
-    ("IQ4NL", 144),
-    ("IQ4XS", 136),
-];
+pub const FORMATS: [(&str, usize); 9] = [("IQ2XXS", 66), ("IQ2XS", 74), ("IQ2S", 82), ("IQ3XXS", 98), ("IQ3S", 110), ("IQ1S", 50), ("IQ1M", 56), ("IQ4NL", 144), ("IQ4XS", 136)];
 
 pub fn table_row() -> String {
     prim::device(

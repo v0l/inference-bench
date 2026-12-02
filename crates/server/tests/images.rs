@@ -104,7 +104,8 @@ fn stream_sends_step_progress_previews_then_the_image() {
     let mut s = rig.raw_post("/v1/images/generations", &json!({"prompt": "a fox", "size": "32x32", "steps": 4, "stream": true, "partial_images": 2}).to_string());
     let text = read_until(&mut s, "image_generation.completed\ndata:");
     let text = text + &read_until(&mut s, "\n\n");
-    let progress: Vec<Value> = text.lines().filter_map(|l| l.strip_prefix("data: ")).filter_map(|d| serde_json::from_str::<Value>(d).ok()).filter(|v| v["type"] == "image_generation.progress").collect();
+    let progress: Vec<Value> =
+        text.lines().filter_map(|l| l.strip_prefix("data: ")).filter_map(|d| serde_json::from_str::<Value>(d).ok()).filter(|v| v["type"] == "image_generation.progress").collect();
     assert_eq!(progress.iter().map(|v| v["step"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3, 4]);
     assert!(progress.iter().all(|v| v["steps"] == 4));
     assert_eq!(text.matches("event: image_generation.partial_image").count(), 2, "{text}");

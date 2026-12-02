@@ -1,7 +1,7 @@
+use crate::BlockSum;
 use crate::layout::Dialect;
 use crate::ops::WgslShape;
 use crate::prims::{Prim, PrimKernel, RowSource, WGSL_ELEMENT_SPAN, gumbel};
-use crate::BlockSum;
 use std::fmt::Write as _;
 
 pub const MSL_ROPE_THREADS: u32 = 128;
@@ -178,7 +178,15 @@ fn constants(s: &WgslShape) -> String {
     u(&mut o, "ROT", s.rotary_dim);
     let _ = writeln!(o, "constant bool QK_NORM = {};", s.qk_norm);
     let _ = writeln!(o, "constant uint ROPE_KIND = {}u;", s.rope_kind);
-    for (n, v) in [("EPS", s.eps), ("THETA", s.theta), ("ROPE_FACTOR", s.rope_factor), ("ROPE_LOW_FREQ", s.rope_low), ("ROPE_HIGH_FREQ", s.rope_high), ("ROPE_ORIG_POS", s.rope_original), ("ROPE_MSCALE", s.rope_mscale)] {
+    for (n, v) in [
+        ("EPS", s.eps),
+        ("THETA", s.theta),
+        ("ROPE_FACTOR", s.rope_factor),
+        ("ROPE_LOW_FREQ", s.rope_low),
+        ("ROPE_HIGH_FREQ", s.rope_high),
+        ("ROPE_ORIG_POS", s.rope_original),
+        ("ROPE_MSCALE", s.rope_mscale),
+    ] {
         let _ = writeln!(o, "constant float {n} = {};", f(v));
     }
     o

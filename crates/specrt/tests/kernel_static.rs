@@ -139,7 +139,15 @@ fn rows_for(spec: &Spec, module: &Module, t: &Target) -> Vec<Value> {
         let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
         let family = if fp4 { "nvfp4_gemm" } else { "bf16_gemm" };
         let smem = module.smem.get(c.name.as_str()).copied().unwrap_or(0);
-        out.push(row(family, spec, &c.name, [n.div_ceil(c.tile.bn), tokens.div_ceil(c.tile.bm), 1], c.tile.threads() as usize, smem, with(json!({ "m": tokens, "n": n, "k": k, "linear": linear, "path": format!("{:?}", c.path), "tile": [c.tile.bm, c.tile.bn, c.tile.wm, c.tile.wn] }))));
+        out.push(row(
+            family,
+            spec,
+            &c.name,
+            [n.div_ceil(c.tile.bn), tokens.div_ceil(c.tile.bm), 1],
+            c.tile.threads() as usize,
+            smem,
+            with(json!({ "m": tokens, "n": n, "k": k, "linear": linear, "path": format!("{:?}", c.path), "tile": [c.tile.bm, c.tile.bn, c.tile.wm, c.tile.wn] })),
+        ));
         if let Some(q) = c.quant.filter(|q| has(q)) {
             out.push(row(family, spec, q, [tokens, 1, 1], 256, 0, with(json!({ "m": tokens, "n": n, "k": k, "linear": linear, "role": "activation quant" }))));
         }
@@ -151,7 +159,15 @@ fn rows_for(spec: &Spec, module: &Module, t: &Target) -> Vec<Value> {
         }
         let (n, k, _, _) = specrt::codegen::linear_dims(spec, linear);
         let family = if fp4 { "nvfp4_gemv" } else { "bf16_gemv" };
-        out.push(row(family, spec, g.name, [g.grid(t.sm_count) as usize, 1, 1], g.threads as usize, 0, with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed }))));
+        out.push(row(
+            family,
+            spec,
+            g.name,
+            [g.grid(t.sm_count) as usize, 1, 1],
+            g.threads as usize,
+            0,
+            with(json!({ "m": 1, "n": n, "k": k, "linear": linear, "rows_per_block": g.rows_per_block, "normed": normed })),
+        ));
     }
     if let Some(m) = &spec.moe
         && has("moe_route")

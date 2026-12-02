@@ -230,7 +230,24 @@ impl CudaVae {
                     let cfg = LaunchConfig { grid_dim: (gx, gy, gz), block_dim: (THREADS, 1, 1), shared_mem_bytes: k.smem_bytes() };
                     let (xp, wp, bp, yp) = (ptr(&arena, xi), ptr(&dev.w, 0), ptr(&dev.b, 0), ptr(&arena, yo));
                     let mut b = s.launch_builder(&self.fns[&name]);
-                    b.arg(&xp).arg(&hist).arg(&hframes).arg(&wp).arg(&bp).arg(&resid).arg(&yp).arg(&sin).arg(&gamma).arg(&beta).arg(&eps).arg(&cnt).arg(&sout).arg(&lo).arg(&hi).arg(&t).arg(&h).arg(&w);
+                    b.arg(&xp)
+                        .arg(&hist)
+                        .arg(&hframes)
+                        .arg(&wp)
+                        .arg(&bp)
+                        .arg(&resid)
+                        .arg(&yp)
+                        .arg(&sin)
+                        .arg(&gamma)
+                        .arg(&beta)
+                        .arg(&eps)
+                        .arg(&cnt)
+                        .arg(&sout)
+                        .arg(&lo)
+                        .arg(&hi)
+                        .arg(&t)
+                        .arg(&h)
+                        .arg(&w);
                     unsafe { b.launch(cfg) }?;
                     self.keep_history(stream, *op, k, &arena, xi, dims(*input))?;
                 }
@@ -317,7 +334,9 @@ impl CudaVae {
                     let (xp, yp, sq, cc, scale) = (ptr(&arena, xi), ptr(&arena, yo), keys as i32, channels as i32, 1.0f32 / (channels as f32).sqrt());
                     let mut b = s.launch_builder(&self.fns["vae_attention"]);
                     b.arg(&xp).arg(&yp).arg(&sq).arg(&cc).arg(&scale);
-                    unsafe { b.launch(LaunchConfig { grid_dim: (keys as u32, id.t as u32, 1), block_dim: (kir::conv::ATTENTION_THREADS, 1, 1), shared_mem_bytes: kir::conv::attention_smem(keys) as u32 }) }?;
+                    unsafe {
+                        b.launch(LaunchConfig { grid_dim: (keys as u32, id.t as u32, 1), block_dim: (kir::conv::ATTENTION_THREADS, 1, 1), shared_mem_bytes: kir::conv::attention_smem(keys) as u32 })
+                    }?;
                 }
                 Step::Add { a, b: bv, output, .. } => {
                     let (ao, _) = off(*a)?;

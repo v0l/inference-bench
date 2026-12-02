@@ -56,9 +56,8 @@ fn a_recipe_is_a_few_kb_of_toml_and_round_trips_into_a_quant_plan() {
     let json = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3-0.6b.config.json")).unwrap();
     let mut spec = Spec::from_hf_config(&json).unwrap();
     spec.repo = "Qwen/Qwen3-0.6B".into();
-    let probes: Vec<Probe> = (0..spec.layers.count)
-        .flat_map(|l| [probe(l, Quant::Nvfp4G16, l % 3 != 0, 9_000_000, 0.004 * (l + 1) as f64, 0.3), probe(l, Quant::Fp8Channel, true, 17_000_000, 0.0005, 0.02)])
-        .collect();
+    let probes: Vec<Probe> =
+        (0..spec.layers.count).flat_map(|l| [probe(l, Quant::Nvfp4G16, l % 3 != 0, 9_000_000, 0.004 * (l + 1) as f64, 0.3), probe(l, Quant::Fp8Channel, true, 17_000_000, 0.0005, 0.02)]).collect();
     let options = layer_options(&probes, &vec![32_000_000; spec.layers.count]);
     let budget = Budget { kl: 0.05, bytes: None };
     let at = choose(&options, 311_000_000, budget);

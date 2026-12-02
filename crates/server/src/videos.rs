@@ -188,7 +188,22 @@ pub async fn create(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
     let frames = req.job.frames.unwrap_or(0);
     let steps = req.job.steps.unwrap_or(0);
     let size = if req.job.width == 0 { String::new() } else { format!("{}x{}", req.job.width, req.job.height) };
-    let job = VideoJob { id: id.clone(), model, created: crate::app::now(), size, seconds: frames as f64 / f64::from(fps.max(1)), status: Status::Queued, step: 0, steps, frames_done: 0, frames, fps, mp4: None, usage: Value::Null, guard: Some(guard) };
+    let job = VideoJob {
+        id: id.clone(),
+        model,
+        created: crate::app::now(),
+        size,
+        seconds: frames as f64 / f64::from(fps.max(1)),
+        status: Status::Queued,
+        step: 0,
+        steps,
+        frames_done: 0,
+        frames,
+        fps,
+        mp4: None,
+        usage: Value::Null,
+        guard: Some(guard),
+    };
     let body = job.json();
     state.videos.insert(job);
     let st = state.clone();
@@ -273,7 +288,12 @@ mod tests {
         let r = parse(&json!({"prompt": "a fox", "seconds": "5", "size": "832x480", "seed": 3, "fps": 16, "steps": 50, "guidance": 5.0, "negative_prompt": "blur"})).unwrap();
         assert_eq!((r.job.width, r.job.height, r.job.seed, r.job.fps, r.job.steps, r.seconds), (832, 480, 3, Some(16), Some(50), Some(5.0)));
         assert_eq!(r.job.kind, ModelKind::Video);
-        for (body, word) in [(json!({"size": "8x8"}), "prompt"), (json!({"prompt": "x", "seconds": "lots"}), "not a number"), (json!({"prompt": "x", "seconds": 0}), "above 0"), (json!({"prompt": "x", "n": 2}), "unknown field n")] {
+        for (body, word) in [
+            (json!({"size": "8x8"}), "prompt"),
+            (json!({"prompt": "x", "seconds": "lots"}), "not a number"),
+            (json!({"prompt": "x", "seconds": 0}), "above 0"),
+            (json!({"prompt": "x", "n": 2}), "unknown field n"),
+        ] {
             let e = parse(&body).unwrap_err();
             assert!(e.message.contains(word), "{body}: {}", e.message);
         }
@@ -288,7 +308,22 @@ mod tests {
 
     #[test]
     fn progress_counts_steps_then_decoded_frames() {
-        let mut j = VideoJob { id: "v".into(), model: "m".into(), created: 0, size: String::new(), seconds: 0.0, status: Status::InProgress, step: 25, steps: 50, frames_done: 0, frames: 81, fps: 16, mp4: None, usage: Value::Null, guard: None };
+        let mut j = VideoJob {
+            id: "v".into(),
+            model: "m".into(),
+            created: 0,
+            size: String::new(),
+            seconds: 0.0,
+            status: Status::InProgress,
+            step: 25,
+            steps: 50,
+            frames_done: 0,
+            frames: 81,
+            fps: 16,
+            mp4: None,
+            usage: Value::Null,
+            guard: None,
+        };
         assert_eq!(j.progress(), 45);
         j.step = 50;
         j.frames_done = 81;

@@ -1,9 +1,9 @@
+use anyhow::{Context, Result, anyhow, ensure};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use anyhow::{Context, Result, anyhow, ensure};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -155,9 +155,7 @@ impl HostSession {
         ensure!(equal(&self.keys.client_confirm, confirm), "wrong pairing code");
         ensure!(nonce.len() == NONCE_LEN, "bad nonce length");
         let cipher = ChaCha20Poly1305::new((&self.keys.wrap).into());
-        let raw = cipher
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: ciphertext, aad: &self.keys.transcript })
-            .map_err(|_| anyhow!("the sealed key did not decrypt"))?;
+        let raw = cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ciphertext, aad: &self.keys.transcript }).map_err(|_| anyhow!("the sealed key did not decrypt"))?;
         ensure!(raw.len() == KEY_BYTES, "sealed key has {} bytes", raw.len());
         Ok(hex(&raw))
     }
@@ -189,9 +187,7 @@ impl ClientSession {
         ensure!(equal(&keys.host_confirm, host_confirm), "the peer did not prove it knows the pairing code");
         let nonce = random(NONCE_LEN)?;
         let cipher = ChaCha20Poly1305::new((&keys.wrap).into());
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: &raw, aad: &keys.transcript })
-            .map_err(|_| anyhow!("could not seal the key"))?;
+        let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: &raw, aad: &keys.transcript }).map_err(|_| anyhow!("could not seal the key"))?;
         Ok(Sealed { confirm: keys.client_confirm.to_vec(), nonce, ciphertext })
     }
 }
@@ -199,7 +195,6 @@ impl ClientSession {
 fn equal(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
-
 
 #[cfg(test)]
 mod tests {

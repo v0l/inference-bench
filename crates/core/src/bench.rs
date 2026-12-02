@@ -1,6 +1,6 @@
-use crate::target::{TargetConfig, Request};
 use crate::matrix::run_model;
 use crate::result::RunResult;
+use crate::target::{Request, TargetConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
@@ -45,10 +45,7 @@ impl BenchPlan {
     }
 }
 
-const WORDS: [&str; 16] = [
-    "the", "quick", "brown", "fox", "jumps", "over", "a", "lazy", "dog", "while", "rain", "falls",
-    "on", "quiet", "stone", "streets",
-];
+const WORDS: [&str; 16] = ["the", "quick", "brown", "fox", "jumps", "over", "a", "lazy", "dog", "while", "rain", "falls", "on", "quiet", "stone", "streets"];
 
 pub fn synthetic_prompt(tokens: usize) -> String {
     let mut out = String::from("Summarise the following text in one sentence.\n\n");
@@ -60,12 +57,7 @@ pub fn synthetic_prompt(tokens: usize) -> String {
     out
 }
 
-pub fn run_plan(
-    plan: &BenchPlan,
-    cancel: &AtomicBool,
-    on_start: &mut dyn FnMut(usize, &Cell),
-    on_result: &mut dyn FnMut(usize, &Cell, RunResult),
-) {
+pub fn run_plan(plan: &BenchPlan, cancel: &AtomicBool, on_start: &mut dyn FnMut(usize, &Cell), on_result: &mut dyn FnMut(usize, &Cell, RunResult)) {
     let mut index = 0;
     for (label, config) in &plan.backends {
         let mut backend = config.build();
@@ -81,23 +73,14 @@ pub fn run_plan(
                 let result = match model.id_for(label) {
                     Some(id) => {
                         let b = backend.as_mut();
-                        let mut r = if loaded {
-                            run_model_loaded(b, label, &model.name, &request)
-                        } else {
-                            run_model(b, label, &model.name, id, &request, &mut |_| {})
-                        };
+                        let mut r = if loaded { run_model_loaded(b, label, &model.name, &request) } else { run_model(b, label, &model.name, id, &request, &mut |_| {}) };
                         loaded = r.error.is_none();
                         r.text = r.text.chars().take(2000).collect();
                         r.model = tagged(&model.name, len);
                         r
                     }
                     None => {
-                        let why = model
-                            .skips
-                            .iter()
-                            .find(|(b, _)| b == label)
-                            .map(|(_, r)| r.clone())
-                            .unwrap_or_else(|| format!("{label} has no way to load {}", model.name));
+                        let why = model.skips.iter().find(|(b, _)| b == label).map(|(_, r)| r.clone()).unwrap_or_else(|| format!("{label} has no way to load {}", model.name));
                         RunResult::failed(label, &tagged(&model.name, len), chrono::Utc::now(), crate::result::BackendError::classify(why))
                     }
                 };
@@ -135,12 +118,7 @@ pub fn load_sessions(dir: &std::path::Path) -> Vec<(String, Vec<RunResult>)> {
     out
 }
 
-fn run_model_loaded(
-    backend: &mut dyn crate::target::Target,
-    label: &str,
-    model: &str,
-    request: &Request,
-) -> RunResult {
+fn run_model_loaded(backend: &mut dyn crate::target::Target, label: &str, model: &str, request: &Request) -> RunResult {
     let started = chrono::Utc::now();
     match backend.generate(request, &mut |_| {}) {
         Ok(g) => RunResult::ok(label, model, started, g),
@@ -196,12 +174,8 @@ pub fn compare(left: &[RunResult], right: &[RunResult], value: impl Fn(&RunResul
             keys.push(key);
         }
     }
-    let pick = |set: &[RunResult], k: &(String, String, u64)| {
-        set.iter().rfind(|r| r.backend == k.0 && r.model == k.1 && r.prompt_tokens == k.2).and_then(&value)
-    };
-    keys.into_iter()
-        .map(|k| Delta { left: pick(left, &k), right: pick(right, &k), backend: k.0, model: k.1, prompt_tokens: k.2 })
-        .collect()
+    let pick = |set: &[RunResult], k: &(String, String, u64)| set.iter().rfind(|r| r.backend == k.0 && r.model == k.1 && r.prompt_tokens == k.2).and_then(&value);
+    keys.into_iter().map(|k| Delta { left: pick(left, &k), right: pick(right, &k), backend: k.0, model: k.1, prompt_tokens: k.2 }).collect()
 }
 
 #[cfg(test)]

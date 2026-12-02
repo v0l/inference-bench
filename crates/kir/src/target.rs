@@ -252,11 +252,7 @@ impl Target {
     }
 
     pub fn describe(&self) -> String {
-        let features: Vec<String> = FEATURES
-        .into_iter()
-        .filter(|f| self.has(*f))
-        .map(|f| format!("{f:?}"))
-        .collect();
+        let features: Vec<String> = FEATURES.into_iter().filter(|f| self.has(*f)).map(|f| format!("{f:?}")).collect();
         format!(
             "target {:?} cc={}.{}{} sms={} warp={} threads={} smem={} graphs={} pdl={} features=[{}]",
             self.language,

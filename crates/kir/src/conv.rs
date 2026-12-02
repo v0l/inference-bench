@@ -192,7 +192,17 @@ impl ConvKernel {
         {
             return bad(format!("an input activation {name:?} is a line conv prologue over one of {LINE_ACTS:?} that maps 0 to 0, so the zero pad and tail need no activation"));
         }
-        if s.line && (s.k != 1 || s.upsample || s.interleave || s.stride == 0 || s.stride > s.kt || s.phases == 0 || !s.cout.is_multiple_of(s.phases) || matches!(self.prologue, Prologue::GroupApply { .. }) || self.epilogue.stats.is_some()) {
+        if s.line
+            && (s.k != 1
+                || s.upsample
+                || s.interleave
+                || s.stride == 0
+                || s.stride > s.kt
+                || s.phases == 0
+                || !s.cout.is_multiple_of(s.phases)
+                || matches!(self.prologue, Prologue::GroupApply { .. })
+                || self.epilogue.stats.is_some())
+        {
             return bad(format!("a causal line conv over {} taps with stride {} and {} phases needs a 1x1 spatial kernel, whole phases and no group norm", s.kt, s.stride, s.phases));
         }
         if !s.line && (s.stride != 1 || s.phases != 1 || self.epilogue.gelu || s.pad.is_some()) {

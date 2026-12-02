@@ -12,18 +12,11 @@ pub fn common() -> String {
         device_fn(
             "",
             "float conv_tap(const float* w, const float* window)",
-            &format!(
-                "float acc = 0.0f;\n{}return silu(acc);\n",
-                at(0, &unroll(0, "int j = 0; j < LA_K; j++", "acc += w[j] * window[j];"))
-            ),
+            &format!("float acc = 0.0f;\n{}return silu(acc);\n", at(0, &unroll(0, "int j = 0; j < LA_K; j++", "acc += w[j] * window[j];"))),
         ),
         device_fn("", "float l2_q(float v, float ss)", "return v * rsqrtf(ss + LA_L2_EPS) * rsqrtf((float)LA_D);\n"),
         device_fn("", "float l2_k(float v, float ss)", "return v * rsqrtf(ss + LA_L2_EPS);\n"),
-        device_fn(
-            "",
-            "float* conv_state_row(float* state, int slot, int c)",
-            "return state + ((size_t)slot * LA_CONV_DIM + c) * (LA_K - 1);\n",
-        ),
+        device_fn("", "float* conv_state_row(float* state, int slot, int c)", "return state + ((size_t)slot * LA_CONV_DIM + c) * (LA_K - 1);\n"),
     ];
     parts.join("\n")
 }

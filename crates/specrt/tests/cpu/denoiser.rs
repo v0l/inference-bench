@@ -242,7 +242,12 @@ fn the_fusion_pass_rediscovers_the_denoiser_groups() {
             eprintln!("{} kept apart {}", s.name, d.describe());
         }
     }
-    assert!(grouped(single, "attn.to_out[hidden:cat] (joint) residual", "joint gated add branch mod_single[2]") || grouped(single, "attn.to_out[0:hidden] (joint)", "joint gated add branch mod_single[2]") || grouped(single, "attn.to_out[hidden:cat] (joint)", "joint gated add branch mod_single[2]"), "the gated residual joins the to_out epilogue");
+    assert!(
+        grouped(single, "attn.to_out[hidden:cat] (joint) residual", "joint gated add branch mod_single[2]")
+            || grouped(single, "attn.to_out[0:hidden] (joint)", "joint gated add branch mod_single[2]")
+            || grouped(single, "attn.to_out[hidden:cat] (joint)", "joint gated add branch mod_single[2]"),
+        "the gated residual joins the to_out epilogue"
+    );
     assert!(grouped(double, "ff.linear_in (image)", "image swiglu gate_up"), "SwiGLU joins the image linear_in epilogue");
     assert!(grouped(double, "ff_context.linear_in (text)", "text swiglu gate_up"), "SwiGLU joins the text linear_in epilogue");
     assert!(grouped(double, "attn.to_out.0 (image)", "image gated add branch mod_image[2]"), "the image gated residual joins to_out");

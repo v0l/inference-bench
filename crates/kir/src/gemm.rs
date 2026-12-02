@@ -387,7 +387,6 @@ impl Tuning {
         self.fp4_pipe != Some(Fp4Pipe::CpAsync) && Variant::FP4_TMA.iter().all(|&v| Fp4Pipe::fits(t, shape, self.tile(v)))
     }
 
-
     pub fn f4a_stages(&self, t: &Target, tile: Tile) -> usize {
         let shape = GemmShape::new(tile.bn, F4A_BK, Epilogue::Store, false);
         fp4_act_depth(t, shape, tile, Fp4Pipe::CpAsync, self.fp4_stages).expect("the fp4 act rule lowers every tile")
@@ -1391,15 +1390,7 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
     let ggr = auto && mma && r.tokens <= GGB_MIN_TOKENS && (GGB_LINEARS.contains(&r.linear) || r.linear == "lm_head");
     let ggv = ggr && r.tokens == 1 && r.shape.k.is_multiple_of(GGML_SUPER_BLOCK) && r.shape.k <= GGML_GEMV_MAX_K && r.shape.n.is_multiple_of(ggml_gemv_rows(r.shape.n));
     let f4b = auto && mma && r.tokens <= BATCH_MAX_TOKENS && (!head || r.linear == "mtp_head");
-    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice {
-        name,
-        quant: None,
-        reduce: None,
-        tile,
-        path,
-        decoder: decoder_for(path, r.weight),
-        kernel,
-    };
+    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice { name, quant: None, reduce: None, tile, path, decoder: decoder_for(path, r.weight), kernel };
     if auto && mma && r.linear == "lin_ba" && r.tokens <= BATCH_MAX_TOKENS && r.weight == WeightFormat::Bf16 {
         return Ok(plain("lin_ba_rows".to_string(), GemmPath::Rows, tile, None));
     }

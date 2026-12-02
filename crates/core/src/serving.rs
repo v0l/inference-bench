@@ -40,14 +40,25 @@ impl ServingTarget {
         let engine = self.engine()?;
         let cancel = cancel.unwrap_or_default();
         let c = engine
-            .complete_with_logprobs(prompt, media, max_tokens, sampling, streaming, salt, cancel, schema, &mut |t| {
-                on_text(t);
-                true
-            }, &mut |lp| {
-                if let Some(sink) = &on_logprob {
-                    sink(lp);
-                }
-            })
+            .complete_with_logprobs(
+                prompt,
+                media,
+                max_tokens,
+                sampling,
+                streaming,
+                salt,
+                cancel,
+                schema,
+                &mut |t| {
+                    on_text(t);
+                    true
+                },
+                &mut |lp| {
+                    if let Some(sink) = &on_logprob {
+                        sink(lp);
+                    }
+                },
+            )
             .map_err(|e| engine_error(&e))?;
         Ok(Generation {
             text: c.text,
@@ -73,7 +84,17 @@ impl Target for ServingTarget {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { streaming: true, logits: false, memory: false, vision: self.serving.as_ref().is_some_and(|s| s.accepts_media()), thinking: self.serving.as_ref().map(|s| s.thinking()).unwrap_or_default(), tools: self.serving.as_ref().map(|s| s.tool_format()).unwrap_or_default(), logprobs: true, batched: true, ..Capabilities::default() }
+        Capabilities {
+            streaming: true,
+            logits: false,
+            memory: false,
+            vision: self.serving.as_ref().is_some_and(|s| s.accepts_media()),
+            thinking: self.serving.as_ref().map(|s| s.thinking()).unwrap_or_default(),
+            tools: self.serving.as_ref().map(|s| s.tool_format()).unwrap_or_default(),
+            logprobs: true,
+            batched: true,
+            ..Capabilities::default()
+        }
     }
 
     fn media_refusal(&self) -> Option<String> {
@@ -102,9 +123,7 @@ impl Target for ServingTarget {
             (self.engine()?.encode_messages(&list, request.template()).map_err(|e| engine_error(&e))?, Vec::new(), 0)
         } else {
             let budget = request.media_budget();
-            self.engine()?
-                .encode_media_messages(&list, request.template(), &request.media, budget)
-                .map_err(|e| BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("{e:#}")))?
+            self.engine()?.encode_media_messages(&list, request.template(), &request.media, budget).map_err(|e| BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("{e:#}")))?
         };
         let mut ids = ids;
         if let Some(tail) = request.continuation.as_deref().filter(|t| !t.is_empty()) {
@@ -112,7 +131,19 @@ impl Target for ServingTarget {
         }
         let s = request.sampling;
         let sampling = s.resolve(self.engine()?.sampling_defaults()).with_logprobs(request.logprobs);
-        self.run(ids, s.max_tokens, sampling, !request.ignore_eos, request.cache_salt.clone().unwrap_or_default(), request.cancel.clone(), media, vision_tokens, request.on_logprob.clone(), request.response_format.as_ref(), on_text)
+        self.run(
+            ids,
+            s.max_tokens,
+            sampling,
+            !request.ignore_eos,
+            request.cache_salt.clone().unwrap_or_default(),
+            request.cancel.clone(),
+            media,
+            vision_tokens,
+            request.on_logprob.clone(),
+            request.response_format.as_ref(),
+            on_text,
+        )
     }
 
     fn share(&self) -> Option<Box<dyn Target>> {
@@ -201,7 +232,11 @@ fn chain(o: &mut String, c: &specrt::sched::ChainMetrics) {
             let _ = writeln!(o, "{name}{{stage=\"{i}\",device=\"{}\",layers=\"{}-{}\"}} {}", if m.name.is_empty() { m.device.to_string() } else { m.name.clone() }, m.start, m.end, get(m));
         }
     }
-    let _ = writeln!(o, "# HELP inference_pipeline_stage_lost A stage left the chain and the chain was dropped.\n# TYPE inference_pipeline_stage_lost gauge\ninference_pipeline_stage_lost {}", c.lost.is_some() as u8);
+    let _ = writeln!(
+        o,
+        "# HELP inference_pipeline_stage_lost A stage left the chain and the chain was dropped.\n# TYPE inference_pipeline_stage_lost gauge\ninference_pipeline_stage_lost {}",
+        c.lost.is_some() as u8
+    );
     let _ = writeln!(o, "# TYPE inference_pipeline_hops_total counter\ninference_pipeline_hops_total {}", c.hops);
     let _ = writeln!(o, "# TYPE inference_pipeline_hop_bytes_total counter\ninference_pipeline_hop_bytes_total {}", c.hop_bytes);
     let _ = writeln!(o, "# TYPE inference_pipeline_hop_seconds_total counter\ninference_pipeline_hop_seconds_total {}", c.hop_secs);
@@ -243,7 +278,12 @@ fn sessions(o: &mut String, s: &Stats) {
         ),
     );
     put("inference_session_restore_seconds", "counter", "Seconds spent reading session snapshots.", format!("inference_session_restore_seconds {}", x.restore_seconds));
-    put("inference_session_prefill_tokens_saved_total", "counter", "Prompt tokens not prefilled thanks to a restored session.", format!("inference_session_prefill_tokens_saved_total {}", x.prefill_tokens_saved));
+    put(
+        "inference_session_prefill_tokens_saved_total",
+        "counter",
+        "Prompt tokens not prefilled thanks to a restored session.",
+        format!("inference_session_prefill_tokens_saved_total {}", x.prefill_tokens_saved),
+    );
 }
 
 pub fn render(s: &Stats) -> String {
@@ -259,11 +299,7 @@ pub fn render(s: &Stats) -> String {
     gauge(&mut o, "inference_kv_blocks_cached", "KV cache blocks held only by the prefix cache, evicted on demand.", s.kv_blocks_cached as f64);
     gauge(&mut o, "inference_kv_blocks_total", "KV cache blocks in the pool.", s.kv_blocks_total as f64);
     gauge(&mut o, "inference_kv_block_tokens", "Tokens per KV cache block.", s.kv_block_tokens as f64);
-    let _ = writeln!(
-        o,
-        "# HELP inference_preemptions_total Sequences preempted for KV space.\n# TYPE inference_preemptions_total counter\ninference_preemptions_total {}",
-        s.preemptions
-    );
+    let _ = writeln!(o, "# HELP inference_preemptions_total Sequences preempted for KV space.\n# TYPE inference_preemptions_total counter\ninference_preemptions_total {}", s.preemptions);
     let _ = writeln!(
         o,
         "# HELP specrt_preemptions_total Preemptions by how the sequence was freed.\n# TYPE specrt_preemptions_total counter\nspecrt_preemptions_total{{kind=\"swap\"}} {}\nspecrt_preemptions_total{{kind=\"recompute\"}} {}",
@@ -291,7 +327,11 @@ pub fn render(s: &Stats) -> String {
     sessions(&mut o, s);
     if let Some(off) = &s.offload {
         gauge(&mut o, "inference_offload_hit_ratio", "Share of weight page requests served from GPU memory.", off.hit_ratio());
-        let _ = writeln!(o, "# HELP inference_offload_read_bytes_total Weight bytes streamed to the card or read from disk.\n# TYPE inference_offload_read_bytes_total counter\ninference_offload_read_bytes_total {}", off.host_to_vram_bytes + off.nvme_read_bytes);
+        let _ = writeln!(
+            o,
+            "# HELP inference_offload_read_bytes_total Weight bytes streamed to the card or read from disk.\n# TYPE inference_offload_read_bytes_total counter\ninference_offload_read_bytes_total {}",
+            off.host_to_vram_bytes + off.nvme_read_bytes
+        );
     }
     gauge(&mut o, "inference_prefix_cache_snapshot_bytes", "Host bytes of the recurrent state snapshots.", s.prefix_snapshot_bytes as f64);
     let _ = writeln!(
@@ -332,7 +372,10 @@ mod tests {
 
     #[test]
     fn session_counters_render_with_the_documented_names() {
-        let s = Stats { sessions: Some(specrt::sessions::Stats { snapshots: 3, restores_ok: 2, restores_corrupt: 1, stored_bytes: 99, prefill_tokens_saved: 7000, restore_seconds: 1.5, ..Default::default() }), ..Stats::default() };
+        let s = Stats {
+            sessions: Some(specrt::sessions::Stats { snapshots: 3, restores_ok: 2, restores_corrupt: 1, stored_bytes: 99, prefill_tokens_saved: 7000, restore_seconds: 1.5, ..Default::default() }),
+            ..Stats::default()
+        };
         let text = render(&s);
         for want in [
             "inference_session_snapshots_total 3",
@@ -349,7 +392,22 @@ mod tests {
 
     #[test]
     fn serving_stats_render_as_prometheus_text() {
-        let mut s = Stats { running: 3, waiting: 2, kv_blocks_used: 40, kv_blocks_total: 100, preemptions: 3, swap_preemptions: 2, swapped_bytes_total: 4096, swap_secs: 0.5, reprefilled_tokens: 700, spec_drafted: 10, spec_accepted: 7, prefix_queries: 200, prefix_hits: 50, ..Stats::default() };
+        let mut s = Stats {
+            running: 3,
+            waiting: 2,
+            kv_blocks_used: 40,
+            kv_blocks_total: 100,
+            preemptions: 3,
+            swap_preemptions: 2,
+            swapped_bytes_total: 4096,
+            swap_secs: 0.5,
+            reprefilled_tokens: 700,
+            spec_drafted: 10,
+            spec_accepted: 7,
+            prefix_queries: 200,
+            prefix_hits: 50,
+            ..Stats::default()
+        };
         s.inter_token_secs.observe(0.03);
         s.inter_token_secs.observe(0.3);
         let t = render(&s);

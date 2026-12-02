@@ -88,11 +88,8 @@ inline uint2 scale_min_k4(device const uchar* w, uint j, ulong sb) {
 ";
 
 fn msl_k_quant(qs: usize, high_bits: bool) -> String {
-    let (nib, high) = if high_bits {
-        ("\n    uint bit = hi ? (2u << (2u * j)) : (1u << (2u * j));\n    uint high = (wbyte(w, sb + 16ul + l) & bit) != 0u ? 16u : 0u;", "nib + high")
-    } else {
-        ("", "nib")
-    };
+    let (nib, high) =
+        if high_bits { ("\n    uint bit = hi ? (2u << (2u * j)) : (1u << (2u * j));\n    uint high = (wbyte(w, sb + 16ul + l) & bit) != 0u ? 16u : 0u;", "nib + high") } else { ("", "nib") };
     format!(
         "    float d = wf16(w, sb);
     float dmin = wf16(w, sb + 2ul);
@@ -271,10 +268,7 @@ fn scale_min_k4(j: u32, sb: u32) -> vec2<u32> {
 
 fn k_quant(qs: usize, high_bits: bool) -> String {
     let (nib, high) = if high_bits {
-        (
-            "\n            let bit = select(1u << (2u * j), 2u << (2u * j), hi);\n            let high = select(0u, 16u, (wbyte(sb + 16u + l) & bit) != 0u);",
-            "nib + high",
-        )
+        ("\n            let bit = select(1u << (2u * j), 2u << (2u * j), hi);\n            let high = select(0u, 16u, (wbyte(sb + 16u + l) & bit) != 0u);", "nib + high")
     } else {
         ("", "nib")
     };
@@ -325,7 +319,9 @@ pub fn wgsl_decoder() -> String {
         s.push_str(&format!("        case {code}u: {{ return {bytes}u; }}\n"));
     }
     s.push_str(&format!("        default: {{ return {}u; }}\n    }}\n}}\n\n", 2 * SUPER_BLOCK));
-    s.push_str(&format!("fn dequant_at(row_base: u32, code: u32, e: u32) -> f32 {{\n    let sb = row_base + (e / {SUPER_BLOCK}u) * block_bytes(code);\n    let i = e % {SUPER_BLOCK}u;\n    switch (code) {{\n"));
+    s.push_str(&format!(
+        "fn dequant_at(row_base: u32, code: u32, e: u32) -> f32 {{\n    let sb = row_base + (e / {SUPER_BLOCK}u) * block_bytes(code);\n    let i = e % {SUPER_BLOCK}u;\n    switch (code) {{\n"
+    ));
     for (code, body) in bodies.iter().enumerate() {
         s.push_str(&format!("        case {code}u: {{\n{body}        }}\n"));
     }

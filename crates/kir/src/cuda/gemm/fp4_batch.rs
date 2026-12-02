@@ -14,7 +14,8 @@ __device__ __forceinline__ void f4b_prefetch_l2(const void* p) {
     asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_store("f4b"),
         r##"
 template <int N, int K, int EPI, int NT, int WARPS, int STAGES, int MJ, bool SPLIT, int AHEAD = 0>
@@ -46,7 +47,8 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
     const unsigned char* sb = scales + FP4_HEADER;
     const unsigned char* wrow[MJ][2];
     const unsigned char* srow[MJ][2];
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_row_ptrs(4, &["wrow[i][h] = wb + (size_t)r * (K / 2) + t * 16;".to_string(), "srow[i][h] = sb + (size_t)r * KG + 2 * t;".to_string()]),
         prim::batch_stage("F4B_KC", "cp_async8", "f4b"),
         prim::batch_load_w(
@@ -54,13 +56,15 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
             &["q[i][h] = f4b_load16(wrow[i][h] + (size_t)c * (F4B_KC / 2));", "s[i][h] = __ldg((const unsigned short*)(srow[i][h] + c * (F4B_KC / FP4_GROUP)));"],
         ),
         r##"    float acc[MJ][NT][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MJ"), ("n", "NT"), 4),
         prim::pipeline_prologue("nc", "stage(st, c_begin + st)"),
         r##"    uint4 q[MJ][2];
     unsigned s[MJ][2];
     if (nc > 0) load_w(c_begin, q, s);
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_loop_head(),
         r##"        uint4 nq[MJ][2];
         unsigned ns[MJ][2];
@@ -74,10 +78,16 @@ __device__ __forceinline__ void gemv_f4b(const void* w, const unsigned char* sca
         const bf16_t* xh = xs + (it % STAGES) * STAGE;
         const bf16_t* xl = xh + PLANE;
         unsigned sc[MJ][2][2];
-"##.to_string(),
-        prim::unroll_nest(8, &[("i", "MJ"), ("h", "2")], true, r##"sc[i][h][0] = f4b_scale_bf16x2(s[i][h] & 0xffu);
+"##
+        .to_string(),
+        prim::unroll_nest(
+            8,
+            &[("i", "MJ"), ("h", "2")],
+            true,
+            r##"sc[i][h][0] = f4b_scale_bf16x2(s[i][h] & 0xffu);
 sc[i][h][1] = f4b_scale_bf16x2((s[i][h] >> 8) & 0xffu);
-"##),
+"##,
+        ),
         r##"#pragma unroll
         for (int k = 0; k < 8; k++) {
             uint2 bh[NT], bl[NT];
@@ -102,13 +112,20 @@ sc[i][h][1] = f4b_scale_bf16x2((s[i][h] >> 8) & 0xffu);
             }
         }
         if (it + 1 < nc) {
-"##.to_string(),
-        prim::unroll_nest(12, &[("i", "MJ"), ("h", "2")], true, r##"q[i][h] = nq[i][h];
+"##
+        .to_string(),
+        prim::unroll_nest(
+            12,
+            &[("i", "MJ"), ("h", "2")],
+            true,
+            r##"q[i][h] = nq[i][h];
 s[i][h] = ns[i][h];
-"##),
+"##,
+        ),
         r##"        }
     }
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_epilogue("f4b", "acc[i][n][e] * inv", "v"),
         prim::batch_reduce("f4b", false),
     ]

@@ -1,6 +1,6 @@
 use super::prim::{at, kernel, unroll_block};
-use crate::recur::{ChunkForm, Recurrence, signature};
 use crate::Kernel;
+use crate::recur::{ChunkForm, Recurrence, signature};
 
 fn header(name: &str, k: &Kernel, f: &ChunkForm) -> String {
     format!("extern \"C\" __global__ void __launch_bounds__({}) {name}({}, float* ck_state, float* ck_decay)", f.threads, signature(&k.params))
@@ -112,9 +112,16 @@ const int ck_nc = gridDim.y;
     o += CUMSUM;
     o += "const float ck_last = ck_l[C - 1];\nfloat ck_acc[MTS][RV / 8][4] = {};\n";
     let mut slice = strided("RK * N / 2", "const int d = i / (N / 2);\nconst int s = 2 * (i % (N / 2));\ngdn_frag_put<N / 16>(ck_a, d, s, ck_kb(ck_s0 + s, d), ck_kb(ck_s0 + s + 1, d));\n");
-    slice += &strided("N * RV", &format!("const int s = i / RV;\nconst int v = i % RV;\nconst float ck_x = ck_upd(ck_s0 + s, v) * expf(ck_last - ck_l[min(ck_s0 + s, C - 1)]);\n{}", plane_put("ck_uh", "ck_ul", "v * UP + s")));
+    slice += &strided(
+        "N * RV",
+        &format!("const int s = i / RV;\nconst int v = i % RV;\nconst float ck_x = ck_upd(ck_s0 + s, v) * expf(ck_last - ck_l[min(ck_s0 + s, C - 1)]);\n{}", plane_put("ck_uh", "ck_ul", "v * UP + s")),
+    );
     slice += "__syncthreads();\n";
-    slice += &unroll_block(0, "int j = 0; j < MTS; j++", "const int mt = warp + j * WARPS;\nif (mt < RK / 16) gdn_mma_planes<N / 16, RV / 8>(ck_acc[j], (const uint4*)ck_a + 2 * (mt * (N / 16) * 32 + lane), ck_uh, ck_ul, UP, ck_g, ck_t4);\n");
+    slice += &unroll_block(
+        0,
+        "int j = 0; j < MTS; j++",
+        "const int mt = warp + j * WARPS;\nif (mt < RK / 16) gdn_mma_planes<N / 16, RV / 8>(ck_acc[j], (const uint4*)ck_a + 2 * (mt * (N / 16) * 32 + lane), ck_uh, ck_ul, UP, ck_g, ck_t4);\n",
+    );
     slice += "__syncthreads();\n";
     o += &format!("for (int ck_s0 = 0; ck_s0 < ck_live; ck_s0 += N) {{\n{}}}\n", at(4, &slice));
     o += "if (threadIdx.x == 0) ck_decay[ck_at] = expf(ck_last);\nfloat* ck_out = ck_state + ck_at * (RK * RV);\n";
@@ -207,7 +214,8 @@ __syncthreads();
 ";
     o += &format!("for (int ck_s0 = 0; ck_s0 < ck_end; ck_s0 += N) {{\n{}}}\n", at(4, &slice));
     o += "const float* ck_in = ck_state + ck_at * (RK * RV);\n";
-    let mut carry = strided("KS * RV", &format!("const int d = i / RV;\nconst int v = i % RV;\nconst float ck_x = ck_in[(size_t)(ck_k0 + d) * RV + v];\n{}", plane_put("ck_sh", "ck_sl", "v * KSP + d")));
+    let mut carry =
+        strided("KS * RV", &format!("const int d = i / RV;\nconst int v = i % RV;\nconst float ck_x = ck_in[(size_t)(ck_k0 + d) * RV + v];\n{}", plane_put("ck_sh", "ck_sl", "v * KSP + d")));
     carry += "__syncthreads();\ngdn_mma_planes<KS / 16, NTO>(ck_car, ck_qa + 4 * ck_k0, ck_sh + cg * NTO * 8 * KSP, ck_sl + cg * NTO * 8 * KSP, KSP, ck_g, ck_t4);\n__syncthreads();\n";
     o += &format!("for (int ck_k0 = 0; ck_k0 < RK; ck_k0 += KS) {{\n{}}}\n", at(4, &carry));
     let finish = format!(

@@ -1,6 +1,6 @@
 use crate::layout::Dialect;
-use crate::{Language, Target, fnv};
 use crate::ops::f32_literal;
+use crate::{Language, Target, fnv};
 use std::fmt::Write as _;
 
 pub const ARGMAX_THREADS: u32 = 1024;
@@ -135,11 +135,7 @@ impl PrimKernel {
             (Dialect::Cuda, Prim::SampleRows { vocab }) => cuda_sample_rows(self.name, vocab),
             (Dialect::Cuda, Prim::ArgmaxAdvance { vocab }) => cuda_argmax_advance(self.name, vocab),
             (Dialect::Cuda, Prim::Bump) => format!("extern \"C\" __global__ void {}(int* pos, int* count) {{\n    pos[threadIdx.x] += 1;\n    if (threadIdx.x == 0) count[0] += 1;\n}}\n\n", self.name),
-            (Dialect::Cuda, Prim::CopyRows) => format!(
-                "extern \"C\" __global__ void {}(const float* src, float* dst, int n) {{\n    {} dst[i] = src[i];\n}}\n\n",
-                self.name,
-                grid_stride("n", 1)
-            ),
+            (Dialect::Cuda, Prim::CopyRows) => format!("extern \"C\" __global__ void {}(const float* src, float* dst, int n) {{\n    {} dst[i] = src[i];\n}}\n\n", self.name, grid_stride("n", 1)),
             (Dialect::Cuda, Prim::SplitRows) => format!(
                 "extern \"C\" __global__ void {}(const float* src, bf16_t* hi, bf16_t* lo, int n) {{\n    {}\n        split_store2(hi, lo, i, src[i], src[i + 1]);\n}}\n\n",
                 self.name,

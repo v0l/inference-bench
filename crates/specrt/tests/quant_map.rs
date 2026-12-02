@@ -158,7 +158,13 @@ fn a_scale_in_the_wrong_layout_is_refused_with_the_tensor_name() {
         ("pb-grid", edited(|l| l[7] = t("model.layers.0.self_attn.o_proj.weight_scale", Dtype::F32, &[1, 1, 2, 1])), "model.layers.0.self_attn.o_proj.weight_scale"),
         ("pb-weight", edited(|l| l[6] = t("model.layers.0.self_attn.o_proj.weight", Dtype::BF16, &[200, 256])), "model.layers.0.self_attn.o_proj.weight"),
         ("w4-scale", edited(|l| l[10] = t("model.layers.0.mlp.shared_experts.down_proj.weight_scale", Dtype::F8_E4M3, &[64, 8])), "model.layers.0.mlp.shared_experts.down_proj.weight_scale"),
-        ("nv-global", edited(|l| { l.remove(14); }), "model.layers.1.mlp.down_proj.weight_scale_2"),
+        (
+            "nv-global",
+            edited(|l| {
+                l.remove(14);
+            }),
+            "model.layers.1.mlp.down_proj.weight_scale_2",
+        ),
         ("csf-missing", edited(|l| l.retain(|t| t.name != "model.layers.0.mlp.experts.1.gate_proj.weight_scale.csf32_offsets")), "model.layers.0.mlp.experts.1.gate_proj.weight_scale.csf32_offsets"),
         ("csf-plain", edited(|l| l.push(t("model.layers.1.mlp.down_proj.weight_scale.csf32_bases", Dtype::U8, &[64]))), "model.layers.1.mlp.down_proj.weight_scale.csf32_bases"),
         ("orphan", edited(|l| l[8] = t("model.layers.0.self_attn.kv_b_proj.weight", Dtype::F8_E4M3, &[32, 64])), "model.layers.0.self_attn.kv_b_proj.weight"),

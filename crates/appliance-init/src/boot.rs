@@ -10,10 +10,7 @@ use crate::net::{IpArg, Lease};
 use crate::run::{Event, STOP, block_signals, describe, next_signal, reap};
 use crate::settings::{DataPaths, SETTINGS_PATH, Settings, Slots};
 use crate::supervise::{Backoff, Launch, answers};
-use crate::{
-    dhcp, disks, efivar, fetch, isolate, kernels, layers, modules, net, nvidia, power, rdma, run,
-    say, system, trial,
-};
+use crate::{dhcp, disks, efivar, fetch, isolate, kernels, layers, modules, net, nvidia, power, rdma, run, say, system, trial};
 
 fn load_settings() -> Settings {
     match std::fs::read_to_string(SETTINGS_PATH) {
@@ -58,13 +55,7 @@ fn bring_up_gpus(settings: &Settings) -> Vec<std::fs::File> {
     for o in nvidia::open_all(Path::new("/dev"), &gpus) {
         match o.file {
             Ok(f) => {
-                say!(
-                    "gpu {} {} (minor {}) up in {} ms (GSP boot)",
-                    o.gpu.bus,
-                    o.gpu.model,
-                    o.gpu.minor,
-                    o.took.as_millis()
-                );
+                say!("gpu {} {} (minor {}) up in {} ms (GSP boot)", o.gpu.bus, o.gpu.model, o.gpu.minor, o.took.as_millis());
                 held.push(f);
             }
             Err(e) => say!("gpu {} {}: {e}", o.gpu.bus, o.gpu.model),
@@ -89,11 +80,7 @@ fn apply_lease(device: &str, lease: &Lease, how: &str) {
 }
 
 fn bring_up_network(settings: &Settings, cmdline: &Cmdline) -> Option<String> {
-    let lo = Lease {
-        address: Some(Ipv4Addr::LOCALHOST),
-        netmask: Some(Ipv4Addr::new(255, 0, 0, 0)),
-        ..Lease::default()
-    };
+    let lo = Lease { address: Some(Ipv4Addr::LOCALHOST), netmask: Some(Ipv4Addr::new(255, 0, 0, 0)), ..Lease::default() };
     if let Err(e) = net::configure("lo", &lo) {
         say!("loopback: {e}");
     }
@@ -112,9 +99,7 @@ fn bring_up_network(settings: &Settings, cmdline: &Cmdline) -> Option<String> {
         IpArg::Dhcp { device } => device.clone(),
         IpArg::Static(l) => l.device.clone(),
     };
-    let Some(device) =
-        net::wait_for_interface(wanted.as_deref(), Duration::from_secs(settings.link_wait_secs))
-    else {
+    let Some(device) = net::wait_for_interface(wanted.as_deref(), Duration::from_secs(settings.link_wait_secs)) else {
         say!("no network interface{}", wanted.map(|w| format!(" {w}")).unwrap_or_default());
         return None;
     };
@@ -147,8 +132,7 @@ fn bring_up_rdma(settings: &Settings, cmdline: &Cmdline) {
                     say!("rdma: no interface {dev}");
                     continue;
                 }
-                let lease =
-                    Lease { address: Some(address), netmask: Some(netmask), ..Lease::default() };
+                let lease = Lease { address: Some(address), netmask: Some(netmask), ..Lease::default() };
                 apply_lease(&dev, &lease, "rdma");
             }
         }
@@ -181,9 +165,7 @@ fn bring_up_rdma(settings: &Settings, cmdline: &Cmdline) {
 }
 
 fn fetch_config(settings: &Settings, url: &str, device: Option<&str>) -> Result<PathBuf, String> {
-    let mac = device
-        .and_then(|d| std::fs::read_to_string(format!("/sys/class/net/{d}/address")).ok())
-        .map(|a| fetch::mac_hyphens(&a));
+    let mac = device.and_then(|d| std::fs::read_to_string(format!("/sys/class/net/{d}/address")).ok()).map(|a| fetch::mac_hyphens(&a));
     let url = fetch::expand(url, mac.as_deref());
     let parsed = fetch::Url::parse(&url)?;
     let mut pins = Vec::new();
@@ -207,12 +189,7 @@ fn fetch_config(settings: &Settings, url: &str, device: Option<&str>) -> Result<
         let _ = std::fs::create_dir_all(dir);
     }
     std::fs::write(out, &body).map_err(|e| format!("{}: {e}", out.display()))?;
-    say!(
-        "config {url} fetched ({} bytes, {} in {} ms)",
-        body.len(),
-        if parsed.tls { "pinned key" } else { "plain http" },
-        started.elapsed().as_millis()
-    );
+    say!("config {url} fetched ({} bytes, {} in {} ms)", body.len(), if parsed.tls { "pinned key" } else { "plain http" }, started.elapsed().as_millis());
     Ok(out.clone())
 }
 
@@ -221,23 +198,14 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
     let wait = Duration::from_secs(data.wait_secs);
     let found = match (&data.device, &data.label) {
         (Some(dev), _) => system::wait_for_path(dev, wait).then(|| {
-            let kind = disks::read_head(dev)
-                .ok()
-                .and_then(|h| disks::probe(&h))
-                .map(|f| f.kind)
-                .unwrap_or("ext4");
+            let kind = disks::read_head(dev).ok().and_then(|h| disks::probe(&h)).map(|f| f.kind).unwrap_or("ext4");
             (dev.clone(), kind)
         }),
         (None, Some(label)) => disks::wait_for_label(label, wait).map(|(dev, fs)| (dev, fs.kind)),
         (None, None) => None,
     };
     let Some((device, probed)) = found else {
-        let what = data
-            .device
-            .as_ref()
-            .map(|d| d.display().to_string())
-            .or(data.label.as_ref().map(|l| format!("labelled {l}")))
-            .unwrap_or_default();
+        let what = data.device.as_ref().map(|d| d.display().to_string()).or(data.label.as_ref().map(|l| format!("labelled {l}"))).unwrap_or_default();
         say!("data disk {what} not found, running from the image only");
         return None;
     };
@@ -246,21 +214,13 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
         let started = Instant::now();
         match std::process::Command::new(&data.e2fsck).arg("-p").arg(&device).status() {
             Ok(s) => match system::fsck_status(s.code().unwrap_or(8)) {
-                Ok(how) => say!(
-                    "data disk {} checked: {how} in {} ms",
-                    device.display(),
-                    started.elapsed().as_millis()
-                ),
+                Ok(how) => say!("data disk {} checked: {how} in {} ms", device.display(), started.elapsed().as_millis()),
                 Err(e) => {
                     say!("data disk {}: {e}, not mounting it", device.display());
                     return None;
                 }
             },
-            Err(e) => say!(
-                "data disk {}: {} {e}, mounting unchecked",
-                device.display(),
-                data.e2fsck.display()
-            ),
+            Err(e) => say!("data disk {}: {} {e}, mounting unchecked", device.display(), data.e2fsck.display()),
         }
     }
     let source = device.to_string_lossy();
@@ -283,13 +243,7 @@ fn mount_data(settings: &Settings) -> Option<PathBuf> {
     }
 }
 
-fn write_config(
-    settings: &Settings,
-    cmdline: &Cmdline,
-    data: Option<&Path>,
-    device: Option<&str>,
-    decode_cpu: Option<usize>,
-) -> Option<(PathBuf, toml::Table)> {
+fn write_config(settings: &Settings, cmdline: &Cmdline, data: Option<&Path>, device: Option<&str>, decode_cpu: Option<usize>) -> Option<(PathBuf, toml::Table)> {
     let mut sources: Vec<PathBuf> = vec![settings.server_config.clone()];
     sources.extend(settings.data_config());
     let mut settings = settings.clone();
@@ -312,10 +266,7 @@ fn write_config(
     for p in sources {
         match std::fs::read_to_string(&p) {
             Ok(text) => files.push((p.display().to_string(), text)),
-            Err(e)
-                if p == settings.server_config
-                    || cmdline.get(CONFIG_KEY) == Some(p.to_string_lossy().as_ref()) =>
-            {
+            Err(e) if p == settings.server_config || cmdline.get(CONFIG_KEY) == Some(p.to_string_lossy().as_ref()) => {
                 say!("config {}: {e}", p.display())
             }
             Err(_) => {}
@@ -336,11 +287,7 @@ fn write_config(
     }
     if let Some(cpu) = decode_cpu {
         match isolate::place(&mut table, cpu) {
-            None => say!(
-                "decode thread on cpu {cpu} (isolated {:?}, nohz_full {:?})",
-                isolate::isolated(),
-                isolate::nohz_full()
-            ),
+            None => say!("decode thread on cpu {cpu} (isolated {:?}, nohz_full {:?})", isolate::isolated(), isolate::nohz_full()),
             Some(set) => say!("decode thread on cpu {set} from the config"),
         }
     }
@@ -366,10 +313,7 @@ pub fn watch_ready(port: u16, started: f64, live: Arc<AtomicBool>) {
         while live.load(Ordering::SeqCst) {
             if answers(addr, "/v1/models") {
                 let now = crate::log::uptime();
-                say!(
-                    "serving on port {port} at {now:.3} s after kernel start ({:.3} s after launch)",
-                    now - started
-                );
+                say!("serving on port {port} at {now:.3} s after kernel start ({:.3} s after launch)", now - started);
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -410,12 +354,8 @@ pub static REBOOT: AtomicBool = AtomicBool::new(false);
 
 fn mount_esp(slots: &Slots) -> Option<PathBuf> {
     let wait = Duration::from_secs(slots.wait_secs);
-    let by_uuid = efivar::read("LoaderDevicePartUUID")
-        .and_then(|u| Guid::parse(&u))
-        .and_then(|g| disks::wait_for_partuuid(g, wait));
-    let device = by_uuid.or_else(|| {
-        slots.esp_label.as_ref().and_then(|l| disks::wait_for_label(l, wait)).map(|(d, _)| d)
-    });
+    let by_uuid = efivar::read("LoaderDevicePartUUID").and_then(|u| Guid::parse(&u)).and_then(|g| disks::wait_for_partuuid(g, wait));
+    let device = by_uuid.or_else(|| slots.esp_label.as_ref().and_then(|l| disks::wait_for_label(l, wait)).map(|(d, _)| d));
     let Some(device) = device else {
         say!("slots: the boot partition was not found");
         return None;
@@ -433,11 +373,7 @@ fn mount_esp(slots: &Slots) -> Option<PathBuf> {
 fn mark_good(slots: &Slots, t: &trial::Trial) {
     let Some(esp) = mount_esp(slots) else { return };
     match trial::bless(&esp, t) {
-        Ok(to) => say!(
-            "slot {} marked good as {}",
-            t.entry.file,
-            to.strip_prefix(&esp).unwrap_or(&to).display()
-        ),
+        Ok(to) => say!("slot {} marked good as {}", t.entry.file, to.strip_prefix(&esp).unwrap_or(&to).display()),
         Err(e) => say!("slot {}: marking good failed: {e}", t.entry.file),
     }
     system::unmount(&esp);
@@ -454,39 +390,18 @@ fn start_trial(slots: &Slots, config: &toml::Table, port: u16) {
         return;
     };
     let required = trial::required_models(config);
-    say!(
-        "slot {} on trial ({} tries left): good once {} reports {:?} loaded within {} s",
-        t.entry.file,
-        t.entry.tries_left.unwrap_or(0),
-        slots.health_path,
-        required,
-        slots.trial_secs
-    );
+    say!("slot {} on trial ({} tries left): good once {} reports {:?} loaded within {} s", t.entry.file, t.entry.tries_left.unwrap_or(0), slots.health_path, required, slots.trial_secs);
     let slots = slots.clone();
     std::thread::spawn(move || {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let started = Instant::now();
-        match trial::watch(
-            addr,
-            &slots.health_path,
-            &required,
-            Duration::from_secs(slots.trial_secs),
-            || true,
-        ) {
+        match trial::watch(addr, &slots.health_path, &required, Duration::from_secs(slots.trial_secs), || true) {
             trial::Verdict::Good => {
-                say!(
-                    "slot {} healthy after {:.1} s",
-                    t.entry.file,
-                    started.elapsed().as_secs_f64()
-                );
+                say!("slot {} healthy after {:.1} s", t.entry.file, started.elapsed().as_secs_f64());
                 mark_good(&slots, &t);
             }
             trial::Verdict::Failed => {
-                say!(
-                    "slot {} not healthy within {} s, leaving it unmarked",
-                    t.entry.file,
-                    slots.trial_secs
-                );
+                say!("slot {} not healthy within {} s, leaving it unmarked", t.entry.file, slots.trial_secs);
                 if slots.reboot_on_failure {
                     REBOOT.store(true, Ordering::SeqCst);
                     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
@@ -524,24 +439,13 @@ pub fn prepare() -> Prepared {
     bring_up_rdma(&settings, &cmdline);
     let data = mount_data(&settings);
     if !system::is_mount_point(&settings.home) {
-        match system::mount(
-            "tmpfs",
-            &settings.home,
-            "tmpfs",
-            libc::MS_NOSUID | libc::MS_NODEV,
-            "mode=0755",
-        ) {
-            Ok(()) => say!(
-                "{} is a tmpfs, nothing written there survives a reboot",
-                settings.home.display()
-            ),
+        match system::mount("tmpfs", &settings.home, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=0755") {
+            Ok(()) => say!("{} is a tmpfs, nothing written there survives a reboot", settings.home.display()),
             Err(e) => say!("{}: {e}", settings.home.display()),
         }
     }
     let decode_cpu = isolate::decode_cpu(&isolate::isolated());
-    let Some((config, table)) =
-        write_config(&settings, &cmdline, data.as_deref(), device.as_deref(), decode_cpu)
-    else {
+    let Some((config, table)) = write_config(&settings, &cmdline, data.as_deref(), device.as_deref(), decode_cpu) else {
         say!("no usable config, waiting for power off");
         loop {
             if next_signal(Duration::from_secs(3600)).is_some_and(|s| STOP.contains(&s)) {
@@ -555,14 +459,7 @@ pub fn prepare() -> Prepared {
         let to = kernels::jit_cache_dir(&table, &settings.home);
         let started = Instant::now();
         match kernels::seed(from, &to) {
-            Ok(s) => say!(
-                "prebuilt kernels: {} copied ({} bytes), {} already in {} ({} ms)",
-                s.copied,
-                s.bytes,
-                s.present,
-                to.display(),
-                started.elapsed().as_millis()
-            ),
+            Ok(s) => say!("prebuilt kernels: {} copied ({} bytes), {} already in {} ({} ms)", s.copied, s.bytes, s.present, to.display(), started.elapsed().as_millis()),
             Err(e) => say!("prebuilt kernels {} to {}: {e}", from.display(), to.display()),
         }
     }
@@ -581,11 +478,7 @@ pub fn supervise(p: Prepared) -> ! {
     let mut args = vec!["--config".to_string(), config.display().to_string()];
     args.extend(settings.server_args.clone());
     let launch = Launch { program: settings.server.clone(), args, home: settings.home.clone() };
-    let mut backoff = Backoff::new(
-        Duration::from_secs(settings.restart_min_secs),
-        Duration::from_secs(settings.restart_max_secs),
-        Duration::from_secs(settings.healthy_after_secs),
-    );
+    let mut backoff = Backoff::new(Duration::from_secs(settings.restart_min_secs), Duration::from_secs(settings.restart_max_secs), Duration::from_secs(settings.healthy_after_secs));
     let mut live: Option<Arc<AtomicBool>> = None;
     let mut launched_at = 0.0;
     let server = run::run(&launch, &mut backoff, |event| {
@@ -597,21 +490,12 @@ pub fn supervise(p: Prepared) -> ! {
                 watch_ready(port, launched_at, flag.clone());
                 live = Some(flag);
             }
-            Event::StartFailed { error, retry_in } => say!(
-                "start {}: {error}, retry in {} s",
-                launch.program.display(),
-                retry_in.as_secs()
-            ),
+            Event::StartFailed { error, retry_in } => say!("start {}: {error}, retry in {} s", launch.program.display(), retry_in.as_secs()),
             Event::Exited { status, ran, restart_in, .. } => {
                 if let Some(flag) = live.take() {
                     flag.store(false, Ordering::SeqCst);
                 }
-                say!(
-                    "server exited ({}) after {:.1} s, restart in {} s",
-                    describe(*status),
-                    ran.as_secs_f64(),
-                    restart_in.as_secs()
-                );
+                say!("server exited ({}) after {:.1} s, restart in {} s", describe(*status), ran.as_secs_f64(), restart_in.as_secs());
             }
             Event::RestartRequested { pid } => say!("restart requested for pid {pid}"),
         }

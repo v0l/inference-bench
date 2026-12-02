@@ -22,12 +22,7 @@ pub fn render(info: &Value) -> String {
     let text = |v: &Value| escape(v.as_str().unwrap_or(""));
     let mut rows = String::new();
     for r in info["routes"].as_array().into_iter().flatten() {
-        rows.push_str(&format!(
-            "<tr><td class=m>{}</td><td class=v>{}</td><td>{}</td></tr>",
-            text(&r["method"]),
-            text(&r["path"]),
-            text(&r["purpose"])
-        ));
+        rows.push_str(&format!("<tr><td class=m>{}</td><td class=v>{}</td><td>{}</td></tr>", text(&r["method"]), text(&r["path"]), text(&r["purpose"])));
     }
     let mut models = String::new();
     for m in info["models"].as_array().into_iter().flatten() {
@@ -51,11 +46,7 @@ pub fn render(info: &Value) -> String {
     };
     let ttft = info["stats"]["ttft_p50_ms"].as_f64().map(|v| format!("{v:.0} ms")).unwrap_or_else(|| "n/a".into());
     let git = info["git_hash"].as_str().filter(|g| !g.is_empty()).map(|g| format!(" ({})", escape(g))).unwrap_or_default();
-    let key = if info["auth_required"].as_bool().unwrap_or(false) {
-        "required: send <span class=v>Authorization: Bearer &lt;key&gt;</span>"
-    } else {
-        "not required"
-    };
+    let key = if info["auth_required"].as_bool().unwrap_or(false) { "required: send <span class=v>Authorization: Bearer &lt;key&gt;</span>" } else { "not required" };
     format!(
         "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>inference-bench</title><style>\
 body{{background:#0d1117;color:#c9d1d9;font:15px/1.5 system-ui,sans-serif;margin:0;padding:2rem;max-width:62rem;margin:auto}}\

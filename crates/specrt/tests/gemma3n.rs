@@ -245,10 +245,14 @@ fn the_e2b_plan_runs_altup_laurel_and_the_stored_gate_up_in_order() {
     assert_eq!(&tail[..5], &["g3n_unembed_1", "g3n_unembed_2", "g3n_unembed_3", "g3n_collapse", "norm.weight"]);
     let head: Vec<String> = plan.head.iter().map(kernel).collect();
     assert!(head.ends_with(&["g3n_alt_proj".into(), "g3n_alt_proj".into(), "g3n_alt_proj".into(), "g3n_expand".into()]), "{head:?}");
-    let per_layer: Vec<String> = plan.layer_tail().iter().map(|o| match o {
-        Op::PerLayer { node, .. } => spec.per_layer().unwrap().node[*node as usize].kernel.clone().unwrap(),
-        other => other.label(),
-    }).collect();
+    let per_layer: Vec<String> = plan
+        .layer_tail()
+        .iter()
+        .map(|o| match o {
+            Op::PerLayer { node, .. } => spec.per_layer().unwrap().node[*node as usize].kernel.clone().unwrap(),
+            other => other.label(),
+        })
+        .collect();
     assert_eq!(per_layer, ["g3n_scaled", "g4_ple_gate", "g4_ple_act", "g4_ple_out", "g3n_ple_add"]);
     for phase in [Phase::Prefill, Phase::Decode] {
         specrt::signature::validate_plan(&Plan::build(&spec, phase, true), &spec).unwrap();
@@ -272,7 +276,17 @@ fn every_e2b_weight_the_plan_reads_is_named_like_the_checkpoint() {
     let mut names: Vec<String> = plan.blocks.iter().flat_map(|b| b.ops.iter()).chain(plan.layer_tail()).flat_map(|o| o.tensors(&spec)).collect();
     names.sort();
     names.dedup();
-    for want in ["altup.prediction_coefs.weight", "altup.correction_coefs.weight", "altup.modality_router.weight", "altup.router_norm.weight", "altup.correct_output_scale", "laurel.linear_left.weight", "laurel.linear_right.weight", "laurel.post_laurel_norm.weight", "per_layer_input_gate.weight"] {
+    for want in [
+        "altup.prediction_coefs.weight",
+        "altup.correction_coefs.weight",
+        "altup.modality_router.weight",
+        "altup.router_norm.weight",
+        "altup.correct_output_scale",
+        "laurel.linear_left.weight",
+        "laurel.linear_right.weight",
+        "laurel.post_laurel_norm.weight",
+        "per_layer_input_gate.weight",
+    ] {
         assert!(names.iter().any(|n| n == want), "{want} not in {names:?}");
     }
 }

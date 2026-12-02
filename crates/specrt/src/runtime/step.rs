@@ -103,14 +103,7 @@ pub fn sample_params(sampling: Sampling, step: u32) -> [i32; 6] {
 }
 
 pub(super) fn params(sampling: Sampling, step: u32) -> [i32; 6] {
-    [
-        sampling.inverse_temperature().to_bits() as i32,
-        sampling.seed as i32,
-        step as i32,
-        sampling.top_k as i32,
-        sampling.top_p.to_bits() as i32,
-        sampling.min_p.to_bits() as i32,
-    ]
+    [sampling.inverse_temperature().to_bits() as i32, sampling.seed as i32, step as i32, sampling.top_k as i32, sampling.top_p.to_bits() as i32, sampling.min_p.to_bits() as i32]
 }
 
 impl Runtime {
@@ -148,14 +141,7 @@ impl Runtime {
         Ok(self.stream.synchronize()?)
     }
 
-    pub fn prefill_slot(
-        &mut self,
-        st: &mut Stepper,
-        slot: usize,
-        tokens: &[u32],
-        start: usize,
-        sample: Option<(Sampling, u32)>,
-    ) -> Result<Option<u32>> {
+    pub fn prefill_slot(&mut self, st: &mut Stepper, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>> {
         ensure!(self.use_mma, "serving needs the tensor core path");
         ensure!(slot < self.slots, "slot {slot} out of {}", self.slots);
         ensure!(!tokens.is_empty() && tokens.len() <= self.prefill_limit, "prefill chunk of {} tokens", tokens.len());

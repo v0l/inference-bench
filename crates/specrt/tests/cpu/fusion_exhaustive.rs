@@ -25,7 +25,10 @@ fn configs() -> Vec<(String, Spec)> {
         } else {
             None
         };
-        if (name.ends_with(".toml") || name.ends_with(".kir")) && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel ")) {
+        if (name.ends_with(".toml") || name.ends_with(".kir"))
+            && !name.starts_with("family-")
+            && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel "))
+        {
             if let Ok(spec) = Spec::load(&p) {
                 out.push((name, spec));
             }
@@ -54,7 +57,13 @@ impl Row {
     }
 
     fn render(&self) -> String {
-        let note = if self.capped { " capped" } else if self.split { " slot fit" } else { "" };
+        let note = if self.capped {
+            " capped"
+        } else if self.split {
+            " slot fit"
+        } else {
+            ""
+        };
         format!("| {} | {} | {} | {:.2}{note} |", self.plan, self.greedy, self.best, self.gap())
     }
 }

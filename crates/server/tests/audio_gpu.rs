@@ -38,12 +38,18 @@ fn real_whisper_through_the_route_gives_the_engine_transcripts() {
     let count: usize = std::env::var("SPEECH_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
     let text = inference_bench_core::specrt_speech::service::Text::open(&dir).unwrap();
     let eot = serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("generation_config.json")).unwrap()).unwrap()["eos_token_id"].as_u64().unwrap() as u32;
-    let want: std::collections::BTreeMap<String, Vec<u32>> = lines(&engine).into_iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect())).collect();
+    let want: std::collections::BTreeMap<String, Vec<u32>> =
+        lines(&engine).into_iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect())).collect();
     let rig = start_with(config(&format!("[[models]]\nid = 'whisper-base.en'\nmodel = {:?}\n", dir.display().to_string())), inference_bench_server::NativeFactory, Default::default());
     let models: Value = serde_json::from_str(&rig.get("/v1/models", None).1).unwrap();
     assert_eq!(models["data"][0]["type"], "transcription", "from the folder on disk before it loads");
     let mut same = 0;
-    let rows: Vec<Value> = lines(&clips).into_iter().filter(|r| r["parts"].as_array().is_some_and(|p| p.len() == 1)).take(count).chain(lines(&clips).into_iter().filter(|r| r["parts"].as_array().is_some_and(|p| p.len() > 1)).take(5)).collect();
+    let rows: Vec<Value> = lines(&clips)
+        .into_iter()
+        .filter(|r| r["parts"].as_array().is_some_and(|p| p.len() == 1))
+        .take(count)
+        .chain(lines(&clips).into_iter().filter(|r| r["parts"].as_array().is_some_and(|p| p.len() > 1)).take(5))
+        .collect();
     for row in &rows {
         let id = row["id"].as_str().unwrap();
         let wav = std::fs::read(row["wav"].as_str().unwrap()).unwrap();

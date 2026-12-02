@@ -178,12 +178,23 @@ fn probabilities() -> String {
 }
 
 fn top_k() -> String {
-    crate::cuda::topk::warp_top_k(&crate::cuda::topk::TopK { sel: "sel", vals: "probs", count: "MOE_E", k: "MOE_K", out_v: "top_v", out_i: "top_i", sum: "picked", floor: "-3.0e30f", taken: "-2.0e30f" })
+    crate::cuda::topk::warp_top_k(&crate::cuda::topk::TopK {
+        sel: "sel",
+        vals: "probs",
+        count: "MOE_E",
+        k: "MOE_K",
+        out_v: "top_v",
+        out_i: "top_i",
+        sum: "picked",
+        floor: "-3.0e30f",
+        taken: "-2.0e30f",
+    })
 }
 
 fn emit_pairs(expert_scale: bool) -> String {
     let scaled = if expert_scale { " * expert_scale[top_i[k]]" } else { "" };
-    format!(r##"    for (int k = lane; k < MOE_K; k += 32) {{
+    format!(
+        r##"    for (int k = lane; k < MOE_K; k += 32) {{
         int local = top_i[k] - first;
         bool mine = local >= 0 && local < MOE_LOCAL;
         idx[t * MOE_PAIRS + k] = mine ? local : -1;
@@ -201,14 +212,20 @@ fn emit_pairs(expert_scale: bool) -> String {
             coef[t * MOE_PAIRS + MOE_K + s] = !mine ? 0.0f : MOE_SHARED_GATE ? 1.0f / (1.0f + expf(-gate_logit)) : 1.0f;
         }}
     }}
-"##)
+"##
+    )
 }
 
 pub fn route(expert_scale: bool) -> String {
     let scale = if expert_scale { "const float* expert_scale, " } else { "" };
     format!(
         "constexpr bool MOE_PARALLEL = MOE_LOCAL != MOE_E;\n\n{}",
-        prim::global(Some(crate::moe::ROUTE_THREADS), "moe_route", &format!("const float* logits, const float* bias, {scale}const int* table, const int* tokens, int hashed, int* idx, float* coef, int first"), &format!("{}{}{}", probabilities(), top_k(), emit_pairs(expert_scale)))
+        prim::global(
+            Some(crate::moe::ROUTE_THREADS),
+            "moe_route",
+            &format!("const float* logits, const float* bias, {scale}const int* table, const int* tokens, int hashed, int* idx, float* coef, int first"),
+            &format!("{}{}{}", probabilities(), top_k(), emit_pairs(expert_scale))
+        )
     )
 }
 

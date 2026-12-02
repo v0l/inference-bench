@@ -42,7 +42,16 @@ fn a_quantcheck_recipe_beats_blanket_nvfp4_on_top1_at_a_similar_size_on_qwen3_0_
     let recipe = &report.recipes[0];
     let check = recipe.check.unwrap();
     let (_, blanket, blanket_bytes) = *report.blanket.iter().find(|(q, _, _)| *q == Quant::Nvfp4G16).unwrap();
-    eprintln!("recipe: {} bytes, mean KL {:.4}, max KL {:.3}, top-1 {:.1}%; blanket nvfp4: {blanket_bytes} bytes, mean KL {:.4}, max KL {:.3}, top-1 {:.1}%", recipe.bytes, check.mean_kl, check.max_kl, 100.0 * check.top1, blanket.mean_kl, blanket.max_kl, 100.0 * blanket.top1);
+    eprintln!(
+        "recipe: {} bytes, mean KL {:.4}, max KL {:.3}, top-1 {:.1}%; blanket nvfp4: {blanket_bytes} bytes, mean KL {:.4}, max KL {:.3}, top-1 {:.1}%",
+        recipe.bytes,
+        check.mean_kl,
+        check.max_kl,
+        100.0 * check.top1,
+        blanket.mean_kl,
+        blanket.max_kl,
+        100.0 * blanket.top1
+    );
     assert!(recipe.bytes <= blanket_bytes + blanket_bytes / 20, "the recipe is within 5% of the blanket size");
     assert!(check.top1 >= blanket.top1 + 0.03, "top-1 {} against {}", check.top1, blanket.top1);
     assert!(check.mean_kl <= 0.1 && check.mean_kl < blanket.mean_kl && check.max_kl < blanket.max_kl);
@@ -81,7 +90,8 @@ fn quantize_cache_load_time_on_qwen3_0_6b() {
     let base = spec(QuantizeChoice::Off);
     let n = base.layers.count;
     let mut planned = base.clone();
-    planned.quant_plan = QuantPlan { layers: (0..n).map(|l| if l % 3 == 0 { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l % 2 == 0) }).collect(), kernels: Vec::new() };
+    planned.quant_plan =
+        QuantPlan { layers: (0..n).map(|l| if l % 3 == 0 { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l % 2 == 0) }).collect(), kernels: Vec::new() };
     let files = specrt::weights::Checkpoint::for_repo(&base.repo).unwrap().files;
     let mut cached = planned.clone();
     cached.runtime.quantize_cache = true;

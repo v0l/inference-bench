@@ -91,7 +91,24 @@ pub struct MediaJob {
 
 impl MediaJob {
     pub fn image(prompt: &str, width: usize, height: usize, seed: u64) -> MediaJob {
-        MediaJob { kind: ModelKind::Image, prompt: prompt.into(), negative_prompt: String::new(), n: 1, width, height, seed, steps: None, guidance: None, sampler: None, frames: None, preview_every: None, offload_text_encoder: None, fps: None, sequential_cfg: None, tiled_vae: None }
+        MediaJob {
+            kind: ModelKind::Image,
+            prompt: prompt.into(),
+            negative_prompt: String::new(),
+            n: 1,
+            width,
+            height,
+            seed,
+            steps: None,
+            guidance: None,
+            sampler: None,
+            frames: None,
+            preview_every: None,
+            offload_text_encoder: None,
+            fps: None,
+            sequential_cfg: None,
+            tiled_vae: None,
+        }
     }
 
     pub fn video(prompt: &str, width: usize, height: usize, frames: usize, seed: u64) -> MediaJob {
@@ -234,7 +251,13 @@ impl MediaInfo {
         }
         let tokens = self.tokens(job.width, job.height) * self.latent_frames(job.frames);
         if tokens > crate::denoiser_cuda::MAX_ROWS {
-            return Err(invalid(format!("size {}x{}{} is {tokens} latent tokens, over the {} one denoiser launch takes; pick a smaller size or fewer frames", job.width, job.height, job.frames.map_or(String::new(), |f| format!(" at {f} frames")), crate::denoiser_cuda::MAX_ROWS)));
+            return Err(invalid(format!(
+                "size {}x{}{} is {tokens} latent tokens, over the {} one denoiser launch takes; pick a smaller size or fewer frames",
+                job.width,
+                job.height,
+                job.frames.map_or(String::new(), |f| format!(" at {f} frames")),
+                crate::denoiser_cuda::MAX_ROWS
+            )));
         }
         if let Some(steps) = job.steps
             && !(1..=200).contains(&steps)
@@ -297,7 +320,9 @@ pub fn resolve_dir(model: &str) -> Option<PathBuf> {
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
-    std::fs::read_dir(dir).map(|it| it.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "safetensors")).filter_map(|e| std::fs::metadata(e.path()).ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|it| it.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "safetensors")).filter_map(|e| std::fs::metadata(e.path()).ok()).map(|m| m.len()).sum())
+        .unwrap_or(0)
 }
 
 pub fn info(dir: &Path) -> Result<MediaInfo> {

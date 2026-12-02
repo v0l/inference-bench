@@ -35,7 +35,13 @@ fn shape_of(case: &serde_json::Value) -> Shape {
 #[test]
 fn integer_expressions_wrap_like_int64_and_fold_build_time_calls() {
     let e = IntExpr::parse("(a * 0x9E3779B97F4A7C15) ^ (b << 3)").unwrap();
-    let got = e.eval(&|n| match n { "a" => Some(7), "b" => Some(5), _ => None }).unwrap();
+    let got = e
+        .eval(&|n| match n {
+            "a" => Some(7),
+            "b" => Some(5),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(got, 7u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 40);
     assert_eq!(floor_rem((-7i64) as u64, 5).unwrap(), 3);
     assert_eq!(floor_rem(i64::MIN as u64, 1009).unwrap() as i64, i64::MIN.rem_euclid(1009));
@@ -63,7 +69,13 @@ fn numpy_integers_draws_what_default_rng_integers_draws() {
     }
     assert!(numpy_integers(1, 1000, 0).is_err(), "bounds that fit 32 bits draw differently and are refused");
     let e = IntExpr::parse("2 * numpy_integers(seed + 10007 * 2, half, 1) + 1").unwrap();
-    let v = e.eval(&|n| match n { "seed" => Some(0), "half" => Some(15_423_699_058_285_578), _ => None }).unwrap();
+    let v = e
+        .eval(&|n| match n {
+            "seed" => Some(0),
+            "half" => Some(15_423_699_058_285_578),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(v, 2 * 6_147_317_256_316_245 + 1);
 }
 

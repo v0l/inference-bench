@@ -292,11 +292,7 @@ mod tests {
         let enc = encoder(count.clone(), 0);
         let a = [image(1.0, 1)];
         let b = [image(2.0, 2)];
-        let plans = enc.plan_batch(&[
-            MediaRequest { prompt: &PROMPT, media: &a },
-            MediaRequest { prompt: &PROMPT, media: &b },
-            MediaRequest { prompt: &PROMPT, media: &a },
-        ]);
+        let plans = enc.plan_batch(&[MediaRequest { prompt: &PROMPT, media: &a }, MediaRequest { prompt: &PROMPT, media: &b }, MediaRequest { prompt: &PROMPT, media: &a }]);
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert_eq!(enc.stats().batches, 1);
         let plans: Vec<MediaPlan> = plans.into_iter().map(Result::unwrap).collect();

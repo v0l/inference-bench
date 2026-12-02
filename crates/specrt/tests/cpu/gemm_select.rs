@@ -52,7 +52,10 @@ fn table(t: &kir::Target) -> String {
         let la = spec.linear_attention.is_some();
         for linear in LINEARS.into_iter().filter(|l| la || !l.starts_with("lin_")) {
             for kind in kinds(&spec, linear) {
-                let row: Vec<String> = TOKENS.iter().map(|&n| specrt::gemm::select(&spec, t, linear, n, kind).map(|c| format!("{n}:{}", c.name.strip_prefix(linear).unwrap_or(&c.name))).unwrap_or_else(|e| format!("{n}:refused {e}"))).collect();
+                let row: Vec<String> = TOKENS
+                    .iter()
+                    .map(|&n| specrt::gemm::select(&spec, t, linear, n, kind).map(|c| format!("{n}:{}", c.name.strip_prefix(linear).unwrap_or(&c.name))).unwrap_or_else(|e| format!("{n}:refused {e}")))
+                    .collect();
                 let _ = writeln!(out, "{model} {label} {linear} {kind:?}: {}", row.join(" "));
             }
         }

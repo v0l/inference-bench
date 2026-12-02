@@ -2,7 +2,8 @@ use super::prim::{block_argmax_tree, for_stride, kernel};
 
 pub fn body() -> String {
     let mut o = String::new();
-    o.push_str(r##"extern "C" __global__ void mtp_fc_in(const bf16_t* table, const int* tokens, const float* xsrc, const float* psrc,
+    o.push_str(
+        r##"extern "C" __global__ void mtp_fc_in(const bf16_t* table, const int* tokens, const float* xsrc, const float* psrc,
                                      const int* hidx, const float* pre, const float* ne, const float* nh, bf16_t* hi,
                                      bf16_t* lo) {
     __shared__ float scratch[32];
@@ -45,9 +46,11 @@ extern "C" __global__ void mtp_draft(const float* logits, int* drafts, int col, 
             bi = i;
         }
     }
-"##);
+"##,
+    );
     o.push_str(&block_argmax_tree(4));
-    o.push_str(r##"    if (threadIdx.x == 0) {
+    o.push_str(
+        r##"    if (threadIdx.x == 0) {
         drafts[dslots[s] * k + col] = best_i[0];
         ctok[s] = best_i[0];
     }
@@ -91,9 +94,11 @@ extern "C" __global__ void spec_accept(const float* logits, const int* vtok, con
                 }
             }
             __syncthreads();
-"##);
+"##,
+    );
     o.push_str(&block_argmax_tree(12));
-    o.push_str(r##"            tok = best_i[0];
+    o.push_str(
+        r##"            tok = best_i[0];
             take = may && tok == d;
         }
         if (threadIdx.x == 0) out[s * (k + 1) + j] = tok;
@@ -107,17 +112,16 @@ extern "C" __global__ void spec_accept(const float* logits, const int* vtok, con
     }
 }
 
-"##);
+"##,
+    );
     o.push_str(&small_kernels());
     o
 }
 
 fn small_kernels() -> String {
     let mut o = String::new();
-    o += &kernel(
-        "extern \"C\" __global__ void mtp_fill(const int* drafts, int* vtok, int k)",
-        "int s = blockIdx.x;\nint j = threadIdx.x;\nif (j < k) vtok[s * (k + 1) + 1 + j] = drafts[s * k + j];\n",
-    );
+    o +=
+        &kernel("extern \"C\" __global__ void mtp_fill(const int* drafts, int* vtok, int k)", "int s = blockIdx.x;\nint j = threadIdx.x;\nif (j < k) vtok[s * (k + 1) + 1 + j] = drafts[s * k + j];\n");
     o.push('\n');
     o += &kernel(
         "extern \"C\" __global__ void mtp_round_in(const int* rin, const int* drafts, int n, int k, int stride, int* vtok, int* vpos,\n                                        int* vslots)",
@@ -140,10 +144,7 @@ if (s < n) {
 ",
     );
     o.push('\n');
-    o += &kernel(
-        "extern \"C\" __global__ void mtp_pick_rows(const int* accepted, int k, int* sidx)",
-        "int s = threadIdx.x;\nsidx[s] = s * (k + 1) + accepted[s];\n",
-    );
+    o += &kernel("extern \"C\" __global__ void mtp_pick_rows(const int* accepted, int k, int* sidx)", "int s = threadIdx.x;\nsidx[s] = s * (k + 1) + accepted[s];\n");
     o.push('\n');
     o += &kernel(
         "extern \"C\" __global__ void mtp_copy(const float* src, const int* sidx, float* dst, const int* didx)",

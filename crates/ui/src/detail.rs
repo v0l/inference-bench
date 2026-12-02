@@ -3,7 +3,7 @@ use crate::{block, breakdown, engine, strip, table};
 use eframe::egui;
 use egui_bench::prelude::*;
 use inference_bench_core::hf::{Hub, ModelTree, model_tree_now};
-use inference_bench_core::library::{Format, LocalModel, Lineage, Relation, human_size};
+use inference_bench_core::library::{Format, Lineage, LocalModel, Relation, human_size};
 use specrt::anatomy::{LayerKind, ModelAnatomy};
 use specrt::spec::Spec;
 use specrt::structure::Structure;
@@ -106,12 +106,36 @@ impl Detail {
             Ok(v) if v.anatomy.count(LayerKind::DeltaNet) > 0 => LayerKind::DeltaNet,
             _ => LayerKind::Attention,
         };
-        Detail { model: m.name.clone(), view, kind, layer: None, compare: None, other: None, diagram: Diagram::default(), repo: m.repo.clone(), tree: None, tree_job: Default::default(), tree_started: false }
+        Detail {
+            model: m.name.clone(),
+            view,
+            kind,
+            layer: None,
+            compare: None,
+            other: None,
+            diagram: Diagram::default(),
+            repo: m.repo.clone(),
+            tree: None,
+            tree_job: Default::default(),
+            tree_started: false,
+        }
     }
 
     pub fn from_view(view: View) -> Self {
         let kind = if view.anatomy.count(LayerKind::DeltaNet) > 0 { LayerKind::DeltaNet } else { LayerKind::Attention };
-        Detail { model: view.name.clone(), view: Ok(view), kind, layer: None, compare: None, other: None, diagram: Diagram::default(), repo: String::new(), tree: None, tree_job: Default::default(), tree_started: false }
+        Detail {
+            model: view.name.clone(),
+            view: Ok(view),
+            kind,
+            layer: None,
+            compare: None,
+            other: None,
+            diagram: Diagram::default(),
+            repo: String::new(),
+            tree: None,
+            tree_job: Default::default(),
+            tree_started: false,
+        }
     }
 
     pub fn compare_with(&mut self, view: View) {
@@ -259,13 +283,7 @@ pub fn lineage_rows(chain: &[String], relations: &[String], library: &[LocalMode
     for k in 0..n {
         let at = n - 1 - k;
         let name = &chain[at];
-        rows.push(LineageRow {
-            name: name.clone(),
-            depth: k,
-            relation: (k > 0).then(|| relations.get(at).cloned().unwrap_or_default()),
-            local: held(name),
-            current: at == 0,
-        });
+        rows.push(LineageRow { name: name.clone(), depth: k, relation: (k > 0).then(|| relations.get(at).cloned().unwrap_or_default()), local: held(name), current: at == 0 });
         let next = at.checked_sub(1).map(|a| chain[a].as_str());
         for (i, m) in library.iter().enumerate() {
             let Some(l) = &m.lineage else { continue };
@@ -282,51 +300,49 @@ fn tree_section(detail: &Detail, library: &[LocalModel], ui: &mut egui::Ui, act:
     if detail.repo.is_empty() {
         return;
     }
-    section(ui, "model tree", "where this model comes from, and what else you downloaded from its base", |ui| {
-        match &detail.tree {
-            None => crate::working::working(ui, "looking up the base model"),
-            Some(Err(e)) => status(ui, false, e),
-            Some(Ok(t)) => {
-                for (n, row) in lineage_rows(&t.chain, &t.relations, library).iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(row.depth as f32 * 18.0);
-                        if let Some(relation) = &row.relation {
-                            chip(ui, relation, READOUT_DIM, false);
+    section(ui, "model tree", "where this model comes from, and what else you downloaded from its base", |ui| match &detail.tree {
+        None => crate::working::working(ui, "looking up the base model"),
+        Some(Err(e)) => status(ui, false, e),
+        Some(Ok(t)) => {
+            for (n, row) in lineage_rows(&t.chain, &t.relations, library).iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(row.depth as f32 * 18.0);
+                    if let Some(relation) = &row.relation {
+                        chip(ui, relation, READOUT_DIM, false);
+                    }
+                    let dim = row.local.is_none() && !row.current;
+                    let label = ui.add(egui::Label::new(crate::models::name_job(&row.name, 12.5, dim)).sense(egui::Sense::click()));
+                    if let (Some(i), false) = (row.local, row.current) {
+                        let text = format!("open {}", row.name);
+                        label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone()));
+                        if label.clicked() {
+                            act.open = Some(i);
                         }
-                        let dim = row.local.is_none() && !row.current;
-                        let label = ui.add(egui::Label::new(crate::models::name_job(&row.name, 12.5, dim)).sense(egui::Sense::click()));
-                        if let (Some(i), false) = (row.local, row.current) {
-                            let text = format!("open {}", row.name);
-                            label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone()));
-                            if label.clicked() {
-                                act.open = Some(i);
-                            }
-                        }
-                        if row.current {
-                            let r = chip(ui, "this model", READOUT, true);
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "this model"));
-                        } else if dim {
-                            Line::new().note("not downloaded").size(10.5).show(ui);
-                            if ui.add(Key::new("find on hugging face").outline(READOUT).id_salt(("find-base", n))).clicked() {
-                                act.find = Some(row.name.clone());
-                            }
-                        }
-                    });
-                }
-                if t.chain.len() == 1 {
-                    note(ui, "no base model is listed for this repo", LEGEND);
-                }
-                let top = t.chain[t.chain.len() - 1].clone();
-                ui.horizontal_wrapped(|ui| {
-                    for (label, n) in &t.counts {
-                        let Some(relation) = Relation::parse(label) else { continue };
-                        let text = format!("{} {n}", relation.plural());
-                        if ui.add(Key::new(text).outline(READOUT).id_salt(("tree-count", label))).clicked() {
-                            act.discover = Some((relation, top.clone()));
+                    }
+                    if row.current {
+                        let r = chip(ui, "this model", READOUT, true);
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "this model"));
+                    } else if dim {
+                        Line::new().note("not downloaded").size(10.5).show(ui);
+                        if ui.add(Key::new("find on hugging face").outline(READOUT).id_salt(("find-base", n))).clicked() {
+                            act.find = Some(row.name.clone());
                         }
                     }
                 });
             }
+            if t.chain.len() == 1 {
+                note(ui, "no base model is listed for this repo", LEGEND);
+            }
+            let top = t.chain[t.chain.len() - 1].clone();
+            ui.horizontal_wrapped(|ui| {
+                for (label, n) in &t.counts {
+                    let Some(relation) = Relation::parse(label) else { continue };
+                    let text = format!("{} {n}", relation.plural());
+                    if ui.add(Key::new(text).outline(READOUT).id_salt(("tree-count", label))).clicked() {
+                        act.discover = Some((relation, top.clone()));
+                    }
+                }
+            });
         }
     });
 }
@@ -644,11 +660,7 @@ fn block_section(ui: &mut egui::Ui, view: &View, _kind: LayerKind, layer: Option
         Some(phase) => engine::title(&view.spec, l.index, phase),
     };
     section(ui, "block diagram", &title, |ui| {
-        let options = [
-            (Diagram::Checkpoint, "checkpoint".to_string()),
-            (Diagram::EnginePrefill, "engine, prefill".to_string()),
-            (Diagram::EngineDecode, "engine, decode".to_string()),
-        ];
+        let options = [(Diagram::Checkpoint, "checkpoint".to_string()), (Diagram::EnginePrefill, "engine, prefill".to_string()), (Diagram::EngineDecode, "engine, decode".to_string())];
         ui.allocate_ui(egui::vec2(240.0, KEY_H), |ui| {
             choice(ui, "diagram-view", diagram, options);
         });

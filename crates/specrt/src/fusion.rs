@@ -296,7 +296,23 @@ pub struct Unit {
 impl Unit {
     pub fn new(label: impl Into<String>, op: usize, class: Class, reads: Vec<Tensor>, writes: Vec<Tensor>) -> Unit {
         let row = writes.first().map_or(1, |t| t.cols);
-        Unit { label: label.into(), op, part: Part::Whole, class, reads, writes, launches: 1, geometry: None, barrier: false, bound: matches!(class, Class::Attention | Class::Scan), row, flops: 0, maps: Vec::new(), tilings: Vec::new(), history: 0 }
+        Unit {
+            label: label.into(),
+            op,
+            part: Part::Whole,
+            class,
+            reads,
+            writes,
+            launches: 1,
+            geometry: None,
+            barrier: false,
+            bound: matches!(class, Class::Attention | Class::Scan),
+            row,
+            flops: 0,
+            maps: Vec::new(),
+            tilings: Vec::new(),
+            history: 0,
+        }
     }
 
     pub fn with_history(self, history: usize) -> Unit {
@@ -434,7 +450,9 @@ impl Reason {
             Reason::ComputeBound => "the GEMM is compute bound, so a norm prologue sits on its critical load path ([runtime] compute_prologue turns it on)".into(),
             Reason::GridBarrier => "a grid reduction is complete only after every block ran, so its readers run in a later launch".into(),
             Reason::Layout => "an index map folds only into the tile load of an implicit GEMM".into(),
-            Reason::Footprint { value, dim, need, owned } => format!("a consumer block reads {value} {} in windows of {need}, its producer block writes windows of {owned}", if *dim == Dim::Rows { "rows" } else { "columns" }),
+            Reason::Footprint { value, dim, need, owned } => {
+                format!("a consumer block reads {value} {} in windows of {need}, its producer block writes windows of {owned}", if *dim == Dim::Rows { "rows" } else { "columns" })
+            }
             Reason::Duplicated => "a duplicated prologue reaches only heavy consumers; a light reader would need its own copy".into(),
             Reason::Live => "a duplicated prologue keeps no store, and its output is live after the group".into(),
         }
@@ -616,7 +634,11 @@ impl Lower<'_> {
             let bytes = (n * k) as f64 * kind.format().bytes_per_weight();
             let time = |cols: usize| bytes / (n.div_ceil(cols) as f64 / self.target.sm_count.max(1) as f64).min(1.0);
             let per = warps * rows;
-            let alts = (1..).map(|j| per << j).take_while(|&c| c < 2 * n).map(|c| (Geometry { regs: BASE_REGS + (c / warps) as u32, ..Geometry::tiled(c, n.div_ceil(c), 1) }, (time(c) - time(per)).max(0.0) as u64)).collect();
+            let alts = (1..)
+                .map(|j| per << j)
+                .take_while(|&c| c < 2 * n)
+                .map(|c| (Geometry { regs: BASE_REGS + (c / warps) as u32, ..Geometry::tiled(c, n.div_ceil(c), 1) }, (time(c) - time(per)).max(0.0) as u64))
+                .collect();
             return Some((Geometry::tiled(per, n.div_ceil(per), 1), if gemv { GemmPath::Mma } else { GemmPath::Ggv }, alts));
         }
         let g = self.geometry_of(&choice, tokens, n, k)?;
@@ -641,14 +663,32 @@ impl Lower<'_> {
                 let b = kernel.batch_shape()?;
                 let splits = if choice.path == GemmPath::Ggr { b.ggml_splits(t, n, k) } else { b.splits(t, n, k) };
                 let rows = b.rows();
-                Geometry { col_blocks: n.div_ceil(rows) * splits, rows_block: b.tokens.min(tokens), cols: rows, serial: if splits > 1 { splits } else { 0 }, flat: false, smem: b.smem() as u64, regs: acc_regs(b.tokens * rows, b.threads()), k_tile: None }
+                Geometry {
+                    col_blocks: n.div_ceil(rows) * splits,
+                    rows_block: b.tokens.min(tokens),
+                    cols: rows,
+                    serial: if splits > 1 { splits } else { 0 },
+                    flat: false,
+                    smem: b.smem() as u64,
+                    regs: acc_regs(b.tokens * rows, b.threads()),
+                    k_tile: None,
+                }
             }
             GemmPath::Rows => Geometry { regs: BASE_REGS + tokens as u32, ..Geometry::tiled(1, n, tokens) },
             GemmPath::F8s | GemmPath::F4s => {
                 let s = choice.kernel.as_ref()?.swap_shape()?;
                 let splits = s.splits(t, n, k);
                 let rows = s.rows();
-                Geometry { col_blocks: n.div_ceil(rows) * splits, rows_block: s.tokens.min(tokens), cols: rows, serial: if splits > 1 { splits } else { 0 }, flat: false, smem: 0, regs: acc_regs(s.tokens * rows * s.depth, s.threads()), k_tile: None }
+                Geometry {
+                    col_blocks: n.div_ceil(rows) * splits,
+                    rows_block: s.tokens.min(tokens),
+                    cols: rows,
+                    serial: if splits > 1 { splits } else { 0 },
+                    flat: false,
+                    smem: 0,
+                    regs: acc_regs(s.tokens * rows * s.depth, s.threads()),
+                    k_tile: None,
+                }
             }
             _ => {
                 let tile = choice.tile;
@@ -782,7 +822,10 @@ impl Lower<'_> {
                 let tile = CONV_THREADS.min(width);
                 let history = la.history;
                 let (window, state) = (&sig.writes[0], sig.writes[1..].to_vec());
-                let conv = Unit::new(label.clone(), i, Class::Elementwise, sig.reads.clone(), vec![window.clone()]).with_geometry(Some(Geometry::tiled(tile, width.div_ceil(tile), 1))).with_maps(vec![Map::identity(0, width)]).with_history(history);
+                let conv = Unit::new(label.clone(), i, Class::Elementwise, sig.reads.clone(), vec![window.clone()])
+                    .with_geometry(Some(Geometry::tiled(tile, width.div_ceil(tile), 1)))
+                    .with_maps(vec![Map::identity(0, width)])
+                    .with_history(history);
                 self.units.push(conv);
                 self.units.push(Unit::new(format!("{label} keep"), i, Class::Elementwise, vec![sig.reads[0].clone()], state).with_history(history));
             }
@@ -953,7 +996,6 @@ fn meet(a: u32, b: u32) -> Option<u32> {
     }
 }
 
-
 struct Candidate {
     decision: Decision,
     apply: Apply,
@@ -1091,7 +1133,8 @@ impl Engine<'_> {
             }
             let n = unit.writes.len();
             let width = unit.writes.first().map_or(1, |t| t.cols);
-            let foreign = |x: &(usize, usize, Own), open: bool| (Reason::Footprint { value: value_name(&self.values[x.1].tensor), dim: Dim::Cols, need: unit.reads[x.0].cols, owned: x.2.owned() }, open);
+            let foreign =
+                |x: &(usize, usize, Own), open: bool| (Reason::Footprint { value: value_name(&self.values[x.1].tensor), dim: Dim::Cols, need: unit.reads[x.0].cols, owned: x.2.owned() }, open);
             let partial = ins.iter().find(|x| matches!(x.2, Own::Partial(_)));
             let out: Vec<Own> = if Some(u) == root {
                 if let Some(x) = ins.iter().find(|x| x.2 != Own::Whole) {
@@ -1142,7 +1185,9 @@ impl Engine<'_> {
         if identity && unit.writes.iter().all(|w| w.cols == width) {
             return Ok(vec![first; unit.writes.len()]);
         }
-        let fail = |x: &(usize, usize, Own), need: usize| (Reason::Footprint { value: value_name(&self.values[x.1].tensor), dim: Dim::Cols, need, owned: x.2.owned() }, matches!(x.2, Own::Window(_) | Own::Assign(_)));
+        let fail = |x: &(usize, usize, Own), need: usize| {
+            (Reason::Footprint { value: value_name(&self.values[x.1].tensor), dim: Dim::Cols, need, owned: x.2.owned() }, matches!(x.2, Own::Window(_) | Own::Assign(_)))
+        };
         let mut block: Vec<Option<Vec<u32>>> = unit.writes.iter().map(|_| None).collect();
         let mut scattered = vec![false; unit.writes.len()];
         for m in &maps {
@@ -1329,7 +1374,10 @@ impl Engine<'_> {
         for &c in consumers {
             let g2 = &self.groups[c];
             let Some(h) = self.heavy(g2) else { return Err(Reason::Duplicated) };
-            if self.units[h].class == Class::Gemm && !self.compute_prologue && self.costs.compute_bound(self.external_reads(&BTreeSet::from([h])) + self.units[h].writes.iter().map(|t| self.bytes(t)).sum::<u64>(), self.units[h].flops) {
+            if self.units[h].class == Class::Gemm
+                && !self.compute_prologue
+                && self.costs.compute_bound(self.external_reads(&BTreeSet::from([h])) + self.units[h].writes.iter().map(|t| self.bytes(t)).sum::<u64>(), self.units[h].flops)
+            {
                 return Err(Reason::ComputeBound);
             }
             if g2.iter().any(|&u| self.units[u].opaque()) {
@@ -1370,7 +1418,11 @@ impl Engine<'_> {
     }
 
     fn budget_with(&self, g: &BTreeSet<usize>, h: usize, geo: Geometry) -> Result<(), Reason> {
-        let staged: usize = if geo.k_tile.is_some() { 0 } else { self.values.iter().filter(|v| g.contains(&v.writer) && !self.units[v.writer].anchored() && v.readers.iter().any(|(r, _)| *r == h)).map(|v| v.tensor.cols).sum() };
+        let staged: usize = if geo.k_tile.is_some() {
+            0
+        } else {
+            self.values.iter().filter(|v| g.contains(&v.writer) && !self.units[v.writer].anchored() && v.readers.iter().any(|(r, _)| *r == h)).map(|v| v.tensor.cols).sum()
+        };
         let need = geo.smem + (geo.rows_block * staged * 4) as u64;
         if need > self.costs.smem_limit {
             return Err(Reason::Smem { need, limit: self.costs.smem_limit });
@@ -1774,10 +1826,34 @@ fn labelled(units: &[Unit], groups: &[BTreeSet<usize>]) -> Vec<Vec<String>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fuse_section_with(units: Vec<Unit>, internal: &BTreeSet<Place>, costs: &Costs, count: Count, name: String, repeats: usize, emits: Option<Emits>, compute_prologue: bool, probe: Option<Probe>) -> SectionFusion {
+fn fuse_section_with(
+    units: Vec<Unit>,
+    internal: &BTreeSet<Place>,
+    costs: &Costs,
+    count: Count,
+    name: String,
+    repeats: usize,
+    emits: Option<Emits>,
+    compute_prologue: bool,
+    probe: Option<Probe>,
+) -> SectionFusion {
     let (vals, ins, outs) = values(&units, internal);
     let order = probe.map_or(Order::Best, |p| p.order);
-    let mut engine = Engine { units: &units, values: vals, ins, outs, groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(), costs, count, emits, compute_prologue, order, split: false, budgeted: false, tilings: RefCell::new(HashMap::new()) };
+    let mut engine = Engine {
+        units: &units,
+        values: vals,
+        ins,
+        outs,
+        groups: (0..units.len()).map(|u| BTreeSet::from([u])).collect(),
+        costs,
+        count,
+        emits,
+        compute_prologue,
+        order,
+        split: false,
+        budgeted: false,
+        tilings: RefCell::new(HashMap::new()),
+    };
     let launches_before = units.iter().map(|u| u.launches).sum();
     let (fused, seen) = engine.run();
     let search = probe.map(|p| {
@@ -1840,7 +1916,11 @@ pub fn denoiser_units(graph: &crate::denoiser::DenoiserGraph, dspec: &crate::den
                 let out = sig.writes[0].clone();
                 let n = out.cols;
                 let tile = (kir::vision::GEMM_BN as usize).min(n.max(1));
-                let geo = Geometry { smem: kir::vision::GEMM_SMEM as u64, regs: acc_regs((kir::vision::GEMM_BM * kir::vision::GEMM_BN) as usize, kir::vision::GEMM_THREADS), ..Geometry::tiled(tile, n.div_ceil(tile), kir::vision::GEMM_BM as usize) };
+                let geo = Geometry {
+                    smem: kir::vision::GEMM_SMEM as u64,
+                    regs: acc_regs((kir::vision::GEMM_BM * kir::vision::GEMM_BN) as usize, kir::vision::GEMM_THREADS),
+                    ..Geometry::tiled(tile, n.div_ceil(tile), kir::vision::GEMM_BM as usize)
+                };
                 let mut reads: Vec<Tensor> = sig.reads.clone();
                 reads.truncate(2);
                 let main_out = if add {
@@ -1877,7 +1957,15 @@ pub fn denoiser_fusion(graph: &crate::denoiser::DenoiserGraph, dspec: &crate::de
     denoiser_probed(graph, dspec, plan, count, costs, compute_prologue, None)
 }
 
-pub fn denoiser_probed(graph: &crate::denoiser::DenoiserGraph, dspec: &crate::denoiser::DenoiserSpec, plan: &Plan, count: Count, costs: &Costs, compute_prologue: bool, probe: Option<Probe>) -> Result<Vec<SectionFusion>> {
+pub fn denoiser_probed(
+    graph: &crate::denoiser::DenoiserGraph,
+    dspec: &crate::denoiser::DenoiserSpec,
+    plan: &Plan,
+    count: Count,
+    costs: &Costs,
+    compute_prologue: bool,
+    probe: Option<Probe>,
+) -> Result<Vec<SectionFusion>> {
     let mut out = Vec::new();
     let mut parts: Vec<(String, usize, &[Op])> = vec![("head".into(), 1, &plan.head)];
     for (b, g) in plan.blocks.iter().zip(&graph.block) {
@@ -2014,7 +2102,8 @@ mod tests {
     #[test]
     fn a_cache_write_scatters_and_its_readers_wait_for_the_grid() {
         let cache = Tensor::new(Place::Cache("k".into()), Rows::Tokens, 64, Form::F32);
-        let write = Unit::new("kv write", 1, Class::Elementwise, vec![local("y", 128)], vec![cache.clone()]).with_maps(vec![Map::new(64, 128, vec![Ix::var("c")], 1, Ix::var("c").plus(Ix::lit(-64))).into(0, Ix::var("c").plus(Ix::lit(-64)), Ix::var("slot"))]);
+        let write = Unit::new("kv write", 1, Class::Elementwise, vec![local("y", 128)], vec![cache.clone()])
+            .with_maps(vec![Map::new(64, 128, vec![Ix::var("c")], 1, Ix::var("c").plus(Ix::lit(-64))).into(0, Ix::var("c").plus(Ix::lit(-64)), Ix::var("slot"))]);
         let reader = Unit::new("read", 2, Class::Elementwise, vec![cache], vec![local("w", 64)]);
         let s = run(vec![gemm(32, 128, Vec::new()), write, reader]);
         assert!(s.group_of("kv write").iter().any(|g| g.units.iter().any(|u| u == "proj")), "{:?}", s.groups);

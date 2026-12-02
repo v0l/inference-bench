@@ -32,7 +32,21 @@ pub fn entries(view: &View) -> Vec<Entry> {
     add("dims", "vocab", s.dims.vocab.to_string(), src);
     add("dims", "tie_embeddings", yes(s.dims.tie_embeddings), src);
     add("dims", "layers", s.layers.count.to_string(), src);
-    let pattern: Vec<&str> = s.layers.pattern.iter().map(|b| match b { Block::Dense => "dense", Block::Full => "full", Block::Sliding => "sliding", Block::Linear => "linear", Block::Shared => "shared", Block::Compressed => "compressed", Block::Indexed => "indexed", Block::Mlp => "mlp" }).collect();
+    let pattern: Vec<&str> = s
+        .layers
+        .pattern
+        .iter()
+        .map(|b| match b {
+            Block::Dense => "dense",
+            Block::Full => "full",
+            Block::Sliding => "sliding",
+            Block::Linear => "linear",
+            Block::Shared => "shared",
+            Block::Compressed => "compressed",
+            Block::Indexed => "indexed",
+            Block::Mlp => "mlp",
+        })
+        .collect();
     add("dims", "pattern", pattern.join(", "), src);
     add("attention", "heads", s.attention.heads.to_string(), src);
     add("attention", "kv_heads", s.attention.kv_heads.to_string(), src);
@@ -84,13 +98,22 @@ pub fn entries(view: &View) -> Vec<Entry> {
         _ => "same as quant".into(),
     };
     add("quant", "mlp quant", mlp_quant, src);
-    let act_quant = |q: ActQuant| match q { ActQuant::None => "none", ActQuant::Fp8 => "fp8", ActQuant::Fp4 => "fp4" };
+    let act_quant = |q: ActQuant| match q {
+        ActQuant::None => "none",
+        ActQuant::Fp8 => "fp8",
+        ActQuant::Fp4 => "fp4",
+    };
     add("quant", "act_quant", act_quant(s.act_quant).into(), src);
     add("quant", "mlp act_quant", act_quant(s.mlp.act_quant).into(), src);
     let mtp = if a.mtp_layers > 0 { format!("{} layer, {} parameters", a.mtp_layers, params_text(a.mtp_params)) } else { "none".into() };
     add("mtp and runtime", "mtp", mtp, if view.source == Source::HfConfig { "config.json" } else { "config.json beside the weights" });
     let r = &s.runtime;
-    let tile = match r.tile { TileChoice::Auto => "auto", TileChoice::Small => "small", TileChoice::Big => "big", TileChoice::Narrow => "narrow" };
+    let tile = match r.tile {
+        TileChoice::Auto => "auto",
+        TileChoice::Small => "small",
+        TileChoice::Big => "big",
+        TileChoice::Narrow => "narrow",
+    };
     add("mtp and runtime", "graphs", yes(r.graphs), src);
     add("mtp and runtime", "pdl", yes(r.pdl), src);
     add("mtp and runtime", "fuse", yes(r.fuse), src);

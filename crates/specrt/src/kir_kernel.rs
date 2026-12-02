@@ -1,5 +1,5 @@
-use kir::desc::Description;
 use anyhow::Result;
+use kir::desc::Description;
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 

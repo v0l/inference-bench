@@ -1,6 +1,4 @@
-use super::{
-    BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, Planes, Runtime, Sampling, cfg, grid,
-};
+use super::{BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, Planes, Runtime, Sampling, cfg, grid};
 use crate::spec::Spec;
 use crate::weights::{Checkpoint, Mixer};
 use anyhow::{Context, Result, ensure};
@@ -347,11 +345,8 @@ impl Runtime {
         let (seq_slots, one, log_rows, n, clear) = (layers as i32, 1i32, m.log_rows as i32, due.len() as i32, 1i32);
         let mut b = self.launcher(self.kernel("gdn_commit"));
         b.arg(&*gb.ssm_state).arg(&m.klog).arg(&m.dlog).arg(&m.glog).arg(&m.pend).arg(&seq_slots).arg(&m.settling).arg(&one).arg(&log_rows);
-        let config = LaunchConfig {
-            grid_dim: (la.value_heads as u32, due.len() as u32, layers as u32),
-            block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config =
+            LaunchConfig { grid_dim: (la.value_heads as u32, due.len() as u32, layers as u32), block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("gdn_defer"));
         b.arg(&m.pend).arg(&m.settling).arg(&one).arg(&m.settling).arg(&n).arg(&clear);
@@ -579,16 +574,7 @@ impl Runtime {
             }
             Op::MtpIn => {
                 let mut b = self.launcher(self.kernel("mtp_fc_in"));
-                b.arg(&self.embed)
-                    .arg(a.tokens)
-                    .arg(a.xsrc)
-                    .arg(&m.pending)
-                    .arg(a.hidx)
-                    .arg(a.pre)
-                    .arg(&m.w.norm_embed)
-                    .arg(&m.w.norm_hidden)
-                    .arg(&m.fc_planes.hi)
-                    .arg(&m.fc_planes.lo);
+                b.arg(&self.embed).arg(a.tokens).arg(a.xsrc).arg(&m.pending).arg(a.hidx).arg(a.pre).arg(&m.w.norm_embed).arg(&m.w.norm_hidden).arg(&m.fc_planes.hi).arg(&m.fc_planes.lo);
                 unsafe { b.launch(cfg(n as u32, 256)) }?;
                 Ok(())
             }
@@ -639,11 +625,7 @@ impl Runtime {
             .arg(&m.vb.slots)
             .arg(&k1_i)
             .arg(&log_rows);
-        let config = LaunchConfig {
-            grid_dim: (la.value_heads as u32, nseq as u32, 1),
-            block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (la.value_heads as u32, nseq as u32, 1), block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("split_rows"));
         let count = (n * vd) as i32;
@@ -658,11 +640,7 @@ impl Runtime {
         }
         let mut b = self.launcher(self.kernel("mtp_copy"));
         b.arg(src).arg(sidx).arg(dst).arg(didx);
-        let config = LaunchConfig {
-            grid_dim: (grid(self.spec.dims.hidden, 256), n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(self.spec.dims.hidden, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -811,11 +789,7 @@ impl Runtime {
         let (seq_slots, k1, log_rows) = (layers as i32, (k + 1) as i32, m.rows as i32);
         let mut b = self.launcher(self.kernel("gdn_conv_commit"));
         b.arg(&*gb.conv_state).arg(&m.clog).arg(&seq_slots).arg(&m.vb.slots).arg(&k1).arg(&accepted).arg(&log_rows);
-        let config = LaunchConfig {
-            grid_dim: (grid(la.conv_dim(), 256), nseq as u32, layers),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(la.conv_dim(), 256), nseq as u32, layers), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         let (n_i, clear) = (nseq as i32, 0i32);
         let mut b = self.launcher(self.kernel("gdn_defer"));
@@ -886,10 +860,7 @@ impl Runtime {
         ensure!((1..=kmax).contains(&k), "{k} draft tokens for a maximum of {kmax}");
         let live = rows.len();
         ensure!(live >= 1 && live <= cap, "{live} speculative rows for a cap of {cap}");
-        ensure!(
-            rows.iter().all(|r| r.slot < self.slots && r.pos + 2 * k < self.max_ctx),
-            "speculative row out of range"
-        );
+        ensure!(rows.iter().all(|r| r.slot < self.slots && r.pos + 2 * k < self.max_ctx), "speculative row out of range");
         let mut seen = vec![false; self.slots];
         ensure!(rows.iter().all(|r| !std::mem::replace(&mut seen[r.slot], true)), "a slot twice in one step");
         Ok(())
@@ -926,9 +897,7 @@ impl Runtime {
         let res = self.stream.clone_dtoh(&m.res.slice(..m.pcap + n * k1))?;
         let accepted = &res[..live];
         let out = &res[m.pcap..];
-        let emitted: Vec<Vec<u32>> = (0..live)
-            .map(|s| out[s * k1..s * k1 + accepted[s] as usize + 1].iter().map(|&t| t as u32).collect())
-            .collect();
+        let emitted: Vec<Vec<u32>> = (0..live).map(|s| out[s * k1..s * k1 + accepted[s] as usize + 1].iter().map(|&t| t as u32).collect()).collect();
         let m = self.mtp.as_mut().expect("an MTP spec");
         for r in rows {
             m.drafted[r.slot] = m.k;

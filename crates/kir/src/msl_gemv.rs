@@ -2,7 +2,7 @@ use crate::compose::Stage;
 use crate::expr::Expr;
 use crate::gemm::Epilogue;
 use crate::layout::Dialect;
-use crate::{Activation, Feature, Language, Target, MSL_SIMD_WIDTH};
+use crate::{Activation, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 pub const MSL_GEMV_SIMDGROUPS: u32 = 4;
 pub const SUPER_BLOCK: usize = 256;
@@ -127,11 +127,7 @@ fn norm_exprs(stages: &[Stage]) -> Result<NormExprs, String> {
         _ => None,
     });
     let (Some(sum), Some(inv), Some(staged)) = (sum, maps.next(), maps.next()) else { return Err("the norm prologue has no block sum and two maps".into()) };
-    Ok(NormExprs {
-        square: bound(sum, &[("v", "v")])?,
-        inv: bound(inv, &[("total", "total"), ("eps", "EPS")])?,
-        staged: bound(staged, &[("w", "wv"), ("xv", "xv"), ("inv", "inv")])?,
-    })
+    Ok(NormExprs { square: bound(sum, &[("v", "v")])?, inv: bound(inv, &[("total", "total"), ("eps", "EPS")])?, staged: bound(staged, &[("w", "wv"), ("xv", "xv"), ("inv", "inv")])? })
 }
 
 fn gated(act: Activation) -> Result<String, String> {
@@ -203,7 +199,9 @@ fn affine_helpers(a: &crate::dequant::Affine) -> String {
 
 fn affine_loop(a: &crate::dequant::Affine, nx: &Option<NormExprs>) -> String {
     let gpc = (a.group as usize / 32).max(1);
-    let mut o = String::from("    for (uint c = lane; c < K / 32u; c += 32u) {\n        float xc[32];\n        float xs = 0.0f;\n        for (uint j = 0u; j < 32u; j++) {\n            uint e = c * 32u + j;\n            float xv = x[e];\n");
+    let mut o = String::from(
+        "    for (uint c = lane; c < K / 32u; c += 32u) {\n        float xc[32];\n        float xs = 0.0f;\n        for (uint j = 0u; j < 32u; j++) {\n            uint e = c * 32u + j;\n            float xv = x[e];\n",
+    );
     match nx {
         Some(n) => o.push_str(&format!("            float wv = nw[e];\n            xc[j] = {};\n", n.staged)),
         None => o.push_str("            xc[j] = xv;\n"),
@@ -211,7 +209,9 @@ fn affine_loop(a: &crate::dequant::Affine, nx: &Option<NormExprs>) -> String {
     o.push_str("            xs += xc[j];\n        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
     o.push_str("            device const uint* cw = (device const uint*)(w + base[r] + (ulong)c * AFF_CHUNK_BYTES);\n");
     o.push_str("            ulong prow = (ulong)(first + r) * AFF_PER * (K / AFF_GROUP);\n");
-    o.push_str(&format!("            uint g = c / {gpc}u;\n            float qx = 0.0f;\n            for (uint j = 0u; j < 32u; j++) {{\n                qx += float(aff_code(cw, j)) * xc[j];\n            }}\n"));
+    o.push_str(&format!(
+        "            uint g = c / {gpc}u;\n            float qx = 0.0f;\n            for (uint j = 0u; j < 32u; j++) {{\n                qx += float(aff_code(cw, j)) * xc[j];\n            }}\n"
+    ));
     if a.bias.is_some() {
         o.push_str("            acc[r] += aff_scale(s, prow + g) * qx + aff_scale(s, prow + K / AFF_GROUP + g) * xs;\n");
     } else {
@@ -269,7 +269,10 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
         o.push_str(&format!("constant {ty} {} [[function_constant({})]];\n", c.name, c.index));
     }
     if s.weights == Weights::Ggml {
-        o.push_str(&format!("constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n", FORMAT_Q4_K, FORMAT_Q6_K));
+        o.push_str(&format!(
+            "constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n",
+            FORMAT_Q4_K, FORMAT_Q6_K
+        ));
     }
     o.push_str(&format!("constant bool ALIGNED = (K % {SUPER_BLOCK}u) == 0u;\nconstant uint WIDTH = K;\nconstant uint BLOCKS = (K + {}u) / {SUPER_BLOCK}u;\nconstexpr constant uint ROWS = {}u;\nconstexpr constant uint SIMDGROUPS = {sgs}u;\n\n", SUPER_BLOCK - 1, s.rows));
     o.push_str(&format!("kernel void {}(\n", s.name));
@@ -295,42 +298,42 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     if let Weights::Affine(a) = s.weights {
         o.push_str(&affine_loop(&a, &nx));
     } else {
-    let wide = s.weights == Weights::Ggml;
-    if wide {
-        let all_q4k = "WIDE_Q4_K";
-        o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
-        for (name, off) in [("xl", ""), ("xh", " + 32u")] {
-            o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
-            if let Some(n) = &nx {
-                o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
-            } else {
-                o.push_str(&format!("                    {name}[t] = xv;\n"));
+        let wide = s.weights == Weights::Ggml;
+        if wide {
+            let all_q4k = "WIDE_Q4_K";
+            o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
+            for (name, off) in [("xl", ""), ("xh", " + 32u")] {
+                o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
+                if let Some(n) = &nx {
+                    o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
+                } else {
+                    o.push_str(&format!("                    {name}[t] = xv;\n"));
+                }
+                o.push_str("                }\n");
             }
-            o.push_str("                }\n");
+            o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
+            let all_q6k = "WIDE_Q6_K";
+            o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
+            if let Some(n) = &nx {
+                o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
+            } else {
+                o.push_str("                xs[t] = xv;\n");
+            }
+            o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
         }
-        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
-        let all_q6k = "WIDE_Q6_K";
-        o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
+        o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
         if let Some(n) = &nx {
-            o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
+            o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
         } else {
-            o.push_str("                xs[t] = xv;\n");
+            o.push_str("            xc[j] = xv;\n");
         }
-        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
-    }
-    o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
-    if let Some(n) = &nx {
-        o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
-    } else {
-        o.push_str("            xc[j] = xv;\n");
-    }
-    o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
-    o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
-    o.push_str(&dot_body(s.weights));
-    o.push_str("        }\n    }\n");
-    if wide {
-        o.push_str("    }\n    }\n");
-    }
+        o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
+        o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
+        o.push_str(&dot_body(s.weights));
+        o.push_str("        }\n    }\n");
+        if wide {
+            o.push_str("    }\n    }\n");
+        }
     }
     o.push_str("    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
     o.push_str(&store(s)?);

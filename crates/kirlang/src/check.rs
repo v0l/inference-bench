@@ -326,7 +326,9 @@ impl Scope<'_> {
         let norm = self.kernel.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         match self.param(a) {
             Some((_, Role::Value)) => self.err(a.buf.span, format!("{:?} is a value param, not a buffer", a.buf.text)),
-            Some((Mode::Write, _)) if !norm && !(self.kernel.shape != Shape::Group && self.stored.contains(&a.buf.text)) => self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text)),
+            Some((Mode::Write, _)) if !norm && !(self.kernel.shape != Shape::Group && self.stored.contains(&a.buf.text)) => {
+                self.err(a.buf.span, format!("read of {:?}, which is a write param", a.buf.text))
+            }
             _ => {}
         }
         self.index(&a.index);

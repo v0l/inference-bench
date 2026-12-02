@@ -161,7 +161,9 @@ fn a_quant_plan_gives_each_layer_its_own_format_and_rounding() {
     assert_eq!(spec.quant, Quant::Bf16, "a plan keeps the checkpoint format and swaps layers one by one");
     let ck = checkpoint(&spec);
     let (h, inter) = (spec.dims.hidden, spec.dims.intermediate);
-    let gate_up = |ck: &Checkpoint, i: usize| interleave_rows(&bf16_of(ck, &format!("model.layers.{i}.mlp.gate_proj.weight"), inter, h), &bf16_of(ck, &format!("model.layers.{i}.mlp.up_proj.weight"), inter, h), h);
+    let gate_up = |ck: &Checkpoint, i: usize| {
+        interleave_rows(&bf16_of(ck, &format!("model.layers.{i}.mlp.gate_proj.weight"), inter, h), &bf16_of(ck, &format!("model.layers.{i}.mlp.up_proj.weight"), inter, h), h)
+    };
     assert_fp4(&ck.layer(&spec, 0).unwrap().gate_up, &gate_up(&ck, 0), h, "layer 0 searched");
     let Matrix::Fp8 { values, scales } = &ck.layer(&spec, 1).unwrap().down else { panic!("layer 1 down is fp8") };
     let (want_values, want_scales) = fp8_channel_search(&bf16_of(&ck, "model.layers.1.mlp.down_proj.weight", h, inter), inter);

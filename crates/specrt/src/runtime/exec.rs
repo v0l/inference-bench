@@ -1,7 +1,7 @@
 use super::{BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Planes, Runtime, grid};
 use crate::executor::PlanBackend;
-use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::graph::Bind;
+use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::spec::{Block, Spec};
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaSlice, LaunchConfig};
@@ -300,7 +300,12 @@ impl Runtime {
                     slot if slot.contains('@') => self.spec.state_slot(slot, l.layer)? as f64,
                     other => match self.spec.layer_value(other, l.layer) {
                         Some(v) => v,
-                        None => *self.spec.attention.params.get(other).with_context(|| format!("{other:?} is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"))?,
+                        None => *self
+                            .spec
+                            .attention
+                            .params
+                            .get(other)
+                            .with_context(|| format!("{other:?} is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"))?,
                     },
                 },
                 Bind::Weight { .. } | Bind::Buffer { .. } | Bind::State { .. } => bail!("a weight, buffer or state binding is not a number"),
@@ -555,11 +560,7 @@ impl Runtime {
         let hidden = self.spec.dims.hidden;
         let mut b = self.launcher(self.kernel("embed"));
         b.arg(&self.embed).arg(run.tokens).arg(&self.pre.x);
-        let config = LaunchConfig {
-            grid_dim: (grid(hidden, 256), run.n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(hidden, 256), run.n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -726,7 +727,8 @@ impl Runtime {
         let p = self.spec.prelude.as_ref().expect("a prelude");
         let launch = &pb.launch[node as usize];
         let spec_node = &p.node[node as usize];
-        let hosted: Vec<&super::HostRuntime> = layer.map_or(Vec::new(), |l| l.prelude_host.iter().filter(|h| spec_node.bind.values().any(|b| matches!(b, Bind::Weight { weight, .. } if *weight == h.table.weight))).collect());
+        let hosted: Vec<&super::HostRuntime> =
+            layer.map_or(Vec::new(), |l| l.prelude_host.iter().filter(|h| spec_node.bind.values().any(|b| matches!(b, Bind::Weight { weight, .. } if *weight == h.table.weight))).collect());
         if !hosted.is_empty() {
             self.stage_host_rows(&hosted, geom, buffers)?;
         }
@@ -980,13 +982,21 @@ impl Runtime {
 
     fn linear_op(&self, weight: Weight, input: Buf, output: Buf, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
         let (w, bias) = self.weight_of(weight, layer);
-        if matches!(weight, Weight::LmHead | Weight::MtpHead) && let Some(part) = &self.head_part {
+        if matches!(weight, Weight::LmHead | Weight::MtpHead)
+            && let Some(part) = &self.head_part
+        {
             return self.sharded_head(weight, w, input, output, part, run);
         }
         let rows = weight.rows(&self.spec);
         let hidden = self.spec.dims.hidden;
         let head = weight == Weight::LmHead;
-        let tokens = if head { run.rows.len() } else if weight == Weight::MtpFcHidden { run.n * self.spec.draft_width() / hidden } else { run.n };
+        let tokens = if head {
+            run.rows.len()
+        } else if weight == Weight::MtpFcHidden {
+            run.n * self.spec.draft_width() / hidden
+        } else {
+            run.n
+        };
         if input.is_planes() {
             let planes = self.planes(input);
             let x = if head { planes.rows(0, tokens, hidden) } else { planes.all() };
@@ -1049,11 +1059,7 @@ impl Runtime {
             .arg(&self.mm_meta)
             .arg(&self.mm_table)
             .arg(&self.seq);
-        let config = LaunchConfig {
-            grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1),
-            block_dim: (a.head_dim.max(32) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1), block_dim: (a.head_dim.max(32) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -1065,20 +1071,8 @@ impl Runtime {
         let table = self.slot_table(self.seq as usize);
         let ntok = n as i32;
         let mut b = self.launcher(self.kernel("flash_attention"));
-        b.arg(&pre.qkv)
-            .arg(buf.k_cache())
-            .arg(buf.v_cache())
-            .arg(&table)
-            .arg(&buf.pos)
-            .arg(&l.kv)
-            .arg(&pre.attn)
-            .arg(&ntok)
-            .arg(&l.window);
-        let config = LaunchConfig {
-            grid_dim: (grid(n, 16), a.heads as u32, 1),
-            block_dim: (128, 1, 1),
-            shared_mem_bytes: self.smem["flash_attention"],
-        };
+        b.arg(&pre.qkv).arg(buf.k_cache()).arg(buf.v_cache()).arg(&table).arg(&buf.pos).arg(&l.kv).arg(&pre.attn).arg(&ntok).arg(&l.window);
+        let config = LaunchConfig { grid_dim: (grid(n, 16), a.heads as u32, 1), block_dim: (128, 1, 1), shared_mem_bytes: self.smem["flash_attention"] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -1088,11 +1082,7 @@ impl Runtime {
         let pre = &self.pre;
         let mut b = self.launcher(self.kernel("swiglu"));
         b.arg(&pre.gate_up).arg(&pre.act);
-        let config = LaunchConfig {
-            grid_dim: (grid(inter, 256), n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(inter, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }

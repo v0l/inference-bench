@@ -18,16 +18,7 @@ fn usage() -> &'static str {
 }
 
 fn hops(g: &Generated, stages: usize) -> Vec<f64> {
-    (0..stages)
-        .map(|i| {
-            median(
-                g.decode_steps
-                    .iter()
-                    .map(|t| ms(t.stage[i]) - ms(t.compute[i]))
-                    .collect(),
-            )
-        })
-        .collect()
+    (0..stages).map(|i| median(g.decode_steps.iter().map(|t| ms(t.stage[i]) - ms(t.compute[i])).collect())).collect()
 }
 
 fn main() -> Result<()> {
@@ -59,12 +50,7 @@ fn main() -> Result<()> {
         }
         "run" => {
             let p = config.pipeline.context("the config has no [pipeline] table")?;
-            let prompts: Vec<usize> = args
-                .next()
-                .unwrap_or_else(|| "128".into())
-                .split(',')
-                .map(|s| s.parse().context(usage()))
-                .collect::<Result<_>>()?;
+            let prompts: Vec<usize> = args.next().unwrap_or_else(|| "128".into()).split(',').map(|s| s.parse().context(usage())).collect::<Result<_>>()?;
             let new_tokens: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(128);
             let runs: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(3);
             let chunk: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1024);

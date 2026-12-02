@@ -1,4 +1,3 @@
-
 use super::{digits, suffix};
 use crate::speech::tts::text::Lang;
 pub(super) fn times(word: &str, lang: Lang) -> Option<String> {
@@ -11,8 +10,7 @@ pub(super) fn times(word: &str, lang: Lang) -> Option<String> {
 }
 fn en(word: &str) -> Option<String> {
     let (hour, minutes, separator, rest) = parse(word, &[':', '.'])?;
-    let meridiem =
-        ["AM", "PM", "am", "pm"].into_iter().find_map(|m| Some((m, rest.strip_prefix(m)?)));
+    let meridiem = ["AM", "PM", "am", "pm"].into_iter().find_map(|m| Some((m, rest.strip_prefix(m)?)));
     let (meridiem, rest) = meridiem.unwrap_or(("", rest));
     let suffix = suffix(rest)?;
     if separator == '.' && meridiem.is_empty() {

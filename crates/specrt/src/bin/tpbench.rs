@@ -20,7 +20,18 @@ struct Args {
 
 fn parse() -> Result<Args> {
     let mut it = std::env::args().skip(1);
-    let mut a = Args { spec: it.next().context("usage: tpbench SPEC.toml [--tp N] [--batch B] [--decode N] [--prompt N] [--compare 1,2]")?, tp: 1, batch: 1, decode: 128, prompt: 512, compare: None, max_ctx: 8192, exact: false, split_acts: false, split: None };
+    let mut a = Args {
+        spec: it.next().context("usage: tpbench SPEC.toml [--tp N] [--batch B] [--decode N] [--prompt N] [--compare 1,2]")?,
+        tp: 1,
+        batch: 1,
+        decode: 128,
+        prompt: 512,
+        compare: None,
+        max_ctx: 8192,
+        exact: false,
+        split_acts: false,
+        split: None,
+    };
     while let Some(k) = it.next() {
         if k == "--split-acts" {
             a.split_acts = true;
@@ -32,7 +43,13 @@ fn parse() -> Result<Args> {
         }
         let v = it.next().with_context(|| format!("{k} needs a value"))?;
         match k.as_str() {
-            "--split" => a.split = Some(match v.as_str() { "experts" => specrt::spec::TpSplit::Experts, "columns" => specrt::spec::TpSplit::Columns, _ => specrt::spec::TpSplit::Auto }),
+            "--split" => {
+                a.split = Some(match v.as_str() {
+                    "experts" => specrt::spec::TpSplit::Experts,
+                    "columns" => specrt::spec::TpSplit::Columns,
+                    _ => specrt::spec::TpSplit::Auto,
+                })
+            }
             "--tp" => a.tp = v.parse()?,
             "--batch" => a.batch = v.parse()?,
             "--decode" => a.decode = v.parse()?,
@@ -165,9 +182,5 @@ fn main() -> Result<()> {
         return compare(&spec, &a, &tps);
     }
     let l = layout(&spec, &a, a.tp)?;
-    if a.tp == 1 {
-        run(GpuExecutor::new(Runtime::load_layout(&spec, l)?)?, &spec, &a, 1)
-    } else {
-        run(TpExecutor::load(&spec, l, &(0..a.tp).collect::<Vec<_>>())?, &spec, &a, a.tp)
-    }
+    if a.tp == 1 { run(GpuExecutor::new(Runtime::load_layout(&spec, l)?)?, &spec, &a, 1) } else { run(TpExecutor::load(&spec, l, &(0..a.tp).collect::<Vec<_>>())?, &spec, &a, a.tp) }
 }

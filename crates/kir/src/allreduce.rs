@@ -141,15 +141,7 @@ impl AllReduceKernel {
     }
 
     pub fn describe(&self) -> String {
-        let mut s = format!(
-            "{}\nallreduce {} ranks={} dtype={} threads={} blocks={}",
-            self.target.describe(),
-            self.mode.tag(),
-            self.ranks,
-            self.dtype.tag(),
-            self.threads,
-            self.blocks
-        );
+        let mut s = format!("{}\nallreduce {} ranks={} dtype={} threads={} blocks={}", self.target.describe(), self.mode.tag(), self.ranks, self.dtype.tag(), self.threads, self.blocks);
         if let Mode::AddRmsNorm { width, eps } = self.mode {
             s.push_str(&format!(" width={width} eps={}", lit(eps)));
         }

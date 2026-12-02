@@ -498,7 +498,9 @@ impl Stage {
         stages
             .into_iter()
             .map(|s| match s {
-                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => Stage::Loop { var, axis, start: f(&start), end: f(&end), step: f(&step), schedule, owner, body: Stage::map_ix_bounds(body, f) },
+                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => {
+                    Stage::Loop { var, axis, start: f(&start), end: f(&end), step: f(&step), schedule, owner, body: Stage::map_ix_bounds(body, f) }
+                }
                 Stage::When { lhs, rhs, body } => Stage::When { lhs: f(&lhs), rhs: f(&rhs), body: Stage::map_ix_bounds(body, f) },
                 Stage::Let { var, value } => Stage::Let { var, value: f(&value) },
                 s => s,
@@ -728,10 +730,14 @@ impl Kernel {
     }
 
     pub fn describe(&self) -> String {
-        let axes: Vec<String> = self.axes.iter().map(|a| match self.extent(&a.name) {
-            Ok(v) => format!("{}={v}", a.name),
-            Err(_) => format!("{}={}", a.name, a.extent),
-        }).collect();
+        let axes: Vec<String> = self
+            .axes
+            .iter()
+            .map(|a| match self.extent(&a.name) {
+                Ok(v) => format!("{}={v}", a.name),
+                Err(_) => format!("{}={}", a.name, a.extent),
+            })
+            .collect();
         let g = &self.grid;
         let rest: String = g.rest.iter().map(|d| format!(", {}: ceil({} / {})", d.var, d.axis, d.per_block)).collect();
         let mut out = format!("kernel {}  axes {}  grid(blk: ceil({} / {}){rest})  block(warp: {}, lane: {})\n", self.name, axes.join(" "), g.axis, g.per_block, g.warps, g.lanes);

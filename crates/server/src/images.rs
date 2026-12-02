@@ -15,7 +15,26 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio::sync::{Semaphore, mpsc};
 
-const ACCEPTED: &[&str] = &["model", "prompt", "n", "size", "seed", "response_format", "output_format", "negative_prompt", "steps", "guidance", "sampler", "stream", "partial_images", "user", "quality", "style", "background", "moderation"];
+const ACCEPTED: &[&str] = &[
+    "model",
+    "prompt",
+    "n",
+    "size",
+    "seed",
+    "response_format",
+    "output_format",
+    "negative_prompt",
+    "steps",
+    "guidance",
+    "sampler",
+    "stream",
+    "partial_images",
+    "user",
+    "quality",
+    "style",
+    "background",
+    "moderation",
+];
 
 pub struct Gate {
     running: Arc<Semaphore>,
@@ -174,7 +193,13 @@ pub(crate) fn admit(state: &Arc<AppState>) -> Result<Ticket, ApiError> {
     state.images.admit(state.config.retry_after_secs)
 }
 
-pub(crate) async fn start_job(state: &Arc<AppState>, model: Option<&str>, job: MediaJob, ticket: Ticket, seconds: Option<f64>) -> Result<(String, mpsc::UnboundedReceiver<Update>, CancelOnDrop), ApiError> {
+pub(crate) async fn start_job(
+    state: &Arc<AppState>,
+    model: Option<&str>,
+    job: MediaJob,
+    ticket: Ticket,
+    seconds: Option<f64>,
+) -> Result<(String, mpsc::UnboundedReceiver<Update>, CancelOnDrop), ApiError> {
     let model = state.manager.requested_model(model)?;
     let flag = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop::new(flag.clone());
@@ -335,7 +360,11 @@ mod tests {
 
     #[test]
     fn a_request_parses_with_openai_names_and_the_extras() {
-        let r = parse(&json!({"prompt": "a fox", "n": 2, "size": "64x32", "seed": 7, "response_format": "url", "negative_prompt": "blur", "steps": 3, "guidance": 4.5, "sampler": "euler", "stream": true}), 0).unwrap();
+        let r = parse(
+            &json!({"prompt": "a fox", "n": 2, "size": "64x32", "seed": 7, "response_format": "url", "negative_prompt": "blur", "steps": 3, "guidance": 4.5, "sampler": "euler", "stream": true}),
+            0,
+        )
+        .unwrap();
         assert_eq!((r.job.width, r.job.height, r.job.n, r.job.seed, r.job.steps, r.job.guidance), (64, 32, 2, 7, Some(3), Some(4.5)));
         assert!(r.url && r.stream);
         assert_eq!(r.job.negative_prompt, "blur");

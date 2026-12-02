@@ -60,7 +60,12 @@ fn the_head_is_a_plan_from_the_family_and_the_graph() {
     assert!(ops.iter().any(|o| matches!(o, Op::Dit(DitOp::Glu { .. }))) && ops.iter().any(|o| matches!(o, Op::Dit(DitOp::GatedAdd { .. }))));
     assert!(head.plan.tail.iter().any(|o| matches!(o, Op::Dit(DitOp::Map { expr: "z + h_step * u", .. }))), "the step rule is an expression");
     assert!(head.scalar_values(0, &[2.5]).unwrap_err().to_string().contains("outside the model's range"));
-    let mut header: Vec<String> = serde_json::from_str::<Vec<(String, String, Vec<usize>)>>(&std::fs::read_to_string(dir().join("haru-4b.header.json")).unwrap()).unwrap().into_iter().filter(|r| r.0.starts_with("head.")).map(|r| r.0).collect();
+    let mut header: Vec<String> = serde_json::from_str::<Vec<(String, String, Vec<usize>)>>(&std::fs::read_to_string(dir().join("haru-4b.header.json")).unwrap())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.0.starts_with("head."))
+        .map(|r| r.0)
+        .collect();
     header.sort();
     let mut planned: Vec<String> = Vec::new();
     let mut add = |ops: &[Op], blocks: Option<usize>| {

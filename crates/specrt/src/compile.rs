@@ -1,7 +1,7 @@
 use crate::fusion::{self, CaptureSection, Costs, FusionReport, Part, Probe, Section, SectionFusion, Unit};
 use crate::gemm;
 use crate::plan::{Buf, Emitted, Fused, Op, Phase, Plan, QuantSource, Weight, weight_kind};
-use crate::signature::{Count, Contract, Declared, Signature, Tensor, check_contract, contract, key, Place, Signer, layers_using, ranked};
+use crate::signature::{Contract, Count, Declared, Place, Signature, Signer, Tensor, check_contract, contract, key, layers_using, ranked};
 use crate::spec::Spec;
 use crate::tp::Shard;
 use anyhow::{Result, bail};
@@ -110,7 +110,17 @@ pub fn gemv_layout(signer: &Signer, ops: &[Op], layer: usize) -> Result<Vec<Op>>
             Op::Linear { weight, quant, input, output } => Op::Linear { weight, quant, input: read(input, &alias)?, output: row_form(output) },
             Op::DecodeAttention => Op::StepAttention,
             Op::GdnDecode => Op::GdnStep,
-            Op::Embed | Op::Clear { .. } | Op::NormAdd { .. } | Op::ScaledAdd { .. } | Op::QkNorm | Op::LogitScale | Op::LogitSoftcap | Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => *op,
+            Op::Embed
+            | Op::Clear { .. }
+            | Op::NormAdd { .. }
+            | Op::ScaledAdd { .. }
+            | Op::QkNorm
+            | Op::LogitScale
+            | Op::LogitSoftcap
+            | Op::MoeRoute
+            | Op::MoeExperts
+            | Op::MoeCombine
+            | Op::MoeCombineInto { .. } => *op,
             ref other => bail!("pass {GEMV_LAYOUT}: {} has no single row form", other.label()),
         };
         if alias == Alias::X && writes_x(signer, &lowered, layer)? {
@@ -152,7 +162,14 @@ impl Ctx<'_> {
         use kir::allreduce::{AllReduceKernel, Dtype, Mode};
         let mode = Mode::AddRmsNorm { width: self.spec.dims.hidden as u32, eps: self.spec.norm.eps as f32 };
         let k = AllReduceKernel::new(self.target, 2, Dtype::F32, mode, 1).ok()?;
-        let e = Emitted { kernel: gemm::intern(&crate::allreduce::kernel_name(mode, Dtype::F32)), params: k.params(), threads: k.threads, rows: self.spec.dims.hidden, rows_per_block: self.spec.dims.hidden, blocks_per_sm: None };
+        let e = Emitted {
+            kernel: gemm::intern(&crate::allreduce::kernel_name(mode, Dtype::F32)),
+            params: k.params(),
+            threads: k.threads,
+            rows: self.spec.dims.hidden,
+            rows_per_block: self.spec.dims.hidden,
+            blocks_per_sm: None,
+        };
         Some(Ctx::fused(vec![Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }], vec![(0, e)]))
     }
 
@@ -166,7 +183,9 @@ impl Ctx<'_> {
             return None;
         }
         match (self.ops[a], self.ops[b]) {
-            (Op::GdnConv, Op::GdnQkNorm) if units.iter().all(|u| u.part == Part::Whole) && units.iter().any(|u| u.op == a) => Some((b, vec![self.joined(crate::codegen::DELTA_CONV_QK_NORM, vec![Op::GdnConv, Op::GdnQkNorm])?])),
+            (Op::GdnConv, Op::GdnQkNorm) if units.iter().all(|u| u.part == Part::Whole) && units.iter().any(|u| u.op == a) => {
+                Some((b, vec![self.joined(crate::codegen::DELTA_CONV_QK_NORM, vec![Op::GdnConv, Op::GdnQkNorm])?]))
+            }
             (Op::GdnGatedNorm, linear @ Op::Linear { weight: Weight::LinOut, input: Buf::GdnPlanes, .. }) => {
                 let quant = units.iter().filter(|u| u.op == b).all(|u| u.part == Part::Quant);
                 (quant && units.iter().any(|u| u.op == b)).then_some(())?;
@@ -252,7 +271,11 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
         return Ok((Vec::new(), None));
     }
     let writes_x = ops.iter().map(|o| writes_x(signer, o, layer)).collect::<Result<Vec<bool>>>()?;
-    let joins = if opts.delta_joins && opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() { crate::codegen::delta_join_launches(spec, target).unwrap_or_default() } else { Vec::new() };
+    let joins = if opts.delta_joins && opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() {
+        crate::codegen::delta_join_launches(spec, target).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let ctx = Ctx { spec, target, opts, ops, layers, writes_x, joins };
     let emits = |units: &[&Unit]| ctx.launches(units);
     let count = Count::new(phase, if phase == Phase::Prefill { prefill_tokens(spec, opts) } else { 1 }, opts.context);

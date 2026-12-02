@@ -1,8 +1,8 @@
 use kir::compose::Stage;
 use kir::expr::Expr;
 use kir::gemm::{
-    BatchShape, Epilogue, Fp4Gemv, Fp8Scale, GemmPath, GemmShape, KernelInstance, MmaShape, Policy, Request, Select, Tile, TileChoice,
-    Tuning, Variant, WeightFormat, candidates, eligible, pick_key, pick_suffix, record_pick, select, tune_bucket, tuned_request,
+    BatchShape, Epilogue, Fp4Gemv, Fp8Scale, GemmPath, GemmShape, KernelInstance, MmaShape, Policy, Request, Select, Tile, TileChoice, Tuning, Variant, WeightFormat, candidates, eligible, pick_key,
+    pick_suffix, record_pick, select, tune_bucket, tuned_request,
 };
 use kir::gemv::{Gemv, GemvKernel};
 use kir::heavy::{self, Family, Heavy, HeavyError, Slot};
@@ -106,17 +106,11 @@ fn cuda_gemm_goldens_per_family_and_target() {
 #[test]
 fn wgsl_dequant_goldens_per_format() {
     let t = wgsl();
-    for (name, shape, wf) in [
-        ("qkv_mma", qkv(), WeightFormat::Bf16),
-        ("down_mma", down(), WeightFormat::Fp8),
-        ("gate_up_f4w", gate_up(), WeightFormat::Fp4),
-    ] {
+    for (name, shape, wf) in [("qkv_mma", qkv(), WeightFormat::Bf16), ("down_mma", down(), WeightFormat::Fp8), ("gate_up_f4w", gate_up(), WeightFormat::Fp4)] {
         let k = KernelInstance::gemm(&t, name, shape, wf, Tile::SMALL, true, false).unwrap();
         let src = kir::wgsl::emit_gemm(&k).unwrap();
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_FLOAT16)
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_FLOAT16).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         golden(&format!("{name}.wgsl"), &src);
     }
 }
@@ -539,10 +533,7 @@ fn attaching_the_residual_and_act_stages_rebuilds_the_hand_epilogues() {
 #[test]
 fn an_epilogue_no_emitter_spells_is_refused_naming_the_pass() {
     let t = Target::sm_120();
-    let scale = vec![
-        Stage::Epilogue { dst: "y".into(), expr: Expr::parse("acc * 0.5").unwrap(), mat: Default::default() },
-        Stage::TileStore { dst: heavy::OUT.into(), value: "y".into(), tile: None },
-    ];
+    let scale = vec![Stage::Epilogue { dst: "y".into(), expr: Expr::parse("acc * 0.5").unwrap(), mat: Default::default() }, Stage::TileStore { dst: heavy::OUT.into(), value: "y".into(), tile: None }];
     let err = store_only(&t, "qkv_mma", qkv(), WeightFormat::Bf16, Tile::SMALL).attach(&t, "epilogue_attach", Slot::Epilogue, scale).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("pass epilogue_attach") && msg.contains("qkv_mma") && msg.contains("no emitter spells"), "{msg}");
@@ -562,10 +553,7 @@ fn the_fused_kernel_budget_is_checked_against_the_target_and_names_the_pass() {
     let tight = Target { max_regs: b.regs - 1, ..t };
     let err = h.budget(&tight, "slot_fit").unwrap_err();
     assert_eq!(err, HeavyError::Budget { pass: "slot_fit".into(), kernel: "qkv_mma_big".into(), what: "registers per thread", need: b.regs as u64, limit: b.regs as u64 - 1 });
-    let norm = vec![
-        Stage::TileLoad { dst: "x".into(), src: "x".into(), tile: None, mat: Default::default() },
-        Stage::BlockSum { dst: "total".into(), expr: Expr::parse("x * x").unwrap() },
-    ];
+    let norm = vec![Stage::TileLoad { dst: "x".into(), src: "x".into(), tile: None, mat: Default::default() }, Stage::BlockSum { dst: "total".into(), expr: Expr::parse("x * x").unwrap() }];
     let err = h.clone().attach(&t, "prologue_attach", Slot::Prologue, norm.clone()).unwrap_err();
     let msg = err.to_string();
     assert!(msg.starts_with("pass prologue_attach: kernel qkv_mma_big needs") && msg.contains("bytes of shared memory"), "{msg}");

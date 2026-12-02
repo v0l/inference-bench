@@ -32,8 +32,7 @@ impl ChunkProducts {
     pub const AV: ChunkProducts = ChunkProducts(32);
     pub const KV: ChunkProducts = ChunkProducts(64);
     pub const ALL: ChunkProducts = ChunkProducts(127);
-    pub const NAMED: [(&'static str, ChunkProducts); 7] =
-        [("KK", Self::KK), ("QK", Self::QK), ("WY", Self::WY), ("WS", Self::WS), ("QS", Self::QS), ("AV", Self::AV), ("KV", Self::KV)];
+    pub const NAMED: [(&'static str, ChunkProducts); 7] = [("KK", Self::KK), ("QK", Self::QK), ("WY", Self::WY), ("WS", Self::WS), ("QS", Self::QS), ("AV", Self::AV), ("KV", Self::KV)];
 
     pub fn has(self, p: ChunkProducts) -> bool {
         self.0 & p.0 == p.0
@@ -87,7 +86,11 @@ pub struct LinearShape {
 impl fmt::Debug for LinearShape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("LinearShape");
-        d.field("key_heads", &self.key_heads).field("value_heads", &self.value_heads).field("head_dim", &self.head_dim).field("conv_kernel", &self.conv_kernel).field("tiled_value_heads", &self.tiled_value_heads);
+        d.field("key_heads", &self.key_heads)
+            .field("value_heads", &self.value_heads)
+            .field("head_dim", &self.head_dim)
+            .field("conv_kernel", &self.conv_kernel)
+            .field("tiled_value_heads", &self.tiled_value_heads);
         if self.gate_sigmoid {
             d.field("gate_sigmoid", &true);
         }
@@ -133,16 +136,7 @@ impl Family {
             Family::Step => &["gdn_step"],
             Family::Chunk => &["gdn_chunk_prep", "gdn_chunk_scan"],
             Family::Verify => &["gdn_conv_verify", "gdn_conv_commit", "gdn_verify", "gdn_commit", "gdn_defer"],
-            Family::Draft => &[
-                "mtp_fc_in",
-                "mtp_draft",
-                "mtp_fill",
-                "mtp_copy",
-                "mtp_pick_rows",
-                "mtp_round_in",
-                "mtp_chain_rows",
-                "spec_accept",
-            ],
+            Family::Draft => &["mtp_fc_in", "mtp_draft", "mtp_fill", "mtp_copy", "mtp_pick_rows", "mtp_round_in", "mtp_chain_rows", "spec_accept"],
             Family::DraftStreams => &["mtp_streams_in", "mtp_copy_w", "mtp_state_save", "mtp_state_load", "mtp_replay_rows", "mtp_replay_seqs"],
         }
     }

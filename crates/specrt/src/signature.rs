@@ -228,7 +228,16 @@ impl<'a> Signer<'a> {
     pub fn new(spec: &'a Spec) -> Result<Signer<'a>> {
         let target = crate::codegen::default_target();
         let ctx = crate::engine::DEFAULT_CTX;
-        Ok(Signer { spec, described: crate::codegen::described_kernels(spec, 1, ctx, &target)?, mixer: crate::codegen::mixer_kernels(spec, 1, ctx, &target)?, gated: crate::codegen::gated_kernels(spec, &target)?, prelude: crate::codegen::prelude_kernels(spec, ctx, &target)?, per_layer: crate::codegen::per_layer_kernels(spec, &target)?, inputs: crate::codegen::input_kernels(spec, &target)?, ranked: false })
+        Ok(Signer {
+            spec,
+            described: crate::codegen::described_kernels(spec, 1, ctx, &target)?,
+            mixer: crate::codegen::mixer_kernels(spec, 1, ctx, &target)?,
+            gated: crate::codegen::gated_kernels(spec, &target)?,
+            prelude: crate::codegen::prelude_kernels(spec, ctx, &target)?,
+            per_layer: crate::codegen::per_layer_kernels(spec, &target)?,
+            inputs: crate::codegen::input_kernels(spec, &target)?,
+            ranked: false,
+        })
     }
 
     pub fn ranked(self, ranked: bool) -> Signer<'a> {
@@ -373,7 +382,14 @@ impl<'a> Signer<'a> {
         Signature { class: Class::Gemm, reads, writes: vec![out] }
     }
 
-    fn bound(&self, kernel: &kir::Kernel, bind: &BTreeMap<String, Bind>, scratch: &BTreeMap<String, String>, ints: &BTreeMap<String, String>, defaults: &dyn Fn(&str) -> Option<Tensor>) -> Result<Signature> {
+    fn bound(
+        &self,
+        kernel: &kir::Kernel,
+        bind: &BTreeMap<String, Bind>,
+        scratch: &BTreeMap<String, String>,
+        ints: &BTreeMap<String, String>,
+        defaults: &dyn Fn(&str) -> Option<Tensor>,
+    ) -> Result<Signature> {
         let (mut reads, mut writes): (Vec<Tensor>, Vec<Tensor>) = (Vec::new(), Vec::new());
         let dim = |s: &str| crate::state::dim_at(self.spec, s, crate::engine::DEFAULT_CTX);
         let mut planes_out = false;
@@ -391,7 +407,12 @@ impl<'a> Signer<'a> {
                     },
                 },
                 Some(Bind::State { state }) => match crate::state::named(self.spec, state) {
-                    Some(s) if s.positional() => Tensor::new(Place::Cache(state.clone()), if p.access == kir::Access::Write { Rows::Tokens } else { Rows::Context }, s.token_layer_bytes(self.spec, 0, 1), Form::Paged(self.spec.runtime.kv_dtype)),
+                    Some(s) if s.positional() => Tensor::new(
+                        Place::Cache(state.clone()),
+                        if p.access == kir::Access::Write { Rows::Tokens } else { Rows::Context },
+                        s.token_layer_bytes(self.spec, 0, 1),
+                        Form::Paged(self.spec.runtime.kv_dtype),
+                    ),
                     Some(s) => Tensor::new(Place::State(state.clone()), Rows::Seqs, s.elements(self.spec)?, Form::F32),
                     None => bail!("{} binds state {state:?}, which the spec does not declare", kernel.name),
                 },
@@ -504,7 +525,11 @@ impl<'a> Signer<'a> {
             }
         }
         let width = self.spec.gated_residual().map(|h| h.width(self.hidden())).or(self.spec.hyper.as_ref().map(|h| h.streams * self.hidden())).unwrap_or(1);
-        let streams_place = if self.spec.gated_residual().is_none() && self.spec.hyper.is_some() { Tensor::buf(Buf::Streams, Rows::Tokens, width) } else { Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32) };
+        let streams_place = if self.spec.gated_residual().is_none() && self.spec.hyper.is_some() {
+            Tensor::buf(Buf::Streams, Rows::Tokens, width)
+        } else {
+            Tensor::new(Place::Local("streams".into()), Rows::Tokens, width, Form::F32)
+        };
         let mut sig = Signature { class: class_of(&kernel.body), reads: Vec::new(), writes: Vec::new() };
         for q in kernel.params.iter().filter(|q| q.role != kir::Role::Value) {
             let t = match bind.get(q.name) {
@@ -544,7 +569,14 @@ impl<'a> Signer<'a> {
 
     pub(crate) fn delta_shape(&self) -> Option<DeltaShape> {
         let la = self.spec.linear_attention.as_ref()?;
-        Some(DeltaShape { head: la.key_head_dim, key_dim: la.key_heads * la.key_head_dim, value_heads: la.value_heads, value_head: la.value_head_dim, conv_width: la.conv_dim(), history: la.conv_kernel - 1 })
+        Some(DeltaShape {
+            head: la.key_head_dim,
+            key_dim: la.key_heads * la.key_head_dim,
+            value_heads: la.value_heads,
+            value_head: la.value_head_dim,
+            conv_width: la.conv_dim(),
+            history: la.conv_kernel - 1,
+        })
     }
 
     pub(crate) fn gdn_local(&self, name: &str) -> Tensor {
@@ -583,7 +615,11 @@ impl<'a> Signer<'a> {
             Op::GdnQkNorm => sig(Class::RowReduce, vec![local("delta mix")], vec![local("delta qn"), local("delta kn")]),
             Op::GdnGates => sig(
                 Class::Elementwise,
-                vec![Tensor::buf(Buf::PreBa, Rows::Tokens, la.ba_rows()), Tensor::weight("linear_attn.A_log", 1, la.value_heads, Form::F32), Tensor::weight("linear_attn.dt_bias", 1, la.value_heads, Form::F32)],
+                vec![
+                    Tensor::buf(Buf::PreBa, Rows::Tokens, la.ba_rows()),
+                    Tensor::weight("linear_attn.A_log", 1, la.value_heads, Form::F32),
+                    Tensor::weight("linear_attn.dt_bias", 1, la.value_heads, Form::F32),
+                ],
                 vec![local("delta g"), local("delta beta")],
             ),
             Op::GdnScan => {
@@ -641,7 +677,11 @@ impl<'a> Signer<'a> {
             },
             Op::MoeExperts => {
                 let matrices = if self.spec.mlp.mapped.is_some() { 2 } else { 3 };
-                let mut reads = vec![rows, routes, Tensor::new(Place::Weight("mlp.experts".into()), Rows::Experts { total: m.local_experts(), top_k: m.top_k() }, matrices * m.expert_intermediate * h, Form::Weight(q))];
+                let mut reads = vec![
+                    rows,
+                    routes,
+                    Tensor::new(Place::Weight("mlp.experts".into()), Rows::Experts { total: m.local_experts(), top_k: m.top_k() }, matrices * m.expert_intermediate * h, Form::Weight(q)),
+                ];
                 if m.shared_intermediate > 0 {
                     reads.push(Tensor::weight("mlp.shared_expert", 1, matrices * m.shared_intermediate * h, Form::Weight(q)));
                 }
@@ -697,7 +737,9 @@ impl<'a> Signer<'a> {
                 let rows = if which == NormKind::Final && into.is_planes() { Rows::Out } else { Rows::Tokens };
                 sig(Class::RowReduce, vec![Tensor::buf(Buf::X, rows, h), self.norm_weight(which)], vec![Tensor::buf(into, rows, h)])
             }
-            Op::NormAdd { which, from, into } => sig(Class::RowReduce, vec![Tensor::buf(from, Rows::Tokens, h), self.norm_weight(which), Tensor::buf(into, Rows::Tokens, h)], vec![Tensor::buf(into, Rows::Tokens, h)]),
+            Op::NormAdd { which, from, into } => {
+                sig(Class::RowReduce, vec![Tensor::buf(from, Rows::Tokens, h), self.norm_weight(which), Tensor::buf(into, Rows::Tokens, h)], vec![Tensor::buf(into, Rows::Tokens, h)])
+            }
             Op::Clear { buf } => sig(Class::Elementwise, Vec::new(), vec![Tensor::buf(buf, Rows::Tokens, h)]),
             Op::Split { from, into } => sig(Class::Elementwise, vec![Tensor::buf(from, Rows::Tokens, h)], vec![Tensor::buf(into, Rows::Tokens, h)]),
             Op::QkNorm => sig(
@@ -738,7 +780,12 @@ impl<'a> Signer<'a> {
                 let width = spec.draft_width();
                 sig(
                     Class::Gather,
-                    vec![tokens_in, Tensor::new(Place::Input("hidden"), Rows::Tokens, width, Form::F32), Tensor::new(Place::Weight("embed_tokens.weight".into()), Rows::Tokens, h, Form::Bf16), Tensor::weight("mtp norms", 1, h + width, Form::F32)],
+                    vec![
+                        tokens_in,
+                        Tensor::new(Place::Input("hidden"), Rows::Tokens, width, Form::F32),
+                        Tensor::new(Place::Weight("embed_tokens.weight".into()), Rows::Tokens, h, Form::Bf16),
+                        Tensor::weight("mtp norms", 1, h + width, Form::F32),
+                    ],
                     vec![Tensor::buf(Buf::FcPlanes, Rows::Tokens, h), Tensor::buf(Buf::DraftPlanes, Rows::Tokens, width)],
                 )
             }
@@ -748,7 +795,12 @@ impl<'a> Signer<'a> {
             }
             Op::MtpIn => sig(
                 Class::Gather,
-                vec![tokens_in, Tensor::new(Place::Input("hidden"), Rows::Tokens, h, Form::F32), Tensor::new(Place::Weight("embed_tokens.weight".into()), Rows::Tokens, h, Form::Bf16), Tensor::weight("mtp norms", 2, h, Form::F32)],
+                vec![
+                    tokens_in,
+                    Tensor::new(Place::Input("hidden"), Rows::Tokens, h, Form::F32),
+                    Tensor::new(Place::Weight("embed_tokens.weight".into()), Rows::Tokens, h, Form::Bf16),
+                    Tensor::weight("mtp norms", 2, h, Form::F32),
+                ],
                 vec![Tensor::buf(Buf::FcPlanes, Rows::Tokens, 2 * h)],
             ),
             Op::MtpGather => sig(Class::Gather, vec![self.x()], vec![Tensor::new(Place::Local("draft rows".into()), Rows::Tokens, h, Form::F32)]),

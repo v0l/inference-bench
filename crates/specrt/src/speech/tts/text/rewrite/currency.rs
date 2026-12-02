@@ -1,4 +1,3 @@
-
 use super::numbers::number_words;
 use super::{all_digits, split_suffix};
 use crate::speech::tts::text::Lang;
@@ -55,9 +54,7 @@ pub(in crate::speech::tts::text) fn is_symbol(c: char) -> bool {
 pub(super) fn currency(word: &str, lang: Lang) -> Option<String> {
     let (body, suffix) = split_suffix(word);
     if let Some(body) = body.strip_prefix('-')
-        && let Some(amount) = body
-            .strip_prefix(Currency::SYMBOLS)
-            .or_else(|| body.strip_prefix("R$").filter(|_| lang == Lang::Pt))
+        && let Some(amount) = body.strip_prefix(Currency::SYMBOLS).or_else(|| body.strip_prefix("R$").filter(|_| lang == Lang::Pt))
     {
         let symbol = &body[..body.len() - amount.len()];
         return currency(&format!("{symbol}-{amount}{suffix}"), lang);
@@ -157,12 +154,9 @@ fn split_symbol(word: &str, lang: Lang) -> Option<(Currency, &str)> {
 
 fn with_cents(amount: &str, currency: Currency, lang: Lang) -> Option<String> {
     let (whole, cents) = match lang {
-        Lang::En => amount.rsplit_once('.').filter(|(whole, _)| {
-            all_digits(whole)
-                || whole.split(',').enumerate().all(|(i, group)| {
-                    all_digits(group) && if i == 0 { group.len() <= 3 } else { group.len() == 3 }
-                })
-        })?,
+        Lang::En => amount
+            .rsplit_once('.')
+            .filter(|(whole, _)| all_digits(whole) || whole.split(',').enumerate().all(|(i, group)| all_digits(group) && if i == 0 { group.len() <= 3 } else { group.len() == 3 }))?,
         Lang::Fr => amount.rsplit_once(',').filter(|(whole, _)| all_digits(whole))?,
         Lang::De | Lang::Es | Lang::Pt => return None,
     };

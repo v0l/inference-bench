@@ -118,7 +118,12 @@ impl HostTts {
         let inputs = spec.inputs.as_ref().context("no [inputs]")?;
         let latent_dim = inputs.width_of(&tts.latent).context("[tts] latent is not an input stream")?;
         let voice_dim = inputs.width_of(&tts.voice).context("[tts] voice is not an input stream")?;
-        ensure!(head.head.input_width("noise")? == latent_dim && head.head.input_width("hidden")? == hidden, "the flow head reads {} wide latents and {} wide hidden rows, the backbone gives {latent_dim} and {hidden}", head.head.input_width("noise")?, head.head.input_width("hidden")?);
+        ensure!(
+            head.head.input_width("noise")? == latent_dim && head.head.input_width("hidden")? == hidden,
+            "the flow head reads {} wide latents and {} wide hidden rows, the backbone gives {latent_dim} and {hidden}",
+            head.head.input_width("noise")?,
+            head.head.input_width("hidden")?
+        );
         ensure!(bos.len() == latent_dim, "{} has {} values for a {latent_dim} wide latent", tts.bos, bos.len());
         let rules = plan::Rules::from_spec(&tts)?;
         Ok(HostTts { spec, tts, decoder, head, rules, bos, latent_dim, voice_dim })
@@ -176,10 +181,13 @@ impl HostTts {
     pub fn voice_prefix(&self, voice: &Voice) -> Result<Sequence> {
         let (tokens, streams) = self.prompt(Some(voice), &[])?;
         let n = tokens.len() - 1;
-        let streams = streams.into_iter().map(|(k, v)| {
-            let w = v.len() / tokens.len();
-            (k, v[..n * w].to_vec())
-        }).collect();
+        let streams = streams
+            .into_iter()
+            .map(|(k, v)| {
+                let w = v.len() / tokens.len();
+                (k, v[..n * w].to_vec())
+            })
+            .collect();
         let mut seq = self.decoder.new_sequence();
         self.decoder.prefill_with(&mut seq, &tokens[..n], streams)?;
         Ok(seq)

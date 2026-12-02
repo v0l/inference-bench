@@ -1,4 +1,3 @@
-
 use super::tlds::is_tld;
 use super::{spell_short, suffix};
 use crate::speech::tts::text::{Lang, SpecialChars};
@@ -21,9 +20,7 @@ pub(super) fn urls(word: &str, lang: Lang) -> Option<String> {
 
     let (label, mut rest) = run(rest, |c| c.is_alphanumeric() || c == '-')?;
     let mut labels = vec![label];
-    while let Some((label, after)) =
-        rest.strip_prefix('.').and_then(|r| run(r, |c| c.is_alphanumeric() || c == '-'))
-    {
+    while let Some((label, after)) = rest.strip_prefix('.').and_then(|r| run(r, |c| c.is_alphanumeric() || c == '-')) {
         labels.push(label);
         rest = after;
     }
@@ -91,21 +88,9 @@ mod tests {
                 "H-T-T-P-S colon slash slash W-W-W dot example dot com slash path slash T-O dash \
                  page slash",
             ),
-            (
-                Lang::En,
-                "http://sub.domain.co.uk",
-                "H-T-T-P colon slash slash sub dot domain dot C-O dot U-K",
-            ),
-            (
-                Lang::Fr,
-                "https://www.kyutai.fr",
-                "H-T-T-P-S deux-points slash slash W-W-W point kyutai point F-R",
-            ),
-            (
-                Lang::Fr,
-                "www.it-management.com/promo",
-                "W-W-W point I-T tiret management point com slash promo",
-            ),
+            (Lang::En, "http://sub.domain.co.uk", "H-T-T-P colon slash slash sub dot domain dot C-O dot U-K"),
+            (Lang::Fr, "https://www.kyutai.fr", "H-T-T-P-S deux-points slash slash W-W-W point kyutai point F-R"),
+            (Lang::Fr, "www.it-management.com/promo", "W-W-W point I-T tiret management point com slash promo"),
             (Lang::En, "example.com.", "example dot com."),
             (Lang::En, "abc123.io/v2", "abc 1 2 3 dot I-O slash v 2"),
             (Lang::En, "hello.world", "hello dot world"),
@@ -119,21 +104,8 @@ mod tests {
         for (lang, input, expected) in cases {
             assert_eq!(urls(input, lang).as_deref(), Some(expected), "{lang:?} {input:?}");
         }
-        let declined = [
-            "test.",
-            "3.14",
-            "1.234",
-            "e.g.",
-            "example.html",
-            "example.com/index.html",
-            "example.com?q=1",
-            "ftp://example.com",
-            "https://",
-            "example..com",
-            "foo@bar.com",
-            "it.Now",
-            "yes.No",
-        ];
+        let declined =
+            ["test.", "3.14", "1.234", "e.g.", "example.html", "example.com/index.html", "example.com?q=1", "ftp://example.com", "https://", "example..com", "foo@bar.com", "it.Now", "yes.No"];
         for input in declined {
             assert_eq!(urls(input, Lang::En), None, "{input:?}");
         }

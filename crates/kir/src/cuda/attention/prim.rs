@@ -336,4 +336,3 @@ pub fn norm_rope_call(args: &[&str], slot: &str) -> String {
     s.push_str(");");
     s
 }
-

@@ -63,21 +63,10 @@ impl ModuleIndex {
     pub fn load(dir: &Path) -> Result<Self> {
         let read = |f: &str| std::fs::read_to_string(dir.join(f));
         let dep = read("modules.dep").with_context(|| format!("{}/modules.dep", dir.display()))?;
-        Ok(Self::parse_with_aliases(
-            &dep,
-            &read("modules.softdep").unwrap_or_default(),
-            &read("modules.builtin").unwrap_or_default(),
-            &read("modules.alias").unwrap_or_default(),
-        ))
+        Ok(Self::parse_with_aliases(&dep, &read("modules.softdep").unwrap_or_default(), &read("modules.builtin").unwrap_or_default(), &read("modules.alias").unwrap_or_default()))
     }
 
-    fn visit(
-        &self,
-        name: &str,
-        out: &mut Vec<String>,
-        seen: &mut BTreeSet<String>,
-        soft: bool,
-    ) -> Result<()> {
+    fn visit(&self, name: &str, out: &mut Vec<String>, seen: &mut BTreeSet<String>, soft: bool) -> Result<()> {
         let name = name.replace('-', "_");
         if !seen.insert(name.clone()) || self.builtin.contains(&name) {
             return Ok(());
@@ -112,12 +101,7 @@ impl ModuleIndex {
         Ok(out)
     }
 
-    pub fn closure_after(
-        &self,
-        wanted: &[String],
-        soft: &[String],
-        loaded: &[String],
-    ) -> Result<Vec<String>> {
+    pub fn closure_after(&self, wanted: &[String], soft: &[String], loaded: &[String]) -> Result<Vec<String>> {
         let mut out = Vec::new();
         let mut seen: BTreeSet<String> = loaded.iter().map(|p| name_of(p)).collect();
         for s in soft {
@@ -174,9 +158,7 @@ impl ModInfo {
     }
 
     pub fn read(ko: &[u8]) -> Result<Self> {
-        let Some(section) = crate::elf::section(ko, ".modinfo")? else {
-            bail!("no .modinfo section, not a kernel module")
-        };
+        let Some(section) = crate::elf::section(ko, ".modinfo")? else { bail!("no .modinfo section, not a kernel module") };
         let info = Self::parse(section);
         ensure!(!info.name.is_empty(), "the module has no name in .modinfo");
         Ok(info)
@@ -184,11 +166,7 @@ impl ModInfo {
 
     pub fn check_release(&self, release: &str) -> Result<()> {
         let built_for = self.vermagic.split_whitespace().next().unwrap_or_default();
-        ensure!(
-            built_for == release,
-            "module {} was built for kernel {built_for}, the image runs {release}",
-            self.name
-        );
+        ensure!(built_for == release, "module {} was built for kernel {built_for}, the image runs {release}", self.name);
         Ok(())
     }
 }
@@ -241,14 +219,7 @@ kernel/net/core/failover.ko.xz:
         let alias = "alias crypto-crc32c crc32c_intel\nalias crypto-crc32c crc32c_generic\nalias pci:v00001AF4d* virtio_net\n";
         let idx = ModuleIndex::parse_with_aliases(DEP, SOFT, "", alias);
         let got = idx.closure(&["jbd2".into()]).unwrap();
-        assert_eq!(
-            got,
-            [
-                "kernel/arch/x86/crypto/crc32c-intel.ko.xz",
-                "kernel/crypto/crc32c_generic.ko.xz",
-                "kernel/fs/jbd2/jbd2.ko.xz"
-            ]
-        );
+        assert_eq!(got, ["kernel/arch/x86/crypto/crc32c-intel.ko.xz", "kernel/crypto/crc32c_generic.ko.xz", "kernel/fs/jbd2/jbd2.ko.xz"]);
     }
 
     #[test]
@@ -274,17 +245,9 @@ kernel/net/core/failover.ko.xz:
     fn an_extra_module_pulls_in_its_tree_dependencies_and_skips_ones_already_loaded() {
         let dep = "kernel/drivers/gpu/drm/drm.ko.xz:\nkernel/crypto/ecdh_generic.ko.xz:\nkernel/lib/crc16.ko.xz:\n";
         let idx = ModuleIndex::parse(dep, "", "kernel/crypto/ecdsa_generic.ko\n");
-        let got = idx
-            .closure_after(
-                &["drm".into()],
-                &["ecdh_generic".into(), "ecdsa_generic".into(), "nope".into()],
-                &["kernel/lib/crc16.ko.xz".into()],
-            )
-            .unwrap();
+        let got = idx.closure_after(&["drm".into()], &["ecdh_generic".into(), "ecdsa_generic".into(), "nope".into()], &["kernel/lib/crc16.ko.xz".into()]).unwrap();
         assert_eq!(got, ["kernel/crypto/ecdh_generic.ko.xz", "kernel/drivers/gpu/drm/drm.ko.xz"]);
-        let again = idx
-            .closure_after(&["drm".into()], &[], &["kernel/drivers/gpu/drm/drm.ko.xz".into()])
-            .unwrap();
+        let again = idx.closure_after(&["drm".into()], &[], &["kernel/drivers/gpu/drm/drm.ko.xz".into()]).unwrap();
         assert!(again.is_empty());
     }
 

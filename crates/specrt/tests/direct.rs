@@ -38,10 +38,7 @@ fn rdma_ip() -> Option<String> {
         return Some(ip);
     }
     let text = std::process::Command::new("ip").args(["-4", "-o", "addr"]).output().ok()?;
-    String::from_utf8_lossy(&text.stdout)
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(3).map(|a| a.split('/').next().unwrap().to_string()))
-        .find(|a| a.starts_with("10.100.50."))
+    String::from_utf8_lossy(&text.stdout).lines().filter_map(|l| l.split_whitespace().nth(3).map(|a| a.split('/').next().unwrap().to_string())).find(|a| a.starts_with("10.100.50."))
 }
 
 fn prompt(n: usize) -> Vec<u32> {

@@ -1,4 +1,3 @@
-
 use super::{digits, suffix};
 use crate::speech::tts::text::Lang;
 pub(super) fn dates(word: &str, _lang: Lang) -> Option<String> {
@@ -21,14 +20,7 @@ mod tests {
 
     #[test]
     fn dates_are_read_out() {
-        let cases = [
-            ("1/5/2011...", "1-5 2011..."),
-            ("16/01/1980", "16-01 1980"),
-            ("12/31/2020.", "12-31 2020."),
-            ("20/12/15", "20-12 15"),
-            ("1/5.", "1-5."),
-            ("1/5", "1-5"),
-        ];
+        let cases = [("1/5/2011...", "1-5 2011..."), ("16/01/1980", "16-01 1980"), ("12/31/2020.", "12-31 2020."), ("20/12/15", "20-12 15"), ("1/5.", "1-5."), ("1/5", "1-5")];
         for (input, expected) in cases {
             assert_eq!(dates(input, Lang::En).as_deref(), Some(expected), "{input:?}");
         }

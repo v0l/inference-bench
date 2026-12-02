@@ -27,31 +27,11 @@ impl StatePool {
         ctx.bind_to_thread()?;
         let prop = Self::prop(ctx);
         let mut granularity = 0usize;
-        check(
-            unsafe {
-                sys::cuMemGetAllocationGranularity(
-                    &mut granularity,
-                    &prop,
-                    sys::CUmemAllocationGranularity_flags::CU_MEM_ALLOC_GRANULARITY_MINIMUM,
-                )
-            },
-            "allocation granularity",
-        )?;
+        check(unsafe { sys::cuMemGetAllocationGranularity(&mut granularity, &prop, sys::CUmemAllocationGranularity_flags::CU_MEM_ALLOC_GRANULARITY_MINIMUM) }, "allocation granularity")?;
         let pages = (stride_bytes * slots).div_ceil(granularity);
         let mut base: CUdeviceptr = 0;
         check(unsafe { sys::cuMemAddressReserve(&mut base, pages * granularity, 0, 0, 0) }, "reserve address range")?;
-        Ok(StatePool {
-            ctx: ctx.clone(),
-            base,
-            stride: stride_bytes,
-            slots,
-            granularity,
-            pages,
-            refs: vec![0; pages],
-            handles: HashMap::new(),
-            live: vec![false; slots],
-            outstanding: 0,
-        })
+        Ok(StatePool { ctx: ctx.clone(), base, stride: stride_bytes, slots, granularity, pages, refs: vec![0; pages], handles: HashMap::new(), live: vec![false; slots], outstanding: 0 })
     }
 
     fn prop(ctx: &Arc<CudaContext>) -> sys::CUmemAllocationProp {

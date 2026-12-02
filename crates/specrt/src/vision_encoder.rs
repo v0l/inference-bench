@@ -269,7 +269,13 @@ fn prefix(ck: &Checkpoint) -> Result<&'static str> {
 }
 
 pub fn has_tower(ck: &Checkpoint, cfg: &VisionConfig) -> bool {
-    if cfg.tiled() { tiled_prefix(ck).is_some() } else if cfg.pooled() { pooled_prefix(ck).is_some() } else { prefix(ck).is_ok() }
+    if cfg.tiled() {
+        tiled_prefix(ck).is_some()
+    } else if cfg.pooled() {
+        pooled_prefix(ck).is_some()
+    } else {
+        prefix(ck).is_ok()
+    }
 }
 
 fn pooled_prefix(ck: &Checkpoint) -> Option<&'static str> {
@@ -305,12 +311,7 @@ fn pooled_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig) -
     let raw = channels * cfg.patch_size * cfg.patch_size;
     let cols = raw.div_ceil(8) * 8;
     let conv = ck.bf16(&format!("{p}.embeddings.patch_embedding.weight"), &[hidden, channels, cfg.patch_size, cfg.patch_size])?;
-    let patch = Linear {
-        w: stream.clone_htod(&padded_columns(&conv, hidden, raw, cols))?,
-        b: upload(stream, ck, &format!("{p}.embeddings.patch_embedding.bias"), &[hidden])?,
-        rows: hidden,
-        cols,
-    };
+    let patch = Linear { w: stream.clone_htod(&padded_columns(&conv, hidden, raw, cols))?, b: upload(stream, ck, &format!("{p}.embeddings.patch_embedding.bias"), &[hidden])?, rows: hidden, cols };
     let positions = ck.bf16(&format!("{p}.embeddings.position_embedding.weight"), &[cfg.num_position_embeddings, hidden])?;
     let positions: Vec<f32> = positions.iter().map(|&v| bf16_to_f32(v)).collect();
     let pos_embed = stream.clone_htod(&positions)?;
@@ -339,14 +340,7 @@ fn pooled_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig) -
         }
     }
     let proj = Linear { w: stream.clone_htod(&transposed)?, b: stream.clone_htod(&vec![0u16; out])?, rows: out, cols: hidden };
-    let pool = Pool {
-        post: norm(stream, ck, &format!("{p}.post_layernorm"), hidden)?,
-        soft_norm,
-        proj,
-        kernel: cfg.pool_kernel(),
-        side: cfg.side(),
-        eps: cfg.layer_norm_eps.unwrap_or(1e-6) as f32,
-    };
+    let pool = Pool { post: norm(stream, ck, &format!("{p}.post_layernorm"), hidden)?, soft_norm, proj, kernel: cfg.pool_kernel(), side: cfg.side(), eps: cfg.layer_norm_eps.unwrap_or(1e-6) as f32 };
     Ok((patch, pos_embed, blocks, pool))
 }
 
@@ -357,12 +351,7 @@ fn upload(stream: &Arc<CudaStream>, ck: &Checkpoint, name: &str, shape: &[usize]
 
 fn linear(stream: &Arc<CudaStream>, ck: &Checkpoint, base: &str, rows: usize, cols: usize) -> Result<Linear> {
     ensure!(cols.is_multiple_of(8) && rows.is_multiple_of(2), "{base}: {rows}x{cols} is not a multiple of the mma tile steps");
-    Ok(Linear {
-        w: upload(stream, ck, &format!("{base}.weight"), &[rows, cols])?,
-        b: upload(stream, ck, &format!("{base}.bias"), &[rows])?,
-        rows,
-        cols,
-    })
+    Ok(Linear { w: upload(stream, ck, &format!("{base}.weight"), &[rows, cols])?, b: upload(stream, ck, &format!("{base}.bias"), &[rows])?, rows, cols })
 }
 
 fn norm(stream: &Arc<CudaStream>, ck: &Checkpoint, base: &str, width: usize) -> Result<Norm> {
@@ -627,11 +616,7 @@ impl VisionEncoder {
             Out::AddInPlace(o) => o.device_ptr(&self.stream).0,
             _ => 0,
         };
-        let cfg = LaunchConfig {
-            grid_dim: ((l.rows as u32).div_ceil(GEMM_BN), (rows as u32).div_ceil(GEMM_BM), 1),
-            block_dim: (GEMM_THREADS, 1, 1),
-            shared_mem_bytes: GEMM_SMEM,
-        };
+        let cfg = LaunchConfig { grid_dim: ((l.rows as u32).div_ceil(GEMM_BN), (rows as u32).div_ceil(GEMM_BM), 1), block_dim: (GEMM_THREADS, 1, 1), shared_mem_bytes: GEMM_SMEM };
         let mut b = self.stream.launch_builder(&self.mma);
         b.arg(&a.hi).arg(&a.lo).arg(&l.w).arg(&l.b);
         match out {
@@ -871,13 +856,7 @@ impl VisionEncoder {
                 VisionOp::Attention => {
                     let mut b = s.launch_builder(&self.flash);
                     b.arg(&*packed).arg(&seg_lo).arg(&seg_hi).arg(&mut att.hi).arg(&mut att.lo).arg(&t32).arg(&h32).arg(&hd32).arg(&scale_log2);
-                    unsafe {
-                        b.launch(LaunchConfig {
-                            grid_dim: ((tokens as u32).div_ceil(FLASH_BQ), heads as u32, 1),
-                            block_dim: (FLASH_THREADS, 1, 1),
-                            shared_mem_bytes: flash_smem(head_dim),
-                        })
-                    }?;
+                    unsafe { b.launch(LaunchConfig { grid_dim: ((tokens as u32).div_ceil(FLASH_BQ), heads as u32, 1), block_dim: (FLASH_THREADS, 1, 1), shared_mem_bytes: flash_smem(head_dim) }) }?;
                 }
                 VisionOp::Proj { block } => self.gemm(&self.blocks[block].proj, att, Out::AddInPlace(x), tokens, Act::None)?,
                 VisionOp::MlpUp { block } => self.gemm(&self.blocks[block].up, xn, Out::Split(mid), tokens, self.act)?,

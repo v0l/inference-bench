@@ -3,9 +3,11 @@ pub mod attention;
 pub mod bandwidth;
 pub mod compose;
 pub mod conv;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod debug;
-pub mod desc;
 pub mod dequant;
+pub mod desc;
 pub mod duplex;
 pub mod expr;
 pub mod gemm;
@@ -16,13 +18,19 @@ pub mod hash;
 pub mod heavy;
 pub mod hip;
 pub mod int;
-pub mod ir;
 pub mod iq_tables;
+pub mod ir;
 pub mod layout;
 pub mod linear;
-pub mod module;
 pub mod mel;
+pub mod module;
 pub mod moe;
+#[cfg(feature = "msl")]
+pub mod msl;
+#[cfg(feature = "msl")]
+pub mod msl_gemv;
+#[cfg(feature = "msl")]
+pub mod msl_ops;
 pub mod ops;
 pub mod prims;
 pub mod recur;
@@ -32,14 +40,6 @@ pub mod scan;
 pub mod target;
 pub mod vision;
 pub mod weight_quant;
-#[cfg(feature = "cuda")]
-pub mod cuda;
-#[cfg(feature = "msl")]
-pub mod msl;
-#[cfg(feature = "msl")]
-pub mod msl_gemv;
-#[cfg(feature = "msl")]
-pub mod msl_ops;
 #[cfg(feature = "wgsl")]
 pub mod wgsl;
 
@@ -146,11 +146,7 @@ impl Kernel {
         let k = Kernel {
             name: "rmsnorm",
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("weight", Role::Weight, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("weight", Role::Weight, Access::Read), param("out", Role::Activation, Access::Write)],
             threads,
             smem_bytes,
             body: Body::RmsNorm { width, eps, sum, offset },
@@ -166,11 +162,7 @@ impl Kernel {
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("weight", Role::Weight, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("weight", Role::Weight, Access::Read), param("out", Role::Activation, Access::Write)],
             threads,
             smem_bytes,
             body: Body::RmsNormSegment { width, stride, start, eps, sum },
@@ -205,11 +197,7 @@ impl Kernel {
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("delta", Role::Activation, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("delta", Role::Activation, Access::Read), param("out", Role::Activation, Access::Write)],
             threads: pick_threads(t, threads),
             smem_bytes: 0,
             body: Body::Add { width, scale: 1.0 },
@@ -263,10 +251,7 @@ impl Kernel {
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("gate_up", Role::Activation, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("gate_up", Role::Activation, Access::Read), param("out", Role::Activation, Access::Write)],
             threads: pick_threads(t, threads),
             smem_bytes: 0,
             body: Body::GatedActivation { width, act },
@@ -345,10 +330,7 @@ impl Kernel {
         t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
         let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
         if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
-            return Err(format!(
-                "{}: threads {} must be a power of two up to the target limit {}",
-                self.name, self.threads, t.max_threads
-            ));
+            return Err(format!("{}: threads {} must be a power of two up to the target limit {}", self.name, self.threads, t.max_threads));
         }
         if self.smem_bytes > t.smem_limit {
             return Err(format!("{}: {} bytes of shared memory exceeds the target limit {}", self.name, self.smem_bytes, t.smem_limit));
@@ -367,13 +349,7 @@ impl Kernel {
                 if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
-                &[
-                    (Role::Activation, Access::Read),
-                    (Role::Activation, Access::Read),
-                    (Role::Weight, Access::Read),
-                    (Role::Activation, Access::Write),
-                    (Role::Activation, Access::Write),
-                ]
+                &[(Role::Activation, Access::Read), (Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write), (Role::Activation, Access::Write)]
             }
             Body::NormAdd { width, eps, sum, .. } => {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {

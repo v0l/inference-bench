@@ -1,9 +1,9 @@
 use crate::engine::Assets;
 use crate::runtime::{Layout, Runtime, Sampling, kv_block_bytes};
 use crate::sched::{self, ChainMetrics, Config, Event, Executor, Finish, GpuExecutor, PipelineExecutor, Scheduler, SeqId};
+pub use crate::sessions::SessionOptions;
 use crate::spec::{PrefixCacheOptions, Spec};
 pub use crate::spec::{RuntimeOptions, TileChoice};
-pub use crate::sessions::SessionOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftTokens {
@@ -77,7 +77,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServeOptions {
@@ -197,9 +196,7 @@ impl ServeOptions {
     }
 
     pub fn layout(&self, spec: &Spec) -> Layout {
-        let kv = self.kv_cache_bytes.map(|b| b as usize).or_else(|| {
-            self.kv_cache_tokens.map(|t| (t.div_ceil(crate::codegen::PAGE) + self.max_num_seqs) * kv_block_bytes(spec, 1))
-        });
+        let kv = self.kv_cache_bytes.map(|b| b as usize).or_else(|| self.kv_cache_tokens.map(|t| (t.div_ceil(crate::codegen::PAGE) + self.max_num_seqs) * kv_block_bytes(spec, 1)));
         let len = self.model_len(spec).unwrap_or(crate::engine::DEFAULT_CTX);
         let mut layout = Layout::serving(spec, len, self.max_num_seqs, kv);
         layout.prefill_chunk = layout.prefill_chunk.min(self.max_batched_tokens.max(64));
@@ -208,15 +205,11 @@ impl ServeOptions {
 }
 
 pub fn check_pool_tokens(pool_tokens: usize, max_model_len: usize) -> Result<()> {
-    anyhow::ensure!(
-        pool_tokens >= max_model_len,
-        "the KV cache holds {pool_tokens} tokens but one request may be {max_model_len} tokens long: raise the KV cache size or lower the context length"
-    );
+    anyhow::ensure!(pool_tokens >= max_model_len, "the KV cache holds {pool_tokens} tokens but one request may be {max_model_len} tokens long: raise the KV cache size or lower the context length");
     Ok(())
 }
 
-pub const LATENCY_BUCKETS: [f64; 14] =
-    [0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.5, 10.0];
+pub const LATENCY_BUCKETS: [f64; 14] = [0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.5, 10.0];
 pub const COUNT_BUCKETS: [f64; 12] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 256.0, 1024.0, 4096.0, 8192.0, 16384.0];
 pub const WAIT_BUCKETS: [f64; 16] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
 pub const TOKEN_BUCKETS: [f64; 14] = [0.0, 16.0, 64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0, 65536.0, 131072.0, 262144.0];
@@ -504,10 +497,7 @@ impl Core {
         let shared = stats.clone();
         let pulse = Arc::new(Pulse::new());
         let thread_pulse = pulse.clone();
-        let thread = std::thread::Builder::new()
-            .name("specrt-serve".into())
-            .spawn(move || engine(ready_tx, inbox, shared, thread_pulse))
-            .context("serving thread")?;
+        let thread = std::thread::Builder::new().name("specrt-serve".into()).spawn(move || engine(ready_tx, inbox, shared, thread_pulse)).context("serving thread")?;
         let vision = ready.recv().context("the serving thread stopped while loading")??;
         let failure = Arc::new(Mutex::new(None));
         let inflight: Inflight = Default::default();
@@ -516,17 +506,7 @@ impl Core {
             let (f, i, s) = (failure.clone(), inflight.clone(), stopping.clone());
             std::thread::Builder::new().name("specrt-watchdog".into()).spawn(move || watch(pulse, limit, f, i, s)).context("watchdog thread")?;
         }
-        Ok(Arc::new(Core {
-            vision,
-            jobs: Mutex::new(Some(jobs)),
-            stats,
-            thread: Mutex::new(Some(thread)),
-            max_model_len,
-            failure,
-            inflight,
-            stopping,
-            sessions,
-        }))
+        Ok(Arc::new(Core { vision, jobs: Mutex::new(Some(jobs)), stats, thread: Mutex::new(Some(thread)), max_model_len, failure, inflight, stopping, sessions }))
     }
 
     pub fn failure(&self) -> Option<String> {
@@ -602,7 +582,15 @@ fn open_sessions(spec: &Spec, opts: &ServeOptions) -> Result<Option<Arc<crate::s
     Ok(Some(Arc::new(crate::sessions::Shared::new(store, o))))
 }
 
-fn start_engine(spec: &Spec, opts: ServeOptions, sessions: Option<Arc<crate::sessions::Shared>>, ready: Sender<Result<bool>>, inbox: Receiver<Job>, stats: Arc<Mutex<Stats>>, pulse: Arc<Pulse>) -> Result<()> {
+fn start_engine(
+    spec: &Spec,
+    opts: ServeOptions,
+    sessions: Option<Arc<crate::sessions::Shared>>,
+    ready: Sender<Result<bool>>,
+    inbox: Receiver<Job>,
+    stats: Arc<Mutex<Stats>>,
+    pulse: Arc<Pulse>,
+) -> Result<()> {
     let decode_cpu = opts.decode_cpu;
     if opts.placement.as_ref().is_some_and(|p| p.remote.is_some()) {
         match build_remote(spec, &opts) {
@@ -752,13 +740,7 @@ fn build_remote(spec: &Spec, opts: &ServeOptions) -> Result<Scheduler<crate::rem
     spec.mtp = None;
     let placement = opts.placement.as_ref().context("remote serving needs [placement]")?;
     let remote = placement.remote.as_ref().context("remote serving needs [placement.remote]")?;
-    let mut coordinator = crate::coordinator::Coordinator::new(
-        &spec,
-        placement.clone(),
-        remote.key()?,
-        Duration::from_millis(remote.timeout_ms),
-        Duration::from_millis(remote.member_ttl_ms),
-    )?;
+    let mut coordinator = crate::coordinator::Coordinator::new(&spec, placement.clone(), remote.key()?, Duration::from_millis(remote.timeout_ms), Duration::from_millis(remote.member_ttl_ms))?;
     coordinator.set_link(remote.link());
     let layout = opts.layout(&spec);
     let mut exec = crate::remote::ChainExecutor::new(coordinator, layout.max_ctx, layout.slots, layout.prefill_chunk);
@@ -870,8 +852,7 @@ impl EncodeLane {
                             return;
                         }
                     }
-                    let requests: Vec<crate::media_encode::MediaRequest> =
-                        keep.iter().map(|j| crate::media_encode::MediaRequest { prompt: &j.request.prompt, media: &j.request.media }).collect();
+                    let requests: Vec<crate::media_encode::MediaRequest> = keep.iter().map(|j| crate::media_encode::MediaRequest { prompt: &j.request.prompt, media: &j.request.media }).collect();
                     let plans = encoder.plan_batch(&requests);
                     drop(requests);
                     for (job, plan) in keep.into_iter().zip(plans) {
@@ -1014,8 +995,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             }
         }
         let mut events = Vec::new();
-        let gone: Vec<SeqId> =
-            live.iter().filter(|(_, l)| l.cancel.load(Ordering::Relaxed)).map(|(id, _)| *id).collect();
+        let gone: Vec<SeqId> = live.iter().filter(|(_, l)| l.cancel.load(Ordering::Relaxed)).map(|(id, _)| *id).collect();
         for id in gone {
             sched.cancel(id, &mut events);
         }
@@ -1023,17 +1003,18 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             break;
         }
         if let Some(reason) = sched.exec.refresh()
-            && !live.is_empty() {
-                tracing::error!(%reason, "stage chain changed, failing in-flight requests");
-                let mut drop_events = Vec::new();
-                for id in live.keys().copied().collect::<Vec<_>>() {
-                    sched.cancel(id, &mut drop_events);
-                }
-                for (_, l) in live.drain() {
-                    let _ = l.events.send(SeqEvent::Failed(reason.clone()));
-                }
-                continue;
+            && !live.is_empty()
+        {
+            tracing::error!(%reason, "stage chain changed, failing in-flight requests");
+            let mut drop_events = Vec::new();
+            for id in live.keys().copied().collect::<Vec<_>>() {
+                sched.cancel(id, &mut drop_events);
             }
+            for (_, l) in live.drain() {
+                let _ = l.events.send(SeqEvent::Failed(reason.clone()));
+            }
+            continue;
+        }
         pulse.enter();
         sched.tick_sessions();
         pulse.leave();
@@ -1063,14 +1044,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             s.spec_accepted += r.accepted as u64;
             s.step_secs.observe(started.elapsed().as_secs_f64());
             s.step_secs_fine.observe(started.elapsed().as_secs_f64());
-            tracing::debug!(
-                rows = r.decode_rows,
-                mtp = r.speculated,
-                fused = r.fused,
-                prefill_tokens = r.prefill_tokens,
-                step_ms = started.elapsed().as_secs_f64() * 1e3,
-                "step"
-            );
+            tracing::debug!(rows = r.decode_rows, mtp = r.speculated, fused = r.fused, prefill_tokens = r.prefill_tokens, step_ms = started.elapsed().as_secs_f64() * 1e3, "step");
             if r.decode_rows > 0 {
                 s.decode_batch.observe(r.decode_rows as f64);
             }
@@ -1351,10 +1325,14 @@ impl Serving {
 
     fn logprob_text(&self, lp: &crate::logprobs::TokenLogprob) -> TokenLogprobText {
         let (token, bytes) = self.token_text(lp.token);
-        let top = lp.top.iter().map(|&(t, l)| {
-            let (s, b) = self.token_text(t);
-            (s, b, l)
-        }).collect();
+        let top = lp
+            .top
+            .iter()
+            .map(|&(t, l)| {
+                let (s, b) = self.token_text(t);
+                (s, b, l)
+            })
+            .collect();
         TokenLogprobText { token, bytes, logprob: lp.logprob, top }
     }
 
@@ -1560,10 +1538,7 @@ mod watchdog_tests {
     fn media_job(cancelled: bool) -> (Job, std::sync::mpsc::Receiver<SeqEvent>) {
         let (mut j, rx) = job();
         j.cancel = Arc::new(AtomicBool::new(cancelled));
-        j.request.media = vec![sched::MediaInput {
-            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 80, 60], data: Vec::new(), layout: [0, 0] }),
-            hash: [7; 32],
-        }];
+        j.request.media = vec![sched::MediaInput { processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 80, 60], data: Vec::new(), layout: [0, 0] }), hash: [7; 32] }];
         (j, rx)
     }
 
@@ -1643,21 +1618,13 @@ mod watchdog_tests {
         let release = Arc::new(AtomicBool::new(false));
         let started = Arc::new(AtomicBool::new(false));
         let tokens = crate::vision::VisionTokens { image: 9, video: 10, start: 11, end: 12 };
-        let encoder = crate::media_encode::MediaEncoder::new(
-            Box::new(HeldEncoder { release: release.clone(), started: started.clone() }),
-            tokens,
-            2,
-            crate::spec::VisionOptions::default(),
-        );
+        let encoder = crate::media_encode::MediaEncoder::new(Box::new(HeldEncoder { release: release.clone(), started: started.clone() }), tokens, 2, crate::spec::VisionOptions::default());
         let mut sched = Scheduler::new(VisionExec { encoder: Arc::new(encoder) }, Config::default());
         let (tx, inbox) = channel::<Job>();
         let (mut image, image_rx) = job();
         image.request.prompt = vec![1, 11, 9, 9, 9, 9, 12, 2];
         image.request.max_tokens = 4;
-        image.request.media = vec![sched::MediaInput {
-            processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 4, 4], data: vec![0.0; 16], layout: [0, 0] }),
-            hash: [3; 32],
-        }];
+        image.request.media = vec![sched::MediaInput { processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 4, 4], data: vec![0.0; 16], layout: [0, 0] }), hash: [3; 32] }];
         tx.send(image).unwrap();
         let engine = std::thread::spawn(move || run(&mut sched, inbox, Arc::new(Mutex::new(Stats::default())), Arc::new(Pulse::new())));
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1782,7 +1749,20 @@ mod placement_tests {
     }
 
     fn device(i: usize, gib: f64) -> DeviceConfig {
-        DeviceConfig { name: format!("box/gpu{i}"), memory_gib: gib, bandwidth_gbs: 1792.0, tflops: 500.0, ordinal: Some(i), address: None, reserve_gib: Some(0.0), link: LinkConfig::default(), offload: None, host: Some("box".into()), peer: None, wgpu: false }
+        DeviceConfig {
+            name: format!("box/gpu{i}"),
+            memory_gib: gib,
+            bandwidth_gbs: 1792.0,
+            tflops: 500.0,
+            ordinal: Some(i),
+            address: None,
+            reserve_gib: Some(0.0),
+            link: LinkConfig::default(),
+            offload: None,
+            host: Some("box".into()),
+            peer: None,
+            wgpu: false,
+        }
     }
 
     fn solved(mode: Profile, devices: &[DeviceConfig]) -> crate::solve::Solved {

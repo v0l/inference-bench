@@ -344,12 +344,7 @@ fn check_windowed(spec: Spec, max_ctx: usize, window: usize, cases: &[Case]) {
                 let longest = *group.iter().max().unwrap() as usize + 1;
                 let same_chunk = h.grid.chunk(p as usize + 1, pos.len()) == h.grid.chunk(longest, seqs);
                 let identical = got[row * q..(row + 1) * q].iter().zip(&alone[row * q..(row + 1) * q]).all(|(a, b)| a.to_bits() == b.to_bits());
-                assert!(
-                    identical || !same_chunk,
-                    "{} lens={:?} row {row}: a verify group row differs from the same row run alone",
-                    spec.name,
-                    case.lens
-                );
+                assert!(identical || !same_chunk, "{} lens={:?} row {row}: a verify group row differs from the same row run alone", spec.name, case.lens);
             }
         }
     }
@@ -430,12 +425,7 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
 #[test]
 #[ignore = "needs a CUDA GPU with NVRTC"]
 fn decode_attention_applies_window_and_softcap_like_the_reference() {
-    let cases = [
-        Case { lens: vec![3, 40, 600], qlen: 1 },
-        Case { lens: vec![5000], qlen: 1 },
-        Case { lens: vec![200, 1000, 5000], qlen: 3 },
-        Case { lens: vec![16397, 70], qlen: 2 },
-    ];
+    let cases = [Case { lens: vec![3, 40, 600], qlen: 1 }, Case { lens: vec![5000], qlen: 1 }, Case { lens: vec![200, 1000, 5000], qlen: 3 }, Case { lens: vec![16397, 70], qlen: 2 }];
     for window in [0usize, 16, 128] {
         let mut spec = tiny();
         spec.attention.softcap = Some(30.0);

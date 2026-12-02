@@ -57,7 +57,8 @@ fn mlx_quantised_tiny_matrices_run_on_the_gemv_and_match_the_dequantised_referen
     let dir = fixture();
     let meta: serde_json::Value = serde_json::from_slice(&read(&dir, "meta.json")).unwrap();
     let (n, k) = (meta["n"].as_u64().unwrap() as usize, meta["k"].as_u64().unwrap() as usize);
-    let cases: Vec<(u8, u16, String)> = meta["cases"].as_array().unwrap().iter().map(|c| (c["bits"].as_u64().unwrap() as u8, c["group"].as_u64().unwrap() as u16, c["tag"].as_str().unwrap().to_string())).collect();
+    let cases: Vec<(u8, u16, String)> =
+        meta["cases"].as_array().unwrap().iter().map(|c| (c["bits"].as_u64().unwrap() as u8, c["group"].as_u64().unwrap() as u16, c["tag"].as_str().unwrap().to_string())).collect();
     let mut kernels = Vec::new();
     for (bits, group, tag) in &cases {
         let a = Affine::mlx(*bits, *group, Scalar::F16);

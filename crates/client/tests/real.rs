@@ -38,7 +38,11 @@ fn tiny_phonon_folder() -> PathBuf {
         }
     }
     std::fs::write(d.join("model.safetensors.index.json"), json!({"weight_map": map}).to_string()).unwrap();
-    std::fs::write(d.join("voices.jsonl"), "{\"filename\": \"voices/tiny.safetensors\", \"name\": \"Hadley\", \"voice_id\": \"tiny\", \"language\": \"en\", \"locale\": \"en-us\", \"gender\": \"female\"}\n").unwrap();
+    std::fs::write(
+        d.join("voices.jsonl"),
+        "{\"filename\": \"voices/tiny.safetensors\", \"name\": \"Hadley\", \"voice_id\": \"tiny\", \"language\": \"en\", \"locale\": \"en-us\", \"gender\": \"female\"}\n",
+    )
+    .unwrap();
     d
 }
 

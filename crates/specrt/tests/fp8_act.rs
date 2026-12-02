@@ -25,8 +25,7 @@ fn argmax(row: &[f32]) -> usize {
 }
 
 fn tokens(name: &str) -> Vec<u32> {
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap();
     meta["tokens"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
 }
 
@@ -47,14 +46,8 @@ fn native_fp8_prefill_stays_inside_the_activation_quantisation_envelope() {
     let error = max_abs(&ours, &weight_only);
     let vocab = spec.dims.vocab;
     let rows = ids.len();
-    let top1 = (0..rows)
-        .filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab]))
-        .count();
-    let ref_top1 = (0..rows)
-        .filter(|&i| {
-            argmax(&act_quantised[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab])
-        })
-        .count();
+    let top1 = (0..rows).filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab])).count();
+    let ref_top1 = (0..rows).filter(|&i| argmax(&act_quantised[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab])).count();
     eprintln!("native fp8 logits vs weight-only: {error} (envelope {envelope}), top1 {top1}/{rows} (reference {ref_top1}/{rows})");
     assert!(error <= 1.5 * envelope, "{error} outside the {envelope} envelope");
     assert!(top1 + 2 >= ref_top1, "{top1} against {ref_top1}");
@@ -78,9 +71,7 @@ fn per_token_activation_scale_prefill_tracks_the_weight_only_channel_model() {
     let error = max_abs(&ours, &weight_only);
     let vocab = spec.dims.vocab;
     let rows = ids.len();
-    let top1 = (0..rows)
-        .filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab]))
-        .count();
+    let top1 = (0..rows).filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&weight_only[i * vocab..(i + 1) * vocab])).count();
     eprintln!("per-token act vs weight-only: {error} of {scale}, top1 {top1}/{rows}");
     assert!(error <= 0.1 * scale, "{error} against {scale}");
     assert!(top1 * 10 >= rows * 8, "{top1}/{rows}");

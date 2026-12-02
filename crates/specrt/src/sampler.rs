@@ -501,7 +501,8 @@ impl Pipeline {
 fn f32_eval(e: &Expr, env: &dyn Fn(&str) -> Option<f64>) -> Result<f32> {
     let mut names = Vec::new();
     e.names(&mut names);
-    let values: BTreeMap<String, f32> = names.iter().map(|n| env(n).map(|v| (n.clone(), v as f32)).with_context(|| format!("the step rule names {n:?}, which is not a step input"))).collect::<Result<_>>()?;
+    let values: BTreeMap<String, f32> =
+        names.iter().map(|n| env(n).map(|v| (n.clone(), v as f32)).with_context(|| format!("the step rule names {n:?}, which is not a step input"))).collect::<Result<_>>()?;
     eval32(e, &values).context("the step rule does not evaluate")
 }
 
@@ -529,7 +530,13 @@ fn eval32(e: &Expr, v: &BTreeMap<String, f32>) -> Option<f32> {
                 ("max", [p, q]) => p.max(*q),
                 ("sqrt", [p]) => p.sqrt(),
                 ("exp", [p]) => p.exp(),
-                ("select", [c, p, q]) => if *c != 0.0 { *p } else { *q },
+                ("select", [c, p, q]) => {
+                    if *c != 0.0 {
+                        *p
+                    } else {
+                        *q
+                    }
+                }
                 ("abs", [p]) => p.abs(),
                 _ => e.eval(&|n| v.get(n).map(|x| f64::from(*x)))? as f32,
             }

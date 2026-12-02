@@ -1,40 +1,40 @@
+mod affine;
 mod allreduce;
 mod attention;
-mod gemm;
-mod quant;
-mod linear;
-mod ggml;
-mod vision;
-mod conv;
-mod ops;
-mod moe;
 mod bandwidth;
-mod weight_quant;
-mod dequant;
-mod affine;
-mod duplex;
-mod mel;
+mod conv;
 mod debug;
+mod dequant;
+mod duplex;
+mod gemm;
+mod ggml;
+mod linear;
+mod mel;
+mod moe;
+mod ops;
+mod quant;
 pub(crate) mod topk;
+mod vision;
+mod weight_quant;
 
-pub use debug::emit_spin_forever;
-pub use bandwidth::emit_bandwidth;
-pub use weight_quant::{emit_scale_search, emit_weight_quant};
-pub use dequant::emit_block_dequant;
 pub use affine::{decoder as affine_decoder, dequant_kernel as affine_dequant_kernel, half_helper as affine_half_helper};
+pub use bandwidth::emit_bandwidth;
+pub use debug::emit_spin_forever;
+pub use dequant::emit_block_dequant;
+pub use weight_quant::{emit_scale_search, emit_weight_quant};
 
 pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
 pub use attention::emit_attention;
 pub(crate) use attention::scan_tile::{TileScan, decode as scan_tile_decode, prefill as scan_tile_prefill};
-pub use linear::emit_linear;
-pub use ggml::emit_ggml;
-pub use vision::{emit_vision, emit_vision_step};
 pub use conv::{emit_line, emit_vae};
 pub use duplex::emit_duplex;
+pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_features};
+pub use ggml::emit_ggml;
+pub use linear::emit_linear;
 pub use mel::emit_mel;
-pub use ops::{emit_ops, emit_silu_sweep};
 pub use moe::emit_moe;
-pub use gemm::{fp4_act_source, emit_gemm, emit_gemms, gemm_library, needs_arch_features};
+pub use ops::{emit_ops, emit_silu_sweep};
+pub use vision::{emit_vision, emit_vision_step};
 
 use crate::layout::{Dialect, Layout};
 use crate::{BlockSum, Body, Kernel, Language, lit};
@@ -184,7 +184,12 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
 
 pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
-    if kernels.iter().any(|k| matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. }) || matches!(&k.body, Body::Compose(c) if c.has_sum()) || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. })) || matches!(&k.body, Body::Seq(s) if s.has_sum())) {
+    if kernels.iter().any(|k| {
+        matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. })
+            || matches!(&k.body, Body::Compose(c) if c.has_sum())
+            || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. }))
+            || matches!(&k.body, Body::Seq(s) if s.has_sum())
+    }) {
         out.push_str(WARP_SUM);
     }
     if kernels.iter().any(|k| matches!(&k.body, Body::Seq(s) if s.has_max())) {
@@ -196,7 +201,10 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     if kernels.iter().any(|k| matches!(&k.body, Body::Compose(c) if c.splits())) {
         out.push_str(SPLIT_BF16);
     }
-    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16))) {
+    if kernels
+        .iter()
+        .any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16)))
+    {
         out.push_str(STORED);
     }
     if kernels.iter().any(|k| k.params.iter().any(|p| p.ty == crate::Scalar::F16)) {

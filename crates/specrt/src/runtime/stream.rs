@@ -1,6 +1,6 @@
 use super::{DeviceAttn, DeviceDescribed, DeviceGdn, DeviceLayer, DeviceMatrix, DeviceMixer};
-use crate::hostpool::{HostPool, PinnedBuf};
 use crate::diskio::{Appender, IoPool, ReadAt, Ticket, round_up};
+use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::OffloadStats;
 use anyhow::Result;
 use cudarc::driver::sys::{CUdeviceptr, CUevent_flags};

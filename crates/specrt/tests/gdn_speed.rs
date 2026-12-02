@@ -122,7 +122,23 @@ fn gdn_state_speed(dtype: specrt::spec::SsmDtype) {
             for l in 0..layers {
                 let slot = l as i32;
                 let mut b = stream.launch_builder(&verify);
-                b.arg(&mix).arg(&lin).arg(&ba).arg(&neg_a).arg(&dt_bias).arg(&norm_w).arg(&state).arg(&out).arg(&klog).arg(&dlog).arg(&glog).arg(pend).arg(&slot).arg(&seq_slots).arg(&vslots).arg(&k1_i).arg(&log_rows);
+                b.arg(&mix)
+                    .arg(&lin)
+                    .arg(&ba)
+                    .arg(&neg_a)
+                    .arg(&dt_bias)
+                    .arg(&norm_w)
+                    .arg(&state)
+                    .arg(&out)
+                    .arg(&klog)
+                    .arg(&dlog)
+                    .arg(&glog)
+                    .arg(pend)
+                    .arg(&slot)
+                    .arg(&seq_slots)
+                    .arg(&vslots)
+                    .arg(&k1_i)
+                    .arg(&log_rows);
                 unsafe { b.launch(LaunchConfig { grid_dim: (vh as u32, nseq as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
             }
         };
@@ -369,7 +385,10 @@ fn gdn_chunk_kernels_speed_on_a_27b_shaped_layer() {
                 let host = stream.clone_dtoh(buf).unwrap();
                 line += &format!(" {name}={}", check_against_baseline(tokens, &format!("{class}-{name}"), &host));
             }
-            eprintln!("gdn tokens={tokens} {class}: prep then scan min {:.3} ms median {:.3} ms; overlapped min {:.3} ms median {:.3} ms; overlapped outputs{line}", serial.0, serial.1, both.0, both.1);
+            eprintln!(
+                "gdn tokens={tokens} {class}: prep then scan min {:.3} ms median {:.3} ms; overlapped min {:.3} ms median {:.3} ms; overlapped outputs{line}",
+                serial.0, serial.1, both.0, both.1
+            );
         }
     }
 }

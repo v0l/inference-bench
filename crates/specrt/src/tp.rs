@@ -257,9 +257,20 @@ pub fn plan_moe(spec: &Spec, m: &crate::spec::Moe, tp: usize) -> Result<MoePlan>
             (Ok(()), Ok(())) => {
                 let width = m.expert_intermediate / tp;
                 if width < MIN_COLUMNS_PER_RANK {
-                    plan(MoeSplit::Experts, format!("a column split leaves {width} columns per expert per rank, under {MIN_COLUMNS_PER_RANK}; each rank owns {} of {} experts, {} active per token", m.experts / tp, m.experts, m.top_k()))
+                    plan(
+                        MoeSplit::Experts,
+                        format!(
+                            "a column split leaves {width} columns per expert per rank, under {MIN_COLUMNS_PER_RANK}; each rank owns {} of {} experts, {} active per token",
+                            m.experts / tp,
+                            m.experts,
+                            m.top_k()
+                        ),
+                    )
                 } else {
-                    plan(MoeSplit::Columns, format!("{width} columns per expert per rank keep the kernels wide and every rank works on every token's {} active experts; the shared expert is split too", m.top_k()))
+                    plan(
+                        MoeSplit::Columns,
+                        format!("{width} columns per expert per rank keep the kernels wide and every rank works on every token's {} active experts; the shared expert is split too", m.top_k()),
+                    )
                 }
             }
         },
@@ -427,9 +438,7 @@ impl RankCut {
             Ok(v / unit)
         };
         Ok(match cut {
-            Cut::Rows(r) if field == "weight_scale_inv" => {
-                Some(Cut::Rows(r.iter().map(|r| Ok(aligned(r.start, FP8_BLOCK)?..aligned(r.end, FP8_BLOCK)?)).collect::<Result<_>>()?))
-            }
+            Cut::Rows(r) if field == "weight_scale_inv" => Some(Cut::Rows(r.iter().map(|r| Ok(aligned(r.start, FP8_BLOCK)?..aligned(r.end, FP8_BLOCK)?)).collect::<Result<_>>()?)),
             Cut::Rows(r) => Some(Cut::Rows(r.clone())),
             Cut::Cols(c) => {
                 let full = c.len() * self.tp;
@@ -719,7 +728,20 @@ mod tests {
     #[test]
     fn every_linear_node_declares_how_it_shards() {
         let shards = crate::graph::Graph::decoder().shards().unwrap();
-        for (w, s) in [("qkv", Shard::Column), ("o", Shard::Row), ("gate_up", Shard::Column), ("down", Shard::Row), ("lin_in", Shard::Column), ("lin_ba", Shard::Column), ("lin_out", Shard::Row), ("lm_head", Shard::Vocab), ("mtp_qkv", Shard::Column), ("mtp_down", Shard::Row), ("mtp_fc", Shard::Replicate), ("mtp_head", Shard::Vocab)] {
+        for (w, s) in [
+            ("qkv", Shard::Column),
+            ("o", Shard::Row),
+            ("gate_up", Shard::Column),
+            ("down", Shard::Row),
+            ("lin_in", Shard::Column),
+            ("lin_ba", Shard::Column),
+            ("lin_out", Shard::Row),
+            ("lm_head", Shard::Vocab),
+            ("mtp_qkv", Shard::Column),
+            ("mtp_down", Shard::Row),
+            ("mtp_fc", Shard::Replicate),
+            ("mtp_head", Shard::Vocab),
+        ] {
             assert_eq!(shards[w], s, "{w}");
         }
     }

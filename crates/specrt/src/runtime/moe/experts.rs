@@ -242,7 +242,19 @@ pub(in crate::runtime) struct Staged {
 }
 
 impl ExpertCache {
-    pub(in crate::runtime) fn new(compute: &Arc<CudaStream>, like: &HostExperts, layers: usize, cached_layers: usize, slots: usize, local: usize, shared: usize, settings: &OffloadSettings, top_k: usize, prior: Option<ExpertHotlist>, bias_dims: Option<(usize, usize)>) -> Result<Self> {
+    pub(in crate::runtime) fn new(
+        compute: &Arc<CudaStream>,
+        like: &HostExperts,
+        layers: usize,
+        cached_layers: usize,
+        slots: usize,
+        local: usize,
+        shared: usize,
+        settings: &OffloadSettings,
+        top_k: usize,
+        prior: Option<ExpertHotlist>,
+        bias_dims: Option<(usize, usize)>,
+    ) -> Result<Self> {
         let bias = match bias_dims {
             Some((inter, hidden)) => Some((compute.alloc_zeros::<f32>((slots + shared) * 2 * inter)?, compute.alloc_zeros::<f32>((slots + shared) * hidden)?)),
             None => None,
@@ -270,10 +282,18 @@ impl ExpertCache {
             tables,
             table_launches: std::sync::atomic::AtomicU64::new(0),
             local,
-            top_k,            shared,
+            top_k,
+            shared,
             staging: Mutex::new(Staging { buf: None }),
             staging_pool: HostPool::new(ctx.clone()),
-            state: Mutex::new(State { book: SlotBook::new(slots, settings.policy), scored, last: vec![Vec::new(); layers], seen: ExpertHotlist::new(layers, local), prior, mirror: vec![Vec::new(); layers] }),
+            state: Mutex::new(State {
+                book: SlotBook::new(slots, settings.policy),
+                scored,
+                last: vec![Vec::new(); layers],
+                seen: ExpertHotlist::new(layers, local),
+                prior,
+                mirror: vec![Vec::new(); layers],
+            }),
         })
     }
 
@@ -668,8 +688,7 @@ impl ExpertCache {
         let mut queued = Ok(());
         for (page, slot) in placed {
             let Some(&(_, host, bias)) = hosts.iter().find(|(l, _, _)| *l == page / self.local) else { continue };
-            if let Err(err) = self.copy_bias(&self.copy, bias, page % self.local, slot)
-            {
+            if let Err(err) = self.copy_bias(&self.copy, bias, page % self.local, slot) {
                 queued = Err(err);
                 break;
             }

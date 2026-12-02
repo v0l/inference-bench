@@ -23,7 +23,8 @@ fn one_tool(name: &str, properties: Value) -> Vec<Value> {
     vec![json!({"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": properties}}})]
 }
 
-const DALLAS: &str = "<tool_call>\n<function=get_current_weather>\n<parameter=city>\nDallas\n</parameter>\n<parameter=state>\nTX\n</parameter>\n<parameter=unit>\nfahrenheit\n</parameter>\n</function>\n</tool_call>";
+const DALLAS: &str =
+    "<tool_call>\n<function=get_current_weather>\n<parameter=city>\nDallas\n</parameter>\n<parameter=state>\nTX\n</parameter>\n<parameter=unit>\nfahrenheit\n</parameter>\n</function>\n</tool_call>";
 const DALLAS_ARGS: &str = r#"{"city": "Dallas", "state": "TX", "unit": "fahrenheit"}"#;
 
 fn calls(p: &Parsed) -> Vec<(&str, &str)> {
@@ -117,10 +118,7 @@ fn parallel_calls_each_get_an_index() {
     let orlando = DALLAS.replace("Dallas", "Orlando").replace("TX", "FL").replace("fahrenheit", "celsius");
     let text = format!("{DALLAS}\n{orlando}");
     let p = OutputParser::parse(&weather_tools(), true, false, &text);
-    assert_eq!(
-        calls(&p),
-        [("get_current_weather", DALLAS_ARGS), ("get_current_weather", r#"{"city": "Orlando", "state": "FL", "unit": "celsius"}"#)]
-    );
+    assert_eq!(calls(&p), [("get_current_weather", DALLAS_ARGS), ("get_current_weather", r#"{"city": "Orlando", "state": "FL", "unit": "celsius"}"#)]);
     assert_eq!(p.content, None);
     assert_stream_matches(&weather_tools(), &text);
     let s = stream(&weather_tools(), false, &by_char(&text));
@@ -155,10 +153,7 @@ fn parameters_are_typed_by_the_schema() {
     );
     let text = "<tool_call>\n<function=test_types>\n<parameter=int_param>\n42\n</parameter>\n<parameter=float_param>\n3.14\n</parameter>\n<parameter=bool_param>\ntrue\n</parameter>\n<parameter=str_param>\nhello world\n</parameter>\n<parameter=obj_param>\n{\"key\": \"value\"}\n</parameter>\n</function>\n</tool_call>";
     let p = OutputParser::parse(&tools, true, false, text);
-    assert_eq!(
-        p.tool_calls[0].arguments,
-        r#"{"int_param": 42, "float_param": 3.14, "bool_param": true, "str_param": "hello world", "obj_param": {"key": "value"}}"#
-    );
+    assert_eq!(p.tool_calls[0].arguments, r#"{"int_param": 42, "float_param": 3.14, "bool_param": true, "str_param": "hello world", "obj_param": {"key": "value"}}"#);
 }
 
 #[test]
@@ -454,7 +449,8 @@ fn malformed_corpus_two_json_calls_in_one_block() {
 
 #[test]
 fn malformed_corpus_two_function_blocks_in_one_tool_call() {
-    let text = "<tool_call>\n<function=get_current_weather>\n<parameter=city>\nA\n</parameter>\n</function>\n<function=get_current_weather>\n<parameter=city>\nB\n</parameter>\n</function>\n</tool_call>";
+    let text =
+        "<tool_call>\n<function=get_current_weather>\n<parameter=city>\nA\n</parameter>\n</function>\n<function=get_current_weather>\n<parameter=city>\nB\n</parameter>\n</function>\n</tool_call>";
     assert_eq!(recovered(text), [city("A"), city("B")]);
 }
 
@@ -493,10 +489,7 @@ fn malformed_corpus_collapsed_namespace_maps_to_the_declared_name() {
     ];
     let p = OutputParser::parse(&tools, true, false, "<tool_call>\n<function=mcp_a_b>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>");
     assert_eq!(calls(&p), [("mcp__a__b", r#"{"x": "1"}"#)]);
-    let ambiguous = vec![
-        json!({"type": "function", "function": {"name": "mcp__a__b", "parameters": {}}}),
-        json!({"type": "function", "function": {"name": "mcp_a__b", "parameters": {}}}),
-    ];
+    let ambiguous = vec![json!({"type": "function", "function": {"name": "mcp__a__b", "parameters": {}}}), json!({"type": "function", "function": {"name": "mcp_a__b", "parameters": {}}})];
     let p = OutputParser::parse(&ambiguous, true, false, "<tool_call>\n<function=mcp_a_b>\n</function>\n</tool_call>");
     assert!(p.tool_calls.is_empty());
 }

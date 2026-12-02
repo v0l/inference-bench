@@ -83,7 +83,9 @@ pub fn show(ui: &mut egui::Ui, p: &Page, body: impl FnOnce(&mut egui::Ui)) -> Ac
     if !ui.ctx().egui_wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         back = true;
     }
-    egui::Panel::top(egui::Id::new((p.id, "head"))).frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })).show_inside(ui, |ui| header(ui, p, &mut back));
+    egui::Panel::top(egui::Id::new((p.id, "head")))
+        .frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 }))
+        .show_inside(ui, |ui| header(ui, p, &mut back));
     egui::Panel::bottom(egui::Id::new((p.id, "foot"))).frame(egui::Frame::NONE.fill(WELL).inner_margin(egui::Margin::symmetric(12, 8))).show_inside(ui, |ui| {
         footer(ui, |ui| {
             let label = if p.replacing { "replace current" } else { "load model" };

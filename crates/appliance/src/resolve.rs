@@ -43,8 +43,7 @@ pub fn read_ld_so_conf(root: &Path, file: &Path, out: &mut Vec<PathBuf>, depth: 
     if depth > 8 {
         return;
     }
-    let Ok(text) = std::fs::read_to_string(root.join(file.strip_prefix("/").unwrap_or(file)))
-    else {
+    let Ok(text) = std::fs::read_to_string(root.join(file.strip_prefix("/").unwrap_or(file))) else {
         return;
     };
     for line in text.lines() {
@@ -54,31 +53,17 @@ pub fn read_ld_so_conf(root: &Path, file: &Path, out: &mut Vec<PathBuf>, depth: 
         }
         if let Some(pattern) = line.strip_prefix("include ") {
             let pattern = pattern.trim();
-            let pattern = if pattern.starts_with('/') {
-                PathBuf::from(pattern)
-            } else {
-                file.parent().unwrap_or(Path::new("/")).join(pattern)
-            };
-            let (dir, name) = (
-                pattern.parent().unwrap_or(Path::new("/")),
-                pattern.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            );
+            let pattern = if pattern.starts_with('/') { PathBuf::from(pattern) } else { file.parent().unwrap_or(Path::new("/")).join(pattern) };
+            let (dir, name) = (pattern.parent().unwrap_or(Path::new("/")), pattern.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             let (prefix, suffix) = name.split_once('*').unwrap_or((&name, ""));
-            let mut hits: Vec<PathBuf> =
-                std::fs::read_dir(root.join(dir.strip_prefix("/").unwrap_or(dir)))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|n| {
-                        if name.contains('*') {
-                            n.starts_with(prefix) && n.ends_with(suffix)
-                        } else {
-                            *n == name
-                        }
-                    })
-                    .map(|n| dir.join(n))
-                    .collect();
+            let mut hits: Vec<PathBuf> = std::fs::read_dir(root.join(dir.strip_prefix("/").unwrap_or(dir)))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| if name.contains('*') { n.starts_with(prefix) && n.ends_with(suffix) } else { *n == name })
+                .map(|n| dir.join(n))
+                .collect();
             hits.sort();
             for h in hits {
                 read_ld_so_conf(root, &h, out, depth + 1);
@@ -101,20 +86,10 @@ impl Resolver {
     }
 
     fn matches(&self, p: &Path, machine: u16) -> bool {
-        std::fs::read(self.on_host(p))
-            .ok()
-            .and_then(|b| elf::parse(&b).ok())
-            .is_some_and(|e| e.machine == machine)
+        std::fs::read(self.on_host(p)).ok().and_then(|b| elf::parse(&b).ok()).is_some_and(|e| e.machine == machine)
     }
 
-    fn find(
-        &self,
-        name: &str,
-        from: &Path,
-        from_elf: &Elf,
-        exe: &Elf,
-        machine: u16,
-    ) -> Option<PathBuf> {
+    fn find(&self, name: &str, from: &Path, from_elf: &Elf, exe: &Elf, machine: u16) -> Option<PathBuf> {
         if name.contains('/') {
             return Some(PathBuf::from(name));
         }
@@ -129,32 +104,23 @@ impl Resolver {
         dirs.extend(from_elf.runpath.iter().map(|r| expand(r, origin)));
         dirs.extend(self.cache_dirs.iter().cloned());
         dirs.extend(default_dirs(machine));
-        dirs.into_iter()
-            .map(|d| d.join(name))
-            .find(|p| self.on_host(p).is_file() && self.matches(p, machine))
+        dirs.into_iter().map(|d| d.join(name)).find(|p| self.on_host(p).is_file() && self.matches(p, machine))
     }
 
     pub fn resolve(&self, binary: &Path) -> Result<Resolved> {
-        let bytes =
-            std::fs::read(self.on_host(binary)).with_context(|| binary.display().to_string())?;
+        let bytes = std::fs::read(self.on_host(binary)).with_context(|| binary.display().to_string())?;
         let exe = elf::parse(&bytes).with_context(|| binary.display().to_string())?;
-        let mut out =
-            Resolved { interp: exe.interp.as_ref().map(PathBuf::from), libs: BTreeMap::new() };
-        let mut queue: VecDeque<(PathBuf, Elf)> =
-            VecDeque::from([(binary.to_path_buf(), exe.clone())]);
+        let mut out = Resolved { interp: exe.interp.as_ref().map(PathBuf::from), libs: BTreeMap::new() };
+        let mut queue: VecDeque<(PathBuf, Elf)> = VecDeque::from([(binary.to_path_buf(), exe.clone())]);
         while let Some((path, e)) = queue.pop_front() {
             for name in &e.needed {
                 if out.libs.contains_key(name) {
                     continue;
                 }
                 let Some(found) = self.find(name, &path, &e, &exe, exe.machine) else {
-                    bail!(
-                        "{}: needs {name}, which is not found by the loader's search rules",
-                        path.display()
-                    );
+                    bail!("{}: needs {name}, which is not found by the loader's search rules", path.display());
                 };
-                let lib = elf::parse(&std::fs::read(self.on_host(&found))?)
-                    .with_context(|| found.display().to_string())?;
+                let lib = elf::parse(&std::fs::read(self.on_host(&found))?).with_context(|| found.display().to_string())?;
                 out.libs.insert(name.clone(), found.clone());
                 queue.push_back((found, lib));
             }
@@ -175,8 +141,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("appliance-resolve-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("appliance-resolve-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -186,17 +151,7 @@ mod tests {
     fn rpath_then_runpath_then_cache_then_default_dirs_and_wrong_machine_is_skipped() {
         let root = tmp("order");
         let x = EM_X86_64;
-        put(
-            &root,
-            "/opt/app/bin/server",
-            &fake::build(
-                x,
-                Some("/lib64/ld-linux-x86-64.so.2"),
-                &["liba.so", "libb.so", "libc.so.6"],
-                &[],
-                &["$ORIGIN/../lib"],
-            ),
-        );
+        put(&root, "/opt/app/bin/server", &fake::build(x, Some("/lib64/ld-linux-x86-64.so.2"), &["liba.so", "libb.so", "libc.so.6"], &[], &["$ORIGIN/../lib"]));
         put(&root, "/opt/app/lib/liba.so", &fake::build(x, None, &["libdeep.so"], &[], &[]));
         put(&root, "/usr/lib/x86_64-linux-gnu/liba.so", &fake::build(x, None, &[], &[], &[]));
         put(&root, "/usr/local/cuda/lib/libb.so", &fake::build(EM_AARCH64, None, &[], &[], &[]));
@@ -222,10 +177,7 @@ mod tests {
     fn a_missing_library_names_who_needs_it() {
         let root = tmp("missing");
         put(&root, "/bin/x", &fake::build(EM_X86_64, None, &["libnope.so"], &[], &[]));
-        let err = Resolver { root: root.clone(), cache_dirs: vec![] }
-            .resolve(Path::new("/bin/x"))
-            .unwrap_err()
-            .to_string();
+        let err = Resolver { root: root.clone(), cache_dirs: vec![] }.resolve(Path::new("/bin/x")).unwrap_err().to_string();
         assert!(err.contains("/bin/x: needs libnope.so"), "{err}");
         std::fs::remove_dir_all(root).unwrap();
     }

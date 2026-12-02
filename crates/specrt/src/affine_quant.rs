@@ -162,7 +162,9 @@ mod tests {
 
     #[test]
     fn module_overrides_use_their_own_defaults_inherit_or_leave_unquantised() {
-        let p = plan(r#"{"quantization": {"group_size": 128, "bits": 4, "model.layers.0.mlp.down_proj": {"bits": 8}, "model.layers.0.self_attn.q_proj": true, "lm_head": false, "model.layers.1.mlp.up_proj": {"group_size": 32}}}"#);
+        let p = plan(
+            r#"{"quantization": {"group_size": 128, "bits": 4, "model.layers.0.mlp.down_proj": {"bits": 8}, "model.layers.0.self_attn.q_proj": true, "lm_head": false, "model.layers.1.mlp.up_proj": {"group_size": 32}}}"#,
+        );
         assert_eq!(p.module("model.layers.0.mlp.down_proj"), Some(AffineQuant { bits: 8, group: 64 }));
         assert_eq!(p.module("model.layers.0.self_attn.q_proj"), Some(AffineQuant { bits: 4, group: 128 }));
         assert_eq!(p.module("lm_head"), None);

@@ -36,11 +36,7 @@ impl TokenHash {
         if t.language != Language::Cuda {
             return Err("a token_hash body has only a CUDA lowering".into());
         }
-        let want = [
-            ("tokens", Scalar::I32, Role::Activation, Access::Read),
-            ("idx", Scalar::I32, Role::Activation, Access::Write),
-            ("state", Scalar::F32, Role::Activation, Access::Write),
-        ];
+        let want = [("tokens", Scalar::I32, Role::Activation, Access::Read), ("idx", Scalar::I32, Role::Activation, Access::Write), ("state", Scalar::F32, Role::Activation, Access::Write)];
         let map = (self.map > 0).then_some(("map", Scalar::I32, Role::Weight, Access::Read));
         let live = params.iter().any(|p| p.name == "owned").then_some(("owned", Scalar::F32, Role::Activation, Access::Write));
         for &(name, ty, role, access) in want.iter().chain(map.iter()).chain(live.iter()).chain(SEQUENCE.iter()) {

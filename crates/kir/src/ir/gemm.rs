@@ -159,7 +159,12 @@ pub fn tile_rule(name: &str, t: &Target, n: u64, k: u64, wf: WeightFormat, tile:
         epilogue: epilogue.to_vec(),
     };
     let wide_bk = crate::gemm::WIDE_BK as u64;
-    let wide = wf == WeightFormat::Bf16 && bk == crate::gemm::BF16_FOLD_K as u64 && tile.bm > Tile::TINY.bm && tile.bn > tile.bm && k.is_multiple_of(wide_bk) && 2 * stage_bytes(&rule(wide_bk, 1, bk), t)? <= t.smem_limit as u64;
+    let wide = wf == WeightFormat::Bf16
+        && bk == crate::gemm::BF16_FOLD_K as u64
+        && tile.bm > Tile::TINY.bm
+        && tile.bn > tile.bm
+        && k.is_multiple_of(wide_bk)
+        && 2 * stage_bytes(&rule(wide_bk, 1, bk), t)? <= t.smem_limit as u64;
     Ok(match wf {
         WeightFormat::Fp4 => rule(bk, crate::gemm::FP4_STAGES as u32, bk),
         _ if wide => rule(wide_bk, crate::gemm::WIDE_STAGES as u32, bk),
@@ -522,8 +527,26 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
     let mut dot = act_read(r, &row, &kk, ATOM_K as u32, xvia);
     dot.push(weight_read(r, &col, &kk, ATOM_K as u32, wvia));
     dot.push(Stage::Dot { acc: Access::new(ACC, vec![i.clone(), j.clone()]), a: "wv".into(), b: reg("xv"), atom: super::Atom::Fma });
-    let inner = Stage::Loop { var: "kk".into(), axis: "k".into(), start: Ix::var("kf"), end: Ix::var("kf").plus(Ix::lit(r.fold as i64)), step: Ix::lit(ATOM_K as i64), schedule: Schedule::Unroll((r.fold / ATOM_K) as u32), owner: Owner::Thread, body: dot };
-    let k_slice = Stage::Loop { var: "kf".into(), axis: "k".into(), start: Ix::var("kt"), end: Ix::var("kt").plus(Ix::lit(bk as i64)), step: Ix::lit(r.fold as i64), schedule: Schedule::Unroll((bk / r.fold) as u32), owner: Owner::Thread, body: vec![inner] };
+    let inner = Stage::Loop {
+        var: "kk".into(),
+        axis: "k".into(),
+        start: Ix::var("kf"),
+        end: Ix::var("kf").plus(Ix::lit(r.fold as i64)),
+        step: Ix::lit(ATOM_K as i64),
+        schedule: Schedule::Unroll((r.fold / ATOM_K) as u32),
+        owner: Owner::Thread,
+        body: dot,
+    };
+    let k_slice = Stage::Loop {
+        var: "kf".into(),
+        axis: "k".into(),
+        start: Ix::var("kt"),
+        end: Ix::var("kt").plus(Ix::lit(bk as i64)),
+        step: Ix::lit(r.fold as i64),
+        schedule: Schedule::Unroll((bk / r.fold) as u32),
+        owner: Owner::Thread,
+        body: vec![inner],
+    };
     let compute = owned("e", "out", out, vec![k_slice]);
     let (k_start, k_end) = match r.geo {
         Geo::Rows { kc, .. } => {
@@ -635,10 +658,17 @@ fn measure(k: &Kernel, r: &Rule) -> Geometry {
 }
 
 fn memo_key(r: &Rule, t: &Target, what: u8) -> String {
-    format!("{what} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {} {:?} {:?} {:?} | {:?} {:?} {} {} {}", r.k, r.tokens, r.weight, r.scales, r.act, r.geo, r.feed, r.copy, r.decode_in_load, r.depth, r.staged_form, r.fold, t.language, t.compute_capability, t.features, t.smem_limit, t.warp_size)
+    format!(
+        "{what} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {} {:?} {:?} {:?} | {:?} {:?} {} {} {}",
+        r.k, r.tokens, r.weight, r.scales, r.act, r.geo, r.feed, r.copy, r.decode_in_load, r.depth, r.staged_form, r.fold, t.language, t.compute_capability, t.features, t.smem_limit, t.warp_size
+    )
 }
 
-fn memo<T: Clone>(key: String, f: impl FnOnce() -> Result<T, String>, table: &'static std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Result<T, String>>>>) -> Result<T, String> {
+fn memo<T: Clone>(
+    key: String,
+    f: impl FnOnce() -> Result<T, String>,
+    table: &'static std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Result<T, String>>>>,
+) -> Result<T, String> {
     let table = table.get_or_init(Default::default);
     if let Some(v) = table.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return v.clone();
@@ -657,35 +687,44 @@ fn untitled(r: &Rule) -> Rule {
 }
 
 pub fn geometry(r: &Rule, t: &Target) -> Result<Geometry, String> {
-    memo(memo_key(r, t, 0), || {
-        let lowered = super::pass::run(lower(&untitled(r))?, t)?;
-        Ok(measure(&lowered.main, r))
-    }, &GEOMETRY)
+    memo(
+        memo_key(r, t, 0),
+        || {
+            let lowered = super::pass::run(lower(&untitled(r))?, t)?;
+            Ok(measure(&lowered.main, r))
+        },
+        &GEOMETRY,
+    )
 }
 
 pub fn stage_bytes(r: &Rule, t: &Target) -> Result<u64, String> {
-    memo(memo_key(r, t, 1), || {
-        let k = super::pass::stage(lower(&untitled(r))?, t)?;
-        Ok(k.staged_bytes() - k.align)
-    }, &STAGE_BYTES)
+    memo(
+        memo_key(r, t, 1),
+        || {
+            let k = super::pass::stage(lower(&untitled(r))?, t)?;
+            Ok(k.staged_bytes() - k.align)
+        },
+        &STAGE_BYTES,
+    )
 }
 
 pub fn reduce_geometry(r: &Rule, t: &Target) -> Result<Geometry, String> {
-    memo(memo_key(r, t, 2), || {
-        let lowered = super::pass::run(lower(&untitled(r))?, t)?;
-        let k = lowered.reduce.ok_or_else(|| format!("{}: the rule has no grid reduce", r.name))?;
-        Ok(measure(&k, r))
-    }, &GEOMETRY)
+    memo(
+        memo_key(r, t, 2),
+        || {
+            let lowered = super::pass::run(lower(&untitled(r))?, t)?;
+            let k = lowered.reduce.ok_or_else(|| format!("{}: the rule has no grid reduce", r.name))?;
+            Ok(measure(&k, r))
+        },
+        &GEOMETRY,
+    )
 }
 
 pub fn batch_layout(tokens: u64, kc: u64) -> crate::layout::Layout {
     use crate::layout::{Layout, leaf, tuple};
     let pieces = kc / 4;
-    Layout::new(
-        tuple(vec![leaf(tokens), tuple(vec![leaf(4), leaf(8), leaf(pieces / 8)])]),
-        tuple(vec![leaf(16), tuple(vec![leaf(1), leaf(16 * tokens), leaf(4)])]),
-    )
-    .expect("the batch staging layout is congruent")
+    Layout::new(tuple(vec![leaf(tokens), tuple(vec![leaf(4), leaf(8), leaf(pieces / 8)])]), tuple(vec![leaf(16), tuple(vec![leaf(1), leaf(16 * tokens), leaf(4)])]))
+        .expect("the batch staging layout is congruent")
 }
 
 pub fn atom_for(t: &Target, weight: Form, act: Form) -> super::Atom {

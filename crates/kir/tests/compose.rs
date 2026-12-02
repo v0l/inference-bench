@@ -76,10 +76,7 @@ fn composed_swiglu_is_byte_identical_for_both_activations() {
 fn composed_reduction_kernels_are_byte_identical_on_cuda() {
     let s = shape();
     for t in cuda_targets() {
-        let cases = [
-            ("norm_add", Kernel::norm_add(&t, 1024, 1e-6, 0.0, 1024).unwrap()),
-            ("add_rmsnorm", Kernel::add_rmsnorm(&t, 1024, 1e-6, 0.0, 1024).unwrap()),
-        ];
+        let cases = [("norm_add", Kernel::norm_add(&t, 1024, 1e-6, 0.0, 1024).unwrap()), ("add_rmsnorm", Kernel::add_rmsnorm(&t, 1024, 1e-6, 0.0, 1024).unwrap())];
         for (name, rust) in cases {
             assert_eq!(emit(&composed(name, &t, &s)), emit(&rust), "{name} {}", t.describe());
         }

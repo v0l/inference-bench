@@ -103,11 +103,7 @@ fn time_fp4(spec_name: &str) {
             let launch = |(f, tile, smem): &(CudaFunction, Tile, u32)| {
                 let mut b = stream.launch_builder(f);
                 b.arg(&w).arg(&ws).arg(&xq).arg(&xs).arg(&out).arg(&planes).arg(&planes2).arg(&tokens_i);
-                let config = LaunchConfig {
-                    grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1),
-                    block_dim: (tile.threads(), 1, 1),
-                    shared_mem_bytes: *smem,
-                };
+                let config = LaunchConfig { grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: *smem };
                 unsafe { b.launch(config) }.unwrap();
             };
             let mut first = None;
@@ -192,17 +188,9 @@ fn time(spec_name: &str, kernel_of: &dyn Fn(&str) -> (String, Tile), fp4: bool) 
                 (None, None, Some(stream.clone_htod(&s).unwrap()), Some(stream.clone_htod(&vec![0x38u8; m * k / 16]).unwrap()))
             } else {
                 let rb = n.div_ceil(FP8_BLOCK);
-                let (grid, map): (Vec<f32>, Vec<u32>) = if per_token {
-                    (vec![0.01; n * kb], (0..n).map(|r| (r * kb) as u32).collect())
-                } else {
-                    (vec![0.01; rb * kb], (0..n).map(|r| (r / FP8_BLOCK * kb) as u32).collect())
-                };
-                (
-                    Some(stream.clone_htod(&fp8_scales(&grid, &map)).unwrap()),
-                    Some(stream.clone_htod(&vec![0.01f32; m * kb]).unwrap()),
-                    None,
-                    None,
-                )
+                let (grid, map): (Vec<f32>, Vec<u32>) =
+                    if per_token { (vec![0.01; n * kb], (0..n).map(|r| (r * kb) as u32).collect()) } else { (vec![0.01; rb * kb], (0..n).map(|r| (r / FP8_BLOCK * kb) as u32).collect()) };
+                (Some(stream.clone_htod(&fp8_scales(&grid, &map)).unwrap()), Some(stream.clone_htod(&vec![0.01f32; m * kb]).unwrap()), None, None)
             };
             let ev = || {
                 let e = ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)).unwrap();
@@ -218,11 +206,7 @@ fn time(spec_name: &str, kernel_of: &dyn Fn(&str) -> (String, Tile), fp4: bool) 
                     b.arg(ws_f.as_ref().unwrap()).arg(&bias).arg(&xq).arg(xs_f.as_ref().unwrap());
                 }
                 b.arg(&out).arg(&planes).arg(&planes2).arg(&tokens_i);
-                let config = LaunchConfig {
-                    grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1),
-                    block_dim: (tile.threads(), 1, 1),
-                    shared_mem_bytes: smem,
-                };
+                let config = LaunchConfig { grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: smem };
                 unsafe { b.launch(config) }.unwrap();
             };
             for f in &fs {
@@ -340,11 +324,7 @@ fn fp4_probe(linear: &str) {
                 let (w, ws) = &weights[c % copies];
                 let mut b = stream.launch_builder(&f);
                 b.arg(w).arg(ws).arg(&xq).arg(&xs).arg(&out).arg(&planes).arg(&planes2).arg(&tokens_i);
-                let config = LaunchConfig {
-                    grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1),
-                    block_dim: (tile.threads(), 1, 1),
-                    shared_mem_bytes: smem,
-                };
+                let config = LaunchConfig { grid_dim: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32, 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: smem };
                 unsafe { b.launch(config) }.unwrap();
             };
             launch(0);
@@ -549,7 +529,11 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
         for v in kir::gemm::Variant::MMA {
             let name = format!("lm_head_mma{}", v.suffix());
             let Some(&smem) = module.smem.get(name.as_str()) else { continue };
-            let tile = specrt::gemm::select(&s, &target, "lm_head", if v == kir::gemm::Variant::Tiny { 1 } else { m }, specrt::gemm::WeightKind::Bf16).ok().filter(|c| c.name == name).map(|c| c.tile).unwrap_or_else(|| kir::gemm::Tuning::default().mma_tile(&target, v, kir::gemm::WeightFormat::Bf16, n));
+            let tile = specrt::gemm::select(&s, &target, "lm_head", if v == kir::gemm::Variant::Tiny { 1 } else { m }, specrt::gemm::WeightKind::Bf16)
+                .ok()
+                .filter(|c| c.name == name)
+                .map(|c| c.tile)
+                .unwrap_or_else(|| kir::gemm::Tuning::default().mma_tile(&target, v, kir::gemm::WeightFormat::Bf16, n));
             cands.push((name.clone(), HeadProbe { name, grid: (n.div_ceil(tile.bn) as u32, m.div_ceil(tile.bm) as u32), threads: tile.threads(), smem, batch: None }));
             let name = format!("mtp_head_f4w{}", v.suffix());
             let Some(&smem) = module.smem.get(name.as_str()) else { continue };
@@ -558,9 +542,17 @@ fn head_sweep(rows_list: &[usize], tiles: &[String], batches: &[String], rewrite
         }
         for tokens in kir::gemm::BATCH_VARIANTS.into_iter().filter(|&t| t >= m) {
             let name = format!("mtp_head_f4b{tokens}");
-            let shape = specrt::codegen::select(&s, &target, "mtp_head", tokens, specrt::gemm::WeightKind::Fp4).unwrap().kernel.and_then(|k| k.batch_shape()).filter(|b| b.tokens == tokens).unwrap_or_else(|| kir::gemm::BatchShape::for_tokens(tokens));
+            let shape = specrt::codegen::select(&s, &target, "mtp_head", tokens, specrt::gemm::WeightKind::Fp4)
+                .unwrap()
+                .kernel
+                .and_then(|k| k.batch_shape())
+                .filter(|b| b.tokens == tokens)
+                .unwrap_or_else(|| kir::gemm::BatchShape::for_tokens(tokens));
             let splits = shape.splits(&target, n, k);
-            cands.push((format!("{name} splits={splits}"), HeadProbe { name, grid: (n.div_ceil(shape.rows()) as u32, splits as u32), threads: shape.threads(), smem: shape.smem(), batch: Some(splits as u32) }));
+            cands.push((
+                format!("{name} splits={splits}"),
+                HeadProbe { name, grid: (n.div_ceil(shape.rows()) as u32, splits as u32), threads: shape.threads(), smem: shape.smem(), batch: Some(splits as u32) },
+            ));
         }
         let mut reference: [Option<Vec<f32>>; 3] = [None, None, None];
         for (label, p) in &cands {

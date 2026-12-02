@@ -99,7 +99,15 @@ impl VisionKernel {
     pub fn describe(&self) -> String {
         let tiled = if self.tiled { " tiled" } else { "" };
         let joint = if self.joint { " joint" } else { "" };
-        format!("{}\nvision head_dim={} hdp={} precise={} gemm_smem={} flash_smem={}{tiled}{joint}", self.target.describe(), self.head_dim, self.head_pad(), self.precise, self.gemm_smem(), self.flash_smem())
+        format!(
+            "{}\nvision head_dim={} hdp={} precise={} gemm_smem={} flash_smem={}{tiled}{joint}",
+            self.target.describe(),
+            self.head_dim,
+            self.head_pad(),
+            self.precise,
+            self.gemm_smem(),
+            self.flash_smem()
+        )
     }
 
     pub fn hash(&self) -> String {

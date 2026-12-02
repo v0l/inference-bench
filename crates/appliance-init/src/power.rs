@@ -15,10 +15,8 @@ pub fn is_power_press(event: &[u8]) -> bool {
 }
 
 fn has_power_key(name: &str) -> bool {
-    let caps = std::fs::read_to_string(format!("/sys/class/input/{name}/device/capabilities/key"))
-        .unwrap_or_default();
-    let words: Vec<u64> =
-        caps.split_whitespace().rev().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
+    let caps = std::fs::read_to_string(format!("/sys/class/input/{name}/device/capabilities/key")).unwrap_or_default();
+    let words: Vec<u64> = caps.split_whitespace().rev().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
     words.get(KEY_POWER as usize / 64).is_some_and(|w| w & (1 << (KEY_POWER % 64)) != 0)
 }
 

@@ -60,11 +60,7 @@ pub fn depth(k: &Kernel) -> u32 {
 }
 
 pub fn ldmatrix_ready(t: &Target, form: Form, atom: Atom) -> bool {
-    t.has(Feature::Mma16816)
-        && matches!(
-            (form, atom),
-            (Form::Bf16 | Form::Planes { .. } | Form::F16, Atom::Mma16816) | (Form::Fp8 { .. }, Atom::MmaE4m3) | (Form::Fp4 { .. }, Atom::BlockScaledFp4)
-        )
+    t.has(Feature::Mma16816) && matches!((form, atom), (Form::Bf16 | Form::Planes { .. } | Form::F16, Atom::Mma16816) | (Form::Fp8 { .. }, Atom::MmaE4m3) | (Form::Fp4 { .. }, Atom::BlockScaledFp4))
 }
 
 pub fn swizzle_for(row_bytes: u64) -> Swizzle {
@@ -152,7 +148,15 @@ pub fn stage(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
             None => width,
         };
         let vec = if threads_copy || tma { (CHUNK_BITS.min(box_bits) / form.bits()).max(1).min(run) } else { 1 };
-        let via = if tma { Via::Tma } else if decode { Via::Plain } else if threads_copy { Via::CpAsync { bytes: (vec * form.bits() / 8) as u32 } } else { Via::Plain };
+        let via = if tma {
+            Via::Tma
+        } else if decode {
+            Via::Plain
+        } else if threads_copy {
+            Via::CpAsync { bytes: (vec * form.bits() / 8) as u32 }
+        } else {
+            Via::Plain
+        };
         let chunks = width / vec;
         for (p, buf) in region.bufs.iter().enumerate() {
             let col = base.clone().plus(Ix::var("ch").times(vec as i64));
@@ -387,7 +391,8 @@ pub fn pipeline(mut k: Kernel, t: &Target) -> Result<Kernel, String> {
     let kp = Ix::var("kp");
     let mut fill = vec![Stage::Let { var: "kp".into(), value: start.clone().plus(Ix::var("ps").times(step.lit_value().unwrap_or(1))) }];
     fill.push(Stage::When { lhs: kp.clone(), rhs: end.clone(), body: producer(copies_at(kp, Ix::var("ps"))) });
-    let prologue = Stage::Loop { var: "ps".into(), axis: axis.clone(), start: Ix::lit(0), end: Ix::lit(d as i64 - 1), step: Ix::lit(1), schedule: Schedule::Unroll(d - 1), owner: Owner::Block, body: fill };
+    let prologue =
+        Stage::Loop { var: "ps".into(), axis: axis.clone(), start: Ix::lit(0), end: Ix::lit(d as i64 - 1), step: Ix::lit(1), schedule: Schedule::Unroll(d - 1), owner: Owner::Block, body: fill };
     let it = Ix::var("it");
     let kn = Ix::var("kn");
     let mut inner = vec![
@@ -480,7 +485,16 @@ pub fn reduce(mut k: Kernel, _t: &Target) -> Result<Lowered, String> {
             }],
         },
     ];
-    let partial = Stage::Loop { var: "e".into(), axis: "n".into(), start: Ix::var("thread"), end: Ix::lit((rows * cols) as i64), step: Ix::var("threads"), schedule: Schedule::Thread, owner: Owner::Thread, body: store_part };
+    let partial = Stage::Loop {
+        var: "e".into(),
+        axis: "n".into(),
+        start: Ix::var("thread"),
+        end: Ix::lit((rows * cols) as i64),
+        step: Ix::var("threads"),
+        schedule: Schedule::Thread,
+        owner: Owner::Thread,
+        body: store_part,
+    };
     let epilogue = k.body.remove(ei);
     let Stage::Loop { body: epi_body, .. } = &epilogue else { unreachable!() };
     let guarded = epi_body.iter().find(|s| matches!(s, Stage::When { .. })).cloned().ok_or_else(|| format!("pass reduce: {} epilogue has no row guard", k.name))?;
@@ -510,7 +524,16 @@ pub fn reduce(mut k: Kernel, _t: &Target) -> Result<Lowered, String> {
         Stage::Store { dst: Access::new(crate::heavy::ACC, vec![Ix::var("m"), Ix::var("col")]), value: "s".into(), form: Form::F32, by: super::By::All },
     ];
     let Stage::When { body: rest, .. } = guarded else { unreachable!() };
-    let mut inner = vec![Stage::Loop { var: "h".into(), axis: "n".into(), start: Ix::lit(0), end: Ix::lit(pair as i64), step: Ix::lit(1), schedule: Schedule::Unroll(pair as u32), owner: Owner::Thread, body: sum }];
+    let mut inner = vec![Stage::Loop {
+        var: "h".into(),
+        axis: "n".into(),
+        start: Ix::lit(0),
+        end: Ix::lit(pair as i64),
+        step: Ix::lit(1),
+        schedule: Schedule::Unroll(pair as u32),
+        owner: Owner::Thread,
+        body: sum,
+    }];
     inner.extend(rest);
     let body = vec![
         Stage::Let { var: "ix".into(), value: Ix::var("blk").times(block as i64).plus(Ix::var("thread")) },

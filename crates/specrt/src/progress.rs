@@ -89,10 +89,7 @@ mod tests {
             report(Stage::KvCache, 0, 0);
         });
         report(Stage::Weights, 2, 2);
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![Progress { stage: Stage::Weights, done: 1, total: 2 }, Progress { stage: Stage::KvCache, done: 0, total: 0 }]
-        );
+        assert_eq!(*seen.lock().unwrap(), vec![Progress { stage: Stage::Weights, done: 1, total: 2 }, Progress { stage: Stage::KvCache, done: 0, total: 0 }]);
         assert!(current().is_none());
     }
 

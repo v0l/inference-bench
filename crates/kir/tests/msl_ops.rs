@@ -1,7 +1,7 @@
+use kir::Target;
 use kir::msl_ops::{MslOp, emit_op};
 use kir::ops::WgslShape;
 use kir::prims::{Prim, PrimKernel, RowSource};
-use kir::Target;
 use std::path::PathBuf;
 
 fn golden(name: &str, actual: &str) {

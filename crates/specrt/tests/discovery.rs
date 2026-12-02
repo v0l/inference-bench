@@ -36,11 +36,7 @@ impl StageHandler for Fake {
                     Input::Hidden { data, .. } => data.len() as u32,
                     Input::Direct { .. } => 0,
                 };
-                if self.last {
-                    Message::Token { token: sum, compute_us: 1 }
-                } else {
-                    Message::Output { rows: 1, data: vec![1; 16], compute_us: 1 }
-                }
+                if self.last { Message::Token { token: sum, compute_us: 1 } } else { Message::Output { rows: 1, data: vec![1; 16], compute_us: 1 } }
             }
             Message::DecodeBatch { input, slots, .. } => {
                 let sum: u32 = match &input {
@@ -116,9 +112,10 @@ fn multicast_works(port: u16) -> bool {
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if let Ok(Event::Join { device, .. }) = browser.events().recv_timeout(Duration::from_millis(200))
-            && device.name == "probe" {
-                return true;
-            }
+            && device.name == "probe"
+        {
+            return true;
+        }
     }
     false
 }
@@ -180,12 +177,7 @@ fn a_two_stage_chain_loads_assigned_layers_fails_when_a_stage_dies_and_recovers_
     let mut st = Some(StageServer::start("127.0.0.1:0", KEY, tail.clone()).unwrap());
     let ah = sh.addr().to_string();
     let at = st.as_ref().unwrap().addr().to_string();
-    let base = config(
-        vec![device("head", Some(ah.clone())), device("tail", Some(at.clone()))],
-        vec![("head", [0, 40]), ("tail", [40, 64])],
-        0,
-        Discovery::Static,
-    );
+    let base = config(vec![device("head", Some(ah.clone())), device("tail", Some(at.clone()))], vec![("head", [0, 40]), ("tail", [40, 64])], 0, Discovery::Static);
     let mut c = Coordinator::new(&spec(), base, KEY.to_vec(), Duration::from_secs(3), Duration::from_secs(60)).unwrap();
     let prompt = [1u32, 2, 3];
     let got = c.generate(0, &prompt, 4, 2, Duration::from_secs(5)).unwrap();
@@ -275,11 +267,7 @@ fn killing_and_restarting_a_stage_process_fails_the_request_then_serves_identica
     let mut tail = Some(node(&spec, "tail", "127.0.0.1:0", announce));
     let tail_addr = tail.as_ref().unwrap().server.addr();
     let stages = vec![("head", [0, 1]), ("tail", [1, 3])];
-    let devices = if mdns {
-        Vec::new()
-    } else {
-        vec![device("head", Some(head.server.addr().to_string())), device("tail", Some(tail_addr.to_string()))]
-    };
+    let devices = if mdns { Vec::new() } else { vec![device("head", Some(head.server.addr().to_string())), device("tail", Some(tail_addr.to_string()))] };
     let discovery = if mdns { Discovery::Mdns } else { Discovery::Static };
     let mut c = Coordinator::new(&tiny_spec(), config(devices, stages, port, discovery), KEY.to_vec(), Duration::from_secs(30), Duration::from_secs(600)).unwrap();
 

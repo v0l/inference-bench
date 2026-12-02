@@ -39,11 +39,7 @@ impl StageHandler for Fake {
                     Input::Hidden { data, .. } => data.iter().map(|b| *b as u32).sum(),
                     Input::Direct { .. } => 9999,
                 };
-                if self.last {
-                    Message::Token { token: sum + 1, compute_us: 7 }
-                } else {
-                    Message::Output { rows: 1, data: vec![sum as u8; 16], compute_us: 7 }
-                }
+                if self.last { Message::Token { token: sum + 1, compute_us: 7 } } else { Message::Output { rows: 1, data: vec![sum as u8; 16], compute_us: 7 } }
             }
             Message::DirectMode { .. } => Message::Ack,
             Message::Free { .. } | Message::Cancel { .. } => Message::Ack,

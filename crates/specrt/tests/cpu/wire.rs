@@ -1,4 +1,4 @@
-use specrt::wire::{hmac_sha256, read_frame, write_frame, Chain, Input, Message, StageClient, StageHandler, StageServer, PROTOCOL_VERSION};
+use specrt::wire::{Chain, Input, Message, PROTOCOL_VERSION, StageClient, StageHandler, StageServer, hmac_sha256, read_frame, write_frame};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
@@ -31,11 +31,7 @@ impl StageHandler for Fake {
                     Input::Hidden { data, .. } => data.iter().map(|b| *b as u32).sum(),
                     Input::Direct { .. } => 0,
                 };
-                if self.last {
-                    Message::Token { token: sum + 1, compute_us: 7 }
-                } else {
-                    Message::Output { rows: 1, data: vec![sum as u8; 16], compute_us: 7 }
-                }
+                if self.last { Message::Token { token: sum + 1, compute_us: 7 } } else { Message::Output { rows: 1, data: vec![sum as u8; 16], compute_us: 7 } }
             }
             Message::DecodeBatch { slots, .. } => {
                 if self.last {
@@ -106,10 +102,7 @@ fn hmac_matches_the_rfc_4231_vectors() {
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     assert_eq!(hex(hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
     assert_eq!(hex(hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-    assert_eq!(
-        hex(hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")),
-        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-    );
+    assert_eq!(hex(hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
 }
 
 #[test]
@@ -248,9 +241,7 @@ fn a_pipelined_prefill_sends_every_micro_batch_through_every_stage_in_order() {
     let (token, times) = chain.forward_pipelined(0, 100, &tokens, 4).unwrap();
     assert_eq!(times.len(), 3);
     assert!(times.iter().all(|t| t.stage.len() == 2 && t.compute.len() == 2));
-    let positions = |f: &Fake| -> Vec<u32> {
-        f.seen.lock().unwrap().iter().filter_map(|m| if let Message::Forward { position, .. } = m { Some(*position) } else { None }).collect()
-    };
+    let positions = |f: &Fake| -> Vec<u32> { f.seen.lock().unwrap().iter().filter_map(|m| if let Message::Forward { position, .. } = m { Some(*position) } else { None }).collect() };
     assert_eq!(positions(&a), vec![100, 104, 108]);
     assert_eq!(positions(&b), vec![100, 104, 108]);
     let mut plain = Chain::connect(&addrs, KEY, T).unwrap();

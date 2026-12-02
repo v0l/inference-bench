@@ -1,6 +1,6 @@
+use serde_json::json;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
-use serde_json::json;
 use std::path::Path;
 
 fn spec() -> Spec {
@@ -32,14 +32,9 @@ fn seeded_sampling_reproduces_and_greedy_is_the_default() {
 fn batch_decode_matches_single_sequence_greedy() {
     for file in ["specs/qwen3-0.6b.kir", "specs/qwen2.5-0.5b.kir"] {
         let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
-        let prompts: Vec<Vec<u32>> = (0..4u32)
-            .map(|s| (0..40u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect())
-            .collect();
+        let prompts: Vec<Vec<u32>> = (0..4u32).map(|s| (0..40u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect()).collect();
         let mut single = Runtime::load(&spec, 256).unwrap();
-        let expected: Vec<Vec<u32>> = prompts
-            .iter()
-            .map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens)
-            .collect();
+        let expected: Vec<Vec<u32>> = prompts.iter().map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens).collect();
         drop(single);
         let mut batch = Runtime::load_batched(&spec, 256, 4).unwrap();
         let got = batch.generate_batch(&prompts, 24).unwrap().tokens;

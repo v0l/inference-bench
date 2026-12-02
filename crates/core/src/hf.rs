@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const HF_BASE: &str = "https://huggingface.co";
 
@@ -55,11 +55,7 @@ fn agent() -> ureq::Agent {
 
 impl Hub {
     pub fn new(base: &str, token: &str) -> Self {
-        Self {
-            base: base.trim_end_matches('/').to_string(),
-            token: (!token.trim().is_empty()).then(|| token.trim().to_string()),
-            agent: agent(),
-        }
+        Self { base: base.trim_end_matches('/').to_string(), token: (!token.trim().is_empty()).then(|| token.trim().to_string()), agent: agent() }
     }
 
     fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
@@ -132,13 +128,7 @@ impl Hub {
 
     pub fn children(&self, base: &str, relation: Relation, limit: usize) -> Result<Vec<Repo>, String> {
         let url = self.child_url(base, relation);
-        let mut resp = self
-            .get(&url)
-            .query("limit", limit.to_string())
-            .query("sort", "downloads")
-            .query("direction", "-1")
-            .call()
-            .map_err(|e| format!("{url}: {e}"))?;
+        let mut resp = self.get(&url).query("limit", limit.to_string()).query("sort", "downloads").query("direction", "-1").call().map_err(|e| format!("{url}: {e}"))?;
         if resp.status().as_u16() >= 400 {
             return Err(format!("{url}: HTTP {}", resp.status()));
         }
@@ -225,13 +215,7 @@ impl Hub {
         }
     }
 
-    pub fn download(
-        &self,
-        repo: &str,
-        file: &str,
-        hub_dir: &Path,
-        progress: &Progress,
-    ) -> Result<PathBuf, String> {
+    pub fn download(&self, repo: &str, file: &str, hub_dir: &Path, progress: &Progress) -> Result<PathBuf, String> {
         self.fetch(repo, file, hub_dir, progress, 0, None)
     }
 
@@ -286,22 +270,11 @@ impl Hub {
             return Err(format!("{url}: HTTP {status}"));
         }
         let resumed = status == 206;
-        let remaining = resp
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0);
+        let remaining = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let start = if resumed { have } else { 0 };
         progress.total.store(total.unwrap_or(offset + start + remaining), Ordering::Relaxed);
         progress.done.store(offset + start, Ordering::Relaxed);
-        let mut out = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resumed)
-            .truncate(!resumed)
-            .open(&part)
-            .map_err(|e| e.to_string())?;
+        let mut out = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part).map_err(|e| e.to_string())?;
         let mut body = resp.into_body().into_reader();
         let mut buf = vec![0u8; 256 * 1024];
         loop {
@@ -372,13 +345,7 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub fn model_tree(
-    hub: &Hub,
-    repo: &str,
-    local: &dyn Fn(&str) -> Option<Lineage>,
-    cache_path: &Path,
-    now: u64,
-) -> Result<ModelTree, String> {
+pub fn model_tree(hub: &Hub, repo: &str, local: &dyn Fn(&str) -> Option<Lineage>, cache_path: &Path, now: u64) -> Result<ModelTree, String> {
     let mut cache: TreeCache = std::fs::read_to_string(cache_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut tree = ModelTree { chain: vec![repo.to_string()], ..ModelTree::default() };
     let mut at = repo.to_string();

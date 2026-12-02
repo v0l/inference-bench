@@ -818,9 +818,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, {builtins}) {{
     var ss = 0.0;
 "
                 ));
-                let looped = |lines: &[String]| -> String {
-                    format!("    for (var i = li; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>())
-                };
+                let looped = |lines: &[String]| -> String { format!("    for (var i = li; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>()) };
                 s.push_str(&looped(&plan.passes[0]));
                 s.push_str(&reduce);
                 for l in plan.between.first().into_iter().flatten() {
@@ -888,12 +886,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 }
                 let total = plan.total.clone().unwrap_or_default();
                 s.push_str("    float ss = 0.0f;\n");
-                let looped = |lines: &[String]| -> String {
-                    format!(
-                        "    for (uint i = lid.x; i < WIDTH; i += {t}u) {{\n{}    }}\n",
-                        lines.iter().map(|l| format!("        {l}\n")).collect::<String>()
-                    )
-                };
+                let looped =
+                    |lines: &[String]| -> String { format!("    for (uint i = lid.x; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>()) };
                 s.push_str(&looped(&plan.passes[0]));
                 s.push_str(&crate::msl::reduce(t, sum, &total));
                 for l in plan.between.first().into_iter().flatten() {
@@ -905,9 +899,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 if self.has_sum() {
                     return Err(format!("{}: a block_sum needs block iteration", k.name));
                 }
-                s.push_str(
-                    "    if (gid.x >= p.a[0] * WIDTH) {\n        return;\n    }\n    uint t = gid.x / WIDTH;\n    uint i = gid.x % WIDTH;\n    uint idx = gid.x;\n",
-                );
+                s.push_str("    if (gid.x >= p.a[0] * WIDTH) {\n        return;\n    }\n    uint t = gid.x / WIDTH;\n    uint i = gid.x % WIDTH;\n    uint idx = gid.x;\n");
                 for l in plan.final_pass() {
                     s.push_str(&format!("    {l}\n"));
                 }

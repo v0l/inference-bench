@@ -43,10 +43,7 @@ pub fn trim_reference(d: &Duplex, audio: &[f32]) -> Vec<f32> {
 
 pub fn quietest_frame(d: &Duplex, reference: &[f32]) -> Option<usize> {
     let whole = reference.len() / d.frame_samples;
-    (0..whole)
-        .map(|i| (i, reference[i * d.frame_samples..(i + 1) * d.frame_samples].iter().map(|v| v * v).sum::<f32>() / d.frame_samples as f32))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+    (0..whole).map(|i| (i, reference[i * d.frame_samples..(i + 1) * d.frame_samples].iter().map(|v| v * v).sum::<f32>() / d.frame_samples as f32)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
 pub struct PromptParts<'a> {
@@ -147,7 +144,8 @@ mod tests {
     #[test]
     fn card_fields_render_under_the_lead_with_headers_and_option_labels() {
         let d = duplex();
-        let given: std::collections::BTreeMap<String, String> = [("name", "Haru"), ("backchannel", "mid"), ("situation", "A first chat.")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let given: std::collections::BTreeMap<String, String> =
+            [("name", "Haru"), ("backchannel", "mid"), ("situation", "A first chat.")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let text = d.card.render(&given).unwrap();
         assert_eq!(text, "You are the person described below, talking with the other person by voice.\n[Your Name]\nHaru\n[Your Backchannels]\nmoderate\n[Situation]\nA first chat.");
         let bad: std::collections::BTreeMap<String, String> = [("mood".to_string(), "x".to_string())].into();

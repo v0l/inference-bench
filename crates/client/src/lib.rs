@@ -212,7 +212,8 @@ impl Client {
     pub fn transcribe(&self, wav: &[u8], options: &TranscribeOptions) -> Result<Transcript> {
         let mut form = multipart::Form::new();
         form.text("response_format", "verbose_json");
-        for (name, value) in [("model", options.model.clone()), ("language", options.language.clone()), ("prompt", options.prompt.clone()), ("temperature", options.temperature.map(|t| t.to_string()))] {
+        for (name, value) in [("model", options.model.clone()), ("language", options.language.clone()), ("prompt", options.prompt.clone()), ("temperature", options.temperature.map(|t| t.to_string()))]
+        {
             if let Some(v) = value {
                 form.text(name, &v);
             }

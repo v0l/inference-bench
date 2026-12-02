@@ -159,7 +159,10 @@ impl DirectLink {
                 ensure!(len as usize == bytes, "the peer wrote {len} bytes into the landing buffer, expected {bytes}");
                 self.landing.context().bind_to_thread()?;
                 unsafe {
-                    let _ = sys::cuFlushGPUDirectRDMAWrites(sys::CUflushGPUDirectRDMAWritesTarget::CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TARGET_CURRENT_CTX, sys::CUflushGPUDirectRDMAWritesScope::CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TO_OWNER);
+                    let _ = sys::cuFlushGPUDirectRDMAWrites(
+                        sys::CUflushGPUDirectRDMAWritesTarget::CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TARGET_CURRENT_CTX,
+                        sys::CUflushGPUDirectRDMAWritesScope::CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TO_OWNER,
+                    );
                 }
                 return Ok(());
             }

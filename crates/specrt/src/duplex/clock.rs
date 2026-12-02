@@ -196,7 +196,12 @@ pub fn run(engine: &mut dyn FrameEngine, clock: &Clock, events: Receiver<Event>,
             Err(e) => {
                 let why = format!("{e:#}");
                 tracing::error!(error = %why, sessions = batch.len(), "a duplex step failed, its sessions end");
-                batch.iter().map(|(id, _)| (*id, Out { audio: Vec::new(), token: None, text: String::new(), index: 0, late: false, done: true, error: Some(format!("the frame step failed: {why}")), input: None })).collect()
+                batch
+                    .iter()
+                    .map(|(id, _)| {
+                        (*id, Out { audio: Vec::new(), token: None, text: String::new(), index: 0, late: false, done: true, error: Some(format!("the frame step failed: {why}")), input: None })
+                    })
+                    .collect()
             }
         };
         stats.step_secs.push(began.elapsed().as_secs_f64());
@@ -256,10 +261,13 @@ mod tests {
                 _ => self.delay,
             };
             std::thread::sleep(d);
-            Ok(frames.iter().map(|(id, f)| {
-                self.seen.push((*id, f[0]));
-                (*id, Out { audio: f.clone(), token: None, text: String::new(), index: self.steps, late: false, done: false, error: None, input: None })
-            }).collect())
+            Ok(frames
+                .iter()
+                .map(|(id, f)| {
+                    self.seen.push((*id, f[0]));
+                    (*id, Out { audio: f.clone(), token: None, text: String::new(), index: self.steps, late: false, done: false, error: None, input: None })
+                })
+                .collect())
         }
     }
 

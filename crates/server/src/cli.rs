@@ -85,11 +85,7 @@ impl ServeArgs {
         for m in &self.model {
             if config.model(m).is_none() {
                 let id = m.rsplit('/').next().unwrap_or(m).trim_end_matches(".toml").to_string();
-                config.models.push(crate::config::ModelConfig {
-                    id,
-                    model: Some(m.clone()),
-                    ..Default::default()
-                });
+                config.models.push(crate::config::ModelConfig { id, model: Some(m.clone()), ..Default::default() });
             }
         }
         if let Some(n) = self.max_concurrent {
@@ -155,11 +151,7 @@ impl ServeArgs {
     }
 }
 
-pub fn run_config(
-    config: ServerConfig,
-    preload: Option<crate::config::ModelConfig>,
-    on_ready: impl FnOnce(&crate::serve::ServerHandle) -> Result<()>,
-) -> Result<()> {
+pub fn run_config(config: ServerConfig, preload: Option<crate::config::ModelConfig>, on_ready: impl FnOnce(&crate::serve::ServerHandle) -> Result<()>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
         let handle = Server::new(config).start().await?;

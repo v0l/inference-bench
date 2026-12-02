@@ -124,11 +124,8 @@ pub fn remove(data: &Path, id: &str) {
 
 pub fn load_all(data: &Path) -> Vec<Conversation> {
     let Ok(entries) = std::fs::read_dir(dir_of(data)) else { return Vec::new() };
-    let mut all: Vec<Conversation> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
-        .collect();
+    let mut all: Vec<Conversation> =
+        entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()).collect();
     all.sort_by_key(|c| std::cmp::Reverse(c.updated));
     all
 }

@@ -107,9 +107,7 @@ fn run(devices: &[usize], force: Option<Transport>, dtype: Dtype, elements: usiz
     let n = devices.len();
     let g = group(devices, elements * dtype.bytes(), force, None);
     let mut rng = Rng(seed);
-    let parts: Vec<Vec<f32>> = (0..n)
-        .map(|_| (0..elements).map(|_| if dtype == Dtype::Bf16 { from_bf16(to_bf16(rng.float() * 4.0)) } else { rng.float() * 4.0 }).collect())
-        .collect();
+    let parts: Vec<Vec<f32>> = (0..n).map(|_| (0..elements).map(|_| if dtype == Dtype::Bf16 { from_bf16(to_bf16(rng.float() * 4.0)) } else { rng.float() * 4.0 }).collect()).collect();
     let base: Vec<f32> = (0..elements).map(|_| rng.float()).collect();
     let mut inputs: Vec<CudaSlice<u8>> = Vec::new();
     let mut outputs: Vec<CudaSlice<u8>> = Vec::new();
@@ -311,22 +309,27 @@ fn two_gpu_allreduce_latency_for_1_8_and_64_rows() {
             let rounds = 500;
             let mut times = Vec::new();
             std::thread::scope(|s| {
-                let handles: Vec<_> = ins.iter().zip(outs.iter_mut()).enumerate().map(|(r, (inp, out))| {
-                    let (comm, stream) = (&g.comms[r], &g.streams[r]);
-                    s.spawn(move || {
-                        stream.context().bind_to_thread().unwrap();
-                        for _ in 0..20 {
-                            comm.allreduce_raw(stream, Dtype::Bf16, inp, out, rows * width, false).unwrap();
-                        }
-                        stream.synchronize().unwrap();
-                        let t = std::time::Instant::now();
-                        for _ in 0..rounds {
-                            comm.allreduce_raw(stream, Dtype::Bf16, inp, out, rows * width, false).unwrap();
-                        }
-                        stream.synchronize().unwrap();
-                        t.elapsed().as_secs_f64()
+                let handles: Vec<_> = ins
+                    .iter()
+                    .zip(outs.iter_mut())
+                    .enumerate()
+                    .map(|(r, (inp, out))| {
+                        let (comm, stream) = (&g.comms[r], &g.streams[r]);
+                        s.spawn(move || {
+                            stream.context().bind_to_thread().unwrap();
+                            for _ in 0..20 {
+                                comm.allreduce_raw(stream, Dtype::Bf16, inp, out, rows * width, false).unwrap();
+                            }
+                            stream.synchronize().unwrap();
+                            let t = std::time::Instant::now();
+                            for _ in 0..rounds {
+                                comm.allreduce_raw(stream, Dtype::Bf16, inp, out, rows * width, false).unwrap();
+                            }
+                            stream.synchronize().unwrap();
+                            t.elapsed().as_secs_f64()
+                        })
                     })
-                }).collect();
+                    .collect();
                 for h in handles {
                     times.push(h.join().unwrap());
                 }

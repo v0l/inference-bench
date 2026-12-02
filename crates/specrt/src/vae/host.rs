@@ -351,7 +351,9 @@ impl HostVae {
                     ensure!(w.len() == cout * cin * k * k * kt && b.len() == *cout, "{} has {} weights and {} biases", op.label(), w.len(), b.len());
                     Param::Conv(ConvWeights { w, b, cin: *cin, cout: *cout, k: *k, kt: *kt })
                 }
-                VaeOp::TimeUp { weight, channels, .. } => Param::Conv(ConvWeights { w: weights.floats(&format!("{weight}.weight"))?, b: weights.floats(&format!("{weight}.bias"))?, cin: *channels, cout: 2 * channels, k: 1, kt: 3 }),
+                VaeOp::TimeUp { weight, channels, .. } => {
+                    Param::Conv(ConvWeights { w: weights.floats(&format!("{weight}.weight"))?, b: weights.floats(&format!("{weight}.bias"))?, cin: *channels, cout: 2 * channels, k: 1, kt: 3 })
+                }
                 VaeOp::GroupNorm { weight, .. } => Param::Norm { gamma: weights.floats(&format!("{weight}.weight"))?, beta: weights.floats(&format!("{weight}.bias"))? },
                 VaeOp::RmsNorm { weight, .. } => Param::Norm { gamma: weights.floats(&format!("{weight}.gamma"))?, beta: Vec::new() },
                 _ => Param::None,

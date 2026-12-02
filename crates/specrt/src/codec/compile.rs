@@ -139,7 +139,12 @@ impl LaunchPlan {
                 }
             }
             if let Kind::Ring { head_dim, context, .. } = &l.kind {
-                ensure!(kir::conv::ring_fits(target, *context, *head_dim), "a ring of {context} keys of {head_dim} needs {} bytes of shared memory, the target has {}", kir::conv::ring_attention_smem(*context, *head_dim), target.smem_limit);
+                ensure!(
+                    kir::conv::ring_fits(target, *context, *head_dim),
+                    "a ring of {context} keys of {head_dim} needs {} bytes of shared memory, the target has {}",
+                    kir::conv::ring_attention_smem(*context, *head_dim),
+                    target.smem_limit
+                );
             }
         }
         out.sort_by_key(ConvKernel::name);
@@ -213,7 +218,20 @@ pub fn plan(stack: &Stack, steps: usize, sessions: usize) -> Result<LaunchPlan> 
         let op = &ops[i];
         let fused_scale = folds_into(op, ops.get(i + 1)).then_some(i + 1);
         let input = bufs.slot[&op.input()];
-        let at = |kind: Kind, part: Part, scale: Option<usize>, input: usize, output: usize, t_in: usize, t_out: usize, t_pad: usize, cin: usize, cout: usize| Launch { op: i, part, scale, kind, input, output, layer: Some(i), t_in, t_out, t_pad, cin, cout };
+        let at = |kind: Kind, part: Part, scale: Option<usize>, input: usize, output: usize, t_in: usize, t_out: usize, t_pad: usize, cin: usize, cout: usize| Launch {
+            op: i,
+            part,
+            scale,
+            kind,
+            input,
+            output,
+            layer: Some(i),
+            t_in,
+            t_out,
+            t_pad,
+            cin,
+            cout,
+        };
         let mut step = 1;
         match op {
             CodecOp::Conv { cin, cout, depthwise: true, k, stride, act, .. } => {
@@ -271,7 +289,8 @@ pub fn plan(stack: &Stack, steps: usize, sessions: usize) -> Result<LaunchPlan> 
                 let shape = ConvShape::line(*cin, *cout, 1, 1, 1);
                 let out = bufs.target(op, input, fused_scale.is_some(), sessions * t * cout);
                 let rows = kir::conv::rows_fit(&shape, sessions * t);
-                launches.push(Launch { layer: None, ..at(Kind::Conv { shape, gelu: *gelu, residual: fused_scale.is_some(), rows, act: None }, Part::Main, fused_scale, input, out, t, t, t, *cin, *cout) });
+                launches
+                    .push(Launch { layer: None, ..at(Kind::Conv { shape, gelu: *gelu, residual: fused_scale.is_some(), rows, act: None }, Part::Main, fused_scale, input, out, t, t, t, *cin, *cout) });
                 match fused_scale {
                     Some(_) => step = 2,
                     None => {
@@ -287,7 +306,10 @@ pub fn plan(stack: &Stack, steps: usize, sessions: usize) -> Result<LaunchPlan> 
                 bufs.grow(qkv, sessions * t * 3 * c);
                 let att = bufs.fresh(&[input, qkv]);
                 bufs.grow(att, sessions * t * c);
-                launches.push(Launch { layer: None, ..at(Kind::Conv { shape: qkv_shape, gelu: false, residual: false, rows: kir::conv::rows_fit(&qkv_shape, sessions * t), act: None }, Part::Main, None, input, qkv, t, t, t, c, 3 * c) });
+                launches.push(Launch {
+                    layer: None,
+                    ..at(Kind::Conv { shape: qkv_shape, gelu: false, residual: false, rows: kir::conv::rows_fit(&qkv_shape, sessions * t), act: None }, Part::Main, None, input, qkv, t, t, t, c, 3 * c)
+                });
                 launches.push(at(Kind::Rope { heads: *heads, head_dim: d, context: *context, theta: *theta }, Part::Main, None, qkv, qkv, t, t, t, c, c));
                 launches.push(at(Kind::Ring { heads: *heads, head_dim: d, context: *context }, Part::Main, None, qkv, att, t, t, t, c, c));
                 launches.push(at(Kind::RingStore { channels: c, context: *context }, Part::Main, None, qkv, qkv, t, t, t, c, c));
@@ -295,7 +317,21 @@ pub fn plan(stack: &Stack, steps: usize, sessions: usize) -> Result<LaunchPlan> 
                 states.insert(i, op.state_floats());
                 let out_shape = ConvShape::line(c, c, 1, 1, 1);
                 let out = bufs.target(op, att, fused_scale.is_some(), sessions * t * c);
-                launches.push(Launch { layer: None, ..at(Kind::Conv { shape: out_shape, gelu: false, residual: fused_scale.is_some(), rows: kir::conv::rows_fit(&out_shape, sessions * t), act: None }, Part::Out, fused_scale, att, out, t, t, t, c, c) });
+                launches.push(Launch {
+                    layer: None,
+                    ..at(
+                        Kind::Conv { shape: out_shape, gelu: false, residual: fused_scale.is_some(), rows: kir::conv::rows_fit(&out_shape, sessions * t), act: None },
+                        Part::Out,
+                        fused_scale,
+                        att,
+                        out,
+                        t,
+                        t,
+                        t,
+                        c,
+                        c,
+                    )
+                });
                 match fused_scale {
                     Some(_) => step = 2,
                     None => {

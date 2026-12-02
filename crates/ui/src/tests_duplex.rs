@@ -17,7 +17,17 @@ fn haru() -> LocalModel {
 
 fn duplex_app(name: &str, size: egui::Vec2) -> (Harness<'static, App>, Arc<AtomicUsize>) {
     let mut h = harness_at(name, Tab::Models, size);
-    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats { name: format!("card{i}"), used_bytes: used, total_bytes: 96 << 30, util_percent: None, uuid: format!("GPU-{i}"), own_bytes: 0, display: false, index: Some(i as u32), others: Vec::new() };
+    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats {
+        name: format!("card{i}"),
+        used_bytes: used,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: format!("GPU-{i}"),
+        own_bytes: 0,
+        display: false,
+        index: Some(i as u32),
+        others: Vec::new(),
+    };
     with_gpu(&mut h, 0, 96 << 30);
     h.state_mut().gpu = vec![mk(0, 90 << 30), mk(1, 1 << 30)];
     let loads = Arc::new(AtomicUsize::new(0));

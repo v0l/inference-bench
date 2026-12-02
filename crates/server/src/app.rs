@@ -16,9 +16,9 @@ use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream, StreamExt};
 use inference_bench_core::chat::{ChatRequest, Message, Role, Sampling, TokenLogprob};
-use inference_bench_core::specrt_logprobs;
 use inference_bench_core::logging::{preview, redact_key};
 use inference_bench_core::result::{BackendError, ErrorKind, Generation};
+use inference_bench_core::specrt_logprobs;
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::io::Write;
@@ -45,13 +45,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        config: Arc<ServerConfig>,
-        factory: Arc<dyn EngineFactory>,
-        probe: GpuProbe,
-        total: crate::manager::TotalProbe,
-        source: Option<Arc<dyn ModelSource>>,
-    ) -> anyhow::Result<Arc<Self>> {
+    pub fn new(config: Arc<ServerConfig>, factory: Arc<dyn EngineFactory>, probe: GpuProbe, total: crate::manager::TotalProbe, source: Option<Arc<dyn ModelSource>>) -> anyhow::Result<Arc<Self>> {
         let metrics = Arc::new(Metrics::default());
         let access_log = match &config.access_log {
             Some(path) => {
@@ -183,12 +177,22 @@ fn api_routes() -> Vec<(ApiRoute, MethodRouter<Arc<AppState>>)> {
         (r("POST", "/v1/bench", "Run a timed generation"), post(bench)),
         (r("GET", "/v1/duplex", "Full duplex speech websocket: a JSON start, then PCM16 mono frames both ways with text, said, late and error events"), get(crate::duplex::native)),
         (r("POST", "/v1/duplex/voices", "Upload a voice reference (base64 PCM16 or WAV) for duplex sessions, returns its id"), post(crate::duplex::upload_voice)),
-        (r("POST", "/v1/audio/transcriptions", "Speech to text (OpenAI): multipart file (WAV PCM16 or float, any rate, mono or stereo), json, text or verbose_json"), post(crate::audio::transcriptions)),
+        (
+            r("POST", "/v1/audio/transcriptions", "Speech to text (OpenAI): multipart file (WAV PCM16 or float, any rate, mono or stereo), json, text or verbose_json"),
+            post(crate::audio::transcriptions),
+        ),
         (r("GET", "/v1/audio/models", "Speech to text models, with label, size_mb, installed and default"), get(crate::audio::models)),
         (r("POST", "/v1/audio/speech", "Text to speech (OpenAI): JSON input and voice; pcm streams audio/L16 frame by frame, anything else answers one audio/wav"), post(crate::audio::speech)),
         (r("GET", "/v1/audio/voices", "Voices of the text to speech model: id, label, installed"), get(crate::audio::voices)),
         (r("GET", "/v1/audio/status", "Where speech models run: device, reading_on, speaking_on"), get(crate::audio::status)),
-        (r("GET", "/v1/realtime", "OpenAI Realtime subset over websocket for duplex models: session.update, input_audio_buffer.append, output audio and transcript deltas; turn events do not apply"), get(crate::duplex::realtime)),
+        (
+            r(
+                "GET",
+                "/v1/realtime",
+                "OpenAI Realtime subset over websocket for duplex models: session.update, input_audio_buffer.append, output audio and transcript deltas; turn events do not apply",
+            ),
+            get(crate::duplex::realtime),
+        ),
         (r("POST", "/load", "Load the default model, or ?model=ID"), post(load_default)),
         (r("POST", "/unload", "Unload to free the GPU: 409 while busy, ?wait waits for requests to finish"), post(unload_default)),
         (r("GET", "/admin/models", "Model status and VRAM"), get(admin_models)),
@@ -219,10 +223,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         };
         app = app.route(path, handler);
     }
-    let mut app = app
-        .layer(middleware::from_fn_with_state(state.clone(), auth))
-        .layer(middleware::from_fn_with_state(state.clone(), request_scope))
-        .with_state(state.clone());
+    let mut app = app.layer(middleware::from_fn_with_state(state.clone(), auth)).layer(middleware::from_fn_with_state(state.clone(), request_scope)).with_state(state.clone());
     if !state.config.cors_origins.is_empty() {
         app = app.layer(cors(&state.config.cors_origins));
     }
@@ -231,15 +232,10 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 fn cors(origins: &[String]) -> tower_http::cors::CorsLayer {
     use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-    let layer = CorsLayer::new()
-        .allow_methods(Any)
-        .allow_headers(Any)
-        .expose_headers([HeaderName::from_static(REQUEST_ID_HEADER)]);
+    let layer = CorsLayer::new().allow_methods(Any).allow_headers(Any).expose_headers([HeaderName::from_static(REQUEST_ID_HEADER)]);
     match origins.iter().any(|o| o == "*") {
         true => layer.allow_origin(Any),
-        false => layer.allow_origin(AllowOrigin::list(
-            origins.iter().filter_map(|o| HeaderValue::from_str(o).ok()),
-        )),
+        false => layer.allow_origin(AllowOrigin::list(origins.iter().filter_map(|o| HeaderValue::from_str(o).ok()))),
     }
 }
 
@@ -251,12 +247,7 @@ fn new_request_id() -> String {
 pub struct RequestId(pub String);
 
 async fn request_scope(State(state): State<Arc<AppState>>, mut req: Request<Body>, next: Next) -> Response {
-    let incoming = req
-        .headers()
-        .get(REQUEST_ID_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_graphic()))
-        .map(String::from);
+    let incoming = req.headers().get(REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_graphic())).map(String::from);
     let request_id = incoming.unwrap_or_else(new_request_id);
     req.extensions_mut().insert(RequestId(request_id.clone()));
     let method = req.method().to_string();
@@ -399,10 +390,7 @@ async fn landing(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
         },
         "routes": routes_json(&api_routes().into_iter().map(|(r, _)| r).collect::<Vec<_>>()),
     });
-    let wants_json = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|a| a.contains("application/json") && !a.contains("text/html"));
+    let wants_json = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/json") && !a.contains("text/html"));
     match wants_json {
         true => Json(info).into_response(),
         false => Html(landing::render(&info)).into_response(),
@@ -476,11 +464,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
         let state = state.clone();
         tokio::task::spawn_blocking(move || state.gauges()).await.unwrap_or_default()
     };
-    (
-        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        state.metrics.render(&gauges),
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], state.metrics.render(&gauges)).into_response()
 }
 
 async fn list_models(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -623,11 +607,7 @@ async fn admin_unload(State(state): State<Arc<AppState>>, Path(id): Path<String>
 }
 
 async fn embeddings() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        "not_implemented",
-        "none of the configured backends support embeddings",
-    )
+    ApiError::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", "none of the configured backends support embeddings")
 }
 
 pub(crate) struct Params {
@@ -703,7 +683,7 @@ fn reject_unsupported_fields(body: &Value) -> Result<(), ApiError> {
                     return Err(ApiError::bad_request(match inference_bench_core::specrt_grammar::parse_response_format(value) {
                         Err(e) => format!("response_format: {e}"),
                         Ok(_) => "response_format: invalid".to_string(),
-                    }))
+                    }));
                 }
                 "frequency_penalty" | "presence_penalty" => "value is not supported",
                 _ => "field is not supported",
@@ -765,14 +745,8 @@ fn think_cap(state: &AppState, body: &Value, reasoning: bool, max_tokens: usize)
     if !reasoning {
         return None;
     }
-    let requested = body["reasoning_budget_tokens"]
-        .as_u64()
-        .or_else(|| body["thinking_budget_tokens"].as_u64())
-        .map(|n| n as usize)
-        .or(state.config.reasoning_budget_tokens)
-        .filter(|n| *n > 0);
-    let room = (state.config.answer_room && max_tokens != inference_bench_core::chat::UNTIL_FULL && max_tokens >= 1024)
-        .then(|| max_tokens - (max_tokens / 4).max(512));
+    let requested = body["reasoning_budget_tokens"].as_u64().or_else(|| body["thinking_budget_tokens"].as_u64()).map(|n| n as usize).or(state.config.reasoning_budget_tokens).filter(|n| *n > 0);
+    let room = (state.config.answer_room && max_tokens != inference_bench_core::chat::UNTIL_FULL && max_tokens >= 1024).then(|| max_tokens - (max_tokens / 4).max(512));
     let budget = requested.or(room)?;
     Some(ThinkCap { budget: budget.max(1), wrapup: state.config.reasoning_wrapup.clone() })
 }
@@ -843,12 +817,8 @@ fn parse_params(state: &AppState, body: &Value, chat: bool) -> Result<Params, Ap
     reject_unsupported_fields(body)?;
     let model = state.manager.requested_model(body["model"].as_str())?;
     let messages = if chat { chat_messages(body)? } else { vec![Message::new(Role::User, completion_prompt(body)?)] };
-    let max_tokens = body["max_completion_tokens"]
-        .as_u64()
-        .or_else(|| body["max_tokens"].as_u64())
-        .map(|n| n as usize)
-        .or(state.config.default_max_tokens)
-        .unwrap_or(inference_bench_core::chat::UNTIL_FULL);
+    let max_tokens =
+        body["max_completion_tokens"].as_u64().or_else(|| body["max_tokens"].as_u64()).map(|n| n as usize).or(state.config.default_max_tokens).unwrap_or(inference_bench_core::chat::UNTIL_FULL);
     if max_tokens == 0 {
         return Err(ApiError::bad_request("max_tokens must be at least 1"));
     }
@@ -916,14 +886,8 @@ fn content_text(content: &Value) -> String {
 }
 
 pub fn chat_messages(body: &Value) -> Result<Vec<Message>, ApiError> {
-    let messages = body["messages"]
-        .as_array()
-        .filter(|m| !m.is_empty())
-        .ok_or_else(|| ApiError::bad_request("messages must be a non-empty array"))?;
-    Ok(messages
-        .iter()
-        .map(|m| Message::new(Role::from_name(m["role"].as_str().unwrap_or("user")), content_text(&m["content"])))
-        .collect())
+    let messages = body["messages"].as_array().filter(|m| !m.is_empty()).ok_or_else(|| ApiError::bad_request("messages must be a non-empty array"))?;
+    Ok(messages.iter().map(|m| Message::new(Role::from_name(m["role"].as_str().unwrap_or("user")), content_text(&m["content"]))).collect())
 }
 
 fn completion_prompt(body: &Value) -> Result<String, ApiError> {
@@ -1072,9 +1036,7 @@ fn start_generation(
                             g.text = filter.text;
                             Ok(g)
                         }
-                        Ok(_) if flag.load(Ordering::SeqCst) => {
-                            Err(BackendError::new(ErrorKind::Cancelled, "cancelled"))
-                        }
+                        Ok(_) if flag.load(Ordering::SeqCst) => Err(BackendError::new(ErrorKind::Cancelled, "cancelled")),
                         Ok(mut g) => {
                             g.text = filter.text;
                             Ok(g)
@@ -1141,14 +1103,7 @@ fn record_generation(state: &AppState, model: &str, g: &Generation, max_tokens: 
     span.record("decode_tok_s", decode_rate(g));
     span.record("finish_reason", reason);
     state.metrics.finished(model, reason);
-    state.metrics.generation(
-        model,
-        g.prompt_tokens,
-        g.completion_tokens,
-        g.ttft_secs,
-        g.completion_tokens.saturating_sub(1),
-        g.decode_secs,
-    );
+    state.metrics.generation(model, g.prompt_tokens, g.completion_tokens, g.ttft_secs, g.completion_tokens.saturating_sub(1), g.decode_secs);
     tracing::info!(
         prompt_tokens = g.prompt_tokens,
         completion_tokens = g.completion_tokens,
@@ -1267,10 +1222,8 @@ pub(crate) async fn prepare(state: Arc<AppState>, body: Value, chat: bool, salt:
         request.media_max_video_secs = limits.max_video_secs;
         request.media_max_patches = limits.max_patches;
         request.media_max_video_frames = limits.max_video_frames;
-        request.media = tokio::task::spawn_blocking(move || inference_bench_core::media::extract(&list, &limits))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(|e| ApiError::bad_request(e.0))?;
+        request.media =
+            tokio::task::spawn_blocking(move || inference_bench_core::media::extract(&list, &limits)).await.map_err(|e| ApiError::internal(e.to_string()))?.map_err(|e| ApiError::bad_request(e.0))?;
     }
     if p.use_template {
         request.template_vars = p.template_vars.take();
@@ -1388,11 +1341,7 @@ fn chat_message(text: &str, output: &OutputMode, reason: &'static str) -> (Value
     if parsed.tool_calls.is_empty() {
         return (message, reason);
     }
-    message["tool_calls"] = parsed
-        .tool_calls
-        .iter()
-        .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
-        .collect();
+    message["tool_calls"] = parsed.tool_calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}})).collect();
     (message, "tool_calls")
 }
 
@@ -1481,9 +1430,7 @@ fn sse_events(
     let tail = body.flat_map(move |(index, ev)| {
         let _keep = &guard;
         let at = |v: Value| data(indexed(v, index));
-        let deltas = |deltas: Vec<Delta>| -> Vec<Result<Event, Infallible>> {
-            deltas.iter().map(|d| at(delta_chunk(&id, &model, delta_json(d)))).collect()
-        };
+        let deltas = |deltas: Vec<Delta>| -> Vec<Result<Event, Infallible>> { deltas.iter().map(|d| at(delta_chunk(&id, &model, delta_json(d)))).collect() };
         let c = &mut choices[index];
         let items: Vec<Result<Event, Infallible>> = match ev {
             _ if failed => Vec::new(),
@@ -1536,10 +1483,7 @@ fn sse_events(
             }
             Gen::Done(Err(e), _) => {
                 failed = true;
-                vec![
-                    data(json!({"error": {"message": e.message, "type": e.kind, "code": e.status.as_u16().to_string()}})),
-                    Ok(Event::default().data("[DONE]")),
-                ]
+                vec![data(json!({"error": {"message": e.message, "type": e.kind, "code": e.status.as_u16().to_string()}})), Ok(Event::default().data("[DONE]"))]
             }
         };
         stream::iter(items)
