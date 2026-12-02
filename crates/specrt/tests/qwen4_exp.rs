@@ -180,7 +180,7 @@ fn engine() -> Spec {
 }
 
 fn harness_family() -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.kir")).unwrap();
+    let text = specrt::spec::normalize(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.kir")).unwrap()).unwrap().into_owned();
     text.replacen("name = \"qwen4_exp\"", "name = \"edited\"", 1)
 }
 

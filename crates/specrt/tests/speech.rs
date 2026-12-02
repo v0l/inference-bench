@@ -82,7 +82,8 @@ const TTS: &[Need] = &[
 
 fn engine_source(rel: &str) -> String {
     let path = root().parent().unwrap().join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    specrt::spec::normalize(&text).map(|t| t.into_owned()).unwrap_or(text)
 }
 
 fn render(title: &str, needs: &[Need]) -> String {

@@ -31,7 +31,7 @@ fn spec() -> Spec {
     let texts: Vec<String> = specrt::spec::EMBEDDED
         .iter()
         .map(|(_, text)| {
-            let mut table: toml::Table = toml::from_str(text).unwrap();
+            let mut table: toml::Table = toml::from_str(&specrt::spec::normalize(text).unwrap()).unwrap();
             if table.get("name").and_then(|n| n.as_str()) == Some("haru") {
                 table.remove("refuse");
             }
