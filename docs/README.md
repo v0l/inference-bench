@@ -52,6 +52,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | Doc | Covers | Code |
 |---|---|---|
 | [perf/amd-laptop.md](perf/amd-laptop.md) | the Ryzen AI 7 PRO 350 laptop with a Radeon 860M: what the app detects, wgpu against llama.cpp CPU and Vulkan, measured bandwidth | `crates/specrt/src/hardware.rs`, `crates/specrt/tests/wgsl.rs` |
+| [perf/m1-pro-gemv.md](perf/m1-pro-gemv.md) | the M1 Pro MSL GEMV for bf16 and ggml weights: GB/s before and after the packed decoders, rows per simdgroup, ceiling | `crates/kir/src/msl_gemv.rs`, `crates/kir/src/ggml.rs`, `crates/kir/tests/mac/gemv_exact.swift` |
 
 ## guides: how to run, test, bench and add models
 

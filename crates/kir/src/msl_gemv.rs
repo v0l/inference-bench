@@ -7,6 +7,8 @@ use crate::{Activation, Feature, Language, Target, MSL_SIMD_WIDTH};
 pub const MSL_GEMV_SIMDGROUPS: u32 = 4;
 pub const SUPER_BLOCK: usize = 256;
 pub const LANE_ELEMS: usize = 8;
+pub const FORMAT_Q4_K: u32 = 0;
+pub const FORMAT_Q6_K: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weights {
@@ -44,6 +46,7 @@ pub struct MslConstant {
     pub name: &'static str,
     pub index: u32,
     pub kind: ConstantKind,
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,9 +93,12 @@ fn buffers(s: &MslGemvSpec) -> Vec<MslBuffer> {
 }
 
 fn constants(s: &MslGemvSpec) -> Vec<MslConstant> {
-    let mut c = vec![MslConstant { name: "N", index: 0, kind: ConstantKind::Uint }, MslConstant { name: "K", index: 1, kind: ConstantKind::Uint }];
+    let mut c = vec![MslConstant { name: "N", index: 0, kind: ConstantKind::Uint, optional: false }, MslConstant { name: "K", index: 1, kind: ConstantKind::Uint, optional: false }];
     if normed(s) {
-        c.push(MslConstant { name: "EPS", index: 2, kind: ConstantKind::Float });
+        c.push(MslConstant { name: "EPS", index: 2, kind: ConstantKind::Float, optional: false });
+    }
+    if s.weights == Weights::Ggml {
+        c.push(MslConstant { name: "FORMAT", index: 3, kind: ConstantKind::Uint, optional: true });
     }
     c
 }
@@ -133,6 +139,7 @@ fn gated(act: Activation) -> Result<String, String> {
 }
 
 const GGML_DOTS: [&str; 5] = ["dequant_q4_k", "dequant_q5_k", "dequant_q6_k", "dequant_q8_0", "dequant_bf16"];
+const PACKED_DOTS: [(&str, &str); 2] = [("dequant_q4_k", "dot8_q4_k"), ("dequant_q6_k", "dot8_q6_k")];
 
 fn dot_body(weights: Weights) -> String {
     match weights {
@@ -140,6 +147,10 @@ fn dot_body(weights: Weights) -> String {
         Weights::Ggml => {
             let mut s = String::from("            switch (code[r]) {\n");
             for (c, f) in GGML_DOTS.iter().enumerate() {
+                if let Some(packed) = PACKED_DOTS.iter().find(|(name, _)| name == f).map(|(_, p)| p) {
+                    s.push_str(&format!("                case {c}u:\n                    acc[r] += {packed}(w, sbp, i0, xc);\n                    break;\n"));
+                    continue;
+                }
                 s.push_str(&format!("                case {c}u:\n                    for (uint j = 0u; j < 8u; j++) {{\n                        acc[r] += {f}(w, sbp, i0 + j) * xc[j];\n                    }}\n                    break;\n"));
             }
             s.push_str("                default:\n                    for (uint j = 0u; j < 8u; j++) {\n                        acc[r] += dequant_f16(w, sbp, i0 + j) * xc[j];\n                    }\n                    break;\n            }\n");
@@ -194,9 +205,15 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
     o.push_str(&crate::ggml::msl_decoder());
     o.push('\n');
+    if s.weights == Weights::Ggml {
+        o.push_str(crate::ggml::MSL_PACKED);
+    }
     for c in constants(s) {
         let ty = if c.kind == ConstantKind::Uint { "uint" } else { "float" };
         o.push_str(&format!("constant {ty} {} [[function_constant({})]];\n", c.name, c.index));
+    }
+    if s.weights == Weights::Ggml {
+        o.push_str(&format!("constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n", FORMAT_Q4_K, FORMAT_Q6_K));
     }
     o.push_str(&format!("constant bool ALIGNED = (K % {SUPER_BLOCK}u) == 0u;\nconstant uint WIDTH = K;\nconstant uint BLOCKS = (K + {}u) / {SUPER_BLOCK}u;\nconstexpr constant uint ROWS = {}u;\nconstexpr constant uint SIMDGROUPS = {sgs}u;\n\n", SUPER_BLOCK - 1, s.rows));
     o.push_str(&format!("kernel void {}(\n", s.name));
@@ -218,6 +235,29 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("    float acc[ROWS];\n    ulong base[ROWS];\n    uint code[ROWS];\n    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = 0.0f;\n");
     o.push_str(row_setup(s.weights));
     o.push_str("    }\n");
+    let wide = s.weights == Weights::Ggml;
+    if wide {
+        let all_q4k = "WIDE_Q4_K";
+        o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
+        for (name, off) in [("xl", ""), ("xh", " + 32u")] {
+            o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
+            if let Some(n) = &nx {
+                o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
+            } else {
+                o.push_str(&format!("                    {name}[t] = xv;\n"));
+            }
+            o.push_str("                }\n");
+        }
+        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
+        let all_q6k = "WIDE_Q6_K";
+        o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
+        if let Some(n) = &nx {
+            o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
+        } else {
+            o.push_str("                xs[t] = xv;\n");
+        }
+        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
+    }
     o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
     if let Some(n) = &nx {
         o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
@@ -227,7 +267,11 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
     o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
     o.push_str(&dot_body(s.weights));
-    o.push_str("        }\n    }\n    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
+    o.push_str("        }\n    }\n");
+    if wide {
+        o.push_str("    }\n    }\n");
+    }
+    o.push_str("    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
     o.push_str(&store(s)?);
     o.push_str("    }\n}\n");
     Ok(MslGemv { name: s.name.clone(), source: o, buffers: bufs, constants: constants(s), threads, rows_per_threadgroup: sgs as usize * s.rows })
