@@ -303,6 +303,41 @@ impl Lower<'_> {
         Ok(if by_row { "gather_row" } else { "gather" })
     }
 
+    fn held(&self, dst: &Access, value: &Expr, values: &[&str], out: &mut Out) -> R<String> {
+        Ok(match value {
+            Expr::Name(n) if values.contains(&n.text.as_str()) => n.text.clone(),
+            e => {
+                let held = format!("{}_value", dst.buf.text);
+                if values.contains(&held.as_str()) {
+                    return Err(Diagnostic::new(dst.buf.span, format!("the store needs a value named {held:?}, which the kernel already defines")));
+                }
+                out.stage("epilogue", &[("name", format!("{held:?}")), ("expr", self.render(e))]);
+                held
+            }
+        })
+    }
+
+    fn indexed(&self, a: &Access) -> R<Option<(bool, String)>> {
+        let (rest, gather) = split(&a.index)?;
+        let Some(g) = gather else { return Ok(None) };
+        let s = a.buf.span;
+        let by_row = matches!(&g.index.index, Expr::Name(n) if n.text == "row");
+        if !by_row || g.limit.is_some() {
+            return Err(Diagnostic::new(s, "a compose index buffer is read at [row] with no limit"));
+        }
+        let r = affine(&rest, self.extent())?;
+        let wide = match &g.scale {
+            Some(Expr::Name(n)) if n.text == "width" => true,
+            None => false,
+            Some(_) => return Err(Diagnostic::new(s, "a compose indexed row is scaled by width")),
+        };
+        let unit = r.coeff(Some(Axis::I)).int() == Some(1) && r.terms.len() == 1;
+        if wide != unit || (!wide && !r.terms.is_empty()) {
+            return Err(Diagnostic::new(s, "a compose indexed access is idx[row] * width + i or idx[row]"));
+        }
+        Ok(Some((wide, g.index.buf.text.clone())))
+    }
+
     fn compose(&self, out: &mut Out) -> R<()> {
         let mut rows: BTreeMap<String, (String, Span)> = BTreeMap::new();
         let mut offsets: BTreeMap<String, (String, Span)> = BTreeMap::new();
@@ -320,7 +355,7 @@ impl Lower<'_> {
                 _ => None,
             })
             .collect();
-        for a in &accesses {
+        for a in accesses.iter().filter(|a| matches!(self.indexed(a), Ok(None))) {
             let s = a.buf.span;
             let ix = self.index(a)?;
             let planes = a.buf.text == PLANES;
@@ -410,6 +445,15 @@ impl Lower<'_> {
         for item in &self.k.items {
             match item {
                 Item::Let { name, rhs: Rhs::Expr(Expr::Name(n)), .. } if n.text == "i" => out.stage("index", &[("name", format!("{:?}", name.text))]),
+                Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } if self.indexed(a)?.is_some() => {
+                    let (wide, index) = self.indexed(a)?.expect("indexed");
+                    out.stage(if wide { "gather" } else { "lookup" }, &[("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text)), ("index", format!("{index:?}"))]);
+                }
+                Item::Store { dst, value } if self.indexed(dst)?.is_some() => {
+                    let (_, index) = self.indexed(dst)?.expect("indexed");
+                    let value = self.held(dst, value, &values, out)?;
+                    out.stage("scatter", &[("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}")), ("index", format!("{index:?}"))]);
+                }
                 Item::Let { keep, name, rhs: Rhs::Expr(Expr::Index(a)) } => {
                     let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
                     tile(tiles.next().flatten(), &mut f);
@@ -423,17 +467,7 @@ impl Lower<'_> {
                 }
                 Item::Let { name, rhs: Rhs::Reduce(_, e, _), .. } => out.stage("block_sum", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
                 Item::Store { dst, value } => {
-                    let value = match value {
-                        Expr::Name(n) if values.contains(&n.text.as_str()) => n.text.clone(),
-                        e => {
-                            let held = format!("{}_value", dst.buf.text);
-                            if values.contains(&held.as_str()) {
-                                return Err(Diagnostic::new(dst.buf.span, format!("the store needs a value named {held:?}, which the kernel already defines")));
-                            }
-                            out.stage("epilogue", &[("name", format!("{held:?}")), ("expr", self.render(e))]);
-                            held
-                        }
-                    };
+                    let value = self.held(dst, value, &values, out)?;
                     let mut f = if dst.buf.text == PLANES { vec![("dst", format!("{:?}", PLANE_PARAMS[0])), ("lo", format!("{:?}", PLANE_PARAMS[1])), ("value", format!("{value:?}"))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))] };
                     tile(tiles.next().flatten(), &mut f);
                     out.stage(if dst.buf.text == PLANES { "split_store" } else { "tile_store" }, &f);

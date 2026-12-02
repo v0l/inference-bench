@@ -164,6 +164,27 @@ fn hints_reach_the_emitted_text() {
 }
 
 #[test]
+fn compose_gather_lookup_and_scatter_match_the_stage_toml() {
+    let head = |name: &str, rows: &str| format!("kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"{name}\"\nthreads = 256\n[args]\nwidth = 64\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{rows}]\n[[param]]\nname = \"ids\"\ntype = \"i32\"\nrole = \"activation\"\naccess = \"read\"\n");
+    let param = |n: &str, access: &str| format!("[[param]]\nname = \"{n}\"\nrole = \"activation\"\naccess = \"{access}\"\n");
+    let store = "[[stage]]\nop = \"epilogue\"\nname = \"y\"\nexpr = \"v * 2.0\"\n[[stage]]\nop = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"\n";
+    let cases = [
+        ("embed_rows", "\"out\"", "table", "[[stage]]\nop = \"gather\"\nname = \"v\"\nsrc = \"table\"\nindex = \"ids\"\n", store.to_string()),
+        ("pick_rows", "\"out\"", "table", "[[stage]]\nop = \"lookup\"\nname = \"v\"\nsrc = \"table\"\nindex = \"ids\"\n", store.to_string()),
+        ("scatter_rows", "\"rows\"", "rows", "[[stage]]\nop = \"tile_load\"\nname = \"v\"\nsrc = \"rows\"\n", store.replace("op = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"", "op = \"scatter\"\ndst = \"out\"\nvalue = \"y\"\nindex = \"ids\"")),
+    ];
+    for (name, rows, table, load, tail) in cases {
+        let toml = format!("{}{}{}{}{load}{tail}", head(name, rows), param(table, "read"), if table == "rows" { param("out", "write") } else { param("out", "write") }, "");
+        let t = Target::sm_120();
+        let theirs = Description::parse(&toml).unwrap().build(&t, &shape());
+        let ours = kirlang(name, &t, &shape());
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(emit(&ours), emit(&theirs), "{name}");
+        assert!(emit(&ours).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn row_softmax_lowers_byte_identical_to_its_toml() {
     let ok = compare("row_softmax", &std::fs::read_to_string(dir().join("../reference/row_softmax.toml")).unwrap());
     assert_eq!(ok, ["Cuda", "Cuda"]);
