@@ -452,7 +452,7 @@ fn act_quant_rejects_unknown_values_and_formats_the_weights_cannot_take() {
     let e = format!("{:#}", Spec::parse(&mlp("fp8")).unwrap_err());
     assert!(e.contains("[mlp] act_quant"), "{e}");
     let bf16 = specrt::spec::normalize(&std::fs::read_to_string(root().join("specs/qwen3-0.6b.kir")).unwrap()).unwrap().into_owned();
-    let e = format!("{:#}", Spec::parse(&bf16.replace("[dims]", "act_quant = \"fp8\"\n\n[dims]")).unwrap_err());
+    let e = format!("{:#}", Spec::parse(&format!("act_quant = \"fp8\"\n{bf16}")).unwrap_err());
     assert!(e.contains("needs fp8 weights"), "{e}");
     let e = format!("{:#}", Spec::parse(&hybrid_text().replace("activation = \"swiglu\"", "activation = \"swiglu\"\nact_quant = \"fp4\"")).unwrap_err());
     assert!(e.contains("nvfp4_g16"), "{e}");
