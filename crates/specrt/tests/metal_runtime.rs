@@ -87,9 +87,9 @@ fn load_weights_only() {
 fn first_dispatch_after_idle() {
     let idle: u64 = std::env::var("IDLE_S").unwrap().parse().unwrap();
     let warm: u32 = std::env::var("KEEP_WARM").unwrap().parse().unwrap();
-    let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let spec = Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     let mut m = Metal::with_options(None, MetalOptions { keep_warm_s: warm, ..MetalOptions::default() }).unwrap();
-    m.compile(&specrt::wgsl::generate_msl(&spec, &m.target()).unwrap()).unwrap();
+    m.compile(&specrt::wgsl::generate_msl(&spec, 64, &m.target()).unwrap()).unwrap();
     let width = spec.dims.hidden;
     let rows = 64usize;
     let x = m.alloc((rows * width * 4) as u64).unwrap();
@@ -127,6 +127,94 @@ fn nocopy_weights_read_back_identical_to_copied_weights() {
     assert!(some > 0, "no weight was mapped without a copy");
     assert_eq!(copied.len(), mapped.len());
     assert!(copied == mapped);
+}
+
+fn at_qkv<'a>(l: &'a specrt::weights::Layer<'a>) -> &'a Matrix {
+    let Mixer::Attention(at) = &l.mixer else { panic!("attention") };
+    &at.qkv
+}
+
+fn at_o<'a>(l: &'a specrt::weights::Layer<'a>) -> &'a Matrix {
+    let Mixer::Attention(at) = &l.mixer else { panic!("attention") };
+    &at.o
+}
+
+#[test]
+fn a_nocopy_weight_gives_the_same_msl_gemv_output_as_a_copied_one() {
+    if !gguf().exists() {
+        return;
+    }
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let ck = Checkpoint::for_repo(gguf().to_str().unwrap()).unwrap();
+    let spec = Spec::from_gguf_file(&gguf()).unwrap();
+    let mut be = Metal::new(None).unwrap();
+    let mut mapped_seen = 0;
+    let mut bad = Vec::new();
+    let mut held = Vec::new();
+    for layer in 0..spec.layers.count {
+        let l = ck.layer_at(&spec, layer, layer).unwrap();
+        for m in [at_qkv(&l), at_o(&l), &l.gate_up, &l.down] {
+            if let Matrix::Ggml(rows) = m
+                && matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)])
+            {
+                held.push(be.alloc_weights(&[rows.parts[0].as_ref()], true).unwrap());
+            }
+        }
+    }
+    for layer in 0..spec.layers.count {
+    let l = ck.layer_at(&spec, layer, layer).unwrap();
+    for (what, m) in [("qkv", at_qkv(&l)), ("o", at_o(&l)), ("gate_up", &l.gate_up), ("down", &l.down)] {
+    let Matrix::Ggml(rows) = m else { continue };
+    if !matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]) {
+        continue;
+    }
+    mapped_seen += 1;
+    let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
+    let (n, k) = (rows.rows.len(), rows.cols);
+    let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
+    let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
+    be.compile(&[kernel]).unwrap();
+    let table = be.alloc(n as u64 * 4).unwrap();
+    be.upload(&table, 0, &rows.rows.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+    let x = be.alloc(k as u64 * 4).unwrap();
+    be.upload(&x, 0, &(0..k).flat_map(|i| (((i * 7) % 13) as f32 / 13.0 - 0.5).to_le_bytes()).collect::<Vec<u8>>());
+    let mut outputs = Vec::new();
+    for mapped in [false, true] {
+        let w = if mapped { &held[mapped_seen - 1] } else { &be.alloc_weights(&parts, false).unwrap() };
+        let out = be.alloc(n as u64 * 4).unwrap();
+        be.dispatch(launch.name, &[w, &table, &x, &out], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
+        be.submit().unwrap();
+        outputs.push(be.download(&out, 0, n as u64 * 4).unwrap());
+    }
+    let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>();
+    let (copied, mapped) = (floats(&outputs[0]), floats(&outputs[1]));
+    assert!(copied.iter().all(|v| v.is_finite()), "the copied output is not finite");
+    if copied != mapped {
+        bad.push(format!("layer {layer} {what} ({} bytes at page offset {}) first {:?} vs {:?}", rows.len_bytes(), parts[0].as_ptr() as usize % 16384, &mapped[..2], &copied[..2]));
+    }
+    }
+    }
+    assert!(mapped_seen > 0 && be.no_copy_buffers() > 0, "no weight was mapped without a copy");
+    assert!(bad.is_empty(), "NoCopy output differs from the copied output for {} of {mapped_seen} matrices: {:#?}", bad.len(), &bad[..bad.len().min(6)]);
+}
+
+#[test]
+fn a_dense_model_with_nocopy_weights_gives_the_same_logits_as_with_copied_weights() {
+    if !gguf().exists() {
+        return;
+    }
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let spec = Spec::from_gguf_file(&gguf()).unwrap();
+    let prompt = [785u32, 6722, 315, 9625, 374, 12095, 13];
+    let mut logits = Vec::new();
+    for nocopy_weights in [false, true] {
+        let be = Metal::with_options(None, MetalOptions { nocopy_weights, ..MetalOptions::default() }).unwrap();
+        let mut dense = specrt::backends::dense::Dense::load(be, &spec, 64).unwrap();
+        logits.push(dense.prompt_logits(&prompt).unwrap());
+    }
+    assert!(logits[0].iter().all(|v| v.is_finite()), "copied logits are not finite");
+    assert!(logits[1].iter().all(|v| v.is_finite()), "NoCopy logits are not finite");
+    assert!(logits[0] == logits[1], "NoCopy logits differ from copied logits");
 }
 
 #[test]

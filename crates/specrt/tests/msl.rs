@@ -27,13 +27,13 @@ fn specs_dir() -> std::path::PathBuf {
 }
 
 fn spec() -> Spec {
-    Spec::load(&specs_dir().join("qwen3-0.6b.toml")).unwrap()
+    Spec::load(&specs_dir().join("qwen3-0.6b.kir")).unwrap()
 }
 
 fn setup(spec: &Spec) -> (Metal, Vec<wgsl::WgslKernel>) {
     let mut m = Metal::new(None).expect("a Metal device is required");
     eprintln!("device {}", m.description());
-    let kernels = wgsl::generate_msl(spec, &m.target()).unwrap();
+    let kernels = wgsl::generate_msl(spec, 64, &m.target()).unwrap();
     m.compile(&kernels).unwrap();
     (m, kernels)
 }
@@ -126,7 +126,7 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
     let mut checked = 0;
     for entry in std::fs::read_dir(specs_dir()).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
+        if path.extension().is_none_or(|e| e != "kir") {
             continue;
         }
         let Ok(spec) = Spec::load(&path) else { continue };
@@ -134,7 +134,7 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
             continue;
         }
         let mut m = Metal::new(None).unwrap();
-        let kernels = wgsl::generate_msl(&spec, &m.target()).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        let kernels = wgsl::generate_msl(&spec, 64, &m.target()).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
         assert!(kernels.iter().any(|k| k.name == "rmsnorm") && kernels.iter().any(|k| k.name == "swiglu"), "{}", path.display());
         for k in &kernels {
             assert!(wgsl::MSL_LANDED.contains(&k.name), "{} is not a landed kernel", k.name);
@@ -147,11 +147,15 @@ fn every_landed_kernel_compiles_for_every_supported_fixture_spec() {
 }
 
 #[test]
-fn kernels_without_an_msl_twin_are_refused_by_name() {
+fn the_prefill_only_wgsl_kernels_are_not_generated_for_metal() {
     let m = Metal::new(None).unwrap();
-    let err = wgsl::generate(&spec(), 64, &m.target()).unwrap_err().to_string();
-    assert!(err.contains("has no MSL lowering yet"), "{err}");
-    assert!(err.contains(wgsl::MSL_PENDING[0]), "{err}");
+    let names: Vec<&str> = wgsl::generate(&spec(), 64, &m.target()).unwrap().iter().map(|k| k.name).collect();
+    for want in ["embed", "rope", "flash_decode", "argmax", "rmsnorm", "swiglu"] {
+        assert!(names.contains(&want), "{want}");
+    }
+    for refused in ["flash", "flash_coop", "linear_tile", "linear_sg"] {
+        assert!(!names.contains(&refused), "{refused}");
+    }
 }
 
 #[test]
@@ -194,13 +198,13 @@ fn compiled_sources_and_the_archive_are_cached_under_the_cache_dir() {
     let s = spec();
     {
         let mut m = Metal::new(Some(dir.clone())).unwrap();
-        m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+        m.compile(&wgsl::generate_msl(&s, 64, &m.target()).unwrap()).unwrap();
         assert!(m.archive_path().unwrap().exists());
     }
     let sources = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "metal")).count();
     assert!(sources >= 2);
     let mut m = Metal::new(Some(dir.clone())).unwrap();
-    m.compile(&wgsl::generate_msl(&s, &m.target()).unwrap()).unwrap();
+    m.compile(&wgsl::generate_msl(&s, 64, &m.target()).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -218,6 +222,158 @@ fn swiglu_matches_a_cpu_reference() {
     let s = spec();
     let c = glu_case(&s);
     close(&run_glu(&c, &s), &glu_reference(&c), 1e-5, "swiglu");
+}
+
+const PROMPT: [u32; 18] = [785, 6722, 315, 9625, 374, 12095, 13, 9645, 264, 2805, 32794, 911, 279, 9396, 323, 279, 9759, 13];
+
+fn log_softmax(row: &[f32]) -> Vec<f64> {
+    let max = row.iter().copied().fold(f32::MIN, f32::max) as f64;
+    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
+    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
+}
+
+fn kl(reference: &[f32], ours: &[f32]) -> f64 {
+    let (p, q) = (log_softmax(reference), log_softmax(ours));
+    p.iter().zip(&q).map(|(lp, lq)| lp.exp() * (lp - lq)).sum()
+}
+
+fn argmax(row: &[f32]) -> usize {
+    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
+}
+
+fn reference(spec: &Spec) -> (Vec<f32>, Vec<u32>) {
+    let dir = dirs::home_dir().unwrap().join(".cache/specrt-wgpu-ref");
+    let id = Path::new(&spec.repo).file_name().map_or(spec.name.clone(), |f| f.to_string_lossy().replace('/', "_"));
+    let logits = std::fs::read(dir.join(format!("{id}.{}.logits.bin", spec.name))).expect("a CUDA reference in ~/.cache/specrt-wgpu-ref");
+    let tokens = std::fs::read_to_string(dir.join(format!("{id}.{}.tokens.txt", spec.name))).unwrap();
+    (logits.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(), tokens.lines().map(|x| x.parse().unwrap()).collect())
+}
+
+fn compare_with_cuda(spec: &Spec, mean_bound: f64, max_bound: f64, greedy: usize, require_equal: bool) {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let vocab = spec.dims.vocab;
+    let (cuda_logits, cuda_tokens) = reference(spec);
+    let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: std::env::var("MSL_COPY").is_err(), ..Default::default() }).unwrap(), spec, 256).unwrap();
+    let ours = dense.prompt_logits(&PROMPT).unwrap();
+    let rows = PROMPT.len();
+    let kls: Vec<f64> = (0..rows).map(|r| kl(&cuda_logits[r * vocab..(r + 1) * vocab], &ours[r * vocab..(r + 1) * vocab])).collect();
+    let top1 = (0..rows).filter(|&r| argmax(&cuda_logits[r * vocab..(r + 1) * vocab]) == argmax(&ours[r * vocab..(r + 1) * vocab])).count();
+    let (mean, max) = (kls.iter().sum::<f64>() / rows as f64, kls.iter().copied().fold(0.0, f64::max));
+    let out = dense.generate(&PROMPT, greedy, specrt::runtime::Sampling::GREEDY).unwrap();
+    let same = out.tokens.iter().zip(&cuda_tokens).take_while(|(a, b)| a == b).count();
+    eprintln!("{}: mean KL {mean:.3e} max KL {max:.3e} top1 {top1}/{rows} greedy prefix {same}/{greedy} prefill {:.3}s decode {:.3}s", spec.name, out.prefill_secs, out.decode_secs);
+    assert!(mean <= mean_bound && max <= max_bound, "mean KL {mean} max KL {max}");
+    assert_eq!(top1, rows);
+    if require_equal {
+        assert_eq!(same, greedy, "greedy tokens differ from CUDA after {same}");
+    }
+}
+
+#[test]
+fn qwen3_bf16_on_metal_matches_cuda_logits_and_greedy_text() {
+    compare_with_cuda(&spec(), 1e-4, 1e-3, 64, true);
+}
+
+#[test]
+fn qwen3_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
+    let s = Spec::from_gguf_file(&dirs::home_dir().unwrap().join(".cache/specrt-gguf/Qwen3-0.6B-Q4_K_M.gguf")).unwrap();
+    compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
+}
+
+fn attention_case(pos0: usize) {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let ctx = 300;
+    let mut m = Metal::new(None).expect("a Metal device is required");
+    m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+    let a = &s.attention;
+    let hd = a.head_dim;
+    let row_len = s.qkv_rows();
+    let mut rng = Lcg(33);
+    let qkv: Vec<f32> = (0..row_len).map(|_| rng.unit()).collect();
+    let kv_len = a.kv_heads * ctx * hd;
+    let kcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let vcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kcache), f32_buf(&m, &vcache));
+    let ob = f32_buf(&m, &vec![0.0; a.heads * hd]);
+    m.dispatch("flash_decode", &[&qb, &kc, &vc, &ob], [pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [a.heads as u32, 1, 1]).unwrap();
+    m.submit().unwrap();
+    let got = read_f32(&m, &ob, a.heads * hd);
+    let len = pos0 + 1;
+    let mut want = vec![0f32; a.heads * hd];
+    for h in 0..a.heads {
+        let kvh = h / (a.heads / a.kv_heads);
+        let q = &qkv[h * hd..(h + 1) * hd];
+        let scores: Vec<f64> = (0..len).map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
+        let mx = scores.iter().cloned().fold(f64::MIN, f64::max);
+        let e: Vec<f64> = scores.iter().map(|x| (x - mx).exp()).collect();
+        let z: f64 = e.iter().sum();
+        for d in 0..hd {
+            want[h * hd + d] = ((0..len).map(|k| e[k] * vcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / z) as f32;
+        }
+    }
+    close(&got, &want, 2e-4, "flash_decode");
+}
+
+#[test]
+fn decode_attention_matches_a_cpu_softmax_reference_at_partial_key_tiles() {
+    for pos0 in [0, 1, 7, 8, 63, 64, 200, 299] {
+        attention_case(pos0);
+    }
+}
+
+fn run_tokens(dense: &mut specrt::backends::dense::Dense<Metal>, pos: usize, tokens: &[u32], decode: bool) -> u32 {
+    use specrt::backends::dense::{StageInput, StageOutput};
+    let StageOutput::Token(t) = dense.stage_forward(0, pos, StageInput::Tokens(tokens), decode, true).unwrap() else { panic!("a full model returns a token") };
+    t
+}
+
+fn parked_run(s: &Spec, park_after: Option<usize>) -> Vec<u32> {
+    let mut dense = specrt::backends::dense::Dense::load(Metal::new(None).unwrap(), s, 128).unwrap();
+    let mut got = vec![run_tokens(&mut dense, 0, &PROMPT, false)];
+    while got.len() < 12 {
+        if park_after == Some(got.len() - 1) {
+            let positions = PROMPT.len() + got.len() - 1;
+            let parked = dense.park(0, positions).unwrap();
+            dense = specrt::backends::dense::Dense::load(Metal::new(None).unwrap(), s, 128).unwrap();
+            dense.resume(0, positions, &parked).unwrap();
+        }
+        let pos = PROMPT.len() + got.len() - 1;
+        let next = run_tokens(&mut dense, pos, &[*got.last().unwrap()], true);
+        got.push(next);
+    }
+    got
+}
+
+#[test]
+fn park_then_resume_on_metal_is_bit_identical() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let straight = parked_run(&s, None);
+    for at in [0, 3, 7] {
+        assert_eq!(parked_run(&s, Some(at)), straight, "park after {at} decode steps");
+    }
+}
+
+#[test]
+#[ignore = "needs the Qwen2.5-7B CUDA reference from write_the_qwen2_5_7b_q4_k_m_cuda_reference copied to ~/.cache/specrt-wgpu-ref"]
+fn qwen2_5_7b_q4_k_m_on_metal_matches_cuda_within_the_kl_bound() {
+    let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    let s = Spec::from_gguf_file(&path).unwrap();
+    compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
+}
+
+#[test]
+#[ignore = "prints the greedy text of the metal engine for comparison with llama-completion"]
+fn greedy_text_on_the_metal_engine() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let model = std::env::var("MSL_TEXT_MODEL").expect("MSL_TEXT_MODEL names a GGUF");
+    let prompt = std::env::var("MSL_TEXT_PROMPT").unwrap_or_else(|_| "The capital of France is".into());
+    let mut runtime = Spec::from_gguf_file(Path::new(&model)).unwrap().runtime;
+    runtime.backend = specrt::spec::BackendChoice::Metal;
+    let mut engine = specrt::engine::Engine::load_with(&model, Some(512), Some(&runtime)).unwrap();
+    let reply = engine.generate(&prompt, 48, specrt::runtime::Sampling::GREEDY).unwrap();
+    println!("TEXT_BEGIN{}TEXT_END", reply.text);
 }
 
 #[cfg(feature = "wgpu")]

@@ -1,14 +1,14 @@
 use super::admission::{Admission, budget};
 use super::{Backend, DeviceLimits};
-use crate::wgsl::{Access, WgslKernel};
+use crate::wgsl::{Access, Constant, WgslKernel};
 use anyhow::{Context, Result, anyhow, bail};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
     MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily,
-    MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues,
+    MTLGPUFamily, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -341,7 +341,18 @@ impl Metal {
             .device
             .newLibraryWithSource_options_error(&NSString::from_str(&k.source), None)
             .map_err(|e| anyhow!("kernel {} failed to compile on {}: {}", k.name, self.device.name(), ns_error(e)))?;
-        let function = library.newFunctionWithName(&NSString::from_str(k.name)).with_context(|| format!("kernel {} has no entry point named {}", k.name, k.name))?;
+        let function = if k.constants.is_empty() {
+            library.newFunctionWithName(&NSString::from_str(k.name)).with_context(|| format!("kernel {} has no entry point named {}", k.name, k.name))?
+        } else {
+            let values = MTLFunctionConstantValues::new();
+            for (index, c) in &k.constants {
+                match c {
+                    Constant::Uint(v) => unsafe { values.setConstantValue_type_atIndex(NonNull::from(v).cast(), MTLDataType::UInt, *index as usize) },
+                    Constant::Float(v) => unsafe { values.setConstantValue_type_atIndex(NonNull::from(v).cast(), MTLDataType::Float, *index as usize) },
+                }
+            }
+            library.newFunctionWithName_constantValues_error(&NSString::from_str(k.name), &values).map_err(|e| anyhow!("kernel {} failed to specialise on {}: {}", k.name, self.device.name(), ns_error(e)))?
+        };
         let descriptor = MTLComputePipelineDescriptor::new();
         descriptor.setComputeFunction(Some(&function));
         if let Some(archive) = &self.archive {
@@ -456,6 +467,9 @@ impl Backend for Metal {
     }
 
     fn dispatch(&mut self, kernel: &str, buffers: &[&Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()> {
+        if grid.contains(&0) {
+            return Ok(());
+        }
         self.encoder()?;
         let p = self.pipelines.get(kernel).with_context(|| format!("kernel {kernel} was not compiled"))?;
         let encoder = self.encoder.as_ref().expect("an encoder is open");
