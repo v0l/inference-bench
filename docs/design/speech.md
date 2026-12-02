@@ -83,7 +83,10 @@ Speech has no wgpu or HIP graph yet: `speech::service::open` and `speech::tts::s
 | whisper-small.en, one 3.36 s PMR5 radio clip, warm | laptop, host CPU | 234.6 s, RTF 69.8, text correct |
 | whisper-large-v3-turbo, same clip, first request | laptop, host CPU | 1272.7 s, RTF 379, text correct |
 
-Not measured: Phonon on the laptop to completion (the run was still going at the last read), HIP (#1745, waiting on #1700), the desktop GPU rows beyond the ones above (the GPUs are held by the local model server), binary size and start time of a speech only specrt link (it does not exist: specrt has no speech only feature, and apps.md decides against it). Per op wgpu slices are #1743 and #1744, the no GPU decision is #1746.
+| whisper-large-v3-turbo, same clip, second request | laptop, host CPU | 1276.2 s, RTF 380, no speedup from a warm model |
+| Phonon, one 2 sentence request | laptop, host CPU | no audio: the request failed after 21.8 s and the server process was gone afterwards |
+
+Not measured: Phonon on the laptop to completion (failed as above, server log not captured), HIP (#1745, waiting on #1700), the desktop GPU rows beyond the ones above (the GPUs are held by the local model server), binary size and start time of a speech only specrt link (it does not exist: specrt has no speech only feature, and apps.md decides against it). Per op wgpu slices are #1743 and #1744, the no GPU decision is #1746.
 
 ## Radio captures
 
