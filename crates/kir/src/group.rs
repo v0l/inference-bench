@@ -541,7 +541,7 @@ fn owned(through: &[(&str, &str)]) -> Vec<(String, String)> {
     through.iter().map(|(c, p)| (c.to_string(), p.to_string())).collect()
 }
 
-fn flat_producer<'k>(p: &'k Kernel) -> Result<&'k GroupMap, String> {
+fn flat_producer(p: &Kernel) -> Result<&GroupMap, String> {
     let pm = group_map_of(p)?;
     if p.threads != pm.width || !pm.width.is_multiple_of(32) {
         return Err(format!("pass join: {} does not run one element per thread in whole warps", p.name));
