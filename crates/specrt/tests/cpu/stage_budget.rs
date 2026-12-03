@@ -20,7 +20,7 @@ fn the_pinned_host_budget_is_shared_by_the_stages_of_a_pipeline() {
 }
 
 fn sizing(budget: u64, resident: u64) -> specrt::offload::SlotSizing {
-    specrt::offload::SlotSizing { explicit: 0, vram_budget: budget, resident, staging: 0, kv_reserve: 0, entry: 18_800_000, local: 384, cached_layers: 40, top_k: 6 }
+    specrt::offload::SlotSizing { explicit: 0, vram_budget: budget, resident, staging: 0, kv_reserve: 0, entry: 18_800_000, local: 384, cached_layers: 40, top_k: 6, device_free: u64::MAX }
 }
 
 #[test]
@@ -28,6 +28,22 @@ fn the_expert_cache_takes_the_vram_budget_not_one_layer_of_slots() {
     let slots = specrt::offload::expert_cache_slots(&sizing(78_000_000_000, 0));
     assert_eq!(slots, 78_000_000_000 / 18_800_000);
     assert!(slots > 384);
+}
+
+#[test]
+fn the_expert_cache_never_asks_for_more_than_the_card_has_free() {
+    let mut z = sizing(78_000_000_000, 0);
+    z.device_free = 40_000_000_000;
+    let slots = specrt::offload::expert_cache_slots(&z);
+    assert!((slots as u64) * 18_800_000 + specrt::offload::EXPERT_CACHE_HEADROOM <= 40_000_000_000);
+    assert!(slots > 384);
+}
+
+#[test]
+fn a_failed_cache_allocation_retries_with_fewer_slots_down_to_one_pass() {
+    assert_eq!(specrt::offload::shrink_slots(1000, 6), Some(800));
+    assert_eq!(specrt::offload::shrink_slots(7, 6), Some(6));
+    assert_eq!(specrt::offload::shrink_slots(6, 6), None);
 }
 
 #[test]

@@ -552,6 +552,13 @@ pub struct SlotSizing {
     pub local: usize,
     pub cached_layers: usize,
     pub top_k: usize,
+    pub device_free: u64,
+}
+
+pub const EXPERT_CACHE_HEADROOM: u64 = 3 << 30;
+
+pub fn shrink_slots(slots: usize, floor: usize) -> Option<usize> {
+    (slots > floor).then(|| (slots - slots / 5).max(floor))
 }
 
 pub fn expert_cache_slots(z: &SlotSizing) -> usize {
@@ -559,7 +566,8 @@ pub fn expert_cache_slots(z: &SlotSizing) -> usize {
         z.explicit
     } else {
         let room = z.vram_budget.saturating_sub(z.resident + z.staging + z.kv_reserve);
-        (room / z.entry.max(1)).min(usize::MAX as u64 / 2) as usize
+        let fits = z.device_free.saturating_sub(EXPERT_CACHE_HEADROOM + z.kv_reserve);
+        (room.min(fits) / z.entry.max(1)).min(usize::MAX as u64 / 2) as usize
     };
     wanted.clamp(z.top_k.min(z.local), z.local * z.cached_layers.max(1))
 }

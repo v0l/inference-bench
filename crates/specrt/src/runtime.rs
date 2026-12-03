@@ -1967,7 +1967,8 @@ impl Runtime {
         let entry = (like.entry_bytes() / (local + shared).max(1)).max(1) as u64;
         let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
-        let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
+        let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
+        let mut slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
             explicit: off.expert_slots,
             vram_budget: off.vram_budget,
             resident,
@@ -1977,24 +1978,40 @@ impl Runtime {
             local,
             cached_layers,
             top_k,
+            device_free: free,
         });
+        tracing::info!(slots, entry_bytes = entry, resident, kv_reserve, free, vram_budget = off.vram_budget, cached_layers, "expert cache sized");
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,
         };
-        let cache = moe::experts::ExpertCache::new(
-            &self.stream,
-            like,
-            self.layers.len(),
-            cached_layers,
-            slots,
-            local,
-            shared,
-            off,
-            top_k,
-            prior,
-            m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
-        )?;
+        let floor = top_k.min(local);
+        let cache = loop {
+            let tried = moe::experts::ExpertCache::new(
+                &self.stream,
+                like,
+                self.layers.len(),
+                cached_layers,
+                slots,
+                local,
+                shared,
+                off,
+                top_k,
+                prior.clone(),
+                m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
+            );
+            match tried {
+                Ok(c) => break c,
+                Err(e) => match crate::offload::shrink_slots(slots, floor) {
+                    Some(fewer) if off.expert_slots == 0 => {
+                        tracing::warn!(slots, fewer, error = %format!("{e:#}"), "expert cache allocation failed, retrying smaller");
+                        slots = fewer;
+                    }
+                    _ => return Err(e.context(format!("expert cache of {slots} slots at {entry} bytes"))),
+                },
+            }
+        };
+        tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
         cache.warm(&self.stream, &hosts, top_k)?;
         self.expert_cache = Some(cache);
