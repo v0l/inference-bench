@@ -40,6 +40,11 @@ pub fn planned_weight_names(ck: &Checkpoint, spec: &Spec) -> Vec<String> {
     weight_plan(ck, spec, range, StageRole::of(spec, range)).groups.into_iter().flatten().collect()
 }
 
+pub fn kv_spare_bytes(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
+    let spare = free.saturating_sub(headroom);
+    if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
+}
+
 fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole) -> Plan {
     let root = ck.root();
     let embed = format!("{root}.embed_tokens.weight");
@@ -1776,7 +1781,7 @@ impl Runtime {
         let kv_blocks = match layout.kv_blocks {
             0 => {
                 let free = ctx.mem_get_info().map(|(f, _)| f).unwrap_or(0);
-                let spare = free.saturating_sub(layout.kv_headroom);
+                let spare = kv_spare_bytes(free, layout.kv_headroom, spec.runtime.offload.vram_budget, free_before.saturating_sub(free));
                 ensure!(spare >= 2 * block_elems * 4, "no device memory left for the KV cache ({free} bytes free)");
                 spare / (block_elems.max(1) * 4)
             }

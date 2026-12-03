@@ -34,6 +34,7 @@ mod quantize_load;
 mod remote;
 mod sampler;
 mod spec;
+mod stage_budget;
 mod state;
 mod unipc;
 mod vae;
