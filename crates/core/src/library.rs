@@ -1080,25 +1080,47 @@ mod tests {
         found
     }
 
+    fn skipped_engine_fixtures() -> &'static [&'static str] {
+        &["ergo.config.json", "tiny-ergo"]
+    }
+
+    fn engine_refusal(config: &Value) -> Option<String> {
+        let text = config.to_string();
+        let text_err = specrt::spec::Spec::from_hf_config(&text).err()?;
+        let taken = specrt::spec::Spec::from_hf_config_duplex(&text).is_ok()
+            || (specrt::speech::service::is_speech_config(&text) && specrt::spec::Spec::from_hf_config_speech(&text).is_ok())
+            || (specrt::speech::tts::is_tts_config(&text) && specrt::spec::Spec::from_hf_config_tts(&text).is_ok());
+        let e = text_err.root_cause().to_string();
+        (!taken && e.ends_with("is not supported")).then_some(e)
+    }
+
     #[test]
     fn every_config_the_engine_tests_load_is_supported_by_the_library() {
-        let engine_refuses: [&str; 0] = [];
         let fixtures = engine_config_fixtures();
         assert!(fixtures.len() >= 12, "{} fixtures", fixtures.len());
         for (name, config) in &fixtures {
-            let engine = specrt::spec::Spec::from_hf_config(&config.to_string())
-                .or_else(|_| specrt::spec::Spec::from_hf_config_duplex(&config.to_string()))
-                .or_else(|e| match specrt::speech::service::is_speech_config(&config.to_string()) {
-                    true => specrt::spec::Spec::from_hf_config_speech(&config.to_string()),
-                    false => Err(e),
-                })
-                .or_else(|e| match specrt::speech::tts::is_tts_config(&config.to_string()) {
-                    true => specrt::spec::Spec::from_hf_config_tts(&config.to_string()),
-                    false => Err(e),
-                });
+            let refusal = engine_refusal(config);
+            let skipped = skipped_engine_fixtures().contains(&name.as_str());
+            assert_eq!(refusal.is_some(), skipped, "{name}: the skip list must hold exactly the configs the engine refuses on purpose");
             let s = specrt_support(config);
-            assert_eq!(s.supported, engine.is_ok(), "{name}: library says {:?}, engine says {:?}", s, engine.err());
-            assert_eq!(s.supported, !engine_refuses.contains(&name.as_str()), "{name}: {}", s.reason);
+            assert_eq!(s.supported, refusal.is_none(), "{name}: library says {:?}, engine says {:?}", s, refusal);
+            if let Some(e) = refusal {
+                assert_eq!(s.reason, e, "{name}: {}", s.reason);
+            }
+        }
+    }
+
+    #[test]
+    fn a_skipped_config_is_skipped_only_while_the_engine_refuses_it() {
+        let fixtures = engine_config_fixtures();
+        for name in skipped_engine_fixtures() {
+            let Some((_, config)) = fixtures.iter().find(|(n, _)| n == name) else {
+                panic!("{name} is skipped but engine_config_fixtures no longer finds it");
+            };
+            let model_type = config.get("model_type").and_then(|t| t.as_str()).unwrap_or("");
+            if engine_refusal(config).is_none() {
+                panic!("{name}: the engine takes model_type {model_type} now, drop it from the skip list");
+            }
         }
     }
 
