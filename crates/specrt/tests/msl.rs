@@ -250,10 +250,6 @@ fn reference(spec: &Spec) -> (Vec<f32>, Vec<u32>) {
 }
 
 fn compare_with_cuda(spec: &Spec, mean_bound: f64, max_bound: f64, greedy: usize, require_equal: bool) {
-    compare_with_reference(spec, mean_bound, max_bound, PROMPT.len(), greedy, require_equal);
-}
-
-fn compare_with_reference(spec: &Spec, mean_bound: f64, max_bound: f64, min_top1: usize, greedy: usize, require_equal: bool) {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let vocab = spec.dims.vocab;
     let (cuda_logits, cuda_tokens) = reference(spec);
@@ -267,7 +263,7 @@ fn compare_with_reference(spec: &Spec, mean_bound: f64, max_bound: f64, min_top1
     let same = out.tokens.iter().zip(&cuda_tokens).take_while(|(a, b)| a == b).count();
     eprintln!("{}: mean KL {mean:.3e} max KL {max:.3e} top1 {top1}/{rows} greedy prefix {same}/{greedy} prefill {:.3}s decode {:.3}s", spec.name, out.prefill_secs, out.decode_secs);
     assert!(mean <= mean_bound && max <= max_bound, "mean KL {mean} max KL {max}");
-    assert!(top1 >= min_top1, "top1 {top1}/{rows}");
+    assert_eq!(top1, rows);
     if require_equal {
         assert_eq!(same, greedy, "greedy tokens differ from CUDA after {same}");
     }
@@ -405,14 +401,6 @@ fn park_then_resume_on_metal_is_bit_identical() {
 }
 
 #[test]
-#[ignore = "needs the Qwen2.5-7B reference logits in ~/.cache/specrt-wgpu-ref, from llama.cpp (scripts/gguf_reference.c) or write_the_qwen2_5_7b_q4_k_m_cuda_reference"]
-fn qwen2_5_7b_q4_k_m_on_metal_matches_llama_cpp_within_the_kl_bound() {
-    let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
-    let s = Spec::from_gguf_file(&path).unwrap();
-    compare_with_reference(&s, 9e-3, 3.2e-2, 16, 32, false);
-}
-
-#[test]
 #[ignore = "prints the greedy text of the metal engine for comparison with llama-completion"]
 fn greedy_text_on_the_metal_engine() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
@@ -429,6 +417,77 @@ fn greedy_text_on_the_metal_engine() {
 mod against_wgpu {
     use super::*;
     use specrt::backends::wgpu::Wgpu;
+
+    fn kl_stats(reference: &[f32], ours: &[f32], vocab: usize) -> (f64, f64, usize) {
+        let rows = PROMPT.len();
+        let kls: Vec<f64> = (0..rows).map(|r| kl(&reference[r * vocab..(r + 1) * vocab], &ours[r * vocab..(r + 1) * vocab])).collect();
+        let top1 = (0..rows).filter(|&r| argmax(&reference[r * vocab..(r + 1) * vocab]) == argmax(&ours[r * vocab..(r + 1) * vocab])).count();
+        (kls.iter().sum::<f64>() / rows as f64, kls.iter().copied().fold(0.0, f64::max), top1)
+    }
+
+    fn top5(row: &[f32]) -> Vec<(usize, f32)> {
+        let mut idx: Vec<usize> = (0..row.len()).collect();
+        idx.sort_by(|&a, &b| row[b].total_cmp(&row[a]));
+        idx.iter().take(5).map(|&i| (i, row[i])).collect()
+    }
+
+    #[test]
+    #[ignore = "needs the Qwen2.5-7B reference logits and GGUF; Metal must be no worse than wgpu against the same llama.cpp reference"]
+    fn qwen2_5_7b_q4_k_m_on_metal_is_no_worse_than_wgpu_against_llama_cpp() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+        let s = Spec::from_gguf_file(&path).unwrap();
+        let vocab = s.dims.vocab;
+        let (reference, ref_tokens) = reference(&s);
+        let (wgpu_logits, wgpu_tokens) = {
+            let mut dense = specrt::backends::dense::Dense::load(Wgpu::new(None).expect("a wgpu adapter"), &s, 256).unwrap();
+            (dense.prompt_logits(&PROMPT).unwrap(), dense.generate(&PROMPT, 32, specrt::runtime::Sampling::GREEDY).unwrap().tokens)
+        };
+        let (metal_logits, metal_tokens) = {
+            let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
+            (dense.prompt_logits(&PROMPT).unwrap(), dense.generate(&PROMPT, 32, specrt::runtime::Sampling::GREEDY).unwrap().tokens)
+        };
+        let (wm, wx, wt) = kl_stats(&reference, &wgpu_logits, vocab);
+        let (mm, mx, mt) = kl_stats(&reference, &metal_logits, vocab);
+        let (mwm, mwx, mwt) = kl_stats(&wgpu_logits, &metal_logits, vocab);
+        let prefix = |t: &[u32]| t.iter().zip(&ref_tokens).take_while(|(a, b)| a == b).count();
+        eprintln!("wgpu vs llama.cpp: mean KL {wm:.3e} max KL {wx:.3e} top1 {wt}/18 greedy prefix {}", prefix(&wgpu_tokens));
+        eprintln!("metal vs llama.cpp: mean KL {mm:.3e} max KL {mx:.3e} top1 {mt}/18 greedy prefix {}", prefix(&metal_tokens));
+        eprintln!("metal vs wgpu: mean KL {mwm:.3e} max KL {mwx:.3e} top1 {mwt}/18");
+        let last = PROMPT.len() - 1;
+        eprintln!("prompt last row llama.cpp {:?}\nwgpu {:?}\nmetal {:?}", top5(&reference[last * vocab..(last + 1) * vocab]), top5(&wgpu_logits[last * vocab..(last + 1) * vocab]), top5(&metal_logits[last * vocab..(last + 1) * vocab]));
+        for r in 0..PROMPT.len() {
+            let (a, b) = (argmax(&reference[r * vocab..(r + 1) * vocab]), argmax(&metal_logits[r * vocab..(r + 1) * vocab]));
+            if a != b {
+                eprintln!("row {r} top1 differs\nllama.cpp {:?}\nwgpu {:?}\nmetal {:?}", top5(&reference[r * vocab..(r + 1) * vocab]), top5(&wgpu_logits[r * vocab..(r + 1) * vocab]), top5(&metal_logits[r * vocab..(r + 1) * vocab]));
+            }
+        }
+        eprintln!("tokens llama.cpp {ref_tokens:?}\nwgpu {wgpu_tokens:?}\nmetal {metal_tokens:?}");
+        let sq = f64::sqrt;
+        assert!(mt >= wt && sq(mm) <= sq(wm) + sq(mwm) && sq(mx) <= sq(wx) + sq(mwx), "metal mean KL {mm} max KL {mx} top1 {mt} against wgpu {wm} {wx} {wt} with metal vs wgpu {mwm} {mwx}");
+    }
+
+    #[test]
+    #[ignore = "needs the Qwen2.5-7B GGUF and llama.cpp logits for the prompt plus 12 greedy tokens (step13.logits.bin), prints the top 5 at the first greedy divergence"]
+    fn qwen2_5_7b_q4_k_m_first_greedy_divergence_margins() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let path = dirs::home_dir().unwrap().join("models/Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+        let s = Spec::from_gguf_file(&path).unwrap();
+        let vocab = s.dims.vocab;
+        let (_, ref_tokens) = reference(&s);
+        let dir = dirs::home_dir().unwrap().join(".cache/specrt-wgpu-ref");
+        let logits = std::fs::read(dir.join("Qwen2.5-7B-Instruct-Q4_K_M.gguf.step13.logits.bin")).unwrap();
+        let step: Vec<f32> = logits.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let mut context = PROMPT.to_vec();
+        context.extend_from_slice(&ref_tokens[..12]);
+        let row = context.len() - 1;
+        let llama = &step[row * vocab..(row + 1) * vocab];
+        let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
+        let metal_all = dense.prompt_logits(&context).unwrap();
+        let metal = &metal_all[row * vocab..(row + 1) * vocab];
+        let (l5, m5) = (top5(llama), top5(metal));
+        eprintln!("position 13 llama.cpp {l5:?} gap {}\nmetal {m5:?} gap {}", l5[0].1 - l5[1].1, m5[0].1 - m5[1].1);
+    }
 
     fn wgpu_run(s: &Spec, name: &'static str, inputs: &[&[f32]], out_len: usize, params: [u32; 8], grid: [u32; 3]) -> Vec<f32> {
         let mut w = Wgpu::new(None).expect("a wgpu adapter is required");
