@@ -21,7 +21,6 @@ kernel void flash_prefill(
     uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float shared[5152u];
     threadgroup float* kv = shared;
-    threadgroup float4* kv4 = (threadgroup float4*)shared;
     threadgroup float* probs = shared + 4096u;
     threadgroup float* factor = probs + 1024u;
     uint pos0 = p.a[0];
