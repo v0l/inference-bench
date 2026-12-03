@@ -162,37 +162,37 @@ fn a_nocopy_weight_gives_the_same_msl_gemv_output_as_a_copied_one() {
         }
     }
     for layer in 0..spec.layers.count {
-    let l = ck.layer_at(&spec, layer, layer).unwrap();
-    for (what, m) in [("qkv", at_qkv(&l)), ("o", at_o(&l)), ("gate_up", &l.gate_up), ("down", &l.down)] {
-    let Matrix::Ggml(rows) = m else { continue };
-    if !matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]) {
-        continue;
-    }
-    mapped_seen += 1;
-    let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
-    let (n, k) = (rows.rows.len(), rows.cols);
-    let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
-    let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
-    be.compile(&[kernel]).unwrap();
-    let table = be.alloc(n as u64 * 4).unwrap();
-    be.upload(&table, 0, &rows.rows.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
-    let x = be.alloc(k as u64 * 4).unwrap();
-    be.upload(&x, 0, &(0..k).flat_map(|i| (((i * 7) % 13) as f32 / 13.0 - 0.5).to_le_bytes()).collect::<Vec<u8>>());
-    let mut outputs = Vec::new();
-    for mapped in [false, true] {
-        let w = if mapped { &held[mapped_seen - 1] } else { &be.alloc_weights(&parts, false).unwrap() };
-        let out = be.alloc(n as u64 * 4).unwrap();
-        be.dispatch(launch.name, &[w, &table, &x, &out], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
-        be.submit().unwrap();
-        outputs.push(be.download(&out, 0, n as u64 * 4).unwrap());
-    }
-    let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>();
-    let (copied, mapped) = (floats(&outputs[0]), floats(&outputs[1]));
-    assert!(copied.iter().all(|v| v.is_finite()), "the copied output is not finite");
-    if copied != mapped {
-        bad.push(format!("layer {layer} {what} ({} bytes at page offset {}) first {:?} vs {:?}", rows.len_bytes(), parts[0].as_ptr() as usize % 16384, &mapped[..2], &copied[..2]));
-    }
-    }
+        let l = ck.layer_at(&spec, layer, layer).unwrap();
+        for (what, m) in [("qkv", at_qkv(&l)), ("o", at_o(&l)), ("gate_up", &l.gate_up), ("down", &l.down)] {
+            let Matrix::Ggml(rows) = m else { continue };
+            if !matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]) {
+                continue;
+            }
+            mapped_seen += 1;
+            let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
+            let (n, k) = (rows.rows.len(), rows.cols);
+            let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
+            let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
+            be.compile(&[kernel]).unwrap();
+            let table = be.alloc(n as u64 * 4).unwrap();
+            be.upload(&table, 0, &rows.rows.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+            let x = be.alloc(k as u64 * 4).unwrap();
+            be.upload(&x, 0, &(0..k).flat_map(|i| (((i * 7) % 13) as f32 / 13.0 - 0.5).to_le_bytes()).collect::<Vec<u8>>());
+            let mut outputs = Vec::new();
+            for mapped in [false, true] {
+                let w = if mapped { &held[mapped_seen - 1] } else { &be.alloc_weights(&parts, false).unwrap() };
+                let out = be.alloc(n as u64 * 4).unwrap();
+                be.dispatch(launch.name, &[w, &table, &x, &out], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
+                be.submit().unwrap();
+                outputs.push(be.download(&out, 0, n as u64 * 4).unwrap());
+            }
+            let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>();
+            let (copied, mapped) = (floats(&outputs[0]), floats(&outputs[1]));
+            assert!(copied.iter().all(|v| v.is_finite()), "the copied output is not finite");
+            if copied != mapped {
+                bad.push(format!("layer {layer} {what} ({} bytes at page offset {}) first {:?} vs {:?}", rows.len_bytes(), parts[0].as_ptr() as usize % 16384, &mapped[..2], &copied[..2]));
+            }
+        }
     }
     assert!(mapped_seen > 0 && be.no_copy_buffers() > 0, "no weight was mapped without a copy");
     assert!(bad.is_empty(), "NoCopy output differs from the copied output for {} of {mapped_seen} matrices: {:#?}", bad.len(), &bad[..bad.len().min(6)]);
