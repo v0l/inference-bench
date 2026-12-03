@@ -6,9 +6,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
-    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
-    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLPipelineOption,
-    MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLGPUFamily, MTLLanguageVersion,
+    MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -329,9 +329,14 @@ impl Metal {
     }
 
     fn build(&self, k: &WgslKernel) -> Result<Pipeline> {
+        let options = k.needs_metal4().then(|| {
+            let o = MTLCompileOptions::new();
+            o.setLanguageVersion(MTLLanguageVersion::Version4_0);
+            o
+        });
         let library = self
             .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&k.source), None)
+            .newLibraryWithSource_options_error(&NSString::from_str(&k.source), options.as_deref())
             .map_err(|e| anyhow!("kernel {} failed to compile on {}: {}", k.name, self.device.name(), ns_error(e)))?;
         let function = if k.constants.is_empty() {
             library.newFunctionWithName(&NSString::from_str(k.name)).with_context(|| format!("kernel {} has no entry point named {}", k.name, k.name))?

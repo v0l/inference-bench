@@ -25,6 +25,12 @@ pub struct WgslKernel {
     pub constants: Vec<(u32, Constant)>,
 }
 
+impl WgslKernel {
+    pub fn needs_metal4(&self) -> bool {
+        self.source.contains("MetalPerformancePrimitives")
+    }
+}
+
 pub const LINEAR_TOKENS: usize = 8;
 pub const LINEAR_WORKGROUP: usize = 64;
 pub const FLASH_TOKENS: u32 = kir::wgsl::FLASH_TOKENS;

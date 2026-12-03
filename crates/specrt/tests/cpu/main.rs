@@ -23,6 +23,7 @@ mod host;
 mod kernel_desc;
 mod linear_unchanged;
 mod llama4_preprocess;
+mod metal_neural;
 mod no_arch_names;
 mod options_doc;
 mod plan_check;
