@@ -20,10 +20,18 @@ load() {
   sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1 "/" $3}'
 }
 
+wait_quiet() {
+  for _ in $(seq 1 30); do
+    quiet && return 0
+    sleep 10
+  done
+  return 1
+}
+
 cell() {
   local label=$1 bin=$2 round=$3
   for try in $(seq 1 "$TRIES"); do
-    if ! quiet; then
+    if ! wait_quiet; then
       echo "round $round $label try $try: busy at start $(load)"
       continue
     fi
