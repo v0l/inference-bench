@@ -7,7 +7,7 @@ from pathlib import Path
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-REPO = "deepseek-ai/DeepSeek-V4.1-Flash"
+REPO = os.environ.get("V41_REPO", "deepseek-ai/DeepSeek-V4.1-Flash")
 SOURCE_LAYER = 20
 AS_LAYER = 3
 SMALL_SHARDS = {2: None, 43: None, 3: None, 4: None, 5: None, 23: (SOURCE_LAYER, AS_LAYER)}
@@ -23,6 +23,14 @@ def snapshot():
 
 def shard(snap, n):
     return snap / f"model-{n:05d}-of-00048.safetensors"
+
+
+def engram_source(snap):
+    own = shard(snap, ENGRAM_SHARD)
+    if own.exists():
+        return own
+    other = Path.home() / ".cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash/snapshots"
+    return shard(next(other.iterdir()), ENGRAM_SHARD)
 
 
 def slim(src, dst, experts, move):
@@ -70,7 +78,7 @@ def build(out, experts):
     link = out / shard(snap, ENGRAM_SHARD).name
     if link.is_symlink() or link.exists():
         link.unlink()
-    link.symlink_to(os.path.realpath(shard(snap, ENGRAM_SHARD)))
+    link.symlink_to(os.path.realpath(engram_source(snap)))
     for name, file in index.items():
         if file == link.name:
             weight_map[name] = file
