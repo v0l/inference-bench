@@ -871,7 +871,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
                     Address::Advance => {
                         for (n, m) in &self.rows.per_row {
                             let mul = if *m == 1 { String::new() } else { format!("{m}u * ") };
-                            s.push_str(&format!("    {n} += (ulong)wid.x * {mul}WIDTH;\n"));
+                            let slot = if k.params.iter().any(|q| q.name == n && q.access == Access::Write) { 1 } else { 0 };
+                            s.push_str(&format!("    {n} += (ulong)(wid.x + p.a[{slot}]) * {mul}WIDTH;\n"));
                         }
                         for (n, stride) in &self.rows.stride {
                             s.push_str(&format!("    {n} += (ulong)wid.x * {stride}u;\n"));
