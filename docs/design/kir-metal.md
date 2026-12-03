@@ -126,6 +126,18 @@ Each with the kernel and the number in the message, as the CUDA side does. M0 ch
 
 One check is not static: Metal may lower `maxTotalThreadsPerThreadgroup` below the requested threads when a kernel uses many registers. The backend reads it after `newComputePipelineStateWithFunction` and fails naming the kernel, the threads asked and the threads allowed, the same way the CUDA path reports an occupancy failure.
 
+### M5 simdgroup GEMM, measured
+
+`gemm::Mainloop::Simdgroup { tile, half }` (`kir/src/msl_gemm.rs`) is built for bf16 and Q4_K/Q6_K: 64x64 half tiles from `gemm::simdgroup_tile` (smem formula, 64x32 when 64x64 does not fit), 8x8 block tile layout, 16 weight packed dequant per thread, `simdgroup_store` for full tiles. Quiet-ish M1 Pro (load average 50 to 95 from other jobs, so read as a lower bound), m=4096 n=512 k=14336, three alternating rounds, wgpu control first:
+
+| Format | WGSL `linear_coop` TFLOP/s | MSL simdgroup TFLOP/s | Change |
+|---|---|---|---|
+| bf16 | 1.93 to 1.96 | 2.51 to 2.53 | +29% |
+| Q4_K | 2.29 to 2.31 | 2.75 | +19% |
+| Q6_K | 2.13 to 2.18 | 2.77 | +28% |
+
+All three clear the 5% bar. Half tiles give about 2e-4 relative error against an f64 matmul (`specrt/tests/metal_gemm.rs`). Not yet wired into the Metal backend prefill, and `FlashSimdgroup` is not built.
+
 ### Where the MSL runs
 
 Built (#1373): `backends/metal.rs` (`Metal`, feature `metal`, macOS) implements `Backend` on objc2-metal 0.3. `compile` builds a library per kernel, reads `maxTotalThreadsPerThreadgroup` and `staticThreadgroupMemoryLength` and fails naming the kernel when they are below what kir asked; sources and an `MTLBinaryArchive` are cached under `[runtime] cache_dir`. `Backend::target` gives the live `Target::apple` (family from `supportsFamily`, threadgroup memory from the device, cores from IORegistry). `[runtime] backend = "metal"` selects it; `wgpu` stays the default. `wgsl::generate` on an MSL target emits only `wgsl::MSL_LANDED` kernels and refuses the `MSL_PENDING` ones by name, so `Dense` loads nothing on Metal until M2 to M4 land. Tests: `crates/specrt/tests/msl.rs` on the Mac with `--features metal` (and `metal,wgpu` for the wgpu cross check).
