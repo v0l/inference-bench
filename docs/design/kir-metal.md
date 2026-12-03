@@ -184,6 +184,25 @@ Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt
 
 Fewer GPU dispatches come from the compiler, not the runtime: the M3 slots give `Gemv::Norm` and the act epilogue to the Mac when the cost model accepts them (it rejected the norm fold for wgpu, 8.4 MB of rereads against a 1 MB saving), and `store_epilogue` removes `clear_branch` where a spec has branches.
 
+## Landed state of R1 and R2 (#1380)
+
+`[runtime] pipeline_depth` (R1, default 0) commits that many decode steps ahead of the one the host waits for; each step reads the token the previous `argmax` wrote on the device. `[runtime] graphs` (R2) on Metal records the decode step once (kernel names, grids, buffers) and replays it from an indirect command buffer with `executeCommandsInBuffer`; per step only a 256 byte slot per dispatch in a params buffer changes, and four rings let steps overlap. Barriers: a dispatch gets `setBarrier` when it reads a buffer an earlier dispatch since the last barrier wrote, or writes one it read; the rest run concurrently. `crates/specrt/tests/metal_runtime.rs::icb_replay_and_pipelined_steps_give_the_same_logits_and_tokens_as_the_plain_path` holds logits and greedy tokens bit identical across the four graphs and depth combinations. The Mac does not decode batches yet, so the mixed length batch gate has nothing to run against.
+
+Measured with `crates/specrt/scripts/mac_pipeline_ab.sh` (3 alternating rounds, control first, `pipeline_ab_table.py` voids any round whose recorded load average is above 6.5) on the M1 Pro. A round is void when its load line was above the 2 to 4 quiet range; an iOS simulator booting on the Mac pushed the load to over 100 and voided later rounds.
+
+| phase | model | ctx | A tok/s | B tok/s | B/A | spread | valid rounds | A enc us | B enc us |
+|---|---|---|---|---|---|---|---|---|---|
+| control (base vs base) | Llama-3.2-1B Q4_K_M | 128 | 80.9 | 80.7 | 0.998 | n/a | 1 | 54 | 52 |
+| control | Llama-3.2-1B Q4_K_M | 1024 | 77.7 | 77.5 | 0.997 | n/a | 1 | 53 | 53 |
+| control | Qwen2.5-7B Q4_K_M | 128 | 15.1 | 15.1 | 1.000 | n/a | 1 | 97 | 106 |
+| control | Qwen2.5-7B Q4_K_M | 1024 | 14.7 | 14.6 | 0.993 | n/a | 1 | 98 | 102 |
+| control | Qwen3-0.6B bf16 | 128 | 115.7 | 115.9 | 1.002 | n/a | 1 | 82 | 110 |
+| control | Qwen3-0.6B bf16 | 1024 | 99.7 | 99.8 | 1.001 | n/a | 1 | 81 | 100 |
+| control | Qwen3-0.6B Q4_K_M | 128 | 126.3 | 126.8 | 1.004 | n/a | 1 | 80 | 82 |
+| control | Qwen3-0.6B Q4_K_M | 1024 | 107.9 | 108.8 | 1.008 | n/a | 1 | 83 | 84 |
+
+R1 (depth 2 against depth 0) and R2 are not decided: the two R1 rounds that were valid disagree (spreads 0.03 to 1.7) and the R2 phase has not run in a quiet window. Both stay default off until a quiet run shows 5 percent or better outside the control spread.
+
 ## 5. Test plan
 
 On Linux, no Mac:

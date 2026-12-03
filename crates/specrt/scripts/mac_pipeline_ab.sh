@@ -14,6 +14,7 @@ RUNS=${RUNS:-5}
 MODELS=${MODELS-"Qwen3-0.6B-BF16 Qwen3-0.6B-Q4_K_M Llama-3.2-1B-Instruct-Q4_K_M Qwen2.5-7B-Instruct-Q4_K_M"}
 LENS=${LENS:-128,1024}
 OUT=${OUT:-$HOME/bench-out/pipeline-ab-$(date +%Y%m%d-%H%M)}
+SKIP_BUILD=${SKIP_BUILD:-}
 SRC=$HOME/git/ib-1380
 mkdir -p "$OUT"
 
@@ -52,9 +53,14 @@ phase() {
   done
 }
 
-phase control base base
-phase r1 base r1
-phase r2 r1 r2
+PHASES=${PHASES:-"control r1 r2"}
+for p in $PHASES; do
+  case $p in
+    control) phase control base base ;;
+    r1) phase r1 base r1 ;;
+    r2) phase r2 r1 r2 ;;
+  esac
+done
 
 python3 - "$OUT" <<'PY'
 import sys, glob, re, os, statistics
