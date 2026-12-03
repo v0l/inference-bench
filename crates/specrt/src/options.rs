@@ -551,7 +551,14 @@ const META: &[Meta] = &[
         choices: &["auto", "cuda", "wgpu", "metal"],
         range: (0, 0),
     },
-    Meta { key: "runtime.graphs", label: "cuda graphs", group: Group::Runtime, help: "Capture decode steps as CUDA graphs to cut launch overhead.", choices: &[], range: (0, 0) },
+    Meta {
+        key: "runtime.graphs",
+        label: "cuda graphs",
+        group: Group::Runtime,
+        help: "Capture decode steps as CUDA graphs to cut launch overhead. On Metal, record the decode step once and replay it from an indirect command buffer, with barriers only between dependent dispatches.",
+        choices: &[],
+        range: (0, 0),
+    },
     Meta {
         key: "runtime.pdl",
         label: "programmatic launch",

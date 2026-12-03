@@ -60,7 +60,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | key | default | kind | what it does |
 |---|---|---|---|
 | `runtime.backend` | `"auto"` | auto, cuda, wgpu, metal | Which compute backend runs the model. Auto picks CUDA when there is a card. |
-| `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. |
+| `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. On Metal, record the decode step once and replay it from an indirect command buffer, with barriers only between dependent dispatches. |
 | `runtime.pdl` | `false` | bool | Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer). |
 | `runtime.fuse` | `true` | bool | Fuse neighbouring operations into single kernels. |
 | `runtime.delta_joins` |  | bool | In prefill, run delta conv with its qk norm, and delta gated norm with the lin_out fp8 quant, as one kernel each instead of two. Same bits; off until a paired nsys A/B shows 5 percent or more. |
@@ -100,6 +100,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.quantize_recipe` |  | text | The recipe file `inference-bench quantcheck` wrote (<model>.quantrecipe.toml). Used when quantize is recipe. A recipe for another model, layer count or format version is refused. |
 | `runtime.keep_warm_s` |  | int, 0 to 86400 | On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. 0 is off. |
 | `runtime.nocopy_weights` |  | bool | On Metal, wrap the memory mapped checkpoint pages as GPU buffers instead of copying them at load. Off copies every tensor. |
+| `runtime.pipeline_depth` |  | int, 0 to 3 | On Metal, how many decode steps are committed ahead of the one the host waits for. Each step reads the token the one before it sampled on the device, so the host encodes the next step while the GPU runs. 0 waits after every submit. |
 | `runtime.quantize_cache` |  | bool | Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time. |
 | `runtime.cache_dir` |  | text | Where compiled kernels are kept. Auto uses the user cache folder. |
 | `runtime.cache_max_bytes` |  | int, from 1 | Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB. |

@@ -84,10 +84,18 @@ fn rows_of<'a>(m: &'a Matrix, nrows: usize, cols: usize, what: &str) -> Result<D
         }
         Matrix::Ggml(g) => {
             ensure!(g.rows.len() == nrows && g.cols == cols, "{what} is {}x{}, expected {nrows}x{cols}", g.rows.len(), g.cols);
-            Ok(DeviceRows { parts: g.parts.iter().map(|p| match p {
-                std::borrow::Cow::Borrowed(b) => std::borrow::Cow::Borrowed(*b),
-                std::borrow::Cow::Owned(v) => std::borrow::Cow::Owned(v.clone()),
-            }).collect(), rows: g.rows.clone(), cols })
+            Ok(DeviceRows {
+                parts: g
+                    .parts
+                    .iter()
+                    .map(|p| match p {
+                        std::borrow::Cow::Borrowed(b) => std::borrow::Cow::Borrowed(*b),
+                        std::borrow::Cow::Owned(v) => std::borrow::Cow::Owned(v.clone()),
+                    })
+                    .collect(),
+                rows: g.rows.clone(),
+                cols,
+            })
         }
         _ => bail!("{what} uses weights that are not yet on wgpu"),
     }
@@ -431,7 +439,13 @@ impl<B: Backend> Dense<B> {
         }
         let prefill = stage_plan(&staged, Phase::Prefill, first, last);
         let decode = stage_plan(&staged, Phase::Decode, first, last);
-        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl }, _mapped: checkpoint, encode_secs: 0.0, encoded_steps: 0 })
+        Ok(Dense {
+            be,
+            m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl },
+            _mapped: checkpoint,
+            encode_secs: 0.0,
+            encoded_steps: 0,
+        })
     }
 
     pub fn hidden(&self) -> usize {

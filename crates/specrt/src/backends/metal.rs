@@ -6,9 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
-    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunctionConstantValues,
-    MTLGPUFamily, MTLIndirectCommandBuffer, MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType, MTLIndirectComputeCommand, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunctionConstantValues, MTLGPUFamily, MTLIndirectCommandBuffer,
+    MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType, MTLIndirectComputeCommand, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResource, MTLResourceOptions,
+    MTLResourceUsage, MTLSize,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -268,7 +269,25 @@ impl Metal {
         } else {
             None
         };
-        Ok(Metal { device, queue, family, cores, limits, pipelines: HashMap::new(), captures: HashMap::new(), mode: Mode::Off, inflight: VecDeque::new(), command: None, encoder: None, cache_dir, archive, archive_path, shared, options, _stop_warm: stop_warm })
+        Ok(Metal {
+            device,
+            queue,
+            family,
+            cores,
+            limits,
+            pipelines: HashMap::new(),
+            captures: HashMap::new(),
+            mode: Mode::Off,
+            inflight: VecDeque::new(),
+            command: None,
+            encoder: None,
+            cache_dir,
+            archive,
+            archive_path,
+            shared,
+            options,
+            _stop_warm: stop_warm,
+        })
     }
 
     fn residency_set(device: &ProtocolObject<dyn MTLDevice>, queue: &ProtocolObject<dyn MTLCommandQueue>) -> Option<Residency> {
@@ -378,7 +397,9 @@ impl Metal {
                     Constant::Float(v) => unsafe { values.setConstantValue_type_atIndex(NonNull::from(v).cast(), MTLDataType::Float, *index as usize) },
                 }
             }
-            library.newFunctionWithName_constantValues_error(&NSString::from_str(k.name), &values).map_err(|e| anyhow!("kernel {} failed to specialise on {}: {}", k.name, self.device.name(), ns_error(e)))?
+            library
+                .newFunctionWithName_constantValues_error(&NSString::from_str(k.name), &values)
+                .map_err(|e| anyhow!("kernel {} failed to specialise on {}: {}", k.name, self.device.name(), ns_error(e)))?
         };
         let descriptor = MTLComputePipelineDescriptor::new();
         descriptor.setComputeFunction(Some(&function));
