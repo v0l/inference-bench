@@ -136,7 +136,22 @@ One check is not static: Metal may lower `maxTotalThreadsPerThreadgroup` below t
 | Q4_K | 2.29 to 2.31 | 2.75 | +19% |
 | Q6_K | 2.13 to 2.18 | 2.77 | +28% |
 
-All three clear the 5% bar. Half tiles give about 2e-4 relative error against an f64 matmul (`specrt/tests/metal_gemm.rs`). Not yet wired into the Metal backend prefill, and `FlashSimdgroup` is not built.
+All three clear the 5% bar. Half tiles give about 2e-4 relative error against an f64 matmul and under 5e-6 against a reference that rounds A and B to half the same way (`specrt/tests/metal_gemm.rs` asserts both). A rerun at load 25 to 40 gave 2.23 to 2.33 TFLOP/s for the MSL kernel against 1.33 to 1.83 for the wgpu control, same ordering.
+
+`Dense` on the Metal backend now prefills in chunks of 512 through `specrt::wgsl::msl_gemm` and `flash_prefill` (`kir/src/msl_flash.rs`, `attention::Family::FlashSimdgroup`, 32 queries per threadgroup, causal over several query blocks and partial key tiles, tested against a CPU softmax); one row steps still use the GEMV and `flash_decode`. Correctness on the Mac with the new path: Qwen3-0.6B bf16 mean KL 7.0e-7 against CUDA with 64 of 64 greedy tokens equal, Q4_K_M mean KL 7.9e-5 with 32 of 32 equal, park and resume bit identical, greedy text equal to `llama-completion --temp 0` on Qwen3-0.6B bf16, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M.
+
+Model level prefill tok/s, `bench --wgpu` against `bench --metal`, 3 runs per cell, 16 new tokens, alternating order, one Mac, load average (1 minute) at the start of each cell. Another session ran its own `bench --metal` on the Mac during part of this, so every row is noisy and the wgpu against wgpu control spread was wide (BF16 control, same binary on both sides: 854 against 1442 at 128, 561 against 1018 at 1,024, 401 against 576 at 4,096):
+
+| Model | Prompt | wgpu (rounds 1 to 3) | metal (rounds 1 to 3) | Load |
+|---|---|---|---|---|
+| Qwen3-0.6B BF16 | 128 | 1351, 842, 1391 | 1428, 1465, 1896 | 47, 8, 5 (wgpu); 29, 15, 6 (metal) |
+| Qwen3-0.6B BF16 | 1,024 | 1520, 977, 1296 | 887, 889, 921 | same |
+| Qwen3-0.6B BF16 | 4,096 | 642, 461, 654 | 322, 324, 336 | same |
+| Qwen3-0.6B Q4_K_M | 128 | 1451, 889, 1455 | 915, 1379, 884 | 6, 4, 5 (wgpu); 5, 6, 4 (metal) |
+| Qwen3-0.6B Q4_K_M | 1,024 | 1314, 876, 1299 | 739, 824, 525 | same |
+| Qwen3-0.6B Q4_K_M | 4,096 | 656, 420, 646 | 240, 332, 179 | same |
+
+The kernel win does not carry to the model. At 1,024 and 4,096 the Metal path is 30 to 70% slower than wgpu, and at 128 it is within the noise. The cause is not isolated: `flash_prefill` has not beaten `flash_coop` in a paired kernel A/B (not run), and the 4,096 prompt is attention bound, so the flash kernel is the first suspect. Decision: `[runtime] backend` stays `wgpu`, the simdgroup GEMM stays in kir for the Metal backend (it clears 5% as a kernel), and `FlashSimdgroup` is not kept as a speed claim until a paired kernel A/B against `flash_coop` shows 5%. Not run: `mac_vs_llama.sh` and llama.cpp `test-backend-ops perf -o MUL_MAT -b MTL0`.
 
 ### Where the MSL runs
 
