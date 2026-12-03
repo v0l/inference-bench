@@ -240,7 +240,7 @@ fn engine_models() -> Vec<std::path::PathBuf> {
 }
 
 fn runtime(nocopy_weights: bool, keep_warm_s: u32) -> specrt::spec::RuntimeOptions {
-    specrt::spec::RuntimeOptions { nocopy_weights, keep_warm_s, ..specrt::spec::RuntimeOptions::default() }
+    specrt::spec::RuntimeOptions { backend: specrt::spec::BackendChoice::Metal, nocopy_weights, keep_warm_s, ..specrt::spec::RuntimeOptions::default() }
 }
 
 #[test]
