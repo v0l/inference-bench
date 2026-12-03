@@ -71,6 +71,21 @@ fn a_hosted_engram_table_is_not_uploaded_and_only_gathered_rows_are_read() {
 }
 
 #[test]
+fn a_hosted_engram_table_is_not_in_the_weight_plan() {
+    let mut s = spec();
+    let ck = checkpoint(&s);
+    ck.complete_prelude(&mut s, 0).unwrap();
+    let names = |s: &Spec| specrt::runtime::planned_weight_names(&ck, s);
+    assert!(names(&s).iter().any(|n| n.ends_with("engram.table.weight")));
+    for h in s.prelude.as_mut().unwrap().host.values_mut() {
+        h.min_bytes = 0;
+    }
+    let hosted = names(&s);
+    assert!(!hosted.iter().any(|n| n.ends_with("engram.table.weight") || n.ends_with("engram.table.scale")), "{hosted:?}");
+    assert!(hosted.iter().any(|n| n.ends_with("engram.kv_proj.weight")));
+}
+
+#[test]
 fn the_loader_quantiser_agrees_with_the_generator_on_raw_expert_weights() {
     let plain = Checkpoint::open(&fixture().with_file_name("tiny-deepseek-v41")).unwrap();
     let real = Checkpoint::open(&fixture()).unwrap();
