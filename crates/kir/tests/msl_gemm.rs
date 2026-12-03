@@ -1,4 +1,4 @@
-use kir::gemm::{Epilogue, GemmShape, KernelInstance, Mainloop, Kind, Tile, WeightFormat};
+use kir::gemm::{Epilogue, GemmShape, KernelInstance, Kind, Mainloop, Tile, WeightFormat};
 use kir::heavy::{Family, Heavy, Problem};
 use kir::{Activation, Target};
 use std::path::PathBuf;

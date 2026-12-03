@@ -167,7 +167,9 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n");
     o.push_str(&format!("        for (uint ks = 0u; ks < {K_BLOCKS}u; ks++) {{\n            simdgroup_matrix<{ty}, 8, 8> a[{tb}];\n            simdgroup_matrix<{ty}, 8, 8> b[{rb}];\n"));
     o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                simdgroup_load(a[i], sb + ((sgr * {tb}u + i) * {K_BLOCKS}u + ks) * 64u, 8);\n            }}\n"));
-    o.push_str(&format!("            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_load(b[j], sa + ((sgc * {rb}u + j) * {K_BLOCKS}u + ks) * 64u, 8, ulong2(0, 0), true);\n            }}\n"));
+    o.push_str(&format!(
+        "            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_load(b[j], sa + ((sgc * {rb}u + j) * {K_BLOCKS}u + ks) * 64u, 8, ulong2(0, 0), true);\n            }}\n"
+    ));
     o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                for (uint j = 0u; j < {rb}u; j++) {{\n                    simdgroup_multiply_accumulate(acc[i][j], a[i], b[j], acc[i][j]);\n                }}\n            }}\n        }}\n"));
     o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n");
     let plain = shape.epi == Epilogue::Store && !shape.bias;

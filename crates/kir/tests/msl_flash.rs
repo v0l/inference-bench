@@ -1,5 +1,5 @@
-use kir::attention::{AttentionKernel, AttentionShape, Family, RopeShape};
 use kir::Target;
+use kir::attention::{AttentionKernel, AttentionShape, Family, RopeShape};
 use std::path::PathBuf;
 
 fn golden(name: &str, actual: &str) {
