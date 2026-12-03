@@ -102,6 +102,58 @@ fn run(be: &mut Metal, weights: &[u8], table: Option<&[u32]>, w: &[f32], x: &[f3
 }
 
 #[test]
+#[ignore = "prints TFLOP/s at m=4096 n=512 k=14336 for the quiet machine A/B"]
+fn simdgroup_gemm_time_per_dispatch() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut be = Metal::new(None).unwrap();
+    let mut rng = Lcg(5);
+    let (n, k, tokens) = (4096usize, 14336usize, 512usize);
+    for kind in [None, Some(GgmlType::Q4K), Some(GgmlType::Q6K)] {
+        let (data, table): (Vec<u8>, Option<Vec<u32>>) = match kind {
+            None => ((0..n * k).flat_map(|_| ((rng.unit().to_bits() >> 16) as u16).to_le_bytes()).collect(), None),
+            Some(kd) => {
+                let d = random_blocks(kd, n, k, &mut rng);
+                let rows = DeviceRows::pack(kd, &d, n, k).unwrap();
+                (rows.data().into_owned(), Some(rows.rows.clone()))
+            }
+        };
+        let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual: false, bias: false };
+        let (kernel, launch) = specrt::wgsl::msl_gemm(&be.target(), key).unwrap();
+        be.compile(&[kernel]).unwrap();
+        let wb = be.alloc_weights(&[&data], false).unwrap();
+        let tb = table.as_ref().map(|t| {
+            let b = be.alloc(t.len() as u64 * 4).unwrap();
+            be.upload(&b, 0, &t.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+            b
+        });
+        let xb = be.alloc((tokens * k * 4) as u64).unwrap();
+        be.upload(&xb, 0, &bytes_f32(&(0..tokens * k).map(|_| rng.unit()).collect::<Vec<f32>>()));
+        let ob = be.alloc((tokens * n * 4) as u64).unwrap();
+        let mut buffers = vec![&wb];
+        if let Some(t) = &tb {
+            buffers.push(t);
+        }
+        buffers.push(&xb);
+        buffers.push(&ob);
+        let grid = [(n as u32).div_ceil(launch.rows_per_group), (tokens as u32).div_ceil(launch.tokens_per_group), 1];
+        let params = [tokens as u32, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..3 {
+            be.dispatch(launch.name, &buffers, params, grid).unwrap();
+        }
+        be.submit().unwrap();
+        let reps = 30;
+        let t = std::time::Instant::now();
+        for _ in 0..reps {
+            be.dispatch(launch.name, &buffers, params, grid).unwrap();
+        }
+        be.submit().unwrap();
+        let s = t.elapsed().as_secs_f64() / reps as f64;
+        let flops = 2.0 * tokens as f64 * n as f64 * k as f64;
+        println!("simdgroup {:?} m={n} n={tokens} k={k}: {:.3} ms {:.2} TFLOP/s", kind, s * 1e3, flops / s / 1e12);
+    }
+}
+
+#[test]
 fn simdgroup_gemm_matches_a_cpu_matmul_at_many_tokens_for_every_format() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let mut be = Metal::new(None).unwrap();

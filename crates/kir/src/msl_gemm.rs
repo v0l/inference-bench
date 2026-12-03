@@ -51,6 +51,52 @@ fn weight_value(wf: WeightFormat) -> &'static str {
     }
 }
 
+const DEQUANT16: &str = "inline void dequant16(device const uchar* w, ulong row, uint code, uint e, thread float* o) {
+    ulong sb = row + (ulong)(e / 256u) * block_bytes(code);
+    uint i = e % 256u;
+    if (code == 0u) {
+        uint j = i / 64u;
+        uint within = i % 64u;
+        bool hi = within >= 32u;
+        uint dd = wu32(w, sb);
+        float d = float(as_type<half>(ushort(dd & 0xffffu)));
+        float dmin = float(as_type<half>(ushort(dd >> 16u)));
+        uint2 sm = scale_min_k4(w, 2u * j + (hi ? 1u : 0u), sb);
+        float scale = d * float(sm.x);
+        float mn = dmin * float(sm.y);
+        uint4 q = *reinterpret_cast<device const uint4*>(w + sb + 16ul + 32ul * j + (within % 32u));
+        for (uint t = 0u; t < 4u; t++) {
+            uint v = hi ? (q[t] >> 4u) : q[t];
+            float4 c = float4(as_type<uchar4>(v & 0x0f0f0f0fu));
+            for (uint u = 0u; u < 4u; u++) {
+                o[4u * t + u] = scale * c[u] - mn;
+            }
+        }
+    } else if (code == 2u) {
+        uint hr = i / 128u;
+        uint r = i % 128u;
+        uint seg = r / 32u;
+        uint l = r % 32u;
+        uint4 ql = *reinterpret_cast<device const uint4*>(w + sb + 64ul * hr + l + ((seg & 1u) == 1u ? 32u : 0u));
+        uint4 qh = *reinterpret_cast<device const uint4*>(w + sb + 128ul + 32ul * hr + l);
+        float scale = wf16(w, sb + 208ul) * wi8(w, sb + 192ul + 8ul * hr + l / 16u + 2ul * seg);
+        for (uint t = 0u; t < 4u; t++) {
+            uint lo = seg >= 2u ? (ql[t] >> 4u) : ql[t];
+            uint v = (lo & 0x0f0f0f0fu) | (((qh[t] >> (2u * seg)) & 0x03030303u) << 4u);
+            float4 c = float4(as_type<uchar4>(v)) - 32.0f;
+            for (uint u = 0u; u < 4u; u++) {
+                o[4u * t + u] = scale * c[u];
+            }
+        }
+    } else {
+        for (uint u = 0u; u < 16u; u++) {
+            o[u] = dequant_at(w, row, code, e + u);
+        }
+    }
+}
+
+";
+
 fn weight_row(wf: WeightFormat) -> &'static str {
     match wf {
         WeightFormat::Ggml => "    uint entry = rows[wrow];\n    ulong wbase = (ulong)(entry >> 3u) * 16ul;\n    uint wcode = entry & 7u;\n",
@@ -81,6 +127,8 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     if wf == WeightFormat::Ggml {
         o.push_str(&crate::ggml::msl_decoder());
         o.push('\n');
+        o.push_str(crate::ggml::MSL_PACKED);
+        o.push_str(DEQUANT16);
     }
     o.push_str("constant uint N [[function_constant(0)]];\nconstant uint K [[function_constant(1)]];\n\n");
     o.push_str(&format!("inline uint blk(uint r, uint c) {{\n    return ((r >> 3u) * {K_BLOCKS}u + (c >> 3u)) * 64u + (r & 7u) * 8u + (c & 7u);\n}}\n\n"));
@@ -110,7 +158,11 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     o.push_str(&format!("    uint sgr = sg / 2u;\n    uint sgc = sg % 2u;\n    simdgroup_float8x8 acc[{tb}][{rb}];\n"));
     o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            acc[i][j] = simdgroup_float8x8(0.0f);\n        }}\n    }}\n"));
     o.push_str(&format!("    for (uint k0 = 0u; k0 < K; k0 += {SIMDGROUP_K_STEP}u) {{\n"));
-    o.push_str(&format!("        for (uint j = 0u; j < {per_w}u; j++) {{\n            uint kk = wk + j;\n            sa[blk(wr, kk)] = {ty}({});\n        }}\n", weight_value(wf)));
+    if wf == WeightFormat::Ggml {
+        o.push_str(&format!("        float wv[{per_w}];\n        dequant16(w, wbase, wcode, k0 + wk, wv);\n        for (uint j = 0u; j < {per_w}u; j++) {{\n            sa[blk(wr, wk + j)] = {ty}(wv[j]);\n        }}\n"));
+    } else {
+        o.push_str(&format!("        for (uint j = 0u; j < {per_w}u; j++) {{\n            uint kk = wk + j;\n            sa[blk(wr, kk)] = {ty}({});\n        }}\n", weight_value(wf)));
+    }
     o.push_str(&format!("        for (uint j = 0u; j < {per_x}u; j++) {{\n            uint kk = xk + j;\n            sb[blk(xr, kk)] = {ty}(x[(ulong)xrow * K + k0 + kk]);\n        }}\n"));
     o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n");
     o.push_str(&format!("        for (uint ks = 0u; ks < {K_BLOCKS}u; ks++) {{\n            simdgroup_matrix<{ty}, 8, 8> a[{tb}];\n            simdgroup_matrix<{ty}, 8, 8> b[{rb}];\n"));
