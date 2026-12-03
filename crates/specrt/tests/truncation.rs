@@ -140,21 +140,13 @@ fn top_k_one_equals_greedy_and_batched_rows_equal_solo_rows() {
         let one = Sampling::new(1.5, seed_of(i)).truncated(1, 1.0, 0.0);
         assert_eq!(rt.prefill_slot(&mut st, 0, &p, 0, Some((one, 0))).unwrap().unwrap(), greedy);
     }
-    let params = [
-        Sampling::new(1.0, 11).truncated(20, 0.95, 0.0),
-        Sampling::new(1.5, 12).truncated(1, 1.0, 0.0),
-        Sampling::new(1.0, 13).truncated(0, 0.5, 0.0),
-        Sampling::new(2.0, 14).truncated(5, 1.0, 0.05),
-    ];
+    let params =
+        [Sampling::new(1.0, 11).truncated(20, 0.95, 0.0), Sampling::new(1.5, 12).truncated(1, 1.0, 0.0), Sampling::new(1.0, 13).truncated(0, 0.5, 0.0), Sampling::new(2.0, 14).truncated(5, 1.0, 0.05)];
     let mut firsts = Vec::new();
     for (slot, sampling) in params.iter().enumerate() {
         firsts.push(rt.prefill_slot(&mut st, slot, &p, 0, Some((*sampling, 0))).unwrap().unwrap());
     }
-    let mut rows: Vec<DecodeRow> = params
-        .iter()
-        .enumerate()
-        .map(|(slot, &sampling)| DecodeRow { slot, token: firsts[slot], pos: p.len(), sampling, step: 1 })
-        .collect();
+    let mut rows: Vec<DecodeRow> = params.iter().enumerate().map(|(slot, &sampling)| DecodeRow { slot, token: firsts[slot], pos: p.len(), sampling, step: 1 }).collect();
     let mut batched = vec![Vec::new(); 4];
     for _ in 0..24 {
         let out = rt.decode(&mut st, &rows).unwrap();

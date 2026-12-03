@@ -5,9 +5,7 @@ use crate::pe;
 
 pub const SECTOR: u64 = 512;
 pub const ESP_START_LBA: u64 = 2048;
-pub const ESP_TYPE: [u8; 16] = [
-    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
-];
+pub const ESP_TYPE: [u8; 16] = [0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
 const ENTRIES: u64 = 128;
 const ENTRY_SIZE: u64 = 128;
 const ENTRY_SECTORS: u64 = ENTRIES * ENTRY_SIZE / SECTOR;
@@ -39,14 +37,7 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
     b[at..at + v.len()].copy_from_slice(v);
 }
 
-fn header(
-    disk_guid: &[u8; 16],
-    my_lba: u64,
-    alt_lba: u64,
-    entries_lba: u64,
-    last_usable: u64,
-    entries_crc: u32,
-) -> [u8; 92] {
+fn header(disk_guid: &[u8; 16], my_lba: u64, alt_lba: u64, entries_lba: u64, last_usable: u64, entries_crc: u32) -> [u8; 92] {
     let mut h = [0u8; 92];
     put(&mut h, 0, b"EFI PART");
     put(&mut h, 8, &0x0001_0000u32.to_le_bytes());
@@ -65,13 +56,7 @@ fn header(
     h
 }
 
-pub fn gpt(
-    total_sectors: u64,
-    first: u64,
-    last: u64,
-    seed: &[u8],
-    name: &str,
-) -> (Vec<u8>, Vec<u8>) {
+pub fn gpt(total_sectors: u64, first: u64, last: u64, seed: &[u8], name: &str) -> (Vec<u8>, Vec<u8>) {
     let mut entries = vec![0u8; (ENTRIES * ENTRY_SIZE) as usize];
     put(&mut entries, 0, &ESP_TYPE);
     put(&mut entries, 16, &guid(seed, "esp"));
@@ -107,10 +92,7 @@ const FAT_DATE: u16 = ((2026 - 1980) << 9) | (1 << 5) | 1;
 fn short_name(name: &str) -> Result<[u8; 11]> {
     let (base, ext) = name.split_once('.').unwrap_or((name, ""));
     ensure!(
-        (1..=8).contains(&base.len())
-            && ext.len() <= 3
-            && !ext.contains('.')
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-~!#$%&".contains(&b)),
+        (1..=8).contains(&base.len()) && ext.len() <= 3 && !ext.contains('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-~!#$%&".contains(&b)),
         "ESP name {name} is not an 8.3 name"
     );
     let mut out = [b' '; 11];
@@ -188,13 +170,7 @@ impl FatWriter<'_> {
         self.data_at + (cluster as usize - 2) * self.cluster_bytes
     }
 
-    fn write_dir(
-        &mut self,
-        own: u32,
-        parent: u32,
-        children: &[(String, FatNode)],
-        root_label: Option<&[u8; 11]>,
-    ) -> Result<()> {
+    fn write_dir(&mut self, own: u32, parent: u32, children: &[(String, FatNode)], root_label: Option<&[u8; 11]>) -> Result<()> {
         let mut entries: Vec<[u8; 32]> = Vec::new();
         match root_label {
             Some(label) => entries.push(dir_entry(label, 0x08, 0, 0)),
@@ -286,15 +262,7 @@ pub fn fat(size: u64, files: &[(&str, &[u8])], label: &str, hidden: u32) -> Resu
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         insert(&mut tree, &parts, data)?;
     }
-    let mut w = FatWriter {
-        img: &mut img,
-        cluster_bytes: (spc * SECTOR) as usize,
-        data_at: fat_at + 2 * fat_bytes,
-        fat_at,
-        fat_bytes,
-        next: 2,
-        clusters: clusters as u32,
-    };
+    let mut w = FatWriter { img: &mut img, cluster_bytes: (spc * SECTOR) as usize, data_at: fat_at + 2 * fat_bytes, fat_at, fat_bytes, next: 2, clusters: clusters as u32 };
     let root = w.alloc((tree.len() + 1) * 32)?;
     w.write_dir(root, 0, &tree, Some(&vol))?;
     let used = w.next - 2;
@@ -335,9 +303,7 @@ pub fn qcow2(raw: &[u8]) -> Vec<u8> {
     let per_table = cs / 8;
     let per_block = cs / 2;
     let guest_clusters = raw.len().div_ceil(cs);
-    let used: Vec<usize> = (0..guest_clusters)
-        .filter(|&i| raw[i * cs..((i + 1) * cs).min(raw.len())].iter().any(|&b| b != 0))
-        .collect();
+    let used: Vec<usize> = (0..guest_clusters).filter(|&i| raw[i * cs..((i + 1) * cs).min(raw.len())].iter().any(|&b| b != 0)).collect();
     let l1_size = guest_clusters.div_ceil(per_table).max(1);
     let l1_clusters = (l1_size * 8).div_ceil(cs);
     let mut l2_index: Vec<usize> = used.iter().map(|&g| g / per_table).collect();

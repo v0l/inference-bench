@@ -1,7 +1,7 @@
+use crate::plan::{Buf, GATED_MODULE, NormKind, Op, Phase, Plan, PlanBlock, QuantSource, ResStage, Weight};
 use crate::spec::{Block, GatedStage, Spec};
 use crate::vision::VisionConfig;
 use crate::vision_encoder::VisionOp;
-use crate::plan::{Buf, GATED_MODULE, QuantSource, NormKind, Op, Phase, Plan, PlanBlock, ResStage, Weight};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -180,14 +180,16 @@ impl Node {
     }
 
     fn runs_in(&self, phase: Phase, tensor_core: bool, spec: &Spec, kind: Option<Block>, tail: bool) -> bool {
-        kind.is_none_or(|b| self.present_in(b)) && holds(self.when.as_deref(), tensor_core, spec, tail) && match self.phase.as_deref() {
-            None => true,
-            Some("prefill") => phase == Phase::Prefill,
-            Some("decode") => phase == Phase::Decode,
-            Some("verify") => phase == Phase::Verify,
-            Some("rows") => phase != Phase::Prefill,
-            Some(_) => false,
-        }
+        kind.is_none_or(|b| self.present_in(b))
+            && holds(self.when.as_deref(), tensor_core, spec, tail)
+            && match self.phase.as_deref() {
+                None => true,
+                Some("prefill") => phase == Phase::Prefill,
+                Some("decode") => phase == Phase::Decode,
+                Some("verify") => phase == Phase::Verify,
+                Some("rows") => phase != Phase::Prefill,
+                Some(_) => false,
+            }
     }
 
     fn lower_described(&self, index: usize) -> Result<Op> {
@@ -506,7 +508,16 @@ impl Graph {
             Some(p) => p.nodes("layer").map(|(i, _)| Op::PerLayer { node: i as u8, stage: crate::plan::PLE_LAYER }).collect(),
             None => Vec::new(),
         };
-        Ok(Plan { phase, tensor_core, head: lower(&self.head, phase, tensor_core, spec, None, false)?, blocks, per_layer, tail: lower(&self.tail, phase, tensor_core, spec, None, false)?, mtp: lower(&self.mtp, phase, tensor_core, spec, None, false)?, mtp_head: lower(&self.mtp_head, phase, tensor_core, spec, None, false)?, window: lower(&self.window, phase, tensor_core, spec, None, false)? })
+        Ok(Plan {
+            phase,
+            tensor_core,
+            head: lower(&self.head, phase, tensor_core, spec, None, false)?,
+            blocks,
+            per_layer,
+            tail: lower(&self.tail, phase, tensor_core, spec, None, false)?,
+            mtp: lower(&self.mtp, phase, tensor_core, spec, None, false)?,
+            mtp_head: lower(&self.mtp_head, phase, tensor_core, spec, None, false)?,
+            window: lower(&self.window, phase, tensor_core, spec, None, false)?,
+        })
     }
 }
-

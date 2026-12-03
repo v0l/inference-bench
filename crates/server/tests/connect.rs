@@ -5,14 +5,7 @@ use inference_bench_server::connect::{self, App, Endpoint};
 
 const AGENT: &str = "tool_parser = 'xml_function'\nreasoning_parser = 'think_tags'\n[[models]]\nid='m'\n";
 
-const CALL: [&str; 6] = [
-    "Let me look.",
-    "<tool_",
-    "call>\n<function=get_weather>\n<parameter=city>\nDal",
-    "las\n</parameter>\n</function>\n</tool_call>",
-    "<|im_end|>",
-    "",
-];
+const CALL: [&str; 6] = ["Let me look.", "<tool_", "call>\n<function=get_weather>\n<parameter=city>\nDal", "las\n</parameter>\n</function>\n</tool_call>", "<|im_end|>", ""];
 
 fn rig(pieces: &[&str]) -> Rig {
     let shape = Shape { pieces: pieces.iter().map(|s| s.to_string()).collect(), token_delay_ms: 0, ..Shape::default() };

@@ -1,5 +1,5 @@
 use specrt::codegen::PAGE;
-use specrt::prefix::{block_hashes, namespace, snapshot_points, PrefixCache, StateSnapshot};
+use specrt::prefix::{PrefixCache, StateSnapshot, block_hashes, namespace, snapshot_points};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::sched::BlockPool;
 use specrt::spec::{PrefixCacheOptions, Spec};
@@ -478,9 +478,7 @@ fn a_restored_snapshot_is_independent_of_the_slot_it_came_from() {
 fn thinking_template() -> specrt::chat::ChatTemplate {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-    specrt::chat::ChatTemplate::from_files(&read("qwen3.8-27b.tokenizer_config.json"), Some(&read("qwen3.8-27b.chat_template.jinja")))
-        .unwrap()
-        .unwrap()
+    specrt::chat::ChatTemplate::from_files(&read("qwen3.8-27b.tokenizer_config.json"), Some(&read("qwen3.8-27b.chat_template.jinja"))).unwrap().unwrap()
 }
 
 fn qwen_tokenizer() -> Option<tokenizers::Tokenizer> {
@@ -532,12 +530,7 @@ fn the_cache_key_follows_the_final_templated_ids_across_thinking_turns() {
     assert_eq!(shared_blocks(&r, &turn1, &turn2), divergence / PAGE, "the chain forks at the first changed token block");
 
     let as_text = ids(&t, &tok, &[system.clone(), user1.clone()], &vars);
-    let as_parts = ids(
-        &t,
-        &tok,
-        &[system.clone(), json!({"role": "user", "content": [{"type": "text", "text": user1["content"].as_str().unwrap()}]})],
-        &vars,
-    );
+    let as_parts = ids(&t, &tok, &[system.clone(), json!({"role": "user", "content": [{"type": "text", "text": user1["content"].as_str().unwrap()}]})], &vars);
     assert_eq!(block_hashes(&r, &as_text), block_hashes(&r, &as_parts), "equal templated ids give equal keys whatever the request shape");
 
     let off = ids(&t, &tok, &[system, user1], &json!({"enable_thinking": false}));

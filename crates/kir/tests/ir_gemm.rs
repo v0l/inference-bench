@@ -314,7 +314,7 @@ fn a_norm_prologue_on_a_tile_gemm_is_a_staged_recompute_per_row() {
         h.prologue = heavy::norm_prologue();
         let k = sized(h.ir_for(&t).unwrap(), tokens, 1);
         assert!(k.buffer(heavy::STAGED).is_some_and(|b| b.space == Space::Staged && b.dims == [32, K as u64]), "{}", k.describe());
-        let mut d = data(&k, 7 + wf as u64);
+        let mut d = data(&k, 7 + [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].iter().position(|w| *w == wf).unwrap() as u64);
         let nw: Vec<f64> = (0..K).map(|i| 0.5 + (i % 7) as f64 / 8.0).collect();
         let mut mem = load(&k, &d);
         put(&k, &mut mem, heavy::NORM, &nw);

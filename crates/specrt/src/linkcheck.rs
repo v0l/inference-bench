@@ -254,7 +254,12 @@ impl Drive<'_> {
                 client.call(&hop)?;
             }
             let per = started.elapsed() / self.pings as u32;
-            report.say(format!("hop {name} ({}): ping median {:.1} us, 20 rows of hidden {:.1} us per round trip", if client.is_rdma() { "rdma" } else { "tcp" }, pings.as_secs_f64() * 1e6, per.as_secs_f64() * 1e6));
+            report.say(format!(
+                "hop {name} ({}): ping median {:.1} us, 20 rows of hidden {:.1} us per round trip",
+                if client.is_rdma() { "rdma" } else { "tcp" },
+                pings.as_secs_f64() * 1e6,
+                per.as_secs_f64() * 1e6
+            ));
         }
         drop((fast, plain));
 

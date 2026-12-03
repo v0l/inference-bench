@@ -313,10 +313,13 @@ impl Service {
     pub fn say(&self, job: Job) -> Result<(Vec<f32>, Spoken)> {
         let pcm = Arc::new(Mutex::new(Vec::new()));
         let sink = pcm.clone();
-        let rx = self.start(job, Box::new(move |f| {
-            sink.lock().unwrap().extend_from_slice(f);
-            true
-        }))?;
+        let rx = self.start(
+            job,
+            Box::new(move |f| {
+                sink.lock().unwrap().extend_from_slice(f);
+                true
+            }),
+        )?;
         let spoken = rx.recv().map_err(|_| anyhow!("the speech engine has stopped"))??;
         let pcm = std::mem::take(&mut *pcm.lock().unwrap());
         Ok((pcm, spoken))

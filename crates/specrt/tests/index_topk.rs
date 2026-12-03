@@ -34,10 +34,8 @@ impl Lcg {
 }
 
 fn reference(q: &[f32], w: &[f32], keys: &[f32], n: usize, scale: f32, w_scale: f32) -> Vec<i32> {
-    let mut scores: Vec<(f32, usize)> = (0..n)
-        .map(|t| (0..HEADS).map(|h| w[h] * w_scale * ((0..DIM).map(|j| q[h * DIM + j] * keys[t * DIM + j]).sum::<f32>() * scale).max(0.0)).sum::<f32>())
-        .zip(0..n)
-        .collect();
+    let mut scores: Vec<(f32, usize)> =
+        (0..n).map(|t| (0..HEADS).map(|h| w[h] * w_scale * ((0..DIM).map(|j| q[h * DIM + j] * keys[t * DIM + j]).sum::<f32>() * scale).max(0.0)).sum::<f32>()).zip(0..n).collect();
     scores.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut out: Vec<i32> = scores.iter().take(TOPK).map(|s| s.1 as i32).collect();
     out.resize(TOPK, -1);

@@ -80,16 +80,7 @@ impl Pipeline {
             stages.push(rt);
         }
         let stage_stats = vec![StageStats::default(); stages.len()];
-        Ok(Pipeline {
-            stages,
-            steppers,
-            ranges: ranges.to_vec(),
-            hop,
-            stats: HopStats::default(),
-            stage_stats,
-            prefill_stats: PrefillStats::default(),
-            micro_batch: 0,
-        })
+        Ok(Pipeline { stages, steppers, ranges: ranges.to_vec(), hop, stats: HopStats::default(), stage_stats, prefill_stats: PrefillStats::default(), micro_batch: 0 })
     }
 
     pub fn set_micro_batch(&mut self, tokens: usize) {
@@ -206,11 +197,7 @@ impl Pipeline {
     pub fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>> {
         let micro = self.micro_batch;
         let began = Instant::now();
-        let out = if micro > 0 && micro < tokens.len() && self.stages.len() > 1 {
-            self.prefill_overlapped(slot, tokens, start, sample, micro)
-        } else {
-            self.prefill_slot(slot, tokens, start, sample)
-        };
+        let out = if micro > 0 && micro < tokens.len() && self.stages.len() > 1 { self.prefill_overlapped(slot, tokens, start, sample, micro) } else { self.prefill_slot(slot, tokens, start, sample) };
         self.prefill_stats.wall += began.elapsed();
         out
     }

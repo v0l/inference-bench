@@ -157,8 +157,12 @@ impl CodecOp {
     pub fn tensors(&self) -> Vec<(String, Vec<usize>)> {
         let bias = |on: bool, w: &str, n: usize| if on { vec![(format!("{w}.bias"), vec![n])] } else { vec![] };
         match self {
-            CodecOp::Conv { weight, cin, cout, k, depthwise, bias: b, .. } => [vec![(format!("{weight}.weight"), vec![*cout, if *depthwise { 1 } else { *cin }, *k])], bias(*b, weight, *cout)].concat(),
-            CodecOp::ConvUp { weight, cin, cout, stride, depthwise, bias: b, .. } => [vec![(format!("{weight}.weight"), vec![*cin, if *depthwise { 1 } else { *cout }, 2 * stride])], bias(*b, weight, *cout)].concat(),
+            CodecOp::Conv { weight, cin, cout, k, depthwise, bias: b, .. } => {
+                [vec![(format!("{weight}.weight"), vec![*cout, if *depthwise { 1 } else { *cin }, *k])], bias(*b, weight, *cout)].concat()
+            }
+            CodecOp::ConvUp { weight, cin, cout, stride, depthwise, bias: b, .. } => {
+                [vec![(format!("{weight}.weight"), vec![*cin, if *depthwise { 1 } else { *cout }, 2 * stride])], bias(*b, weight, *cout)].concat()
+            }
             CodecOp::RmsNorm { weight, channels, .. } => vec![(format!("{weight}.weight"), vec![*channels])],
             CodecOp::LayerNorm { weight, channels, .. } => vec![(format!("{weight}.weight"), vec![*channels]), (format!("{weight}.bias"), vec![*channels])],
             CodecOp::Linear { weight, cin, cout, bias: b, .. } => [vec![(format!("{weight}.weight"), vec![*cout, *cin])], bias(*b, weight, *cout)].concat(),
@@ -311,7 +315,9 @@ impl Expander<'_> {
                 CodecOp::ConvUp { weight, cin, cout, stride, depthwise: groups > 1, bias, act: act_name(n.act.as_deref())? }
             }
             "rms_norm" => CodecOp::RmsNorm { weight, channels: Self::count(&n.channels, env, "channels", None)?, eps: expr::number(n.eps.as_deref().unwrap_or("0.00001"), env)? as f32, input, output },
-            "layer_norm" => CodecOp::LayerNorm { weight, channels: Self::count(&n.channels, env, "channels", None)?, eps: expr::number(n.eps.as_deref().unwrap_or("0.00001"), env)? as f32, input, output },
+            "layer_norm" => {
+                CodecOp::LayerNorm { weight, channels: Self::count(&n.channels, env, "channels", None)?, eps: expr::number(n.eps.as_deref().unwrap_or("0.00001"), env)? as f32, input, output }
+            }
             "linear" => {
                 let gelu = match n.act.as_deref() {
                     None | Some("none") => false,
@@ -324,7 +330,10 @@ impl Expander<'_> {
                 let channels = Self::count(&n.channels, env, "channels", None)?;
                 let heads = Self::count(&n.heads, env, "heads", None)?;
                 let context = Self::count(&n.context, env, "context", None)?;
-                ensure!(heads > 0 && channels.is_multiple_of(heads) && (channels / heads).is_multiple_of(2) && context > 0, "attention over {channels} channels in {heads} heads with a ring of {context}");
+                ensure!(
+                    heads > 0 && channels.is_multiple_of(heads) && (channels / heads).is_multiple_of(2) && context > 0,
+                    "attention over {channels} channels in {heads} heads with a ring of {context}"
+                );
                 let out_weight = match env.get("out") {
                     Some(Value::Text(t)) => t.clone(),
                     _ => bail!("an attention node names its output projection in args.out"),
@@ -398,7 +407,9 @@ fn bind_args(n: &Node, env: &Env) -> Result<Env> {
 fn op_io(op: &CodecOp) -> (usize, usize) {
     match op {
         CodecOp::Conv { cin, cout, .. } | CodecOp::ConvUp { cin, cout, .. } | CodecOp::Linear { cin, cout, .. } => (*cin, *cout),
-        CodecOp::RmsNorm { channels, .. } | CodecOp::LayerNorm { channels, .. } | CodecOp::Attention { channels, .. } | CodecOp::ScaleAdd { channels, .. } | CodecOp::Add { channels, .. } => (*channels, *channels),
+        CodecOp::RmsNorm { channels, .. } | CodecOp::LayerNorm { channels, .. } | CodecOp::Attention { channels, .. } | CodecOp::ScaleAdd { channels, .. } | CodecOp::Add { channels, .. } => {
+            (*channels, *channels)
+        }
     }
 }
 

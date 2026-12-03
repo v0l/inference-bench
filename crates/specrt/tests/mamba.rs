@@ -202,7 +202,11 @@ fn the_kda_kernel_matches_the_kimi_delta_rule() {
     let ctx = CudaContext::new(0).unwrap();
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let k = kir::desc::Description::parse(&text).unwrap().build(&target, &shape).unwrap();
-    let opts = cudarc::nvrtc::CompileOptions { arch: Some(Box::leak(format!("compute_{}{}", ctx.compute_capability().unwrap().0, ctx.compute_capability().unwrap().1).into_boxed_str())), options: vec!["--std=c++17".into()], ..Default::default() };
+    let opts = cudarc::nvrtc::CompileOptions {
+        arch: Some(Box::leak(format!("compute_{}{}", ctx.compute_capability().unwrap().0, ctx.compute_capability().unwrap().1).into_boxed_str())),
+        options: vec!["--std=c++17".into()],
+        ..Default::default()
+    };
     let ptx = cudarc::nvrtc::compile_ptx_with_opts(kir::cuda::emit_module(std::slice::from_ref(&k)).unwrap(), opts).unwrap();
     let module = ctx.load_module(ptx).unwrap();
     let f = module.load_function("kda_recurrence").unwrap();
@@ -381,7 +385,15 @@ impl Scan {
         [mix, xbc, a, dtb, skip].map(|v| self.stream.clone_htod(&v).unwrap())
     }
 
-    fn run(&self, ins: &[cudarc::driver::CudaSlice<f32>; 5], y: &mut cudarc::driver::CudaSlice<f32>, st: &mut cudarc::driver::CudaSlice<f32>, rows: usize, per_launch: usize, chunked: bool) -> Vec<f64> {
+    fn run(
+        &self,
+        ins: &[cudarc::driver::CudaSlice<f32>; 5],
+        y: &mut cudarc::driver::CudaSlice<f32>,
+        st: &mut cudarc::driver::CudaSlice<f32>,
+        rows: usize,
+        per_launch: usize,
+        chunked: bool,
+    ) -> Vec<f64> {
         use cudarc::driver::{LaunchConfig, PushKernelArg};
         let (inner, conv, inn) = self.dims();
         let f = &self.form;

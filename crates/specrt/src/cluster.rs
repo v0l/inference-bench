@@ -214,7 +214,15 @@ pub fn decode_peer(txt: &[String]) -> Result<Peer> {
         let host = device.name.clone();
         let mut device = device;
         device.address = Some(address);
-        return Ok(Peer { version: 1, host, app_version: None, busy: false, serving: None, control: None, gpus: vec![PeerGpu { gpu_name: device.name.clone(), device, backend: crate::hardware::GpuBackend::Cuda }] });
+        return Ok(Peer {
+            version: 1,
+            host,
+            app_version: None,
+            busy: false,
+            serving: None,
+            control: None,
+            gpus: vec![PeerGpu { gpu_name: device.name.clone(), device, backend: crate::hardware::GpuBackend::Cuda }],
+        });
     };
     let version: u32 = version.parse().map_err(|_| anyhow!("announcement version {version:?} is not a number"))?;
     let host = fields.get("host").cloned().filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("announcement lacks host"))?;
@@ -247,10 +255,7 @@ pub struct Membership {
 
 impl Membership {
     pub fn from_static(devices: &[DeviceConfig], ttl_ms: u64) -> Membership {
-        let members = devices
-            .iter()
-            .map(|d| Member { device: d.clone(), address: d.address.clone(), source: Source::Static, last_seen_ms: 0 })
-            .collect();
+        let members = devices.iter().map(|d| Member { device: d.clone(), address: d.address.clone(), source: Source::Static, last_seen_ms: 0 }).collect();
         Membership { members, ttl_ms }
     }
 
@@ -330,15 +335,8 @@ pub struct Replan {
 }
 
 pub fn diff(old: &Placement, new: &Placement) -> Replan {
-    let same = |a: &Placement, b: &Placement| {
-        a.stages.len() == b.stages.len()
-            && a.stages.iter().zip(&b.stages).all(|(x, y)| x.device_name == y.device_name && x.start == y.start && x.end == y.end)
-    };
-    let moved = new
-        .stages
-        .iter()
-        .filter(|n| !old.stages.iter().any(|o| o.device_name == n.device_name && o.start == n.start && o.end == n.end))
-        .count();
+    let same = |a: &Placement, b: &Placement| a.stages.len() == b.stages.len() && a.stages.iter().zip(&b.stages).all(|(x, y)| x.device_name == y.device_name && x.start == y.start && x.end == y.end);
+    let moved = new.stages.iter().filter(|n| !old.stages.iter().any(|o| o.device_name == n.device_name && o.start == n.start && o.end == n.end)).count();
     Replan { moved_stages: moved, unchanged: same(old, new) }
 }
 
@@ -379,10 +377,7 @@ mod tests {
         m.apply(Event::Join { device: dev("tail", 96.0), address: "h:2".into(), now_ms: 0 });
         m.apply(Event::Join { device: dev("head", 96.0), address: "h:1".into(), now_ms: 0 });
         let mut cfg = base();
-        cfg.stages = vec![
-            crate::placement::StageConfig { device: "head".into(), layers: [0, 40] },
-            crate::placement::StageConfig { device: "tail".into(), layers: [40, 64] },
-        ];
+        cfg.stages = vec![crate::placement::StageConfig { device: "head".into(), layers: [0, 40] }, crate::placement::StageConfig { device: "tail".into(), layers: [40, 64] }];
         let p = m.replan(&spec, &cfg).unwrap();
         assert_eq!(p.stages.iter().map(|s| s.device_name.as_str()).collect::<Vec<_>>(), ["head", "tail"]);
     }

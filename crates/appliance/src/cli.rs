@@ -10,11 +10,7 @@ use inference_bench_appliance::resolve::Resolver;
 use inference_bench_appliance::{disk, netboot};
 
 #[derive(Parser)]
-#[command(
-    name = "appliance",
-    about = "Build the inference-bench appliance image (initramfs and UKI) from a manifest",
-    version
-)]
+#[command(name = "appliance", about = "Build the inference-bench appliance image (initramfs and UKI) from a manifest", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -24,11 +20,7 @@ struct Cli {
 enum Command {
     Build {
         manifest: PathBuf,
-        #[arg(
-            long = "var",
-            value_name = "KEY=VALUE",
-            help = "Fill {{KEY}} in the manifest, repeatable"
-        )]
+        #[arg(long = "var", value_name = "KEY=VALUE", help = "Fill {{KEY}} in the manifest, repeatable")]
         vars: Vec<String>,
     },
     #[command(about = "Write a GPT boot disk image holding one empty FAT32 EFI system partition")]
@@ -39,28 +31,18 @@ enum Command {
         #[arg(long, default_value = "ib-boot")]
         label: String,
     },
-    #[command(
-        about = "Put a UKI in a boot slot (EFI/Linux), keeping the good slot and removing the rest"
-    )]
+    #[command(about = "Put a UKI in a boot slot (EFI/Linux), keeping the good slot and removing the rest")]
     Install {
         disk: PathBuf,
         uki: PathBuf,
-        #[arg(
-            long,
-            help = "Boot it on trial with this many tries; the init marks it good after /health"
-        )]
+        #[arg(long, help = "Boot it on trial with this many tries; the init marks it good after /health")]
         tries: Option<u32>,
-        #[arg(
-            long,
-            help = "Also install this boot loader (systemd-bootx64.efi) as EFI/BOOT/BOOTX64.EFI"
-        )]
+        #[arg(long, help = "Also install this boot loader (systemd-bootx64.efi) as EFI/BOOT/BOOTX64.EFI")]
         loader: Option<PathBuf>,
     },
     #[command(about = "List the boot slots on a boot disk image")]
     Slots { disk: PathBuf },
-    #[command(
-        about = "Write a GPT disk with the UKI on its EFI system partition (raw, or qcow2 by extension)"
-    )]
+    #[command(about = "Write a GPT disk with the UKI on its EFI system partition (raw, or qcow2 by extension)")]
     Disk {
         uki: PathBuf,
         #[arg(long)]
@@ -75,11 +57,7 @@ enum Command {
         out: PathBuf,
         #[arg(long, help = "URL the boot server answers on, without the file name")]
         base_url: String,
-        #[arg(
-            long = "arg",
-            value_name = "KEY=VALUE",
-            help = "Command line word added to the UKI's own, replacing the same key, repeatable"
-        )]
+        #[arg(long = "arg", value_name = "KEY=VALUE", help = "Command line word added to the UKI's own, replacing the same key, repeatable")]
         args: Vec<String>,
     },
     #[command(about = "Make a self-signed boot server certificate and print its pin")]
@@ -115,9 +93,7 @@ pub fn main() -> Result<()> {
         Command::Build { manifest, vars } => {
             let mut map = BTreeMap::new();
             for v in vars {
-                let Some((k, val)) = v.split_once('=') else {
-                    bail!("--var {v}: expected KEY=VALUE")
-                };
+                let Some((k, val)) = v.split_once('=') else { bail!("--var {v}: expected KEY=VALUE") };
                 map.insert(k.to_string(), val.to_string());
             }
             let m = Manifest::load(&manifest, &map)?;
@@ -145,9 +121,7 @@ pub fn main() -> Result<()> {
         }
         Command::Install { disk, uki, tries, loader } => {
             let image = std::fs::read(&uki).with_context(|| uki.display().to_string())?;
-            let loader = loader
-                .map(|l| std::fs::read(&l).with_context(|| l.display().to_string()))
-                .transpose()?;
+            let loader = loader.map(|l| std::fs::read(&l).with_context(|| l.display().to_string())).transpose()?;
             let plan = esp::install(&disk, &image, tries, loader.as_deref())?;
             println!("installed {}", plan.write);
             if let Some(k) = plan.keep {
@@ -192,10 +166,7 @@ pub fn main() -> Result<()> {
             let (cert, key, pin) = netboot::self_signed(&name)?;
             write(&out.join("cert.pem"), cert.as_bytes())?;
             write(&out.join("key.pem"), key.as_bytes())?;
-            std::fs::set_permissions(
-                out.join("key.pem"),
-                std::os::unix::fs::PermissionsExt::from_mode(0o600),
-            )?;
+            std::fs::set_permissions(out.join("key.pem"), std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
             println!("{pin}");
             Ok(())
         }
@@ -210,14 +181,8 @@ pub fn main() -> Result<()> {
                 (Some(c), Some(k)) => Some(netboot::tls_config(&c, &k)?),
                 _ => None,
             };
-            let listener =
-                std::net::TcpListener::bind(&bind).with_context(|| format!("bind {bind}"))?;
-            eprintln!(
-                "serving {} on {}://{}",
-                root.display(),
-                if tls.is_some() { "https" } else { "http" },
-                listener.local_addr()?
-            );
+            let listener = std::net::TcpListener::bind(&bind).with_context(|| format!("bind {bind}"))?;
+            eprintln!("serving {} on {}://{}", root.display(), if tls.is_some() { "https" } else { "http" }, listener.local_addr()?);
             netboot::serve(listener, root, tls)
         }
     }

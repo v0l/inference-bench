@@ -154,12 +154,7 @@ impl ChatRequest {
     }
 
     pub fn media_budget(&self) -> specrt::vision::MediaBudget {
-        specrt::vision::MediaBudget {
-            max_pixels: self.media_max_pixels,
-            max_video_secs: self.media_max_video_secs,
-            max_video_frames: self.media_max_video_frames,
-            max_patches: self.media_max_patches,
-        }
+        specrt::vision::MediaBudget { max_pixels: self.media_max_pixels, max_video_secs: self.media_max_video_secs, max_video_frames: self.media_max_video_frames, max_patches: self.media_max_patches }
     }
 
     pub fn with_thinking(mut self, on: bool) -> Self {
@@ -189,9 +184,7 @@ impl ChatRequest {
         if let Some(list) = &self.openai_messages {
             return Value::Array(list.clone());
         }
-        Value::Array(
-            self.messages.iter().map(|m| json!({"role": m.role.name(), "content": m.content})).collect(),
-        )
+        Value::Array(self.messages.iter().map(|m| json!({"role": m.role.name(), "content": m.content})).collect())
     }
 
     pub fn from_openai(body: &Value) -> Option<Self> {
@@ -207,12 +200,7 @@ impl ChatRequest {
             max_tokens: body["max_tokens"].as_u64().map(|v| v as usize).unwrap_or(defaults.max_tokens),
         };
         if let Some(list) = body["messages"].as_array() {
-            let messages: Vec<Message> = list
-                .iter()
-                .map(|m| {
-                    Message::new(Role::from_name(m["role"].as_str().unwrap_or("user")), content_text(&m["content"]))
-                })
-                .collect();
+            let messages: Vec<Message> = list.iter().map(|m| Message::new(Role::from_name(m["role"].as_str().unwrap_or("user")), content_text(&m["content"]))).collect();
             return (!messages.is_empty()).then(|| Self::new(messages, sampling));
         }
         let prompt = body["prompt"].as_str()?;
@@ -225,9 +213,7 @@ impl ChatRequest {
 fn content_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => {
-            parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("")
-        }
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""),
         _ => String::new(),
     }
 }

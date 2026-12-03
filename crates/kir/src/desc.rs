@@ -10,7 +10,24 @@ use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
 
-pub const ROW_FAMILIES: [&str; 16] = ["span_rope", "state_write", "head_matvec", "index_topk", "layernorm_segment", "head_rms", "block_pool", "hyper_pre", "hyper_head", "hyper_post", "hyper_expand", "hyper_mean", "pool_topk", "group_pool", "group_topk", "block_res"];
+pub const ROW_FAMILIES: [&str; 16] = [
+    "span_rope",
+    "state_write",
+    "head_matvec",
+    "index_topk",
+    "layernorm_segment",
+    "head_rms",
+    "block_pool",
+    "hyper_pre",
+    "hyper_head",
+    "hyper_post",
+    "hyper_expand",
+    "hyper_mean",
+    "pool_topk",
+    "group_pool",
+    "group_topk",
+    "block_res",
+];
 
 pub const SEQ_FAMILIES: [&str; 7] = ["recurrence", "seq_conv", "group_norm", "token_hash", "group_map", "group_sum", "group_update"];
 
@@ -616,7 +633,11 @@ impl Description {
                     Some(Value::Float(f)) if *f > 0.0 && f.fract() == 0.0 => *f as u32,
                     _ => return Err(format!("{}: {prefix}_dtype fp8g needs a positive {prefix}_group", self.name)),
                 };
-                let scale = self.param.iter().find(|s| s.scale_of.as_deref() == Some(p.name.as_str())).ok_or_else(|| format!("{}: {prefix}_dtype fp8g needs a param with scale_of = {:?}", self.name, p.name))?;
+                let scale = self
+                    .param
+                    .iter()
+                    .find(|s| s.scale_of.as_deref() == Some(p.name.as_str()))
+                    .ok_or_else(|| format!("{}: {prefix}_dtype fp8g needs a param with scale_of = {:?}", self.name, p.name))?;
                 groups.push((p.name.clone(), scale.name.clone(), group));
                 scales.push((p.name.clone(), 1.0));
                 continue;
@@ -675,7 +696,9 @@ impl Description {
             stages.push(match s.op.as_str() {
                 "epilogue" => ScanStage::Epilogue { dst: need(&s.name, "name", &s.op)?, expr: expr(s)? },
                 "mask" => ScanStage::Mask { expr: expr(s)? },
-                "select_from" => ScanStage::Select { index: need(&s.index, "index", &s.op)?, row: self.size(shape, s.row.as_ref().ok_or_else(|| format!("{}: stage select_from needs row", self.name))?, "row")? },
+                "select_from" => {
+                    ScanStage::Select { index: need(&s.index, "index", &s.op)?, row: self.size(shape, s.row.as_ref().ok_or_else(|| format!("{}: stage select_from needs row", self.name))?, "row")? }
+                }
                 "online_softmax" => ScanStage::Softmax { value: need(&s.value, "value", &s.op)?, sink: s.sink.clone() },
                 o => return Err(format!("{}: scan stage op {o:?} is not epilogue, mask, select_from or online_softmax", self.name)),
             });
@@ -705,7 +728,10 @@ impl Description {
     }
 
     fn sizes(&self, shape: &Shape, table: &BTreeMap<String, Value>, keys: &[&str], what: &str) -> Result<BTreeMap<String, u32>, String> {
-        if let Some(k) = table.keys().find(|k| !keys.contains(&k.as_str()) && !matches!(k.as_str(), "src" | "style" | "name" | "space" | "act" | "input" | "output" | "expr" | "eps" | "mix_eps" | "invert" | "stride" | "theta" | "angles")) {
+        if let Some(k) = table.keys().find(|k| {
+            !keys.contains(&k.as_str())
+                && !matches!(k.as_str(), "src" | "style" | "name" | "space" | "act" | "input" | "output" | "expr" | "eps" | "mix_eps" | "invert" | "stride" | "theta" | "angles")
+        }) {
             return Err(format!("{}: {what} has no key {k:?}", self.name));
         }
         let mut out = BTreeMap::new();
@@ -867,7 +893,18 @@ impl Description {
             Some(Value::Boolean(b)) => *b,
             Some(o) => return Err(format!("{}: chain is {o}, not a boolean", self.name)),
         };
-        Ok(crate::hash::TokenHash { context: n["context"], heads: n["heads"], out_row: n["out_row"], layers: n["layers"], blank: n["blank"] as u64, per_head, lets, index: index.fold().map_err(|e| format!("{}: index: {e}", self.name))?, map, chain })
+        Ok(crate::hash::TokenHash {
+            context: n["context"],
+            heads: n["heads"],
+            out_row: n["out_row"],
+            layers: n["layers"],
+            blank: n["blank"] as u64,
+            per_head,
+            lets,
+            index: index.fold().map_err(|e| format!("{}: index: {e}", self.name))?,
+            map,
+            chain,
+        })
     }
 
     fn group_map(&self, shape: &Shape, words: &[(String, String)], params: &mut [Param]) -> Result<crate::group::GroupMap, String> {
@@ -895,7 +932,18 @@ impl Description {
                 "gather" | "gather_row" => {
                     let (row, group, offset) = at()?;
                     let limit = s.limit.as_ref().map(|v| self.size(shape, v, "limit")).transpose()?;
-                    GroupStage::Load { dst: dst()?, src: need(&s.src, "src", &s.op)?, row, group, offset, index: Some(need(&s.index, "index", &s.op)?), shift: None, by_row: s.op == "gather_row", step: 1, limit }
+                    GroupStage::Load {
+                        dst: dst()?,
+                        src: need(&s.src, "src", &s.op)?,
+                        row,
+                        group,
+                        offset,
+                        index: Some(need(&s.index, "index", &s.op)?),
+                        shift: None,
+                        by_row: s.op == "gather_row",
+                        step: 1,
+                        limit,
+                    }
                 }
                 "pick" => {
                     let (row, group, offset) = at()?;
@@ -958,10 +1006,17 @@ impl Description {
         let words: Vec<(String, String)> = self
             .args
             .iter()
-            .filter_map(|(k, v)| v.as_str().filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(|s| (k.clone(), match shape.get(s) {
-                Some(Value::String(w)) => w.clone(),
-                _ => s.to_string(),
-            })))
+            .filter_map(|(k, v)| {
+                v.as_str().filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(|s| {
+                    (
+                        k.clone(),
+                        match shape.get(s) {
+                            Some(Value::String(w)) => w.clone(),
+                            _ => s.to_string(),
+                        },
+                    )
+                })
+            })
             .collect();
         let fail = |e: String| if e.starts_with(&format!("{}:", self.name)) { e } else { format!("{}: {e}", self.name) };
         match self.family.as_str() {
@@ -970,7 +1025,17 @@ impl Description {
                 table.entry("dilation".into()).or_insert(Value::Integer(1));
                 let n = self.sizes(shape, &table, &["x_row", "x_offset", "channels", "taps", "dilation", "y_row", "y_offset", "layers"], "[args]")?;
                 let expr = self.expr_arg(&words, &self.args, "act", "v")?;
-                let body = SeqBody::Conv { x_row: n["x_row"], x_offset: n["x_offset"], channels: n["channels"], taps: n["taps"], dilation: n["dilation"], y_row: n["y_row"], y_offset: n["y_offset"], layers: n["layers"], expr };
+                let body = SeqBody::Conv {
+                    x_row: n["x_row"],
+                    x_offset: n["x_offset"],
+                    channels: n["channels"],
+                    taps: n["taps"],
+                    dilation: n["dilation"],
+                    y_row: n["y_row"],
+                    y_offset: n["y_offset"],
+                    layers: n["layers"],
+                    expr,
+                };
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "token_hash" => {
@@ -987,7 +1052,18 @@ impl Description {
                 let eps = self.number(shape, "eps")? as f32;
                 let input = self.expr_arg(&words, &self.args, "input", "x")?;
                 let output = self.expr_arg(&words, &self.args, "output", "w * n")?;
-                let body = SeqBody::GroupNorm { x_row: n["x_row"], x_offset: n["x_offset"], g_row: n["g_row"], g_offset: n["g_offset"], width: n["width"], w_group: n["w_group"], out_row: n["out_row"], eps, input, output };
+                let body = SeqBody::GroupNorm {
+                    x_row: n["x_row"],
+                    x_offset: n["x_offset"],
+                    g_row: n["g_row"],
+                    g_offset: n["g_offset"],
+                    width: n["width"],
+                    w_group: n["w_group"],
+                    out_row: n["out_row"],
+                    eps,
+                    input,
+                    output,
+                };
                 Kernel::seq(t, intern(&self.name), self.threads(shape)?, params, body).map_err(fail)
             }
             "group_sum" => {
@@ -1050,7 +1126,13 @@ impl Description {
                         "decay" => RStage::Decay { expr: e()? },
                         "update" => RStage::Update { key: parse(need(&s.key, "key", &s.op)?)?, value: parse(need(&s.value, "value", &s.op)?)? },
                         "read" => RStage::Read { dst: dst()?, key: parse(need(&s.key, "key", &s.op)?)? },
-                        "store" => RStage::Store { dst: need(&s.dst, "dst", &s.op)?, value: parse(need(&s.value, "value", &s.op)?)?, row: size(&s.row, "row")?, head: size(&s.head, "head")?, offset: size(&s.offset, "offset")? },
+                        "store" => RStage::Store {
+                            dst: need(&s.dst, "dst", &s.op)?,
+                            value: parse(need(&s.value, "value", &s.op)?)?,
+                            row: size(&s.row, "row")?,
+                            head: size(&s.head, "head")?,
+                            offset: size(&s.offset, "offset")?,
+                        },
                         o => return Err(format!("{}: recurrence stage op {o:?} is not key, key_sum, scalar, value, decay, update, read or store", self.name)),
                     });
                 }
@@ -1114,7 +1196,21 @@ impl Description {
                 args.entry("candidates".into()).or_insert(Value::Integer(0));
                 args.entry("block".into()).or_insert(Value::Integer(0));
                 let n = self.sizes(shape, &args, &["heads", "dim", "topk", "max_keys", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "expand", "candidates", "block"], "[args]")?;
-                RowBody::IndexTopk { heads: n["heads"], dim: n["dim"], topk: n["topk"], max_keys: n["max_keys"], q_row: n["q_row"], q_offset: n["q_offset"], w_row: n["w_row"], w_offset: n["w_offset"], out_row: n["out_row"], layers: n["layers"], expand: n["expand"], candidates: n["candidates"], block: n["block"] }
+                RowBody::IndexTopk {
+                    heads: n["heads"],
+                    dim: n["dim"],
+                    topk: n["topk"],
+                    max_keys: n["max_keys"],
+                    q_row: n["q_row"],
+                    q_offset: n["q_offset"],
+                    w_row: n["w_row"],
+                    w_offset: n["w_offset"],
+                    out_row: n["out_row"],
+                    layers: n["layers"],
+                    expand: n["expand"],
+                    candidates: n["candidates"],
+                    block: n["block"],
+                }
             }
             "head_rms" => {
                 let n = self.sizes(shape, &self.args, &["row", "head", "offset", "width"], "[args]")?;
@@ -1259,14 +1355,18 @@ impl Description {
         for s in &self.stage {
             let expr = |s: &StageDesc| -> Result<Expr, String> { Expr::parse(&self.text(&words, &need(&s.expr, "expr", &s.op)?)).map_err(|e| format!("{}: {e}", self.name)) };
             stages.push(match s.op.as_str() {
-                "tile_load" => Stage::TileLoad { dst: need(&s.name, "name", &s.op)?, src: need(&s.src, "src", &s.op)?, tile: self.tile(shape, width, &s.layout, &s.at)?, mat: self.mat(&s.materialize)? },
+                "tile_load" => {
+                    Stage::TileLoad { dst: need(&s.name, "name", &s.op)?, src: need(&s.src, "src", &s.op)?, tile: self.tile(shape, width, &s.layout, &s.at)?, mat: self.mat(&s.materialize)? }
+                }
                 "epilogue" => Stage::Epilogue { dst: need(&s.name, "name", &s.op)?, expr: expr(s)?, mat: self.mat(&s.materialize)? },
                 "block_sum" => Stage::BlockSum { dst: need(&s.name, "name", &s.op)?, expr: expr(s)? },
                 "gather" => Stage::Gather { dst: need(&s.name, "name", &s.op)?, src: need(&s.src, "src", &s.op)?, index: need(&s.index, "index", &s.op)? },
                 "lookup" => Stage::Lookup { dst: need(&s.name, "name", &s.op)?, src: need(&s.src, "src", &s.op)?, index: need(&s.index, "index", &s.op)? },
                 "scatter" => Stage::Scatter { dst: need(&s.dst, "dst", &s.op)?, value: need(&s.value, "value", &s.op)?, index: need(&s.index, "index", &s.op)? },
                 "tile_store" => Stage::TileStore { dst: need(&s.dst, "dst", &s.op)?, value: need(&s.value, "value", &s.op)?, tile: self.tile(shape, width, &s.layout, &s.at)? },
-                "split_store" => Stage::SplitStore { hi: need(&s.dst, "dst", &s.op)?, lo: need(&s.lo, "lo", &s.op)?, value: need(&s.value, "value", &s.op)?, tile: self.tile(shape, width, &s.layout, &s.at)? },
+                "split_store" => {
+                    Stage::SplitStore { hi: need(&s.dst, "dst", &s.op)?, lo: need(&s.lo, "lo", &s.op)?, value: need(&s.value, "value", &s.op)?, tile: self.tile(shape, width, &s.layout, &s.at)? }
+                }
                 "index" => Stage::Index { dst: need(&s.name, "name", &s.op)? },
                 o => return Err(format!("{}: unknown stage op {o:?}", self.name)),
             });
@@ -1280,7 +1380,8 @@ impl Description {
             offset.push((n.clone(), self.size(shape, v, n)?));
         }
         let sum = stages.iter().any(|s| matches!(s, Stage::BlockSum { .. })).then(|| BlockSum::for_target(t));
-        Kernel::compose(t, intern(&self.name), self.threads(shape)?, params, Compose { width, rows: Rows { iter, address, per_row, stride, offset }, consts, sum, stages }).map_err(|e| format!("{}: {e}", self.name))
+        Kernel::compose(t, intern(&self.name), self.threads(shape)?, params, Compose { width, rows: Rows { iter, address, per_row, stride, offset }, consts, sum, stages })
+            .map_err(|e| format!("{}: {e}", self.name))
     }
 
     fn threads(&self, shape: &Shape) -> Result<u32, String> {
@@ -1300,7 +1401,12 @@ impl Description {
         if self.shape.is_some() {
             return Err(format!("{}: family {} takes no [shape]", self.name, self.family));
         }
-        if self.family != "compose" && self.family != "scan_attention" && !ROW_FAMILIES.contains(&self.family.as_str()) && !SEQ_FAMILIES.contains(&self.family.as_str()) && (self.rows.is_some() || !self.param.is_empty() || !self.consts.is_empty() || !self.stage.is_empty()) {
+        if self.family != "compose"
+            && self.family != "scan_attention"
+            && !ROW_FAMILIES.contains(&self.family.as_str())
+            && !SEQ_FAMILIES.contains(&self.family.as_str())
+            && (self.rows.is_some() || !self.param.is_empty() || !self.consts.is_empty() || !self.stage.is_empty())
+        {
             return Err(format!("{}: only family compose takes rows, param, const and stage", self.name));
         }
         if self.family != "scan_attention" && (self.geometry.is_some() || !self.query.is_empty() || self.blocks.is_some()) {
@@ -1334,15 +1440,7 @@ impl Description {
             }
             "rmsnorm_segment" => {
                 self.known(&["width", "stride", "start", "eps"])?;
-                Kernel::rmsnorm_segment(
-                    t,
-                    name,
-                    self.count(shape, "width")?,
-                    self.count(shape, "stride")?,
-                    self.count(shape, "start")?,
-                    self.number(shape, "eps")? as f32,
-                    threads,
-                )
+                Kernel::rmsnorm_segment(t, name, self.count(shape, "width")?, self.count(shape, "stride")?, self.count(shape, "start")?, self.number(shape, "eps")? as f32, threads)
             }
             "add" => {
                 self.known(&["width", "scale"])?;

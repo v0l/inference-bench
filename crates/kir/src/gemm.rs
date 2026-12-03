@@ -106,6 +106,7 @@ pub enum WeightFormat {
     Fp8,
     Ggml,
     Fp4,
+    Affine(crate::dequant::Affine),
 }
 
 impl WeightFormat {
@@ -116,10 +117,21 @@ impl WeightFormat {
             WeightFormat::Fp8 => "DecFp8",
             WeightFormat::Ggml => "DecGgml",
             WeightFormat::Fp4 => "DecFp4",
+            WeightFormat::Affine(_) => "DecAffine",
+        }
+    }
+
+    pub fn decoder_text(self) -> String {
+        match self {
+            WeightFormat::Affine(a) => a.name(),
+            other => other.decoder().to_string(),
         }
     }
 
     pub fn from_decoder(decoder: &str) -> Option<WeightFormat> {
+        if let Some(a) = crate::dequant::Affine::from_name(decoder) {
+            return Some(WeightFormat::Affine(a));
+        }
         [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].into_iter().find(|w| w.decoder() == decoder)
     }
 
@@ -137,6 +149,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => "fp8",
             WeightFormat::Ggml => "ggml",
             WeightFormat::Fp4 => "nvfp4",
+            WeightFormat::Affine(_) => "affine",
         }
     }
 
@@ -151,6 +164,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => 1.0 + 4.0 / FP8_BLOCK as f64,
             WeightFormat::Fp4 => 0.5 + 1.0 / FP4_GROUP as f64,
             WeightFormat::Ggml => 0.5625,
+            WeightFormat::Affine(a) => a.bytes_per_weight(),
         }
     }
 
@@ -158,7 +172,7 @@ impl WeightFormat {
         match self {
             WeightFormat::Q8 | WeightFormat::Fp8 => bk + 16,
             WeightFormat::Fp4 => F4W_ROW,
-            WeightFormat::Bf16 | WeightFormat::Ggml => bk * 2,
+            WeightFormat::Bf16 | WeightFormat::Ggml | WeightFormat::Affine(_) => bk * 2,
         }
     }
 }
@@ -372,7 +386,6 @@ impl Tuning {
     pub fn fp4_tma(&self, t: &Target, shape: &GemmShape) -> bool {
         self.fp4_pipe != Some(Fp4Pipe::CpAsync) && Variant::FP4_TMA.iter().all(|&v| Fp4Pipe::fits(t, shape, self.tile(v)))
     }
-
 
     pub fn f4a_stages(&self, t: &Target, tile: Tile) -> usize {
         let shape = GemmShape::new(tile.bn, F4A_BK, Epilogue::Store, false);
@@ -980,6 +993,7 @@ pub fn instances_hash(kernels: &[KernelInstance]) -> String {
 pub enum GemmPath {
     Mma,
     Ggb,
+    Affb,
     F4w,
     F4a,
     F8a,
@@ -1043,6 +1057,7 @@ fn decoder_for(path: GemmPath, weight: WeightFormat) -> &'static str {
         GemmPath::Ggv => "ggml gemv",
         GemmPath::Rows => "bf16 one block per row",
         GemmPath::Ggb => "ggml to bf16 scratch",
+        GemmPath::Affb => "affine to bf16 scratch",
         GemmPath::Mma | GemmPath::F4w => weight.decoder(),
     }
 }
@@ -1375,15 +1390,7 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
     let ggr = auto && mma && r.tokens <= GGB_MIN_TOKENS && (GGB_LINEARS.contains(&r.linear) || r.linear == "lm_head");
     let ggv = ggr && r.tokens == 1 && r.shape.k.is_multiple_of(GGML_SUPER_BLOCK) && r.shape.k <= GGML_GEMV_MAX_K && r.shape.n.is_multiple_of(ggml_gemv_rows(r.shape.n));
     let f4b = auto && mma && r.tokens <= BATCH_MAX_TOKENS && (!head || r.linear == "mtp_head");
-    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice {
-        name,
-        quant: None,
-        reduce: None,
-        tile,
-        path,
-        decoder: decoder_for(path, r.weight),
-        kernel,
-    };
+    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice { name, quant: None, reduce: None, tile, path, decoder: decoder_for(path, r.weight), kernel };
     if auto && mma && r.linear == "lin_ba" && r.tokens <= BATCH_MAX_TOKENS && r.weight == WeightFormat::Bf16 {
         return Ok(plain("lin_ba_rows".to_string(), GemmPath::Rows, tile, None));
     }
@@ -1434,6 +1441,12 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             let name = format!("{}_ggb{suffix}", r.linear);
             let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, true)?;
             Choice { quant: Some("gg_dequant_bf16"), ..plain(name, GemmPath::Ggb, tile, Some(k)) }
+        }
+        WeightFormat::Affine(_) => {
+            let name = format!("{}_mma{suffix}", r.linear);
+            let tile = tuning.mma_tile(t, variant, WeightFormat::Bf16, r.shape.n);
+            let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, false)?;
+            Choice { quant: Some("affine_dequant_bf16"), ..plain(name, GemmPath::Affb, tile, Some(k)) }
         }
         w => {
             let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !head { "f8w" } else { "mma" };

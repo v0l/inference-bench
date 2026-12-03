@@ -6,11 +6,7 @@ use std::time::{Duration, Instant};
 
 fn serving_rig(extra: &str) -> Rig {
     let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir");
-    start_with(
-        config(&format!("max_num_seqs = 8\nmax_model_len = 4096\nkv_cache_gb = 0.75\n{extra}[[models]]\nid='q'\nmodel={model:?}\n")),
-        inference_bench_server::NativeFactory,
-        Default::default(),
-    )
+    start_with(config(&format!("max_num_seqs = 8\nmax_model_len = 4096\nkv_cache_gb = 0.75\n{extra}[[models]]\nid='q'\nmodel={model:?}\n")), inference_bench_server::NativeFactory, Default::default())
 }
 
 fn completion(prompt: &str, n: usize, stream: bool) -> Value {
@@ -25,14 +21,7 @@ fn metric(text: &str, name: &str) -> f64 {
 #[ignore = "needs a CUDA GPU and Qwen/Qwen3-0.6B"]
 fn concurrent_requests_are_batched_and_match_their_solo_output() {
     let rig = serving_rig("");
-    let prompts = [
-        "The capital of France is",
-        "def fibonacci(n):",
-        "Once upon a time in a small village",
-        "The three laws of motion are",
-        "SELECT name FROM users WHERE",
-        "A haiku about the sea:",
-    ];
+    let prompts = ["The capital of France is", "def fibonacci(n):", "Once upon a time in a small village", "The three laws of motion are", "SELECT name FROM users WHERE", "A haiku about the sea:"];
     let solo: Vec<String> = prompts
         .iter()
         .map(|p| {

@@ -1,7 +1,7 @@
 use serde_json::Value;
 use specrt::family::Registry;
 use specrt::plan::{Buf, GATED_MODULE, Op, Phase, Plan};
-use specrt::spec::{AttentionKind, Block, Quant, Spec, EMBEDDED};
+use specrt::spec::{AttentionKind, Block, EMBEDDED, Quant, Spec};
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "tiny-qwen4-exp";
@@ -126,7 +126,10 @@ fn the_real_qwen3_8_flash_next_config_serves_text_with_offload_sized_pieces() {
     assert!(s.streamed_mtp());
     assert_eq!(s.draft_width(), 4 * 2560);
     let lay = s.mtp_layout();
-    assert_eq!((lay.fc.as_str(), lay.fc_hidden.as_deref(), lay.norm_hidden.as_str(), lay.mixer.as_deref()), ("mtp.fc_embedding.weight", Some("mtp.fc_hidden.weight"), "mtp.pre_fc_norm_hidden.weight", Some("mtp.hyper_connection_mixer")));
+    assert_eq!(
+        (lay.fc.as_str(), lay.fc_hidden.as_deref(), lay.norm_hidden.as_str(), lay.mixer.as_deref()),
+        ("mtp.fc_embedding.weight", Some("mtp.fc_hidden.weight"), "mtp.pre_fc_norm_hidden.weight", Some("mtp.hyper_connection_mixer"))
+    );
     let mut on = s.clone();
     specrt::serve::SpeculativeOptions { enabled: Some(true), ..Default::default() }.apply(&mut on).unwrap_or_else(|e| panic!("{e:#}"));
     assert!(on.speculative().is_some());
@@ -422,7 +425,11 @@ fn served_greedy(rt: &mut specrt::runtime::Runtime, prompts: &[(usize, &[u32])],
         }
     }
     for step in 0..steps {
-        let rows: Vec<DecodeRow> = prompts.iter().zip(&out).map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 }).collect();
+        let rows: Vec<DecodeRow> = prompts
+            .iter()
+            .zip(&out)
+            .map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 })
+            .collect();
         let next = rt.decode(&mut st, &rows).unwrap();
         for (o, t) in out.iter_mut().zip(next) {
             o.push(t);

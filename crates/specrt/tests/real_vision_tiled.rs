@@ -41,7 +41,9 @@ fn real_tiled_vision_embeddings_stay_within_the_bf16_noise_of_transformers() {
     for name in ["house", "portrait"] {
         let image = std::fs::read(refs().join(format!("{name}.png"))).unwrap();
         let items = [MediaItem::new(MediaKind::Image, image)];
-        let messages = vec![serde_json::json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}, {"type": "text", "text": "Describe this image in detail."}]})];
+        let messages = vec![
+            serde_json::json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}, {"type": "text", "text": "Describe this image in detail."}]}),
+        ];
         let prompt = encode_media_prompt_with(spec(), &messages, Some(&serde_json::json!({})), &items).unwrap();
         let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(refs().join(format!("{name}.json"))).unwrap()).unwrap();
         assert_eq!(prompt.vision_tokens, meta["rows"].as_u64().unwrap() as usize, "{name}");

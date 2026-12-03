@@ -72,10 +72,14 @@ pub struct Preview {
 }
 
 fn flat(devices: &[DeviceConfig]) -> Vec<DeviceConfig> {
-    devices.iter().cloned().map(|mut d| {
-        d.host = None;
-        d
-    }).collect()
+    devices
+        .iter()
+        .cloned()
+        .map(|mut d| {
+            d.host = None;
+            d
+        })
+        .collect()
 }
 
 pub fn friendly(error: &str) -> String {
@@ -252,10 +256,15 @@ pub fn is_remote(run: &Run) -> bool {
 
 pub fn prepare(run: &Run) -> Result<Prepared> {
     let key = specrt::pairing::ensure_key(run.key_file)?;
-    let mut devices: Vec<DeviceConfig> = run.devices.iter().cloned().map(|mut d| {
-        d.host = None;
-        d
-    }).collect();
+    let mut devices: Vec<DeviceConfig> = run
+        .devices
+        .iter()
+        .cloned()
+        .map(|mut d| {
+            d.host = None;
+            d
+        })
+        .collect();
     let mut stages = Vec::new();
     let mut local = Vec::new();
     let mut used_peers = Vec::new();
@@ -275,13 +284,7 @@ pub fn prepare(run: &Run) -> Result<Prepared> {
         }
         let hosts: BTreeSet<&str> = run.placement.stages.iter().map(|s| host_of(&s.device_name)).collect();
         for host in hosts {
-            let gpus: Vec<(String, usize)> = run
-                .placement
-                .stages
-                .iter()
-                .filter(|s| host_of(&s.device_name) == host)
-                .map(|s| (s.device_name.clone(), s.ordinal))
-                .collect();
+            let gpus: Vec<(String, usize)> = run.placement.stages.iter().filter(|s| host_of(&s.device_name) == host).map(|s| (s.device_name.clone(), s.ordinal)).collect();
             let addrs: Vec<String> = if host == run.local.host {
                 gpus.iter()
                     .map(|(_, gpu)| {
@@ -320,7 +323,16 @@ pub fn prepare(run: &Run) -> Result<Prepared> {
         stages,
         devices,
         mdns_port: run.settings.mdns_port,
-        remote: Some(RemoteConfig { key: None, key_file: Some(run.key_file.to_path_buf()), timeout_ms: 600_000, member_ttl_ms: 30_000, connect_wait_ms: 15_000, transport: Default::default(), rdma_library: None, gpu_direct: false }),
+        remote: Some(RemoteConfig {
+            key: None,
+            key_file: Some(run.key_file.to_path_buf()),
+            timeout_ms: 600_000,
+            member_ttl_ms: 30_000,
+            connect_wait_ms: 15_000,
+            transport: Default::default(),
+            rdma_library: None,
+            gpu_direct: false,
+        }),
         ..runnable_config(&[], run.ctx, run.slots, run.sizing, run.placement.objective)
     };
     Ok(prepared)
@@ -354,7 +366,15 @@ mod tests {
         let mut d = machine.devices(&[]).remove(0);
         d.memory_gib = gib;
         d.address = Some(":7600".into());
-        Peer { version: ANNOUNCEMENT_VERSION, host: host.into(), app_version: Some("x".into()), busy: false, serving: None, control: Some("10.0.0.7:7599".into()), gpus: vec![PeerGpu { device: d, gpu_name: "NVIDIA GB10".into(), backend: specrt::hardware::GpuBackend::Cuda }] }
+        Peer {
+            version: ANNOUNCEMENT_VERSION,
+            host: host.into(),
+            app_version: Some("x".into()),
+            busy: false,
+            serving: None,
+            control: Some("10.0.0.7:7599".into()),
+            gpus: vec![PeerGpu { device: d, gpu_name: "NVIDIA GB10".into(), backend: specrt::hardware::GpuBackend::Cuda }],
+        }
     }
 
     fn small_local() -> Machine {
@@ -427,7 +447,18 @@ mod tests {
         let devices = candidate_devices(&local, &[], &Selection::default(), ClusterSettings::default().network_link());
         let placement = runnable_plan(&spec(), &devices, 2048, 1, Objective::Latency).unwrap();
         let dir = std::env::temp_dir().join(format!("cl-{}", std::process::id()));
-        let run = Run { model_id: "m", ctx: 2048, slots: 1, sizing: Sizing::default(), placement: &placement, devices: &devices, local: &local, peers: &[], settings: &ClusterSettings::default(), key_file: &dir.join("cluster.key") };
+        let run = Run {
+            model_id: "m",
+            ctx: 2048,
+            slots: 1,
+            sizing: Sizing::default(),
+            placement: &placement,
+            devices: &devices,
+            local: &local,
+            peers: &[],
+            settings: &ClusterSettings::default(),
+            key_file: &dir.join("cluster.key"),
+        };
         assert!(!is_remote(&run));
         let prepared = prepare(&run).unwrap();
         assert!(prepared.placement.remote.is_none());
@@ -446,7 +477,18 @@ mod tests {
         let placement = runnable_plan(&spec(), &devices, 2048, 1, Objective::Latency).unwrap();
         assert!(placement.stages.iter().any(|s| s.device_name.starts_with("spark")));
         let dir = std::env::temp_dir().join(format!("cl2-{}", std::process::id()));
-        let run = Run { model_id: &fixture(), ctx: 2048, slots: 1, sizing: Sizing::default(), placement: &placement, devices: &devices, local: &local, peers: &[], settings: &ClusterSettings::default(), key_file: &dir.join("cluster.key") };
+        let run = Run {
+            model_id: &fixture(),
+            ctx: 2048,
+            slots: 1,
+            sizing: Sizing::default(),
+            placement: &placement,
+            devices: &devices,
+            local: &local,
+            peers: &[],
+            settings: &ClusterSettings::default(),
+            key_file: &dir.join("cluster.key"),
+        };
         let err = prepare(&run).err().unwrap();
         assert!(format!("{err:#}").contains("spark"), "{err:#}");
         let _ = std::fs::remove_dir_all(dir);

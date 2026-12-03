@@ -31,11 +31,7 @@ fn kir_linear_kernels_equal_the_pre_kir_template_text_for_the_27b_fixture() {
     if std::env::var_os("KIR_BLESS").is_some() {
         std::fs::write(&golden, got.iter().map(|b| format!("{b}\n")).collect::<String>()).unwrap();
     }
-    let want: BTreeSet<String> = std::fs::read_to_string(&golden)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let want: BTreeSet<String> = std::fs::read_to_string(&golden).unwrap().lines().map(str::to_string).collect();
     let missing: Vec<_> = want.difference(&got).map(|s| &s[..s.len().min(120)]).collect();
     let extra: Vec<_> = got.difference(&want).map(|s| &s[..s.len().min(120)]).collect();
     assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?} extra {extra:?}");

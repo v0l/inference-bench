@@ -12,11 +12,7 @@ pub fn merge(base: &mut Table, over: Table) {
 }
 
 pub fn value(text: &str) -> Value {
-    format!("v = {text}")
-        .parse::<Table>()
-        .ok()
-        .and_then(|mut t| t.remove("v"))
-        .unwrap_or_else(|| Value::String(text.to_string()))
+    format!("v = {text}").parse::<Table>().ok().and_then(|mut t| t.remove("v")).unwrap_or_else(|| Value::String(text.to_string()))
 }
 
 pub fn set_dotted(table: &mut Table, key: &str, v: Value) {
@@ -48,12 +44,7 @@ pub fn layered(files: &[(String, String)], keys: &[(String, String)]) -> Result<
 }
 
 pub fn bind_port(config: &Table) -> u16 {
-    config
-        .get("bind")
-        .and_then(Value::as_str)
-        .and_then(|b| b.rsplit_once(':'))
-        .and_then(|(_, p)| p.parse().ok())
-        .unwrap_or(8080)
+    config.get("bind").and_then(Value::as_str).and_then(|b| b.rsplit_once(':')).and_then(|(_, p)| p.parse().ok()).unwrap_or(8080)
 }
 
 #[cfg(test)]
@@ -68,11 +59,7 @@ mod tests {
     fn the_image_file_then_the_data_disk_then_the_command_line_win_in_turn() {
         let image = "bind = '127.0.0.1:8080'\nmax_concurrent = 2\n[specs]\nauto_update = true\nrepo = 'a/b'\n[[models]]\nid = 'w'\nmodel = '/m'\n";
         let disk = "max_concurrent = 3\napi_keys = ['sk-disk']\n[specs]\nauto_update = false\n";
-        let keys = vec![
-            ("bind".to_string(), "0.0.0.0:8080".to_string()),
-            ("specs.update_hours".to_string(), "6".to_string()),
-            ("lazy_load".to_string(), "true".to_string()),
-        ];
+        let keys = vec![("bind".to_string(), "0.0.0.0:8080".to_string()), ("specs.update_hours".to_string(), "6".to_string()), ("lazy_load".to_string(), "true".to_string())];
         let t = layered(&files(&[image, disk]), &keys).unwrap();
         assert_eq!(t["bind"].as_str(), Some("0.0.0.0:8080"));
         assert_eq!(t["max_concurrent"].as_integer(), Some(3));

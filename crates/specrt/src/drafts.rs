@@ -86,7 +86,17 @@ pub struct DraftChooser {
 impl DraftChooser {
     pub fn new(kmax: usize) -> Self {
         let kmax = kmax.min(MAX_DRAFT_TOKENS);
-        DraftChooser { kmax, costs: HashMap::new(), global: Positions::default(), retests: HashMap::new(), trial: None, last: 0, warm: false, chosen: [0; MAX_DRAFT_TOKENS + 1], first_seen: Default::default() }
+        DraftChooser {
+            kmax,
+            costs: HashMap::new(),
+            global: Positions::default(),
+            retests: HashMap::new(),
+            trial: None,
+            last: 0,
+            warm: false,
+            chosen: [0; MAX_DRAFT_TOKENS + 1],
+            first_seen: Default::default(),
+        }
     }
 
     pub fn chosen(&self) -> [u64; MAX_DRAFT_TOKENS + 1] {

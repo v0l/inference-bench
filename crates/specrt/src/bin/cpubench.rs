@@ -12,11 +12,7 @@ struct Args {
 }
 
 fn parse() -> Args {
-    let mut a = Args {
-        threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-        pool_mb: 2048,
-        seconds: 1.0,
-    };
+    let mut a = Args { threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), pool_mb: 2048, seconds: 1.0 };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let v = it.next().unwrap_or_default();
@@ -111,10 +107,7 @@ unsafe fn read_sum(buf: &[u8]) -> u64 {
             let b = _mm512_loadu_si512(p.add(64) as *const _);
             let c = _mm512_loadu_si512(p.add(128) as *const _);
             let d = _mm512_loadu_si512(p.add(192) as *const _);
-            acc = _mm512_xor_si512(
-                acc,
-                _mm512_xor_si512(_mm512_xor_si512(a, b), _mm512_xor_si512(c, d)),
-            );
+            acc = _mm512_xor_si512(acc, _mm512_xor_si512(_mm512_xor_si512(a, b), _mm512_xor_si512(c, d)));
             p = p.add(256);
         }
         _mm512_reduce_add_epi64(acc) as u64
@@ -153,13 +146,7 @@ fn main() {
     let mut pool = vec![0u8; n_experts * EXPERT_BYTES];
     fill(&mut pool);
     let act: Vec<i8> = pool[..COLS].iter().map(|&b| b as i8 / 4).collect();
-    println!(
-        "threads {} pool {} MB experts {} expert {:.2} MB",
-        a.threads,
-        a.pool_mb,
-        n_experts,
-        EXPERT_BYTES as f64 / 1e6
-    );
+    println!("threads {} pool {} MB experts {} expert {:.2} MB", a.threads, a.pool_mb, n_experts, EXPERT_BYTES as f64 / 1e6);
 
     let mut o1 = vec![0i32; 64];
     let mut o2 = vec![0i32; 64];
@@ -180,16 +167,9 @@ fn main() {
     let dshare = src.len() / a.threads;
     let dptr = dst.as_mut_ptr() as usize;
     let (secs, iters) = timed(a.threads, a.seconds, |t| unsafe {
-        std::ptr::copy_nonoverlapping(
-            src.as_ptr().add(t * dshare),
-            (dptr as *mut u8).add(t * dshare),
-            dshare,
-        );
+        std::ptr::copy_nonoverlapping(src.as_ptr().add(t * dshare), (dptr as *mut u8).add(t * dshare), dshare);
     });
-    println!(
-        "memcpy bandwidth {:.1} GB/s (read+write counted once)",
-        (iters * dshare) as f64 / secs / 1e9
-    );
+    println!("memcpy bandwidth {:.1} GB/s (read+write counted once)", (iters * dshare) as f64 / secs / 1e9);
     drop(dst);
 
     let per_thread_experts = n_experts.max(a.threads) / a.threads;
@@ -219,8 +199,5 @@ fn main() {
         run_gemv(hot, &act, &mut out);
         std::hint::black_box(&out);
     });
-    println!(
-        "cpu gemv same expert (L2/L3 resident, compute ceiling): {:.1} GB/s weights",
-        iters as f64 * EXPERT_BYTES as f64 / secs / 1e9
-    );
+    println!("cpu gemv same expert (L2/L3 resident, compute ceiling): {:.1} GB/s weights", iters as f64 * EXPERT_BYTES as f64 / secs / 1e9);
 }

@@ -36,22 +36,9 @@ impl Script {
 
 pub fn publish_specs(script: &Script, repo: &str, git_ref: &str, commit: &str, etag: &str, files: &[(&str, &[u8])]) {
     let dir = "crates/specrt/specs";
-    script.serve_file(FakeFile {
-        path: format!("/repos/{repo}/commits/{git_ref}"),
-        body: commit.as_bytes().to_vec(),
-        etag: Some(format!("\"{etag}\"")),
-        status: None,
-    });
-    let listing: Vec<_> = files
-        .iter()
-        .map(|(name, body)| serde_json::json!({"name": name, "path": format!("{dir}/{name}"), "type": "file", "size": body.len()}))
-        .collect();
-    script.serve_file(FakeFile {
-        path: format!("/repos/{repo}/contents/{dir}?ref={commit}"),
-        body: serde_json::to_vec(&listing).unwrap(),
-        etag: None,
-        status: None,
-    });
+    script.serve_file(FakeFile { path: format!("/repos/{repo}/commits/{git_ref}"), body: commit.as_bytes().to_vec(), etag: Some(format!("\"{etag}\"")), status: None });
+    let listing: Vec<_> = files.iter().map(|(name, body)| serde_json::json!({"name": name, "path": format!("{dir}/{name}"), "type": "file", "size": body.len()})).collect();
+    script.serve_file(FakeFile { path: format!("/repos/{repo}/contents/{dir}?ref={commit}"), body: serde_json::to_vec(&listing).unwrap(), etag: None, status: None });
     for (name, body) in files {
         script.serve_file(FakeFile { path: format!("/repos/{repo}/contents/{dir}/{name}?ref={commit}"), body: body.to_vec(), etag: None, status: None });
     }
@@ -112,37 +99,22 @@ fn serve(mut stream: TcpStream, script: &Script, seen: &Mutex<Vec<String>>) {
             return;
         }
         let code = f.status.unwrap_or(200);
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {code} X\r\nContent-Type: application/octet-stream\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
-            f.body.len()
-        );
+        let _ = write!(stream, "HTTP/1.1 {code} X\r\nContent-Type: application/octet-stream\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n", f.body.len());
         let _ = stream.write_all(&f.body);
         return;
     }
     if let Some((code, message)) = &script.fail_status {
         let payload = format!("{{\"error\":{{\"message\":{}}}}}", serde_json::to_string(message).unwrap());
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {code} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-            payload.len()
-        );
+        let _ = write!(stream, "HTTP/1.1 {code} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
         return;
     }
     if path.ends_with("/models") {
         let data: Vec<_> = script.models.iter().map(|m| serde_json::json!({"id": m})).collect();
         let payload = serde_json::json!({"data": data}).to_string();
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-            payload.len()
-        );
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
         return;
     }
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
-    );
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
     thread::sleep(Duration::from_millis(script.first_delay_ms));
     for chunk in &script.chunks {
         let event = serde_json::json!({"choices": [{"text": chunk}]});
@@ -303,7 +275,8 @@ pub struct ScriptedServing {
 impl ScriptedServing {
     pub fn factory(script: Script) -> crate::engine::ServingFactory {
         Arc::new(move |opts| {
-            Some(Box::new(ScriptedServing { script: script.clone(), seqs: opts.max_num_seqs, kv_bytes: opts.kv_cache_bytes, loaded: false, counters: Default::default() }) as Box<dyn crate::target::Target>)
+            Some(Box::new(ScriptedServing { script: script.clone(), seqs: opts.max_num_seqs, kv_bytes: opts.kv_cache_bytes, loaded: false, counters: Default::default() })
+                as Box<dyn crate::target::Target>)
         })
     }
 }
@@ -447,7 +420,12 @@ pub struct EchoDuplex {
 
 impl specrt::duplex::clock::FrameEngine for EchoDuplex {
     fn step(&mut self, frames: &[(u64, Vec<f32>)]) -> anyhow::Result<Vec<(u64, specrt::duplex::clock::Out)>> {
-        Ok(frames.iter().map(|(id, f)| (*id, specrt::duplex::clock::Out { audio: f.iter().map(|v| v * 0.5).collect(), token: Some(1), text: "a ".into(), index: 1, late: false, done: false, error: None, input: None })).collect())
+        Ok(frames
+            .iter()
+            .map(|(id, f)| {
+                (*id, specrt::duplex::clock::Out { audio: f.iter().map(|v| v * 0.5).collect(), token: Some(1), text: "a ".into(), index: 1, late: false, done: false, error: None, input: None })
+            })
+            .collect())
     }
 
     fn start(&mut self, _: specrt::duplex::clock::StartRequest) -> anyhow::Result<(u64, specrt::duplex::clock::Out)> {
@@ -533,7 +511,8 @@ impl crate::native::Model for FakeImage {
                 }
             }
             let total = job.frames.unwrap_or(self.info.default_frames);
-            let frames: Vec<specrt::media::Picture> = (0..total).map(|f| specrt::media::Picture { width: job.width, height: job.height, rgb: Self::pixels(job.seed ^ f as u64, job.width, job.height), seed: job.seed }).collect();
+            let frames: Vec<specrt::media::Picture> =
+                (0..total).map(|f| specrt::media::Picture { width: job.width, height: job.height, rgb: Self::pixels(job.seed ^ f as u64, job.width, job.height), seed: job.seed }).collect();
             for done in 1..=total {
                 if !on_event(specrt::media::MediaEvent::Frames { done, total }) {
                     return Err(specrt::generate::Cancelled.into());

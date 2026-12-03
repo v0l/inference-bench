@@ -3,10 +3,7 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("INFERENCE_BENCH_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|d| d.join("inference-bench")))
-        .unwrap_or_else(|| PathBuf::from("inference-bench-data"))
+    std::env::var_os("INFERENCE_BENCH_DIR").map(PathBuf::from).or_else(|| dirs::data_dir().map(|d| d.join("inference-bench"))).unwrap_or_else(|| PathBuf::from("inference-bench-data"))
 }
 
 fn slug(s: &str) -> String {
@@ -30,11 +27,8 @@ pub fn save(dir: &Path, result: &RunResult) -> Result<PathBuf> {
 
 pub fn load_all(dir: &Path) -> Vec<RunResult> {
     let Ok(entries) = std::fs::read_dir(dir.join("runs")) else { return Vec::new() };
-    let mut runs: Vec<RunResult> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
-        .collect();
+    let mut runs: Vec<RunResult> =
+        entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()).collect();
     runs.sort_by_key(|r| r.started);
     runs
 }

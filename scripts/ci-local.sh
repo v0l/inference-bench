@@ -10,6 +10,8 @@ export CUDA_VISIBLE_DEVICES=
 
 cargo nextest --version >/dev/null 2>&1 || { echo "cargo nextest not found: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin"; exit 1; }
 
+echo "== fmt"
+cargo fmt --all --check
 echo "== clippy"
 cargo clippy --locked --workspace --all-targets -- -D warnings
 echo "== nextest"

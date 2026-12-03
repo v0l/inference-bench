@@ -1,5 +1,5 @@
-use kir::moe::{Family, MoeKernel, MoeShape};
 use kir::Target;
+use kir::moe::{Family, MoeKernel, MoeShape};
 
 fn shape(input_norm: bool) -> MoeShape {
     MoeShape {

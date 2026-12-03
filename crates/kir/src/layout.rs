@@ -93,11 +93,7 @@ pub fn offset(dialect: Dialect, terms: &[Term]) -> String {
 }
 
 pub fn named(v: u64, names: &[(u64, &str)]) -> String {
-    names
-        .iter()
-        .find(|(n, _)| *n == v)
-        .map(|(_, s)| s.to_string())
-        .unwrap_or_else(|| v.to_string())
+    names.iter().find(|(n, _)| *n == v).map(|(_, s)| s.to_string()).unwrap_or_else(|| v.to_string())
 }
 
 pub fn addr_chain(dialect: Dialect, base: &str, steps: &[(&str, &str)]) -> String {
@@ -119,9 +115,7 @@ pub fn addr_regions(dialect: Dialect, count: &str, first: &str, second: &str, co
         Dialect::Wgsl => ("", "\n".to_string()),
         Dialect::Msl => ("(ulong)", " ".repeat(indent)),
     };
-    format!(
-        "{coord} < {count} ? {cast}{coord} * {first}\n{pad}: {count} * {first} + {cast}({coord} - {count}) * {second}"
-    )
+    format!("{coord} < {count} ? {cast}{coord} * {first}\n{pad}: {count} * {first} + {cast}({coord} - {count}) * {second}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,10 +148,7 @@ impl Layout {
         if shape.len() != stride.len() {
             return Err("shape and stride differ in rank".into());
         }
-        Layout::new(
-            tuple(shape.iter().map(|v| leaf(*v)).collect()),
-            tuple(stride.iter().map(|v| leaf(*v)).collect()),
-        )
+        Layout::new(tuple(shape.iter().map(|v| leaf(*v)).collect()), tuple(stride.iter().map(|v| leaf(*v)).collect()))
     }
 
     pub fn row_major(shape: &[u64]) -> Result<Layout, String> {
@@ -233,10 +224,7 @@ impl Layout {
         if out.len() == 1 {
             return Layout { shape: leaf(out[0].0), stride: leaf(out[0].1) };
         }
-        Layout {
-            shape: tuple(out.iter().map(|(s, _)| leaf(*s)).collect()),
-            stride: tuple(out.iter().map(|(_, d)| leaf(*d)).collect()),
-        }
+        Layout { shape: tuple(out.iter().map(|(s, _)| leaf(*s)).collect()), stride: tuple(out.iter().map(|(_, d)| leaf(*d)).collect()) }
     }
 
     pub fn compose(&self, inner: &Layout) -> Result<Layout, String> {

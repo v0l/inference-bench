@@ -7,13 +7,7 @@ fn spec(file: &str) -> Spec {
     Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs").join(file)).unwrap()
 }
 
-const KIR_SNIPPETS: &[&str] = &[
-    "cuda/prelude.cu",
-    "cuda/quant_fp4.cu",
-    "cuda/quant_fp8_block.cu",
-    "cuda/quant_fp8_token.cu",
-];
-
+const KIR_SNIPPETS: &[&str] = &["cuda/prelude.cu", "cuda/quant_fp4.cu", "cuda/quant_fp8_block.cu", "cuda/quant_fp8_token.cu"];
 
 const LIBRARY_ONLY: &[&str] = &["cuda/prelude.cu"];
 
@@ -26,13 +20,9 @@ const PRIM_LIBRARY_ATTENTION: &[(&str, &str)] = &[
     ("cuda/attention/decode_common.rs", "cp.async and fp8 convert prims plus decode chunk helpers, device functions by design"),
 ];
 
-const VERBATIM_QUANT: &[(&str, &str)] = &[
-    ("cuda/gemm/prim.rs", "the prim library itself"),
-];
+const VERBATIM_QUANT: &[(&str, &str)] = &[("cuda/gemm/prim.rs", "the prim library itself")];
 
-const VERBATIM_MOE: &[(&str, &str)] = &[
-    ("cuda/moe/prim.rs", "re-exports the shared gemm prims plus MoE constants and launch wrappers"),
-];
+const VERBATIM_MOE: &[(&str, &str)] = &[("cuda/moe/prim.rs", "re-exports the shared gemm prims plus MoE constants and launch wrappers")];
 
 #[test]
 fn moe_builders_use_shared_prims_unless_listed() {
@@ -97,7 +87,25 @@ fn allreduce_builders_use_prims() {
     assert!(!lib.contains("__global__"), "cuda/allreduce/prim.rs is a device library and must not define kernels");
 }
 
-const BUILT_IN_RUST: &[&str] = &["embed", "splice_rows", "add_rows", "rms_split", "argmax_rows", "apply_mask", "sample_rows", "argmax_advance", "bump", "copy_rows", "split_rows", "rope_inv_freq", "lin_ba_rows", "lin_in_norm", "lin_out_proj", "qkv_proj", "lm_head_norm"];
+const BUILT_IN_RUST: &[&str] = &[
+    "embed",
+    "splice_rows",
+    "add_rows",
+    "rms_split",
+    "argmax_rows",
+    "apply_mask",
+    "sample_rows",
+    "argmax_advance",
+    "bump",
+    "copy_rows",
+    "split_rows",
+    "rope_inv_freq",
+    "lin_ba_rows",
+    "lin_in_norm",
+    "lin_out_proj",
+    "qkv_proj",
+    "lm_head_norm",
+];
 
 fn kernel_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -194,11 +202,8 @@ fn dev_tool_readers(files: &[(String, String)]) -> Vec<String> {
 }
 
 fn untyped_source_offenders(files: &[(String, String)], manifests: &[(String, String)]) -> Vec<String> {
-    let mut out: Vec<String> = files
-        .iter()
-        .filter(|(f, text)| f.contains("/src/") && f.ends_with(".rs") && (text.contains("KirSource::test_text") || text.contains(".edit_text(")))
-        .map(|(f, _)| f.clone())
-        .collect();
+    let mut out: Vec<String> =
+        files.iter().filter(|(f, text)| f.contains("/src/") && f.ends_with(".rs") && (text.contains("KirSource::test_text") || text.contains(".edit_text("))).map(|(f, _)| f.clone()).collect();
     for (f, text) in manifests {
         let normal = text.split("[dev-dependencies]").next().unwrap_or("");
         if normal.contains("test-text") && !f.starts_with("kir/") {
@@ -234,7 +239,13 @@ fn assert_kernel_text_lives_only_in_kir() {
     let readers = dev_tool_readers(&files);
     assert!(readers.is_empty(), "library code must not read the dev tools in {DEV_TOOLS}: {readers:?}");
     let jit = std::fs::read_to_string(crates.join("specrt/src/jit.rs")).unwrap();
-    for sig in ["fn compile_cubin(source: &kir::KirSource", "fn ptx_of(source: &kir::KirSource", "fn compile_ptx(&self, source: &kir::KirSource", "pub fn load_uncached(ctx: &Arc<CudaContext>, source: &kir::KirSource)", "pub fn load(&self, module: &Module)"] {
+    for sig in [
+        "fn compile_cubin(source: &kir::KirSource",
+        "fn ptx_of(source: &kir::KirSource",
+        "fn compile_ptx(&self, source: &kir::KirSource",
+        "pub fn load_uncached(ctx: &Arc<CudaContext>, source: &kir::KirSource)",
+        "pub fn load(&self, module: &Module)",
+    ] {
         assert!(jit.contains(sig), "jit.rs must compile only kir output: {sig}");
     }
     let module = std::fs::read_to_string(crates.join("specrt/src/codegen.rs")).unwrap();
@@ -287,7 +298,11 @@ fn the_kernel_text_guards_catch_a_new_offender() {
     assert_eq!(kernel_text_offenders(&files), ["specrt/src/new.rs"]);
     assert_eq!(kernel_include_offenders(&files), ["core/src/x.rs", "ui/src/y.rs"]);
     assert_eq!(nvrtc_offenders(&files), ["specrt/src/z.rs"]);
-    let raw = vec![file("specrt/src/r.rs", "Module { source: kir::KirSource::test_text(s) }"), file("specrt/tests/t.rs", "kir::KirSource::test_text(s)"), file("core/src/e.rs", "m.source.edit_text(|s| s.clear())")];
+    let raw = vec![
+        file("specrt/src/r.rs", "Module { source: kir::KirSource::test_text(s) }"),
+        file("specrt/tests/t.rs", "kir::KirSource::test_text(s)"),
+        file("core/src/e.rs", "m.source.edit_text(|s| s.clear())"),
+    ];
     let toml = vec![
         ("specrt/Cargo.toml".to_string(), "[dependencies]\nkir = { features = [\"test-text\"] }\n".to_string()),
         ("core/Cargo.toml".to_string(), "[dependencies]\nkir = {}\n[dev-dependencies]\nkir = { features = [\"test-text\"] }\n".to_string()),
@@ -525,10 +540,7 @@ fn head_quant_picks_the_head_kernels_and_bf16_stays_the_master_source() {
 #[test]
 fn generation_is_deterministic() {
     let s = spec("qwen3-0.6b.kir");
-    assert_eq!(
-        Module::generate(&s, 256).unwrap().source,
-        Module::generate(&s, 256).unwrap().source
-    );
+    assert_eq!(Module::generate(&s, 256).unwrap().source, Module::generate(&s, 256).unwrap().source);
 }
 
 #[test]
@@ -543,10 +555,7 @@ fn module_has_batched_gemm_for_every_linear() {
 
 #[test]
 fn hybrid_spec_adds_the_delta_net_kernels_and_dense_specs_do_not() {
-    let json = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5/config.json"),
-    )
-    .unwrap();
+    let json = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5/config.json")).unwrap();
     let hybrid = Module::generate(&Spec::from_hf_config(&json).unwrap(), 256).unwrap();
     assert!(!hybrid.source.contains("{{"));
     for name in specrt::codegen::GDN_KERNELS {
@@ -642,6 +651,7 @@ fn weight_kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightKind::Fp8,
         Quant::Nvfp4G16 => WeightKind::Fp4,
         Quant::Gguf => WeightKind::Ggml,
+        Quant::Affine => WeightKind::Affine(spec.affine.unwrap()),
     };
     let mut out: Vec<WeightKind> = match linear {
         "lm_head" => vec![kind(spec.lm_head_quant())],
@@ -760,7 +770,10 @@ fn vision_builders_use_prims() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kir/src/cuda/vision");
     let text = std::fs::read_to_string(dir.join("kernels.rs")).unwrap();
     let prim = std::fs::read_to_string(dir.join("prim.rs")).unwrap();
-    assert!(text.contains("attn::zero_scores") && text.contains("attn::rescale_acc") && text.contains("attn::pack_rows") && text.contains("attn::online_softmax_with"), "vision builders must call the shared attention prims");
+    assert!(
+        text.contains("attn::zero_scores") && text.contains("attn::rescale_acc") && text.contains("attn::pack_rows") && text.contains("attn::online_softmax_with"),
+        "vision builders must call the shared attention prims"
+    );
     let mut found = Vec::new();
     for line in text.lines().chain(prim.lines()) {
         if let Some(rest) = line.split("__global__ void ").nth(1) {

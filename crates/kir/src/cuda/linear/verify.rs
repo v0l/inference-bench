@@ -1,4 +1,4 @@
-use super::prim::{self, at, delta_update, gated_output, load_state, memory_read, store_state, unroll, window_load, window_shift, window_store, St};
+use super::prim::{self, St, at, delta_update, gated_output, load_state, memory_read, store_state, unroll, window_load, window_shift, window_store};
 
 pub fn body(out_gate: &str, st: St, whole_warps: bool) -> String {
     let mut o = String::new();

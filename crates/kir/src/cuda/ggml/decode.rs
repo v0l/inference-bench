@@ -22,7 +22,8 @@ pub fn body() -> String {
     gg_dequant8(base + (size_t)(k / GG_SB) * gg_bytes(type), type, (k % GG_SB) / 8, out);
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         rowmath::fused_rows(),
         rowmath::fused_dots(),
         dequant::row_dot(),

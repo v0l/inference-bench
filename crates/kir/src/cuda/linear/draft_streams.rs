@@ -2,7 +2,8 @@ use super::prim::{for_stride, kernel};
 
 pub fn body() -> String {
     let mut o = String::new();
-    o.push_str(r##"extern "C" __global__ void mtp_streams_in(const bf16_t* table, const int* tokens, const float* xsrc, const float* psrc,
+    o.push_str(
+        r##"extern "C" __global__ void mtp_streams_in(const bf16_t* table, const int* tokens, const float* xsrc, const float* psrc,
                                           const int* hidx, const float* ne, const float* nh, bf16_t* ehi, bf16_t* elo,
                                           bf16_t* hhi, bf16_t* hlo, int width) {
     __shared__ float scratch[32];
@@ -25,7 +26,8 @@ pub fn body() -> String {
         split_store2(hhi, hlo, hr + i, nh[i] * (h[i] * ix), nh[i + 1] * (h[i + 1] * ix));
 }
 
-"##);
+"##,
+    );
     let stride = |body: &str| for_stride("i", "blockIdx.x * blockDim.x + threadIdx.x", "width", "gridDim.x * blockDim.x", body);
     o += &kernel(
         "extern \"C\" __global__ void mtp_copy_w(const float* src, const int* sidx, float* dst, const int* didx, int width)",

@@ -263,10 +263,7 @@ mod layouts {
     #[test]
     fn addr_regions_split_a_layer_range() {
         let got = kir::layout::addr_regions(Dialect::Cuda, "KV_F16_LAYERS", "KV_RAW_LAYER_BYTES", "KV_Q_LAYER_BYTES", "layer", 0);
-        assert_eq!(
-            got,
-            "layer < KV_F16_LAYERS ? (size_t)layer * KV_RAW_LAYER_BYTES\n: KV_F16_LAYERS * KV_RAW_LAYER_BYTES + (size_t)(layer - KV_F16_LAYERS) * KV_Q_LAYER_BYTES"
-        );
+        assert_eq!(got, "layer < KV_F16_LAYERS ? (size_t)layer * KV_RAW_LAYER_BYTES\n: KV_F16_LAYERS * KV_RAW_LAYER_BYTES + (size_t)(layer - KV_F16_LAYERS) * KV_Q_LAYER_BYTES");
     }
 }
 
@@ -307,11 +304,9 @@ fn add_is_a_generic_elementwise_primitive() {
 #[test]
 fn the_new_light_primitives_are_refused_on_wgpu_with_a_clear_error() {
     let t = Target::wgpu_baseline();
-    for k in [
-        Kernel::add(&t, "residual_add", 128, 256).unwrap(),
-        Kernel::add_rmsnorm(&t, 128, 1e-6, 0.0, 256).unwrap(),
-        Kernel::pointwise(&t, "softcap", 128, kir::Pointwise::SoftCap(30.0), 256).unwrap(),
-    ] {
+    for k in
+        [Kernel::add(&t, "residual_add", 128, 256).unwrap(), Kernel::add_rmsnorm(&t, 128, 1e-6, 0.0, 256).unwrap(), Kernel::pointwise(&t, "softcap", 128, kir::Pointwise::SoftCap(30.0), 256).unwrap()]
+    {
         let err = kir::wgsl::emit_kernel(&k).unwrap_err();
         assert!(err.contains("no WGSL emitter"), "{err}");
     }

@@ -108,27 +108,13 @@ fn check(linear: &str, kinds: &[GgmlType], token_counts: &[usize]) -> Option<()>
         let (n, s) = (tokens as i32, splits as i32);
         let mut b = stream.launch_builder(&f);
         b.arg(&data).arg(&table).arg(&dummy).arg(&dhi).arg(&dlo).arg(&out).arg(&dummy16).arg(&dummy16).arg(&dpart).arg(&n).arg(&s);
-        unsafe {
-            b.launch(LaunchConfig {
-                grid_dim: (rows.div_ceil(shape.rows()) as u32, splits as u32, 1),
-                block_dim: (shape.threads(), 1, 1),
-                shared_mem_bytes: shape.smem(),
-            })
-        }
-        .unwrap();
+        unsafe { b.launch(LaunchConfig { grid_dim: (rows.div_ceil(shape.rows()) as u32, splits as u32, 1), block_dim: (shape.threads(), 1, 1), shared_mem_bytes: shape.smem() }) }.unwrap();
         if splits > 1 {
             let reduce = loaded.function(&format!("{linear}_ggr_reduce")).unwrap();
             let mut b = stream.launch_builder(&reduce);
             b.arg(&dpart).arg(&dummy).arg(&out).arg(&dummy16).arg(&dummy16).arg(&n).arg(&s);
             let outs = tokens * rows;
-            unsafe {
-                b.launch(LaunchConfig {
-                    grid_dim: (outs.div_ceil(BATCH_REDUCE_BLOCK) as u32, 1, 1),
-                    block_dim: (BATCH_REDUCE_BLOCK as u32, 1, 1),
-                    shared_mem_bytes: 0,
-                })
-            }
-            .unwrap();
+            unsafe { b.launch(LaunchConfig { grid_dim: (outs.div_ceil(BATCH_REDUCE_BLOCK) as u32, 1, 1), block_dim: (BATCH_REDUCE_BLOCK as u32, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         }
         let got = stream.clone_dtoh(&out).unwrap();
         let mut worst = 0f64;
@@ -176,14 +162,7 @@ fn check_gemv(linear: &str, kinds: &[GgmlType]) -> Option<()> {
     let mut b = stream.launch_builder(&f);
     b.arg(&data).arg(&table).arg(&dummy).arg(&dhi).arg(&dlo).arg(&out).arg(&dummy16).arg(&dummy16).arg(&dummy).arg(&zero).arg(&zero);
     let per_block = specrt::codegen::GGML_GEMV_THREADS as usize / 32 * specrt::gemm::ggml_gemv_rows(rows);
-    unsafe {
-        b.launch(LaunchConfig {
-            grid_dim: (rows.div_ceil(per_block).min(96) as u32, 1, 1),
-            block_dim: (specrt::codegen::GGML_GEMV_THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        })
-    }
-    .unwrap();
+    unsafe { b.launch(LaunchConfig { grid_dim: (rows.div_ceil(per_block).min(96) as u32, 1, 1), block_dim: (specrt::codegen::GGML_GEMV_THREADS, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     let got = stream.clone_dtoh(&out).unwrap();
     let mut worst = 0f64;
     let mut scale = 0f64;

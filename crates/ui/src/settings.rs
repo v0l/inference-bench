@@ -133,12 +133,17 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         section(ui, "engine", "the profile a model loads with until you change it for that model", |ui| {
-            row_help(ui, "default profile", "Max performance is the measured best. Low memory uses an fp8 KV cache, 2 parallel requests, smaller batches, no MTP draft head, no prefix cache and small loader and image budgets. A model's own choice in its load dialog wins.", |ui| {
-                let mut p = app.settings.default_profile;
-                if segments(ui, &mut p, &specrt::options::Profile::ALL.map(|p| (p, p.label(), None))) {
-                    app.settings.default_profile = p;
-                }
-            });
+            row_help(
+                ui,
+                "default profile",
+                "Max performance is the measured best. Low memory uses an fp8 KV cache, 2 parallel requests, smaller batches, no MTP draft head, no prefix cache and small loader and image budgets. A model's own choice in its load dialog wins.",
+                |ui| {
+                    let mut p = app.settings.default_profile;
+                    if segments(ui, &mut p, &specrt::options::Profile::ALL.map(|p| (p, p.label(), None))) {
+                        app.settings.default_profile = p;
+                    }
+                },
+            );
         });
         spec_updates(app, ui);
         section(ui, "app", "where this app keeps its files", |ui| {

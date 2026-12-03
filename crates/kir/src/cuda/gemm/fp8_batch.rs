@@ -11,7 +11,8 @@ __device__ __forceinline__ unsigned f8b_word(const uint4& a, const uint4& b, int
     return j == 0 ? q.x : j == 1 ? q.y : j == 2 ? q.z : q.w;
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_store("f8b"),
         r##"
 template <int N, int K, int EPI, bool BIAS, int NT, int WARPS, int STAGES, int MJ, bool SPLIT>
@@ -42,7 +43,8 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
     const unsigned char* wb = (const unsigned char*)w;
     const unsigned char* wrow[MJ][2];
     const float* srow[MJ][2];
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_row_ptrs(4, &["wrow[i][h] = wb + (size_t)r * K + t * 32;".to_string(), "srow[i][h] = fp8_row_scales(scales, r);".to_string()]),
         prim::batch_stage("F8B_KC", "cp_async8", "f8b"),
         prim::batch_load_w(
@@ -50,13 +52,15 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
             &["q[i][h][0] = f8b_load16(wrow[i][h] + (size_t)c * F8B_KC);", "q[i][h][1] = f8b_load16(wrow[i][h] + (size_t)c * F8B_KC + 16);", "s[i][h] = __ldg(srow[i][h] + c);"],
         ),
         r##"    float acc[MJ][NT][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MJ"), ("n", "NT"), 4),
         prim::pipeline_prologue("nc", "stage(st, c_begin + st)"),
         r##"    uint4 q[MJ][2][2];
     float s[MJ][2];
     if (nc > 0) load_w(c_begin, q, s);
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_loop_head(),
         r##"        uint4 nq[MJ][2][2];
         float ns[MJ][2];
@@ -64,7 +68,8 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
         const bf16_t* xh = xs + (it % STAGES) * STAGE;
         const bf16_t* xl = xh + PLANE;
         float c[MJ][NT][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("c", ("i", "MJ"), ("n", "NT"), 8),
         r##"#pragma unroll
         for (int k = 0; k < 8; k++) {
@@ -89,17 +94,25 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
                 }
             }
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(8, &[("i", "MJ"), ("n", "NT"), ("e", "4")], false, "acc[i][n][e] += c[i][n][e] * s[i][e >> 1];"),
         r##"        if (it + 1 < nc) {
-"##.to_string(),
-        prim::unroll_nest(12, &[("i", "MJ"), ("h", "2")], true, r##"q[i][h][0] = nq[i][h][0];
+"##
+        .to_string(),
+        prim::unroll_nest(
+            12,
+            &[("i", "MJ"), ("h", "2")],
+            true,
+            r##"q[i][h][0] = nq[i][h][0];
 q[i][h][1] = nq[i][h][1];
 s[i][h] = ns[i][h];
-"##),
+"##,
+        ),
         r##"        }
     }
-"##.to_string(),
+"##
+        .to_string(),
         prim::batch_epilogue("f8b", "acc[i][n][e]", "BIAS ? v + bias[r] : v"),
         prim::batch_reduce("f8b", true),
     ]

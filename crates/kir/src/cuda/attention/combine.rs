@@ -20,7 +20,8 @@ __device__ __forceinline__ void decode_combine_rows(const float* part_acc, const
     size_t base = ((size_t)seq * HEADS + head) * splits;
     float mine = NEG_INF;
     for (int s = threadIdx.x; s < active; s += blockDim.x) mine = fmaxf(mine, part_ml[(base + s) * 2]);
-    float M = "##.to_string(),
+    float M = "##
+            .to_string(),
         prim::block_reduce(prim::Reduce::Max, "mine", "red_s"),
         r##";
     float part_l = 0.0f;
@@ -30,7 +31,8 @@ __device__ __forceinline__ void decode_combine_rows(const float* part_acc, const
         w_s[s] = c;
         part_l += part_ml[(base + s) * 2 + 1] * c;
     }
-    float L = "##.to_string(),
+    float L = "##
+            .to_string(),
         prim::block_reduce(prim::Reduce::Sum, "part_l", "red_s"),
         r##";
     float2 a = make_float2(0.0f, 0.0f);
@@ -68,7 +70,8 @@ extern "C" __global__ void __launch_bounds__(32 * DC_WARPS) batch_decode_combine
 extern "C" __global__ void __launch_bounds__(32 * DC_WARPS) decode_step_combine(const float* part_acc, const float* part_ml, const float* qkv, const int* pos, int splits, float* out) {
     decode_combine_rows<true>(part_acc, part_ml, qkv, pos, 1, splits, nullptr, nullptr, out);
 }
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

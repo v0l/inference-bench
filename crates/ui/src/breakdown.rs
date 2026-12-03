@@ -59,13 +59,7 @@ fn effects(a: &ModelAnatomy, spec: &specrt::spec::Spec) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(m) = &a.moe {
         let top = m.active.map_or("unknown".to_string(), |k| k.to_string());
-        out.push(format!(
-            "moe: {} experts per layer, top {top} routed plus {} shared, {} of {} layers",
-            m.experts,
-            if m.shared_intermediate > 0 { "1" } else { "no" },
-            m.moe_layers,
-            a.layers.len()
-        ));
+        out.push(format!("moe: {} experts per layer, top {top} routed plus {} shared, {} of {} layers", m.experts, if m.shared_intermediate > 0 { "1" } else { "no" }, m.moe_layers, a.layers.len()));
         out.push(format!("experts hold {} of {}, {} per token", human_size(m.routed_bytes), human_size(a.total_bytes), human_size(a.decode_bytes)));
     }
     out.push(format!("head_quant {}", specrt::anatomy::quant_tag(a.head_quant)));
@@ -176,7 +170,14 @@ pub fn memory_chart(ui: &mut egui::Ui, a: &ModelAnatomy, y_max: u64, free: Optio
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "memory against context"));
     if let Some(pos) = resp.hover_pos().filter(|p| plot.contains(*p)) {
         let ctx = (x0 + (pos.x - plot.left()) / plot.width() * (x1 - x0)) as usize;
-        resp.on_hover_text(format!("{} tokens\n{} in total\n{} weights, {} state, {} kv", ctx, human_size(a.memory_at(ctx)), human_size(a.total_bytes), human_size(a.state_bytes_per_seq), human_size(a.kv_bytes_per_token * ctx as u64)));
+        resp.on_hover_text(format!(
+            "{} tokens\n{} in total\n{} weights, {} state, {} kv",
+            ctx,
+            human_size(a.memory_at(ctx)),
+            human_size(a.total_bytes),
+            human_size(a.state_bytes_per_seq),
+            human_size(a.kv_bytes_per_token * ctx as u64)
+        ));
     }
     ui.horizontal(|ui| {
         for (name, tint) in [("weights", LEGEND), ("state", TRACE), ("kv", READOUT)] {

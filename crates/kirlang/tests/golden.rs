@@ -169,13 +169,23 @@ fn hints_reach_the_emitted_text() {
 
 #[test]
 fn compose_gather_lookup_and_scatter_match_the_stage_toml() {
-    let head = |name: &str, rows: &str| format!("kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"{name}\"\nthreads = 256\n[args]\nwidth = 64\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{rows}]\n[[param]]\nname = \"ids\"\ntype = \"i32\"\nrole = \"activation\"\naccess = \"read\"\n");
+    let head = |name: &str, rows: &str| {
+        format!(
+            "kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"{name}\"\nthreads = 256\n[args]\nwidth = 64\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{rows}]\n[[param]]\nname = \"ids\"\ntype = \"i32\"\nrole = \"activation\"\naccess = \"read\"\n"
+        )
+    };
     let param = |n: &str, access: &str| format!("[[param]]\nname = \"{n}\"\nrole = \"activation\"\naccess = \"{access}\"\n");
     let store = "[[stage]]\nop = \"epilogue\"\nname = \"y\"\nexpr = \"v * 2.0\"\n[[stage]]\nop = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"\n";
     let cases = [
         ("embed_rows", "\"out\"", "table", "[[stage]]\nop = \"gather\"\nname = \"v\"\nsrc = \"table\"\nindex = \"ids\"\n", store.to_string()),
         ("pick_rows", "\"out\"", "table", "[[stage]]\nop = \"lookup\"\nname = \"v\"\nsrc = \"table\"\nindex = \"ids\"\n", store.to_string()),
-        ("scatter_rows", "\"rows\"", "rows", "[[stage]]\nop = \"tile_load\"\nname = \"v\"\nsrc = \"rows\"\n", store.replace("op = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"", "op = \"scatter\"\ndst = \"out\"\nvalue = \"y\"\nindex = \"ids\"")),
+        (
+            "scatter_rows",
+            "\"rows\"",
+            "rows",
+            "[[stage]]\nop = \"tile_load\"\nname = \"v\"\nsrc = \"rows\"\n",
+            store.replace("op = \"tile_store\"\ndst = \"out\"\nvalue = \"y\"", "op = \"scatter\"\ndst = \"out\"\nvalue = \"y\"\nindex = \"ids\""),
+        ),
     ];
     for (name, rows, table, load, tail) in cases {
         let toml = format!("{}{}{}{load}{tail}", head(name, rows), param(table, "read"), param("out", "write"));
@@ -202,7 +212,15 @@ fn head_rms_variants_lower_byte_identical_to_their_toml() {
 
 #[test]
 fn seq_conv_lowers_byte_identical_to_its_toml() {
-    let s = shape().num("mix_in", 6144.0).num("kda_qkv", 2048.0).num("kda_taps", 4.0).num("linear_layers", 48.0).num("ssm_in", 8192.0).num("ssm_inner", 4096.0).num("ssm_conv", 6144.0).num("ssm_taps", 4.0);
+    let s = shape()
+        .num("mix_in", 6144.0)
+        .num("kda_qkv", 2048.0)
+        .num("kda_taps", 4.0)
+        .num("linear_layers", 48.0)
+        .num("ssm_in", 8192.0)
+        .num("ssm_inner", 4096.0)
+        .num("ssm_conv", 6144.0)
+        .num("ssm_taps", 4.0);
     for name in ["kda_conv_q", "kda_conv_k", "kda_conv_v", "mamba2_conv"] {
         let theirs = Description::parse(&spec(&format!("specrt/specs/{name}.toml"))).unwrap().build(&Target::sm_120(), &s);
         let ours = kirlang(name, &Target::sm_120(), &s);
@@ -264,8 +282,31 @@ fn rope_layernorm_and_pool_lower_byte_identical_to_their_toml() {
         .num("comp_layers", 4.0)
         .num("raw_layers", 4.0);
     let names = [
-        "dsa_index_rope_k", "dsa_index_rope_q", "dsa_rope_k", "dsa_rope_q", "g4_k_rope_g", "g4_k_rope_s", "g4_q_rope_g", "g4_q_rope_s", "hy4_iq_rope", "hy4_rope_q", "mla_rope_k", "mla_rope_q", "v32_index_rope_k",
-        "v32_index_rope_q", "v41_ik_rope", "v4_iq_rope", "v4_kv_rope", "v4_o_rope", "v4_q_rope", "dsa_index_k_norm", "hy4_ik_pool", "v41_pool", "v4_csa_pool", "v4_hca_pool", "v4_idx_pool",
+        "dsa_index_rope_k",
+        "dsa_index_rope_q",
+        "dsa_rope_k",
+        "dsa_rope_q",
+        "g4_k_rope_g",
+        "g4_k_rope_s",
+        "g4_q_rope_g",
+        "g4_q_rope_s",
+        "hy4_iq_rope",
+        "hy4_rope_q",
+        "mla_rope_k",
+        "mla_rope_q",
+        "v32_index_rope_k",
+        "v32_index_rope_q",
+        "v41_ik_rope",
+        "v4_iq_rope",
+        "v4_kv_rope",
+        "v4_o_rope",
+        "v4_q_rope",
+        "dsa_index_k_norm",
+        "hy4_ik_pool",
+        "v41_pool",
+        "v4_csa_pool",
+        "v4_hca_pool",
+        "v4_idx_pool",
     ];
     for name in names {
         let theirs = Description::parse(&spec(&format!("specrt/specs/{name}.toml"))).unwrap().build(&Target::sm_120(), &s);

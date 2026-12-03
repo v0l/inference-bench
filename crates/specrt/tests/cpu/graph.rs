@@ -11,76 +11,67 @@ struct Ref {
     tail: Vec<Op>,
 }
 
-    fn quant_of(weight: Weight) -> QuantSource {
-        match weight {
-            Weight::GateUp | Weight::Down | Weight::MtpGateUp | Weight::MtpDown => QuantSource::Mlp,
-            Weight::LinBa => QuantSource::Bf16,
-            Weight::LmHead => QuantSource::Head,
-            _ => QuantSource::Attn,
-        }
+fn quant_of(weight: Weight) -> QuantSource {
+    match weight {
+        Weight::GateUp | Weight::Down | Weight::MtpGateUp | Weight::MtpDown => QuantSource::Mlp,
+        Weight::LinBa => QuantSource::Bf16,
+        Weight::LmHead => QuantSource::Head,
+        _ => QuantSource::Attn,
     }
+}
 
-    fn reference(spec: &Spec, phase: Phase, tensor_core: bool) -> Ref {
-        let norm = |which, into| Op::Norm { which, into };
-        let lin = |weight, input, output| Op::Linear { weight, quant: quant_of(weight), input, output };
-        if !tensor_core {
-            return Ref {
-                    head: vec![Op::Embed],
-                attention: vec![
-                    norm(NormKind::Input, Buf::Xn),
-                    lin(Weight::Qkv, Buf::Xn, Buf::Qkv),
-                    Op::QkRope,
-                    Op::FlashLegacy,
-                    lin(Weight::O, Buf::Attn, Buf::X),
-                    norm(NormKind::PostAttention, Buf::Xn),
-                    lin(Weight::GateUp, Buf::Xn, Buf::GateUp),
-                    Op::Swiglu,
-                    lin(Weight::Down, Buf::Act, Buf::X),
-                ],
-                linear: Vec::new(),
-                attention_moe: Vec::new(),
-                linear_moe: Vec::new(),
-                tail: vec![norm(NormKind::Final, Buf::Xn), lin(Weight::LmHead, Buf::Xn, Buf::Logits)],
-            };
-        }
-        let mlp = [
-            norm(NormKind::PostAttention, Buf::XnPlanes),
-            lin(Weight::GateUp, Buf::XnPlanes, Buf::ActPlanes),
-            lin(Weight::Down, Buf::ActPlanes, Buf::X),
-        ];
-        let prefill = phase == Phase::Prefill;
-        let mut attention = vec![norm(NormKind::Input, Buf::XnPlanes), lin(Weight::Qkv, Buf::XnPlanes, Buf::Qkv)];
-        if prefill {
-            attention.extend([Op::KvRope, Op::Flash]);
-        } else {
-            attention.push(Op::DecodeAttention);
-        }
-        attention.push(lin(Weight::O, Buf::AttnPlanes, Buf::X));
-        attention.extend(mlp);
-        let mut linear = vec![
-            norm(NormKind::Input, Buf::XnPlanes),
-            lin(Weight::LinIn, Buf::XnPlanes, Buf::PreLin),
-            lin(Weight::LinBa, Buf::XnPlanes, Buf::PreBa),
-            if prefill { Op::GdnConv } else { Op::GdnDecode },
-        ];
-        if prefill {
-            linear.extend([Op::GdnQkNorm, Op::GdnGates, Op::GdnScan, Op::GdnGatedNorm]);
-        }
-        linear.push(lin(Weight::LinOut, Buf::GdnPlanes, Buf::X));
-        linear.extend(mlp);
-        let moe = [Op::MoeRoute, Op::MoeExperts, Op::MoeCombine];
-        let swap = |ops: &[Op]| -> Vec<Op> { ops[..ops.len() - mlp.len()].iter().copied().chain(moe).collect() };
-        let (attention_moe, linear_moe) = if spec.moe.is_some() { (swap(&attention), swap(&linear)) } else { (Vec::new(), Vec::new()) };
-        Ref {
+fn reference(spec: &Spec, phase: Phase, tensor_core: bool) -> Ref {
+    let norm = |which, into| Op::Norm { which, into };
+    let lin = |weight, input, output| Op::Linear { weight, quant: quant_of(weight), input, output };
+    if !tensor_core {
+        return Ref {
             head: vec![Op::Embed],
-            attention,
-            linear: if spec.linear_attention.is_some() { linear } else { Vec::new() },
-            attention_moe,
-            linear_moe: if spec.linear_attention.is_some() { linear_moe } else { Vec::new() },
-            tail: vec![norm(NormKind::Final, Buf::XnPlanes), lin(Weight::LmHead, Buf::XnPlanes, Buf::Logits)],
-        }
+            attention: vec![
+                norm(NormKind::Input, Buf::Xn),
+                lin(Weight::Qkv, Buf::Xn, Buf::Qkv),
+                Op::QkRope,
+                Op::FlashLegacy,
+                lin(Weight::O, Buf::Attn, Buf::X),
+                norm(NormKind::PostAttention, Buf::Xn),
+                lin(Weight::GateUp, Buf::Xn, Buf::GateUp),
+                Op::Swiglu,
+                lin(Weight::Down, Buf::Act, Buf::X),
+            ],
+            linear: Vec::new(),
+            attention_moe: Vec::new(),
+            linear_moe: Vec::new(),
+            tail: vec![norm(NormKind::Final, Buf::Xn), lin(Weight::LmHead, Buf::Xn, Buf::Logits)],
+        };
     }
-
+    let mlp = [norm(NormKind::PostAttention, Buf::XnPlanes), lin(Weight::GateUp, Buf::XnPlanes, Buf::ActPlanes), lin(Weight::Down, Buf::ActPlanes, Buf::X)];
+    let prefill = phase == Phase::Prefill;
+    let mut attention = vec![norm(NormKind::Input, Buf::XnPlanes), lin(Weight::Qkv, Buf::XnPlanes, Buf::Qkv)];
+    if prefill {
+        attention.extend([Op::KvRope, Op::Flash]);
+    } else {
+        attention.push(Op::DecodeAttention);
+    }
+    attention.push(lin(Weight::O, Buf::AttnPlanes, Buf::X));
+    attention.extend(mlp);
+    let mut linear =
+        vec![norm(NormKind::Input, Buf::XnPlanes), lin(Weight::LinIn, Buf::XnPlanes, Buf::PreLin), lin(Weight::LinBa, Buf::XnPlanes, Buf::PreBa), if prefill { Op::GdnConv } else { Op::GdnDecode }];
+    if prefill {
+        linear.extend([Op::GdnQkNorm, Op::GdnGates, Op::GdnScan, Op::GdnGatedNorm]);
+    }
+    linear.push(lin(Weight::LinOut, Buf::GdnPlanes, Buf::X));
+    linear.extend(mlp);
+    let moe = [Op::MoeRoute, Op::MoeExperts, Op::MoeCombine];
+    let swap = |ops: &[Op]| -> Vec<Op> { ops[..ops.len() - mlp.len()].iter().copied().chain(moe).collect() };
+    let (attention_moe, linear_moe) = if spec.moe.is_some() { (swap(&attention), swap(&linear)) } else { (Vec::new(), Vec::new()) };
+    Ref {
+        head: vec![Op::Embed],
+        attention,
+        linear: if spec.linear_attention.is_some() { linear } else { Vec::new() },
+        attention_moe,
+        linear_moe: if spec.linear_attention.is_some() { linear_moe } else { Vec::new() },
+        tail: vec![norm(NormKind::Final, Buf::XnPlanes), lin(Weight::LmHead, Buf::XnPlanes, Buf::Logits)],
+    }
+}
 
 fn configs() -> Vec<std::path::PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -214,18 +205,9 @@ fn mtp_reference(spec: &Spec, phase: Phase) -> (Vec<Op>, Vec<Op>) {
     if spec.moe.is_some() {
         layer.extend([Op::MoeRoute, Op::MoeExperts, Op::MoeCombine]);
     } else {
-        layer.extend([
-            norm(NormKind::PostAttention, Buf::XnPlanes),
-            lin(Weight::MtpGateUp, Buf::XnPlanes, Buf::ActPlanes),
-            lin(Weight::MtpDown, Buf::ActPlanes, Buf::X),
-        ]);
+        layer.extend([norm(NormKind::PostAttention, Buf::XnPlanes), lin(Weight::MtpGateUp, Buf::XnPlanes, Buf::ActPlanes), lin(Weight::MtpDown, Buf::ActPlanes, Buf::X)]);
     }
-    let head = vec![
-        Op::MtpGather,
-        Op::MtpNorm,
-        Op::Linear { weight: Weight::MtpHead, quant: QuantSource::DraftHead, input: Buf::XnPlanes, output: Buf::MtpLogits },
-        Op::MtpDraft,
-    ];
+    let head = vec![Op::MtpGather, Op::MtpNorm, Op::Linear { weight: Weight::MtpHead, quant: QuantSource::DraftHead, input: Buf::XnPlanes, output: Buf::MtpLogits }, Op::MtpDraft];
     (layer, head)
 }
 

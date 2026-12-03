@@ -81,9 +81,7 @@ pub fn decode_data_url(url: &str, max_bytes: usize) -> Result<Vec<u8>, MediaErro
     if body.len() / 4 * 3 > max_bytes + 3 {
         return err(format!("media is larger than the {max_bytes} byte limit"));
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body.trim())
-        .map_err(|e| MediaError(format!("invalid base64 in data url: {e}")))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|e| MediaError(format!("invalid base64 in data url: {e}")))?;
     if bytes.len() > max_bytes {
         return err(format!("media is larger than the {max_bytes} byte limit"));
     }
@@ -94,17 +92,10 @@ fn fetch(url: &str, limits: &MediaLimits, max_bytes: usize) -> Result<Vec<u8>, M
     if !limits.allow_url_fetch {
         return err("fetching http(s) media urls is disabled: send a base64 data url, or set media.allow_url_fetch in the server config");
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(limits.fetch_timeout_secs)))
-        .build()
-        .into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(limits.fetch_timeout_secs))).build().into();
     let resp = agent.get(url).call().map_err(|e| MediaError(format!("could not fetch {url}: {e}")))?;
     let mut bytes = Vec::new();
-    resp.into_body()
-        .into_reader()
-        .take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| MediaError(format!("could not read {url}: {e}")))?;
+    resp.into_body().into_reader().take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| MediaError(format!("could not read {url}: {e}")))?;
     if bytes.len() > max_bytes {
         return err(format!("media is larger than the {max_bytes} byte limit"));
     }
@@ -122,11 +113,7 @@ fn load(url: &str, limits: &MediaLimits, max_bytes: usize) -> Result<Vec<u8>, Me
 }
 
 pub fn has_media(messages: &[Value]) -> bool {
-    messages.iter().any(|m| {
-        m["content"]
-            .as_array()
-            .is_some_and(|parts| parts.iter().any(|p| matches!(p["type"].as_str(), Some("image_url" | "video_url" | "image" | "video"))))
-    })
+    messages.iter().any(|m| m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| matches!(p["type"].as_str(), Some("image_url" | "video_url" | "image" | "video")))))
 }
 
 pub fn extract(messages: &[Value], limits: &MediaLimits) -> Result<Vec<MediaItem>, MediaError> {

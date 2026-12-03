@@ -153,7 +153,11 @@ fn neox_rope_on_a_tile_narrower_than_its_partner_is_refused_by_the_column_footpr
 fn two_gemvs_are_kept_apart_by_the_reduction_axis_footprint() {
     let r = report(&dense(), Phase::Decode, 1, &sm120());
     let layer = section(&r, "layer");
-    let d = layer.rejected.iter().find(|d| d.rule == specrt::fusion::Rule::Pair && d.producer.iter().any(|u| u == "gate_up") && d.consumers.iter().flatten().any(|u| u == "down")).unwrap_or_else(|| panic!("{}", r.render()));
+    let d = layer
+        .rejected
+        .iter()
+        .find(|d| d.rule == specrt::fusion::Rule::Pair && d.producer.iter().any(|u| u == "gate_up") && d.consumers.iter().flatten().any(|u| u == "down"))
+        .unwrap_or_else(|| panic!("{}", r.render()));
     assert!(matches!(&d.verdict, Err(Reason::Footprint { dim: Dim::Cols, need, owned, .. }) if *need == dense().dims.intermediate && *owned < *need), "{}", d.describe());
 }
 
@@ -258,7 +262,11 @@ fn merges_rerun_under_the_budget_after_a_slot_fit_split() {
     let r = report(&spec, Phase::Prefill, 512, &sm120());
     let layer = section(&r, "layer full");
     assert!(r.render().contains("slot fit split"), "{}", r.render());
-    assert!(layer.rejected.iter().any(|d| d.rule == specrt::fusion::Rule::Prologue && d.involves("input norm", "qkv") && matches!(d.verdict, Err(Reason::Smem { .. }))), "the rerun checks the budget per candidate:\n{}", r.render());
+    assert!(
+        layer.rejected.iter().any(|d| d.rule == specrt::fusion::Rule::Prologue && d.involves("input norm", "qkv") && matches!(d.verdict, Err(Reason::Smem { .. }))),
+        "the rerun checks the budget per candidate:\n{}",
+        r.render()
+    );
     assert!(grouped(layer, &["rope", "kv write"]), "{}", r.render());
     assert!(!grouped(layer, &["input norm", "qkv", "rope"]));
     let d = layer.rejected_between("qkv", "rope").unwrap();

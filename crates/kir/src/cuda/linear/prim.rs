@@ -23,7 +23,8 @@ impl St {
     pub fn helpers(self) -> &'static str {
         match self.0 {
             StateDtype::F32 => "",
-            StateDtype::Bf16 => "typedef unsigned short la_state_t;
+            StateDtype::Bf16 => {
+                "typedef unsigned short la_state_t;
 __device__ __forceinline__ float la_ld(la_state_t v) {
     return __uint_as_float(((unsigned)v) << 16);
 }
@@ -32,8 +33,10 @@ __device__ __forceinline__ la_state_t la_st(float v) {
     unsigned u = __float_as_uint(v);
     return (la_state_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
-",
-            StateDtype::F16 => "typedef unsigned short la_state_t;
+"
+            }
+            StateDtype::F16 => {
+                "typedef unsigned short la_state_t;
 __device__ __forceinline__ float la_ld(la_state_t v) {
     float f;
     asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"(v));
@@ -45,7 +48,8 @@ __device__ __forceinline__ la_state_t la_st(float v) {
     asm(\"cvt.rn.f16.f32 %0, %1;\" : \"=h\"(h) : \"f\"(v));
     return h;
 }
-",
+"
+            }
         }
     }
 }
@@ -109,11 +113,7 @@ pub fn window_store(n: usize, from: &str) -> String {
 }
 
 pub fn history_gather(n: usize, dst: &str, count: &str, upto: &str) -> String {
-    unroll_block(
-        n,
-        &format!("int j = 0; j < {count}; j++"),
-        &format!("int src = {upto} - (LA_K - 1) + j;\n{dst}[j] = src >= 0 ? lin[(size_t)src * LA_IN_ROWS + c] : s[LA_K - 1 + src];\n"),
-    )
+    unroll_block(n, &format!("int j = 0; j < {count}; j++"), &format!("int src = {upto} - (LA_K - 1) + j;\n{dst}[j] = src >= 0 ? lin[(size_t)src * LA_IN_ROWS + c] : s[LA_K - 1 + src];\n"))
 }
 
 pub fn smem() -> &'static str {
@@ -157,11 +157,7 @@ pub fn store_state(n: usize, st: St) -> String {
 
 pub fn memory_read(n: usize, decayed: &str, value: &str) -> String {
     let mut o = at(n, "float acc = 0.0f;\n");
-    o += &unroll_block(
-        n,
-        "int i = 0; i < KS; i++",
-        &format!("int k = ks * KS + i;\ns[i] = __fmul_rn({decayed}, decay);\nacc = __fmaf_rn(s[i], k_s[k], acc);\n"),
-    );
+    o += &unroll_block(n, "int i = 0; i < KS; i++", &format!("int k = ks * KS + i;\ns[i] = __fmul_rn({decayed}, decay);\nacc = __fmaf_rn(s[i], k_s[k], acc);\n"));
     o += &at(
         n,
         "part[ks][v] = acc;
@@ -292,11 +288,7 @@ pub fn kernel(header: &str, body: &str) -> String {
 
 pub fn for_stride(var: &str, init: &str, bound: &str, step: &str, body: &str) -> String {
     let head = format!("for (int {var} = {init}; {var} < {bound}; {var} += {step})");
-    if body.trim_end().contains('\n') {
-        format!("{head} {{\n{}}}\n", at(4, body))
-    } else {
-        format!("{head} {}\n", body.trim())
-    }
+    if body.trim_end().contains('\n') { format!("{head} {{\n{}}}\n", at(4, body)) } else { format!("{head} {}\n", body.trim()) }
 }
 
 pub fn upper_tiles(body: &str) -> String {

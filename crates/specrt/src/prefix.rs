@@ -251,8 +251,7 @@ impl PrefixCache {
     }
 
     pub fn snapshot_bytes(&self) -> usize {
-        self.states.values().map(|s| s.state.bytes()).sum::<usize>()
-            + self.tails.values().filter_map(|t| t.state.as_ref()).map(|s| s.bytes()).sum::<usize>()
+        self.states.values().map(|s| s.state.bytes()).sum::<usize>() + self.tails.values().filter_map(|t| t.state.as_ref()).map(|s| s.bytes()).sum::<usize>()
     }
 
     fn touch_entry(&mut self, hash: &Hash, tick: u64) {

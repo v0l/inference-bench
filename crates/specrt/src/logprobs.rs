@@ -23,11 +23,7 @@ pub fn token_logprob(row: &[f32], token: u32, top: u32) -> TokenLogprob {
             }
         }
     }
-    TokenLogprob {
-        token,
-        logprob: row.get(token as usize).map_or(f32::NEG_INFINITY, |_| at(token as usize)),
-        top: best.into_iter().map(|(i, _)| (i, at(i as usize))).collect(),
-    }
+    TokenLogprob { token, logprob: row.get(token as usize).map_or(f32::NEG_INFINITY, |_| at(token as usize)), top: best.into_iter().map(|(i, _)| (i, at(i as usize))).collect() }
 }
 
 #[cfg(test)]

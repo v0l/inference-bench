@@ -1,5 +1,5 @@
-use crate::placement::{DeviceConfig, Discovery, PlacementConfig};
 use crate::direct::{DirectLink, DirectRegion, PendingLink};
+use crate::placement::{DeviceConfig, Discovery, PlacementConfig};
 use crate::rdma::{ConnInfo, LinkOptions, Transport};
 use crate::runtime::{DecodeRow, Layout, Runtime, Sampling, StageRange, Stepper};
 use crate::spec::Spec;
@@ -102,7 +102,10 @@ pub fn bytes_f32(b: &[u8]) -> Result<Vec<f32>> {
 }
 
 enum Engine {
-    Cuda { rt: Runtime, st: Stepper },
+    Cuda {
+        rt: Runtime,
+        st: Stepper,
+    },
     #[cfg(feature = "wgpu")]
     Wgpu(crate::backends::dense::Dense<crate::backends::wgpu::Wgpu>),
 }
@@ -404,9 +407,7 @@ impl RuntimeStage {
                 vec![0; rows]
             }
         };
-        let batch: Vec<DecodeRow> = (0..rows)
-            .map(|i| DecodeRow { slot: slots[i] as usize, token: tokens[i], pos: positions[i] as usize, sampling: Sampling::GREEDY, step: 0 })
-            .collect();
+        let batch: Vec<DecodeRow> = (0..rows).map(|i| DecodeRow { slot: slots[i] as usize, token: tokens[i], pos: positions[i] as usize, sampling: Sampling::GREEDY, step: 0 }).collect();
         let out = rt.decode(st, &batch)?;
         if role.last {
             let compute_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;

@@ -16,8 +16,7 @@ impl Default for LogsState {
     }
 }
 
-const LEVELS: [(&str, Level); 5] =
-    [("error", Level::ERROR), ("warn", Level::WARN), ("info", Level::INFO), ("debug", Level::DEBUG), ("trace", Level::TRACE)];
+const LEVELS: [(&str, Level); 5] = [("error", Level::ERROR), ("warn", Level::WARN), ("info", Level::INFO), ("debug", Level::DEBUG), ("trace", Level::TRACE)];
 
 fn tint(level: Level) -> egui::Color32 {
     match level {

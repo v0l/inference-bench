@@ -1,6 +1,6 @@
-use crate::target::{Target, Capabilities, Request};
 use crate::chat::ChatRequest;
 use crate::result::{BackendError, ErrorKind, Generation};
+use crate::target::{Capabilities, Request, Target};
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::time::Instant;
@@ -19,11 +19,7 @@ impl OpenAi {
         if let Some(stripped) = base.strip_suffix("/v1") {
             base = stripped.to_string();
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(std::time::Duration::from_secs(1800)))
-            .build()
-            .into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(1800))).build().into();
         Self { label, base, api_key, model: String::new(), agent }
     }
 
@@ -37,18 +33,11 @@ impl OpenAi {
     fn http_error(&self, status: u16, mut body: ureq::Body) -> BackendError {
         let text = body.read_to_string().unwrap_or_default();
         let text_for_log = text.clone();
-        let message = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| {
-                v["error"]["message"].as_str().or_else(|| v["error"].as_str()).map(String::from)
-            })
-            .unwrap_or(text);
+        let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().or_else(|| v["error"].as_str()).map(String::from)).unwrap_or(text);
         let message = format!("HTTP {status}: {message}");
         tracing::warn!(backend = %self.label, status, body = %crate::logging::preview(&text_for_log, 300), "upstream returned an error");
         match status {
-            404 if message.to_lowercase().contains("model") => {
-                BackendError::new(ErrorKind::ModelNotFound, message)
-            }
+            404 if message.to_lowercase().contains("model") => BackendError::new(ErrorKind::ModelNotFound, message),
             _ => BackendError::classify(message),
         }
     }
@@ -65,37 +54,21 @@ impl Target for OpenAi {
 
     fn load(&mut self, model: &str) -> Result<(), BackendError> {
         let url = format!("{}/v1/models", self.base);
-        let mut resp = self
-            .authorised(self.agent.get(&url))
-            .call()
-            .map_err(|e| BackendError::new(ErrorKind::Unreachable, format!("{url}: {e}")))?;
+        let mut resp = self.authorised(self.agent.get(&url)).call().map_err(|e| BackendError::new(ErrorKind::Unreachable, format!("{url}: {e}")))?;
         let status = resp.status().as_u16();
         if status >= 400 {
             return Err(self.http_error(status, resp.into_body()));
         }
-        let listing: Value = resp
-            .body_mut()
-            .read_json()
-            .map_err(|e| BackendError::failed(format!("{url}: bad model list: {e}")))?;
-        let ids: Vec<String> = listing["data"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect())
-            .unwrap_or_default();
+        let listing: Value = resp.body_mut().read_json().map_err(|e| BackendError::failed(format!("{url}: bad model list: {e}")))?;
+        let ids: Vec<String> = listing["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default();
         if !ids.is_empty() && !ids.iter().any(|id| id == model) {
-            return Err(BackendError::new(
-                ErrorKind::ModelNotFound,
-                format!("{model} is not served at {}, it serves: {}", self.base, ids.join(", ")),
-            ));
+            return Err(BackendError::new(ErrorKind::ModelNotFound, format!("{model} is not served at {}, it serves: {}", self.base, ids.join(", "))));
         }
         self.model = model.to_string();
         self.generate(&Request { prompt: "Hello".into(), max_tokens: 1 }, &mut |_| {}).map(|_| ())
     }
 
-    fn generate(
-        &mut self,
-        request: &Request,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError> {
+    fn generate(&mut self, request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
         let body = json!({
             "model": self.model,
             "prompt": request.prompt,
@@ -108,11 +81,7 @@ impl Target for OpenAi {
         self.stream("completions", body, None, on_text)
     }
 
-    fn chat(
-        &mut self,
-        request: &ChatRequest,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError> {
+    fn chat(&mut self, request: &ChatRequest, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
         let s = &request.sampling;
         let mut body = json!({
             "model": self.model,
@@ -145,22 +114,13 @@ impl Target for OpenAi {
 }
 
 impl OpenAi {
-    fn stream(
-        &mut self,
-        endpoint: &str,
-        body: Value,
-        request: Option<&ChatRequest>,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError> {
+    fn stream(&mut self, endpoint: &str, body: Value, request: Option<&ChatRequest>, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
         let url = format!("{}/v1/{endpoint}", self.base);
         let started = Instant::now();
-        let resp = self
-            .authorised(self.agent.post(&url))
-            .send_json(&body)
-            .map_err(|e| {
-                tracing::warn!(backend = %self.label, %url, error = %e, "upstream unreachable");
-                BackendError::new(ErrorKind::Unreachable, format!("{url}: {e}"))
-            })?;
+        let resp = self.authorised(self.agent.post(&url)).send_json(&body).map_err(|e| {
+            tracing::warn!(backend = %self.label, %url, error = %e, "upstream unreachable");
+            BackendError::new(ErrorKind::Unreachable, format!("{url}: {e}"))
+        })?;
         let status = resp.status().as_u16();
         if status >= 400 {
             return Err(self.http_error(status, resp.into_body()));
@@ -173,9 +133,7 @@ impl OpenAi {
         let mut line = String::new();
         loop {
             line.clear();
-            let n = reader
-                .read_line(&mut line)
-                .map_err(|e| BackendError::failed(format!("stream broke: {e}")))?;
+            let n = reader.read_line(&mut line).map_err(|e| BackendError::failed(format!("stream broke: {e}")))?;
             if n == 0 || request.is_some_and(|r| r.cancelled()) {
                 if n != 0 {
                     tracing::debug!(backend = %self.label, "generation cancelled, closing upstream stream");
@@ -187,16 +145,12 @@ impl OpenAi {
             if data == "[DONE]" {
                 break;
             }
-            let event: Value = serde_json::from_str(data)
-                .map_err(|e| BackendError::failed(format!("bad stream event {data}: {e}")))?;
+            let event: Value = serde_json::from_str(data).map_err(|e| BackendError::failed(format!("bad stream event {data}: {e}")))?;
             if let Some(message) = event["error"]["message"].as_str() {
                 return Err(BackendError::classify(message));
             }
             if let Some(u) = event.get("usage").filter(|u| u.is_object()) {
-                usage = Some((
-                    u["prompt_tokens"].as_u64().unwrap_or(0),
-                    u["completion_tokens"].as_u64().unwrap_or(0),
-                ));
+                usage = Some((u["prompt_tokens"].as_u64().unwrap_or(0), u["completion_tokens"].as_u64().unwrap_or(0)));
             }
             let choice = &event["choices"][0];
             let text = choice["text"].as_str().or_else(|| choice["delta"]["content"].as_str()).unwrap_or("");
@@ -283,11 +237,7 @@ mod tests {
 
     #[test]
     fn a_load_failure_from_the_server_surfaces_at_load() {
-        let server = FakeServer::start(Script {
-            models: vec!["qwen3".into()],
-            fail_status: Some((500, "model name=qwen3 failed to load".into())),
-            ..Default::default()
-        });
+        let server = FakeServer::start(Script { models: vec!["qwen3".into()], fail_status: Some((500, "model name=qwen3 failed to load".into())), ..Default::default() });
         let mut b = OpenAi::new("fake".into(), &server.url, None);
         assert!(b.load("qwen3").is_err());
     }
@@ -312,7 +262,10 @@ mod tests {
     #[test]
     fn a_cancelled_chat_stops_reading_the_stream() {
         use crate::chat::{ChatRequest, Message, Role, Sampling};
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
         let server = FakeServer::start(script());
         let mut b = OpenAi::new("fake".into(), &server.url, None);
         b.load("qwen3").unwrap();
@@ -351,10 +304,7 @@ mod tests {
     #[test]
     fn an_unsupported_architecture_error_keeps_the_server_message() {
         let message = "Model architectures ['Qwen3_5ForCausalLM'] are not supported for now.";
-        let server = FakeServer::start(Script {
-            fail_status: Some((400, message.into())),
-            ..script()
-        });
+        let server = FakeServer::start(Script { fail_status: Some((400, message.into())), ..script() });
         let mut b = OpenAi::new("fake".into(), &server.url, None);
         b.model = "qwen3".into();
         let e = b.generate(&request(), &mut |_| {}).unwrap_err();

@@ -44,12 +44,7 @@ impl LengthMix {
     }
 
     pub fn capped(&self, max: usize) -> Self {
-        let buckets = self
-            .buckets
-            .iter()
-            .filter(|b| b.1 <= max)
-            .map(|&(w, lo, hi)| (w, lo, hi.min(max)))
-            .collect();
+        let buckets = self.buckets.iter().filter(|b| b.1 <= max).map(|&(w, lo, hi)| (w, lo, hi.min(max))).collect();
         LengthMix { buckets }
     }
 
@@ -146,8 +141,8 @@ pub fn plan(cfg: &LoadConfig) -> Vec<Planned> {
 }
 
 const WORDS: [&str; 24] = [
-    "river", "stone", "light", "garden", "window", "music", "paper", "silver", "morning", "letter", "forest", "bridge",
-    "engine", "harbor", "candle", "planet", "valley", "market", "winter", "island", "signal", "cotton", "ladder", "meadow",
+    "river", "stone", "light", "garden", "window", "music", "paper", "silver", "morning", "letter", "forest", "bridge", "engine", "harbor", "candle", "planet", "valley", "market", "winter", "island",
+    "signal", "cotton", "ladder", "meadow",
 ];
 
 pub fn prompt(words: usize, salt: u64) -> String {
@@ -211,9 +206,9 @@ fn media_body(cfg: &LoadConfig, load: &MediaLoad, p: &Planned, salt: u64) -> Val
     use base64::Engine;
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let mut parts: Vec<Value> = match load {
-        MediaLoad::Images(n) => (0..*n)
-            .map(|i| json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", b64(&noise_png(salt.wrapping_mul(31).wrapping_add(i as u64), 448)))}}))
-            .collect(),
+        MediaLoad::Images(n) => {
+            (0..*n).map(|i| json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", b64(&noise_png(salt.wrapping_mul(31).wrapping_add(i as u64), 448)))}})).collect()
+        }
         MediaLoad::Video(path) => {
             let bytes = std::fs::read(path).unwrap_or_default();
             vec![json!({"type": "video_url", "video_url": {"url": format!("data:video/mp4;base64,{}", b64(&bytes))}})]
@@ -235,15 +230,19 @@ fn media_body(cfg: &LoadConfig, load: &MediaLoad, p: &Planned, salt: u64) -> Val
 fn one(agent: &ureq::Agent, cfg: &LoadConfig, p: &Planned, salt: u64) -> Outcome {
     let mut out = Outcome { planned_prompt: p.prompt_words, fresh: p.fresh, ..Outcome::default() };
     let chat = cfg.media.is_some();
-    let body = if let Some(load) = &cfg.media { media_body(cfg, load, p, salt) } else { json!({
-        "model": cfg.model,
-        "prompt": if p.fresh { prompt(p.prompt_words, salt) } else { shared_prompt(p.prompt_words, salt, cfg.prefixes, cfg.prefix_share) },
-        "max_tokens": p.max_tokens,
-        "temperature": 0,
-        "stream": true,
-        "ignore_eos": true,
-        "stream_options": {"include_usage": true},
-    }) };
+    let body = if let Some(load) = &cfg.media {
+        media_body(cfg, load, p, salt)
+    } else {
+        json!({
+            "model": cfg.model,
+            "prompt": if p.fresh { prompt(p.prompt_words, salt) } else { shared_prompt(p.prompt_words, salt, cfg.prefixes, cfg.prefix_share) },
+            "max_tokens": p.max_tokens,
+            "temperature": 0,
+            "stream": true,
+            "ignore_eos": true,
+            "stream_options": {"include_usage": true},
+        })
+    };
     let started = Instant::now();
     let path = if chat { "chat/completions" } else { "completions" };
     let mut req = agent.post(format!("{}/v1/{path}", cfg.url.trim_end_matches('/')));
@@ -519,11 +518,7 @@ fn sampler(agent: ureq::Agent, cfg: LoadConfig, stop: Arc<AtomicBool>) -> std::t
 }
 
 pub fn run(cfg: &LoadConfig, on_done: &mut dyn FnMut(usize, &Outcome)) -> Report {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(3600)))
-        .build()
-        .into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(3600))).build().into();
     let planned = plan(cfg);
     let stop = Arc::new(AtomicBool::new(false));
     let sampler = sampler(agent.clone(), cfg.clone(), stop.clone());

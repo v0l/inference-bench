@@ -195,12 +195,9 @@ impl MoeKernel {
             Family::ExpertTable => vec![],
             Family::Experts => vec![("moe_route_logits", route_logits_smem(self.shape.hidden))],
             Family::ExpertsGgml => Vec::new(),
-            Family::GroupedMma => vec![
-                ("moe_mma_up", mma_smem(MMA_BM, 2)),
-                ("moe_mma_up_s", mma_smem(MMA_BM_SMALL, 2)),
-                ("moe_mma_down", mma_smem(MMA_BM, 1)),
-                ("moe_mma_down_s", mma_smem(MMA_BM_SMALL, 1)),
-            ],
+            Family::GroupedMma => {
+                vec![("moe_mma_up", mma_smem(MMA_BM, 2)), ("moe_mma_up_s", mma_smem(MMA_BM_SMALL, 2)), ("moe_mma_down", mma_smem(MMA_BM, 1)), ("moe_mma_down_s", mma_smem(MMA_BM_SMALL, 1))]
+            }
             Family::GroupedMmaBf16 => vec![
                 ("moe_mma_up_b16", mma_bf16_smem(MMA_BM, up)),
                 ("moe_mma_up_b16_s", mma_bf16_smem(MMA_BM_SMALL, up)),

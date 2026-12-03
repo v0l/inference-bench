@@ -90,12 +90,7 @@ impl Metrics {
             })
             .flatten()
             .or((m.ttft.total > 0).then(|| m.ttft.sum / m.ttft.total as f64));
-        Summary {
-            requests: m.requests.values().sum(),
-            prompt_tokens: m.prompt_tokens.values().sum(),
-            completion_tokens: m.completion_tokens.values().sum(),
-            ttft_p50_secs,
-        }
+        Summary { requests: m.requests.values().sum(), prompt_tokens: m.prompt_tokens.values().sum(), completion_tokens: m.completion_tokens.values().sum(), ttft_p50_secs }
     }
 
     pub fn request(&self, endpoint: &str, status: u16) {
@@ -288,7 +283,11 @@ impl Metrics {
         let _ = writeln!(o, "# TYPE inference_image_steps_total counter\ninference_image_steps_total {}", m.image_steps);
         let _ = writeln!(o, "# TYPE inference_image_step_seconds_total counter\ninference_image_step_seconds_total {}", m.image_step_secs);
         let _ = writeln!(o, "# TYPE inference_image_job_seconds_total counter\ninference_image_job_seconds_total {}", m.image_seconds);
-        let _ = writeln!(o, "# HELP inference_image_steps_per_second Denoiser steps per second of the last job.\n# TYPE inference_image_steps_per_second gauge\ninference_image_steps_per_second {}", m.last_image_steps_per_sec);
+        let _ = writeln!(
+            o,
+            "# HELP inference_image_steps_per_second Denoiser steps per second of the last job.\n# TYPE inference_image_steps_per_second gauge\ninference_image_steps_per_second {}",
+            m.last_image_steps_per_sec
+        );
         let _ = writeln!(o, "# HELP inference_image_queue_depth Image jobs waiting for a GPU.\n# TYPE inference_image_queue_depth gauge\ninference_image_queue_depth {}", g.image_queue);
         let _ = writeln!(o, "# TYPE inference_image_jobs_running gauge\ninference_image_jobs_running {}", g.image_running);
         let _ = writeln!(o, "# HELP inference_duplex_sessions_total Duplex sessions started, by model.\n# TYPE inference_duplex_sessions_total counter");
@@ -301,7 +300,11 @@ impl Metrics {
         }
         let _ = writeln!(o, "# TYPE inference_duplex_frames_in_total counter\ninference_duplex_frames_in_total {}", m.duplex_frames_in);
         let _ = writeln!(o, "# TYPE inference_duplex_frames_out_total counter\ninference_duplex_frames_out_total {}", m.duplex_frames_out);
-        let _ = writeln!(o, "# HELP inference_duplex_late_frames_total Model frames that missed their slot.\n# TYPE inference_duplex_late_frames_total counter\ninference_duplex_late_frames_total {}", m.duplex_late);
+        let _ = writeln!(
+            o,
+            "# HELP inference_duplex_late_frames_total Model frames that missed their slot.\n# TYPE inference_duplex_late_frames_total counter\ninference_duplex_late_frames_total {}",
+            m.duplex_late
+        );
         let _ = writeln!(o, "# TYPE inference_duplex_sessions_open gauge\ninference_duplex_sessions_open {}", g.duplex_sessions);
         self.render_vllm(&mut o, &m, g);
         o

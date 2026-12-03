@@ -37,7 +37,8 @@ __device__ __forceinline__ void attn_split(float v, unsigned& hi, unsigned& lo) 
     lo = attn_bits(v - attn_float(hi));
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::kv_addr(),
         rope::mrope_axis_fn(),
         rope::position_fn(),
@@ -58,7 +59,8 @@ __device__ __forceinline__ void norm_rope_head(float* qkv, const float* q_norm, 
     float* src = qkv + (size_t)row * QKV_ROW + head * HEAD_DIM;
     float v = d < HEAD_DIM ? src[d] : 0.0f;
     if (QK_NORM && (is_q || is_k) && !(QK_NORM_UNIT && NOPE[layer])) {
-        float inv = rsqrtf("##.to_string(),
+        float inv = rsqrtf("##
+            .to_string(),
         prim::block_reduce(Reduce::Sum, "v * v", "scratch"),
         r##" / HEAD_DIM + EPS);
         const float* w = is_q ? q_norm : k_norm;
@@ -67,12 +69,14 @@ __device__ __forceinline__ void norm_rope_head(float* qkv, const float* q_norm, 
     if (d < HEAD_DIM) vec[d] = v;
     __syncthreads();
     if (!NOPE[layer] && (is_q || is_k) && d < ROT) {
-"##.to_string(),
+"##
+        .to_string(),
         rope::rotate_head(),
         r##"    }
     float row_scale = 1.0f;
     if (kv_q(layer) && !is_q) {
-        float amax = "##.to_string(),
+        float amax = "##
+            .to_string(),
         prim::block_reduce(Reduce::Max, "fabsf(v)", "scratch"),
         r##";
         row_scale = amax > 0.0f ? amax / FP8_MAX : 1.0f;
@@ -95,7 +99,8 @@ __device__ __forceinline__ void norm_rope_head(float* qkv, const float* q_norm, 
     if (KV_PLANES == 2) dst[HEAD_DIM + d] = (bf16_t)lo;
 }
 
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

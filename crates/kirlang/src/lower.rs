@@ -20,7 +20,8 @@ fn number(text: &str, span: Span) -> R<String> {
 }
 
 fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
-    let at = a.terms.iter().position(|(ax, m)| ax.is_none() && m.coeff == 1 && m.syms.len() == 2 && m.syms.iter().any(|s| s == "width") && m.syms.iter().any(|s| value_params.contains(&s.as_str())))?;
+    let at =
+        a.terms.iter().position(|(ax, m)| ax.is_none() && m.coeff == 1 && m.syms.len() == 2 && m.syms.iter().any(|s| s == "width") && m.syms.iter().any(|s| value_params.contains(&s.as_str())))?;
     let (_, m) = a.terms.remove(at);
     m.syms.into_iter().find(|s| s != "width")
 }
@@ -382,7 +383,16 @@ impl Lower<'_> {
                     let planes = dst.buf.text == PLANES;
                     let mut f = if planes { vec![("value", self.render(value))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))] };
                     at(&ix, dst.buf.span, &mut f, false)?;
-                    out.stage(if planes { "planes" } else if ix.has(Axis::I) { "store" } else { "put" }, &f);
+                    out.stage(
+                        if planes {
+                            "planes"
+                        } else if ix.has(Axis::I) {
+                            "store"
+                        } else {
+                            "put"
+                        },
+                        &f,
+                    );
                 }
                 _ => {}
             }
@@ -605,7 +615,11 @@ impl Lower<'_> {
                 Item::Let { name, rhs: Rhs::Reduce(_, e, _), .. } => out.stage("block_sum", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
                 Item::Store { dst, value } => {
                     let value = self.held(dst, value, &values, out)?;
-                    let mut f = if dst.buf.text == PLANES { vec![("dst", format!("{:?}", PLANE_PARAMS[0])), ("lo", format!("{:?}", PLANE_PARAMS[1])), ("value", format!("{value:?}"))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))] };
+                    let mut f = if dst.buf.text == PLANES {
+                        vec![("dst", format!("{:?}", PLANE_PARAMS[0])), ("lo", format!("{:?}", PLANE_PARAMS[1])), ("value", format!("{value:?}"))]
+                    } else {
+                        vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))]
+                    };
                     tile(tiles.next().flatten(), &mut f);
                     out.stage(if dst.buf.text == PLANES { "split_store" } else { "tile_store" }, &f);
                 }

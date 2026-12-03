@@ -32,13 +32,13 @@ fn specs() -> Vec<(&'static str, &'static str, Spec)> {
 }
 
 fn kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
-    let base = specrt::gemm::weight_format(spec.quant);
+    let base = specrt::gemm::weight_format(spec, spec.quant);
     let mut out = vec![match base {
         specrt::gemm::WeightFormat::Fp8 => WeightKind::Fp8,
         specrt::gemm::WeightFormat::Fp4 => WeightKind::Fp4,
         specrt::gemm::WeightFormat::Q8 => WeightKind::Q8,
         specrt::gemm::WeightFormat::Ggml => WeightKind::Ggml,
-        specrt::gemm::WeightFormat::Bf16 => WeightKind::Bf16,
+        specrt::gemm::WeightFormat::Bf16 | specrt::gemm::WeightFormat::Affine(_) => WeightKind::Bf16,
     }];
     if matches!(linear, "gate_up" | "down") && spec.mlp.quant == Some(specrt::spec::Quant::Nvfp4G16) {
         out.insert(0, WeightKind::Fp4);
@@ -52,7 +52,10 @@ fn table(t: &kir::Target) -> String {
         let la = spec.linear_attention.is_some();
         for linear in LINEARS.into_iter().filter(|l| la || !l.starts_with("lin_")) {
             for kind in kinds(&spec, linear) {
-                let row: Vec<String> = TOKENS.iter().map(|&n| specrt::gemm::select(&spec, t, linear, n, kind).map(|c| format!("{n}:{}", c.name.strip_prefix(linear).unwrap_or(&c.name))).unwrap_or_else(|e| format!("{n}:refused {e}"))).collect();
+                let row: Vec<String> = TOKENS
+                    .iter()
+                    .map(|&n| specrt::gemm::select(&spec, t, linear, n, kind).map(|c| format!("{n}:{}", c.name.strip_prefix(linear).unwrap_or(&c.name))).unwrap_or_else(|e| format!("{n}:refused {e}")))
+                    .collect();
                 let _ = writeln!(out, "{model} {label} {linear} {kind:?}: {}", row.join(" "));
             }
         }

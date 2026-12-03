@@ -131,12 +131,7 @@ pub struct DeviceFp4 {
     pub scales: cudarc::driver::CudaSlice<u8>,
 }
 
-pub fn quantize_on_device(
-    stream: &std::sync::Arc<cudarc::driver::CudaStream>,
-    cache_dir: &std::path::Path,
-    w: &[u16],
-    cols: usize,
-) -> Result<DeviceFp4> {
+pub fn quantize_on_device(stream: &std::sync::Arc<cudarc::driver::CudaStream>, cache_dir: &std::path::Path, w: &[u16], cols: usize) -> Result<DeviceFp4> {
     quantize_rows_on_device(stream, cache_dir, w, cols, 0..w.len() / cols.max(1))
 }
 
@@ -151,13 +146,7 @@ pub fn weight_quant_module(target: &kir::Target) -> Result<crate::codegen::Modul
     })
 }
 
-pub fn quantize_rows_on_device(
-    stream: &std::sync::Arc<cudarc::driver::CudaStream>,
-    cache_dir: &std::path::Path,
-    w: &[u16],
-    cols: usize,
-    rows: std::ops::Range<usize>,
-) -> Result<DeviceFp4> {
+pub fn quantize_rows_on_device(stream: &std::sync::Arc<cudarc::driver::CudaStream>, cache_dir: &std::path::Path, w: &[u16], cols: usize, rows: std::ops::Range<usize>) -> Result<DeviceFp4> {
     use cudarc::driver::{LaunchConfig, PushKernelArg};
     ensure!(cols.is_multiple_of(GROUP) && w.len().is_multiple_of(cols), "nvfp4 rows must be a multiple of {GROUP} wide");
     ensure!(rows.start <= rows.end && rows.end * cols <= w.len(), "rows {rows:?} past the {} row matrix", w.len() / cols);

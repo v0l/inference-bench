@@ -371,7 +371,9 @@ impl fmt::Display for Module {
             for item in &k.items {
                 match item {
                     Item::Param { name, ty, role, mode } => writeln!(f, "    param {}: {ty} {} {};", name.text, role.word(), mode.word())?,
-                    Item::Const { name, value: ConstValue::Num(v) | ConstValue::Sym(v), fold, wgsl } => writeln!(f, "    const {} = {v}{}{};", name.text, if *fold { " fold" } else { "" }, if *wgsl { " wgsl" } else { "" })?,
+                    Item::Const { name, value: ConstValue::Num(v) | ConstValue::Sym(v), fold, wgsl } => {
+                        writeln!(f, "    const {} = {v}{}{};", name.text, if *fold { " fold" } else { "" }, if *wgsl { " wgsl" } else { "" })?
+                    }
                     Item::Address { .. } => writeln!(f, "    address base;")?,
                     Item::Word { name, value } => writeln!(f, "    word {} = {};", name.text, value.text)?,
                     Item::Let { keep, name, rhs } => {

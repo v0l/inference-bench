@@ -1,5 +1,5 @@
 use specrt::vision::*;
-use specrt::vision_encoder::{plan, tower_params, tower_parts, VisionOp};
+use specrt::vision_encoder::{VisionOp, plan, tower_params, tower_parts};
 use std::path::{Path, PathBuf};
 
 fn dir() -> PathBuf {
@@ -185,7 +185,7 @@ fn video_frames_each_advance_the_text_position_by_their_grid_side() {
     assert_eq!(plan.positions[6][..3], [3, 4, 4]);
     assert_eq!(plan.positions[10][..3], [8, 8, 8]);
     assert_eq!(plan.positions[14][..3], [10, 10, 10]);
-        assert_eq!(plan.delta, plan.positions.last().unwrap()[0] + 1 - ids.len() as i32);
+    assert_eq!(plan.delta, plan.positions.last().unwrap()[0] + 1 - ids.len() as i32);
 }
 
 #[test]

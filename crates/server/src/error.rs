@@ -26,8 +26,7 @@ impl ApiError {
     }
 
     pub fn model_not_found(id: &str) -> Self {
-        Self::new(StatusCode::NOT_FOUND, "not_found_error", format!("the model {id} does not exist"))
-            .with_code("model_not_found", "model")
+        Self::new(StatusCode::NOT_FOUND, "not_found_error", format!("the model {id} does not exist")).with_code("model_not_found", "model")
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -66,9 +65,7 @@ impl From<BackendError> for ApiError {
             ErrorKind::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request_error"),
             ErrorKind::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "server_error"),
             ErrorKind::Cancelled => (StatusCode::from_u16(499).unwrap(), "cancelled"),
-            ErrorKind::Failed if e.message.contains("exceeds the context") || e.message.contains("can never fit") => {
-                (StatusCode::BAD_REQUEST, "invalid_request_error")
-            }
+            ErrorKind::Failed if e.message.contains("exceeds the context") || e.message.contains("can never fit") => (StatusCode::BAD_REQUEST, "invalid_request_error"),
             ErrorKind::Failed => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
         };
         Self::new(status, kind, e.message)
@@ -88,9 +85,7 @@ impl IntoResponse for ApiError {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }
         if self.status == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
         response
     }

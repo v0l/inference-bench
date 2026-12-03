@@ -164,10 +164,7 @@ pub fn sample() -> Vec<GpuStats> {
 
 pub fn sample_with(smi: &str) -> Vec<GpuStats> {
     let mut stats = Command::new(smi)
-        .args([
-            "--query-gpu=name,memory.used,memory.total,utilization.gpu,uuid,display_active,index",
-            "--format=csv,noheader,nounits",
-        ])
+        .args(["--query-gpu=name,memory.used,memory.total,utilization.gpu,uuid,display_active,index", "--format=csv,noheader,nounits"])
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -182,13 +179,7 @@ pub fn sample_with(smi: &str) -> Vec<GpuStats> {
         .unwrap_or_default();
     attribute(&mut stats, &apps, &own_pids());
     name_others(&mut stats, &apps, &own_pids(), process_name);
-    let compositors = Command::new(smi)
-        .args(["pmon", "-c", "1"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_compositor_gpus(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+    let compositors = Command::new(smi).args(["pmon", "-c", "1"]).output().ok().filter(|o| o.status.success()).map(|o| parse_compositor_gpus(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
     for g in stats.iter_mut() {
         g.display |= g.index.is_some_and(|i| compositors.contains(&i));
     }
@@ -225,7 +216,17 @@ mod tests {
 
     #[test]
     fn landed_names_only_the_gpus_whose_own_memory_grew() {
-        let g = |uuid: &str, own: u64| GpuStats { name: "card".into(), used_bytes: own, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: own, display: false, index: None, others: Vec::new() };
+        let g = |uuid: &str, own: u64| GpuStats {
+            name: "card".into(),
+            used_bytes: own,
+            total_bytes: 96 << 30,
+            util_percent: None,
+            uuid: uuid.into(),
+            own_bytes: own,
+            display: false,
+            index: None,
+            others: Vec::new(),
+        };
         let before = [g("GPU-a", 0), g("GPU-b", 1 << 30)];
         let after = [g("GPU-a", 10 << 20), g("GPU-b", 40 << 30)];
         assert_eq!(landed(&before, &after), vec![("GPU-b".to_string(), 39 << 30)]);

@@ -86,12 +86,7 @@ fn enable_peers(ctxs: &[Arc<CudaContext>]) -> Result<()> {
             }
             from.bind_to_thread()?;
             let r = unsafe { sys::cuCtxEnablePeerAccess(to.cu_ctx(), 0) };
-            ensure!(
-                r == sys::CUresult::CUDA_SUCCESS || r == sys::CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED,
-                "enable peer access {} to {}: {r:?}",
-                from.ordinal(),
-                to.ordinal()
-            );
+            ensure!(r == sys::CUresult::CUDA_SUCCESS || r == sys::CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED, "enable peer access {} to {}: {r:?}", from.ordinal(), to.ordinal());
         }
     }
     Ok(())
@@ -193,7 +188,8 @@ pub fn peer_writes_land(ctxs: &[Arc<CudaContext>], timeout: std::time::Duration,
     for a in &distinct {
         for b in &distinct {
             if a.ordinal() != b.ordinal() || distinct.len() == 1 {
-                let outcome = probe_pair(a, b, timeout, write).with_context(|| format!("peer write probe gpu{} to gpu{} faulted; force the host-pinned transport on this machine", a.ordinal(), b.ordinal()))?;
+                let outcome =
+                    probe_pair(a, b, timeout, write).with_context(|| format!("peer write probe gpu{} to gpu{} faulted; force the host-pinned transport on this machine", a.ordinal(), b.ordinal()))?;
                 out.push((a.ordinal(), b.ordinal(), outcome));
             }
         }
@@ -221,7 +217,12 @@ impl Fabric {
         Self::with_probe(ctxs, capacity_bytes, force, |c| peer_writes_land(c, PROBE_TIMEOUT, true))
     }
 
-    pub fn with_probe(ctxs: &[Arc<CudaContext>], capacity_bytes: usize, force: Option<Transport>, probe: impl FnOnce(&[Arc<CudaContext>]) -> Result<Vec<(usize, usize, ProbeOutcome)>>) -> Result<Fabric> {
+    pub fn with_probe(
+        ctxs: &[Arc<CudaContext>],
+        capacity_bytes: usize,
+        force: Option<Transport>,
+        probe: impl FnOnce(&[Arc<CudaContext>]) -> Result<Vec<(usize, usize, ProbeOutcome)>>,
+    ) -> Result<Fabric> {
         let n = ctxs.len();
         ensure!(n >= 2 && n <= MAX_RANKS as usize, "an allreduce group needs 2..={MAX_RANKS} ranks, got {n}");
         ensure!(capacity_bytes > 0, "empty allreduce buffer");

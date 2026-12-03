@@ -232,18 +232,7 @@ const VLLM_ARCHS: [&str; 22] = [
     "OlmoForCausalLM",
 ];
 
-const TEXT_GENERATION_HINTS: [&str; 10] = [
-    "CausalLM",
-    "LMHeadModel",
-    "ConditionalGeneration",
-    "ForCausalLM",
-    "Llama",
-    "Qwen",
-    "Mistral",
-    "Gemma",
-    "Phi",
-    "Granite",
-];
+const TEXT_GENERATION_HINTS: [&str; 10] = ["CausalLM", "LMHeadModel", "ConditionalGeneration", "ForCausalLM", "Llama", "Qwen", "Mistral", "Gemma", "Phi", "Granite"];
 
 fn is_text_generation(arch: &str) -> bool {
     let non_text = ["Whisper", "Vit", "ViT", "Bert", "Clip", "Wav2Vec", "TTS", "Tts", "Speech", "ForImageClassification", "ASR"];
@@ -253,11 +242,7 @@ fn is_text_generation(arch: &str) -> bool {
 pub fn specrt_support(config: &Value) -> Support {
     let text = config.to_string();
     match specrt::spec::Spec::from_hf_config(&text) {
-        Ok(spec) => Support {
-            backend: "specrt",
-            supported: true,
-            reason: format!("{} on CUDA", describe_spec(&spec)),
-        },
+        Ok(spec) => Support { backend: "specrt", supported: true, reason: format!("{} on CUDA", describe_spec(&spec)) },
         Err(e) => match specrt::spec::Spec::from_hf_config_duplex(&text) {
             Ok(spec) => Support::yes("specrt", &format!("full duplex speech, {} family, served on /v1/duplex on CUDA", spec.name)),
             Err(_) => match specrt::spec::Spec::from_hf_config_speech(&text) {
@@ -316,18 +301,32 @@ fn support_for_safetensors(config: &Value, arch: &str) -> Vec<Support> {
     };
     let specrt = specrt_support(config);
     let wgpu = specrt_wgpu_support(config);
-    vec![
-        specrt,
-        wgpu,
-        Support::no("llama.cpp", "needs a GGUF conversion"),
-        vllm,
-    ]
+    vec![specrt, wgpu, Support::no("llama.cpp", "needs a GGUF conversion"), vllm]
 }
 
 const LLAMA_CPP_ARCHS: [&str; 22] = [
-    "llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen3next", "gemma",
-    "gemma2", "gemma3", "phi3", "mistral3", "gpt2", "gptneox", "falcon", "granite", "olmo", "deepseek2",
-    "mixtral", "starcoder2", "command-r",
+    "llama",
+    "qwen2",
+    "qwen2moe",
+    "qwen3",
+    "qwen3moe",
+    "qwen35",
+    "qwen35moe",
+    "qwen3next",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "phi3",
+    "mistral3",
+    "gpt2",
+    "gptneox",
+    "falcon",
+    "granite",
+    "olmo",
+    "deepseek2",
+    "mixtral",
+    "starcoder2",
+    "command-r",
 ];
 
 fn support_for_gguf(arch: &str, files: &[PathBuf]) -> Vec<Support> {
@@ -335,16 +334,8 @@ fn support_for_gguf(arch: &str, files: &[PathBuf]) -> Vec<Support> {
     vec![
         specrt_gguf_support(files),
         specrt_wgpu_gguf_support(files),
-        if known {
-            Support::yes("llama.cpp", "architecture is registered")
-        } else {
-            Support::no("llama.cpp", format!("unknown model architecture: '{arch}'"))
-        },
-        if known {
-            Support::yes("vllm", "experimental GGUF loader")
-        } else {
-            Support::no("vllm", format!("GGUF architecture '{arch}' is not supported"))
-        },
+        if known { Support::yes("llama.cpp", "architecture is registered") } else { Support::no("llama.cpp", format!("unknown model architecture: '{arch}'")) },
+        if known { Support::yes("vllm", "experimental GGUF loader") } else { Support::no("vllm", format!("GGUF architecture '{arch}' is not supported")) },
     ]
 }
 
@@ -513,10 +504,7 @@ pub fn read_gguf_header(path: &Path) -> Option<GgufHeader> {
             _ => {}
         }
     }
-    header.context_length = context
-        .get(&format!("{}.context_length", header.architecture))
-        .or_else(|| context.values().next())
-        .copied();
+    header.context_length = context.get(&format!("{}.context_length", header.architecture)).or_else(|| context.values().next()).copied();
     Some(header)
 }
 
@@ -634,8 +622,7 @@ fn pipeline_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
 }
 
 fn is_revision_folder(name: &str) -> bool {
-    matches!(name, "resolve" | "snapshots" | "main" | "blobs" | "refs")
-        || (name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()))
+    matches!(name, "resolve" | "snapshots" | "main" | "blobs" | "refs") || (name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn folder_model_name(dir: &Path) -> Option<String> {
@@ -711,11 +698,8 @@ fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> 
 
 fn newest_snapshot(snapshots: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(snapshots) else { return Vec::new() };
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
-        .collect();
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> =
+        entries.flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect();
     dirs.sort();
     dirs.into_iter().rev().map(|(_, p)| p).collect()
 }
@@ -801,12 +785,13 @@ fn spec_model(listed: &specs::Listed, hub: &Path) -> LocalModel {
         architecture: format!("spec, {} layers", layers.unwrap_or(0)),
         quant,
         context_length: None,
-        support: vec![
-            specrt,
-            Support::no("llama.cpp", "spec files are specrt only"),
-            Support::no("vllm", "spec files are specrt only"),
-        ],
-        vision: files.first().and_then(|f| f.parent()).and_then(|d| std::fs::read_to_string(d.join("config.json")).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|c| config_has_vision(&c)),
+        support: vec![specrt, Support::no("llama.cpp", "spec files are specrt only"), Support::no("vllm", "spec files are specrt only")],
+        vision: files
+            .first()
+            .and_then(|f| f.parent())
+            .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .is_some_and(|c| config_has_vision(&c)),
         files,
         origin: Some(listed.origin.clone()),
         spec_source: None,
@@ -816,11 +801,7 @@ fn spec_model(listed: &specs::Listed, hub: &Path) -> LocalModel {
 }
 
 pub fn spec_models(layers: &[SpecDir], hub: &Path) -> Vec<LocalModel> {
-    specs::list(layers)
-        .iter()
-        .filter(|l| !specrt::family::is_family(&l.table) && !specrt::family::is_kernel(&l.table))
-        .map(|l| spec_model(l, hub))
-        .collect()
+    specs::list(layers).iter().filter(|l| !specrt::family::is_family(&l.table) && !specrt::family::is_kernel(&l.table)).map(|l| spec_model(l, hub)).collect()
 }
 
 pub fn scan_specs(dir: &Path, hub: &Path) -> Vec<LocalModel> {
@@ -894,9 +875,7 @@ pub fn delete(model: &LocalModel) -> std::io::Result<()> {
     }
     match model.format {
         Format::Spec => std::fs::remove_file(&model.path),
-        _ if model.root.join("snapshots").is_dir() || model.root.file_name().is_some_and(|n| n.to_string_lossy().starts_with("models--")) => {
-            std::fs::remove_dir_all(&model.root)
-        }
+        _ if model.root.join("snapshots").is_dir() || model.root.file_name().is_some_and(|n| n.to_string_lossy().starts_with("models--")) => std::fs::remove_dir_all(&model.root),
         _ => {
             for f in &model.files {
                 std::fs::remove_file(f)?;
@@ -1022,11 +1001,7 @@ mod tests {
     fn the_hub_lists_a_supported_and_an_unsupported_architecture() {
         let hub = temp("hub");
         hf_model(&hub, "Qwen/Qwen3-0.6B", &fixture("qwen3-0.6b.config.json"));
-        hf_model(
-            &hub,
-            "acme/Weird-7B",
-            r#"{"architectures":["WeirdForCausalLM"],"model_type":"weird","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#,
-        );
+        hf_model(&hub, "acme/Weird-7B", r#"{"architectures":["WeirdForCausalLM"],"model_type":"weird","hidden_act":"silu","max_position_embeddings":4096,"torch_dtype":"bfloat16"}"#);
         let models = scan_hub(&hub);
         assert_eq!(models.len(), 2);
         let qwen = models.iter().find(|m| m.name == "Qwen/Qwen3-0.6B").unwrap();
@@ -1045,11 +1020,7 @@ mod tests {
     #[test]
     fn a_speech_model_is_not_a_text_generation_model() {
         let hub = temp("speech");
-        hf_model(
-            &hub,
-            "openai/whisper-tiny.en",
-            r#"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#,
-        );
+        hf_model(&hub, "openai/whisper-tiny.en", r#"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#);
         let m = &scan_hub(&hub)[0];
         assert!(m.support.iter().all(|s| !s.supported));
         assert!(m.support_for("vllm").unwrap().reason.contains("not a text generation"));
@@ -1115,13 +1086,16 @@ mod tests {
         let fixtures = engine_config_fixtures();
         assert!(fixtures.len() >= 12, "{} fixtures", fixtures.len());
         for (name, config) in &fixtures {
-            let engine = specrt::spec::Spec::from_hf_config(&config.to_string()).or_else(|_| specrt::spec::Spec::from_hf_config_duplex(&config.to_string())).or_else(|e| match specrt::speech::service::is_speech_config(&config.to_string()) {
-                true => specrt::spec::Spec::from_hf_config_speech(&config.to_string()),
-                false => Err(e),
-            }).or_else(|e| match specrt::speech::tts::is_tts_config(&config.to_string()) {
-                true => specrt::spec::Spec::from_hf_config_tts(&config.to_string()),
-                false => Err(e),
-            });
+            let engine = specrt::spec::Spec::from_hf_config(&config.to_string())
+                .or_else(|_| specrt::spec::Spec::from_hf_config_duplex(&config.to_string()))
+                .or_else(|e| match specrt::speech::service::is_speech_config(&config.to_string()) {
+                    true => specrt::spec::Spec::from_hf_config_speech(&config.to_string()),
+                    false => Err(e),
+                })
+                .or_else(|e| match specrt::speech::tts::is_tts_config(&config.to_string()) {
+                    true => specrt::spec::Spec::from_hf_config_tts(&config.to_string()),
+                    false => Err(e),
+                });
             let s = specrt_support(config);
             assert_eq!(s.supported, engine.is_ok(), "{name}: library says {:?}, engine says {:?}", s, engine.err());
             assert_eq!(s.supported, !engine_refuses.contains(&name.as_str()), "{name}: {}", s.reason);
@@ -1403,5 +1377,4 @@ mod tests {
         assert_eq!(models[0].name, "unsloth/Qwen3-8B-GGUF Q4_K_M");
         assert_eq!(models[0].lineage.as_ref().unwrap().relation, Relation::Quantized);
     }
-
 }

@@ -238,10 +238,7 @@ fn m1_kernels() -> Vec<(String, Kernel)> {
         .num("logit_scale", 0.5)
         .num("logit_softcap", 30.0)
         .word("mlp_act", "silu");
-    let mut out: Vec<(String, Kernel)> = kir::desc::COMPOSED
-        .iter()
-        .map(|(n, _)| (format!("compose_{n}"), kir::desc::Description::composed(n).unwrap().build(&t, &shape).unwrap()))
-        .collect();
+    let mut out: Vec<(String, Kernel)> = kir::desc::COMPOSED.iter().map(|(n, _)| (format!("compose_{n}"), kir::desc::Description::composed(n).unwrap().build(&t, &shape).unwrap())).collect();
     out.push(("rmsnorm".into(), Kernel::rmsnorm(&t, 1024, 1e-6, 256).unwrap()));
     out.push(("rmsnorm_segment".into(), Kernel::rmsnorm_segment(&t, "q_norm_rows", 64, 128, 0, 1e-6, 256).unwrap()));
     out.push(("add_rmsnorm".into(), Kernel::add_rmsnorm(&t, 1024, 1e-6, 1.0, 256).unwrap()));
@@ -288,11 +285,7 @@ fn msl_kernels_pass_the_static_check() {
         assert_eq!(indices, (0..indices.len()).collect::<Vec<_>>(), "{name}");
         assert!(indices.len() <= 31, "{name}");
         assert_eq!(indices.len(), k.params.len() + 1, "{name}");
-        let bytes: u32 = src
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("threadgroup float red["))
-            .map(|r| r.split(']').next().unwrap().parse::<u32>().unwrap() * 4)
-            .sum();
+        let bytes: u32 = src.lines().filter_map(|l| l.trim().strip_prefix("threadgroup float red[")).map(|r| r.split(']').next().unwrap().parse::<u32>().unwrap() * 4).sum();
         assert_eq!(bytes, k.smem_bytes, "{name}");
     }
 }

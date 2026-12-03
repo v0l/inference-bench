@@ -15,7 +15,10 @@ fn noise(n: usize, seed: u64, scale: f32) -> Vec<f32> {
 
 fn gpu_module(spec: &Spec) -> (std::sync::Arc<cudarc::driver::CudaStream>, std::sync::Arc<cudarc::driver::CudaModule>, specrt::codegen::Module) {
     let ctx = cudarc::driver::CudaContext::new(0).expect("a CUDA device");
-    let (major, minor) = (ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).unwrap(), ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR).unwrap());
+    let (major, minor) = (
+        ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).unwrap(),
+        ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR).unwrap(),
+    );
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let module = specrt::codegen::Module::generate_kv(spec, 4096, 1, &target).unwrap();
     let arch: &'static str = Box::leak(format!("compute_{major}{minor}{}", if module.arch_features { "a" } else { "" }).into_boxed_str());
@@ -49,7 +52,8 @@ fn joined_delta_kernels_are_bit_identical_to_the_kernels_they_replace() {
     let state = stream.clone_htod(&noise(slots * conv * (la.conv_kernel - 1), 3, 4.0)).unwrap();
     let slot = 2i32;
     let (mix_a, mix_b) = (stream.alloc_zeros::<f32>(n * conv).unwrap(), stream.alloc_zeros::<f32>(n * conv).unwrap());
-    let (qa, qb, ka, kb) = (stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap());
+    let (qa, qb, ka, kb) =
+        (stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap());
     let k = f("gdn_conv_prefill");
     let mut b = stream.launch_builder(&k);
     b.arg(&lin).arg(&w).arg(&state).arg(&mix_a).arg(&slot);
@@ -132,10 +136,13 @@ fn the_compiled_planes_prefill_plan_runs_both_delta_joins() {
     let t = kir::Target::sm_120();
     let plan = specrt::compile::compile(&s, specrt::plan::Plan::build(&s, specrt::plan::Phase::Prefill, true), &t, &specrt::compile::Options::planes(4096).with_delta_joins(true)).unwrap();
     let ops = plan.layer(specrt::spec::Block::Linear);
-    let kernels: Vec<&str> = ops.iter().filter_map(|o| match o {
-        specrt::plan::Op::Fused(f) => Some(f.emitted[0].1.kernel),
-        _ => None,
-    }).collect();
+    let kernels: Vec<&str> = ops
+        .iter()
+        .filter_map(|o| match o {
+            specrt::plan::Op::Fused(f) => Some(f.emitted[0].1.kernel),
+            _ => None,
+        })
+        .collect();
     assert_eq!(kernels, [specrt::codegen::DELTA_CONV_QK_NORM, specrt::codegen::DELTA_GATED_NORM_QUANT], "{ops:?}");
     assert!(!ops.contains(&specrt::plan::Op::GdnConv) && !ops.contains(&specrt::plan::Op::GdnGatedNorm));
     specrt::signature::validate_plan(&plan, &s).unwrap();

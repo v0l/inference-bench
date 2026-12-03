@@ -25,7 +25,10 @@ fn all_specs() -> Vec<(String, Spec)> {
             Spec::from_hf_config_serving(&json).or_else(|_| Spec::describe_hf_config(&json)).ok()
         } else if p.is_dir() && p.join("config.json").exists() {
             Spec::from_hf_config_serving(&std::fs::read_to_string(p.join("config.json")).unwrap()).ok()
-        } else if (name.ends_with(".toml") || name.ends_with(".kir")) && !name.starts_with("family-") && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel ")) {
+        } else if (name.ends_with(".toml") || name.ends_with(".kir"))
+            && !name.starts_with("family-")
+            && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel "))
+        {
             Spec::load(&p).ok()
         } else {
             None
@@ -155,10 +158,13 @@ fn passes_leave_single_rank_plans_alone_but_the_delta_joins() {
         for phase in [Phase::Prefill, Phase::Decode, Phase::Verify] {
             let plan = Plan::build(&spec, phase, true);
             let got = compile(&spec, plan.clone(), &sm120(), &Options::planes(4096).with_delta_joins(true)).unwrap();
-            let fused: Vec<&specrt::plan::Fused> = all_ops(&got).into_iter().filter_map(|o| match o {
-                Op::Fused(f) => Some(f),
-                _ => None,
-            }).collect();
+            let fused: Vec<&specrt::plan::Fused> = all_ops(&got)
+                .into_iter()
+                .filter_map(|o| match o {
+                    Op::Fused(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
             assert!(fused.iter().all(|f| phase == Phase::Prefill && matches!(f.members[..], [Op::GdnConv, Op::GdnQkNorm] | [Op::GdnGatedNorm, Op::Linear { .. }])), "{name} {phase:?}");
             joined += fused.len();
             assert_eq!(flat(&got), plan, "{name} {phase:?}");
@@ -231,10 +237,12 @@ fn step_kernels(spec: &Spec) -> Vec<Vec<String>> {
 fn plan_kernels(spec: &Spec, plan: &Plan) -> Vec<Vec<String>> {
     let t = sm120();
     let names = |ops: &[Op], layer: usize| -> Vec<String> {
-        ops.iter().flat_map(|o| match o {
-            Op::MoeExperts => vec!["moe_up_bf16".to_string(), "moe_down_bf16".to_string()],
-            o => o.kernels(spec, layer, 1, &t),
-        }).collect()
+        ops.iter()
+            .flat_map(|o| match o {
+                Op::MoeExperts => vec!["moe_up_bf16".to_string(), "moe_down_bf16".to_string()],
+                o => o.kernels(spec, layer, 1, &t),
+            })
+            .collect()
     };
     let mut out = Vec::new();
     for i in 0..spec.layers.count {
@@ -248,7 +256,13 @@ fn plan_kernels(spec: &Spec, plan: &Plan) -> Vec<Vec<String>> {
 }
 
 fn runs_single_step(spec: &Spec) -> bool {
-    spec.attention.node.is_empty() && spec.requanted_linears().is_empty() && spec.mixer.is_none() && spec.hyper.is_none() && !spec.layers.split && spec.mlp.mapped.is_none() && spec.dims.head_rows.is_none()
+    spec.attention.node.is_empty()
+        && spec.requanted_linears().is_empty()
+        && spec.mixer.is_none()
+        && spec.hyper.is_none()
+        && !spec.layers.split
+        && spec.mlp.mapped.is_none()
+        && spec.dims.head_rows.is_none()
 }
 
 fn assert_single_matches(name: &str, spec: &Spec) {

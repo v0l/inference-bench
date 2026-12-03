@@ -13,9 +13,13 @@ fn env_path(name: &str) -> PathBuf {
 fn real_phonon_through_the_route_gives_the_f2_engine_audio_byte_for_byte() {
     let dir = env_path("PHONON_DIR");
     let count: usize = std::env::var("SPEECH_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
-    let rig = start_with(config(&format!("[[models]]\nid = 'phonon'\nmodel = {:?}\npreload = true\n", dir.display().to_string())), |max_ctx: Option<usize>| -> Result<Box<dyn inference_bench_core::target::Target>, inference_bench_core::result::BackendError> {
-        Ok(Box::new(inference_bench_core::native::Native::new(max_ctx)))
-    }, Default::default());
+    let rig = start_with(
+        config(&format!("[[models]]\nid = 'phonon'\nmodel = {:?}\npreload = true\n", dir.display().to_string())),
+        |max_ctx: Option<usize>| -> Result<Box<dyn inference_bench_core::target::Target>, inference_bench_core::result::BackendError> {
+            Ok(Box::new(inference_bench_core::native::Native::new(max_ctx)))
+        },
+        Default::default(),
+    );
     wait_for_load(&rig);
     let engine: Vec<Value> = std::fs::read_to_string(env_path("F2_ENGINE").join("engine.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let rows: Vec<Value> = std::fs::read_to_string(env_path("F2_SENTENCES")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -39,13 +43,27 @@ fn real_phonon_through_the_route_gives_the_f2_engine_audio_byte_for_byte() {
         let same = got[..] == want[44..];
         println!("{id}: {} samples, f2 {} samples, headers after {first:.2}s, done in {total:.2}s, byte equal {same}", got.len() / 2, (want.len() - 44) / 2);
         equal += usize::from(same);
-        let wav = agent().post(format!("{}/v1/audio/speech", rig.url)).header("content-type", "application/json").send(json!({"model": "kokoro", "input": row["text"], "voice": row["voice_name"], "seed": 1484}).to_string()).unwrap().body_mut().with_config().limit(64 << 20).read_to_vec().unwrap();
+        let wav = agent()
+            .post(format!("{}/v1/audio/speech", rig.url))
+            .header("content-type", "application/json")
+            .send(json!({"model": "kokoro", "input": row["text"], "voice": row["voice_name"], "seed": 1484}).to_string())
+            .unwrap()
+            .body_mut()
+            .with_config()
+            .limit(64 << 20)
+            .read_to_vec()
+            .unwrap();
         assert_eq!(wav, want, "{id}: the WAV answer equals the f2 file");
     }
     assert_eq!(equal, picked.len(), "streamed PCM equals the f2 WAV data for every clip");
     let paragraph: String = rows.iter().filter(|r| r["voice_name"] == "Harper").take(8).map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>().join(" ");
     let started = std::time::Instant::now();
-    let resp = agent().post(format!("{}/v1/audio/speech", rig.url)).header("content-type", "application/json").header("accept-encoding", "identity").send(json!({"model": "kokoro", "input": paragraph, "voice": "Harper", "response_format": "pcm"}).to_string()).unwrap();
+    let resp = agent()
+        .post(format!("{}/v1/audio/speech", rig.url))
+        .header("content-type", "application/json")
+        .header("accept-encoding", "identity")
+        .send(json!({"model": "kokoro", "input": paragraph, "voice": "Harper", "response_format": "pcm"}).to_string())
+        .unwrap();
     let mut body = resp.into_body().into_reader();
     let mut frame = vec![0u8; 2 * 1920];
     std::io::Read::read_exact(&mut body, &mut frame).unwrap();

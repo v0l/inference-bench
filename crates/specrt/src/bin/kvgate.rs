@@ -185,7 +185,10 @@ fn agentic_transcript(tok: &Tokenizer, len: usize, root: &str) -> Result<Vec<u32
     let mut files = Vec::new();
     collect_files(&root, &mut files);
     anyhow::ensure!(!files.is_empty(), "no corpus files under {}", root.display());
-    let mut out = encode(tok, "<|im_start|>system\nYou are a coding agent with shell, read_file and edit_file tools. Work step by step.<|im_end|>\n<|im_start|>user\nAutomate the checkout flow of the order portal and keep notes as you go.<|im_end|>\n")?;
+    let mut out = encode(
+        tok,
+        "<|im_start|>system\nYou are a coding agent with shell, read_file and edit_file tools. Work step by step.<|im_end|>\n<|im_start|>user\nAutomate the checkout flow of the order portal and keep notes as you go.<|im_end|>\n",
+    )?;
     let mut turn = 0usize;
     while out.len() < len {
         let path = &files[(turn * 7) % files.len()];

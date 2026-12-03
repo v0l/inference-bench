@@ -34,7 +34,10 @@ fn spec_at(snapshot: &Path, dir: &str) -> Spec {
     spec.repo = snapshot.display().to_string();
     spec.quant_keep.first_layers = 0;
     spec.quant_keep.last_layers = 0;
-    spec.quant_plan = QuantPlan { layers: (0..spec.layers.count).map(|l| if l == 1 && spec.moe.is_none() { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l == 0) }).collect(), kernels: Vec::new() };
+    spec.quant_plan = QuantPlan {
+        layers: (0..spec.layers.count).map(|l| if l == 1 && spec.moe.is_none() { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l == 0) }).collect(),
+        kernels: Vec::new(),
+    };
     spec.runtime.quantize_cache = true;
     spec.apply_quantize().unwrap();
     spec

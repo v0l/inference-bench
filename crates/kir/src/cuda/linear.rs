@@ -4,15 +4,15 @@ mod chunk_prep;
 mod chunk_scan;
 mod common;
 mod conv;
-mod prim;
 mod draft;
 mod draft_streams;
+mod prim;
 mod ssd;
 mod step;
 mod verify;
 
-use common::common;
 use crate::linear::{Family, LinearError, LinearKernel, constants};
+use common::common;
 
 pub(crate) fn chunked_scans(kernels: &[crate::Kernel]) -> Result<String, String> {
     let mut out = String::new();
@@ -25,7 +25,6 @@ pub(crate) fn chunked_scans(kernels: &[crate::Kernel]) -> Result<String, String>
     }
     Ok(if out.is_empty() { out } else { format!("{}\n{}\n{out}", chunk_lib::library(), chunk_lib::planes()) })
 }
-
 
 pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearError> {
     let Some(first) = kernels.iter().find(|k| k.family.uses_shape()).or(kernels.first()) else { return Ok(crate::KirSource::default()) };

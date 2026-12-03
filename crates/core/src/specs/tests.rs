@@ -50,15 +50,12 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn an_update_takes_good_specs_and_keeps_the_old_copy_of_a_bad_one() {    let r = rig();
+fn an_update_takes_good_specs_and_keeps_the_old_copy_of_a_bad_one() {
+    let r = rig();
     let store = SpecStore::new(&temp("bad"));
     r.publish(&[file("a.kir", &spec_text("a", 2)), file("c.kir", &spec_text("c", 2))], "v1", "1111111aaaa");
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
-    r.publish(
-        &[file("a.kir", &spec_text("a", 3)), file("b.kir", &spec_text("b", 4)), file("c.kir", "spec \"c\" {\n    broken = [\n}")],
-        "v2",
-        "2222222bbbb",
-    );
+    r.publish(&[file("a.kir", &spec_text("a", 3)), file("b.kir", &spec_text("b", 4)), file("c.kir", "spec \"c\" {\n    broken = [\n}")], "v2", "2222222bbbb");
     let Outcome::Updated(changes) = store.update(&r.cfg).unwrap() else { panic!("expected an update") };
     assert_eq!(changes.added, vec!["b"]);
     assert_eq!(changes.updated, vec!["a"]);
@@ -178,12 +175,7 @@ fn a_failed_update_leaves_the_old_folder_in_place() {
     assert!(store.update(&r.cfg).is_err());
     assert_eq!(read_dir_files(&store.current()), before);
     std::fs::remove_file(store.root().join(".history")).unwrap();
-    r.script.serve_file(FakeFile {
-        path: r.commits_path(),
-        body: b"this is not a commit".to_vec(),
-        etag: Some("\"v3\"".into()),
-        status: None,
-    });
+    r.script.serve_file(FakeFile { path: r.commits_path(), body: b"this is not a commit".to_vec(), etag: Some("\"v3\"".into()), status: None });
     assert!(store.update(&r.cfg).is_err());
     r.script.serve_file(FakeFile { path: r.commits_path(), status: Some(500), ..FakeFile::default() });
     assert!(store.update(&r.cfg).unwrap_err().to_string().contains("500"));
@@ -248,10 +240,7 @@ fn a_pinned_tag_fetches_the_tag_ref() {
     assert_eq!(cfg.source(), "v0l/inference-bench@v0.2.0");
     let branch = SpecsConfig { base: "https://x".into(), ..SpecsConfig::default() };
     assert_eq!(branch.url(), "https://x/repos/v0l/inference-bench/commits/refs/heads/master");
-    assert_eq!(
-        branch.contents_url("abc1234", Some("a.kir")),
-        "https://x/repos/v0l/inference-bench/contents/crates/specrt/specs/a.kir?ref=abc1234"
-    );
+    assert_eq!(branch.contents_url("abc1234", Some("a.kir")), "https://x/repos/v0l/inference-bench/contents/crates/specrt/specs/a.kir?ref=abc1234");
 }
 
 #[test]

@@ -170,12 +170,7 @@ impl SpecOrigin {
     pub fn label(&self) -> String {
         match self {
             SpecOrigin::Folder => "your folder".into(),
-            SpecOrigin::Updated(g) => format!(
-                "updated from GitHub {} ({}) at {}",
-                g.source,
-                g.short_commit(),
-                g.fetched_at.format("%Y-%m-%d %H:%M UTC")
-            ),
+            SpecOrigin::Updated(g) => format!("updated from GitHub {} ({}) at {}", g.source, g.short_commit(), g.fetched_at.format("%Y-%m-%d %H:%M UTC")),
             SpecOrigin::Embedded => format!("embedded in inference-bench {}", env!("CARGO_PKG_VERSION")),
             SpecOrigin::Checkout => "source checkout".into(),
         }
@@ -215,8 +210,7 @@ impl Listed {
 
 fn toml_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut paths: Vec<PathBuf> =
-        entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir")).collect();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir")).collect();
     paths.sort();
     paths
 }
@@ -249,10 +243,7 @@ pub fn list(layers: &[SpecDir]) -> Vec<Listed> {
 }
 
 pub fn find(name: &str, layers: &[SpecDir]) -> Option<PathBuf> {
-    list(layers)
-        .into_iter()
-        .find(|l| l.loadable() && (l.name == name || l.path.file_stem().is_some_and(|s| s == name)))
-        .map(|l| l.path)
+    list(layers).into_iter().find(|l| l.loadable() && (l.name == name || l.path.file_stem().is_some_and(|s| s == name))).map(|l| l.path)
 }
 
 pub fn checkout_dirs() -> Vec<PathBuf> {
@@ -341,19 +332,13 @@ pub fn family_source(layers: &[SpecDir], model_type: Option<&str>, gguf_arch: Op
         (None, Some(a)) => registry.for_gguf(a),
         _ => None,
     }?;
-    let origin = texts
-        .into_iter()
-        .find(|(t, _)| table_of(t).and_then(|t| t.get("name").and_then(|n| n.as_str().map(String::from))).as_deref() == Some(family.name.as_str()))
-        .map(|(_, o)| o)?;
+    let origin = texts.into_iter().find(|(t, _)| table_of(t).and_then(|t| t.get("name").and_then(|n| n.as_str().map(String::from))).as_deref() == Some(family.name.as_str())).map(|(_, o)| o)?;
     Some(FamilySource { family: family.name.clone(), origin })
 }
 
 fn plain_toml(name: &str) -> bool {
     let stem = name.strip_suffix(".kir").or_else(|| name.strip_suffix(".toml")).unwrap_or("");
-    !stem.is_empty()
-        && !name.starts_with('.')
-        && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !stem.is_empty() && !name.starts_with('.') && !name.contains("..") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 #[derive(Debug, Default)]
@@ -405,12 +390,7 @@ fn get(cfg: &SpecsConfig, agent: &ureq::Agent, url: &str, accept: &str) -> Resul
 fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extracted> {
     let listing_url = cfg.contents_url(commit, None);
     let mut resp = get(cfg, agent, &listing_url, "application/vnd.github+json")?;
-    let text = resp
-        .body_mut()
-        .with_config()
-        .limit(LISTING_LIMIT)
-        .read_to_string()
-        .with_context(|| format!("{listing_url}: listing over {LISTING_LIMIT} bytes or broken"))?;
+    let text = resp.body_mut().with_config().limit(LISTING_LIMIT).read_to_string().with_context(|| format!("{listing_url}: listing over {LISTING_LIMIT} bytes or broken"))?;
     let listing: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{listing_url} is not a directory listing"))?;
     let entries = listing.as_array().with_context(|| format!("{listing_url} is not a directory listing"))?;
     let mut out = Extracted { commit: Some(commit.to_string()), ..Extracted::default() };
@@ -451,25 +431,15 @@ fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extr
 }
 
 fn spec_name(file: &str, text: &str) -> String {
-    table_of(text)
-        .and_then(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
-        .unwrap_or_else(|| file.trim_end_matches(".toml").trim_end_matches(".kir").to_string())
+    table_of(text).and_then(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).unwrap_or_else(|| file.trim_end_matches(".toml").trim_end_matches(".kir").to_string())
 }
 
 fn read_dir_files(dir: &Path) -> BTreeMap<String, String> {
-    toml_files(dir)
-        .into_iter()
-        .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), std::fs::read_to_string(&p).ok()?)))
-        .collect()
+    toml_files(dir).into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), std::fs::read_to_string(&p).ok()?))).collect()
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(timeout))
-        .build()
-        .into()
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(timeout)).build().into()
 }
 
 fn stamp(now: DateTime<Utc>) -> String {
@@ -605,9 +575,7 @@ impl SpecStore {
     pub fn due(&self, cfg: &SpecsConfig, now: DateTime<Utc>) -> bool {
         let Some(every) = cfg.interval() else { return false };
         match self.state().checked_at {
-            Some(t) if self.state().source == cfg.source() => {
-                now.signed_duration_since(t).to_std().unwrap_or_default() >= every
-            }
+            Some(t) if self.state().source == cfg.source() => now.signed_duration_since(t).to_std().unwrap_or_default() >= every,
             _ => true,
         }
     }
@@ -691,10 +659,7 @@ impl SpecStore {
         };
         if changes.is_empty() && self.current().is_dir() {
             std::fs::remove_dir_all(&incoming)?;
-            std::fs::write(
-                self.current().join(META),
-                serde_json::to_string_pretty(&Generation { source: cfg.source(), commit: changes.commit.clone(), fetched_at: now })?,
-            )?;
+            std::fs::write(self.current().join(META), serde_json::to_string_pretty(&Generation { source: cfg.source(), commit: changes.commit.clone(), fetched_at: now })?)?;
             return Ok(changes);
         }
         if let Err(e) = self.swap(&incoming, now) {
@@ -713,14 +678,7 @@ impl SpecStore {
         Ok(changes)
     }
 
-    fn build_incoming(
-        &self,
-        incoming: &Path,
-        old: &BTreeMap<String, String>,
-        extracted: Extracted,
-        cfg: &SpecsConfig,
-        now: DateTime<Utc>,
-    ) -> Result<Changes> {
+    fn build_incoming(&self, incoming: &Path, old: &BTreeMap<String, String>, extracted: Extracted, cfg: &SpecsConfig, now: DateTime<Utc>) -> Result<Changes> {
         std::fs::create_dir_all(incoming)?;
         let mut changes = Changes { commit: extracted.commit.clone(), ..Changes::default() };
         let mut written: BTreeMap<String, String> = BTreeMap::new();
@@ -766,10 +724,7 @@ impl SpecStore {
                 changes.removed.push(spec_name(file, text));
             }
         }
-        std::fs::write(
-            incoming.join(META),
-            serde_json::to_string_pretty(&Generation { source: cfg.source(), commit: extracted.commit, fetched_at: now })?,
-        )?;
+        std::fs::write(incoming.join(META), serde_json::to_string_pretty(&Generation { source: cfg.source(), commit: extracted.commit, fetched_at: now })?)?;
         Ok(changes)
     }
 

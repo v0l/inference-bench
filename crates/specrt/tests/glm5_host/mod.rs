@@ -34,10 +34,12 @@ pub struct Knobs {
 }
 
 pub fn planes(x: &[f32]) -> Vec<f32> {
-    x.iter().map(|&v| {
-        let hi = bf16(v);
-        hi + bf16(v - hi)
-    }).collect()
+    x.iter()
+        .map(|&v| {
+            let hi = bf16(v);
+            hi + bf16(v - hi)
+        })
+        .collect()
 }
 
 pub fn bf16(v: f32) -> f32 {
@@ -200,9 +202,7 @@ pub fn collapse(mix: &Mix, streams: &[Vec<f32>]) -> Vec<f32> {
 
 pub fn expand(mix: &Mix, y: &[f32], streams: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let n = streams.len();
-    (0..n)
-        .map(|o| (0..y.len()).map(|d| mix.post[o] * y[d] + (0..n).map(|i| mix.comb[i * n + o] * streams[i][d]).sum::<f32>()).collect())
-        .collect()
+    (0..n).map(|o| (0..y.len()).map(|d| mix.post[o] * y[d] + (0..n).map(|i| mix.comb[i * n + o] * streams[i][d]).sum::<f32>()).collect()).collect()
 }
 
 struct KdaState {

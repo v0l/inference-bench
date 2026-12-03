@@ -37,14 +37,19 @@ pub const TILE_ROWS: usize = kir::wgsl::TILE_ROWS as usize;
 pub const ROW_SPAN: u32 = 32768;
 pub const ELEMENT_SPAN: u32 = 8388608;
 
-
 pub fn kernels_for(op: &Op, spec: &Spec, tokens: usize) -> Result<Vec<&'static str>> {
     Ok(match op {
         Op::Embed => vec!["embed"],
         Op::Splice | Op::Input { .. } => anyhow::bail!("vision and input streams are not yet on wgpu"),
         Op::Norm { .. } => vec!["rmsnorm"],
         Op::Linear { weight, .. } => {
-            let mut k = vec![if tokens == 1 { "linear" } else if tokens >= TILE_MIN_TOKENS { "linear_tile" } else { "linear_t8" }];
+            let mut k = vec![if tokens == 1 {
+                "linear"
+            } else if tokens >= TILE_MIN_TOKENS {
+                "linear_tile"
+            } else {
+                "linear_t8"
+            }];
             if *weight == Weight::Qkv && spec.attention.qkv_bias {
                 k.push("bias");
             }
@@ -126,6 +131,7 @@ pub fn unsupported(spec: &Spec) -> Option<String> {
             Quant::Q8 => return Some("q8 safetensors weights are not yet on wgpu (GGUF Q8_0 is)".into()),
             Quant::Fp8Block128 | Quant::Fp8Channel => return Some("FP8 weights are not yet on wgpu".into()),
             Quant::Nvfp4G16 => return Some("NVFP4 weights are not yet on wgpu".into()),
+            Quant::Affine => return Some("MLX affine weights are not yet on wgpu".into()),
         }
     }
     if spec.rope_constants().kind == 4 {

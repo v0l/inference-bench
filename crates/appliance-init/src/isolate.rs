@@ -3,9 +3,7 @@ use toml::{Table, Value};
 pub fn parse_cpu_list(text: &str) -> Vec<usize> {
     let mut cpus = Vec::new();
     for part in text.trim().split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (range, stride) = part
-            .split_once(':')
-            .map_or((part, 1), |(r, s)| (r, s.parse().unwrap_or(1).max(1)));
+        let (range, stride) = part.split_once(':').map_or((part, 1), |(r, s)| (r, s.parse().unwrap_or(1).max(1)));
         match range.split_once('-') {
             Some((a, b)) => {
                 if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
@@ -21,15 +19,11 @@ pub fn parse_cpu_list(text: &str) -> Vec<usize> {
 }
 
 pub fn isolated() -> Vec<usize> {
-    std::fs::read_to_string("/sys/devices/system/cpu/isolated")
-        .map(|t| parse_cpu_list(&t))
-        .unwrap_or_default()
+    std::fs::read_to_string("/sys/devices/system/cpu/isolated").map(|t| parse_cpu_list(&t)).unwrap_or_default()
 }
 
 pub fn nohz_full() -> Vec<usize> {
-    std::fs::read_to_string("/sys/devices/system/cpu/nohz_full")
-        .map(|t| parse_cpu_list(&t))
-        .unwrap_or_default()
+    std::fs::read_to_string("/sys/devices/system/cpu/nohz_full").map(|t| parse_cpu_list(&t)).unwrap_or_default()
 }
 
 pub fn decode_cpu(isolated: &[usize]) -> Option<usize> {

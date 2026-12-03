@@ -1,7 +1,7 @@
 #![cfg(all(feature = "metal", target_os = "macos"))]
 
-use specrt::backends::metal::{Buffer, Metal};
 use specrt::backends::Backend;
+use specrt::backends::metal::{Buffer, Metal};
 use specrt::spec::Spec;
 use specrt::wgsl;
 use std::path::Path;

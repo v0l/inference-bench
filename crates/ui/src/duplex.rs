@@ -32,7 +32,14 @@ pub fn load_page(app: &mut App, ui: &mut egui::Ui) -> bool {
     let Some(mut d) = app.duplex_load.take() else { return false };
     let cards = crate::loadpage::cards(app);
     let free = d.device.and_then(|o| cards.iter().find(|c| c.0 == o)).map(|c| c.2).or_else(|| app.free_gpu_bytes());
-    let page = crate::loadpage::Page { id: "duplex-load", model: d.model.clone(), kind: specrt::media::ModelKind::Duplex, serves: "/v1/duplex websocket, /v1/realtime", replacing: !app.loaded_all().is_empty(), ready: true };
+    let page = crate::loadpage::Page {
+        id: "duplex-load",
+        model: d.model.clone(),
+        kind: specrt::media::ModelKind::Duplex,
+        serves: "/v1/duplex websocket, /v1/realtime",
+        replacing: !app.loaded_all().is_empty(),
+        ready: true,
+    };
     let action = crate::loadpage::show(ui, &page, |ui| {
         let mut changed = false;
         section(ui, "sessions", "conversations served at once", |ui| {
@@ -67,7 +74,10 @@ pub fn load_page(app: &mut App, ui: &mut egui::Ui) -> bool {
                 Err(e) => status(ui, false, e),
             }
         });
-        hint(ui, "A duplex model talks and listens at once. Once loaded, start the server and connect a client to the /v1/duplex websocket: frames of 24 kHz PCM16 audio go both ways, the model's words come back as text events.");
+        hint(
+            ui,
+            "A duplex model talks and listens at once. Once loaded, start the server and connect a client to the /v1/duplex websocket: frames of 24 kHz PCM16 audio go both ways, the model's words come back as text events.",
+        );
     });
     match action {
         crate::loadpage::Action::Load => {
@@ -108,18 +118,16 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                         Line::new().legend("gpu").column(ui, 120.0).value(landing.text.trim_start_matches("running on ")).wrapped(ui);
                     }
                 });
-                section(ui, "connect", "stream audio to it", |ui| {
-                    match &url {
-                        Some(u) => {
-                            let ws = inference_bench_core::duplex_client::ws_url(u, "/v1/duplex");
-                            Line::new().legend("websocket").column(ui, 120.0).value(&ws).wrapped(ui);
-                            Line::new().legend("try it").column(ui, 120.0).value(format!("inference-bench duplex --url {u} --wav in.wav --out out.wav")).wrapped(ui);
-                        }
-                        None => {
-                            status(ui, false, "the server is off: start it on the Server tab to open /v1/duplex");
-                            if ui.add(Key::new("server tab").outline(VALUE).id_salt("duplex-server")).clicked() {
-                                app.tab = crate::Tab::Server;
-                            }
+                section(ui, "connect", "stream audio to it", |ui| match &url {
+                    Some(u) => {
+                        let ws = inference_bench_core::duplex_client::ws_url(u, "/v1/duplex");
+                        Line::new().legend("websocket").column(ui, 120.0).value(&ws).wrapped(ui);
+                        Line::new().legend("try it").column(ui, 120.0).value(format!("inference-bench duplex --url {u} --wav in.wav --out out.wav")).wrapped(ui);
+                    }
+                    None => {
+                        status(ui, false, "the server is off: start it on the Server tab to open /v1/duplex");
+                        if ui.add(Key::new("server tab").outline(VALUE).id_salt("duplex-server")).clicked() {
+                            app.tab = crate::Tab::Server;
                         }
                     }
                 });

@@ -96,7 +96,9 @@ fn the_mapper_names_no_architecture_activation_or_quant_method() {
     let mut forbidden: Vec<String> = r.families().iter().flat_map(|f| f.matches.model_types.iter().cloned()).collect();
     forbidden.extend(r.families().iter().flat_map(|f| f.activation.map.keys().cloned()));
     forbidden.extend(r.families().iter().flat_map(|f| f.gguf.pretokenizers.keys().cloned()));
-    forbidden.extend(["gelu", "silu", "swish", "compressed-tensors", "float-quantized", "nvfp4-pack-quantized", "e4m3", "gptq", "awq", "bfloat16", "float16", "float32", "gemma", "mistral"].map(String::from));
+    forbidden.extend(
+        ["gelu", "silu", "swish", "compressed-tensors", "float-quantized", "nvfp4-pack-quantized", "e4m3", "gptq", "awq", "bfloat16", "float16", "float32", "gemma", "mistral"].map(String::from),
+    );
     forbidden.sort();
     forbidden.dedup();
     for file in ["src/spec.rs", "src/gguf.rs", "src/family.rs"] {
@@ -148,7 +150,22 @@ fn a_family_declared_config_key_is_not_unread() {
 fn every_key_the_engine_list_dropped_is_declared_by_a_family() {
     let r = Registry::embedded();
     let keys = r.config_keys();
-    for key in ["embedding_multiplier", "attention_multiplier", "residual_multiplier", "logits_scaling", "no_rope_layers", "sliding_window_pattern", "rope_local_base_freq", "attn_layer_indices", "mamba_n_heads", "mamba_d_head", "mamba_d_state", "mamba_n_groups", "mamba_d_conv", "mamba_expand"] {
+    for key in [
+        "embedding_multiplier",
+        "attention_multiplier",
+        "residual_multiplier",
+        "logits_scaling",
+        "no_rope_layers",
+        "sliding_window_pattern",
+        "rope_local_base_freq",
+        "attn_layer_indices",
+        "mamba_n_heads",
+        "mamba_d_head",
+        "mamba_d_state",
+        "mamba_n_groups",
+        "mamba_d_conv",
+        "mamba_expand",
+    ] {
         assert!(keys.iter().any(|k| k == key), "{key} is not declared by any family");
         assert!(!specrt::spec::HF_CONFIG_KEYS.contains(&key), "{key} is still in the engine list");
     }

@@ -158,7 +158,21 @@ impl PlacementConfig {
 
 impl Default for PlacementConfig {
     fn default() -> Self {
-        PlacementConfig { objective: Objective::Latency, context: 8192, slots: 1, devices: Vec::new(), stages: Vec::new(), micro_batch: None, discovery: Discovery::Static, mdns_port: 5353, mdns_interface: None, remote: None, max_tp: None, weight_bytes: None, kv_pool_bytes: None }
+        PlacementConfig {
+            objective: Objective::Latency,
+            context: 8192,
+            slots: 1,
+            devices: Vec::new(),
+            stages: Vec::new(),
+            micro_batch: None,
+            discovery: Discovery::Static,
+            mdns_port: 5353,
+            mdns_interface: None,
+            remote: None,
+            max_tp: None,
+            weight_bytes: None,
+            kv_pool_bytes: None,
+        }
     }
 }
 
@@ -172,15 +186,16 @@ impl PlacementConfig {
             let ordinal = self.devices[i].ordinal.unwrap_or(i);
             let measured: Vec<&crate::link::PairProbe> = probes
                 .iter()
-                .filter(|p| (p.a == ordinal || p.b == ordinal) && self.devices.iter().enumerate().any(|(j, d)| j != i && d.host.as_deref() == Some(&host) && d.ordinal.unwrap_or(j) == if p.a == ordinal { p.b } else { p.a }))
+                .filter(|p| {
+                    (p.a == ordinal || p.b == ordinal)
+                        && self.devices.iter().enumerate().any(|(j, d)| j != i && d.host.as_deref() == Some(&host) && d.ordinal.unwrap_or(j) == if p.a == ordinal { p.b } else { p.a })
+                })
                 .collect();
             if measured.is_empty() {
                 continue;
             }
-            self.devices[i].peer = Some(LinkConfig {
-                latency_ms: measured.iter().map(|p| p.latency_ms).fold(0.0, f64::max),
-                bandwidth_gbs: measured.iter().map(|p| p.bandwidth_gbs).fold(f64::INFINITY, f64::min),
-            });
+            self.devices[i].peer =
+                Some(LinkConfig { latency_ms: measured.iter().map(|p| p.latency_ms).fold(0.0, f64::max), bandwidth_gbs: measured.iter().map(|p| p.bandwidth_gbs).fold(f64::INFINITY, f64::min) });
         }
     }
 
@@ -210,9 +225,7 @@ impl PlacementConfig {
         }
         let mut ranges = Vec::new();
         for s in &self.stages {
-            let Some(device) = self.devices.iter().position(|d| d.name == s.device) else {
-                bail!("stage names device {:?} which is not in [[placement.devices]]", s.device)
-            };
+            let Some(device) = self.devices.iter().position(|d| d.name == s.device) else { bail!("stage names device {:?} which is not in [[placement.devices]]", s.device) };
             ranges.push((device, s.layers[0], s.layers[1]));
         }
         evaluate(&model, &devices, &ranges, self.objective)
@@ -374,14 +387,7 @@ impl CostModel {
                     }
                 };
                 let traffic = kv_bytes as f64 * rows + 2.0 * state_bytes as f64 * rows;
-                LayerCost {
-                    kind: l.kind,
-                    weight_bytes: l.bytes,
-                    read_bytes: l.active_bytes as f64 + traffic,
-                    flops: FLOPS_PER_PARAM * l.active_params as f64 * rows,
-                    kv_bytes,
-                    state_bytes,
-                }
+                LayerCost { kind: l.kind, weight_bytes: l.bytes, read_bytes: l.active_bytes as f64 + traffic, flops: FLOPS_PER_PARAM * l.active_params as f64 * rows, kv_bytes, state_bytes }
             })
             .collect();
         let matrix = spec.dims.vocab as u64 * spec.dims.hidden as u64;
@@ -546,12 +552,7 @@ impl Stage {
     }
 
     pub fn bottleneck(&self) -> &'static str {
-        let parts = [
-            (self.memory_bound_secs, "memory bandwidth"),
-            (self.flop_bound_secs, "compute"),
-            (self.allreduce_secs, "allreduce"),
-            (self.hop_secs, "hop"),
-        ];
+        let parts = [(self.memory_bound_secs, "memory bandwidth"), (self.flop_bound_secs, "compute"), (self.allreduce_secs, "allreduce"), (self.hop_secs, "hop")];
         parts.iter().fold((-1.0, ""), |best, &(t, n)| if t > best.0 { (t, n) } else { best }).1
     }
 }
@@ -717,11 +718,7 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
     if end == n {
         add(model.head_bytes as f64, model.head_flops, device.bandwidth);
     }
-    let allreduce = if tp > 1 {
-        slice.len() as f64 * ALLREDUCES_PER_LAYER * (device.allreduce_latency + model.allreduce_bytes() / device.allreduce_bandwidth)
-    } else {
-        0.0
-    };
+    let allreduce = if tp > 1 { slice.len() as f64 * ALLREDUCES_PER_LAYER * (device.allreduce_latency + model.allreduce_bytes() / device.allreduce_bandwidth) } else { 0.0 };
     let ordinal = device.ordinal.unwrap_or(device_index);
     Ok(StageFit {
         stage: Stage {
@@ -846,11 +843,7 @@ struct Score {
 impl Score {
     fn better_than(&self, other: &Score) -> bool {
         const EPS: f64 = 1e-12;
-        if (self.primary - other.primary).abs() > EPS {
-            self.primary < other.primary
-        } else {
-            self.secondary < other.secondary - EPS
-        }
+        if (self.primary - other.primary).abs() > EPS { self.primary < other.primary } else { self.secondary < other.secondary - EPS }
     }
 }
 
@@ -903,9 +896,10 @@ pub fn plan(model: &CostModel, devices: &[Device], objective: Objective) -> Resu
                     chosen
                 };
                 if let Some(c) = candidate
-                    && best.as_ref().is_none_or(|b| c.score.better_than(&b.score)) {
-                        best = Some(c);
-                    }
+                    && best.as_ref().is_none_or(|b| c.score.better_than(&b.score))
+                {
+                    best = Some(c);
+                }
             }
             table[last][end] = best;
         }
@@ -913,9 +907,10 @@ pub fn plan(model: &CostModel, devices: &[Device], objective: Objective) -> Resu
     let mut finish: Option<(Score, usize)> = None;
     for dev in 0..d {
         if let Some(l) = table[dev][n]
-            && finish.as_ref().is_none_or(|f| l.score.better_than(&f.0)) {
-                finish = Some((l.score, dev));
-            }
+            && finish.as_ref().is_none_or(|f| l.score.better_than(&f.0))
+        {
+            finish = Some((l.score, dev));
+        }
     }
     let Some((_, mut dev)) = finish else {
         let total: u64 = model.layers.iter().map(|l| l.weight_bytes).sum::<u64>() + model.embedding_bytes + model.head_bytes + model.norm_bytes;
@@ -960,7 +955,20 @@ mod tests {
         let spec = fixture("qwen3.8-27b-exact.toml");
         let mut config = PlacementConfig { context: 2048, slots: 1, ..PlacementConfig::default() };
         for i in 0..2 {
-            config.devices.push(DeviceConfig { name: format!("box/gpu{i}"), memory_gib: 20.0, bandwidth_gbs: 1792.0, tflops: 500.0, ordinal: Some(i), address: None, reserve_gib: Some(0.0), link: LinkConfig::default(), offload: None, host: Some("box".into()), peer: Some(LinkConfig::default()), wgpu: false });
+            config.devices.push(DeviceConfig {
+                name: format!("box/gpu{i}"),
+                memory_gib: 20.0,
+                bandwidth_gbs: 1792.0,
+                tflops: 500.0,
+                ordinal: Some(i),
+                address: None,
+                reserve_gib: Some(0.0),
+                link: LinkConfig::default(),
+                offload: None,
+                host: Some("box".into()),
+                peer: Some(LinkConfig::default()),
+                wgpu: false,
+            });
         }
         let open = config.place(&spec).unwrap();
         config.max_tp = Some(1);

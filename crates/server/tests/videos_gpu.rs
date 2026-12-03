@@ -63,7 +63,11 @@ fn the_tiny_wan_pipeline_is_served_as_an_async_video_job_with_an_mp4() {
     if std::process::Command::new("ffprobe").arg("-version").output().is_ok() {
         let file = std::env::temp_dir().join(format!("{id}.mp4"));
         std::fs::write(&file, &mp4).unwrap();
-        let out = std::process::Command::new("ffprobe").args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames", "-of", "csv=p=0"]).arg(&file).output().unwrap();
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
         let raw = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&file).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
         let _ = std::fs::remove_file(&file);
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "h264,32,32,16/1,5");

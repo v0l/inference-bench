@@ -21,7 +21,19 @@ pub struct ChainExecutor {
 
 impl ChainExecutor {
     pub fn new(coordinator: Coordinator, max_ctx: usize, slots: usize, chunk: usize) -> Self {
-        ChainExecutor { coordinator, chain: None, generation: 0, max_ctx, slots, chunk, tables: vec![Vec::new(); slots], lost: None, metrics: ChainMetrics::default(), hidden_row_bytes: 0, micro_batch: 0 }
+        ChainExecutor {
+            coordinator,
+            chain: None,
+            generation: 0,
+            max_ctx,
+            slots,
+            chunk,
+            tables: vec![Vec::new(); slots],
+            lost: None,
+            metrics: ChainMetrics::default(),
+            hidden_row_bytes: 0,
+            micro_batch: 0,
+        }
     }
 
     pub fn set_micro_batch(&mut self, micro: usize) {
@@ -58,7 +70,11 @@ impl ChainExecutor {
         let names = self.coordinator.stage_names();
         self.metrics.lost = None;
         if self.metrics.stages.len() != ranges.len() {
-            self.metrics.stages = ranges.iter().enumerate().map(|(i, &(a, b))| StageMetric { name: names.get(i).cloned().unwrap_or_default(), device: i, start: a as usize, end: b as usize, ..StageMetric::default() }).collect();
+            self.metrics.stages = ranges
+                .iter()
+                .enumerate()
+                .map(|(i, &(a, b))| StageMetric { name: names.get(i).cloned().unwrap_or_default(), device: i, start: a as usize, end: b as usize, ..StageMetric::default() })
+                .collect();
         }
         self.chain = Some(chain);
         Ok(())
@@ -164,18 +180,15 @@ impl Executor for ChainExecutor {
             t.clear();
         }
         if let Some(chain) = self.chain.as_mut()
-            && let Err(e) = chain.free(slot as u32) {
-                self.drop_chain(format!("{e:#}"));
-            }
+            && let Err(e) = chain.free(slot as u32)
+        {
+            self.drop_chain(format!("{e:#}"));
+        }
     }
 
     fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>> {
         ensure!(!tokens.is_empty() && tokens.len() <= self.chunk, "prefill chunk of {} tokens", tokens.len());
-        let token = if self.micro_batch > 0 && self.micro_batch < tokens.len() {
-            self.forward_pipelined(slot, start, tokens)?
-        } else {
-            self.forward(slot, start, tokens.to_vec(), false)?
-        };
+        let token = if self.micro_batch > 0 && self.micro_batch < tokens.len() { self.forward_pipelined(slot, start, tokens)? } else { self.forward(slot, start, tokens.to_vec(), false)? };
         Ok(sample.map(|_| token))
     }
 

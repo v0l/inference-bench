@@ -21,10 +21,12 @@ fn tiny_config() -> Value {
 
 fn header() -> Vec<(String, Vec<usize>)> {
     let rows: Vec<(String, String, Vec<usize>)> = serde_json::from_str(&std::fs::read_to_string(dir().join("haru-4b.header.json")).unwrap()).unwrap();
-    rows.into_iter().map(|(n, dtype, s)| {
-        assert_eq!(dtype, "BF16", "{n}");
-        (n, s)
-    }).collect()
+    rows.into_iter()
+        .map(|(n, dtype, s)| {
+            assert_eq!(dtype, "BF16", "{n}");
+            (n, s)
+        })
+        .collect()
 }
 
 fn reference(key: &str) -> (Vec<f32>, Vec<usize>) {
@@ -331,9 +333,7 @@ fn the_meanflow_head_is_one_mlp_pass_per_frame() {
     let (noise, _) = reference("session.head_noise");
     let (h, d) = (shape[1], 64);
     let frames = shape[0];
-    let run = |guidance: f32, steps: usize| -> Vec<f32> {
-        (0..frames).flat_map(|i| meanflow(&w, &config, &hidden[i * h..(i + 1) * h], &noise[i * d..(i + 1) * d], guidance, steps)).collect()
-    };
+    let run = |guidance: f32, steps: usize| -> Vec<f32> { (0..frames).flat_map(|i| meanflow(&w, &config, &hidden[i * h..(i + 1) * h], &noise[i * d..(i + 1) * d], guidance, steps)).collect() };
     let (want, _) = reference("session.latent");
     let got = run(1.5, 1);
     assert!(max_rel(&got, &want) < 1e-4, "{}", max_rel(&got, &want));

@@ -179,12 +179,10 @@ fn ns_error(e: Retained<objc2_foundation::NSError>) -> anyhow::Error {
 fn gpu_cores(name: &str) -> u32 {
     let out = std::process::Command::new("ioreg").args(["-rc", "AGXAccelerator"]).output().ok();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    text.lines()
-        .find_map(|l| l.split_once("\"gpu-core-count\" =").and_then(|(_, v)| v.trim().parse::<u32>().ok()))
-        .unwrap_or_else(|| {
-            tracing::warn!("no gpu-core-count for {name}");
-            0
-        })
+    text.lines().find_map(|l| l.split_once("\"gpu-core-count\" =").and_then(|(_, v)| v.trim().parse::<u32>().ok())).unwrap_or_else(|| {
+        tracing::warn!("no gpu-core-count for {name}");
+        0
+    })
 }
 
 impl Metal {
@@ -194,11 +192,7 @@ impl Metal {
 
     pub fn with_options(cache_dir: Option<PathBuf>, options: MetalOptions) -> Result<Self> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| anyhow!("no Metal device is available"))?;
-        let family = FAMILIES
-            .iter()
-            .find(|(f, _)| device.supportsFamily(*f))
-            .map(|(_, n)| *n)
-            .ok_or_else(|| anyhow!("{} is not an Apple7 or newer GPU", device.name()))?;
+        let family = FAMILIES.iter().find(|(f, _)| device.supportsFamily(*f)).map(|(_, n)| *n).ok_or_else(|| anyhow!("{} is not an Apple7 or newer GPU", device.name()))?;
         let queue = device.newCommandQueue().ok_or_else(|| anyhow!("Metal refused a command queue on {}", device.name()))?;
         let name = device.name().to_string();
         let limits = DeviceLimits {
@@ -233,9 +227,7 @@ impl Metal {
             no_copy_buffers: AtomicU64::new(0),
         });
         let stop_warm = if options.keep_warm_s > 0 {
-            let scratch = device
-                .newBufferWithLength_options(16, MTLResourceOptions::StorageModeShared)
-                .ok_or_else(|| anyhow!("Metal could not allocate the keep warm buffer on {}", device.name()))?;
+            let scratch = device.newBufferWithLength_options(16, MTLResourceOptions::StorageModeShared).ok_or_else(|| anyhow!("Metal could not allocate the keep warm buffer on {}", device.name()))?;
             shared.track(&scratch);
             Some(keep_warm(&shared, Warm { queue: queue.clone(), scratch }, Duration::from_secs(options.keep_warm_s as u64)))
         } else {

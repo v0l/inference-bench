@@ -40,14 +40,7 @@ fn layout(pe: &[u8]) -> Result<Layout> {
     let opt_size = u16_at(pe, at + 20) as usize;
     let opt = at + 24;
     ensure!(u16_at(pe, opt) == 0x20b, "the UKI stub is not PE32+");
-    Ok(Layout {
-        sections_at: opt + opt_size,
-        count,
-        headers_size: u32_at(pe, opt + 60) as usize,
-        section_align: u32_at(pe, opt + 32),
-        file_align: u32_at(pe, opt + 36),
-        size_of_image_at: opt + 56,
-    })
+    Ok(Layout { sections_at: opt + opt_size, count, headers_size: u32_at(pe, opt + 60) as usize, section_align: u32_at(pe, opt + 32), file_align: u32_at(pe, opt + 36), size_of_image_at: opt + 56 })
 }
 
 pub fn machine(pe: &[u8]) -> Result<u16> {
@@ -61,13 +54,7 @@ pub fn sections(pe: &[u8]) -> Result<Vec<Section>> {
         .map(|i| {
             let s = l.sections_at + i * 40;
             let name = String::from_utf8_lossy(&pe[s..s + 8]).trim_end_matches('\0').to_string();
-            Section {
-                name,
-                vaddr: u32_at(pe, s + 12),
-                vsize: u32_at(pe, s + 8),
-                raw_off: u32_at(pe, s + 20),
-                raw_size: u32_at(pe, s + 16),
-            }
+            Section { name, vaddr: u32_at(pe, s + 12), vsize: u32_at(pe, s + 8), raw_off: u32_at(pe, s + 20), raw_size: u32_at(pe, s + 16) }
         })
         .collect())
 }
@@ -80,33 +67,15 @@ pub fn section_data<'a>(pe: &'a [u8], name: &str) -> Option<&'a [u8]> {
 pub fn add_sections(stub: &[u8], add: &[(&str, &[u8])]) -> Result<Vec<u8>> {
     let l = layout(stub)?;
     let end_of_table = l.sections_at + (l.count + add.len()) * 40;
-    ensure!(
-        end_of_table <= l.headers_size,
-        "the UKI stub has no room for {} more section headers",
-        add.len()
-    );
+    ensure!(end_of_table <= l.headers_size, "the UKI stub has no room for {} more section headers", add.len());
     let existing = sections(stub)?;
     for (name, _) in add {
         ensure!(name.len() <= 8, "section name {name} is longer than 8 bytes");
-        ensure!(
-            !existing.iter().any(|s| s.name == *name),
-            "the UKI stub already has a {name} section"
-        );
+        ensure!(!existing.iter().any(|s| s.name == *name), "the UKI stub already has a {name} section");
     }
     let mut out = stub.to_vec();
-    let mut vaddr = existing
-        .iter()
-        .map(|s| s.vaddr + s.vsize.max(s.raw_size))
-        .max()
-        .unwrap_or(0)
-        .next_multiple_of(l.section_align);
-    let mut raw = existing
-        .iter()
-        .map(|s| s.raw_off + s.raw_size)
-        .max()
-        .unwrap_or(0)
-        .max(stub.len() as u32)
-        .next_multiple_of(l.file_align);
+    let mut vaddr = existing.iter().map(|s| s.vaddr + s.vsize.max(s.raw_size)).max().unwrap_or(0).next_multiple_of(l.section_align);
+    let mut raw = existing.iter().map(|s| s.raw_off + s.raw_size).max().unwrap_or(0).max(stub.len() as u32).next_multiple_of(l.file_align);
     out.resize(raw as usize, 0);
     for (i, (name, data)) in add.iter().enumerate() {
         let size = u32::try_from(data.len())?;
@@ -164,16 +133,9 @@ mod tests {
     #[test]
     fn added_sections_follow_the_stub_aligned_and_read_back() {
         let kernel = vec![7u8; 0x1234];
-        let pe = add_sections(
-            &fake::stub(),
-            &[(".cmdline", b"console=ttyS0\0"), (".linux", &kernel), (".initrd", b"cpio")],
-        )
-        .unwrap();
+        let pe = add_sections(&fake::stub(), &[(".cmdline", b"console=ttyS0\0"), (".linux", &kernel), (".initrd", b"cpio")]).unwrap();
         let s = sections(&pe).unwrap();
-        assert_eq!(
-            s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            [".text", ".cmdline", ".linux", ".initrd"]
-        );
+        assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), [".text", ".cmdline", ".linux", ".initrd"]);
         for w in s.windows(2) {
             assert!(w[1].vaddr >= w[0].vaddr + w[0].vsize && w[1].vaddr % 0x1000 == 0);
             assert!(w[1].raw_off >= w[0].raw_off + w[0].raw_size && w[1].raw_off % 0x200 == 0);
@@ -189,12 +151,6 @@ mod tests {
     #[test]
     fn a_duplicate_section_or_a_non_pe_stub_is_refused() {
         assert!(add_sections(&fake::stub(), &[(".text", b"x")]).is_err());
-        assert!(
-            add_sections(
-                b"not a pe at all, not a pe at all, not a pe at all, not a pe at all",
-                &[]
-            )
-            .is_err()
-        );
+        assert!(add_sections(b"not a pe at all, not a pe at all, not a pe at all, not a pe at all", &[]).is_err());
     }
 }

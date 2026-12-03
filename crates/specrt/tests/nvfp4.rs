@@ -3,9 +3,7 @@ use specrt::weights::{Checkpoint, Matrix, Mixer, e4m3_to_f32};
 use std::path::{Path, PathBuf};
 
 fn ref_dir() -> PathBuf {
-    std::env::var_os("SPECRT_REF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out"))
+    std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out"))
 }
 
 fn floats(name: &str) -> Vec<f32> {
@@ -33,8 +31,7 @@ fn row(m: &Matrix, r: usize, cols: usize) -> Vec<f32> {
 fn nvfp4_and_fp8_channel_rows_dequantise_bit_for_bit_like_compressed_tensors() {
     let spec = spec();
     let ck = Checkpoint::for_repo(&spec.repo).unwrap();
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ref_dir().join("nvfp4-dequant.json")).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ref_dir().join("nvfp4-dequant.json")).unwrap()).unwrap();
     let theirs = floats("nvfp4-dequant.f32.bin");
     let la = spec.linear_attention.clone().unwrap();
     let mut at = 0;

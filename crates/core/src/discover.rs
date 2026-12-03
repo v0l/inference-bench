@@ -130,7 +130,14 @@ pub fn group(files: &[RepoFile], config: Option<&str>) -> Grouped {
     }
     if out.variants.is_empty() && !safetensors.is_empty() {
         let expected = safetensors.len();
-        out.variants.push(Variant { label: safetensors_label(config), format: Format::Safetensors, size: safetensors.iter().map(|f| f.size).sum(), bits: 0.0, files: safetensors, expected_parts: expected });
+        out.variants.push(Variant {
+            label: safetensors_label(config),
+            format: Format::Safetensors,
+            size: safetensors.iter().map(|f| f.size).sum(),
+            bits: 0.0,
+            files: safetensors,
+            expected_parts: expected,
+        });
     }
     out.variants.sort_by(|a, b| a.size.cmp(&b.size).then(a.label.cmp(&b.label)));
     out
@@ -362,12 +369,7 @@ pub fn short_reason(text: &str) -> String {
 
 pub fn draft_of(config: &serde_json::Value) -> Option<String> {
     let text = config.get("text_config").filter(|t| t.is_object()).unwrap_or(config);
-    let names_drafter = config["architectures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| a.as_str())
-        .any(|a| ["Draft", "DFlash", "DSpark", "Eagle", "Medusa"].iter().any(|m| a.contains(m)));
+    let names_drafter = config["architectures"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).any(|a| ["Draft", "DFlash", "DSpark", "Eagle", "Medusa"].iter().any(|m| a.contains(m)));
     let target_layers = text["num_target_layers"].as_u64().or(config["num_target_layers"].as_u64());
     let has_target_ids = config.as_object().is_some_and(|o| o.values().any(|v| v.get("target_layer_ids").is_some())) || config.get("target_layer_ids").is_some();
     let named = ["target_model", "target_model_name_or_path"].iter().find_map(|k| config[*k].as_str().map(String::from));
@@ -949,7 +951,12 @@ mod tests {
         assert!(tiers.windows(2).all(|w| w[0] <= w[1]), "{tiers:?}");
         let tiny = plan(&info(&all), &[6 * GB + 3 * GB / 4 + fit::GPU_RESERVE], 1);
         let best = tiny.best().unwrap();
-        assert_eq!(best.variant.label, "Q5_K_M", "only the best reduced-context tier that fits at all: {:?}", tiny.ranked.iter().map(|s| (&s.variant.label, s.fit.as_ref().unwrap().tier)).collect::<Vec<_>>());
+        assert_eq!(
+            best.variant.label,
+            "Q5_K_M",
+            "only the best reduced-context tier that fits at all: {:?}",
+            tiny.ranked.iter().map(|s| (&s.variant.label, s.fit.as_ref().unwrap().tier)).collect::<Vec<_>>()
+        );
         assert_eq!(best.fit.as_ref().unwrap().tier, 2);
     }
 
@@ -1019,12 +1026,8 @@ mod tests {
             ("/acme/m/resolve/main/mmproj-m-BF16.gguf".to_string(), shard(3, 40)),
         ];
         let (base, log) = serve(routes);
-        let files = vec![
-            RepoFile::new("config.json", 2),
-            RepoFile::new("mmproj-m-BF16.gguf", 40),
-            RepoFile::new("m-Q4_K_M-00001-of-00002.gguf", 100),
-            RepoFile::new("m-Q4_K_M-00002-of-00002.gguf", 250),
-        ];
+        let files =
+            vec![RepoFile::new("config.json", 2), RepoFile::new("mmproj-m-BF16.gguf", 40), RepoFile::new("m-Q4_K_M-00001-of-00002.gguf", 100), RepoFile::new("m-Q4_K_M-00002-of-00002.gguf", 250)];
         let hub = Hub::new(&base, "");
         let dir = std::env::temp_dir().join(format!("ib-variant-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

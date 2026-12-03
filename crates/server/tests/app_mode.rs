@@ -10,12 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn script() -> Script {
-    Script {
-        models: vec!["org/one".into(), "org/two".into()],
-        chunks: vec!["Hel".into(), "lo".into()],
-        chunk_delay_ms: 1,
-        ..Script::default()
-    }
+    Script { models: vec!["org/one".into(), "org/two".into()], chunks: vec!["Hel".into(), "lo".into()], chunk_delay_ms: 1, ..Script::default() }
 }
 
 struct AppRig {
@@ -30,24 +25,15 @@ fn app_rig() -> AppRig {
 fn app_rig_with(extra: &str, engine: Engine) -> AppRig {
     let handle = engine.handle();
     let source = handle.clone();
-    let factory = move |_: Option<usize>| -> Result<Box<dyn Target>, inference_bench_core::result::BackendError> {
-        Ok(Box::new(inference_bench_server::engine_backend::EngineBackend::new(handle.clone())))
-    };
+    let factory =
+        move |_: Option<usize>| -> Result<Box<dyn Target>, inference_bench_core::result::BackendError> { Ok(Box::new(inference_bench_server::engine_backend::EngineBackend::new(handle.clone()))) };
     let rig = start_app(config(extra), factory, source);
     AppRig { engine, rig }
 }
 
 fn start_app(config: inference_bench_server::ServerConfig, factory: impl EngineFactory, source: Handle) -> Rig {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-    let handle = rt
-        .block_on(
-            Server::new(config)
-                .with_factory(factory)
-                .with_model_source(source)
-                .with_gpu_probe(Arc::new(|| None))
-                .start(),
-        )
-        .unwrap();
+    let handle = rt.block_on(Server::new(config).with_factory(factory).with_model_source(source).with_gpu_probe(Arc::new(|| None)).start()).unwrap();
     let url = handle.url();
     Rig { rt, handle: Some(handle), stats: Default::default(), url }
 }
@@ -259,7 +245,16 @@ fn four_api_requests_run_together_on_an_engine_loaded_with_four_sequences() {
     let slow = Script { chunks: (0..30).map(|i| format!("t{i} ")).collect(), chunk_delay_ms: 10, first_delay_ms: 20, ..script() };
     let engine = inference_bench_core::fake::engine(Arc::new(|| {}), slow);
     let app = app_rig_with("max_num_seqs = 64\n", engine);
-    app.engine.send(Command::Load { model_id: "org/one".into(), display: "One".into(), max_ctx: Some(4096), max_num_seqs: Some(4), kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default(), alongside: false });
+    app.engine.send(Command::Load {
+        model_id: "org/one".into(),
+        display: "One".into(),
+        max_ctx: Some(4096),
+        max_num_seqs: Some(4),
+        kv_cache_bytes: None,
+        served_names: Vec::new(),
+        engine: Default::default(),
+        alongside: false,
+    });
     loop {
         match app.engine.events.recv_timeout(Duration::from_secs(10)).unwrap() {
             EngineEvent::Loaded(_) => break,
@@ -377,7 +372,16 @@ fn a_third_load_past_the_limit_fails_and_evicts_nothing() {
     let app = two_app();
     app.engine.set_max_loaded(1);
     app.load_with("org/one", "One", &[], true);
-    app.engine.send(Command::Load { model_id: "org/two".into(), display: "Two".into(), max_ctx: None, max_num_seqs: None, kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default(), alongside: true });
+    app.engine.send(Command::Load {
+        model_id: "org/two".into(),
+        display: "Two".into(),
+        max_ctx: None,
+        max_num_seqs: None,
+        kv_cache_bytes: None,
+        served_names: Vec::new(),
+        engine: Default::default(),
+        alongside: true,
+    });
     loop {
         match app.engine.events.recv_timeout(Duration::from_secs(10)).unwrap() {
             EngineEvent::LoadFailed(e) => {

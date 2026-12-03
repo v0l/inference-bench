@@ -1,10 +1,8 @@
 use super::prim;
 
 pub fn body() -> String {
-    let qk = prim::norm_rope_call(
-        &["qkv, q_norm, k_norm, k_cache, v_cache, table, p, layer, blockIdx.x, row, mm_meta, mm_table, mm_stride,", "per_row ? slots[row] : slot_base"],
-        "                   ",
-    );
+    let qk =
+        prim::norm_rope_call(&["qkv, q_norm, k_norm, k_cache, v_cache, table, p, layer, blockIdx.x, row, mm_meta, mm_table, mm_stride,", "per_row ? slots[row] : slot_base"], "                   ");
     let kv = prim::norm_rope_call(
         &["qkv, q_norm, k_norm, k_cache, v_cache, block_table, pos_ptr[0] + blockIdx.y, layer,", "HEADS + blockIdx.x, blockIdx.y, mm_meta, mm_table, mm_stride, slot"],
         "                   ",

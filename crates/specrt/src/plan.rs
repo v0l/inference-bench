@@ -92,7 +92,9 @@ impl DitOp {
             DitOp::Patchify { from, into } | DitOp::Unpatchify { from, into, .. } | DitOp::TimestepEmbed { from, into, .. } | DitOp::TableAdd { from, into, .. } => format!("{from} to {into}"),
             DitOp::RmsNorm { from, into, rows, .. } => format!("{from} to {into} ({})", rows.label()),
             DitOp::Glu { from, into, rows, .. } => format!("{from} to {into} ({})", rows.label()),
-            DitOp::Split { from, into, rows, .. } | DitOp::Copy { from, into, rows } | DitOp::Modulate { from, into, rows, .. } | DitOp::LayerNorm { from, into, rows, .. } => format!("{from} to {into} ({})", rows.label()),
+            DitOp::Split { from, into, rows, .. } | DitOp::Copy { from, into, rows } | DitOp::Modulate { from, into, rows, .. } | DitOp::LayerNorm { from, into, rows, .. } => {
+                format!("{from} to {into} ({})", rows.label())
+            }
             DitOp::Linear { input, output, rows, add, .. } => format!("{input} to {output} ({}{})", rows.label(), if *add { ", added" } else { "" }),
             DitOp::GatedAdd { from, into, rows, .. } => format!("{from} gated into {into} ({})", rows.label()),
             DitOp::AxisRope { from, .. } => format!("{from} to attention planes"),
@@ -460,7 +462,8 @@ pub enum Op {
     HyperPre { site: u8 },
     HyperPost,
     HyperMean,
-    HyperHead,    PerLayer { node: u8, stage: u8 },
+    HyperHead,
+    PerLayer { node: u8, stage: u8 },
     Dit(DitOp),
     BlockRes { stage: ResStage },
     LatentNorm,
@@ -494,8 +497,9 @@ pub const PLE_LAYER: u8 = 1;
 pub const GATED_MODULE: u8 = u8::MAX;
 pub const GATED_DRAFT: u8 = u8::MAX - 1;
 
-pub fn weight_kind(q: Quant) -> WeightKind {
+pub fn weight_kind(spec: &Spec, q: Quant) -> WeightKind {
     match q {
+        Quant::Affine => WeightKind::Affine(spec.affine.unwrap_or(crate::affine_quant::AffineQuant { bits: 4, group: 64 })),
         Quant::Bf16 => WeightKind::Bf16,
         Quant::Q8 => WeightKind::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightKind::Fp8,
@@ -704,14 +708,28 @@ impl Op {
             Op::MoeRoute => vec!["mlp.gate.weight".into(), "mlp.shared_expert_gate.weight".into()],
             Op::MoeExperts => spec.expert_tensors(),
             Op::HyperPre { site } => spec.hyper.as_ref().and_then(|h| h.sites.get(*site as usize)).map(|s| ["fn", "base", "scale"].iter().map(|t| format!("{s}_{t}")).collect()).unwrap_or_default(),
-            Op::PerLayer { node, .. } => spec.per_layer.as_ref().and_then(|p| p.node.get(*node as usize)).into_iter().flat_map(|n| n.bind.values()).filter_map(|b| match b {
-                crate::graph::Bind::Weight { weight, .. } => Some(weight.clone()),
-                _ => None,
-            }).collect(),
-            Op::Input { node } => spec.inputs.as_ref().and_then(|p| p.node.get(*node as usize)).into_iter().flat_map(|n| n.bind.values()).filter_map(|b| match b {
-                crate::graph::Bind::Weight { weight, .. } => Some(weight.clone()),
-                _ => None,
-            }).collect(),
+            Op::PerLayer { node, .. } => spec
+                .per_layer
+                .as_ref()
+                .and_then(|p| p.node.get(*node as usize))
+                .into_iter()
+                .flat_map(|n| n.bind.values())
+                .filter_map(|b| match b {
+                    crate::graph::Bind::Weight { weight, .. } => Some(weight.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Op::Input { node } => spec
+                .inputs
+                .as_ref()
+                .and_then(|p| p.node.get(*node as usize))
+                .into_iter()
+                .flat_map(|n| n.bind.values())
+                .filter_map(|b| match b {
+                    crate::graph::Bind::Weight { weight, .. } => Some(weight.clone()),
+                    _ => None,
+                })
+                .collect(),
             Op::BlockRes { stage: ResStage::Enter } => spec.block_residual.iter().flat_map(|r| ["norm", "proj"].map(|t| format!("{}_{t}.weight", r.sites[0]))).collect(),
             Op::BlockRes { stage: ResStage::Mixed } => spec.block_residual.iter().flat_map(|r| ["norm", "proj"].map(|t| format!("{}_{t}.weight", r.sites[1]))).collect(),
             Op::BlockRes { stage: ResStage::Tail } => spec.block_residual.iter().flat_map(|r| ["norm", "proj"].map(|t| format!("{}_{t}.weight", r.output))).collect(),
@@ -746,7 +764,7 @@ impl Op {
     pub fn decoder(&self, spec: &Spec, layer: usize, tokens: usize, target: &kir::Target) -> Option<&'static str> {
         match self {
             Op::Linear { weight, quant, .. } => {
-                let kind = weight_kind(quant.resolve_for(spec, layer, *weight));
+                let kind = weight_kind(spec, quant.resolve_for(spec, layer, *weight));
                 select(spec, target, weight.name(), tokens, kind).ok().map(|c| c.decoder)
             }
             _ => None,
@@ -770,7 +788,7 @@ impl Op {
             Op::ScaledAdd { .. } => names(&["residual_add"]),
             Op::Linear { weight, quant, .. } => {
                 let w = *weight;
-                let kind = weight_kind(quant.resolve_for(spec, layer, w));
+                let kind = weight_kind(spec, quant.resolve_for(spec, layer, w));
                 let choice = match select(spec, target, w.name(), tokens, kind) {
                     Ok(c) => c,
                     Err(e) => return vec![format!("unsupported: {e}")],
@@ -903,10 +921,12 @@ impl Fused {
 }
 
 pub fn flatten(ops: &[Op]) -> Vec<Op> {
-    ops.iter().flat_map(|o| match o {
-        Op::Fused(f) => f.members.clone(),
-        o => vec![*o],
-    }).collect()
+    ops.iter()
+        .flat_map(|o| match o {
+            Op::Fused(f) => f.members.clone(),
+            o => vec![*o],
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -949,10 +969,7 @@ impl Plan {
 
     pub fn layer_for(&self, block: Block, sparse: bool, tail: bool) -> &[Op] {
         let name = block.name();
-        self.blocks
-            .iter()
-            .find(|b| b.sparse == sparse && b.tail == tail && b.layers.iter().any(|l| l == name))
-            .map_or(&[], |b| &b.ops)
+        self.blocks.iter().find(|b| b.sparse == sparse && b.tail == tail && b.layers.iter().any(|l| l == name)).map_or(&[], |b| &b.ops)
     }
 }
 
@@ -996,7 +1013,13 @@ mod tests {
     fn the_allreduce_fuses_with_the_next_norm_when_asked() {
         let plan = tp_plan(true);
         let ops = plan.layer(Block::Full);
-        let fused: Vec<&Fused> = ops.iter().filter_map(|o| match o { Op::Fused(f) => Some(*f), _ => None }).collect();
+        let fused: Vec<&Fused> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Fused(f) => Some(*f),
+                _ => None,
+            })
+            .collect();
         assert_eq!(fused.len(), 1, "{ops:?}");
         assert_eq!(fused[0].members, [Op::AllReduce, Op::Norm { which: NormKind::PostAttention, into: Buf::XnPlanes }]);
         assert_eq!(fused[0].emitted[0].1.kernel, "ar_add_rmsnorm_f32");
@@ -1063,11 +1086,7 @@ mod tests {
 
     #[test]
     fn checkpoint_tensor_names_resolve_against_the_structure() {
-        for (config, header) in [
-            ("qwen3-0.6b.config.json", "qwen3-0.6b.json"),
-            ("qwen3.8-27b.config.json", "qwen3.8-27b-fp8.json"),
-            ("llama-3.2-1b.config.json", "llama-3.2-1b.json"),
-        ] {
+        for (config, header) in [("qwen3-0.6b.config.json", "qwen3-0.6b.json"), ("qwen3.8-27b.config.json", "qwen3.8-27b-fp8.json"), ("llama-3.2-1b.config.json", "llama-3.2-1b.json")] {
             let (spec, structure) = described(config, header);
             let root = structure.root().unwrap();
             let plan = Plan::build(&spec, Phase::Prefill, true);

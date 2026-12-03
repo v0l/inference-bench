@@ -67,7 +67,10 @@ fn two_shot(k: &AllReduceKernel) -> String {
     s += &per_chunk(
         4,
         "c",
-        &format!("        const {t}* src = (const {t}*)table[c];\n{}", prim::grid_stride(8, "lo + first", "hi", &format!("            float v = ar_ld(&src[i]);\n            {}\n", accumulate(k.dtype, "i", "v")))),
+        &format!(
+            "        const {t}* src = (const {t}*)table[c];\n{}",
+            prim::grid_stride(8, "lo + first", "hi", &format!("            float v = ar_ld(&src[i]);\n            {}\n", accumulate(k.dtype, "i", "v")))
+        ),
     );
     s += &prim::finish(3);
     s
@@ -101,7 +104,8 @@ fn norm_planes() -> &'static str {
 
 fn add_rmsnorm(k: &AllReduceKernel, width: u32, eps: f32) -> String {
     let mut s = header(k.threads, &k.name(), "float* in, float* x, const float* weight, bf16_t* hi, bf16_t* lo, const unsigned long long* table, int rank, int rows");
-    s += &format!("    constexpr int WIDTH = {width};\n    __shared__ unsigned epoch;\n    __shared__ float scratch[32];\n    ar_begin(table, rank, &epoch);\n    float* mine = (float*)table[rank];\n");
+    s +=
+        &format!("    constexpr int WIDTH = {width};\n    __shared__ unsigned epoch;\n    __shared__ float scratch[32];\n    ar_begin(table, rank, &epoch);\n    float* mine = (float*)table[rank];\n");
     s += "    for (int r = blockIdx.x; r < rows; r += gridDim.x)\n        for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) {\n            mine[(size_t)r * WIDTH + i] = in[(size_t)r * WIDTH + i];\n            in[(size_t)r * WIDTH + i] = 0.0f;\n        }\n";
     s += &prim::sync_point(1);
     let body = format!(
@@ -123,7 +127,9 @@ fn gather(k: &AllReduceKernel, width: u32, each: u32) -> String {
     let vec = if width.is_multiple_of(4) && each.is_multiple_of(4) { 4 } else { 1 };
     let (t, load) = if vec == 4 { ("float4", "__ldcg((const float4*)table[p] + i)") } else { ("float", "__ldcg((const float*)table[p] + i)") };
     let mut s = header(k.threads, &k.name(), "const float* in, float* out, const unsigned long long* table, int rank, int rows");
-    s += &format!("    constexpr int WIDTH = {width} / {vec};\n    constexpr int EACH = {each} / {vec};\n    __shared__ unsigned epoch;\n    ar_begin(table, rank, &epoch);\n    {t}* mine = ({t}*)table[rank];\n    const {t}* src = (const {t}*)in;\n    {t}* dst = ({t}*)out;\n");
+    s += &format!(
+        "    constexpr int WIDTH = {width} / {vec};\n    constexpr int EACH = {each} / {vec};\n    __shared__ unsigned epoch;\n    ar_begin(table, rank, &epoch);\n    {t}* mine = ({t}*)table[rank];\n    const {t}* src = (const {t}*)in;\n    {t}* dst = ({t}*)out;\n"
+    );
     s += STRIDE;
     s += "    size_t total = (size_t)rows * EACH;\n    int own = min(WIDTH - rank * EACH, EACH);\n";
     s += &prim::grid_stride(4, "first", "total", "        int r = (int)(i / EACH), c = (int)(i % EACH);\n        if (c < own) mine[i] = src[(size_t)r * own + c];\n");

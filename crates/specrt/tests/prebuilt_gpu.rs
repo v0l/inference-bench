@@ -70,7 +70,12 @@ fn a_prebuilt_set_loads_without_nvrtc_and_gives_the_same_logits() {
     let want = bytes(&rt.prompt_logits(&PROMPT).unwrap());
     drop(rt);
     let target = specrt::codegen::cuda_target(&cudarc::driver::CudaContext::new(0).unwrap()).unwrap();
-    let gpu = specrt::prebuild::GPUS.iter().find(|g| g.target() == target).copied().unwrap_or(Gpu { name: "this", compute_capability: target.compute_capability, sms: target.sm_count, smem: target.smem_limit });
+    let gpu = specrt::prebuild::GPUS.iter().find(|g| g.target() == target).copied().unwrap_or(Gpu {
+        name: "this",
+        compute_capability: target.compute_capability,
+        sms: target.sm_count,
+        smem: target.smem_limit,
+    });
     eprintln!("building for {} ({:?}, {} SMs, {} bytes)", gpu.name, gpu.compute_capability, gpu.sms, gpu.smem);
     let modules = load_modules(&spec_with_cache(&prebuilt), Layout::contiguous(512, 1), &gpu.target()).unwrap();
     let written = match std::env::var_os("SPECRT_PREBUILT_DIR") {

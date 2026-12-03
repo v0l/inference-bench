@@ -14,22 +14,11 @@ fn root() -> &'static Path {
 }
 
 fn reference(name: &str) -> Reference {
-    let dir =
-        std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"));
-    let meta: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap(),
-    )
-    .unwrap();
-    let ids = |key: &str| -> Vec<u32> {
-        meta[key].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
-    };
+    let dir = std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"));
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
+    let ids = |key: &str| -> Vec<u32> { meta[key].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
     let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
-    Reference {
-        tokens: ids("tokens"),
-        greedy: ids("greedy"),
-        vocab: meta["vocab"].as_u64().unwrap() as usize,
-        logits: bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
-    }
+    Reference { tokens: ids("tokens"), greedy: ids("greedy"), vocab: meta["vocab"].as_u64().unwrap() as usize, logits: bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() }
 }
 
 fn argmax(row: &[f32]) -> usize {
@@ -64,11 +53,7 @@ fn diff(ours: &[f32], reference: &Reference) -> Diff {
             argmax(&ours[span.clone()]) == argmax(&reference.logits[span])
         })
         .count();
-    let d = Diff {
-        max_abs,
-        mean_abs: (sum / ours.len() as f64) as f32,
-        top1_agreement: agree as f32 / rows as f32,
-    };
+    let d = Diff { max_abs, mean_abs: (sum / ours.len() as f64) as f32, top1_agreement: agree as f32 / rows as f32 };
     eprintln!("max_abs {:.5} mean_abs {:.6} top1 {:.3}", d.max_abs, d.mean_abs, d.top1_agreement);
     d
 }
@@ -97,9 +82,7 @@ fn check_spec(spec: Spec, max_abs: f32, greedy_exact: bool) {
     let d = diff(&ours, &reference);
     assert!(d.max_abs <= max_abs, "max abs diff {}", d.max_abs);
     assert_eq!(d.top1_agreement, 1.0);
-    let greedy = rt
-        .generate(&reference.tokens, reference.greedy.len(), specrt::runtime::Sampling::GREEDY)
-        .unwrap();
+    let greedy = rt.generate(&reference.tokens, reference.greedy.len(), specrt::runtime::Sampling::GREEDY).unwrap();
     if greedy_exact {
         assert_eq!(greedy.tokens, reference.greedy);
     }
@@ -165,9 +148,5 @@ fn wrong_rope_scaling_or_activation_is_caught_by_the_references() {
     assert!(max_abs_with("llama-3.2-1b.toml", |s| s.rope.scaling = None) > 0.05);
     assert!(max_abs_with("qwen2.5-0.5b-linear4.toml", |s| s.rope.scaling = None) > 0.05);
     assert!(max_abs_with("qwen2.5-0.5b-yarn4.toml", |s| s.rope.scaling = None) > 0.01);
-    assert!(
-        max_abs_with("qwen2.5-0.5b-geglu.toml", |s| s.mlp.activation =
-            specrt::spec::Activation::Swiglu)
-            > 0.05
-    );
+    assert!(max_abs_with("qwen2.5-0.5b-geglu.toml", |s| s.mlp.activation = specrt::spec::Activation::Swiglu) > 0.05);
 }

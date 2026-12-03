@@ -1,8 +1,8 @@
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use specrt::codegen::Module;
+use specrt::codegen::cuda_target;
 use specrt::family::Registry as Families;
 use specrt::jit::Jit;
-use specrt::codegen::cuda_target;
 use specrt::spec::Spec;
 use std::path::Path;
 
@@ -58,7 +58,8 @@ fn route(hash: bool) -> Routed {
     let router: Vec<u16> = (0..e * h).map(|_| bf16(rng.float() * 0.2)).collect();
     let bias: Vec<f32> = (0..e).map(|_| rng.float() * 0.3).collect();
     let ids: Vec<i32> = vec![3, 7, 11, 3, 200];
-    let table: Vec<i32> = (0..512 * k).map(|i| ((i * 5 + i / 2) % e) as i32).collect::<Vec<_>>().chunks(k).flat_map(|c| if c[0] == c[1] { vec![c[0], (c[0] + 1) % e as i32] } else { c.to_vec() }).collect();
+    let table: Vec<i32> =
+        (0..512 * k).map(|i| ((i * 5 + i / 2) % e) as i32).collect::<Vec<_>>().chunks(k).flat_map(|c| if c[0] == c[1] { vec![c[0], (c[0] + 1) % e as i32] } else { c.to_vec() }).collect();
     let (xd, lnd, rd) = (stream.clone_htod(&x).unwrap(), stream.clone_htod(&ln).unwrap(), stream.clone_htod(&router).unwrap());
     let (gate, bd, td, idsd) = (stream.clone_htod(&[0f32]).unwrap(), stream.clone_htod(&bias).unwrap(), stream.clone_htod(&table).unwrap(), stream.clone_htod(&ids[..tokens]).unwrap());
     let mut xn: CudaSlice<f32> = stream.alloc_zeros(tokens * h).unwrap();

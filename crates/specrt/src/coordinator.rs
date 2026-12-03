@@ -91,11 +91,7 @@ impl Coordinator {
 
     pub fn stage_names_and_addresses(&self) -> Vec<(String, String)> {
         let Some(p) = &self.placement else { return Vec::new() };
-        p.stages
-            .iter()
-            .zip(self.stage_addresses())
-            .filter_map(|(s, a)| a.map(|a| (s.device_name.clone(), a)))
-            .collect()
+        p.stages.iter().zip(self.stage_addresses()).filter_map(|(s, a)| a.map(|a| (s.device_name.clone(), a))).collect()
     }
 
     pub fn last_error(&self) -> Option<&str> {
@@ -164,9 +160,10 @@ impl Coordinator {
                 other => other,
             };
             if let Event::Leave { name } = &e
-                && !self.members.names().contains(&name.as_str()) {
-                    continue;
-                }
+                && !self.members.names().contains(&name.as_str())
+            {
+                continue;
+            }
             if self.apply(e).is_some() {
                 handled += 1;
             }

@@ -143,7 +143,12 @@ fn a_construct_the_shape_does_not_have_is_an_error() {
     assert_err(&element.replace("    y[", "    let s = reduce sum(v);\n    y["), 5, 13, "a per element kernel has no reduce");
     assert_err(&OK.replace("per group", "per row").replace("    y[", "    let s = reduce max(v);\n    y["), 5, 13, "reduce max needs a per group kernel");
     assert_err(&OK.replace("let v", "keep v"), 4, 10, "keep is for per row");
-    assert_err(&OK.replace("per group", "per row").replace("    y[row * n + i] = v;", "    y[row * 3 + i] = v;\n    let u = x[row * n + 2 * i + 2];"), 6, 13, "a strided index 2 * i takes a whole offset below 2");
+    assert_err(
+        &OK.replace("per group", "per row").replace("    y[row * n + i] = v;", "    y[row * 3 + i] = v;\n    let u = x[row * n + 2 * i + 2];"),
+        6,
+        13,
+        "a strided index 2 * i takes a whole offset below 2",
+    );
 }
 
 #[test]
@@ -207,8 +212,54 @@ impl Rng {
 }
 
 const WORDS: [&str; 48] = [
-    "kernel", "k", "over", "n", "per", "row", "element", "group", "threads", "32", "{", "}", "param", "x", "y", ":", "f32", "stored", "(", ")", "activation", "weight", "write", "read", ";", "let", "keep", "=", "reduce",
-    "sum", "max", "[", "]", "i", "grp", "+", "-", "*", "/", "<=", "&&", "exp", "select", ",", "1.0", "rms_norm", "word", "const",
+    "kernel",
+    "k",
+    "over",
+    "n",
+    "per",
+    "row",
+    "element",
+    "group",
+    "threads",
+    "32",
+    "{",
+    "}",
+    "param",
+    "x",
+    "y",
+    ":",
+    "f32",
+    "stored",
+    "(",
+    ")",
+    "activation",
+    "weight",
+    "write",
+    "read",
+    ";",
+    "let",
+    "keep",
+    "=",
+    "reduce",
+    "sum",
+    "max",
+    "[",
+    "]",
+    "i",
+    "grp",
+    "+",
+    "-",
+    "*",
+    "/",
+    "<=",
+    "&&",
+    "exp",
+    "select",
+    ",",
+    "1.0",
+    "rms_norm",
+    "word",
+    "const",
 ];
 
 #[test]
@@ -254,7 +305,28 @@ fn mutated_examples_never_panic() {
 
 #[test]
 fn the_crate_names_no_gpu_or_model_architecture() {
-    let names = ["deepseek", "glm", "gpt_oss", "mamba", "llama", "mixtral", "gemma", "phi3", "falcon", "olmo", "minimax", "kimi", "nemotron", "granite", "qwen", "sm_90", "hopper", "blackwell", "ampere", "rdna"];
+    let names = [
+        "deepseek",
+        "glm",
+        "gpt_oss",
+        "mamba",
+        "llama",
+        "mixtral",
+        "gemma",
+        "phi3",
+        "falcon",
+        "olmo",
+        "minimax",
+        "kimi",
+        "nemotron",
+        "granite",
+        "qwen",
+        "sm_90",
+        "hopper",
+        "blackwell",
+        "ampere",
+        "rdna",
+    ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for e in std::fs::read_dir(src).unwrap() {
         let p = e.unwrap().path();

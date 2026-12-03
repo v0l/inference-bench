@@ -41,10 +41,22 @@ fn fake() -> (String, Seen) {
             log.lock().unwrap().push((method.clone(), path.clone(), raw.clone()));
             match (method.as_str(), path.as_str()) {
                 ("GET", "/health") => reply(&mut s, 200, "application/json", "", br#"{"status":"ok","uptime_secs":3,"loaded_models":["whisper"]}"#),
-                ("GET", "/v1/audio/models") => reply(&mut s, 200, "application/json", "", br#"{"object":"list","data":[{"id":"whisper-large-v3-turbo","size_mb":3100,"installed":true,"default":true,"loaded":true,"future_field":1}]}"#),
+                ("GET", "/v1/audio/models") => reply(
+                    &mut s,
+                    200,
+                    "application/json",
+                    "",
+                    br#"{"object":"list","data":[{"id":"whisper-large-v3-turbo","size_mb":3100,"installed":true,"default":true,"loaded":true,"future_field":1}]}"#,
+                ),
                 ("GET", "/v1/audio/voices") => reply(&mut s, 200, "application/json", "", br#"{"voices":[{"id":"Hadley","label":"Hadley, American","installed":true}]}"#),
                 ("GET", "/v1/audio/status") => reply(&mut s, 200, "application/json", "", br#"{"device":"CPU","reading_on":"GPU","speaking_on":null}"#),
-                ("POST", "/v1/audio/transcriptions") => reply(&mut s, 200, "application/json", "", br#"{"task":"transcribe","language":"en","duration":1.5,"text":"hello radio","segments":[{"start":0.0,"end":1.5,"text":"hello radio"}]}"#),
+                ("POST", "/v1/audio/transcriptions") => reply(
+                    &mut s,
+                    200,
+                    "application/json",
+                    "",
+                    br#"{"task":"transcribe","language":"en","duration":1.5,"text":"hello radio","segments":[{"start":0.0,"end":1.5,"text":"hello radio"}]}"#,
+                ),
                 ("POST", "/v1/audio/speech") => {
                     let body = String::from_utf8_lossy(&raw).to_string();
                     if body.contains("\"pcm\"") {
@@ -84,7 +96,15 @@ fn a_transcription_sends_the_file_and_every_option_as_a_form_with_the_key() {
     assert_eq!((t.text.as_str(), t.language.as_deref(), t.duration, t.segments.len()), ("hello radio", Some("en"), 1.5, 1));
     let raw = String::from_utf8_lossy(&seen.lock().unwrap().last().unwrap().2).to_string();
     assert!(raw.to_lowercase().contains("authorization: bearer sk-x"), "{raw}");
-    for needle in ["name=\"model\"\r\n\r\nm", "name=\"language\"\r\n\r\nen", "name=\"prompt\"\r\n\r\np", "name=\"temperature\"\r\n\r\n0.2", "name=\"response_format\"\r\n\r\nverbose_json", "filename=\"speech.wav\"", "RIFFdata"] {
+    for needle in [
+        "name=\"model\"\r\n\r\nm",
+        "name=\"language\"\r\n\r\nen",
+        "name=\"prompt\"\r\n\r\np",
+        "name=\"temperature\"\r\n\r\n0.2",
+        "name=\"response_format\"\r\n\r\nverbose_json",
+        "filename=\"speech.wav\"",
+        "RIFFdata",
+    ] {
         assert!(raw.contains(needle), "{needle} in {raw}");
     }
 }

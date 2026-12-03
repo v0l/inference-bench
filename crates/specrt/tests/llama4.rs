@@ -56,7 +56,8 @@ fn top1_sigmoid_routing_scales_the_expert_input_and_the_shared_expert_has_no_gat
     let target = kir::Target::sm_120();
     let source = specrt::codegen::Module::generate_kv(&spec, 256, 1, &target).unwrap().source;
     assert!(source.contains("constexpr bool MOE_INPUT_SCALED = true;") && source.contains("moe_scale_inputs("));
-    let plain = specrt::codegen::moe_kernels(&Spec::from_hf_config_serving_in(Registry::embedded(), &std::fs::read_to_string(fixtures().join("glm4.5-air.config.json")).unwrap()).unwrap(), &target).unwrap();
+    let plain =
+        specrt::codegen::moe_kernels(&Spec::from_hf_config_serving_in(Registry::embedded(), &std::fs::read_to_string(fixtures().join("glm4.5-air.config.json")).unwrap()).unwrap(), &target).unwrap();
     assert!(!plain.is_empty() && plain.iter().all(|k| !k.shape.input_scaled));
 }
 

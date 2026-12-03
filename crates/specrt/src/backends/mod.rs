@@ -4,10 +4,10 @@ use anyhow::Result;
 pub mod admission;
 #[cfg(any(feature = "wgpu", all(feature = "metal", target_os = "macos")))]
 pub mod dense;
-#[cfg(feature = "wgpu")]
-pub mod wgpu;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub mod metal;
+#[cfg(feature = "wgpu")]
+pub mod wgpu;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceLimits {

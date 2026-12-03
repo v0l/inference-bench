@@ -39,10 +39,7 @@ fn rdma_ip() -> Option<String> {
         return Some(ip);
     }
     let text = std::process::Command::new("ip").args(["-4", "-o", "addr"]).output().ok()?;
-    String::from_utf8_lossy(&text.stdout)
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(3).map(|a| a.split('/').next().unwrap().to_string()))
-        .find(|a| a.starts_with("10.100.50."))
+    String::from_utf8_lossy(&text.stdout).lines().filter_map(|l| l.split_whitespace().nth(3).map(|a| a.split('/').next().unwrap().to_string())).find(|a| a.starts_with("10.100.50."))
 }
 
 fn prompt(n: usize) -> Vec<u32> {
@@ -187,6 +184,10 @@ fn pinned_ring_and_gpu_direct_hops_timed_in_one_run_at_20kb_and_4mb() {
             b.landing.write_host(&pattern).unwrap();
         }
         let pinned = t.elapsed() / iters;
-        eprintln!("HOP {label}: gpu-direct {direct:?} ({:.2} GB/s), pinned ring with device-host copies {pinned:?} ({:.2} GB/s)", n as f64 / direct.as_secs_f64() / 1e9, n as f64 / pinned.as_secs_f64() / 1e9);
+        eprintln!(
+            "HOP {label}: gpu-direct {direct:?} ({:.2} GB/s), pinned ring with device-host copies {pinned:?} ({:.2} GB/s)",
+            n as f64 / direct.as_secs_f64() / 1e9,
+            n as f64 / pinned.as_secs_f64() / 1e9
+        );
     }
 }

@@ -1,5 +1,5 @@
-use crate::target::{TargetConfig, Request};
 use crate::result::BackendError;
+use crate::target::{Request, TargetConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Barrier};
 
@@ -16,13 +16,7 @@ pub struct BatchResult {
     pub median_ttft_secs: f64,
 }
 
-pub fn run_concurrent(
-    config: &TargetConfig,
-    label: &str,
-    model_id: &str,
-    request: &Request,
-    batch: usize,
-) -> Result<BatchResult, BackendError> {
+pub fn run_concurrent(config: &TargetConfig, label: &str, model_id: &str, request: &Request, batch: usize) -> Result<BatchResult, BackendError> {
     let mut backends = Vec::with_capacity(batch);
     for _ in 0..batch.max(1) {
         let mut b = config.build();
@@ -49,11 +43,7 @@ pub fn run_concurrent(
     }
     let wall_secs = started.elapsed().as_secs_f64();
     let completion_tokens: u64 = generations.iter().map(|g| g.completion_tokens).sum();
-    let decode_tok_s = generations
-        .iter()
-        .filter(|g| g.decode_secs > 0.0)
-        .map(|g| g.completion_tokens.saturating_sub(1) as f64 / g.decode_secs)
-        .sum();
+    let decode_tok_s = generations.iter().filter(|g| g.decode_secs > 0.0).map(|g| g.completion_tokens.saturating_sub(1) as f64 / g.decode_secs).sum();
     let mut ttfts: Vec<f64> = generations.iter().map(|g| g.ttft_secs).collect();
     ttfts.sort_by(f64::total_cmp);
     Ok(BatchResult {

@@ -61,11 +61,7 @@ fn bench_streams_prints_and_saves_one_result() {
 fn bench_against_a_missing_model_exits_nonzero_and_saves_the_error() {
     let out = tmp("missing");
     let s = server(&["qwen3"]);
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "bench", "--target", &format!("openai:{}", s.url)])
-        .args(["--model", "nope", "--prompt", "x"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "bench", "--target", &format!("openai:{}", s.url)]).args(["--model", "nope", "--prompt", "x"]).output().unwrap();
     assert!(!o.status.success());
     assert!(stdout(&o).contains("model not found"), "{}", stdout(&o));
     let saved = store::load_all(&out);
@@ -133,11 +129,7 @@ fn batch_runs_each_size_concurrently_and_prints_json() {
 #[test]
 fn an_unreachable_openai_backend_is_a_failed_run_not_a_crash() {
     let out = tmp("dead");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "bench", "--target", "openai:http://127.0.0.1:1"])
-        .args(["--model", "m", "--prompt", "x"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "bench", "--target", "openai:http://127.0.0.1:1"]).args(["--model", "m", "--prompt", "x"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(store::load_all(&out)[0].error.as_ref().unwrap().kind, ErrorKind::Unreachable);
 }
@@ -146,10 +138,7 @@ fn an_unreachable_openai_backend_is_a_failed_run_not_a_crash() {
 fn run_without_a_backend_flag_runs_the_native_engine() {
     let out = tmp("native");
     let spec = out.join("missing.toml");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "run", "--model", spec.to_str().unwrap(), "--prompt", "x", "--json"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "run", "--model", spec.to_str().unwrap(), "--prompt", "x", "--json"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
     let printed: Vec<RunResult> = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(printed[0].backend, "specrt");
@@ -289,10 +278,7 @@ fn fixture_dir(name: &str) -> String {
 #[test]
 fn launch_plan_prints_the_fit_as_json_and_text_and_changes_nothing() {
     let out = tmp("launch-plan");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--output", "json", "--assume-free-mib", "24576"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--output", "json", "--assume-free-mib", "24576"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["source"], "disk");
@@ -300,10 +286,7 @@ fn launch_plan_prints_the_fit_as_json_and_text_and_changes_nothing() {
     assert_eq!(v["bind"], "127.0.0.1:8080");
     assert_eq!(v["context"], 4096);
     assert!(v["kv_cache_bytes"].as_u64().unwrap() > 0);
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--access", "lan", "--assume-free-mib", "0"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--access", "lan", "--assume-free-mib", "0"]).output().unwrap();
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.contains("does not fit in free memory"), "{text}");
     assert!(text.contains("0.0.0.0:8080 (LAN, API key required)"), "{text}");

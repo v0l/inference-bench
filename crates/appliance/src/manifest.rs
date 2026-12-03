@@ -89,9 +89,7 @@ pub fn substitute(text: &str, vars: &BTreeMap<String, String>) -> Result<String>
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else { bail!("unclosed {{{{ in the manifest") };
         let key = after[..end].trim();
-        let Some(v) = vars.get(key) else {
-            bail!("the manifest uses {{{{{key}}}}} but no --var {key}=... was given")
-        };
+        let Some(v) = vars.get(key) else { bail!("the manifest uses {{{{{key}}}}} but no --var {key}=... was given") };
         out.push_str(v);
         rest = &after[end + 2..];
     }
@@ -123,10 +121,7 @@ mod tests {
     #[test]
     fn vars_are_filled_and_a_missing_one_is_named() {
         let vars = BTreeMap::from([("target".to_string(), "/t".to_string())]);
-        assert_eq!(
-            substitute("{{target}}/release/x and {{ target }}", &vars).unwrap(),
-            "/t/release/x and /t"
-        );
+        assert_eq!(substitute("{{target}}/release/x and {{ target }}", &vars).unwrap(), "/t/release/x and /t");
         assert!(substitute("{{nope}}", &vars).unwrap_err().to_string().contains("--var nope="));
     }
 
@@ -142,12 +137,6 @@ mod tests {
         assert_eq!(m.init.settings.server, Settings::default().server);
         assert!(m.files[0].libs);
         assert_eq!(m.output.zstd_level, 19);
-        assert!(
-            Manifest::parse(
-                "[kernel]\n[init]\npath='i'\n[output]\ninitramfs='x'\nbogus=1\n",
-                &BTreeMap::new()
-            )
-            .is_err()
-        );
+        assert!(Manifest::parse("[kernel]\n[init]\npath='i'\n[output]\ninitramfs='x'\nbogus=1\n", &BTreeMap::new()).is_err());
     }
 }

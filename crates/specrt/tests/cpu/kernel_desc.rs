@@ -23,11 +23,7 @@ fn families() -> [(kir::attention::Family, &'static [&'static str]); 5] {
 fn specs() -> Vec<Spec> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
-    for (file, _) in [
-        ("specs/qwen3-0.6b.kir", 1),
-        ("tests/fixtures/tiny-qwen3.5-27b/config.json", 1),
-        ("tests/fixtures/tiny-qwen3.5-fp8/config.json", 1),
-    ] {
+    for (file, _) in [("specs/qwen3-0.6b.kir", 1), ("tests/fixtures/tiny-qwen3.5-27b/config.json", 1), ("tests/fixtures/tiny-qwen3.5-fp8/config.json", 1)] {
         let mut spec = if file.ends_with(".kir") {
             Spec::load(&root.join(file)).unwrap()
         } else {

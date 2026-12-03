@@ -217,8 +217,8 @@ fn nextn_drafts_match(name: &str) {
 }
 
 fn speculative_greedy_equals_plain(name: &str) {
-    use specrt::runtime::{DecodeRow, Layout, SpecRow};
     use specrt::runtime::Sampling;
+    use specrt::runtime::{DecodeRow, Layout, SpecRow};
     let pages = 512usize.div_ceil(specrt::codegen::PAGE);
     let layout = Layout { max_ctx: 512, slots: 1, kv_blocks: pages, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
     let blocks: Vec<u32> = (0..pages as u32).collect();

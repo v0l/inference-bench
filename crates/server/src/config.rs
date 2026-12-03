@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 
 fn legacy_native_ctx(table: &toml::Table) -> Result<Option<usize>, String> {
     match table.get("kind").and_then(|k| k.as_str()) {
-        Some("specrt" | "native") | None => {
-            Ok(table.get("max_ctx").and_then(|v| v.as_integer()).map(|n| n as usize))
-        }
+        Some("specrt" | "native") | None => Ok(table.get("max_ctx").and_then(|v| v.as_integer()).map(|n| n as usize)),
         Some(other) => Err(other.to_string()),
     }
 }
@@ -66,16 +64,7 @@ pub struct SpecsSection {
 impl Default for SpecsSection {
     fn default() -> Self {
         let d = SpecsConfig::default();
-        Self {
-            auto_update: d.auto_update,
-            repo: d.repo,
-            branch: d.branch,
-            tag: d.tag,
-            update_hours: d.update_hours,
-            url: None,
-            data_dir: None,
-            folders: Vec::new(),
-        }
+        Self { auto_update: d.auto_update, repo: d.repo, branch: d.branch, tag: d.tag, update_hours: d.update_hours, url: None, data_dir: None, folders: Vec::new() }
     }
 }
 
@@ -298,7 +287,8 @@ impl Default for ServerConfig {
             engine_process: false,
             debug_engine_stall_after_tokens: None,
             reload_failed_models: true,
-            runtime: None,            speculative: Default::default(),
+            runtime: None,
+            speculative: Default::default(),
             placement: Default::default(),
             tool_parser: None,
             reasoning_parser: None,
@@ -383,23 +373,15 @@ impl ServerConfig {
 
     pub fn discover_models(&mut self) -> Result<()> {
         let Some(dir) = self.models_dir.clone() else { return Ok(()) };
-        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .with_context(|| dir.display().to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir"))
-            .collect();
+        let mut found: Vec<PathBuf> =
+            std::fs::read_dir(&dir).with_context(|| dir.display().to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml" || e == "kir")).collect();
         found.sort();
         for path in found {
             let id = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
             if self.models.iter().any(|m| m.id == id) {
                 continue;
             }
-            self.models.push(ModelConfig {
-                id,
-                model: Some(path.display().to_string()),
-                ..ModelConfig::default()
-            });
+            self.models.push(ModelConfig { id, model: Some(path.display().to_string()), ..ModelConfig::default() });
         }
         Ok(())
     }
@@ -421,7 +403,10 @@ impl ServerConfig {
         anyhow::ensure!(self.kv_cache_gb.is_none_or(|g| g > 0.0), "kv_cache_gb must be positive");
         anyhow::ensure!(self.max_loaded_models >= 1, "max_loaded_models must be at least 1");
         if let Some(p) = &self.tool_parser {
-            anyhow::ensure!(matches!(p.as_str(), "xml_function" | "qwen3_xml" | "hermes" | "tool_call_list" | "bare_json" | "functools_list" | "harmony"), "tool_parser {p} is not supported: use xml_function, hermes, tool_call_list, bare_json, functools_list or harmony");
+            anyhow::ensure!(
+                matches!(p.as_str(), "xml_function" | "qwen3_xml" | "hermes" | "tool_call_list" | "bare_json" | "functools_list" | "harmony"),
+                "tool_parser {p} is not supported: use xml_function, hermes, tool_call_list, bare_json, functools_list or harmony"
+            );
         }
         if let Some(p) = &self.reasoning_parser {
             anyhow::ensure!(p == "think_tags", "reasoning_parser {p} is not supported: use think_tags");
@@ -620,10 +605,7 @@ python = "python3"
 
     #[test]
     fn serving_options_come_from_the_config_and_raise_concurrency() {
-        let c = ServerConfig::parse(
-            "max_num_seqs = 32\nmax_model_len = 262144\nkv_cache_gb = 7\nmax_batched_tokens = 16384\nitl_target_ms = 80\nstep_cost = 2.5\n[[models]]\nid='m'",
-        )
-        .unwrap();
+        let c = ServerConfig::parse("max_num_seqs = 32\nmax_model_len = 262144\nkv_cache_gb = 7\nmax_batched_tokens = 16384\nitl_target_ms = 80\nstep_cost = 2.5\n[[models]]\nid='m'").unwrap();
         let o = c.serve_options(&c.models[0]).unwrap();
         assert_eq!((o.max_num_seqs, o.max_model_len, o.max_batched_tokens), (32, Some(262144), 16384));
         assert_eq!(o.kv_cache_bytes, Some(7 << 30));
@@ -693,7 +675,10 @@ python = "python3"
     #[test]
     fn the_offload_table_reaches_the_serving_options() {
         use inference_bench_core::specrt_serve::RuntimeOptions;
-        let c = ServerConfig::parse("max_num_seqs = 4\n[runtime.offload]\nvram_budget = 12000000000\nhost_budget = 64000000000\nnvme_path = \"/tmp/w\"\nprefetch_depth = 2\npolicy = \"frequency\"\n[[models]]\nid='m'").unwrap();
+        let c = ServerConfig::parse(
+            "max_num_seqs = 4\n[runtime.offload]\nvram_budget = 12000000000\nhost_budget = 64000000000\nnvme_path = \"/tmp/w\"\nprefetch_depth = 2\npolicy = \"frequency\"\n[[models]]\nid='m'",
+        )
+        .unwrap();
         let r: RuntimeOptions = c.serve_options(&c.models[0]).unwrap().runtime.unwrap();
         assert_eq!((r.offload.vram_budget, r.offload.host_budget, r.offload.prefetch_depth), (12_000_000_000, 64_000_000_000, 2));
         assert_eq!(r.offload.nvme_path.as_deref(), Some("/tmp/w"));

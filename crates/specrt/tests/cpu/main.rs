@@ -1,6 +1,7 @@
 #[path = "../common/conv_cases.rs"]
 mod conv_cases;
 
+mod affine_select;
 mod baseline_report;
 mod capture_plan;
 mod chat;

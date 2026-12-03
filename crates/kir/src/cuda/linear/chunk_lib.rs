@@ -27,15 +27,8 @@ unsigned ah[4], al[4], bh[2], bl[2];
 mma_bf16(c, ah[0], ah[1], ah[2], ah[3], bh[0], bh[1]);
 "
     );
-    let body = format!(
-        "int g = lane >> 2;\nint t = lane & 3;\n#pragma unroll 2\nfor (int kk = 0; kk < KSTEPS; kk++) {{\n{}}}\n",
-        at(4, &step)
-    );
-    device_fn(
-        "int KSTEPS, bool LO = true, typename FA, typename FB",
-        "void mma_split_tile(float* c, int m0, int n0, int lane, FA a_at, FB b_at)",
-        &body,
-    )
+    let body = format!("int g = lane >> 2;\nint t = lane & 3;\n#pragma unroll 2\nfor (int kk = 0; kk < KSTEPS; kk++) {{\n{}}}\n", at(4, &step));
+    device_fn("int KSTEPS, bool LO = true, typename FA, typename FB", "void mma_split_tile(float* c, int m0, int n0, int lane, FA a_at, FB b_at)", &body)
 }
 
 pub fn library() -> String {
@@ -86,7 +79,8 @@ if (LO) {
 }
 
 fn ready() -> String {
-    let publish = device_fn("", "void gdn_publish(unsigned* flag, unsigned epoch)", "__threadfence();\nasm volatile(\"st.release.gpu.global.u32 [%0], %1;\" :: \"l\"(flag), \"r\"(epoch) : \"memory\");\n");
+    let publish =
+        device_fn("", "void gdn_publish(unsigned* flag, unsigned epoch)", "__threadfence();\nasm volatile(\"st.release.gpu.global.u32 [%0], %1;\" :: \"l\"(flag), \"r\"(epoch) : \"memory\");\n");
     let wait = device_fn(
         "",
         "void gdn_wait(const unsigned* flag, unsigned epoch)",
@@ -113,10 +107,7 @@ if (LO) {
 }
 mma_bf16(acc[n], ah.x, ah.y, ah.z, ah.w, bh0, bh1);
 ";
-    let step = format!(
-        "uint4 ah = ap[kk * (LO ? 64 : 32)];\nuint4 al = LO ? ap[kk * 64 + 1] : ah;\n{}",
-        unroll_block(0, "int n = 0; n < NT; n++", inner)
-    );
+    let step = format!("uint4 ah = ap[kk * (LO ? 64 : 32)];\nuint4 al = LO ? ap[kk * 64 + 1] : ah;\n{}", unroll_block(0, "int n = 0; n < NT; n++", inner));
     let body = unroll_block(0, "int kk = 0; kk < KS; kk++", &step);
     device_fn(
         "int KS, int NT, bool LO = true",

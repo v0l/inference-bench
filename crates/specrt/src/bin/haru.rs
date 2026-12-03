@@ -202,7 +202,10 @@ fn validate(dir: &Path, a: &mut Args) -> Result<()> {
         let mut doc = serde_json::json!({"trace": path.display().to_string(), "prompt": check, "teacher": r});
         if free {
             let run = validate::free_running(&mut e, &t, seed.unwrap_or_else(|| t.meta()["seed"].as_u64().unwrap_or(0)))?;
-            println!("## {name} free running\n\nfirst divergence {:?}, voiced {} vs {}, agreement {:.3}\n{}\n", run.first_divergence, run.voiced_frames, run.want_voiced_frames, run.voiced_agreement, run.text);
+            println!(
+                "## {name} free running\n\nfirst divergence {:?}, voiced {} vs {}, agreement {:.3}\n{}\n",
+                run.first_divergence, run.voiced_frames, run.want_voiced_frames, run.voiced_agreement, run.text
+            );
             write_wav(&out.join(format!("{name}.free.wav")), &run.audio, e.duplex.sample_rate as u32)?;
             doc["free"] = serde_json::to_value(&run)?;
         }

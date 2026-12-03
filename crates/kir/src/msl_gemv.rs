@@ -2,7 +2,7 @@ use crate::compose::Stage;
 use crate::expr::Expr;
 use crate::gemm::Epilogue;
 use crate::layout::Dialect;
-use crate::{Activation, Feature, Language, Target, MSL_SIMD_WIDTH};
+use crate::{Activation, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 pub const MSL_GEMV_SIMDGROUPS: u32 = 4;
 pub const SUPER_BLOCK: usize = 256;
@@ -14,6 +14,7 @@ pub const FORMAT_Q6_K: u32 = 2;
 pub enum Weights {
     Bf16,
     Ggml,
+    Affine(crate::dequant::Affine),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +62,7 @@ pub struct MslGemv {
 
 pub fn rows_per_simdgroup(weights: Weights, n: usize) -> usize {
     let pair = match weights {
-        Weights::Bf16 => 1,
+        Weights::Bf16 | Weights::Affine(_) => 1,
         Weights::Ggml => 2,
     };
     if n == 0 || n.is_multiple_of(pair) { pair } else { 1 }
@@ -80,6 +81,9 @@ fn buffers(s: &MslGemvSpec) -> Vec<MslBuffer> {
     let mut b = vec![read("w")];
     if s.weights == Weights::Ggml {
         b.push(read("rows"));
+    }
+    if matches!(s.weights, Weights::Affine(_)) {
+        b.push(read("s"));
     }
     if s.bias {
         b.push(read("bias"));
@@ -123,11 +127,7 @@ fn norm_exprs(stages: &[Stage]) -> Result<NormExprs, String> {
         _ => None,
     });
     let (Some(sum), Some(inv), Some(staged)) = (sum, maps.next(), maps.next()) else { return Err("the norm prologue has no block sum and two maps".into()) };
-    Ok(NormExprs {
-        square: bound(sum, &[("v", "v")])?,
-        inv: bound(inv, &[("total", "total"), ("eps", "EPS")])?,
-        staged: bound(staged, &[("w", "wv"), ("xv", "xv"), ("inv", "inv")])?,
-    })
+    Ok(NormExprs { square: bound(sum, &[("v", "v")])?, inv: bound(inv, &[("total", "total"), ("eps", "EPS")])?, staged: bound(staged, &[("w", "wv"), ("xv", "xv"), ("inv", "inv")])? })
 }
 
 fn gated(act: Activation) -> Result<String, String> {
@@ -143,6 +143,7 @@ const PACKED_DOTS: [(&str, &str); 2] = [("dequant_q4_k", "dot8_q4_k"), ("dequant
 
 fn dot_body(weights: Weights) -> String {
     match weights {
+        Weights::Affine(_) => String::new(),
         Weights::Bf16 => "            for (uint j = 0u; j < 8u; j++) {\n                acc[r] += dequant_bf16(w, sbp, i0 + j) * xc[j];\n            }\n".to_string(),
         Weights::Ggml => {
             let mut s = String::from("            switch (code[r]) {\n");
@@ -161,6 +162,7 @@ fn dot_body(weights: Weights) -> String {
 
 fn row_setup(weights: Weights) -> &'static str {
     match weights {
+        Weights::Affine(_) => "        base[r] = (ulong)(first + r) * (K / 32u) * AFF_CHUNK_BYTES;\n        code[r] = 0u;\n",
         Weights::Bf16 => "        base[r] = (ulong)(first + r) * K * 2ul;\n        code[r] = 4u;\n",
         Weights::Ggml => "        uint entry = rows[first + r];\n        base[r] = (ulong)(entry >> 3u) * 16ul;\n        code[r] = entry & 7u;\n",
     }
@@ -168,9 +170,55 @@ fn row_setup(weights: Weights) -> &'static str {
 
 fn block_stride(weights: Weights) -> &'static str {
     match weights {
+        Weights::Affine(_) => "0ul",
         Weights::Bf16 => "512ul",
         Weights::Ggml => "(ulong)block_bytes(code[r])",
     }
+}
+
+fn affine_helpers(a: &crate::dequant::Affine) -> String {
+    let bits = a.bits as u32;
+    let sb = a.scale_bytes();
+    let per = if a.bias.is_some() { 2 } else { 1 };
+    let slot = match a.order {
+        crate::dequant::Pack::Lsb => "j",
+        crate::dequant::Pack::Awq => "((j & ~7u) + (((j & 1u) << 2u) | ((j & 7u) >> 1u)))",
+    };
+    let load = |idx: &str| match a.scale {
+        crate::Scalar::F32 => format!("*(device const float*)(s + {idx} * 4ul)"),
+        crate::Scalar::Bf16 => format!("as_type<float>(uint(*(device const ushort*)(s + {idx} * 2ul)) << 16u)"),
+        _ => format!("float(*(device const half*)(s + {idx} * 2ul))"),
+    };
+    format!(
+        "constexpr constant uint AFF_BITS = {bits}u;\nconstexpr constant uint AFF_GROUP = {group}u;\nconstexpr constant ulong AFF_CHUNK_BYTES = {chunk}ul;\nconstexpr constant ulong AFF_PARAM_BYTES = {sb}ul;\nconstexpr constant uint AFF_PER = {per}u;\n\ninline uint aff_code(device const uint* cw, uint j) {{\n    uint at = {slot} * AFF_BITS;\n    uint lo = at >> 5u;\n    uint sh = at & 31u;\n    uint v = cw[lo] >> sh;\n    if (sh + AFF_BITS > 32u) {{\n        v |= cw[lo + 1u] << (32u - sh);\n    }}\n    return v & ((1u << AFF_BITS) - 1u);\n}}\n\ninline float aff_scale(device const uchar* s, ulong idx) {{\n    return {scale};\n}}\n\n",
+        group = a.group,
+        chunk = bits * 4,
+        scale = load("idx"),
+    )
+}
+
+fn affine_loop(a: &crate::dequant::Affine, nx: &Option<NormExprs>) -> String {
+    let gpc = (a.group as usize / 32).max(1);
+    let mut o = String::from(
+        "    for (uint c = lane; c < K / 32u; c += 32u) {\n        float xc[32];\n        float xs = 0.0f;\n        for (uint j = 0u; j < 32u; j++) {\n            uint e = c * 32u + j;\n            float xv = x[e];\n",
+    );
+    match nx {
+        Some(n) => o.push_str(&format!("            float wv = nw[e];\n            xc[j] = {};\n", n.staged)),
+        None => o.push_str("            xc[j] = xv;\n"),
+    }
+    o.push_str("            xs += xc[j];\n        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
+    o.push_str("            device const uint* cw = (device const uint*)(w + base[r] + (ulong)c * AFF_CHUNK_BYTES);\n");
+    o.push_str("            ulong prow = (ulong)(first + r) * AFF_PER * (K / AFF_GROUP);\n");
+    o.push_str(&format!(
+        "            uint g = c / {gpc}u;\n            float qx = 0.0f;\n            for (uint j = 0u; j < 32u; j++) {{\n                qx += float(aff_code(cw, j)) * xc[j];\n            }}\n"
+    ));
+    if a.bias.is_some() {
+        o.push_str("            acc[r] += aff_scale(s, prow + g) * qx + aff_scale(s, prow + K / AFF_GROUP + g) * xs;\n");
+    } else {
+        o.push_str("            acc[r] += aff_scale(s, prow + g) * qx;\n");
+    }
+    o.push_str("        }\n    }\n");
+    o
 }
 
 fn store(s: &MslGemvSpec) -> Result<String, String> {
@@ -201,9 +249,17 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     if s.epilogue == Epilogue::Map || (s.epilogue == Epilogue::Act && (s.rows != 2 || s.bias)) {
         return Err(format!("{}: no MSL gemv emitter spells the {:?} epilogue with {} rows and bias {}", s.name, s.epilogue, s.rows, s.bias));
     }
+    if let Weights::Affine(a) = s.weights
+        && s.k != 0
+    {
+        a.validate(s.k).map_err(|e| format!("{}: {e}", s.name))?;
+    }
     let bufs = buffers(s);
     let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
-    o.push_str(&crate::ggml::msl_decoder());
+    match s.weights {
+        Weights::Affine(a) => o.push_str(&affine_helpers(&a)),
+        _ => o.push_str(&crate::ggml::msl_decoder()),
+    }
     o.push('\n');
     if s.weights == Weights::Ggml {
         o.push_str(crate::ggml::MSL_PACKED);
@@ -213,7 +269,10 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
         o.push_str(&format!("constant {ty} {} [[function_constant({})]];\n", c.name, c.index));
     }
     if s.weights == Weights::Ggml {
-        o.push_str(&format!("constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n", FORMAT_Q4_K, FORMAT_Q6_K));
+        o.push_str(&format!(
+            "constant bool WIDE_Q4_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\nconstant bool WIDE_Q6_K = is_function_constant_defined(FORMAT) && FORMAT == {}u;\n",
+            FORMAT_Q4_K, FORMAT_Q6_K
+        ));
     }
     o.push_str(&format!("constant bool ALIGNED = (K % {SUPER_BLOCK}u) == 0u;\nconstant uint WIDTH = K;\nconstant uint BLOCKS = (K + {}u) / {SUPER_BLOCK}u;\nconstexpr constant uint ROWS = {}u;\nconstexpr constant uint SIMDGROUPS = {sgs}u;\n\n", SUPER_BLOCK - 1, s.rows));
     o.push_str(&format!("kernel void {}(\n", s.name));
@@ -221,6 +280,7 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
         let ty = match (b.name, b.write) {
             ("w", _) => "device const uchar*",
             ("rows", _) => "device const uint*",
+            ("s", _) => "device const uchar*",
             (_, true) => "device float*",
             _ => "device const float*",
         };
@@ -235,41 +295,45 @@ pub fn emit(t: &Target, s: &MslGemvSpec) -> Result<MslGemv, String> {
     o.push_str("    float acc[ROWS];\n    ulong base[ROWS];\n    uint code[ROWS];\n    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = 0.0f;\n");
     o.push_str(row_setup(s.weights));
     o.push_str("    }\n");
-    let wide = s.weights == Weights::Ggml;
-    if wide {
-        let all_q4k = "WIDE_Q4_K";
-        o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
-        for (name, off) in [("xl", ""), ("xh", " + 32u")] {
-            o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
-            if let Some(n) = &nx {
-                o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
-            } else {
-                o.push_str(&format!("                    {name}[t] = xv;\n"));
-            }
-            o.push_str("                }\n");
-        }
-        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
-        let all_q6k = "WIDE_Q6_K";
-        o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
-        if let Some(n) = &nx {
-            o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
-        } else {
-            o.push_str("                xs[t] = xv;\n");
-        }
-        o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
-    }
-    o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
-    if let Some(n) = &nx {
-        o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
+    if let Weights::Affine(a) = s.weights {
+        o.push_str(&affine_loop(&a, &nx));
     } else {
-        o.push_str("            xc[j] = xv;\n");
-    }
-    o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
-    o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
-    o.push_str(&dot_body(s.weights));
-    o.push_str("        }\n    }\n");
-    if wide {
-        o.push_str("    }\n    }\n");
+        let wide = s.weights == Weights::Ggml;
+        if wide {
+            let all_q4k = "WIDE_Q4_K";
+            o.push_str(&format!("    if ({all_q4k}) {{\n        uint wib = lane >> 3u;\n        uint wj = (lane >> 1u) & 3u;\n        uint wh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 4u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 64u * wj + 16u * wh;\n            float xl[16];\n            float xh[16];\n            for (uint t = 0u; t < 16u; t++) {{\n"));
+            for (name, off) in [("xl", ""), ("xh", " + 32u")] {
+                o.push_str(&format!("                {{\n                    float xv = x[e0{off} + t];\n"));
+                if let Some(n) = &nx {
+                    o.push_str(&format!("                    float wv = nw[e0{off} + t];\n                    {name}[t] = {};\n", n.staged));
+                } else {
+                    o.push_str(&format!("                    {name}[t] = xv;\n"));
+                }
+                o.push_str("                }\n");
+            }
+            o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q4_k(w, base[r] + (ulong)sb * 144ul, wj, wh, xl, xh);\n            }\n        }\n    } else {\n");
+            let all_q6k = "WIDE_Q6_K";
+            o.push_str(&format!("    if ({all_q6k}) {{\n        uint wib = lane >> 2u;\n        uint whr = (lane >> 1u) & 1u;\n        uint wlh = lane & 1u;\n        for (uint sb = wib; sb < K / {SUPER_BLOCK}u; sb += 8u) {{\n            uint e0 = sb * {SUPER_BLOCK}u + 128u * whr + 16u * wlh;\n            float xs[64];\n            for (uint t = 0u; t < 64u; t++) {{\n                uint e = e0 + 32u * (t / 16u) + (t % 16u);\n                float xv = x[e];\n"));
+            if let Some(n) = &nx {
+                o.push_str(&format!("                float wv = nw[e];\n                xs[t] = {};\n", n.staged));
+            } else {
+                o.push_str("                xs[t] = xv;\n");
+            }
+            o.push_str("            }\n            for (uint r = 0u; r < ROWS; r++) {\n                acc[r] += dot16_q6_k(w, base[r] + (ulong)sb * 224ul, whr, wlh, xs);\n            }\n        }\n    } else {\n");
+        }
+        o.push_str(&format!("    for (uint sb = 0u; sb < BLOCKS; sb++) {{\n        uint i0 = lane * {LANE_ELEMS}u;\n        uint e0 = sb * {SUPER_BLOCK}u + i0;\n        if (!ALIGNED && e0 >= K) {{\n            continue;\n        }}\n        float xc[{LANE_ELEMS}];\n        for (uint j = 0u; j < {LANE_ELEMS}u; j++) {{\n            float xv = x[e0 + j];\n"));
+        if let Some(n) = &nx {
+            o.push_str(&format!("            float wv = nw[e0 + j];\n            xc[j] = {};\n", n.staged));
+        } else {
+            o.push_str("            xc[j] = xv;\n");
+        }
+        o.push_str("        }\n        for (uint r = 0u; r < ROWS; r++) {\n");
+        o.push_str(&format!("            ulong sbp = base[r] + (ulong)sb * {};\n", block_stride(s.weights)));
+        o.push_str(&dot_body(s.weights));
+        o.push_str("        }\n    }\n");
+        if wide {
+            o.push_str("    }\n    }\n");
+        }
     }
     o.push_str("    for (uint r = 0u; r < ROWS; r++) {\n        acc[r] = simd_sum(acc[r]);\n    }\n    if (lane == 0u) {\n");
     o.push_str(&store(s)?);

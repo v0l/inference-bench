@@ -1,5 +1,5 @@
-use safetensors::tensor::{Dtype, TensorView};
 use safetensors::SafeTensors;
+use safetensors::tensor::{Dtype, TensorView};
 use specrt::spec::Spec;
 use specrt::weights::{Checkpoint, Matrix, Mixer};
 use std::collections::BTreeMap;

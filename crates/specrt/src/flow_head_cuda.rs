@@ -152,16 +152,21 @@ impl CudaHead {
         let mut linears = BTreeMap::new();
         let mut vectors = BTreeMap::new();
         let weight_bytes = std::cell::Cell::new(0usize);
-        load_weights(&head, &ck, |key, w, n, k| {
-            let bits: Vec<u16> = w.iter().map(|&v| crate::weights::f32_to_bf16(v)).collect();
-            weight_bytes.set(weight_bytes.get() + 2 * bits.len());
-            linears.insert(key, (stream.clone_htod(&bits)?, n, k));
-            Ok(())
-        }, |key, v| {
-            weight_bytes.set(weight_bytes.get() + 4 * v.len());
-            vectors.insert(key, stream.clone_htod(&v)?);
-            Ok(())
-        })?;
+        load_weights(
+            &head,
+            &ck,
+            |key, w, n, k| {
+                let bits: Vec<u16> = w.iter().map(|&v| crate::weights::f32_to_bf16(v)).collect();
+                weight_bytes.set(weight_bytes.get() + 2 * bits.len());
+                linears.insert(key, (stream.clone_htod(&bits)?, n, k));
+                Ok(())
+            },
+            |key, v| {
+                weight_bytes.set(weight_bytes.get() + 4 * v.len());
+                vectors.insert(key, stream.clone_htod(&v)?);
+                Ok(())
+            },
+        )?;
         let weight_bytes = weight_bytes.get();
         let levels = head.levels()?;
         let layers = head.layers()?;
@@ -175,7 +180,11 @@ impl CudaHead {
         for d in self.head.graph.buffer.iter().chain(&self.head.graph.input).chain(&self.head.graph.output) {
             let cols = self.head.spec.size(&d.cols)?;
             let n = rows * cols;
-            let b = if d.planes { Buf { f32: None, hi: Some(self.stream.alloc_zeros(n)?), lo: Some(self.stream.alloc_zeros(n)?), cols } } else { Buf { f32: Some(self.stream.alloc_zeros(n)?), hi: None, lo: None, cols } };
+            let b = if d.planes {
+                Buf { f32: None, hi: Some(self.stream.alloc_zeros(n)?), lo: Some(self.stream.alloc_zeros(n)?), cols }
+            } else {
+                Buf { f32: Some(self.stream.alloc_zeros(n)?), hi: None, lo: None, cols }
+            };
             bufs.insert(crate::denoiser::intern_name(&d.name), b);
         }
         let mut s = CudaSession { rows, bufs, guidance: Vec::new(), launches: 0 };
@@ -308,10 +317,17 @@ impl CudaHead {
                 let (xh, xl) = self.planes(s, input)?;
                 let out = self.f32_ptr(s, output)?;
                 let (aux, aux_stride, out) = if gated {
-                    let (set, gate, into) = self.head.plan.blocks.iter().flat_map(|b| &b.ops).find_map(|o| match o {
-                        Op::Dit(DitOp::GatedAdd { set, gate, into, .. }) => Some((*set, *gate, *into)),
-                        _ => None,
-                    }).context("a gated epilogue has a gated add")?;
+                    let (set, gate, into) = self
+                        .head
+                        .plan
+                        .blocks
+                        .iter()
+                        .flat_map(|b| &b.ops)
+                        .find_map(|o| match o {
+                            Op::Dit(DitOp::GatedAdd { set, gate, into, .. }) => Some((*set, *gate, *into)),
+                            _ => None,
+                        })
+                        .context("a gated epilogue has a gated add")?;
                     (self.f32_ptr(s, set)? + (gate as usize * h * 4) as u64, s.bufs[set].cols as i32, self.f32_ptr(s, into)?)
                 } else {
                     (0, 0, out)

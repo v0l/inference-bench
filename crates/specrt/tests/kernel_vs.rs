@@ -98,7 +98,15 @@ fn cases_for(spec: &Spec, m: &Module, t: &Target) -> Vec<Value> {
                 let c = specrt::gemm::select(spec, t, linear, tokens, WeightKind::Fp4).unwrap();
                 assert!(has(c.name.as_str()), "{s}: {} not in the module", c.name);
                 let ki = c.kernel.as_ref().unwrap();
-                let mut l = launch(&c.name, { let g = ki.grid(n, tokens); [g.0 as usize, g.1 as usize, g.2 as usize] }, ki.threads as usize, m.smem[c.name.as_str()]);
+                let mut l = launch(
+                    &c.name,
+                    {
+                        let g = ki.grid(n, tokens);
+                        [g.0 as usize, g.1 as usize, g.2 as usize]
+                    },
+                    ki.threads as usize,
+                    m.smem[c.name.as_str()],
+                );
                 if ki.fp4_pipe() == Some(kir::gemm::Fp4Pipe::Tma) {
                     l["tma"] = json!([c.tile.bm, c.tile.bn, kir::gemm::F4A_TMA_SCALE_BOX]);
                 }

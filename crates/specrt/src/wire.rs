@@ -1,10 +1,10 @@
 use crate::rdma::{ConnInfo, Endpoint, LinkOptions, PeerClosed, RdmaChannel, Transport, Verbs};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -584,10 +584,7 @@ impl StageClient {
     }
 
     pub fn connect_with(addr: &str, key: &[u8], timeout: Duration, link: &LinkOptions) -> Result<StageClient> {
-        let target = std::net::ToSocketAddrs::to_socket_addrs(addr)
-            .with_context(|| format!("resolve {addr}"))?
-            .next()
-            .with_context(|| format!("no address for {addr}"))?;
+        let target = std::net::ToSocketAddrs::to_socket_addrs(addr).with_context(|| format!("resolve {addr}"))?.next().with_context(|| format!("no address for {addr}"))?;
         let mut stream = TcpStream::connect_timeout(&target, timeout).with_context(|| format!("connect {addr}"))?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(timeout))?;
@@ -749,8 +746,12 @@ impl Chain {
             let (left, right) = self.stages.split_at_mut(i + 1);
             let (a, b) = (&mut left[i], &mut right[0]);
             let (ip_a, ip_b) = (a.peer_ip()?, b.peer_ip()?);
-            let Message::DirectInfo { qpn: aq, psn: ap, gid: ag, addr: aa, rkey: ar, capacity: ac } = a.call(&Message::DirectOpen { next: true, ip: ip_a })? else { bail!("stage {} answered a direct offer wrongly", a.addr) };
-            let Message::DirectInfo { qpn: bq, psn: bp, gid: bg, addr: ba, rkey: br, capacity: bc } = b.call(&Message::DirectOpen { next: false, ip: ip_b })? else { bail!("stage {} answered a direct offer wrongly", b.addr) };
+            let Message::DirectInfo { qpn: aq, psn: ap, gid: ag, addr: aa, rkey: ar, capacity: ac } = a.call(&Message::DirectOpen { next: true, ip: ip_a })? else {
+                bail!("stage {} answered a direct offer wrongly", a.addr)
+            };
+            let Message::DirectInfo { qpn: bq, psn: bp, gid: bg, addr: ba, rkey: br, capacity: bc } = b.call(&Message::DirectOpen { next: false, ip: ip_b })? else {
+                bail!("stage {} answered a direct offer wrongly", b.addr)
+            };
             ensure!(a.call(&Message::DirectConnect { next: true, qpn: bq, psn: bp, gid: bg, addr: ba, rkey: br, capacity: bc })? == Message::Ack, "direct connect refused");
             ensure!(b.call(&Message::DirectConnect { next: false, qpn: aq, psn: ap, gid: ag, addr: aa, rkey: ar, capacity: ac })? == Message::Ack, "direct connect refused");
         }
@@ -876,11 +877,7 @@ impl Chain {
 
     fn pipelined_inner(&mut self, slot: u32, position: u32, tokens: &[u32], micro: usize) -> Result<(u32, Vec<ChainTimes>)> {
         let last = self.stages.len() - 1;
-        let pieces: Vec<(u32, Vec<u32>)> = tokens
-            .chunks(micro)
-            .enumerate()
-            .map(|(i, c)| (position + (i * micro) as u32, c.to_vec()))
-            .collect();
+        let pieces: Vec<(u32, Vec<u32>)> = tokens.chunks(micro).enumerate().map(|(i, c)| (position + (i * micro) as u32, c.to_vec())).collect();
         let count = pieces.len();
         let (first_tx, first_rx) = std::sync::mpsc::channel::<(usize, u32, Input)>();
         for (i, (at, piece)) in pieces.into_iter().enumerate() {
@@ -926,9 +923,10 @@ impl Chain {
             let mut token = None;
             for (index, _, input) in final_rx {
                 if index + 1 == count
-                    && let Input::Tokens(t) = input {
-                        token = t.first().copied();
-                    }
+                    && let Input::Tokens(t) = input
+                {
+                    token = t.first().copied();
+                }
             }
             let mut per_stage = Vec::new();
             for h in handles {

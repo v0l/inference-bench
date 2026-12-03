@@ -1,6 +1,6 @@
 use crate::compose::{Mat, Stage, Tile as StageTile};
 use crate::expr::Expr;
-use crate::gemm::{Epilogue, Fp4Gemv, Fp8Scale, GemmError, GemmShape, Kind, KernelInstance, Mainloop, Tile, Tuning, WeightFormat, ggml_gemv_rows};
+use crate::gemm::{Epilogue, Fp4Gemv, Fp8Scale, GemmError, GemmShape, KernelInstance, Kind, Mainloop, Tile, Tuning, WeightFormat, ggml_gemv_rows};
 use crate::gemv::{Gemv, GemvKernel};
 use crate::layout::Layout;
 use crate::{Activation, Target};
@@ -210,7 +210,14 @@ fn rename(s: Stage, from: &str, to: &str) -> Result<Stage, String> {
 
 fn shape_of(k: &KernelInstance) -> Option<GemmShape> {
     match k.kind {
-        Kind::Tile { shape, .. } | Kind::Fp8Act { shape, .. } | Kind::Fp4Act { shape, .. } | Kind::Batch { shape, .. } | Kind::Swap { shape, .. } | Kind::GgmlBatch { shape, .. } | Kind::GgmlGemv { shape, .. } | Kind::BatchReduce { shape, .. } => Some(shape),
+        Kind::Tile { shape, .. }
+        | Kind::Fp8Act { shape, .. }
+        | Kind::Fp4Act { shape, .. }
+        | Kind::Batch { shape, .. }
+        | Kind::Swap { shape, .. }
+        | Kind::GgmlBatch { shape, .. }
+        | Kind::GgmlGemv { shape, .. }
+        | Kind::BatchReduce { shape, .. } => Some(shape),
         Kind::QuantFp8 { .. } | Kind::QuantFp4 | Kind::Gemv { .. } | Kind::HeadNormFp4 { .. } => None,
     }
 }
@@ -341,7 +348,7 @@ impl Heavy {
             _ => return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)),
         };
         let (normed, epi, bias) = self.spell_ir(if matches!(self.family, Family::GgmlGemv { .. }) { None } else { Some(OUT) })?;
-        let decoder = wf.decoder().to_string();
+        let decoder = wf.decoder_text();
         let (n, k) = (self.problem.n, self.problem.k);
         let op = match (normed, epi) {
             (false, Epilogue::Store | Epilogue::Residual) => Gemv::Linear { decoder, n, k, bias, residual: epi == Epilogue::Residual },
@@ -436,7 +443,11 @@ impl Heavy {
         if !self.prologue.is_empty() {
             let main = self.build(t, shape)?;
             self.ir_for(t).map_err(GemmError::Invalid)?;
-            return Err(GemmError::Unsupported { kernel: self.name.clone(), block: main.kind.block(), reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into() });
+            return Err(GemmError::Unsupported {
+                kernel: self.name.clone(),
+                block: main.kind.block(),
+                reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into(),
+            });
         }
         self.build(t, shape)
     }
@@ -457,7 +468,7 @@ impl Heavy {
                 Family::Gemv { wf } => wf,
                 _ => WeightFormat::Ggml,
             };
-            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder().into(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
+            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder_text(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
                 .map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })?;
             return Ok((g.threads(), 0, 1, g.threads() as usize));
         }
@@ -558,10 +569,14 @@ impl Heavy {
 
     pub fn fill(mut self, t: &Target, pass: &str, src: &str, value: f32) -> Result<Heavy, HeavyError> {
         let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
-        let filled: Vec<String> = self.epilogue.iter().filter_map(|s| match s {
-            Stage::TileLoad { dst, src: from, .. } if from == src => Some(dst.clone()),
-            _ => None,
-        }).collect();
+        let filled: Vec<String> = self
+            .epilogue
+            .iter()
+            .filter_map(|s| match s {
+                Stage::TileLoad { dst, src: from, .. } if from == src => Some(dst.clone()),
+                _ => None,
+            })
+            .collect();
         if filled.is_empty() {
             return Err(lower(format!("the epilogue reads no {src}")));
         }

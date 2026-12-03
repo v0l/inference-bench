@@ -1,4 +1,3 @@
-
 use super::{spell_short, suffix};
 use crate::speech::tts::text::Lang;
 pub(super) fn emails(word: &str, lang: Lang) -> Option<String> {
@@ -64,11 +63,7 @@ mod tests {
             (Lang::En, "foo@bar.com", "foo at bar dot com"),
             (Lang::En, "foo@bar.baz.com?", "foo at bar dot baz dot com?"),
             (Lang::En, "laurent.mazare@gmail.com", "laurent dot mazare at gmail dot com"),
-            (
-                Lang::En,
-                "laurent.mazare@gra-dium.fr?",
-                "laurent dot mazare at gra dash dium dot F-R?",
-            ),
+            (Lang::En, "laurent.mazare@gra-dium.fr?", "laurent dot mazare at gra dash dium dot F-R?"),
             (Lang::En, "laurent+tag@gmail.com", "laurent plus tag at gmail dot com"),
             (Lang::En, "first_last@x.co.uk.", "first underscore last at x dot co dot U-K."),
             (Lang::En, "a..b@x.io", "a dot dot b at x dot I-O"),
@@ -80,9 +75,7 @@ mod tests {
         for (lang, input, expected) in cases {
             assert_eq!(emails(input, lang).as_deref(), Some(expected), "{lang:?} {input:?}");
         }
-        for input in
-            ["foo@com...", "user@host", "@bar.com", "foo@", "foo@.com", "fé@bar.com", "a@b.c/d"]
-        {
+        for input in ["foo@com...", "user@host", "@bar.com", "foo@", "foo@.com", "fé@bar.com", "a@b.c/d"] {
             assert_eq!(emails(input, Lang::En), None, "{input:?}");
         }
     }

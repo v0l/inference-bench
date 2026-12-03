@@ -73,11 +73,8 @@ fn kir_rmsnorm_and_swiglu_are_not_slower_than_the_templates() {
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-kir-speed-{}", std::process::id()))).unwrap();
     let stream = ctx.default_stream();
-    let new_src = kir::cuda::emit_module(&[
-        Kernel::rmsnorm(&target, HIDDEN as u32, EPS, 1024).unwrap(),
-        Kernel::gated_activation(&target, "swiglu", INTER as u32, Activation::Silu, 256).unwrap(),
-    ])
-    .unwrap();
+    let new_src =
+        kir::cuda::emit_module(&[Kernel::rmsnorm(&target, HIDDEN as u32, EPS, 1024).unwrap(), Kernel::gated_activation(&target, "swiglu", INTER as u32, Activation::Silu, 256).unwrap()]).unwrap();
     let old = jit.load(&module(kir::KirSource::test_text(OLD))).unwrap();
     let new = jit.load(&module(new_src)).unwrap();
     let max_rows = 4096;

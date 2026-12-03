@@ -110,7 +110,18 @@ fn the_admission_fallbacks_sequential_guidance_and_tiled_vae_give_the_same_image
     assert!(db > 20.0, "{db}");
     assert!(tiled.memory.vae_arena < batched.memory.vae_arena);
     let mut n = 0;
-    let cancelled = g.generate_with(&request(guidance), Plan::default(), &mut Hooks { on_step: &mut |_, _, _| { n += 1; false } }).unwrap_err();
+    let cancelled = g
+        .generate_with(
+            &request(guidance),
+            Plan::default(),
+            &mut Hooks {
+                on_step: &mut |_, _, _| {
+                    n += 1;
+                    false
+                },
+            },
+        )
+        .unwrap_err();
     assert!(cancelled.downcast_ref::<specrt::generate::Cancelled>().is_some(), "{cancelled}");
     assert_eq!(n, 1);
 }

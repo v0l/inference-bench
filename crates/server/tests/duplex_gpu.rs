@@ -55,7 +55,11 @@ fn the_tiny_fixture_served_through_the_websocket_replays_the_fixture_session() {
     }
     drop(e);
 
-    let rig = start_with(config(&format!("[duplex]\nallow_replay = true\nsessions_per_gpu = 1\nmax_ctx = 256\n[[models]]\nid='tiny-haru'\nmodel={:?}\n", dir().display().to_string())), inference_bench_server::NativeFactory, Default::default());
+    let rig = start_with(
+        config(&format!("[duplex]\nallow_replay = true\nsessions_per_gpu = 1\nmax_ctx = 256\n[[models]]\nid='tiny-haru'\nmodel={:?}\n", dir().display().to_string())),
+        inference_bench_server::NativeFactory,
+        Default::default(),
+    );
     let start = json!({"type": "start", "model": "tiny-haru", "replay": {"prompt": prompt(), "noise": noise(), "greedy": true}});
     let o = Options { url: duplex_client::ws_url(&rig.url, "/v1/duplex"), key: None, start, realtime: false, tail_frames: 0, paced: false };
     let run = duplex_client::stream(&o, &user).unwrap_or_else(|err| panic!("{err:#}"));

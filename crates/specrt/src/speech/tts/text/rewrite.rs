@@ -1,4 +1,3 @@
-
 use super::Lang;
 
 mod abbreviations;
@@ -58,24 +57,15 @@ impl std::str::FromStr for Rules {
             "default" => Ok(Self::DEFAULT),
             "all" => Ok(Self::ALL),
             "none" | "off" => Ok(Self::NONE),
-            list => list.split(',').try_fold(Self::NONE, |set, name| {
-                match RULES.iter().position(|rule| rule.name == name.trim()) {
-                    Some(i) => Ok(Self(set.0 | 1 << i)),
-                    None => Err(format!(
-                        "unknown rewrite rule: {name}; expected default, all, none, or any of: {}",
-                        RULES.iter().map(|rule| rule.name).collect::<Vec<_>>().join(", ")
-                    )),
-                }
+            list => list.split(',').try_fold(Self::NONE, |set, name| match RULES.iter().position(|rule| rule.name == name.trim()) {
+                Some(i) => Ok(Self(set.0 | 1 << i)),
+                None => Err(format!("unknown rewrite rule: {name}; expected default, all, none, or any of: {}", RULES.iter().map(|rule| rule.name).collect::<Vec<_>>().join(", "))),
             }),
         }
     }
 }
 pub fn rewrite_word(word: &str, lang: Lang, rules: Rules) -> Option<String> {
-    RULES
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| rules.0 & (1 << i) != 0)
-        .find_map(|(_, rule)| (rule.rewrite)(word, lang))
+    RULES.iter().enumerate().filter(|(i, _)| rules.0 & (1 << i) != 0).find_map(|(_, rule)| (rule.rewrite)(word, lang))
 }
 
 impl Rules {
@@ -84,33 +74,17 @@ impl Rules {
     }
 }
 
-pub(super) fn rewrite_text(
-    text: &str,
-    lang: Lang,
-    rules: Rules,
-    unclaimed: impl Fn(&str) -> String,
-) -> String {
+pub(super) fn rewrite_text(text: &str, lang: Lang, rules: Rules, unclaimed: impl Fn(&str) -> String) -> String {
     let words: Vec<&str> = text.split(' ').collect();
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     while i < words.len() {
         let prev = out.last().map(String::as_str);
         let span = None
-            .or_else(|| {
-                rules.has("currency").then(|| currency::scaled(&words[i..], lang)).flatten()
-            })
-            .or_else(|| {
-                rules.has("numbers").then(|| numbers::digit_run(&words[i..], lang)).flatten()
-            })
-            .or_else(|| {
-                rules.has("numbers").then(|| numbers::ending_in(prev, &words[i..], lang)).flatten()
-            })
-            .or_else(|| {
-                rules
-                    .has("abbreviations")
-                    .then(|| abbreviations::ranks(&words[i..], lang))
-                    .flatten()
-            });
+            .or_else(|| rules.has("currency").then(|| currency::scaled(&words[i..], lang)).flatten())
+            .or_else(|| rules.has("numbers").then(|| numbers::digit_run(&words[i..], lang)).flatten())
+            .or_else(|| rules.has("numbers").then(|| numbers::ending_in(prev, &words[i..], lang)).flatten())
+            .or_else(|| rules.has("abbreviations").then(|| abbreviations::ranks(&words[i..], lang)).flatten());
         if let Some((rewritten, used)) = span {
             out.push(rewritten);
             i += used;
@@ -139,9 +113,7 @@ fn all_digits(s: &str) -> bool {
 fn spell_short(word: &str) -> std::borrow::Cow<'_, str> {
     match word.as_bytes() {
         b"www" | b"WWW" => "W-W-W".into(),
-        [a, b] if a.is_ascii() && b.is_ascii() => {
-            format!("{}-{}", a.to_ascii_uppercase() as char, b.to_ascii_uppercase() as char).into()
-        }
+        [a, b] if a.is_ascii() && b.is_ascii() => format!("{}-{}", a.to_ascii_uppercase() as char, b.to_ascii_uppercase() as char).into(),
         _ => word.into(),
     }
 }
@@ -154,9 +126,7 @@ mod tests {
     fn rules_pick_what_runs() {
         assert_eq!("all".parse::<Rules>().unwrap(), Rules::ALL);
         assert_eq!("default".parse::<Rules>().unwrap(), Rules::DEFAULT);
-        let default = "numbers,currency,dashed-digits,emails,urls,abbreviations,elongations"
-            .parse::<Rules>()
-            .unwrap();
+        let default = "numbers,currency,dashed-digits,emails,urls,abbreviations,elongations".parse::<Rules>().unwrap();
         assert_eq!(default, Rules::DEFAULT);
         let opt_in = "phones,times,dates".parse::<Rules>().unwrap();
         assert_eq!(Rules(default.0 | opt_in.0), Rules::ALL);

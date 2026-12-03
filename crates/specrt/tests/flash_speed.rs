@@ -50,11 +50,12 @@ fn flash_mma_prefill_attention_speed() {
             for stages in list("SPECRT_FLASH_STAGES", &specrt::codegen::flash_stages(a.head_dim, 1).to_string()) {
                 for warps in list("SPECRT_FLASH_WARPS", &(specrt::codegen::flash_rows(a.head_dim, 1) / 16).to_string()) {
                     let mut m = module.clone();
-                    m.source = kir::KirSource::test_text(m
-                        .source
-                        .replace(&base_text, &format!("constexpr int FM_BK = {bk};"))
-                        .replace(&format!("constexpr int FM_STAGES = {};", specrt::codegen::flash_stages(a.head_dim, 1)), &format!("constexpr int FM_STAGES = {stages};"))
-                        .replace(&format!("constexpr int FM_WARPS = {};", specrt::codegen::flash_rows(a.head_dim, 1) / 16), &format!("constexpr int FM_WARPS = {warps};")));
+                    m.source = kir::KirSource::test_text(
+                        m.source
+                            .replace(&base_text, &format!("constexpr int FM_BK = {bk};"))
+                            .replace(&format!("constexpr int FM_STAGES = {};", specrt::codegen::flash_stages(a.head_dim, 1)), &format!("constexpr int FM_STAGES = {stages};"))
+                            .replace(&format!("constexpr int FM_WARPS = {};", specrt::codegen::flash_rows(a.head_dim, 1) / 16), &format!("constexpr int FM_WARPS = {warps};")),
+                    );
                     if std::env::var("SPECRT_FLASH_NOLOAD").is_ok() {
                         let patched = m.source.replace("cp_async16_zfill(dst, src + c * 8, tk < key_end);", "(void)dst; (void)src;");
                         assert_ne!(patched, m.source.as_str());
@@ -67,12 +68,24 @@ fn flash_mma_prefill_attention_speed() {
                     f.set_attribute(A::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem as i32).unwrap();
                     let launch = || {
                         let mut b = stream.launch_builder(&f);
-                        b.arg(&qkv).arg(&q_norm).arg(&k).arg(&v).arg(&table).arg(&pos).arg(&layer).arg(&hi).arg(&lo).arg(&ntok).arg(&mm_meta).arg(&mm_table).arg(&1i32).arg(&slot).arg(&0i32).arg(&mm_meta).arg(&i32::MAX);
-                        let config = LaunchConfig {
-                            grid_dim: (tokens.div_ceil(warps * 16) as u32, a.heads as u32, 1),
-                            block_dim: (warps as u32 * 32, 1, 1),
-                            shared_mem_bytes: smem,
-                        };
+                        b.arg(&qkv)
+                            .arg(&q_norm)
+                            .arg(&k)
+                            .arg(&v)
+                            .arg(&table)
+                            .arg(&pos)
+                            .arg(&layer)
+                            .arg(&hi)
+                            .arg(&lo)
+                            .arg(&ntok)
+                            .arg(&mm_meta)
+                            .arg(&mm_table)
+                            .arg(&1i32)
+                            .arg(&slot)
+                            .arg(&0i32)
+                            .arg(&mm_meta)
+                            .arg(&i32::MAX);
+                        let config = LaunchConfig { grid_dim: (tokens.div_ceil(warps * 16) as u32, a.heads as u32, 1), block_dim: (warps as u32 * 32, 1, 1), shared_mem_bytes: smem };
                         unsafe { b.launch(config) }.unwrap();
                     };
                     launch();
@@ -92,7 +105,9 @@ fn flash_mma_prefill_attention_speed() {
                     let flop = 4.0 * a.heads as f64 * tokens as f64 * keys * a.head_dim as f64;
                     eprintln!(
                         "flash_mma base={base} tokens={tokens} bk={bk} stages={stages} warps={warps}: min {:.3} ms median {:.3} ms, {:.0} TFLOP/s at min",
-                        times[0], times[5], flop / times[0] as f64 / 1e9
+                        times[0],
+                        times[5],
+                        flop / times[0] as f64 / 1e9
                     );
                 }
             }

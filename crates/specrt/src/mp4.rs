@@ -297,7 +297,11 @@ mod tests {
         }
         let file = std::env::temp_dir().join(format!("specrt-mp4-{}.mp4", std::process::id()));
         std::fs::write(&file, encode(&frames(5, 32, 32), 32, 32, 16).unwrap().mp4()).unwrap();
-        let out = std::process::Command::new("ffprobe").args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames,nb_frames", "-of", "csv=p=0"]).arg(&file).output().unwrap();
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames,nb_frames", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         eprintln!("ffprobe: {text} {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(text, "h264,32,32,16/1,5,5");

@@ -41,7 +41,32 @@ fn runs() -> usize {
 }
 
 fn take_flags(args: &mut Vec<String>) -> Result<Flags> {
-    let mut f = Flags { runs: 6, serve: false, cold: false, profile: false, fp8_act: false, kv_gb: None, mlp_act_fp4: false, mlp_planes: 1, pdl: false, ab: false, rounds: specrt::abstats::MIN_ROUNDS, b_graphs: None, drafts: None, vram_gb: None, expert_slots: None, host_gb: None, nvme_path: None, layers: None, hotlist: None, save_hotlist: None, a_set: Vec::new(), b_set: Vec::new(), set: Vec::new(), logits: false };
+    let mut f = Flags {
+        runs: 6,
+        serve: false,
+        cold: false,
+        profile: false,
+        fp8_act: false,
+        kv_gb: None,
+        mlp_act_fp4: false,
+        mlp_planes: 1,
+        pdl: false,
+        ab: false,
+        rounds: specrt::abstats::MIN_ROUNDS,
+        b_graphs: None,
+        drafts: None,
+        vram_gb: None,
+        expert_slots: None,
+        host_gb: None,
+        nvme_path: None,
+        layers: None,
+        hotlist: None,
+        save_hotlist: None,
+        a_set: Vec::new(),
+        b_set: Vec::new(),
+        set: Vec::new(),
+        logits: false,
+    };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -54,7 +79,8 @@ fn take_flags(args: &mut Vec<String>) -> Result<Flags> {
             "--logits" => f.logits = true,
             "--mlp-act-fp4" => f.mlp_act_fp4 = true,
             "--mlp-act-planes" => f.mlp_planes = 2,
-            "--runs" | "--kv-gb" | "--rounds" | "--b-graphs" | "--drafts" | "--vram-gb" | "--expert-slots" | "--host-gb" | "--nvme-path" | "--layers" | "--hotlist" | "--save-hotlist" | "--a-set" | "--b-set" | "--set" => {
+            "--runs" | "--kv-gb" | "--rounds" | "--b-graphs" | "--drafts" | "--vram-gb" | "--expert-slots" | "--host-gb" | "--nvme-path" | "--layers" | "--hotlist" | "--save-hotlist" | "--a-set"
+            | "--b-set" | "--set" => {
                 let name = args.remove(i);
                 anyhow::ensure!(i < args.len(), "{name} needs a value");
                 if name == "--runs" {
@@ -202,14 +228,10 @@ fn main() -> Result<()> {
         return bench_ab(args);
     }
     let mut args = args.into_iter();
-    let usage = "usage: bench [--wgpu] [--runs N] [--serve] [--kv-gb GB] [--profile] [--speculative] [--sampled] <spec.toml | checkpoint dir | model.gguf> [prompt_len[,prompt_len..]] [new_tokens] [batch]";
+    let usage =
+        "usage: bench [--wgpu] [--runs N] [--serve] [--kv-gb GB] [--profile] [--speculative] [--sampled] <spec.toml | checkpoint dir | model.gguf> [prompt_len[,prompt_len..]] [new_tokens] [batch]";
     let spec_path = PathBuf::from(args.next().context(usage)?);
-    let prompts: Vec<usize> = args
-        .next()
-        .unwrap_or_else(|| "128".into())
-        .split(',')
-        .map(|s| s.parse().context(usage))
-        .collect::<Result<_>>()?;
+    let prompts: Vec<usize> = args.next().unwrap_or_else(|| "128".into()).split(',').map(|s| s.parse().context(usage)).collect::<Result<_>>()?;
     let new_tokens: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(128);
     let batch: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(0);
     let spec = load_spec(&spec_path)?;
@@ -234,7 +256,13 @@ fn main() -> Result<()> {
     }
     let mut rt = Runtime::load(&spec, longest + new_tokens)?;
     if let Some(plan) = rt.offload_plan() {
-        println!("offload: {} of {} layers streamed, staging {:.2} GB, per token {:.2} GB over the link", rt.streamed_layers(), plan.layers.len(), rt.staging_bytes() as f64 / 1e9, plan.streamed_bytes_per_token() as f64 / 1e9);
+        println!(
+            "offload: {} of {} layers streamed, staging {:.2} GB, per token {:.2} GB over the link",
+            rt.streamed_layers(),
+            plan.layers.len(),
+            rt.staging_bytes() as f64 / 1e9,
+            plan.streamed_bytes_per_token() as f64 / 1e9
+        );
     }
     println!(
         "{} quant={:?} arch={} jit_cache_hit={} jit_compile={:.2}s jit_load_module={:.2}s load={:.2}s weights={:.2} GB in {:.2}s device={:.2} GB peak_host_rss={:.2} GB gemm_select={} picks ({} measured) in {:.2}s",
@@ -256,8 +284,7 @@ fn main() -> Result<()> {
     for &prompt_len in &prompts {
         let prompt: Vec<u32> = (0..prompt_len as u32).map(|i| 1000 + i * 7 % 5000).collect();
         rt.generate(&prompt, 8.min(new_tokens), Sampling::GREEDY)?;
-        let runs: Vec<Generation> =
-            (0..runs()).map(|_| rt.generate(&prompt, new_tokens, Sampling::GREEDY)).collect::<Result<_>>()?;
+        let runs: Vec<Generation> = (0..runs()).map(|_| rt.generate(&prompt, new_tokens, Sampling::GREEDY)).collect::<Result<_>>()?;
         let prefill = median(runs.iter().map(|g| prompt_len as f64 / g.prefill_secs).collect());
         let decode = median(runs.iter().map(|g| (new_tokens - 1) as f64 / g.decode_secs).collect());
         let peak = runs.iter().map(|g| g.peak_device_bytes).max().unwrap_or(0);
@@ -292,9 +319,7 @@ fn spec_prompts(spec: &Spec) -> Result<Vec<Vec<u32>>> {
         tokenizers::Tokenizer::from_file(specrt::weights::find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?
     };
     let text = include_str!("../../scripts/spec_prompts.txt");
-    text.split("\n---\n")
-        .map(|p| Ok(tok.encode(p.trim_end(), false).map_err(|e| anyhow::anyhow!("{e}"))?.get_ids().to_vec()))
-        .collect()
+    text.split("\n---\n").map(|p| Ok(tok.encode(p.trim_end(), false).map_err(|e| anyhow::anyhow!("{e}"))?.get_ids().to_vec())).collect()
 }
 
 fn batch_prompts(prompts: &[Vec<u32>], batch: usize) -> Vec<Vec<u32>> {
@@ -466,10 +491,8 @@ fn bench_serve(spec: &Spec, prompt_len: usize, new_tokens: usize, batch: usize, 
     let kv_bytes = flags().kv_gb.map(|gb| (gb * (1u64 << 30) as f64) as usize);
     let layout = specrt::runtime::Layout::serving(spec, max_ctx, batch, kv_bytes);
     let rt = Runtime::load_layout(spec, layout)?;
-    let mut sched = Scheduler::new(
-        GpuExecutor::new(rt)?,
-        Config { max_num_seqs: batch, max_batched_tokens: 16384, step_cost: 0.0, itl_target: std::time::Duration::from_secs(10), ..Config::default() },
-    );
+    let mut sched =
+        Scheduler::new(GpuExecutor::new(rt)?, Config { max_num_seqs: batch, max_batched_tokens: 16384, step_cost: 0.0, itl_target: std::time::Duration::from_secs(10), ..Config::default() });
     for round in 0..runs() {
         for s in 0..batch as u32 {
             let prompt = (0..prompt_len as u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect();
@@ -519,9 +542,7 @@ fn bench_serve(spec: &Spec, prompt_len: usize, new_tokens: usize, batch: usize, 
 
 fn bench_batch(spec: &Spec, prompt_len: usize, new_tokens: usize, batch: usize) -> Result<()> {
     let mut rt = Runtime::load_batched(spec, prompt_len + new_tokens, batch)?;
-    let prompts: Vec<Vec<u32>> = (0..batch as u32)
-        .map(|s| (0..prompt_len as u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect())
-        .collect();
+    let prompts: Vec<Vec<u32>> = (0..batch as u32).map(|s| (0..prompt_len as u32).map(|i| 1000 + (i * 7 + s * 131) % 5000).collect()).collect();
     rt.generate_batch(&prompts, 8.min(new_tokens))?;
     let gens: Vec<_> = (0..runs()).map(|_| rt.generate_batch(&prompts, new_tokens)).collect::<Result<_>>()?;
     let rate = median(gens.iter().map(|g| (batch * (new_tokens - 1)) as f64 / g.decode_secs).collect());
@@ -815,7 +836,13 @@ fn bench_logits(args: Vec<String>) -> Result<()> {
     let cases: Vec<(Vec<u32>, Vec<u32>)> = (0..n)
         .map(|i| {
             let base = &prompts[i % prompts.len()];
-            let prompt: Vec<u32> = if cap <= base.len() { base[..cap].to_vec() } else if cap == usize::MAX { base.clone() } else { corpus.iter().cycle().skip(i * 977).take(cap).copied().collect() };
+            let prompt: Vec<u32> = if cap <= base.len() {
+                base[..cap].to_vec()
+            } else if cap == usize::MAX {
+                base.clone()
+            } else {
+                corpus.iter().cycle().skip(i * 977).take(cap).copied().collect()
+            };
             (prompt, (0..steps).map(|j| corpus[(i * 131 + j) % corpus.len()]).collect())
         })
         .collect();
@@ -910,13 +937,7 @@ fn bench_ab(args: Vec<String>) -> Result<()> {
         }
     }
     let wall = specrt::bandwidth::probe(a.stream().context())?;
-    println!(
-        "A {} graphs={} | B {} graphs={} | prompt={prompt_len} new={new_tokens} rounds={rounds}",
-        a_path.display(),
-        spec_a.runtime.graphs,
-        b_path.display(),
-        spec_b.runtime.graphs
-    );
+    println!("A {} graphs={} | B {} graphs={} | prompt={prompt_len} new={new_tokens} rounds={rounds}", a_path.display(), spec_a.runtime.graphs, b_path.display(), spec_b.runtime.graphs);
     println!("bandwidth wall (same process): read {:.0} GB/s, copy {:.0} GB/s", wall.read_gbs, wall.copy_gbs);
 
     let d = |r: &[Round]| r.iter().map(|x| x.decode).collect::<Vec<_>>();

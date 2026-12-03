@@ -1,6 +1,6 @@
+use crate::App;
 use crate::job::{self, Pending};
 use crate::shell::page;
-use crate::App;
 use eframe::egui;
 use egui_bench::prelude::*;
 use inference_bench_core::discover::{self, Kv, RepoInfo, RepoPlan, Scored, Verdict};
@@ -226,14 +226,8 @@ impl ModelsState {
     }
 
     pub fn refresh_rows(&mut self, gpus: &[u64], seqs: usize) {
-        let key = PlanKey {
-            generation: self.generation,
-            results: self.results.len(),
-            infos: self.infos.len(),
-            seqs,
-            gpus: gpus.iter().map(|g| g / BUDGET_BUCKET).collect(),
-            wgpu_only: self.wgpu_only,
-        };
+        let key =
+            PlanKey { generation: self.generation, results: self.results.len(), infos: self.infos.len(), seqs, gpus: gpus.iter().map(|g| g / BUDGET_BUCKET).collect(), wgpu_only: self.wgpu_only };
         if self.plan_key.as_ref() == Some(&key) {
             return;
         }
@@ -260,7 +254,17 @@ impl ModelsState {
         self.plan_key = Some(key);
     }
 
-    pub fn start_download(&mut self, wake: &inference_bench_core::engine::Wake, token: &str, repo: &str, label: &str, files: Vec<RepoFile>, fitted: Option<(usize, Kv)>, first_weight: String, format: library::Format) {
+    pub fn start_download(
+        &mut self,
+        wake: &inference_bench_core::engine::Wake,
+        token: &str,
+        repo: &str,
+        label: &str,
+        files: Vec<RepoFile>,
+        fitted: Option<(usize, Kv)>,
+        first_weight: String,
+        format: library::Format,
+    ) {
         let progress = Progress::default();
         let (tx, rx) = channel();
         let (base, token, hub_dir) = (self.hub_base.clone(), token.to_string(), library::hub_dir());
@@ -396,10 +400,7 @@ fn model_card(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 Line::new().legend("arch").value(m.architecture.clone()).show(ui);
                 Line::new().legend("quant").value(m.quant.clone()).show(ui);
                 if m.kind == specrt::media::ModelKind::Text {
-                    Line::new()
-                        .legend("context")
-                        .value(m.context_length.map(|c| format!("{c}")).unwrap_or("-".into()))
-                        .show(ui);
+                    Line::new().legend("context").value(m.context_length.map(|c| format!("{c}")).unwrap_or("-".into())).show(ui);
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -640,10 +641,11 @@ fn repo_row(app: &mut App, ui: &mut egui::Ui, r: &Repo, plan: Option<&RepoPlan>,
             }
             let fits = shown.fit.as_ref().is_none_or(|f| f.verdict != Verdict::DoesNotFit);
             if shown.variant.label == best.variant.label
-                && let Some(line) = headline(plan) {
-                    let tint = if fits { VALUE } else { FAULT };
-                    ui.label(egui::RichText::new(line).color(tint).size(12.5));
-                }
+                && let Some(line) = headline(plan)
+            {
+                let tint = if fits { VALUE } else { FAULT };
+                ui.label(egui::RichText::new(line).color(tint).size(12.5));
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 Line::new().legend("quant").value(shown.variant.label.clone()).show(ui);
@@ -657,10 +659,12 @@ fn repo_row(app: &mut App, ui: &mut egui::Ui, r: &Repo, plan: Option<&RepoPlan>,
                 verdict_chip(ui, &shown);
                 chip(ui, "supported", OK, true);
             });
-            if !fits && shown.variant.label != best.variant.label
-                && let Some(f) = &shown.fit {
-                    note(ui, need_line(f), FAULT);
-                }
+            if !fits
+                && shown.variant.label != best.variant.label
+                && let Some(f) = &shown.fit
+            {
+                note(ui, need_line(f), FAULT);
+            }
             let info = app.models.infos.get(&r.id).and_then(|i| i.as_ref().ok()).cloned();
             let Some(info) = info else { return };
             let running = app.models.downloads.iter().any(|d| d.repo == r.id && d.result.is_none());
@@ -828,21 +832,19 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
     };
     let mut remove = false;
     let mut close = false;
-    let r = egui::Modal::new(egui::Id::new("delete-model"))
-        .backdrop_color(egui::Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
-            ui.set_width(400.0);
-            modal_title(ui, &format!("Delete {}?", m.name));
-            note(ui, format!("{} of files are removed from disk. This cannot be undone.", human_size(m.size_bytes)), FAULT);
-            footer(ui, |ui| {
-                if ui.add(Key::new("delete").solid(FAULT).min_width(100.0)).clicked() {
-                    remove = true;
-                }
-                if ui.add(Key::new("keep it").outline(VALUE).min_width(100.0)).clicked() {
-                    close = true;
-                }
-            });
+    let r = egui::Modal::new(egui::Id::new("delete-model")).backdrop_color(egui::Color32::from_black_alpha(150)).show(ctx, |ui| {
+        ui.set_width(400.0);
+        modal_title(ui, &format!("Delete {}?", m.name));
+        note(ui, format!("{} of files are removed from disk. This cannot be undone.", human_size(m.size_bytes)), FAULT);
+        footer(ui, |ui| {
+            if ui.add(Key::new("delete").solid(FAULT).min_width(100.0)).clicked() {
+                remove = true;
+            }
+            if ui.add(Key::new("keep it").outline(VALUE).min_width(100.0)).clicked() {
+                close = true;
+            }
         });
+    });
     if r.should_close() {
         close = true;
     }

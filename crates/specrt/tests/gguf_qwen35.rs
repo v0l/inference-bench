@@ -71,7 +71,9 @@ fn a_qwen35_gguf_gives_the_same_spec_as_the_safetensors_config() {
 
 #[test]
 fn every_quant_recipe_of_a_qwen35_gguf_builds_a_runnable_spec() {
-    for (file, quant) in [("tiny-mtp-Q8_0.gguf", Quant::Gguf), ("tiny-mtp-Q4_K_M.gguf", Quant::Gguf), ("tiny-mtp-Q5_K_M.gguf", Quant::Gguf), ("tiny-mtp-Q4_0.gguf", Quant::Gguf), ("tiny-mtp-Q5_0.gguf", Quant::Gguf)] {
+    for (file, quant) in
+        [("tiny-mtp-Q8_0.gguf", Quant::Gguf), ("tiny-mtp-Q4_K_M.gguf", Quant::Gguf), ("tiny-mtp-Q5_K_M.gguf", Quant::Gguf), ("tiny-mtp-Q4_0.gguf", Quant::Gguf), ("tiny-mtp-Q5_0.gguf", Quant::Gguf)]
+    {
         let spec = gguf_spec(file);
         assert_eq!(spec.quant, quant, "{file}");
         assert!(spec.runtime.unsplit.contains(&"lin_in".to_string()), "{file}");

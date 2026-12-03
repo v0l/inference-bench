@@ -109,7 +109,9 @@ fn spec_only_mixes_match_the_torch_reference_with_and_without_the_store_epilogue
         assert_eq!(off.prompt.len(), want.logits.len());
         let max_abs = off.prompt.iter().zip(&want.logits).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         let v = want.vocab;
-        let decode_abs = (0..want.tokens.len() - 64).map(|r| off.stepped[(r + 1) * v..(r + 2) * v].iter().zip(&want.logits[(64 + r) * v..(65 + r) * v]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
+        let decode_abs = (0..want.tokens.len() - 64)
+            .map(|r| off.stepped[(r + 1) * v..(r + 2) * v].iter().zip(&want.logits[(64 + r) * v..(65 + r) * v]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max))
+            .fold(0f32, f32::max);
         eprintln!("{name} prompt max_abs {max_abs} decode max_abs {decode_abs}");
         assert!(max_abs < 2e-3 && decode_abs < 2e-3, "{name} max abs diff {max_abs} decode {decode_abs}");
         for r in 0..want.tokens.len() {

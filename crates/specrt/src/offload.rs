@@ -431,12 +431,10 @@ impl SlotBook {
         }
         let slot = match self.page_of.iter().position(Option::is_none) {
             Some(free) => free,
-            None => (0..self.page_of.len())
-                .filter(|&s| !self.pinned[s])
-                .min_by_key(|&s| match self.policy {
-                    Policy::Lru | Policy::Score => (self.last_use[s], 0, s),
-                    Policy::Frequency => (self.uses[s], self.last_use[s], s),
-                })?,
+            None => (0..self.page_of.len()).filter(|&s| !self.pinned[s]).min_by_key(|&s| match self.policy {
+                Policy::Lru | Policy::Score => (self.last_use[s], 0, s),
+                Policy::Frequency => (self.uses[s], self.last_use[s], s),
+            })?,
         };
         if let Some(old) = self.page_of[slot].take() {
             self.slot_of.remove(&old);
@@ -770,7 +768,15 @@ fn assign_layers(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSe
     }
     let layers: Vec<LayerResidency> = (0..n).map(|l| LayerResidency { layer: l, bytes: layer_bytes[l], tier: tiers[l], pinned: tiers[l] == Tier::Vram }).collect();
     let sum = |t: Tier| layers.iter().filter(|l| l.tier == t).map(|l| l.bytes).sum::<u64>();
-    Ok(OffloadPlan { vram_bytes: sum(Tier::Vram) + fixed, host_bytes: sum(Tier::Host), nvme_bytes: sum(Tier::Nvme), staging_bytes: staging, host_staging_bytes: host_staging, swap_staging_bytes: 0, layers })
+    Ok(OffloadPlan {
+        vram_bytes: sum(Tier::Vram) + fixed,
+        host_bytes: sum(Tier::Host),
+        nvme_bytes: sum(Tier::Nvme),
+        staging_bytes: staging,
+        host_staging_bytes: host_staging,
+        swap_staging_bytes: 0,
+        layers,
+    })
 }
 
 impl OffloadPlan {
