@@ -50,5 +50,5 @@ fn flash_simdgroup_is_msl_only_and_refuses_unfit_heads() {
     let err = AttentionKernel::new(&Target::named("apple7").unwrap(), Family::FlashSimdgroup, shape(100)).unwrap_err();
     assert!(err.to_string().contains("multiple of 8"), "{err}");
     let err = AttentionKernel::new(&Target::named("apple7").unwrap(), Family::FlashSimdgroup, shape(256)).unwrap_err();
-    assert!(err.to_string().contains("at most"), "{err}");
+    assert!(err.to_string().contains("threadgroup memory"), "{err}");
 }
