@@ -115,6 +115,18 @@ fn a_spec_with_described_attention_emits_only_the_rope_kv_stock_kernels() {
 }
 
 #[test]
+fn a_context_shorter_than_index_topk_still_builds_the_module() {
+    let mut config = config();
+    config["text_config"]["index_topk"] = serde_json::json!(512);
+    config["text_config"]["candidate_topk_blocks"] = serde_json::json!(2048);
+    config["text_config"]["candidate_block_size"] = serde_json::json!(8);
+    let mut spec = Spec::from_hf_config_serving_in(Families::embedded(), &config.to_string()).unwrap_or_else(|e| panic!("{e:#}"));
+    spec.name = V41.into();
+    spec.repo = fixture(V41).display().to_string();
+    specrt::codegen::Module::generate_kv(&spec, 128, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+}
+
+#[test]
 fn the_module_builds_every_v41_kernel_from_descriptions() {
     let module = specrt::codegen::Module::generate_kv(&spec(), 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
     for k in ["hyper_carry_pre", "hyper_carry_expand", "hyper_carry_mean", "v41_pool", "v41_topk", "v41_attn", "v41_engram_hash", "v41_engram_gate"] {
