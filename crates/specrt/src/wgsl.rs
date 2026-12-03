@@ -152,7 +152,8 @@ pub fn unsupported(spec: &Spec) -> Option<String> {
     None
 }
 
-pub const MSL_LANDED: [&str; 14] = ["rmsnorm", "swiglu", "norm_add", "clear_branch", "residual_add", "q_norm_rows", "k_norm_rows", "logit_scale", "logit_softcap", "embed", "rope", "flash_decode", "flash_prefill", "argmax"];
+pub const MSL_LANDED: [&str; 14] =
+    ["rmsnorm", "swiglu", "norm_add", "clear_branch", "residual_add", "q_norm_rows", "k_norm_rows", "logit_scale", "logit_softcap", "embed", "rope", "flash_decode", "flash_prefill", "argmax"];
 
 pub fn msl_require(kernel: &str) -> Result<()> {
     anyhow::ensure!(MSL_LANDED.contains(&kernel), "kernel {kernel} has no MSL lowering yet");
