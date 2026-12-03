@@ -179,6 +179,28 @@ pub fn msl_gemv(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemvL
     Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: 0, constants }, launch))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct GemmLaunch {
+    pub name: &'static str,
+    pub rows_per_group: u32,
+    pub tokens_per_group: u32,
+}
+
+pub fn msl_gemm(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemmLaunch)> {
+    let wf = if key.bf16 { kir::gemm::WeightFormat::Bf16 } else { kir::gemm::WeightFormat::Ggml };
+    let name = crate::gemm::intern(&format!("gemm_{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
+    let epi = if key.residual { kir::gemm::Epilogue::Residual } else { kir::gemm::Epilogue::Store };
+    let mut h = kir::heavy::Heavy::new(name, kir::heavy::Family::Tile { wf, split: false, token_major: false }, kir::heavy::Problem { n: key.n, k: key.k, act: kir::Activation::Silu }, None);
+    h.epilogue = kir::heavy::epilogue(epi, key.bias, key.n).map_err(anyhow::Error::msg)?;
+    let instance = h.compile(target, "metal_prefill").map_err(anyhow::Error::msg)?;
+    let g = kir::msl_gemm::emit(&instance).map_err(anyhow::Error::msg)?;
+    let mut bindings: Vec<Access> = g.buffers.iter().map(|b| if b.write { Access::Write } else { Access::Read }).collect();
+    bindings.push(Access::Uniform);
+    let constants = vec![(0, Constant::Uint(key.n as u32)), (1, Constant::Uint(key.k as u32))];
+    let launch = GemmLaunch { name, rows_per_group: g.tile.bm as u32, tokens_per_group: g.tile.bn as u32 };
+    Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: g.smem_bytes, constants }, launch))
+}
+
 pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<WgslKernel>> {
     use kir::msl_ops::{MslOp, emit_op, op_launch};
     let mut out = Vec::new();
