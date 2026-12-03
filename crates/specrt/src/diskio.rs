@@ -304,7 +304,6 @@ impl Appender {
         Ok(self.path)
     }
 
-
     pub fn append(&mut self, bytes: &[u8]) -> Result<u64> {
         use std::io::Write;
         let start = self.at;
@@ -532,28 +531,31 @@ mod tests {
         std::fs::write(&stale, b"x").unwrap();
         let data = pattern(9 << 20 | 123);
         let calls = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
         let file = SwapFile::write(&dir, &data).unwrap();
         assert!(!stale.exists());
         let throttle = calls.clone();
+        let flight = peak.clone();
         let file = file.with_source(move |inner| {
-            struct Slow(Arc<dyn ReadAt>, Arc<AtomicUsize>);
+            struct Slow(Arc<dyn ReadAt>, Arc<AtomicUsize>, Arc<(AtomicUsize, AtomicUsize)>);
             impl ReadAt for Slow {
                 fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
                     self.1.fetch_add(1, Ordering::SeqCst);
+                    let now = self.2.0.fetch_add(1, Ordering::SeqCst) + 1;
+                    self.2.1.fetch_max(now, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_secs_f64(buf.len() as f64 / 20e6));
+                    self.2.0.fetch_sub(1, Ordering::SeqCst);
                     self.0.read_at(buf, offset)
                 }
             }
-            Arc::new(Slow(inner, throttle))
+            Arc::new(Slow(inner, throttle, flight))
         });
         let mut raw = vec![0u8; file.padded_len() + BLOCK];
         let start = (BLOCK - raw.as_ptr() as usize % BLOCK) % BLOCK;
-        let t = Instant::now();
         file.read_into(&mut raw[start..]).unwrap();
-        let serial = file.padded_len() as f64 / 20e6;
         assert_eq!(raw[start..start + data.len()], data[..]);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert!(t.elapsed().as_secs_f64() < serial * 0.8, "{:?}", t.elapsed());
+        assert!(peak.1.load(Ordering::SeqCst) > 1, "the three chunks were read one at a time");
         let mut small = vec![0u8; data.len()];
         file.read_into(&mut small).unwrap();
         assert_eq!(small, data);

@@ -7,13 +7,7 @@ use specrt::media::ModelKind;
 const RAIL_W: f32 = 92.0;
 const RAIL_ITEM_H: f32 = 64.0;
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Chat, "chat"),
-    (Tab::Models, "models"),
-    (Tab::Server, "server"),
-    (Tab::Hardware, "hardware"),
-    (Tab::Settings, "settings"),
-];
+const TABS: [(Tab, &str); 5] = [(Tab::Chat, "chat"), (Tab::Models, "models"), (Tab::Server, "server"), (Tab::Hardware, "hardware"), (Tab::Settings, "settings")];
 
 fn rail(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -36,13 +30,7 @@ fn rail(app: &mut App, ui: &mut egui::Ui) {
             p.rect_filled(rect, 0.0, BAND);
         }
         glyph(p, tab, Pos2::new(rect.center().x, rect.top() + 22.0), if on { READOUT } else { LEGEND });
-        p.text(
-            Pos2::new(rect.center().x, rect.bottom() - 14.0),
-            Align2::CENTER_CENTER,
-            label.to_uppercase(),
-            legend_font(11.0),
-            if on { READOUT } else { LEGEND },
-        );
+        p.text(Pos2::new(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, label.to_uppercase(), legend_font(11.0), if on { READOUT } else { LEGEND });
         if resp.clicked() {
             app.load = None;
             app.image_load = None;
@@ -166,14 +154,8 @@ fn status_left(app: &mut App, ui: &mut egui::Ui, reserve: f32) {
 }
 
 pub fn draw(app: &mut App, root: &mut egui::Ui) {
-    egui::Panel::bottom("status")
-        .frame(egui::Frame::NONE.fill(WELL).inner_margin(egui::Margin::symmetric(12, 5)))
-        .show(root, |ui| status_bar(app, ui));
-    egui::Panel::left("rail")
-        .exact_size(RAIL_W)
-        .resizable(false)
-        .frame(egui::Frame::NONE.fill(WELL))
-        .show(root, |ui| rail(app, ui));
+    egui::Panel::bottom("status").frame(egui::Frame::NONE.fill(WELL).inner_margin(egui::Margin::symmetric(12, 5))).show(root, |ui| status_bar(app, ui));
+    egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).frame(egui::Frame::NONE.fill(WELL)).show(root, |ui| rail(app, ui));
     egui::CentralPanel::no_frame().show(root, |ui| {
         let r = ui.max_rect();
         ui.painter().rect_filled(r, 0.0, CHASSIS);
@@ -209,12 +191,7 @@ pub fn draw(app: &mut App, root: &mut egui::Ui) {
 
 pub fn page(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE.inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-        ui.label(
-            egui::RichText::new(title.to_uppercase())
-                .font(legend_font(16.0))
-                .extra_letter_spacing(2.0)
-                .color(VALUE),
-        );
+        ui.label(egui::RichText::new(title.to_uppercase()).font(legend_font(16.0)).extra_letter_spacing(2.0).color(VALUE));
         ui.add_space(8.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;

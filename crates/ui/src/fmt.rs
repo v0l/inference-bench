@@ -48,11 +48,7 @@ pub fn millis(secs: f64) -> String {
 }
 
 pub fn rate(per_sec: f64) -> String {
-    if per_sec < 99.95 {
-        format!("{:.1} tok/s", per_sec.max(0.0))
-    } else {
-        format!("{} tok/s", thousands(per_sec.round() as u64))
-    }
+    if per_sec < 99.95 { format!("{:.1} tok/s", per_sec.max(0.0)) } else { format!("{} tok/s", thousands(per_sec.round() as u64)) }
 }
 
 pub fn percent(fraction: f64) -> String {

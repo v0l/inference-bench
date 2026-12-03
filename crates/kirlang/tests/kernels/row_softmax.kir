@@ -1,0 +1,9 @@
+kernel row_softmax over vocab per group threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    let v = x[row * vocab + i];
+    let m = reduce max(v);
+    let e = exp(v - m);
+    let s = reduce sum(e);
+    y[row * vocab + i] = e / s;
+}

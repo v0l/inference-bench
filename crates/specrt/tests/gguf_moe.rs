@@ -57,7 +57,12 @@ fn quantised_gguf_experts_hold_the_file_blocks_and_decode_to_the_expanded_bf16()
                 let file_bytes = g.tensor(&format!("blk.{layer}.ffn_{which}_exps.weight")).unwrap().bytes;
                 let Stacked::Ggml { data, .. } = y else { unreachable!() };
                 let padded = (file_bytes as f64 * 224.0 / 210.0).ceil() as usize + 16 * e;
-                eprintln!("{file} layer {layer} {which}: bf16 {} bytes, ggml {} bytes ({file_bytes} in the file), {:.2}x smaller", stacked_bytes(x), stacked_bytes(y), stacked_bytes(x) as f64 / stacked_bytes(y) as f64);
+                eprintln!(
+                    "{file} layer {layer} {which}: bf16 {} bytes, ggml {} bytes ({file_bytes} in the file), {:.2}x smaller",
+                    stacked_bytes(x),
+                    stacked_bytes(y),
+                    stacked_bytes(x) as f64 / stacked_bytes(y) as f64
+                );
                 assert!(data.len() >= file_bytes && data.len() <= padded, "{file} {which}: {} bytes kept for {file_bytes} in the file", data.len());
                 totals.0 += stacked_bytes(x);
                 totals.1 += stacked_bytes(y);
@@ -288,7 +293,10 @@ fn kept_experts_on_a_real_moe_gguf_stay_within_max_kl_1e_2_of_the_expanded_exper
     };
     let ((mean, max), (dmean, dmax)) = (stats(&a, &b), stats(&da, &db));
     let same = ga.iter().zip(&gb).take_while(|(x, y)| x == y).count();
-    eprintln!("{} layers {layers}: weights {wa} bytes expanded, {wb} bytes kept; prefill mean KL {mean:.3e} max KL {max:.3e}; decode mean KL {dmean:.3e} max KL {dmax:.3e}; greedy prefix {same}/32", Path::new(&file).display());
+    eprintln!(
+        "{} layers {layers}: weights {wa} bytes expanded, {wb} bytes kept; prefill mean KL {mean:.3e} max KL {max:.3e}; decode mean KL {dmean:.3e} max KL {dmax:.3e}; greedy prefix {same}/32",
+        Path::new(&file).display()
+    );
     assert!(wb < wa);
     assert_eq!(same, 32);
     assert!(max < 1e-2 && dmax < 1e-2, "max KL prefill {max:.3e} decode {dmax:.3e}");

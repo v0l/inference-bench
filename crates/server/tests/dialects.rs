@@ -314,11 +314,7 @@ fn a_reasoning_budget_closes_the_thinking_with_a_wrapup_and_the_model_answers() 
 }
 
 fn data_events(body: &str) -> Vec<Value> {
-    body.lines()
-        .filter_map(|l| l.strip_prefix("data: "))
-        .filter(|d| *d != "[DONE]")
-        .map(|d| serde_json::from_str(d).unwrap())
-        .collect()
+    body.lines().filter_map(|l| l.strip_prefix("data: ")).filter(|d| *d != "[DONE]").map(|d| serde_json::from_str(d).unwrap()).collect()
 }
 
 fn streamed_text(body: &str, key: &str) -> String {

@@ -1,0 +1,36 @@
+family glm4_moe {
+    attention {
+        qk_norm {
+            config = "use_qk_norm";
+            default = false;
+        }
+    }
+    extends = "base";
+    fields {
+        mtp_num_hidden_layers = ["num_nextn_predict_layers"];
+        num_experts = ["n_routed_experts"];
+    }
+    match {
+        architectures = ["Glm4MoeForCausalLM"];
+        model_types = ["glm4_moe"];
+    }
+    min_engine = 10;
+    moe {
+        router = "sigmoid";
+        score_bias = true;
+        shared_gate = false;
+        shared_module = "shared_experts";
+    }
+    mtp = true;
+    mtp_layout {
+        fc = "model.layers.{n}.eh_proj.weight";
+        head = "model.layers.{n}.shared_head.head.weight";
+        layer = "model.layers.{n}";
+        norm = "model.layers.{n}.shared_head.norm.weight";
+        norm_embed = "model.layers.{n}.enorm.weight";
+        norm_hidden = "model.layers.{n}.hnorm.weight";
+    }
+    norm {
+        unit_offset = false;
+    }
+}

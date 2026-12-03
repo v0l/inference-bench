@@ -1,0 +1,24 @@
+kir-kernel hc_act {
+    args {
+        width = "hc_lowrank";
+    }
+    const = [
+        { name = "streams", value = "hc_streams" },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["x", "out"];
+    }
+    stage = [
+        { materialize = "cuda", name = "v", op = "tile_load", src = "x" },
+        { expr = "silu(v / streams)", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 32;
+}

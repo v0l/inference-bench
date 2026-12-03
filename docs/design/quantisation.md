@@ -66,7 +66,7 @@ On the 27B NVFP4 only `mlp_tail = nvfp4_g16` (KL 0.0030, top-1 97.5 percent, 1.0
 
 - `nvfp4_g16` covers attention `qkv` and `o`, delta-net `in_proj` and `out_proj`, dense `gate_up` and `down` and the expert stacks, for linears whose input width is a multiple of 128 and output a multiple of 16.
 - `fp8_channel` serves the whole checkpoint as `fp8_channel`; MoE is refused.
-- The keep list (`crates/specrt/specs/family-base.toml` `[quantization.keep]`) stays bf16: the first and last two layers, `embed_tokens`, `lm_head`, norms, routers and gates, a family's `sensitive` tensors, the delta-net `a` and `b` gates and every vector. A stage counts it in whole model layers.
+- The keep list (`crates/specrt/specs/family-base.kir` `[quantization.keep]`) stays bf16: the first and last two layers, `embed_tokens`, `lm_head`, norms, routers and gates, a family's `sensitive` tensors, the delta-net `a` and `b` gates and every vector. A stage counts it in whole model layers.
 - Scales come from a small search instead of the max: per 16 group the e4m3 code from the max and the codes 4 below and 1 above, lowest squared error wins; per FP8 row the max over 448 times 1.0 to 0.875. The CPU search is bit exact against `scripts/quant_search_reference.py`, the kir kernels (`kir::weight_quant::ScaleSearch`) against the CPU.
 - Needs the tensor core path; not on wgpu.
 
@@ -116,4 +116,4 @@ With `quantize_cache` a cold start of a mixed plan drops from 1.28 s to 0.46 s f
 
 ## Tests
 
-`crates/specrt/tests/quant_search.rs`, `quantize_load.rs`, `quantcheck.rs`, `quantize_cache.rs`, `kv_dtype.rs`, `requant.rs` (CPU); `quant_search_gpu.rs`, `quantize_gpu.rs`, `quantcheck_gpu.rs`, `quantize_qwen3.rs`, `head_quant.rs`, `nvfp4.rs`, `nvfp4_quant.rs`, `requant27b.rs` (GPU).
+`crates/specrt/tests/cpu/quant_search.rs`, `quantize_load.rs`, `quantcheck.rs`, `quantize_cache.rs`, `kv_dtype.rs`, `requant.rs` (CPU); `quant_search_gpu.rs`, `quantize_gpu.rs`, `quantcheck_gpu.rs`, `quantize_qwen3.rs`, `head_quant.rs`, `nvfp4.rs`, `nvfp4_quant.rs`, `requant27b.rs` (GPU).

@@ -47,10 +47,7 @@ pub fn ack_error(reply: &[u8], seq: u32) -> Result<(), io::Error> {
     let kind = u16::from_ne_bytes([head[4], head[5]]);
     let got = u32::from_ne_bytes(head[8..12].try_into().unwrap());
     if kind != NLMSG_ERROR || got != seq {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("netlink reply type {kind} seq {got}"),
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("netlink reply type {kind} seq {got}")));
     }
     match i32::from_ne_bytes(head[16..20].try_into().unwrap()) {
         0 => Ok(()),
@@ -67,37 +64,19 @@ impl Drop for Socket {
 }
 
 pub fn add_link(name: &str, netdev: &str, link_type: &str) -> io::Result<()> {
-    let fd = unsafe {
-        libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_RDMA)
-    };
+    let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_RDMA) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let sock = Socket(fd);
     let tv = libc::timeval { tv_sec: 5, tv_usec: 0 };
-    unsafe {
-        libc::setsockopt(
-            sock.0,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            &tv as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    };
+    unsafe { libc::setsockopt(sock.0, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as libc::socklen_t) };
     let seq = 1;
     let msg = newlink_message(name, netdev, link_type, seq);
     let mut to: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     to.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    let sent = unsafe {
-        libc::sendto(
-            sock.0,
-            msg.as_ptr() as *const libc::c_void,
-            msg.len(),
-            0,
-            &to as *const _ as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-        )
-    };
+    let sent =
+        unsafe { libc::sendto(sock.0, msg.as_ptr() as *const libc::c_void, msg.len(), 0, &to as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t) };
     if sent < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -141,21 +120,18 @@ fn read(p: &Path) -> String {
 pub fn ports(class: &Path) -> Vec<Port> {
     let mut out = Vec::new();
     let Ok(devices) = std::fs::read_dir(class) else { return out };
-    let mut devices: Vec<String> =
-        devices.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut devices: Vec<String> = devices.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     devices.sort();
     for device in devices {
         let dir = class.join(&device).join("ports");
         let Ok(list) = std::fs::read_dir(&dir) else { continue };
-        let mut numbers: Vec<u32> =
-            list.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        let mut numbers: Vec<u32> = list.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
         numbers.sort();
         for port in numbers {
             let p = dir.join(port.to_string());
             let mut gids = Vec::new();
             if let Ok(g) = std::fs::read_dir(p.join("gids")) {
-                let mut idx: Vec<u32> =
-                    g.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+                let mut idx: Vec<u32> = g.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
                 idx.sort();
                 for i in idx {
                     if let Some(a) = ipv4_of_gid(&read(&p.join("gids").join(i.to_string())))
@@ -165,21 +141,8 @@ pub fn ports(class: &Path) -> Vec<Port> {
                     }
                 }
             }
-            let netdev = std::fs::read_dir(p.join("gid_attrs/ndevs"))
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| read(&e.path()))
-                .find(|n| !n.is_empty());
-            out.push(Port {
-                device: device.clone(),
-                port,
-                state: read(&p.join("state")),
-                link_layer: read(&p.join("link_layer")),
-                netdev,
-                ipv4_gids: gids,
-            });
+            let netdev = std::fs::read_dir(p.join("gid_attrs/ndevs")).ok().into_iter().flatten().flatten().map(|e| read(&e.path())).find(|n| !n.is_empty());
+            out.push(Port { device: device.clone(), port, state: read(&p.join("state")), link_layer: read(&p.join("link_layer")), netdev, ipv4_gids: gids });
         }
     }
     out
@@ -189,9 +152,7 @@ pub fn wait_active(class: &Path, wanted: &[String], wait: Duration) -> Vec<Port>
     let until = Instant::now() + wait;
     loop {
         let found = ports(class);
-        let ready = wanted
-            .iter()
-            .all(|w| found.iter().any(|p| &p.device == w && p.active() && !p.ipv4_gids.is_empty()));
+        let ready = wanted.iter().all(|w| found.iter().any(|p| &p.device == w && p.active() && !p.ipv4_gids.is_empty()));
         if ready || Instant::now() >= until {
             return found;
         }
@@ -270,10 +231,7 @@ mod tests {
         assert!(found[0].active());
         assert_eq!(found[0].ipv4_gids, vec![Ipv4Addr::new(10, 100, 60, 1)]);
         assert_eq!(describe(&found[0]), "rxe0/1 ACTIVE Ethernet on eth0 gids [10.100.60.1]");
-        assert_eq!(
-            ipv4_of_gid("0000:0000:0000:0000:0000:ffff:7f00:0001"),
-            Some(Ipv4Addr::LOCALHOST)
-        );
+        assert_eq!(ipv4_of_gid("0000:0000:0000:0000:0000:ffff:7f00:0001"), Some(Ipv4Addr::LOCALHOST));
         assert_eq!(ipv4_of_gid("fe80:0000:0000:0000:5054:00ff:fe12:3456"), None);
     }
 }

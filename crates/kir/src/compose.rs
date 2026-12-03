@@ -1,6 +1,6 @@
 use crate::expr::{Const, Expr};
 use crate::layout::{Dialect, Layout};
-use crate::{Access, BlockSum, Kernel, Param, Target, lit};
+use crate::{Access, BlockSum, Kernel, Language, Param, Target, lit};
 
 pub const RESERVED: [&str; 16] = ["i", "ss", "base", "scratch", "t", "idx", "src", "dst", "p", "red", "li", "wid", "gid", "sg", "sgs", "lane"];
 
@@ -29,6 +29,7 @@ pub struct Rows {
 pub struct Mat {
     pub cuda: bool,
     pub wgsl: bool,
+    pub msl: bool,
 }
 
 impl Mat {
@@ -36,6 +37,7 @@ impl Mat {
         match d {
             Dialect::Cuda => self.cuda,
             Dialect::Wgsl => self.wgsl,
+            Dialect::Msl => self.msl,
         }
     }
 }
@@ -83,7 +85,7 @@ impl Plan {
 
 fn decl(d: Dialect) -> &'static str {
     match d {
-        Dialect::Cuda => "float",
+        Dialect::Cuda | Dialect::Msl => "float",
         Dialect::Wgsl => "let",
     }
 }
@@ -224,12 +226,8 @@ impl Compose {
         s
     }
 
-    pub fn smem_bytes(&self, threads: u32) -> u32 {
-        match self.sum {
-            None => 0,
-            Some(BlockSum::WarpShuffle) => 32 * 4,
-            Some(BlockSum::Subgroup | BlockSum::SharedTree) => threads * 4,
-        }
+    pub fn smem_bytes(&self, language: Language, threads: u32) -> u32 {
+        self.sum.map(|s| s.scratch_bytes(language, threads)).unwrap_or(0)
     }
 
     pub fn check(&self, t: &Target, params: &[Param]) -> Result<(), String> {
@@ -284,6 +282,10 @@ impl Compose {
             if self.rows.address == Address::Base && *m != 1 {
                 return Err("base addressing needs unit row multiples".into());
             }
+        }
+        if t.language == crate::Language::Msl {
+            let d = Dialect::Msl;
+            return self.plan(d, params, None).map(|_| ());
         }
         let d = if cuda_like { Dialect::Cuda } else { Dialect::Wgsl };
         self.plan(d, params, None)?;
@@ -456,6 +458,11 @@ impl Compose {
         Ok(match (d, self.rows.address, self.rows.iter) {
             (Dialect::Cuda, Address::Advance, _) => local,
             (Dialect::Cuda, Address::Base, _) => format!("base + {local}"),
+            (Dialect::Msl, _, Iter::Grid) if tile.is_none() && *m == 1 => "idx".to_string(),
+            (Dialect::Msl, _, Iter::Grid) if *m == 1 => format!("t * WIDTH + {local}"),
+            (Dialect::Msl, _, Iter::Grid) => format!("t * {m}{u} * WIDTH + {local}"),
+            (Dialect::Msl, Address::Advance, _) => local,
+            (Dialect::Msl, Address::Base, _) => format!("base + {local}"),
             (Dialect::Wgsl, _, Iter::Block) => {
                 let write = params.iter().any(|q| q.name == p && q.access == Access::Write);
                 format!("{} + {local}", if write { "dst" } else { "src" })
@@ -468,7 +475,7 @@ impl Compose {
 
     fn row_index(&self, d: Dialect, params: &[Param], table: &str, index: &str, wide: bool) -> Result<String, String> {
         if d != Dialect::Cuda {
-            return Err("gather, lookup and scatter have no WGSL lowering".into());
+            return Err("gather, lookup and scatter have no WGSL or MSL lowering".into());
         }
         let table_param = params.iter().find(|p| p.name == table).ok_or_else(|| format!("indexed access to unknown param {table:?}"))?;
         let index_param = params.iter().find(|p| p.name == index).ok_or_else(|| format!("index param {index:?} is unknown"))?;
@@ -560,6 +567,17 @@ impl Compose {
                     }
                 }
                 Stage::BlockSum { dst, expr } => {
+                    if d == Dialect::Msl {
+                        let e = expr.clone().bind(&self.consts).subst(&|n| env.iter().find(|(k, _)| k == n).map(|(_, x)| x.clone()))?;
+                        emit!(format!("ss += {};", e.lower(d, &named)?));
+                        define(dst)?;
+                        plan.total = Some(dst.clone());
+                        env.retain(|(n, x)| scalar_names.contains(n) || !matches!(x, Expr::Raw(r) if r == n));
+                        plan.between.push(Vec::new());
+                        env.push((dst.clone(), Expr::Raw(dst.clone())));
+                        plan.passes.push(Vec::new());
+                        continue;
+                    }
                     let e = expr.clone().bind(&self.consts).subst(&|n| env.iter().find(|(k, _)| k == n).map(|(_, x)| x.clone()))?;
                     emit!(format!("ss += {};", e.lower(d, &named)?));
                     define(dst)?;
@@ -800,9 +818,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, {builtins}) {{
     var ss = 0.0;
 "
                 ));
-                let looped = |lines: &[String]| -> String {
-                    format!("    for (var i = li; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>())
-                };
+                let looped = |lines: &[String]| -> String { format!("    for (var i = li; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>()) };
                 s.push_str(&looped(&plan.passes[0]));
                 s.push_str(&reduce);
                 for l in plan.between.first().into_iter().flatten() {
@@ -833,6 +849,64 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 s.push_str("}\n");
             }
         }
+        Ok(s)
+    }
+
+    pub fn emit_msl(&self, k: &Kernel, head: &str) -> Result<String, String> {
+        let plan = self.plan(Dialect::Msl, &k.params, None)?;
+        let t = k.threads;
+        let mut s = String::from(head);
+        s.push_str(&format!("    constexpr uint WIDTH = {}u;\n", self.width));
+        for c in self.consts.iter().filter(|c| c.wgsl_const) {
+            s.push_str(&format!("    constexpr float {} = {}f;\n", c.name.to_uppercase(), lit(c.value)));
+        }
+        if self.has_sum() {
+            let sum = self.sum.expect("a sum");
+            s.push_str(&format!("    {}", crate::msl::scratch(sum, k)));
+        }
+        match self.rows.iter {
+            Iter::Block => {
+                let sum = self.sum.ok_or_else(|| format!("{}: MSL block rows need a block_sum", k.name))?;
+                match self.rows.address {
+                    Address::Advance => {
+                        for (n, m) in &self.rows.per_row {
+                            let mul = if *m == 1 { String::new() } else { format!("{m}u * ") };
+                            let slot = if k.params.iter().any(|q| q.name == n && q.access == Access::Write) { 1 } else { 0 };
+                            s.push_str(&format!("    {n} += (ulong)(wid.x + p.a[{slot}]) * {mul}WIDTH;\n"));
+                        }
+                        for (n, stride) in &self.rows.stride {
+                            s.push_str(&format!("    {n} += (ulong)wid.x * {stride}u;\n"));
+                        }
+                        for (n, off) in self.rows.offset.iter().filter(|(_, o)| *o > 0) {
+                            s.push_str(&format!("    {n} += {off}u;\n"));
+                        }
+                    }
+                    Address::Base => {
+                        s.push_str("    ulong base = (ulong)wid.x * WIDTH;\n");
+                    }
+                }
+                let total = plan.total.clone().unwrap_or_default();
+                s.push_str("    float ss = 0.0f;\n");
+                let looped =
+                    |lines: &[String]| -> String { format!("    for (uint i = lid.x; i < WIDTH; i += {t}u) {{\n{}    }}\n", lines.iter().map(|l| format!("        {l}\n")).collect::<String>()) };
+                s.push_str(&looped(&plan.passes[0]));
+                s.push_str(&crate::msl::reduce(t, sum, &total));
+                for l in plan.between.first().into_iter().flatten() {
+                    s.push_str(&format!("    {l}\n"));
+                }
+                s.push_str(&looped(plan.final_pass()));
+            }
+            Iter::Grid => {
+                if self.has_sum() {
+                    return Err(format!("{}: a block_sum needs block iteration", k.name));
+                }
+                s.push_str("    if (gid.x >= p.a[0] * WIDTH) {\n        return;\n    }\n    uint t = gid.x / WIDTH;\n    uint i = gid.x % WIDTH;\n    uint idx = gid.x;\n");
+                for l in plan.final_pass() {
+                    s.push_str(&format!("    {l}\n"));
+                }
+            }
+        }
+        s.push_str("}\n\n");
         Ok(s)
     }
 }

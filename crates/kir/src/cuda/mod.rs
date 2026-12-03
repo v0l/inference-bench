@@ -1,38 +1,40 @@
+mod affine;
 mod allreduce;
 mod attention;
-mod gemm;
-mod quant;
-mod linear;
-mod ggml;
-mod vision;
-mod conv;
-mod ops;
-mod moe;
 mod bandwidth;
-mod weight_quant;
+mod conv;
+mod debug;
 mod dequant;
 mod duplex;
+mod gemm;
+mod ggml;
+mod linear;
 mod mel;
-mod debug;
+mod moe;
+mod ops;
+mod quant;
 pub(crate) mod topk;
+mod vision;
+mod weight_quant;
 
-pub use debug::emit_spin_forever;
+pub use affine::{decoder as affine_decoder, dequant_kernel as affine_dequant_kernel, half_helper as affine_half_helper};
 pub use bandwidth::emit_bandwidth;
-pub use weight_quant::{emit_scale_search, emit_weight_quant};
+pub use debug::emit_spin_forever;
 pub use dequant::emit_block_dequant;
+pub use weight_quant::{emit_scale_search, emit_weight_quant};
 
 pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
 pub use attention::emit_attention;
 pub(crate) use attention::scan_tile::{TileScan, decode as scan_tile_decode, prefill as scan_tile_prefill};
-pub use linear::emit_linear;
-pub use ggml::emit_ggml;
-pub use vision::{emit_vision, emit_vision_step};
 pub use conv::{emit_line, emit_vae};
 pub use duplex::emit_duplex;
+pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_features};
+pub use ggml::emit_ggml;
+pub use linear::emit_linear;
 pub use mel::emit_mel;
-pub use ops::{emit_ops, emit_silu_sweep};
 pub use moe::emit_moe;
-pub use gemm::{fp4_act_source, emit_gemm, emit_gemms, gemm_library, needs_arch_features};
+pub use ops::{emit_ops, emit_silu_sweep};
+pub use vision::{emit_vision, emit_vision_step};
 
 use crate::layout::{Dialect, Layout};
 use crate::{BlockSum, Body, Kernel, Language, lit};
@@ -89,6 +91,22 @@ const SPLIT_BF16: &str = "__device__ __forceinline__ void kir_split_bf16(float v
 
 ";
 
+const GROUP_SUM: &str = "__device__ float kir_group_sum(float v, float* scratch, int width) {
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int warps = width >> 5;
+    int first = warp / warps * warps;
+    v = kir_warp_sum(v);
+    __syncthreads();
+    if (lane == 0) scratch[warp] = v;
+    __syncthreads();
+    float r = 0.0f;
+    for (int i = 0; i < warps; i++) r += scratch[first + i];
+    return r;
+}
+
+";
+
 const STORED: &str = "typedef unsigned short bf16_t;
 
 __device__ __forceinline__ float kir_e8m0(unsigned char b) {
@@ -97,6 +115,16 @@ __device__ __forceinline__ float kir_e8m0(unsigned char b) {
 
 __device__ __forceinline__ float kir_e4m3(unsigned char b) {
     return __uint_as_float((((unsigned)b & 0x80u) << 24) | (((unsigned)b & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);
+}
+
+";
+
+const F16_STORED: &str = "typedef unsigned short f16_t;
+
+__device__ __forceinline__ float kir_f16(f16_t b) {
+    float f;
+    asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"(b));
+    return f;
 }
 
 ";
@@ -156,17 +184,31 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
 
 pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
-    if kernels.iter().any(|k| matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. }) || matches!(&k.body, Body::Compose(c) if c.has_sum()) || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. })) || matches!(&k.body, Body::Seq(s) if s.has_sum())) {
+    if kernels.iter().any(|k| {
+        matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. })
+            || matches!(&k.body, Body::Compose(c) if c.has_sum())
+            || matches!(&k.body, Body::Rows(crate::rows::RowBody::LayerNorm { .. } | crate::rows::RowBody::BlockRes { mode: crate::rows::ResMode::Mix, .. }))
+            || matches!(&k.body, Body::Seq(s) if s.has_sum())
+    }) {
         out.push_str(WARP_SUM);
     }
-    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.has_max())) {
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(s) if s.has_max())) {
         out.push_str(BLOCK_MAX);
+    }
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(s) if s.joins())) {
+        out.push_str(GROUP_SUM);
     }
     if kernels.iter().any(|k| matches!(&k.body, Body::Compose(c) if c.splits())) {
         out.push_str(SPLIT_BF16);
     }
-    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16))) {
+    if kernels
+        .iter()
+        .any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16)))
+    {
         out.push_str(STORED);
+    }
+    if kernels.iter().any(|k| k.params.iter().any(|p| p.ty == crate::Scalar::F16)) {
+        out.push_str(F16_STORED);
     }
     for k in kernels {
         out.push_str(&emit_kernel(k)?);

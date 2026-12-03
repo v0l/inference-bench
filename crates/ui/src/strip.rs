@@ -24,11 +24,7 @@ pub fn params_text(n: u64) -> String {
 }
 
 pub fn layer_tip(l: &LayerInfo) -> String {
-    let quants = if l.mixer_quant == l.mlp_quant {
-        quant_tag(l.mixer_quant).to_string()
-    } else {
-        format!("{} mixer, {} mlp", quant_tag(l.mixer_quant), quant_tag(l.mlp_quant))
-    };
+    let quants = if l.mixer_quant == l.mlp_quant { quant_tag(l.mixer_quant).to_string() } else { format!("{} mixer, {} mlp", quant_tag(l.mixer_quant), quant_tag(l.mlp_quant)) };
     let mut tip = format!(
         "layer {}: {}\n{} parameters ({} mixer, {} mlp, {} norm)\n{} at {}",
         l.index,

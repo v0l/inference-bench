@@ -1,0 +1,173 @@
+family gradium_phonon_tts {
+    activation {
+        map {
+            gelu = "mapped";
+        }
+    }
+    attention {
+        fused_qkv = true;
+    }
+    embedding {
+        head = "eos_head";
+        head_bias = true;
+        head_rows = 1;
+    }
+    extends = "base";
+    fields {
+        rms_norm_eps = ["layer_norm_eps"];
+    }
+    head {
+        graph = "lsd";
+        params {
+            cond {
+                alt = "hidden_size";
+                config = "flow_head_config.condition_dim";
+            }
+            freq {
+                config = "flow_head_config.frequency_embedding_size";
+                default = 256;
+            }
+            hidden {
+                config = "flow_head_config.hidden_size";
+            }
+            latent_dim {
+                alt = "latent_dim";
+                config = "flow_head_config.latent_dim";
+            }
+            layers {
+                config = "flow_head_config.num_hidden_layers";
+            }
+            norm_eps {
+                config = "flow_head_config.layer_norm_eps";
+                default = 1e-6;
+            }
+            num_steps {
+                config = "lsd_decode_steps";
+                default = 1;
+            }
+            rms_eps {
+                config = "flow_head_config.rms_norm_eps";
+                default = 1e-5;
+            }
+        }
+        root = "flow_lm.flow_net";
+        tensors {
+            "flow_lm.emb_mean" = "latent_mean";
+            "flow_lm.emb_std" = "latent_std";
+        }
+    }
+    inputs {
+        node = [
+            { bind = { b = { len = "hidden", weight = "conditions" }, m = { buffer = "latent_mask" }, raw = { buffer = "previous_latent" }, w = { len = "hidden * latent_dim", weight = "flow_lm.input_linear.weight" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["hidden", "rows"], kernel = "stream_replace", op = "input" },
+            { bind = { m = { buffer = "voice_mask" }, raw = { buffer = "voice" }, w = { len = "hidden * prompt_dim", weight = "flow_lm.condition_provider.conditioners.speaker_wavs.output_proj.weight" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["hidden", "rows"], kernel = "stream_replace_unbiased", op = "input" },
+        ];
+        params {
+            latent_dim {
+                config = "latent_dim";
+            }
+            prompt_dim {
+                config = "audio_prompt_dim";
+            }
+        }
+        streams = [
+            { mask = "latent_mask", name = "previous_latent", width = "latent_dim" },
+            { mask = "voice_mask", name = "voice", width = "audio_prompt_dim" },
+        ];
+    }
+    match {
+        architectures = ["GradiumPhononTTSForConditionalGeneration"];
+        model_types = ["gradium_phonon_tts"];
+    }
+    mlp {
+        mapped {
+            expr = "gelu(x)";
+        }
+    }
+    norm {
+        kind = "layer_norm";
+    }
+    refuse = [
+        { message = "Phonon is a text to speech model: its flow LM reads text and emits audio latents through a flow head and a codec, so it speaks text and does not serve text chat", part = "text", when = "hidden_size > 0" },
+    ];
+    rope {
+        interleaved = true;
+    }
+    tensors {
+        "flow_lm.condition_provider.conditioners.transcript_in_segment.embed." = "model.embed_tokens.";
+        "flow_lm.out_eos." = "model.eos_head.";
+        "flow_lm.out_norm." = "model.norm.";
+        "flow_lm.transformer.layers." = "model.layers.";
+        "linear1." = "mlp.up_proj.";
+        "linear2." = "mlp.down_proj.";
+        "norm1." = "input_layernorm.";
+        "norm2." = "post_attention_layernorm.";
+        "self_attn.in_proj." = "self_attn.qkv_proj.";
+        "self_attn.out_proj." = "self_attn.o_proj.";
+    }
+    tts {
+        bos = "flow_lm.bos_emb";
+        condition {
+            lut = "flow_lm.condition_provider.conditioners.num_speakers.embed.weight";
+            lut_proj = "flow_lm.condition_provider.conditioners.num_speakers.output_proj.weight";
+            params {
+                lut_row {
+                    config = "num_speakers";
+                    default = 1;
+                }
+                sine_period {
+                    config = "duration_delta_max_period";
+                    default = 10000;
+                }
+                sine_scale {
+                    config = "duration_delta_scale";
+                    default = 1000;
+                }
+                sine_value {
+                    config = "duration_delta";
+                    default = 0;
+                }
+            }
+            sine_proj = "flow_lm.condition_provider.conditioners.duration_delta.output_proj.weight";
+        }
+        conditions = "conditions";
+        frame_budget = "ceil((tokens / 3 + 2) * frame_rate)";
+        language = "en";
+        latent = "previous_latent";
+        latent_mask = "latent_mask";
+        params {
+            eos_threshold {
+                config = "eos_threshold";
+            }
+            frame_rate {
+                alt = "mimi.frame_rate";
+                config = "frame_rate";
+            }
+            frames_after_eos = 1;
+            frames_after_eos_short = 3;
+            max_tokens_per_chunk = 50;
+            min_frames_before_eos = 0;
+            short_words = 4;
+            temperature = 0.3;
+        }
+        tokens {
+            bos {
+                config = "audio_bos_token_id";
+            }
+            latent {
+                config = "audio_latent_token_id";
+            }
+            prompt {
+                config = "audio_prompt_token_id";
+            }
+        }
+        voice = "voice";
+        voice_layout = "channels_first";
+        voice_mask = "voice_mask";
+        voice_tensor = "speaker_wavs";
+        voices {
+            catalogue = "voices.jsonl";
+            default = "Hadley";
+            repo = "gradium/phonon-voices";
+        }
+    }
+}

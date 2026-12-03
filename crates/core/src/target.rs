@@ -39,17 +39,10 @@ impl Logits {
     }
 
     pub fn read(path: &std::path::Path, tokens: Vec<u32>, vocab: usize) -> Result<Self, BackendError> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| BackendError::failed(format!("{}: {e}", path.display())))?;
-        let values: Vec<f32> =
-            bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let bytes = std::fs::read(path).map_err(|e| BackendError::failed(format!("{}: {e}", path.display())))?;
+        let values: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         if values.len() != tokens.len() * vocab {
-            return Err(BackendError::failed(format!(
-                "logits file has {} values, expected {} x {}",
-                values.len(),
-                tokens.len(),
-                vocab
-            )));
+            return Err(BackendError::failed(format!("logits file has {} values, expected {} x {}", values.len(), tokens.len(), vocab)));
         }
         Ok(Self { tokens, vocab, values })
     }
@@ -68,17 +61,9 @@ pub trait Target: Send {
 
     fn set_progress(&mut self, _sink: Option<specrt::progress::Sink>) {}
 
-    fn generate(
-        &mut self,
-        request: &Request,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError>;
+    fn generate(&mut self, request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError>;
 
-    fn chat(
-        &mut self,
-        request: &crate::chat::ChatRequest,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError> {
+    fn chat(&mut self, request: &crate::chat::ChatRequest, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
         let plain = Request { prompt: request.flatten(), max_tokens: request.sampling.max_tokens };
         self.generate(&plain, on_text)
     }
@@ -188,20 +173,14 @@ impl TargetConfig {
     pub fn build(&self) -> Box<dyn Target> {
         match self {
             Self::Native { max_ctx } => Box::new(crate::native::Native::new(*max_ctx)),
-            Self::Openai { url, api_key, label } => Box::new(crate::openai::OpenAi::new(
-                label.clone().unwrap_or_else(|| "openai".into()),
-                url,
-                api_key.clone(),
-            )),
+            Self::Openai { url, api_key, label } => Box::new(crate::openai::OpenAi::new(label.clone().unwrap_or_else(|| "openai".into()), url, api_key.clone())),
         }
     }
 
     pub fn parse_target(spec: &str) -> Result<Self, String> {
         match spec.split_once(':') {
             _ if spec == "native" || spec == NATIVE => Ok(Self::native(None)),
-            Some(("openai", url)) if !url.is_empty() => {
-                Ok(Self::Openai { url: url.to_string(), api_key: None, label: None })
-            }
+            Some(("openai", url)) if !url.is_empty() => Ok(Self::Openai { url: url.to_string(), api_key: None, label: None }),
             _ => Err(format!("unknown target {spec}: use native or openai:URL")),
         }
     }

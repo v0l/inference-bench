@@ -1,0 +1,17 @@
+kir-kernel block_res_mix {
+    args {
+        blocks = "res_blocks";
+        eps = "norm_eps";
+        hidden = "hidden";
+        mode = "mix";
+    }
+    family = "block_res";
+    param = [
+        { access = "read", name = "stack", role = "activation" },
+        { access = "read", name = "prefix", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+        { access = "read", name = "count", role = "value", type = "i32" },
+    ];
+    threads = 256;
+}

@@ -1,0 +1,21 @@
+kir-kernel dit_patchify {
+    args {
+        width = "grid_elems";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "grid", role = "activation" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["grid"];
+    }
+    stage = [
+        { name = "v", op = "tile_load", src = "grid" },
+        { at = ["i"], dst = "out_hi", layout = "((latent_patch,patch_w,latent_patch,patch_h,grid_channels)):((1,in_channels,latent_patch,patch_w * in_channels,latent_patch * latent_patch))", lo = "out_lo", op = "split_store", value = "v" },
+    ];
+    threads = 256;
+}

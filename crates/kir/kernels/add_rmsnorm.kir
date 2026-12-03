@@ -1,0 +1,9 @@
+kir-kernel add_rmsnorm {
+    args {
+        eps = "norm_eps";
+        offset = 0;
+        width = "hidden";
+    }
+    family = "add_rmsnorm";
+    threads = 1024;
+}

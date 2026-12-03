@@ -12,7 +12,7 @@ fn fixture_dir(dir: &str) -> PathBuf {
 
 fn spec_for(dir: &str, head: Option<Quant>) -> Spec {
     let mut spec = match dir {
-        "qwen3-0.6b" => Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap(),
+        "qwen3-0.6b" => Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap(),
         _ => {
             let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
             let mut spec = Spec::from_hf_config(&json).unwrap();
@@ -54,6 +54,7 @@ fn dequant_head(spec: &Spec) -> Vec<f32> {
             .collect(),
         Matrix::Fp4(m) => (0..vocab).flat_map(|r| m.dequant_row(r)).collect(),
         Matrix::Ggml(m) => (0..vocab).flat_map(|r| m.row_f32(r)).collect(),
+        Matrix::Affine { .. } => panic!("the head is not affine"),
         Matrix::Q8 { .. } => unreachable!("no q8 head here"),
     }
 }

@@ -62,12 +62,14 @@ fn decoder(m: &Matrix) -> &'static str {
         Matrix::Fp8 { .. } => "DecFp8",
         Matrix::Fp4(_) => "DecFp4",
         Matrix::Ggml(_) => "DecGgml",
+        Matrix::Affine { .. } => "DecAffine",
     }
 }
 
 fn rows_of(m: &Matrix) -> usize {
     match m {
         Matrix::Ggml(r) => r.rows.len(),
+        Matrix::Affine { .. } => 0,
         Matrix::Fp4(f) => f.packed.len() * 2 / f.cols,
         _ => 0,
     }
@@ -107,7 +109,9 @@ fn cases<'a>(spec: &Spec, layers: &'a [specrt::weights::Layer<'a>], head: &'a (V
 fn reference_source(cases: &[Case]) -> String {
     let mut s = String::from("\n");
     if cases.iter().any(|c| matches!(c.matrix, Matrix::Fp4(_))) {
-        s.push_str("extern \"C\" __global__ void prologue_bits_fp4_t(const float* x, float* xt) {\n    for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) xt[fp4_t(i, HIDDEN / FP4_GROUP)] = x[i];\n}\n");
+        s.push_str(
+            "extern \"C\" __global__ void prologue_bits_fp4_t(const float* x, float* xt) {\n    for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) xt[fp4_t(i, HIDDEN / FP4_GROUP)] = x[i];\n}\n",
+        );
     }
     for c in cases {
         let d = decoder(c.matrix);
@@ -148,6 +152,7 @@ fn upload(stream: &Arc<CudaStream>, m: &Matrix) -> Dev {
         Matrix::Fp8 { values, scales } => Dev { w: bytes(values), s: f32s(scales) },
         Matrix::Fp4(f) => Dev { w: bytes(&f.packed), s: bytes(&f.device_scales()) },
         Matrix::Ggml(r) => Dev { w: bytes(&r.data()), s: bytes(&r.rows.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()) },
+        Matrix::Affine { words, params, .. } => Dev { w: bytes(words), s: bytes(params) },
     }
 }
 

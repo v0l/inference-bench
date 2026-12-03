@@ -147,7 +147,8 @@ extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const floa
             }
             return;
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::load_kv_planes(&prim::TileLoad { table: "block_table", bound: "key_end", stride: "32 * FM_WARPS", unroll: true }),
         r##"    };
     auto convert_kv = [&](int buf) {
@@ -208,7 +209,8 @@ extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const floa
             continue;
         }
         constexpr int SB = FM_BK / 8;
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_scores().to_string(),
         r##""##.to_string(),
         prim::qk_scores("FM_KB", "mma_kv", "                ldsm_x4(bh, k_hi + at);\n"),
@@ -218,7 +220,8 @@ extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const floa
         prim::rescale_acc("i", "FM_NB"),
         r##"#pragma unroll
         for (int kb = 0; kb < SB / 2; kb++) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::pack_probs("KV_PLANES == 2"),
         r##""##.to_string(),
         prim::pv_accumulate("FM_NB", "mma_kv", "                ldsm_x4_t(bh, v_hi + at);\n"),
@@ -257,7 +260,8 @@ extern "C" __global__ void __launch_bounds__(32 * FM_WARPS) flash_mma(const floa
                          o[nb][3] * i1 * out_gate(qkv, row1, at + 1));
     }
 }
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

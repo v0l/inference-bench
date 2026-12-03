@@ -2,12 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn jit_cache_dir(config: &toml::Table, home: &Path) -> PathBuf {
-    config
-        .get("runtime")
-        .and_then(|r| r.get("cache_dir"))
-        .and_then(|d| d.as_str())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache/specrt"))
+    config.get("runtime").and_then(|r| r.get("cache_dir")).and_then(|d| d.as_str()).map(PathBuf::from).unwrap_or_else(|| home.join(".cache/specrt"))
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -18,11 +13,7 @@ pub struct Seeded {
 }
 
 pub fn seed(from: &Path, to: &Path) -> io::Result<Seeded> {
-    let mut names: Vec<_> = std::fs::read_dir(from)?
-        .flatten()
-        .map(|e| e.file_name())
-        .filter(|n| Path::new(n).extension().is_some_and(|e| e == "cubin"))
-        .collect();
+    let mut names: Vec<_> = std::fs::read_dir(from)?.flatten().map(|e| e.file_name()).filter(|n| Path::new(n).extension().is_some_and(|e| e == "cubin")).collect();
     names.sort();
     std::fs::create_dir_all(to)?;
     let mut done = Seeded::default();

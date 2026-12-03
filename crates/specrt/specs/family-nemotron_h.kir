@@ -1,0 +1,117 @@
+family nemotron_h {
+    activation {
+        map {
+            relu2 = "mapped";
+        }
+    }
+    blocks {
+        kind = "hybrid";
+        layer_types {
+            "*" = "full";
+            "-" = "mlp";
+            E = "mlp";
+            M = "linear";
+        }
+        sparse_types = ["E"];
+        split = true;
+        types_key = "hybrid_override_pattern";
+    }
+    extends = "base";
+    fields {
+        hidden_act = ["mlp_hidden_act"];
+        num_experts = ["n_routed_experts"];
+        rms_norm_eps = ["layer_norm_epsilon"];
+        shared_expert_intermediate_size = ["moe_shared_expert_intermediate_size"];
+    }
+    match {
+        architectures = ["NemotronHForCausalLM"];
+        model_types = ["nemotron_h"];
+    }
+    min_engine = 13;
+    mixer {
+        module = "mixer";
+        node = [
+            { bind = { bias = { len = "ssm_conv", weight = "conv1d.bias" }, state = { state = "conv" }, w = { len = "ssm_conv * ssm_taps", weight = "conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "xbc" } }, grid = ["ssm_conv_blocks", "seqs"], kernel = "mamba2_conv", op = "kernel" },
+            { bind = { a_log = { len = "ssm_heads", weight = "A_log" }, dt_bias = { len = "ssm_heads", weight = "dt_bias" }, mix = { buffer = "mix" }, skip = { len = "ssm_heads", weight = "D" }, ssm = { state = "ssm" }, xbc = { buffer = "xbc" }, y = { buffer = "ssm_y" } }, grid = ["ssm_heads", "seqs"], kernel = "mamba2_scan", op = "kernel" },
+            { bind = { g = { buffer = "mix" }, w = { len = "ssm_inner", weight = "gnorm.weight" }, x = { buffer = "ssm_y" } }, grid = ["ssm_groups", "rows"], kernel = "mamba2_gated_norm", op = "kernel" },
+        ];
+        out_cols = "ssm_inner";
+        out_tensor = "out_proj";
+        params {
+            ssm_conv {
+                expr = "ssm_inner + 2 * ssm_groups * ssm_state";
+            }
+            ssm_conv_blocks {
+                expr = "floor((ssm_conv + 127) / 128)";
+            }
+            ssm_groups {
+                config = "n_groups";
+            }
+            ssm_head_dim {
+                config = "mamba_head_dim";
+            }
+            ssm_heads {
+                config = "mamba_num_heads";
+            }
+            ssm_in {
+                expr = "ssm_inner + ssm_conv + ssm_heads";
+            }
+            ssm_inner {
+                expr = "mamba_num_heads * mamba_head_dim";
+            }
+            ssm_state {
+                config = "ssm_state_size";
+            }
+            ssm_taps {
+                config = "conv_kernel";
+            }
+        }
+        projection = [
+            { rows = "ssm_in", tensor = "in_proj" },
+        ];
+        scratch {
+            ssm_y = "ssm_inner";
+            xbc = "ssm_conv";
+        }
+    }
+    mlp {
+        mapped {
+            expr = "max(x, 0.0) * max(x, 0.0)";
+        }
+    }
+    moe {
+        router = "sigmoid";
+        router_module = "gate";
+        score_bias = true;
+        shared_gate = false;
+        shared_module = "shared_experts";
+    }
+    norm {
+        unit_offset = false;
+    }
+    rope {
+        nope_all = true;
+    }
+    state = [
+        { dtype = "f32", layers = "linear", name = "conv", per = "sequence", rollback = "checkpoint", shape = ["ssm_conv", "ssm_taps - 1"] },
+        { dtype = "f32", layers = "linear", name = "ssm", per = "sequence", rollback = "checkpoint", shape = ["ssm_heads", "ssm_state", "ssm_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+    ];
+    tensors {
+        ".mixer.down_proj." = ".mlp.down_proj.";
+        ".mixer.experts." = ".mlp.experts.";
+        ".mixer.gate." = ".mlp.gate.";
+        ".mixer.k_proj." = ".self_attn.k_proj.";
+        ".mixer.norm." = ".mixer.gnorm.";
+        ".mixer.o_proj." = ".self_attn.o_proj.";
+        ".mixer.q_proj." = ".self_attn.q_proj.";
+        ".mixer.shared_experts." = ".mlp.shared_experts.";
+        ".mixer.up_proj." = ".mlp.up_proj.";
+        ".mixer.v_proj." = ".self_attn.v_proj.";
+        ".norm.weight" = ".input_layernorm.weight";
+        "backbone.embeddings." = "model.embed_tokens.";
+        "backbone.layers." = "model.layers.";
+        "backbone.norm_f." = "model.norm.";
+    }
+}

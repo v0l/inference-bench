@@ -1,0 +1,11 @@
+family qwen3 {
+    attention {
+        qk_norm = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["Qwen3ForCausalLM", "Qwen3MoeForCausalLM"];
+        gguf = ["qwen3", "qwen3moe"];
+        model_types = ["qwen3", "qwen3_moe"];
+    }
+}

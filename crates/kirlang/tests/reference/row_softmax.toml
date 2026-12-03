@@ -1,0 +1,44 @@
+kind = "kir-kernel"
+family = "group_map"
+name = "row_softmax"
+threads = 256
+
+[args]
+width = "vocab"
+
+[[param]]
+name = "x"
+role = "activation"
+access = "read"
+
+[[param]]
+name = "y"
+role = "activation"
+access = "write"
+
+[[stage]]
+op = "load"
+name = "v"
+src = "x"
+row = "vocab"
+
+[[stage]]
+op = "max"
+name = "m"
+expr = "v"
+
+[[stage]]
+op = "value"
+name = "e"
+expr = "exp(v - m)"
+
+[[stage]]
+op = "sum"
+name = "s"
+expr = "e"
+
+[[stage]]
+op = "store"
+dst = "y"
+value = "e / s"
+row = "vocab"

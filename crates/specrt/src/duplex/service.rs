@@ -196,25 +196,27 @@ impl Service {
         let frame = Duration::from_secs_f64(duplex.frame_seconds());
         let max_queue = opts.max_queue.max(1);
         let sink = crate::progress::current();
-        Service::spawn(frame, duplex.frame_samples, max_queue, move || crate::progress::with_sink(sink, || {
-            let engine = Engine::load(&dir, EngineOptions { slots: opts.slots.max(1), max_ctx: opts.max_ctx, graphs: opts.graphs, device, ..EngineOptions::default() })?;
-            let store = match (&opts.store_dir, opts.keep_idle_secs) {
-                (Some(root), keep) if keep > 0 => Some(SessionStore::open(root, engine.rt.session_compat())?),
-                _ => None,
-            };
-            let info = ServiceInfo {
-                name: engine.spec.name.clone(),
-                sample_rate: engine.duplex.sample_rate,
-                frame_samples: engine.duplex.frame_samples,
-                slots: opts.slots.max(1),
-                max_ctx: opts.max_ctx,
-                device,
-                snapshots: store.is_some(),
-            };
-            let mut hosted = Hosted { engine, store, keep_idle_secs: opts.keep_idle_secs };
-            hosted.warm()?;
-            Ok((Box::new(hosted) as Box<dyn FrameEngine>, info))
-        }))
+        Service::spawn(frame, duplex.frame_samples, max_queue, move || {
+            crate::progress::with_sink(sink, || {
+                let engine = Engine::load(&dir, EngineOptions { slots: opts.slots.max(1), max_ctx: opts.max_ctx, graphs: opts.graphs, device, ..EngineOptions::default() })?;
+                let store = match (&opts.store_dir, opts.keep_idle_secs) {
+                    (Some(root), keep) if keep > 0 => Some(SessionStore::open(root, engine.rt.session_compat())?),
+                    _ => None,
+                };
+                let info = ServiceInfo {
+                    name: engine.spec.name.clone(),
+                    sample_rate: engine.duplex.sample_rate,
+                    frame_samples: engine.duplex.frame_samples,
+                    slots: opts.slots.max(1),
+                    max_ctx: opts.max_ctx,
+                    device,
+                    snapshots: store.is_some(),
+                };
+                let mut hosted = Hosted { engine, store, keep_idle_secs: opts.keep_idle_secs };
+                hosted.warm()?;
+                Ok((Box::new(hosted) as Box<dyn FrameEngine>, info))
+            })
+        })
     }
 
     pub fn start(&self, request: StartRequest) -> Result<Session> {

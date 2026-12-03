@@ -54,10 +54,7 @@ impl ListeningLimits {
     pub fn new(config: &ServerConfig, source: Option<&dyn ModelSource>) -> Self {
         let (engine_slots, models) = match source {
             Some(source) => match source.loaded().first() {
-                Some(m) => (
-                    m.slots.map_or_else(|| "unknown".to_string(), |n| n.to_string()),
-                    format!("engine ({})", m.id),
-                ),
+                Some(m) => (m.slots.map_or_else(|| "unknown".to_string(), |n| n.to_string()), format!("engine ({})", m.id)),
                 None => ("set when a model loads".to_string(), "none loaded yet".to_string()),
             },
             None => ("per configured model".to_string(), config.models.len().to_string()),
@@ -100,11 +97,7 @@ impl Server {
     }
 
     pub async fn start(self) -> Result<ServerHandle> {
-        let addr: SocketAddr = self
-            .config
-            .bind
-            .parse()
-            .with_context(|| format!("bind address {}", self.config.bind))?;
+        let addr: SocketAddr = self.config.bind.parse().with_context(|| format!("bind address {}", self.config.bind))?;
         let listener = std::net::TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -130,10 +123,7 @@ impl Server {
             #[cfg(feature = "tls")]
             Some(tls) => {
                 let _ = rustls::crypto::ring::default_provider().install_default();
-                let rustls_config =
-                    axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
-                        .await
-                        .context("loading TLS certificate and key")?;
+                let rustls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key).await.context("loading TLS certificate and key")?;
                 let handle = axum_server::Handle::new();
                 let h = handle.clone();
                 let mut rx = rx.clone();
@@ -143,11 +133,7 @@ impl Server {
                 });
                 let state = state.clone();
                 tokio::spawn(async move {
-                    axum_server::from_tcp_rustls(listener, rustls_config)
-                        .handle(handle)
-                        .serve(app.into_make_service())
-                        .await
-                        .context("tls server")?;
+                    axum_server::from_tcp_rustls(listener, rustls_config).handle(handle).serve(app.into_make_service()).await.context("tls server")?;
                     finish(&state);
                     Ok(())
                 })

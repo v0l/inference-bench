@@ -1,6 +1,6 @@
 use serde_json::Value;
-use specrt::chat::ChatTemplate;
 use specrt::anatomy::ModelAnatomy;
+use specrt::chat::ChatTemplate;
 use specrt::spec::{LayerQuant, Quant, QuantKeep, QuantPlan, QuantizeChoice, Spec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -143,11 +143,7 @@ impl Offload {
     }
 
     fn text(&self) -> String {
-        if self.short_gb > 0.0 {
-            format!("{}; does not fit this machine, short by {:.0} GB of NVMe", self.tiers(), self.short_gb)
-        } else {
-            format!("{}; {}", self.tiers(), self.placement_text())
-        }
+        if self.short_gb > 0.0 { format!("{}; does not fit this machine, short by {:.0} GB of NVMe", self.tiers(), self.short_gb) } else { format!("{}; {}", self.tiers(), self.placement_text()) }
     }
 }
 
@@ -171,7 +167,11 @@ fn labs() -> Vec<Lab> {
             key: l["key"].as_str().unwrap().into(),
             name: l["name"].as_str().unwrap().into(),
             orgs: strings(&l["orgs"]),
-            absent: l.get("absent").and_then(|a| a.as_array()).map(|a| a.iter().map(|x| (x["name"].as_str().unwrap().to_string(), x["note"].as_str().unwrap().to_string())).collect()).unwrap_or_default(),
+            absent: l
+                .get("absent")
+                .and_then(|a| a.as_array())
+                .map(|a| a.iter().map(|x| (x["name"].as_str().unwrap().to_string(), x["note"].as_str().unwrap().to_string())).collect())
+                .unwrap_or_default(),
             note: l.get("note").and_then(|n| n.as_str()).unwrap_or("").to_string(),
         })
         .collect()
@@ -255,10 +255,16 @@ fn norm_arch(name: &str) -> String {
 
 fn gguf_family_by_alias(arch: &str) -> Option<String> {
     let want = norm_arch(arch);
-    specrt::family::active().families().iter().find(|f| f.matches.model_types.iter().any(|m| {
-        let n = norm_arch(m);
-        want == n || want == format!("{n}moe")
-    })).map(|f| f.name.clone())
+    specrt::family::active()
+        .families()
+        .iter()
+        .find(|f| {
+            f.matches.model_types.iter().any(|m| {
+                let n = norm_arch(m);
+                want == n || want == format!("{n}moe")
+            })
+        })
+        .map(|f| f.name.clone())
 }
 
 fn refusal_gap(msg: &str) -> Gap {
@@ -563,7 +569,8 @@ fn quantised_section(rows: &[Row], verdicts: &[Verdict], skip: &BTreeSet<String>
             }
             let o = &q.offload;
             let cards = if q.class == Class::Loads { 1 } else { o.cards };
-            writeln!(out, "| {} | {} | {} | {} | {:.1} | {} | {} | {:.0} | {:.0} |", r.repo(), r.size().unwrap_or(0.0), v.class.label(), q.format, q.gb, q.class.label(), cards, o.host_gb, o.nvme_gb).unwrap();
+            writeln!(out, "| {} | {} | {} | {} | {:.1} | {} | {} | {:.0} | {:.0} |", r.repo(), r.size().unwrap_or(0.0), v.class.label(), q.format, q.gb, q.class.label(), cards, o.host_gb, o.nvme_gb)
+                .unwrap();
         }
     }
     out.push('\n');
@@ -601,7 +608,11 @@ fn classify_pipeline(row: &Row, m: &Machine, committed_only: bool) -> Option<Ver
         }
     };
     if row.s("quant") != "none" || row.s("format") != "BF16" {
-        return Some(Verdict::new(Class::UnknownQuant, format!("{class} weights are {}; the denoiser reads bf16 today", row.s("format")), Some(Gap { kind: Kind::Quant, key: format!("{} diffusion weights", row.s("format")) })));
+        return Some(Verdict::new(
+            Class::UnknownQuant,
+            format!("{class} weights are {}; the denoiser reads bf16 today", row.s("format")),
+            Some(Gap { kind: Kind::Quant, key: format!("{} diffusion weights", row.s("format")) }),
+        ));
     }
     let parts = row.m["pipeline_parts_gb"].as_object();
     let part = |n: &str| parts.and_then(|p| p.get(n)).and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -609,7 +620,13 @@ fn classify_pipeline(row: &Row, m: &Machine, committed_only: bool) -> Option<Ver
     let encoder = part("text_encoder");
     let peak = resident + encoder;
     let usable = card_room(m);
-    let what = format!("{} image pipeline, family {}, {} steps; weights {:.1} GB (text encoder {encoder:.1}, resident {resident:.1}); peak {peak:.1} GB on 1 card with the text encoder released after encoding, 0 GB host RAM", family.pipeline.graph, family.name, pipeline.steps, row.size().unwrap_or(0.0));
+    let what = format!(
+        "{} image pipeline, family {}, {} steps; weights {:.1} GB (text encoder {encoder:.1}, resident {resident:.1}); peak {peak:.1} GB on 1 card with the text encoder released after encoding, 0 GB host RAM",
+        family.pipeline.graph,
+        family.name,
+        pipeline.steps,
+        row.size().unwrap_or(0.0)
+    );
     if peak <= usable {
         return Some(Verdict::new(Class::Loads, what, None));
     }
@@ -789,7 +806,18 @@ fn main_labs(rows: &[Row], verdicts: &[Verdict], filed: &BTreeMap<String, u64>, 
             let issue = gap.as_ref().and_then(|g| filed.get(&g.key)).map(|n| format!("#{n}")).unwrap_or_default();
             let key = gap.as_ref().map(|g| g.key.clone()).unwrap_or_default();
             let class = lab_class_cell(v, &issue);
-            writeln!(out, "| {} | {} | {} | {} | {} | {} | {} |", r.repo(), r.s("created"), r.size().map(|s| s.to_string()).unwrap_or_default(), r.s("model_type"), cell(&short(&class, 220)), cell(&short(&key, 90)), issue).unwrap();
+            writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                r.repo(),
+                r.s("created"),
+                r.size().map(|s| s.to_string()).unwrap_or_default(),
+                r.s("model_type"),
+                cell(&short(&class, 220)),
+                cell(&short(&key, 90)),
+                issue
+            )
+            .unwrap();
         }
         for (name, note) in &lab.absent {
             writeln!(out, "| {name} | | | | no public repo | {} | |", cell(note)).unwrap();
@@ -853,11 +881,7 @@ fn cell(s: &str) -> String {
 }
 
 fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}...", s.chars().take(n).collect::<String>())
-    }
+    if s.chars().count() <= n { s.to_string() } else { format!("{}...", s.chars().take(n).collect::<String>()) }
 }
 
 fn millions(n: u64) -> String {
@@ -889,12 +913,8 @@ fn report() -> Report {
     }
 
     let mut gaps: BTreeMap<Gap, (u64, Vec<usize>)> = BTreeMap::new();
-    let family_keys: BTreeMap<String, String> = verdicts
-        .iter()
-        .filter_map(|v| v.gap.as_ref())
-        .filter(|g| g.kind == Kind::Family)
-        .filter_map(|g| g.key.strip_prefix("model_type ").map(|m| (norm_arch(m), g.key.clone())))
-        .collect();
+    let family_keys: BTreeMap<String, String> =
+        verdicts.iter().filter_map(|v| v.gap.as_ref()).filter(|g| g.kind == Kind::Family).filter_map(|g| g.key.strip_prefix("model_type ").map(|m| (norm_arch(m), g.key.clone()))).collect();
     let fold = |g: &Gap| -> Gap {
         let alias = g.key.strip_prefix("GGUF architecture ").and_then(|a| {
             let n = norm_arch(a);
@@ -909,7 +929,7 @@ fn report() -> Report {
         if is_excluded(&rows[i], &skip) {
             continue;
         }
-        if let Some(g) = v.gap.as_ref().map(&fold).filter(|g| !parked.contains_key(&g.key)) {
+        if let Some(g) = v.gap.as_ref().map(fold).filter(|g| !parked.contains_key(&g.key)) {
             let e = gaps.entry(g).or_default();
             e.0 += weight[i];
             e.1.push(i);
@@ -1006,7 +1026,12 @@ fn report() -> Report {
         writeln!(doc, "| {k} | {n} | {repos} | {} |", if *read { "yes" } else { "no" }).unwrap();
     }
     let readable = readable_ggml();
-    writeln!(doc, "\nGGUF tensor types specrt reads: {}. A GGUF file label counts as read when its main type is; K-quant mixes also hold other types, which only a real load checks.\n", readable.iter().cloned().collect::<Vec<_>>().join(", ")).unwrap();
+    writeln!(
+        doc,
+        "\nGGUF tensor types specrt reads: {}. A GGUF file label counts as read when its main type is; K-quant mixes also hold other types, which only a real load checks.\n",
+        readable.iter().cloned().collect::<Vec<_>>().join(", ")
+    )
+    .unwrap();
     let mut by_quant: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (r, v) in rows.iter().zip(&verdicts).filter(|(r, _)| !r.is_gguf()) {
         let e = by_quant.entry(quant_key(r.s("quant"))).or_default();
@@ -1025,7 +1050,8 @@ fn report() -> Report {
     writeln!(doc, "\n## Needs a real load\n").unwrap();
     writeln!(doc, "A config check cannot prove these; they stay unproven until a real load (phase 2):\n").unwrap();
     writeln!(doc, "- Every LOADS row without a tiny fixture in its family: the config passes, but no logits check covers the family.").unwrap();
-    writeln!(doc, "- GGUF rows: classified from the hub's architecture field and file names, never from the file header (no range requests). A K-quant mix may hold a type specrt does not read.").unwrap();
+    writeln!(doc, "- GGUF rows: classified from the hub's architecture field and file names, never from the file header (no range requests). A K-quant mix may hold a type specrt does not read.")
+        .unwrap();
     writeln!(doc, "- Rows whose weights the hub sizes above one card: the planner's offload and multi-card paths decide those.\n").unwrap();
 
     writeln!(doc, "## Models\n").unwrap();
@@ -1038,7 +1064,11 @@ fn report() -> Report {
         *group_weight.entry(r.s("base")).or_default() += weight[i];
     }
     order.sort_by(|&a, &b| {
-        group_weight[rows[b].s("base")].cmp(&group_weight[rows[a].s("base")]).then(rows[a].s("base").cmp(rows[b].s("base"))).then((rows[a].s("role") != "base").cmp(&(rows[b].s("role") != "base"))).then(rows[a].repo().cmp(rows[b].repo()))
+        group_weight[rows[b].s("base")]
+            .cmp(&group_weight[rows[a].s("base")])
+            .then(rows[a].s("base").cmp(rows[b].s("base")))
+            .then((rows[a].s("role") != "base").cmp(&(rows[b].s("role") != "base")))
+            .then(rows[a].repo().cmp(rows[b].repo()))
     });
     for i in order {
         let r = &rows[i];
@@ -1047,7 +1077,13 @@ fn report() -> Report {
         let fam = family_of(mt);
         let fam_cell = fam.as_ref().map(|f| format!("`family-{f}.toml`")).unwrap_or_default();
         let fixture = match (&fam, v.class.arch_ok()) {
-            (Some(f), true) => if tiny.contains(f) { "yes" } else { "no" },
+            (Some(f), true) => {
+                if tiny.contains(f) {
+                    "yes"
+                } else {
+                    "no"
+                }
+            }
             _ => "",
         };
         let size = r.size().map(|s| format!("{s}")).unwrap_or_default();
@@ -1234,7 +1270,14 @@ fn classifying_the_same_pipeline_from_many_threads_gives_one_verdict() {
     let mach = machine(&man);
     let m = man["models"].as_array().unwrap().iter().find(|m| m["repo"] == "black-forest-labs/FLUX.2-klein-4B").unwrap();
     let verdicts: Vec<(Class, String)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..8).map(|_| s.spawn(|| { let v = classify(&Row { m }, &mach, true).unwrap(); (v.class, v.why) })).collect();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let v = classify(&Row { m }, &mach, true).unwrap();
+                    (v.class, v.why)
+                })
+            })
+            .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert!(verdicts.iter().all(|v| *v == verdicts[0]), "{verdicts:?}");

@@ -1,9 +1,7 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-pub const ESP_TYPE: Guid =
-    Guid::from_fields(0xC12A7328, 0xF81F, 0x11D2, [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
-pub const LINUX_DATA: Guid =
-    Guid::from_fields(0x0FC63DAF, 0x8483, 0x4772, [0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4]);
+pub const ESP_TYPE: Guid = Guid::from_fields(0xC12A7328, 0xF81F, 0x11D2, [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
+pub const LINUX_DATA: Guid = Guid::from_fields(0x0FC63DAF, 0x8483, 0x4772, [0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4]);
 
 const SIGNATURE: &[u8; 8] = b"EFI PART";
 const ENTRIES: u32 = 128;
@@ -18,10 +16,7 @@ impl Guid {
         let a = a.to_le_bytes();
         let b = b.to_le_bytes();
         let c = c.to_le_bytes();
-        Guid([
-            a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5],
-            d[6], d[7],
-        ])
+        Guid([a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -157,19 +152,8 @@ pub fn read<D: Read + Seek>(disk: &mut D, sector: u64) -> io::Result<Vec<Partiti
             if kind.is_zero() {
                 return None;
             }
-            let units: Vec<u16> = e[56..128]
-                .chunks(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .take_while(|u| *u != 0)
-                .collect();
-            Some(Partition {
-                number: i as u32 + 1,
-                kind,
-                unique: Guid(e[16..32].try_into().unwrap()),
-                first: u64_at(e, 32),
-                last: u64_at(e, 40),
-                name: String::from_utf16_lossy(&units),
-            })
+            let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+            Some(Partition { number: i as u32 + 1, kind, unique: Guid(e[16..32].try_into().unwrap()), first: u64_at(e, 32), last: u64_at(e, 40), name: String::from_utf16_lossy(&units) })
         })
         .collect())
 }
@@ -190,15 +174,7 @@ fn entries(parts: &[Partition]) -> Vec<u8> {
     table
 }
 
-fn header(
-    sector: u64,
-    mine: u64,
-    other: u64,
-    total: u64,
-    disk: Guid,
-    table_lba: u64,
-    table_crc: u32,
-) -> Vec<u8> {
+fn header(sector: u64, mine: u64, other: u64, total: u64, disk: Guid, table_lba: u64, table_crc: u32) -> Vec<u8> {
     let table_sectors = (ENTRIES * ENTRY_SIZE) as u64 / sector;
     let mut h = vec![0u8; sector as usize];
     h[..8].copy_from_slice(SIGNATURE);
@@ -226,20 +202,9 @@ pub fn last_usable(total: u64, sector: u64) -> u64 {
     total - 2 - (ENTRIES * ENTRY_SIZE) as u64 / sector
 }
 
-pub fn write<D: Write + Seek>(
-    disk: &mut D,
-    total: u64,
-    sector: u64,
-    guid: Guid,
-    parts: &[Partition],
-) -> io::Result<()> {
+pub fn write<D: Write + Seek>(disk: &mut D, total: u64, sector: u64, guid: Guid, parts: &[Partition]) -> io::Result<()> {
     for p in parts {
-        if p.number == 0
-            || p.number > ENTRIES
-            || p.first < first_usable(sector)
-            || p.last > last_usable(total, sector)
-            || p.is_empty()
-        {
+        if p.number == 0 || p.number > ENTRIES || p.first < first_usable(sector) || p.last > last_usable(total, sector) || p.is_empty() {
             return Err(bad(format!("partition {} does not fit the disk", p.number)));
         }
     }
@@ -248,8 +213,7 @@ pub fn write<D: Write + Seek>(
     mbr[446 + 2] = 0x02;
     mbr[446 + 5..446 + 8].fill(0xFF);
     mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
-    mbr[446 + 12..446 + 16]
-        .copy_from_slice(&((total - 1).min(u32::MAX as u64) as u32).to_le_bytes());
+    mbr[446 + 12..446 + 16].copy_from_slice(&((total - 1).min(u32::MAX as u64) as u32).to_le_bytes());
     mbr[510] = 0x55;
     mbr[511] = 0xAA;
     let table = entries(parts);
@@ -293,22 +257,8 @@ mod tests {
         let total = 8192u64;
         let mut disk = Cursor::new(vec![0u8; (total * 512) as usize]);
         let parts = vec![
-            Partition {
-                number: 1,
-                kind: ESP_TYPE,
-                unique: Guid([1; 16]),
-                first: 2048,
-                last: 4095,
-                name: "ESP".into(),
-            },
-            Partition {
-                number: 2,
-                kind: LINUX_DATA,
-                unique: Guid([2; 16]),
-                first: 4096,
-                last: last_usable(total, 512),
-                name: "ib-data".into(),
-            },
+            Partition { number: 1, kind: ESP_TYPE, unique: Guid([1; 16]), first: 2048, last: 4095, name: "ESP".into() },
+            Partition { number: 2, kind: LINUX_DATA, unique: Guid([2; 16]), first: 4096, last: last_usable(total, 512), name: "ib-data".into() },
         ];
         write(&mut disk, total, 512, Guid([9; 16]), &parts).unwrap();
         assert_eq!(read(&mut disk, 512).unwrap(), parts);
@@ -322,14 +272,7 @@ mod tests {
     #[test]
     fn a_partition_past_the_usable_area_is_refused() {
         let mut disk = Cursor::new(vec![0u8; 4096 * 512]);
-        let p = Partition {
-            number: 1,
-            kind: ESP_TYPE,
-            unique: Guid([1; 16]),
-            first: 2048,
-            last: 4095,
-            name: String::new(),
-        };
+        let p = Partition { number: 1, kind: ESP_TYPE, unique: Guid([1; 16]), first: 2048, last: 4095, name: String::new() };
         assert!(write(&mut disk, 4096, 512, Guid::default(), &[p]).is_err());
     }
 }

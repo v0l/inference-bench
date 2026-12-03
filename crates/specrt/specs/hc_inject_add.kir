@@ -1,0 +1,17 @@
+kir-kernel hc_inject_add {
+    args {
+        a_row = "hidden";
+        c_row = "hc_streams";
+        expr = "o + a * 2.0 * sigmoid(c / groups)";
+        groups = "hc_streams";
+        width = "hidden";
+        x_row = "hc_width";
+    }
+    family = "group_update";
+    param = [
+        { access = "write", name = "x", role = "activation" },
+        { access = "read", name = "a", role = "activation" },
+        { access = "read", name = "c", role = "activation" },
+    ];
+    threads = 128;
+}

@@ -91,10 +91,13 @@ pub fn kl_top(want: &[f32], got: &[f32]) -> f64 {
 }
 
 pub fn voiced(audio: &[f32], frame: usize) -> Vec<bool> {
-    audio.chunks(frame).map(|f| {
-        let rms = (f.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / f.len().max(1) as f64 + 1e-12).sqrt();
-        20.0 * rms.log10() > VOICED_DBFS as f64
-    }).collect()
+    audio
+        .chunks(frame)
+        .map(|f| {
+            let rms = (f.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / f.len().max(1) as f64 + 1e-12).sqrt();
+            20.0 * rms.log10() > VOICED_DBFS as f64
+        })
+        .collect()
 }
 
 fn argmax(v: &[f32]) -> usize {
@@ -160,7 +163,16 @@ pub fn teacher_forced(e: &mut Engine, t: &Trace, frames: Option<usize>) -> Resul
     ensure!(layers == t.layers(), "the engine traces layers {layers:?}, the reference {:?}", t.layers());
     let (h, d, f) = (e.spec.dims.hidden, e.duplex.latent_dim, e.duplex.frame_samples);
     let n = frames.unwrap_or(t.frames()).min(t.frames());
-    let (tokens, latents, hidden, top_ids, top_logits, pad_eop, audio, user) = (t.get("frame.token")?, t.get("frame.latent")?, t.get("frame.hidden")?, t.get("frame.top_ids")?, t.get("frame.top_logits")?, t.get("frame.pad_eop")?, t.get("frame.audio")?, t.get("frame.user_audio")?);
+    let (tokens, latents, hidden, top_ids, top_logits, pad_eop, audio, user) = (
+        t.get("frame.token")?,
+        t.get("frame.latent")?,
+        t.get("frame.hidden")?,
+        t.get("frame.top_ids")?,
+        t.get("frame.top_logits")?,
+        t.get("frame.pad_eop")?,
+        t.get("frame.audio")?,
+        t.get("frame.user_audio")?,
+    );
     let (ref_layers, ref_embeds, ref_user) = (t.get("frame.layers")?, if n > 1 { t.get("frame.embeds")? } else { Vec::new() }, if n > 1 { t.get("frame.user_latent")? } else { Vec::new() });
     let top = t.meta()["top"].as_u64().unwrap_or(10) as usize;
     let (pad, eop) = (e.duplex.pad as usize, e.duplex.eop as usize);
@@ -229,7 +241,10 @@ fn summarise(rows: &[FrameRow], layers: usize, got_audio: &[f32], want_audio: &[
             s.layer_cos_min[k] = s.layer_cos_min[k].min(*cos);
         }
         if s.first_off_floor.is_none() {
-            let named: Vec<(String, f32)> = std::iter::once(("embeds".to_string(), r.embeds)).chain(r.layers.iter().enumerate().map(|(k, v)| (format!("layer slot {k}"), *v))).chain(std::iter::once(("hidden".to_string(), r.hidden))).collect();
+            let named: Vec<(String, f32)> = std::iter::once(("embeds".to_string(), r.embeds))
+                .chain(r.layers.iter().enumerate().map(|(k, v)| (format!("layer slot {k}"), *v)))
+                .chain(std::iter::once(("hidden".to_string(), r.hidden)))
+                .collect();
             if let Some((name, v)) = named.into_iter().find(|(_, v)| *v > FLOOR) {
                 s.first_off_floor = Some((r.frame, name, v));
             }

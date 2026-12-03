@@ -1,0 +1,4 @@
+kernel v4_q_rms over head_dim per group threads 128 {
+    param x: f32 activation write;
+    x[row * heads * head_dim + grp * head_dim + i] = rms_norm(x[row * heads * head_dim + grp * head_dim + i], norm_eps);
+}

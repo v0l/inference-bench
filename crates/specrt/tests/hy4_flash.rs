@@ -201,7 +201,8 @@ fn check_engine(spec: &Spec, suffix: &str) -> Vec<String> {
         let g = gap(&trace.layers[layer * per..(layer + 1) * per], want);
         eprintln!("{suffix} layer {layer} streams max abs {g:e} (values up to {:.2})", scale(want));
         if g > TOLERANCE * scale(want).max(1.0) {
-            let rows: Vec<(usize, f32)> = (0..tokens.len()).map(|r| (r, gap(&trace.layers[layer * per + r * 512..layer * per + (r + 1) * 512], &want[r * 512..(r + 1) * 512]))).filter(|(_, d)| *d > 1e-3).collect();
+            let rows: Vec<(usize, f32)> =
+                (0..tokens.len()).map(|r| (r, gap(&trace.layers[layer * per + r * 512..layer * per + (r + 1) * 512], &want[r * 512..(r + 1) * 512]))).filter(|(_, d)| *d > 1e-3).collect();
             eprintln!("{suffix} layer {layer} rows off: {rows:?}");
             failed.push(format!("layer {layer} streams {g}"));
         }
@@ -265,7 +266,12 @@ fn each_hy4_piece_is_needed_to_match_the_reference() {
     let mut magnitude = spec_of(&config());
     magnitude.gated_residual.as_mut().unwrap().params.insert("hc_magnitude".into(), 1.0);
     let mut failed = Vec::new();
-    for (what, spec, layer) in [("routed experts without the SwiGLU clamp", unclamped, 1), ("no Engram memory", no_engram, 1), ("indexed layers attending to every key", full, 4), ("iHC post magnitude 1 in place of hc_magnitude", magnitude, 0)] {
+    for (what, spec, layer) in [
+        ("routed experts without the SwiGLU clamp", unclamped, 1),
+        ("no Engram memory", no_engram, 1),
+        ("indexed layers attending to every key", full, 4),
+        ("iHC post magnitude 1 in place of hc_magnitude", magnitude, 0),
+    ] {
         let g = miss(spec, layer);
         eprintln!("{what}: layer {layer} streams max abs {g}");
         if g < 100.0 * TOLERANCE {

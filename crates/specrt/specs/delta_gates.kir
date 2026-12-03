@@ -1,0 +1,15 @@
+kernel delta_gates over la_value_heads per group threads 64 {
+    param ba: f32 activation read;
+    param neg_a: f32 weight read;
+    param dt_bias: f32 weight read;
+    param g: f32 activation write;
+    param beta: f32 activation write;
+    const linear = 20.0;
+    let a = ba[row * la_ba_rows + la_value_heads + i];
+    let b = ba[row * la_ba_rows + i];
+    let na = neg_a[i];
+    let db = dt_bias[i];
+    let x = a + db;
+    g[row * la_value_heads + i] = na * select(x > linear, x, log1p(exp(x)));
+    beta[row * la_value_heads + i] = 1.0 / (1.0 + exp(-b));
+}

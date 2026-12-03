@@ -1,0 +1,12 @@
+family qwen2 {
+    attention {
+        qk_norm = false;
+        qkv_bias = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["Qwen2ForCausalLM"];
+        gguf = ["qwen2"];
+        model_types = ["qwen2"];
+    }
+}

@@ -68,7 +68,8 @@ fn the_tiny_klein_pipeline_is_served_end_to_end_and_matches_the_reference_image(
     assert_eq!((w.width(), w.height()), (48, 32));
     let (status, bad) = post(&rig, json!({"model": "tiny-klein", "prompt": "w7", "size": "30x32"}));
     assert_eq!(status, 400, "{bad}");
-    let (status, guided) = post(&rig, json!({"model": "tiny-klein", "prompt": recorded_prompt("text"), "negative_prompt": recorded_prompt("negative"), "size": "32x32", "seed": 0, "steps": 3, "guidance": 4.0}));
+    let (status, guided) =
+        post(&rig, json!({"model": "tiny-klein", "prompt": recorded_prompt("text"), "negative_prompt": recorded_prompt("negative"), "size": "32x32", "seed": 0, "steps": 3, "guidance": 4.0}));
     assert_eq!(status, 200, "{guided}");
     let (_, models, _) = rig.get("/v1/models", None);
     assert!(models.contains("\"type\":\"image\""), "{models}");

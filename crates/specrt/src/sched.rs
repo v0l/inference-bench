@@ -1,6 +1,6 @@
 use crate::codegen::PAGE;
 use crate::prefix::{self, Hash, PrefixCache, StateSnapshot};
-use crate::runtime::{Mask, DecodeRow, PrefillPart, Runtime, Sampling, SpecRow, Stepper};
+use crate::runtime::{DecodeRow, Mask, PrefillPart, Runtime, Sampling, SpecRow, Stepper};
 use crate::spec::PrefixCacheOptions;
 use anyhow::{Result, bail};
 use std::any::Any;
@@ -160,14 +160,7 @@ pub trait Executor {
     fn release_state(&mut self, _slot: usize) {}
     fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>>;
     fn decode(&mut self, rows: &[DecodeRow]) -> Result<Vec<u32>>;
-    fn fused(
-        &mut self,
-        rows: &[DecodeRow],
-        slot: usize,
-        tokens: &[u32],
-        start: usize,
-        sample: Option<(Sampling, u32)>,
-    ) -> Result<(Vec<u32>, Option<u32>)> {
+    fn fused(&mut self, rows: &[DecodeRow], slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<(Vec<u32>, Option<u32>)> {
         let next = self.decode(rows)?;
         let first = self.prefill(slot, tokens, start, sample)?;
         Ok((next, first))
@@ -193,15 +186,7 @@ pub trait Executor {
     fn fuses_speculation(&self) -> bool {
         false
     }
-    fn fused_speculate(
-        &mut self,
-        rows: &[SpecRow],
-        k: usize,
-        slot: usize,
-        tokens: &[u32],
-        start: usize,
-        sample: Option<(Sampling, u32)>,
-    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+    fn fused_speculate(&mut self, rows: &[SpecRow], k: usize, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
         let out = self.speculate_with(rows, k)?;
         let first = self.prefill(slot, tokens, start, sample)?;
         Ok((out, first))
@@ -347,14 +332,7 @@ impl Executor for GpuExecutor {
         }
     }
 
-    fn fused(
-        &mut self,
-        rows: &[DecodeRow],
-        slot: usize,
-        tokens: &[u32],
-        start: usize,
-        sample: Option<(Sampling, u32)>,
-    ) -> Result<(Vec<u32>, Option<u32>)> {
+    fn fused(&mut self, rows: &[DecodeRow], slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<(Vec<u32>, Option<u32>)> {
         self.fused_prefill = self.fuse.then_some(rows.len());
         if !self.fuse {
             let next = self.rt.decode(&mut self.st, rows)?;
@@ -388,15 +366,7 @@ impl Executor for GpuExecutor {
         self.fuse_speculation
     }
 
-    fn fused_speculate(
-        &mut self,
-        rows: &[SpecRow],
-        k: usize,
-        slot: usize,
-        tokens: &[u32],
-        start: usize,
-        sample: Option<(Sampling, u32)>,
-    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+    fn fused_speculate(&mut self, rows: &[SpecRow], k: usize, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
         self.fused_prefill = None;
         let fits = rows.len() * (k + 1) + tokens.len() <= self.rt.input_capacity();
         if !fits {
@@ -954,11 +924,8 @@ impl<E: Executor> Scheduler<E> {
 
     fn publish_residents(&self) {
         let Some(sessions) = self.sessions.as_ref() else { return };
-        let mut list: Vec<crate::sessions::Resident> = sessions
-            .held
-            .iter()
-            .map(|(id, h)| crate::sessions::Resident { id: id.clone(), tokens: h.tokens.len(), last_used: sessions.janitor.tracker.last_request(id).map_or(0, |l| l.0) })
-            .collect();
+        let mut list: Vec<crate::sessions::Resident> =
+            sessions.held.iter().map(|(id, h)| crate::sessions::Resident { id: id.clone(), tokens: h.tokens.len(), last_used: sessions.janitor.tracker.last_request(id).map_or(0, |l| l.0) }).collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         *sessions.shared.resident.lock().expect("residents") = list;
     }
@@ -993,9 +960,10 @@ impl<E: Executor> Scheduler<E> {
         let mut cap = Capturing { exec: &mut self.exec, pool: &mut self.pool, held: &mut sessions.held };
         let written = sessions.janitor.save_keys(vec![key.clone()], now, &sessions.shared.store, &mut cap);
         if written.is_empty()
-            && let Some(mut h) = sessions.held.remove(&key) {
-                self.pool.release(&mut h.blocks);
-            }
+            && let Some(mut h) = sessions.held.remove(&key)
+        {
+            self.pool.release(&mut h.blocks);
+        }
         self.publish_residents();
         true
     }
@@ -1148,12 +1116,7 @@ impl<E: Executor> Scheduler<E> {
             bail!("empty prompt or nothing to generate");
         }
         if req.prompt.len() + req.max_tokens + self.exec.draft_tokens() > max_ctx {
-            bail!(
-                "prompt of {} tokens plus {} new tokens (and {} draft positions) exceeds the context of {max_ctx}",
-                req.prompt.len(),
-                req.max_tokens,
-                self.exec.draft_tokens()
-            );
+            bail!("prompt of {} tokens plus {} new tokens (and {} draft positions) exceeds the context of {max_ctx}", req.prompt.len(), req.max_tokens, self.exec.draft_tokens());
         }
         let need = blocks_for(req.prompt.len() + req.max_tokens + self.exec.draft_tokens());
         if need > self.pool.total() {
@@ -1453,12 +1416,13 @@ impl<E: Executor> Scheduler<E> {
         }
         let mut s = self.waiting.remove(i).expect("index in range");
         if let Some(state) = &hit.snapshot
-            && let Err(e) = self.exec.restore(slot, state) {
-                self.exec.release_state(slot);
-                self.give_back(hit);
-                self.waiting.insert(i, s);
-                return Err(e);
-            }
+            && let Err(e) = self.exec.restore(slot, state)
+        {
+            self.exec.release_state(slot);
+            self.give_back(hit);
+            self.waiting.insert(i, s);
+            return Err(e);
+        }
         self.free_slots.pop();
         s.hashes = Vec::new();
         s.waiting_on = None;
@@ -1685,9 +1649,7 @@ impl<E: Executor> Scheduler<E> {
     }
 
     fn long_prompt_pending(&self) -> bool {
-        self.cfg.prefill_burst_tokens > 0
-            && (self.running.iter().any(|s| s.prefill_target().saturating_sub(s.computed) > LONG_PROMPT)
-                || self.waiting.iter().any(|s| s.prefill_target() > LONG_PROMPT))
+        self.cfg.prefill_burst_tokens > 0 && (self.running.iter().any(|s| s.prefill_target().saturating_sub(s.computed) > LONG_PROMPT) || self.waiting.iter().any(|s| s.prefill_target() > LONG_PROMPT))
     }
 
     fn whole_prompt_remaining(&self) -> Option<usize> {
@@ -1696,11 +1658,8 @@ impl<E: Executor> Scheduler<E> {
             return None;
         }
         let pending = self.running.iter().filter(|s| s.computed < s.prefill_target()).map(|s| s.prefill_target() - s.computed);
-        let next = if self.cfg.shortest_first {
-            pending.chain(self.waiting.iter().map(|s| s.prefill_target())).min()?
-        } else {
-            pending.chain(self.waiting.front().map(|s| s.prefill_target())).next()?
-        };
+        let next =
+            if self.cfg.shortest_first { pending.chain(self.waiting.iter().map(|s| s.prefill_target())).min()? } else { pending.chain(self.waiting.front().map(|s| s.prefill_target())).next()? };
         (next <= limit).then_some(next)
     }
 
@@ -1733,7 +1692,10 @@ impl<E: Executor> Scheduler<E> {
         let wants_logprobs = rows.iter().any(|(i, _)| self.running[*i].req.sampling.logprobs.is_some());
         let constrained = rows.iter().any(|(i, _)| self.running[*i].cursor.is_some());
         let mut draft_k = self.exec.draft_tokens();
-        if pending && rows.len() <= cap && !wants_logprobs && !constrained
+        if pending
+            && rows.len() <= cap
+            && !wants_logprobs
+            && !constrained
             && let Some(c) = self.chooser.as_mut()
         {
             let seqs: Vec<crate::drafts::Positions> = rows.iter().map(|(i, _)| self.running[*i].drafts).collect();
@@ -1797,10 +1759,12 @@ impl<E: Executor> Scheduler<E> {
                 }
                 calls += 1;
                 let mut n = (target - s.computed).min(limit).min(left);
-                if self.cache.is_some() && self.exec.hybrid()
-                    && let Some(p) = self.snapshot_points(i).into_iter().find(|&p| p > self.running[i].computed) {
-                        n = n.min(p - self.running[i].computed);
-                    }
+                if self.cache.is_some()
+                    && self.exec.hybrid()
+                    && let Some(p) = self.snapshot_points(i).into_iter().find(|&p| p > self.running[i].computed)
+                {
+                    n = n.min(p - self.running[i].computed);
+                }
                 if let Some(m) = self.running[i].media.clone() {
                     let from = self.running[i].computed;
                     n = m.extend_chunk(from, from + n, limit) - from;
@@ -1838,7 +1802,10 @@ impl<E: Executor> Scheduler<E> {
                 s.computed += n;
                 left -= n;
                 report.prefill_tokens += n;
-                if last && sample.is_some() && let Some(began) = s.began {
+                if last
+                    && sample.is_some()
+                    && let Some(began) = s.began
+                {
                     events.push(Event::Prefilled { id: s.id, prefill: began.elapsed() });
                 }
                 if let Some(t) = t
@@ -1900,11 +1867,7 @@ fn stopped_by_token(s: &Seq) -> bool {
 }
 
 fn finish_of(s: &Seq) -> Finish {
-    if stopped_by_token(s) || s.cursor.as_ref().is_some_and(|c| c.finished()) {
-        Finish::Stop
-    } else {
-        Finish::Length
-    }
+    if stopped_by_token(s) || s.cursor.as_ref().is_some_and(|c| c.finished()) { Finish::Stop } else { Finish::Length }
 }
 
 fn finished(s: &Seq, finish: Finish) -> Event {
@@ -2322,7 +2285,9 @@ mod tests {
             let mut events = Vec::new();
             reports.push(s.step(&mut events).unwrap());
             for e in &events {
-                if let Event::Token { id, token } = e { out.entry(*id).or_default().push(*token) }
+                if let Event::Token { id, token } = e {
+                    out.entry(*id).or_default().push(*token)
+                }
             }
             all.extend(events);
             steps += 1;
@@ -2415,8 +2380,13 @@ mod tests {
         let a = s.submit(asks.clone()).unwrap();
         let b = s.submit(request(90, 6, 2)).unwrap();
         let (out, events, _) = drain(&mut s);
-        let lps: Vec<&crate::logprobs::TokenLogprob> =
-            events.iter().filter_map(|e| match e { Event::Logprob { id, logprob } if *id == a => Some(logprob), _ => None }).collect();
+        let lps: Vec<&crate::logprobs::TokenLogprob> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Logprob { id, logprob } if *id == a => Some(logprob),
+                _ => None,
+            })
+            .collect();
         assert_eq!(lps.iter().map(|l| l.token).collect::<Vec<_>>(), out[&a]);
         assert!(lps.iter().all(|l| l.top.len() == 2 && l.top[0].0 == l.token && (l.top[0].1 - l.logprob).abs() < 1e-6));
         let z = 5f32.exp() + 3f32.exp() + (VOCAB - 2) as f32;
@@ -2653,10 +2623,7 @@ mod tests {
     }
 
     fn cached_config(interval: usize, snapshots: usize) -> Config {
-        Config {
-            prefix_cache: PrefixCacheOptions { enabled: true, snapshot_interval: interval, max_snapshots: snapshots, max_blocks: 0, async_snapshots: true },
-            ..Config::default()
-        }
+        Config { prefix_cache: PrefixCacheOptions { enabled: true, snapshot_interval: interval, max_snapshots: snapshots, max_blocks: 0, async_snapshots: true }, ..Config::default() }
     }
 
     fn run_one(s: &mut Scheduler<Fake>, r: Request) -> (Vec<u32>, usize, usize) {
@@ -3003,13 +2970,7 @@ mod tests {
         let id = s.submit(Request { stop: vec![stop], ..r.clone() }).unwrap();
         let (got, events, _) = drain(&mut s);
         assert_eq!(got[&id], expected(&r.prompt, 50, &[stop]));
-        assert!(events.contains(&Event::Finished {
-            id,
-            finish: Finish::Stop,
-            prompt_tokens: 10,
-            completion_tokens: got[&id].len(),
-            cached_tokens: 0
-        }));
+        assert!(events.contains(&Event::Finished { id, finish: Finish::Stop, prompt_tokens: 10, completion_tokens: got[&id].len(), cached_tokens: 0 }));
     }
 
     #[test]
@@ -3403,11 +3364,10 @@ mod tests {
         }
         s.submit(request(20_000, 4, 2)).unwrap();
         for _ in 0..30 {
-            let started = Instant::now();
             let r = s.step(&mut events).unwrap();
             assert_eq!(r.decode_rows, 1);
-            let took = started.elapsed();
-            assert!(took < Duration::from_millis(75), "a step of {took:?} with {} prefill tokens", r.prefill_tokens);
+            let planned = Duration::from_micros(100) * r.prefill_tokens as u32;
+            assert!(planned < Duration::from_millis(75), "a step of {planned:?} planned with {} prefill tokens", r.prefill_tokens);
         }
     }
 
@@ -3493,20 +3453,22 @@ mod tests {
         s.cancel(1, &mut events);
         let a = s.submit(request(300, 400, 2)).unwrap();
         s.submit(request(20_000, 4, 3)).unwrap();
-        let mut last: Option<Instant> = None;
+        let mut since: Option<Duration> = None;
         let mut worst = Duration::ZERO;
         for _ in 0..200 {
             let mut ev = Vec::new();
-            s.step(&mut ev).unwrap();
+            let r = s.step(&mut ev).unwrap();
+            if let Some(t) = since.as_mut() {
+                *t += Duration::from_micros(100) * r.prefill_tokens as u32;
+            }
             if ev.iter().any(|e| matches!(e, Event::Token { id, .. } if *id == a)) {
-                let now = Instant::now();
-                if let Some(p) = last {
-                    worst = worst.max(now - p);
+                if let Some(t) = since {
+                    worst = worst.max(t);
                 }
-                last = Some(now);
+                since = Some(Duration::ZERO);
             }
         }
-        assert!(worst < Duration::from_millis(90), "a {worst:?} gap after the first token");
+        assert!(worst < Duration::from_millis(90), "a {worst:?} gap of planned prefill after the first token");
     }
 
     struct LoadResult {
@@ -3572,9 +3534,10 @@ mod tests {
             }
             for e in &ev {
                 if let Event::Token { id, .. } = e
-                    && let Some((t, long)) = sent_at.remove(id) {
-                        if long { &mut long_ttft } else { &mut short_ttft }.push(clock - t);
-                    }
+                    && let Some((t, long)) = sent_at.remove(id)
+                {
+                    if long { &mut long_ttft } else { &mut short_ttft }.push(clock - t);
+                }
             }
             if shorts == 8 && longs == 4 && sent_at.is_empty() {
                 break;
@@ -3612,7 +3575,12 @@ mod tests {
                 let mut r = loaded(decoders, sweep_cfg(min, true, whole));
                 println!(
                     "decoders {decoders} whole {whole} min {min}: short ttft p50 {:.2} p95 {:.2} long ttft p50 {:.2} max {:.2} long tok/step {:.0} step p95 {:.3}",
-                    pct(&mut r.short_ttft, 0.5), pct(&mut r.short_ttft, 0.95), pct(&mut r.long_ttft, 0.5), pct(&mut r.long_ttft, 1.0), r.long_tok_per_step, r.step_p95
+                    pct(&mut r.short_ttft, 0.5),
+                    pct(&mut r.short_ttft, 0.95),
+                    pct(&mut r.long_ttft, 0.5),
+                    pct(&mut r.long_ttft, 1.0),
+                    r.long_tok_per_step,
+                    r.step_p95
                 );
             }
         }
@@ -3626,7 +3594,12 @@ mod tests {
                 let mut r = loaded(decoders, load_cfg(min, sf));
                 println!(
                     "decoders {decoders} {name}: short ttft p50 {:.2} p95 {:.2} long ttft p50 {:.2} max {:.2} long tok/step {:.0} step p95 {:.3}",
-                    pct(&mut r.short_ttft, 0.5), pct(&mut r.short_ttft, 0.95), pct(&mut r.long_ttft, 0.5), pct(&mut r.long_ttft, 1.0), r.long_tok_per_step, r.step_p95
+                    pct(&mut r.short_ttft, 0.5),
+                    pct(&mut r.short_ttft, 0.95),
+                    pct(&mut r.long_ttft, 0.5),
+                    pct(&mut r.long_ttft, 1.0),
+                    r.long_tok_per_step,
+                    r.step_p95
                 );
             }
         }
@@ -3768,7 +3741,13 @@ mod tests {
         s.step(&mut events).unwrap();
         assert!(started(&events, id), "a 16k prompt with 15k cached waited for the long cap");
         let (_, all, _) = drain(&mut s);
-        let cached = all.iter().find_map(|e| match e { Event::Finished { id: i, cached_tokens, .. } if *i == id => Some(*cached_tokens), _ => None }).unwrap();
+        let cached = all
+            .iter()
+            .find_map(|e| match e {
+                Event::Finished { id: i, cached_tokens, .. } if *i == id => Some(*cached_tokens),
+                _ => None,
+            })
+            .unwrap();
         assert_eq!(cached, 15360);
     }
 
@@ -3871,7 +3850,9 @@ mod tests {
                 queued.push_back((arrived, clock));
                 arrived += 1;
             }
-            while in_flight < 8 && let Some((i, _)) = queued.pop_front() {
+            while in_flight < 8
+                && let Some((i, _)) = queued.pop_front()
+            {
                 let len = 15000 + (i * 7919) % 3000;
                 let out = 256 + (i * 104729) % 256;
                 let id = s.submit(request(len, out, 1000 + i as u32)).unwrap();
@@ -3969,7 +3950,13 @@ mod tests {
         assert_eq!(s.waiting(), 0);
         assert!(s.blocks_live() > 0);
         let (got, _, _) = drain(&mut s);
-        let mut all: Vec<u32> = events.iter().filter_map(|e| match e { Event::Token { token, .. } => Some(*token), _ => None }).collect();
+        let mut all: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Token { token, .. } => Some(*token),
+                _ => None,
+            })
+            .collect();
         all.extend(got.get(&id).cloned().unwrap_or_default());
         assert_eq!(all, want);
         assert_eq!(s.blocks_live(), 0);
@@ -4031,12 +4018,7 @@ mod tests {
                 "pool {pool}: early {:.1} us/step, late {:.1} us/step; evictions/step {:.3} -> {:.3}; prefill tokens/step {:.0} -> {:.0}; preemptions {} -> {}; cached {blocks}",
                 early.us_per_step, late.us_per_step, early.evictions_per_step, late.evictions_per_step, early.prefill_per_step, late.prefill_per_step, early.preemptions, late.preemptions
             );
-            assert!(
-                late.us_per_step < early.us_per_step * 1.5 + 5.0,
-                "pool {pool}: {:.1} us per step early, {:.1} us late with {blocks} blocks cached",
-                early.us_per_step,
-                late.us_per_step
-            );
+            assert!(late.us_per_step < early.us_per_step * 1.5 + 5.0, "pool {pool}: {:.1} us per step early, {:.1} us late with {blocks} blocks cached", early.us_per_step, late.us_per_step);
         }
     }
 

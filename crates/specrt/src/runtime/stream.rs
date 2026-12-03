@@ -1,6 +1,6 @@
 use super::{DeviceAttn, DeviceDescribed, DeviceGdn, DeviceLayer, DeviceMatrix, DeviceMixer};
-use crate::hostpool::{HostPool, PinnedBuf};
 use crate::diskio::{Appender, IoPool, ReadAt, Ticket, round_up};
+use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::OffloadStats;
 use anyhow::Result;
 use cudarc::driver::sys::{CUdeviceptr, CUevent_flags};
@@ -39,6 +39,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => w.slice(values).and_then(|_| w.slice(scales)),
             DeviceMatrix::Fp4 { packed, scales, .. } => w.slice(packed).and_then(|_| w.slice(scales)),
             DeviceMatrix::Ggml { data, table } => w.slice(data).and_then(|_| w.slice(table)),
+            DeviceMatrix::Affine { words, params, .. } => w.slice(words).and_then(|_| w.slice(params)),
         }
     }
 }

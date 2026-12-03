@@ -1,6 +1,6 @@
 # GLM-5.3 Flash
 
-`Piecrust/GLM-5.3-Flash-FP4-Abliterated` (`model_type glm5_next`), served by `specs/family-glm5_next.toml` as text only, with no architecture name in Rust. Config copy without weights: `crates/specrt/tests/fixtures/glm5.3-flash.config.json`.
+`Piecrust/GLM-5.3-Flash-FP4-Abliterated` (`model_type glm5_next`), served by `specs/family-glm5_next.kir` as text only, with no architecture name in Rust. Config copy without weights: `crates/specrt/tests/fixtures/glm5.3-flash.config.json`.
 
 ## The model
 
@@ -19,7 +19,7 @@
 
 ## Quantisation: ModelOpt MIXED_PRECISION
 
-The family sets `[quantization] per_tensor = true`; `[[quantization.tensor_rules]]` in `family-base.toml` map each `quantized_layers` entry to a `TensorQuant`, kept on the spec as `quant_map` (`crates/specrt/src/quant_map.rs`). `Checkpoint::check_quant_layout` refuses an unknown algo, encoding, dtype or shape with the tensor named.
+The family sets `[quantization] per_tensor = true`; `[[quantization.tensor_rules]]` in `family-base.kir` map each `quantized_layers` entry to a `TensorQuant`, kept on the spec as `quant_map` (`crates/specrt/src/quant_map.rs`). `Checkpoint::check_quant_layout` refuses an unknown algo, encoding, dtype or shape with the tensor named.
 
 | Tensors | Stored | Served |
 |---|---|---|

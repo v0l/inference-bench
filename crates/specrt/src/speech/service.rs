@@ -211,7 +211,8 @@ impl<E: Engine> Hosted<E> {
                 no_speech_prob: a.decision.no_speech_prob.unwrap_or(0.0),
             });
         }
-        let language = got.language.or_else(|| self.forced_language()).and_then(|id| rules.languages.iter().find(|(_, v)| **v == id).map(|(k, _)| k.trim_start_matches("<|").trim_end_matches("|>").to_string()));
+        let language =
+            got.language.or_else(|| self.forced_language()).and_then(|id| rules.languages.iter().find(|(_, v)| **v == id).map(|(k, _)| k.trim_start_matches("<|").trim_end_matches("|>").to_string()));
         Ok(Heard {
             text: self.text.decode(&got.sequence, rules.eot)?.trim().to_string(),
             language: language.or_else(|| (!rules.multilingual).then(|| "en".to_string())),
@@ -293,12 +294,7 @@ pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
     open_with(crate::hardware::cuda_present(), || open_gpu(dir, device), || open_host(dir), device)
 }
 
-fn open_with(
-    cuda: bool,
-    gpu: impl FnOnce() -> Result<Box<dyn Transcribe>>,
-    host: impl FnOnce() -> Result<Box<dyn Transcribe>>,
-    device: usize,
-) -> Result<Box<dyn Transcribe>> {
+fn open_with(cuda: bool, gpu: impl FnOnce() -> Result<Box<dyn Transcribe>>, host: impl FnOnce() -> Result<Box<dyn Transcribe>>, device: usize) -> Result<Box<dyn Transcribe>> {
     if !cuda {
         tracing::warn!("no NVIDIA driver for speech, transcribing on the CPU");
         return host();

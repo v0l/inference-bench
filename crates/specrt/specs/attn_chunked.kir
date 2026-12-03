@@ -1,0 +1,29 @@
+kir-kernel attn_chunked {
+    family = "scan_attention";
+    param = [
+        { access = "read", name = "qkv", role = "activation", type = "f32" },
+        { access = "read", name = "k_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "v_cache", role = "activation", type = "bf16" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "chunk", role = "value", type = "i32" },
+        { access = "read", name = "nope", role = "value", type = "i32" },
+        { access = "read", name = "attn_scale", role = "value", type = "f32" },
+        { access = "read", name = "floor_scale", role = "value", type = "f32" },
+        { access = "read", name = "tuning", role = "value", type = "i32" },
+    ];
+    stage = [
+        { expr = "select(nope > 0 && tuning > 0, 1.0 + attn_scale * log(1.0 + floor((q_pos + 1.0) / floor_scale)), 1.0)", name = "temperature", op = "epilogue" },
+        { expr = "s * scale * temperature", name = "score", op = "epilogue" },
+        { expr = "chunk <= 0 || floor(k_pos / chunk) == floor(q_pos / chunk)", op = "mask" },
+        { op = "online_softmax", value = "score" },
+    ];
+    threads = 128;
+}

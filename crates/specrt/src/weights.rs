@@ -17,6 +17,7 @@ pub enum Matrix<'a> {
     Fp8 { values: Cow<'a, [u8]>, scales: Vec<f32> },
     Fp4(crate::nvfp4::Fp4<'a>),
     Ggml(DeviceRows<'a>),
+    Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
 }
 
 pub struct Attn<'a> {
@@ -57,7 +58,13 @@ fn split_gate_up<T: Copy>(fused: &[T], row_len: usize, experts: usize, inter: us
     for e in 0..experts {
         let rows = &fused[e * 2 * inter * row_len..(e + 1) * 2 * inter * row_len];
         for r in 0..2 * inter {
-            let into = if interleaved { if r % 2 == 0 { &mut gate } else { &mut up } } else if r < inter { &mut gate } else { &mut up };
+            let into = if interleaved {
+                if r % 2 == 0 { &mut gate } else { &mut up }
+            } else if r < inter {
+                &mut gate
+            } else {
+                &mut up
+            };
             into.extend_from_slice(&rows[r * row_len..(r + 1) * row_len]);
         }
     }
@@ -206,8 +213,7 @@ pub fn find_checkpoint(repo: &str) -> Result<PathBuf> {
         ensure!(has(local), "no {SINGLE} or {INDEX} in {repo}");
         return Ok(local.to_path_buf());
     }
-    let snapshots =
-        hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
+    let snapshots = hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
     for entry in std::fs::read_dir(&snapshots).with_context(|| snapshots.display().to_string())? {
         let dir = entry?.path();
         if has(&dir) {
@@ -235,6 +241,7 @@ pub struct Checkpoint {
     quant_store: Option<std::sync::Arc<crate::quant_cache::Store>>,
     quant_writer: Option<std::sync::Arc<crate::quant_cache::Writer>>,
     pub files: Vec<PathBuf>,
+    affine: std::sync::Arc<std::sync::OnceLock<Option<crate::affine_quant::AffinePlan>>>,
 }
 
 #[derive(Default)]
@@ -326,7 +333,8 @@ pub fn joined_names<'a>(names: impl Iterator<Item = &'a String>, stored: impl Fn
 
 fn shard_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let diffusers = ["diffusion_pytorch_model.safetensors.index.json", "diffusion_pytorch_model.safetensors"];
-    let (index_name, single_name) = if !dir.join(INDEX).exists() && !dir.join(SINGLE).exists() && (dir.join(diffusers[0]).exists() || dir.join(diffusers[1]).exists()) { (diffusers[0], diffusers[1]) } else { (INDEX, SINGLE) };
+    let (index_name, single_name) =
+        if !dir.join(INDEX).exists() && !dir.join(SINGLE).exists() && (dir.join(diffusers[0]).exists() || dir.join(diffusers[1]).exists()) { (diffusers[0], diffusers[1]) } else { (INDEX, SINGLE) };
     let index = dir.join(index_name);
     if !index.exists() {
         return Ok(vec![dir.join(single_name)]);
@@ -344,7 +352,20 @@ fn shard_files(dir: &Path) -> Result<Vec<PathBuf>> {
 impl Checkpoint {
     pub fn open(dir: &Path) -> Result<Self> {
         if dir.extension().is_some_and(|e| e == "gguf") {
-            return Ok(Checkpoint { gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)), shards: Default::default(), names: Default::default(), joined: Default::default(), staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files: vec![dir.to_path_buf()] });
+            return Ok(Checkpoint {
+                gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)),
+                shards: Default::default(),
+                names: Default::default(),
+                joined: Default::default(),
+                staged: None,
+                cut: None,
+                owned: Default::default(),
+                quantized: Default::default(),
+                quant_store: None,
+                quant_writer: None,
+                files: vec![dir.to_path_buf()],
+                affine: Default::default(),
+            });
         }
         let files = shard_files(dir)?;
         let mut shards = Vec::with_capacity(files.len());
@@ -352,8 +373,7 @@ impl Checkpoint {
         for (i, path) in files.iter().enumerate() {
             let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
             let map = unsafe { Mmap::map(&file)? };
-            let (header, meta) =
-                SafeTensors::read_metadata(&map).with_context(|| path.display().to_string())?;
+            let (header, meta) = SafeTensors::read_metadata(&map).with_context(|| path.display().to_string())?;
             for name in meta.tensors().into_keys() {
                 if let Some((prev, _)) = names.insert(name.clone(), (i, name.clone())) {
                     bail!("{name} is in both {} and {}", files[prev].display(), path.display());
@@ -362,7 +382,20 @@ impl Checkpoint {
             shards.push(Shard { map, data_start: 8 + header, meta });
         }
         let joined = std::sync::Arc::new(join_row_shards(&names));
-        Ok(Checkpoint { gguf: None, shards: std::sync::Arc::new(shards), names: std::sync::Arc::new(names), joined, staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files })
+        Ok(Checkpoint {
+            gguf: None,
+            shards: std::sync::Arc::new(shards),
+            names: std::sync::Arc::new(names),
+            joined,
+            staged: None,
+            cut: None,
+            owned: Default::default(),
+            quantized: Default::default(),
+            quant_store: None,
+            quant_writer: None,
+            files,
+            affine: Default::default(),
+        })
     }
 
     pub fn for_rank(&self, cut: crate::tp::RankCut) -> Result<Checkpoint> {
@@ -445,7 +478,9 @@ impl Checkpoint {
             rows += info.shape[0];
             match &head {
                 None => head = Some((info.dtype, info.shape[1..].to_vec())),
-                Some((dtype, tail)) => ensure!(*dtype == info.dtype && tail[..] == info.shape[1..], "{part} is {:?} {:?}, unlike the first part of {name} ({dtype:?} [_, {tail:?}])", info.dtype, info.shape),
+                Some((dtype, tail)) => {
+                    ensure!(*dtype == info.dtype && tail[..] == info.shape[1..], "{part} is {:?} {:?}, unlike the first part of {name} ({dtype:?} [_, {tail:?}])", info.dtype, info.shape)
+                }
             }
         }
         let (dtype, tail) = head.with_context(|| format!("{name} has no parts"))?;
@@ -458,7 +493,14 @@ impl Checkpoint {
         let Some(rule) = cut.rule(name, &full.shape)? else { return Ok(full) };
         let elem = full.dtype.bitsize() / 8;
         let (shape, bytes) = crate::tp::cut_bytes(full.data, &full.shape, elem, &rule).with_context(|| format!("slicing {name} for rank {}", cut.rank))?;
-        Ok(View { dtype: full.dtype, shape, data: match bytes { std::borrow::Cow::Borrowed(b) => b, std::borrow::Cow::Owned(v) => self.keep(v) } })
+        Ok(View {
+            dtype: full.dtype,
+            shape,
+            data: match bytes {
+                std::borrow::Cow::Borrowed(b) => b,
+                std::borrow::Cow::Owned(v) => self.keep(v),
+            },
+        })
     }
 
     pub fn shape_of(&self, name: &str) -> Result<Vec<usize>> {
@@ -604,7 +646,20 @@ impl Checkpoint {
     }
 
     pub fn with_staged(&self, batch: Option<crate::loader::Batch>) -> Checkpoint {
-        Checkpoint { gguf: self.gguf.clone(), shards: self.shards.clone(), names: self.names.clone(), joined: self.joined.clone(), staged: batch, cut: self.cut.clone(), owned: Default::default(), quantized: self.quantized.clone(), quant_store: self.quant_store.clone(), quant_writer: self.quant_writer.clone(), files: self.files.clone() }
+        Checkpoint {
+            gguf: self.gguf.clone(),
+            shards: self.shards.clone(),
+            names: self.names.clone(),
+            joined: self.joined.clone(),
+            staged: batch,
+            cut: self.cut.clone(),
+            owned: Default::default(),
+            quantized: self.quantized.clone(),
+            quant_store: self.quant_store.clone(),
+            quant_writer: self.quant_writer.clone(),
+            files: self.files.clone(),
+            affine: self.affine.clone(),
+        }
     }
 
     pub fn with_quant_cache(mut self, attached: crate::quant_cache::Attached) -> Checkpoint {
@@ -700,25 +755,84 @@ impl Checkpoint {
         Ok(v)
     }
 
+    pub fn affine_plan(&self) -> Result<Option<&crate::affine_quant::AffinePlan>> {
+        if self.affine.get().is_none() {
+            let plan = match self.files.first().and_then(|f| f.parent()).filter(|_| self.gguf.is_none()).map(|d| d.join("config.json")).filter(|p| p.is_file()) {
+                Some(path) => {
+                    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| path.display().to_string())?)?;
+                    let family = crate::family::Registry::embedded().describing()?;
+                    crate::affine_quant::AffinePlan::from_config(&family.quantization, &config)?
+                }
+                None => None,
+            };
+            let _ = self.affine.set(plan);
+        }
+        Ok(self.affine.get().and_then(Option::as_ref))
+    }
+
+    fn affine_raw(&self, weight: &str, rows: usize, cols: usize) -> Result<Option<Raw<'_>>> {
+        let Some(module) = weight.strip_suffix(".weight") else { return Ok(None) };
+        let (scales, biases) = (format!("{module}.scales"), format!("{module}.biases"));
+        if self.gguf.is_some() || !self.has(&scales) || self.dtype_of(weight)? != Dtype::U32 {
+            return Ok(None);
+        }
+        let plan = self.affine_plan()?.with_context(|| format!("{module} has scales but config.json has no quantization"))?;
+        let q = plan.module(module).with_context(|| format!("{module} stores scales but config.json leaves it unquantised"))?;
+        let info = |name: &str| -> Result<crate::quant_map::Tensor> {
+            let v = self.view(name)?;
+            Ok(crate::quant_map::Tensor { dtype: v.dtype, shape: v.shape })
+        };
+        let have_biases = self.has(&biases);
+        let bias_info = if have_biases { Some(info(&biases)?) } else { None };
+        let m = crate::affine_quant::read_matrix(module, q, &info(weight)?, &info(&scales)?, bias_info.as_ref())?;
+        ensure!(m.rows == rows && m.cols == cols, "{weight} holds {}x{} values, expected {rows}x{cols}", m.rows, m.cols);
+        let to_f32 = |name: &str| -> Result<Vec<f32>> {
+            let v = self.view(name)?;
+            Ok(match v.dtype {
+                Dtype::F32 => v.data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                Dtype::F16 => v.data.as_chunks::<2>().0.iter().map(|b| f16_to_f32(u16::from_le_bytes(*b))).collect(),
+                _ => v.data.as_chunks::<2>().0.iter().map(|b| bf16_to_f32(u16::from_le_bytes(*b))).collect(),
+            })
+        };
+        let s = to_f32(&scales)?;
+        let b = if have_biases { Some(to_f32(&biases)?) } else { None };
+        let groups = m.affine.groups(cols);
+        let mut params = Vec::with_capacity(s.len() * 4 * if have_biases { 2 } else { 1 });
+        for r in 0..rows {
+            params.extend(s[r * groups..(r + 1) * groups].iter().flat_map(|v| v.to_le_bytes()));
+            if let Some(b) = &b {
+                params.extend(b[r * groups..(r + 1) * groups].iter().flat_map(|v| v.to_le_bytes()));
+            }
+        }
+        let affine = kir::dequant::Affine { scale: kir::Scalar::F32, bias: have_biases.then_some(kir::Scalar::F32), ..m.affine };
+        Ok(Some(Raw::Affine { affine, cols, words: Cow::Borrowed(self.view(weight)?.data), params }))
+    }
+
     pub fn bf16(&self, name: &str, shape: &[usize]) -> Result<Cow<'_, [u16]>> {
         if let Some(g) = &self.gguf {
             return Ok(Cow::Owned(self.gguf_f32(g, name, shape)?.into_iter().map(f32_to_bf16).collect()));
         }
+        if shape.len() == 2
+            && let Some(raw) = self.affine_raw(name, shape[0], shape[1])?
+        {
+            return match raw.dequantized() {
+                Raw::Bf16 { w, .. } => Ok(w),
+                _ => bail!("{name} did not dequantise to bf16"),
+            };
+        }
         let v = self.shaped(name, shape)?;
         let pairs = || v.data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]]));
         Ok(match v.dtype {
-            Dtype::BF16 if cfg!(target_endian = "little") && v.data.as_ptr().align_offset(2) == 0 => {
-                Cow::Borrowed(unsafe { std::slice::from_raw_parts(v.data.as_ptr().cast(), v.data.len() / 2) })
-            }
+            Dtype::BF16 if cfg!(target_endian = "little") && v.data.as_ptr().align_offset(2) == 0 => Cow::Borrowed(unsafe { std::slice::from_raw_parts(v.data.as_ptr().cast(), v.data.len() / 2) }),
             Dtype::BF16 => Cow::Owned(pairs().collect()),
             Dtype::F16 => Cow::Owned(pairs().map(|h| f32_to_bf16(f16_to_f32(h))).collect()),
-            Dtype::F32 => Cow::Owned(
-                v.data.as_chunks::<4>().0.iter().map(|b| f32_to_bf16(f32::from_le_bytes(*b))).collect(),
-            ),
-            Dtype::F8_E4M3 if shape.len() == 2 && (self.has(&format!("{name}_scale")) || self.has(&format!("{name}_scale_inv")) || self.block_scale(name).is_some()) => match self.raw(name, shape[0], shape[1])?.dequantized() {
-                Raw::Bf16 { w, .. } => w,
-                _ => bail!("{name} did not decode to bf16"),
-            },
+            Dtype::F32 => Cow::Owned(v.data.as_chunks::<4>().0.iter().map(|b| f32_to_bf16(f32::from_le_bytes(*b))).collect()),
+            Dtype::F8_E4M3 if shape.len() == 2 && (self.has(&format!("{name}_scale")) || self.has(&format!("{name}_scale_inv")) || self.block_scale(name).is_some()) => {
+                match self.raw(name, shape[0], shape[1])?.dequantized() {
+                    Raw::Bf16 { w, .. } => w,
+                    _ => bail!("{name} did not decode to bf16"),
+                }
+            }
             Dtype::F8_E4M3 => bail!("{name} is FP8; use quant = \"fp8_block128\""),
             other => bail!("{name} is {other:?}, expected bf16, f16 or f32"),
         })
@@ -785,6 +899,9 @@ impl Checkpoint {
         {
             return Ok(Raw::Fp4(self.fp4(module, rows, cols)?));
         }
+        if let Some(raw) = self.affine_raw(weight, rows, cols)? {
+            return Ok(raw);
+        }
         let v = self.view(weight)?;
         if v.dtype != Dtype::F8_E4M3 {
             return Ok(Raw::Bf16 { w: self.bf16(weight, &[rows, cols])?, cols });
@@ -806,11 +923,8 @@ impl Checkpoint {
             return Ok(Raw::Fp8 { w: Cow::Borrowed(v.data), grid, map, cols });
         }
         if !self.has(&format!("{weight}_scale_inv")) && self.has(&channel) {
-            let per_row = if self.view(&channel)?.shape.iter().product::<usize>() == 1 {
-                vec![self.floats(&channel, &self.view(&channel)?.shape)?[0]; rows]
-            } else {
-                self.floats(&channel, &[rows, 1])?
-            };
+            let per_row =
+                if self.view(&channel)?.shape.iter().product::<usize>() == 1 { vec![self.floats(&channel, &self.view(&channel)?.shape)?[0]; rows] } else { self.floats(&channel, &[rows, 1])? };
             let grid = per_row.iter().flat_map(|&s| std::iter::repeat_n(s, kb)).collect();
             let map = (0..rows).map(|r| (r * kb) as u32).collect();
             return Ok(Raw::Fp8 { w: Cow::Borrowed(v.data), grid, map, cols });
@@ -869,7 +983,9 @@ impl Checkpoint {
         if g.weight_quant() == Quant::Gguf {
             let packed = match data {
                 Cow::Borrowed(d) => DeviceRows::pack(info.kind, d, rows, cols),
-                Cow::Owned(d) => DeviceRows::pack(info.kind, &d, rows, cols).map(|p| DeviceRows { parts: p.parts.into_iter().map(|c| Cow::Owned(c.into_owned())).collect(), rows: p.rows, cols: p.cols }),
+                Cow::Owned(d) => {
+                    DeviceRows::pack(info.kind, &d, rows, cols).map(|p| DeviceRows { parts: p.parts.into_iter().map(|c| Cow::Owned(c.into_owned())).collect(), rows: p.rows, cols: p.cols })
+                }
             };
             return Ok(Raw::Ggml(packed.with_context(|| weight.to_string())?));
         }
@@ -896,6 +1012,17 @@ enum Raw<'a> {
     Ggml(DeviceRows<'a>),
     Fp8 { w: Cow<'a, [u8]>, grid: Vec<f32>, map: Vec<u32>, cols: usize },
     Fp4(crate::nvfp4::Fp4<'a>),
+    Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
+}
+
+fn affine_row_bytes(a: &kir::dequant::Affine, cols: usize) -> (usize, usize) {
+    (a.row_bytes(cols), a.params_per_row(cols) * 4)
+}
+
+fn affine_fuses(parts: &[Raw<'_>]) -> bool {
+    let mats: Vec<crate::affine_quant::AffineMatrix> =
+        parts.iter().filter_map(|p| if let Raw::Affine { affine, cols, .. } = p { Some(crate::affine_quant::AffineMatrix { affine: *affine, rows: p.rows(), cols: *cols }) } else { None }).collect();
+    mats.len() == parts.len() && crate::affine_quant::can_fuse(&mats)
 }
 
 fn pad_cols(raw: Raw<'_>, cols: usize) -> Raw<'_> {
@@ -931,6 +1058,10 @@ impl Raw<'_> {
         match self {
             Raw::Q8 { .. } => Raw::Q8 { values: vec![0; rows * cols], scales: vec![0.0; rows * cols / Q8_GROUP], cols },
             Raw::Fp8 { .. } => Raw::Fp8 { w: Cow::Owned(vec![0; rows * cols]), grid: vec![1.0; cols.div_ceil(FP8_BLOCK)], map: vec![0; rows], cols },
+            Raw::Affine { affine, .. } => {
+                let (rb, pb) = affine_row_bytes(affine, cols);
+                Raw::Affine { affine: *affine, cols, words: Cow::Owned(vec![0; rows * rb]), params: vec![0; rows * pb] }
+            }
             Raw::Bf16 { .. } | Raw::Ggml(_) | Raw::Fp4(_) => Raw::Bf16 { w: Cow::Owned(vec![0; rows * cols]), cols },
         }
     }
@@ -944,7 +1075,7 @@ pub fn fp8_scales(grid: &[f32], map: &[u32]) -> Vec<f32> {
 impl<'a> Raw<'a> {
     fn cols(&self) -> usize {
         match self {
-            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } => *cols,
+            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } | Raw::Affine { cols, .. } => *cols,
             Raw::Fp4(f) => f.cols,
             Raw::Ggml(d) => d.cols,
         }
@@ -957,6 +1088,7 @@ impl<'a> Raw<'a> {
             Raw::Ggml(d) => d.rows.len(),
             Raw::Fp8 { w, cols, .. } => w.len() / cols,
             Raw::Fp4(f) => f.rows(),
+            Raw::Affine { affine, cols, words, .. } => words.len() / affine.row_bytes(*cols),
         }
     }
 
@@ -969,17 +1101,16 @@ impl<'a> Raw<'a> {
             }
             Raw::Ggml(d) => Raw::Ggml(DeviceRows { parts: d.parts.clone(), rows: d.rows[from..to].to_vec(), cols: d.cols }),
             Raw::Fp4(f) => Raw::Fp4(f.slice_rows(from, to)),
+            Raw::Affine { affine, cols, words, params } => {
+                let (rb, pb) = affine_row_bytes(affine, *cols);
+                Raw::Affine { affine: *affine, cols: *cols, words: Cow::Owned(words[from * rb..to * rb].to_vec()), params: params[from * pb..to * pb].to_vec() }
+            }
             Raw::Fp8 { w, grid, map, cols } => {
                 let kb = cols.div_ceil(FP8_BLOCK) as u32;
                 let map = &map[from..to];
                 let lo = map.iter().min().map_or(0, |m| m / kb * kb);
                 let hi = map.iter().max().map_or(0, |m| m / kb * kb + kb);
-                Raw::Fp8 {
-                    w: Cow::Owned(w[from * cols..to * cols].to_vec()),
-                    grid: grid[lo as usize..hi as usize].to_vec(),
-                    map: map.iter().map(|m| m - lo).collect(),
-                    cols: *cols,
-                }
+                Raw::Fp8 { w: Cow::Owned(w[from * cols..to * cols].to_vec()), grid: grid[lo as usize..hi as usize].to_vec(), map: map.iter().map(|m| m - lo).collect(), cols: *cols }
             }
         }
     }
@@ -1012,11 +1143,7 @@ impl<'a> Raw<'a> {
                 Raw::Bf16 { w: Cow::Owned(out), cols }
             }
             Raw::Q8 { values, scales, cols } => {
-                let out = values
-                    .chunks(Q8_GROUP)
-                    .zip(&scales)
-                    .flat_map(|(g, &s)| g.iter().map(move |&q| f32_to_bf16(q as f32 * s)))
-                    .collect();
+                let out = values.chunks(Q8_GROUP).zip(&scales).flat_map(|(g, &s)| g.iter().map(move |&q| f32_to_bf16(q as f32 * s))).collect();
                 Raw::Bf16 { w: Cow::Owned(out), cols }
             }
             Raw::Ggml(d) => {
@@ -1026,6 +1153,19 @@ impl<'a> Raw<'a> {
             Raw::Fp4(f) => {
                 let out = (0..f.rows()).flat_map(|r| f.dequant_row(r)).map(f32_to_bf16).collect();
                 Raw::Bf16 { w: Cow::Owned(out), cols: f.cols }
+            }
+            Raw::Affine { affine, cols, words, params } => {
+                let (rb, pb) = affine_row_bytes(&affine, cols);
+                let half = if affine.bias.is_some() { pb / 2 } else { pb };
+                let out = words
+                    .chunks(rb)
+                    .zip(params.chunks(pb))
+                    .flat_map(|(row, p)| {
+                        let (s, b) = p.split_at(half);
+                        (0..cols).map(move |i| f32_to_bf16(affine.value(row, s, b, i)))
+                    })
+                    .collect();
+                Raw::Bf16 { w: Cow::Owned(out), cols }
             }
             bf16 => bf16,
         }
@@ -1055,6 +1195,9 @@ impl<'a> Raw<'a> {
         if parts.iter().any(|p| matches!(p, Raw::Q8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Q8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
         }
+        if parts.iter().any(|p| matches!(p, Raw::Affine { .. })) && !affine_fuses(&parts) {
+            parts = parts.into_iter().map(Raw::dequantized).collect();
+        }
         if parts.iter().any(|p| matches!(p, Raw::Fp8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Fp8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
         }
@@ -1075,6 +1218,10 @@ impl<'a> Raw<'a> {
                     scales.extend(s);
                 }
                 (Raw::Bf16 { w, .. }, Raw::Bf16 { w: more, .. }) => w.to_mut().extend_from_slice(&more),
+                (Raw::Affine { words, params, .. }, Raw::Affine { words: w, params: p, .. }) => {
+                    words.to_mut().extend_from_slice(&w);
+                    params.extend(p);
+                }
                 (Raw::Fp8 { w, grid, map, .. }, Raw::Fp8 { w: more, grid: g, map: m, .. }) => {
                     w.to_mut().extend_from_slice(&more);
                     let base = grid.len() as u32;
@@ -1097,25 +1244,21 @@ impl<'a> Raw<'a> {
             return Ok(Raw::Ggml(out));
         }
         Ok(match (a, b) {
-            (Raw::Q8 { values: va, scales: sa, cols }, Raw::Q8 { values: vb, scales: sb, .. }) => Raw::Q8 {
-                values: interleave_rows(&va, &vb, cols),
-                scales: interleave_rows(&sa, &sb, cols / Q8_GROUP),
-                cols,
-            },
+            (Raw::Q8 { values: va, scales: sa, cols }, Raw::Q8 { values: vb, scales: sb, .. }) => {
+                Raw::Q8 { values: interleave_rows(&va, &vb, cols), scales: interleave_rows(&sa, &sb, cols / Q8_GROUP), cols }
+            }
+            (Raw::Affine { affine, cols, words: wa, params: pa }, Raw::Affine { affine: other, words: wb, params: pb, .. }) if affine == other => {
+                let (rb, pbytes) = affine_row_bytes(&affine, cols);
+                Raw::Affine { affine, cols, words: Cow::Owned(interleave_rows(&wa, &wb, rb)), params: interleave_rows(&pa, &pb, pbytes) }
+            }
+            (a @ Raw::Affine { .. }, b) | (a, b @ Raw::Affine { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Q8 { .. }, b) | (a, b @ Raw::Q8 { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Fp4(_), b) | (a, b @ Raw::Fp4(_)) => return Raw::interleave(a.dequantized(), b.dequantized()),
-            (Raw::Bf16 { w: a, cols }, Raw::Bf16 { w: b, .. }) => {
-                Raw::Bf16 { w: Cow::Owned(interleave_rows(&a, &b, cols)), cols }
-            }
+            (Raw::Bf16 { w: a, cols }, Raw::Bf16 { w: b, .. }) => Raw::Bf16 { w: Cow::Owned(interleave_rows(&a, &b, cols)), cols },
             (Raw::Fp8 { w: a, grid: ga, map: ma, cols }, Raw::Fp8 { w: b, grid: gb, map: mb, .. }) => {
                 let base = ga.len() as u32;
                 let mb: Vec<u32> = mb.iter().map(|r| r + base).collect();
-                Raw::Fp8 {
-                    w: Cow::Owned(interleave_rows(&a, &b, cols)),
-                    grid: [ga, gb].concat(),
-                    map: interleave_rows(&ma, &mb, 1),
-                    cols,
-                }
+                Raw::Fp8 { w: Cow::Owned(interleave_rows(&a, &b, cols)), grid: [ga, gb].concat(), map: interleave_rows(&ma, &mb, 1), cols }
             }
             _ => bail!("gate and up mix FP8 and bf16"),
         })
@@ -1124,6 +1267,12 @@ impl<'a> Raw<'a> {
     fn into_matrix(self, quant: Quant, what: &str) -> Result<Matrix<'a>> {
         if matches!(self, Raw::Q8 { .. } | Raw::Ggml(_)) && !matches!(quant, Quant::Q8 | Quant::Gguf) {
             return self.dequantized().into_matrix(quant, what);
+        }
+        if let Raw::Affine { affine, cols, words, params } = self {
+            return match quant {
+                Quant::Affine => Ok(Matrix::Affine { affine, cols, words, params }),
+                _ => Raw::Affine { affine, cols, words, params }.dequantized().into_matrix(quant, what),
+            };
         }
         if quant == Quant::Gguf {
             return Ok(Matrix::Ggml(self.into_ggml()?));
@@ -1150,15 +1299,13 @@ impl<'a> Raw<'a> {
                 Matrix::Fp8 { values: Cow::Owned(values), scales }
             }
             (Raw::Bf16 { w, cols }, Quant::Nvfp4G16) => Matrix::Fp4(quantize_nvfp4(&w, cols)),
-            (Raw::Fp8 { w, grid, map, .. }, q) if q.is_fp8() => {
-                Matrix::Fp8 { values: w, scales: fp8_scales(&grid, &map) }
-            }
+            (Raw::Fp8 { w, grid, map, .. }, q) if q.is_fp8() => Matrix::Fp8 { values: w, scales: fp8_scales(&grid, &map) },
             (Raw::Bf16 { w, cols }, q) if q.is_fp8() => {
                 let (values, grid, map) = quantize_fp8_block128(&w, cols);
                 Matrix::Fp8 { values: Cow::Owned(values), scales: fp8_scales(&grid, &map) }
             }
             (Raw::Bf16 { .. }, q) => bail!("{what} is bf16 but the spec says {q:?}"),
-            (Raw::Ggml(_) | Raw::Fp4(_), _) => unreachable!("ggml rows and nvfp4 are handled above"),
+            (Raw::Ggml(_) | Raw::Fp4(_) | Raw::Affine { .. }, _) => unreachable!("ggml rows, nvfp4 and affine are handled above"),
             (Raw::Fp8 { .. }, _) => bail!("{what} is FP8; use quant = \"fp8_block128\" or \"fp8_channel\""),
         })
     }
@@ -1209,13 +1356,7 @@ pub fn f32_to_e4m3(v: f32) -> u8 {
     code.min(0x7e) as u8 | if v.is_sign_negative() { 0x80 } else { 0 }
 }
 
-fn par_rows<A: Send, B: Send>(
-    w: &[u16],
-    cols: usize,
-    (a, a_cols): (&mut [A], usize),
-    (b, b_cols): (&mut [B], usize),
-    f: impl Fn(&[u16], &mut [A], &mut [B]) + Sync,
-) {
+fn par_rows<A: Send, B: Send>(w: &[u16], cols: usize, (a, a_cols): (&mut [A], usize), (b, b_cols): (&mut [B], usize), f: impl Fn(&[u16], &mut [A], &mut [B]) + Sync) {
     let rows = w.len() / cols;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let per = rows.div_ceil(threads).max(1);
@@ -1351,9 +1492,7 @@ pub fn quantize_q8(w: &[u16], cols: usize) -> (Vec<i8>, Vec<f32>) {
             let max = group.iter().map(|&v| bf16_to_f32(v).abs()).fold(0f32, f32::max);
             let scale = if max == 0.0 { 1.0 } else { max / 127.0 };
             scales.push(scale);
-            values.extend(
-                group.iter().map(|&v| (bf16_to_f32(v) / scale).round().clamp(-127.0, 127.0) as i8),
-            );
+            values.extend(group.iter().map(|&v| (bf16_to_f32(v) / scale).round().clamp(-127.0, 127.0) as i8));
         }
     }
     (values, scales)
@@ -1382,79 +1521,77 @@ impl Checkpoint {
         let a = &spec.attention;
         let (qkv_quant, o_quant) = if bf16 { (Quant::Bf16, Quant::Bf16) } else { (spec.linear_quant("qkv", layer), spec.linear_quant("o", layer)) };
         let (h, q, kv) = (spec.dims.hidden, spec.q_dim(), spec.kv_dim());
-        let w = |p: &str, rows: usize, cols: usize| {
-            self.raw(&format!("{attn}.{p}.weight"), rows, cols).map(|r| if bf16 { r.dequantized() } else { r })
-        };
+        let w = |p: &str, rows: usize, cols: usize| self.raw(&format!("{attn}.{p}.weight"), rows, cols).map(|r| if bf16 { r.dequantized() } else { r });
         let qkv_raw = || -> Result<Raw<'_>> {
-        let mut parts = Vec::new();
-        let mut gates = Vec::new();
-        if a.projection.iter().any(|p| !p.append) {
-            let mut first: Option<Raw<'_>> = None;
-            let mut layout: Vec<(Option<usize>, usize, usize)> = Vec::new();
-            let mut loaded = Vec::new();
-            for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
-                ensure!(live.len() <= 1, "{attn}: {} projections share one slot in {} layers", live.len(), block.name());
-                match live.first() {
-                    Some(p) => {
-                        let rows = crate::state::dim(spec, &p.rows)?;
-                        let raw = w(&p.tensor, rows, h)?;
-                        if first.is_none() {
-                            first = Some(raw.zero_rows(0));
+            let mut parts = Vec::new();
+            let mut gates = Vec::new();
+            if a.projection.iter().any(|p| !p.append) {
+                let mut first: Option<Raw<'_>> = None;
+                let mut layout: Vec<(Option<usize>, usize, usize)> = Vec::new();
+                let mut loaded = Vec::new();
+                for (group, width) in spec.projection_groups() {
+                    let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
+                    ensure!(live.len() <= 1, "{attn}: {} projections share one slot in {} layers", live.len(), block.name());
+                    match live.first() {
+                        Some(p) => {
+                            let rows = crate::state::dim(spec, &p.rows)?;
+                            let raw = w(&p.tensor, rows, h)?;
+                            if first.is_none() {
+                                first = Some(raw.zero_rows(0));
+                            }
+                            layout.push((Some(loaded.len()), rows, width));
+                            loaded.push(raw);
                         }
-                        layout.push((Some(loaded.len()), rows, width));
-                        loaded.push(raw);
+                        None => layout.push((None, 0, width)),
                     }
-                    None => layout.push((None, 0, width)),
                 }
-            }
-            let zero = first.unwrap_or(Raw::Bf16 { w: Cow::Owned(Vec::new()), cols: h });
-            let mut loaded = loaded.into_iter();
-            for (at, rows, width) in layout {
-                if at.is_some() {
-                    parts.push(loaded.next().context("projection order")?);
+                let zero = first.unwrap_or(Raw::Bf16 { w: Cow::Owned(Vec::new()), cols: h });
+                let mut loaded = loaded.into_iter();
+                for (at, rows, width) in layout {
+                    if at.is_some() {
+                        parts.push(loaded.next().context("projection order")?);
+                    }
+                    if width > rows {
+                        parts.push(zero.zero_rows(width - rows));
+                    }
                 }
-                if width > rows {
-                    parts.push(zero.zero_rows(width - rows));
-                }
-            }
-        } else if a.fused_qkv {
-            ensure!(!a.output_gate, "fused qkv with an output gate is not supported");
-            parts.push(w("qkv_proj", q + 2 * kv, h)?);
-        } else {
-            if a.output_gate {
-                let both = w("q_proj", 2 * q, h)?;
-                let hd = a.head_dim;
-                for head in 0..a.heads {
-                    parts.push(both.slice_rows(2 * head * hd, (2 * head + 1) * hd));
-                    gates.push(both.slice_rows((2 * head + 1) * hd, (2 * head + 2) * hd));
-                }
+            } else if a.fused_qkv {
+                ensure!(!a.output_gate, "fused qkv with an output gate is not supported");
+                parts.push(w("qkv_proj", q + 2 * kv, h)?);
             } else {
-                parts.push(w("q_proj", q, h)?);
-            }
-            parts.push(w("k_proj", kv, h)?);
-            parts.push(w("v_proj", kv, h)?);
-        }
-        parts.extend(gates);
-        if a.projection.iter().any(|p| p.append) {
-            for (group, width) in spec.projection_groups() {
-                let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
-                ensure!(live.len() <= 1, "{attn}: {} appended projections share one slot in {} layers", live.len(), block.name());
-                let rows = match live.first() {
-                    Some(p) => {
-                        let rows = crate::state::dim(spec, &p.rows)?;
-                        parts.push(w(&p.tensor, rows, h)?);
-                        rows
+                if a.output_gate {
+                    let both = w("q_proj", 2 * q, h)?;
+                    let hd = a.head_dim;
+                    for head in 0..a.heads {
+                        parts.push(both.slice_rows(2 * head * hd, (2 * head + 1) * hd));
+                        gates.push(both.slice_rows((2 * head + 1) * hd, (2 * head + 2) * hd));
                     }
-                    None => 0,
-                };
-                if width > rows {
-                    let zero = parts.first().context("appended projection without q")?.zero_rows(width - rows);
-                    parts.push(zero);
+                } else {
+                    parts.push(w("q_proj", q, h)?);
+                }
+                parts.push(w("k_proj", kv, h)?);
+                parts.push(w("v_proj", kv, h)?);
+            }
+            parts.extend(gates);
+            if a.projection.iter().any(|p| p.append) {
+                for (group, width) in spec.projection_groups() {
+                    let live: Vec<_> = group.iter().filter(|p| spec.projection_live_at(p, block, shared, Some(layer))).collect();
+                    ensure!(live.len() <= 1, "{attn}: {} appended projections share one slot in {} layers", live.len(), block.name());
+                    let rows = match live.first() {
+                        Some(p) => {
+                            let rows = crate::state::dim(spec, &p.rows)?;
+                            parts.push(w(&p.tensor, rows, h)?);
+                            rows
+                        }
+                        None => 0,
+                    };
+                    if width > rows {
+                        let zero = parts.first().context("appended projection without q")?.zero_rows(width - rows);
+                        parts.push(zero);
+                    }
                 }
             }
-        }
-        Raw::concat(parts)
+            Raw::concat(parts)
         };
         let qkv_bias = if a.qkv_bias {
             ensure!(!a.output_gate, "qkv bias with an output gate is not supported");
@@ -1467,10 +1604,7 @@ impl Checkpoint {
         };
         let (q_len, k_len) = if a.qk_norm_full { (q, kv) } else { (a.head_dim, a.head_dim) };
         let (q_norm, k_norm) = if a.qk_norm && !a.qk_norm_unit {
-            (
-                Some(self.norm(spec, &format!("{attn}.q_norm.weight"), q_len)?),
-                Some(self.norm(spec, &format!("{attn}.k_norm.weight"), k_len)?),
-            )
+            (Some(self.norm(spec, &format!("{attn}.q_norm.weight"), q_len)?), Some(self.norm(spec, &format!("{attn}.k_norm.weight"), k_len)?))
         } else {
             (None, None)
         };
@@ -1614,13 +1748,16 @@ impl Checkpoint {
                 Raw::interleave(gate, up)
             };
             let down = || self.raw(&format!("{p}.mlp.down_proj.weight"), h, inter);
-            (
-                self.served(spec, gate_up, served, &format!("{p}.mlp.gate_up"), spec.quant_search(i))?,
-                self.served(spec, down, served, &format!("{p}.mlp.down_proj"), spec.quant_search(i))?,
-            )
+            (self.served(spec, gate_up, served, &format!("{p}.mlp.gate_up"), spec.quant_search(i))?, self.served(spec, down, served, &format!("{p}.mlp.down_proj"), spec.quant_search(i))?)
         };
         let ln1 = if spec.norm.pre { self.norm(spec, &format!("{p}.input_layernorm.weight"), h)? } else { vec![0.0; 1] };
-        let ln2 = if spec.layers.split { ln1.clone() } else if spec.gated_residual().is_some_and(|g| g.tags().is_empty()) { vec![0.0; 1] } else { self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)? };
+        let ln2 = if spec.layers.split {
+            ln1.clone()
+        } else if spec.gated_residual().is_some_and(|g| g.tags().is_empty()) {
+            vec![0.0; 1]
+        } else {
+            self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)?
+        };
         let layer_scale = match &spec.norm.layer_scale {
             Some(t) => {
                 let root = self.root();
@@ -1790,7 +1927,12 @@ impl Checkpoint {
                 }
                 o => bail!("{name} is stored as {o:?}, which the loader does not keep"),
             };
-            let parts: Vec<&[u8]> = self.parts(&name).iter().map(|n| self.full_view(n)).map(|v| v.and_then(|v| if v.dtype == want { Ok(v.data) } else { bail!("{name} holds {:?}, not {want:?}", v.dtype) })).collect::<Result<_>>()?;
+            let parts: Vec<&[u8]> = self
+                .parts(&name)
+                .iter()
+                .map(|n| self.full_view(n))
+                .map(|v| v.and_then(|v| if v.dtype == want { Ok(v.data) } else { bail!("{name} holds {:?}, not {want:?}", v.dtype) }))
+                .collect::<Result<_>>()?;
             let bytes: usize = parts.iter().map(|b| b.len()).sum();
             let elem = want.bitsize() / 8;
             let expect = spec.prelude_weight_len(&len, i)?;
@@ -1944,7 +2086,19 @@ impl Checkpoint {
         } else {
             None
         };
-        Ok(MoeWeights { router, shared_gate, score_bias: None, router_bias: None, gate_up_bias: None, down_bias: None, hash_table: None, norms: None, gate: stack("gate", inter, h)?, up: stack("up", inter, h)?, down: stack("down", h, inter)? })
+        Ok(MoeWeights {
+            router,
+            shared_gate,
+            score_bias: None,
+            router_bias: None,
+            gate_up_bias: None,
+            down_bias: None,
+            hash_table: None,
+            norms: None,
+            gate: stack("gate", inter, h)?,
+            up: stack("up", inter, h)?,
+            down: stack("down", h, inter)?,
+        })
     }
 
     fn moe_layer(&self, spec: &Spec, p: &str, quant: Quant) -> Result<MoeWeights> {
@@ -2193,7 +2347,12 @@ impl Checkpoint {
         let scales = self.view(&format!("{name}_scales"))?;
         ensure!(blocks.dtype == Dtype::U8 && scales.dtype == Dtype::U8, "{name} blocks and scales must be U8");
         ensure!(blocks.shape.first() == Some(&experts) && scales.shape.first() == Some(&experts), "{name} is not stacked over {experts} experts");
-        ensure!(blocks.data.len() == format.packed_len(experts * rows * cols), "{name}_blocks holds {} bytes, expected {} for {experts}x{rows}x{cols}", blocks.data.len(), format.packed_len(experts * rows * cols));
+        ensure!(
+            blocks.data.len() == format.packed_len(experts * rows * cols),
+            "{name}_blocks holds {} bytes, expected {} for {experts}x{rows}x{cols}",
+            blocks.data.len(),
+            format.packed_len(experts * rows * cols)
+        );
         if format.device_packed() {
             ensure!(cols.is_multiple_of(format.group), "{name} has {cols} columns, not a whole number of groups of {}", format.group);
             ensure!(scales.data.len() == experts * rows * cols / format.group, "{name}_scales holds {} bytes, expected {}", scales.data.len(), experts * rows * cols / format.group);
@@ -2238,8 +2397,7 @@ impl Checkpoint {
     }
 
     fn is_fp4(&self, module: &str) -> bool {
-        self.has(&format!("{module}.weight_packed"))
-            || (self.has(&format!("{module}.weight_scale_2")) && self.view(&format!("{module}.weight")).is_ok_and(|v| v.dtype == Dtype::U8))
+        self.has(&format!("{module}.weight_packed")) || (self.has(&format!("{module}.weight_scale_2")) && self.view(&format!("{module}.weight")).is_ok_and(|v| v.dtype == Dtype::U8))
     }
 
     fn scalar(&self, name: &str) -> Result<f32> {
@@ -2477,8 +2635,7 @@ pub fn find_in_snapshot(repo: &str, file: &str) -> Result<PathBuf> {
     if Path::new(repo).is_dir() && local.exists() {
         return Ok(local);
     }
-    let snapshots =
-        hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
+    let snapshots = hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
     for entry in std::fs::read_dir(&snapshots).with_context(|| snapshots.display().to_string())? {
         let path = entry?.path().join(file);
         if path.exists() {
@@ -2585,16 +2742,31 @@ mod tests {
     fn a_q8_0_shared_expert_does_not_pad_every_q4_k_routed_expert_to_its_size() {
         use crate::gguf::writer::{Kv, build};
         let (h, inter, e) = (256usize, 16usize, 8usize);
-        let q4k = |n: usize| -> Vec<u8> { (0..n / 256).flat_map(|b| { let mut blk = vec![0u8; 144]; blk[0..2].copy_from_slice(&0x3c00u16.to_le_bytes()); blk[16..].iter_mut().enumerate().for_each(|(i, v)| *v = (i * 7 + b) as u8); blk }).collect() };
-        let q8 = |n: usize| -> Vec<u8> { (0..n / 32).flat_map(|b| { let mut blk = vec![0u8; 34]; blk[0..2].copy_from_slice(&0x2c00u16.to_le_bytes()); blk[2..].iter_mut().enumerate().for_each(|(i, v)| *v = (i as i8 - 16 + b as i8 % 3) as u8); blk }).collect() };
+        let q4k = |n: usize| -> Vec<u8> {
+            (0..n / 256)
+                .flat_map(|b| {
+                    let mut blk = vec![0u8; 144];
+                    blk[0..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+                    blk[16..].iter_mut().enumerate().for_each(|(i, v)| *v = (i * 7 + b) as u8);
+                    blk
+                })
+                .collect()
+        };
+        let q8 = |n: usize| -> Vec<u8> {
+            (0..n / 32)
+                .flat_map(|b| {
+                    let mut blk = vec![0u8; 34];
+                    blk[0..2].copy_from_slice(&0x2c00u16.to_le_bytes());
+                    blk[2..].iter_mut().enumerate().for_each(|(i, v)| *v = (i as i8 - 16 + b as i8 % 3) as u8);
+                    blk
+                })
+                .collect()
+        };
         let (routed, shared) = (q4k(e * inter * h), q8(inter * h));
         let bytes = build(
             3,
             &[("general.architecture", Kv::Str("tinymoe"))],
-            &[
-                ("blk.0.ffn_gate_exps.weight", &[h as u64, inter as u64, e as u64], 12, &routed),
-                ("blk.0.ffn_gate_shexp.weight", &[h as u64, inter as u64], 8, &shared),
-            ],
+            &[("blk.0.ffn_gate_exps.weight", &[h as u64, inter as u64, e as u64], 12, &routed), ("blk.0.ffn_gate_shexp.weight", &[h as u64, inter as u64], 8, &shared)],
         );
         let g = Gguf::from_bytes(bytes).unwrap();
         let Stacked::Ggml { data, tables } = ggml_stack(&g, "blk.0.ffn_gate_exps.weight", Some("blk.0.ffn_gate_shexp.weight"), e, inter, h, 0).unwrap() else { panic!("ggml") };
@@ -2656,7 +2828,20 @@ mod tests {
         let m = spec.moe.as_ref().unwrap();
         assert_eq!((m.experts, m.top_k(), m.expert_intermediate, m.shared_intermediate, m.shared_gate), (e, 2, inter, inter, true));
         spec.check_moe_runnable().unwrap();
-        let ck = Checkpoint { gguf: Some(std::sync::Arc::new(g)), shards: Default::default(), names: Default::default(), joined: Default::default(), staged: None, cut: None, owned: Default::default(), quantized: Default::default(), quant_store: None, quant_writer: None, files: Vec::new() };
+        let ck = Checkpoint {
+            gguf: Some(std::sync::Arc::new(g)),
+            shards: Default::default(),
+            names: Default::default(),
+            joined: Default::default(),
+            staged: None,
+            cut: None,
+            owned: Default::default(),
+            quantized: Default::default(),
+            quant_store: None,
+            quant_writer: None,
+            files: Vec::new(),
+            affine: Default::default(),
+        };
         let w = ck.moe_layer(&spec, "model.layers.0", Quant::Bf16).unwrap();
         let Stacked::Bf16(gate) = &w.gate else { panic!("bf16 stack") };
         assert_eq!(gate.len(), (e + 1) * inter * h);

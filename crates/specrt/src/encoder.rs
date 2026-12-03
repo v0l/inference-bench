@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const GRAPH: &str = include_str!("../graphs/encoder.toml");
+pub const GRAPH: &str = include_str!("../graphs/encoder.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,13 +80,13 @@ pub fn class_of(dir: &Path) -> Result<String> {
 }
 
 pub fn supports(class: &str) -> bool {
-    toml::from_str::<GraphFile>(GRAPH).is_ok_and(|g| g.encoder.iter().any(|e| e.classes.iter().any(|c| c == class)))
+    crate::spec::normalize(GRAPH).ok().and_then(|t| toml::from_str::<GraphFile>(&t).ok()).is_some_and(|g| g.encoder.iter().any(|e| e.classes.iter().any(|c| c == class)))
 }
 
 impl HostEncoder {
     pub fn open(dir: &Path) -> Result<HostEncoder> {
-        let g: GraphFile = toml::from_str(GRAPH).context("graphs/encoder.toml")?;
-        ensure!(g.kind == "encoder-graph" && g.name == "encoder", "graphs/encoder.toml is not the encoder graph");
+        let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/encoder.kir")?;
+        ensure!(g.kind == "encoder-graph" && g.name == "encoder", "graphs/encoder.kir is not the encoder graph");
         let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
         let class = class_of(dir)?;
         let decl = g.encoder.into_iter().find(|e| e.classes.contains(&class)).with_context(|| format!("no encoder graph runs {class}"))?;

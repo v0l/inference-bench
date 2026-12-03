@@ -1,0 +1,33 @@
+spec "qwen2.5-0.5b" {
+    attention {
+        head_dim = 64;
+        heads = 14;
+        kind = "gqa";
+        kv_heads = 2;
+        qk_norm = false;
+        qkv_bias = true;
+    }
+    dims {
+        hidden = 896;
+        intermediate = 4864;
+        tie_embeddings = true;
+        vocab = 151936;
+    }
+    layers {
+        count = 24;
+        pattern = ["dense"];
+    }
+    mlp {
+        activation = "swiglu";
+    }
+    norm {
+        eps = 1e-6;
+        kind = "rmsnorm";
+    }
+    quant = "bf16";
+    repo = "Qwen/Qwen2.5-0.5B";
+    rope {
+        style = "neox";
+        theta = 1000000.0;
+    }
+}

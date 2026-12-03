@@ -1,4 +1,4 @@
-use crate::conv::{ConvError, ConvKernel, Family, Prologue, ROW_THREADS, THREADS, THREAD_COLS, THREAD_ROWS};
+use crate::conv::{ConvError, ConvKernel, Family, Prologue, ROW_THREADS, THREAD_COLS, THREAD_ROWS, THREADS};
 
 const LOAD_INPUT: &str = r#"template <int K, int KT, int CIN, bool UP, int GIN, bool SILU>
 __device__ __forceinline__ float vae_conv_input(const float* __restrict__ x, const float* __restrict__ hist, int hist_frames,
@@ -318,18 +318,31 @@ fn wrapper(k: &ConvKernel) -> String {
             let t = &k.tile;
             format!(
                 "vae_conv_tile<{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {gin}, {}, {gout}, {}, CLAMP>",
-                t.bm, t.bn, t.bk, t.ph, t.pw, t.tm, t.tn, t.stages, s.k, s.kt, s.cin, s.cout, flag(s.upsample), flag(s.interleave), flag(silu), flag(k.epilogue.residual)
+                t.bm,
+                t.bn,
+                t.bk,
+                t.ph,
+                t.pw,
+                t.tm,
+                t.tn,
+                t.stages,
+                s.k,
+                s.kt,
+                s.cin,
+                s.cout,
+                flag(s.upsample),
+                flag(s.interleave),
+                flag(silu),
+                flag(k.epilogue.residual)
             )
         }
-        Family::Direct | Family::Rows => format!("vae_conv_direct<{}, {}, {}, {}, {}, {}, {gin}, {}, {gout}, {}, CLAMP>", s.k, s.kt, s.cin, s.cout, flag(s.upsample), flag(s.interleave), flag(silu), flag(k.epilogue.residual)),
+        Family::Direct | Family::Rows => {
+            format!("vae_conv_direct<{}, {}, {}, {}, {}, {}, {gin}, {}, {gout}, {}, CLAMP>", s.k, s.kt, s.cin, s.cout, flag(s.upsample), flag(s.interleave), flag(silu), flag(k.epilogue.residual))
+        }
     };
     let mut out = String::new();
     for (suffix, clamp) in [("", "false"), ("_clamp", "true")] {
-        out += &format!(
-            "extern \"C\" __global__ void __launch_bounds__({THREADS}) {}{suffix}({ARGS}) {{\n    {}({PASS});\n}}\n\n",
-            k.name(),
-            call.replace("CLAMP", clamp)
-        );
+        out += &format!("extern \"C\" __global__ void __launch_bounds__({THREADS}) {}{suffix}({ARGS}) {{\n    {}({PASS});\n}}\n\n", k.name(), call.replace("CLAMP", clamp));
     }
     out
 }

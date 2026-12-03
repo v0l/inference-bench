@@ -1,0 +1,8 @@
+kir-kernel swiglu {
+    args {
+        act = "mlp_act";
+        width = "inter";
+    }
+    family = "gated_activation";
+    threads = 256;
+}

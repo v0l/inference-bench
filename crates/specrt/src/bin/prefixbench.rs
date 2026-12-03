@@ -37,7 +37,8 @@ struct Reply {
 impl Bench {
     fn new(spec: &Spec, cache: bool, interval: usize, max_ctx: usize, slots: usize, kv_gb: f64) -> Result<Self> {
         let mut spec = spec.clone();
-        spec.runtime.prefix_cache = PrefixCacheOptions { enabled: cache, snapshot_interval: interval, max_snapshots: 8, max_blocks: 0, async_snapshots: ASYNC.load(std::sync::atomic::Ordering::Relaxed) };
+        spec.runtime.prefix_cache =
+            PrefixCacheOptions { enabled: cache, snapshot_interval: interval, max_snapshots: 8, max_blocks: 0, async_snapshots: ASYNC.load(std::sync::atomic::Ordering::Relaxed) };
         let layout = Layout::serving(&spec, max_ctx, slots, Some((kv_gb * (1u64 << 30) as f64) as usize));
         let rt = Runtime::load_layout(&spec, layout)?;
         let cfg = Config { max_num_seqs: slots, prefix_cache: spec.runtime.prefix_cache, ..Config::default() };
@@ -138,10 +139,7 @@ fn long(spec: &Spec, cache: bool, interval: usize, kv_gb: f64, lengths: &[usize]
         if cache {
             let warm_prompt = [tokens(n, salt), tokens(1024, salt + 500)].concat();
             let warm = b.run(vec![warm_prompt], 16)?.remove(0);
-            println!(
-                "SUMMARY long cache={cache} model={} prompt={n} phase=warm_suffix1k ttft_s={:.3} cached={}",
-                spec.name, warm.ttft, warm.cached
-            );
+            println!("SUMMARY long cache={cache} model={} prompt={n} phase=warm_suffix1k ttft_s={:.3} cached={}", spec.name, warm.ttft, warm.cached);
         }
     }
     Ok(())
@@ -192,10 +190,8 @@ fn media(spec: &Spec, cache: bool, interval: usize, kv_gb: f64, video: Option<&P
     let mut b = Bench::new(&spec, cache, interval, 16384, 2, kv_gb)?;
     let assets = specrt::engine::media_prompt_assets(&spec)?;
     b.run(vec![tokens(64, 99)], 4)?;
-    let mut cases: Vec<(String, Vec<MediaItem>)> = vec![
-        ("image_1".into(), vec![MediaItem::new(MediaKind::Image, noise_png(1, 448))]),
-        ("images_3".into(), (0..3).map(|i| MediaItem::new(MediaKind::Image, noise_png(10 + i, 448))).collect()),
-    ];
+    let mut cases: Vec<(String, Vec<MediaItem>)> =
+        vec![("image_1".into(), vec![MediaItem::new(MediaKind::Image, noise_png(1, 448))]), ("images_3".into(), (0..3).map(|i| MediaItem::new(MediaKind::Image, noise_png(10 + i, 448))).collect())];
     if let Some(v) = video {
         cases.push(("video".into(), vec![MediaItem::new(MediaKind::Video, std::fs::read(v)?)]));
     }

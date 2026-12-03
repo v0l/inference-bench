@@ -58,8 +58,7 @@ impl Cmdline {
             .filter(|(k, _)| k != CONFIG_KEY && k != PIN_KEY)
             .filter_map(|(k, v)| {
                 let key = k.strip_prefix("ib.")?;
-                (!key.is_empty())
-                    .then(|| (key.to_string(), v.clone().unwrap_or_else(|| "true".into())))
+                (!key.is_empty()).then(|| (key.to_string(), v.clone().unwrap_or_else(|| "true".into())))
             })
             .collect()
     }
@@ -71,17 +70,8 @@ mod tests {
 
     #[test]
     fn ib_keys_become_server_keys_and_the_last_word_wins() {
-        let c = Cmdline::parse(
-            "BOOT_IMAGE=/x console=ttyS0 quiet ib.bind=0.0.0.0:8080 ib.config=/data/a.toml ib.config_pin=sha256//x ib.lazy_load ib.specs.auto_update=false ip=dhcp ip=off\n",
-        );
-        assert_eq!(
-            c.server_keys(),
-            vec![
-                ("bind".into(), "0.0.0.0:8080".into()),
-                ("lazy_load".into(), "true".into()),
-                ("specs.auto_update".into(), "false".into())
-            ]
-        );
+        let c = Cmdline::parse("BOOT_IMAGE=/x console=ttyS0 quiet ib.bind=0.0.0.0:8080 ib.config=/data/a.toml ib.config_pin=sha256//x ib.lazy_load ib.specs.auto_update=false ip=dhcp ip=off\n");
+        assert_eq!(c.server_keys(), vec![("bind".into(), "0.0.0.0:8080".into()), ("lazy_load".into(), "true".into()), ("specs.auto_update".into(), "false".into())]);
         assert_eq!(c.get("ip"), Some("off"));
         assert_eq!(c.get("quiet"), Some(""));
         assert_eq!(c.get(CONFIG_KEY), Some("/data/a.toml"));

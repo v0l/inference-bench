@@ -11,15 +11,12 @@ pub struct PrefillPart<'a> {
 }
 
 impl Runtime {
-    pub fn fused_speculate(
-        &mut self,
-        st: &mut Stepper,
-        rows: &[super::SpecRow],
-        k: usize,
-        part: PrefillPart<'_>,
-    ) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
+    pub fn fused_speculate(&mut self, st: &mut Stepper, rows: &[super::SpecRow], k: usize, part: PrefillPart<'_>) -> Result<(Vec<Vec<u32>>, Option<u32>)> {
         ensure!(self.comm.is_none(), "a tensor parallel rank runs decode and prefill as separate steps");
-        ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split, "a described mixer, hyper-connections, a gated residual or mlp-only layer runs prefill and decode as separate steps");
+        ensure!(
+            self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split,
+            "a described mixer, hyper-connections, a gated residual or mlp-only layer runs prefill and decode as separate steps"
+        );
         self.check_round(rows, k)?;
         let live = rows.len();
         let k1 = k + 1;
@@ -114,15 +111,13 @@ impl Runtime {
         self.tc("lm_head", &self.lm_head, None, pre.xn_planes.all(), GemmOut::F32(&bb.logits), s.dims.vocab, head_rows)
     }
 
-    pub fn fused_step(
-        &mut self,
-        st: &mut Stepper,
-        rows: &[DecodeRow],
-        part: PrefillPart<'_>,
-    ) -> Result<(Vec<u32>, Option<u32>)> {
+    pub fn fused_step(&mut self, st: &mut Stepper, rows: &[DecodeRow], part: PrefillPart<'_>) -> Result<(Vec<u32>, Option<u32>)> {
         ensure!(self.use_mma, "serving needs the tensor core path");
         ensure!(self.comm.is_none(), "a tensor parallel rank runs decode and prefill as separate steps");
-        ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split, "a described mixer, hyper-connections, a gated residual or mlp-only layer runs prefill and decode as separate steps");
+        ensure!(
+            self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split,
+            "a described mixer, hyper-connections, a gated residual or mlp-only layer runs prefill and decode as separate steps"
+        );
         let nd = rows.len();
         let np = part.tokens.len();
         let n = nd + np;
@@ -136,8 +131,7 @@ impl Runtime {
             self.reset_slot(part.slot)?;
         }
         self.settle(rows.iter().map(|r| r.slot).chain([part.slot]))?;
-        let ids: Vec<i32> =
-            rows.iter().map(|r| r.token as i32).chain(part.tokens.iter().map(|&t| t as i32)).collect();
+        let ids: Vec<i32> = rows.iter().map(|r| r.token as i32).chain(part.tokens.iter().map(|&t| t as i32)).collect();
         let pos: Vec<i32> = rows.iter().map(|r| r.pos as i32).collect();
         let slots: Vec<i32> = rows.iter().map(|r| r.slot as i32).collect();
         let mut p: Vec<i32> = rows.iter().flat_map(|r| params(r.sampling, r.step)).collect();
@@ -172,11 +166,7 @@ impl Runtime {
         let bb = &st.bb;
         let mut b = self.launcher(self.kernel("embed"));
         b.arg(&self.embed).arg(&pre.tokens).arg(&pre.x);
-        let config = LaunchConfig {
-            grid_dim: (grid(hidden, 256), n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(hidden, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         self.splice_media(self.seq as usize, start, np, nd)?;
         for (i, layer) in self.layers.iter().enumerate() {
@@ -194,15 +184,7 @@ impl Runtime {
                     self.tc("lin_out", &g.out, None, gb.planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
                 }
                 DeviceMixer::Attention(l) => {
-                    self.tc(
-                        "qkv",
-                        &l.qkv,
-                        l.qkv_bias.as_ref(),
-                        pre.xn_planes.all(),
-                        GemmOut::F32(&pre.qkv),
-                        s.qkv_rows(),
-                        n,
-                    )?;
+                    self.tc("qkv", &l.qkv, l.qkv_bias.as_ref(), pre.xn_planes.all(), GemmOut::F32(&pre.qkv), s.qkv_rows(), n)?;
                     self.attn_decode_rows(l, bb, nd, 1)?;
                     self.attn_prefill_rows(l, np, nd)?;
                     self.tc("o", &l.o, l.o_bias.as_ref(), pre.attn_planes.all(), GemmOut::F32(&pre.x), hidden, n)?;
@@ -223,15 +205,7 @@ impl Runtime {
         } else {
             nd
         };
-        self.tc(
-            "lm_head",
-            &self.lm_head,
-            None,
-            pre.xn_planes.all(),
-            GemmOut::F32(&bb.logits),
-            s.dims.vocab,
-            head_rows,
-        )
+        self.tc("lm_head", &self.lm_head, None, pre.xn_planes.all(), GemmOut::F32(&bb.logits), s.dims.vocab, head_rows)
     }
 
     pub fn step_logits(&self, st: &Stepper, from: usize, rows: usize) -> Result<Vec<f32>> {

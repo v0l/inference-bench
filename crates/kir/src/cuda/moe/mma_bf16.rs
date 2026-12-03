@@ -156,15 +156,7 @@ fn gemm() -> String {
             "void",
             "moe_gemm_b16",
             "const unsigned short* w0, const unsigned short* w1, const float* bias, const unsigned short* xh, const unsigned short* xl,\n                                            const int* offsets, const int* sorted, const int* tile_map, float* out",
-            &format!(
-                "{}{}{}{}{}{}",
-                geometry(),
-                mma::tile_setup(),
-                load_stage(),
-                prim::pipeline_prologue("KT", "load_stage(st, st)"),
-                mainloop(),
-                epilogue()
-            )
+            &format!("{}{}{}{}{}{}", geometry(), mma::tile_setup(), load_stage(), prim::pipeline_prologue("KT", "load_stage(st, st)"), mainloop(), epilogue())
         )
     )
 }

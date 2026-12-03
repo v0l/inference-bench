@@ -5,13 +5,7 @@ pub const EFIVARS: &str = "/sys/firmware/efi/efivars";
 
 pub fn decode(raw: &[u8]) -> Option<String> {
     let body = raw.get(4..)?;
-    let units: Vec<u16> = body
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes(*c))
-        .take_while(|u| *u != 0)
-        .collect();
+    let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
     let text = String::from_utf16(&units).ok()?;
     (!text.is_empty()).then_some(text)
 }
@@ -46,10 +40,7 @@ mod tests {
 
     #[test]
     fn loader_variables_are_utf16_after_the_attributes() {
-        assert_eq!(
-            decode(&encode("\\EFI\\Linux\\ib-2+0-1.efi")).as_deref(),
-            Some("\\EFI\\Linux\\ib-2+0-1.efi")
-        );
+        assert_eq!(decode(&encode("\\EFI\\Linux\\ib-2+0-1.efi")).as_deref(), Some("\\EFI\\Linux\\ib-2+0-1.efi"));
         assert_eq!(decode(&encode("")), None);
         assert_eq!(decode(&[7, 0, 0]), None);
     }
@@ -58,11 +49,7 @@ mod tests {
     fn variables_are_read_by_name_and_loader_guid() {
         let dir = std::env::temp_dir().join(format!("ib-efivars-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            path(&dir, "LoaderDevicePartUUID"),
-            encode("6A1F3C1E-0000-4000-8000-000000000001"),
-        )
-        .unwrap();
+        std::fs::write(path(&dir, "LoaderDevicePartUUID"), encode("6A1F3C1E-0000-4000-8000-000000000001")).unwrap();
         let got = read_in(&dir, "LoaderDevicePartUUID");
         let missing = read_in(&dir, "LoaderBootCountPath");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -72,9 +59,6 @@ mod tests {
 
     #[test]
     fn a_loader_path_becomes_a_path_under_the_esp() {
-        assert_eq!(
-            esp_relative("\\EFI\\Linux\\ib-2+0-1.efi"),
-            PathBuf::from("EFI/Linux/ib-2+0-1.efi")
-        );
+        assert_eq!(esp_relative("\\EFI\\Linux\\ib-2+0-1.efi"), PathBuf::from("EFI/Linux/ib-2+0-1.efi"));
     }
 }

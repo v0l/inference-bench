@@ -65,11 +65,7 @@ impl ChatTemplate {
             (_, Some(s)) => s.to_string(),
             (Value::String(s), None) => s.clone(),
             (Value::Array(list), None) => {
-                let pick = list
-                    .iter()
-                    .find(|t| t["name"] == "default")
-                    .or_else(|| list.first())
-                    .and_then(|t| t["template"].as_str());
+                let pick = list.iter().find(|t| t["name"] == "default").or_else(|| list.first()).and_then(|t| t["template"].as_str());
                 match pick {
                     Some(s) => s.to_string(),
                     None => return Ok(None),
@@ -77,12 +73,7 @@ impl ChatTemplate {
             }
             _ => return Ok(None),
         };
-        Ok(Some(ChatTemplate {
-            source,
-            bos_token: token_text(&config["bos_token"]),
-            eos_token: token_text(&config["eos_token"]),
-            now: None,
-        }))
+        Ok(Some(ChatTemplate { source, bos_token: token_text(&config["bos_token"]), eos_token: token_text(&config["eos_token"]), now: None }))
     }
 
     pub fn with_now(mut self, unix_secs: i64) -> Self {
@@ -109,9 +100,7 @@ impl ChatTemplate {
     pub fn capabilities(&self) -> Value {
         use serde_json::json;
         let user = json!({"role": "user", "content": "hi"});
-        let renders = |messages: Vec<Value>, vars: Value, needle: &str| {
-            self.render_with(&messages, &vars).is_ok_and(|t| t.contains(needle))
-        };
+        let renders = |messages: Vec<Value>, vars: Value, needle: &str| self.render_with(&messages, &vars).is_ok_and(|t| t.contains(needle));
         let tool = |name: &str| json!({"type": "function", "function": {"name": name, "description": "probe", "parameters": {"type": "object", "properties": {"a": {"type": "integer"}}}}});
         let call = |name: &str| json!({"id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": {"a": 1}}});
         let assistant = |calls: Vec<Value>| json!({"role": "assistant", "content": null, "tool_calls": calls});
@@ -191,12 +180,9 @@ impl ChatTemplate {
         env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
         let now = self.now;
         env.add_function("strftime_now", move |format: String| -> String { strftime_at(&format, now.unwrap_or_else(unix_now)) });
-        env.add_function("raise_exception", |msg: String| -> Result<String, minijinja::Error> {
-            Err(minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg))
-        });
+        env.add_function("raise_exception", |msg: String| -> Result<String, minijinja::Error> { Err(minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg)) });
         env.add_filter("tojson", |v: minijinja::Value, _options: minijinja::value::Kwargs| -> Result<minijinja::Value, minijinja::Error> {
-            let json = serde_json::to_value(&v)
-                .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
+            let json = serde_json::to_value(&v).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
             Ok(minijinja::Value::from_safe_string(py_json(&json)))
         });
         env.add_filter("string", |v: minijinja::Value| -> Result<minijinja::Value, minijinja::Error> {
@@ -204,8 +190,7 @@ impl ChatTemplate {
             if !matches!(v.kind(), ValueKind::Map | ValueKind::Seq) {
                 return Ok(minijinja::Value::from(v.to_string()));
             }
-            let json = serde_json::to_value(&v)
-                .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
+            let json = serde_json::to_value(&v).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()))?;
             let mut out = String::new();
             write_py_repr(&json, &mut out);
             Ok(minijinja::Value::from(out))
@@ -222,12 +207,10 @@ impl ChatTemplate {
     }
 }
 
-const MONTHS: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 fn generation_blocks_as_ifs(source: &str) -> std::borrow::Cow<'_, str> {
-    static TAG: std::sync::LazyLock<fancy_regex::Regex> =
-        std::sync::LazyLock::new(|| fancy_regex::Regex::new(r"\{%([-+]?)\s*(end)?generation\s*([-+]?)%\}").unwrap());
+    static TAG: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| fancy_regex::Regex::new(r"\{%([-+]?)\s*(end)?generation\s*([-+]?)%\}").unwrap());
     TAG.replace_all(source, |caps: &fancy_regex::Captures| {
         let keyword = if caps.get(2).is_some() { "endif" } else { "if true" };
         format!("{{%{} {keyword} {}%}}", &caps[1], &caps[3])
@@ -414,18 +397,13 @@ mod tests {
     const CHATML: &str = "{% for m in messages %}<|im_start|>{{ m['role'] }}\\n{{ m['content'] }}<|im_end|>\\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\\n{% endif %}";
 
     fn config(template: &str) -> String {
-        format!(
-            r#"{{"chat_template": "{template}", "bos_token": null, "eos_token": "<|im_end|>"}}"#
-        )
+        format!(r#"{{"chat_template": "{template}", "bos_token": null, "eos_token": "<|im_end|>"}}"#)
     }
 
     #[test]
     fn a_user_prompt_is_wrapped_in_the_chatml_turns() {
         let t = ChatTemplate::from_tokenizer_config(&config(CHATML)).unwrap().unwrap();
-        assert_eq!(
-            t.render_user("hi").unwrap(),
-            "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
-        );
+        assert_eq!(t.render_user("hi").unwrap(), "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n");
     }
 
     #[test]

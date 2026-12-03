@@ -36,12 +36,8 @@ struct Reference {
 }
 
 fn reference(name: &str) -> Reference {
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ref_dir().join(format!("{name}.json"))).unwrap())
-            .unwrap();
-    let ids = |key: &str| -> Vec<u32> {
-        meta[key].as_array().map_or(Vec::new(), |a| a.iter().map(|v| v.as_u64().unwrap() as u32).collect())
-    };
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ref_dir().join(format!("{name}.json"))).unwrap()).unwrap();
+    let ids = |key: &str| -> Vec<u32> { meta[key].as_array().map_or(Vec::new(), |a| a.iter().map(|v| v.as_u64().unwrap() as u32).collect()) };
     Reference { tokens: ids("tokens"), greedy: ids("greedy"), meta }
 }
 
@@ -170,9 +166,7 @@ fn logits_and_greedy_match_reference(dir: &str, prefix: &str) {
     let d = max_abs(&ours, &theirs);
     let rows = r.tokens.len();
     let vocab = s.dims.vocab;
-    let top1 = (0..rows)
-        .filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&theirs[i * vocab..(i + 1) * vocab]))
-        .count();
+    let top1 = (0..rows).filter(|&i| argmax(&ours[i * vocab..(i + 1) * vocab]) == argmax(&theirs[i * vocab..(i + 1) * vocab])).count();
     eprintln!("tiny logits max_abs {d} top1 {top1}/{rows}");
     assert!(d <= 1e-3, "{d}");
     assert_eq!(top1, rows);
@@ -377,11 +371,9 @@ fn nvfp4_all_batch_decode_matches_single_sequence_greedy() {
 
 fn batch_decode_matches_single_sequence_greedy(dir: &str, batch: u32) {
     let s = spec_for(dir);
-    let prompts: Vec<Vec<u32>> =
-        (0..batch).map(|q| (0..40u32).map(|i| (i * 7 + q * 131) % 1024).collect()).collect();
+    let prompts: Vec<Vec<u32>> = (0..batch).map(|q| (0..40u32).map(|i| (i * 7 + q * 131) % 1024).collect()).collect();
     let mut single = Runtime::load(&s, 256).unwrap();
-    let expected: Vec<Vec<u32>> =
-        prompts.iter().map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens).collect();
+    let expected: Vec<Vec<u32>> = prompts.iter().map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens).collect();
     drop(single);
     let mut batched = Runtime::load_batched(&s, 256, batch as usize).unwrap();
     assert_eq!(batched.generate_batch(&prompts, 24).unwrap().tokens, expected, "batch {batch}");
@@ -405,11 +397,9 @@ fn nvfp4_batch_2_8_16_decode_matches_single_sequence_greedy() {
 #[ignore = "needs a CUDA GPU"]
 fn head_dim_256_batch_decode_matches_single_sequence_greedy() {
     let s = spec_for(WIDE);
-    let prompts: Vec<Vec<u32>> =
-        (0..4u32).map(|q| (0..40u32).map(|i| (i * 7 + q * 131) % 1024).collect()).collect();
+    let prompts: Vec<Vec<u32>> = (0..4u32).map(|q| (0..40u32).map(|i| (i * 7 + q * 131) % 1024).collect()).collect();
     let mut single = Runtime::load(&s, 256).unwrap();
-    let expected: Vec<Vec<u32>> =
-        prompts.iter().map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens).collect();
+    let expected: Vec<Vec<u32>> = prompts.iter().map(|p| single.generate(p, 24, Sampling::GREEDY).unwrap().tokens).collect();
     drop(single);
     let mut batch = Runtime::load_batched(&s, 256, 4).unwrap();
     assert_eq!(batch.generate_batch(&prompts, 24).unwrap().tokens, expected);
@@ -428,13 +418,7 @@ fn expected_fp8_weight_bytes() -> u64 {
             let elems = view.shape().iter().product::<usize>() as u64;
             total += match view.dtype() {
                 safetensors::Dtype::F8_E4M3 => elems + 4 * view.shape()[0] as u64,
-                _ if name.ends_with("in_proj_a.weight")
-                    || name.ends_with("in_proj_b.weight")
-                    || name == "lm_head.weight"
-                    || name == "model.embed_tokens.weight" =>
-                {
-                    elems * 2
-                }
+                _ if name.ends_with("in_proj_a.weight") || name.ends_with("in_proj_b.weight") || name == "lm_head.weight" || name == "model.embed_tokens.weight" => elems * 2,
                 _ => elems * 4,
             };
         }

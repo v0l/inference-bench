@@ -23,7 +23,6 @@ pub(crate) mod scan_tile;
 #[path = "attention/split.rs"]
 mod split;
 
-
 pub fn emit_attention(kernels: &[AttentionKernel]) -> Result<crate::KirSource, AttentionError> {
     let Some(first) = kernels.first() else { return Ok(crate::KirSource::default()) };
     for k in kernels {

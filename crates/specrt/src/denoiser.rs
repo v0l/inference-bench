@@ -5,8 +5,8 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub const DENOISER: &str = include_str!("../graphs/denoiser.toml");
-pub const DENOISER_CROSS: &str = include_str!("../graphs/denoiser-cross.toml");
+pub const DENOISER: &str = include_str!("../graphs/denoiser.kir");
+pub const DENOISER_CROSS: &str = include_str!("../graphs/denoiser-cross.kir");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -322,7 +322,9 @@ impl DitNode {
             "silu_split" => DitOp::Split { from: from()?, into: into()?, rows: self.rows()?, act: true },
             "copy" => DitOp::Copy { from: from()?, into: into()?, rows: self.rows()? },
             "timestep" => DitOp::TimestepEmbed { from: from()?, into: into()?, table: self.table.as_deref().map(|t| intern(&full(t))) },
-            "rms_norm" => DitOp::RmsNorm { from: from()?, into: into()?, rows: self.rows()?, weight: intern(&full(self.need(&self.weight, "weight")?)), eps: intern(self.eps.as_deref().unwrap_or("norm_eps")) },
+            "rms_norm" => {
+                DitOp::RmsNorm { from: from()?, into: into()?, rows: self.rows()?, weight: intern(&full(self.need(&self.weight, "weight")?)), eps: intern(self.eps.as_deref().unwrap_or("norm_eps")) }
+            }
             "linear" => {
                 let w = self.need(&self.weight, "weight")?;
                 for u in &self.unbiased {
@@ -339,7 +341,16 @@ impl DitNode {
                     Some(other) => bail!("modulate norm {other:?} is not layer or rms"),
                 };
                 ensure!(rms || self.weight.is_none() || self.rows()? == Stream::Seqs, "a layer norm modulate takes a weight only on session rows");
-                DitOp::Modulate { from: from()?, into: into()?, rows: self.rows()?, set: set()?, shift: self.shift.context("modulate needs shift")?, scale: self.scale.context("modulate needs scale")?, rms, weight: self.weight.as_deref().map(|w| intern(&full(w))) }
+                DitOp::Modulate {
+                    from: from()?,
+                    into: into()?,
+                    rows: self.rows()?,
+                    set: set()?,
+                    shift: self.shift.context("modulate needs shift")?,
+                    scale: self.scale.context("modulate needs scale")?,
+                    rms,
+                    weight: self.weight.as_deref().map(|w| intern(&full(w))),
+                }
             }
             "map" => {
                 let text = self.need(&self.expr, "expr")?;
@@ -375,7 +386,7 @@ impl DenoiserGraph {
     }
 
     pub fn parse_kind(text: &str, kind: &str) -> Result<DenoiserGraph> {
-        let g: DenoiserGraph = toml::from_str(text)?;
+        let g: DenoiserGraph = toml::from_str(&crate::spec::normalize(text)?)?;
         ensure!(g.kind == kind, "{} is not a {kind}", g.name);
         Ok(g)
     }
@@ -415,7 +426,17 @@ impl DenoiserGraph {
         for b in &self.block {
             blocks.push(PlanBlock { layers: vec![b.name.clone()], sparse: false, tail: false, ops: lower(&b.node, &format!("{}.{{i}}", b.prefix))? });
         }
-        Ok(Plan { phase: Phase::Forward, tensor_core: true, head: lower(&self.head, "")?, blocks, per_layer: Vec::new(), tail: lower(&self.tail, "")?, mtp: Vec::new(), mtp_head: Vec::new(), window: Vec::new() })
+        Ok(Plan {
+            phase: Phase::Forward,
+            tensor_core: true,
+            head: lower(&self.head, "")?,
+            blocks,
+            per_layer: Vec::new(),
+            tail: lower(&self.tail, "")?,
+            mtp: Vec::new(),
+            mtp_head: Vec::new(),
+            window: Vec::new(),
+        })
     }
 
     pub fn sampling_plan(&self, rule: &kir::expr::Expr, guided: bool) -> Result<Plan> {
@@ -473,7 +494,18 @@ impl DenoiserGraph {
         let d = self.decl(name).with_context(|| format!("the denoiser graph declares no buffer {name:?}"))?;
         let r = rows.map_or_else(|| stream(&d.rows), Ok)?;
         let place = if self.is_input(name) || self.is_output(name) { Place::Input(intern(name)) } else { Place::Local(name.to_string()) };
-        Ok(Tensor::new(place, rows_of(r), spec.size(&d.cols)?, if d.int { Form::I32 } else if d.planes { Form::Planes } else { Form::F32 }))
+        Ok(Tensor::new(
+            place,
+            rows_of(r),
+            spec.size(&d.cols)?,
+            if d.int {
+                Form::I32
+            } else if d.planes {
+                Form::Planes
+            } else {
+                Form::F32
+            },
+        ))
     }
 
     pub fn sections(&self, spec: &DenoiserSpec) -> Result<Vec<(String, usize, Vec<usize>)>> {
@@ -617,12 +649,16 @@ impl Signer<'_> {
                 }
                 sig(Class::RowReduce, reads, vec![Tensor::new(Place::Local("attention planes".into()), Rows::Joint, 3 * h, Form::Planes)], 0)
             }
-            DitOp::JointAttention { into, rows } => sig(Class::Attention, vec![Tensor::new(Place::Local("attention planes".into()), rows_of(rows), 3 * h, Form::Planes)], vec![self.t(into, Some(rows))?], 0),
+            DitOp::JointAttention { into, rows } => {
+                sig(Class::Attention, vec![Tensor::new(Place::Local("attention planes".into()), rows_of(rows), 3 * h, Form::Planes)], vec![self.t(into, Some(rows))?], 0)
+            }
             DitOp::TableAdd { table, from, into } => {
                 let out = self.t(into, None)?;
                 sig(Class::Elementwise, vec![weight(table, 1, out.cols), self.t(from, None)?], vec![out], 0)
             }
-            DitOp::LayerNorm { from, into, rows, weight: w } => sig(Class::RowReduce, vec![self.t(from, Some(rows))?, weight(&format!("{w}.weight"), 1, h), weight(&format!("{w}.bias"), 1, h)], vec![self.t(into, Some(rows))?], 0),
+            DitOp::LayerNorm { from, into, rows, weight: w } => {
+                sig(Class::RowReduce, vec![self.t(from, Some(rows))?, weight(&format!("{w}.weight"), 1, h), weight(&format!("{w}.bias"), 1, h)], vec![self.t(into, Some(rows))?], 0)
+            }
             DitOp::Pack { from, into, rows, norms, .. } => {
                 let parts = pack_parts(norms);
                 let mut reads = vec![Tensor { cols: parts.len() * h, ..self.t(from, Some(rows))? }];
@@ -680,7 +716,10 @@ impl Signer<'_> {
 }
 
 fn covers(written: &BTreeSet<Rows>, read: Rows) -> bool {
-    written.contains(&read) || matches!(read, Rows::Latent | Rows::Image) && (written.contains(&Rows::Image) || written.contains(&Rows::Latent)) || written.contains(&Rows::Joint) && matches!(read, Rows::Image | Rows::Text) || read == Rows::Joint && written.contains(&Rows::Image) && written.contains(&Rows::Text)
+    written.contains(&read)
+        || matches!(read, Rows::Latent | Rows::Image) && (written.contains(&Rows::Image) || written.contains(&Rows::Latent))
+        || written.contains(&Rows::Joint) && matches!(read, Rows::Image | Rows::Text)
+        || read == Rows::Joint && written.contains(&Rows::Image) && written.contains(&Rows::Text)
 }
 
 type Defined = BTreeMap<Place, (Tensor, BTreeSet<Rows>)>;
@@ -772,10 +811,14 @@ pub fn block_invariant(graph: &DenoiserGraph, spec: &DenoiserSpec, plan: &Plan) 
     }
     let mut out = Vec::new();
     for b in &plan.blocks {
-        let sigs: Vec<DitSignature> = b.ops.iter().map(|op| match op {
-            Op::Dit(d) => signer.sign(d),
-            other => bail!("{} is not a denoiser op", other.label()),
-        }).collect::<Result<_>>()?;
+        let sigs: Vec<DitSignature> = b
+            .ops
+            .iter()
+            .map(|op| match op {
+                Op::Dit(d) => signer.sign(d),
+                other => bail!("{} is not a denoiser op", other.label()),
+            })
+            .collect::<Result<_>>()?;
         let writers = |p: &Place| sigs.iter().filter(|s| s.writes.iter().any(|w| &w.place == p)).count();
         let mut block_moving = moving.clone();
         let mut flags: Vec<bool> = Vec::new();
@@ -849,7 +892,16 @@ impl DenoiserReport {
         for s in &self.sections {
             out.push_str(&format!("\n== {} (x{})\n", s.name, s.repeats));
             for (i, o) in s.ops.iter().enumerate() {
-                out.push_str(&format!("{i:>3} {:<44} {:<11} read {:>10} write {:>10} flops {:>12} launches {}{}\n", o.label, format!("{:?}", o.class), o.read, o.written, o.flops, o.launches, if o.invariant { " step invariant" } else { "" }));
+                out.push_str(&format!(
+                    "{i:>3} {:<44} {:<11} read {:>10} write {:>10} flops {:>12} launches {}{}\n",
+                    o.label,
+                    format!("{:?}", o.class),
+                    o.read,
+                    o.written,
+                    o.flops,
+                    o.launches,
+                    if o.invariant { " step invariant" } else { "" }
+                ));
             }
             let (r, w, f, l) = s.totals();
             out.push_str(&format!("    {:<44} {:<11} read {r:>10} write {w:>10} flops {f:>12} launches {l}\n", "total", ""));
@@ -1011,7 +1063,10 @@ pub fn map_description(op: &DitOp, graph: &DenoiserGraph, spec: &DenoiserSpec) -
     }
     let outs: Vec<String> = if decl.planes { vec!["p_out_hi".into(), "p_out_lo".into()] } else { vec!["p_out".into()] };
     let per_row: Vec<String> = outs.iter().cloned().chain(rows.iter().filter(|n| n.as_str() != into).map(|n| format!("p_{n}"))).collect();
-    let mut t = format!("kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_map\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{}]\n", per_row.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", "));
+    let mut t = format!(
+        "kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_map\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{}]\n",
+        per_row.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ")
+    );
     if !scalar.is_empty() {
         t.push_str("\n[rows.stride]\n");
         for s in &scalar {
@@ -1034,10 +1089,12 @@ pub fn map_description(op: &DitOp, graph: &DenoiserGraph, spec: &DenoiserSpec) -
     for n in consts.iter().filter(|c| graph.vectors.contains(c)) {
         t.push_str(&format!("\n[[stage]]\nop = \"tile_load\"\nname = \"v_{n}\"\nsrc = \"p_{n}\"\nlayout = \"(width):(1)\"\nat = [\"i\"]\n"));
     }
-    let body = e.subst(&|n| match name_kind(graph, spec, n) {
-        NameKind::Value => spec.get(n).ok().map(|v| kir::expr::Expr::Lit(format!("{v:?}"))),
-        _ => Some(kir::expr::Expr::Name(format!("v_{n}"))),
-    }).map_err(anyhow::Error::msg)?;
+    let body = e
+        .subst(&|n| match name_kind(graph, spec, n) {
+            NameKind::Value => spec.get(n).ok().map(|v| kir::expr::Expr::Lit(format!("{v:?}"))),
+            _ => Some(kir::expr::Expr::Name(format!("v_{n}"))),
+        })
+        .map_err(anyhow::Error::msg)?;
     t.push_str(&format!("\n[[stage]]\nop = \"epilogue\"\nname = \"y\"\nexpr = \"{body}\"\n"));
     if decl.planes {
         t.push_str("\n[[stage]]\nop = \"split_store\"\ndst = \"p_out_hi\"\nlo = \"p_out_lo\"\nvalue = \"y\"\n");
@@ -1100,7 +1157,10 @@ pub fn step_description(op: &DitOp, graph: &DenoiserGraph) -> Result<String> {
     let scalars: &[&str] = if guided { &["s0", "s1", "g"] } else { &["s0", "s1"] };
     let mut names = Vec::new();
     rule.names(&mut names);
-    let mut t = format!("kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_step\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [\"p_x\", {}]\n", rows.iter().map(|r| format!("\"p_{r}\"")).collect::<Vec<_>>().join(", "));
+    let mut t = format!(
+        "kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_step\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [\"p_x\", {}]\n",
+        rows.iter().map(|r| format!("\"p_{r}\"")).collect::<Vec<_>>().join(", ")
+    );
     t.push_str("\n[[param]]\nname = \"p_x\"\nrole = \"activation\"\naccess = \"write\"\n");
     for p in rows.iter().chain(scalars) {
         t.push_str(&format!("\n[[param]]\nname = \"p_{p}\"\nrole = \"activation\"\naccess = \"read\"\n"));
@@ -1140,7 +1200,10 @@ pub fn multistep_description(op: &DitOp, graph: &DenoiserGraph) -> Result<String
     let mut per_row: Vec<String> = vec!["p_x".into()];
     per_row.extend(states.iter().map(|s| format!("p_{s}")));
     per_row.extend(rows.iter().map(|s| format!("p_{s}")));
-    let mut t = format!("kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_multistep\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{}]\n", per_row.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", "));
+    let mut t = format!(
+        "kind = \"kir-kernel\"\nfamily = \"compose\"\nname = \"dit_multistep\"\nthreads = 256\n\n[args]\nwidth = \"{width}\"\n\n[rows]\niter = \"grid\"\naddress = \"advance\"\nper_row = [{}]\n",
+        per_row.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ")
+    );
     for p in std::iter::once(&"x").chain(&states) {
         t.push_str(&format!("\n[[param]]\nname = \"p_{p}\"\nrole = \"activation\"\naccess = \"write\"\n"));
     }

@@ -338,12 +338,15 @@ impl Engine {
         let d = self.duplex.latent_dim;
         for start in (0..p.len()).step_by(chunk) {
             let end = (start + chunk).min(p.len());
-            self.rt.set_inputs(end - start, &[
-                ("model_latent", &p.model_latents[start * d..end * d]),
-                ("user_latent", &p.user_latents[start * d..end * d]),
-                ("model_mask", &p.model_mask[start..end]),
-                ("user_mask", &p.user_mask[start..end]),
-            ])?;
+            self.rt.set_inputs(
+                end - start,
+                &[
+                    ("model_latent", &p.model_latents[start * d..end * d]),
+                    ("user_latent", &p.user_latents[start * d..end * d]),
+                    ("model_mask", &p.model_mask[start..end]),
+                    ("user_mask", &p.user_mask[start..end]),
+                ],
+            )?;
             self.rt.prefill_slot(&mut self.st, slot, &p.tokens[start..end], start, None)?;
         }
         Ok(())
@@ -483,7 +486,14 @@ impl Engine {
             return Sampling::GREEDY;
         }
         let s = &self.duplex.sampling;
-        Sampling { temperature: live.temperature.unwrap_or(s.temperature), seed: (live.seed as u32) ^ (live.slot as u32).wrapping_mul(0x9e37_79b9), top_k: s.top_k, top_p: s.top_p, min_p: 0.0, logprobs: None }
+        Sampling {
+            temperature: live.temperature.unwrap_or(s.temperature),
+            seed: (live.seed as u32) ^ (live.slot as u32).wrapping_mul(0x9e37_79b9),
+            top_k: s.top_k,
+            top_p: s.top_p,
+            min_p: 0.0,
+            logprobs: None,
+        }
     }
 
     fn noise_inputs(&mut self, ids: &[SessionId], n: usize, with_user: bool) -> Result<()> {
@@ -535,10 +545,13 @@ impl Engine {
         self.set_guidance(ids, n)?;
         self.plans(ids, n)?;
         self.noise_inputs(ids, n, false)?;
-        let rows: Vec<DecodeRow> = ids.iter().map(|id| {
-            let l = &self.sessions[id];
-            DecodeRow { slot: l.slot, token: 0, pos: 0, sampling: self.sampling_of(l), step: l.frame as u32 }
-        }).collect();
+        let rows: Vec<DecodeRow> = ids
+            .iter()
+            .map(|id| {
+                let l = &self.sessions[id];
+                DecodeRow { slot: l.slot, token: 0, pos: 0, sampling: self.sampling_of(l), step: l.frame as u32 }
+            })
+            .collect();
         self.stage_params(&rows, n)?;
         self.text_kernels(n)?;
         let b = self.batches.get_mut(&n).unwrap();

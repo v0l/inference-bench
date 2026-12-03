@@ -7,6 +7,13 @@ fn fixture(dir: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
 }
 
+fn link(src: &Path, dst: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(src, dst).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(src, dst).unwrap();
+}
+
 fn hub_copy(dir: &str, tag: &str) -> (PathBuf, PathBuf) {
     let hub = std::env::temp_dir().join(format!("quant-cache-{}-{tag}", std::process::id()));
     std::fs::remove_dir_all(&hub).ok();
@@ -15,7 +22,7 @@ fn hub_copy(dir: &str, tag: &str) -> (PathBuf, PathBuf) {
     for entry in std::fs::read_dir(fixture(dir)).unwrap() {
         let p = entry.unwrap().path();
         if p.is_file() {
-            std::os::unix::fs::symlink(&p, snapshot.join(p.file_name().unwrap())).unwrap();
+            link(&p, &snapshot.join(p.file_name().unwrap()));
         }
     }
     (hub, snapshot)
@@ -27,7 +34,10 @@ fn spec_at(snapshot: &Path, dir: &str) -> Spec {
     spec.repo = snapshot.display().to_string();
     spec.quant_keep.first_layers = 0;
     spec.quant_keep.last_layers = 0;
-    spec.quant_plan = QuantPlan { layers: (0..spec.layers.count).map(|l| if l == 1 && spec.moe.is_none() { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l == 0) }).collect(), kernels: Vec::new() };
+    spec.quant_plan = QuantPlan {
+        layers: (0..spec.layers.count).map(|l| if l == 1 && spec.moe.is_none() { LayerQuant::new(Quant::Fp8Channel, true) } else { LayerQuant::new(Quant::Nvfp4G16, l == 0) }).collect(),
+        kernels: Vec::new(),
+    };
     spec.runtime.quantize_cache = true;
     spec.apply_quantize().unwrap();
     spec
@@ -139,7 +149,7 @@ fn the_cache_key_follows_the_plan_the_source_files_and_the_format_but_not_servin
     let copy = hub.join("copy.safetensors");
     std::fs::copy(&target, &copy).unwrap();
     std::fs::OpenOptions::new().append(true).open(&copy).unwrap().set_len(std::fs::metadata(&target).unwrap().len() + 1).unwrap();
-    std::os::unix::fs::symlink(&copy, &shard).unwrap();
+    link(&copy, &shard);
     assert_ne!(key(&spec, &files).unwrap(), base, "changed source weights are a different cache");
     std::fs::remove_dir_all(&hub).ok();
 }

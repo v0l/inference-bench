@@ -32,6 +32,7 @@ assets = [
 [dependencies]
 specrt = { package = "inference-bench-specrt", path = "../specrt" }
 inference-bench-kir = { path = "../kir" }
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }
 inference-bench-core.workspace = true
 inference-bench-server = { path = "../server" }
 tracing.workspace = true

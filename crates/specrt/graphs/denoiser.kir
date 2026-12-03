@@ -1,0 +1,88 @@
+denoiser-graph denoiser {
+    block = [
+        { count = "double", name = "double", node = [{ in = "x", op = "modulate", out = "xn", rows = "image", scale = 1, set = "mod_image", shift = 0 }, { in = "x", op = "modulate", out = "xn", rows = "text", scale = 1, set = "mod_text", shift = 0 }, { in = "xn", op = "linear", out = "qkv", rows = "image", weight = "attn.to_q+attn.to_k+attn.to_v" }, { in = "xn", op = "linear", out = "qkv", rows = "text", weight = "attn.add_q_proj+attn.add_k_proj+attn.add_v_proj" }, { image = "attn.norm", in = "qkv", op = "axis_rope", text = "attn.norm_added" }, { op = "joint_attention", out = "attn" }, { in = "attn", op = "linear", out = "branch", rows = "image", weight = "attn.to_out.0" }, { in = "attn", op = "linear", out = "branch", rows = "text", weight = "attn.to_add_out" }, { gate = 2, in = "branch", op = "gated_add", rows = "image", set = "mod_image" }, { gate = 2, in = "branch", op = "gated_add", rows = "text", set = "mod_text" }, { in = "x", op = "modulate", out = "xn", rows = "image", scale = 4, set = "mod_image", shift = 3 }, { in = "x", op = "modulate", out = "xn", rows = "text", scale = 4, set = "mod_text", shift = 3 }, { in = "xn", op = "linear", out = "gate_up", rows = "image", weight = "ff.linear_in" }, { in = "xn", op = "linear", out = "gate_up", rows = "text", weight = "ff_context.linear_in" }, { in = "gate_up", offset = "0", op = "glu", out = "act", rows = "image" }, { in = "gate_up", offset = "0", op = "glu", out = "act", rows = "text" }, { in = "act", op = "linear", out = "branch", rows = "image", weight = "ff.linear_out" }, { in = "act", op = "linear", out = "branch", rows = "text", weight = "ff_context.linear_out" }, { gate = 5, in = "branch", op = "gated_add", rows = "image", set = "mod_image" }, { gate = 5, in = "branch", op = "gated_add", rows = "text", set = "mod_text" }], prefix = "transformer_blocks" },
+        { count = "single", name = "single", node = [{ in = "x", op = "modulate", out = "xn", rows = "joint", scale = 1, set = "mod_single", shift = 0 }, { in = "xn", op = "linear", out = "fused", rows = "joint", weight = "attn.to_qkv_mlp_proj" }, { image = "attn.norm", in = "fused", op = "axis_rope", text = "attn.norm" }, { op = "joint_attention", out = "attn" }, { in = "fused", offset = "qkv", op = "glu", out = "act", rows = "joint" }, { in = "attn", op = "linear", out = "branch", rows = "joint", weight = "attn.to_out[0:hidden]" }, { add = true, in = "act", op = "linear", out = "branch", rows = "joint", weight = "attn.to_out[hidden:cat]" }, { gate = 2, in = "branch", op = "gated_add", rows = "joint", set = "mod_single" }], prefix = "single_transformer_blocks" },
+    ];
+    buffer = [
+        { cols = "hidden", name = "x", rows = "joint" },
+        { cols = "hidden", name = "xn", planes = true, rows = "joint" },
+        { cols = "qkv", name = "qkv", rows = "joint" },
+        { cols = "fused", name = "fused", rows = "joint" },
+        { cols = "hidden", name = "attn", planes = true, rows = "joint" },
+        { cols = "gate_up", name = "gate_up", rows = "joint" },
+        { cols = "mlp", name = "act", planes = true, rows = "joint" },
+        { cols = "hidden", name = "branch", rows = "joint" },
+        { cols = "in_channels", name = "tokens", planes = true, rows = "image" },
+        { cols = "joint_dim", name = "text_planes", planes = true, rows = "text" },
+        { cols = "hidden", name = "context", rows = "text" },
+        { cols = "freq", name = "tproj", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "t1", rows = "seqs" },
+        { cols = "hidden", name = "t1_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "temb", rows = "seqs" },
+        { cols = "hidden", name = "temb_act", planes = true, rows = "seqs" },
+        { cols = "mod2", name = "mod_image", rows = "seqs" },
+        { cols = "mod2", name = "mod_text", rows = "seqs" },
+        { cols = "mod1", name = "mod_single", rows = "seqs" },
+        { cols = "mod0", name = "mod_out", rows = "seqs" },
+        { cols = "out_channels", name = "velocity", rows = "image" },
+    ];
+    classes = ["Flux2Transformer2DModel"];
+    fields {
+        axes = ["transformer.axes_dims_rope"];
+        double = ["transformer.num_layers"];
+        freq = ["transformer.timestep_guidance_channels"];
+        head_dim = ["transformer.attention_head_dim"];
+        heads = ["transformer.num_attention_heads"];
+        in_channels = ["transformer.in_channels"];
+        joint_dim = ["transformer.joint_attention_dim"];
+        latent_patch = ["vae.patch_size.0", "transformer.patch_size"];
+        mlp_ratio = ["transformer.mlp_ratio"];
+        norm_eps = ["transformer.eps"];
+        out_channels = ["transformer.out_channels", "transformer.in_channels"];
+        rope_theta = ["transformer.rope_theta"];
+        single = ["transformer.num_single_layers"];
+        time_scale = ["transformer.timestep_scale", "pipeline.timestep_scale"];
+    }
+    head = [
+        { in = "latent", op = "split", out = "tokens", rows = "image" },
+        { in = "text", op = "split", out = "text_planes", rows = "text" },
+        { in = "text_planes", op = "linear", out = "context", rows = "text", weight = "context_embedder" },
+        { in = "context", op = "copy", out = "x", rows = "text" },
+        { in = "tokens", op = "linear", out = "x", rows = "image", weight = "x_embedder" },
+        { in = "timestep", op = "timestep", out = "tproj" },
+        { in = "tproj", op = "linear", out = "t1", rows = "seqs", weight = "time_guidance_embed.timestep_embedder.linear_1" },
+        { in = "t1", op = "silu_split", out = "t1_act", rows = "seqs" },
+        { in = "t1_act", op = "linear", out = "temb", rows = "seqs", weight = "time_guidance_embed.timestep_embedder.linear_2" },
+        { in = "temb", op = "silu_split", out = "temb_act", rows = "seqs" },
+        { in = "temb_act", op = "linear", out = "mod_image", rows = "seqs", weight = "double_stream_modulation_img.linear" },
+        { in = "temb_act", op = "linear", out = "mod_text", rows = "seqs", weight = "double_stream_modulation_txt.linear" },
+        { in = "temb_act", op = "linear", out = "mod_single", rows = "seqs", weight = "single_stream_modulation.linear" },
+        { in = "temb_act", op = "linear", out = "mod_out", rows = "seqs", weight = "norm_out.linear" },
+    ];
+    input = [
+        { cols = "in_channels", name = "latent", rows = "latent" },
+        { cols = "joint_dim", name = "text", rows = "text" },
+        { cols = "1", name = "timestep", rows = "seqs" },
+        { cols = "axes_count", int = true, name = "ids", rows = "joint" },
+        { cols = "3", name = "step", rows = "seqs" },
+    ];
+    step = [
+        { in = "velocity", op = "scheduler_step", out = "latent" },
+    ];
+    symbols {
+        cat = "hidden + mlp";
+        fused = "3 * hidden + 2 * mlp";
+        gate_up = "2 * mlp";
+        grid_channels = "in_channels / (latent_patch * latent_patch)";
+        hidden = "heads * head_dim";
+        mlp = "floor(hidden * mlp_ratio)";
+        mod0 = "2 * hidden";
+        mod1 = "3 * hidden";
+        mod2 = "6 * hidden";
+        qkv = "3 * hidden";
+    }
+    tail = [
+        { in = "x", op = "modulate", out = "xn", rows = "image", scale = 0, set = "mod_out", shift = 1 },
+        { in = "xn", op = "linear", out = "velocity", rows = "image", weight = "proj_out" },
+    ];
+}

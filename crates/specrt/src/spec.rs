@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use kir as kir;
+use kir;
 
 pub const SPEC_FORMAT: u32 = 21;
 
@@ -11,6 +11,16 @@ pub fn modelopt_verified() -> bool {
 }
 
 pub const EMBEDDED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded_specs.rs"));
+
+pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>> {
+    kirlang::convert::normalize(text).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+pub const TOML_SPECS_ACCEPTED: bool = true;
+
+pub fn is_kir_text(text: &str) -> bool {
+    kir::module::is_module(text) || kir::module::is_native_kernel(text)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Checked {
@@ -24,7 +34,6 @@ pub fn needs_newer_note(min_engine: u32) -> String {
     format!("needs a newer inference-bench (spec format {min_engine}, this build reads {SPEC_FORMAT})")
 }
 
-
 fn rename_old_ids(value: &toml::Table) -> Option<toml::Table> {
     let aliases: toml::Table = toml::from_str(include_str!("../spec-aliases.toml")).expect("spec-aliases.toml is valid");
     let old = value.get("rope")?.get("scaling")?.get("kind")?.as_str()?;
@@ -36,6 +45,14 @@ fn rename_old_ids(value: &toml::Table) -> Option<toml::Table> {
 }
 
 pub fn check(text: &str) -> Result<Checked> {
+    if !is_kir_text(text) {
+        if !TOML_SPECS_ACCEPTED {
+            bail!("TOML specs are no longer read: convert this file with `inference-bench kirlang convert --write FILE.toml` and use the .kir file");
+        }
+        tracing::warn!("a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`");
+    }
+    let text = normalize(text)?;
+    let text = text.as_ref();
     let value: toml::Table = toml::from_str(text)?;
     let renamed = rename_old_ids(&value);
     let renamed_text;
@@ -80,6 +97,7 @@ pub enum Quant {
     #[serde(rename = "nvfp4_g16")]
     Nvfp4G16,
     Gguf,
+    Affine,
 }
 
 impl Quant {
@@ -88,7 +106,7 @@ impl Quant {
     }
 
     pub fn quantised_checkpoint(self) -> bool {
-        matches!(self, Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Nvfp4G16)
+        matches!(self, Quant::Fp8Block128 | Quant::Fp8Channel | Quant::Nvfp4G16 | Quant::Affine)
     }
 }
 
@@ -183,6 +201,7 @@ pub enum BackendChoice {
     Auto,
     Cuda,
     Wgpu,
+    Metal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +212,8 @@ pub struct RuntimeOptions {
     #[serde(skip_serializing_if = "is_false")]
     pub pdl: bool,
     pub fuse: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub delta_joins: bool,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub fuse_speculate: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -254,6 +275,14 @@ pub struct RuntimeOptions {
     pub quantize_recipe: Option<PathBuf>,
     #[serde(skip_serializing_if = "is_false")]
     pub quantize_cache: bool,
+    #[serde(default = "default_keep_warm_s", skip_serializing_if = "is_default_keep_warm_s")]
+    pub keep_warm_s: u32,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub nocopy_weights: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pipeline_depth: u32,
+    #[serde(skip_serializing_if = "is_false")]
+    pub metal_icb: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,12 +323,7 @@ pub struct QuantKeep {
 
 impl Default for QuantKeep {
     fn default() -> Self {
-        QuantKeep {
-            first_layers: 2,
-            last_layers: 2,
-            tensors: ["embed_tokens", "lm_head", "norm", "mlp.gate.weight", "router", "shared_expert_gate"].map(String::from).to_vec(),
-            sensitive: Vec::new(),
-        }
+        QuantKeep { first_layers: 2, last_layers: 2, tensors: ["embed_tokens", "lm_head", "norm", "mlp.gate.weight", "router", "shared_expert_gate"].map(String::from).to_vec(), sensitive: Vec::new() }
     }
 }
 
@@ -518,7 +542,49 @@ impl PrefixCacheOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
-        RuntimeOptions { backend: BackendChoice::Auto, graphs: true, pdl: false, fuse: true, fuse_speculate: true, store_epilogue: false, pdl_hoist: false, tile: TileChoice::Auto, gemm_select: GemmSelect::Measured, big_tile: None, fp4_tile: None, fp8_tile: None, fp4_stages: None, prefill_chunk: None, unsplit: Vec::new(), split_activations: None, gemm_fp32: false, chunked_scan: true, swap_rows: true, wide_heads: true, fp4_tma: true, kv_dtype: KvDtype::F16, ssm_dtype: SsmDtype::F32, kv_f16_layers: None, rope_extension: None, cache_dir: None, cache_max_bytes: None, compile_jobs: None, prefix_cache: PrefixCacheOptions::default(), loader: crate::loader::LoaderOptions::default(), vision: VisionOptions::default(), offload: crate::offload::OffloadSettings::default(), requant: Requant::default(), quantize: QuantizeChoice::Off, quantize_recipe: None, quantize_cache: false }
+        RuntimeOptions {
+            backend: BackendChoice::Auto,
+            graphs: true,
+            pdl: false,
+            fuse: true,
+            delta_joins: false,
+            fuse_speculate: true,
+            store_epilogue: false,
+            pdl_hoist: false,
+            tile: TileChoice::Auto,
+            gemm_select: GemmSelect::Measured,
+            big_tile: None,
+            fp4_tile: None,
+            fp8_tile: None,
+            fp4_stages: None,
+            prefill_chunk: None,
+            unsplit: Vec::new(),
+            split_activations: None,
+            gemm_fp32: false,
+            chunked_scan: true,
+            swap_rows: true,
+            wide_heads: true,
+            fp4_tma: true,
+            kv_dtype: KvDtype::F16,
+            ssm_dtype: SsmDtype::F32,
+            kv_f16_layers: None,
+            rope_extension: None,
+            cache_dir: None,
+            cache_max_bytes: None,
+            compile_jobs: None,
+            prefix_cache: PrefixCacheOptions::default(),
+            loader: crate::loader::LoaderOptions::default(),
+            vision: VisionOptions::default(),
+            offload: crate::offload::OffloadSettings::default(),
+            requant: Requant::default(),
+            quantize: QuantizeChoice::Off,
+            quantize_recipe: None,
+            quantize_cache: false,
+            keep_warm_s: DEFAULT_KEEP_WARM_S,
+            nocopy_weights: true,
+            pipeline_depth: 0,
+            metal_icb: false,
+        }
     }
 }
 
@@ -547,10 +613,7 @@ impl RuntimeOptions {
             ensure!(bn.is_multiple_of(16 * wn), "[runtime] fp4_tile [{bm}, {bn}, {wm}, {wn}] needs bn a multiple of 16 * wn");
         }
         for name in &self.unsplit {
-            ensure!(
-                crate::codegen::MMA_LINEARS.iter().chain(&crate::codegen::GDN_LINEARS).any(|l| l == name),
-                "[runtime] unsplit names {name}, which is not a linear"
-            );
+            ensure!(crate::codegen::MMA_LINEARS.iter().chain(&crate::codegen::GDN_LINEARS).any(|l| l == name), "[runtime] unsplit names {name}, which is not a linear");
         }
         Ok(())
     }
@@ -583,7 +646,10 @@ impl Block {
     }
 
     pub fn parse(name: &str) -> Result<Block> {
-        [Block::Dense, Block::Full, Block::Sliding, Block::Linear, Block::Shared, Block::Compressed, Block::Indexed, Block::Mlp].into_iter().find(|b| b.name() == name).with_context(|| format!("{name:?} is not a layer kind"))
+        [Block::Dense, Block::Full, Block::Sliding, Block::Linear, Block::Shared, Block::Compressed, Block::Indexed, Block::Mlp]
+            .into_iter()
+            .find(|b| b.name() == name)
+            .with_context(|| format!("{name:?} is not a layer kind"))
     }
 
     pub fn name(self) -> &'static str {
@@ -951,11 +1017,7 @@ impl GatedResidual {
     }
 
     pub fn head_weights(&self) -> Vec<(String, String)> {
-        if self.collapses() {
-            self.collect_weights(self.node.iter().filter(|n| matches!(n.op.as_str(), "expand" | "collapse")))
-        } else {
-            self.weights(GatedStage::Collapse)
-        }
+        if self.collapses() { self.collect_weights(self.node.iter().filter(|n| matches!(n.op.as_str(), "expand" | "collapse"))) } else { self.weights(GatedStage::Collapse) }
     }
 
     fn collect_weights<'a>(&self, nodes: impl Iterator<Item = &'a crate::graph::Node>) -> Vec<(String, String)> {
@@ -1664,6 +1726,8 @@ pub struct Spec {
     pub plain_activations: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub iq_quants: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affine: Option<crate::affine_quant::AffineQuant>,
     #[serde(default, skip_serializing_if = "crate::quant_map::QuantMap::is_empty")]
     pub quant_map: crate::quant_map::QuantMap,
     #[serde(default, skip_serializing_if = "QuantKeep::is_default")]
@@ -1981,18 +2045,73 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+pub const DEFAULT_KEEP_WARM_S: u32 = 60;
+
+fn default_keep_warm_s() -> u32 {
+    DEFAULT_KEEP_WARM_S
+}
+
+fn is_default_keep_warm_s(n: &u32) -> bool {
+    *n == DEFAULT_KEEP_WARM_S
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
 
 pub const HF_CONFIG_KEYS: &[&str] = &[
-    "model_type", "hidden_size", "intermediate_size", "moe_intermediate_size", "shared_expert_intermediate_size", "num_experts",
-    "num_experts_per_tok", "mlp_only_layers", "decoder_sparse_step", "norm_topk_prob", "num_hidden_layers", "num_attention_heads", "num_key_value_heads",
-    "head_dim", "vocab_size", "rms_norm_eps", "rope_theta", "hidden_act", "hidden_activation", "tie_word_embeddings", "attention_bias",
-    "n_shared_experts", "routed_scaling_factor", "n_group", "topk_group", "num_hash_layers", "swiglu_alpha", "swiglu_limit", "first_k_dense_replace", "n_routed_experts", "num_nextn_predict_layers", "linear_attn_config",
-    "rope_scaling", "rope_parameters", "torch_dtype", "dtype", "attn_output_gate", "partial_rotary_factor", "layer_types",
-    "full_attention_interval", "sliding_window", "linear_num_key_heads", "linear_num_value_heads", "linear_key_head_dim", "linear_value_head_dim",
-    "linear_conv_kernel_dim", "mtp_num_hidden_layers", "attn_logit_softcapping", "final_logit_softcapping", "query_pre_attn_scalar", "text_config", "quantization_config",
+    "model_type",
+    "hidden_size",
+    "intermediate_size",
+    "moe_intermediate_size",
+    "shared_expert_intermediate_size",
+    "num_experts",
+    "num_experts_per_tok",
+    "mlp_only_layers",
+    "decoder_sparse_step",
+    "norm_topk_prob",
+    "num_hidden_layers",
+    "num_attention_heads",
+    "num_key_value_heads",
+    "head_dim",
+    "vocab_size",
+    "rms_norm_eps",
+    "rope_theta",
+    "hidden_act",
+    "hidden_activation",
+    "tie_word_embeddings",
+    "attention_bias",
+    "n_shared_experts",
+    "routed_scaling_factor",
+    "n_group",
+    "topk_group",
+    "num_hash_layers",
+    "swiglu_alpha",
+    "swiglu_limit",
+    "first_k_dense_replace",
+    "n_routed_experts",
+    "num_nextn_predict_layers",
+    "linear_attn_config",
+    "rope_scaling",
+    "rope_parameters",
+    "torch_dtype",
+    "dtype",
+    "attn_output_gate",
+    "partial_rotary_factor",
+    "layer_types",
+    "full_attention_interval",
+    "sliding_window",
+    "linear_num_key_heads",
+    "linear_num_value_heads",
+    "linear_key_head_dim",
+    "linear_value_head_dim",
+    "linear_conv_kernel_dim",
+    "mtp_num_hidden_layers",
+    "attn_logit_softcapping",
+    "final_logit_softcapping",
+    "query_pre_attn_scalar",
+    "text_config",
+    "quantization_config",
 ];
 
 pub fn unread_hf_keys(json: &str) -> Vec<(String, String)> {
@@ -2084,12 +2203,7 @@ fn nope_layers(rope: &crate::family::FamilyRope, config: &serde_json::Value, lay
         return (0..layers).collect();
     }
     let Some(flags) = rope.nope_flags.as_deref().and_then(|k| config.get(k)).and_then(|v| v.as_array()) else { return Vec::new() };
-    flags
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| f.as_u64() == Some(0) || f.as_bool() == Some(false))
-        .map(|(i, _)| i)
-        .collect()
+    flags.iter().enumerate().filter(|(_, f)| f.as_u64() == Some(0) || f.as_bool() == Some(false)).map(|(i, _)| i).collect()
 }
 
 fn layer_pattern(blocks_spec: &crate::family::FamilyBlocks, types: &[String], strict: bool) -> Result<Vec<Block>> {
@@ -2102,9 +2216,7 @@ fn layer_pattern(blocks_spec: &crate::family::FamilyBlocks, types: &[String], st
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(!blocks.is_empty(), "layer_types is empty");
-    let period = (1..=blocks.len())
-        .find(|&p| blocks.len().is_multiple_of(p) && blocks.iter().enumerate().all(|(i, b)| *b == blocks[i % p]))
-        .unwrap_or(blocks.len());
+    let period = (1..=blocks.len()).find(|&p| blocks.len().is_multiple_of(p) && blocks.iter().enumerate().all(|(i, b)| *b == blocks[i % p])).unwrap_or(blocks.len());
     Ok(blocks[..period].to_vec())
 }
 
@@ -2160,10 +2272,7 @@ impl Slot {
 }
 
 fn target_slot(rule: &crate::family::FamilyQuant, target: &str) -> Result<Slot> {
-    let rest = target
-        .split_once(rule.layer_marker.as_str())
-        .map(|(_, r)| r)
-        .with_context(|| format!("quantisation target {target} is not a layer projection"))?;
+    let rest = target.split_once(rule.layer_marker.as_str()).map(|(_, r)| r).with_context(|| format!("quantisation target {target} is not a layer projection"))?;
     let (layer, module) = rest.split_once('.').context("layer target without a module")?;
     let layer: usize = layer.parse().with_context(|| format!("target {target}"))?;
     Ok(Slot { layer, module: module.to_string() })
@@ -2319,28 +2428,17 @@ fn parse_compressed(rule: &crate::family::FamilyQuant, q: &serde_json::Value, la
                 mlp_act = group_act;
             }
         } else {
-            ensure!(
-                projection.is_none_or(|p| p == quant),
-                "layer {layer} {} is {quant:?} but other attention projections are {projection:?}",
-                slot.module
-            );
+            ensure!(projection.is_none_or(|p| p == quant), "layer {layer} {} is {quant:?} but other attention projections are {projection:?}", slot.module);
             projection = Some(quant);
             act = group_act;
         }
     }
     let quant = projection.context("the quantisation config covers no attention projection")?;
     ensure!(quant == Quant::Fp8Channel, "attention projections in {quant:?} are not supported");
-    let mlp: Vec<Quant> = mlp
-        .into_iter()
-        .enumerate()
-        .map(|(i, m)| m.with_context(|| format!("the MLP of layer {i} is not quantised")))
-        .collect::<Result<_>>()?;
+    let mlp: Vec<Quant> = mlp.into_iter().enumerate().map(|(i, m)| m.with_context(|| format!("the MLP of layer {i} is not quantised"))).collect::<Result<_>>()?;
     let first = mlp[0];
     let until = mlp.iter().position(|&m| m != first).unwrap_or(layers);
-    ensure!(
-        mlp[until..].iter().all(|&m| m == quant),
-        "MLP quantisation must be one kind for the first layers and the projection kind after them"
-    );
+    ensure!(mlp[until..].iter().all(|&m| m == quant), "MLP quantisation must be one kind for the first layers and the projection kind after them");
     let mlp = (first != quant).then_some((first, (until < layers).then_some(until)));
     let act = if quant.is_fp8() { act } else { ActQuant::None };
     let mlp_act = if mlp.is_some_and(|m| m.0 == Quant::Nvfp4G16) && mlp_act == ActQuant::Fp4 { ActQuant::Fp4 } else { ActQuant::None };
@@ -2380,12 +2478,7 @@ fn parse_rope_scaling(rope: &crate::family::FamilyRope, value: Option<&serde_jso
     let Some(v) = value.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    let kind = rope
-        .type_keys
-        .iter()
-        .find_map(|k| v.get(k))
-        .and_then(|k| k.as_str())
-        .context("rope_scaling has no type")?;
+    let kind = rope.type_keys.iter().find_map(|k| v.get(k)).and_then(|k| k.as_str()).context("rope_scaling has no type")?;
     if rope.unscaled.iter().any(|u| u == kind) {
         return Ok(None);
     }
@@ -2415,24 +2508,13 @@ fn parse_rope_scaling(rope: &crate::family::FamilyRope, value: Option<&serde_jso
     let Some(&scaling_kind) = rope.types.get(kind) else { bail!("rope_scaling {kind} is not supported") };
     match scaling_kind {
         RopeScalingKind::Longrope => unreachable!("handled above"),
-        RopeScalingKind::Linear => Ok(Some(RopeScaling {
-            kind: scaling_kind,
-            factor,
-            low_freq_factor: None,
-            high_freq_factor: None,
-            original_max_positions: None,
-            yarn: None,
-            longrope: None,
-        })),
+        RopeScalingKind::Linear => Ok(Some(RopeScaling { kind: scaling_kind, factor, low_freq_factor: None, high_freq_factor: None, original_max_positions: None, yarn: None, longrope: None })),
         RopeScalingKind::Banded => Ok(Some(RopeScaling {
             kind: scaling_kind,
             factor,
             low_freq_factor: Some(num("low_freq_factor").context("no low_freq_factor")?),
             high_freq_factor: Some(num("high_freq_factor").context("no high_freq_factor")?),
-            original_max_positions: Some(
-                num("original_max_positions")
-                    .context("no original_max_position_embeddings")?,
-            ),
+            original_max_positions: Some(num("original_max_positions").context("no original_max_position_embeddings")?),
             yarn: None,
             longrope: None,
         })),
@@ -2588,7 +2670,9 @@ impl Spec {
         );
         ensure!(m.shared_slots() <= 1 || experts_quant == Quant::Bf16, "shared experts wider than the routed experts are only supported with bf16 weights");
         ensure!(
-            self.dims.hidden.is_multiple_of(256) || (m.expert_block.is_some_and(|b| b.device_packed()) && self.dims.hidden.is_multiple_of(64)) || (experts_quant == Quant::Bf16 && self.dims.hidden.is_multiple_of(32)),
+            self.dims.hidden.is_multiple_of(256)
+                || (m.expert_block.is_some_and(|b| b.device_packed()) && self.dims.hidden.is_multiple_of(64))
+                || (experts_quant == Quant::Bf16 && self.dims.hidden.is_multiple_of(32)),
             "mixture-of-experts needs hidden to be a multiple of 256 (64 with block scaled experts, 32 with bf16 experts)"
         );
         Ok(())
@@ -2638,17 +2722,8 @@ impl Spec {
                 value["model_type"] = t;
             }
         }
-        let family = if strict {
-            registry.strict_for(value.get("model_type").and_then(|t| t.as_str()).unwrap_or(""))?
-        } else {
-            registry.describing()?
-        };
-        let attn_flags = (
-            family.attention.qkv_bias.read(&value),
-            family.attention.o_bias.read(&value),
-            family.attention.qk_norm.read(&value),
-            family.attention.output_gate.read(&value),
-        );
+        let family = if strict { registry.strict_for(value.get("model_type").and_then(|t| t.as_str()).unwrap_or(""))? } else { registry.describing()? };
+        let attn_flags = (family.attention.qkv_bias.read(&value), family.attention.o_bias.read(&value), family.attention.qk_norm.read(&value), family.attention.output_gate.read(&value));
         let k_bias = family.attention.k_bias.read(&value);
         family.normalise(&mut value);
         let mut refused = Vec::new();
@@ -2670,12 +2745,7 @@ impl Spec {
                 }
             }
         }
-        let dtype_values: std::collections::HashMap<&str, String> = family
-            .dtypes
-            .keys
-            .iter()
-            .filter_map(|k| Some((k.as_str(), value.get(k)?.as_str()?.to_string())))
-            .collect();
+        let dtype_values: std::collections::HashMap<&str, String> = family.dtypes.keys.iter().filter_map(|k| Some((k.as_str(), value.get(k)?.as_str()?.to_string()))).collect();
         let hf: HfConfig = serde_json::from_value(value.clone()).map_err(|e| {
             let text = e.to_string();
             match text.strip_prefix("missing field `").and_then(|r| r.split_once('`')) {
@@ -2699,6 +2769,8 @@ impl Spec {
             (Err(e), true) => return Err(e),
             (Err(_), false) => Quantization::weights(Quant::Bf16),
         };
+        let affine = crate::affine_quant::AffinePlan::from_config(&family.quantization, &outer)?.map(|p| p.global);
+        let quant = if affine.is_some() { Quant::Affine } else { quant };
         let block_act = family.moe.expert_block.is_some_and(|b| b.native_mma()) && family.moe.act_quant == Some(ActQuant::Fp4);
         let mlp_act = if block_act { ActQuant::Fp4 } else { mlp_act };
         let experts_nvfp4 = quant == Quant::Nvfp4G16;
@@ -2707,12 +2779,7 @@ impl Spec {
         let (quant, mlp_quant, act, mlp_act) =
             if experts_nvfp4 { (Quant::Bf16, Some((Quant::Nvfp4G16, None)), ActQuant::None, moe_act(&family.quantization, quant_config.as_ref())) } else { (quant, mlp_quant, act, mlp_act) };
         let mlp_act = if strict && hf.num_experts.is_some_and(|e| e > 0) && mlp_quant.map_or(quant, |m| m.0) == Quant::Fp8Block128 { ActQuant::Fp8 } else { mlp_act };
-        let nested = hf
-            .rope_parameters
-            .as_ref()
-            .and_then(|p| p.as_object())
-            .filter(|_| !strict)
-            .and_then(|o| o.values().find(|v| v.get("rope_theta").is_some()));
+        let nested = hf.rope_parameters.as_ref().and_then(|p| p.as_object()).filter(|_| !strict).and_then(|o| o.values().find(|v| v.get("rope_theta").is_some()));
         let params = hf.rope_parameters.as_ref();
         let param = |key: &str| params.and_then(|p| p.get(key)).or(nested.and_then(|n| n.get(key))).and_then(|v| v.as_f64());
         let full_params = params.and_then(|p| p.get("full_attention")).filter(|_| family.blocks.layer_types.values().any(|b| *b == Block::Full));
@@ -2724,9 +2791,7 @@ impl Spec {
         };
         let by_block = |block: Block| {
             let o = params?.as_object()?;
-            o.iter()
-                .find(|(k, v)| family.blocks.layer_types.get(*k) == Some(&block) && v.get("rope_theta").is_some())
-                .and_then(|(_, v)| v.get("rope_theta")?.as_f64())
+            o.iter().find(|(k, v)| family.blocks.layer_types.get(*k) == Some(&block) && v.get("rope_theta").is_some()).and_then(|(_, v)| v.get("rope_theta")?.as_f64())
         };
         let local_theta = by_block(Block::Sliding).or_else(|| family.rope.local_theta_key.as_deref().and_then(|k| k.split('.').try_fold(&value, |v, p| v.get(p)).and_then(|v| v.as_f64())));
         let dotted = |path: &str| path.split('.').try_fold(&value, |v, k| v.get(k)).and_then(|v| v.as_f64());
@@ -2766,9 +2831,7 @@ impl Spec {
             None => hf.head_dim.filter(|d| *d > 0).unwrap_or(hf.hidden_size / hf.num_attention_heads),
         };
         let keyed_rotary = family.rope.rotary_dim_key.as_deref().and_then(|k| value.get(k)?.as_u64()).map(|d| d as usize);
-        let rotary_dim = keyed_rotary.or_else(|| {
-            hf.partial_rotary_factor.or(param("partial_rotary_factor")).filter(|f| *f != 1.0).map(|f| (head_dim as f64 * f).round() as usize)
-        });
+        let rotary_dim = keyed_rotary.or_else(|| hf.partial_rotary_factor.or(param("partial_rotary_factor")).filter(|f| *f != 1.0).map(|f| (head_dim as f64 * f).round() as usize));
         let indexed = family.blocks.attention_indices_key.as_deref().and_then(|k| k.split('.').try_fold(&value, |v, p| v.get(p))).and_then(|v| v.as_array()).map(|a| {
             let base = family.blocks.attention_indices_base as u64;
             let full: Vec<u64> = a.iter().filter_map(|v| v.as_u64()?.checked_sub(base)).collect();
@@ -2794,7 +2857,9 @@ impl Spec {
         };
         let mixer = family.mixer.read(&value)?;
         let pattern = match keyed.as_ref().or(indexed.as_ref()).or(hf.layer_types.as_ref()) {
-            Some(types) if keyed.is_some() || hybrid || !strict || family.blocks.from_layer_types || types.iter().any(|t| family.blocks.layer_types.get(t) == Some(&Block::Sliding)) => layer_pattern(&family.blocks, types, strict)?,
+            Some(types) if keyed.is_some() || hybrid || !strict || family.blocks.from_layer_types || types.iter().any(|t| family.blocks.layer_types.get(t) == Some(&Block::Sliding)) => {
+                layer_pattern(&family.blocks, types, strict)?
+            }
             None if family.blocks.sliding_period_key.as_deref().and_then(|k| value.get(k)?.as_u64()).is_some_and(|n| n > 1) && hf.sliding_window.is_some() => {
                 let n = family.blocks.sliding_period_key.as_deref().and_then(|k| value.get(k)?.as_u64()).unwrap_or(2) as usize;
                 let all: Vec<String> = (0..hf.num_hidden_layers).map(|i| if (i + 1) % n == 0 { "full_attention" } else { "sliding_attention" }.to_string()).collect();
@@ -2832,10 +2897,7 @@ impl Spec {
         };
         let moe = match (hf.num_experts, hf.moe_intermediate_size) {
             (Some(experts), Some(expert_intermediate)) if experts > 0 => {
-                let shared = hf
-                    .shared_expert_intermediate_size
-                    .or_else(|| hf.n_shared_experts.filter(|n| *n > 0).map(|n| n * expert_intermediate))
-                    .unwrap_or(0);
+                let shared = hf.shared_expert_intermediate_size.or_else(|| hf.n_shared_experts.filter(|n| *n > 0).map(|n| n * expert_intermediate)).unwrap_or(0);
                 let mut dense = hf.mlp_only_layers.clone();
                 dense.extend(dense_types.iter().copied());
                 dense.extend(0..hf.first_k_dense_replace.unwrap_or(0));
@@ -2903,25 +2965,34 @@ impl Spec {
             act_quant: act,
             dims: Dims {
                 hidden: hf.hidden_size,
-                intermediate: family.mlp.dense_intermediate_key.as_deref().and_then(|k| value.get(k)?.as_u64()).map(|n| n as usize).or(hf.intermediate_size).or_else(|| {
-                    let m = moe.as_ref().filter(|_| strict)?;
-                    Some(if m.shared_intermediate > 0 { m.shared_intermediate } else { m.expert_intermediate })
-                }).unwrap_or(0),
+                intermediate: family
+                    .mlp
+                    .dense_intermediate_key
+                    .as_deref()
+                    .and_then(|k| value.get(k)?.as_u64())
+                    .map(|n| n as usize)
+                    .or(hf.intermediate_size)
+                    .or_else(|| {
+                        let m = moe.as_ref().filter(|_| strict)?;
+                        Some(if m.shared_intermediate > 0 { m.shared_intermediate } else { m.expert_intermediate })
+                    })
+                    .unwrap_or(0),
                 vocab: hf.vocab_size,
                 tie_embeddings: hf.tie_word_embeddings.or(family.embedding.tie).unwrap_or(false),
-                embed_scale: family
-                    .embedding
-                    .scale
-                    .as_deref()
-                    .and_then(|s| (s == "sqrt_hidden").then(|| (hf.hidden_size as f64).sqrt()))
-                    .or(multiplier(&family.multipliers.embedding)),
+                embed_scale: family.embedding.scale.as_deref().and_then(|s| (s == "sqrt_hidden").then(|| (hf.hidden_size as f64).sqrt())).or(multiplier(&family.multipliers.embedding)),
                 logit_softcap: hf.final_logit_softcapping,
                 logit_scale: multiplier(&family.multipliers.logits_divisor).filter(|d| *d > 0.0).map(|d| 1.0 / d),
                 positions: family.embedding.positions.clone(),
                 head: family.embedding.head.clone().map(|tensor| NamedHead { tensor, rows: family.embedding.head_rows.unwrap_or(1), bias: family.embedding.head_bias }),
                 head_rows: None,
             },
-            layers: Layers { count: hf.num_hidden_layers, window: hf.sliding_window.filter(|_| pattern.iter().any(|b| b.windowed())), pattern, split: family.blocks.split, shared_tail: family.blocks.shared_tail_key.as_deref().and_then(|k| value.get(k)?.as_u64()).unwrap_or(0) as usize },
+            layers: Layers {
+                count: hf.num_hidden_layers,
+                window: hf.sliding_window.filter(|_| pattern.iter().any(|b| b.windowed())),
+                pattern,
+                split: family.blocks.split,
+                shared_tail: family.blocks.shared_tail_key.as_deref().and_then(|k| value.get(k)?.as_u64()).unwrap_or(0) as usize,
+            },
             norm: Norm {
                 kind: family.norm.kind.unwrap_or(NormKind::Rmsnorm),
                 eps: hf.rms_norm_eps.or(family.norm.eps).context("config.json has no rms_norm_eps")?,
@@ -2961,7 +3032,14 @@ impl Spec {
                 indexer: family.attention.indexer.as_ref().and_then(|i| i.read(&value)),
                 quant: attention_quant,
             },
-            rope: Rope { style: if family.rope.interleaved { RopeStyle::Pairs } else { RopeStyle::Neox }, theta, scaling, mrope: parse_mrope(params), local_theta, nope_layers: nope_layers(&family.rope, &value, hf.num_hidden_layers) },
+            rope: Rope {
+                style: if family.rope.interleaved { RopeStyle::Pairs } else { RopeStyle::Neox },
+                theta,
+                scaling,
+                mrope: parse_mrope(params),
+                local_theta,
+                nope_layers: nope_layers(&family.rope, &value, hf.num_hidden_layers),
+            },
             mlp: Mlp {
                 activation,
                 quant: mlp_quant.map(|m| m.0),
@@ -3003,6 +3081,7 @@ impl Spec {
             runtime: RuntimeOptions::default(),
             plain_activations: !family.runtime.split_activations,
             iq_quants: false,
+            affine,
             quant_map,
             quant_keep: family.quantization.keep.clone(),
             quant_plan: QuantPlan::default(),
@@ -3043,11 +3122,7 @@ impl Spec {
         }
         if let Some(m) = &self.mtp {
             ensure!(m.layers == 1, "[mtp] layers = {} is not supported (one MTP layer is)", m.layers);
-            ensure!(
-                (1..=MAX_DRAFT_TOKENS).contains(&m.draft_tokens),
-                "[mtp] draft_tokens must be 1 to {MAX_DRAFT_TOKENS}, not {}",
-                m.draft_tokens
-            );
+            ensure!((1..=MAX_DRAFT_TOKENS).contains(&m.draft_tokens), "[mtp] draft_tokens must be 1 to {MAX_DRAFT_TOKENS}, not {}", m.draft_tokens);
             ensure!(m.max_batch != Some(0), "[mtp] max_batch must be at least 1");
             match m.head_quant {
                 None | Some(Quant::Bf16) => {}
@@ -3064,20 +3139,13 @@ impl Spec {
             }
             if let Some(h) = self.gated_residual() {
                 let l = self.mtp_layout();
-                ensure!(
-                    l.fc_hidden.is_some() && l.mixer.is_some(),
-                    "[mtp] on a [gated_residual] spec takes the {} stream hidden: its [mtp.layout] needs fc_hidden and mixer",
-                    h.streams
-                );
+                ensure!(l.fc_hidden.is_some() && l.mixer.is_some(), "[mtp] on a [gated_residual] spec takes the {} stream hidden: its [mtp.layout] needs fc_hidden and mixer", h.streams);
                 ensure!(self.moe.is_some(), "[mtp] on a [gated_residual] spec runs the gated MoE block, so it needs [moe]");
             } else {
                 let l = self.mtp_layout();
                 ensure!(l.fc_hidden.is_none() && l.mixer.is_none(), "[mtp.layout] fc_hidden and mixer take the streams of a [gated_residual] spec");
             }
-            ensure!(
-                self.linear_attention.is_some() || m.layout.is_some(),
-                "[mtp] on a spec without [linear_attention] needs a [mtp.layout] naming its tensors"
-            );
+            ensure!(self.linear_attention.is_some() || m.layout.is_some(), "[mtp] on a spec without [linear_attention] needs a [mtp.layout] naming its tensors");
         }
         match self.act_quant {
             ActQuant::None => {}
@@ -3101,40 +3169,22 @@ impl Spec {
                 "[mlp] act_quant = \"fp8\" is for mixture-of-experts with fp8_block128 experts; dense FP8 MLP inputs follow the top-level act_quant"
             ),
         }
-        ensure!(
-            (1..=2).contains(&self.mlp.up_act_planes) && (1..=2).contains(&self.mlp.down_act_planes),
-            "[mlp] up_act_planes and down_act_planes are 1 or 2"
-        );
+        ensure!((1..=2).contains(&self.mlp.up_act_planes) && (1..=2).contains(&self.mlp.down_act_planes), "[mlp] up_act_planes and down_act_planes are 1 or 2");
         ensure!(
             (self.mlp.up_act_planes == 1 && self.mlp.down_act_planes == 1) || self.moe.as_ref().and_then(|m| m.expert_block).is_some_and(|b| b.native_mma()),
             "[mlp] up_act_planes and down_act_planes = 2 need a 32 wide e2m1 e8m0 [moe] expert_block"
         );
         if let Some(m) = &self.rope.mrope {
-            ensure!(
-                m.section.iter().sum::<usize>() == self.rotary_dim() / 2,
-                "mrope_section {:?} must add up to half the rotary dims ({})",
-                m.section,
-                self.rotary_dim() / 2
-            );
+            ensure!(m.section.iter().sum::<usize>() == self.rotary_dim() / 2, "mrope_section {:?} must add up to half the rotary dims ({})", m.section, self.rotary_dim() / 2);
         }
         let a = &self.attention;
-        ensure!(
-            a.kv_heads > 0 && a.heads.is_multiple_of(a.kv_heads),
-            "heads must be a multiple of kv_heads"
-        );
-        ensure!(
-            a.head_dim.is_multiple_of(2) && a.head_dim <= if a.node.is_empty() { 256 } else { 512 },
-            "head_dim must be even and at most {}",
-            if a.node.is_empty() { 256 } else { 512 }
-        );
+        ensure!(a.kv_heads > 0 && a.heads.is_multiple_of(a.kv_heads), "heads must be a multiple of kv_heads");
+        ensure!(a.head_dim.is_multiple_of(2) && a.head_dim <= if a.node.is_empty() { 256 } else { 512 }, "head_dim must be even and at most {}", if a.node.is_empty() { 256 } else { 512 });
         ensure!(self.dims.hidden.is_multiple_of(8), "hidden must be a multiple of 8");
         ensure!(self.dims.intermediate.is_multiple_of(8), "intermediate must be a multiple of 8");
         ensure!(!self.layers.pattern.is_empty(), "layer pattern is empty");
         ensure!(self.layers.count > 0, "no layers");
-        ensure!(
-            self.layers.count.is_multiple_of(self.layers.pattern.len()),
-            "layer count must be a multiple of the pattern length"
-        );
+        ensure!(self.layers.count.is_multiple_of(self.layers.pattern.len()), "layer count must be a multiple of the pattern length");
         let rot = self.rotary_dim();
         ensure!(self.quant != Quant::Nvfp4G16, "nvfp4_g16 is supported for [mlp] quant only");
         if self.quant == Quant::Gguf {
@@ -3167,12 +3217,15 @@ impl Spec {
             let block = 128;
             let la_ok = self.linear_attention.as_ref().is_none_or(|l| l.value_dim().is_multiple_of(block) && l.conv_dim().is_multiple_of(block));
             let channel = self.quant == Quant::Fp8Channel && self.attention.node.is_empty();
-            let attn_ok = if channel { self.o_dim().is_multiple_of(block) } else if self.attention.node.is_empty() { self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block) } else { self.o_dim().is_multiple_of(block) };
+            let attn_ok = if channel {
+                self.o_dim().is_multiple_of(block)
+            } else if self.attention.node.is_empty() {
+                self.attention.head_dim.is_multiple_of(block) && self.q_dim().is_multiple_of(block)
+            } else {
+                self.o_dim().is_multiple_of(block)
+            };
             ensure!(
-                self.dims.hidden.is_multiple_of(block)
-                    && self.dims.intermediate.is_multiple_of(block)
-                    && attn_ok
-                    && la_ok,
+                self.dims.hidden.is_multiple_of(block) && self.dims.intermediate.is_multiple_of(block) && attn_ok && la_ok,
                 "fp8 weights need hidden, intermediate, head_dim (o_cols with attention nodes) and the linear value dim to be multiples of 128"
             );
         }
@@ -3185,14 +3238,9 @@ impl Spec {
             (Some(_), false) => bail!("[linear_attention] is set but the pattern has no linear layer"),
             (None, false) => {}
             (Some(la), true) => {
+                ensure!(la.key_heads > 0 && la.value_heads.is_multiple_of(la.key_heads), "linear value_heads must be a multiple of key_heads");
                 ensure!(
-                    la.key_heads > 0 && la.value_heads.is_multiple_of(la.key_heads),
-                    "linear value_heads must be a multiple of key_heads"
-                );
-                ensure!(
-                    la.key_head_dim == la.value_head_dim
-                        && la.key_head_dim.is_multiple_of(32)
-                        && la.key_head_dim <= 128,
+                    la.key_head_dim == la.value_head_dim && la.key_head_dim.is_multiple_of(32) && la.key_head_dim <= 128,
                     "linear key and value head dims must be equal, a multiple of 32 and at most 128"
                 );
                 ensure!((2..=8).contains(&la.conv_kernel), "conv_kernel must be 2 to 8");
@@ -3305,7 +3353,9 @@ impl Spec {
     }
 
     pub fn expert_quant(&self, layer: usize) -> Quant {
-        let fits = self.moe.as_ref().is_some_and(|m| m.expert_intermediate.is_multiple_of(128) && m.expert_block.is_none() && !m.quantized_experts) && self.dims.hidden.is_multiple_of(256) && self.mlp.mapped.is_none();
+        let fits = self.moe.as_ref().is_some_and(|m| m.expert_intermediate.is_multiple_of(128) && m.expert_block.is_none() && !m.quantized_experts)
+            && self.dims.hidden.is_multiple_of(256)
+            && self.mlp.mapped.is_none();
         match self.mlp_quant(layer) {
             Quant::Bf16 if fits && self.layer_quant(layer).is_some_and(|l| l.format == Quant::Nvfp4G16) && !self.keeps_linear_tensor("gate_up", layer) => Quant::Nvfp4G16,
             q => q,
@@ -3628,7 +3678,10 @@ impl Spec {
 
     fn validate_prelude(&self) -> Result<()> {
         let Some(p) = &self.prelude else { return Ok(()) };
-        ensure!((self.gated_residual().is_some() || self.hyper.is_some()) && self.mixer.is_none(), "[prelude] runs inside the [gated_residual] or [hyper] blocks and cannot be combined with [mixer] yet");
+        ensure!(
+            (self.gated_residual().is_some() || self.hyper.is_some()) && self.mixer.is_none(),
+            "[prelude] runs inside the [gated_residual] or [hyper] blocks and cannot be combined with [mixer] yet"
+        );
         ensure!(!p.module.is_empty() && !p.node.is_empty() && p.node.len() <= 64, "[prelude] needs a module and one to 64 nodes");
         ensure!(p.layers.iter().all(|&l| l < self.layers.count), "[prelude] layers {:?} are not inside the model's {} layers", p.layers, self.layers.count);
         for (n, v) in &p.lists {
@@ -3650,7 +3703,10 @@ impl Spec {
         }
         for (k, v) in &p.words {
             let prefix = k.strip_suffix("_dtype").filter(|pre| p.stored.contains_key(*pre));
-            ensure!(prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "absent"), "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0 or absent dtype of a [prelude.stored] weight");
+            ensure!(
+                prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "absent"),
+                "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0 or absent dtype of a [prelude.stored] weight"
+            );
         }
         for (i, n) in p.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[prelude.node]] {i} must be a kernel node with `kernel`");
@@ -3690,9 +3746,15 @@ impl Spec {
         let Some(r) = &self.block_residual else { return Ok(()) };
         ensure!(r.size > 0 && r.sites.len() == 2 && !r.output.is_empty(), "[block_residual] needs a block size, two sites (before the mixer, before the mlp) and an output module");
         ensure!(r.blocks(self.layers.count) <= MAX_RESIDUAL_BLOCKS, "[block_residual] keeps {} blocks, more than the {MAX_RESIDUAL_BLOCKS} the kernel holds", r.blocks(self.layers.count));
-        ensure!(self.hyper.is_none() && self.gated_residual.is_none() && !self.uses_branch() && !self.layers.split && self.norm.pre, "[block_residual] replaces the plain pre-norm residual and takes no hyper, gated, sandwich, scaled or split layers");
+        ensure!(
+            self.hyper.is_none() && self.gated_residual.is_none() && !self.uses_branch() && !self.layers.split && self.norm.pre,
+            "[block_residual] replaces the plain pre-norm residual and takes no hyper, gated, sandwich, scaled or split layers"
+        );
         ensure!(self.speculative().is_none(), "[block_residual] cannot be combined with [mtp] yet");
-        ensure!(self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && !m.shared_gate), "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only");
+        ensure!(
+            self.moe.as_ref().is_none_or(|m| m.latent.is_some() && !m.parallel_dense && !m.input_scaled && !m.shared_gate),
+            "[block_residual] runs mixture-of-experts layers with [moe] latent experts and an ungated shared expert only"
+        );
         Ok(())
     }
 
@@ -3733,7 +3795,10 @@ impl Spec {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[mixer.node]] {i} must be a kernel node with `kernel`");
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[mixer.node]] {i} needs a grid of one to three symbols");
             for g in &n.grid {
-                ensure!(matches!(g.as_str(), "rows" | "seqs") || g.parse::<u32>().is_ok() || m.params.contains_key(g), "[[mixer.node]] {i} grid symbol {g:?} is not rows, seqs, a number or a [mixer.params] entry");
+                ensure!(
+                    matches!(g.as_str(), "rows" | "seqs") || g.parse::<u32>().is_ok() || m.params.contains_key(g),
+                    "[[mixer.node]] {i} grid symbol {g:?} is not rows, seqs, a number or a [mixer.params] entry"
+                );
             }
             for b in n.bind.values() {
                 match b {
@@ -3822,10 +3887,9 @@ impl Spec {
                                 matches!(buffer.as_str(), "qkv" | "attn") || self.attention.scratch.contains_key(buffer) || self.attention.int_scratch.contains_key(buffer),
                                 "[[attention.node]] {i} binds buffer {buffer:?}, which is not qkv, attn or an [attention.scratch] or [attention.int_scratch] entry"
                             ),
-                            crate::graph::Bind::State { state } => ensure!(
-                                crate::state::named(self, state).is_some_and(|s| s.positional()),
-                                "[[attention.node]] {i} binds state {state:?}, which is not a per token [[state]]"
-                            ),
+                            crate::graph::Bind::State { state } => {
+                                ensure!(crate::state::named(self, state).is_some_and(|s| s.positional()), "[[attention.node]] {i} binds state {state:?}, which is not a per token [[state]]")
+                            }
                             crate::graph::Bind::Number(_) | crate::graph::Bind::Name(_) => {}
                         }
                     }
@@ -3965,14 +4029,20 @@ impl Spec {
         }
         let resolved = self.for_kv_context(context);
         let (raw, all) = (resolved.kv_f16_layers().min(self.attention_layers()), self.attention_layers());
-        let size = crate::runtime::kv_block_bytes(&resolved, 1) as f64 / crate::runtime::kv_block_bytes(&Spec { runtime: RuntimeOptions { kv_dtype: KvDtype::F16, ..self.runtime.clone() }, ..self.clone() }, 1) as f64;
+        let size = crate::runtime::kv_block_bytes(&resolved, 1) as f64
+            / crate::runtime::kv_block_bytes(&Spec { runtime: RuntimeOptions { kv_dtype: KvDtype::F16, ..self.runtime.clone() }, ..self.clone() }, 1) as f64;
         let split = format!("{raw} of {all} attention layers keep f16 KV, {:.2}x the size of f16", size);
         if context <= FP8_KV_VERIFIED_CONTEXT {
             return Some((true, format!("fp8 KV: {split}.")));
         }
         let safe = self.default_kv_f16_layers(context);
         if raw < safe {
-            return Some((false, format!("fp8 KV: {split}. Past {FP8_KV_VERIFIED_CONTEXT} tokens fewer than {safe} f16 layers drift from f16 and can derail long generations; leave f16 kv layers on auto or use f16 (docs/design/quantisation.md).")));
+            return Some((
+                false,
+                format!(
+                    "fp8 KV: {split}. Past {FP8_KV_VERIFIED_CONTEXT} tokens fewer than {safe} f16 layers drift from f16 and can derail long generations; leave f16 kv layers on auto or use f16 (docs/design/quantisation.md)."
+                ),
+            ));
         }
         let note = if context > FP8_KV_LONG_VERIFIED_CONTEXT { format!(", verified to {FP8_KV_LONG_VERIFIED_CONTEXT} tokens") } else { String::new() };
         Some((true, format!("fp8 KV past {FP8_KV_VERIFIED_CONTEXT} tokens: {split}{note}.")))
@@ -3989,14 +4059,7 @@ impl Spec {
         let original = s.original_max_positions.unwrap_or(1.0);
         match (s.kind, s.yarn.as_ref()) {
             (RopeScalingKind::Linear, _) => RopeConstants { kind: 1, factor: s.factor, low: 1.0, high: 1.0, original, mscale: 1.0 },
-            (RopeScalingKind::Banded, _) => RopeConstants {
-                kind: 2,
-                factor: s.factor,
-                low: s.low_freq_factor.unwrap_or(1.0),
-                high: s.high_freq_factor.unwrap_or(1.0),
-                original,
-                mscale: 1.0,
-            },
+            (RopeScalingKind::Banded, _) => RopeConstants { kind: 2, factor: s.factor, low: s.low_freq_factor.unwrap_or(1.0), high: s.high_freq_factor.unwrap_or(1.0), original, mscale: 1.0 },
             (RopeScalingKind::Yarn, Some(y)) => {
                 let (low, high) = yarn_correction_range(self.theta(), self.rotary_dim(), original, y);
                 RopeConstants { kind: 3, factor: s.factor, low, high, original, mscale: y.attention_factor }
@@ -4105,7 +4168,8 @@ impl Spec {
     }
 
     pub fn projection_live_at(&self, p: &Projection, block: Block, shared: bool, layer: Option<usize>) -> bool {
-        self.layer_on(p.on.as_deref(), layer) && p.present_in(block)
+        self.layer_on(p.on.as_deref(), layer)
+            && p.present_in(block)
             && !(p.kv_owner && shared)
             && p.when.as_deref().is_none_or(|w| {
                 let (name, want) = match w.strip_prefix('!') {
@@ -4122,7 +4186,6 @@ impl Spec {
             None => self.o_dim(),
         }
     }
-
 
     pub fn o_dim(&self) -> usize {
         self.attention.o_cols.as_deref().map_or_else(|| self.q_dim(), |c| crate::state::dim(self, c).unwrap_or(0))

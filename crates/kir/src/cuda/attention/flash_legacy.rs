@@ -67,7 +67,8 @@ extern "C" __global__ void flash_attention(const float* qkv, const bf16_t* k_cac
             s[j] = (t <= pos && t < key_end && (window <= 0 || t > pos - window)) ? cap_score(s[j] * scale) : NEG_INF;
             tile_max = fmaxf(tile_max, s[j]);
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::xor_reduce(Reduce::Max, "tile_max", &[1, 2, 4]),
         r##"        float m_new = fmaxf(m, tile_max);
         float alpha = m == NEG_INF ? 0.0f : expf(m - m_new);
@@ -78,7 +79,8 @@ extern "C" __global__ void flash_attention(const float* qkv, const bf16_t* k_cac
             ps[qr][sub * 4 + j] = p;
             row_sum += p;
         }
-"##.to_string(),
+"##
+        .to_string(),
         prim::xor_reduce(Reduce::Sum, "row_sum", &[1, 2, 4]),
         r##"        l = l * alpha + row_sum;
         m = m_new;
@@ -99,7 +101,8 @@ extern "C" __global__ void flash_attention(const float* qkv, const bf16_t* k_cac
         for (int i = 0; i < FA_OUT; i++) dst[sub + 8 * i] = o[i] * inv * out_gate(qkv, qi, head * HEAD_DIM + sub + 8 * i);
     }
 }
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

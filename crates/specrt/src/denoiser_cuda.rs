@@ -87,10 +87,14 @@ fn state_name(s: &str) -> &'static str {
 }
 
 fn plan_states(plan: &Plan) -> Vec<&'static str> {
-    plan.tail.iter().filter_map(|o| match o {
-        Op::Dit(DitOp::MultiStep { state, .. }) => Some(state.split(',').map(state_name).collect::<Vec<_>>()),
-        _ => None,
-    }).flatten().collect()
+    plan.tail
+        .iter()
+        .filter_map(|o| match o {
+            Op::Dit(DitOp::MultiStep { state, .. }) => Some(state.split(',').map(state_name).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 fn buffer_bytes(graph: &DenoiserGraph, spec: &DenoiserSpec, d: &crate::denoiser::BufferDecl, sh: &Shapes, seqs: usize) -> Result<usize> {
@@ -345,7 +349,17 @@ impl Denoiser {
         let (cos, sin) = (cos.repeat(seqs), sin.repeat(seqs));
         let seg_lo: Vec<i32> = (0..seqs * seg).map(|r| (r / seg * seg) as i32).collect();
         let seg_hi: Vec<i32> = seg_lo.iter().map(|l| l + seg as i32).collect();
-        Ok(Arena { bufs, planes, cos: s.clone_htod(&cos)?, sin: s.clone_htod(&sin)?, seg_lo: s.clone_htod(&seg_lo)?, seg_hi: s.clone_htod(&seg_hi)?, shapes: sh.clone(), seqs, bytes: self.arena_bytes(seqs)? })
+        Ok(Arena {
+            bufs,
+            planes,
+            cos: s.clone_htod(&cos)?,
+            sin: s.clone_htod(&sin)?,
+            seg_lo: s.clone_htod(&seg_lo)?,
+            seg_hi: s.clone_htod(&seg_hi)?,
+            shapes: sh.clone(),
+            seqs,
+            bytes: self.arena_bytes(seqs)?,
+        })
     }
 
     fn span(&self, a: &Arena, name: &str, rows: Stream, seq: usize) -> (usize, usize) {
@@ -440,7 +454,8 @@ impl Denoiser {
 
     pub fn multistep(&self, a: &mut Arena, timestep: f32, scalars: &std::collections::BTreeMap<String, f64>, guidance: f32) -> Result<()> {
         let names = self.multistep_names().context("the plan has no multistep rule")?;
-        let values = names.iter().map(|n| if *n == "g" { Ok(guidance) } else { scalars.get(*n).map(|v| *v as f32).with_context(|| format!("no multistep scalar {n}")) }).collect::<Result<Vec<f32>>>()?;
+        let values =
+            names.iter().map(|n| if *n == "g" { Ok(guidance) } else { scalars.get(*n).map(|v| *v as f32).with_context(|| format!("no multistep scalar {n}")) }).collect::<Result<Vec<f32>>>()?;
         let step = a.bufs.get_mut("step").context("no step input")?;
         ensure!(values.len() <= step.cols, "{} multistep scalars, the step input holds {}", values.len(), step.cols);
         let mut padded = vec![0f32; step.cols * a.seqs];
@@ -549,7 +564,9 @@ impl Denoiser {
 
     fn run_inner(&self, op: &Op, block: Option<usize>, a: &mut Arena) -> Result<()> {
         let Op::Dit(d) = op else { bail!("{} is not a denoiser op", op.label()) };
-        if let DitOp::JointAttention { .. } | DitOp::AxisRope { .. } | DitOp::Step { .. } | DitOp::TimestepEmbed { .. } | DitOp::Pack { .. } | DitOp::CrossAttention { .. } | DitOp::MultiStep { .. } = d {
+        if let DitOp::JointAttention { .. } | DitOp::AxisRope { .. } | DitOp::Step { .. } | DitOp::TimestepEmbed { .. } | DitOp::Pack { .. } | DitOp::CrossAttention { .. } | DitOp::MultiStep { .. } =
+            d
+        {
             return self.run_seq(d, block, a, 0);
         }
         let shared_input = |name: &str| a.bufs.get(name).is_some_and(|b| b.rows == "latent");
@@ -691,7 +708,8 @@ impl Denoiser {
                     None => a.planes.device_ptr(s).0,
                 };
                 let heads = h / self.head_dim;
-                let (stride, t32, h32, hd32, p32, eps, r32) = (a.bufs[from].cols as i32, tokens as i32, heads as i32, self.head_dim as i32, parts.len() as i32, self.spec.get("norm_eps")? as f32, i32::from(rope));
+                let (stride, t32, h32, hd32, p32, eps, r32) =
+                    (a.bufs[from].cols as i32, tokens as i32, heads as i32, self.head_dim as i32, parts.len() as i32, self.spec.get("norm_eps")? as f32, i32::from(rope));
                 let mut b = s.launch_builder(&self.vision["vis_qk_pack"]);
                 b.arg(&src).arg(&stride).arg(&w[0]).arg(&w[1]).arg(&w[2]).arg(&a.cos).arg(&a.sin).arg(&out).arg(&t32).arg(&h32).arg(&hd32).arg(&p32).arg(&eps).arg(&r32);
                 unsafe { b.launch(LaunchConfig { grid_dim: (tokens as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
@@ -732,7 +750,9 @@ impl Denoiser {
                 }
                 unsafe { b.launch(Self::row_grid(a.bufs[into].cols, rows)) }?;
             }
-            DitOp::Modulate { rms: true, .. } | DitOp::Map { .. } | DitOp::RmsNorm { .. } | DitOp::TimestepEmbed { table: Some(_), .. } => bail!("{} runs in the flow head runner (flow_head), not the DiT denoiser", d.label()),
+            DitOp::Modulate { rms: true, .. } | DitOp::Map { .. } | DitOp::RmsNorm { .. } | DitOp::TimestepEmbed { table: Some(_), .. } => {
+                bail!("{} runs in the flow head runner (flow_head), not the DiT denoiser", d.label())
+            }
             DitOp::Modulate { from, into, rows, set, shift, scale, .. } => {
                 let (r0, r1) = self.span(a, from, rows, seq);
                 let x = self.ptr_f32(a, from, r0)?;
@@ -771,7 +791,8 @@ impl Denoiser {
                 let joint = a.shapes.joint();
                 let rows = a.seqs * joint;
                 let heads = h / self.head_dim;
-                let (t32, h32, hd32, stride, text_rows, eps, seq_rows) = (rows as i32, heads as i32, self.head_dim as i32, a.bufs[from].cols as i32, a.shapes.text as i32, self.spec.get("norm_eps")? as f32, joint as i32);
+                let (t32, h32, hd32, stride, text_rows, eps, seq_rows) =
+                    (rows as i32, heads as i32, self.head_dim as i32, a.bufs[from].cols as i32, a.shapes.text as i32, self.spec.get("norm_eps")? as f32, joint as i32);
                 let mut b = s.launch_builder(&self.vision["vis_axis_rope"]);
                 b.arg(&src).arg(&qt).arg(&kt).arg(&qi).arg(&ki).arg(&a.cos).arg(&a.sin).arg(&mut a.planes).arg(&t32).arg(&h32).arg(&hd32).arg(&stride).arg(&text_rows).arg(&eps).arg(&seq_rows);
                 unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, heads as u32, 1), block_dim: (kir::vision::head_pad(self.head_dim).max(32) as u32, 1, 1), shared_mem_bytes: 0 }) }?;

@@ -283,7 +283,12 @@ fn the_engine_matches_the_remote_code_on_hidden_states_prefill_and_four_decode_s
     drop(rt);
     let mut ungated = engine_spec();
     let last = ungated.attention.node.len() - 1;
-    ungated.attention.node[last] = specrt::graph::Node { kernel: Some("mla_expand_v".into()), grid: vec!["heads".into(), "rows".into()], bind: ungated.attention.node[last - 1].bind.iter().filter(|(k, _)| *k != "y").map(|(k, v)| (k.clone(), v.clone())).collect(), ..ungated.attention.node[last].clone() };
+    ungated.attention.node[last] = specrt::graph::Node {
+        kernel: Some("mla_expand_v".into()),
+        grid: vec!["heads".into(), "rows".into()],
+        bind: ungated.attention.node[last - 1].bind.iter().filter(|(k, _)| *k != "y").map(|(k, v)| (k.clone(), v.clone())).collect(),
+        ..ungated.attention.node[last].clone()
+    };
     ungated.attention.node.remove(last - 1);
     let mut rt = Runtime::load_batched(&ungated, 256, 1).unwrap();
     let g = gap(&rt.trace_prefill(&tokens).unwrap().layers[3 * per..4 * per], &saved[3 * per..4 * per]);

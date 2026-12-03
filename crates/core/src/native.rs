@@ -1,6 +1,6 @@
-use crate::target::{Target, Capabilities, Logits, Request};
 use crate::chat::ChatRequest;
 use crate::result::{BackendError, ErrorKind, Generation};
+use crate::target::{Capabilities, Logits, Request, Target};
 use serde_json::Value;
 use specrt::engine::{FailureKind, PromptLogits, Reply, failure_kind};
 use specrt::runtime::Sampling;
@@ -13,14 +13,7 @@ use std::thread::JoinHandle;
 pub trait Model {
     fn generate(&mut self, prompt: &str, max_tokens: usize, sampling: Sampling) -> anyhow::Result<Reply>;
 
-    fn chat(
-        &mut self,
-        messages: &[Value],
-        template: Option<&Value>,
-        max_tokens: usize,
-        sampling: Sampling,
-        on_text: &mut dyn FnMut(&str) -> bool,
-    ) -> anyhow::Result<Reply>;
+    fn chat(&mut self, messages: &[Value], template: Option<&Value>, max_tokens: usize, sampling: Sampling, on_text: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<Reply>;
 
     fn logits(&mut self, prompt: &str) -> anyhow::Result<PromptLogits>;
 
@@ -95,14 +88,7 @@ impl Model for specrt::Engine {
         specrt::Engine::generate(self, prompt, max_tokens, sampling)
     }
 
-    fn chat(
-        &mut self,
-        messages: &[Value],
-        template: Option<&Value>,
-        max_tokens: usize,
-        sampling: Sampling,
-        on_text: &mut dyn FnMut(&str) -> bool,
-    ) -> anyhow::Result<Reply> {
+    fn chat(&mut self, messages: &[Value], template: Option<&Value>, max_tokens: usize, sampling: Sampling, on_text: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<Reply> {
         specrt::Engine::chat(self, messages, template, max_tokens, sampling, on_text)
     }
 
@@ -225,7 +211,25 @@ impl Native {
     }
 
     pub fn with_factory(max_ctx: Option<usize>, factory: Factory) -> Self {
-        Self { max_ctx, factory, worker: None, vision: false, thinking: Default::default(), tools: Default::default(), progress: None, media: None, device: None, host: false, duplex: None, duplex_options: Default::default(), duplex_loader: specrt_duplex_loader(), speech: None, speech_loader: specrt_speech_loader(), speaker: None, speaker_loader: specrt_speaker_loader() }
+        Self {
+            max_ctx,
+            factory,
+            worker: None,
+            vision: false,
+            thinking: Default::default(),
+            tools: Default::default(),
+            progress: None,
+            media: None,
+            device: None,
+            host: false,
+            duplex: None,
+            duplex_options: Default::default(),
+            duplex_loader: specrt_duplex_loader(),
+            speech: None,
+            speech_loader: specrt_speech_loader(),
+            speaker: None,
+            speaker_loader: specrt_speaker_loader(),
+        }
     }
 
     pub fn with_speaker_loader(mut self, loader: SpeakerLoader) -> Self {
@@ -265,10 +269,7 @@ impl Native {
         }
     }
 
-    fn call<T: Send + 'static>(
-        &mut self,
-        job: impl FnOnce(&mut dyn Model) -> Result<T, BackendError> + Send + 'static,
-    ) -> Result<T, BackendError> {
+    fn call<T: Send + 'static>(&mut self, job: impl FnOnce(&mut dyn Model) -> Result<T, BackendError> + Send + 'static) -> Result<T, BackendError> {
         let (tx, rx) = channel();
         self.send(Box::new(move |m: &mut dyn Model| {
             let _ = tx.send(job(m));
@@ -301,11 +302,7 @@ fn not_speaker_text() -> BackendError {
 }
 
 fn panic_text(payload: &(dyn Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".into())
+    payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into())
 }
 
 pub fn engine_error(err: &anyhow::Error) -> BackendError {
@@ -414,7 +411,16 @@ impl Target for Native {
         if self.speaker.is_some() {
             return Capabilities { streaming: true, kind: specrt::media::ModelKind::Speech, ..Capabilities::default() };
         }
-        Capabilities { streaming: true, logits: true, memory: true, vision: self.vision, thinking: self.thinking, tools: self.tools, kind: self.media.as_ref().map(|m| m.kind).unwrap_or_default(), ..Capabilities::default() }
+        Capabilities {
+            streaming: true,
+            logits: true,
+            memory: true,
+            vision: self.vision,
+            thinking: self.thinking,
+            tools: self.tools,
+            kind: self.media.as_ref().map(|m| m.kind).unwrap_or_default(),
+            ..Capabilities::default()
+        }
     }
 
     fn duplex(&self) -> Option<Arc<specrt::duplex::service::Service>> {
@@ -516,8 +522,7 @@ impl Target for Native {
         let (jobs, inbox) = channel();
         let (loaded_tx, loaded_rx) = channel();
         let panic = Arc::new(Mutex::new(None));
-        let (name, max_ctx, factory, shared, progress, device) =
-            (model.to_string(), self.max_ctx, self.factory.clone(), panic.clone(), self.progress.clone(), self.device);
+        let (name, max_ctx, factory, shared, progress, device) = (model.to_string(), self.max_ctx, self.factory.clone(), panic.clone(), self.progress.clone(), self.device);
         let thread = std::thread::Builder::new()
             .name("native-engine".into())
             .spawn(move || run_engine(name, max_ctx, factory, progress, device, loaded_tx, inbox, shared))
@@ -551,9 +556,7 @@ impl Target for Native {
             return Err(not_speaker_text());
         }
         let (prompt, max_tokens) = (request.prompt.clone(), request.max_tokens);
-        let g = self.call(move |m| {
-            m.generate(&prompt, max_tokens, Sampling::GREEDY).map(generation).map_err(|e| engine_error(&e))
-        })?;
+        let g = self.call(move |m| m.generate(&prompt, max_tokens, Sampling::GREEDY).map(generation).map_err(|e| engine_error(&e)))?;
         on_text(&g.text);
         Ok(g)
     }
@@ -601,11 +604,7 @@ impl Target for Native {
 
     fn logits(&mut self, prompt: &str) -> Result<Logits, BackendError> {
         let prompt = prompt.to_string();
-        self.call(move |m| {
-            m.logits(&prompt)
-                .map(|l| Logits { tokens: l.tokens, vocab: l.vocab, values: l.values })
-                .map_err(|e| engine_error(&e))
-        })
+        self.call(move |m| m.logits(&prompt).map(|l| Logits { tokens: l.tokens, vocab: l.vocab, values: l.values }).map_err(|e| engine_error(&e)))
     }
 }
 
@@ -641,14 +640,7 @@ mod tests {
             Ok(reply(format!("echo {prompt}"), max_tokens))
         }
 
-        fn chat(
-            &mut self,
-            _: &[Value],
-            _: Option<&Value>,
-            max_tokens: usize,
-            _: Sampling,
-            on_text: &mut dyn FnMut(&str) -> bool,
-        ) -> anyhow::Result<Reply> {
+        fn chat(&mut self, _: &[Value], _: Option<&Value>, max_tokens: usize, _: Sampling, on_text: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<Reply> {
             let mut text = String::new();
             for i in 0..max_tokens {
                 std::thread::sleep(Duration::from_millis(2));

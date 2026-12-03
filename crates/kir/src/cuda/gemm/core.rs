@@ -40,12 +40,14 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
     static_assert(STAGES >= 2, "pipeline depth");
     static_assert(BK % GK == 0 && GK % 16 == 0, "partial sums fold at a multiple of 16 inside the k tile");
     extern __shared__ __align__(16) unsigned char gemm_smem[];
-"##.to_string(),
+"##
+        .to_string(),
         prim::thread_ids(true),
         r##"    int m0 = (MFAST ? blockIdx.x : blockIdx.y) * BM;
     int n0 = (MFAST ? blockIdx.y : blockIdx.x) * BN;
     float acc[MI][NJ][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MI"), ("j", "NJ"), 4),
         r##"    int last_row = max(tokens - 1, 0);
     unsigned srow0[SCALED ? NJ : 1], srow1[SCALED ? NJ : 1];
@@ -59,7 +61,8 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
     }
     auto load_stage = [&](int buf, int kt) {
         unsigned char* base = gemm_smem + buf * STAGE_BYTES;
-"##.to_string(),
+"##
+        .to_string(),
         prim::cp_async_stage(
             "A_ITERS",
             "A_TOTAL",
@@ -70,7 +73,8 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
             &prim::cp_async_call("cp_async16_zfill", &["base + p * A_TILE * 2 + swz<CPR>(r, c) * 16", "src", "m < tokens"]),
         ),
         r##"        unsigned char* ws = base + A_BYTES;
-"##.to_string(),
+"##
+        .to_string(),
         prim::cp_async_stage(
             "W_ITERS",
             "BN * W_CHUNKS",
@@ -81,7 +85,8 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
             &prim::cp_async_call("D::template load<K, BK, CPR, WROW>", &["ws", "w", "scales", "r", "n", "kt", "ck"]),
         ),
         r##"    };
-"##.to_string(),
+"##
+        .to_string(),
         prim::pipeline_prologue("KT", "load_stage(st, st)"),
         prim::mainloop_head(),
         r##"        const unsigned char* base = gemm_smem + (kt % STAGES) * STAGE_BYTES;
@@ -103,7 +108,8 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
 #pragma unroll
         for (int ks = 0; ks < KS; ks++) {
             if (SPLIT && ks % GKS == 0) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("part", ("i", "MI"), ("j", "NJ"), 16),
         r##"            }
             unsigned bw[NJ][2];
@@ -131,23 +137,29 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
                 if (SPLIT) ldsm_x4(al[i], &a_lo[at]);
             }
             if (DIRECT) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_tile(16, "acc[i][j]", prim::Lo::IfSplit, false),
         r##"            } else if (SPLIT && SCALED) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_tile(16, "acc[i][j]", prim::Lo::Always, true),
         r##"            } else if (SPLIT) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_tile(16, "part[i][j]", prim::Lo::Always, false),
         r##"            } else if (!SCALED) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_tile(16, "acc[i][j]", prim::Lo::No, false),
         r##"            } else {
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_tile(16, "acc[i][j]", prim::Lo::No, true),
         r##"            }
             if (SPLIT && !SCALED && !DIRECT && ks % GKS == GKS - 1) {
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(16, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] += part[i][j][e];"),
         r##"            }
         }
@@ -201,8 +213,13 @@ __device__ __forceinline__ void gemm_epilogue_at(float (&acc)[BM / WM / 16][BN /
     int wn = warp % WN;
     if (EPI == EPI_ACT) {
         static_assert(EPI != EPI_ACT || N % 4 == 0, "gate/up pairs");
-"##.to_string(),
-        prim::unroll_nest(8, &[("i", "MI"), ("j", "NJ")], true, r##"int col = n0 + wn * TN + j * 8 + 2 * t;
+"##
+        .to_string(),
+        prim::unroll_nest(
+            8,
+            &[("i", "MI"), ("j", "NJ")],
+            true,
+            r##"int col = n0 + wn * TN + j * 8 + 2 * t;
 #pragma unroll
 for (int h = 0; h < 2; h++) {
     int m = m0 + wm * TM + i * 16 + g + h * 8;
@@ -211,23 +228,35 @@ for (int h = 0; h < 2; h++) {
     if ((t & 1) == 0 && col < N && m < tokens)
         split_store2(out_hi, out_lo, (size_t)m * (N / 2) + col / 2, a, b);
 }
-"##),
+"##,
+        ),
         r##"        return;
     }
     if (EPI == EPI_MAP) {
-"##.to_string(),
-        prim::unroll_nest(8, &[("i", "MI"), ("j", "NJ")], true, r##"int col = n0 + wn * TN + j * 8 + 2 * t;
+"##
+        .to_string(),
+        prim::unroll_nest(
+            8,
+            &[("i", "MI"), ("j", "NJ")],
+            true,
+            r##"int col = n0 + wn * TN + j * 8 + 2 * t;
 #pragma unroll
 for (int h = 0; h < 2; h++) {
     int m = m0 + wm * TM + i * 16 + g + h * 8;
     if (col < N && m < tokens)
         split_store2(out_hi, out_lo, (size_t)m * N + col, mapped_act(acc[i][j][h * 2]), mapped_act(acc[i][j][h * 2 + 1]));
 }
-"##),
+"##,
+        ),
         r##"        return;
     }
-"##.to_string(),
-        prim::unroll_nest(4, &[("i", "MI"), ("j", "NJ")], true, r##"int col = n0 + wn * TN + j * 8 + 2 * t;
+"##
+        .to_string(),
+        prim::unroll_nest(
+            4,
+            &[("i", "MI"), ("j", "NJ")],
+            true,
+            r##"int col = n0 + wn * TN + j * 8 + 2 * t;
 if (col >= N) continue;
 float b0 = 0.0f, b1 = 0.0f;
 if (BIAS) {
@@ -250,7 +279,8 @@ for (int h = 0; h < 2; h++) {
         if (col + 1 < N) o[1] = v1;
     }
 }
-"##),
+"##,
+        ),
         "}\n\n".to_string(),
         super::prim::mma_e4m3("mma_e4m3", false),
     ]

@@ -1,0 +1,22 @@
+kir-kernel v4_kv_write {
+    args {
+        layers = "kv_layers";
+        rows = 1;
+        src_offset = "q_lora_rank";
+        src_row = "qkv_row";
+        width = "head_dim";
+    }
+    family = "state_write";
+    param = [
+        { access = "read", name = "src", role = "activation", type = "f32" },
+        { access = "write", name = "dst", role = "activation", type = "bf16" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

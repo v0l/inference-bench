@@ -25,8 +25,7 @@ fn rms(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn tokens(name: &str) -> Vec<u32> {
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap();
     meta["tokens"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
 }
 

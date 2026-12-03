@@ -24,21 +24,15 @@ pub fn is_elf(bytes: &[u8]) -> bool {
 }
 
 fn u16_at(b: &[u8], at: usize) -> Result<u16> {
-    Ok(u16::from_le_bytes(
-        b.get(at..at + 2).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?,
-    ))
+    Ok(u16::from_le_bytes(b.get(at..at + 2).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(
-        b.get(at..at + 4).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?,
-    ))
+    Ok(u32::from_le_bytes(b.get(at..at + 4).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?))
 }
 
 fn u64_at(b: &[u8], at: usize) -> Result<u64> {
-    Ok(u64::from_le_bytes(
-        b.get(at..at + 8).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?,
-    ))
+    Ok(u64::from_le_bytes(b.get(at..at + 8).ok_or_else(|| anyhow::anyhow!("ELF truncated"))?.try_into()?))
 }
 
 fn c_str(b: &[u8], at: usize) -> Result<String> {
@@ -56,10 +50,7 @@ struct Segment {
 
 pub fn parse(b: &[u8]) -> Result<Elf> {
     ensure!(is_elf(b), "not an ELF file");
-    ensure!(
-        b.get(4) == Some(&2) && b.get(5) == Some(&1),
-        "only 64-bit little endian ELF is supported"
-    );
+    ensure!(b.get(4) == Some(&2) && b.get(5) == Some(&1), "only 64-bit little endian ELF is supported");
     let machine = u16_at(b, 18)?;
     let phoff = u64_at(b, 32)? as usize;
     let phentsize = u16_at(b, 54)? as usize;
@@ -67,12 +58,7 @@ pub fn parse(b: &[u8]) -> Result<Elf> {
     let mut segs = Vec::with_capacity(phnum);
     for i in 0..phnum {
         let at = phoff + i * phentsize;
-        segs.push(Segment {
-            kind: u32_at(b, at)?,
-            offset: u64_at(b, at + 8)?,
-            vaddr: u64_at(b, at + 16)?,
-            filesz: u64_at(b, at + 32)?,
-        });
+        segs.push(Segment { kind: u32_at(b, at)?, offset: u64_at(b, at + 8)?, vaddr: u64_at(b, at + 16)?, filesz: u64_at(b, at + 32)? });
     }
     let mut elf = Elf { machine, ..Elf::default() };
     if let Some(s) = segs.iter().find(|s| s.kind == PT_INTERP) {
@@ -89,9 +75,7 @@ pub fn parse(b: &[u8]) -> Result<Elf> {
         entries.push((tag, val));
         at += 16;
     }
-    let Some(strtab) = entries.iter().find(|(t, _)| *t == DT_STRTAB).map(|(_, v)| *v) else {
-        bail!("ELF dynamic section has no string table")
-    };
+    let Some(strtab) = entries.iter().find(|(t, _)| *t == DT_STRTAB).map(|(_, v)| *v) else { bail!("ELF dynamic section has no string table") };
     let strtab_off = segs
         .iter()
         .find(|s| s.kind == PT_LOAD && strtab >= s.vaddr && strtab < s.vaddr + s.filesz)
@@ -99,9 +83,7 @@ pub fn parse(b: &[u8]) -> Result<Elf> {
         .ok_or_else(|| anyhow::anyhow!("ELF string table is not in a loaded segment"))?;
     for (tag, val) in entries {
         let s = || c_str(b, (strtab_off + val) as usize);
-        let split = |s: String| {
-            s.split(':').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>()
-        };
+        let split = |s: String| s.split(':').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>();
         match tag {
             DT_NEEDED => elf.needed.push(s()?),
             DT_RPATH => elf.rpath.extend(split(s()?)),
@@ -114,10 +96,7 @@ pub fn parse(b: &[u8]) -> Result<Elf> {
 
 pub fn section<'a>(b: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
     ensure!(is_elf(b), "not an ELF file");
-    ensure!(
-        b.get(4) == Some(&2) && b.get(5) == Some(&1),
-        "only 64-bit little endian ELF is supported"
-    );
+    ensure!(b.get(4) == Some(&2) && b.get(5) == Some(&1), "only 64-bit little endian ELF is supported");
     let shoff = u64_at(b, 40)? as usize;
     let shentsize = u16_at(b, 58)? as usize;
     let shnum = u16_at(b, 60)? as usize;
@@ -131,9 +110,7 @@ pub fn section<'a>(b: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
     for i in 0..shnum {
         let (name_at, off, size) = header(i)?;
         if c_str(b, names_off + name_at as usize)? == name {
-            return Ok(Some(
-                b.get(off..off + size).ok_or_else(|| anyhow::anyhow!("ELF section {name} truncated"))?,
-            ));
+            return Ok(Some(b.get(off..off + size).ok_or_else(|| anyhow::anyhow!("ELF section {name} truncated"))?));
         }
     }
     Ok(None)
@@ -143,13 +120,7 @@ pub fn section<'a>(b: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
 pub mod fake {
     use super::*;
 
-    pub fn build(
-        machine: u16,
-        interp: Option<&str>,
-        needed: &[&str],
-        rpath: &[&str],
-        runpath: &[&str],
-    ) -> Vec<u8> {
+    pub fn build(machine: u16, interp: Option<&str>, needed: &[&str], rpath: &[&str], runpath: &[&str]) -> Vec<u8> {
         let mut strtab = vec![0u8];
         let mut add = |s: &str| {
             let at = strtab.len() as u64;
@@ -165,8 +136,7 @@ pub mod fake {
             dyns.push((DT_RUNPATH, add(&runpath.join(":"))));
         }
         let interp_off = 64 + 56 * 3;
-        let interp_bytes: Vec<u8> =
-            interp.map(|i| [i.as_bytes(), &[0]].concat()).unwrap_or_default();
+        let interp_bytes: Vec<u8> = interp.map(|i| [i.as_bytes(), &[0]].concat()).unwrap_or_default();
         let strtab_off = interp_off + interp_bytes.len();
         let dyn_off = (strtab_off + strtab.len()).next_multiple_of(8);
         dyns.push((DT_STRTAB, 0x1000 + strtab_off as u64));
@@ -247,13 +217,7 @@ mod tests {
 
     #[test]
     fn interpreter_needed_rpath_and_runpath_are_read() {
-        let b = fake::build(
-            EM_X86_64,
-            Some("/lib64/ld-linux-x86-64.so.2"),
-            &["libz.so.1", "libc.so.6"],
-            &["/opt/a:/opt/b"],
-            &["$ORIGIN/../lib"],
-        );
+        let b = fake::build(EM_X86_64, Some("/lib64/ld-linux-x86-64.so.2"), &["libz.so.1", "libc.so.6"], &["/opt/a:/opt/b"], &["$ORIGIN/../lib"]);
         let e = parse(&b).unwrap();
         assert_eq!(e.machine, EM_X86_64);
         assert_eq!(e.interp.as_deref(), Some("/lib64/ld-linux-x86-64.so.2"));

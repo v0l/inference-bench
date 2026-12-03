@@ -27,9 +27,7 @@ fn field(parts: &[&str], i: usize) -> Option<String> {
 }
 
 fn addr(parts: &[&str], i: usize) -> Result<Option<Ipv4Addr>, String> {
-    field(parts, i)
-        .map(|s| s.parse().map_err(|_| format!("ip=: {s} is not an IPv4 address")))
-        .transpose()
+    field(parts, i).map(|s| s.parse().map_err(|_| format!("ip=: {s} is not an IPv4 address"))).transpose()
 }
 
 impl IpArg {
@@ -50,16 +48,7 @@ impl IpArg {
             return Ok(IpArg::Dhcp { device });
         }
         let dns = [addr(&parts, 7)?, addr(&parts, 8)?].into_iter().flatten().collect();
-        Ok(IpArg::Static(Lease {
-            device,
-            address,
-            netmask: addr(&parts, 3)?,
-            gateway: addr(&parts, 2)?,
-            dns,
-            hostname: field(&parts, 4),
-            server: addr(&parts, 1)?,
-            lease_secs: None,
-        }))
+        Ok(IpArg::Static(Lease { device, address, netmask: addr(&parts, 3)?, gateway: addr(&parts, 2)?, dns, hostname: field(&parts, 4), server: addr(&parts, 1)?, lease_secs: None }))
     }
 }
 
@@ -76,9 +65,7 @@ pub fn resolv_conf(dns: &[Ipv4Addr]) -> String {
 }
 
 pub fn interfaces() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     names.retain(|n| n != "lo");
     names.sort();
     names
@@ -112,12 +99,7 @@ fn ifreq(name: &str) -> io::Result<libc::ifreq> {
 }
 
 fn sockaddr(a: Ipv4Addr) -> libc::sockaddr {
-    let sin = libc::sockaddr_in {
-        sin_family: libc::AF_INET as libc::sa_family_t,
-        sin_port: 0,
-        sin_addr: libc::in_addr { s_addr: u32::from(a).to_be() },
-        sin_zero: [0; 8],
-    };
+    let sin = libc::sockaddr_in { sin_family: libc::AF_INET as libc::sa_family_t, sin_port: 0, sin_addr: libc::in_addr { s_addr: u32::from(a).to_be() }, sin_zero: [0; 8] };
     unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
 }
 
@@ -151,8 +133,7 @@ pub fn link_up(name: &str) -> io::Result<()> {
 
 pub fn configure(name: &str, lease: &Lease) -> io::Result<()> {
     let ctl = Ctl::open()?;
-    let address =
-        lease.address.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no address"))?;
+    let address = lease.address.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no address"))?;
     let mut req = ifreq(name)?;
     req.ifr_ifru.ifru_addr = sockaddr(address);
     ctl.ioctl(libc::SIOCSIFADDR, &mut req)?;
@@ -161,8 +142,7 @@ pub fn configure(name: &str, lease: &Lease) -> io::Result<()> {
     ctl.ioctl(libc::SIOCSIFNETMASK, &mut req)?;
     link_up(name)?;
     if let Some(gw) = lease.gateway {
-        let dev = CString::new(name)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad name"))?;
+        let dev = CString::new(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad name"))?;
         let mut rt: libc::rtentry = unsafe { std::mem::zeroed() };
         rt.rt_dst = sockaddr(Ipv4Addr::UNSPECIFIED);
         rt.rt_genmask = sockaddr(Ipv4Addr::UNSPECIFIED);
@@ -186,12 +166,8 @@ mod tests {
         assert_eq!(IpArg::parse(None), Ok(IpArg::Dhcp { device: None }));
         assert_eq!(IpArg::parse(Some("off")), Ok(IpArg::Off));
         assert_eq!(IpArg::parse(Some("dhcp")), Ok(IpArg::Dhcp { device: None }));
-        assert_eq!(
-            IpArg::parse(Some(":::::eth1:dhcp")),
-            Ok(IpArg::Dhcp { device: Some("eth1".into()) })
-        );
-        let s =
-            IpArg::parse(Some("10.0.2.15::10.0.2.2:255.255.255.0:box:eth0:off:10.0.2.3")).unwrap();
+        assert_eq!(IpArg::parse(Some(":::::eth1:dhcp")), Ok(IpArg::Dhcp { device: Some("eth1".into()) }));
+        let s = IpArg::parse(Some("10.0.2.15::10.0.2.2:255.255.255.0:box:eth0:off:10.0.2.3")).unwrap();
         assert_eq!(
             s,
             IpArg::Static(Lease {

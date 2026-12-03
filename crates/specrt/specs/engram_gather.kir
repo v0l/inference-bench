@@ -1,0 +1,11 @@
+kernel engram_gather over engram_head_dim per group threads 32 {
+    const eps = engram_norm_eps;
+    param idx: i32 activation read;
+    param table: stored(engram_table) weight read;
+    param norm: f32 weight read;
+    param emb: f32 activation write;
+    let e = table[idx[row * engram_heads + grp] * width + i];
+    let w = norm[grp * engram_head_dim + i];
+    let ss = reduce sum(e * e);
+    emb[row * engram_width + grp * engram_head_dim + i] = e * rsqrt(ss / width + eps) * w;
+}

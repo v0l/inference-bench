@@ -44,14 +44,38 @@ const fn f(name: &'static str, on: u16, usage: Usage, ty: &'static str, note: &'
 }
 
 pub const FIELDS: &[Field] = &[
-    f("model", CHAT | COMPLETIONS | BENCH | MEDIA | DUPLEX | TRANSCRIBE | SPEECH, Usage::Read, "string", "a configured model id or served name; defaults to the only model; on transcriptions whisper-1 or an unknown id picks the loaded speech to text model; on speech kokoro, tts-1 or an unknown id picks the loaded text to speech model"),
+    f(
+        "model",
+        CHAT | COMPLETIONS | BENCH | MEDIA | DUPLEX | TRANSCRIBE | SPEECH,
+        Usage::Read,
+        "string",
+        "a configured model id or served name; defaults to the only model; on transcriptions whisper-1 or an unknown id picks the loaded speech to text model; on speech kokoro, tts-1 or an unknown id picks the loaded text to speech model",
+    ),
     f("input", SPEECH, Usage::Read, "string", "the text to say, 1 to 20000 characters"),
     f("speed", SPEECH, Usage::Ignored, "number", "accepted and ignored"),
     f("file", TRANSCRIBE, Usage::Read, "file", "multipart: a WAV, PCM16 or float32, any rate (resampled to the model's), mono or stereo (downmixed), up to media.max_audio_bytes"),
     f("language", TRANSCRIBE, Usage::Read, "string", "ISO code such as en; skips language detection on multilingual models, ignored by English only ones"),
-    f("type", DUPLEX, Usage::Validated, "string", "start; then control messages say, mode, interrupt, stop. The server sends ready, text, said, late, queued, end and error events and binary PCM16 frames"),
-    f("card", DUPLEX, Usage::Read, "string or object", "the character card as text, or its fields from the model family (persona, name, gender, backchannel, other_name, relationship, situation for Haru)"),
-    f("voice", DUPLEX | SPEECH, Usage::Read, "string or object", "voice reference: base64 PCM16 mono at the model rate, {id} from /v1/duplex/voices, or {wav} base64; on speech a voice name from /v1/audio/voices, case insensitive, an unknown name such as alloy gets the model's default voice"),
+    f(
+        "type",
+        DUPLEX,
+        Usage::Validated,
+        "string",
+        "start; then control messages say, mode, interrupt, stop. The server sends ready, text, said, late, queued, end and error events and binary PCM16 frames",
+    ),
+    f(
+        "card",
+        DUPLEX,
+        Usage::Read,
+        "string or object",
+        "the character card as text, or its fields from the model family (persona, name, gender, backchannel, other_name, relationship, situation for Haru)",
+    ),
+    f(
+        "voice",
+        DUPLEX | SPEECH,
+        Usage::Read,
+        "string or object",
+        "voice reference: base64 PCM16 mono at the model rate, {id} from /v1/duplex/voices, or {wav} base64; on speech a voice name from /v1/audio/voices, case insensitive, an unknown name such as alloy gets the model's default voice",
+    ),
     f("speak_first", DUPLEX, Usage::Read, "boolean", "the model opens the conversation"),
     f("mode", DUPLEX, Usage::Validated, "string", "free (default) or relay: with an empty say queue relay only allows silence"),
     f("resume", DUPLEX, Usage::Read, "string", "the resume token of a dropped session, when duplex.keep_idle_secs is set"),
@@ -85,13 +109,25 @@ pub const FIELDS: &[Field] = &[
     f("top_p", GENERATE, Usage::Read, "number", ""),
     f("top_k", GENERATE, Usage::Read, "integer", "extension"),
     f("min_p", GENERATE, Usage::Read, "number", "extension"),
-    f("seed", GENERATE | MEDIA | DUPLEX | SPEECH, Usage::Read, "integer", "on images the same seed gives the same image, image i of n uses seed + i; on videos the same seed gives the same clip; on speech the same seed gives the same samples, random when absent"),
+    f(
+        "seed",
+        GENERATE | MEDIA | DUPLEX | SPEECH,
+        Usage::Read,
+        "integer",
+        "on images the same seed gives the same image, image i of n uses seed + i; on videos the same seed gives the same clip; on speech the same seed gives the same samples, random when absent",
+    ),
     f("stop", GENERATE, Usage::Read, "string or array of strings", ""),
     f("stream", GENERATE | IMAGES, Usage::Read, "boolean", "on images: server sent events image_generation.progress, image_generation.partial_image, image_generation.completed"),
     f("stream_options", GENERATE, Usage::Read, "object", "include_usage"),
     f("ignore_eos", GENERATE, Usage::Read, "boolean", "extension"),
     f("tools", CHAT, Usage::Read, "array", "function tools with a name"),
-    f("tool_choice", CHAT, Usage::Read, "string", "auto, none, required or a named function object with type function; required and named choices force a tool call through a grammar and need a model with a known tool call format"),
+    f(
+        "tool_choice",
+        CHAT,
+        Usage::Read,
+        "string",
+        "auto, none, required or a named function object with type function; required and named choices force a tool call through a grammar and need a model with a known tool call format",
+    ),
     f("chat_template_kwargs", CHAT, Usage::Read, "object", "passed to the chat template"),
     f("reasoning_effort", CHAT, Usage::Read, "string", "none, minimal, low, medium, high, xhigh or max"),
     f("reasoning", CHAT, Usage::Read, "object", "effort"),
@@ -101,7 +137,13 @@ pub const FIELDS: &[Field] = &[
     f("n", GENERATE | IMAGES, Usage::Read, "integer", "1 to 16; above 1 needs a model loaded with more than one parallel request; on images 1 to the family's max_images"),
     f("logprobs", GENERATE, Usage::Read, "boolean or integer", "boolean on chat, integer on completions; needs the batched engine"),
     f("top_logprobs", CHAT, Usage::Read, "integer", "needs logprobs: true"),
-    f("response_format", GENERATE | IMAGES | TRANSCRIBE | SPEECH, Usage::Validated, "object or string", "chat and completions: json_object, json_schema, needs the batched engine; images: b64_json (default) or url, served from /v1/images/files for images.file_ttl_secs; transcriptions: json (default, {text}), text or verbose_json (language, duration, segments); speech: pcm streams audio/L16 frame by frame, anything else answers one audio/wav"),
+    f(
+        "response_format",
+        GENERATE | IMAGES | TRANSCRIBE | SPEECH,
+        Usage::Validated,
+        "object or string",
+        "chat and completions: json_object, json_schema, needs the batched engine; images: b64_json (default) or url, served from /v1/images/files for images.file_ttl_secs; transcriptions: json (default, {text}), text or verbose_json (language, duration, segments); speech: pcm streams audio/L16 frame by frame, anything else answers one audio/wav",
+    ),
     f("frequency_penalty", GENERATE, Usage::ZeroOnly, "number", "only 0 or null is accepted"),
     f("presence_penalty", GENERATE, Usage::ZeroOnly, "number", "only 0 or null is accepted"),
     f("user", GENERATE | MEDIA, Usage::Ignored, "string", "accepted and ignored"),
@@ -134,13 +176,7 @@ fn endpoint_of(method: &str, path: &str) -> u16 {
 }
 
 pub fn fields_json(on: u16) -> Value {
-    Value::Array(
-        FIELDS
-            .iter()
-            .filter(|f| f.on & on != 0)
-            .map(|f| json!({"name": f.name, "status": f.usage.label(), "type": f.ty, "note": f.note}))
-            .collect(),
-    )
+    Value::Array(FIELDS.iter().filter(|f| f.on & on != 0).map(|f| json!({"name": f.name, "status": f.usage.label(), "type": f.ty, "note": f.note})).collect())
 }
 
 pub fn routes_with_fields(routes: &[crate::landing::ApiRoute]) -> Value {

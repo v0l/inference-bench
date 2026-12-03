@@ -73,11 +73,7 @@ pub fn estimate(a: &ModelAnatomy, kv_bytes: u64, seqs: usize, free: Option<u64>)
 }
 
 pub fn pool_bytes(a: &ModelAnatomy, ctx: usize, seqs: usize, kv_gb: f64) -> u64 {
-    if seqs <= 1 {
-        a.kv_bytes_per_token * ctx as u64
-    } else {
-        (kv_gb * GB) as u64
-    }
+    if seqs <= 1 { a.kv_bytes_per_token * ctx as u64 } else { (kv_gb * GB) as u64 }
 }
 
 pub fn pool_tokens(a: &ModelAnatomy, kv_bytes: u64) -> usize {
@@ -281,12 +277,11 @@ fn finish(m: &crate::library::LocalModel, spec: specrt::spec::Spec, source: &'st
     let mut anatomy = ModelAnatomy::new(&spec, mtp, ctx);
     let mut spec = spec;
     let mut structure = None;
-    if with_header
-        && let Ok(st) = specrt::structure::Structure::read(&m.files) {
-            spec.apply_structure(&st);
-            anatomy = ModelAnatomy::new(&spec, anatomy.mtp_layers, Some(anatomy.max_context));
-            structure = Some(st);
-        }
+    if with_header && let Ok(st) = specrt::structure::Structure::read(&m.files) {
+        spec.apply_structure(&st);
+        anatomy = ModelAnatomy::new(&spec, anatomy.mtp_layers, Some(anatomy.max_context));
+        structure = Some(st);
+    }
     Described { spec, anatomy, structure, unread: Vec::new(), source }
 }
 

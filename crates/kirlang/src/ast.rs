@@ -1,0 +1,394 @@
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Span {
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Size {
+    Int(u64),
+    Sym(String),
+    Mul(Box<Size>, Box<Size>),
+    Div(Box<Size>, Box<Size>),
+}
+
+impl Size {
+    pub fn text(&self) -> String {
+        match self {
+            Size::Int(n) => n.to_string(),
+            Size::Sym(s) => s.clone(),
+            Size::Mul(a, b) => format!("{} * {}", a.text(), b.text()),
+            Size::Div(a, b) => format!("{} / {}", a.text(), b.text()),
+        }
+    }
+
+    pub fn symbols(&self) -> Vec<&str> {
+        match self {
+            Size::Int(_) => Vec::new(),
+            Size::Sym(s) => vec![s.as_str()],
+            Size::Mul(a, b) | Size::Div(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Row,
+    Element,
+    Group,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Type {
+    F32,
+    Bf16,
+    I32,
+    U32,
+    U8,
+    F16,
+    Stored(String),
+    Scale(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Activation,
+    Weight,
+    Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Read,
+    Write,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstValue {
+    Num(String),
+    Sym(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    No,
+    Both,
+    Cuda,
+    Wgsl,
+}
+
+impl Keep {
+    pub fn word(self) -> &'static str {
+        match self {
+            Keep::No => "let",
+            Keep::Both => "keep",
+            Keep::Cuda => "keep cuda",
+            Keep::Wgsl => "keep wgsl",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reduce {
+    Sum,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Lt => "<",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+
+    pub fn prec(self) -> u8 {
+        match self {
+            BinOp::Or => 1,
+            BinOp::And => 2,
+            BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne => 3,
+            BinOp::Add | BinOp::Sub => 4,
+            BinOp::Mul | BinOp::Div => 5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Access {
+    pub buf: Name,
+    pub index: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Num(String, Span),
+    Name(Name),
+    Neg(Box<Expr>, Span),
+    Bin(BinOp, Box<Expr>, Box<Expr>, Span),
+    Call(Name, Vec<Expr>),
+    Index(Box<Access>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rhs {
+    Expr(Expr),
+    Reduce(Reduce, Expr, Span),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Param { name: Name, ty: Type, role: Role, mode: Mode },
+    Const { name: Name, value: ConstValue, fold: bool, wgsl: bool },
+    Word { name: Name, value: Name },
+    Address { span: Span },
+    Let { keep: Keep, name: Name, rhs: Rhs },
+    Store { dst: Access, value: Expr },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kernel {
+    pub name: Name,
+    pub extent: Size,
+    pub shape: Shape,
+    pub threads: Size,
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Module {
+    pub kernels: Vec<Kernel>,
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Num(_, s) | Expr::Neg(_, s) | Expr::Bin(_, _, _, s) => *s,
+            Expr::Name(n) | Expr::Call(n, _) => n.span,
+            Expr::Index(a) => a.buf.span,
+        }
+    }
+
+    fn prec(&self) -> u8 {
+        match self {
+            Expr::Bin(op, ..) => op.prec(),
+            Expr::Neg(..) => 6,
+            _ => 7,
+        }
+    }
+
+    pub fn walk(&self, f: &mut dyn FnMut(&Expr)) {
+        f(self);
+        match self {
+            Expr::Neg(e, _) => e.walk(f),
+            Expr::Bin(_, a, b, _) => {
+                a.walk(f);
+                b.walk(f);
+            }
+            Expr::Call(_, args) => args.iter().for_each(|a| a.walk(f)),
+            Expr::Index(a) => a.index.walk(f),
+            Expr::Num(..) | Expr::Name(_) => {}
+        }
+    }
+
+    pub fn render(&self, call: &dyn Fn(&str) -> String) -> String {
+        let child = |e: &Expr, paren: bool| {
+            let s = e.render(call);
+            if paren { format!("({s})") } else { s }
+        };
+        match self {
+            Expr::Num(t, _) => t.clone(),
+            Expr::Name(n) => n.text.clone(),
+            Expr::Neg(e, _) => format!("-{}", child(e, e.prec() < 6)),
+            Expr::Bin(op, a, b, _) => {
+                let chain = op.prec() == 3;
+                format!("{} {} {}", child(a, a.prec() < op.prec() || (chain && a.prec() == 3)), op.text(), child(b, b.prec() <= op.prec()))
+            }
+            Expr::Call(n, args) => format!("{}({})", call(&n.text), args.iter().map(|a| a.render(call)).collect::<Vec<_>>().join(", ")),
+            Expr::Index(a) => format!("{}[{}]", a.buf.text, a.index.render(call)),
+        }
+    }
+
+    fn erase(&mut self) {
+        match self {
+            Expr::Num(_, s) => *s = Span::default(),
+            Expr::Name(n) => n.span = Span::default(),
+            Expr::Neg(e, s) => {
+                *s = Span::default();
+                e.erase();
+            }
+            Expr::Bin(_, a, b, s) => {
+                *s = Span::default();
+                a.erase();
+                b.erase();
+            }
+            Expr::Call(n, args) => {
+                n.span = Span::default();
+                args.iter_mut().for_each(Expr::erase);
+            }
+            Expr::Index(a) => a.erase(),
+        }
+    }
+}
+
+impl Access {
+    fn erase(&mut self) {
+        self.buf.span = Span::default();
+        self.index.erase();
+    }
+}
+
+impl Module {
+    pub fn erase_spans(&mut self) {
+        for k in &mut self.kernels {
+            k.span = Span::default();
+            k.name.span = Span::default();
+            for item in &mut k.items {
+                match item {
+                    Item::Param { name, .. } | Item::Const { name, .. } => name.span = Span::default(),
+                    Item::Address { span } => *span = Span::default(),
+                    Item::Word { name, value } => {
+                        name.span = Span::default();
+                        value.span = Span::default();
+                    }
+                    Item::Let { name, rhs, .. } => {
+                        name.span = Span::default();
+                        match rhs {
+                            Rhs::Expr(e) => e.erase(),
+                            Rhs::Reduce(_, e, s) => {
+                                *s = Span::default();
+                                e.erase();
+                            }
+                        }
+                    }
+                    Item::Store { dst, value } => {
+                        dst.erase();
+                        value.erase();
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.text())
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::F32 => write!(f, "f32"),
+            Type::Bf16 => write!(f, "bf16"),
+            Type::I32 => write!(f, "i32"),
+            Type::U32 => write!(f, "u32"),
+            Type::U8 => write!(f, "u8"),
+            Type::F16 => write!(f, "f16"),
+            Type::Stored(p) => write!(f, "stored({p})"),
+            Type::Scale(p) => write!(f, "scale({p})"),
+        }
+    }
+}
+
+impl Shape {
+    pub fn word(self) -> &'static str {
+        match self {
+            Shape::Row => "row",
+            Shape::Element => "element",
+            Shape::Group => "group",
+        }
+    }
+}
+
+impl Role {
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Activation => "activation",
+            Role::Weight => "weight",
+            Role::Value => "value",
+        }
+    }
+}
+
+impl Mode {
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Read => "read",
+            Mode::Write => "write",
+        }
+    }
+}
+
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.render(&|n| n.to_string()))
+    }
+}
+
+impl fmt::Display for Module {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (n, k) in self.kernels.iter().enumerate() {
+            if n > 0 {
+                writeln!(f)?;
+            }
+            writeln!(f, "kernel {} over {} per {} threads {} {{", k.name.text, k.extent, k.shape.word(), k.threads)?;
+            for item in &k.items {
+                match item {
+                    Item::Param { name, ty, role, mode } => writeln!(f, "    param {}: {ty} {} {};", name.text, role.word(), mode.word())?,
+                    Item::Const { name, value: ConstValue::Num(v) | ConstValue::Sym(v), fold, wgsl } => {
+                        writeln!(f, "    const {} = {v}{}{};", name.text, if *fold { " fold" } else { "" }, if *wgsl { " wgsl" } else { "" })?
+                    }
+                    Item::Address { .. } => writeln!(f, "    address base;")?,
+                    Item::Word { name, value } => writeln!(f, "    word {} = {};", name.text, value.text)?,
+                    Item::Let { keep, name, rhs } => {
+                        let rhs = match rhs {
+                            Rhs::Expr(e) => e.to_string(),
+                            Rhs::Reduce(Reduce::Sum, e, _) => format!("reduce sum({e})"),
+                            Rhs::Reduce(Reduce::Max, e, _) => format!("reduce max({e})"),
+                        };
+                        writeln!(f, "    {} {} = {rhs};", keep.word(), name.text)?
+                    }
+                    Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.index)?,
+                }
+            }
+            writeln!(f, "}}")?;
+        }
+        Ok(())
+    }
+}

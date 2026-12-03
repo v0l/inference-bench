@@ -1,0 +1,23 @@
+kir-kernel engram_key_proj {
+    args {
+        inner = "engram_width";
+        out = "hidden";
+        w_head = "hidden * engram_width";
+        w_inner = 1;
+        w_offset = 0;
+        w_out = "engram_width";
+        x_head = 0;
+        x_offset = 0;
+        x_row = "engram_width";
+        y_head = "hidden";
+        y_offset = 0;
+        y_row = "hc_width";
+    }
+    family = "head_matvec";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

@@ -101,14 +101,7 @@ pub struct Host {
 fn peer_of(config: &HostConfig, s: &State) -> Peer {
     let hidden: Vec<usize> = s.machine.gpus.iter().map(|g| g.ordinal).filter(|o| !s.shared.contains(o)).collect();
     let devices = s.machine.devices(&hidden);
-    let gpus = s
-        .machine
-        .gpus
-        .iter()
-        .filter(|g| s.shared.contains(&g.ordinal))
-        .zip(devices)
-        .map(|(g, device)| PeerGpu { device, gpu_name: g.name.clone(), backend: g.backend })
-        .collect();
+    let gpus = s.machine.gpus.iter().filter(|g| s.shared.contains(&g.ordinal)).zip(devices).map(|(g, device)| PeerGpu { device, gpu_name: g.name.clone(), backend: g.backend }).collect();
     Peer { version: ANNOUNCEMENT_VERSION, host: s.machine.host.clone(), app_version: Some(config.app_version.clone()), busy: s.busy, serving: s.serving.clone(), control: None, gpus }
 }
 
@@ -339,7 +332,8 @@ pub fn pair_with(control: &str, code: &str, key: &str) -> Result<()> {
     let mut conn = connect(control, Duration::from_secs(10))?;
     let (client, msg_a) = pairing::ClientSession::start(code);
     let first = conn.send("-", &Request::PairStart { msg: pairing::hex(&msg_a) })?;
-    let sealed = client.finish(&pairing::unhex(&first.msg)?, &pairing::unhex(&first.confirm)?, key).map_err(|e| if e.to_string().contains("did not prove") { anyhow!("wrong pairing code") } else { e })?;
+    let sealed =
+        client.finish(&pairing::unhex(&first.msg)?, &pairing::unhex(&first.confirm)?, key).map_err(|e| if e.to_string().contains("did not prove") { anyhow!("wrong pairing code") } else { e })?;
     conn.send("-", &Request::PairFinish { confirm: pairing::hex(&sealed.confirm), nonce: pairing::hex(&sealed.nonce), sealed: pairing::hex(&sealed.ciphertext) })?;
     Ok(())
 }

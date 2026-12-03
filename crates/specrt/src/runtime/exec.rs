@@ -1,7 +1,7 @@
 use super::{BatchBuffers, DeviceAttn, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Planes, Runtime, grid};
 use crate::executor::PlanBackend;
-use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::graph::Bind;
+use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::spec::{Block, Spec};
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaSlice, LaunchConfig};
@@ -144,6 +144,7 @@ impl Runtime {
             Op::MoeCombineInto { into } => self.moe_combine(self.f32_buf(into, run), n),
             Op::AllReduce => self.allreduce_op(n),
             Op::Fused(f) if f.members.first() == Some(&Op::AllReduce) => self.allreduce_norm_op(f.norm().context("a fused allreduce runs with its norm")?, layer, n),
+            Op::Fused(f) if matches!(f.members.first(), Some(Op::GdnConv | Op::GdnGatedNorm)) => self.gdn_joined_op(f, layer, run),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
             Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => self.hyper_op(op, layer, n),
             Op::PerLayer { node, stage } => self.per_layer_op(node, stage, layer, run),
@@ -299,7 +300,12 @@ impl Runtime {
                     slot if slot.contains('@') => self.spec.state_slot(slot, l.layer)? as f64,
                     other => match self.spec.layer_value(other, l.layer) {
                         Some(v) => v,
-                        None => *self.spec.attention.params.get(other).with_context(|| format!("{other:?} is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"))?,
+                        None => *self
+                            .spec
+                            .attention
+                            .params
+                            .get(other)
+                            .with_context(|| format!("{other:?} is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"))?,
                     },
                 },
                 Bind::Weight { .. } | Bind::Buffer { .. } | Bind::State { .. } => bail!("a weight, buffer or state binding is not a number"),
@@ -489,6 +495,27 @@ impl Runtime {
         self.comm.as_ref().expect("allreduce ops run on a tensor parallel rank")
     }
 
+    fn gdn_joined_op(&self, f: &crate::plan::Fused, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
+        let g = self.gdn_of(layer);
+        let n = run.n;
+        match f.members[..] {
+            [Op::GdnConv, Op::GdnQkNorm] => self.gdn_conv_qk_norm(g, f.at(0).context("a joined conv has its kernel")?.threads, n),
+            [Op::GdnGatedNorm, Op::Linear { weight, input, output, .. }] => {
+                if !self.gdn_norm_quant(g, weight, f.at(0).context("a joined norm has its kernel")?.threads, n)? {
+                    self.gdn_prefill_op(Op::GdnGatedNorm, g, n, 0)?;
+                    return self.linear_op(weight, input, output, layer, run);
+                }
+                let (w, bias) = self.weight_of(weight, layer);
+                let out = match output {
+                    Buf::ActPlanes => GemmOut::Planes(&self.pre.act_planes),
+                    other => GemmOut::F32(self.f32_buf(other, run)),
+                };
+                self.tc_quantised(weight.name(), w, bias, out, weight.rows(&self.spec), n)
+            }
+            _ => bail!("no runtime for the fused group {:?}", f.members),
+        }
+    }
+
     fn allreduce_op(&self, rows: usize) -> Result<()> {
         let n = rows * self.spec.dims.hidden;
         self.comm().add_into(&self.stream, &self.partial.slice(..n), &self.pre.x.slice(..n), n)
@@ -533,11 +560,7 @@ impl Runtime {
         let hidden = self.spec.dims.hidden;
         let mut b = self.launcher(self.kernel("embed"));
         b.arg(&self.embed).arg(run.tokens).arg(&self.pre.x);
-        let config = LaunchConfig {
-            grid_dim: (grid(hidden, 256), run.n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(hidden, 256), run.n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -704,7 +727,8 @@ impl Runtime {
         let p = self.spec.prelude.as_ref().expect("a prelude");
         let launch = &pb.launch[node as usize];
         let spec_node = &p.node[node as usize];
-        let hosted: Vec<&super::HostRuntime> = layer.map_or(Vec::new(), |l| l.prelude_host.iter().filter(|h| spec_node.bind.values().any(|b| matches!(b, Bind::Weight { weight, .. } if *weight == h.table.weight))).collect());
+        let hosted: Vec<&super::HostRuntime> =
+            layer.map_or(Vec::new(), |l| l.prelude_host.iter().filter(|h| spec_node.bind.values().any(|b| matches!(b, Bind::Weight { weight, .. } if *weight == h.table.weight))).collect());
         if !hosted.is_empty() {
             self.stage_host_rows(&hosted, geom, buffers)?;
         }
@@ -958,13 +982,21 @@ impl Runtime {
 
     fn linear_op(&self, weight: Weight, input: Buf, output: Buf, layer: Option<&DeviceLayer>, run: &Run) -> Result<()> {
         let (w, bias) = self.weight_of(weight, layer);
-        if matches!(weight, Weight::LmHead | Weight::MtpHead) && let Some(part) = &self.head_part {
+        if matches!(weight, Weight::LmHead | Weight::MtpHead)
+            && let Some(part) = &self.head_part
+        {
             return self.sharded_head(weight, w, input, output, part, run);
         }
         let rows = weight.rows(&self.spec);
         let hidden = self.spec.dims.hidden;
         let head = weight == Weight::LmHead;
-        let tokens = if head { run.rows.len() } else if weight == Weight::MtpFcHidden { run.n * self.spec.draft_width() / hidden } else { run.n };
+        let tokens = if head {
+            run.rows.len()
+        } else if weight == Weight::MtpFcHidden {
+            run.n * self.spec.draft_width() / hidden
+        } else {
+            run.n
+        };
         if input.is_planes() {
             let planes = self.planes(input);
             let x = if head { planes.rows(0, tokens, hidden) } else { planes.all() };
@@ -1027,11 +1059,7 @@ impl Runtime {
             .arg(&self.mm_meta)
             .arg(&self.mm_table)
             .arg(&self.seq);
-        let config = LaunchConfig {
-            grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1),
-            block_dim: (a.head_dim.max(32) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1), block_dim: (a.head_dim.max(32) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -1043,20 +1071,8 @@ impl Runtime {
         let table = self.slot_table(self.seq as usize);
         let ntok = n as i32;
         let mut b = self.launcher(self.kernel("flash_attention"));
-        b.arg(&pre.qkv)
-            .arg(buf.k_cache())
-            .arg(buf.v_cache())
-            .arg(&table)
-            .arg(&buf.pos)
-            .arg(&l.kv)
-            .arg(&pre.attn)
-            .arg(&ntok)
-            .arg(&l.window);
-        let config = LaunchConfig {
-            grid_dim: (grid(n, 16), a.heads as u32, 1),
-            block_dim: (128, 1, 1),
-            shared_mem_bytes: self.smem["flash_attention"],
-        };
+        b.arg(&pre.qkv).arg(buf.k_cache()).arg(buf.v_cache()).arg(&table).arg(&buf.pos).arg(&l.kv).arg(&pre.attn).arg(&ntok).arg(&l.window);
+        let config = LaunchConfig { grid_dim: (grid(n, 16), a.heads as u32, 1), block_dim: (128, 1, 1), shared_mem_bytes: self.smem["flash_attention"] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -1066,11 +1082,7 @@ impl Runtime {
         let pre = &self.pre;
         let mut b = self.launcher(self.kernel("swiglu"));
         b.arg(&pre.gate_up).arg(&pre.act);
-        let config = LaunchConfig {
-            grid_dim: (grid(inter, 256), n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(inter, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }

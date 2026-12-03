@@ -293,7 +293,14 @@ impl Step {
                 v.extend(stats.map(|(_, s)| s));
                 v
             }
-            Step::TimeUp { output, .. } | Step::Stats { output, .. } | Step::Apply { output, .. } | Step::Rms { output, .. } | Step::Upsample { output, .. } | Step::Attention { output, .. } | Step::Add { output, .. } | Step::Clamp { output, .. } => vec![*output],
+            Step::TimeUp { output, .. }
+            | Step::Stats { output, .. }
+            | Step::Apply { output, .. }
+            | Step::Rms { output, .. }
+            | Step::Upsample { output, .. }
+            | Step::Attention { output, .. }
+            | Step::Add { output, .. }
+            | Step::Clamp { output, .. } => vec![*output],
         }
     }
 }
@@ -477,10 +484,14 @@ pub fn arena(s: &Schedule, count: &Count) -> Arena {
     for v in order {
         let (a, b) = life[&v];
         let size = bytes(v);
-        let mut busy: Vec<(u64, u64)> = offsets.iter().filter(|(o, _)| {
-            let (oa, ob) = life[o];
-            oa <= b && a <= ob
-        }).map(|(_, r)| *r).collect();
+        let mut busy: Vec<(u64, u64)> = offsets
+            .iter()
+            .filter(|(o, _)| {
+                let (oa, ob) = life[o];
+                oa <= b && a <= ob
+            })
+            .map(|(_, r)| *r)
+            .collect();
         busy.sort();
         let mut off = 0;
         for (o, sz) in busy {

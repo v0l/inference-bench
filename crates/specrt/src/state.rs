@@ -224,10 +224,7 @@ pub fn kv_block_bytes(spec: &Spec, planes: usize) -> usize {
 
 pub fn kv_bytes_per_token_at(spec: &Spec, attention_index: usize) -> u64 {
     let layer = (0..spec.layers.count).filter(|&i| spec.owns_kv(i)).nth(attention_index);
-    positional(spec)
-        .filter(|s| s.layers == Layers::Attention && s.keeps(spec, layer))
-        .map(|s| s.token_layer_bytes(spec, attention_index, 1) as u64)
-        .sum()
+    positional(spec).filter(|s| s.layers == Layers::Attention && s.keeps(spec, layer)).map(|s| s.token_layer_bytes(spec, attention_index, 1) as u64).sum()
 }
 
 pub fn sequence_bytes(spec: &Spec) -> u64 {
@@ -251,10 +248,7 @@ pub fn validate(spec: &Spec) -> Result<()> {
     }
     ensure!(positional(spec).count() <= 8, "at most eight per token [[state]] caches are supported");
     ensure!(!spec.runtime.kv_dtype.is_fp8() || is_stock(&spec.state), "fp8 KV needs the stock k and v states");
-    ensure!(
-        spec.runtime.ssm_dtype.is_f32() || (spec.linear_attention.is_some() && spec.mixer.is_none()),
-        "[runtime] ssm_dtype applies to delta-net layers only, and this model has none"
-    );
+    ensure!(spec.runtime.ssm_dtype.is_f32() || (spec.linear_attention.is_some() && spec.mixer.is_none()), "[runtime] ssm_dtype applies to delta-net layers only, and this model has none");
     for (i, s) in spec.state.iter().enumerate() {
         let at = format!("[[state]] {:?}", s.name);
         ensure!(!s.name.is_empty() && spec.state[..i].iter().all(|o| o.name != s.name), "{at} has an empty or repeated name");
@@ -275,7 +269,10 @@ pub fn validate(spec: &Spec) -> Result<()> {
         }
         ensure!((s.blocks.is_empty() && s.only.is_none()) || spec.speculative().is_none(), "{at} is kept for some layers only, which [mtp] does not support yet");
         if let Some(o) = &s.only {
-            ensure!(s.layers == Layers::Attention && spec.attention.layer_values.contains_key(o.strip_prefix('!').unwrap_or(o)), "{at} only {o:?} must name an [attention.layer_values] entry of an attention state");
+            ensure!(
+                s.layers == Layers::Attention && spec.attention.layer_values.contains_key(o.strip_prefix('!').unwrap_or(o)),
+                "{at} only {o:?} must name an [attention.layer_values] entry of an attention state"
+            );
         }
         if s.layer_count(spec) > 0 {
             let d = s.dims(spec).with_context(|| at.clone())?;

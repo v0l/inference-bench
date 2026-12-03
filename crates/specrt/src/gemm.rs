@@ -3,9 +3,9 @@ use anyhow::Result;
 use kir::gemm::{self as kg, Epilogue, Fp4Gemv, Fp8Scale, GemmShape, KernelInstance, Policy, Request, Tuning, Variant};
 use std::collections::BTreeMap;
 
-pub use kg::{BatchShape, GemmPath, MmaShape, Tile, WeightFormat};
-pub use kg::{BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, FP4_GEMV_THREADS, GGB_LINEARS, GGB_MIN_TOKENS, GGML_GEMV_THREADS, ROWS_MAX_TOKENS};
 pub use kg::ggml_gemv_rows;
+pub use kg::{BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, FP4_GEMV_THREADS, GGB_LINEARS, GGB_MIN_TOKENS, GGML_GEMV_THREADS, ROWS_MAX_TOKENS};
+pub use kg::{BatchShape, GemmPath, MmaShape, Tile, WeightFormat};
 
 pub const MMA_LINEARS: [&str; 5] = ["qkv", "o", "gate_up", "down", "lm_head"];
 pub const GDN_LINEARS: [&str; 3] = ["lin_in", "lin_out", "lin_ba"];
@@ -22,6 +22,7 @@ pub enum WeightKind {
     Fp8,
     Fp4,
     Ggml,
+    Affine(crate::affine_quant::AffineQuant),
 }
 
 impl WeightKind {
@@ -32,12 +33,14 @@ impl WeightKind {
             WeightKind::Fp8 => WeightFormat::Fp8,
             WeightKind::Fp4 => WeightFormat::Fp4,
             WeightKind::Ggml => WeightFormat::Ggml,
+            WeightKind::Affine(q) => WeightFormat::Affine(q.affine()),
         }
     }
 }
 
-pub fn weight_format(quant: Quant) -> WeightFormat {
+pub fn weight_format(spec: &Spec, quant: Quant) -> WeightFormat {
     match quant {
+        Quant::Affine => WeightFormat::Affine(spec.affine.unwrap_or(crate::affine_quant::AffineQuant { bits: 4, group: 64 }).affine()),
         Quant::Bf16 => WeightFormat::Bf16,
         Quant::Q8 => WeightFormat::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightFormat::Fp8,
@@ -49,7 +52,7 @@ pub fn weight_format(quant: Quant) -> WeightFormat {
 pub fn head_format(spec: &Spec) -> WeightFormat {
     match spec.lm_head_quant() {
         Quant::Nvfp4G16 => WeightFormat::Bf16,
-        q => weight_format(q),
+        q => weight_format(spec, q),
     }
 }
 
@@ -319,13 +322,7 @@ pub fn batch_part_len(spec: &Spec, target: &kir::Target, fp4: bool) -> usize {
     } else {
         kg::BATCH_LINEARS.iter().copied().filter(|l| spec.linear_attention.is_some() || !l.starts_with("lin_")).collect()
     };
-    let most = linears
-        .into_iter()
-        .map(|l| linear_shape(spec, l))
-        .chain(fp4.then(|| linear_shape(spec, "lm_head")))
-        .map(|s| kg::batch_part_len(target, s.n, s.k))
-        .max()
-        .unwrap_or(1);
+    let most = linears.into_iter().map(|l| linear_shape(spec, l)).chain(fp4.then(|| linear_shape(spec, "lm_head"))).map(|s| kg::batch_part_len(target, s.n, s.k)).max().unwrap_or(1);
     most.max(BATCH_MAX_TOKENS)
 }
 
@@ -442,16 +439,30 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
     let la = spec.linear_attention.is_some();
     let dequant = t.language == kir::Language::Wgsl;
     let mut set = GemmSet { kernels: Vec::new(), refused: Vec::new(), lenient: dequant };
-    let gdn: &[&str] = if la { &GDN_LINEARS } else if spec.mixer.is_some() { &MIX_LINEARS } else { &[] };
+    let gdn: &[&str] = if la {
+        &GDN_LINEARS
+    } else if spec.mixer.is_some() {
+        &MIX_LINEARS
+    } else {
+        &[]
+    };
     let mma = t.has(kir::Feature::Mma16816);
     if !mma && !dequant {
         return Ok(set);
     }
-    for linear in wide_of(spec, &MMA_LINEARS).into_iter().chain(gdn.iter().copied()).chain(if spec.moe.as_ref().is_some_and(|m| m.latent.is_some()) { &LATENT_LINEARS[..] } else { &[] }.iter().copied()).collect::<Vec<_>>() {
+    for linear in wide_of(spec, &MMA_LINEARS)
+        .into_iter()
+        .chain(gdn.iter().copied())
+        .chain(if spec.moe.as_ref().is_some_and(|m| m.latent.is_some()) { &LATENT_LINEARS[..] } else { &[] }.iter().copied())
+        .collect::<Vec<_>>()
+    {
         let wf = match linear {
             "lm_head" => head_format(spec),
             "lin_ba" => WeightFormat::Bf16,
-            _ => weight_format(spec.quant),
+            _ => match weight_format(spec, spec.quant) {
+                WeightFormat::Affine(_) => WeightFormat::Bf16,
+                other => other,
+            },
         };
         set.tiles(t, &format!("{linear}_mma"), linear_shape(spec, linear), wf, split(spec, linear, wf), false, &tuning)?;
     }
@@ -573,7 +584,7 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
     }
     if let Some(q) = spec.draft_head_quant() {
         let shape = linear_shape(spec, "lm_head");
-        let (name, wf) = if q == Quant::Nvfp4G16 { ("mtp_head_f4w", WeightFormat::Fp4) } else { ("mtp_head_mma", weight_format(q)) };
+        let (name, wf) = if q == Quant::Nvfp4G16 { ("mtp_head_f4w", WeightFormat::Fp4) } else { ("mtp_head_mma", weight_format(spec, q)) };
         set.tiles(t, name, shape, wf, true, false, &tuning)?;
         if wf == WeightFormat::Fp4 {
             for tokens in BATCH_VARIANTS {

@@ -1,7 +1,4 @@
-use crate::spec::{
-    Activation, ActQuant, Attention, AttentionKind, Block, Dims, Layers, Mlp, Norm, NormKind, Quant, Rope, RopeScaling,
-    RopeScalingKind, RopeStyle, RuntimeOptions, Spec,
-};
+use crate::spec::{ActQuant, Activation, Attention, AttentionKind, Block, Dims, Layers, Mlp, Norm, NormKind, Quant, Rope, RopeScaling, RopeScalingKind, RopeStyle, RuntimeOptions, Spec};
 use anyhow::{Context, Result, bail, ensure};
 use memmap2::Mmap;
 use serde_json::{Value as Json, json};
@@ -398,11 +395,7 @@ impl Gguf {
         let data_start = r.pos.next_multiple_of(alignment);
         ensure!(header_only || tensors.is_empty() || data_start <= bytes.len(), "the GGUF file ends before its tensor data");
         for info in tensors.values().filter(|_| !header_only) {
-            ensure!(
-                info.offset.is_multiple_of(alignment) && data_start + info.offset + info.bytes <= bytes.len(),
-                "tensor {} lies outside the file or is not aligned",
-                info.name
-            );
+            ensure!(info.offset.is_multiple_of(alignment) && data_start + info.offset + info.bytes <= bytes.len(), "tensor {} lies outside the file or is not aligned", info.name);
         }
         Ok(Gguf { backing, naming: std::sync::OnceLock::new(), version, alignment, metadata, tensors, data_start, header_only })
     }
@@ -490,11 +483,7 @@ impl Gguf {
         let arch = self.architecture()?;
         let registry = crate::family::active();
         let supported = registry.gguf_architectures();
-        ensure!(
-            registry.for_gguf(arch).is_some(),
-            "GGUF architecture {arch} is not supported ({} are)",
-            supported.join(", ")
-        );
+        ensure!(registry.for_gguf(arch).is_some(), "GGUF architecture {arch} is not supported ({} are)", supported.join(", "));
         let family = registry.for_gguf(arch).context("no family for the GGUF architecture")?;
         let names = &family.gguf;
         let key = |canonical: &str| names.key(canonical, arch);
@@ -628,7 +617,20 @@ impl Gguf {
                 quant: None,
             },
             rope: Rope { style: RopeStyle::Neox, theta: Some(theta), scaling: self.rope_scaling(family, head_dim)?, mrope, local_theta: None, nope_layers: Vec::new() },
-            mlp: Mlp { activation: Activation::Swiglu, quant: None, quant_until: None, act_quant: ActQuant::None, up_act_planes: 1, down_act_planes: 1, fused_gate_up: false, gated: None, mapped: None, wide_shared_tail: false, stored_gate_up: false, bias: false },
+            mlp: Mlp {
+                activation: Activation::Swiglu,
+                quant: None,
+                quant_until: None,
+                act_quant: ActQuant::None,
+                up_act_planes: 1,
+                down_act_planes: 1,
+                fused_gate_up: false,
+                gated: None,
+                mapped: None,
+                wide_shared_tail: false,
+                stored_gate_up: false,
+                bias: false,
+            },
             moe,
             linear_attention,
             mixer: None,
@@ -648,15 +650,12 @@ impl Gguf {
             vision: None,
             plain_activations: false,
             iq_quants: self.tensors.values().any(|t| matches!(t.kind, GgmlType::Iq(_))),
+            affine: None,
             quant_map: Default::default(),
             quant_keep: Default::default(),
             quant_plan: Default::default(),
             state: crate::state::stock(),
-            runtime: RuntimeOptions {
-                unsplit: Vec::new(),
-                big_tile: if quant == Quant::Gguf { Some([256, 128, 4, 2]) } else { None },
-                ..RuntimeOptions::default()
-            },
+            runtime: RuntimeOptions { unsplit: Vec::new(), big_tile: if quant == Quant::Gguf { Some([256, 128, 4, 2]) } else { None }, ..RuntimeOptions::default() },
         };
         if quant == Quant::Gguf {
             let hybrid: &[&str] = if spec.linear_attention.is_some() { &["lin_in", "lin_out"] } else { &[] };
@@ -765,19 +764,14 @@ impl Gguf {
             factor,
             low_freq_factor: Some(1.0),
             high_freq_factor: Some(4.0),
-            original_max_positions: Some(
-                self.number(&names.key("rope_original_context", arch)?).unwrap_or(8192.0),
-            ),
+            original_max_positions: Some(self.number(&names.key("rope_original_context", arch)?).unwrap_or(8192.0)),
             yarn: None,
             longrope: None,
         };
         let theta = self.number(&names.key("rope_freq_base", arch)?).unwrap_or(10000.0);
         let expected = banded_factors(theta, head_dim, &scaling);
         for (i, (a, b)) in freqs.iter().zip(&expected).enumerate() {
-            ensure!(
-                (*a as f64 - b).abs() <= 1e-5 * b.abs().max(1.0),
-                "{freqs_name}[{i}] is {a} but banded scaling with factor {factor} gives {b}; this rope scaling is not supported"
-            );
+            ensure!((*a as f64 - b).abs() <= 1e-5 * b.abs().max(1.0), "{freqs_name}[{i}] is {a} but banded scaling with factor {factor} gives {b}; this rope scaling is not supported");
         }
         Ok(scaling)
     }
@@ -846,16 +840,12 @@ impl Gguf {
     }
 
     pub fn generation_config_json(&self) -> String {
-        let mut ids: Vec<u64> = ["tokenizer.ggml.eos_token_id", "tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"]
-            .iter()
-            .filter_map(|k| self.metadata.get(*k)?.as_u64())
-            .collect();
+        let mut ids: Vec<u64> = ["tokenizer.ggml.eos_token_id", "tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"].iter().filter_map(|k| self.metadata.get(*k)?.as_u64()).collect();
         ids.sort_unstable();
         ids.dedup();
         json!({"eos_token_id": ids}).to_string()
     }
 }
-
 
 pub fn quant_label_supported(label: &str) -> bool {
     quant_label_supported_on(label, false)
@@ -894,11 +884,7 @@ fn f16(b: &[u8]) -> f32 {
 }
 
 fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
-    if j < 4 {
-        (q[j] & 63, q[j + 4] & 63)
-    } else {
-        ((q[j + 4] & 0xf) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4))
-    }
+    if j < 4 { (q[j] & 63, q[j + 4] & 63) } else { ((q[j + 4] & 0xf) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4)) }
 }
 
 pub fn dequantize_q4_0(block: &[u8], out: &mut [f32]) {

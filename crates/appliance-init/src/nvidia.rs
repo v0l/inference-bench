@@ -44,16 +44,8 @@ pub struct Gpu {
 }
 
 pub fn parse_information(bus: &str, text: &str) -> Option<Gpu> {
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == key))
-            .map(|(_, v)| v.trim().to_string())
-    };
-    Some(Gpu {
-        bus: bus.to_string(),
-        minor: field("Device Minor")?.parse().ok()?,
-        model: field("Model").unwrap_or_default(),
-    })
+    let field = |key: &str| text.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == key)).map(|(_, v)| v.trim().to_string());
+    Some(Gpu { bus: bus.to_string(), minor: field("Device Minor")?.parse().ok()?, model: field("Model").unwrap_or_default() })
 }
 
 pub fn gpus(proc_dir: &Path) -> Vec<Gpu> {
@@ -168,14 +160,8 @@ GPU Firmware: \t 595.112.07
 
     #[test]
     fn nodes_are_the_control_device_one_per_gpu_and_uvm() {
-        let gpus = [
-            Gpu { bus: "0000:01:00.0".into(), minor: 0, model: String::new() },
-            Gpu { bus: "0000:21:00.0".into(), minor: 1, model: String::new() },
-        ];
-        let got: Vec<(String, u32, u32)> = nodes(Path::new("/dev"), &majors(DEVICES), &gpus)
-            .into_iter()
-            .map(|n| (n.path.display().to_string(), n.major, n.minor))
-            .collect();
+        let gpus = [Gpu { bus: "0000:01:00.0".into(), minor: 0, model: String::new() }, Gpu { bus: "0000:21:00.0".into(), minor: 1, model: String::new() }];
+        let got: Vec<(String, u32, u32)> = nodes(Path::new("/dev"), &majors(DEVICES), &gpus).into_iter().map(|n| (n.path.display().to_string(), n.major, n.minor)).collect();
         assert_eq!(
             got,
             [
@@ -195,11 +181,7 @@ GPU Firmware: \t 595.112.07
         let _ = std::fs::remove_dir_all(&dir);
         for (bus, minor) in [("0000:21:00.0", 1), ("0000:01:00.0", 0)] {
             std::fs::create_dir_all(dir.join(bus)).unwrap();
-            std::fs::write(
-                dir.join(bus).join("information"),
-                INFO.replace("Device Minor: \t 1", &format!("Device Minor: \t {minor}")),
-            )
-            .unwrap();
+            std::fs::write(dir.join(bus).join("information"), INFO.replace("Device Minor: \t 1", &format!("Device Minor: \t {minor}"))).unwrap();
         }
         std::fs::create_dir_all(dir.join("broken")).unwrap();
         let got: Vec<(String, u32)> = gpus(&dir).into_iter().map(|g| (g.bus, g.minor)).collect();

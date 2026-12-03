@@ -28,7 +28,15 @@ pub struct Status {
 impl Status {
     pub fn parse(v: &Value) -> Status {
         let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
-        Status { state: v["status"].as_str().unwrap_or("").to_string(), step: n("step"), steps: n("steps"), frames_done: n("frames_decoded"), frames: n("frames"), queue: v["queue_position"].as_u64().map(|q| q as usize), error: v["error"]["message"].as_str().map(String::from) }
+        Status {
+            state: v["status"].as_str().unwrap_or("").to_string(),
+            step: n("step"),
+            steps: n("steps"),
+            frames_done: n("frames_decoded"),
+            frames: n("frames"),
+            queue: v["queue_position"].as_u64().map(|q| q as usize),
+            error: v["error"]["message"].as_str().map(String::from),
+        }
     }
 }
 
@@ -325,7 +333,17 @@ impl VideoState {
 
     pub fn attach(&mut self, rx: Receiver<Update>, cancel: Arc<AtomicBool>) {
         self.error = None;
-        self.running = Some(Running { rx, cancel, status: Status::default(), started: Instant::now(), prompt: self.prompt.clone(), size: self.size.clone(), seconds: self.seconds, fps: self.fps, seed: self.seed });
+        self.running = Some(Running {
+            rx,
+            cancel,
+            status: Status::default(),
+            started: Instant::now(),
+            prompt: self.prompt.clone(),
+            size: self.size.clone(),
+            seconds: self.seconds,
+            fps: self.fps,
+            seed: self.seed,
+        });
     }
 
     pub fn stop(&mut self) {
@@ -361,14 +379,30 @@ impl VideoState {
             return notice;
         }
         let r = self.running.take().unwrap();
-        let mut row = VideoRow { prompt: r.prompt, size: r.size, seconds: r.seconds, fps: r.fps, frames: r.status.frames, total_secs: r.started.elapsed().as_secs_f64(), outcome: "stopped".into(), seed: r.seed, thumb: None, clip: None };
+        let mut row = VideoRow {
+            prompt: r.prompt,
+            size: r.size,
+            seconds: r.seconds,
+            fps: r.fps,
+            frames: r.status.frames,
+            total_secs: r.started.elapsed().as_secs_f64(),
+            outcome: "stopped".into(),
+            seed: r.seed,
+            thumb: None,
+            clip: None,
+        };
         match finished {
             Some(Ok(mut clip)) => {
                 row.outcome = "done".into();
                 row.frames = clip.frames.len();
                 row.fps = clip.fps;
                 row.seconds = clip.frames.len() as f64 / f64::from(clip.fps.max(1));
-                clip.strip = clip.thumbs.iter().enumerate().map(|(i, (w, h, rgb))| ctx.load_texture(format!("vid-{}-{i}", clip.id), egui::ColorImage::from_rgb([*w, *h], rgb), egui::TextureOptions::LINEAR)).collect();
+                clip.strip = clip
+                    .thumbs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (w, h, rgb))| ctx.load_texture(format!("vid-{}-{i}", clip.id), egui::ColorImage::from_rgb([*w, *h], rgb), egui::TextureOptions::LINEAR))
+                    .collect();
                 row.thumb = clip.strip.first().cloned();
                 row.clip = Some(clip);
                 if !self.lock_seed {
@@ -410,7 +444,9 @@ impl VideoState {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let path = dir.join(format!("video-{}-{seed}.mp4", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
-            let _ = tx.send(std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| download(&base, &id)).and_then(|mp4| std::fs::write(&path, mp4).map(|_| path.clone()).map_err(|e| e.to_string())));
+            let _ = tx.send(
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| download(&base, &id)).and_then(|mp4| std::fs::write(&path, mp4).map(|_| path.clone()).map_err(|e| e.to_string())),
+            );
         });
         self.saving = Some(rx);
     }
@@ -460,7 +496,13 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, info: &MediaInfo, model: &str)
     });
     ui.add_space(8.0);
     section(ui, "memory", "off lets the engine decide from free memory", |ui| {
-        switch(ui, "sequential guidance", &mut g.sequential_cfg, "on", "Runs the guided and unguided passes one after the other. Saves about half the activation memory, costs about twice the time per step.");
+        switch(
+            ui,
+            "sequential guidance",
+            &mut g.sequential_cfg,
+            "on",
+            "Runs the guided and unguided passes one after the other. Saves about half the activation memory, costs about twice the time per step.",
+        );
         switch(ui, "tiled vae", &mut g.tiled_vae, "on", "Decodes each frame in overlapping tiles. Saves decoder memory on large sizes, costs extra decode time and can leave faint seams.");
     });
     ui.add_space(8.0);

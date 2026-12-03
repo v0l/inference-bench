@@ -86,13 +86,17 @@ impl Wgpu {
         let subgroups = !wanted_subgroups.is_empty() && info.subgroup_min_size > 0 && (info.subgroup_min_size == info.subgroup_max_size || apple);
         let f16 = adapter.features() & wgpu::Features::SHADER_F16;
         let coop = adapter.features().contains(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX)
-            && adapter.cooperative_matrix_properties().iter().any(|c| {
-                c.m_size == 8 && c.n_size == 8 && c.k_size == 8 && c.ab_type == wgpu::CooperativeScalarType::F32 && c.cr_type == wgpu::CooperativeScalarType::F32
-            });
+            && adapter
+                .cooperative_matrix_properties()
+                .iter()
+                .any(|c| c.m_size == 8 && c.n_size == 8 && c.k_size == 8 && c.ab_type == wgpu::CooperativeScalarType::F32 && c.cr_type == wgpu::CooperativeScalarType::F32);
         let coop = coop && std::env::var_os("SPECRT_NO_COOP").is_none();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("specrt"),
-            required_features: wanted_cache | f16 | if coop { wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX } else { wgpu::Features::empty() } | if subgroups { wgpu::Features::SUBGROUP } else { wgpu::Features::empty() },
+            required_features: wanted_cache
+                | f16
+                | if coop { wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX } else { wgpu::Features::empty() }
+                | if subgroups { wgpu::Features::SUBGROUP } else { wgpu::Features::empty() },
             required_limits: required.clone(),
             experimental_features: if coop { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             ..Default::default()
@@ -106,7 +110,13 @@ impl Wgpu {
             max_storage_buffers: required.max_storage_buffers_per_shader_stage,
             max_workgroup_invocations: required.max_compute_invocations_per_workgroup,
             max_workgroup_storage: required.max_compute_workgroup_storage_size,
-            subgroup_size: if !subgroups { 0 } else if apple { 32 } else { info.subgroup_min_size },
+            subgroup_size: if !subgroups {
+                0
+            } else if apple {
+                32
+            } else {
+                info.subgroup_min_size
+            },
             shader_f16: !f16.is_empty(),
             coop_matrix: coop,
         };
@@ -121,14 +131,30 @@ impl Wgpu {
                 let _ = std::fs::create_dir_all(dir);
                 let path = dir.join(format!("wgpu-{:x}-{:x}.cache", info.vendor, info.device));
                 let data = std::fs::read(&path).ok();
-                let cache = unsafe {
-                    device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("specrt"), data: data.as_deref(), fallback: true })
-                };
+                let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("specrt"), data: data.as_deref(), fallback: true }) };
                 (Some(cache), Some(path))
             }
             _ => (None, None),
         };
-        Ok(Wgpu { info, device, queue, limits, pipelines: HashMap::new(), params, slot: 0, staged: Vec::new(), groups: HashMap::new(), dispatched: 0, counts: Default::default(), pending_upload: Default::default(), encoder: None, pass: None, cache_dir, cache, cache_path })
+        Ok(Wgpu {
+            info,
+            device,
+            queue,
+            limits,
+            pipelines: HashMap::new(),
+            params,
+            slot: 0,
+            staged: Vec::new(),
+            groups: HashMap::new(),
+            dispatched: 0,
+            counts: Default::default(),
+            pending_upload: Default::default(),
+            encoder: None,
+            pass: None,
+            cache_dir,
+            cache,
+            cache_path,
+        })
     }
 
     pub fn info(&self) -> &wgpu::AdapterInfo {
@@ -263,12 +289,7 @@ impl Backend for Wgpu {
     fn download(&self, buffer: &Buffer, offset: u64, len: u64) -> Result<Vec<u8>> {
         let padded = len.next_multiple_of(4).max(16);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: padded,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: padded, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_buffer_to_buffer(&buffer.raw, offset, &staging, 0, padded.min(buffer.bytes - offset));
         self.queue.submit([encoder.finish()]);
@@ -320,16 +341,9 @@ impl Backend for Wgpu {
                 })
                 .collect();
             let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(k.name), entries: &entries });
-            let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(k.name),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
+            let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(k.name), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let descriptor = wgpu::ShaderModuleDescriptor {
-                label: Some(k.name),
-                source: wgpu::ShaderSource::Wgsl(k.source.as_str().into()),
-            };
+            let descriptor = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.source.as_str().into()) };
             let module = if std::env::var_os("SPECRT_CHECKED").is_some() {
                 self.device.create_shader_module(descriptor)
             } else {

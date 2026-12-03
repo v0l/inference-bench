@@ -24,9 +24,7 @@ fn header(name: &str) -> BTreeMap<String, (String, Vec<usize>)> {
 }
 
 fn kinds<'a>(names: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
-    names
-        .map(|n| n.split('.').map(|p| if p.parse::<usize>().is_ok() { "N" } else { p }).collect::<Vec<_>>().join("."))
-        .collect()
+    names.map(|n| n.split('.').map(|p| if p.parse::<usize>().is_ok() { "N" } else { p }).collect::<Vec<_>>().join(".")).collect()
 }
 
 fn reference(key: &str) -> (Vec<f32>, Vec<usize>) {
@@ -51,38 +49,144 @@ struct Need {
 }
 
 const WHISPER: &[Need] = &[
-    Need { piece: "log-mel front end: hann window 400, hop 160, power STFT, slaney mel bank 0 to 8 kHz, log10 clamp 1e-10, max - 8, (x + 4) / 4, 30 s pad", state: "exists: kir::mel description, DFT and mel bank as constant line conv GEMMs, graphs/speech.toml", evidence: Some(("kir/src/mel.rs", "pub fn dft_table")), slice: "a" },
-    Need { piece: "conv stem: conv1d k3 p1 then k3 s2 p1 with exact GELU, centred padding", state: "exists: graphs/speech.toml nodes over kir::conv with a centred pad", evidence: Some(("kir/src/conv.rs", "pub fn padded(")), slice: "a" },
+    Need {
+        piece: "log-mel front end: hann window 400, hop 160, power STFT, slaney mel bank 0 to 8 kHz, log10 clamp 1e-10, max - 8, (x + 4) / 4, 30 s pad",
+        state: "exists: kir::mel description, DFT and mel bank as constant line conv GEMMs, graphs/speech.kir",
+        evidence: Some(("kir/src/mel.rs", "pub fn dft_table")),
+        slice: "a",
+    },
+    Need {
+        piece: "conv stem: conv1d k3 p1 then k3 s2 p1 with exact GELU, centred padding",
+        state: "exists: graphs/speech.kir nodes over kir::conv with a centred pad",
+        evidence: Some(("kir/src/conv.rs", "pub fn padded(")),
+        slice: "a",
+    },
     Need { piece: "exact GELU", state: "exists", evidence: Some(("kir/src/expr.rs", "(\"gelu\", \"0.5 * x * (1.0 + erf(x * 0.7071067811865476))\")")), slice: "-" },
-    Need { piece: "learned absolute positions added to the stem output and to token embeddings", state: "exists: table_add in the encoder graph, position_add in the decoder graph from [embedding] positions", evidence: Some(("specrt/src/graph.rs", "\"position_add\" => Op::PositionAdd")), slice: "b" },
-    Need { piece: "LayerNorm with bias", state: "exists: layer_norm in the encoder graph, [norm] kind = layer_norm for the decoder", evidence: Some(("specrt/src/spec.rs", "#[serde(rename = \"layer_norm\")]")), slice: "b" },
-    Need { piece: "linear with bias, k_proj without bias", state: "exists: unbiased parts on an encoder linear, [attention] k_bias = false for the decoder", evidence: Some(("specrt/src/denoiser.rs", "pub fn biased_parts")), slice: "b" },
-    Need { piece: "bidirectional encoder self attention", state: "exists: graphs/speech.toml [[encoder]] over the denoiser IR", evidence: Some(("specrt/graphs/speech.toml", "kind = \"encoder-graph\"")), slice: "b" },
-    Need { piece: "cross attention from decoder rows to encoder states", state: "exists: decoder graph op cross_attention (prefill) and cross_attention_rows (one row per sequence)", evidence: Some(("specrt/src/graph.rs", "\"cross_attention_rows\" => Op::CrossAttention { decode: true }")), slice: "b" },
-    Need { piece: "cross attention K and V computed once per window and kept per sequence", state: "exists: the [[window]] cross_kv op and the per sequence cross_kv [[state]] named by [cross]", evidence: Some(("specrt/graphs/decoder.toml", "[[window]]\nop = \"cross_kv\"")), slice: "b" },
+    Need {
+        piece: "learned absolute positions added to the stem output and to token embeddings",
+        state: "exists: table_add in the encoder graph, position_add in the decoder graph from [embedding] positions",
+        evidence: Some(("specrt/src/graph.rs", "\"position_add\" => Op::PositionAdd")),
+        slice: "b",
+    },
+    Need {
+        piece: "LayerNorm with bias",
+        state: "exists: layer_norm in the encoder graph, [norm] kind = layer_norm for the decoder",
+        evidence: Some(("specrt/src/spec.rs", "#[serde(rename = \"layer_norm\")]")),
+        slice: "b",
+    },
+    Need {
+        piece: "linear with bias, k_proj without bias",
+        state: "exists: unbiased parts on an encoder linear, [attention] k_bias = false for the decoder",
+        evidence: Some(("specrt/src/denoiser.rs", "pub fn biased_parts")),
+        slice: "b",
+    },
+    Need {
+        piece: "bidirectional encoder self attention",
+        state: "exists: graphs/speech.kir [[encoder]] over the denoiser IR",
+        evidence: Some(("specrt/graphs/speech.kir", "kind = \"encoder-graph\"")),
+        slice: "b",
+    },
+    Need {
+        piece: "cross attention from decoder rows to encoder states",
+        state: "exists: decoder graph op cross_attention (prefill) and cross_attention_rows (one row per sequence)",
+        evidence: Some(("specrt/src/graph.rs", "\"cross_attention_rows\" => Op::CrossAttention { decode: true }")),
+        slice: "b",
+    },
+    Need {
+        piece: "cross attention K and V computed once per window and kept per sequence",
+        state: "exists: the [[window]] cross_kv op and the per sequence cross_kv [[state]] named by [cross]",
+        evidence: Some(("specrt/graphs/decoder.kir", "[[window]]\nop = \"cross_kv\"")),
+        slice: "b",
+    },
     Need { piece: "decoder causal self attention with a paged KV cache, no rope", state: "exists (paged KV, nope_all)", evidence: Some(("specrt/src/family.rs", "pub nope_all: bool")), slice: "b" },
     Need { piece: "tied output head", state: "exists", evidence: Some(("specrt/src/spec.rs", "\"tie_word_embeddings\"")), slice: "-" },
-    Need { piece: "suppress and begin suppress lists, forced prefix", state: "exists: speech::decode::Rules rows as duplex RowPlan edits and allow lists, read from generation_config.json", evidence: Some(("specrt/src/speech/decode.rs", "pub fn row(&self, generated: &[u32], timestamps: bool) -> RowPlan")), slice: "c" },
-    Need { piece: "language detection over the language token logits at step 0", state: "exists: Rules::detect, one step on SOT through the language allow row", evidence: Some(("specrt/src/speech/decode.rs", "pub fn detect(&self, sot_logits: &[f32]) -> u32")), slice: "c" },
-    Need { piece: "timestamp rules, no speech probability, temperature fallback, compression ratio, avg logprob", state: "exists: Rules::row, timestamp_rule, no_speech_prob, compression_ratio (zlib), avg_logprob, decide; thresholds in [speech.decode]", evidence: Some(("specrt/src/speech/decode.rs", "pub fn decide(")), slice: "c" },
-    Need { piece: "long audio: 30 s windows with seek by the last timestamp, previous text as prompt", state: "exists: speech::transcribe::HostTranscriber::transcribe_mel", evidence: Some(("specrt/src/speech/transcribe.rs", "pub fn transcribe_mel(")), slice: "c" },
+    Need {
+        piece: "suppress and begin suppress lists, forced prefix",
+        state: "exists: speech::decode::Rules rows as duplex RowPlan edits and allow lists, read from generation_config.json",
+        evidence: Some(("specrt/src/speech/decode.rs", "pub fn row(&self, generated: &[u32], timestamps: bool) -> RowPlan")),
+        slice: "c",
+    },
+    Need {
+        piece: "language detection over the language token logits at step 0",
+        state: "exists: Rules::detect, one step on SOT through the language allow row",
+        evidence: Some(("specrt/src/speech/decode.rs", "pub fn detect(&self, sot_logits: &[f32]) -> u32")),
+        slice: "c",
+    },
+    Need {
+        piece: "timestamp rules, no speech probability, temperature fallback, compression ratio, avg logprob",
+        state: "exists: Rules::row, timestamp_rule, no_speech_prob, compression_ratio (zlib), avg_logprob, decide; thresholds in [speech.decode]",
+        evidence: Some(("specrt/src/speech/decode.rs", "pub fn decide(")),
+        slice: "c",
+    },
+    Need {
+        piece: "long audio: 30 s windows with seek by the last timestamp, previous text as prompt",
+        state: "exists: speech::transcribe::HostTranscriber::transcribe_mel",
+        evidence: Some(("specrt/src/speech/transcribe.rs", "pub fn transcribe_mel(")),
+        slice: "c",
+    },
 ];
 
 const TTS: &[Need] = &[
-    Need { piece: "Mimi decoder SEANet: causal conv k7 and k3 with ELU, constant pad, residual blocks k3 and k1", state: "exists: graphs/codec.toml mimi-decoder, ELU as a kir::expr macro folded into the conv input (Prologue::Act)", evidence: Some(("kir/src/expr.rs", "(\"elu\", \"select(x > 0.0, x, exp(x) - 1.0)\")")), slice: "e" },
-    Need { piece: "Mimi transposed conv upsampling (ratios 6, 5, 4) with an overlap tail", state: "exists as codec conv_up", evidence: Some(("specrt/src/codec/graph.rs", "\"conv_up\" =>")), slice: "e" },
-    Need { piece: "Mimi depthwise transposed conv 12.5 Hz to 200 Hz upsample (groups = channels, no bias)", state: "exists: conv_up groups = channels, the line_dwup kernel", evidence: Some(("specrt/src/codec/host.rs", "pub fn lower_dw_up(")), slice: "e" },
-    Need { piece: "Mimi decoder transformer at 200 Hz: 2 layers, LayerNorm, layer scale, rope pairs, sliding context 250", state: "exists: codec attention node over a per session ring KV of context steps, layer_norm node", evidence: Some(("specrt/src/codec/graph.rs", "\"attention\" =>")), slice: "e" },
-    Need { piece: "flow LM backbone: 6 layer LayerNorm transformer, packed qkv, rope pairs, GELU MLP, no bias", state: "exists: specs/family-gradium_phonon_tts.toml on graphs/decoder.toml, [norm] kind = layer_norm, fused_qkv, rope interleaved, mapped gelu, named eos head", evidence: Some(("specrt/specs/family-gradium_phonon_tts.toml", "kind = \"layer_norm\"")), slice: "f" },
-    Need { piece: "LSD flow head: adaLN res blocks with LayerNorm, two timestep embedders averaged, one step", state: "exists: graphs/lsd.toml, layer modulate with weight and bias, rms_norm with alpha, stored timestep table, biased rows GEMV", evidence: Some(("specrt/graphs/lsd.toml", "expr = \"silu(cond_emb + (s_emb + t_emb) / 2)\"")), slice: "f" },
-    Need { piece: "EOS head with threshold and frames after EOS", state: "exists: [embedding] head = eos_head, speech::tts::plan::Eos from [tts.params]", evidence: Some(("specrt/src/speech/tts/plan.rs", "pub fn should_stop(&mut self, logit: f32) -> bool")), slice: "f" },
-    Need { piece: "voice conditioning: 125 Mimi frames through speaker_proj, prefilled before the text", state: "exists: [[inputs.node]] stream_replace_unbiased on the voice stream, prompt positions before the text", evidence: Some(("specrt/specs/stream_replace_unbiased.toml", "name = \"stream_replace_unbiased\"")), slice: "f" },
-    Need { piece: "sentence chunking and normalisation, sentencepiece tokenizer", state: "exists: speech::tts::text (normalisation and rewrite rules) and speech::tts::plan, tokenizer.json through tokenizers", evidence: Some(("specrt/src/speech/tts/plan.rs", "pub fn chunks(")), slice: "f" },
+    Need {
+        piece: "Mimi decoder SEANet: causal conv k7 and k3 with ELU, constant pad, residual blocks k3 and k1",
+        state: "exists: graphs/codec.kir mimi-decoder, ELU as a kir::expr macro folded into the conv input (Prologue::Act)",
+        evidence: Some(("kir/src/expr.rs", "(\"elu\", \"select(x > 0.0, x, exp(x) - 1.0)\")")),
+        slice: "e",
+    },
+    Need {
+        piece: "Mimi transposed conv upsampling (ratios 6, 5, 4) with an overlap tail",
+        state: "exists as codec conv_up",
+        evidence: Some(("specrt/src/codec/graph.rs", "\"conv_up\" =>")),
+        slice: "e",
+    },
+    Need {
+        piece: "Mimi depthwise transposed conv 12.5 Hz to 200 Hz upsample (groups = channels, no bias)",
+        state: "exists: conv_up groups = channels, the line_dwup kernel",
+        evidence: Some(("specrt/src/codec/host.rs", "pub fn lower_dw_up(")),
+        slice: "e",
+    },
+    Need {
+        piece: "Mimi decoder transformer at 200 Hz: 2 layers, LayerNorm, layer scale, rope pairs, sliding context 250",
+        state: "exists: codec attention node over a per session ring KV of context steps, layer_norm node",
+        evidence: Some(("specrt/src/codec/graph.rs", "\"attention\" =>")),
+        slice: "e",
+    },
+    Need {
+        piece: "flow LM backbone: 6 layer LayerNorm transformer, packed qkv, rope pairs, GELU MLP, no bias",
+        state: "exists: specs/family-gradium_phonon_tts.kir on graphs/decoder.kir, [norm] kind = layer_norm, fused_qkv, rope interleaved, mapped gelu, named eos head",
+        evidence: Some(("specrt/specs/family-gradium_phonon_tts.kir", "kind = \"layer_norm\"")),
+        slice: "f",
+    },
+    Need {
+        piece: "LSD flow head: adaLN res blocks with LayerNorm, two timestep embedders averaged, one step",
+        state: "exists: graphs/lsd.kir, layer modulate with weight and bias, rms_norm with alpha, stored timestep table, biased rows GEMV",
+        evidence: Some(("specrt/graphs/lsd.kir", "expr = \"silu(cond_emb + (s_emb + t_emb) / 2)\"")),
+        slice: "f",
+    },
+    Need {
+        piece: "EOS head with threshold and frames after EOS",
+        state: "exists: [embedding] head = eos_head, speech::tts::plan::Eos from [tts.params]",
+        evidence: Some(("specrt/src/speech/tts/plan.rs", "pub fn should_stop(&mut self, logit: f32) -> bool")),
+        slice: "f",
+    },
+    Need {
+        piece: "voice conditioning: 125 Mimi frames through speaker_proj, prefilled before the text",
+        state: "exists: [[inputs.node]] stream_replace_unbiased on the voice stream, prompt positions before the text",
+        evidence: Some(("specrt/specs/stream_replace_unbiased.kir", "name = \"stream_replace_unbiased\"")),
+        slice: "f",
+    },
+    Need {
+        piece: "sentence chunking and normalisation, sentencepiece tokenizer",
+        state: "exists: speech::tts::text (normalisation and rewrite rules) and speech::tts::plan, tokenizer.json through tokenizers",
+        evidence: Some(("specrt/src/speech/tts/plan.rs", "pub fn chunks(")),
+        slice: "f",
+    },
 ];
 
 fn engine_source(rel: &str) -> String {
     let path = root().parent().unwrap().join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    specrt::spec::normalize(&text).map(|t| t.into_owned()).unwrap_or(text)
 }
 
 fn render(title: &str, needs: &[Need]) -> String {
@@ -179,7 +283,13 @@ fn log_mel(pcm: &[f32], filters: &[f32], bins: usize, frames: usize) -> Vec<f32>
     let src: Vec<f64> = (0..frames * hop).map(|i| if i < len { pcm[i] as f64 } else { 0.0 }).collect();
     for (i, p) in padded.iter_mut().enumerate() {
         let j = i as isize - half as isize;
-        let k = if j < 0 { -j } else if j as usize >= src.len() { 2 * (src.len() as isize - 1) - j } else { j };
+        let k = if j < 0 {
+            -j
+        } else if j as usize >= src.len() {
+            2 * (src.len() as isize - 1) - j
+        } else {
+            j
+        };
         *p = src[k as usize];
     }
     let w = hann(n_fft);
@@ -237,13 +347,8 @@ fn the_token_logic_reproduces_transformers_generate_from_its_logits() {
     let vocab = shape[1];
     let mut tokens = Vec::new();
     for (step, row) in rows.chunks(vocab).enumerate() {
-        let next = row
-            .iter()
-            .enumerate()
-            .filter(|(t, _)| !suppress.contains(&(*t as u32)) && !(step == 0 && begin.contains(&(*t as u32))))
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(t, _)| t as u32)
-            .unwrap();
+        let next =
+            row.iter().enumerate().filter(|(t, _)| !suppress.contains(&(*t as u32)) && !(step == 0 && begin.contains(&(*t as u32)))).max_by(|a, b| a.1.total_cmp(b.1)).map(|(t, _)| t as u32).unwrap();
         tokens.push(next);
         if next == eot {
             break;
@@ -442,7 +547,12 @@ fn the_elu_on_the_conv_inputs_is_what_makes_the_audio() {
     let e = max_rel(&plain.decode(&latents).unwrap(), &want);
     println!("without ELU: max rel {e:.2e}");
     assert!(e > 1e-2, "{e}");
-    let refuse = kir::conv::ConvKernel::new(&kir::Target::sm_120(), kir::conv::ConvShape::line(8, 8, 3, 1, 1), kir::conv::Prologue::Act("sigmoid"), kir::conv::Epilogue { residual: false, stats: None, gelu: false });
+    let refuse = kir::conv::ConvKernel::new(
+        &kir::Target::sm_120(),
+        kir::conv::ConvShape::line(8, 8, 3, 1, 1),
+        kir::conv::Prologue::Act("sigmoid"),
+        kir::conv::Epilogue { residual: false, stats: None, gelu: false },
+    );
     assert!(format!("{}", refuse.unwrap_err()).contains("maps 0 to 0"), "an input activation that moves zero would break the zero pad and tail");
 }
 
@@ -479,7 +589,11 @@ fn the_speech_plan_reads_the_front_end_from_preprocessor_config() {
     pre["feature_size"] = 128.into();
     let err = specrt::speech::graph::plan(&json(&tiny().join("config.json")), &pre).unwrap_err();
     assert!(format!("{err:#}").contains("reads 80 mel bins, the preprocessor makes 128"), "{err:#}");
-    let real = specrt::speech::graph::plan(&json(&dir().join("whisper-large-v3-turbo.config.json")), &serde_json::json!({"feature_extractor_type": "WhisperFeatureExtractor", "feature_size": 128, "hop_length": 160, "n_fft": 400, "n_samples": 480000, "sampling_rate": 16000})).unwrap();
+    let real = specrt::speech::graph::plan(
+        &json(&dir().join("whisper-large-v3-turbo.config.json")),
+        &serde_json::json!({"feature_extractor_type": "WhisperFeatureExtractor", "feature_size": 128, "hop_length": 160, "n_fft": 400, "n_samples": 480000, "sampling_rate": 16000}),
+    )
+    .unwrap();
     assert_eq!((real.mel.frames, real.frames, real.width), (3000, 1500, 1280));
 }
 
@@ -518,7 +632,8 @@ fn greedy_tokens(dec: &specrt::speech::decoder::HostDecoder, states: &[f32]) -> 
     let (mut rows, mut tokens) = (Vec::new(), Vec::new());
     for step in 0..12 {
         rows.extend_from_slice(&row);
-        let next = row.iter().enumerate().filter(|(t, _)| !suppress.contains(&(*t as u32)) && !(step == 0 && begin.contains(&(*t as u32)))).max_by(|a, b| a.1.total_cmp(b.1)).map(|(t, _)| t as u32).unwrap();
+        let next =
+            row.iter().enumerate().filter(|(t, _)| !suppress.contains(&(*t as u32)) && !(step == 0 && begin.contains(&(*t as u32)))).max_by(|a, b| a.1.total_cmp(b.1)).map(|(t, _)| t as u32).unwrap();
         tokens.push(next);
         row = dec.step(&mut [&mut seq], &[next]).unwrap();
     }
@@ -579,7 +694,10 @@ fn the_cross_kv_state_is_declared_in_the_spec_and_needs_its_window() {
     let state = specrt::state::named(&spec, "cross_kv").unwrap();
     assert_eq!(state.per, specrt::state::Per::Sequence);
     assert_eq!(state.sequence_bytes(&spec), 2 * 2 * 50 * 64 * 4, "2 layers x k and v x 50 encoder rows x d 64, f32");
-    assert_eq!((spec.norm.kind, spec.attention.qkv_bias, spec.attention.k_bias, spec.attention.o_bias, spec.mlp.bias, spec.dims.tie_embeddings), (specrt::spec::NormKind::LayerNorm, true, false, true, true, true));
+    assert_eq!(
+        (spec.norm.kind, spec.attention.qkv_bias, spec.attention.k_bias, spec.attention.o_bias, spec.mlp.bias, spec.dims.tie_embeddings),
+        (specrt::spec::NormKind::LayerNorm, true, false, true, true, true)
+    );
     assert_eq!(spec.rope.nope_layers, vec![0, 1], "no rope anywhere");
     let prefill = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Prefill, true);
     let decode = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Decode, true);
@@ -638,7 +756,13 @@ fn the_speech_ops_are_typed_and_the_gelu_fuses_into_the_conv() {
     let steps = specrt::speech::compile::steps(&p, &fused).unwrap();
     print!("{}", specrt::speech::compile::report(&p, &fused, &steps));
     assert_eq!((fused.launches_before, steps.len()), (11, 9));
-    let gelus: Vec<bool> = steps.iter().filter_map(|s| match s { specrt::speech::compile::Step::Gemm { gelu, .. } => Some(*gelu), _ => None }).collect();
+    let gelus: Vec<bool> = steps
+        .iter()
+        .filter_map(|s| match s {
+            specrt::speech::compile::Step::Gemm { gelu, .. } => Some(*gelu),
+            _ => None,
+        })
+        .collect();
     assert_eq!(gelus, [false, false, true, true], "dft, bank, then both stem convs with GELU in the epilogue");
     let ks = specrt::speech::compile::kernels(&steps, &t).unwrap();
     assert!(ks.iter().filter(|k| k.shape.pad == Some(1)).count() == 2);
@@ -964,7 +1088,8 @@ fn the_row_plans_on_the_gpu_duplex_kernels_equal_the_host_rules() {
     let seq = ids(&meta["runs"]["timestamps"]["windows"][0]["attempts"][0]["tokens"]);
     let (greedy, _) = reference("greedy.logits");
     let base = &greedy[..r.vocab];
-    let histories: Vec<(Vec<u32>, bool)> = vec![(vec![], false), (vec![501], false), (vec![], true), (seq[..1].to_vec(), true), (seq[..2].to_vec(), true), (seq[..15].to_vec(), true), (seq[..16].to_vec(), true)];
+    let histories: Vec<(Vec<u32>, bool)> =
+        vec![(vec![], false), (vec![501], false), (vec![], true), (seq[..1].to_vec(), true), (seq[..2].to_vec(), true), (seq[..15].to_vec(), true), (seq[..16].to_vec(), true)];
     let mut plans: Vec<specrt::duplex::sampling::RowPlan> = histories.iter().map(|(h, ts)| r.row(h, *ts)).collect();
     plans.push(r.language_row());
     plans.push(specrt::speech::decode::Rules::forced_row(519));
@@ -1494,7 +1619,9 @@ fn every_real_phonon_step_matches_transformers_when_fed_its_latent_and_noise() {
     let ec = max_rel(&codec_host, &codec_want);
     let audio_ref_codec = host_codec.decode(&codec_want).unwrap();
     let (ea, ega, ehc) = (max_rel(&audio_ref_codec, &audio_want), max_rel(&audio_gpu, &audio_want), max_rel(&audio_gpu, &audio_ref_codec));
-    println!("real phonon, {frames} frames fed the reference latent and noise: conditions {c:.2e}, hidden {wh:.2e}, eos logit {we:.2e}, host latent {wz:.2e}, gpu latent {wg:.2e}, host codec latent {ec:.2e}, gpu codec latent {wc:.2e}");
+    println!(
+        "real phonon, {frames} frames fed the reference latent and noise: conditions {c:.2e}, hidden {wh:.2e}, eos logit {we:.2e}, host latent {wz:.2e}, gpu latent {wg:.2e}, host codec latent {ec:.2e}, gpu codec latent {wc:.2e}"
+    );
     println!("real phonon audio over {} samples: host mimi on the reference latents {ea:.2e}, gpu head and gpu mimi frame by frame {ega:.2e} (against the host mimi {ehc:.2e})", audio_want.len());
     assert!(c < 1e-5 && wh < 1e-3 && we < 1e-3, "{c} {wh} {we}");
     assert!(wz < 1e-3 && wg < 1e-3 && ec < 1e-3 && wc < 1e-3, "{wz} {wg} {ec} {wc}");
@@ -1512,10 +1639,12 @@ fn the_speaker_streams_the_engine_frames_and_stops_when_the_listener_goes() {
     let text = json(&phonon().join("reference.json"))["text"].as_str().unwrap().to_string();
     let job = Job { text: text.clone(), voice: Some(phonon().join("voice.safetensors")), seed: 7 };
     let mut frames: Vec<Vec<f32>> = Vec::new();
-    let spoken = speaker.speak(&job, &mut |f| {
-        frames.push(f.to_vec());
-        true
-    }).unwrap();
+    let spoken = speaker
+        .speak(&job, &mut |f| {
+            frames.push(f.to_vec());
+            true
+        })
+        .unwrap();
     assert!(frames.len() > 1 && frames.iter().all(|f| f.len() == 1920), "{} frames", frames.len());
     assert_eq!((spoken.frames, spoken.samples, spoken.stopped), (frames.len(), frames.len() * 1920, false));
     let tok = tokenizers::Tokenizer::from_file(phonon().join("tokenizer.json")).unwrap();
@@ -1526,10 +1655,12 @@ fn the_speaker_streams_the_engine_frames_and_stops_when_the_listener_goes() {
     let mimi = specrt::codec::HostCodec::open(&model).unwrap();
     let (mut want, mut at) = (Vec::new(), 0u64);
     for c in chunks.iter().filter(|c| !c.tokens.is_empty()) {
-        let got = t.generate(Some(&voice), &c.tokens, c.frames_after_eos, c.frame_budget, |_| {
-            at += 1;
-            specrt::flow_head::frame_noise(7, at - 1, t.latent_dim()).iter().map(|v| v * scale).collect()
-        }).unwrap();
+        let got = t
+            .generate(Some(&voice), &c.tokens, c.frames_after_eos, c.frame_budget, |_| {
+                at += 1;
+                specrt::flow_head::frame_noise(7, at - 1, t.latent_dim()).iter().map(|v| v * scale).collect()
+            })
+            .unwrap();
         want.extend(mimi.decode(&got.iter().flat_map(|f| f.codec.clone()).collect::<Vec<_>>()).unwrap());
     }
     let streamed: Vec<f32> = frames.concat();
@@ -1538,16 +1669,20 @@ fn the_speaker_streams_the_engine_frames_and_stops_when_the_listener_goes() {
     assert_eq!(streamed.len(), want.len());
     assert!(e < 1e-5, "{e}");
     let mut seen = 0;
-    let cut = speaker.speak(&job, &mut |_| {
-        seen += 1;
-        seen < 2
-    }).unwrap();
+    let cut = speaker
+        .speak(&job, &mut |_| {
+            seen += 1;
+            seen < 2
+        })
+        .unwrap();
     assert_eq!((seen, cut.stopped, cut.samples), (2, true, 2 * 1920), "the work stops after the frame in hand");
     let mut again = Vec::new();
-    speaker.speak(&job, &mut |f| {
-        again.extend_from_slice(f);
-        true
-    }).unwrap();
+    speaker
+        .speak(&job, &mut |f| {
+            again.extend_from_slice(f);
+            true
+        })
+        .unwrap();
     assert_eq!(again, streamed, "the same seed speaks the same samples");
     let _ = std::fs::remove_dir_all(&model);
 }

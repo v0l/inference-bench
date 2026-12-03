@@ -188,8 +188,7 @@ fn completions_stream_and_plain() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["object"], "text_completion");
     assert_eq!(v["choices"][0]["text"], "w0 w1 ");
-    let (_, text, _) =
-        rig.post("/v1/completions", None, json!({"model": "m", "prompt": "hi", "max_tokens": 2, "stream": true}));
+    let (_, text, _) = rig.post("/v1/completions", None, json!({"model": "m", "prompt": "hi", "max_tokens": 2, "stream": true}));
     let first = text.lines().find_map(|l| l.strip_prefix("data:")).unwrap();
     let c: Value = serde_json::from_str(first.trim()).unwrap();
     assert_eq!(c["choices"][0]["text"], "w0 ");
@@ -235,8 +234,9 @@ fn keys_from_the_environment_are_accepted() {
 
 #[test]
 fn full_queue_returns_429_with_retry_after() {
-    let shape = Shape { tokens: 3, first_delay_ms: 600, token_delay_ms: 1, ..Shape::default() };
+    let shape = Shape { tokens: 3, first_delay_ms: 0, token_delay_ms: 1, ..Shape::default() };
     let rig = start(config("max_concurrent = 1\nqueue_depth = 1\nretry_after_secs = 7\n[[models]]\nid='m'"), shape);
+    rig.stats.hold.store(true, Ordering::SeqCst);
     let mut held = Vec::new();
     for _ in 0..2 {
         held.push(rig.raw_post("/v1/chat/completions", &chat("m", true).to_string()));
@@ -245,6 +245,7 @@ fn full_queue_returns_429_with_retry_after() {
     let (status, _, headers) = rig.post("/v1/chat/completions", None, chat("m", false));
     assert_eq!(status, 429);
     assert_eq!(header(&headers, "retry-after"), Some("7"));
+    rig.stats.hold.store(false, Ordering::SeqCst);
     for mut s in held {
         assert!(read_until(&mut s, "[DONE]").contains("[DONE]"));
     }
@@ -349,9 +350,7 @@ fn one_model_at_a_time_evicts_the_idle_one() {
 #[test]
 fn vram_budget_keeps_several_models_until_it_is_full() {
     let rig = start(
-        config(
-            "max_loaded_models = 3\nvram_budget_bytes = 250\n[[models]]\nid='a'\nvram_bytes = 100\n[[models]]\nid='b'\nvram_bytes = 100\n[[models]]\nid='c'\nvram_bytes = 100",
-        ),
+        config("max_loaded_models = 3\nvram_budget_bytes = 250\n[[models]]\nid='a'\nvram_bytes = 100\n[[models]]\nid='b'\nvram_bytes = 100\n[[models]]\nid='c'\nvram_bytes = 100"),
         Shape::default(),
     );
     for id in ["a", "b"] {
@@ -396,8 +395,7 @@ fn metrics_counters_move() {
 #[test]
 fn bench_runs_a_prompt_set_and_returns_stats() {
     let rig = start(config("[[models]]\nid='m'"), Shape { tokens: 5, first_delay_ms: 5, token_delay_ms: 2, ..Shape::default() });
-    let (status, body, _) =
-        rig.post("/v1/bench", None, json!({"model": "m", "prompts": ["one two", "three"], "max_tokens": 5, "repeat": 2}));
+    let (status, body, _) = rig.post("/v1/bench", None, json!({"model": "m", "prompts": ["one two", "three"], "max_tokens": 5, "repeat": 2}));
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["summary"]["requests"], 4);
@@ -412,11 +410,7 @@ fn bench_runs_a_prompt_set_and_returns_stats() {
 #[test]
 fn cors_headers_are_sent_for_allowed_origins() {
     let rig = start(config("cors_origins = ['http://app.example']\n[[models]]\nid='m'"), Shape::default());
-    let resp = agent()
-        .get(format!("{}/v1/models", rig.url))
-        .header("Origin", "http://app.example")
-        .call()
-        .unwrap();
+    let resp = agent().get(format!("{}/v1/models", rig.url)).header("Origin", "http://app.example").call().unwrap();
     assert_eq!(resp.headers()["access-control-allow-origin"], "http://app.example");
     rig.stop();
 }
@@ -465,23 +459,14 @@ fn streaming_sends_several_chunks_spread_over_time_before_done() {
 fn the_server_serves_a_model_through_the_in_process_native_engine() {
     use inference_bench_core::fake::{Script, ScriptedModel};
     use inference_bench_core::native::Native;
-    let script = Script {
-        models: vec!["Qwen/Qwen3-0.6B".into()],
-        chunks: vec!["Hel".into(), "lo".into()],
-        usage: Some((5, 2)),
-        ..Script::default()
-    };
+    let script = Script { models: vec!["Qwen/Qwen3-0.6B".into()], chunks: vec!["Hel".into(), "lo".into()], usage: Some((5, 2)), ..Script::default() };
     let seen_ctx = std::sync::Arc::new(std::sync::Mutex::new(None));
     let seen = seen_ctx.clone();
     let factory = move |max_ctx: Option<usize>| -> Result<Box<dyn inference_bench_core::target::Target>, inference_bench_core::result::BackendError> {
         *seen.lock().unwrap() = max_ctx;
         Ok(Box::new(Native::with_factory(max_ctx, ScriptedModel::factory(script.clone()))))
     };
-    let rig = start_with(
-        config("max_ctx = 4096\n[[models]]\nid='qwen'\nmodel='Qwen/Qwen3-0.6B'"),
-        factory,
-        Default::default(),
-    );
+    let rig = start_with(config("max_ctx = 4096\n[[models]]\nid='qwen'\nmodel='Qwen/Qwen3-0.6B'"), factory, Default::default());
     let (status, body, _) = rig.post("/v1/chat/completions", None, chat("qwen", false));
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
@@ -511,16 +496,12 @@ fn the_server_checks_specs_at_start_reports_them_and_loads_a_new_spec_by_name() 
     use inference_bench_core::fake::{FakeServer, Script, publish_specs};
     let data = std::env::temp_dir().join(format!("ib-server-specs-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
-    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml")).unwrap();
-    let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"brand-new\"");
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
+    let fresh = base.replace("spec \"qwen3-0.6b\" {", "spec \"brand-new\" {");
     let script = Script::default();
     let github = FakeServer::start(script.clone());
-    publish_specs(&script, "v0l/inference-bench", "refs/heads/master", "cafe123", "e1", &[("brand-new.toml", fresh.as_bytes())]);
-    let extra = format!(
-        "[[models]]\nid = 'new'\nmodel = 'brand-new'\n[specs]\nurl = {:?}\ndata_dir = {:?}\n",
-        github.url,
-        data.display().to_string()
-    );
+    publish_specs(&script, "v0l/inference-bench", "refs/heads/master", "cafe123", "e1", &[("brand-new.kir", fresh.as_bytes())]);
+    let extra = format!("[[models]]\nid = 'new'\nmodel = 'brand-new'\n[specs]\nurl = {:?}\ndata_dir = {:?}\n", github.url, data.display().to_string());
     let rig = start(config(&extra), Shape::default());
     wait_for("spec check", || rig.metrics().contains("inference_specs_checks_total{result=\"updated\"} 1"));
     let m = rig.metrics();
@@ -536,7 +517,7 @@ fn the_server_checks_specs_at_start_reports_them_and_loads_a_new_spec_by_name() 
     assert!(v["specs"].as_array().unwrap().iter().any(|s| s["name"] == "llama-3.2-1b" && s["origin"] == "embedded"));
     assert_eq!(rig.post("/v1/chat/completions", None, chat("new", false)).0, 200);
     let loaded = rig.stats.loaded_names.lock().unwrap().clone();
-    assert_eq!(loaded, vec![data.join("specs/current/brand-new.toml").display().to_string()]);
+    assert_eq!(loaded, vec![data.join("specs/current/brand-new.kir").display().to_string()]);
     rig.stop();
 }
 
@@ -720,18 +701,18 @@ fn vllm_shapes() -> Vec<(&'static str, Value)> {
         ("logprobs", base(json!({"logprobs": true, "top_logprobs": 2}))),
         ("logprobs stream", base(json!({"logprobs": true, "top_logprobs": 2, "stream": true}))),
         ("developer role", base(json!({"messages": [{"role": "developer", "content": "be brief"}, {"role": "user", "content": "hi"}]}))),
-        ("image_url", base(json!({"messages": [{"role": "user", "content": [
-            {"type": "text", "text": "what is this"},
-            {"type": "image_url", "image_url": {"url": PIXEL}},
-        ]}]}))),
+        (
+            "image_url",
+            base(json!({"messages": [{"role": "user", "content": [
+                {"type": "text", "text": "what is this"},
+                {"type": "image_url", "image_url": {"url": PIXEL}},
+            ]}]})),
+        ),
     ]
 }
 
 fn compat_rig() -> Rig {
-    start(
-        config("max_num_seqs = 4\n[[models]]\nid='m'\nserved_names=['qwen3.8-27b']"),
-        Shape { vision: true, batched: true, ..Shape::default() },
-    )
+    start(config("max_num_seqs = 4\n[[models]]\nid='m'\nserved_names=['qwen3.8-27b']"), Shape { vision: true, batched: true, ..Shape::default() })
 }
 
 #[test]

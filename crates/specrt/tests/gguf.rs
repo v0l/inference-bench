@@ -55,7 +55,7 @@ fn ids(tok: &tokenizers::Tokenizer, text: &str) -> Vec<u32> {
 #[ignore = "needs the unsloth Qwen3-0.6B Q8_0 GGUF in ~/.cache/specrt-gguf"]
 fn the_qwen3_gguf_spec_and_tokenizer_match_the_hf_spec_and_llama_cpp() {
     let (spec, tok, g) = assets("Qwen3-0.6B-Q8_0.gguf");
-    let mut hf = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let mut hf = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     (hf.name, hf.repo, hf.quant) = (spec.name.clone(), spec.repo.clone(), specrt::spec::Quant::Q8);
     hf.norm.eps = spec.norm.eps;
     assert_eq!(spec, hf);
@@ -72,7 +72,7 @@ fn the_qwen3_gguf_spec_and_tokenizer_match_the_hf_spec_and_llama_cpp() {
 #[ignore = "needs the bartowski Llama-3.2-1B-Instruct Q4_K_M GGUF in ~/.cache/specrt-gguf"]
 fn the_llama_gguf_spec_recovers_llama3_rope_scaling_and_tokenizes_like_llama_cpp() {
     let (spec, tok, _) = assets("Llama-3.2-1B-Instruct-Q4_K_M.gguf");
-    let mut hf = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/llama-3.2-1b.toml")).unwrap();
+    let mut hf = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/llama-3.2-1b.kir")).unwrap();
     (hf.name, hf.repo, hf.quant) = (spec.name.clone(), spec.repo.clone(), specrt::spec::Quant::Gguf);
     hf.norm.eps = spec.norm.eps;
     hf.rope.theta = Some(spec.rope.theta.unwrap_or(10000.0));
@@ -148,7 +148,7 @@ fn the_gpu_dequantises_mixed_rows_bit_exact_against_ggml() {
     }
     let mixed = mixed.unwrap();
     let want: Vec<u32> = all.iter().rev().flat_map(|g| g.want.iter().copied()).collect();
-    let spec = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap();
+    let spec = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     let ctx = CudaContext::new(0).unwrap();
     let dir = std::env::temp_dir().join(format!("specrt-gguf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

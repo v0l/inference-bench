@@ -1,0 +1,1 @@
+{"rows": 16, "k": 896, "bits": 4, "group": 64, "scale": "f16", "source": "https://huggingface.co/mlx-community/Qwen2.5-0.5B-Instruct-4bit/resolve/main/model.safetensors", "module": "model.layers.0.self_attn.k_proj"}

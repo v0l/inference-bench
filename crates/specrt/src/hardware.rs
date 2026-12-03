@@ -214,9 +214,7 @@ pub fn short_gpu(name: &str) -> &str {
 }
 
 pub fn parse_meminfo(text: &str) -> (u64, u64) {
-    let kib = |key: &str| {
-        text.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map_or(0, |v| v << 10)
-    };
+    let kib = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map_or(0, |v| v << 10);
     (kib("MemTotal:"), kib("MemAvailable:"))
 }
 
@@ -331,8 +329,8 @@ pub fn probe_idle_cuda() -> Result<Machine> {
     if !cuda_present() {
         return Err(anyhow!("no CUDA driver library on this machine"));
     }
-    use cudarc::driver::sys::CUdevice_attribute as A;
     use cudarc::driver::result;
+    use cudarc::driver::sys::CUdevice_attribute as A;
     result::init().map_err(|e| anyhow!("no CUDA driver: {e:?}"))?;
     let count = result::device::get_count().map_err(|e| anyhow!("no CUDA driver: {e:?}"))? as usize;
     let mut gpus = Vec::new();
@@ -436,13 +434,7 @@ pub fn apple_chip_specs(name: &str) -> (f64, f64) {
 }
 
 pub fn parse_vm_stat(text: &str) -> u64 {
-    let page = text
-        .lines()
-        .next()
-        .and_then(|l| l.split("page size of").nth(1))
-        .and_then(|r| r.split_whitespace().next())
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(16384);
+    let page = text.lines().next().and_then(|l| l.split("page size of").nth(1)).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).unwrap_or(16384);
     let pages = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches('.').parse::<u64>().ok()).unwrap_or(0);
     (pages("Pages free:") + pages("Pages inactive:") + pages("Pages speculative:") + pages("Pages purgeable:")) * page
 }
@@ -482,7 +474,17 @@ unsafe extern "system" {
 
 #[cfg(windows)]
 pub fn unified_memory() -> Option<(u64, u64)> {
-    let mut s = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0, total_phys: 0, avail_phys: 0, total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0 };
+    let mut s = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
     let ok = unsafe { GlobalMemoryStatusEx(&mut s) } != 0;
     (ok && s.total_phys > 0).then_some((s.total_phys, s.avail_phys))
 }
@@ -557,7 +559,18 @@ pub fn machine_with(gpus: Vec<GpuInfo>, links: Vec<GpuLink>) -> Machine {
 
 pub fn fake_gpus(host: &str, n: usize, p2p: bool) -> Machine {
     let gpus: Vec<GpuInfo> = (0..n)
-        .map(|i| GpuInfo { backend: GpuBackend::Cuda, ordinal: i, name: "NVIDIA RTX PRO 6000 Blackwell Max-Q".into(), compute: (12, 0), sms: 188, total_bytes: 96 << 30, free_bytes: (90 - i as u64) << 30, bandwidth_gbs: 1792.0, tflops: 500.0, uuid: format!("GPU-fake-{i}") })
+        .map(|i| GpuInfo {
+            backend: GpuBackend::Cuda,
+            ordinal: i,
+            name: "NVIDIA RTX PRO 6000 Blackwell Max-Q".into(),
+            compute: (12, 0),
+            sms: 188,
+            total_bytes: 96 << 30,
+            free_bytes: (90 - i as u64) << 30,
+            bandwidth_gbs: 1792.0,
+            tflops: 500.0,
+            uuid: format!("GPU-fake-{i}"),
+        })
         .collect();
     let mut links = Vec::new();
     for a in 0..n {
@@ -664,11 +677,7 @@ mod tests {
     #[test]
     fn one_gpu_seen_through_vulkan_dx12_and_a_vendor_layer_is_one_device() {
         let radeon = "AMD Radeon(TM) 860M Graphics".to_string();
-        let found = vec![
-            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan)),
-            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Dx12)),
-            ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan)),
-        ];
+        let found = vec![((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan)), ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Dx12)), ((0x1002, 0x1114), (radeon.clone(), GpuBackend::Vulkan))];
         assert_eq!(distinct_adapters(found), vec![(radeon, GpuBackend::Vulkan)]);
         let two = vec![((0x10de, 1), ("a".to_string(), GpuBackend::Vulkan)), ((0x10de, 2), ("b".to_string(), GpuBackend::Vulkan))];
         assert_eq!(distinct_adapters(two).len(), 2);

@@ -1,7 +1,7 @@
 use super::decode::{Decision, Options, Rules, Segment, segments};
 use super::decoder::{HostDecoder, Sequence};
-use super::host::{HostEncoder, HostSpeech};
 use super::graph::SpeechPlan;
+use super::host::{HostEncoder, HostSpeech};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::path::Path;
@@ -144,7 +144,17 @@ impl<E: Engine> Transcriber<E> {
         Ok((self.rules.detect(&logits), logits))
     }
 
-    fn generate(&self, states: &E::States, prompt: &[u32], sot_at: usize, o: &Options, temperature: f64, draw: &mut u64, at: (usize, usize), picker: &mut Picker) -> Result<(Vec<u32>, Vec<Vec<f32>>, f64)> {
+    fn generate(
+        &self,
+        states: &E::States,
+        prompt: &[u32],
+        sot_at: usize,
+        o: &Options,
+        temperature: f64,
+        draw: &mut u64,
+        at: (usize, usize),
+        picker: &mut Picker,
+    ) -> Result<(Vec<u32>, Vec<Vec<f32>>, f64)> {
         let vocab = self.rules.vocab;
         let mut seq = self.engine.start(states)?;
         let logits = self.engine.prefill(&mut seq, prompt)?;

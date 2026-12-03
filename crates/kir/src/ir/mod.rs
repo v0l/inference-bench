@@ -230,6 +230,7 @@ pub enum Form {
     Fp8 { block: u64 },
     Fp4 { group: u64 },
     Ggml,
+    Affine(crate::dequant::Affine),
     Planes { split: bool },
     F16,
     Mbarrier,
@@ -242,6 +243,7 @@ impl Form {
             Form::Bf16 | Form::Planes { .. } | Form::F16 => 16,
             Form::Fp4 { .. } => 4,
             Form::Mbarrier => 64,
+            Form::Affine(a) => a.bits as u64,
             Form::Q8 { .. } | Form::Fp8 { .. } | Form::Ggml => 8,
         }
     }
@@ -256,6 +258,7 @@ impl fmt::Display for Form {
             Form::Fp8 { block } => write!(f, "fp8/{block}"),
             Form::Fp4 { group } => write!(f, "fp4/{group}"),
             Form::Ggml => f.write_str("ggml"),
+            Form::Affine(a) => write!(f, "affine/b{}g{}", a.bits, a.group),
             Form::Planes { split: true } => f.write_str("planes hi lo"),
             Form::Planes { split: false } => f.write_str("planes hi"),
             Form::F16 => f.write_str("f16"),
@@ -495,7 +498,9 @@ impl Stage {
         stages
             .into_iter()
             .map(|s| match s {
-                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => Stage::Loop { var, axis, start: f(&start), end: f(&end), step: f(&step), schedule, owner, body: Stage::map_ix_bounds(body, f) },
+                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => {
+                    Stage::Loop { var, axis, start: f(&start), end: f(&end), step: f(&step), schedule, owner, body: Stage::map_ix_bounds(body, f) }
+                }
                 Stage::When { lhs, rhs, body } => Stage::When { lhs: f(&lhs), rhs: f(&rhs), body: Stage::map_ix_bounds(body, f) },
                 Stage::Let { var, value } => Stage::Let { var, value: f(&value) },
                 s => s,
@@ -725,10 +730,14 @@ impl Kernel {
     }
 
     pub fn describe(&self) -> String {
-        let axes: Vec<String> = self.axes.iter().map(|a| match self.extent(&a.name) {
-            Ok(v) => format!("{}={v}", a.name),
-            Err(_) => format!("{}={}", a.name, a.extent),
-        }).collect();
+        let axes: Vec<String> = self
+            .axes
+            .iter()
+            .map(|a| match self.extent(&a.name) {
+                Ok(v) => format!("{}={v}", a.name),
+                Err(_) => format!("{}={}", a.name, a.extent),
+            })
+            .collect();
         let g = &self.grid;
         let rest: String = g.rest.iter().map(|d| format!(", {}: ceil({} / {})", d.var, d.axis, d.per_block)).collect();
         let mut out = format!("kernel {}  axes {}  grid(blk: ceil({} / {}){rest})  block(warp: {}, lane: {})\n", self.name, axes.join(" "), g.axis, g.per_block, g.warps, g.lanes);

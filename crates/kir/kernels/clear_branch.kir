@@ -1,0 +1,9 @@
+kir-kernel clear_branch {
+    args {
+        op = "fill";
+        value = 0;
+        width = "hidden";
+    }
+    family = "pointwise";
+    threads = 256;
+}

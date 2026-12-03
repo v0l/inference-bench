@@ -93,17 +93,14 @@ pub fn offset(dialect: Dialect, terms: &[Term]) -> String {
 }
 
 pub fn named(v: u64, names: &[(u64, &str)]) -> String {
-    names
-        .iter()
-        .find(|(n, _)| *n == v)
-        .map(|(_, s)| s.to_string())
-        .unwrap_or_else(|| v.to_string())
+    names.iter().find(|(n, _)| *n == v).map(|(_, s)| s.to_string()).unwrap_or_else(|| v.to_string())
 }
 
 pub fn addr_chain(dialect: Dialect, base: &str, steps: &[(&str, &str)]) -> String {
     let (cast, suf) = match dialect {
         Dialect::Cuda => ("(size_t)", ""),
         Dialect::Wgsl => ("", "u"),
+        Dialect::Msl => ("(ulong)", ""),
     };
     let mut cur = format!("{cast}{base} * {}{suf} + {}{suf}", steps[0].0, steps[0].1);
     for (f, t) in &steps[1..] {
@@ -116,16 +113,16 @@ pub fn addr_regions(dialect: Dialect, count: &str, first: &str, second: &str, co
     let (cast, pad) = match dialect {
         Dialect::Cuda => ("(size_t)", " ".repeat(indent)),
         Dialect::Wgsl => ("", "\n".to_string()),
+        Dialect::Msl => ("(ulong)", " ".repeat(indent)),
     };
-    format!(
-        "{coord} < {count} ? {cast}{coord} * {first}\n{pad}: {count} * {first} + {cast}({coord} - {count}) * {second}"
-    )
+    format!("{coord} < {count} ? {cast}{coord} * {first}\n{pad}: {count} * {first} + {cast}({coord} - {count}) * {second}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Cuda,
     Wgsl,
+    Msl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,10 +148,7 @@ impl Layout {
         if shape.len() != stride.len() {
             return Err("shape and stride differ in rank".into());
         }
-        Layout::new(
-            tuple(shape.iter().map(|v| leaf(*v)).collect()),
-            tuple(stride.iter().map(|v| leaf(*v)).collect()),
-        )
+        Layout::new(tuple(shape.iter().map(|v| leaf(*v)).collect()), tuple(stride.iter().map(|v| leaf(*v)).collect()))
     }
 
     pub fn row_major(shape: &[u64]) -> Result<Layout, String> {
@@ -230,10 +224,7 @@ impl Layout {
         if out.len() == 1 {
             return Layout { shape: leaf(out[0].0), stride: leaf(out[0].1) };
         }
-        Layout {
-            shape: tuple(out.iter().map(|(s, _)| leaf(*s)).collect()),
-            stride: tuple(out.iter().map(|(_, d)| leaf(*d)).collect()),
-        }
+        Layout { shape: tuple(out.iter().map(|(s, _)| leaf(*s)).collect()), stride: tuple(out.iter().map(|(_, d)| leaf(*d)).collect()) }
     }
 
     pub fn compose(&self, inner: &Layout) -> Result<Layout, String> {
@@ -300,7 +291,7 @@ impl Layout {
             return Err(format!("layout rank {} needs {} coordinate names", self.rank(), self.rank()));
         }
         let u = match dialect {
-            Dialect::Cuda => "",
+            Dialect::Cuda | Dialect::Msl => "",
             Dialect::Wgsl => "u",
         };
         let mut terms = Vec::new();

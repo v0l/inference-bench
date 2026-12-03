@@ -4,8 +4,8 @@ use inference_bench_core::fit::{self, LoadPlan, PlanInput};
 use inference_bench_core::hf::{self, Hub, Progress, RepoFile};
 use inference_bench_core::library::{self, Format, LocalModel, human_size};
 use inference_bench_core::settings::Settings;
-use inference_bench_server::config::ModelConfig;
 use inference_bench_server::ServerConfig;
+use inference_bench_server::config::ModelConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -121,11 +121,7 @@ impl State {
 }
 
 pub fn pid_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 #[derive(Debug, Clone)]
@@ -257,7 +253,13 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
     let bind = bind_addr(args);
     let plan = Plan {
         model: name,
-        source: if download.is_empty() && matches!(source, Source::Local(_)) { "disk" } else if download.is_empty() { "cache" } else { "download" },
+        source: if download.is_empty() && matches!(source, Source::Local(_)) {
+            "disk"
+        } else if download.is_empty() {
+            "cache"
+        } else {
+            "download"
+        },
         format,
         quant,
         download_bytes: download.iter().map(|f| f.size).sum(),
@@ -365,9 +367,10 @@ fn server_config(args: &LaunchArgs, plan: &Plan, model: &LocalModel, key: &Optio
 fn urls(args: &LaunchArgs, addr: std::net::SocketAddr) -> Vec<String> {
     let mut v = vec![format!("http://127.0.0.1:{}", addr.port())];
     if args.access == Access::Lan
-        && let Some(ip) = lan_address() {
-            v.push(format!("http://{ip}:{}", addr.port()));
-        }
+        && let Some(ip) = lan_address()
+    {
+        v.push(format!("http://{ip}:{}", addr.port()));
+    }
     v
 }
 

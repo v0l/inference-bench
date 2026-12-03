@@ -336,7 +336,8 @@ fn the_fp8_gather_matches_the_f32_gather_of_the_same_table_on_the_gpu() {
     let want: Vec<f32> = (0..rows).flat_map(|r| (0..heads).flat_map(move |h| (0..head_dim).map(move |j| (r, h, j)))).map(|(r, h, j)| dequant[idx[r * heads + h] as usize * head_dim + j]).collect();
     assert_eq!(got32, want, "the f32 gather is the host reference");
     assert_eq!(got8, got32, "the fp8 gather decodes each byte and its scale exactly like the f32 table");
-    let orig: Vec<f32> = (0..rows).flat_map(|r| (0..heads).flat_map(move |h| (0..head_dim).map(move |j| (r, h, j)))).map(|(r, h, j)| table.values[idx[r * heads + h] as usize * head_dim + j]).collect();
+    let orig: Vec<f32> =
+        (0..rows).flat_map(|r| (0..heads).flat_map(move |h| (0..head_dim).map(move |j| (r, h, j)))).map(|(r, h, j)| table.values[idx[r * heads + h] as usize * head_dim + j]).collect();
     assert_eq!(got16, orig, "the bf16 gather reads the stored table bit for bit");
     let worst = got8.iter().zip(&orig).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     let max = orig.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -381,7 +382,13 @@ fn the_engine_serves_bf16_and_fp8_sharded_tables_and_fused_experts() {
     let fp8 = served_logits(&sharded_fixture("engine-fp8", Stored::Fp8, 4));
     let decoded = served_logits(&sharded_fixture("engine-decoded", Stored::Decoded, 4));
     let d = max_diff(&plain, &want);
-    eprintln!("f32 table vs transformers {d:e}, bf16 shards vs f32 table {:e}, fused vs per expert {:e}, fp8 shards vs the decoded f32 table {:e}, fp8 vs bf16 table {:e}", max_diff(&bf16.0, &plain), max_diff(&fused.0, &plain), max_diff(&fp8.0, &decoded.0), max_diff(&fp8.0, &plain));
+    eprintln!(
+        "f32 table vs transformers {d:e}, bf16 shards vs f32 table {:e}, fused vs per expert {:e}, fp8 shards vs the decoded f32 table {:e}, fp8 vs bf16 table {:e}",
+        max_diff(&bf16.0, &plain),
+        max_diff(&fused.0, &plain),
+        max_diff(&fp8.0, &decoded.0),
+        max_diff(&fp8.0, &plain)
+    );
     assert!(d <= 1e-3, "{d}");
     assert_eq!(plain_greedy, greedy);
     assert_eq!(bf16.0, plain, "a bf16 table read in bf16 gives the same logits as the f32 copy");

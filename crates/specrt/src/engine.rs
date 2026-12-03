@@ -82,7 +82,7 @@ pub fn native_modules(spec: &Spec, max_ctx: Option<usize>, runtime: Option<&crat
 }
 
 pub fn resolve_spec(model: &str) -> Result<Spec> {
-    if model.ends_with(".toml") {
+    if model.ends_with(".toml") || model.ends_with(".kir") {
         let mut spec = Spec::load(Path::new(model))?;
         complete_spec(&mut spec)?;
         return Ok(spec);
@@ -93,11 +93,12 @@ pub fn resolve_spec(model: &str) -> Result<Spec> {
         return Ok(spec);
     }
     let config = find_in_snapshot(model, "config.json")?;
-    let mut spec = Spec::from_hf_config_serving(&std::fs::read_to_string(&config)?)
-        .with_context(|| model.to_string())?;
+    let mut spec = Spec::from_hf_config_serving(&std::fs::read_to_string(&config)?).with_context(|| model.to_string())?;
     spec.repo = model.to_string();
     spec.name = model.rsplit('/').next().unwrap_or(model).to_lowercase();
-    if spec.mtp.is_some() && let Ok(ck) = crate::weights::Checkpoint::for_repo(model) {
+    if spec.mtp.is_some()
+        && let Ok(ck) = crate::weights::Checkpoint::for_repo(model)
+    {
         ck.renamed(&spec.tensors).drop_absent_mtp(&mut spec);
     }
     Ok(spec)
@@ -113,8 +114,7 @@ pub fn complete_spec(spec: &mut Spec) -> Result<()> {
     Ok(())
 }
 
-const END_OF_TURN: [&str; 6] =
-    ["<|im_end|>", "<|eot_id|>", "<|end_of_text|>", "<end_of_turn>", "<|endoftext|>", "</s>"];
+const END_OF_TURN: [&str; 6] = ["<|im_end|>", "<|eot_id|>", "<|end_of_text|>", "<end_of_turn>", "<|endoftext|>", "</s>"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SamplingDefaults {
@@ -143,11 +143,7 @@ impl SamplingDefaults {
     }
 }
 
-pub fn stop_ids(
-    generation_config: Option<&str>,
-    tokenizer_config: Option<&str>,
-    lookup: &dyn Fn(&str) -> Option<u32>,
-) -> Vec<u32> {
+pub fn stop_ids(generation_config: Option<&str>, tokenizer_config: Option<&str>, lookup: &dyn Fn(&str) -> Option<u32>) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
     if let Some(v) = generation_config.and_then(|t| serde_json::from_str::<Value>(t).ok()) {
         match &v["eos_token_id"] {
@@ -186,10 +182,7 @@ pub fn failure_kind(err: &anyhow::Error) -> FailureKind {
     let lower = format!("{err:#}").to_lowercase();
     if lower.contains("not supported") {
         FailureKind::UnsupportedArchitecture
-    } else if lower.contains("no config.json")
-        || lower.contains("no model.safetensors")
-        || lower.contains("no such file")
-    {
+    } else if lower.contains("no config.json") || lower.contains("no model.safetensors") || lower.contains("no such file") {
         FailureKind::ModelNotFound
     } else {
         FailureKind::Failed
@@ -251,8 +244,7 @@ impl Assets {
         if model.ends_with(".gguf") {
             return Self::from_gguf(spec);
         }
-        let tokenizer = Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?)
-            .map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
+        let tokenizer = Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
         let tokenizer = without_truncation(tokenizer)?;
         let chat = match find_in_snapshot(&spec.repo, "tokenizer_config.json") {
             Ok(path) => {
@@ -261,15 +253,9 @@ impl Assets {
             }
             Err(_) => None,
         };
-        let read = |f: &str| {
-            find_in_snapshot(&spec.repo, f).ok().and_then(|p| std::fs::read_to_string(p).ok())
-        };
+        let read = |f: &str| find_in_snapshot(&spec.repo, f).ok().and_then(|p| std::fs::read_to_string(p).ok());
         let sampling = SamplingDefaults::from_generation_config(read("generation_config.json").as_deref());
-        let stop = stop_ids(
-            read("generation_config.json").as_deref(),
-            read("tokenizer_config.json").as_deref(),
-            &|t| tokenizer.token_to_id(t),
-        );
+        let stop = stop_ids(read("generation_config.json").as_deref(), read("tokenizer_config.json").as_deref(), &|t| tokenizer.token_to_id(t));
         let media = media_assets(&spec, &tokenizer)?;
         let config_has_vision = read("config.json").and_then(|c| serde_json::from_str::<Value>(&c).ok()).is_some_and(|c| c.get("vision_config").is_some_and(|v| v.is_object()));
         Ok(Assets { spec, tokenizer, chat, stop, sampling, media, config_has_vision })
@@ -353,13 +339,7 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
     }
     let (Some(image), Some(video)) = (read("preprocessor_config.json"), read("video_preprocessor_config.json")) else { return Ok(None) };
     let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
-    let tokens = MediaTokens {
-        image: text(vision.tokens.image)?,
-        video: text(vision.tokens.video)?,
-        start: text(vision.tokens.start)?,
-        end: text(vision.tokens.end)?,
-        ..MediaTokens::default()
-    };
+    let tokens = MediaTokens { image: text(vision.tokens.image)?, video: text(vision.tokens.video)?, start: text(vision.tokens.start)?, end: text(vision.tokens.end)?, ..MediaTokens::default() };
     Ok(Some(MediaAssets { image: Preprocessor::from_json(&image)?, video: Preprocessor::from_json(&video)?, tokens, ids: vision.tokens.clone(), tiles: None }))
 }
 
@@ -374,6 +354,8 @@ enum Device {
     Cuda(Runtime),
     #[cfg(feature = "wgpu")]
     Wgpu(crate::backends::dense::Dense<crate::backends::wgpu::Wgpu>),
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    Metal(crate::backends::dense::Dense<crate::backends::metal::Metal>),
 }
 
 impl Device {
@@ -381,6 +363,7 @@ impl Device {
         match spec.runtime.backend {
             BackendChoice::Cuda => Ok(Device::Cuda(Runtime::load(spec, max_ctx)?)),
             BackendChoice::Wgpu => Self::wgpu(spec, max_ctx),
+            BackendChoice::Metal => Self::metal(spec, max_ctx),
             BackendChoice::Auto if !crate::hardware::cuda_present() => Self::wgpu(spec, max_ctx),
             BackendChoice::Auto => match Runtime::load(spec, max_ctx) {
                 Ok(rt) => Ok(Device::Cuda(rt)),
@@ -395,24 +378,36 @@ impl Device {
         Ok(Device::Wgpu(crate::backends::dense::Dense::load(be, spec, max_ctx)?))
     }
 
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    fn metal(spec: &Spec, max_ctx: usize) -> Result<Self> {
+        let options = crate::backends::metal::MetalOptions {
+            keep_warm_s: spec.runtime.keep_warm_s,
+            nocopy_weights: spec.runtime.nocopy_weights,
+            working_set_limit: None,
+            graphs: spec.runtime.metal_icb,
+            pipeline_depth: spec.runtime.pipeline_depth,
+        };
+        let be = crate::backends::metal::Metal::with_options(spec.runtime.cache_dir.clone().or_else(|| Some(crate::jit::default_cache_dir())), options)?;
+        Ok(Device::Metal(crate::backends::dense::Dense::load(be, spec, max_ctx)?))
+    }
+
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    fn metal(_: &Spec, _: usize) -> Result<Self> {
+        bail!("backend metal was requested but this build has no Metal support (macOS, build with --features metal)")
+    }
+
     #[cfg(not(feature = "wgpu"))]
     fn wgpu(_: &Spec, _: usize) -> Result<Self> {
         bail!("backend wgpu was requested but this build has no wgpu support (build with --features wgpu)")
     }
 
-    fn generate_with(
-        &mut self,
-        prompt: &[u32],
-        new_tokens: usize,
-        sampling: Sampling,
-        stop: &[u32],
-        chunked: bool,
-        on_tokens: &mut dyn FnMut(&[u32]) -> bool,
-    ) -> Result<crate::runtime::Generation> {
+    fn generate_with(&mut self, prompt: &[u32], new_tokens: usize, sampling: Sampling, stop: &[u32], chunked: bool, on_tokens: &mut dyn FnMut(&[u32]) -> bool) -> Result<crate::runtime::Generation> {
         match self {
             Device::Cuda(r) => r.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(d) => d.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(d) => d.generate_with(prompt, new_tokens, sampling, stop, chunked, on_tokens),
         }
     }
 
@@ -421,6 +416,8 @@ impl Device {
             Device::Cuda(r) => r.has_vision(),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => false,
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => false,
         }
     }
 
@@ -429,6 +426,8 @@ impl Device {
             Device::Cuda(r) => r.set_media(0, plan),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => bail!("the wgpu backend has no vision encoder"),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => bail!("the metal backend has no vision encoder"),
         }
     }
 
@@ -437,6 +436,8 @@ impl Device {
             Device::Cuda(r) => r.plan_media(prompt, media),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(_) => bail!("the wgpu backend has no vision encoder"),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(_) => bail!("the metal backend has no vision encoder"),
         }
     }
 
@@ -445,6 +446,8 @@ impl Device {
             Device::Cuda(r) => r.prompt_logits(tokens),
             #[cfg(feature = "wgpu")]
             Device::Wgpu(d) => d.prompt_logits(tokens),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Device::Metal(d) => d.prompt_logits(tokens),
         }
     }
 }
@@ -465,12 +468,7 @@ impl Engine {
         Self::load_with(model, max_ctx, None)
     }
 
-    pub fn load_with_progress(
-        model: &str,
-        max_ctx: Option<usize>,
-        runtime: Option<&crate::spec::RuntimeOptions>,
-        progress: Option<crate::progress::Sink>,
-    ) -> Result<Self> {
+    pub fn load_with_progress(model: &str, max_ctx: Option<usize>, runtime: Option<&crate::spec::RuntimeOptions>, progress: Option<crate::progress::Sink>) -> Result<Self> {
         crate::progress::with_sink(progress, || Self::load_with(model, max_ctx, runtime))
     }
 
@@ -503,8 +501,7 @@ impl Engine {
     }
 
     pub fn tokens(&self, text: &str) -> Result<Vec<u32>> {
-        let enc =
-            self.tokenizer.encode(text, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
+        let enc = self.tokenizer.encode(text, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
         Ok(enc.get_ids().to_vec())
     }
 
@@ -515,44 +512,22 @@ impl Engine {
 
     fn fits(&self, prompt: usize, max_tokens: usize) -> Result<()> {
         if prompt + max_tokens > self.max_ctx {
-            bail!(
-                "prompt of {prompt} tokens plus {max_tokens} new tokens exceeds the context of {}",
-                self.max_ctx
-            );
+            bail!("prompt of {prompt} tokens plus {max_tokens} new tokens exceeds the context of {}", self.max_ctx);
         }
         Ok(())
     }
 
-    pub fn generate(
-        &mut self,
-        prompt: &str,
-        max_tokens: usize,
-        sampling: Sampling,
-    ) -> Result<Reply> {
+    pub fn generate(&mut self, prompt: &str, max_tokens: usize, sampling: Sampling) -> Result<Reply> {
         let ids = self.tokens(prompt)?;
         self.run(ids, max_tokens, sampling, false, &mut |_| true)
     }
 
-    pub fn chat(
-        &mut self,
-        messages: &[Value],
-        template: Option<&Value>,
-        max_tokens: usize,
-        sampling: Sampling,
-        on_text: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<Reply> {
+    pub fn chat(&mut self, messages: &[Value], template: Option<&Value>, max_tokens: usize, sampling: Sampling, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
         let ids = self.encode_messages(messages, template)?;
         self.run(ids, max_tokens, sampling, true, on_text)
     }
 
-    fn run(
-        &mut self,
-        ids: Vec<u32>,
-        max_tokens: usize,
-        sampling: Sampling,
-        streaming: bool,
-        on_text: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<Reply> {
+    fn run(&mut self, ids: Vec<u32>, max_tokens: usize, sampling: Sampling, streaming: bool, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
         let max_tokens = output_budget(max_tokens, ids.len(), self.max_ctx, 0, &self.sampling);
         self.fits(ids.len(), max_tokens)?;
         let mut so_far: Vec<u32> = Vec::new();
@@ -563,11 +538,7 @@ impl Engine {
         let g = self.runtime.generate_with(&ids, max_tokens, sampling, stop, streaming, &mut |fresh| {
             so_far.extend_from_slice(fresh);
             match tokenizer.decode(&so_far, skip) {
-                Ok(text)
-                    if text.len() > sent.len()
-                        && text.starts_with(&sent)
-                        && !text.ends_with('\u{fffd}') =>
-                {
+                Ok(text) if text.len() > sent.len() && text.starts_with(&sent) && !text.ends_with('\u{fffd}') => {
                     let more = on_text(&text[sent.len()..]);
                     sent = text;
                     more
@@ -575,19 +546,11 @@ impl Engine {
                 _ => true,
             }
         })?;
-        let text =
-            self.tokenizer.decode(&g.tokens, skip).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
+        let text = self.tokenizer.decode(&g.tokens, skip).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
         if text.len() > sent.len() && text.starts_with(&sent) {
             on_text(&text[sent.len()..]);
         }
-        Ok(Reply {
-            text,
-            prompt_tokens: ids.len(),
-            completion_tokens: g.tokens.len(),
-            prefill_secs: g.prefill_secs,
-            decode_secs: g.decode_secs,
-            peak_device_bytes: g.peak_device_bytes,
-        })
+        Ok(Reply { text, prompt_tokens: ids.len(), completion_tokens: g.tokens.len(), prefill_secs: g.prefill_secs, decode_secs: g.decode_secs, peak_device_bytes: g.peak_device_bytes })
     }
 
     pub fn accepts_media(&self) -> bool {
@@ -610,8 +573,7 @@ impl Engine {
         let text = render_prompt(self.chat.as_ref(), &strip_media_urls(messages), template)?;
         let ids = self.tokens(&media.expand(&text, &processed)?)?;
         let vision_tokens = ids.iter().filter(|&&t| t == media.ids.image || t == media.ids.video).count();
-        let inputs: Vec<crate::sched::MediaInput> =
-            processed.into_iter().zip(items).map(|(processed, item)| crate::sched::MediaInput { processed, hash: item.hash }).collect();
+        let inputs: Vec<crate::sched::MediaInput> = processed.into_iter().zip(items).map(|(processed, item)| crate::sched::MediaInput { processed, hash: item.hash }).collect();
         let plan = self.runtime.plan_media(&ids, &inputs)?;
         self.runtime.set_media(Some(&plan))?;
         let reply = self.run(ids, max_tokens, sampling, true, on_text);
@@ -745,8 +707,7 @@ mod tests {
         let gen_cfg = r#"{"eos_token_id": [151645, 151643]}"#;
         let tok_cfg = r#"{"eos_token": "<|im_end|>", "chat_template": "{{ '<|im_start|>' }}{{ m }}<|im_end|>"}"#;
         assert_eq!(stop_ids(Some(gen_cfg), Some(tok_cfg), &vocab), vec![151643, 151645]);
-        let only_tok =
-            r#"{"eos_token": {"content": "<|endoftext|>"}, "chat_template": "<|eot_id|>"}"#;
+        let only_tok = r#"{"eos_token": {"content": "<|endoftext|>"}, "chat_template": "<|eot_id|>"}"#;
         assert_eq!(stop_ids(None, Some(only_tok), &vocab), vec![9, 151643]);
         assert_eq!(stop_ids(Some(r#"{"eos_token_id": 2}"#), None, &vocab), vec![2]);
     }
@@ -765,7 +726,7 @@ mod tests {
 
     #[test]
     fn spec_files_resolve_by_path() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/qwen3-0.6b.toml");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/qwen3-0.6b.kir");
         assert_eq!(resolve_spec(path).unwrap().repo, "Qwen/Qwen3-0.6B");
     }
 }

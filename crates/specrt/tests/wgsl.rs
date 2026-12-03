@@ -1,7 +1,7 @@
 #![cfg(feature = "wgpu")]
 
-use specrt::backends::wgpu::{Buffer, Wgpu};
 use specrt::backends::Backend;
+use specrt::backends::wgpu::{Buffer, Wgpu};
 use specrt::gguf::{DeviceRows, GgmlType};
 use specrt::spec::Spec;
 use specrt::wgsl;
@@ -24,7 +24,7 @@ impl Lcg {
 }
 
 fn spec() -> Spec {
-    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap()
+    Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap()
 }
 
 fn device() -> Wgpu {
@@ -203,7 +203,10 @@ fn run_linear(w: &mut Wgpu, rows: &DeviceRows, x: &[f32], tokens: usize, accumul
             ("linear", [nrows as u32, 1, tokens as u32])
         }
     } else if tokens >= wgsl::TILE_MIN_TOKENS {
-        (if specrt::backends::Backend::limits(w).coop_matrix { wgsl::coop_kernel_for(&rows.rows) } else { "linear_tile" }, [nrows.div_ceil(wgsl::TILE_ROWS) as u32, 1, tokens.div_ceil(wgsl::TILE_TOKENS) as u32])
+        (
+            if specrt::backends::Backend::limits(w).coop_matrix { wgsl::coop_kernel_for(&rows.rows) } else { "linear_tile" },
+            [nrows.div_ceil(wgsl::TILE_ROWS) as u32, 1, tokens.div_ceil(wgsl::TILE_TOKENS) as u32],
+        )
     } else {
         ("linear_t8", [nrows as u32, 1, tokens.div_ceil(wgsl::LINEAR_TOKENS) as u32])
     };
@@ -431,9 +434,7 @@ fn causal_attention_case(pos0: usize, rows: usize) {
         for h in 0..a.heads {
             let kvh = h / (a.heads / a.kv_heads);
             let q = &qkv[t * row_len + h * hd..t * row_len + (h + 1) * hd];
-            let scores: Vec<f64> = (0..len)
-                .map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt())
-                .collect();
+            let scores: Vec<f64> = (0..len).map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
             let m = scores.iter().cloned().fold(f64::MIN, f64::max);
             let e: Vec<f64> = scores.iter().map(|x| (x - m).exp()).collect();
             let z: f64 = e.iter().sum();
@@ -647,6 +648,14 @@ fn two_wgpu_stages_split_at_layer_14_give_the_cuda_greedy_text() {
 fn qwen3_q4_k_m_gguf_logits_match_cuda_within_the_kl_bound() {
     let s = Spec::from_gguf_file(&gguf_dir().join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap();
     compare_with_cuda(&s, 1e-3, 1e-2, 32, false);
+}
+
+#[test]
+#[ignore = "needs the CUDA backend and the Qwen2.5-7B Q4_K_M GGUF; writes the reference the Metal test reads"]
+fn write_the_qwen2_5_7b_q4_k_m_cuda_reference() {
+    let s = Spec::from_gguf_file(&gguf_dir().join("Qwen2.5-7B-Instruct-Q4_K_M.gguf")).unwrap();
+    let (logits, tokens) = cuda_reference(&s, 32);
+    assert!(!logits.is_empty() && tokens.len() >= 32);
 }
 
 #[test]

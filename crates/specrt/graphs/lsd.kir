@@ -1,0 +1,83 @@
+flow-head-graph lsd {
+    block = [
+        { count = "layers", name = "res_blocks", node = [{ bias = true, in = "c", op = "linear", out = "mod", rows = "seqs", weight = "adaLN_modulation.1" }, { in = "x", norm = "layer", op = "modulate", out = "xn", rows = "seqs", scale = 1, set = "mod", shift = 0, weight = "in_ln" }, { bias = true, in = "xn", op = "linear", out = "mid", rows = "seqs", weight = "mlp.0" }, { in = "mid", op = "silu_split", out = "act", rows = "seqs" }, { bias = true, in = "act", op = "linear", out = "branch", rows = "seqs", weight = "mlp.2" }, { gate = 2, in = "branch", op = "gated_add", rows = "seqs", set = "mod" }], prefix = "res_blocks" },
+    ];
+    buffer = [
+        { cols = "cond", name = "hidden_planes", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "cond_emb", rows = "seqs" },
+        { cols = "freq", name = "s_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "s_mid", rows = "seqs" },
+        { cols = "hidden", name = "s_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "s_out", rows = "seqs" },
+        { cols = "hidden", name = "s_emb", rows = "seqs" },
+        { cols = "freq", name = "t_freq", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "t_mid", rows = "seqs" },
+        { cols = "hidden", name = "t_act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "t_out", rows = "seqs" },
+        { cols = "hidden", name = "t_emb", rows = "seqs" },
+        { cols = "hidden", name = "c", planes = true, rows = "seqs" },
+        { cols = "latent_dim", name = "z", rows = "seqs" },
+        { cols = "latent_dim", name = "z_planes", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "x", rows = "seqs" },
+        { cols = "hidden", name = "xn", planes = true, rows = "seqs" },
+        { cols = "mod3", name = "mod", rows = "seqs" },
+        { cols = "hidden", name = "mid", rows = "seqs" },
+        { cols = "hidden", name = "act", planes = true, rows = "seqs" },
+        { cols = "hidden", name = "branch", rows = "seqs" },
+        { cols = "mod2", name = "mod_out", rows = "seqs" },
+        { cols = "latent_dim", name = "u", rows = "seqs" },
+    ];
+    constants = ["latent_mean", "latent_std"];
+    finish = [
+        { expr = "z", op = "map", out = "latent", rows = "seqs" },
+        { expr = "z * latent_std + latent_mean", op = "map", out = "codec", rows = "seqs" },
+    ];
+    frame = ["hidden", "noise"];
+    head = [
+        { in = "s", op = "timestep", out = "s_freq", table = "time_embed.0.freqs" },
+        { bias = true, in = "s_freq", op = "linear", out = "s_mid", rows = "seqs", weight = "time_embed.0.mlp.0" },
+        { in = "s_mid", op = "silu_split", out = "s_act", rows = "seqs" },
+        { bias = true, in = "s_act", op = "linear", out = "s_out", rows = "seqs", weight = "time_embed.0.mlp.2" },
+        { eps = "rms_eps", in = "s_out", op = "rms_norm", out = "s_emb", rows = "seqs", weight = "time_embed.0.mlp.3.alpha" },
+        { in = "t", op = "timestep", out = "t_freq", table = "time_embed.1.freqs" },
+        { bias = true, in = "t_freq", op = "linear", out = "t_mid", rows = "seqs", weight = "time_embed.1.mlp.0" },
+        { in = "t_mid", op = "silu_split", out = "t_act", rows = "seqs" },
+        { bias = true, in = "t_act", op = "linear", out = "t_out", rows = "seqs", weight = "time_embed.1.mlp.2" },
+        { eps = "rms_eps", in = "t_out", op = "rms_norm", out = "t_emb", rows = "seqs", weight = "time_embed.1.mlp.3.alpha" },
+        { in = "hidden", op = "split", out = "hidden_planes", rows = "seqs" },
+        { bias = true, in = "hidden_planes", op = "linear", out = "cond_emb", rows = "seqs", weight = "cond_embed" },
+        { expr = "silu(cond_emb + (s_emb + t_emb) / 2)", op = "map", out = "c", rows = "seqs" },
+        { in = "z", op = "split", out = "z_planes", rows = "seqs" },
+        { bias = true, in = "z_planes", op = "linear", out = "x", rows = "seqs", weight = "input_proj" },
+    ];
+    input = [
+        { cols = "cond", name = "hidden", rows = "seqs" },
+        { cols = "latent_dim", name = "noise", rows = "seqs" },
+        { cols = "1", name = "s", rows = "seqs" },
+        { cols = "1", name = "t", rows = "seqs" },
+        { cols = "1", name = "h_step", rows = "seqs" },
+    ];
+    output = [
+        { cols = "latent_dim", name = "latent", rows = "seqs" },
+        { cols = "latent_dim", name = "codec", rows = "seqs" },
+    ];
+    scalars {
+        h_step = "1 / num_steps";
+        s = "step / num_steps";
+        t = "(step + 1) / num_steps";
+    }
+    start = [
+        { in = "noise", op = "copy", out = "z", rows = "seqs" },
+    ];
+    symbols {
+        mod2 = "2 * hidden";
+        mod3 = "3 * hidden";
+    }
+    tail = [
+        { bias = true, in = "c", op = "linear", out = "mod_out", rows = "seqs", weight = "final_layer.adaLN_modulation.1" },
+        { in = "x", norm = "layer", op = "modulate", out = "xn", rows = "seqs", scale = 1, set = "mod_out", shift = 0 },
+        { bias = true, in = "xn", op = "linear", out = "u", rows = "seqs", weight = "final_layer.linear" },
+        { expr = "z + h_step * u", op = "map", out = "z", rows = "seqs" },
+    ];
+    vectors = ["latent_mean", "latent_std"];
+}

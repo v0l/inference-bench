@@ -1,0 +1,10 @@
+kir-kernel v4_q_a_norm {
+    args {
+        eps = "norm_eps";
+        start = 0;
+        stride = "qkv_row";
+        width = "q_lora_rank";
+    }
+    family = "rmsnorm_segment";
+    threads = 128;
+}

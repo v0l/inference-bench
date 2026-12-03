@@ -35,11 +35,7 @@ pub struct Launch {
 impl Launch {
     pub fn command(&self) -> std::process::Command {
         let mut cmd = std::process::Command::new(&self.program);
-        cmd.args(&self.args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.home);
+        cmd.args(&self.args).env_clear().env("HOME", &self.home).env("PATH", "/usr/bin:/bin").current_dir(&self.home);
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
                 let mut all: libc::sigset_t = std::mem::zeroed();
@@ -80,10 +76,7 @@ pub fn answers(addr: SocketAddr, path: &str) -> bool {
         return false;
     }
     let mut head = [0u8; 12];
-    s.read_exact(&mut head).is_ok()
-        && head.starts_with(b"HTTP/1.1 ")
-        && head[9..12] != *b"404"
-        && head[9] != b'5'
+    s.read_exact(&mut head).is_ok() && head.starts_with(b"HTTP/1.1 ") && head[9..12] != *b"404" && head[9] != b'5'
 }
 
 #[cfg(test)]
@@ -109,11 +102,7 @@ mod tests {
             libc::sigaddset(&mut set, libc::SIGTERM);
             libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
         }
-        let launch = Launch {
-            program: "/usr/bin/grep".into(),
-            args: vec!["^SigBlk".into(), "/proc/self/status".into()],
-            home: std::env::temp_dir(),
-        };
+        let launch = Launch { program: "/usr/bin/grep".into(), args: vec!["^SigBlk".into(), "/proc/self/status".into()], home: std::env::temp_dir() };
         let out = launch.command().output().unwrap();
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SigBlk:\t0000000000000000");
@@ -127,8 +116,7 @@ mod tests {
             let (mut c, _) = listener.accept().unwrap();
             let mut buf = [0u8; 256];
             let _ = c.read(&mut buf).unwrap();
-            c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n\r\n{\"status\":\"ok\"}")
-                .unwrap();
+            c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n\r\n{\"status\":\"ok\"}").unwrap();
         });
         assert_eq!(get(addr, "/health"), Some((200, "{\"status\":\"ok\"}".to_string())));
         server.join().unwrap();
@@ -141,9 +129,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         assert!(!answers("127.0.0.1:1".parse().unwrap(), "/v1/models"));
         let server = std::thread::spawn(move || {
-            for reply in
-                ["HTTP/1.1 503 Service Unavailable\r\n\r\n", "HTTP/1.1 401 Unauthorized\r\n\r\n"]
-            {
+            for reply in ["HTTP/1.1 503 Service Unavailable\r\n\r\n", "HTTP/1.1 401 Unauthorized\r\n\r\n"] {
                 let (mut c, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 256];
                 let _ = c.read(&mut buf).unwrap();

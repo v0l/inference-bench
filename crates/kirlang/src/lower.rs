@@ -1,0 +1,631 @@
+use crate::ast::*;
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, e4m3_pair, norm_form, row_form};
+use crate::gather::{Gather, split};
+use crate::index::{Affine, Axis, Coeff, affine};
+use crate::{Diagnostic, Span};
+use std::collections::BTreeMap;
+
+type R<T> = Result<T, Diagnostic>;
+
+fn size(s: &Size) -> String {
+    match s {
+        Size::Int(n) => n.to_string(),
+        other => format!("{:?}", other.text()),
+    }
+}
+
+fn number(text: &str, span: Span) -> R<String> {
+    let v: f64 = text.parse().map_err(|_| Diagnostic::new(span, format!("{text} is not a number")))?;
+    Ok(format!("{v:?}"))
+}
+
+fn take_shift(a: &mut Affine, value_params: &[&str]) -> Option<String> {
+    let at =
+        a.terms.iter().position(|(ax, m)| ax.is_none() && m.coeff == 1 && m.syms.len() == 2 && m.syms.iter().any(|s| s == "width") && m.syms.iter().any(|s| value_params.contains(&s.as_str())))?;
+    let (_, m) = a.terms.remove(at);
+    m.syms.into_iter().find(|s| s != "width")
+}
+
+fn size_of(s: &Size) -> String {
+    size(s)
+}
+
+fn n_span(e: &Expr) -> Span {
+    e.span()
+}
+
+struct Out {
+    text: String,
+}
+
+impl Out {
+    fn line(&mut self, s: impl AsRef<str>) {
+        self.text.push_str(s.as_ref());
+        self.text.push('\n');
+    }
+
+    fn stage(&mut self, op: &str, fields: &[(&str, String)]) {
+        self.line("\n[[stage]]");
+        self.line(format!("op = {op:?}"));
+        for (k, v) in fields {
+            self.line(format!("{k} = {v}"));
+        }
+    }
+}
+
+struct Lower<'a> {
+    k: &'a Kernel,
+    width: String,
+}
+
+pub fn toml(k: &Kernel) -> R<String> {
+    let width = k.extent.text();
+    Lower { k, width }.run()
+}
+
+impl Lower<'_> {
+    fn extent(&self) -> Option<&str> {
+        match &self.k.extent {
+            Size::Sym(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn words(&self) -> Vec<&str> {
+        self.k.items.iter().filter_map(|i| if let Item::Word { name, .. } = i { Some(name.text.as_str()) } else { None }).collect()
+    }
+
+    fn render(&self, e: &Expr) -> String {
+        let words = self.words();
+        format!("{:?}", e.render(&|n| if words.contains(&n) { format!("${{{n}}}") } else { n.to_string() }))
+    }
+
+    fn index(&self, a: &Access) -> R<Affine> {
+        affine(&a.index, self.extent())
+    }
+
+    fn coeff(&self, c: &Coeff, span: Span, what: &str) -> R<String> {
+        if c.negative() {
+            return Err(Diagnostic::new(span, format!("the {what} term of an index is negative: {}", c.text())));
+        }
+        Ok(c.render(&self.width))
+    }
+
+    fn head(&self, family: &str, out: &mut Out) {
+        out.line("kind = \"kir-kernel\"");
+        out.line(format!("family = {family:?}"));
+        out.line(format!("name = {:?}", self.k.name.text));
+        out.line(format!("threads = {}", size(&self.k.threads)));
+    }
+
+    fn args(&self, extra: &[(&str, String)], out: &mut Out) {
+        out.line("\n[args]");
+        out.line(format!("width = {}", size(&self.k.extent)));
+        for i in &self.k.items {
+            if let Item::Word { name, value } = i {
+                out.line(format!("{} = {:?}", name.text, value.text));
+            }
+        }
+        for (k, v) in extra {
+            out.line(format!("{k} = {v}"));
+        }
+    }
+
+    fn decls(&self, out: &mut Out) -> R<()> {
+        for i in &self.k.items {
+            match i {
+                Item::Param { name, ty, role, mode } => {
+                    out.line("\n[[param]]");
+                    out.line(format!("name = {:?}", name.text));
+                    match ty {
+                        Type::F32 => out.line("type = \"f32\""),
+                        Type::Bf16 => out.line("type = \"bf16\""),
+                        Type::I32 => out.line("type = \"i32\""),
+                        Type::U32 => out.line("type = \"u32\""),
+                        Type::U8 => out.line("type = \"u8\""),
+                        Type::F16 => out.line("type = \"f16\""),
+                        Type::Stored(p) => out.line(format!("stored = {p:?}")),
+                        Type::Scale(w) => out.line(format!("scale_of = {w:?}")),
+                    }
+                    out.line(format!("role = {:?}", role.word()));
+                    out.line(format!("access = {:?}", mode.word()));
+                }
+                Item::Const { name, value, fold, wgsl } => {
+                    out.line("\n[[const]]");
+                    out.line(format!("name = {:?}", name.text));
+                    if *fold {
+                        out.line("fold = true");
+                    }
+                    if *wgsl {
+                        out.line("wgsl_const = true");
+                    }
+                    match value {
+                        ConstValue::Num(n) => out.line(format!("value = {}", number(n, name.span)?)),
+                        ConstValue::Sym(s) => out.line(format!("value = {s:?}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn conv(&self, out: &mut Out) -> R<()> {
+        let mut call = None;
+        let mut store = None;
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Call(n, args)), .. } if n.text == "conv" => call = Some((name, args)),
+                Item::Store { dst, value } => store = Some((dst, value)),
+                _ => {}
+            }
+        }
+        let ((name, args), (dst, act)) = call.zip(store).ok_or_else(|| Diagnostic::new(self.k.span, "a conv kernel has a conv let and one store"))?;
+        if name.text != "v" {
+            return Err(Diagnostic::new(name.span, "the conv result is named v"));
+        }
+        let Expr::Index(x) = &args[0] else { return Err(Diagnostic::new(n_span(&args[0]), "conv reads a buffer: conv(x[INDEX], taps, dilation, layers)")) };
+        let at = |a: &Access, what: &str| -> R<(String, String)> {
+            let ix = self.index(a)?;
+            let s = a.buf.span;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) || ix.has(Axis::Grp) {
+                return Err(Diagnostic::new(s, format!("the {what} of a conv is read along i with unit step")));
+            }
+            Ok((self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?, self.coeff(&ix.coeff(None), s, "offset")?))
+        };
+        let (x_row, x_offset) = at(x, "input")?;
+        let (y_row, y_offset) = at(dst, "output")?;
+        let size = |e: &Expr| -> R<String> {
+            let a = affine(e, self.extent())?;
+            if a.terms.iter().any(|(ax, _)| ax.is_some()) {
+                return Err(Diagnostic::new(e.span(), "a conv size has no axis"));
+            }
+            self.coeff(&a.coeff(None), e.span(), "size")
+        };
+        self.head("seq_conv", out);
+        out.line("\n[args]");
+        out.line(format!("x_row = {x_row}"));
+        out.line(format!("x_offset = {x_offset}"));
+        out.line(format!("channels = {}", size_of(&self.k.extent)));
+        out.line(format!("taps = {}", size(&args[1])?));
+        out.line(format!("dilation = {}", size(&args[2])?));
+        out.line(format!("y_row = {y_row}"));
+        out.line(format!("y_offset = {y_offset}"));
+        out.line(format!("layers = {}", size(&args[3])?));
+        out.line(format!("act = {}", self.render(act)));
+        self.decls(out)
+    }
+
+    fn run(&self) -> R<String> {
+        let mut out = Out { text: String::new() };
+        if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Expr(Expr::Call(n, _)), .. } if n.text == "conv")) {
+            self.conv(&mut out)?;
+            return Ok(out.text);
+        }
+        if let Some((dst, form)) = self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { row_form(value).map(|f| (dst, f)) } else { None }) {
+            self.row_family(dst, form, &mut out)?;
+            return Ok(out.text);
+        }
+        match self.k.shape {
+            Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
+                Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
+                None => self.group(&mut out)?,
+            },
+            Shape::Row | Shape::Element => self.compose(&mut out)?,
+        }
+        Ok(out.text)
+    }
+
+    fn size_expr(&self, e: &Expr, what: &str) -> R<String> {
+        let a = affine(e, self.extent())?;
+        if a.terms.iter().any(|(ax, _)| ax.is_some()) {
+            return Err(Diagnostic::new(e.span(), format!("the {what} is a size with no axis")));
+        }
+        self.coeff(&a.coeff(None), e.span(), what)
+    }
+
+    fn number_expr(&self, e: &Expr, what: &str) -> R<String> {
+        match e {
+            Expr::Num(n, s) => number(n, *s),
+            Expr::Name(n) => Ok(format!("{:?}", n.text)),
+            other => Err(Diagnostic::new(other.span(), format!("the {what} is a number or a model symbol"))),
+        }
+    }
+
+    fn row_family(&self, dst: &Access, form: RowForm, out: &mut Out) -> R<()> {
+        let s = dst.buf.span;
+        let place = |a: &Access| -> R<Vec<(&str, String)>> {
+            let ix = self.index(a)?;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                return Err(Diagnostic::new(a.buf.span, "a row family runs over i with unit step"));
+            }
+            Ok(vec![("row", self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?), ("head", self.coeff(&ix.coeff(Some(Axis::Grp)), s, "group")?), ("offset", ix.coeff(None).render(&self.width))])
+        };
+        let (family, fields) = match form {
+            RowForm::Rope { at, rot, style, invert, trig } => {
+                let mut f = place(at)?;
+                f.push(("rot", self.size_expr(rot, "rope span")?));
+                f.push(("style", format!("{:?}", style.text)));
+                if invert {
+                    f.push(("invert", "true".into()));
+                }
+                if let Some((theta, angles)) = trig {
+                    f.push(("theta", format!("{:?}", theta.text)));
+                    f.push(("angles", format!("{:?}", angles.text)));
+                }
+                ("span_rope", f)
+            }
+            RowForm::LayerNorm { at, eps, .. } => {
+                let mut f = vec![("width", size(&self.k.extent))];
+                f.extend(place(at)?);
+                f.push(("eps", self.number_expr(eps, "layer_norm eps")?));
+                ("layernorm_segment", f)
+            }
+            RowForm::Pool { rot, layers, raw_width, gate_offset, eps } => {
+                let f = vec![
+                    ("dim", size(&self.k.extent)),
+                    ("rot", self.size_expr(rot, "pool rotary span")?),
+                    ("layers", self.size_expr(layers, "pool layers")?),
+                    ("raw_width", self.size_expr(raw_width, "pool raw width")?),
+                    ("gate_offset", self.size_expr(gate_offset, "pool gate offset")?),
+                    ("eps", self.number_expr(eps, "pool eps")?),
+                ];
+                ("block_pool", f)
+            }
+        };
+        self.head(family, out);
+        out.line("\n[args]");
+        for (k, v) in &fields {
+            out.line(format!("{k} = {v}"));
+        }
+        self.decls(out)
+    }
+
+    fn norm(&self, dst: &Access, eps: &Expr, w: Option<&Access>, out: &mut Out) -> R<()> {
+        let a = self.index(dst)?;
+        if a.coeff(Some(Axis::I)).int() != Some(1) {
+            return Err(Diagnostic::new(dst.buf.span, "rms_norm runs over i with unit step: the index has i once"));
+        }
+        if let Some(w) = w
+            && self.index(w)? != affine(&Expr::Name(Name { text: "i".into(), span: w.buf.span }), None)?
+        {
+            return Err(Diagnostic::new(w.buf.span, "the rms_norm weight is read at [i]"));
+        }
+        let eps = match eps {
+            Expr::Num(n, s) => number(n, *s)?,
+            Expr::Name(n) => format!("{:?}", n.text),
+            other => return Err(Diagnostic::new(other.span(), "the rms_norm eps is a number or a model symbol")),
+        };
+        let s = dst.buf.span;
+        let fields = [
+            ("row", self.coeff(&a.coeff(Some(Axis::Row)), s, "row")?),
+            ("head", self.coeff(&a.coeff(Some(Axis::Grp)), s, "group")?),
+            ("offset", self.coeff(&a.coeff(None), s, "offset")?),
+            ("eps", eps),
+        ];
+        self.head("head_rms", out);
+        self.args(&fields, out);
+        self.decls(out)
+    }
+
+    fn group(&self, out: &mut Out) -> R<()> {
+        self.head("group_map", out);
+        self.args(&[], out);
+        self.decls(out)?;
+        let mut elements: Vec<&str> = Vec::new();
+        let value_params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, role: Role::Value, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let at = |a: &Affine, s: Span, fields: &mut Vec<(&str, String)>, shift: bool| -> R<()> {
+            let mut a = a.clone();
+            if shift && let Some(p) = take_shift(&mut a, &value_params) {
+                fields.push(("shift", format!("{p:?}")));
+            }
+            for (key, axis, what) in [("row", Some(Axis::Row), "row"), ("head", Some(Axis::Grp), "group"), ("offset", None, "offset")] {
+                let c = a.coeff(axis);
+                if !c.is_zero() {
+                    fields.push((key, self.coeff(&c, s, what)?));
+                }
+            }
+            let step = a.coeff(Some(Axis::I));
+            if !step.is_zero() && step.int() != Some(1) {
+                fields.push(("step", self.coeff(&step, s, "i")?));
+            }
+            Ok(())
+        };
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } => {
+                    let (rest, gather) = split(&a.index)?;
+                    let planes = a.buf.text == PLANES;
+                    let src = if planes { PLANE_INPUTS[0] } else { a.buf.text.as_str() };
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{src:?}"))];
+                    if planes {
+                        f.push(("lo", format!("{:?}", PLANE_INPUTS[1])));
+                    }
+                    if let Some(g) = gather {
+                        let op = self.gather(&g, &affine(&rest, self.extent())?, a.buf.span, &mut f)?;
+                        elements.push(&name.text);
+                        out.stage(op, &f);
+                        continue;
+                    }
+                    let ix = self.index(a)?;
+                    at(&ix, a.buf.span, &mut f, true)?;
+                    if ix.has(Axis::I) {
+                        elements.push(&name.text);
+                        out.stage(if planes { "planes_load" } else { "load" }, &f);
+                    } else {
+                        out.stage("pick", &f);
+                    }
+                }
+                Item::Let { name, rhs: Rhs::Expr(e), .. } => {
+                    let mut names = Vec::new();
+                    e.walk(&mut |x| {
+                        if let Expr::Name(n) = x {
+                            names.push(n.text.clone());
+                        }
+                    });
+                    let element = names.iter().any(|n| elements.contains(&n.as_str()));
+                    if element {
+                        elements.push(&name.text);
+                    }
+                    out.stage(if element { "value" } else { "scalar" }, &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]);
+                }
+                Item::Let { name, rhs: Rhs::Reduce(op, e, _), .. } => {
+                    out.stage(if *op == Reduce::Sum { "sum" } else { "max" }, &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]);
+                }
+                Item::Store { dst, value } => {
+                    let ix = self.index(dst)?;
+                    if let Some((first, second)) = e4m3_pair(value) {
+                        let mut f = vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(first)), ("second", self.render(second))];
+                        at(&ix, dst.buf.span, &mut f, false)?;
+                        out.stage("e4m3", &f);
+                        continue;
+                    }
+                    let planes = dst.buf.text == PLANES;
+                    let mut f = if planes { vec![("value", self.render(value))] } else { vec![("dst", format!("{:?}", dst.buf.text)), ("value", self.render(value))] };
+                    at(&ix, dst.buf.span, &mut f, false)?;
+                    out.stage(
+                        if planes {
+                            "planes"
+                        } else if ix.has(Axis::I) {
+                            "store"
+                        } else {
+                            "put"
+                        },
+                        &f,
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn gather(&self, g: &Gather, rest: &Affine, s: Span, f: &mut Vec<(&'static str, String)>) -> R<&'static str> {
+        let ix = self.index(&g.index)?;
+        let scale = match &g.scale {
+            Some(e) => affine(e, self.extent())?,
+            None => affine(&Expr::Num("1".into(), s), None)?,
+        };
+        if scale.terms.iter().any(|(a, _)| a.is_some()) {
+            return Err(Diagnostic::new(s, "the size an index is multiplied by has no axis"));
+        }
+        let scale = scale.coeff(None);
+        let by_row = !ix.has(Axis::Grp);
+        let zero = |a: &Affine, axes: &[Axis]| axes.iter().all(|x| !a.has(*x));
+        if rest.coeff(Some(Axis::I)).int() != Some(1) || !zero(rest, &[Axis::Row]) {
+            return Err(Diagnostic::new(s, "a gathered row is read along i with unit step, past the indexed term"));
+        }
+        if by_row {
+            if ix.coeff(Some(Axis::Row)).int() != Some(1) || ix.terms.len() != 1 {
+                return Err(Diagnostic::new(s, "an index buffer is read at [row] or [row * R + grp]"));
+            }
+            f.push(("row", self.coeff(&scale, s, "row")?));
+            let head = rest.coeff(Some(Axis::Grp));
+            if !head.is_zero() {
+                f.push(("head", self.coeff(&head, s, "group")?));
+            }
+        } else {
+            let grp = ix.coeff(Some(Axis::Grp));
+            if grp.int() != Some(1) || !zero(&ix, &[Axis::I]) || !ix.coeff(None).is_zero() || !zero(rest, &[Axis::Grp]) {
+                return Err(Diagnostic::new(s, "an index buffer is read at [row] or [row * R + grp]"));
+            }
+            let row = ix.coeff(Some(Axis::Row));
+            if !row.is_zero() {
+                f.push(("row", self.coeff(&row, s, "row")?));
+            }
+            f.push(("head", self.coeff(&scale, s, "group")?));
+        }
+        let offset = rest.coeff(None);
+        if !offset.is_zero() {
+            f.push(("offset", self.coeff(&offset, s, "offset")?));
+        }
+        f.push(("index", format!("{:?}", g.index.buf.text)));
+        if let Some(l) = &g.limit {
+            let l = affine(l, self.extent())?;
+            if l.terms.iter().any(|(a, _)| a.is_some()) {
+                return Err(Diagnostic::new(s, "a limit is a size"));
+            }
+            f.push(("limit", self.coeff(&l.coeff(None), s, "limit")?));
+        }
+        Ok(if by_row { "gather_row" } else { "gather" })
+    }
+
+    fn held(&self, dst: &Access, value: &Expr, values: &[&str], out: &mut Out) -> R<String> {
+        Ok(match value {
+            Expr::Name(n) if values.contains(&n.text.as_str()) => n.text.clone(),
+            e => {
+                let held = format!("{}_value", dst.buf.text);
+                if values.contains(&held.as_str()) {
+                    return Err(Diagnostic::new(dst.buf.span, format!("the store needs a value named {held:?}, which the kernel already defines")));
+                }
+                out.stage("epilogue", &[("name", format!("{held:?}")), ("expr", self.render(e))]);
+                held
+            }
+        })
+    }
+
+    fn indexed(&self, a: &Access) -> R<Option<(bool, String)>> {
+        let (rest, gather) = split(&a.index)?;
+        let Some(g) = gather else { return Ok(None) };
+        let s = a.buf.span;
+        let by_row = matches!(&g.index.index, Expr::Name(n) if n.text == "row");
+        if !by_row || g.limit.is_some() {
+            return Err(Diagnostic::new(s, "a compose index buffer is read at [row] with no limit"));
+        }
+        let r = affine(&rest, self.extent())?;
+        let wide = match &g.scale {
+            Some(Expr::Name(n)) if n.text == "width" => true,
+            None => false,
+            Some(_) => return Err(Diagnostic::new(s, "a compose indexed row is scaled by width")),
+        };
+        let unit = r.coeff(Some(Axis::I)).int() == Some(1) && r.terms.len() == 1;
+        if wide != unit || (!wide && !r.terms.is_empty()) {
+            return Err(Diagnostic::new(s, "a compose indexed access is idx[row] * width + i or idx[row]"));
+        }
+        Ok(Some((wide, g.index.buf.text.clone())))
+    }
+
+    fn compose(&self, out: &mut Out) -> R<()> {
+        let mut rows: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        let mut offsets: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        let mut per_row: Vec<(String, String)> = Vec::new();
+        let mut strides: BTreeMap<String, String> = BTreeMap::new();
+        let mut offset: BTreeMap<String, String> = BTreeMap::new();
+        let mut tiles: Vec<Option<(String, String)>> = Vec::new();
+        let accesses: Vec<&Access> = self
+            .k
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Let { rhs: Rhs::Expr(Expr::Index(a)), .. } => Some(&**a),
+                Item::Store { dst, .. } => Some(dst),
+                _ => None,
+            })
+            .collect();
+        for a in accesses.iter().filter(|a| matches!(self.indexed(a), Ok(None))) {
+            let s = a.buf.span;
+            let ix = self.index(a)?;
+            let planes = a.buf.text == PLANES;
+            let bufs: Vec<String> = if planes { PLANE_PARAMS.iter().map(|p| p.to_string()).collect() } else { vec![a.buf.text.clone()] };
+            let row = ix.coeff(Some(Axis::Row));
+            let row_text = row.text();
+            for buf in &bufs {
+                match rows.get(buf) {
+                    Some((t, _)) if *t != row_text => return Err(Diagnostic::new(s, format!("{buf:?} is read with row term {row_text} here and {t} before; one buffer advances by one row step"))),
+                    Some(_) => {}
+                    None => {
+                        rows.insert(buf.clone(), (row_text.clone(), s));
+                        if !row.is_zero() {
+                            match row.without("width").and_then(|m| m.int()) {
+                                Some(m) if m > 0 => per_row.push((buf.clone(), if m == 1 { buf.clone() } else { format!("{buf}*{m}") })),
+                                _ => {
+                                    strides.insert(buf.clone(), self.coeff(&row, s, "row")?);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let step = ix.coeff(Some(Axis::I));
+            let broadcast = step.is_zero() && ix.coeff(None).is_zero();
+            let step = match step.int() {
+                Some(0) if broadcast => 1,
+                Some(n) if n > 0 => n,
+                _ => return Err(Diagnostic::new(s, format!("the i term of an index is a positive whole number, not {}", step.text()))),
+            };
+            let c = ix.coeff(None);
+            let (tile, rest) = match c.int() {
+                _ if broadcast => (Some(("\"(width):(0)\"".to_string(), "[\"i\"]".to_string())), String::from("0")),
+                Some(c) if step > 1 && (0..step).contains(&c) => (Some((format!("\"(width,{step}):({step},1)\""), format!("[\"i\", \"{c}\"]"))), String::from("0")),
+                _ if step > 1 => return Err(Diagnostic::new(s, format!("a strided index {step} * i takes a whole offset below {step}"))),
+                _ => (None, c.text()),
+            };
+            for buf in &bufs {
+                match offsets.get(buf) {
+                    Some((t, _)) if *t != rest => return Err(Diagnostic::new(s, format!("{buf:?} is read at offset {rest} here and {t} before; one buffer has one row offset"))),
+                    Some(_) => {}
+                    None => {
+                        offsets.insert(buf.clone(), (rest.clone(), s));
+                        if !c.is_zero() && tile.is_none() {
+                            offset.insert(buf.clone(), self.coeff(&c, s, "offset")?);
+                        }
+                    }
+                }
+            }
+            tiles.push(tile);
+        }
+        let order: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        per_row.sort_by_key(|(b, _)| order.iter().position(|o| o == b));
+        self.head("compose", out);
+        self.args(&[], out);
+        out.line("\n[rows]");
+        out.line(format!("iter = {:?}", if self.k.shape == Shape::Row { "block" } else { "grid" }));
+        out.line(format!("address = {:?}", if self.k.items.iter().any(|i| matches!(i, Item::Address { .. })) { "base" } else { "advance" }));
+        out.line(format!("per_row = [{}]", per_row.iter().map(|(_, p)| format!("{p:?}")).collect::<Vec<_>>().join(", ")));
+        if !strides.is_empty() {
+            out.line("\n[rows.stride]");
+            for (b, v) in &strides {
+                out.line(format!("{b} = {v}"));
+            }
+        }
+        if !offset.is_empty() {
+            out.line("\n[rows.offset]");
+            for (b, v) in &offset {
+                out.line(format!("{b} = {v}"));
+            }
+        }
+        self.decls(out)?;
+        let mut tiles = tiles.into_iter();
+        let values: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Let { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let mat = |keep: Keep, f: &mut Vec<(&str, String)>| match keep {
+            Keep::No => {}
+            Keep::Both => f.push(("materialize", "\"both\"".into())),
+            Keep::Cuda => f.push(("materialize", "\"cuda\"".into())),
+            Keep::Wgsl => f.push(("materialize", "\"wgsl\"".into())),
+        };
+        let tile = |t: Option<(String, String)>, f: &mut Vec<(&str, String)>| {
+            if let Some((layout, at)) = t {
+                f.push(("layout", layout));
+                f.push(("at", at));
+            }
+        };
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(Expr::Name(n)), .. } if n.text == "i" => out.stage("index", &[("name", format!("{:?}", name.text))]),
+                Item::Let { name, rhs: Rhs::Expr(Expr::Index(a)), .. } if self.indexed(a)?.is_some() => {
+                    let (wide, index) = self.indexed(a)?.expect("indexed");
+                    out.stage(if wide { "gather" } else { "lookup" }, &[("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text)), ("index", format!("{index:?}"))]);
+                }
+                Item::Store { dst, value } if self.indexed(dst)?.is_some() => {
+                    let (_, index) = self.indexed(dst)?.expect("indexed");
+                    let value = self.held(dst, value, &values, out)?;
+                    out.stage("scatter", &[("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}")), ("index", format!("{index:?}"))]);
+                }
+                Item::Let { keep, name, rhs: Rhs::Expr(Expr::Index(a)) } => {
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("src", format!("{:?}", a.buf.text))];
+                    tile(tiles.next().flatten(), &mut f);
+                    mat(*keep, &mut f);
+                    out.stage("tile_load", &f);
+                }
+                Item::Let { keep, name, rhs: Rhs::Expr(e) } => {
+                    let mut f = vec![("name", format!("{:?}", name.text)), ("expr", self.render(e))];
+                    mat(*keep, &mut f);
+                    out.stage("epilogue", &f);
+                }
+                Item::Let { name, rhs: Rhs::Reduce(_, e, _), .. } => out.stage("block_sum", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
+                Item::Store { dst, value } => {
+                    let value = self.held(dst, value, &values, out)?;
+                    let mut f = if dst.buf.text == PLANES {
+                        vec![("dst", format!("{:?}", PLANE_PARAMS[0])), ("lo", format!("{:?}", PLANE_PARAMS[1])), ("value", format!("{value:?}"))]
+                    } else {
+                        vec![("dst", format!("{:?}", dst.buf.text)), ("value", format!("{value:?}"))]
+                    };
+                    tile(tiles.next().flatten(), &mut f);
+                    out.stage(if dst.buf.text == PLANES { "split_store" } else { "tile_store" }, &f);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

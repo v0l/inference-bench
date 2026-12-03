@@ -217,7 +217,14 @@ fn a_described_plain_scan_versus_stock_flash_and_batch_decode_speed() {
         }
         eprintln!(
             "len {len}: stock prefill {:.2} ms decode {:.2} ms | described tile prefill {:.2} ms decode {:.2} ms | A/A prefill {:.3} decode {:.3} | described/stock prefill {:.3} decode {:.3}",
-            s.0 / n, s.1 / n, t.0 / n, t.1 / n, s2.0 / s.0, s2.1 / s.1, t.0 / s.0, t.1 / s.1
+            s.0 / n,
+            s.1 / n,
+            t.0 / n,
+            t.1 / n,
+            s2.0 / s.0,
+            s2.1 / s.1,
+            t.0 / s.0,
+            t.1 / s.1
         );
     }
 }

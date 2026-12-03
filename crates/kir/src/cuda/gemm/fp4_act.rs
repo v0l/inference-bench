@@ -8,14 +8,16 @@ pub fn body() -> String {
     return f32x2_to_e4m3x2(v, 0.0f) & 0xffu;
 }
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::cp8_zfill("cp_async8_zfill"),
         r##"constexpr int F4A_BK = 128;
 constexpr int F4A_DATA = F4A_BK / 2;
 constexpr int F4A_SCALES = F4A_BK / FP4_GROUP;
 constexpr int F4A_ROW = F4A_DATA + F4A_SCALES;
 
-"##.to_string(),
+"##
+        .to_string(),
         prim::swizzle("f4a_chunk", "F4A_DATA"),
         r##"
 template <int N, int K, int BM, int BN, int WM, int WN, int STAGES, int EPI>
@@ -39,13 +41,15 @@ __device__ __forceinline__ void gemm_f4a(const void* w, const unsigned char* wsc
     static_assert(KG % 8 == 0, "scale rows are copied 8 bytes at a time");
     static_assert(NJ % 2 == 0, "B fragments come two n tiles per ldmatrix");
     extern __shared__ __align__(16) unsigned char gemm_smem[];
-"##.to_string(),
+"##
+        .to_string(),
         prim::thread_ids(false),
         r##"    int2 tile = grouped_tile<N, BN>();
     int m0 = tile.x * BM;
     int n0 = tile.y * BN;
     float acc[MI][NJ][4];
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MI"), ("j", "NJ"), 4),
         r##"    int last_row = max(tokens - 1, 0);
     const unsigned char* wsc = wscales + FP4_HEADER;
@@ -54,7 +58,8 @@ __device__ __forceinline__ void gemm_f4a(const void* w, const unsigned char* wsc
         unsigned char* ws = as + BM * F4A_DATA;
         unsigned char* ass = as + SCALE_OFF;
         unsigned char* wss = ass + BM * F4A_SCALES;
-"##.to_string(),
+"##
+        .to_string(),
         prim::cp_async_stage(
             "A_ITERS",
             "BM * CHUNKS",
@@ -83,7 +88,8 @@ __device__ __forceinline__ void gemm_f4a(const void* w, const unsigned char* wsc
             ),
         ),
         r##"    };
-"##.to_string(),
+"##
+        .to_string(),
         prim::pipeline_prologue("KT", "load_stage(st, st)"),
         prim::mainloop_head(),
         r##"        const unsigned char* as = gemm_smem + (kt % STAGES) * STAGE_BYTES;
@@ -107,7 +113,8 @@ __device__ __forceinline__ void gemm_f4a(const void* w, const unsigned char* wsc
 #pragma unroll
                 for (int jj = 0; jj < 2; jj++) {
                     unsigned sfb = *(const unsigned*)(wss + (wn * TN + (j + jj) * 8 + g) * F4A_SCALES + ks * 4);
-"##.to_string(),
+"##
+        .to_string(),
         prim::mma_fp4_tile(),
         r##"                }
             }
@@ -115,12 +122,14 @@ __device__ __forceinline__ void gemm_f4a(const void* w, const unsigned char* wsc
     }
     cp_async_wait<0>();
     float alpha = fp4_inv_global(wscales) / __ldg((const float*)wscales + 1);
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(4, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] *= alpha;"),
         r##"    gemm_epilogue_at<N, BM, BN, WM, WN, EPI, false>(acc, nullptr, out, out_hi, out_lo, tokens, m0, n0);
 }
 
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }
@@ -305,7 +314,8 @@ __device__ __forceinline__ void f4a_consume(float (&acc)[CBM / WM / 16][BN / WN 
     int g = lane >> 2;
     int wm = warp / WN;
     int wn = warp % WN;
-"##.to_string(),
+"##
+        .to_string(),
         prim::zero_frag("acc", ("i", "MI"), ("j", "NJ"), 4),
         r##"    for (int kt = 0; kt < KT; kt++) {
         if (kt % SPAN == 0) f4a_mbar_wait(sfull + sbuf, sphase);
@@ -331,7 +341,8 @@ __device__ __forceinline__ void f4a_consume(float (&acc)[CBM / WM / 16][BN / WN 
 #pragma unroll
                 for (int jj = 0; jj < 2; jj++) {
                     unsigned sfb = *(const unsigned*)(wss + (wn * TN + (j + jj) * 8 + g) * F4A_TMA_SCALES + ks * 4);
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(20, &[("i", "MI")], false, "mma_fp4(acc[i][j + jj], a[i], b[2 * jj], b[2 * jj + 1], sfa[i], sfb);"),
         r##"                }
             }
@@ -350,7 +361,8 @@ __device__ __forceinline__ void f4a_consume(float (&acc)[CBM / WM / 16][BN / WN 
             }
         }
     }
-"##.to_string(),
+"##
+        .to_string(),
         prim::unroll_nest(4, &[("i", "MI"), ("j", "NJ"), ("e", "4")], false, "acc[i][j][e] *= alpha;"),
         r##"}
 
@@ -460,7 +472,8 @@ __device__ __forceinline__ void gemm_f4a_tma(const f4a_tmap* xq_map, const f4a_t
     }
 }
 
-"##.to_string(),
+"##
+        .to_string(),
     ]
     .concat()
 }

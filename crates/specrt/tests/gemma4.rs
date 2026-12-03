@@ -61,7 +61,7 @@ fn unrefused() -> specrt::family::Registry {
     let texts: Vec<String> = specrt::spec::EMBEDDED
         .iter()
         .map(|(_, text)| {
-            let mut table: toml::Table = toml::from_str(text).unwrap();
+            let mut table: toml::Table = toml::from_str(&specrt::spec::normalize(text).unwrap()).unwrap();
             if table.get("name").and_then(|n| n.as_str()) == Some("gemma4") {
                 table.remove("refuse");
             }
@@ -136,7 +136,9 @@ fn shared_layers_own_no_cache_and_read_their_source() {
     }
     assert_eq!(spec.kind_index(34), spec.kind_before(spec.kv_source(34)));
     let plan = Plan::build(&spec, Phase::Prefill, true);
-    let writes = |tail: bool, block: Block| plan.layer_for(block, false, tail).iter().filter(|o| matches!(o, Op::Kernel { node } if spec.attention.node[*node as usize].kernel.as_deref().is_some_and(|k| k.contains("write")))).count();
+    let writes = |tail: bool, block: Block| {
+        plan.layer_for(block, false, tail).iter().filter(|o| matches!(o, Op::Kernel { node } if spec.attention.node[*node as usize].kernel.as_deref().is_some_and(|k| k.contains("write")))).count()
+    };
     assert_eq!((writes(false, Block::Sliding), writes(true, Block::Sliding)), (2, 0));
     assert_eq!((writes(false, Block::Full), writes(true, Block::Full)), (2, 0));
     let per_token: u64 = (0..owners).map(|i| specrt::state::kv_bytes_per_token_at(&spec, i)).sum();
@@ -164,7 +166,13 @@ fn the_26b_a4b_maps_a_dense_mlp_beside_its_experts() {
             let route = ops.iter().position(|o| *o == Op::MoeRoute).unwrap();
             let down = ops.iter().position(|o| matches!(o, Op::Linear { weight: Weight::Down, .. })).unwrap();
             assert!(down < route, "{block:?}: the dense mlp runs before the router");
-            let adds: Vec<(NormKind, Buf, Buf)> = ops.iter().filter_map(|o| match *o { Op::NormAdd { which, from, into } => Some((which, from, into)), _ => None }).collect();
+            let adds: Vec<(NormKind, Buf, Buf)> = ops
+                .iter()
+                .filter_map(|o| match *o {
+                    Op::NormAdd { which, from, into } => Some((which, from, into)),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(
                 adds,
                 vec![

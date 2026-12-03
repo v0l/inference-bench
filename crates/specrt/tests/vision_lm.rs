@@ -357,7 +357,11 @@ fn real_27b_prompt_position_kl_against_vllm() {
         let (inside, ni) = mean(&|i| i >= first && i <= last);
         let (after, na) = mean(&|i| i > last);
         eprintln!("PLP {}: before media {before:.4} ({nb}), inside {inside:.4} ({ni}), after {after:.4} ({na})", case.name);
-        let worst: Vec<_> = { let mut r = rows.clone(); r.sort_by(|a, b| b.2.total_cmp(&a.2)); r.into_iter().take(6).collect() };
+        let worst: Vec<_> = {
+            let mut r = rows.clone();
+            r.sort_by(|a, b| b.2.total_cmp(&a.2));
+            r.into_iter().take(6).collect()
+        };
         eprintln!("PLP {} worst {:?}", case.name, worst);
         rt.set_media(0, None).unwrap();
     }
@@ -494,7 +498,11 @@ fn real_27b_dump_layer_states() {
         let embeds: Vec<u8> = plan.embeds.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(dir.join(format!("{tag}.embeds.f32")), embeds).unwrap();
         let rows: Vec<i32> = plan.positions.iter().map(|p| p[3]).collect();
-        std::fs::write(dir.join(format!("{tag}.meta.json")), json!({"ids": p.ids, "grid": p.media[0].processed.patches().grid, "layers": spec.layers.count, "hidden": spec.dims.hidden, "rows": rows}).to_string()).unwrap();
+        std::fs::write(
+            dir.join(format!("{tag}.meta.json")),
+            json!({"ids": p.ids, "grid": p.media[0].processed.patches().grid, "layers": spec.layers.count, "hidden": spec.dims.hidden, "rows": rows}).to_string(),
+        )
+        .unwrap();
         eprintln!("dumped {tag}: {} tokens", p.ids.len());
         rt.set_media(0, None).unwrap();
     }

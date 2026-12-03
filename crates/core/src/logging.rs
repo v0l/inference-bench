@@ -54,13 +54,7 @@ impl LogArgs {
             (None, true) => Some(FileLog::in_dir(default_log_dir())),
             _ => None,
         };
-        LogConfig {
-            level: self.log_level.clone(),
-            format: self.log_format,
-            file,
-            buffer: None,
-            log_prompts: self.log_prompts,
-        }
+        LogConfig { level: self.log_level.clone(), format: self.log_format, file, buffer: None, log_prompts: self.log_prompts }
     }
 }
 
@@ -75,13 +69,7 @@ pub struct FileLog {
 
 impl FileLog {
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            prefix: "inference-bench".into(),
-            max_bytes: 20 * 1024 * 1024,
-            max_files: 10,
-            max_age: Duration::from_secs(14 * 24 * 3600),
-        }
+        Self { dir, prefix: "inference-bench".into(), max_bytes: 20 * 1024 * 1024, max_files: 10, max_age: Duration::from_secs(14 * 24 * 3600) }
     }
 }
 
@@ -95,11 +83,7 @@ pub struct LogConfig {
 }
 
 pub fn default_log_dir() -> PathBuf {
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("inference-bench")
-        .join("logs")
+    dirs::state_dir().or_else(dirs::data_local_dir).unwrap_or_else(std::env::temp_dir).join("inference-bench").join("logs")
 }
 
 pub fn filter_spec(level: Option<&str>) -> String {
@@ -125,25 +109,15 @@ pub fn layers(config: &LogConfig) -> Result<(Vec<BoxedLayer>, LogGuard)> {
     let mut out: Vec<BoxedLayer> = Vec::new();
     let tty = std::io::stderr().is_terminal();
     out.push(match config.format {
-        LogFormat::Human => fmt::layer()
-            .with_writer(std::io::stderr)
-            .with_ansi(tty)
-            .with_filter(env_filter(&spec))
-            .boxed(),
-        LogFormat::Json => fmt::layer()
-            .json()
-            .with_writer(std::io::stderr)
-            .with_filter(env_filter(&spec))
-            .boxed(),
+        LogFormat::Human => fmt::layer().with_writer(std::io::stderr).with_ansi(tty).with_filter(env_filter(&spec)).boxed(),
+        LogFormat::Json => fmt::layer().json().with_writer(std::io::stderr).with_filter(env_filter(&spec)).boxed(),
     });
     let mut guard = None;
     if let Some(file) = &config.file {
         let writer = RotatingFile::open(file.clone())?;
         let (writer, g) = tracing_appender::non_blocking(writer);
         guard = Some(g);
-        out.push(
-            fmt::layer().json().with_ansi(false).with_writer(writer).with_filter(env_filter(&spec)).boxed(),
-        );
+        out.push(fmt::layer().json().with_ansi(false).with_writer(writer).with_filter(env_filter(&spec)).boxed());
     }
     if let Some(buffer) = &config.buffer {
         out.push(buffer.clone().with_filter(env_filter(&spec)).boxed());
@@ -153,10 +127,7 @@ pub fn layers(config: &LogConfig) -> Result<(Vec<BoxedLayer>, LogGuard)> {
 
 pub fn init(config: &LogConfig) -> Result<LogGuard> {
     let (layers, guard) = layers(config)?;
-    tracing_subscriber::registry()
-        .with(layers)
-        .try_init()
-        .map_err(|e| anyhow::anyhow!("logging already initialised: {e}"))?;
+    tracing_subscriber::registry().with(layers).try_init().map_err(|e| anyhow::anyhow!("logging already initialised: {e}"))?;
     install_panic_hook();
     Ok(guard)
 }
@@ -165,11 +136,7 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let location = info.location().map(|l| l.to_string()).unwrap_or_default();
         let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".into());
+        let message = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         tracing::error!(%location, %thread, %backtrace, "panic: {message}");
@@ -206,11 +173,7 @@ impl RotatingFile {
     pub fn open(config: FileLog) -> Result<Self> {
         std::fs::create_dir_all(&config.dir).with_context(|| config.dir.display().to_string())?;
         let path = config.dir.join(format!("{}.log", config.prefix));
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| path.display().to_string())?;
+        let file = OpenOptions::new().create(true).append(true).open(&path).with_context(|| path.display().to_string())?;
         let size = file.metadata().map(|m| m.len()).unwrap_or(0);
         let this = Self { config, file, size, day: today() };
         this.prune();
@@ -295,13 +258,7 @@ pub struct LogEntry {
 
 impl LogEntry {
     pub fn line(&self) -> String {
-        let mut s = format!(
-            "{} {:>5} {}: {}",
-            self.time.with_timezone(&Local).format("%H:%M:%S%.3f"),
-            self.level,
-            self.target,
-            self.message
-        );
+        let mut s = format!("{} {:>5} {}: {}", self.time.with_timezone(&Local).format("%H:%M:%S%.3f"), self.level, self.target, self.message);
         for (k, v) in self.spans.iter().filter(|(k, _)| !self.fields.iter().any(|(f, _)| f == k)).chain(self.fields.iter()) {
             let _ = write!(s, " {k}={v}");
         }
@@ -346,14 +303,7 @@ impl LogBuffer {
 
     pub fn snapshot(&self, max_level: Level, search: &str) -> Vec<LogEntry> {
         let needle = search.to_lowercase();
-        self.inner
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|e| e.level <= max_level)
-            .filter(|e| needle.is_empty() || e.line().to_lowercase().contains(&needle))
-            .cloned()
-            .collect()
+        self.inner.lock().unwrap().iter().filter(|e| e.level <= max_level).filter(|e| needle.is_empty() || e.line().to_lowercase().contains(&needle)).cloned().collect()
     }
 
     pub fn text(&self, max_level: Level, search: &str) -> String {
@@ -396,12 +346,7 @@ impl<S> Layer<S> for LogBuffer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn on_new_span(
-        &self,
-        attrs: &tracing::span::Attributes<'_>,
-        id: &tracing::span::Id,
-        ctx: LayerContext<'_, S>,
-    ) {
+    fn on_new_span(&self, attrs: &tracing::span::Attributes<'_>, id: &tracing::span::Id, ctx: LayerContext<'_, S>) {
         let mut v = Fields::default();
         attrs.record(&mut v);
         if let Some(span) = ctx.span(id) {
@@ -413,36 +358,22 @@ where
         let mut v = Fields::default();
         values.record(&mut v);
         if let Some(span) = ctx.span(id)
-            && let Some(f) = span.extensions_mut().get_mut::<SpanFields>() {
-                for (k, val) in v.fields {
-                    match f.0.iter_mut().find(|(name, _)| *name == k) {
-                        Some(slot) => slot.1 = val,
-                        None => f.0.push((k, val)),
-                    }
+            && let Some(f) = span.extensions_mut().get_mut::<SpanFields>()
+        {
+            for (k, val) in v.fields {
+                match f.0.iter_mut().find(|(name, _)| *name == k) {
+                    Some(slot) => slot.1 = val,
+                    None => f.0.push((k, val)),
                 }
             }
+        }
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: LayerContext<'_, S>) {
         let mut v = Fields::default();
         event.record(&mut v);
-        let spans = ctx
-            .event_scope(event)
-            .map(|scope| {
-                scope
-                    .from_root()
-                    .flat_map(|s| s.extensions().get::<SpanFields>().map(|f| f.0.clone()).unwrap_or_default())
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.push(LogEntry {
-            time: Utc::now(),
-            level: *event.metadata().level(),
-            target: event.metadata().target().to_string(),
-            message: v.message,
-            fields: v.fields,
-            spans,
-        });
+        let spans = ctx.event_scope(event).map(|scope| scope.from_root().flat_map(|s| s.extensions().get::<SpanFields>().map(|f| f.0.clone()).unwrap_or_default()).collect()).unwrap_or_default();
+        self.push(LogEntry { time: Utc::now(), level: *event.metadata().level(), target: event.metadata().target().to_string(), message: v.message, fields: v.fields, spans });
     }
 }
 
@@ -472,14 +403,7 @@ mod tests {
     #[test]
     fn rotation_by_size_keeps_a_bounded_number_of_files() {
         let dir = tempdir("rotate");
-        let mut w = RotatingFile::open(FileLog {
-            dir: dir.clone(),
-            prefix: "t".into(),
-            max_bytes: 100,
-            max_files: 2,
-            max_age: Duration::from_secs(3600),
-        })
-        .unwrap();
+        let mut w = RotatingFile::open(FileLog { dir: dir.clone(), prefix: "t".into(), max_bytes: 100, max_files: 2, max_age: Duration::from_secs(3600) }).unwrap();
         for _ in 0..12 {
             w.write_all(&[b'x'; 60]).unwrap();
             std::thread::sleep(Duration::from_millis(3));

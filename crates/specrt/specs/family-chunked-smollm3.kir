@@ -1,0 +1,29 @@
+family chunked_smollm3 {
+    attention {
+        node = [
+            { op = "qk_rope", phase = "prefill" },
+            { bind = { attn_scale = "attn_scale", chunk = "window", floor_scale = "floor_scale", nope = "nope", tuning = "tuning" }, grid = ["heads", "rows"], kernel = "attn_chunked", op = "kernel", phase = "prefill" },
+            { op = "decode_rope", phase = "rows" },
+            { bind = { attn_scale = "attn_scale", chunk = "window", floor_scale = "floor_scale", nope = "nope", tuning = "tuning" }, grid = ["heads", "rows"], kernel = "attn_chunked", op = "kernel", phase = "rows" },
+        ];
+        params {
+            attn_scale {
+                config = "attn_scale";
+            }
+            floor_scale {
+                config = "floor_scale";
+            }
+            tuning {
+                config = "attn_temperature_tuning";
+            }
+        }
+    }
+    extends = "smollm3";
+    match {
+        architectures = ["ChunkedSmolLM3ForCausalLM"];
+        model_types = ["chunked_smollm3"];
+    }
+    runtime {
+        split_activations = true;
+    }
+}

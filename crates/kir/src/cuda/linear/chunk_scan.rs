@@ -1,4 +1,4 @@
-use super::prim::{acc_row, acc_zero, at, chunk_ptrs, mma_planes, nest, split_plane_store, state_tile_load, state_tile_store, store_state_planes, St, FRAG, FRAG_NE};
+use super::prim::{FRAG, FRAG_NE, St, acc_row, acc_zero, at, chunk_ptrs, mma_planes, nest, split_plane_store, state_tile_load, state_tile_store, store_state_planes};
 
 pub fn body(st: St) -> String {
     let mut o = String::new();

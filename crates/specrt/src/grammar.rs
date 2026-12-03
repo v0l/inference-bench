@@ -350,8 +350,7 @@ impl TokenTable {
 
     pub fn from_tokenizer(tokenizer: &tokenizers::Tokenizer) -> Self {
         let vocab = tokenizer.get_vocab(true);
-        let special: std::collections::HashSet<u32> =
-            tokenizer.get_added_tokens_decoder().into_iter().filter(|(_, t)| t.special).map(|(id, _)| id).collect();
+        let special: std::collections::HashSet<u32> = tokenizer.get_added_tokens_decoder().into_iter().filter(|(_, t)| t.special).map(|(id, _)| id).collect();
         let size = vocab.values().copied().max().map_or(0, |m| m as usize + 1);
         let mut tokens = vec![Vec::new(); size];
         for (text, id) in vocab {
@@ -506,11 +505,7 @@ impl Grammar {
 
     fn feed_raw(&self, lit: u32, matched: u16, mut st: Stack, b: u8, out: &mut Vec<Stack>) {
         let end = &self.compiled.lits[lit as usize];
-        let next = if end[matched as usize] == b {
-            matched + 1
-        } else {
-            u16::from(b == end[0])
-        };
+        let next = if end[matched as usize] == b { matched + 1 } else { u16::from(b == end[0]) };
         if next as usize == end.len() {
             out.push(st);
         } else {
@@ -901,13 +896,7 @@ mod tests {
     #[test]
     fn json_object_accepts_objects() {
         let g = object();
-        for ok in [
-            "{}",
-            " { }",
-            r#"{"a":1}"#,
-            r#"{"a": [1, 2.5, -3e+2, "x\n\u00e9", true, false, null, {"b": {}}], "c": ""}"#,
-            "{\"é\": \"日本語\"}",
-        ] {
+        for ok in ["{}", " { }", r#"{"a":1}"#, r#"{"a": [1, 2.5, -3e+2, "x\n\u00e9", true, false, null, {"b": {}}], "c": ""}"#, "{\"é\": \"日本語\"}"] {
             assert!(accepts(&g, ok), "{ok}");
         }
     }
@@ -915,7 +904,24 @@ mod tests {
     #[test]
     fn json_object_rejects_everything_else() {
         let g = object();
-        for bad in ["[]", "1", "\"a\"", "{", "{\"a\"}", "{\"a\":}", "{\"a\":1,}", "{\"a\":01}", "{\"a\":1.}", "{\"a\":tru}", "{'a':1}", "{\"a\":\"\\x\"}", "{\"a\":1} x", "{\"a\":\"\n\"}", "{\"a\":\"\\ud800\"}", "{\"a\":\"\\ud8\"}"] {
+        for bad in [
+            "[]",
+            "1",
+            "\"a\"",
+            "{",
+            "{\"a\"}",
+            "{\"a\":}",
+            "{\"a\":1,}",
+            "{\"a\":01}",
+            "{\"a\":1.}",
+            "{\"a\":tru}",
+            "{'a':1}",
+            "{\"a\":\"\\x\"}",
+            "{\"a\":1} x",
+            "{\"a\":\"\n\"}",
+            "{\"a\":\"\\ud800\"}",
+            "{\"a\":\"\\ud8\"}",
+        ] {
             assert!(!accepts(&g, bad), "{bad}");
         }
     }
@@ -1082,7 +1088,16 @@ mod tests {
         let g = Schema::Json(schema).build(single_bytes(), 257, vec![EOS]);
         assert!(accepts(&g, r#"{"name":"x","age":-3}"#));
         assert!(accepts(&g, r#"{"name":"x","age":3,"kind":"bc","tags":[true,false],"child":{"x":1,"next":{"x":2}},"either":1.5}"#));
-        for bad in [r#"{"name":"x"}"#, r#"{"name":1,"age":1}"#, r#"{"name":"x","age":1.5}"#, r#"{"name":"x","age":1,"zzz":1}"#, r#"{"name":"x","age":1,"kind":"b"}"#, r#"{"name":"x","age":1,"tags":[1]}"#, r#"{"age":1,"name":"x"}"#, "[]"] {
+        for bad in [
+            r#"{"name":"x"}"#,
+            r#"{"name":1,"age":1}"#,
+            r#"{"name":"x","age":1.5}"#,
+            r#"{"name":"x","age":1,"zzz":1}"#,
+            r#"{"name":"x","age":1,"kind":"b"}"#,
+            r#"{"name":"x","age":1,"tags":[1]}"#,
+            r#"{"age":1,"name":"x"}"#,
+            "[]",
+        ] {
             assert!(!accepts(&g, bad), "{bad}");
         }
     }

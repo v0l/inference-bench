@@ -8,7 +8,8 @@ fn specs() -> &'static Path {
 }
 
 fn desc(name: &str) -> Description {
-    Description::parse(&std::fs::read_to_string(specs().join(format!("{name}.toml"))).unwrap()).unwrap()
+    let src = std::fs::read_to_string(specs().join(format!("{name}.kir"))).unwrap();
+    Description::parse(&kirlang::convert::normalize(&src).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap()
 }
 
 fn cases() -> Vec<serde_json::Value> {
@@ -34,7 +35,13 @@ fn shape_of(case: &serde_json::Value) -> Shape {
 #[test]
 fn integer_expressions_wrap_like_int64_and_fold_build_time_calls() {
     let e = IntExpr::parse("(a * 0x9E3779B97F4A7C15) ^ (b << 3)").unwrap();
-    let got = e.eval(&|n| match n { "a" => Some(7), "b" => Some(5), _ => None }).unwrap();
+    let got = e
+        .eval(&|n| match n {
+            "a" => Some(7),
+            "b" => Some(5),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(got, 7u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 40);
     assert_eq!(floor_rem((-7i64) as u64, 5).unwrap(), 3);
     assert_eq!(floor_rem(i64::MIN as u64, 1009).unwrap() as i64, i64::MIN.rem_euclid(1009));
@@ -62,7 +69,13 @@ fn numpy_integers_draws_what_default_rng_integers_draws() {
     }
     assert!(numpy_integers(1, 1000, 0).is_err(), "bounds that fit 32 bits draw differently and are refused");
     let e = IntExpr::parse("2 * numpy_integers(seed + 10007 * 2, half, 1) + 1").unwrap();
-    let v = e.eval(&|n| match n { "seed" => Some(0), "half" => Some(15_423_699_058_285_578), _ => None }).unwrap();
+    let v = e
+        .eval(&|n| match n {
+            "seed" => Some(0),
+            "half" => Some(15_423_699_058_285_578),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(v, 2 * 6_147_317_256_316_245 + 1);
 }
 
@@ -156,13 +169,13 @@ fn the_gather_reads_its_table_in_the_stored_dtype_with_one_fp8_scale() {
     let bad = |shape: Shape| desc("ple_embed_gather").build(&t, &shape).unwrap_err();
     assert!(bad(ple_shape().word("ple_table_dtype", "int4")).contains("int4"));
     assert!(bad(ple_shape().word("ple_table_dtype", "bf16").num("ple_table_scale", 0.5)).contains("only fp8"));
-    let wrong = std::fs::read_to_string(specs().join("ple_key_proj.toml")).unwrap().replacen("access = \"read\"", "access = \"read\"\nstored = \"x\"", 1);
+    let wrong = kirlang::convert::normalize(&std::fs::read_to_string(specs().join("ple_key_proj.kir")).unwrap()).unwrap().replacen("access = \"read\"", "access = \"read\"\nstored = \"x\"", 1);
     assert!(Description::parse(&wrong).unwrap().build(&t, &ple_shape()).unwrap_err().contains("stored"));
 }
 
 #[test]
 fn an_undilated_seq_conv_emits_the_same_text_as_before() {
-    let text = std::fs::read_to_string(specs().join("mamba2_conv.toml")).unwrap();
+    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kirlang/tests/reference/mamba2_conv.toml")).unwrap();
     let shape = Shape::new().num("ssm_in", 300.0).num("ssm_inner", 64.0).num("ssm_conv", 96.0).num("ssm_taps", 4.0).num("linear_layers", 2.0);
     let plain = Description::parse(&text).unwrap().build(&Target::sm_120(), &shape).unwrap();
     let one = Description::parse(&text.replace("taps = \"ssm_taps\"", "taps = \"ssm_taps\"\ndilation = 1")).unwrap().build(&Target::sm_120(), &shape).unwrap();

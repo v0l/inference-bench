@@ -49,7 +49,8 @@ pub struct Parsed {
 pub fn parse(form: Form, max_bytes: usize) -> Result<Parsed, ApiError> {
     let file = form.file.ok_or_else(|| ApiError::bad_request("the form has no file").with_code("invalid_value", "file"))?;
     if file.len() > max_bytes {
-        return Err(ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "invalid_request_error", format!("the file is {} bytes, media.max_audio_bytes allows {max_bytes}", file.len())).with_code("invalid_value", "file"));
+        return Err(ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "invalid_request_error", format!("the file is {} bytes, media.max_audio_bytes allows {max_bytes}", file.len()))
+            .with_code("invalid_value", "file"));
     }
     let (pcm, rate) = wav::read_wav(&file).map_err(|e| ApiError::bad_request(format!("file: {e:#}")).with_code("invalid_value", "file"))?;
     if rate == 0 {
@@ -57,7 +58,12 @@ pub fn parse(form: Form, max_bytes: usize) -> Result<Parsed, ApiError> {
     }
     let temperature = match form.temperature.trim() {
         "" => None,
-        t => Some(t.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).ok_or_else(|| ApiError::bad_request(format!("temperature {t:?} is not a number from 0 to 1")).with_code("invalid_value", "temperature"))?),
+        t => Some(
+            t.parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .ok_or_else(|| ApiError::bad_request(format!("temperature {t:?} is not a number from 0 to 1")).with_code("invalid_value", "temperature"))?,
+        ),
     };
     let language = Some(form.language.trim().to_lowercase()).filter(|l| !l.is_empty());
     Ok(Parsed { pcm, rate, model: form.model.trim().to_string(), format: Format::parse(&form.response_format)?, request: Request { language, prompt: form.prompt, temperature, task: None } })
@@ -72,7 +78,12 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
             "file" => {
                 let bytes = field.bytes().await.map_err(bad)?;
                 if bytes.len() > max_bytes {
-                    return Err(ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "invalid_request_error", format!("the file is {} bytes, media.max_audio_bytes allows {max_bytes}", bytes.len())).with_code("invalid_value", "file"));
+                    return Err(ApiError::new(
+                        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                        "invalid_request_error",
+                        format!("the file is {} bytes, media.max_audio_bytes allows {max_bytes}", bytes.len()),
+                    )
+                    .with_code("invalid_value", "file"));
                 }
                 form.file = Some(bytes.to_vec());
             }
@@ -143,7 +154,8 @@ pub async fn transcriptions(State(state): State<Arc<AppState>>, multipart: Multi
 fn size_mb(id: &str, state: &AppState) -> u64 {
     let Some(cfg) = state.config.model(id) else { return 0 };
     let Some(dir) = inference_bench_core::specrt_speech::service::resolve_dir(&state.config.specs.resolve(cfg.upstream_name())) else { return 0 };
-    let bytes: u64 = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "safetensors")).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
+    let bytes: u64 =
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "safetensors")).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
     bytes.div_ceil(1 << 20)
 }
 
@@ -301,11 +313,7 @@ pub async fn speech(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
             Some(Err(e)) => return Err(ApiError::internal(e)),
             None => Vec::new(),
         };
-        let headers = [
-            (header::CONTENT_TYPE, "audio/L16".to_string()),
-            (header::HeaderName::from_static("x-sample-rate"), rate.to_string()),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-        ];
+        let headers = [(header::CONTENT_TYPE, "audio/L16".to_string()), (header::HeaderName::from_static("x-sample-rate"), rate.to_string()), (header::CACHE_CONTROL, "no-store".to_string())];
         return Ok((headers, pcm_body(first, rx)).into_response());
     }
     let mut pcm = Vec::new();

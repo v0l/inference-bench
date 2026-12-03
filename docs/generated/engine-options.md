@@ -1,6 +1,6 @@
 # Engine options
 
-Generated from `specrt::options::schema()` by `crates/specrt/tests/options_doc.rs`; do not edit by hand. Rewrite with `OPTIONS_WRITE=1 cargo test -p inference-bench-specrt --test options_doc`.
+Generated from `specrt::options::schema()` by `crates/specrt/tests/cpu/options_doc.rs`; do not edit by hand. Rewrite with `OPTIONS_WRITE=1 cargo test -p inference-bench-specrt --test cpu options_doc::`.
 
 Every key can be set in the `[engine]` table of a server model, in the load dialog, or in a spec TOML under the section named by its prefix (`serve.`, `speculative.`, `runtime.`, `prefix_cache.`, `loader.`). An empty default means the schema holds no value: the engine, the spec or the profile decides at load. The design docs give those effective defaults (for example `runtime.gemm_select` is `measured`, `runtime.chunked_scan` is on, `runtime.store_epilogue` is off).
 
@@ -59,10 +59,11 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 
 | key | default | kind | what it does |
 |---|---|---|---|
-| `runtime.backend` | `"auto"` | auto, cuda, wgpu | Which compute backend runs the model. Auto picks CUDA when there is a card. |
+| `runtime.backend` | `"auto"` | auto, cuda, wgpu, metal | Which compute backend runs the model. Auto picks CUDA when there is a card. |
 | `runtime.graphs` | `true` | bool | Capture decode steps as CUDA graphs to cut launch overhead. |
 | `runtime.pdl` | `false` | bool | Let each kernel of a decode graph start launching while the one before it finishes (Hopper and newer). |
 | `runtime.fuse` | `true` | bool | Fuse neighbouring operations into single kernels. |
+| `runtime.delta_joins` |  | bool | In prefill, run delta conv with its qk norm, and delta gated norm with the lin_out fp8 quant, as one kernel each instead of two. Same bits; off until a paired nsys A/B shows 5 percent or more. |
 | `runtime.fuse_speculate` |  | bool | With MTP drafting, run a prompt chunk and the speculative verify rows in one pass through every weight instead of two. Same tokens as the separate passes. |
 | `runtime.store_epilogue` |  | bool | In single stream decode, write a branch projection straight to its buffer instead of clearing the buffer first and adding into it. Same results, one launch fewer per branch. |
 | `runtime.pdl_hoist` |  | bool | With programmatic launch, prefetch a kernel's weights into L2 before it waits for the kernel ahead. Off until measured faster. |
@@ -97,6 +98,10 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.requant.lm_head` |  | bf16, fp8_channel, nvfp4_g16 | Reformat the output head at load. Auto keeps the checkpoint format. |
 | `runtime.quantize` |  | off, auto, nvfp4_g16, fp8_channel, recipe | Quantise the large linear and expert weights of a bf16 checkpoint while they load, with a small scale search per group. Embeddings, the output head, routers, norms and the first and last two layers stay bf16. Off keeps the checkpoint format; auto picks nvfp4_g16; recipe follows the per layer recipe quantcheck wrote (quantize recipe). |
 | `runtime.quantize_recipe` |  | text | The recipe file `inference-bench quantcheck` wrote (<model>.quantrecipe.toml). Used when quantize is recipe. A recipe for another model, layer count or format version is refused. |
+| `runtime.keep_warm_s` |  | int, 0 to 86400 | On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. Default 60 (the first token after 5 and 15 minutes idle came back 70 to 94 percent faster in 3 paired rounds on a 7B Q4_K_M). 0 is off. While idle the GPU wakes up once per period for a tiny copy, so on a laptop on battery it costs a little power: set 0 there. |
+| `runtime.nocopy_weights` |  | bool | On Metal, wrap the memory mapped checkpoint pages as GPU buffers instead of copying them at load. Off copies every tensor. |
+| `runtime.pipeline_depth` |  | int, 0 to 3 | On Metal, how many decode steps are committed ahead of the one the host waits for. Each step reads the token the one before it sampled on the device, so the host encodes the next step while the GPU runs. 0 waits after every submit. |
+| `runtime.metal_icb` |  | bool | On Metal, record the decode step once and replay it from an indirect command buffer, with barriers only between dependent dispatches. Off until measured. |
 | `runtime.quantize_cache` |  | bool | Write the weights quantised at load to a cache beside the model (not beside its files) so the next start reads them instead of converting again. Costs disk, saves load time. |
 | `runtime.cache_dir` |  | text | Where compiled kernels are kept. Auto uses the user cache folder. |
 | `runtime.cache_max_bytes` |  | int, from 1 | Most bytes of compiled kernels to keep. The oldest are deleted after a new one is written. Auto keeps 4 GB. |

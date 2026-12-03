@@ -78,7 +78,7 @@ fn the_generated_kernel_bakes_the_yarn_constants() {
     assert!(m.source.contains("constexpr int ROPE_KIND = 3;"));
     assert!(m.source.contains("constexpr float ROPE_MSCALE = "));
     assert!(!m.source.contains("{{"));
-    let plain = specrt::codegen::Module::generate(&Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.toml")).unwrap(), 256).unwrap();
+    let plain = specrt::codegen::Module::generate(&Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap(), 256).unwrap();
     assert!(plain.source.contains("constexpr float ROPE_MSCALE = 1e0f;"));
 }
 

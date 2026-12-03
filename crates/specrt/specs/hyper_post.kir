@@ -1,0 +1,13 @@
+kir-kernel hyper_post {
+    args {
+        hidden = "hidden";
+        streams = "hc_streams";
+    }
+    family = "hyper_post";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "mix", role = "activation" },
+        { access = "write", name = "streams", role = "activation" },
+    ];
+    threads = 128;
+}

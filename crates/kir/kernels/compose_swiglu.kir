@@ -1,0 +1,24 @@
+kir-kernel swiglu {
+    args {
+        act = "mlp_act";
+        width = "inter";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "gate_up", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["gate_up*2", "out"];
+    }
+    stage = [
+        { at = ["i", "0"], layout = "(width,2):(2,1)", materialize = "both", name = "g", op = "tile_load", src = "gate_up" },
+        { expr = "${act}(g)", materialize = "both", name = "a", op = "epilogue" },
+        { at = ["i", "1"], layout = "(width,2):(2,1)", name = "u", op = "tile_load", src = "gate_up" },
+        { expr = "a * u", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 256;
+}

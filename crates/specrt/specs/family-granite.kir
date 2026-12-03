@@ -1,0 +1,16 @@
+family granite {
+    extends = "base";
+    match {
+        architectures = ["GraniteForCausalLM"];
+        model_types = ["granite"];
+    }
+    multipliers {
+        attention = "attention_multiplier";
+        embedding = "embedding_multiplier";
+        logits_divisor = "logits_scaling";
+        residual = "residual_multiplier";
+    }
+    runtime {
+        split_activations = false;
+    }
+}

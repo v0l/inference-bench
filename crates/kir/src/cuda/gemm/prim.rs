@@ -172,12 +172,14 @@ pub fn mma_e4m3(name: &str, volatile: bool) -> String {
         "void",
         name,
         "float* c, const unsigned* a, unsigned b0, unsigned b1",
-        &format!(r#"#if __CUDA_ARCH__ >= 890
+        &format!(
+            r#"#if __CUDA_ARCH__ >= 890
     {asm}("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {{%0,%1,%2,%3}}, {{%4,%5,%6,%7}}, {{%8,%9}}, {{%0,%1,%2,%3}};"
         : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 #endif
-"#),
+"#
+        ),
     )
 }
 
@@ -286,10 +288,7 @@ pub fn batch_reduce(p: &str, bias: bool) -> String {
             "    if (BIAS) v += bias[r];\n",
         )
     } else {
-        (
-            "template <int N, int EPI>\n__device__ __forceinline__ void P_reduce(const float* part, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens, int splits) {",
-            "",
-        )
+        ("template <int N, int EPI>\n__device__ __forceinline__ void P_reduce(const float* part, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens, int splits) {", "")
     };
     format!(
         "{sig}
@@ -394,9 +393,7 @@ pub fn mma_tile(indent: usize, acc: &str, lo: Lo, scaled: bool) -> String {
     }
     body.push_str(&format!("{}\n", hi_call(target)));
     if scaled {
-        body.push_str(
-            "acc[i][j][0] += c[0] * s0[j];\nacc[i][j][1] += c[1] * s1[j];\nacc[i][j][2] += c[2] * s0[j];\nacc[i][j][3] += c[3] * s1[j];\n",
-        );
+        body.push_str("acc[i][j][0] += c[0] * s0[j];\nacc[i][j][1] += c[1] * s1[j];\nacc[i][j][2] += c[2] * s0[j];\nacc[i][j][3] += c[3] * s1[j];\n");
     }
     let single = body.lines().count() == 1;
     let body = if single { body.trim_end().to_string() } else { body };

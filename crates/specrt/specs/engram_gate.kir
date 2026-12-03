@@ -1,0 +1,49 @@
+kir-kernel engram_gate {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "engram_norm_eps" },
+        { name = "scale", value = "engram_gate_scale" },
+    ];
+    family = "group_map";
+    param = [
+        { access = "read", name = "key", role = "activation" },
+        { access = "read", name = "key_bias", role = "weight" },
+        { access = "read", name = "value", role = "activation" },
+        { access = "read", name = "value_bias", role = "weight" },
+        { access = "read", name = "streams", role = "activation" },
+        { access = "read", name = "key_norm", role = "weight" },
+        { access = "read", name = "query_norm", role = "weight" },
+        { access = "read", name = "gamma", role = "weight" },
+        { access = "read", name = "branch", role = "weight" },
+        { access = "read", name = "owned", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    stage = [
+        { head = "hidden", name = "k0", op = "load", row = "hc_width", src = "key" },
+        { head = "hidden", name = "kb", op = "load", src = "key_bias" },
+        { expr = "k0 + kb", name = "k", op = "value" },
+        { head = "hidden", name = "kw", op = "load", src = "key_norm" },
+        { expr = "k * k", name = "kss", op = "sum" },
+        { expr = "rsqrt(kss / width + eps)", name = "kinv", op = "scalar" },
+        { head = "hidden", name = "q", op = "load", row = "hc_width", src = "streams" },
+        { head = "hidden", name = "qw", op = "load", src = "query_norm" },
+        { expr = "q * q", name = "qss", op = "sum" },
+        { expr = "rsqrt(qss / width + eps)", name = "qinv", op = "scalar" },
+        { expr = "(k * kinv * kw) * (q * qinv * qw)", name = "dot", op = "sum" },
+        { expr = "dot * scale", name = "g", op = "scalar" },
+        { expr = "sqrt(max(abs(g), 0.000001))", name = "mag", op = "scalar" },
+        { expr = "sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)))", name = "gate", op = "scalar" },
+        { name = "v0", op = "load", row = "hidden", src = "value" },
+        { name = "vb", op = "load", src = "value_bias" },
+        { expr = "v0 + vb", name = "v", op = "value" },
+        { expr = "v * v", name = "vss", op = "sum" },
+        { expr = "rsqrt(vss / width + eps)", name = "vinv", op = "scalar" },
+        { name = "gw", op = "load", src = "gamma" },
+        { head = "hidden", name = "bw", op = "load", src = "branch" },
+        { name = "own", op = "pick", row = 1, src = "owned" },
+        { dst = "out", head = "hidden", op = "store", row = "hc_width", value = "q + own * (gate + bw) * gw * v * vinv" },
+    ];
+    threads = 128;
+}

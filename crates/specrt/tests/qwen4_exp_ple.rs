@@ -124,7 +124,16 @@ struct Dims {
 impl Dims {
     fn of(p: &BTreeMap<String, f64>) -> Dims {
         let u = |k: &str| p[k] as usize;
-        Dims { hidden: u("hidden"), streams: u("streams"), heads: u("ngram_heads"), head_dim: u("ple_head_dim"), embed: u("ple_embed_dim"), taps: u("ple_conv_taps"), dilation: u("ngram_size"), eps: p["norm_eps"] }
+        Dims {
+            hidden: u("hidden"),
+            streams: u("streams"),
+            heads: u("ngram_heads"),
+            head_dim: u("ple_head_dim"),
+            embed: u("ple_embed_dim"),
+            taps: u("ple_conv_taps"),
+            dilation: u("ngram_size"),
+            eps: p["norm_eps"],
+        }
     }
 
     fn width(&self) -> usize {
@@ -342,7 +351,8 @@ fn load() -> Fixture {
 fn the_ple_params_read_from_the_tiny_and_the_real_config() {
     let tiny = params(&text_config(), 1);
     assert_eq!((tiny["ngram_heads"], tiny["ple_head_dim"], tiny["ple_conv_state"], tiny["ngram_eos"], tiny["ngram_seed"]), (4.0, 32.0, 9.0, 1.0, 1234.0));
-    let real: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
+    let real: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
     let real = params(&real["text_config"], 1);
     assert_eq!((real["ngram_heads"], real["ple_head_dim"], real["ple_conv_state"], real["ngram_eos"], real["ngram_seed"], real["ngram_base"]), (16.0, 160.0, 9.0, 248044.0, 1234.0, 20_000_000.0));
 }
@@ -350,7 +360,8 @@ fn the_ple_params_read_from_the_tiny_and_the_real_config() {
 #[test]
 fn every_ple_kernel_is_an_embedded_description_that_builds_for_the_real_and_the_tiny_model() {
     let registry = Registry::embedded();
-    let real: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
+    let real: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
     for p in [params(&text_config(), 1), params(&real["text_config"], 1)] {
         let kernels: Vec<kir::Kernel> = KERNELS.iter().map(|n| registry.get(n).unwrap_or_else(|| panic!("{n}")).build(&kir::Target::sm_120(), &shape(&p)).unwrap_or_else(|e| panic!("{e}"))).collect();
         kir::cuda::emit_module(&kernels).unwrap();
@@ -414,7 +425,8 @@ fn rows(fx: &Fixture, slot: usize, r: std::ops::Range<usize>) -> (usize, Vec<i64
 #[ignore = "needs NVRTC, no GPU"]
 fn the_ple_module_compiles_through_nvrtc() {
     let registry = Registry::embedded();
-    let real: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
+    let real: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen3.8-Flash-Next/config.json")).unwrap()).unwrap();
     for p in [params(&text_config(), 1), params(&real["text_config"], 1)] {
         let kernels: Vec<kir::Kernel> = KERNELS.iter().map(|n| registry.get(n).unwrap().build(&kir::Target::sm_120(), &shape(&p)).unwrap()).collect();
         let opts = cudarc::nvrtc::CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".into()], ..Default::default() };

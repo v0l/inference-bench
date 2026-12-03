@@ -189,7 +189,13 @@ fn check_weight(module: &str, w: &Tensor, format: TensorQuant, tensors: &BTreeMa
             let want: [(Dtype, Option<usize>); 5] = [(Dtype::U8, Some(rows)), (Dtype::U8, Some(rows * groups / 2)), (Dtype::U32, None), (Dtype::U16, None), (Dtype::U16, None)];
             for (n, (dtype, len)) in csf.iter().zip(want) {
                 let t = part(tensors, n, format)?;
-                ensure!(t.dtype == dtype && t.shape.len() == 1 && len.is_none_or(|l| t.shape[0] == l), "{n} is {:?} {:?}, expected {dtype:?} [{}]", t.dtype, t.shape, len.map_or("n".to_string(), |l| l.to_string()));
+                ensure!(
+                    t.dtype == dtype && t.shape.len() == 1 && len.is_none_or(|l| t.shape[0] == l),
+                    "{n} is {:?} {:?}, expected {dtype:?} [{}]",
+                    t.dtype,
+                    t.shape,
+                    len.map_or("n".to_string(), |l| l.to_string())
+                );
             }
         } else {
             shape_is(&scale, part(tensors, &scale, format)?, Dtype::F8_E4M3, &[&[rows, cols / 16]])?;
@@ -208,7 +214,12 @@ fn check_weight(module: &str, w: &Tensor, format: TensorQuant, tensors: &BTreeMa
             shape_is(&scale, s, Dtype::F32, &[&[rb, 1, cb, 1], &[rb, cb]])
         }
         _ => {
-            ensure!(s.dtype == Dtype::F32 && (s.shape.iter().product::<usize>() == 1 || s.shape == [rows, 1] || s.shape == [rows]), "{scale} is {:?} {:?}, expected one F32 or one per row", s.dtype, s.shape);
+            ensure!(
+                s.dtype == Dtype::F32 && (s.shape.iter().product::<usize>() == 1 || s.shape == [rows, 1] || s.shape == [rows]),
+                "{scale} is {:?} {:?}, expected one F32 or one per row",
+                s.dtype,
+                s.shape
+            );
             Ok(())
         }
     }

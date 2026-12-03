@@ -17,12 +17,8 @@ pub fn uki_cmdline(uki: &[u8]) -> Result<String> {
 }
 
 pub fn joined_cmdline(base: &str, extra: &[String]) -> String {
-    let keys: Vec<&str> =
-        extra.iter().map(|e| e.split_once('=').map_or(e.as_str(), |(k, _)| k)).collect();
-    let mut words: Vec<&str> = base
-        .split_whitespace()
-        .filter(|w| !keys.contains(&w.split_once('=').map_or(*w, |(k, _)| k)))
-        .collect();
+    let keys: Vec<&str> = extra.iter().map(|e| e.split_once('=').map_or(e.as_str(), |(k, _)| k)).collect();
+    let mut words: Vec<&str> = base.split_whitespace().filter(|w| !keys.contains(&w.split_once('=').map_or(*w, |(k, _)| k))).collect();
     words.extend(extra.iter().map(String::as_str));
     words.join(" ")
 }
@@ -30,9 +26,7 @@ pub fn joined_cmdline(base: &str, extra: &[String]) -> String {
 pub fn ipxe_script(uki_url: &str, cmdline: &str) -> Result<String> {
     ensure!(!uki_url.contains(char::is_whitespace), "the UKI URL has a space: {uki_url}");
     ensure!(!cmdline.contains('\n'), "the command line has a newline");
-    Ok(format!(
-        "#!ipxe\nisset ${{ip}} || dhcp || goto retry\nchain --autofree {uki_url} {cmdline} || goto retry\n:retry\necho boot failed, retrying in 5 s\nsleep 5\nreboot\n"
-    ))
+    Ok(format!("#!ipxe\nisset ${{ip}} || dhcp || goto retry\nchain --autofree {uki_url} {cmdline} || goto retry\n:retry\necho boot failed, retrying in 5 s\nsleep 5\nreboot\n"))
 }
 
 pub fn self_signed(names: &[String]) -> Result<(String, String, String)> {
@@ -41,8 +35,7 @@ pub fn self_signed(names: &[String]) -> Result<(String, String, String)> {
     params.not_after = rcgen::date_time_ymd(2099, 12, 31);
     params.distinguished_name.push(rcgen::DnType::CommonName, "inference-bench boot server");
     let cert = params.self_signed(&key)?;
-    let pin = inference_bench_appliance_init::fetch::pin_of_cert(cert.der())
-        .map_err(anyhow::Error::msg)?;
+    let pin = inference_bench_appliance_init::fetch::pin_of_cert(cert.der()).map_err(anyhow::Error::msg)?;
     Ok((cert.pem(), key.serialize_pem(), pin))
 }
 
@@ -52,18 +45,11 @@ pub fn pin_of_pem(pem: &[u8]) -> Result<String> {
 }
 
 pub fn tls_config(cert_pem: &Path, key_pem: &Path) -> Result<Arc<rustls::ServerConfig>> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_pem)
-        .with_context(|| cert_pem.display().to_string())?
-        .collect::<Result<_, _>>()
-        .with_context(|| cert_pem.display().to_string())?;
-    let key =
-        PrivateKeyDer::from_pem_file(key_pem).with_context(|| key_pem.display().to_string())?;
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)?;
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(cert_pem).with_context(|| cert_pem.display().to_string())?.collect::<Result<_, _>>().with_context(|| cert_pem.display().to_string())?;
+    let key = PrivateKeyDer::from_pem_file(key_pem).with_context(|| key_pem.display().to_string())?;
+    let cfg =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(certs, key)?;
     Ok(Arc::new(cfg))
 }
 
@@ -78,9 +64,7 @@ pub fn resolve(root: &Path, target: &str) -> Option<PathBuf> {
 }
 
 fn status(code: u16, text: &str, len: u64, kind: &str) -> String {
-    format!(
-        "HTTP/1.1 {code} {text}\r\nContent-Length: {len}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n"
-    )
+    format!("HTTP/1.1 {code} {text}\r\nContent-Length: {len}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n")
 }
 
 fn content_type(p: &Path) -> &'static str {
@@ -175,27 +159,20 @@ mod tests {
     fn extra_keys_replace_the_baked_ones_and_keep_the_rest() {
         let base = "console=ttyS0 quiet ip=dhcp ib.bind=0.0.0.0:8080";
         let extra = vec!["ib.config=https://b/{mac}.toml".to_string(), "ip=dhcp".to_string()];
-        assert_eq!(
-            joined_cmdline(base, &extra),
-            "console=ttyS0 quiet ib.bind=0.0.0.0:8080 ib.config=https://b/{mac}.toml ip=dhcp"
-        );
+        assert_eq!(joined_cmdline(base, &extra), "console=ttyS0 quiet ib.bind=0.0.0.0:8080 ib.config=https://b/{mac}.toml ip=dhcp");
     }
 
     #[test]
     fn the_ipxe_script_chains_the_uki_with_its_command_line() {
-        let s = ipxe_script("http://10.0.2.2:8000/inference-bench.efi", "console=ttyS0 ip=dhcp")
-            .unwrap();
+        let s = ipxe_script("http://10.0.2.2:8000/inference-bench.efi", "console=ttyS0 ip=dhcp").unwrap();
         assert!(s.starts_with("#!ipxe\n"));
-        assert!(s.contains(
-            "chain --autofree http://10.0.2.2:8000/inference-bench.efi console=ttyS0 ip=dhcp ||"
-        ));
+        assert!(s.contains("chain --autofree http://10.0.2.2:8000/inference-bench.efi console=ttyS0 ip=dhcp ||"));
         assert!(ipxe_script("http://a b", "x").is_err());
     }
 
     #[test]
     fn the_uki_command_line_reads_back() {
-        let uki = pe::add_sections(&pe::fake::stub(), &[(".cmdline", b"console=ttyS0 ip=dhcp\0")])
-            .unwrap();
+        let uki = pe::add_sections(&pe::fake::stub(), &[(".cmdline", b"console=ttyS0 ip=dhcp\0")]).unwrap();
         assert_eq!(uki_cmdline(&uki).unwrap(), "console=ttyS0 ip=dhcp");
     }
 
@@ -220,19 +197,14 @@ mod tests {
     fn get_and_head_answer_with_the_file_length() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("boot.ipxe"), b"#!ipxe\n").unwrap();
-        let mut io = Duplex {
-            input: b"HEAD /boot.ipxe HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
-            ..Default::default()
-        };
+        let mut io = Duplex { input: b"HEAD /boot.ipxe HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(), ..Default::default() };
         assert_eq!(answer(&mut io, dir.path()).unwrap(), "HEAD /boot.ipxe HTTP/1.1 200");
         let out = String::from_utf8(io.output).unwrap();
         assert!(out.contains("Content-Length: 7\r\n") && out.ends_with("\r\n\r\n"), "{out}");
-        let mut io =
-            Duplex { input: b"GET /boot.ipxe HTTP/1.1\r\n\r\n".to_vec(), ..Default::default() };
+        let mut io = Duplex { input: b"GET /boot.ipxe HTTP/1.1\r\n\r\n".to_vec(), ..Default::default() };
         answer(&mut io, dir.path()).unwrap();
         assert!(io.output.ends_with(b"\r\n\r\n#!ipxe\n"));
-        let mut io =
-            Duplex { input: b"POST /boot.ipxe HTTP/1.1\r\n\r\n".to_vec(), ..Default::default() };
+        let mut io = Duplex { input: b"POST /boot.ipxe HTTP/1.1\r\n\r\n".to_vec(), ..Default::default() };
         assert!(answer(&mut io, dir.path()).unwrap().ends_with("405"));
     }
 

@@ -1,0 +1,124 @@
+family deepseek_v4_attention {
+    attention {
+        int_scratch {
+            idx = "index_topk";
+        }
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_q_a_norm", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "head_dim", weight = "kv_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_kv_norm", op = "kernel" },
+            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_matvec", op = "kernel" },
+            { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rms", op = "kernel" },
+            { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rope", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_rope", op = "kernel" },
+            { bind = { dst = { state = "kv" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_write", op = "kernel" },
+            { bind = { dst = { state = "raw" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_hca_raw_write", layers = ["compressed"], op = "kernel" },
+            { bind = { bias = { len = "hca_ratio * head_dim", weight = "compressor.position_bias" }, dst = { state = "comp" }, norm = { len = "head_dim", weight = "compressor.kv_norm.weight" }, overlap = 0, ratio = "hca_ratio", raw = { state = "raw" } }, grid = ["1", "rows"], kernel = "v4_hca_pool", layers = ["compressed"], op = "kernel" },
+            { bind = { comp = { state = "comp" }, k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, ratio = "hca_ratio", sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_hca_attn", layers = ["compressed"], op = "kernel" },
+            { bind = { dst = { state = "raw" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_csa_raw_write", layers = ["indexed"], op = "kernel" },
+            { bind = { bias = { len = "csa_ratio * 2 * head_dim", weight = "compressor.position_bias" }, dst = { state = "comp" }, norm = { len = "head_dim", weight = "compressor.kv_norm.weight" }, overlap = 1, ratio = "csa_ratio", raw = { state = "raw" } }, grid = ["1", "rows"], kernel = "v4_csa_pool", layers = ["indexed"], op = "kernel" },
+            { bind = { dst = { state = "raw_i" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_idx_raw_write", layers = ["indexed"], op = "kernel" },
+            { bind = { bias = { len = "csa_ratio * 2 * index_head_dim", weight = "compressor.indexer.position_bias" }, dst = { state = "comp_i" }, norm = { len = "index_head_dim", weight = "compressor.indexer.kv_norm.weight" }, overlap = 1, ratio = "csa_ratio", raw = { state = "raw_i" } }, grid = ["1", "rows"], kernel = "v4_idx_pool", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "index_heads * index_head_dim * q_lora_rank", weight = "compressor.indexer.q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "iq" } }, grid = ["index_heads", "rows"], kernel = "v4_iq_matvec", layers = ["indexed"], op = "kernel" },
+            { bind = { x = { buffer = "iq" } }, grid = ["index_heads", "rows"], kernel = "v4_iq_rope", layers = ["indexed"], op = "kernel" },
+            { bind = { idx = { buffer = "idx" }, keys = { state = "comp_i" }, q = { buffer = "iq" }, ratio = "csa_ratio", scale = "index_scale", w = { buffer = "qkv" }, w_scale = "index_w_scale" }, grid = ["1", "rows"], kernel = "v4_idx_topk", layers = ["indexed"], op = "kernel" },
+            { bind = { comp = { state = "comp" }, idx = { buffer = "idx" }, k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, ratio = "csa_ratio", sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_csa_attn", layers = ["indexed"], op = "kernel" },
+            { bind = { k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_swa_attn", layers = ["sliding"], op = "kernel" },
+            { bind = { x = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "v4_o_rope", op = "kernel" },
+            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows"], kernel = "v4_o_group", op = "kernel" },
+        ];
+        o_cols = "o_groups * o_lora_rank";
+        o_tensor = "o_b_proj";
+        params {
+            csa_ratio {
+                config = "compress_rates.compressed_sparse_attention";
+                default = 4.0;
+            }
+            hca_ratio {
+                config = "compress_rates.heavily_compressed_attention";
+                default = 128.0;
+            }
+            index_head_dim {
+                config = "index_head_dim";
+            }
+            index_heads {
+                config = "index_n_heads";
+            }
+            index_scale {
+                expr = "rsqrt(index_head_dim)";
+            }
+            index_topk {
+                config = "index_topk";
+            }
+            index_w_scale {
+                expr = "rsqrt(index_heads)";
+            }
+            o_groups {
+                config = "o_groups";
+            }
+            o_lora_rank {
+                config = "o_lora_rank";
+            }
+            q_lora_rank {
+                config = "q_lora_rank";
+            }
+            softmax_scale {
+                expr = "rsqrt(head_dim)";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "head_dim", tensor = "kv_proj" },
+            { layers = ["compressed"], rows = "head_dim", tensor = "compressor.kv_proj" },
+            { layers = ["compressed"], rows = "head_dim", tensor = "compressor.gate_proj" },
+            { layers = ["indexed"], rows = "2 * head_dim", tensor = "compressor.kv_proj" },
+            { layers = ["indexed"], rows = "2 * head_dim", tensor = "compressor.gate_proj" },
+            { layers = ["indexed"], rows = "2 * index_head_dim", tensor = "compressor.indexer.kv_proj" },
+            { layers = ["indexed"], rows = "2 * index_head_dim", tensor = "compressor.indexer.gate_proj" },
+            { layers = ["indexed"], rows = "index_heads", tensor = "compressor.indexer.scorer.weights_proj" },
+        ];
+        scratch {
+            iq = "index_heads * index_head_dim";
+            o_heads = "heads * head_dim";
+            q_heads = "heads * head_dim";
+        }
+    }
+    blocks {
+        from_layer_types = true;
+        layer_types {
+            "0" = "sliding";
+            "128" = "compressed";
+            "4" = "indexed";
+            compressed_sparse_attention = "indexed";
+            heavily_compressed_attention = "compressed";
+            sliding_attention = "sliding";
+        }
+        types_key = "compress_ratios";
+    }
+    extends = "base";
+    fields {
+        "compress_rates.compressed_sparse_attention" = ["compress_rate_csa"];
+        "compress_rates.heavily_compressed_attention" = ["compress_rate_hca"];
+    }
+    match {
+        architectures = ["DeepseekV4AttentionForCausalLM"];
+        model_types = ["deepseek_v4_attention"];
+    }
+    min_engine = 11;
+    norm {
+        unit_offset = false;
+    }
+    rope {
+        local_theta_key = "rope_theta";
+        rotary_dim_key = "qk_rope_head_dim";
+        scaling_path = "rope_parameters.compress";
+        theta_key = "compress_rope_theta";
+        yarn_attention_factor = 1.0;
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "raw", per = "token", rollback = "positional", shape = ["1", "4 * head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "comp", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "raw_i", per = "token", rollback = "positional", shape = ["1", "4 * index_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "comp_i", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
+    ];
+}

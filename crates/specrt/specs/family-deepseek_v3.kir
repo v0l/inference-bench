@@ -1,0 +1,54 @@
+family deepseek_v3 {
+    attention {
+        head_dim = "qk_nope_head_dim + qk_rope_head_dim";
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_q_lora_norm_e6", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_kv_lora_norm_e6", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["1", "rows"], kernel = "dsa_q_b", op = "kernel" },
+            { bind = { x = { buffer = "qr" } }, grid = ["heads", "rows"], kernel = "dsa_rope_q", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_rope_k", op = "kernel" },
+            { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_latent_write", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads", "rows"], kernel = "dsa_absorb_q", op = "kernel" },
+            { bind = { k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, qr = { buffer = "qr" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" } }, grid = ["heads", "rows"], kernel = "mla_lora_attention", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" } }, grid = ["heads", "rows"], kernel = "mla_expand_v", op = "kernel" },
+        ];
+        params {
+            mla_lora_eps = 1e-6;
+            q_lora_rank {
+                config = "q_lora_rank";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "kv_lora_rank + qk_rope_head_dim", tensor = "kv_a_proj_with_mqa" },
+        ];
+        scratch {
+            qr = "heads * (qk_nope_head_dim + qk_rope_head_dim)";
+        }
+    }
+    extends = "deepseek_v2";
+    fields {
+        mtp_num_hidden_layers = ["num_nextn_predict_layers"];
+    }
+    match {
+        architectures = ["DeepseekV3ForCausalLM", "Glm4MoeLiteForCausalLM"];
+        model_types = ["deepseek_v3", "glm4_moe_lite", "kimi_k2"];
+    }
+    min_engine = 17;
+    moe {
+        router = "sigmoid";
+        score_bias = true;
+    }
+    mtp = true;
+    mtp_layout {
+        fc = "model.layers.{n}.eh_proj.weight";
+        head = "model.layers.{n}.shared_head.head.weight";
+        layer = "model.layers.{n}";
+        norm = "model.layers.{n}.shared_head.norm.weight";
+        norm_embed = "model.layers.{n}.enorm.weight";
+        norm_hidden = "model.layers.{n}.hnorm.weight";
+    }
+    refuse = [
+        { message = "the deepseek_v3 family describes interleaved (pair) rope on the MLA rope dims; this config turns rope_interleave off", when = "rope_interleave == 0" },
+    ];
+}

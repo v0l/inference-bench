@@ -1,0 +1,18 @@
+kernel g4_ple_mix over ple_dim per group threads 32 {
+    const eps = norm_eps;
+    const proj_scale = ple_proj_scale;
+    const embed_scale = ple_embed_scale;
+    const mix_scale = ple_mix_scale;
+    param idx: i32 activation read;
+    param table: f32 weight read;
+    param proj: f32 activation read;
+    param w: f32 weight read;
+    param ple: f32 activation write;
+    let p = proj[row * ple_width + grp * ple_dim + i];
+    let pv = p * proj_scale;
+    let ss = reduce sum(pv * pv);
+    let inv = rsqrt(ss / width + eps);
+    let wv = w[i];
+    let t = table[idx[row] * ple_width + grp * ple_dim + i];
+    ple[row * ple_width + grp * ple_dim + i] = (pv * inv * wv + t * embed_scale) * mix_scale;
+}

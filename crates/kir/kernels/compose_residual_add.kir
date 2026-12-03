@@ -1,0 +1,26 @@
+kir-kernel residual_add {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { fold = true, name = "scale", value = "residual_scale" },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "delta", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "base";
+        iter = "grid";
+        per_row = ["x", "delta", "out"];
+    }
+    stage = [
+        { name = "a", op = "tile_load", src = "x" },
+        { name = "b", op = "tile_load", src = "delta" },
+        { expr = "a + scale * b", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 256;
+}

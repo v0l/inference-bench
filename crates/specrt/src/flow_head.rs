@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub const MEANFLOW: &str = include_str!("../graphs/meanflow.toml");
-pub const LSD: &str = include_str!("../graphs/lsd.toml");
+pub const MEANFLOW: &str = include_str!("../graphs/meanflow.kir");
+pub const LSD: &str = include_str!("../graphs/lsd.kir");
 pub const KIND: &str = "flow-head-graph";
 
 pub fn graphs() -> &'static [DenoiserGraph] {
@@ -83,7 +83,17 @@ impl FlowHead {
         for b in &graph.block {
             blocks.push(PlanBlock { layers: vec![b.name.clone()], sparse: false, tail: false, ops: lower(&b.node, &format!("{root}.{}.{{i}}", b.prefix))? });
         }
-        let plan = Plan { phase: Phase::Decode, tensor_core: false, head: lower(&graph.head, root)?, blocks, per_layer: Vec::new(), tail: lower(&graph.tail, root)?, mtp: Vec::new(), mtp_head: Vec::new(), window: Vec::new() };
+        let plan = Plan {
+            phase: Phase::Decode,
+            tensor_core: false,
+            head: lower(&graph.head, root)?,
+            blocks,
+            per_layer: Vec::new(),
+            tail: lower(&graph.tail, root)?,
+            mtp: Vec::new(),
+            mtp_head: Vec::new(),
+            window: Vec::new(),
+        };
         let steps = spec.size("num_steps")?;
         ensure!(steps >= 1, "num_steps is {steps}");
         let head = FlowHead { graph, spec, root: root.to_string(), start: lower(&graph.start, root)?, plan, finish: lower(&graph.finish, root)?, steps, tensors: BTreeMap::new() };
@@ -256,7 +266,14 @@ impl FlowHead {
         let levels = self.levels()?;
         let cost = |d: &DitOp| -> Result<OpCost> {
             let sig = signer.sign(d)?;
-            Ok(OpCost { label: d.label(), class: sig.class, read: sig.reads.iter().map(|t| t.bytes(&count)).sum(), written: sig.writes.iter().map(|t| t.bytes(&count)).sum(), flops: signer.flops(d, &count)?, launches: 1 })
+            Ok(OpCost {
+                label: d.label(),
+                class: sig.class,
+                read: sig.reads.iter().map(|t| t.bytes(&count)).sum(),
+                written: sig.writes.iter().map(|t| t.bytes(&count)).sum(),
+                flops: signer.flops(d, &count)?,
+                launches: 1,
+            })
         };
         let mut sections = Vec::new();
         for level in [Level::Session, Level::Frame, Level::Step] {
@@ -272,10 +289,28 @@ impl FlowHead {
         let fusion = self.block_fusion(sessions, target)?;
         for ((b, g), f) in self.plan.blocks.iter().zip(&self.graph.block).zip(&fusion) {
             let n = self.spec.size(&g.count)?;
-            sections.push(HeadSection { name: format!("layer {} (x{n}, every step)", g.name), level: Level::Step, repeats: n * self.steps, ops: b.ops.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?, fused_launches: Some(f.launches_after) });
+            sections.push(HeadSection {
+                name: format!("layer {} (x{n}, every step)", g.name),
+                level: Level::Step,
+                repeats: n * self.steps,
+                ops: b.ops.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?,
+                fused_launches: Some(f.launches_after),
+            });
         }
-        sections.push(HeadSection { name: format!("tail, every step (x{})", self.steps), level: Level::Step, repeats: self.steps, ops: self.plan.tail.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?, fused_launches: None });
-        sections.push(HeadSection { name: "finish, once per frame".into(), level: Level::Frame, repeats: 1, ops: self.finish.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?, fused_launches: None });
+        sections.push(HeadSection {
+            name: format!("tail, every step (x{})", self.steps),
+            level: Level::Step,
+            repeats: self.steps,
+            ops: self.plan.tail.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?,
+            fused_launches: None,
+        });
+        sections.push(HeadSection {
+            name: "finish, once per frame".into(),
+            level: Level::Frame,
+            repeats: 1,
+            ops: self.finish.iter().map(|o| cost(dit(o)?)).collect::<Result<_>>()?,
+            fused_launches: None,
+        });
         Ok(HeadReport { sessions, steps: self.steps, sections, groups: fusion.iter().flat_map(|f| f.groups.iter().filter(|g| g.units.len() > 1).map(|g| g.units.join(" + "))).collect() })
     }
 }
@@ -444,13 +479,18 @@ impl HostHead {
         let ck = head.checkpoint(dir)?;
         let mut linears = BTreeMap::new();
         let mut vectors = BTreeMap::new();
-        load_weights(&head, &ck, |k, w, n, kk| {
-            linears.insert(k, (w, n, kk));
-            Ok(())
-        }, |k, v| {
-            vectors.insert(k, v);
-            Ok(())
-        })?;
+        load_weights(
+            &head,
+            &ck,
+            |k, w, n, kk| {
+                linears.insert(k, (w, n, kk));
+                Ok(())
+            },
+            |k, v| {
+                vectors.insert(k, v);
+                Ok(())
+            },
+        )?;
         Ok(HostHead { head, linears, vectors })
     }
 
