@@ -589,8 +589,10 @@ impl<B: Backend> Dense<B> {
     }
 
     fn decode_step(be: &mut B, m: &Model<B>, pos: usize, sampling: Sampling) -> Result<()> {
+        be.replay_begin(0)?;
         Self::run(be, m, &m.decode, 0, pos, 1, 0..1)?;
-        Self::argmax(be, m, sampling, pos, pos + 1)
+        Self::argmax(be, m, sampling, pos, pos + 1)?;
+        be.replay_end()
     }
 
     pub fn prompt_logits(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
@@ -612,6 +614,9 @@ impl<B: Backend> Dense<B> {
         let prefill_secs = started.elapsed().as_secs_f64();
         let started = Instant::now();
         let mut shown = 0;
+        if self.be.pipeline_depth() > 0 {
+            return self.generate_pipelined(n, new_tokens, sampling, stop, tokens, on_tokens, prefill_secs, started);
+        }
         loop {
             let (kept, stopped) = crate::runtime::cut_at_stop(&tokens, stop);
             let mut wanted = true;
@@ -633,6 +638,48 @@ impl<B: Backend> Dense<B> {
             let fresh = self.read_tokens(n + tokens.len(), steps)?;
             tokens.extend(fresh);
         }
+        let decode_secs = started.elapsed().as_secs_f64();
+        Ok(Generation { tokens, prefill_secs, decode_secs, peak_device_bytes: self.m.weight_bytes })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn generate_pipelined(
+        &mut self,
+        n: usize,
+        new_tokens: usize,
+        sampling: Sampling,
+        stop: &[u32],
+        mut tokens: Vec<u32>,
+        on_tokens: &mut dyn FnMut(&[u32]) -> bool,
+        prefill_secs: f64,
+        started: Instant,
+    ) -> Result<Generation> {
+        let depth = self.be.pipeline_depth();
+        let steps = new_tokens - 1;
+        let (mut issued, mut done, mut shown) = (0, 0, 0);
+        loop {
+            let (kept, stopped) = crate::runtime::cut_at_stop(&tokens, stop);
+            let mut wanted = true;
+            if kept > shown {
+                wanted = on_tokens(&tokens[shown..kept]);
+                shown = kept;
+            }
+            if stopped || !wanted || tokens.len() >= new_tokens {
+                tokens.truncate(kept);
+                break;
+            }
+            let Self { be, m, .. } = self;
+            while issued < steps && issued - done <= depth {
+                Self::decode_step(be, m, n + issued, sampling)?;
+                be.submit_async()?;
+                issued += 1;
+            }
+            self.be.wait_one()?;
+            done += 1;
+            let fresh = self.read_tokens(n + done, 1)?;
+            tokens.extend(fresh);
+        }
+        self.be.submit()?;
         let decode_secs = started.elapsed().as_secs_f64();
         Ok(Generation { tokens, prefill_secs, decode_secs, peak_device_bytes: self.m.weight_bytes })
     }

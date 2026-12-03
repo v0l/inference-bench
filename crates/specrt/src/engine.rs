@@ -380,7 +380,13 @@ impl Device {
 
     #[cfg(all(feature = "metal", target_os = "macos"))]
     fn metal(spec: &Spec, max_ctx: usize) -> Result<Self> {
-        let options = crate::backends::metal::MetalOptions { keep_warm_s: spec.runtime.keep_warm_s, nocopy_weights: spec.runtime.nocopy_weights, working_set_limit: None };
+        let options = crate::backends::metal::MetalOptions {
+            keep_warm_s: spec.runtime.keep_warm_s,
+            nocopy_weights: spec.runtime.nocopy_weights,
+            working_set_limit: None,
+            graphs: spec.runtime.graphs,
+            pipeline_depth: spec.runtime.pipeline_depth,
+        };
         let be = crate::backends::metal::Metal::with_options(spec.runtime.cache_dir.clone().or_else(|| Some(crate::jit::default_cache_dir())), options)?;
         Ok(Device::Metal(crate::backends::dense::Dense::load(be, spec, max_ctx)?))
     }

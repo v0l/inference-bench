@@ -279,6 +279,8 @@ pub struct RuntimeOptions {
     pub keep_warm_s: u32,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub nocopy_weights: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pipeline_depth: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +580,7 @@ impl Default for RuntimeOptions {
             quantize_cache: false,
             keep_warm_s: 0,
             nocopy_weights: true,
+            pipeline_depth: 0,
         }
     }
 }

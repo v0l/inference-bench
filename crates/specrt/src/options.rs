@@ -823,6 +823,14 @@ const META: &[Meta] = &[
         range: (0, 0),
     },
     Meta {
+        key: "runtime.pipeline_depth",
+        label: "pipelined decode steps",
+        group: Group::Runtime,
+        help: "On Metal, how many decode steps are committed ahead of the one the host waits for. Each step reads the token the one before it sampled on the device, so the host encodes the next step while the GPU runs. 0 waits after every submit.",
+        choices: &[],
+        range: (0, 3),
+    },
+    Meta {
         key: "runtime.quantize_cache",
         label: "keep quantised weights",
         group: Group::Runtime,
@@ -1080,6 +1088,7 @@ fn populated_runtime() -> RuntimeOptions {
         quantize_cache: true,
         keep_warm_s: 1,
         nocopy_weights: false,
+        pipeline_depth: 2,
     }
 }
 

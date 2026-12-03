@@ -1,16 +1,16 @@
 use super::admission::{Admission, budget};
 use super::{Backend, DeviceLimits};
 use crate::wgsl::{Access, Constant, WgslKernel};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
     MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues,
-    MTLGPUFamily, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunctionConstantValues,
+    MTLGPUFamily, MTLIndirectCommandBuffer, MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType, MTLIndirectComputeCommand, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,17 +19,21 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 const OFFSET_ALIGN: u64 = 16;
+const PARAM_STRIDE: usize = 256;
+const RING: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalOptions {
     pub keep_warm_s: u32,
     pub nocopy_weights: bool,
     pub working_set_limit: Option<u64>,
+    pub graphs: bool,
+    pub pipeline_depth: u32,
 }
 
 impl Default for MetalOptions {
     fn default() -> Self {
-        MetalOptions { keep_warm_s: 0, nocopy_weights: true, working_set_limit: None }
+        MetalOptions { keep_warm_s: 0, nocopy_weights: true, working_set_limit: None, graphs: false, pipeline_depth: 0 }
     }
 }
 
@@ -153,6 +157,34 @@ struct Pipeline {
     threads: u64,
 }
 
+type RawBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+
+struct Recorded {
+    name: &'static str,
+    buffers: Vec<(RawBuffer, u64, bool)>,
+    params: [u32; 8],
+    grid: [u32; 3],
+}
+
+struct Ring {
+    icb: Retained<ProtocolObject<dyn MTLIndirectCommandBuffer>>,
+    params: RawBuffer,
+}
+
+struct Capture {
+    rings: Vec<Ring>,
+    next: usize,
+    shape: Vec<(&'static str, [u32; 3])>,
+    read_only: Vec<RawBuffer>,
+    read_write: Vec<RawBuffer>,
+}
+
+enum Mode {
+    Off,
+    Record { key: u64, cmds: Vec<Recorded> },
+    Replay { key: u64, slot: usize, at: usize },
+}
+
 pub struct Metal {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -160,6 +192,9 @@ pub struct Metal {
     cores: u32,
     limits: DeviceLimits,
     pipelines: HashMap<&'static str, Pipeline>,
+    captures: HashMap<u64, Capture>,
+    mode: Mode,
+    inflight: VecDeque<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     command: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     encoder: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     cache_dir: Option<PathBuf>,
@@ -233,7 +268,7 @@ impl Metal {
         } else {
             None
         };
-        Ok(Metal { device, queue, family, cores, limits, pipelines: HashMap::new(), command: None, encoder: None, cache_dir, archive, archive_path, shared, options, _stop_warm: stop_warm })
+        Ok(Metal { device, queue, family, cores, limits, pipelines: HashMap::new(), captures: HashMap::new(), mode: Mode::Off, inflight: VecDeque::new(), command: None, encoder: None, cache_dir, archive, archive_path, shared, options, _stop_warm: stop_warm })
     }
 
     fn residency_set(device: &ProtocolObject<dyn MTLDevice>, queue: &ProtocolObject<dyn MTLCommandQueue>) -> Option<Residency> {
@@ -347,6 +382,9 @@ impl Metal {
         };
         let descriptor = MTLComputePipelineDescriptor::new();
         descriptor.setComputeFunction(Some(&function));
+        if self.options.graphs {
+            descriptor.setSupportIndirectCommandBuffers(true);
+        }
         if let Some(archive) = &self.archive {
             descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(std::slice::from_ref(archive))));
             let _ = archive.addComputePipelineFunctionsWithDescriptor_error(&descriptor);
@@ -368,9 +406,11 @@ impl Metal {
 
     fn encoder(&mut self) -> Result<&Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>> {
         if self.encoder.is_none() {
-            let command = self.queue.commandBuffer().ok_or_else(|| anyhow!("Metal refused a command buffer on {}", self.device.name()))?;
-            let encoder = command.computeCommandEncoder().ok_or_else(|| anyhow!("Metal refused a compute encoder on {}", self.device.name()))?;
-            self.command = Some(command);
+            if self.command.is_none() {
+                let command = self.queue.commandBuffer().ok_or_else(|| anyhow!("Metal refused a command buffer on {}", self.device.name()))?;
+                self.command = Some(command);
+            }
+            let encoder = self.command.as_ref().expect("a command buffer is open").computeCommandEncoder().ok_or_else(|| anyhow!("Metal refused a compute encoder on {}", self.device.name()))?;
             self.encoder = Some(encoder);
         }
         Ok(self.encoder.as_ref().expect("an encoder is open"))
@@ -381,6 +421,9 @@ impl Drop for Metal {
     fn drop(&mut self) {
         if let Some(e) = self.encoder.take() {
             e.endEncoding();
+        }
+        while let Some(command) = self.inflight.pop_front() {
+            command.waitUntilCompleted();
         }
         self.save_archive();
     }
@@ -454,6 +497,7 @@ impl Backend for Metal {
             let pipeline = self.build(k)?;
             self.pipelines.insert(k.name, pipeline);
         }
+        self.captures.clear();
         self.save_archive();
         Ok(())
     }
@@ -461,6 +505,11 @@ impl Backend for Metal {
     fn dispatch(&mut self, kernel: &str, buffers: &[&Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()> {
         if grid.contains(&0) {
             return Ok(());
+        }
+        match self.mode {
+            Mode::Replay { .. } => return self.replay_dispatch(kernel, params, grid),
+            Mode::Record { .. } => return self.record_dispatch(kernel, buffers, params, grid),
+            Mode::Off => {}
         }
         self.encoder()?;
         let p = self.pipelines.get(kernel).with_context(|| format!("kernel {kernel} was not compiled"))?;
@@ -484,17 +533,214 @@ impl Backend for Metal {
     }
 
     fn submit(&mut self) -> Result<()> {
-        let Some(encoder) = self.encoder.take() else { return Ok(()) };
-        encoder.endEncoding();
-        let command = self.command.take().expect("a command buffer is open");
+        self.submit_async()?;
+        let mut first = Ok(());
+        while !self.inflight.is_empty() {
+            let r = self.wait_one();
+            if first.is_ok() {
+                first = r;
+            }
+        }
+        first
+    }
+
+    fn pipeline_depth(&self) -> usize {
+        (self.options.pipeline_depth as usize).min(RING - 1)
+    }
+
+    fn submit_async(&mut self) -> Result<()> {
+        if let Some(encoder) = self.encoder.take() {
+            encoder.endEncoding();
+        }
+        let Some(command) = self.command.take() else { return Ok(()) };
         self.shared.commit_residency();
         command.commit();
+        self.inflight.push_back(command);
+        Ok(())
+    }
+
+    fn wait_one(&mut self) -> Result<()> {
+        let Some(command) = self.inflight.pop_front() else { return Ok(()) };
         command.waitUntilCompleted();
         self.shared.last_submit_ms.store(self.shared.now_ms(), Ordering::Relaxed);
         if command.status() != MTLCommandBufferStatus::Completed {
             let why = command.error().map(|e| e.localizedDescription().to_string()).unwrap_or_default();
             bail!("submitting work on {} failed: {why}", self.device.name());
         }
+        Ok(())
+    }
+
+    fn replay_begin(&mut self, key: u64) -> Result<()> {
+        if !self.options.graphs {
+            return Ok(());
+        }
+        self.mode = match self.captures.get_mut(&key) {
+            Some(c) => {
+                let slot = c.next;
+                c.next = (c.next + 1) % c.rings.len();
+                Mode::Replay { key, slot, at: 0 }
+            }
+            None => Mode::Record { key, cmds: Vec::new() },
+        };
+        Ok(())
+    }
+
+    fn replay_end(&mut self) -> Result<()> {
+        match std::mem::replace(&mut self.mode, Mode::Off) {
+            Mode::Off => Ok(()),
+            Mode::Record { key, cmds } => {
+                let capture = self.build_capture(&cmds)?;
+                self.captures.insert(key, capture);
+                self.execute(key, 0)
+            }
+            Mode::Replay { key, slot, at } => {
+                let expected = self.captures[&key].shape.len();
+                ensure!(at == expected, "a replayed step wrote {at} dispatches, the captured one has {expected}");
+                self.execute(key, slot)
+            }
+        }
+    }
+}
+
+impl Metal {
+    fn record_dispatch(&mut self, kernel: &str, buffers: &[&Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()> {
+        let (name, p) = self.pipelines.get_key_value(kernel).with_context(|| format!("kernel {kernel} was not compiled"))?;
+        let mut data = buffers.iter();
+        let mut bound = Vec::new();
+        for (i, a) in p.bindings.iter().enumerate() {
+            if *a != Access::Uniform {
+                let b = data.next().with_context(|| format!("kernel {kernel} needs a buffer for binding {i}"))?;
+                bound.push((b.raw.clone(), b.offset, *a == Access::Write));
+            }
+        }
+        let Mode::Record { cmds, .. } = &mut self.mode else { unreachable!("recording") };
+        cmds.push(Recorded { name, buffers: bound, params, grid });
+        Ok(())
+    }
+
+    fn replay_dispatch(&mut self, kernel: &str, params: [u32; 8], grid: [u32; 3]) -> Result<()> {
+        let Mode::Replay { key, slot, at } = &mut self.mode else { unreachable!("replaying") };
+        let capture = &self.captures[key];
+        let Some((name, shape_grid)) = capture.shape.get(*at) else { bail!("a replayed step has more than the {} captured dispatches", capture.shape.len()) };
+        ensure!(*name == kernel && *shape_grid == grid, "replayed dispatch {} is {kernel} {grid:?}, captured {name} {shape_grid:?}", *at);
+        let bytes: Vec<u8> = params.iter().flat_map(|v| v.to_le_bytes()).collect();
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), capture.rings[*slot].params.contents().as_ptr().cast::<u8>().add(*at * PARAM_STRIDE), bytes.len()) };
+        *at += 1;
+        Ok(())
+    }
+
+    fn barriers(cmds: &[Recorded]) -> Vec<bool> {
+        let id = |b: &RawBuffer| Retained::as_ptr(b) as *const u8 as usize;
+        let mut written: HashSet<usize> = HashSet::new();
+        let mut read: HashSet<usize> = HashSet::new();
+        cmds.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let conflict = i == 0 || c.buffers.iter().any(|(b, _, w)| written.contains(&id(b)) || (*w && read.contains(&id(b))));
+                if conflict {
+                    written.clear();
+                    read.clear();
+                }
+                for (b, _, w) in &c.buffers {
+                    if *w {
+                        written.insert(id(b));
+                    } else {
+                        read.insert(id(b));
+                    }
+                }
+                conflict
+            })
+            .collect()
+    }
+
+    fn build_capture(&mut self, cmds: &[Recorded]) -> Result<Capture> {
+        let barriers = Self::barriers(cmds);
+        let descriptor = MTLIndirectCommandBufferDescriptor::new();
+        descriptor.setCommandTypes(MTLIndirectCommandType::ConcurrentDispatch);
+        descriptor.setInheritBuffers(false);
+        descriptor.setInheritPipelineState(false);
+        descriptor.setMaxKernelBufferBindCount(MAX_BUFFERS as usize);
+        let mut rings = Vec::new();
+        for _ in 0..RING {
+            let icb = unsafe { self.device.newIndirectCommandBufferWithDescriptor_maxCommandCount_options(&descriptor, cmds.len(), MTLResourceOptions::StorageModeShared) }
+                .ok_or_else(|| anyhow!("Metal refused an indirect command buffer of {} commands on {}", cmds.len(), self.device.name()))?;
+            let params = self
+                .device
+                .newBufferWithLength_options(cmds.len() * PARAM_STRIDE, MTLResourceOptions::StorageModeShared)
+                .ok_or_else(|| anyhow!("Metal could not allocate the params buffer of {} commands on {}", cmds.len(), self.device.name()))?;
+            for (i, c) in cmds.iter().enumerate() {
+                let p = &self.pipelines[c.name];
+                let command = unsafe { icb.indirectComputeCommandAtIndex(i) };
+                command.setComputePipelineState(&p.state);
+                let mut data = c.buffers.iter();
+                for (index, a) in p.bindings.iter().enumerate() {
+                    if *a == Access::Uniform {
+                        unsafe { command.setKernelBuffer_offset_atIndex(&params, i * PARAM_STRIDE, index) };
+                    } else {
+                        let (b, offset, _) = data.next().expect("a recorded buffer per binding");
+                        unsafe { command.setKernelBuffer_offset_atIndex(b, *offset as usize, index) };
+                    }
+                }
+                command.concurrentDispatchThreadgroups_threadsPerThreadgroup(
+                    MTLSize { width: c.grid[0] as usize, height: c.grid[1] as usize, depth: c.grid[2] as usize },
+                    MTLSize { width: p.threads as usize, height: 1, depth: 1 },
+                );
+                if barriers[i] {
+                    command.setBarrier();
+                }
+            }
+            rings.push(Ring { icb, params });
+        }
+        for ring in &rings {
+            for (i, c) in cmds.iter().enumerate() {
+                let bytes: Vec<u8> = c.params.iter().flat_map(|v| v.to_le_bytes()).collect();
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ring.params.contents().as_ptr().cast::<u8>().add(i * PARAM_STRIDE), bytes.len()) };
+            }
+        }
+        let id = |b: &RawBuffer| Retained::as_ptr(b) as *const u8 as usize;
+        let mut written = HashSet::new();
+        let mut read_write = Vec::new();
+        for c in cmds {
+            for (b, _, w) in &c.buffers {
+                if *w && written.insert(id(b)) {
+                    read_write.push(b.clone());
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut read_only = Vec::new();
+        for c in cmds {
+            for (b, _, w) in &c.buffers {
+                if !*w && !written.contains(&id(b)) && seen.insert(id(b)) {
+                    read_only.push(b.clone());
+                }
+            }
+        }
+        Ok(Capture { rings, next: 1, shape: cmds.iter().map(|c| (c.name, c.grid)).collect(), read_only, read_write })
+    }
+
+    fn execute(&mut self, key: u64, slot: usize) -> Result<()> {
+        if let Some(open) = self.encoder.take() {
+            open.endEncoding();
+        }
+        if self.command.is_none() {
+            self.command = Some(self.queue.commandBuffer().ok_or_else(|| anyhow!("Metal refused a command buffer on {}", self.device.name()))?);
+        }
+        let encoder = self
+            .command
+            .as_ref()
+            .expect("a command buffer is open")
+            .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+            .ok_or_else(|| anyhow!("Metal refused a concurrent compute encoder on {}", self.device.name()))?;
+        let capture = &self.captures[&key];
+        for (buffers, usage) in [(&capture.read_only, MTLResourceUsage::Read), (&capture.read_write, MTLResourceUsage::Read | MTLResourceUsage::Write)] {
+            let resources: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = buffers.iter().map(|b| NonNull::from(ProtocolObject::from_ref(&**b))).collect();
+            if let Some(first) = NonNull::new(resources.as_ptr() as *mut NonNull<ProtocolObject<dyn MTLResource>>) {
+                unsafe { encoder.useResources_count_usage(first, resources.len(), usage) };
+            }
+        }
+        unsafe { encoder.executeCommandsInBuffer_withRange(&capture.rings[slot].icb, NSRange { location: 0, length: capture.shape.len() }) };
+        encoder.endEncoding();
         Ok(())
     }
 }

@@ -57,4 +57,19 @@ pub trait Backend {
     fn compile(&mut self, kernels: &[WgslKernel]) -> Result<()>;
     fn dispatch(&mut self, kernel: &str, buffers: &[&Self::Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()>;
     fn submit(&mut self) -> Result<()>;
+    fn pipeline_depth(&self) -> usize {
+        0
+    }
+    fn submit_async(&mut self) -> Result<()> {
+        self.submit()
+    }
+    fn wait_one(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn replay_begin(&mut self, _key: u64) -> Result<()> {
+        Ok(())
+    }
+    fn replay_end(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
