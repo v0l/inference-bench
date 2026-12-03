@@ -26,6 +26,8 @@ pub struct OffloadSettings {
     pub pointer_table: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotlist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_trace: Option<String>,
     pub promote_margin: f64,
     pub score_half_life: u32,
     pub promote_per_step: usize,
@@ -58,6 +60,7 @@ impl Default for OffloadSettings {
             expert_slots: 0,
             pointer_table: false,
             hotlist: None,
+            routing_trace: None,
             promote_margin: 1.15,
             score_half_life: 64,
             promote_per_step: 16,
@@ -481,6 +484,62 @@ pub struct ExpertBook<T> {
     margin: f64,
     per_step: usize,
     pub stats: OffloadStats,
+}
+
+pub fn parse_trace(text: &str) -> Result<Vec<(usize, Vec<usize>)>> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let mut it = l.split_whitespace().map(|t| t.parse::<usize>().map_err(|e| anyhow::anyhow!("trace line {l:?}: {e}")));
+            let layer = it.next().ok_or_else(|| anyhow::anyhow!("empty trace line"))??;
+            Ok((layer, it.collect::<Result<Vec<_>>>()?))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replay {
+    pub touches: u64,
+    pub hits: u64,
+}
+
+impl Replay {
+    pub fn ratio(&self) -> f64 {
+        if self.touches == 0 { 1.0 } else { self.hits as f64 / self.touches as f64 }
+    }
+}
+
+pub fn replay_trace(trace: &[(usize, Vec<usize>)], local: usize, slots: usize, policy: Policy) -> Replay {
+    let mut book = SlotBook::new(slots.max(1), policy);
+    let mut out = Replay { touches: 0, hits: 0 };
+    for (layer, ids) in trace {
+        for &e in ids {
+            out.touches += 1;
+            if let Some(a) = book.acquire(layer * local + e, false, false) {
+                out.hits += u64::from(!a.copy);
+            }
+        }
+    }
+    out
+}
+
+pub fn replay_hotlist(trace: &[(usize, Vec<usize>)], local: usize, slots: usize) -> Replay {
+    let layers = trace.iter().map(|(l, _)| l + 1).max().unwrap_or(0);
+    let mut seen = ExpertHotlist::new(layers, local);
+    for (layer, ids) in trace {
+        for &e in ids {
+            seen.record(*layer, e);
+        }
+    }
+    let kept: std::collections::HashSet<(usize, usize)> = seen.hottest(slots).into_iter().collect();
+    let mut out = Replay { touches: 0, hits: 0 };
+    for (layer, ids) in trace {
+        for &e in ids {
+            out.touches += 1;
+            out.hits += u64::from(kept.contains(&(*layer, e)));
+        }
+    }
+    out
 }
 
 pub struct SlotSizing {
@@ -1448,5 +1507,26 @@ mod tests {
         let t = st.prometheus();
         assert!(t.contains("inference_offload_hit_ratio 0.75"));
         assert!(t.contains("inference_offload_read_bytes_total 7"));
+    }
+
+    #[test]
+    fn a_trace_replays_through_lru_frequency_and_the_hotlist() {
+        let text = "0 0 1\n1 0 1\n0 0 2\n1 0 1\n0 0 1\n1 0 1\n";
+        let trace = parse_trace(text).unwrap();
+        assert_eq!(trace.len(), 6);
+        assert_eq!(trace[2], (0, vec![0, 2]));
+        let big = replay_trace(&trace, 3, 6, Policy::Lru);
+        assert_eq!(big.touches, 12);
+        assert_eq!(big.hits, 7);
+        let hot = replay_hotlist(&trace, 3, 2);
+        assert_eq!(hot.touches, 12);
+        assert_eq!(hot.hits, 6);
+        assert!(replay_trace(&trace, 3, 1, Policy::Lru).ratio() < big.ratio());
+    }
+
+    #[test]
+    fn a_trace_line_with_a_bad_id_is_an_error() {
+        assert!(parse_trace("0 x\n").is_err());
+        assert!(parse_trace("").unwrap().is_empty());
     }
 }

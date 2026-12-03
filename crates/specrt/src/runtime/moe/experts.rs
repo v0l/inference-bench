@@ -2,7 +2,7 @@ use super::{Bias, StackWeights, Stacks};
 use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::{Acquired, CopyEngine, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
 use crate::weights::{MoeWeights, Stacked};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUdeviceptr, CUevent_flags};
 use cudarc::driver::{CudaEvent, CudaSlice, CudaStream, DevicePtr};
 use std::sync::{Arc, Mutex};
@@ -216,6 +216,7 @@ pub(in crate::runtime) struct ExpertCache {
     pub(in crate::runtime) stacks: Stacks,
     addrs: Vec<CUdeviceptr>,
     pub(in crate::runtime) slots: usize,
+    trace: Option<Mutex<std::io::BufWriter<std::fs::File>>>,
     pub(in crate::runtime) bias: Option<(CudaSlice<f32>, CudaSlice<f32>)>,
     bias_dims: Option<(usize, usize)>,
     stall_ms: std::sync::atomic::AtomicU64,
@@ -280,6 +281,10 @@ impl ExpertCache {
             bias_dims,
             stall_ms: std::sync::atomic::AtomicU64::new(0),
             tables,
+            trace: match &settings.routing_trace {
+                Some(p) => Some(Mutex::new(std::io::BufWriter::new(std::fs::File::create(p).with_context(|| format!("routing trace {p}"))?))),
+                None => None,
+            },
             table_launches: std::sync::atomic::AtomicU64::new(0),
             local,
             top_k,
@@ -597,6 +602,11 @@ impl ExpertCache {
     }
 
     pub(in crate::runtime) fn observe(&self, layer: usize, used: &[usize]) {
+        if let Some(t) = &self.trace {
+            use std::io::Write;
+            let line: String = used.iter().map(|e| format!(" {e}")).collect();
+            let _ = writeln!(t.lock().unwrap(), "{layer}{line}");
+        }
         let mut g = self.state.lock().unwrap();
         for &e in used {
             g.seen.record(layer, e);

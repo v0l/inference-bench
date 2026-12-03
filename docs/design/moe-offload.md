@@ -35,6 +35,7 @@ The mma path runs with NVFP4 experts and `[mlp] act_quant = "fp4"` on sm_12x for
 | `promote_margin`, `score_half_life`, `promote_per_step` | 1.15, 64, 16 | score policy |
 | `pointer_table` | off | decode a fully resident layer straight from a slot table |
 | `hotlist` | none | expert use counts from a calibration run (`--save-hotlist`, or `<spec>.hotlist`) |
+| `routing_trace` | none | file that gets one line per layer and step, `<layer> <expert ids>`; replay it with `bench --replay-trace <file> <experts per layer> <slots>...` (LRU, frequency, hotlist hit ratios) |
 
 Dense layers: the planner keeps embeddings, norms and the head resident, pins the first and last layer, fills VRAM, and streams the rest from pinned host memory through a ring of `prefetch_depth + 1` slots on a second stream, one layer ahead of compute. CUDA graphs are off for a streaming model. Decode runs at the link ceiling (streamed bytes over 57.8 GB/s); prefill is unchanged because compute hides the copy.
 
