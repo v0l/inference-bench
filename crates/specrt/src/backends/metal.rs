@@ -6,10 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
-    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
-    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunctionConstantValues, MTLGPUFamily, MTLIndirectCommandBuffer,
-    MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType, MTLIndirectComputeCommand, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResource, MTLResourceOptions,
-    MTLResourceUsage, MTLSize,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunctionConstantValues, MTLGPUFamily,
+    MTLIndirectCommandBuffer, MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType, MTLIndirectComputeCommand, MTLLanguageVersion, MTLLibrary, MTLPipelineOption, MTLResidencySet,
+    MTLResidencySetDescriptor, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ pub struct MetalOptions {
 
 impl Default for MetalOptions {
     fn default() -> Self {
-        MetalOptions { keep_warm_s: 0, nocopy_weights: true, working_set_limit: None, graphs: false, pipeline_depth: 0 }
+        MetalOptions { keep_warm_s: crate::spec::DEFAULT_KEEP_WARM_S, nocopy_weights: true, working_set_limit: None, graphs: false, pipeline_depth: 0 }
     }
 }
 
@@ -383,9 +383,14 @@ impl Metal {
     }
 
     fn build(&self, k: &WgslKernel) -> Result<Pipeline> {
+        let options = k.needs_metal4().then(|| {
+            let o = MTLCompileOptions::new();
+            o.setLanguageVersion(MTLLanguageVersion::Version4_0);
+            o
+        });
         let library = self
             .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&k.source), None)
+            .newLibraryWithSource_options_error(&NSString::from_str(&k.source), options.as_deref())
             .map_err(|e| anyhow!("kernel {} failed to compile on {}: {}", k.name, self.device.name(), ns_error(e)))?;
         let function = if k.constants.is_empty() {
             library.newFunctionWithName(&NSString::from_str(k.name)).with_context(|| format!("kernel {} has no entry point named {}", k.name, k.name))?

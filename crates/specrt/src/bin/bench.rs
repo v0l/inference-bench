@@ -567,15 +567,14 @@ fn bench_wgpu(spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> {
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 fn bench_metal(spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> {
-    bench_dense(
-        specrt::backends::metal::Metal::with_options(
-            None,
-            specrt::backends::metal::MetalOptions { graphs: spec.runtime.metal_icb, pipeline_depth: spec.runtime.pipeline_depth, ..Default::default() },
-        )?,
-        spec,
-        prompts,
-        new_tokens,
-    )
+    let options = specrt::backends::metal::MetalOptions {
+        keep_warm_s: spec.runtime.keep_warm_s,
+        nocopy_weights: spec.runtime.nocopy_weights,
+        working_set_limit: None,
+        graphs: spec.runtime.metal_icb,
+        pipeline_depth: spec.runtime.pipeline_depth,
+    };
+    bench_dense(specrt::backends::metal::Metal::with_options(None, options)?, spec, prompts, new_tokens)
 }
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]

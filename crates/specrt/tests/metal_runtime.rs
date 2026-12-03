@@ -50,9 +50,9 @@ fn memory_admission_refuses_before_allocating_with_a_lowered_limit() {
 }
 
 #[test]
-fn keep_warm_ticks_while_idle_and_is_off_by_default() {
+fn keep_warm_ticks_while_idle_and_zero_turns_it_off() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let off = Metal::new(None).unwrap();
+    let off = Metal::with_options(None, MetalOptions { keep_warm_s: 0, ..MetalOptions::default() }).unwrap();
     let on = Metal::with_options(None, MetalOptions { keep_warm_s: 1, ..MetalOptions::default() }).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(3500));
     assert_eq!(off.keep_warm_ticks(), 0);
@@ -256,4 +256,53 @@ fn icb_replay_and_pipelined_steps_give_the_same_logits_and_tokens_as_the_plain_p
         assert!(run.0 == runs[0].0, "run {i}: logits differ from the plain path");
         assert_eq!(run.1, runs[0].1, "run {i}: greedy tokens differ from the plain path");
     }
+}
+
+fn engine_models() -> Vec<std::path::PathBuf> {
+    let home = dirs::home_dir().unwrap();
+    [".cache/specrt-gguf/Qwen3-0.6B-Q4_K_M.gguf", "models/Qwen2.5-7B-Instruct-Q4_K_M.gguf"].iter().map(|p| home.join(p)).filter(|p| p.exists()).collect()
+}
+
+fn runtime(nocopy_weights: bool, keep_warm_s: u32) -> specrt::spec::RuntimeOptions {
+    specrt::spec::RuntimeOptions { backend: specrt::spec::BackendChoice::Metal, nocopy_weights, keep_warm_s, ..specrt::spec::RuntimeOptions::default() }
+}
+
+#[test]
+fn greedy_text_is_identical_with_and_without_nocopy_weights() {
+    let models = engine_models();
+    if models.is_empty() {
+        eprintln!("skipped: no gguf model is present");
+        return;
+    }
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let prompts = ["The capital of France is", "def fibonacci(n):", "Water boils at a temperature of"];
+    for model in models {
+        let mut texts = Vec::new();
+        for nocopy in [false, true] {
+            let mut engine = specrt::engine::Engine::load_with(model.to_str().unwrap(), Some(256), Some(&runtime(nocopy, 0))).unwrap();
+            let replies: Vec<String> = prompts.iter().map(|p| engine.generate(p, 24, specrt::runtime::Sampling::GREEDY).unwrap().text).collect();
+            assert!(replies.iter().all(|t| !t.is_empty()), "{}: empty reply", model.display());
+            texts.push(replies);
+        }
+        assert_eq!(texts[0], texts[1], "{}: NoCopy greedy text differs", model.display());
+    }
+}
+
+#[test]
+#[ignore = "TTFT after idle, MODEL=<gguf> IDLE_S=<seconds> KEEP_WARM=<seconds>, run after sudo purge"]
+fn time_to_first_token_after_idle() {
+    let model = std::env::var("MODEL").unwrap();
+    let idle: u64 = std::env::var("IDLE_S").unwrap().parse().unwrap();
+    let warm: u32 = std::env::var("KEEP_WARM").unwrap().parse().unwrap();
+    let mut engine = specrt::engine::Engine::load_with(&model, Some(256), Some(&runtime(true, warm))).unwrap();
+    let prompt = "The capital of France is";
+    let first = |e: &mut specrt::engine::Engine| {
+        let started = std::time::Instant::now();
+        e.generate(prompt, 1, specrt::runtime::Sampling::GREEDY).unwrap();
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    let hot = (0..3).map(|_| first(&mut engine)).fold(f64::MAX, f64::min);
+    std::thread::sleep(std::time::Duration::from_secs(idle));
+    let after = first(&mut engine);
+    println!("TTFT idle_s={idle} keep_warm_s={warm} hot_ms={hot:.1} first_ms={after:.1}");
 }

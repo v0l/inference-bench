@@ -28,6 +28,10 @@ pub mod moe;
 #[cfg(feature = "msl")]
 pub mod msl;
 #[cfg(feature = "msl")]
+pub mod msl_flash;
+#[cfg(feature = "msl")]
+pub mod msl_gemm;
+#[cfg(feature = "msl")]
 pub mod msl_gemv;
 #[cfg(feature = "msl")]
 pub mod msl_ops;

@@ -401,7 +401,12 @@ impl Heavy {
     }
 
     fn build(&self, t: &Target, shape: GemmShape) -> Result<KernelInstance, GemmError> {
-        let tile = || self.tile.ok_or_else(|| GemmError::Invalid(format!("{}: family {:?} needs a tile", self.name, self.family)));
+        let tile = || {
+            if t.language == crate::Language::Msl {
+                return Ok(self.tile.unwrap_or_else(|| crate::gemm::simdgroup_tile(t).0));
+            }
+            self.tile.ok_or_else(|| GemmError::Invalid(format!("{}: family {:?} needs a tile", self.name, self.family)))
+        };
         let name = self.name.as_str();
         match self.family {
             Family::Tile { wf, split, token_major } => KernelInstance::gemm(t, name, shape, wf, tile()?, split, token_major),
@@ -435,7 +440,7 @@ impl Heavy {
         let (epi, bias) = match self.family {
             Family::GgmlGemv { .. } => self.spell_ir(None).map(|(_, e, b)| (e, b)),
             Family::BatchReduce { .. } => spelled(&self.epilogue, self.problem.n),
-            _ if t.language == crate::Language::Wgsl => spelled(&self.epilogue, self.problem.n),
+            _ if matches!(t.language, crate::Language::Wgsl | crate::Language::Msl) => spelled(&self.epilogue, self.problem.n),
             _ => self.spell_gemm(t),
         }
         .map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;

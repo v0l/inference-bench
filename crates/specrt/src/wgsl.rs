@@ -25,6 +25,12 @@ pub struct WgslKernel {
     pub constants: Vec<(u32, Constant)>,
 }
 
+impl WgslKernel {
+    pub fn needs_metal4(&self) -> bool {
+        self.source.contains("MetalPerformancePrimitives")
+    }
+}
+
 pub const LINEAR_TOKENS: usize = 8;
 pub const LINEAR_WORKGROUP: usize = 64;
 pub const FLASH_TOKENS: u32 = kir::wgsl::FLASH_TOKENS;
@@ -179,6 +185,43 @@ pub fn msl_gemv(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemvL
     Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: 0, constants }, launch))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct GemmLaunch {
+    pub name: &'static str,
+    pub rows_per_group: u32,
+    pub tokens_per_group: u32,
+}
+
+pub fn msl_gemm(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemmLaunch)> {
+    let wf = if key.bf16 { kir::gemm::WeightFormat::Bf16 } else { kir::gemm::WeightFormat::Ggml };
+    let name =
+        crate::gemm::intern(&format!("gemm_{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
+    let epi = if key.residual { kir::gemm::Epilogue::Residual } else { kir::gemm::Epilogue::Store };
+    let mut h = kir::heavy::Heavy::new(name, kir::heavy::Family::Tile { wf, split: false, token_major: false }, kir::heavy::Problem { n: key.n, k: key.k, act: kir::Activation::Silu }, None);
+    h.epilogue = kir::heavy::epilogue(epi, key.bias, key.n).map_err(anyhow::Error::msg)?;
+    let instance = h.compile(target, "metal_prefill").map_err(anyhow::Error::msg)?;
+    let g = kir::msl_gemm::emit(&instance).map_err(anyhow::Error::msg)?;
+    let mut bindings: Vec<Access> = g.buffers.iter().map(|b| if b.write { Access::Write } else { Access::Read }).collect();
+    bindings.push(Access::Uniform);
+    let constants = vec![(0, Constant::Uint(key.n as u32)), (1, Constant::Uint(key.k as u32))];
+    let launch = GemmLaunch { name, rows_per_group: g.tile.bm as u32, tokens_per_group: g.tile.bn as u32 };
+    Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: g.smem_bytes, constants }, launch))
+}
+
+pub fn msl_flash_prefill(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<WgslKernel> {
+    let shape = crate::codegen::attention_shape(spec, 1, max_ctx);
+    let k = kir::attention::AttentionKernel::new(target, kir::attention::Family::FlashSimdgroup, shape).map_err(anyhow::Error::msg)?;
+    let source = kir::msl_flash::emit(&k).map_err(anyhow::Error::msg)?;
+    Ok(WgslKernel {
+        name: "flash_prefill",
+        source,
+        bindings: vec![Access::Read, Access::Read, Access::Read, Access::Write, Access::Uniform],
+        threads: k.threads,
+        smem_bytes: k.smem_bytes,
+        constants: Vec::new(),
+    })
+}
+
 pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<WgslKernel>> {
     use kir::msl_ops::{MslOp, emit_op, op_launch};
     let mut out = Vec::new();
@@ -206,6 +249,9 @@ pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result
         let source = emit_op(op, &shape).map_err(anyhow::Error::msg)?;
         let (threads, smem_bytes) = op_launch(op, &shape).map_err(anyhow::Error::msg)?;
         out.push(WgslKernel { name, source, bindings, threads, smem_bytes, constants: Vec::new() });
+    }
+    if let Ok(k) = msl_flash_prefill(spec, max_ctx, target) {
+        out.push(k);
     }
     Ok(out)
 }

@@ -24,6 +24,7 @@ pub struct WMat<B: Backend> {
     sg_kernel: &'static str,
     coop_kernel: &'static str,
     gemv: Option<wgsl::GemvLaunch>,
+    gemm: Option<wgsl::GemmLaunch>,
 }
 
 struct LayerBuffers<B: Backend> {
@@ -131,11 +132,18 @@ fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str, b
             if !w.pending.iter().any(|k| k.name == kernel.name) {
                 w.pending.push(kernel);
             }
-            Some(launch)
+            let gemm = wgsl::msl_gemm(w.target, key).ok().map(|(kernel, launch)| {
+                if !w.pending.iter().any(|k| k.name == kernel.name) {
+                    w.pending.push(kernel);
+                }
+                launch
+            });
+            (Some(launch), gemm)
         }
-        None => None,
+        None => (None, None),
     };
-    Ok(WMat { bytes: rows.len_bytes() as u64 + rows.rows.len() as u64 * 4, sg_kernel, coop_kernel, gemv, data, rows: table, nrows: nrows as u32, cols: rows.cols as u32 })
+    let (gemv, gemm) = gemv;
+    Ok(WMat { bytes: rows.len_bytes() as u64 + rows.rows.len() as u64 * 4, sg_kernel, coop_kernel, gemv, gemm, data, rows: table, nrows: nrows as u32, cols: rows.cols as u32 })
 }
 
 fn upload_floats<B: Backend>(be: &B, v: &[f32]) -> Result<B::Buffer> {
@@ -225,9 +233,23 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                     return Ok(());
                 }
                 let w = self.weight(weight, l);
+                let bias = l.and_then(|l| l.bias.as_ref()).filter(|_| weight == Weight::Qkv);
+                if rows > 1
+                    && let Some(g) = w.gemm
+                {
+                    let mut buffers: Vec<&B::Buffer> = vec![&w.data];
+                    if !w.gemv.is_some_and(|v| v.name.starts_with("gemv_bf16")) {
+                        buffers.push(&w.rows);
+                    }
+                    if let Some(b) = bias {
+                        buffers.push(b);
+                    }
+                    buffers.push(self.buf(input));
+                    buffers.push(self.buf(output));
+                    return be.dispatch(g.name, &buffers, [r, 0, 0, 0, 0, 0, 0, 0], [w.nrows.div_ceil(g.rows_per_group), r.div_ceil(g.tokens_per_group), 1]);
+                }
                 let launch = w.gemv.context("the metal backend has no gemv kernel for this matrix")?;
                 let bf16 = launch.name.starts_with("gemv_bf16");
-                let bias = l.and_then(|l| l.bias.as_ref()).filter(|_| weight == Weight::Qkv);
                 let mut buffers: Vec<&B::Buffer> = vec![&w.data];
                 if !bf16 {
                     buffers.push(&w.rows);
@@ -277,6 +299,18 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                     [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0],
                     [(a.heads + 2 * a.kv_heads) as u32, r, 1],
                 )
+            }
+            Op::Flash | Op::FlashLegacy | Op::DecodeAttention if m.msl => {
+                let l = l.expect("attention needs a layer");
+                if rows > 1 {
+                    return be.dispatch(
+                        "flash_prefill",
+                        &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
+                        [run.pos0 as u32, r, m.max_ctx as u32, 0, 0, 0, 0, 0],
+                        [spec.attention.heads as u32, r.div_ceil(kir::msl_flash::QUERIES as u32), 1],
+                    );
+                }
+                be.dispatch("flash_decode", &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r, 1])
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention => {
                 let l = l.expect("attention needs a layer");
@@ -468,7 +502,7 @@ impl<B: Backend> Dense<B> {
             }
         };
         ensure!(n >= 1 && pos0 + n <= m.max_ctx, "{n} rows at position {pos0} exceed max_ctx {}", m.max_ctx);
-        let chunk = if m.msl { 1 } else { PREFILL_CHUNK };
+        let chunk = PREFILL_CHUNK;
         let plan = if decode { &m.decode } else { &m.prefill };
         let mut carried = Vec::new();
         let mut token = 0;
@@ -579,7 +613,7 @@ impl<B: Backend> Dense<B> {
         let mut logits = Vec::new();
         let n = prompt.len();
         let mut c0 = 0;
-        let chunk = if m.msl { 1 } else { PREFILL_CHUNK };
+        let chunk = PREFILL_CHUNK;
         while c0 < n {
             let rows = chunk.min(n - c0);
             let last = c0 + rows == n;

@@ -108,7 +108,7 @@ In order, each a slice in section 6:
 | M4 | decode attention (`attention::Family::SplitDecode` lowering: simdgroups split the keys, partials merged in threadgroup memory, as `flash_decode` does) and the rope plus KV write (`Family::RopeKv`) | completes decode; the first end to end run on the Metal backend |
 | M5 | prefill: `gemm::Mainloop::Simdgroup { tile, half }` for `Kind::Tile` (replaces `linear_coop`), then `attention::Family::FlashSimdgroup` (replaces `flash_coop`) | the TFLOP/s claim; needs M3's decoders for the tile load |
 | later | `Scan`, `Rows`, `Recurrence` bodies (attention nodes, delta-net, Mamba), MoE, FP8 and NVFP4 decode in registers | what `wgsl::unsupported` refuses today; each its own issue when a Mac model needs it |
-| later | `Feature::NeuralAccel`: the `Simdgroup` mainloop's multiply as `matmul2d` 16x32x16 on M5 | no M5 here to measure on |
+| later | `Feature::NeuralAccel`: the `Simdgroup` mainloop's multiply as `matmul2d` 16x32x16 on M5 | emitter built (`msl_gemm.rs`, goldens `neural_*.metal`, compiles with `metal -std=metal4.0`); numerics and the 5 percent A/B still need an M5 |
 
 The tile, splits and rows per block come from formulas over the Target (smem, warp size, cores) like the CUDA ones (`gemm::Tile`, `gemv::gemv_geometry`), never from per model tuning. The CUDA text prims (`__shfl_xor_sync`, `cp.async`, `mma.sync`) are not translated: each family gets an MSL prim library of the same thin kind (`simd_sum`, `simd_shuffle_xor`, `threadgroup_barrier`, `simdgroup_load`), and `Kind::languages()` and `attention::Family::needs()` list which families have one.
 
@@ -125,6 +125,35 @@ Each with the kernel and the number in the message, as the CUDA side does. M0 ch
 - 64 bit atomics (the allreduce and some MoE counters) on Apple7 and Apple8.
 
 One check is not static: Metal may lower `maxTotalThreadsPerThreadgroup` below the requested threads when a kernel uses many registers. The backend reads it after `newComputePipelineStateWithFunction` and fails naming the kernel, the threads asked and the threads allowed, the same way the CUDA path reports an occupancy failure.
+
+### M5 simdgroup GEMM, measured
+
+NeuralAccel mainloop. On a family 10 target the same `Simdgroup` tile is multiplied by one `matmul2d` over the whole 64x64 tile (K step 32, half inputs, float destination, `execution_simdgroups<4>`, row major tiles in threadgroup memory, no 8x8 block layout), then `ct.store` to the threadgroup scratch the epilogue already reads. The MPP descriptor fixes the operation (tile m, n, k, transposes, accumulate mode) and the implementation picks the hardware fragment (16x32x16 on M5) and its lane layout, so splitting the tile into 16x32x16 pieces by hand adds nothing the compiler does not do, and the source does not hard code a layout that may differ between OS releases. The backend compiles any kernel containing MetalPerformancePrimitives with `MTLLanguageVersion4_0` and every other kernel with the default. The A/B on an M5 compares this kernel against the 8x8 simdgroup kernel (an apple9 target built on the same machine) for bf16 and Q4_K at m=4096 n=512 k=14336 with `simdgroup_gemm_time_per_dispatch`, same alternating rounds, plus the numerics test with the apple10 target; the pass bar is the 5 percent of the issue. If the whole tile call loses by more than that, try 32x32 tiles per simdgroup (`execution_simdgroup`) before concluding the neural path is slower.
+
+`gemm::Mainloop::Simdgroup { tile, half }` (`kir/src/msl_gemm.rs`) is built for bf16 and Q4_K/Q6_K: 64x64 half tiles from `gemm::simdgroup_tile` (smem formula, 64x32 when 64x64 does not fit), 8x8 block tile layout, 16 weight packed dequant per thread, `simdgroup_store` for full tiles. Quiet-ish M1 Pro (load average 50 to 95 from other jobs, so read as a lower bound), m=4096 n=512 k=14336, three alternating rounds, wgpu control first:
+
+| Format | WGSL `linear_coop` TFLOP/s | MSL simdgroup TFLOP/s | Change |
+|---|---|---|---|
+| bf16 | 1.93 to 1.96 | 2.51 to 2.53 | +29% |
+| Q4_K | 2.29 to 2.31 | 2.75 | +19% |
+| Q6_K | 2.13 to 2.18 | 2.77 | +28% |
+
+All three clear the 5% bar. Half tiles give about 2e-4 relative error against an f64 matmul and under 5e-6 against a reference that rounds A and B to half the same way (`specrt/tests/metal_gemm.rs` asserts both). A rerun at load 25 to 40 gave 2.23 to 2.33 TFLOP/s for the MSL kernel against 1.33 to 1.83 for the wgpu control, same ordering.
+
+`Dense` on the Metal backend now prefills in chunks of 512 through `specrt::wgsl::msl_gemm` and `flash_prefill` (`kir/src/msl_flash.rs`, `attention::Family::FlashSimdgroup`, 32 queries per threadgroup, causal over several query blocks and partial key tiles, tested against a CPU softmax); one row steps still use the GEMV and `flash_decode`. Correctness on the Mac with the new path: Qwen3-0.6B bf16 mean KL 7.0e-7 against CUDA with 64 of 64 greedy tokens equal, Q4_K_M mean KL 7.9e-5 with 32 of 32 equal, park and resume bit identical, greedy text equal to `llama-completion --temp 0` on Qwen3-0.6B bf16, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M.
+
+Model level prefill tok/s, `bench --wgpu` against `bench --metal`, 3 runs per cell, 16 new tokens, alternating order, one Mac, load average (1 minute) at the start of each cell. Another session ran its own `bench --metal` on the Mac during part of this, so every row is noisy and the wgpu against wgpu control spread was wide (BF16 control, same binary on both sides: 854 against 1442 at 128, 561 against 1018 at 1,024, 401 against 576 at 4,096):
+
+| Model | Prompt | wgpu (rounds 1 to 3) | metal (rounds 1 to 3) | Load |
+|---|---|---|---|---|
+| Qwen3-0.6B BF16 | 128 | 1351, 842, 1391 | 1428, 1465, 1896 | 47, 8, 5 (wgpu); 29, 15, 6 (metal) |
+| Qwen3-0.6B BF16 | 1,024 | 1520, 977, 1296 | 887, 889, 921 | same |
+| Qwen3-0.6B BF16 | 4,096 | 642, 461, 654 | 322, 324, 336 | same |
+| Qwen3-0.6B Q4_K_M | 128 | 1451, 889, 1455 | 915, 1379, 884 | 6, 4, 5 (wgpu); 5, 6, 4 (metal) |
+| Qwen3-0.6B Q4_K_M | 1,024 | 1314, 876, 1299 | 739, 824, 525 | same |
+| Qwen3-0.6B Q4_K_M | 4,096 | 656, 420, 646 | 240, 332, 179 | same |
+
+The kernel win does not carry to the model. At 1,024 and 4,096 the Metal path is 30 to 70% slower than wgpu, and at 128 it is within the noise. The cause is attention. Paired kernel timing of `flash_prefill` on Metal against `flash_coop` on wgpu, 512 query rows, 3 runs at load 7 to 180 (so wide): at pos0 0 the ratio coop/metal was 1.39, 0.62, 1.05 (no 5% win), at pos0 3,584 it was 0.72, 0.89, 0.69 (Metal 11 to 31% slower). Metal prefill with `flash_prefill` removed (rows through `flash_decode`) is far worse, 150 tok/s at 4,096 against 322, so `flash_prefill` stays as the Metal prefill attention, but it does not clear the 5% bar against `flash_coop` and is not a speed claim. Decision: `[runtime] backend` stays `wgpu`; the simdgroup GEMM stays in kir (it clears 5% as a kernel); next work is the long context key loop in `msl_flash.rs`, which stages K and V one 32 key tile at a time with two barriers per tile. Not run: `mac_vs_llama.sh` and llama.cpp `test-backend-ops perf -o MUL_MAT -b MTL0`.
 
 ### Where the MSL runs
 
@@ -180,7 +209,44 @@ Counts for Qwen3-0.6B Q4_K_M decode, one token, from the #828 trace: 57 `rmsnorm
 | R3 | Weights as `newBufferWithBytesNoCopy` over the page aligned GGUF or safetensors mmap, held in an `MTLResidencySet` | the 5.4 s first touch copy measured in #823 (2.5 s with `madvise`) | macOS 15+ (the Mac is on 26) | load time; 0 dispatches |
 | R4 | Keep warm: an idle tick that commits a tiny blit touching the residency sets, as `keepalive.zig` does | the clock ramp and residency loss on the first request after idle | R3 | time to first token after idle; 0 dispatches. `[runtime] keep_warm_s`, default 0 until measured |
 
-Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt/src/backends/admission.rs`): a single GGML part that is still a borrowed slice of the mmap becomes a `newBufferWithBytesNoCopy` buffer over its pages (the buffer binds at the in page offset, which must be 16 byte aligned, otherwise the tensor is copied). Every weight, KV and scratch buffer is added to one `MTLResidencySet` attached to the queue and committed before the next submit. `[runtime] nocopy_weights` (default on) turns the mapping off. Admission counts the bytes each buffer holds (whole pages for a mapped one) and refuses an allocation that would pass `recommendedMaxWorkingSetSize` minus 5% with `WorkingSetExceeded`; `metal::working_set_budget()` is the same figure for the planner and the app. `[runtime] keep_warm_s` (spec and server config, default 0) starts a thread that, after that many idle seconds, re-commits the set and submits a 16 byte blit. The measurements are in the issue.
+Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt/src/backends/admission.rs`): a single GGML part that is still a borrowed slice of the mmap becomes a `newBufferWithBytesNoCopy` buffer over its pages (the buffer binds at the in page offset, which must be 16 byte aligned, otherwise the tensor is copied). Every weight, KV and scratch buffer is added to one `MTLResidencySet` attached to the queue and committed before the next submit. `[runtime] nocopy_weights` (default on) turns the mapping off. Admission counts the bytes each buffer holds (whole pages for a mapped one) and refuses an allocation that would pass `recommendedMaxWorkingSetSize` minus 5% with `WorkingSetExceeded`; `metal::working_set_budget()` is the same figure for the planner and the app. `[runtime] keep_warm_s` (spec and server config, default 60) starts a thread that, after that many idle seconds, re-commits the set and submits a 16 byte blit. The measurements are in the issue.
+
+Greedy text: `greedy_text_is_identical_with_and_without_nocopy_weights` (`metal_runtime.rs`, `Engine::generate`, three prompts, 24 tokens, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M) passes on the Mac: NoCopy and copied weights give the same text. `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 53.64s`.
+
+Idle TTFT (`time_to_first_token_after_idle`, `scripts/mac-idle-ttft.sh`, Qwen2.5-7B Q4_K_M, M1 Pro). Each run is a fresh process after `sudo purge`, waits for the 1 minute load to drop under its 15 minute figure, then times the first token (`Engine::generate`, 1 token) after the idle. Order alternates per round, so load hits both settings alike. The `inference-bench host` process stayed under 1% CPU. Load is the 1, 5 and 15 minute average at the start of the run. Figures are relative to this Mac, not absolute.
+
+| round | idle | keep_warm_s | load at start | first token ms | change |
+|---|---|---|---|---|---|
+| 1 | 5 min | 0 | 19.5 24.1 20.5 | 11780 | |
+| 1 | 5 min | 60 | 6.3 11.6 15.6 | 694 | -94% |
+| 1 | 15 min | 0 | 5.5 7.7 12.5 | 20374 | |
+| 1 | 15 min | 60 | 7.1 19.9 31.8 | 3588 | -82% |
+| 2 | 5 min | 60 | 5.3 13.1 19.2 | 716 | |
+| 2 | 5 min | 0 | 4.9 7.9 14.8 | 11110 | -94% |
+| 2 | 15 min | 60 | 3.2 5.3 11.4 | 2622 | |
+| 2 | 15 min | 0 | 4.8 5.0 7.4 | 8677 | -70% |
+| 3 | 5 min | 0 | 2.6 3.0 4.4 | 8147 | |
+| 3 | 5 min | 60 | 3.6 3.5 4.2 | 725 | -91% |
+| 3 | 15 min | 0 | 4.1 4.4 4.4 | 10064 | |
+| 3 | 15 min | 60 | 2.9 3.2 3.6 | 1587 | -84% |
+
+Keep warm off, 5 min idle: 8.1 to 11.8 s. Keep warm 60, 5 min idle: 0.69 to 0.72 s. Off, 15 min: 8.7 to 20.4 s. On, 15 min: 1.6 to 3.6 s. Every paired run improved by far more than 5 percent (70 to 94%), and the ranges do not overlap, so `keep_warm_s` now defaults to 60. Set 0 to turn it off. One outlier: the first run with keep warm 60 at 15 min in round 1 had hot_ms 45670 (a load spike at 31.8 on the 15 minute average) yet the first token still came in at 3588 ms.
+
+Cost while busy: the tick thread in `keep_warm` (`metal.rs`) fires only when `now - last_submit_ms >= keep_warm_s`, and every `submit` stores `last_submit_ms`, so a running request never sees a tick. Cost while idle: a 16 byte blit and a residency commit once per period, so the GPU wakes and a laptop on battery draws a little more power; set `keep_warm_s = 0` there. Decode check, `bench --metal --runs 5 --set runtime.keep_warm_s=N <gguf> 128 128` (`scripts/mac-keepwarm-decode.sh`, waits for 1 minute load under 12 and under its 15 minute figure, order alternated), decode tok/s, median of 5:
+
+| round | model | keep_warm_s 0 | keep_warm_s 60 |
+|---|---|---|---|
+| 1 | Qwen3-0.6B bf16 | 116.7 | 116.7 |
+| 2 | Qwen3-0.6B bf16 | 116.9 | 116.8 |
+| 3 | Qwen3-0.6B bf16 | 116.7 | 116.5 |
+| 1 | Qwen2.5-7B Q4_K_M | 15.4 | 15.4 |
+| 2 | Qwen2.5-7B Q4_K_M | 15.4 | 15.4 |
+| 3 | Qwen2.5-7B Q4_K_M | 9.4 | 8.2 |
+| rerun 1 | Qwen2.5-7B Q4_K_M | 8.9 | 9.1 |
+| rerun 2 | Qwen2.5-7B Q4_K_M | 9.0 | 9.1 |
+| rerun 3 | Qwen2.5-7B Q4_K_M | 8.0 | 9.1 |
+
+The 7B fell from 15.4 to about 9 tok/s from round 3 on for both settings (the Mac slowed down, not the option), and one 7B run each way is noisy at that level (8.0 to 9.4 with keep warm 0). The 0.6B differs by at most 0.3% and the clean 7B rounds are identical, so keep warm costs no decode speed.
 
 Fewer GPU dispatches come from the compiler, not the runtime: the M3 slots give `Gemv::Norm` and the act epilogue to the Mac when the cost model accepts them (it rejected the norm fold for wgpu, 8.4 MB of rereads against a 1 MB saving), and `store_epilogue` removes `clear_branch` where a spec has branches.
 

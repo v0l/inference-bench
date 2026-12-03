@@ -315,6 +315,51 @@ fn attention_case(pos0: usize) {
     close(&got, &want, 2e-4, "flash_decode");
 }
 
+fn prefill_case(pos0: usize, tokens: usize) {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let ctx = 300;
+    let mut m = Metal::new(None).expect("a Metal device is required");
+    m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+    let a = &s.attention;
+    let hd = a.head_dim;
+    let row_len = s.qkv_rows();
+    let mut rng = Lcg(77 + tokens as u64);
+    let qkv: Vec<f32> = (0..tokens * row_len).map(|_| rng.unit()).collect();
+    let kv_len = a.kv_heads * ctx * hd;
+    let kcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let vcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kcache), f32_buf(&m, &vcache));
+    let ob = f32_buf(&m, &vec![0.0; tokens * a.heads * hd]);
+    let grid = [a.heads as u32, (tokens as u32).div_ceil(kir::msl_flash::QUERIES as u32), 1];
+    m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], [pos0 as u32, tokens as u32, ctx as u32, 0, 0, 0, 0, 0], grid).unwrap();
+    m.submit().unwrap();
+    let got = read_f32(&m, &ob, tokens * a.heads * hd);
+    let mut want = vec![0f32; tokens * a.heads * hd];
+    for t in 0..tokens {
+        let len = pos0 + t + 1;
+        for h in 0..a.heads {
+            let kvh = h / (a.heads / a.kv_heads);
+            let q = &qkv[t * row_len + h * hd..t * row_len + (h + 1) * hd];
+            let scores: Vec<f64> = (0..len).map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
+            let mx = scores.iter().cloned().fold(f64::MIN, f64::max);
+            let e: Vec<f64> = scores.iter().map(|x| (x - mx).exp()).collect();
+            let z: f64 = e.iter().sum();
+            for d in 0..hd {
+                want[(t * a.heads + h) * hd + d] = ((0..len).map(|k| e[k] * vcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / z) as f32;
+            }
+        }
+    }
+    close(&got, &want, 5e-4, &format!("flash_prefill pos0 {pos0} tokens {tokens}"));
+}
+
+#[test]
+fn prefill_attention_is_causal_over_query_blocks_and_partial_key_tiles() {
+    for (pos0, tokens) in [(0, 1), (0, 5), (0, 32), (0, 33), (0, 100), (7, 40), (31, 65), (100, 150)] {
+        prefill_case(pos0, tokens);
+    }
+}
+
 #[test]
 fn decode_attention_matches_a_cpu_softmax_reference_at_partial_key_tiles() {
     for pos0 in [0, 1, 7, 8, 63, 64, 200, 299] {
@@ -397,6 +442,59 @@ mod against_wgpu {
         w.dispatch(name, &refs, params, grid).unwrap();
         w.submit().unwrap();
         w.download(bufs.last().unwrap(), 0, out_len as u64 * 4).unwrap().as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    }
+
+    #[test]
+    #[ignore = "prints flash prefill time on Metal and wgpu for the paired kernel A/B"]
+    fn flash_prefill_time_against_flash_coop() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let s = spec();
+        let a = &s.attention;
+        let (hd, row_len) = (a.head_dim, s.qkv_rows());
+        let mut rng = Lcg(91);
+        for (pos0, rows) in [(0usize, 512usize), (3584, 512)] {
+            let ctx = pos0 + rows;
+            let qkv: Vec<f32> = (0..rows * row_len).map(|_| rng.unit()).collect();
+            let kv: Vec<f32> = (0..a.kv_heads * ctx * hd).map(|_| rng.unit()).collect();
+            let mut m = Metal::new(None).unwrap();
+            m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+            let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kv), f32_buf(&m, &kv));
+            let ob = f32_buf(&m, &vec![0.0; rows * a.heads * hd]);
+            let grid = [a.heads as u32, (rows as u32).div_ceil(kir::msl_flash::QUERIES as u32), 1];
+            let params = [pos0 as u32, rows as u32, ctx as u32, 0, 0, 0, 0, 0];
+            for _ in 0..3 {
+                m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], params, grid).unwrap();
+            }
+            m.submit().unwrap();
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], params, grid).unwrap();
+            }
+            m.submit().unwrap();
+            let metal = t.elapsed().as_secs_f64() / 20.0;
+            let mut w = Wgpu::new(None).expect("a wgpu adapter is required");
+            w.compile(&wgsl::generate(&s, ctx, &w.limits().target()).unwrap()).unwrap();
+            let mk = |v: &[f32]| {
+                let b = w.alloc(v.len() as u64 * 4).unwrap();
+                w.upload(&b, 0, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+                b
+            };
+            let (wq, wk, wv) = (mk(&qkv), mk(&kv), mk(&kv));
+            let wo = mk(&vec![0.0; rows * a.heads * hd]);
+            let wgrid = [a.heads as u32, (rows as u32).div_ceil(wgsl::FLASH_COOP_QUERIES), 1];
+            let wparams = [pos0 as u32, rows as u32, 0, 0, 0, 0, 0, 0];
+            for _ in 0..3 {
+                w.dispatch("flash_coop", &[&wq, &wk, &wv, &wo], wparams, wgrid).unwrap();
+            }
+            w.submit().unwrap();
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                w.dispatch("flash_coop", &[&wq, &wk, &wv, &wo], wparams, wgrid).unwrap();
+            }
+            w.submit().unwrap();
+            let coop = t.elapsed().as_secs_f64() / 20.0;
+            println!("flash pos0 {pos0} rows {rows}: metal flash_prefill {:.3} ms, wgpu flash_coop {:.3} ms, ratio {:.2}", metal * 1e3, coop * 1e3, coop / metal);
+        }
     }
 
     #[test]

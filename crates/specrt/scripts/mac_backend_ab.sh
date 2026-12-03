@@ -14,7 +14,7 @@ RUNS=${RUNS:-5}
 MODELS=${MODELS-"Qwen3-0.6B-BF16 Qwen3-0.6B-Q4_K_M Llama-3.2-1B-Instruct-Q4_K_M Qwen2.5-7B-Instruct-Q4_K_M"}
 LENS=${LENS:-128,1024}
 OUT=${OUT:-$HOME/bench-out/backend-ab-$(date +%Y%m%d-%H%M)}
-SRC=$HOME/git/ib-bench
+SRC=${SRC:-$HOME/git/ib-bench}
 mkdir -p "$OUT"
 
 (cd "$SRC" && cargo build --release -p inference-bench-specrt --features wgpu,metal --bin bench)
@@ -50,6 +50,7 @@ phase metal wgpu metal
 python3 - "$OUT" <<'PY'
 import sys, glob, re, os, statistics
 out = sys.argv[1]
+METRIC = 2 if os.environ.get("METRIC") == "prefill" else 3
 cells = {}
 for f in glob.glob(out + "/*.txt"):
     base = os.path.basename(f)
@@ -58,7 +59,7 @@ for f in glob.glob(out + "/*.txt"):
     phase, rnd, rest = base.split(".", 2)
     model, side, _ = rest.rsplit(".", 2)
     for m in re.finditer(r"prompt=(\d+) prefill=([\d.]+) tok/s decode=([\d.]+) tok/s", open(f).read()):
-        cells.setdefault((phase, model, int(m[1]), side), []).append(float(m[3]))
+        cells.setdefault((phase, model, int(m[1]), side), []).append(float(m[METRIC]))
 print(f"{'model':34} {'prompt':>6} {'ctl A':>8} {'ctl B':>8} {'ctl B/A':>8} {'ctl spread':>10} {'wgpu':>8} {'metal':>8} {'m/w':>7}")
 for model in sorted({k[1] for k in cells}):
     for p in sorted({k[2] for k in cells if k[1] == model}):

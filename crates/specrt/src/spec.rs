@@ -275,7 +275,7 @@ pub struct RuntimeOptions {
     pub quantize_recipe: Option<PathBuf>,
     #[serde(skip_serializing_if = "is_false")]
     pub quantize_cache: bool,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default = "default_keep_warm_s", skip_serializing_if = "is_default_keep_warm_s")]
     pub keep_warm_s: u32,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub nocopy_weights: bool,
@@ -580,7 +580,7 @@ impl Default for RuntimeOptions {
             quantize: QuantizeChoice::Off,
             quantize_recipe: None,
             quantize_cache: false,
-            keep_warm_s: 0,
+            keep_warm_s: DEFAULT_KEEP_WARM_S,
             nocopy_weights: true,
             pipeline_depth: 0,
             metal_icb: false,
@@ -2043,6 +2043,16 @@ fn is_one_plane(n: &u8) -> bool {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+pub const DEFAULT_KEEP_WARM_S: u32 = 60;
+
+fn default_keep_warm_s() -> u32 {
+    DEFAULT_KEEP_WARM_S
+}
+
+fn is_default_keep_warm_s(n: &u32) -> bool {
+    *n == DEFAULT_KEEP_WARM_S
 }
 
 fn is_false(b: &bool) -> bool {

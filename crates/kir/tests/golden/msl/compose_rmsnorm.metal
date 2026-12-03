@@ -14,8 +14,8 @@ kernel void rmsnorm(
     constexpr uint WIDTH = 1024u;
     constexpr float EPS = 1e-6f;
     threadgroup float red[32];
-    x += (ulong)wid.x * WIDTH;
-    out += (ulong)wid.x * WIDTH;
+    x += (ulong)(wid.x + p.a[0]) * WIDTH;
+    out += (ulong)(wid.x + p.a[1]) * WIDTH;
     float ss = 0.0f;
     for (uint i = lid.x; i < WIDTH; i += 1024u) {
         ss += x[i] * x[i];
