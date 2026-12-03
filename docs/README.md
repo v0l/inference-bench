@@ -39,6 +39,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | Doc | Covers | Code |
 |---|---|---|
 | [models/qwen3.8-27b.md](models/qwen3.8-27b.md) | the 27B FP8 and NVFP4 checkpoints, specs, memory, current speed and gates | `crates/specrt/tests/fixtures/qwen3.8-27b-nvfp4.toml`, `crates/specrt/tests/real27b.rs` |
+| [models/ergo.md](models/ergo.md) | Amazon Ergo: gap list against the engine, tiny fixture, what the family file waits for | `crates/specrt/scripts/tiny_ergo.py`, `crates/specrt/tests/fixtures/tiny-ergo` |
 | [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.kir`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
 | [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.kir` |
 | [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.kir` |

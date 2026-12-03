@@ -889,3 +889,38 @@ fn the_quantize_keep_list_comes_from_the_family_and_keeps_edges_embeddings_heads
     assert!(!text.contains("quant_keep"), "the default keep list is not written into a spec");
     assert_eq!(Spec::parse(&text).unwrap().quant_keep, *keep);
 }
+
+#[test]
+fn ergo_configs_are_refused_until_the_family_lands() {
+    for name in ["ergo.config.json", "tiny-ergo/config.json"] {
+        let json = std::fs::read_to_string(root().join("tests/fixtures").join(name)).unwrap();
+        let err = Spec::from_hf_config(&json).unwrap_err().to_string();
+        assert!(err.contains("model_type ergo is not supported"), "{name}: {err}");
+    }
+}
+
+#[test]
+fn the_tiny_ergo_config_keeps_the_real_flags_and_a_consistent_head() {
+    let read = |name: &str| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(root().join("tests/fixtures").join(name)).unwrap()).unwrap() };
+    let (real, tiny) = (read("ergo.config.json"), read("tiny-ergo/config.json"));
+    let flags = [
+        "architectures",
+        "model_type",
+        "global_attention_every_n_layers",
+        "global_attention_scale",
+        "moe_expert_output_rms_norm",
+        "moe_latent_size",
+        "moe_load_balance_strategy",
+        "moe_routed_scaling_factor",
+        "moe_routing_method",
+        "num_dense_blocks",
+        "quantization_config",
+        "rms_norm_eps",
+        "tie_word_embeddings",
+        "torch_dtype",
+    ];
+    for key in flags {
+        assert_eq!(real[key], tiny[key], "{key}");
+    }
+    assert_eq!(tiny["head_dim"].as_u64().unwrap() * tiny["num_attention_heads"].as_u64().unwrap(), tiny["hidden_size"].as_u64().unwrap());
+}
