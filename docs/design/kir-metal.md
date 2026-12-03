@@ -201,7 +201,22 @@ Measured with `crates/specrt/scripts/mac_pipeline_ab.sh` (3 alternating rounds, 
 | control | Qwen3-0.6B Q4_K_M | 128 | 126.3 | 126.8 | 1.004 | n/a | 1 | 80 | 82 |
 | control | Qwen3-0.6B Q4_K_M | 1024 | 107.9 | 108.8 | 1.008 | n/a | 1 | 83 | 84 |
 
-R1 (depth 2 against depth 0) and R2 are not decided: the two R1 rounds that were valid disagree (spreads 0.03 to 1.7) and the R2 phase has not run in a quiet window. Both stay default off until a quiet run shows 5 percent or better outside the control spread.
+R1 (depth 2 against depth 0), valid rounds r1.round1 (load 6.08 4.17) and r1.round2 (3.75 4.15), control spread from control.round3 (load 5.65 5.47, ratios 0.993 to 1.008, so about 1 percent):
+
+| model | ctx | depth 0 tok/s | depth 2 tok/s | B/A | spread | rounds | enc us A | enc us B |
+|---|---|---|---|---|---|---|---|---|
+| Llama-3.2-1B Q4_K_M | 128 | 66.5 | 70.2 | 1.069 | 0.124 | 2 | 53 | 86 |
+| Llama-3.2-1B Q4_K_M | 1024 | 66.3 | 67.4 | 1.019 | 0.032 | 2 | 52 | 84 |
+| Qwen2.5-7B Q4_K_M | 128 | 9.2 | 11.8 | 1.844 | 1.687 | 2 | 1296 | 151 |
+| Qwen2.5-7B Q4_K_M | 1024 | 14.5 | 7.9 | 0.545 | n/a | 1 | 91 | 175 |
+| Qwen3-0.6B bf16 | 128 | 104.8 | 98.6 | 0.933 | 0.142 | 2 | 244 | 200 |
+| Qwen3-0.6B bf16 | 1024 | 83.0 | 77.3 | 0.912 | 0.195 | 2 | 187 | 194 |
+| Qwen3-0.6B Q4_K_M | 128 | 114.0 | 120.4 | 1.063 | 0.110 | 2 | 82 | 128 |
+| Qwen3-0.6B Q4_K_M | 1024 | 98.2 | 96.7 | 0.982 | 0.055 | 2 | 82 | 124 |
+
+Verdict R1: no. The round to round spread (0.03 to 1.7) is far above the 1 percent control spread, the bf16 cells lose 7 to 9 percent, the 7B cells swing by a factor of two, and the host encode time per token rises from about 80 us to 125 us. It never wins by 5 percent in both contexts of any model, so `pipeline_depth` stays 0.
+
+Verdict R2: unmeasured. No quiet window was available after R1 (an iOS simulator on the Mac held the load above 40 for hours), so `graphs` stays off on Metal. `mac_pipeline_ab.sh` now records a cell only when the 1 minute load is below the 15 minute average and under 6.5 with no simulator running, at the start and the end of the cell, and retries a cell up to 3 times. Run `PHASES=r2 crates/specrt/scripts/mac_pipeline_ab.sh` from the repo root when the Mac is quiet; the numerics gate for R2 already passes.
 
 ## 5. Test plan
 

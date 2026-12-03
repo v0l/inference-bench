@@ -38,8 +38,33 @@ args_for() {
   esac
 }
 
+load_ok() {
+  local l
+  l=$(uptime | sed 's/.*averages: //; s/,//g')
+  set -- $l
+  awk -v a="$1" -v c="$3" -v cap="${LOAD_CAP:-6.5}" 'BEGIN { exit !(a < c && a <= cap) }' && [ "$(pgrep -f simruntime | wc -l | tr -d ' ')" -eq 0 ]
+}
+
+cell() {
+  local file=$1 arm=$2 model=$3 try tmp="$1.tmp"
+  for try in 1 2 3; do
+    until load_ok; do sleep 30; done
+    local start
+    start=$(uptime | sed 's/.*averages: //')
+    "$BENCH" --metal $(args_for "$arm") --runs "$RUNS" "$HOME/models/$model.gguf" "$LENS" 128 > "$tmp" 2>&1
+    if load_ok; then
+      echo "load at start: $start; at end: $(uptime | sed 's/.*averages: //')" >> "$tmp"
+      mv "$tmp" "$file"
+      return 0
+    fi
+    echo "cell $file voided on try $try" >> "$OUT/voided.txt"
+  done
+  return 0
+}
+
 phase() {
   local name=$1 a=$2 b=$3
+  touch "$OUT/gated"
   for round in $(seq 1 "$ROUNDS"); do
     note > "$OUT/$name.round$round.load.txt"
     for m in $MODELS; do
@@ -47,7 +72,7 @@ phase() {
       for label in $order; do
         arm=$a
         [ "$label" = B ] && arm=$b
-        "$BENCH" --metal $(args_for "$arm") --runs "$RUNS" "$HOME/models/$m.gguf" "$LENS" 128 > "$OUT/$name.round$round.$m.$label.txt" 2>&1
+        cell "$OUT/$name.round$round.$m.$label.txt" "$arm" "$m"
       done
     done
   done

@@ -13,10 +13,11 @@ def quiet(path):
     return m is not None and float(m[1]) <= limit and float(m[2]) <= limit
 
 
+gated = os.path.exists(out + "/gated")
 valid = {}
 for f in glob.glob(out + "/*.load.txt"):
     phase, rnd, _ = os.path.basename(f).split(".", 2)
-    valid[(phase, rnd)] = quiet(f)
+    valid[(phase, rnd)] = gated or quiet(f)
 
 cells = {}
 for f in glob.glob(out + "/*.txt"):
