@@ -810,7 +810,7 @@ const META: &[Meta] = &[
         key: "runtime.keep_warm_s",
         label: "keep warm",
         group: Group::Runtime,
-        help: "On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. 0 is off.",
+        help: "On Metal, after this many idle seconds commit a tiny GPU copy and re-request residency of every weight and KV buffer, so the clocks and the residency set stay hot for the next request. Default 60 (the first token after 5 and 15 minutes idle came back 70 to 94 percent faster in 3 paired rounds on a 7B Q4_K_M). 0 is off.",
         choices: &[],
         range: (0, 86400),
     },

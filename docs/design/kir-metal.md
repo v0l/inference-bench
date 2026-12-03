@@ -180,22 +180,28 @@ Counts for Qwen3-0.6B Q4_K_M decode, one token, from the #828 trace: 57 `rmsnorm
 | R3 | Weights as `newBufferWithBytesNoCopy` over the page aligned GGUF or safetensors mmap, held in an `MTLResidencySet` | the 5.4 s first touch copy measured in #823 (2.5 s with `madvise`) | macOS 15+ (the Mac is on 26) | load time; 0 dispatches |
 | R4 | Keep warm: an idle tick that commits a tiny blit touching the residency sets, as `keepalive.zig` does | the clock ramp and residency loss on the first request after idle | R3 | time to first token after idle; 0 dispatches. `[runtime] keep_warm_s`, default 0 until measured |
 
-Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt/src/backends/admission.rs`): a single GGML part that is still a borrowed slice of the mmap becomes a `newBufferWithBytesNoCopy` buffer over its pages (the buffer binds at the in page offset, which must be 16 byte aligned, otherwise the tensor is copied). Every weight, KV and scratch buffer is added to one `MTLResidencySet` attached to the queue and committed before the next submit. `[runtime] nocopy_weights` (default on) turns the mapping off. Admission counts the bytes each buffer holds (whole pages for a mapped one) and refuses an allocation that would pass `recommendedMaxWorkingSetSize` minus 5% with `WorkingSetExceeded`; `metal::working_set_budget()` is the same figure for the planner and the app. `[runtime] keep_warm_s` (spec and server config, default 0) starts a thread that, after that many idle seconds, re-commits the set and submits a 16 byte blit. The measurements are in the issue.
+Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt/src/backends/admission.rs`): a single GGML part that is still a borrowed slice of the mmap becomes a `newBufferWithBytesNoCopy` buffer over its pages (the buffer binds at the in page offset, which must be 16 byte aligned, otherwise the tensor is copied). Every weight, KV and scratch buffer is added to one `MTLResidencySet` attached to the queue and committed before the next submit. `[runtime] nocopy_weights` (default on) turns the mapping off. Admission counts the bytes each buffer holds (whole pages for a mapped one) and refuses an allocation that would pass `recommendedMaxWorkingSetSize` minus 5% with `WorkingSetExceeded`; `metal::working_set_budget()` is the same figure for the planner and the app. `[runtime] keep_warm_s` (spec and server config, default 60) starts a thread that, after that many idle seconds, re-commits the set and submits a 16 byte blit. The measurements are in the issue.
 
 Greedy text: `greedy_text_is_identical_with_and_without_nocopy_weights` (`metal_runtime.rs`, `Engine::generate`, three prompts, 24 tokens, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M) passes on the Mac: NoCopy and copied weights give the same text. `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 53.64s`.
 
-Idle TTFT (`time_to_first_token_after_idle`, `scripts/mac-idle-ttft.sh`, Qwen2.5-7B Q4_K_M, `sudo purge` before each run, order alternated per round). The Mac was not quiet (a host process and other builds ran, 1 minute load average 4 to 43), so the figures are relative only. Partial, the run was stopped after round 2 part 1:
+Idle TTFT (`time_to_first_token_after_idle`, `scripts/mac-idle-ttft.sh`, Qwen2.5-7B Q4_K_M, M1 Pro). Each run is a fresh process after `sudo purge`, waits for the 1 minute load to drop under its 15 minute figure, then times the first token (`Engine::generate`, 1 token) after the idle. Order alternates per round, so load hits both settings alike. The `inference-bench host` process stayed under 1% CPU. Load is the 1, 5 and 15 minute average at the start of the run. Figures are relative to this Mac, not absolute.
 
-| round | idle | keep_warm_s | load 1m | first token ms |
-|---|---|---|---|---|
-| 1 | 5 min | 0 | 42.5 | 10019 |
-| 1 | 5 min | 60 | 4.2 | 25131 |
-| 1 | 15 min | 0 | 19.9 | 35723 |
-| 1 | 15 min | 60 | 29.1 | 18796 |
-| 2 | 5 min | 60 | 14.2 | 18118 |
-| 2 | 5 min | 0 | 6.8 | 22708 |
+| round | idle | keep_warm_s | load at start | first token ms | change |
+|---|---|---|---|---|---|
+| 1 | 5 min | 0 | 19.5 24.1 20.5 | 11780 | |
+| 1 | 5 min | 60 | 6.3 11.6 15.6 | 694 | -94% |
+| 1 | 15 min | 0 | 5.5 7.7 12.5 | 20374 | |
+| 1 | 15 min | 60 | 7.1 19.9 31.8 | 3588 | -82% |
+| 2 | 5 min | 60 | 5.3 13.1 19.2 | 716 | |
+| 2 | 5 min | 0 | 4.9 7.9 14.8 | 11110 | -94% |
+| 2 | 15 min | 60 | 3.2 5.3 11.4 | 2622 | |
+| 2 | 15 min | 0 | 4.8 5.0 7.4 | 8677 | -70% |
+| 3 | 5 min | 0 | 2.6 3.0 4.4 | 8147 | |
+| 3 | 5 min | 60 | 3.6 3.5 4.2 | 725 | -91% |
+| 3 | 15 min | 0 | 4.1 4.4 4.4 | 10064 | |
+| 3 | 15 min | 60 | 2.9 3.2 3.6 | 1587 | -84% |
 
-The spread inside one setting (10 to 36 s for keep warm off) is larger than any difference between settings, and the first token after a purge is dominated by re-reading weights from disk, which keep warm does not touch. No 5 percent improvement in all paired runs, so `keep_warm_s` stays 0.
+Keep warm off, 5 min idle: 8.1 to 11.8 s. Keep warm 60, 5 min idle: 0.69 to 0.72 s. Off, 15 min: 8.7 to 20.4 s. On, 15 min: 1.6 to 3.6 s. Every paired run improved by far more than 5 percent (70 to 94%), and the ranges do not overlap, so `keep_warm_s` now defaults to 60. Set 0 to turn it off. One outlier: the first run with keep warm 60 at 15 min in round 1 had hot_ms 45670 (a load spike at 31.8 on the 15 minute average) yet the first token still came in at 3588 ms.
 
 Fewer GPU dispatches come from the compiler, not the runtime: the M3 slots give `Gemv::Norm` and the act epilogue to the Mac when the cost model accepts them (it rejected the norm fold for wgpu, 8.4 MB of rereads against a 1 MB saving), and `store_epilogue` removes `clear_branch` where a spec has branches.
 

@@ -50,9 +50,9 @@ fn memory_admission_refuses_before_allocating_with_a_lowered_limit() {
 }
 
 #[test]
-fn keep_warm_ticks_while_idle_and_is_off_by_default() {
+fn keep_warm_ticks_while_idle_and_zero_turns_it_off() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let off = Metal::new(None).unwrap();
+    let off = Metal::with_options(None, MetalOptions { keep_warm_s: 0, ..MetalOptions::default() }).unwrap();
     let on = Metal::with_options(None, MetalOptions { keep_warm_s: 1, ..MetalOptions::default() }).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(3500));
     assert_eq!(off.keep_warm_ticks(), 0);
