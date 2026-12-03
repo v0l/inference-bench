@@ -292,14 +292,6 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention if m.msl => {
                 let l = l.expect("attention needs a layer");
-                if rows > 1 {
-                    return be.dispatch(
-                        "flash_prefill",
-                        &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
-                        [run.pos0 as u32, r, m.max_ctx as u32, 0, 0, 0, 0, 0],
-                        [spec.attention.heads as u32, r.div_ceil(kir::msl_flash::QUERIES as u32), 1],
-                    );
-                }
                 be.dispatch("flash_decode", &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r, 1])
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention => {
