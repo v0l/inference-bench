@@ -188,7 +188,8 @@ pub struct GemmLaunch {
 
 pub fn msl_gemm(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemmLaunch)> {
     let wf = if key.bf16 { kir::gemm::WeightFormat::Bf16 } else { kir::gemm::WeightFormat::Ggml };
-    let name = crate::gemm::intern(&format!("gemm_{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
+    let name =
+        crate::gemm::intern(&format!("gemm_{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
     let epi = if key.residual { kir::gemm::Epilogue::Residual } else { kir::gemm::Epilogue::Store };
     let mut h = kir::heavy::Heavy::new(name, kir::heavy::Family::Tile { wf, split: false, token_major: false }, kir::heavy::Problem { n: key.n, k: key.k, act: kir::Activation::Silu }, None);
     h.epilogue = kir::heavy::epilogue(epi, key.bias, key.n).map_err(anyhow::Error::msg)?;
@@ -205,7 +206,14 @@ pub fn msl_flash_prefill(spec: &Spec, max_ctx: usize, target: &kir::Target) -> R
     let shape = crate::codegen::attention_shape(spec, 1, max_ctx);
     let k = kir::attention::AttentionKernel::new(target, kir::attention::Family::FlashSimdgroup, shape).map_err(anyhow::Error::msg)?;
     let source = kir::msl_flash::emit(&k).map_err(anyhow::Error::msg)?;
-    Ok(WgslKernel { name: "flash_prefill", source, bindings: vec![Access::Read, Access::Read, Access::Read, Access::Write, Access::Uniform], threads: k.threads, smem_bytes: k.smem_bytes, constants: Vec::new() })
+    Ok(WgslKernel {
+        name: "flash_prefill",
+        source,
+        bindings: vec![Access::Read, Access::Read, Access::Read, Access::Write, Access::Uniform],
+        threads: k.threads,
+        smem_bytes: k.smem_bytes,
+        constants: Vec::new(),
+    })
 }
 
 pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<WgslKernel>> {
