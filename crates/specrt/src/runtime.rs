@@ -3489,7 +3489,28 @@ pub fn cut_at_stop(tokens: &[u32], stop: &[u32]) -> (usize, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockUse, SmLimits, cut_at_stop, scan_beside_prep};
+    use super::{BlockUse, SmLimits, cut_at_stop, scan_beside_prep, weight_plan};
+
+    #[test]
+    fn a_hosted_engram_table_is_not_in_the_weight_plan() {
+        use crate::family::Registry;
+        use crate::runtime::stage::{StageRange, StageRole};
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-deepseek-v41-ue8m0");
+        let config = std::fs::read_to_string(folder.join("config.json")).unwrap();
+        let mut spec = crate::spec::Spec::from_hf_config_serving_in(Registry::embedded(), &config).unwrap();
+        spec.repo = folder.display().to_string();
+        let ck = crate::weights::Checkpoint::open(&folder).unwrap().renamed(&spec.tensors);
+        ck.complete_prelude(&mut spec, 0).unwrap();
+        let range = StageRange::whole(&spec);
+        let names = |spec: &crate::spec::Spec| -> Vec<String> { weight_plan(&ck, spec, range, StageRole::of(spec, range)).groups.into_iter().flatten().collect() };
+        assert!(names(&spec).iter().any(|n| n.ends_with("engram.table.weight")));
+        for h in spec.prelude.as_mut().unwrap().host.values_mut() {
+            h.min_bytes = 0;
+        }
+        let hosted = names(&spec);
+        assert!(!hosted.iter().any(|n| n.ends_with("engram.table.weight") || n.ends_with("engram.table.scale")), "{hosted:?}");
+        assert!(hosted.iter().any(|n| n.ends_with("engram.kv_proj.weight")));
+    }
 
     const SM120: SmLimits = SmLimits { sms: 188, threads: 1536, regs: 65536, smem: 102400, blocks: 32 };
 

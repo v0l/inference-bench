@@ -102,6 +102,19 @@ fn the_plan_runs_engram_before_the_attention_mix_and_carries_the_pre_mix() {
 }
 
 #[test]
+fn a_spec_with_described_attention_emits_only_the_rope_kv_stock_kernels() {
+    let spec = spec();
+    assert!(!spec.attention.node.is_empty());
+    let kernels = specrt::codegen::attention_kernels(&spec, 1, 2048, &kir::Target::sm_120()).unwrap();
+    assert!(kernels.iter().all(|k| k.family == kir::attention::Family::RopeKv));
+    let module = specrt::codegen::Module::generate_kv(&spec, 2048, 1, &kir::Target::sm_120()).unwrap();
+    for stock in ["attention_split", "attention_reduce", "flash_attention", "flash_mma", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
+        assert!(!module.kernels.contains(&stock), "{stock} is emitted for a described attention spec");
+    }
+    assert!(module.kernels.contains(&"qk_norm_rope") && module.kernels.contains(&"kv_norm_rope"));
+}
+
+#[test]
 fn the_module_builds_every_v41_kernel_from_descriptions() {
     let module = specrt::codegen::Module::generate_kv(&spec(), 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
     for k in ["hyper_carry_pre", "hyper_carry_expand", "hyper_carry_mean", "v41_pool", "v41_topk", "v41_attn", "v41_engram_hash", "v41_engram_gate"] {
