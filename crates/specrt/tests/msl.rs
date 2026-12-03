@@ -253,7 +253,12 @@ fn compare_with_cuda(spec: &Spec, mean_bound: f64, max_bound: f64, greedy: usize
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let vocab = spec.dims.vocab;
     let (cuda_logits, cuda_tokens) = reference(spec);
-    let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: std::env::var("MSL_COPY").is_err(), ..Default::default() }).unwrap(), spec, 256).unwrap();
+    let mut dense = specrt::backends::dense::Dense::load(
+        Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: std::env::var("MSL_COPY").is_err(), ..Default::default() }).unwrap(),
+        spec,
+        256,
+    )
+    .unwrap();
     let ours = dense.prompt_logits(&PROMPT).unwrap();
     let rows = PROMPT.len();
     let kls: Vec<f64> = (0..rows).map(|r| kl(&cuda_logits[r * vocab..(r + 1) * vocab], &ours[r * vocab..(r + 1) * vocab])).collect();
@@ -444,7 +449,8 @@ mod against_wgpu {
             (dense.prompt_logits(&PROMPT).unwrap(), dense.generate(&PROMPT, 32, specrt::runtime::Sampling::GREEDY).unwrap().tokens)
         };
         let (metal_logits, metal_tokens) = {
-            let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
+            let mut dense =
+                specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
             (dense.prompt_logits(&PROMPT).unwrap(), dense.generate(&PROMPT, 32, specrt::runtime::Sampling::GREEDY).unwrap().tokens)
         };
         let (wm, wx, wt) = kl_stats(&reference, &wgpu_logits, vocab);
@@ -455,11 +461,21 @@ mod against_wgpu {
         eprintln!("metal vs llama.cpp: mean KL {mm:.3e} max KL {mx:.3e} top1 {mt}/18 greedy prefix {}", prefix(&metal_tokens));
         eprintln!("metal vs wgpu: mean KL {mwm:.3e} max KL {mwx:.3e} top1 {mwt}/18");
         let last = PROMPT.len() - 1;
-        eprintln!("prompt last row llama.cpp {:?}\nwgpu {:?}\nmetal {:?}", top5(&reference[last * vocab..(last + 1) * vocab]), top5(&wgpu_logits[last * vocab..(last + 1) * vocab]), top5(&metal_logits[last * vocab..(last + 1) * vocab]));
+        eprintln!(
+            "prompt last row llama.cpp {:?}\nwgpu {:?}\nmetal {:?}",
+            top5(&reference[last * vocab..(last + 1) * vocab]),
+            top5(&wgpu_logits[last * vocab..(last + 1) * vocab]),
+            top5(&metal_logits[last * vocab..(last + 1) * vocab])
+        );
         for r in 0..PROMPT.len() {
             let (a, b) = (argmax(&reference[r * vocab..(r + 1) * vocab]), argmax(&metal_logits[r * vocab..(r + 1) * vocab]));
             if a != b {
-                eprintln!("row {r} top1 differs\nllama.cpp {:?}\nwgpu {:?}\nmetal {:?}", top5(&reference[r * vocab..(r + 1) * vocab]), top5(&wgpu_logits[r * vocab..(r + 1) * vocab]), top5(&metal_logits[r * vocab..(r + 1) * vocab]));
+                eprintln!(
+                    "row {r} top1 differs\nllama.cpp {:?}\nwgpu {:?}\nmetal {:?}",
+                    top5(&reference[r * vocab..(r + 1) * vocab]),
+                    top5(&wgpu_logits[r * vocab..(r + 1) * vocab]),
+                    top5(&metal_logits[r * vocab..(r + 1) * vocab])
+                );
             }
         }
         eprintln!("tokens llama.cpp {ref_tokens:?}\nwgpu {wgpu_tokens:?}\nmetal {metal_tokens:?}");
@@ -482,7 +498,8 @@ mod against_wgpu {
         context.extend_from_slice(&ref_tokens[..12]);
         let row = context.len() - 1;
         let llama = &step[row * vocab..(row + 1) * vocab];
-        let mut dense = specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
+        let mut dense =
+            specrt::backends::dense::Dense::load(Metal::with_options(None, specrt::backends::metal::MetalOptions { nocopy_weights: true, ..Default::default() }).unwrap(), &s, 256).unwrap();
         let metal_all = dense.prompt_logits(&context).unwrap();
         let metal = &metal_all[row * vocab..(row + 1) * vocab];
         let (l5, m5) = (top5(llama), top5(metal));
