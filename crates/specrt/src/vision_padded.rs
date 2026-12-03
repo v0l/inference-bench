@@ -1,4 +1,4 @@
-use crate::vision::{Frame, Patches, resize_bicubic};
+use crate::vision::{Frame, Patches, resize_bicubic_pil};
 use crate::weights::{bf16_to_f32, f32_to_bf16};
 use anyhow::{Context, Result, bail, ensure};
 
@@ -108,7 +108,7 @@ fn contain_size(h: usize, w: usize, target: [usize; 2]) -> (usize, usize) {
 fn pad_to(frame: &Frame, grid: &PaddedGrid, fill: u8) -> Vec<u8> {
     let [th, tw] = grid.pixels;
     let (rh, rw) = contain_size(frame.height, frame.width, grid.pixels);
-    let resized = if (rh, rw) == (frame.height, frame.width) { frame.rgb.clone() } else { resize_bicubic(&frame.rgb, frame.height, frame.width, rh, rw) };
+    let resized = if (rh, rw) == (frame.height, frame.width) { frame.rgb.clone() } else { resize_bicubic_pil(&frame.rgb, frame.height, frame.width, rh, rw) };
     if (rh, rw) == (th, tw) {
         return resized;
     }

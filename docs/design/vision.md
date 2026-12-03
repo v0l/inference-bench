@@ -35,6 +35,12 @@ Everything comes from `preprocessor_config.json` and `video_preprocessor_config.
 
 Encoding runs on a `specrt-vision` thread on its own stream: it takes every queued media request, encodes their images in batches, and the engine keeps stepping running sequences meanwhile. A request cancelled while waiting is never admitted.
 
+## DeepSeek V4.1 padded images
+
+`crates/specrt/src/vision_padded.rs` is the preprocessing of the V4.1 tower (`vision_config` model_type `deepseek_v41_vision`), matching the checkpoint's `inference/image_processor.py`: pixel bounds from `min_pixels` and `max_image_tokens`, patch grid in raster order, bicubic contain resize, grey (127) padding, bf16 values of `(x / 255 - 0.5) / 0.5`, patches of `[3, 14, 14]`. The LLM sees `image_start`, then per row `llm_w` aligner rows and one `image_newline`, then `image_end` (`image_span`, `image_tokens`); the aligner input is a 3x3 unfold of the patch grid, zero padded at the edge (`aligner_input`). Tested bit for bit in `tests/cpu/vision_padded.rs` against `tests/fixtures/v41_vision` (from `scripts/v41_vision_reference.py`, which runs the checkpoint's own processor).
+
+Not wired yet: the encoder (RMSNorm blocks, split half 2D rope, gated SiLU MLP, no position table), the aligner GEMMs, the three delimiter embeddings, the VL router bias on image tokens, and the family `[vision]` table (still `ignore = true`).
+
 ## LM integration
 
 - `Spec.rope.mrope` (`section`, `interleaved`) and `Spec.vision` come from the config; TOML specs are completed from the snapshot's `config.json` at load (`engine::complete_spec`). Text advances all three axes; a pad run gets `(t, h, w)` from its grid as in transformers' `get_rope_index`; decode positions are `index + delta`.
