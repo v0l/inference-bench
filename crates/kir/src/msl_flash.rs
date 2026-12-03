@@ -54,6 +54,7 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     o.push_str(&format!(
         "    threadgroup float shared[{total}u];
     threadgroup float* kv = shared;
+    threadgroup float4* kv4 = (threadgroup float4*)shared;
     threadgroup float* probs = shared + {tile}u;
     threadgroup float* factor = probs + {probs}u;
     uint pos0 = p.a[0];
@@ -84,9 +85,9 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     uint qrow = q0 + row;
     uint qpos = pos0 + qrow;
     for (uint k0 = 0u; k0 < nkeys; k0 += {KEYS}u) {{
-        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM; idx += {threads}u) {{
-            uint key = k0 + idx / HEAD_DIM;
-            kv[idx] = key < nkeys ? k_cache[head_base + (ulong)key * HEAD_DIM + idx % HEAD_DIM] : 0.0f;
+        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM / 4u; idx += {threads}u) {{
+            uint key = k0 + idx / (HEAD_DIM / 4u);
+            kv4[idx] = key < nkeys ? ((device const float4*)(k_cache + head_base + (ulong)key * HEAD_DIM))[idx % (HEAD_DIM / 4u)] : float4(0.0f);
         }}
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint j = 0u; j < {key_groups}u; j++) {{
@@ -125,9 +126,9 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
             factor[sg * 8u + row] = corr;
         }}
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM; idx += {threads}u) {{
-            uint key = k0 + idx / HEAD_DIM;
-            kv[idx] = key < nkeys ? v_cache[head_base + (ulong)key * HEAD_DIM + idx % HEAD_DIM] : 0.0f;
+        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM / 4u; idx += {threads}u) {{
+            uint key = k0 + idx / (HEAD_DIM / 4u);
+            kv4[idx] = key < nkeys ? ((device const float4*)(v_cache + head_base + (ulong)key * HEAD_DIM))[idx % (HEAD_DIM / 4u)] : float4(0.0f);
         }}
         threadgroup_barrier(mem_flags::mem_threadgroup);
         float f = factor[sg * 8u + fm];

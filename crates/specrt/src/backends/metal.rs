@@ -204,6 +204,7 @@ pub struct Metal {
     shared: Arc<Shared>,
     options: MetalOptions,
     _stop_warm: Option<Sender<()>>,
+    profile: Option<HashMap<String, (f64, u32)>>,
 }
 
 unsafe impl Send for Metal {}
@@ -287,7 +288,18 @@ impl Metal {
             shared,
             options,
             _stop_warm: stop_warm,
+            profile: None,
         })
+    }
+
+    pub fn profile_dispatches(&mut self, on: bool) {
+        self.profile = on.then(HashMap::new);
+    }
+
+    pub fn take_profile(&mut self) -> Vec<(String, f64, u32)> {
+        let mut rows: Vec<(String, f64, u32)> = self.profile.as_mut().map(|p| p.drain().map(|(k, (s, n))| (k, s, n)).collect()).unwrap_or_default();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        rows
     }
 
     fn residency_set(device: &ProtocolObject<dyn MTLDevice>, queue: &ProtocolObject<dyn MTLCommandQueue>) -> Option<Residency> {
@@ -555,6 +567,15 @@ impl Backend for Metal {
             MTLSize { width: grid[0] as usize, height: grid[1] as usize, depth: grid[2] as usize },
             MTLSize { width: p.threads as usize, height: 1, depth: 1 },
         );
+        if self.profile.is_some() {
+            self.submit_async()?;
+            let command = self.inflight.back().expect("the profiled dispatch was committed").clone();
+            command.waitUntilCompleted();
+            let secs = command.GPUEndTime() - command.GPUStartTime();
+            let entry = self.profile.as_mut().expect("profiling is on").entry(kernel.to_string()).or_insert((0.0, 0));
+            entry.0 += secs;
+            entry.1 += 1;
+        }
         Ok(())
     }
 

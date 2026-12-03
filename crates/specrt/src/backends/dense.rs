@@ -584,6 +584,10 @@ impl<B: Backend> Dense<B> {
         self.m.max_ctx
     }
 
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.be
+    }
+
     pub fn backend(&self) -> &B {
         &self.be
     }

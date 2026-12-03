@@ -515,7 +515,7 @@ mod against_wgpu {
         let a = &s.attention;
         let (hd, row_len) = (a.head_dim, s.qkv_rows());
         let mut rng = Lcg(91);
-        for (pos0, rows) in [(0usize, 512usize), (3584, 512)] {
+        for (pos0, rows) in [(0usize, 512usize), (1024, 512), (3584, 512)] {
             let ctx = pos0 + rows;
             let qkv: Vec<f32> = (0..rows * row_len).map(|_| rng.unit()).collect();
             let kv: Vec<f32> = (0..a.kv_heads * ctx * hd).map(|_| rng.unit()).collect();

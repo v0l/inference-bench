@@ -574,7 +574,27 @@ fn bench_metal(spec: &Spec, prompts: &[usize], new_tokens: usize) -> Result<()> 
         graphs: spec.runtime.metal_icb,
         pipeline_depth: spec.runtime.pipeline_depth,
     };
-    bench_dense(specrt::backends::metal::Metal::with_options(None, options)?, spec, prompts, new_tokens)
+    let mut be = specrt::backends::metal::Metal::with_options(None, options)?;
+    if !flags().profile {
+        return bench_dense(be, spec, prompts, new_tokens);
+    }
+    be.profile_dispatches(false);
+    let mut dense = specrt::backends::dense::Dense::load(be, spec, prompts.iter().max().copied().unwrap_or(128) + new_tokens)?;
+    for &prompt_len in prompts {
+        let prompt: Vec<u32> = (0..prompt_len as u32).map(|i| 1000 + i * 7 % 5000).collect();
+        dense.generate(&prompt, 1, Sampling::GREEDY)?;
+        let plain = dense.generate(&prompt, 1, Sampling::GREEDY)?.prefill_secs;
+        dense.backend_mut().profile_dispatches(true);
+        let profiled = dense.generate(&prompt, 1, Sampling::GREEDY)?.prefill_secs;
+        let rows = dense.backend_mut().take_profile();
+        dense.backend_mut().profile_dispatches(false);
+        let gpu: f64 = rows.iter().map(|r| r.1).sum();
+        println!("prompt={prompt_len} prefill {:.1} ms unprofiled, {:.1} ms with a wait per dispatch, {:.1} ms summed GPU time", plain * 1e3, profiled * 1e3, gpu * 1e3);
+        for (name, secs, n) in rows {
+            println!("  {name:<28} {n:>5} dispatches {:>8.2} ms total {:>8.1} us each {:>5.1}%", secs * 1e3, secs * 1e6 / n as f64, secs / gpu * 100.0);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
