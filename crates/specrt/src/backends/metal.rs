@@ -739,6 +739,7 @@ impl Metal {
                 unsafe { encoder.useResources_count_usage(first, resources.len(), usage) };
             }
         }
+        encoder.useResource_usage(ProtocolObject::from_ref(&*capture.rings[slot].params), MTLResourceUsage::Read);
         unsafe { encoder.executeCommandsInBuffer_withRange(&capture.rings[slot].icb, NSRange { location: 0, length: capture.shape.len() }) };
         encoder.endEncoding();
         Ok(())
