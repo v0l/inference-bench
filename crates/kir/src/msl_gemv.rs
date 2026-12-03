@@ -7,6 +7,7 @@ use crate::{Activation, Feature, Language, MSL_SIMD_WIDTH, Target};
 pub const MSL_GEMV_SIMDGROUPS: u32 = 4;
 pub const SUPER_BLOCK: usize = 256;
 pub const LANE_ELEMS: usize = 8;
+pub const FORMAT_CONSTANT_INDEX: u32 = 3;
 pub const FORMAT_Q4_K: u32 = 0;
 pub const FORMAT_Q6_K: u32 = 2;
 
@@ -102,7 +103,7 @@ fn constants(s: &MslGemvSpec) -> Vec<MslConstant> {
         c.push(MslConstant { name: "EPS", index: 2, kind: ConstantKind::Float, optional: false });
     }
     if s.weights == Weights::Ggml {
-        c.push(MslConstant { name: "FORMAT", index: 3, kind: ConstantKind::Uint, optional: true });
+        c.push(MslConstant { name: "FORMAT", index: FORMAT_CONSTANT_INDEX, kind: ConstantKind::Uint, optional: true });
     }
     c
 }

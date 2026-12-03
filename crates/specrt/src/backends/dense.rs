@@ -127,7 +127,7 @@ fn upload_rows<B: Backend>(be: &B, rows: DeviceRows, nrows: usize, what: &str, b
     let coop_kernel = wgsl::coop_kernel_for(&rows.rows);
     let gemv = match gemv {
         Some(w) => {
-            let key = wgsl::GemvKey { bf16, n: nrows, k: rows.cols, residual: w.residual, bias: w.bias };
+            let key = wgsl::GemvKey { bf16, n: nrows, k: rows.cols, residual: w.residual, bias: w.bias, format: wgsl::packed_gemv_format(&rows.rows) };
             let (kernel, launch) = wgsl::msl_gemv(w.target, key)?;
             if !w.pending.iter().any(|k| k.name == kernel.name) {
                 w.pending.push(kernel);

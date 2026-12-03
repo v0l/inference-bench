@@ -166,6 +166,7 @@ pub struct GemvKey {
     pub k: usize,
     pub residual: bool,
     pub bias: bool,
+    pub format: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,11 +177,14 @@ pub struct GemvLaunch {
 
 pub fn msl_gemv(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemvLaunch)> {
     let decoder = if key.bf16 { "DecBf16" } else { "DecGgml" };
-    let name = crate::gemm::intern(&format!("gemv_{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
+    let name = crate::gemm::intern(&format!("gemv_{}{}_{}{}_{}x{}", if key.bf16 { "bf16" } else { "ggml" }, key.format.filter(|_| !key.bf16).map_or(String::new(), |f| format!("f{f}")), if key.residual { "add" } else { "store" }, if key.bias { "_bias" } else { "" }, key.n, key.k));
     let op = kir::gemv::Gemv::Linear { decoder: decoder.into(), n: key.n, k: key.k, bias: key.bias, residual: key.residual };
     let g = kir::gemv::GemvKernel::new(target, name, op).map_err(anyhow::Error::msg)?.msl().map_err(anyhow::Error::msg)?;
     let bindings = g.buffers.iter().map(|b| if b.write { Access::Write } else { Access::Read }).collect();
-    let constants = vec![(0, Constant::Uint(key.n as u32)), (1, Constant::Uint(key.k as u32))];
+    let mut constants = vec![(0, Constant::Uint(key.n as u32)), (1, Constant::Uint(key.k as u32))];
+    if let Some(format) = key.format.filter(|_| !key.bf16) {
+        constants.push((kir::msl_gemv::FORMAT_CONSTANT_INDEX, Constant::Uint(format)));
+    }
     let launch = GemvLaunch { name, rows_per_group: g.rows_per_threadgroup as u32 };
     Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: 0, constants }, launch))
 }
@@ -343,6 +347,14 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
         out.push(WgslKernel { name: crate::gemm::intern(&k.name), source, bindings, threads: 0, smem_bytes: 0, constants: Vec::new() });
     }
     Ok(out)
+}
+
+pub fn packed_gemv_format(rows: &[u32]) -> Option<u32> {
+    let first = rows.first().map(|r| r & 7)?;
+    if rows.iter().any(|r| r & 7 != first) {
+        return None;
+    }
+    [kir::msl_gemv::FORMAT_Q4_K, kir::msl_gemv::FORMAT_Q6_K].contains(&first).then_some(first)
 }
 
 pub fn coop_kernel_for(rows: &[u32]) -> &'static str {

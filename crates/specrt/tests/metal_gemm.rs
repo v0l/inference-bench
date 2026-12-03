@@ -67,7 +67,7 @@ fn bytes_f32(v: &[f32]) -> Vec<u8> {
 }
 
 fn run(be: &mut Metal, weights: &[u8], table: Option<&[u32]>, w: &[f32], x: &[f32], n: usize, k: usize, tokens: usize, residual: bool, bias: Option<&[f32]>) -> Vec<f32> {
-    let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual, bias: bias.is_some() };
+    let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual, bias: bias.is_some(), format: None };
     let (kernel, launch) = specrt::wgsl::msl_gemm(&be.target(), key).unwrap();
     be.compile(&[kernel]).unwrap();
     let wb = be.alloc_weights(&[weights], false).unwrap();
@@ -142,7 +142,7 @@ fn simdgroup_gemm_time_per_dispatch() {
                 (rows.data().into_owned(), Some(rows.rows.clone()))
             }
         };
-        let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual: false, bias: false };
+        let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual: false, bias: false, format: None };
         let (kernel, launch) = specrt::wgsl::msl_gemm(&be.target(), key).unwrap();
         be.compile(&[kernel]).unwrap();
         let wb = be.alloc_weights(&[&data], false).unwrap();
@@ -175,6 +175,88 @@ fn simdgroup_gemm_time_per_dispatch() {
         let s = t.elapsed().as_secs_f64() / reps as f64;
         let flops = 2.0 * tokens as f64 * n as f64 * k as f64;
         println!("simdgroup {:?} m={n} n={tokens} k={k}: {:.3} ms {:.2} TFLOP/s", kind, s * 1e3, flops / s / 1e12);
+    }
+}
+
+fn gemv_buffers(be: &Metal, data: &[u8], table: &[u32], x: &[f32], n: usize) -> [<Metal as Backend>::Buffer; 4] {
+    let wb = be.alloc_weights(&[data], false).unwrap();
+    let tb = be.alloc(table.len() as u64 * 4).unwrap();
+    be.upload(&tb, 0, &table.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    let xb = be.alloc(x.len() as u64 * 4).unwrap();
+    be.upload(&xb, 0, &bytes_f32(x));
+    let ob = be.alloc(n as u64 * 4).unwrap();
+    [wb, tb, xb, ob]
+}
+
+#[test]
+fn packed_gemv_with_the_format_constant_matches_the_cpu_reference() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut be = Metal::new(None).unwrap();
+    let mut rng = Lcg(29);
+    for kind in [GgmlType::Q4K, GgmlType::Q6K] {
+        for (n, k) in [(64usize, 256usize), (130, 1024), (96, 3584)] {
+            let data = random_blocks(kind, n, k, &mut rng);
+            let rows = DeviceRows::pack(kind, &data, n, k).unwrap();
+            let format = specrt::wgsl::packed_gemv_format(&rows.rows);
+            assert!(format.is_some(), "{kind:?}");
+            let mut want = vec![0.0f32; n * k];
+            specrt::gguf::dequantize(kind, &data, &mut want).unwrap();
+            let x: Vec<f32> = (0..k).map(|_| rng.unit()).collect();
+            let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: false, bias: false, format };
+            let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
+            be.compile(&[kernel]).unwrap();
+            let b = gemv_buffers(&be, rows.data().as_ref(), &rows.rows, &x, n);
+            be.dispatch(launch.name, &[&b[0], &b[1], &b[2], &b[3]], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
+            be.submit().unwrap();
+            let got: Vec<f32> = be.download(&b[3], 0, n as u64 * 4).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let mut worst = 0.0f64;
+            let mut scale = 0.0f64;
+            for r in 0..n {
+                let acc: f64 = (0..k).map(|c| want[r * k + c] as f64 * x[c] as f64).sum();
+                worst = worst.max((acc - got[r] as f64).abs());
+                scale = scale.max(acc.abs());
+            }
+            println!("gemv {kind:?} {n}x{k}: relative {:.3e}", worst / scale);
+            assert!(worst / scale < 5e-6, "{kind:?} {n}x{k} relative error {:.3e}", worst / scale);
+        }
+    }
+}
+
+#[test]
+#[ignore = "prints GB/s of weights for the 7B shapes, generic against the FORMAT constant, run on a quiet Mac"]
+fn packed_gemv_gb_per_second_on_the_7b_shapes() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let mut be = Metal::new(None).unwrap();
+    let mut rng = Lcg(31);
+    let x: Vec<f32> = (0..18944).map(|_| rng.unit()).collect();
+    for kind in [GgmlType::Q4K, GgmlType::Q6K] {
+        for (n, k) in [(4608usize, 3584usize), (18944, 3584), (3584, 18944)] {
+            let data = random_blocks(kind, n, k, &mut rng);
+            let rows = DeviceRows::pack(kind, &data, n, k).unwrap();
+            let mut row = Vec::new();
+            for wide in [false, true] {
+                let format = if wide { specrt::wgsl::packed_gemv_format(&rows.rows) } else { None };
+                let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: false, bias: false, format };
+                let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
+                be.compile(&[kernel]).unwrap();
+                let b = gemv_buffers(&be, rows.data().as_ref(), &rows.rows, &x[..k], n);
+                let buffers = [&b[0], &b[1], &b[2], &b[3]];
+                let grid = [(n as u32).div_ceil(launch.rows_per_group), 1, 1];
+                for _ in 0..5 {
+                    be.dispatch(launch.name, &buffers, [0; 8], grid).unwrap();
+                }
+                be.submit().unwrap();
+                let reps = 100;
+                let t = std::time::Instant::now();
+                for _ in 0..reps {
+                    be.dispatch(launch.name, &buffers, [0; 8], grid).unwrap();
+                }
+                be.submit().unwrap();
+                let s = t.elapsed().as_secs_f64() / reps as f64;
+                row.push(rows.data().len() as f64 / s / 1e9);
+            }
+            println!("gemv {kind:?} {n}x{k}: generic {:.1} GB/s, FORMAT set {:.1} GB/s", row[0], row[1]);
+        }
     }
 }
 

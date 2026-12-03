@@ -1,7 +1,7 @@
 use specrt::wgsl::{GemvKey, msl_gemm};
 
 fn kernel(target: &kir::Target) -> specrt::wgsl::WgslKernel {
-    msl_gemm(target, GemvKey { bf16: true, n: 4096, k: 4096, residual: false, bias: false }).unwrap().0
+    msl_gemm(target, GemvKey { bf16: true, n: 4096, k: 4096, residual: false, bias: false, format: None }).unwrap().0
 }
 
 fn apple(family: u32) -> kir::Target {

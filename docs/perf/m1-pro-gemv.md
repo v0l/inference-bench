@@ -55,3 +55,19 @@ With the vector dot decoders, 1 row against 2 (Q4_K 61 / 60 / 59 against 64 / 64
 ## Left
 
 Q6_K on 3584x18944 is 108 GB/s against WGSL 121. The wide Q6_K path holds 64 gathered x values per lane; fewer in flight, or a layout where a lane owns a full 32 element column of one segment, is the next thing to try.
+
+## Engine: FORMAT constant set by the Metal backend
+
+`wgsl::packed_gemv_format` reads the row table and returns the Q4_K (0) or Q6_K (2) code when every row has it; any other or mixed table leaves `FORMAT` unset. `dense.rs` passes it in `GemvKey::format` and `msl_gemv` sets function constant 3. The pipeline name carries the format, so generic and wide pipelines do not collide.
+
+Correctness (Mac, `cargo test --release --features metal --test metal_gemm --test metal_runtime`): `packed_gemv_with_the_format_constant_matches_the_cpu_reference` is within 1.5e-7 relative of the f64 CPU product for Q4_K and Q6_K; the greedy text and logits tests stay green.
+
+Qwen2.5-7B-Instruct Q4_K_M decode on Metal, prompt 128, `crates/specrt/scripts/mac_format_ab.sh`: 3 alternating rounds, each cell gated on the 1 minute load being under the 15 minute average at start and end. The Mac was shared with an iOS simulator and another A/B, so absolute tok/s is far below the quiet 15 tok/s of #1823; only the paired ratio is usable.
+
+| Round | Order | Before tok/s | After tok/s | Load 1m/15m start, end (before) | (after) | After / before |
+|---|---|---|---|---|---|---|
+| 1 | before, after | 5.9 | 8.5 | 41/47, 37/45 | 37/45, 31/42 | 1.44 |
+| 2 | after, before | 6.5 | 9.3 | 42/67, 60/69 | 64/71, 42/67 | 1.43 |
+| 3 | before, after | 9.1 | 12.0 | 60/69, 16/62 | 16/62, 23/59 | 1.32 |
+
+The wide path beats the generic loop by 32 to 44 percent, over the 5 percent bar, so `FORMAT` is set by default. The kernel micro test (`packed_gemv_gb_per_second_on_the_7b_shapes`, ignored) only ran at load 30 to 70 and read 22 to 70 GB/s wide against 5 to 30 generic; the 100 GB/s Q4_K and 110 GB/s Q6_K bench figures are unmeasured through the backend because the Mac never went quiet. Re-run both on a quiet Mac.
