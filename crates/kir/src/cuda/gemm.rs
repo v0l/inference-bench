@@ -115,7 +115,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             split = m.split,
             fold = if m.fold_k() == m.bk { String::new() } else { format!(", {}", m.fold_k()) },
         ),
-        Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => unreachable!("validate refuses DequantF16 on CUDA"),
+        Kind::Tile { main: Mainloop::DequantF16 { .. } | Mainloop::Simdgroup { .. }, .. } => unreachable!("validate refuses non CUDA mainloops on CUDA"),
         Kind::Fp8Act { shape, tile, stages, scale } => format!(
             "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const void* w, const float* s, const float* b, const unsigned char* xq, const float* xs, float* out, bf16_t* oh, bf16_t* ol, int tokens) {{\n    gemm_fp8<{n}, {kk}, {bm}, {bn}, {wm}, {wn}, {stages}, {epi}, {bias}, {per_token}>(w, s, b, xq, xs, out, oh, ol, tokens);\n}}\n\n",
             n = shape.n,

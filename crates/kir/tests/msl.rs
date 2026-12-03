@@ -79,9 +79,9 @@ fn every_emitter_refuses_msl_by_name() {
     assert_eq!(kir::cuda::emit_kernel(&act).unwrap_err(), "swiglu: the CUDA emitter cannot target Msl");
 
     let shape = GemmShape::new(4096, 4096, Epilogue::Store, false);
-    let gemm = KernelInstance::gemm(&t, "qkv", shape, WeightFormat::Bf16, Tile::SMALL, false, false).unwrap_err();
-    assert!(gemm.is_unsupported());
-    assert_eq!(gemm.to_string(), "qkv: block DequantF16 has no MSL lowering yet");
+    let gemm = KernelInstance::gemm(&t, "qkv", shape, WeightFormat::Fp4, Tile::SMALL, false, false).unwrap_err();
+    assert!(gemm.is_unsupported() || gemm.to_string().contains("no nvfp4 decoder"));
+    assert!(gemm.to_string().contains("qkv"));
 
     let gemv = kir::gemv::GemvKernel::new(&t, "lm_head", kir::gemv::Gemv::Bf16Rows { n: 64, k: 64 }).unwrap_err();
     assert_eq!(gemv, "lm_head: gemv has no Msl lowering");

@@ -87,6 +87,20 @@ impl Fp4Down {
     }
 }
 pub const DEQUANT_TILE: u32 = 16;
+pub const SIMDGROUP_K_STEP: usize = 32;
+pub const SIMDGROUP_SPLIT: usize = 2;
+const SIMDGROUP_TILES: [(usize, usize); 2] = [(64, 64), (64, 32)];
+
+pub fn simdgroup_smem(tile: Tile, half: bool) -> u32 {
+    let elem = if half { 2 } else { 4 };
+    ((tile.bm + tile.bn) * SIMDGROUP_K_STEP * elem).max(tile.bm * tile.bn * 4) as u32
+}
+
+pub fn simdgroup_tile(t: &Target) -> (Tile, bool) {
+    let fits = |&tile: &Tile| simdgroup_smem(tile, true) <= t.smem_limit;
+    let tile = SIMDGROUP_TILES.iter().map(|&(bm, bn)| Tile { bm, bn, wm: SIMDGROUP_SPLIT, wn: SIMDGROUP_SPLIT }).find(fits);
+    (tile.unwrap_or(Tile { bm: 32, bn: 32, wm: SIMDGROUP_SPLIT, wn: SIMDGROUP_SPLIT }), true)
+}
 const MAX_BLOCKS_PER_SM: usize = 4;
 const BIG_DEFAULT: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
 const BF16_BIG: Tile = Tile { bm: 256, bn: 128, wm: 4, wn: 2 };
@@ -533,6 +547,7 @@ pub enum Fp8Scale {
 pub enum Mainloop {
     Mma(MmaShape),
     DequantF16 { tile: u32 },
+    Simdgroup { tile: Tile, half: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -562,6 +577,7 @@ impl Kind {
         match self {
             Kind::Tile { main: Mainloop::Mma(_), .. } => "TileMma",
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => "DequantF16",
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => "SimdgroupTile",
             Kind::Fp8Act { .. } => "Fp8ActMma",
             Kind::Fp4Act { .. } => "BlockScaledFp4Mma",
             Kind::Batch { .. } => "BatchRowsMma",
@@ -580,6 +596,7 @@ impl Kind {
         match self {
             Kind::Tile { main: Mainloop::Mma(_), .. } | Kind::Batch { .. } | Kind::GgmlBatch { .. } => &[Feature::Mma16816, Feature::CpAsync],
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Feature::ShaderF16],
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => &[Feature::SimdgroupMatrix],
             Kind::Fp8Act { .. } => &[Feature::Fp8Mma, Feature::CpAsync],
             Kind::Fp4Act { pipe: Fp4Pipe::Tma, .. } => &[Feature::BlockScaledFp4, Feature::Tma],
             Kind::Fp4Act { .. } => &[Feature::BlockScaledFp4, Feature::CpAsync],
@@ -595,6 +612,7 @@ impl Kind {
     pub fn languages(&self) -> &'static [Language] {
         match self {
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Language::Wgsl],
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => &[Language::Msl],
             Kind::GgmlGemv { .. } => &[Language::Cuda, Language::Msl],
             _ => &[Language::Cuda],
         }
@@ -645,6 +663,7 @@ pub fn rule_of(t: &Target, name: &str, kind: &Kind) -> Result<crate::ir::gemm::R
             let (tile, split) = match main {
                 Mainloop::Mma(m) => (m.tile, m.split),
                 Mainloop::DequantF16 { tile } => (Tile { bm: tile as usize, bn: tile as usize, wm: 1, wn: 1 }, false),
+                Mainloop::Simdgroup { .. } => return Err(format!("{name}: block {} has no gemm lowering rule", kind.block())),
             };
             rule::tile_rule(name, t, shape.n as u64, shape.k as u64, wf, tile, split, token_major, &bare(shape.n))
         }
@@ -702,8 +721,10 @@ impl KernelInstance {
                 Err(unsupported(name, &kind, "has no HIP lowering yet".to_string()))
             }
             Language::Msl => {
-                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
-                Err(unsupported(name, &kind, "has no MSL lowering yet".to_string()))
+                let (formula, half) = simdgroup_tile(t);
+                let tile = if tile.wm == SIMDGROUP_SPLIT && tile.wn == SIMDGROUP_SPLIT { tile } else { formula };
+                let kind = Kind::Tile { shape, wf, main: Mainloop::Simdgroup { tile, half }, token_major };
+                KernelInstance::build(t, name.to_string(), kind, tile.threads(), simdgroup_smem(tile, half))
             }
         }
     }
@@ -840,6 +861,7 @@ impl KernelInstance {
                 let t = tile as usize;
                 Some(Tile { bm: t, bn: t, wm: 1, wn: 1 })
             }
+            Kind::Tile { main: Mainloop::Simdgroup { tile, .. }, .. } => Some(tile),
             Kind::Fp8Act { tile, .. } | Kind::Fp4Act { tile, .. } => Some(tile),
             _ => None,
         }
@@ -909,6 +931,23 @@ impl KernelInstance {
             Kind::Tile { shape, main: Mainloop::DequantF16 { tile }, wf, .. } => {
                 let step = if *wf == WeightFormat::Fp8 { FP8_BLOCK } else { *tile as usize };
                 check_shape(shape, step)?;
+            }
+            Kind::Tile { shape, main: Mainloop::Simdgroup { tile, half }, wf, .. } => {
+                check_tile(*tile)?;
+                if tile.wm != SIMDGROUP_SPLIT || tile.wn != SIMDGROUP_SPLIT {
+                    return bad(format!("tile {tile:?} needs a {SIMDGROUP_SPLIT}x{SIMDGROUP_SPLIT} simdgroup split"));
+                }
+                if !matches!(wf, WeightFormat::Bf16 | WeightFormat::Ggml) {
+                    return bad(format!("the simdgroup mainloop has no {} decoder", wf.label()));
+                }
+                if shape.epi == Epilogue::Map {
+                    return bad("the simdgroup mainloop has no mapped epilogue".into());
+                }
+                let need = simdgroup_smem(*tile, *half);
+                if need > t.smem_limit {
+                    return bad(format!("tile {tile:?} needs {need} bytes of threadgroup memory, the target has {}", t.smem_limit));
+                }
+                check_shape(shape, if *wf == WeightFormat::Ggml { GGML_SUPER_BLOCK } else { SIMDGROUP_K_STEP })?;
             }
             Kind::Fp8Act { shape, tile, .. } => {
                 check_tile(*tile)?;

@@ -1,0 +1,147 @@
+use crate::expr::Expr;
+use crate::gemm::{Epilogue, KernelInstance, Kind, Mainloop, SIMDGROUP_K_STEP, Tile, WeightFormat};
+use crate::layout::Dialect;
+use crate::msl_gemv::{ConstantKind, MslBuffer, MslConstant};
+use crate::{Activation, Language};
+
+const BLOCK: usize = 8;
+const K_BLOCKS: usize = SIMDGROUP_K_STEP / BLOCK;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MslGemm {
+    pub name: String,
+    pub source: String,
+    pub buffers: Vec<MslBuffer>,
+    pub constants: Vec<MslConstant>,
+    pub threads: u32,
+    pub smem_bytes: u32,
+    pub tile: Tile,
+}
+
+fn bound(text: &str, names: &[(&str, &str)]) -> Result<String, String> {
+    let e = Expr::parse(text)?;
+    e.subst(&|n| names.iter().find(|(from, _)| *from == n).map(|(_, to)| Expr::Raw((*to).to_string()))).and_then(|e| e.lower(Dialect::Msl, &[]))
+}
+
+fn act_text(act: Activation) -> &'static str {
+    match act {
+        Activation::Silu => "silu(g) * u",
+        Activation::GeluTanh => "gelu_tanh(g) * u",
+    }
+}
+
+fn buffers(wf: WeightFormat, bias: bool) -> Vec<MslBuffer> {
+    let read = |name| MslBuffer { name, write: false };
+    let mut b = vec![read("w")];
+    if wf == WeightFormat::Ggml {
+        b.push(read("rows"));
+    }
+    if bias {
+        b.push(read("bias"));
+    }
+    b.push(read("x"));
+    b.push(MslBuffer { name: "out", write: true });
+    b
+}
+
+fn weight_value(wf: WeightFormat) -> &'static str {
+    match wf {
+        WeightFormat::Ggml => "dequant_at(w, wbase, wcode, k0 + kk)",
+        _ => "as_type<float>(uint(*(device const ushort*)(w + wbase + 2ul * (k0 + kk))) << 16u)",
+    }
+}
+
+fn weight_row(wf: WeightFormat) -> &'static str {
+    match wf {
+        WeightFormat::Ggml => "    uint entry = rows[wrow];\n    ulong wbase = (ulong)(entry >> 3u) * 16ul;\n    uint wcode = entry & 7u;\n",
+        _ => "    ulong wbase = (ulong)wrow * K * 2ul;\n",
+    }
+}
+
+pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
+    k.validate().map_err(|e| e.to_string())?;
+    if k.target.language != Language::Msl {
+        return Err(format!("{}: the MSL gemm emitter cannot target {:?}", k.name, k.target.language));
+    }
+    let Kind::Tile { shape, wf, main: Mainloop::Simdgroup { tile, half }, .. } = k.kind else {
+        return Err(format!("{}: block {} has no MSL gemm lowering", k.name, k.kind.block()));
+    };
+    let (bm, bn) = (tile.bm, tile.bn);
+    let threads = k.threads as usize;
+    let per_w = bm * SIMDGROUP_K_STEP / threads;
+    let per_x = bn * SIMDGROUP_K_STEP / threads;
+    if per_w == 0 || per_x == 0 || !SIMDGROUP_K_STEP.is_multiple_of(per_w) || !SIMDGROUP_K_STEP.is_multiple_of(per_x) {
+        return Err(format!("{}: tile {tile:?} does not divide over {threads} threads", k.name));
+    }
+    let (tpr_w, tpr_x) = (SIMDGROUP_K_STEP / per_w, SIMDGROUP_K_STEP / per_x);
+    let (tb, rb) = (bn / (2 * BLOCK), bm / (2 * BLOCK));
+    let ty = if half { "half" } else { "float" };
+    let bufs = buffers(wf, shape.bias);
+    let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    if wf == WeightFormat::Ggml {
+        o.push_str(&crate::ggml::msl_decoder());
+        o.push('\n');
+    }
+    o.push_str("constant uint N [[function_constant(0)]];\nconstant uint K [[function_constant(1)]];\n\n");
+    o.push_str(&format!("inline uint blk(uint r, uint c) {{\n    return ((r >> 3u) * {K_BLOCKS}u + (c >> 3u)) * 64u + (r & 7u) * 8u + (c & 7u);\n}}\n\n"));
+    o.push_str(&format!("kernel void {}(\n", k.name));
+    for (i, b) in bufs.iter().enumerate() {
+        let t = match (b.name, b.write) {
+            ("w", _) => "device const uchar*",
+            ("rows", _) => "device const uint*",
+            (_, true) => "device float*",
+            _ => "device const float*",
+        };
+        o.push_str(&format!("    {t} {} [[buffer({i})]],\n", b.name));
+    }
+    o.push_str(&format!(
+        "    constant uint* p [[buffer({})]],\n    uint3 wid [[threadgroup_position_in_grid]],\n    uint sg [[simdgroup_index_in_threadgroup]],\n    uint tid [[thread_index_in_threadgroup]]) {{\n",
+        bufs.len()
+    ));
+    o.push_str(&format!(
+        "    threadgroup float shared[{}u];\n    threadgroup {ty}* sa = (threadgroup {ty}*)shared;\n    threadgroup {ty}* sb = sa + {}u;\n    threadgroup float* sc = shared;\n",
+        k.smem_bytes / 4,
+        bm * SIMDGROUP_K_STEP
+    ));
+    o.push_str(&format!("    uint tokens = p[0];\n    uint n0 = wid.x * {bm}u;\n    uint m0 = wid.y * {bn}u;\n"));
+    o.push_str(&format!("    uint wrow = min(n0 + tid / {tpr_w}u, N - 1u);\n    uint wk = (tid % {tpr_w}u) * {per_w}u;\n"));
+    o.push_str(weight_row(wf));
+    o.push_str(&format!("    uint xrow = min(m0 + tid / {tpr_x}u, max(tokens, 1u) - 1u);\n    uint xk = (tid % {tpr_x}u) * {per_x}u;\n    uint wr = tid / {tpr_w}u;\n    uint xr = tid / {tpr_x}u;\n"));
+    o.push_str(&format!("    uint sgr = sg / 2u;\n    uint sgc = sg % 2u;\n    simdgroup_float8x8 acc[{tb}][{rb}];\n"));
+    o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            acc[i][j] = simdgroup_float8x8(0.0f);\n        }}\n    }}\n"));
+    o.push_str(&format!("    for (uint k0 = 0u; k0 < K; k0 += {SIMDGROUP_K_STEP}u) {{\n"));
+    o.push_str(&format!("        for (uint j = 0u; j < {per_w}u; j++) {{\n            uint kk = wk + j;\n            sa[blk(wr, kk)] = {ty}({});\n        }}\n", weight_value(wf)));
+    o.push_str(&format!("        for (uint j = 0u; j < {per_x}u; j++) {{\n            uint kk = xk + j;\n            sb[blk(xr, kk)] = {ty}(x[(ulong)xrow * K + k0 + kk]);\n        }}\n"));
+    o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n");
+    o.push_str(&format!("        for (uint ks = 0u; ks < {K_BLOCKS}u; ks++) {{\n            simdgroup_matrix<{ty}, 8, 8> a[{tb}];\n            simdgroup_matrix<{ty}, 8, 8> b[{rb}];\n"));
+    o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                simdgroup_load(a[i], sb + ((sgr * {tb}u + i) * {K_BLOCKS}u + ks) * 64u, 8);\n            }}\n"));
+    o.push_str(&format!("            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_load(b[j], sa + ((sgc * {rb}u + j) * {K_BLOCKS}u + ks) * 64u, 8, ulong2(0, 0), true);\n            }}\n"));
+    o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                for (uint j = 0u; j < {rb}u; j++) {{\n                    simdgroup_multiply_accumulate(acc[i][j], a[i], b[j], acc[i][j]);\n                }}\n            }}\n        }}\n"));
+    o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n");
+    let plain = shape.epi == Epilogue::Store && !shape.bias;
+    if plain {
+        o.push_str(&format!(
+            "    if (m0 + {bn}u <= tokens && n0 + {bm}u <= N) {{\n        for (uint i = 0u; i < {tb}u; i++) {{\n            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_store(acc[i][j], out + (ulong)(m0 + (sgr * {tb}u + i) * 8u) * N + n0 + (sgc * {rb}u + j) * 8u, N);\n            }}\n        }}\n        return;\n    }}\n"
+        ));
+    }
+    o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            simdgroup_store(acc[i][j], sc + ((sgr * {tb}u + i) * 8u) * {bm}u + (sgc * {rb}u + j) * 8u, {bm}u);\n        }}\n    }}\n"));
+    o.push_str("    threadgroup_barrier(mem_flags::mem_threadgroup);\n");
+    o.push_str(&format!("    for (uint idx = tid; idx < {}u; idx += {threads}u) {{\n        uint t = idx / {bm}u;\n        uint c = idx % {bm}u;\n        uint m = m0 + t;\n        uint col = n0 + c;\n        if (m >= tokens || col >= N) {{\n            continue;\n        }}\n", bm * bn));
+    match shape.epi {
+        Epilogue::Act => {
+            let gated = bound(act_text(shape.act), &[("g", "sc[idx]"), ("u", "sc[idx + 1u]")])?;
+            o.push_str(&format!("        if ((c & 1u) == 0u) {{\n            out[(ulong)m * (N / 2u) + col / 2u] = {gated};\n        }}\n"));
+        }
+        epi => {
+            let bias = if shape.bias { " + bias[col]" } else { "" };
+            o.push_str(&format!("        float v = sc[idx]{bias};\n"));
+            if epi == Epilogue::Residual {
+                o.push_str("        v += out[(ulong)m * N + col];\n");
+            }
+            o.push_str("        out[(ulong)m * N + col] = v;\n");
+        }
+    }
+    o.push_str("    }\n}\n");
+    let constants = vec![MslConstant { name: "N", index: 0, kind: ConstantKind::Uint, optional: false }, MslConstant { name: "K", index: 1, kind: ConstantKind::Uint, optional: false }];
+    Ok(MslGemm { name: k.name.clone(), source: o, buffers: bufs, constants, threads: k.threads, smem_bytes: k.smem_bytes, tile })
+}
