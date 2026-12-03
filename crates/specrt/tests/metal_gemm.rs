@@ -46,6 +46,22 @@ fn random_blocks(kind: GgmlType, rows: usize, cols: usize, rng: &mut Lcg) -> Vec
     out
 }
 
+fn to_half(v: f32) -> f32 {
+    let bits = v.to_bits();
+    let sign = bits & 0x8000_0000;
+    let abs = f32::from_bits(bits & 0x7fff_ffff);
+    if abs >= 65520.0 {
+        return f32::from_bits(sign | 0x7f80_0000);
+    }
+    let exp = ((abs.to_bits() >> 23) as i32 - 127).max(-14);
+    let ulp = 2.0f32.powi(exp - 10);
+    let q = abs / ulp;
+    let floor = q.floor();
+    let diff = q - floor;
+    let r = if diff > 0.5 || (diff == 0.5 && floor % 2.0 == 1.0) { floor + 1.0 } else { floor };
+    f32::from_bits(sign | (r * ulp).to_bits())
+}
+
 fn bytes_f32(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
@@ -79,25 +95,34 @@ fn run(be: &mut Metal, weights: &[u8], table: Option<&[u32]>, w: &[f32], x: &[f3
     be.submit().unwrap();
     let got: Vec<f32> = be.download(&ob, 0, seed.len() as u64 * 4).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
     let mut worst = 0.0f64;
+    let mut tight = 0.0f64;
     let mut scale = 0.0f64;
+    let wh: Vec<f32> = w.iter().map(|v| to_half(*v)).collect();
+    let xh: Vec<f32> = x.iter().map(|v| to_half(*v)).collect();
     for t in 0..tokens {
         for r in 0..n {
             let mut acc = 0.0f64;
+            let mut own = 0.0f64;
             for c in 0..k {
                 acc += w[r * k + c] as f64 * x[t * k + c] as f64;
+                own += wh[r * k + c] as f64 * xh[t * k + c] as f64;
             }
             if let Some(b) = bias {
                 acc += b[r] as f64;
+                own += b[r] as f64;
             }
             if residual {
                 acc += seed[t * n + r] as f64;
+                own += seed[t * n + r] as f64;
             }
             worst = worst.max((acc - got[t * n + r] as f64).abs());
+            tight = tight.max((own - got[t * n + r] as f64).abs());
             scale = scale.max(acc.abs());
         }
     }
-    println!("gemm {n}x{k} tokens {tokens} residual {residual}: max abs error {worst:.3e}, max abs value {scale:.3e}, relative {:.3e}", worst / scale);
-    assert!(worst / scale < 5e-3, "relative error {:.3e}", worst / scale);
+    println!("gemm {n}x{k} tokens {tokens} residual {residual}: against f64 {:.3e}, against the half rounded reference {:.3e}", worst / scale, tight / scale);
+    assert!(worst / scale < 5e-3, "relative error against f64 {:.3e}", worst / scale);
+    assert!(tight / scale < 5e-6, "relative error against the half rounded reference {:.3e}", tight / scale);
     got
 }
 
