@@ -1750,7 +1750,7 @@ impl Runtime {
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
         }
-        rt.build_expert_cache(weight_bytes)?;
+        rt.build_expert_cache(weight_bytes, (layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -1953,7 +1953,7 @@ impl Runtime {
         h.save(path)
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64) -> Result<()> {
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -1962,16 +1962,19 @@ impl Runtime {
         let off = &self.spec.runtime.offload;
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
         let entry = (like.entry_bytes() / (local + shared).max(1)).max(1) as u64;
-        let slots = if off.expert_slots > 0 {
-            off.expert_slots
-        } else {
-            let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
-            let room = off.vram_budget.saturating_sub(resident + self.staging_bytes());
-            (room / entry).min(usize::MAX as u64 / 2) as usize
-        };
+        let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
-        let ceiling = if off.pointer_table { local * cached_layers } else { local };
-        let slots = slots.clamp(top_k.min(local), ceiling);
+        let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
+            explicit: off.expert_slots,
+            vram_budget: off.vram_budget,
+            resident,
+            staging: self.staging_bytes(),
+            kv_reserve,
+            entry,
+            local,
+            cached_layers,
+            top_k,
+        });
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,

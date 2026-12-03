@@ -483,6 +483,28 @@ pub struct ExpertBook<T> {
     pub stats: OffloadStats,
 }
 
+pub struct SlotSizing {
+    pub explicit: usize,
+    pub vram_budget: u64,
+    pub resident: u64,
+    pub staging: u64,
+    pub kv_reserve: u64,
+    pub entry: u64,
+    pub local: usize,
+    pub cached_layers: usize,
+    pub top_k: usize,
+}
+
+pub fn expert_cache_slots(z: &SlotSizing) -> usize {
+    let wanted = if z.explicit > 0 {
+        z.explicit
+    } else {
+        let room = z.vram_budget.saturating_sub(z.resident + z.staging + z.kv_reserve);
+        (room / z.entry.max(1)).min(usize::MAX as u64 / 2) as usize
+    };
+    wanted.clamp(z.top_k.min(z.local), z.local * z.cached_layers.max(1))
+}
+
 pub fn scratch_slots(slots: usize, top_k: usize) -> usize {
     top_k.max(slots / 16).clamp(1, slots.max(1))
 }

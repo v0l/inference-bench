@@ -19,6 +19,29 @@ fn the_pinned_host_budget_is_shared_by_the_stages_of_a_pipeline() {
     assert_eq!(with_stage_host_budget(&s, 2).runtime.offload.host_budget, 0);
 }
 
+fn sizing(budget: u64, resident: u64) -> specrt::offload::SlotSizing {
+    specrt::offload::SlotSizing { explicit: 0, vram_budget: budget, resident, staging: 0, kv_reserve: 0, entry: 18_800_000, local: 384, cached_layers: 40, top_k: 6 }
+}
+
+#[test]
+fn the_expert_cache_takes_the_vram_budget_not_one_layer_of_slots() {
+    let slots = specrt::offload::expert_cache_slots(&sizing(78_000_000_000, 0));
+    assert_eq!(slots, 78_000_000_000 / 18_800_000);
+    assert!(slots > 384);
+}
+
+#[test]
+fn each_stage_sizes_its_expert_cache_from_its_own_weights_and_kv() {
+    let a = specrt::offload::expert_cache_slots(&sizing(78_000_000_000, 8_000_000_000));
+    let mut z = sizing(78_000_000_000, 4_000_000_000);
+    z.kv_reserve = 2_000_000_000;
+    let b = specrt::offload::expert_cache_slots(&z);
+    assert_eq!(a, 70_000_000_000 / 18_800_000);
+    assert_eq!(b, 72_000_000_000 / 18_800_000);
+    assert_eq!(specrt::offload::expert_cache_slots(&sizing(1, 0)), 6);
+    assert_eq!(specrt::offload::expert_cache_slots(&sizing(u64::MAX / 2, 0)), 384 * 40);
+}
+
 #[test]
 fn an_auto_sized_kv_pool_never_takes_a_stage_past_its_vram_budget() {
     const GIB: usize = 1 << 30;
