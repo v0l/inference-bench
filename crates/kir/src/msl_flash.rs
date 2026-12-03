@@ -54,7 +54,6 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     o.push_str(&format!(
         "    threadgroup float shared[{total}u];
     threadgroup float* kv = shared;
-    threadgroup float4* kv4 = (threadgroup float4*)shared;
     threadgroup float* probs = shared + {tile}u;
     threadgroup float* factor = probs + {probs}u;
     uint pos0 = p.a[0];
