@@ -23,7 +23,7 @@ struct Part {
 
 enum Backing {
     Pinned(PinnedBuf),
-    File { file: Arc<dyn crate::diskio::ReadAt>, path: std::path::PathBuf, len: u64 },
+    File { file: Arc<dyn crate::diskio::ReadAt>, path: std::path::PathBuf },
 }
 
 impl Drop for Backing {
@@ -108,7 +108,7 @@ impl HostExperts {
                 }
                 f.sync_all()?;
                 drop(f);
-                Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path, len: total as u64 }
+                Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path }
             }
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
@@ -125,13 +125,6 @@ impl HostExperts {
 
     pub(in crate::runtime) fn same_slots(&self, other: &HostExperts) -> bool {
         self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
-    }
-
-    pub(in crate::runtime) fn host_bytes(&self) -> u64 {
-        match &self.buf {
-            Backing::Pinned(b) => b.len() as u64,
-            Backing::File { len, .. } => *len,
-        }
     }
 
     fn allocate(&self, stream: &Arc<CudaStream>, cap: usize) -> Result<Stacks> {
@@ -781,7 +774,7 @@ mod tests {
     fn a_cache_slot_is_one_expert_not_one_expert_divided_by_the_expert_count() {
         let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
         let host = HostExperts {
-            buf: Backing::File { file, path: std::path::PathBuf::new(), len: 0 },
+            buf: Backing::File { file, path: std::path::PathBuf::new() },
             kinds: [Kind::Block, Kind::Block, Kind::Block],
             input_globals: [1.0; 3],
             parts: vec![Part { offset: 0, per: 10_000_000 }, Part { offset: 0, per: 8_800_000 }],

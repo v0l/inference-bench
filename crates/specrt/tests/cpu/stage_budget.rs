@@ -31,6 +31,45 @@ fn the_expert_cache_takes_the_vram_budget_not_one_layer_of_slots() {
 }
 
 #[test]
+fn the_failed_two_card_run_replays_to_a_cache_that_leaves_stage_one_its_kv_pool() {
+    use specrt::offload::{EXPERT_CACHE_HEADROOM, SlotSizing, alloc_shrinking, expert_cache_slots};
+    use specrt::runtime::kv_spare_bytes;
+    const ENTRY: u64 = 18_800_000;
+    const BUDGET: u64 = 78_000_000_000;
+    let stages = [
+        (84_941_537_280u64, 98_000_633_856u64 - 84_941_537_280, 62_390_272u64),
+        (89_730_318_336u64, 101_890_000_000u64 - 89_730_318_336, 48_758_784u64),
+    ];
+    let old_slots = (BUDGET / 48_832).min(384 * 20) as usize;
+    assert_eq!(old_slots, 7680);
+    for (free, used, kv_reserve) in stages {
+        let slots = expert_cache_slots(&SlotSizing { explicit: 0, vram_budget: BUDGET, resident: used, staging: 0, kv_reserve, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: free });
+        assert!(slots < old_slots && slots > 3000, "{slots}");
+        let cache = slots as u64 * ENTRY;
+        assert!(cache + kv_reserve + EXPERT_CACHE_HEADROOM <= free, "{cache} does not fit {free}");
+        let (got, _) = alloc_shrinking(slots, 6, |n| if n as u64 * ENTRY + kv_reserve + EXPERT_CACHE_HEADROOM <= free { Ok(n) } else { anyhow::bail!("oom") }).unwrap();
+        assert_eq!(got, slots);
+        let free_after = free - cache;
+        let spare = kv_spare_bytes(free_after as usize, 1 << 30, BUDGET, (used + cache) as usize);
+        assert!(spare as u64 >= kv_reserve, "stage with {free} free left only {spare} for a KV pool of {kv_reserve}");
+    }
+}
+
+#[test]
+fn resident_bytes_are_what_the_card_already_holds_not_weights_minus_host_pages() {
+    use specrt::offload::device_in_use;
+    assert_eq!(device_in_use(98_000_633_856, 84_941_537_280, 5_002_614_006), 13_059_096_576);
+    assert_eq!(device_in_use(10, 20, 5_002_614_006), 5_002_614_006);
+}
+
+#[test]
+fn a_cache_slot_count_from_the_old_sizing_left_stage_one_no_kv_pool() {
+    use specrt::runtime::kv_spare_bytes;
+    let (free_after, used_with_cache) = (15_847_653_376usize, 101_890_000_000usize - 15_847_653_376usize);
+    assert_eq!(kv_spare_bytes(free_after, 1 << 30, 78_000_000_000, used_with_cache), 0);
+}
+
+#[test]
 fn the_expert_cache_leaves_the_kv_pool_and_scratch_room_inside_the_budget() {
     let mut z = sizing(78_000_000_000, 5_000_000_000);
     z.kv_reserve = 50_000_000;
@@ -81,7 +120,7 @@ fn an_allocation_failure_names_the_kind_the_bytes_both_cards_and_the_pinned_tota
         text,
         "device cache allocation of 18800000000 bytes failed; gpu0 free 5000000000 of 97000000000, gpu1 free 90000000000 of 97000000000; pinned host held 12000000000"
     );
-    for k in [AllocKind::DeviceWeights, AllocKind::KvPool, AllocKind::PinnedHost, AllocKind::HostMapped] {
+    for k in [AllocKind::DeviceWeights, AllocKind::KvPool, AllocKind::PinnedHost] {
         assert!(describe_alloc_failure(k, 1, &[], 0).starts_with(k.label()));
     }
 }

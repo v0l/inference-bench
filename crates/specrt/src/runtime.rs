@@ -1968,9 +1968,9 @@ impl Runtime {
         let off = &self.spec.runtime.offload;
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
         let entry = like.slot_bytes();
-        let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
-        let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
         let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
+        let resident = crate::offload::device_in_use(self.baseline_free as u64, free, weight_bytes);
+        let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
         let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
             explicit: off.expert_slots,
             vram_budget: off.vram_budget,
@@ -1983,7 +1983,7 @@ impl Runtime {
             top_k,
             device_free: free,
         });
-        tracing::info!(slots, entry_bytes = entry, resident, kv_reserve, free, vram_budget = off.vram_budget, cached_layers, "expert cache sized");
+        tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,

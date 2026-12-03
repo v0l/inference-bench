@@ -557,6 +557,10 @@ pub struct SlotSizing {
 
 pub const EXPERT_CACHE_HEADROOM: u64 = 3 << 30;
 
+pub fn device_in_use(free_before: u64, free_now: u64, accounted: u64) -> u64 {
+    free_before.saturating_sub(free_now).max(accounted)
+}
+
 pub fn shrink_slots(slots: usize, floor: usize) -> Option<usize> {
     (slots > floor).then(|| (slots - slots / 5).max(floor))
 }
@@ -583,7 +587,6 @@ pub enum AllocKind {
     DeviceWeights,
     KvPool,
     PinnedHost,
-    HostMapped,
 }
 
 impl AllocKind {
@@ -593,7 +596,6 @@ impl AllocKind {
             AllocKind::DeviceWeights => "device weights",
             AllocKind::KvPool => "kv pool",
             AllocKind::PinnedHost => "pinned host",
-            AllocKind::HostMapped => "host mapped",
         }
     }
 }
