@@ -1474,7 +1474,7 @@ impl Runtime {
         checkpoint.check_quant_layout(&checkpoint.quant_map()?.renamed(&spec.tensors))?;
         let weights_started = Instant::now();
         let Weights { mut layers, embed, norm, lm_head, mtp: mtp_weights, direct: weights_direct, gated: mut gated_head, ple: ple_head, read_bytes } =
-            load_weights(&ctx, &stream, &checkpoint, spec, range, role)?;
+            load_weights(&ctx, &stream, &checkpoint, spec, range, role).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceWeights, 0, 0))?;
         let res_head = gated_head.remove(RES_HEAD);
         let weight_secs = weights_started.elapsed().as_secs_f64();
         let quantized = checkpoint.quantized();
@@ -1788,7 +1788,10 @@ impl Runtime {
             n => n,
         };
         rt.buf.caches = crate::state::positional(spec)
-            .map(|s| rt.stream.alloc_zeros(((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1)).with_context(|| format!("KV cache {}", s.name)))
+            .map(|s| {
+                let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
+                rt.stream.alloc_zeros(bytes).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64)).with_context(|| format!("KV cache {}", s.name))
+            })
             .collect::<Result<_>>()?;
         if rt.buf.caches.is_empty() {
             rt.buf.caches.push(rt.stream.alloc_zeros(1)?);
@@ -1968,7 +1971,7 @@ impl Runtime {
         let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
         let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
-        let mut slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
+        let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
             explicit: off.expert_slots,
             vram_budget: off.vram_budget,
             resident,
@@ -1986,31 +1989,23 @@ impl Runtime {
             _ => None,
         };
         let floor = top_k.min(local);
-        let cache = loop {
-            let tried = moe::experts::ExpertCache::new(
+        let explicit = off.expert_slots > 0;
+        let (cache, slots) = crate::offload::alloc_shrinking(slots, if explicit { slots } else { floor }, |n| {
+            moe::experts::ExpertCache::new(
                 &self.stream,
                 like,
                 self.layers.len(),
                 cached_layers,
-                slots,
+                n,
                 local,
                 shared,
                 off,
                 top_k,
                 prior.clone(),
                 m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
-            );
-            match tried {
-                Ok(c) => break c,
-                Err(e) => match crate::offload::shrink_slots(slots, floor) {
-                    Some(fewer) if off.expert_slots == 0 => {
-                        tracing::warn!(slots, fewer, error = %format!("{e:#}"), "expert cache allocation failed, retrying smaller");
-                        slots = fewer;
-                    }
-                    _ => return Err(e.context(format!("expert cache of {slots} slots at {entry} bytes"))),
-                },
-            }
-        };
+            )
+            .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceCache, n as u64 * entry, self.host.used() as u64))
+        })?;
         tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
         cache.warm(&self.stream, &hosts, top_k)?;

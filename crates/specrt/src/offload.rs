@@ -561,6 +561,70 @@ pub fn shrink_slots(slots: usize, floor: usize) -> Option<usize> {
     (slots > floor).then(|| (slots - slots / 5).max(floor))
 }
 
+pub fn alloc_shrinking<T>(start: usize, floor: usize, mut alloc: impl FnMut(usize) -> Result<T>) -> Result<(T, usize)> {
+    let mut slots = start;
+    loop {
+        match alloc(slots) {
+            Ok(v) => return Ok((v, slots)),
+            Err(e) => match shrink_slots(slots, floor) {
+                Some(fewer) => {
+                    tracing::warn!(slots, fewer, error = %format!("{e:#}"), "expert cache allocation failed, retrying smaller");
+                    slots = fewer;
+                }
+                None => return Err(e.context(format!("expert cache failed down to {slots} slots"))),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllocKind {
+    DeviceCache,
+    DeviceWeights,
+    KvPool,
+    PinnedHost,
+    HostMapped,
+}
+
+impl AllocKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            AllocKind::DeviceCache => "device cache",
+            AllocKind::DeviceWeights => "device weights",
+            AllocKind::KvPool => "kv pool",
+            AllocKind::PinnedHost => "pinned host",
+            AllocKind::HostMapped => "host mapped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMemory {
+    pub ordinal: usize,
+    pub free: u64,
+    pub total: u64,
+}
+
+pub fn describe_alloc_failure(kind: AllocKind, bytes: u64, devices: &[DeviceMemory], pinned_held: u64) -> String {
+    let cards: Vec<String> = devices.iter().map(|d| format!("gpu{} free {} of {}", d.ordinal, d.free, d.total)).collect();
+    format!("{} allocation of {bytes} bytes failed; {}; pinned host held {pinned_held}", kind.label(), cards.join(", "))
+}
+
+pub fn device_memory() -> Vec<DeviceMemory> {
+    let count = cudarc::driver::CudaContext::device_count().unwrap_or(0) as usize;
+    (0..count)
+        .filter_map(|ordinal| {
+            let ctx = cudarc::driver::CudaContext::new(ordinal).ok()?;
+            let (free, total) = ctx.mem_get_info().ok()?;
+            Some(DeviceMemory { ordinal, free: free as u64, total: total as u64 })
+        })
+        .collect()
+}
+
+pub fn log_alloc_failure(kind: AllocKind, bytes: u64, pinned_held: u64) {
+    tracing::error!("{}", describe_alloc_failure(kind, bytes, &device_memory(), pinned_held));
+}
+
 pub fn expert_cache_slots(z: &SlotSizing) -> usize {
     let wanted = if z.explicit > 0 {
         z.explicit

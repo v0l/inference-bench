@@ -40,6 +40,44 @@ fn the_expert_cache_never_asks_for_more_than_the_card_has_free() {
 }
 
 #[test]
+fn a_cache_allocator_that_fails_n_times_ends_at_the_n_th_shrink() {
+    let mut asked = Vec::new();
+    let (got, slots) = specrt::offload::alloc_shrinking(1000, 6, |n| {
+        asked.push(n);
+        if asked.len() <= 3 { anyhow::bail!("oom") } else { Ok(n) }
+    })
+    .unwrap();
+    assert_eq!(asked, vec![1000, 800, 640, 512]);
+    assert_eq!((got, slots), (512, 512));
+}
+
+#[test]
+fn an_allocator_that_always_fails_stops_after_one_top_k_pass_and_says_how_far_it_got() {
+    let mut asked = Vec::new();
+    let err = specrt::offload::alloc_shrinking::<()>(30, 6, |n| {
+        asked.push(n);
+        anyhow::bail!("oom")
+    })
+    .unwrap_err();
+    assert_eq!(*asked.last().unwrap(), 6);
+    assert!(asked.windows(2).all(|w| w[1] < w[0]));
+    assert!(format!("{err:#}").contains("6 slots"), "{err:#}");
+}
+
+#[test]
+fn an_allocation_failure_names_the_kind_the_bytes_both_cards_and_the_pinned_total() {
+    use specrt::offload::{AllocKind, DeviceMemory, describe_alloc_failure};
+    let text = describe_alloc_failure(AllocKind::DeviceCache, 18_800_000_000, &[DeviceMemory { ordinal: 0, free: 5_000_000_000, total: 97_000_000_000 }, DeviceMemory { ordinal: 1, free: 90_000_000_000, total: 97_000_000_000 }], 12_000_000_000);
+    assert_eq!(
+        text,
+        "device cache allocation of 18800000000 bytes failed; gpu0 free 5000000000 of 97000000000, gpu1 free 90000000000 of 97000000000; pinned host held 12000000000"
+    );
+    for k in [AllocKind::DeviceWeights, AllocKind::KvPool, AllocKind::PinnedHost, AllocKind::HostMapped] {
+        assert!(describe_alloc_failure(k, 1, &[], 0).starts_with(k.label()));
+    }
+}
+
+#[test]
 fn a_failed_cache_allocation_retries_with_fewer_slots_down_to_one_pass() {
     assert_eq!(specrt::offload::shrink_slots(1000, 6), Some(800));
     assert_eq!(specrt::offload::shrink_slots(7, 6), Some(6));
