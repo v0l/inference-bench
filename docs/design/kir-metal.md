@@ -203,6 +203,22 @@ Idle TTFT (`time_to_first_token_after_idle`, `scripts/mac-idle-ttft.sh`, Qwen2.5
 
 Keep warm off, 5 min idle: 8.1 to 11.8 s. Keep warm 60, 5 min idle: 0.69 to 0.72 s. Off, 15 min: 8.7 to 20.4 s. On, 15 min: 1.6 to 3.6 s. Every paired run improved by far more than 5 percent (70 to 94%), and the ranges do not overlap, so `keep_warm_s` now defaults to 60. Set 0 to turn it off. One outlier: the first run with keep warm 60 at 15 min in round 1 had hot_ms 45670 (a load spike at 31.8 on the 15 minute average) yet the first token still came in at 3588 ms.
 
+Cost while busy: the tick thread in `keep_warm` (`metal.rs`) fires only when `now - last_submit_ms >= keep_warm_s`, and every `submit` stores `last_submit_ms`, so a running request never sees a tick. Cost while idle: a 16 byte blit and a residency commit once per period, so the GPU wakes and a laptop on battery draws a little more power; set `keep_warm_s = 0` there. Decode check, `bench --metal --runs 5 --set runtime.keep_warm_s=N <gguf> 128 128` (`scripts/mac-keepwarm-decode.sh`, waits for 1 minute load under 12 and under its 15 minute figure, order alternated), decode tok/s, median of 5:
+
+| round | model | keep_warm_s 0 | keep_warm_s 60 |
+|---|---|---|---|
+| 1 | Qwen3-0.6B bf16 | 116.7 | 116.7 |
+| 2 | Qwen3-0.6B bf16 | 116.9 | 116.8 |
+| 3 | Qwen3-0.6B bf16 | 116.7 | 116.5 |
+| 1 | Qwen2.5-7B Q4_K_M | 15.4 | 15.4 |
+| 2 | Qwen2.5-7B Q4_K_M | 15.4 | 15.4 |
+| 3 | Qwen2.5-7B Q4_K_M | 9.4 | 8.2 |
+| rerun 1 | Qwen2.5-7B Q4_K_M | 8.9 | 9.1 |
+| rerun 2 | Qwen2.5-7B Q4_K_M | 9.0 | 9.1 |
+| rerun 3 | Qwen2.5-7B Q4_K_M | 8.0 | 9.1 |
+
+The 7B fell from 15.4 to about 9 tok/s from round 3 on for both settings (the Mac slowed down, not the option), and one 7B run each way is noisy at that level (8.0 to 9.4 with keep warm 0). The 0.6B differs by at most 0.3% and the clean 7B rounds are identical, so keep warm costs no decode speed.
+
 Fewer GPU dispatches come from the compiler, not the runtime: the M3 slots give `Gemv::Norm` and the act epilogue to the Mac when the cost model accepts them (it rejected the norm fold for wgpu, 8.4 MB of rereads against a 1 MB saving), and `store_epilogue` removes `clear_branch` where a spec has branches.
 
 ## 5. Test plan
