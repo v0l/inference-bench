@@ -445,6 +445,59 @@ mod against_wgpu {
     }
 
     #[test]
+    #[ignore = "prints flash prefill time on Metal and wgpu for the paired kernel A/B"]
+    fn flash_prefill_time_against_flash_coop() {
+        let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let s = spec();
+        let a = &s.attention;
+        let (hd, row_len) = (a.head_dim, s.qkv_rows());
+        let mut rng = Lcg(91);
+        for (pos0, rows) in [(0usize, 512usize), (3584, 512)] {
+            let ctx = pos0 + rows;
+            let qkv: Vec<f32> = (0..rows * row_len).map(|_| rng.unit()).collect();
+            let kv: Vec<f32> = (0..a.kv_heads * ctx * hd).map(|_| rng.unit()).collect();
+            let mut m = Metal::new(None).unwrap();
+            m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+            let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kv), f32_buf(&m, &kv));
+            let ob = f32_buf(&m, &vec![0.0; rows * a.heads * hd]);
+            let grid = [a.heads as u32, (rows as u32).div_ceil(kir::msl_flash::QUERIES as u32), 1];
+            let params = [pos0 as u32, rows as u32, ctx as u32, 0, 0, 0, 0, 0];
+            for _ in 0..3 {
+                m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], params, grid).unwrap();
+            }
+            m.submit().unwrap();
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], params, grid).unwrap();
+            }
+            m.submit().unwrap();
+            let metal = t.elapsed().as_secs_f64() / 20.0;
+            let mut w = Wgpu::new(None).expect("a wgpu adapter is required");
+            w.compile(&wgsl::generate(&s, ctx, &w.limits().target()).unwrap()).unwrap();
+            let mk = |v: &[f32]| {
+                let b = w.alloc(v.len() as u64 * 4).unwrap();
+                w.upload(&b, 0, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+                b
+            };
+            let (wq, wk, wv) = (mk(&qkv), mk(&kv), mk(&kv));
+            let wo = mk(&vec![0.0; rows * a.heads * hd]);
+            let wgrid = [a.heads as u32, (rows as u32).div_ceil(wgsl::FLASH_COOP_QUERIES), 1];
+            let wparams = [pos0 as u32, rows as u32, 0, 0, 0, 0, 0, 0];
+            for _ in 0..3 {
+                w.dispatch("flash_coop", &[&wq, &wk, &wv, &wo], wparams, wgrid).unwrap();
+            }
+            w.submit().unwrap();
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                w.dispatch("flash_coop", &[&wq, &wk, &wv, &wo], wparams, wgrid).unwrap();
+            }
+            w.submit().unwrap();
+            let coop = t.elapsed().as_secs_f64() / 20.0;
+            println!("flash pos0 {pos0} rows {rows}: metal flash_prefill {:.3} ms, wgpu flash_coop {:.3} ms, ratio {:.2}", metal * 1e3, coop * 1e3, coop / metal);
+        }
+    }
+
+    #[test]
     fn rmsnorm_agrees_with_the_wgpu_backend_on_this_mac() {
         let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
         let s = spec();
