@@ -6,7 +6,8 @@ fn dir() -> PathBuf {
 }
 
 fn config() -> PaddedConfig {
-    let flash: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/deepseek-ai__DeepSeek-V4.1-Flash/config.json")).unwrap()).unwrap();
+    let flash: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/deepseek-ai__DeepSeek-V4.1-Flash/config.json")).unwrap()).unwrap();
     PaddedConfig::from_vision_config(&flash["vision_config"]).unwrap()
 }
 
@@ -51,8 +52,7 @@ fn padded_patches_are_bit_identical_to_the_reference_processor() {
         let want: Vec<u16> = std::fs::read(dir().join(format!("{name}.bf16"))).unwrap().as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         assert_eq!(patches.data.len(), want.len(), "{name} length");
         let bad = patches.data.iter().zip(&want).filter(|(g, w)| (g.to_bits() >> 16) as u16 != **w).count();
-        let first: Vec<String> = patches.data.iter().zip(&want).enumerate().filter(|(_, (g, w))| (g.to_bits() >> 16) as u16 != **w).map(|(i, (g, w))| format!("{}:{}:{} {} vs {}", i / 588, (i % 588) / 196, (i % 196) / 14, g, f32::from_bits((*w as u32) << 16))).take(8).collect();
-        assert_eq!(bad, 0, "{name}: {bad} of {} patch values differ, first {first:?}", want.len());
+        assert_eq!(bad, 0, "{name}: {bad} of {} patch values differ", want.len());
     }
 }
 
