@@ -67,7 +67,7 @@ fn bytes_f32(v: &[f32]) -> Vec<u8> {
 }
 
 fn run(be: &mut Metal, weights: &[u8], table: Option<&[u32]>, w: &[f32], x: &[f32], n: usize, k: usize, tokens: usize, residual: bool, bias: Option<&[f32]>) -> Vec<f32> {
-    let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual, bias: bias.is_some() };
+    let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual, bias: bias.is_some(), format: None };
     let (kernel, launch) = specrt::wgsl::msl_gemm(&be.target(), key).unwrap();
     be.compile(&[kernel]).unwrap();
     let wb = be.alloc_weights(&[weights], false).unwrap();
@@ -142,7 +142,7 @@ fn simdgroup_gemm_time_per_dispatch() {
                 (rows.data().into_owned(), Some(rows.rows.clone()))
             }
         };
-        let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual: false, bias: false };
+        let key = specrt::wgsl::GemvKey { bf16: table.is_none(), n, k, residual: false, bias: false, format: None };
         let (kernel, launch) = specrt::wgsl::msl_gemm(&be.target(), key).unwrap();
         be.compile(&[kernel]).unwrap();
         let wb = be.alloc_weights(&[&data], false).unwrap();

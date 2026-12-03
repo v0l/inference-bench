@@ -171,7 +171,7 @@ fn a_nocopy_weight_gives_the_same_msl_gemv_output_as_a_copied_one() {
             mapped_seen += 1;
             let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
             let (n, k) = (rows.rows.len(), rows.cols);
-            let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
+            let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false, format: specrt::wgsl::packed_gemv_format(&rows.rows) };
             let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
             be.compile(&[kernel]).unwrap();
             let table = be.alloc(n as u64 * 4).unwrap();
