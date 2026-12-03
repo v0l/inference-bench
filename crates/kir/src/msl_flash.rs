@@ -7,12 +7,12 @@ pub const KEYS: usize = 32;
 pub const MAX_HEAD_DIM: usize = 128;
 const NEG_INF: &str = "-3.0e38f";
 
-pub fn geometry(head_dim: usize) -> (u32, u32) {
+pub fn geometry(_head_dim: usize) -> (u32, u32) {
     let threads = (SIMDGROUPS as u32) * MSL_SIMD_WIDTH;
-    let tile = (QUERIES * head_dim).max(KEYS * head_dim);
     let probs = SIMDGROUPS * 8 * KEYS;
     let rows = SIMDGROUPS * 8;
-    (threads, ((tile + probs + rows) * 4) as u32)
+    let out_tiles = SIMDGROUPS * 64;
+    (threads, ((out_tiles + probs + rows) * 4) as u32)
 }
 
 pub fn bindings() -> [&'static str; 4] {
@@ -28,9 +28,8 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     let hd = s.head_dim;
     let blocks = hd / 8;
     let key_groups = KEYS / 8;
-    let tile = QUERIES.max(KEYS) * hd;
+    let out_tiles = SIMDGROUPS * 64;
     let probs = SIMDGROUPS * 8 * KEYS;
-    let threads = k.threads as usize;
     let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\nstruct Params { uint a[8]; };\n\n");
     o.push_str(&format!(
         "constant uint HEADS = {}u;\nconstant uint KV_HEADS = {}u;\nconstant uint HEAD_DIM = {hd}u;\nconstant uint QKV_ROW = {}u;\nconstant uint GROUP = {}u;\n\n",
@@ -53,8 +52,8 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     );
     o.push_str(&format!(
         "    threadgroup float shared[{total}u];
-    threadgroup float* kv = shared;
-    threadgroup float* probs = shared + {tile}u;
+    threadgroup float* ot = shared + sg * 64u;
+    threadgroup float* probs = shared + {out_tiles}u;
     threadgroup float* factor = probs + {probs}u;
     uint pos0 = p.a[0];
     uint tokens = p.a[1];
@@ -155,18 +154,19 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
         thread auto& e = acc[c].thread_elements();
         e[0] *= inv;
         e[1] *= inv;
-        simdgroup_store(acc[c], kv + sg * 8u * HEAD_DIM + c * 8u, HEAD_DIM);
-    }}
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint idx = tid; idx < {QUERIES}u * HEAD_DIM; idx += {threads}u) {{
-        uint q = qb + idx / HEAD_DIM;
-        if (q < tokens) {{
-            out[((ulong)q * HEADS + head) * HEAD_DIM + idx % HEAD_DIM] = kv[idx];
+        simdgroup_store(acc[c], ot, 8u);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint idx = lane; idx < 64u; idx += 32u) {{
+            uint q = q0 + idx / 8u;
+            if (q < tokens) {{
+                out[((ulong)q * HEADS + head) * HEAD_DIM + c * 8u + idx % 8u] = ot[idx];
+            }}
         }}
+        simdgroup_barrier(mem_flags::mem_threadgroup);
     }}
 }}
 ",
-        total = tile + probs + SIMDGROUPS * 8,
+        total = out_tiles + probs + SIMDGROUPS * 8,
         sp = 8 * KEYS,
     ));
     Ok(o)
