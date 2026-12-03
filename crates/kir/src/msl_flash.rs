@@ -85,17 +85,15 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
     uint qrow = q0 + row;
     uint qpos = pos0 + qrow;
     for (uint k0 = 0u; k0 < nkeys; k0 += {KEYS}u) {{
-        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM / 4u; idx += {threads}u) {{
-            uint key = k0 + idx / (HEAD_DIM / 4u);
-            kv4[idx] = key < nkeys ? ((device const float4*)(k_cache + head_base + (ulong)key * HEAD_DIM))[idx % (HEAD_DIM / 4u)] : float4(0.0f);
-        }}
-        threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint j = 0u; j < {key_groups}u; j++) {{
             simdgroup_float8x8 s = simdgroup_float8x8(0.0f);
-            for (uint c = 0u; c < {blocks}u; c++) {{
-                simdgroup_float8x8 kt;
-                simdgroup_load(kt, kv + j * 8u * HEAD_DIM + c * 8u, HEAD_DIM, ulong2(0, 0), true);
-                simdgroup_multiply_accumulate(s, qm[c], kt, s);
+            if (k0 + j * 8u < nkeys) {{
+                device const float* kb = k_cache + head_base + (ulong)(k0 + j * 8u) * HEAD_DIM;
+                for (uint c = 0u; c < {blocks}u; c++) {{
+                    simdgroup_float8x8 kt;
+                    simdgroup_load(kt, kb + c * 8u, HEAD_DIM, ulong2(0, 0), true);
+                    simdgroup_multiply_accumulate(s, qm[c], kt, s);
+                }}
             }}
             simdgroup_store(s, sp + j * 8u, {KEYS}u);
         }}
@@ -111,12 +109,12 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
         mx = max(mx, simd_shuffle_xor(mx, 1u));
         mx = max(mx, simd_shuffle_xor(mx, 2u));
         float m_new = max(m, mx);
-        float corr = metal::exp(m - m_new);
+        float corr = metal::fast::exp(m - m_new);
         float sum = 0.0f;
         for (uint u = 0u; u < 8u; u++) {{
             uint at = part * 8u + u;
             bool live = qrow < tokens && k0 + at <= qpos;
-            float pr = live ? metal::exp(sv[u] - m_new) : 0.0f;
+            float pr = live ? metal::fast::exp(sv[u] - m_new) : 0.0f;
             sp[row * {KEYS}u + at] = pr;
             sum += pr;
         }}
@@ -125,12 +123,7 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
         if (part == 0u) {{
             factor[sg * 8u + row] = corr;
         }}
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint idx = tid; idx < {KEYS}u * HEAD_DIM / 4u; idx += {threads}u) {{
-            uint key = k0 + idx / (HEAD_DIM / 4u);
-            kv4[idx] = key < nkeys ? ((device const float4*)(v_cache + head_base + (ulong)key * HEAD_DIM))[idx % (HEAD_DIM / 4u)] : float4(0.0f);
-        }}
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
         float f = factor[sg * 8u + fm];
         for (uint c = 0u; c < {blocks}u; c++) {{
             thread auto& e = acc[c].thread_elements();
@@ -138,15 +131,18 @@ pub fn emit(k: &AttentionKernel) -> Result<String, String> {
             e[1] *= f;
         }}
         for (uint j = 0u; j < {key_groups}u; j++) {{
-            simdgroup_float8x8 pm;
-            simdgroup_load(pm, sp + j * 8u, {KEYS}u);
-            for (uint c = 0u; c < {blocks}u; c++) {{
-                simdgroup_float8x8 vm;
-                simdgroup_load(vm, kv + j * 8u * HEAD_DIM + c * 8u, HEAD_DIM);
-                simdgroup_multiply_accumulate(acc[c], pm, vm, acc[c]);
+            if (k0 + j * 8u < nkeys) {{
+                simdgroup_float8x8 pm;
+                simdgroup_load(pm, sp + j * 8u, {KEYS}u);
+                device const float* vb = v_cache + head_base + (ulong)(k0 + j * 8u) * HEAD_DIM;
+                for (uint c = 0u; c < {blocks}u; c++) {{
+                    simdgroup_float8x8 vm;
+                    simdgroup_load(vm, vb + c * 8u, HEAD_DIM);
+                    simdgroup_multiply_accumulate(acc[c], pm, vm, acc[c]);
+                }}
             }}
         }}
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
     }}
     float total = l;
     total += simd_shuffle_xor(total, 1u);
