@@ -32,9 +32,9 @@ note() {
 
 args_for() {
   case $1 in
-    base) echo "--set graphs=false --set pipeline_depth=0" ;;
-    r1) echo "--set graphs=false --set pipeline_depth=2" ;;
-    r2) echo "--set graphs=true --set pipeline_depth=2" ;;
+    base) echo "--set metal_icb=false --set pipeline_depth=0" ;;
+    r1) echo "--set metal_icb=false --set pipeline_depth=2" ;;
+    r2) echo "--set metal_icb=true --set pipeline_depth=0" ;;
   esac
 }
 

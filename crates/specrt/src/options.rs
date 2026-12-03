@@ -551,14 +551,7 @@ const META: &[Meta] = &[
         choices: &["auto", "cuda", "wgpu", "metal"],
         range: (0, 0),
     },
-    Meta {
-        key: "runtime.graphs",
-        label: "cuda graphs",
-        group: Group::Runtime,
-        help: "Capture decode steps as CUDA graphs to cut launch overhead. On Metal, record the decode step once and replay it from an indirect command buffer, with barriers only between dependent dispatches.",
-        choices: &[],
-        range: (0, 0),
-    },
+    Meta { key: "runtime.graphs", label: "cuda graphs", group: Group::Runtime, help: "Capture decode steps as CUDA graphs to cut launch overhead.", choices: &[], range: (0, 0) },
     Meta {
         key: "runtime.pdl",
         label: "programmatic launch",
@@ -838,6 +831,14 @@ const META: &[Meta] = &[
         range: (0, 3),
     },
     Meta {
+        key: "runtime.metal_icb",
+        label: "metal indirect command buffer",
+        group: Group::Runtime,
+        help: "On Metal, record the decode step once and replay it from an indirect command buffer, with barriers only between dependent dispatches. Off until measured.",
+        choices: &[],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.quantize_cache",
         label: "keep quantised weights",
         group: Group::Runtime,
@@ -1096,6 +1097,7 @@ fn populated_runtime() -> RuntimeOptions {
         keep_warm_s: 1,
         nocopy_weights: false,
         pipeline_depth: 2,
+        metal_icb: true,
     }
 }
 

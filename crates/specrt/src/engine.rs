@@ -384,7 +384,7 @@ impl Device {
             keep_warm_s: spec.runtime.keep_warm_s,
             nocopy_weights: spec.runtime.nocopy_weights,
             working_set_limit: None,
-            graphs: spec.runtime.graphs,
+            graphs: spec.runtime.metal_icb,
             pipeline_depth: spec.runtime.pipeline_depth,
         };
         let be = crate::backends::metal::Metal::with_options(spec.runtime.cache_dir.clone().or_else(|| Some(crate::jit::default_cache_dir())), options)?;

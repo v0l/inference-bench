@@ -281,6 +281,8 @@ pub struct RuntimeOptions {
     pub nocopy_weights: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub pipeline_depth: u32,
+    #[serde(skip_serializing_if = "is_false")]
+    pub metal_icb: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,6 +583,7 @@ impl Default for RuntimeOptions {
             keep_warm_s: 0,
             nocopy_weights: true,
             pipeline_depth: 0,
+            metal_icb: false,
         }
     }
 }
