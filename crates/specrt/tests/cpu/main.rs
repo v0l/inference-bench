@@ -39,5 +39,6 @@ mod state;
 mod unipc;
 mod vae;
 mod vision;
+mod vision_padded;
 mod wan_denoiser;
 mod wire;

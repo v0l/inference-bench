@@ -156,7 +156,7 @@ struct Coefficients {
     precision: u32,
 }
 
-fn coefficients(input: usize, output: usize, filter: Filter) -> Coefficients {
+fn coefficients(input: usize, output: usize, filter: Filter, fixed: Option<u32>) -> Coefficients {
     let scale = input as f64 / output as f64;
     let filter_scale = scale.max(1.0);
     let support = filter.support() * filter_scale;
@@ -180,8 +180,8 @@ fn coefficients(input: usize, output: usize, filter: Filter) -> Coefficients {
         }
         bounds.push((xmin, xmax));
     }
-    let mut precision = 0;
-    while precision < 22 && ((0.5 + max_weight * (1u64 << (precision + 1)) as f64) as i64) < (1 << 15) {
+    let mut precision = fixed.unwrap_or(0);
+    while fixed.is_none() && precision < 22 && ((0.5 + max_weight * (1u64 << (precision + 1)) as f64) as i64) < (1 << 15) {
         precision += 1;
     }
     let kernel = weights
@@ -199,18 +199,22 @@ fn clip(v: i64, precision: u32) -> u8 {
 }
 
 pub fn resize_bicubic(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize) -> Vec<u8> {
-    resize(src, h, w, new_h, new_w, Filter::Cubic)
+    resize(src, h, w, new_h, new_w, Filter::Cubic, None)
+}
+
+pub fn resize_bicubic_pil(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize) -> Vec<u8> {
+    resize(src, h, w, new_h, new_w, Filter::Cubic, Some(22))
 }
 
 pub fn resize_bilinear(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize) -> Vec<u8> {
-    resize(src, h, w, new_h, new_w, Filter::Triangle)
+    resize(src, h, w, new_h, new_w, Filter::Triangle, None)
 }
 
-fn resize(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize, filter: Filter) -> Vec<u8> {
+fn resize(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize, filter: Filter, fixed: Option<u32>) -> Vec<u8> {
     let horizontal = if new_w == w {
         src.to_vec()
     } else {
-        let c = coefficients(w, new_w, filter);
+        let c = coefficients(w, new_w, filter, fixed);
         let init = 1i64 << (c.precision.max(1) - 1);
         let mut out = vec![0u8; h * new_w * 3];
         for y in 0..h {
@@ -231,7 +235,7 @@ fn resize(src: &[u8], h: usize, w: usize, new_h: usize, new_w: usize, filter: Fi
     if new_h == h {
         return horizontal;
     }
-    let c = coefficients(h, new_h, filter);
+    let c = coefficients(h, new_h, filter, fixed);
     let init = 1i64 << (c.precision.max(1) - 1);
     let mut out = vec![0u8; new_h * new_w * 3];
     for y in 0..new_h {
