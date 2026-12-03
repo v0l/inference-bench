@@ -6,9 +6,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString, NSURL};
 use objc2_metal::{
-    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues,
-    MTLGPUFamily, MTLLibrary, MTLPipelineOption, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLPipelineOption,
+    MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ pub struct MetalOptions {
 
 impl Default for MetalOptions {
     fn default() -> Self {
-        MetalOptions { keep_warm_s: 0, nocopy_weights: true, working_set_limit: None }
+        MetalOptions { keep_warm_s: crate::spec::DEFAULT_KEEP_WARM_S, nocopy_weights: true, working_set_limit: None }
     }
 }
 
@@ -343,7 +343,9 @@ impl Metal {
                     Constant::Float(v) => unsafe { values.setConstantValue_type_atIndex(NonNull::from(v).cast(), MTLDataType::Float, *index as usize) },
                 }
             }
-            library.newFunctionWithName_constantValues_error(&NSString::from_str(k.name), &values).map_err(|e| anyhow!("kernel {} failed to specialise on {}: {}", k.name, self.device.name(), ns_error(e)))?
+            library
+                .newFunctionWithName_constantValues_error(&NSString::from_str(k.name), &values)
+                .map_err(|e| anyhow!("kernel {} failed to specialise on {}: {}", k.name, self.device.name(), ns_error(e)))?
         };
         let descriptor = MTLComputePipelineDescriptor::new();
         descriptor.setComputeFunction(Some(&function));

@@ -50,9 +50,9 @@ fn memory_admission_refuses_before_allocating_with_a_lowered_limit() {
 }
 
 #[test]
-fn keep_warm_ticks_while_idle_and_is_off_by_default() {
+fn keep_warm_ticks_while_idle_and_zero_turns_it_off() {
     let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let off = Metal::new(None).unwrap();
+    let off = Metal::with_options(None, MetalOptions { keep_warm_s: 0, ..MetalOptions::default() }).unwrap();
     let on = Metal::with_options(None, MetalOptions { keep_warm_s: 1, ..MetalOptions::default() }).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(3500));
     assert_eq!(off.keep_warm_ticks(), 0);
@@ -162,37 +162,37 @@ fn a_nocopy_weight_gives_the_same_msl_gemv_output_as_a_copied_one() {
         }
     }
     for layer in 0..spec.layers.count {
-    let l = ck.layer_at(&spec, layer, layer).unwrap();
-    for (what, m) in [("qkv", at_qkv(&l)), ("o", at_o(&l)), ("gate_up", &l.gate_up), ("down", &l.down)] {
-    let Matrix::Ggml(rows) = m else { continue };
-    if !matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]) {
-        continue;
-    }
-    mapped_seen += 1;
-    let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
-    let (n, k) = (rows.rows.len(), rows.cols);
-    let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
-    let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
-    be.compile(&[kernel]).unwrap();
-    let table = be.alloc(n as u64 * 4).unwrap();
-    be.upload(&table, 0, &rows.rows.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
-    let x = be.alloc(k as u64 * 4).unwrap();
-    be.upload(&x, 0, &(0..k).flat_map(|i| (((i * 7) % 13) as f32 / 13.0 - 0.5).to_le_bytes()).collect::<Vec<u8>>());
-    let mut outputs = Vec::new();
-    for mapped in [false, true] {
-        let w = if mapped { &held[mapped_seen - 1] } else { &be.alloc_weights(&parts, false).unwrap() };
-        let out = be.alloc(n as u64 * 4).unwrap();
-        be.dispatch(launch.name, &[w, &table, &x, &out], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
-        be.submit().unwrap();
-        outputs.push(be.download(&out, 0, n as u64 * 4).unwrap());
-    }
-    let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>();
-    let (copied, mapped) = (floats(&outputs[0]), floats(&outputs[1]));
-    assert!(copied.iter().all(|v| v.is_finite()), "the copied output is not finite");
-    if copied != mapped {
-        bad.push(format!("layer {layer} {what} ({} bytes at page offset {}) first {:?} vs {:?}", rows.len_bytes(), parts[0].as_ptr() as usize % 16384, &mapped[..2], &copied[..2]));
-    }
-    }
+        let l = ck.layer_at(&spec, layer, layer).unwrap();
+        for (what, m) in [("qkv", at_qkv(&l)), ("o", at_o(&l)), ("gate_up", &l.gate_up), ("down", &l.down)] {
+            let Matrix::Ggml(rows) = m else { continue };
+            if !matches!(rows.parts.as_slice(), [std::borrow::Cow::Borrowed(_)]) {
+                continue;
+            }
+            mapped_seen += 1;
+            let parts: Vec<&[u8]> = rows.parts.iter().map(|p| p.as_ref()).collect();
+            let (n, k) = (rows.rows.len(), rows.cols);
+            let key = specrt::wgsl::GemvKey { bf16: false, n, k, residual: what == "o" || what == "down", bias: false };
+            let (kernel, launch) = specrt::wgsl::msl_gemv(&be.target(), key).unwrap();
+            be.compile(&[kernel]).unwrap();
+            let table = be.alloc(n as u64 * 4).unwrap();
+            be.upload(&table, 0, &rows.rows.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+            let x = be.alloc(k as u64 * 4).unwrap();
+            be.upload(&x, 0, &(0..k).flat_map(|i| (((i * 7) % 13) as f32 / 13.0 - 0.5).to_le_bytes()).collect::<Vec<u8>>());
+            let mut outputs = Vec::new();
+            for mapped in [false, true] {
+                let w = if mapped { &held[mapped_seen - 1] } else { &be.alloc_weights(&parts, false).unwrap() };
+                let out = be.alloc(n as u64 * 4).unwrap();
+                be.dispatch(launch.name, &[w, &table, &x, &out], [0; 8], [(n as u32).div_ceil(launch.rows_per_group), 1, 1]).unwrap();
+                be.submit().unwrap();
+                outputs.push(be.download(&out, 0, n as u64 * 4).unwrap());
+            }
+            let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>();
+            let (copied, mapped) = (floats(&outputs[0]), floats(&outputs[1]));
+            assert!(copied.iter().all(|v| v.is_finite()), "the copied output is not finite");
+            if copied != mapped {
+                bad.push(format!("layer {layer} {what} ({} bytes at page offset {}) first {:?} vs {:?}", rows.len_bytes(), parts[0].as_ptr() as usize % 16384, &mapped[..2], &copied[..2]));
+            }
+        }
     }
     assert!(mapped_seen > 0 && be.no_copy_buffers() > 0, "no weight was mapped without a copy");
     assert!(bad.is_empty(), "NoCopy output differs from the copied output for {} of {mapped_seen} matrices: {:#?}", bad.len(), &bad[..bad.len().min(6)]);
@@ -232,4 +232,53 @@ fn a_weight_load_past_the_limit_is_refused_by_name() {
     let err = be.alloc_weights(&parts, true).err().expect("1 MiB cannot hold a layer");
     assert!(format!("{err:#}").contains("would pass its GPU working set"), "{err:#}");
     assert_eq!(be.resident_bytes(), 0);
+}
+
+fn engine_models() -> Vec<std::path::PathBuf> {
+    let home = dirs::home_dir().unwrap();
+    [".cache/specrt-gguf/Qwen3-0.6B-Q4_K_M.gguf", "models/Qwen2.5-7B-Instruct-Q4_K_M.gguf"].iter().map(|p| home.join(p)).filter(|p| p.exists()).collect()
+}
+
+fn runtime(nocopy_weights: bool, keep_warm_s: u32) -> specrt::spec::RuntimeOptions {
+    specrt::spec::RuntimeOptions { backend: specrt::spec::BackendChoice::Metal, nocopy_weights, keep_warm_s, ..specrt::spec::RuntimeOptions::default() }
+}
+
+#[test]
+fn greedy_text_is_identical_with_and_without_nocopy_weights() {
+    let models = engine_models();
+    if models.is_empty() {
+        eprintln!("skipped: no gguf model is present");
+        return;
+    }
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let prompts = ["The capital of France is", "def fibonacci(n):", "Water boils at a temperature of"];
+    for model in models {
+        let mut texts = Vec::new();
+        for nocopy in [false, true] {
+            let mut engine = specrt::engine::Engine::load_with(model.to_str().unwrap(), Some(256), Some(&runtime(nocopy, 0))).unwrap();
+            let replies: Vec<String> = prompts.iter().map(|p| engine.generate(p, 24, specrt::runtime::Sampling::GREEDY).unwrap().text).collect();
+            assert!(replies.iter().all(|t| !t.is_empty()), "{}: empty reply", model.display());
+            texts.push(replies);
+        }
+        assert_eq!(texts[0], texts[1], "{}: NoCopy greedy text differs", model.display());
+    }
+}
+
+#[test]
+#[ignore = "TTFT after idle, MODEL=<gguf> IDLE_S=<seconds> KEEP_WARM=<seconds>, run after sudo purge"]
+fn time_to_first_token_after_idle() {
+    let model = std::env::var("MODEL").unwrap();
+    let idle: u64 = std::env::var("IDLE_S").unwrap().parse().unwrap();
+    let warm: u32 = std::env::var("KEEP_WARM").unwrap().parse().unwrap();
+    let mut engine = specrt::engine::Engine::load_with(&model, Some(256), Some(&runtime(true, warm))).unwrap();
+    let prompt = "The capital of France is";
+    let first = |e: &mut specrt::engine::Engine| {
+        let started = std::time::Instant::now();
+        e.generate(prompt, 1, specrt::runtime::Sampling::GREEDY).unwrap();
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    let hot = (0..3).map(|_| first(&mut engine)).fold(f64::MAX, f64::min);
+    std::thread::sleep(std::time::Duration::from_secs(idle));
+    let after = first(&mut engine);
+    println!("TTFT idle_s={idle} keep_warm_s={warm} hot_ms={hot:.1} first_ms={after:.1}");
 }
