@@ -56,6 +56,14 @@ fn the_failed_two_card_run_replays_to_a_cache_that_leaves_stage_one_its_kv_pool(
 }
 
 #[test]
+fn each_pipeline_stage_writes_its_own_routing_trace() {
+    use specrt::pipeline::stage_trace_path;
+    assert_eq!(stage_trace_path("/t/trace.txt", 0, 1), "/t/trace.txt");
+    assert_eq!(stage_trace_path("/t/trace.txt", 0, 2), "/t/trace.txt.stage0");
+    assert_eq!(stage_trace_path("/t/trace.txt", 1, 2), "/t/trace.txt.stage1");
+}
+
+#[test]
 fn resident_bytes_are_what_the_card_already_holds_not_weights_minus_host_pages() {
     use specrt::offload::device_in_use;
     assert_eq!(device_in_use(98_000_633_856, 84_941_537_280, 5_002_614_006), 13_059_096_576);

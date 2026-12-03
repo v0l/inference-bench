@@ -465,6 +465,10 @@ impl PipelineExecutor {
 }
 
 impl Executor for PipelineExecutor {
+    fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
+        self.pipe.offload_stats()
+    }
+
     fn max_ctx(&self) -> usize {
         self.pipe.max_ctx()
     }

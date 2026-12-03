@@ -41,6 +41,10 @@ pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
     staged
 }
 
+pub fn stage_trace_path(path: &str, stage: usize, stages: usize) -> String {
+    if stages > 1 { format!("{path}.stage{stage}") } else { path.to_string() }
+}
+
 struct Lane<'a> {
     rt: &'a mut Runtime,
     st: &'a mut Stepper,
@@ -84,7 +88,10 @@ impl Pipeline {
         let mut stages = Vec::new();
         let mut steppers = Vec::new();
         for (i, &(device, start, end)) in ranges.iter().enumerate() {
-            let staged = with_stage_host_budget(spec, ranges.len());
+            let mut staged = with_stage_host_budget(spec, ranges.len());
+            if let Some(p) = staged.runtime.offload.routing_trace.take() {
+                staged.runtime.offload.routing_trace = Some(stage_trace_path(&p, i, ranges.len()));
+            }
             let rt = Runtime::load_stage(&staged, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);
@@ -111,6 +118,10 @@ impl Pipeline {
 
     pub fn kv_blocks(&self) -> usize {
         self.stages.iter().map(|s| s.kv_blocks()).min().unwrap_or(0)
+    }
+
+    pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
+        self.stages.iter().filter_map(|s| s.offload_stats()).reduce(|a, b| a.plus(&b))
     }
 
     pub fn chunk_limit(&self) -> usize {
