@@ -315,6 +315,51 @@ fn attention_case(pos0: usize) {
     close(&got, &want, 2e-4, "flash_decode");
 }
 
+fn prefill_case(pos0: usize, tokens: usize) {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let s = spec();
+    let ctx = 300;
+    let mut m = Metal::new(None).expect("a Metal device is required");
+    m.compile(&wgsl::generate(&s, ctx, &m.target()).unwrap()).unwrap();
+    let a = &s.attention;
+    let hd = a.head_dim;
+    let row_len = s.qkv_rows();
+    let mut rng = Lcg(77 + tokens as u64);
+    let qkv: Vec<f32> = (0..tokens * row_len).map(|_| rng.unit()).collect();
+    let kv_len = a.kv_heads * ctx * hd;
+    let kcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let vcache: Vec<f32> = (0..kv_len).map(|_| rng.unit()).collect();
+    let (qb, kc, vc) = (f32_buf(&m, &qkv), f32_buf(&m, &kcache), f32_buf(&m, &vcache));
+    let ob = f32_buf(&m, &vec![0.0; tokens * a.heads * hd]);
+    let grid = [a.heads as u32, (tokens as u32).div_ceil(kir::msl_flash::QUERIES as u32), 1];
+    m.dispatch("flash_prefill", &[&qb, &kc, &vc, &ob], [pos0 as u32, tokens as u32, ctx as u32, 0, 0, 0, 0, 0], grid).unwrap();
+    m.submit().unwrap();
+    let got = read_f32(&m, &ob, tokens * a.heads * hd);
+    let mut want = vec![0f32; tokens * a.heads * hd];
+    for t in 0..tokens {
+        let len = pos0 + t + 1;
+        for h in 0..a.heads {
+            let kvh = h / (a.heads / a.kv_heads);
+            let q = &qkv[t * row_len + h * hd..t * row_len + (h + 1) * hd];
+            let scores: Vec<f64> = (0..len).map(|k| (0..hd).map(|d| q[d] as f64 * kcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
+            let mx = scores.iter().cloned().fold(f64::MIN, f64::max);
+            let e: Vec<f64> = scores.iter().map(|x| (x - mx).exp()).collect();
+            let z: f64 = e.iter().sum();
+            for d in 0..hd {
+                want[(t * a.heads + h) * hd + d] = ((0..len).map(|k| e[k] * vcache[(kvh * ctx + k) * hd + d] as f64).sum::<f64>() / z) as f32;
+            }
+        }
+    }
+    close(&got, &want, 5e-4, &format!("flash_prefill pos0 {pos0} tokens {tokens}"));
+}
+
+#[test]
+fn prefill_attention_is_causal_over_query_blocks_and_partial_key_tiles() {
+    for (pos0, tokens) in [(0, 1), (0, 5), (0, 32), (0, 33), (0, 100), (7, 40), (31, 65), (100, 150)] {
+        prefill_case(pos0, tokens);
+    }
+}
+
 #[test]
 fn decode_attention_matches_a_cpu_softmax_reference_at_partial_key_tiles() {
     for pos0 in [0, 1, 7, 8, 63, 64, 200, 299] {

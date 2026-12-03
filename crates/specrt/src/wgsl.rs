@@ -201,6 +201,13 @@ pub fn msl_gemm(target: &kir::Target, key: GemvKey) -> Result<(WgslKernel, GemmL
     Ok((WgslKernel { name, source: g.source, bindings, threads: g.threads, smem_bytes: g.smem_bytes, constants }, launch))
 }
 
+pub fn msl_flash_prefill(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<WgslKernel> {
+    let shape = crate::codegen::attention_shape(spec, 1, max_ctx);
+    let k = kir::attention::AttentionKernel::new(target, kir::attention::Family::FlashSimdgroup, shape).map_err(anyhow::Error::msg)?;
+    let source = kir::msl_flash::emit(&k).map_err(anyhow::Error::msg)?;
+    Ok(WgslKernel { name: "flash_prefill", source, bindings: vec![Access::Read, Access::Read, Access::Read, Access::Write, Access::Uniform], threads: k.threads, smem_bytes: k.smem_bytes, constants: Vec::new() })
+}
+
 pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec<WgslKernel>> {
     use kir::msl_ops::{MslOp, emit_op, op_launch};
     let mut out = Vec::new();
@@ -228,6 +235,9 @@ pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result
         let source = emit_op(op, &shape).map_err(anyhow::Error::msg)?;
         let (threads, smem_bytes) = op_launch(op, &shape).map_err(anyhow::Error::msg)?;
         out.push(WgslKernel { name, source, bindings, threads, smem_bytes, constants: Vec::new() });
+    }
+    if let Ok(k) = msl_flash_prefill(spec, max_ctx, target) {
+        out.push(k);
     }
     Ok(out)
 }
