@@ -182,6 +182,21 @@ Counts for Qwen3-0.6B Q4_K_M decode, one token, from the #828 trace: 57 `rmsnorm
 
 Landed state of R3 and R4 (`crates/specrt/src/backends/metal.rs`, `crates/specrt/src/backends/admission.rs`): a single GGML part that is still a borrowed slice of the mmap becomes a `newBufferWithBytesNoCopy` buffer over its pages (the buffer binds at the in page offset, which must be 16 byte aligned, otherwise the tensor is copied). Every weight, KV and scratch buffer is added to one `MTLResidencySet` attached to the queue and committed before the next submit. `[runtime] nocopy_weights` (default on) turns the mapping off. Admission counts the bytes each buffer holds (whole pages for a mapped one) and refuses an allocation that would pass `recommendedMaxWorkingSetSize` minus 5% with `WorkingSetExceeded`; `metal::working_set_budget()` is the same figure for the planner and the app. `[runtime] keep_warm_s` (spec and server config, default 0) starts a thread that, after that many idle seconds, re-commits the set and submits a 16 byte blit. The measurements are in the issue.
 
+Greedy text: `greedy_text_is_identical_with_and_without_nocopy_weights` (`metal_runtime.rs`, `Engine::generate`, three prompts, 24 tokens, Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M) passes on the Mac: NoCopy and copied weights give the same text. `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 53.64s`.
+
+Idle TTFT (`time_to_first_token_after_idle`, `scripts/mac-idle-ttft.sh`, Qwen2.5-7B Q4_K_M, `sudo purge` before each run, order alternated per round). The Mac was not quiet (a host process and other builds ran, 1 minute load average 4 to 43), so the figures are relative only. Partial, the run was stopped after round 2 part 1:
+
+| round | idle | keep_warm_s | load 1m | first token ms |
+|---|---|---|---|---|
+| 1 | 5 min | 0 | 42.5 | 10019 |
+| 1 | 5 min | 60 | 4.2 | 25131 |
+| 1 | 15 min | 0 | 19.9 | 35723 |
+| 1 | 15 min | 60 | 29.1 | 18796 |
+| 2 | 5 min | 60 | 14.2 | 18118 |
+| 2 | 5 min | 0 | 6.8 | 22708 |
+
+The spread inside one setting (10 to 36 s for keep warm off) is larger than any difference between settings, and the first token after a purge is dominated by re-reading weights from disk, which keep warm does not touch. No 5 percent improvement in all paired runs, so `keep_warm_s` stays 0.
+
 Fewer GPU dispatches come from the compiler, not the runtime: the M3 slots give `Gemv::Norm` and the act epilogue to the Mac when the cost model accepts them (it rejected the norm fold for wgpu, 8.4 MB of rereads against a 1 MB saving), and `store_epilogue` removes `clear_branch` where a spec has branches.
 
 ## 5. Test plan
