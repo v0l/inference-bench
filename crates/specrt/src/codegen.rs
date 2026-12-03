@@ -234,7 +234,11 @@ pub fn attention_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::
 
 pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::attention::AttentionKernel>> {
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
-    kir::desc::ATTENTION.iter().filter(|(n, _)| attention_available(n, target) && (spec.attention.node.is_empty() || kir::attention::Family::RopeKv.kernels().contains(n))).map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg)).collect()
+    kir::desc::ATTENTION
+        .iter()
+        .filter(|(n, _)| attention_available(n, target) && (spec.attention.node.is_empty() || kir::attention::Family::RopeKv.kernels().contains(n)))
+        .map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg))
+        .collect()
 }
 
 pub fn attention_available(kernel: &str, target: &kir::Target) -> bool {
