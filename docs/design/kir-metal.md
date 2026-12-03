@@ -108,7 +108,7 @@ In order, each a slice in section 6:
 | M4 | decode attention (`attention::Family::SplitDecode` lowering: simdgroups split the keys, partials merged in threadgroup memory, as `flash_decode` does) and the rope plus KV write (`Family::RopeKv`) | completes decode; the first end to end run on the Metal backend |
 | M5 | prefill: `gemm::Mainloop::Simdgroup { tile, half }` for `Kind::Tile` (replaces `linear_coop`), then `attention::Family::FlashSimdgroup` (replaces `flash_coop`) | the TFLOP/s claim; needs M3's decoders for the tile load |
 | later | `Scan`, `Rows`, `Recurrence` bodies (attention nodes, delta-net, Mamba), MoE, FP8 and NVFP4 decode in registers | what `wgsl::unsupported` refuses today; each its own issue when a Mac model needs it |
-| later | `Feature::NeuralAccel`: the `Simdgroup` mainloop's multiply as `matmul2d` 16x32x16 on M5 | no M5 here to measure on |
+| later | `Feature::NeuralAccel`: the `Simdgroup` mainloop's multiply as `matmul2d` 16x32x16 on M5 | emitter built (`msl_gemm.rs`, goldens `neural_*.metal`, compiles with `metal -std=metal4.0`); numerics and the 5 percent A/B still need an M5 |
 
 The tile, splits and rows per block come from formulas over the Target (smem, warp size, cores) like the CUDA ones (`gemm::Tile`, `gemv::gemv_geometry`), never from per model tuning. The CUDA text prims (`__shfl_xor_sync`, `cp.async`, `mma.sync`) are not translated: each family gets an MSL prim library of the same thin kind (`simd_sum`, `simd_shuffle_xor`, `threadgroup_barrier`, `simdgroup_load`), and `Kind::languages()` and `attention::Family::needs()` list which families have one.
 

@@ -878,6 +878,9 @@ impl KernelInstance {
         if matches!(self.kind, Kind::GgmlGemv { .. }) && self.target.language == Language::Msl {
             return &[Feature::Subgroups];
         }
+        if matches!(self.kind, Kind::Tile { main: Mainloop::Simdgroup { .. }, .. }) && self.target.has(Feature::NeuralAccel) {
+            return &[Feature::SimdgroupMatrix, Feature::NeuralAccel];
+        }
         self.kind.needs()
     }
 

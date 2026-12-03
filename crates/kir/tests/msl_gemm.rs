@@ -35,6 +35,23 @@ fn simdgroup_gemm_goldens() {
 }
 
 #[test]
+fn the_neural_accel_mainloop_is_matmul2d_on_family_10_only() {
+    let t = Target::named("apple10").unwrap();
+    for (epi, bias, e) in [(Epilogue::Store, false, "store"), (Epilogue::Residual, true, "residual_bias"), (Epilogue::Act, false, "act")] {
+        let k = heavy(&format!("gemm_bf16_{e}"), WeightFormat::Bf16, 4096, 4096, epi, bias).compile(&t, "test").unwrap();
+        assert!(k.needs().contains(&kir::Feature::NeuralAccel));
+        let src = kir::msl_gemm::emit(&k).unwrap().source;
+        assert!(src.contains("matmul2d<desc") && !src.contains("simdgroup_multiply_accumulate"));
+        golden(&format!("msl_gemm/neural_bf16_{e}.metal"), &src);
+    }
+    let k = heavy("g", WeightFormat::Ggml, 4096, 4096, Epilogue::Store, false).compile(&t, "test").unwrap();
+    golden("msl_gemm/neural_ggml_store.metal", &kir::msl_gemm::emit(&k).unwrap().source);
+    let old = heavy("g", WeightFormat::Bf16, 4096, 4096, Epilogue::Store, false).compile(&apple7(), "test").unwrap();
+    assert!(!old.needs().contains(&kir::Feature::NeuralAccel));
+    assert!(!kir::msl_gemm::emit(&old).unwrap().source.contains("matmul2d"));
+}
+
+#[test]
 fn the_tile_is_a_formula_over_the_target_smem() {
     let k = heavy("g", WeightFormat::Bf16, 4096, 4096, Epilogue::Store, false).compile(&apple7(), "test").unwrap();
     let Kind::Tile { main: Mainloop::Simdgroup { tile, half }, .. } = k.kind else { panic!("simdgroup mainloop") };

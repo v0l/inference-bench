@@ -2,7 +2,7 @@ use crate::expr::Expr;
 use crate::gemm::{Epilogue, KernelInstance, Kind, Mainloop, SIMDGROUP_K_STEP, Tile, WeightFormat};
 use crate::layout::Dialect;
 use crate::msl_gemv::{ConstantKind, MslBuffer, MslConstant};
-use crate::{Activation, Language};
+use crate::{Activation, Feature, Language};
 
 const BLOCK: usize = 8;
 const K_BLOCKS: usize = SIMDGROUP_K_STEP / BLOCK;
@@ -122,8 +122,20 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     let (tpr_w, tpr_x) = (SIMDGROUP_K_STEP / per_w, SIMDGROUP_K_STEP / per_x);
     let (tb, rb) = (bn / (2 * BLOCK), bm / (2 * BLOCK));
     let ty = if half { "half" } else { "float" };
+    let neural = k.needs().contains(&Feature::NeuralAccel);
+    if neural && !half {
+        return Err(format!("{}: the matmul2d mainloop multiplies half tiles", k.name));
+    }
     let bufs = buffers(wf, shape.bias);
-    let mut o = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let mut o = String::from("#include <metal_stdlib>\n");
+    if neural {
+        o.push_str("#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n");
+    }
+    o.push_str("using namespace metal;\n");
+    if neural {
+        o.push_str("using namespace mpp::tensor_ops;\n");
+    }
+    o.push('\n');
     if wf == WeightFormat::Ggml {
         o.push_str(&crate::ggml::msl_decoder());
         o.push('\n');
@@ -131,7 +143,11 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
         o.push_str(DEQUANT16);
     }
     o.push_str("constant uint N [[function_constant(0)]];\nconstant uint K [[function_constant(1)]];\n\n");
-    o.push_str(&format!("inline uint blk(uint r, uint c) {{\n    return ((r >> 3u) * {K_BLOCKS}u + (c >> 3u)) * 64u + (r & 7u) * 8u + (c & 7u);\n}}\n\n"));
+    if neural {
+        o.push_str(&format!("inline uint blk(uint r, uint c) {{\n    return r * {SIMDGROUP_K_STEP}u + c;\n}}\n\n"));
+    } else {
+        o.push_str(&format!("inline uint blk(uint r, uint c) {{\n    return ((r >> 3u) * {K_BLOCKS}u + (c >> 3u)) * 64u + (r & 7u) * 8u + (c & 7u);\n}}\n\n"));
+    }
     o.push_str(&format!("kernel void {}(\n", k.name));
     for (i, b) in bufs.iter().enumerate() {
         let t = match (b.name, b.write) {
@@ -155,8 +171,16 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     o.push_str(&format!("    uint wrow = min(n0 + tid / {tpr_w}u, N - 1u);\n    uint wk = (tid % {tpr_w}u) * {per_w}u;\n"));
     o.push_str(weight_row(wf));
     o.push_str(&format!("    uint xrow = min(m0 + tid / {tpr_x}u, max(tokens, 1u) - 1u);\n    uint xk = (tid % {tpr_x}u) * {per_x}u;\n    uint wr = tid / {tpr_w}u;\n    uint xr = tid / {tpr_x}u;\n"));
-    o.push_str(&format!("    uint sgr = sg / 2u;\n    uint sgc = sg % 2u;\n    simdgroup_float8x8 acc[{tb}][{rb}];\n"));
-    o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            acc[i][j] = simdgroup_float8x8(0.0f);\n        }}\n    }}\n"));
+    if neural {
+        o.push_str(&format!(
+            "    tensor<threadgroup half, dextents<int, 2>, tensor_inline> ta(sb, dextents<int, 2>({SIMDGROUP_K_STEP}, {bn}));\n    tensor<threadgroup half, dextents<int, 2>, tensor_inline> tw(sa, dextents<int, 2>({SIMDGROUP_K_STEP}, {bm}));\n    tensor<threadgroup float, dextents<int, 2>, tensor_inline> tc(sc, dextents<int, 2>({bm}, {bn}));\n    constexpr auto desc = matmul2d_descriptor({bn}, {bm}, {SIMDGROUP_K_STEP}, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);\n    matmul2d<desc, execution_simdgroups<{}>> op;\n    auto ct = op.get_destination_cooperative_tensor<decltype(ta), decltype(tw), float>();\n    for (uint16_t i = 0; i < ct.get_capacity(); ++i) {{\n        if (ct.is_valid_element(i)) {{\n            ct[i] = 0.0f;\n        }}\n    }}\n",
+            threads / 32
+        ));
+    } else {
+        o.push_str("    uint sgr = sg / 2u;\n    uint sgc = sg % 2u;\n");
+        o.push_str(&format!("    simdgroup_float8x8 acc[{tb}][{rb}];\n"));
+        o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            acc[i][j] = simdgroup_float8x8(0.0f);\n        }}\n    }}\n"));
+    }
     o.push_str(&format!("    for (uint k0 = 0u; k0 < K; k0 += {SIMDGROUP_K_STEP}u) {{\n"));
     if wf == WeightFormat::Ggml {
         o.push_str(&format!("        float wv[{per_w}];\n        dequant16(w, wbase, wcode, k0 + wk, wv);\n        for (uint j = 0u; j < {per_w}u; j++) {{\n            sa[blk(wr, wk + j)] = {ty}(wv[j]);\n        }}\n"));
@@ -165,20 +189,28 @@ pub fn emit(k: &KernelInstance) -> Result<MslGemm, String> {
     }
     o.push_str(&format!("        for (uint j = 0u; j < {per_x}u; j++) {{\n            uint kk = xk + j;\n            sb[blk(xr, kk)] = {ty}(x[(ulong)xrow * K + k0 + kk]);\n        }}\n"));
     o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n");
-    o.push_str(&format!("        for (uint ks = 0u; ks < {K_BLOCKS}u; ks++) {{\n            simdgroup_matrix<{ty}, 8, 8> a[{tb}];\n            simdgroup_matrix<{ty}, 8, 8> b[{rb}];\n"));
-    o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                simdgroup_load(a[i], sb + ((sgr * {tb}u + i) * {K_BLOCKS}u + ks) * 64u, 8);\n            }}\n"));
-    o.push_str(&format!(
-        "            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_load(b[j], sa + ((sgc * {rb}u + j) * {K_BLOCKS}u + ks) * 64u, 8, ulong2(0, 0), true);\n            }}\n"
-    ));
-    o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                for (uint j = 0u; j < {rb}u; j++) {{\n                    simdgroup_multiply_accumulate(acc[i][j], a[i], b[j], acc[i][j]);\n                }}\n            }}\n        }}\n"));
+    if neural {
+        o.push_str("        op.run(ta, tw, ct);\n");
+    } else {
+        o.push_str(&format!("        for (uint ks = 0u; ks < {K_BLOCKS}u; ks++) {{\n            simdgroup_matrix<{ty}, 8, 8> a[{tb}];\n            simdgroup_matrix<{ty}, 8, 8> b[{rb}];\n"));
+        o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                simdgroup_load(a[i], sb + ((sgr * {tb}u + i) * {K_BLOCKS}u + ks) * 64u, 8);\n            }}\n"));
+        o.push_str(&format!(
+            "            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_load(b[j], sa + ((sgc * {rb}u + j) * {K_BLOCKS}u + ks) * 64u, 8, ulong2(0, 0), true);\n            }}\n"
+        ));
+        o.push_str(&format!("            for (uint i = 0u; i < {tb}u; i++) {{\n                for (uint j = 0u; j < {rb}u; j++) {{\n                    simdgroup_multiply_accumulate(acc[i][j], a[i], b[j], acc[i][j]);\n                }}\n            }}\n        }}\n"));
+    }
     o.push_str("        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n");
-    let plain = shape.epi == Epilogue::Store && !shape.bias;
+    let plain = shape.epi == Epilogue::Store && !shape.bias && !neural;
     if plain {
         o.push_str(&format!(
             "    if (m0 + {bn}u <= tokens && n0 + {bm}u <= N) {{\n        for (uint i = 0u; i < {tb}u; i++) {{\n            for (uint j = 0u; j < {rb}u; j++) {{\n                simdgroup_store(acc[i][j], out + (ulong)(m0 + (sgr * {tb}u + i) * 8u) * N + n0 + (sgc * {rb}u + j) * 8u, N);\n            }}\n        }}\n        return;\n    }}\n"
         ));
     }
-    o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            simdgroup_store(acc[i][j], sc + ((sgr * {tb}u + i) * 8u) * {bm}u + (sgc * {rb}u + j) * 8u, {bm}u);\n        }}\n    }}\n"));
+    if neural {
+        o.push_str("    ct.store(tc);\n");
+    } else {
+        o.push_str(&format!("    for (uint i = 0u; i < {tb}u; i++) {{\n        for (uint j = 0u; j < {rb}u; j++) {{\n            simdgroup_store(acc[i][j], sc + ((sgr * {tb}u + i) * 8u) * {bm}u + (sgc * {rb}u + j) * 8u, {bm}u);\n        }}\n    }}\n"));
+    }
     o.push_str("    threadgroup_barrier(mem_flags::mem_threadgroup);\n");
     o.push_str(&format!("    for (uint idx = tid; idx < {}u; idx += {threads}u) {{\n        uint t = idx / {bm}u;\n        uint c = idx % {bm}u;\n        uint m = m0 + t;\n        uint col = n0 + c;\n        if (m >= tokens || col >= N) {{\n            continue;\n        }}\n", bm * bn));
     match shape.epi {
