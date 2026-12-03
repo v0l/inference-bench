@@ -43,6 +43,15 @@ fn each_stage_sizes_its_expert_cache_from_its_own_weights_and_kv() {
 }
 
 #[test]
+fn the_host_footprint_splits_anonymous_file_and_shared_memory() {
+    let text = "Rss:  1000 kB\nAnonymous:  600 kB\nShared_Clean:  300 kB\nShared_Dirty:  50 kB\n";
+    let f = specrt::weights::parse_smaps_rollup(text);
+    assert_eq!((f.anonymous, f.file, f.shared), (600 * 1024, 400 * 1024, 350 * 1024));
+    let own = specrt::weights::host_footprint().unwrap();
+    assert!(own.anonymous > 0);
+}
+
+#[test]
 fn an_auto_sized_kv_pool_never_takes_a_stage_past_its_vram_budget() {
     const GIB: usize = 1 << 30;
     let budget = 40 * GIB as u64;

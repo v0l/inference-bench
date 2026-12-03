@@ -1813,6 +1813,9 @@ impl Runtime {
         rt.device_bytes = free_before.saturating_sub(free_after) as u64;
         rt.load_secs = load_started.elapsed().as_secs_f64();
         rt.peak_host_rss_bytes = peak_rss_bytes().unwrap_or(0);
+        if let Some(f) = crate::weights::host_footprint() {
+            tracing::info!(anonymous_bytes = f.anonymous, file_bytes = f.file, shared_bytes = f.shared, "host footprint after stage load");
+        }
         tracing::info!(
             spec = %rt.spec.name,
             jit_key = %rt.jit_key,

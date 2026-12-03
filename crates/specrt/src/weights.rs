@@ -999,6 +999,21 @@ impl Checkpoint {
     }
 }
 
+pub struct HostFootprint {
+    pub anonymous: u64,
+    pub file: u64,
+    pub shared: u64,
+}
+
+pub fn parse_smaps_rollup(text: &str) -> HostFootprint {
+    let kb = |key: &str| -> u64 { text.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 1024 };
+    HostFootprint { anonymous: kb("Anonymous:"), file: kb("Rss:").saturating_sub(kb("Anonymous:")), shared: kb("Shared_Clean:") + kb("Shared_Dirty:") }
+}
+
+pub fn host_footprint() -> Option<HostFootprint> {
+    Some(parse_smaps_rollup(&std::fs::read_to_string("/proc/self/smaps_rollup").ok()?))
+}
+
 pub fn peak_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
