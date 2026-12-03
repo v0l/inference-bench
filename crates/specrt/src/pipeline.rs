@@ -32,6 +32,15 @@ pub struct PrefillStats {
     pub overlapped_calls: u64,
 }
 
+pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
+    let mut staged = spec.clone();
+    let off = &mut staged.runtime.offload;
+    if off.host_budget > 0 && stages > 1 {
+        off.host_budget /= stages as u64;
+    }
+    staged
+}
+
 struct Lane<'a> {
     rt: &'a mut Runtime,
     st: &'a mut Stepper,
@@ -75,7 +84,8 @@ impl Pipeline {
         let mut stages = Vec::new();
         let mut steppers = Vec::new();
         for (i, &(device, start, end)) in ranges.iter().enumerate() {
-            let rt = Runtime::load_stage(spec, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
+            let staged = with_stage_host_budget(spec, ranges.len());
+            let rt = Runtime::load_stage(&staged, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);
         }

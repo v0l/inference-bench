@@ -5,7 +5,7 @@ kir-kernel v41_topk {
         dim = "index_head_dim";
         heads = "index_heads";
         layers = "comp_i_layers";
-        max_keys = "max_context + 1";
+        max_keys = "max(max_context + 1, index_topk)";
         out_row = "index_topk";
         q_offset = 0;
         q_row = "index_heads * index_head_dim";

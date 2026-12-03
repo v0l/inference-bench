@@ -35,6 +35,16 @@ struct Plan {
     work: Vec<Work>,
 }
 
+pub fn planned_weight_names(ck: &Checkpoint, spec: &Spec) -> Vec<String> {
+    let range = StageRange::whole(spec);
+    weight_plan(ck, spec, range, StageRole::of(spec, range)).groups.into_iter().flatten().collect()
+}
+
+pub fn kv_spare_bytes(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
+    let spare = free.saturating_sub(headroom);
+    if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
+}
+
 fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole) -> Plan {
     let root = ck.root();
     let embed = format!("{root}.embed_tokens.weight");
@@ -58,7 +68,7 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
     let layers: Vec<usize> = (0..spec.layers.count).collect();
     let half = layers.len() / 2;
     for &i in &layers[..half] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     if role.first && !(tied && role.last) {
         push(ck.tensor_names(&[embed]), Work::Embed);
@@ -71,13 +81,14 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
         push(names, Work::Mtp);
     }
     for &i in &layers[half..] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     plan
 }
 
-fn layer_names(ck: &Checkpoint, prefix: &str) -> Vec<String> {
-    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n))).collect()
+fn layer_names(ck: &Checkpoint, spec: &Spec, local: usize, global: usize, prefix: &str) -> Vec<String> {
+    let hosted: Vec<String> = ck.host_prelude_tables(spec, local, global).map(|t| t.into_iter().map(|t| t.name).collect()).unwrap_or_default();
+    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n)) && !hosted.contains(n)).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -1770,7 +1781,7 @@ impl Runtime {
         let kv_blocks = match layout.kv_blocks {
             0 => {
                 let free = ctx.mem_get_info().map(|(f, _)| f).unwrap_or(0);
-                let spare = free.saturating_sub(layout.kv_headroom);
+                let spare = kv_spare_bytes(free, layout.kv_headroom, spec.runtime.offload.vram_budget, free_before.saturating_sub(free));
                 ensure!(spare >= 2 * block_elems * 4, "no device memory left for the KV cache ({free} bytes free)");
                 spare / (block_elems.max(1) * 4)
             }

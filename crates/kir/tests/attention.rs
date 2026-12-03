@@ -160,6 +160,15 @@ fn validate_refuses_bad_shapes_and_targets() {
 }
 
 #[test]
+fn the_rope_kv_family_takes_head_dim_512_and_the_flash_families_do_not() {
+    let t = Target::sm_120();
+    let mut s = shape(1, false, false);
+    s.head_dim = 512;
+    assert!(AttentionKernel::new(&t, Family::RopeKv, s.clone()).is_ok());
+    assert!(AttentionKernel::new(&t, Family::FlashMma, s).is_err());
+}
+
+#[test]
 fn hash_changes_with_shape_and_target() {
     let a = AttentionKernel::new(&Target::sm_120(), Family::FlashMma, shape(1, false, false)).unwrap();
     let b = AttentionKernel::new(&Target::sm_120(), Family::FlashMma, shape(2, false, false)).unwrap();

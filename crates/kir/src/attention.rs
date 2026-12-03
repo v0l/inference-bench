@@ -310,8 +310,8 @@ impl AttentionKernel {
             if !s.head_dim.is_multiple_of(8) || s.head_dim > crate::msl_flash::MAX_HEAD_DIM || s.head_dim == 0 {
                 return bad(format!("head_dim {} must be a multiple of 8 and at most {}", s.head_dim, crate::msl_flash::MAX_HEAD_DIM));
             }
-        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > 256 {
-            return bad(format!("head_dim {} must be a multiple of 16 and at most 256", s.head_dim));
+        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > if self.family == Family::RopeKv { 1024 } else { 256 } {
+            return bad(format!("head_dim {} must be a multiple of 16 and at most {}", s.head_dim, if self.family == Family::RopeKv { 1024 } else { 256 }));
         }
         if s.kv_planes != 1 && s.kv_planes != 2 {
             return bad("kv planes must be 1 or 2".into());
