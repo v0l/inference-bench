@@ -536,6 +536,9 @@ fn bench_serve(spec: &Spec, prompt_len: usize, new_tokens: usize, batch: usize, 
             prefill_secs,
             started.elapsed().as_secs_f64(),
         );
+        if let Some(s) = sched.exec.rt.offload_stats() {
+            println!("  offload stats: {s:?} hit_ratio={:.4} table_launches={}", s.hit_ratio(), sched.exec.rt.expert_table_launches());
+        }
     }
     Ok(())
 }
