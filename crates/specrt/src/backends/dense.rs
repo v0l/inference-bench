@@ -72,6 +72,8 @@ pub struct Dense<B: Backend> {
     be: B,
     m: Model<B>,
     _mapped: Checkpoint,
+    encode_secs: f64,
+    encoded_steps: u64,
 }
 
 fn rows_of<'a>(m: &'a Matrix, nrows: usize, cols: usize, what: &str) -> Result<DeviceRows<'a>> {
@@ -429,7 +431,7 @@ impl<B: Backend> Dense<B> {
         }
         let prefill = stage_plan(&staged, Phase::Prefill, first, last);
         let decode = stage_plan(&staged, Phase::Decode, first, last);
-        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl }, _mapped: checkpoint })
+        Ok(Dense { be, m: Model { spec: staged, max_ctx, slots, first, last, embed, layers, final_norm, head, scratch, weight_bytes, prefill, decode, msl }, _mapped: checkpoint, encode_secs: 0.0, encoded_steps: 0 })
     }
 
     pub fn hidden(&self) -> usize {
@@ -538,6 +540,10 @@ impl<B: Backend> Dense<B> {
         &self.be
     }
 
+    pub fn encode_us_per_step(&self) -> f64 {
+        self.encode_secs * 1e6 / self.encoded_steps.max(1) as f64
+    }
+
     pub fn weight_bytes(&self) -> u64 {
         self.m.weight_bytes
     }
@@ -631,10 +637,13 @@ impl<B: Backend> Dense<B> {
             let steps = DECODE_STEPS_PER_SUBMIT.min(new_tokens - tokens.len());
             let base = n + tokens.len() - 1;
             let Self { be, m, .. } = self;
+            let t = Instant::now();
             for k in 0..steps {
                 Self::decode_step(be, m, base + k, sampling)?;
             }
-            be.submit()?;
+            self.encode_secs += t.elapsed().as_secs_f64();
+            self.encoded_steps += steps as u64;
+            self.be.submit()?;
             let fresh = self.read_tokens(n + tokens.len(), steps)?;
             tokens.extend(fresh);
         }
@@ -670,8 +679,11 @@ impl<B: Backend> Dense<B> {
             }
             let Self { be, m, .. } = self;
             while issued < steps && issued - done <= depth {
+                let t = Instant::now();
                 Self::decode_step(be, m, n + issued, sampling)?;
                 be.submit_async()?;
+                self.encode_secs += t.elapsed().as_secs_f64();
+                self.encoded_steps += 1;
                 issued += 1;
             }
             self.be.wait_one()?;

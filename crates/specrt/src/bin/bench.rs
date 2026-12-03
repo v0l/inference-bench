@@ -594,7 +594,7 @@ fn bench_dense<B: specrt::backends::Backend + 'static>(be: B, spec: &Spec, promp
         let runs: Vec<Generation> = (0..runs()).map(|_| dense.generate(&prompt, new_tokens, Sampling::GREEDY)).collect::<Result<_>>()?;
         let prefill = median(runs.iter().map(|g| prompt_len as f64 / g.prefill_secs).collect());
         let decode = median(runs.iter().map(|g| (new_tokens - 1) as f64 / g.decode_secs).collect());
-        println!("  prompt={prompt_len} prefill={prefill:.1} tok/s decode={decode:.1} tok/s (median of {})", runs.len());
+        println!("  prompt={prompt_len} prefill={prefill:.1} tok/s decode={decode:.1} tok/s (median of {}) encode={:.0} us/token", runs.len(), dense.encode_us_per_step());
     }
     Ok(())
 }
