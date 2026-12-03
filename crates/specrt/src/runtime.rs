@@ -1967,7 +1967,7 @@ impl Runtime {
         }
         let off = &self.spec.runtime.offload;
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
-        let entry = (like.entry_bytes() / (local + shared).max(1)).max(1) as u64;
+        let entry = like.slot_bytes();
         let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
         let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);

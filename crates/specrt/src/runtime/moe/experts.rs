@@ -119,6 +119,10 @@ impl HostExperts {
         self.parts.iter().map(|p| p.per).sum()
     }
 
+    pub(in crate::runtime) fn slot_bytes(&self) -> u64 {
+        self.entry_bytes().max(1) as u64
+    }
+
     pub(in crate::runtime) fn same_slots(&self, other: &HostExperts) -> bool {
         self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
     }
@@ -771,6 +775,18 @@ mod tests {
         let tickets: Vec<_> = (0..reads).map(|i| unsafe { submit_counted(&pool, &file, (i * bytes) as u64, base.add(i * bytes), bytes, &mut stats) }).collect();
         let r = wait_counted(tickets, &mut stats);
         (r, stats, dst)
+    }
+
+    #[test]
+    fn a_cache_slot_is_one_expert_not_one_expert_divided_by_the_expert_count() {
+        let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
+        let host = HostExperts {
+            buf: Backing::File { file, path: std::path::PathBuf::new(), len: 0 },
+            kinds: [Kind::Block, Kind::Block, Kind::Block],
+            input_globals: [1.0; 3],
+            parts: vec![Part { offset: 0, per: 10_000_000 }, Part { offset: 0, per: 8_800_000 }],
+        };
+        assert_eq!(host.slot_bytes(), 18_800_000);
     }
 
     #[test]

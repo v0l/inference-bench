@@ -26,8 +26,17 @@ fn sizing(budget: u64, resident: u64) -> specrt::offload::SlotSizing {
 #[test]
 fn the_expert_cache_takes_the_vram_budget_not_one_layer_of_slots() {
     let slots = specrt::offload::expert_cache_slots(&sizing(78_000_000_000, 0));
-    assert_eq!(slots, 78_000_000_000 / 18_800_000);
+    assert_eq!(slots, ((78_000_000_000 - specrt::offload::EXPERT_CACHE_HEADROOM) / 18_800_000) as usize);
     assert!(slots > 384);
+}
+
+#[test]
+fn the_expert_cache_leaves_the_kv_pool_and_scratch_room_inside_the_budget() {
+    let mut z = sizing(78_000_000_000, 5_000_000_000);
+    z.kv_reserve = 50_000_000;
+    let slots = specrt::offload::expert_cache_slots(&z) as u64;
+    let used = 5_000_000_000 + slots * 18_800_000 + 50_000_000;
+    assert!(used + specrt::offload::EXPERT_CACHE_HEADROOM <= 78_000_000_000, "{used}");
 }
 
 #[test]
@@ -90,8 +99,8 @@ fn each_stage_sizes_its_expert_cache_from_its_own_weights_and_kv() {
     let mut z = sizing(78_000_000_000, 4_000_000_000);
     z.kv_reserve = 2_000_000_000;
     let b = specrt::offload::expert_cache_slots(&z);
-    assert_eq!(a, 70_000_000_000 / 18_800_000);
-    assert_eq!(b, 72_000_000_000 / 18_800_000);
+    assert_eq!(a, ((70_000_000_000 - specrt::offload::EXPERT_CACHE_HEADROOM) / 18_800_000) as usize);
+    assert_eq!(b, ((72_000_000_000 - specrt::offload::EXPERT_CACHE_HEADROOM) / 18_800_000) as usize);
     assert_eq!(specrt::offload::expert_cache_slots(&sizing(1, 0)), 6);
     assert_eq!(specrt::offload::expert_cache_slots(&sizing(u64::MAX / 2, 0)), 384 * 40);
 }

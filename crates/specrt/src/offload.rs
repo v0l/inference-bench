@@ -629,7 +629,7 @@ pub fn expert_cache_slots(z: &SlotSizing) -> usize {
     let wanted = if z.explicit > 0 {
         z.explicit
     } else {
-        let room = z.vram_budget.saturating_sub(z.resident + z.staging + z.kv_reserve);
+        let room = z.vram_budget.saturating_sub(z.resident + z.staging + z.kv_reserve + EXPERT_CACHE_HEADROOM);
         let fits = z.device_free.saturating_sub(EXPERT_CACHE_HEADROOM + z.kv_reserve);
         (room.min(fits) / z.entry.max(1)).min(usize::MAX as u64 / 2) as usize
     };
