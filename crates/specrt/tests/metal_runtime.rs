@@ -233,3 +233,27 @@ fn a_weight_load_past_the_limit_is_refused_by_name() {
     assert!(format!("{err:#}").contains("would pass its GPU working set"), "{err:#}");
     assert_eq!(be.resident_bytes(), 0);
 }
+
+#[test]
+fn icb_replay_and_pipelined_steps_give_the_same_logits_and_tokens_as_the_plain_path() {
+    if !gguf().exists() {
+        return;
+    }
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let spec = Spec::from_gguf_file(&gguf()).unwrap();
+    let prompt = [785u32, 6722, 315, 9625, 374, 12095, 13];
+    let mut runs = Vec::new();
+    for (graphs, pipeline_depth) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+        let be = Metal::with_options(None, MetalOptions { graphs, pipeline_depth, ..MetalOptions::default() }).unwrap();
+        let mut dense = specrt::backends::dense::Dense::load(be, &spec, 128).unwrap();
+        let logits = dense.prompt_logits(&prompt).unwrap();
+        let first = dense.generate(&prompt, 40, specrt::runtime::Sampling::GREEDY).unwrap().tokens;
+        let second = dense.generate(&prompt, 40, specrt::runtime::Sampling::GREEDY).unwrap().tokens;
+        assert_eq!(first, second, "graphs={graphs} depth={pipeline_depth}: a second generate differs");
+        runs.push((logits, first));
+    }
+    for (i, run) in runs.iter().enumerate().skip(1) {
+        assert!(run.0 == runs[0].0, "run {i}: logits differ from the plain path");
+        assert_eq!(run.1, runs[0].1, "run {i}: greedy tokens differ from the plain path");
+    }
+}
