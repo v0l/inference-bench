@@ -184,11 +184,15 @@ fn gated_mlp(c: &BlockDraftConfig, t: &Tensors, prefix: &str, x: &[f32]) -> Resu
     let (h, inter) = (c.hidden_size, c.moe_intermediate_size);
     let g = matvec(t.get(&format!("{prefix}.w1.weight"))?, inter, h, x);
     let u = matvec(t.get(&format!("{prefix}.w3.weight"))?, inter, h, x);
-    let act: Vec<f32> = g.iter().zip(&u).map(|(g, u)| {
-        let g = g.min(c.swiglu_limit);
-        let u = u.clamp(-c.swiglu_limit, c.swiglu_limit);
-        g * sigmoid(g) * u
-    }).collect();
+    let act: Vec<f32> = g
+        .iter()
+        .zip(&u)
+        .map(|(g, u)| {
+            let g = g.min(c.swiglu_limit);
+            let u = u.clamp(-c.swiglu_limit, c.swiglu_limit);
+            g * sigmoid(g) * u
+        })
+        .collect();
     Ok(matvec(t.get(&format!("{prefix}.w2.weight"))?, h, inter, &act))
 }
 

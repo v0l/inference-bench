@@ -7,7 +7,7 @@ fn root() -> PathBuf {
 }
 
 fn floats(name: &str) -> Vec<f32> {
-    std::fs::read(root().join("v41_dspark").join(name)).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    std::fs::read(root().join("v41_dspark").join(name)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
 }
 
 fn setup() -> (BlockDraftConfig, Tensors, Value) {
