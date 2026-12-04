@@ -955,6 +955,14 @@ const META: &[Meta] = &[
         range: (0, 1 << 20),
     },
     Meta {
+        key: "runtime.offload.table_dir",
+        label: "host table copies",
+        group: Group::Offload,
+        help: "Folder with raw copies of host tables (such as an embedding table), one file per tensor named like the tensor without its root, for example layers.1.engram.embed.weight. A table with a file here is read from it instead of from the checkpoint shard, so the table can sit on a fast drive while the checkpoint stays on a slow one.",
+        choices: &[],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.offload.promote_per_step",
         label: "promotions per step",
         group: Group::Offload,
@@ -1106,6 +1114,7 @@ fn populated_runtime() -> RuntimeOptions {
             score_half_life: 8,
             promote_per_step: 4,
             row_cache_mb: 3,
+            table_dir: Some("x".into()),
         },
         vision: crate::spec::VisionOptions { precision: crate::vision_encoder::VisionPrecision::Exact, cache_mb: 1, max_batch: 1, pan_and_scan: false },
         requant: crate::spec::Requant { lin_in: Some(Quant::Bf16), lin_out: Some(Quant::Bf16), qkv: Some(Quant::Bf16), o: Some(Quant::Bf16), mlp_tail: Some(Quant::Bf16), lm_head: Some(Quant::Bf16) },

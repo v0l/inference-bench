@@ -123,10 +123,22 @@ type StoredWeights = std::collections::BTreeMap<String, CudaSlice<u8>>;
 
 struct HostRuntime {
     table: crate::weights::HostTable,
-    rows: Arc<crate::rowcache::RowCache<crate::weights::CheckpointRows>>,
+    rows: Arc<crate::rowcache::RowCache<Box<dyn crate::rowcache::RowSource>>>,
     gathers: std::sync::atomic::AtomicU64,
     staging: std::sync::Mutex<Option<CudaSlice<u8>>>,
     iota: std::sync::Mutex<Option<CudaSlice<i32>>>,
+}
+
+fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable) -> Result<Box<dyn crate::rowcache::RowSource>> {
+    if let Some(dir) = &spec.runtime.offload.table_dir {
+        let leaf = table.name.strip_prefix(&format!("{}.", ck.root())).unwrap_or(&table.name);
+        let path = std::path::Path::new(dir).join(leaf);
+        if path.exists() {
+            tracing::info!(table = %table.name, path = %path.display(), "hosted table read from a copy");
+            return Ok(Box::new(crate::rowcache::FileRows::open(&path, table.rows, table.row_bytes)?));
+        }
+    }
+    Ok(Box::new(crate::weights::CheckpointRows::new(ck.with_staged(None), table.clone())))
 }
 
 fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
@@ -135,10 +147,11 @@ fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<
         .host_prelude_tables(spec, i, global)?
         .into_iter()
         .map(|table| {
-            let rows = Arc::new(crate::rowcache::RowCache::new(crate::weights::CheckpointRows::new(ck.with_staged(None), table.clone()), cache_bytes));
-            HostRuntime { table, rows, gathers: Default::default(), staging: Default::default(), iota: Default::default() }
+            let source = table_source(ck, spec, &table)?;
+            let rows = Arc::new(crate::rowcache::RowCache::new(source, cache_bytes));
+            Ok(HostRuntime { table, rows, gathers: Default::default(), staging: Default::default(), iota: Default::default() })
         })
-        .collect())
+        .collect::<Result<_>>()?)
 }
 
 fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<StoredWeights> {
