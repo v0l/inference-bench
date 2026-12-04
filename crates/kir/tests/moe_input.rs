@@ -40,7 +40,7 @@ fn the_route_picks_the_image_bias_for_image_tokens_only_when_the_shape_asks() {
     let mut s = shape(true);
     s.score_bias = true;
     let plain = kir::cuda::emit_moe(&[MoeKernel::new(&Target::sm_120(), Family::Experts, s.clone()).unwrap()]).unwrap().into_string();
-    assert!(plain.contains("constexpr bool MOE_IMAGE_BIAS = false;") && !plain.contains("bias_vl") || !plain.contains("const float* bias_vl"));
+    assert!(!plain.contains("bias_vl") && !plain.contains("image_id"));
     s.image_bias = true;
     let image = kir::cuda::emit_moe(&[MoeKernel::new(&Target::sm_120(), Family::Experts, s).unwrap()]).unwrap().into_string();
     assert!(image.contains("constexpr bool MOE_IMAGE_BIAS = true;"));
