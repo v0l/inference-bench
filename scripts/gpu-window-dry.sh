@@ -18,10 +18,12 @@ export ASK="bash $W/ask.sh"
 export GPU_PIDS='kill -0 $SP 2>/dev/null && echo $SP'
 export GPU_USED='kill -0 $SP 2>/dev/null && echo 75000 || echo 300'
 export GLM_START="bash $W/glm_start.sh"
+export GLM_RESET="echo reset >> $W/reset.log"
 export GLM_ACTIVE="cat $W/glm_state"
 export GLM_CHECK='[ "$(cat '$W'/glm_state)" = active ] && echo 200 || echo 000'
 bash $here/gpu-window.sh
 echo "exit=$?"
 cat $W/window.log
 echo "leftover sleep: $(pgrep -fc 'sleep 300')"
+echo "resets: $(wc -l < $W/reset.log)"
 rm -rf $W

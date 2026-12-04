@@ -4,6 +4,7 @@ log() { echo "$@" >> $D/window.log; }
 GLM_CHECK=${GLM_CHECK:-"curl -s -o /dev/null -w %{http_code} localhost:8001/v1/models"}
 GLM_ACTIVE=${GLM_ACTIVE:-"systemctl --user is-active glm53-flash"}
 GLM_START=${GLM_START:-"systemd-run --user --unit=glm53-flash /usr/bin/bash -lc 'exec ~/glm-5.3-flash-1m.sh'"}
+GLM_RESET=${GLM_RESET:-"systemctl --user reset-failed glm53-flash"}
 GPU_USED=${GPU_USED:-"nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits"}
 GPU_PIDS=${GPU_PIDS:-"nvidia-smi --query-compute-apps=pid --format=csv,noheader"}
 SETTLE=${SETTLE:-20}
@@ -42,6 +43,8 @@ verify_glm() {
       if [ $restarted = 0 ]; then
         log "glm unit $state at $(date +%T), restarting once"
         wait_cards_free
+        eval "$GLM_RESET" >> $D/window.log 2>&1
+        log "reset-failed $(date +%T)"
         start_glm
         restarted=1
       else
