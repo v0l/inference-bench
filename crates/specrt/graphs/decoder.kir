@@ -87,6 +87,19 @@ graph decoder {
         { in = "xn_planes", op = "linear", out = "mtp_logits", quant = "draft_head", shard = "vocab", weight = "mtp_head", when = "speculative+gated+tensor_core" },
         { op = "mtp_draft", when = "speculative+gated+tensor_core" },
     ];
+    block_draft = [
+        { op = "block_in", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_pre", weight = "0", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_q", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_kv", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_out", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_pre", weight = "1", when = "blockdraft+hyper+tensor_core" },
+        { op = "moe_route", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "moe_experts", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "moe_combine", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+    ];
     tail = [
         { op = "hyper_mean", when = "hyper+tensor_core+headless" },
         { op = "hyper_head", when = "hyper+tensor_core+hyperhead" },

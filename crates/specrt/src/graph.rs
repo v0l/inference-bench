@@ -238,6 +238,10 @@ impl Node {
             "mtp_gather" => Op::MtpGather,
             "mtp_norm" => Op::MtpNorm,
             "mtp_draft" => Op::MtpDraft,
+            "block_in" => Op::BlockIn,
+            "block_kv" => Op::BlockKv,
+            "block_q" => Op::BlockQ,
+            "block_out" => Op::BlockOut,
             "moe_route" => Op::MoeRoute,
             "moe_experts" => Op::MoeExperts,
             "moe_combine" => match self.out.as_deref() {
@@ -306,6 +310,7 @@ fn holds(when: Option<&str>, tensor_core: bool, spec: &Spec, tail: bool) -> bool
             "logit_softcap" => spec.dims.logit_softcap.is_some(),
             "logit_scale" => spec.dims.logit_scale.is_some(),
             "speculative" => spec.speculative().is_some(),
+            "blockdraft" => spec.block_drafter().is_some(),
             "vision" => spec.vision.is_some(),
             "moe" => spec.moe.is_some(),
             "parallel" => spec.parallel_moe(),

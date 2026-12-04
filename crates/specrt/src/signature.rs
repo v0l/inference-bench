@@ -813,6 +813,30 @@ impl<'a> Signer<'a> {
                 vec![Tensor::buf(Buf::XnPlanes, Rows::Tokens, h)],
             ),
             Op::MtpDraft => sig(Class::RowReduce, vec![Tensor::buf(Buf::MtpLogits, Rows::Tokens, spec.dims.vocab)], vec![Tensor::new(Place::Local("drafts".into()), Rows::Tokens, 1, Form::I32)]),
+            Op::BlockIn => {
+                let taps = spec.hyper.as_ref().map_or(1, |h| h.taps.len().max(1));
+                let streams = spec.hyper.as_ref().map_or(1, |h| h.streams);
+                sig(
+                    Class::Gather,
+                    vec![Tensor::new(Place::State("hyper tap".into()), Rows::Seqs, taps * h, Form::F32), Tensor::weight("main proj", h, taps * h, Form::Bf16)],
+                    vec![Tensor::new(Place::Local("main rows".into()), Rows::Tokens, h, Form::F32), Tensor::new(Place::Local("streams".into()), Rows::Tokens, streams * h, Form::F32)],
+                )
+            }
+            Op::BlockKv => sig(
+                Class::Gemm,
+                vec![Tensor::new(Place::Local("main rows".into()), Rows::Tokens, h, Form::F32), Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), Tensor::weight("block kv", spec.attention.head_dim, h, Form::Bf16)],
+                vec![Tensor::new(Place::Local("peers".into()), Rows::Tokens, spec.attention.head_dim, Form::F32)],
+            ),
+            Op::BlockQ => sig(
+                Class::Gemm,
+                vec![Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), Tensor::weight("block q", spec.q_dim(), h, Form::Bf16)],
+                vec![Tensor::new(Place::Local("block q".into()), Rows::Tokens, spec.q_dim(), Form::F32)],
+            ),
+            Op::BlockOut => sig(
+                Class::Attention,
+                vec![Tensor::new(Place::Local("block q".into()), Rows::Tokens, spec.q_dim(), Form::F32), Tensor::new(Place::Local("peers".into()), Rows::Tokens, spec.attention.head_dim, Form::F32)],
+                vec![self.x()],
+            ),
             Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => self.moe(op, layer),
             Op::AllReduce => {
                 let partial = Tensor::buf(Buf::Partial, Rows::Tokens, h);

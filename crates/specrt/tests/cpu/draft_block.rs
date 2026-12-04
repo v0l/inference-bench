@@ -169,6 +169,36 @@ fn the_block_drafter_module_holds_every_stage_kernel_in_plan_order() {
     assert!(rope.contains("ROT_SPAN"), "the kv rope stage is a span rope");
 }
 
+#[test]
+fn the_block_draft_plan_runs_the_ops_in_the_order_of_the_host_reference() {
+    use specrt::plan::{Op, Phase, Plan};
+    let spec = v41_spec();
+    let plan = Plan::build(&spec, Phase::Decode, true);
+    let ops = &plan.block_draft;
+    let at = |op: &Op| ops.iter().position(|o| o == op).unwrap_or_else(|| panic!("{op:?} is not in the block draft plan"));
+    assert!(at(&Op::BlockIn) < at(&Op::HyperPre { site: 0 }));
+    assert!(at(&Op::HyperPre { site: 0 }) < at(&Op::BlockQ));
+    assert!(at(&Op::BlockQ) < at(&Op::BlockKv));
+    assert!(at(&Op::BlockKv) < at(&Op::BlockOut));
+    assert!(at(&Op::BlockOut) < at(&Op::HyperPost));
+    assert!(at(&Op::HyperPost) < at(&Op::HyperPre { site: 1 }));
+    assert!(at(&Op::HyperPre { site: 1 }) < at(&Op::MoeRoute));
+    assert!(at(&Op::MoeRoute) < at(&Op::MoeExperts) && at(&Op::MoeExperts) < at(&Op::MoeCombine));
+    assert_eq!(ops.iter().filter(|o| **o == Op::HyperPost).count(), 2);
+    assert!(plan.mtp.is_empty() && plan.mtp_head.is_empty(), "the chained draft lists stay empty");
+}
+
+#[test]
+fn models_without_a_block_drafter_have_an_empty_block_draft_plan() {
+    use specrt::plan::{Phase, Plan};
+    let json = std::fs::read_to_string(root().join("tiny-qwen3.5-mtp/config.json")).unwrap();
+    let spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
+    assert!(Plan::build(&spec, Phase::Decode, true).block_draft.is_empty());
+    let mut off = v41_spec();
+    off.mtp = None;
+    assert!(Plan::build(&off, Phase::Decode, true).block_draft.is_empty());
+}
+
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
     specrt::spec::Spec::from_hf_config_serving(&json).unwrap()

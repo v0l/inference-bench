@@ -140,6 +140,7 @@ impl Runtime {
             Op::GdnDecode => self.gdn_decode_rows(self.gdn_of(layer), &run.bb.expect("decode runs carry batch buffers").slots, n),
             Op::GdnVerify => self.gdn_verify_op(self.gdn_of(layer), run),
             Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft => self.mtp_op(op, run),
+            Op::BlockIn | Op::BlockKv | Op::BlockQ | Op::BlockOut => bail!("{} runs in the block drafter", op.label()),
             Op::MoeRoute => self.moe_route(layer.expect("moe runs inside a layer"), &self.pre.x, run.tokens, n),
             Op::MoeExperts => self.moe_experts(layer.expect("moe runs inside a layer"), n),
             Op::MoeCombine => self.moe_combine(if self.comm.is_some() { &self.partial } else { &self.pre.x }, n),
