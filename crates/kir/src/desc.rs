@@ -10,7 +10,9 @@ use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
 
-pub const ROW_FAMILIES: [&str; 17] = [
+pub const ROW_FAMILIES: [&str; 19] = [
+    "markov_bias",
+    "confidence_head",
     "hyper_tap",
     "span_rope",
     "state_write",
@@ -1284,6 +1286,14 @@ impl Description {
                     "hyper_expand" => RowBody::HyperExpand { streams, hidden },
                     _ => RowBody::HyperMean { streams, hidden },
                 }
+            }
+            "markov_bias" => {
+                let n = self.sizes(shape, &self.args, &["vocab", "rank"], "[args]")?;
+                RowBody::MarkovBias { vocab: n["vocab"], rank: n["rank"] }
+            }
+            "confidence_head" => {
+                let n = self.sizes(shape, &self.args, &["hidden", "rank"], "[args]")?;
+                RowBody::ConfidenceHead { hidden: n["hidden"], rank: n["rank"] }
             }
             "hyper_tap" => {
                 let n = self.sizes(shape, &self.args, &["streams", "hidden", "window", "taps"], "[args]")?;

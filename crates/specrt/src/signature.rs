@@ -204,6 +204,8 @@ fn class_of(body: &kir::Body) -> Class {
             RowBody::HeadMatvec { .. } => Class::Gemm,
             RowBody::HyperPre { .. } | RowBody::HyperHead { .. } => Class::RowReduce,
             RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } | RowBody::HyperTap { .. } => Class::Elementwise,
+            RowBody::MarkovBias { .. } => Class::Elementwise,
+            RowBody::ConfidenceHead { .. } => Class::RowReduce,
         },
         kir::Body::Recurrence(_) => Class::Scan,
         kir::Body::Seq(kir::recur::SeqBody::Conv { .. }) => Class::Scan,

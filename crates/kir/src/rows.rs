@@ -23,6 +23,8 @@ pub enum RowBody {
     HyperExpand { streams: u32, hidden: u32 },
     HyperMean { streams: u32, hidden: u32 },
     HyperTap { streams: u32, hidden: u32, window: u32, taps: u32 },
+    MarkovBias { vocab: u32, rank: u32 },
+    ConfidenceHead { hidden: u32, rank: u32 },
     PoolTopk { heads: u32, dim: u32, pool: u32, pick: u32, max_pools: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, tail: bool },
     BlockRes { hidden: u32, blocks: u32, eps: f32, mode: ResMode },
 }
@@ -79,6 +81,8 @@ impl RowBody {
             RowBody::HyperExpand { .. } => "hyper_expand",
             RowBody::HyperMean { .. } => "hyper_mean",
             RowBody::HyperTap { .. } => "hyper_tap",
+            RowBody::MarkovBias { .. } => "markov_bias",
+            RowBody::ConfidenceHead { .. } => "confidence_head",
             RowBody::PoolTopk { .. } => "pool_topk",
             RowBody::GroupPool { .. } => "group_pool",
             RowBody::GroupTopk { .. } => "group_topk",
@@ -229,6 +233,19 @@ impl RowBody {
                     out.push(("carry", Scalar::F32, Role::Activation, Access::Read));
                 }
             }
+            RowBody::MarkovBias { .. } => {
+                out.push(("logits", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("head", Scalar::F32, Role::Weight, Access::Read));
+            }
+            RowBody::ConfidenceHead { .. } => {
+                out.push(("x", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("proj", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("conf", Scalar::F32, Role::Activation, Access::Write));
+            }
             RowBody::HyperTap { .. } => {
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("tap", Scalar::F32, Role::Activation, Access::Write));
@@ -351,6 +368,8 @@ impl RowBody {
             RowBody::HyperPre { iters, norm_eps, eps, .. } if *iters == 0 || !norm_eps.is_finite() || *norm_eps < 0.0 || !eps.is_finite() || *eps < 0.0 => {
                 Err("hyper_pre needs at least one Sinkhorn iteration and finite eps values".into())
             }
+            RowBody::MarkovBias { vocab, rank } if *vocab == 0 || *rank == 0 => Err("markov_bias needs a positive vocab and rank".into()),
+            RowBody::ConfidenceHead { hidden, rank } if *hidden == 0 || *rank == 0 => Err("confidence_head needs a positive hidden size and rank".into()),
             RowBody::HyperTap { window, taps, .. } if *window == 0 || *taps == 0 => Err("hyper_tap needs a positive window and tap count".into()),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, .. } if *heads == 0 || *heads > 64 || *dim == 0 || *pool == 0 || *pick == 0 || *max_pools == 0 => {
                 Err("pool_topk needs 1 to 64 heads and positive dim, pool, pick and max_pools".into())
@@ -858,6 +877,32 @@ impl RowBody {
         for (int k = 0; k < N; k++) acc += in[k * H + d];
         out[d] = acc / N;
     }}
+"
+            ),
+            RowBody::MarkovBias { vocab, rank } => format!(
+                "    constexpr int VOCAB = {vocab};
+    constexpr int RANK = {rank};
+    const int row = blockIdx.y;
+    const float* e = embed + (size_t)prev[row] * RANK;
+    for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < VOCAB; v += gridDim.x * blockDim.x) {{
+        const float* hv = head + (size_t)v * RANK;
+        float acc = 0.0f;
+        for (int r = 0; r < RANK; r++) acc += hv[r] * e[r];
+        logits[(size_t)row * VOCAB + v] += acc;
+    }}
+"
+            ),
+            RowBody::ConfidenceHead { hidden, rank } => format!(
+                "    constexpr int H = {hidden};
+    constexpr int RANK = {rank};
+    __shared__ float scratch[32];
+    const int row = blockIdx.y;
+    const float* e = embed + (size_t)prev[row] * RANK;
+    float acc = 0.0f;
+    for (int i = threadIdx.x; i < H; i += blockDim.x) acc += x[(size_t)row * H + i] * proj[i];
+    for (int i = threadIdx.x; i < RANK; i += blockDim.x) acc += e[i] * proj[H + i];
+    const float total = kir_block_sum(acc, scratch);
+    if (threadIdx.x == 0) conf[row] = total;
 "
             ),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, q_row, q_offset, w_row, w_offset, out_row, layers, tail } => format!(

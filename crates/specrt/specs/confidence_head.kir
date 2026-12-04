@@ -1,0 +1,15 @@
+kir-kernel confidence_head {
+    args {
+        hidden = "hidden";
+        rank = "markov_rank";
+    }
+    family = "confidence_head";
+    param = [
+        { access = "read", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "prev", role = "activation", type = "i32" },
+        { access = "read", name = "embed", role = "weight", type = "f32" },
+        { access = "read", name = "proj", role = "weight", type = "f32" },
+        { access = "write", name = "conf", role = "activation", type = "f32" },
+    ];
+    threads = 128;
+}

@@ -74,7 +74,7 @@ impl Tensors {
         Ok(Self { map })
     }
 
-    fn get(&self, name: &str) -> Result<&[f32]> {
+    pub fn get(&self, name: &str) -> Result<&[f32]> {
         self.map.get(name).map(|v| v.as_slice()).with_context(|| format!("missing tensor {name}"))
     }
 }
@@ -302,6 +302,9 @@ pub struct Round {
     pub ids: Vec<usize>,
     pub logits: Vec<Vec<f32>>,
     pub confidence: Vec<f32>,
+    pub hidden: Vec<Vec<f32>>,
+    pub base_logits: Vec<Vec<f32>>,
+    pub markov_rank: usize,
 }
 
 pub fn draft_round(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], rows: usize, token: usize, pos: usize) -> Result<Round> {
@@ -350,9 +353,13 @@ pub fn draft_round(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], rows: u
     let mut out_ids = vec![token];
     let mut logits = Vec::new();
     let mut confidence = Vec::new();
+    let mut hidden = Vec::new();
+    let mut base_logits = Vec::new();
     for r in 0..block {
         let x = collapse(c, &carry[r], &streams[r]);
         let mut l = matvec(head, c.vocab_size, h, &rms(&x, Some(final_norm), c.rms_norm_eps));
+        base_logits.push(l.clone());
+        hidden.push(x.clone());
         let e = &markov_embed[out_ids[r] * rank..(out_ids[r] + 1) * rank];
         for (v, b) in l.iter_mut().zip(matvec(markov_head, c.vocab_size, rank, e)) {
             *v += b;
@@ -363,5 +370,5 @@ pub fn draft_round(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], rows: u
         out_ids.push(best);
         logits.push(l);
     }
-    Ok(Round { ids: out_ids, logits, confidence })
+    Ok(Round { ids: out_ids, logits, confidence, hidden, base_logits, markov_rank: rank })
 }

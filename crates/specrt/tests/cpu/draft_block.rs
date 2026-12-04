@@ -99,3 +99,38 @@ fn block_scan_with_peers_matches_the_block_attention_of_the_draft() {
     assert!(worst < LOGITS_BOUND, "scan reference differs from the draft block attention by {worst}");
     assert_eq!(trace.block_keys.len(), c.block);
 }
+
+fn markov_kernel(base: &[f32], head: &[f32], embed: &[f32], prev: usize, rank: usize) -> Vec<f32> {
+    let e = &embed[prev * rank..(prev + 1) * rank];
+    base.iter().enumerate().map(|(v, b)| b + (0..rank).map(|r| head[v * rank + r] * e[r]).sum::<f32>()).collect()
+}
+
+fn confidence_kernel(x: &[f32], embed: &[f32], proj: &[f32], prev: usize, rank: usize) -> f32 {
+    let e = &embed[prev * rank..(prev + 1) * rank];
+    x.iter().zip(proj).map(|(a, b)| a * b).sum::<f32>() + e.iter().zip(&proj[x.len()..]).map(|(a, b)| a * b).sum::<f32>()
+}
+
+#[test]
+fn markov_and_confidence_kernels_match_the_draft_round() {
+    let (c, t, meta) = setup();
+    let rows = meta["rows"].as_u64().unwrap() as usize;
+    let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
+    let last = format!("mtp.{}", c.layers - 1);
+    let embed = t.get(&format!("{last}.markov_head.embed.weight")).unwrap();
+    let head = t.get(&format!("{last}.markov_head.head.weight")).unwrap();
+    let proj = t.get(&format!("{last}.confidence_head.proj.weight")).unwrap();
+    let (mut worst, mut worst_conf) = (0f32, 0f32);
+    for round in meta["rounds"].as_array().unwrap() {
+        let pos = round["pos"].as_u64().unwrap() as usize;
+        let token = round["token"].as_u64().unwrap() as usize;
+        let got = draft_round(&c, &t, &taps, rows, token, pos).unwrap();
+        for r in 0..c.block {
+            let biased = markov_kernel(&got.base_logits[r], head, embed, got.ids[r], got.markov_rank);
+            let conf = confidence_kernel(&got.hidden[r], embed, proj, got.ids[r], got.markov_rank);
+            worst = biased.iter().zip(&got.logits[r]).fold(worst, |w, (a, b)| w.max((a - b).abs()));
+            worst_conf = worst_conf.max((conf - got.confidence[r]).abs());
+        }
+    }
+    println!("worst markov {worst:e} worst confidence {worst_conf:e}");
+    assert!(worst < LOGITS_BOUND && worst_conf < CONFIDENCE_BOUND);
+}
