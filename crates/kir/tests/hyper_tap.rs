@@ -80,6 +80,31 @@ fn ring_cell(slot: usize, pos: usize, tap: usize, window: usize, taps: usize, hi
     ((slot * window + pos % window) * taps + tap) * hidden
 }
 
+fn writers(rows: usize, window: usize, row_step: usize) -> Vec<usize> {
+    (0..rows).filter(|&row| !(row_step != 0 && row + window < rows)).collect()
+}
+
+#[test]
+fn a_prefill_chunk_longer_than_the_ring_has_one_writer_per_ring_cell() {
+    let (window, start) = (21usize, 5usize);
+    for rows in [1usize, 20, 21, 22, 64, 300] {
+        let cells: Vec<usize> = writers(rows, window, 1).iter().map(|&r| ring_cell(0, start + r, 0, window, 1, 1)).collect();
+        let mut sorted = cells.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), cells.len(), "{rows} rows: two blocks write one ring cell");
+        let last: Vec<usize> = (rows.saturating_sub(window)..rows).collect();
+        assert_eq!(writers(rows, window, 1), last, "{rows} rows: the writers are the last window rows");
+    }
+    assert_eq!(writers(5, 21, 0), vec![0, 1, 2, 3, 4], "verify and decode rows are not thinned");
+}
+
+#[test]
+fn the_tap_kernel_thins_a_long_prefill_chunk_to_its_last_window_rows() {
+    let src = tap_source();
+    assert!(src.contains("if (row_step != 0 && row + WINDOW < (int)gridDim.y) return;"), "{src}");
+}
+
 #[test]
 fn the_tap_kernel_source_is_golden() {
     golden("hyper_tap_sm120.cu", &tap_source());
