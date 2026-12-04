@@ -133,10 +133,8 @@ fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable)
     if let Some(dir) = &spec.runtime.offload.table_dir {
         let leaf = table.name.strip_prefix(&format!("{}.", ck.root())).unwrap_or(&table.name);
         let path = std::path::Path::new(dir).join(leaf);
-        if path.exists() {
-            tracing::info!(table = %table.name, path = %path.display(), "hosted table read from a copy");
-            return Ok(Box::new(crate::rowcache::FileRows::open(&path, table.rows, table.row_bytes)?));
-        }
+        tracing::info!(table = %table.name, path = %path.display(), "hosted table read from a copy");
+        return Ok(Box::new(crate::rowcache::FileRows::open(&path, table.rows, table.row_bytes)?));
     }
     Ok(Box::new(crate::weights::CheckpointRows::new(ck.with_staged(None), table.clone())))
 }

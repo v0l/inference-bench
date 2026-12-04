@@ -958,7 +958,7 @@ const META: &[Meta] = &[
         key: "runtime.offload.table_dir",
         label: "host table copies",
         group: Group::Offload,
-        help: "Folder with raw copies of host tables (such as an embedding table), one file per tensor named like the tensor without its root, for example layers.1.engram.embed.weight. A table with a file here is read from it instead of from the checkpoint shard, so the table can sit on a fast drive while the checkpoint stays on a slow one.",
+        help: "Folder with raw copies of host tables (such as an embedding table), one file per tensor named like the tensor without its root, for example layers.1.engram.table.weight. Every host table is then read from its file here instead of from the checkpoint shard (a missing or wrong sized file fails the load), so the table can sit on a fast drive while the checkpoint stays on a slow one.",
         choices: &[],
         range: (0, 0),
     },
