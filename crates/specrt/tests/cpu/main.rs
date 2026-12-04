@@ -29,6 +29,7 @@ mod metal_neural;
 mod no_arch_names;
 mod options_doc;
 mod plan_check;
+mod popular_fetch;
 mod quant_search;
 mod quantcheck;
 mod quantize_load;

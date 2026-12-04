@@ -490,6 +490,13 @@ def machine_inputs():
     }
 
 
+def wipe_fixtures(dir):
+    out = Path(dir)
+    for d in out.iterdir():
+        if d.is_dir():
+            shutil.rmtree(d)
+
+
 def main():
     today = datetime.date.today().isoformat()
     previous = OUT / "manifest.json"
