@@ -146,6 +146,9 @@ pub trait Executor {
     fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
         None
     }
+    fn pipeline_report(&self) -> Option<crate::pipeline::PipelineReport> {
+        None
+    }
     fn offload_plan(&self) -> Option<crate::offload::OffloadPlan> {
         None
     }
@@ -465,6 +468,9 @@ impl PipelineExecutor {
 }
 
 impl Executor for PipelineExecutor {
+    fn pipeline_report(&self) -> Option<crate::pipeline::PipelineReport> {
+        Some(self.pipe.report())
+    }
     fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
         self.pipe.offload_stats()
     }
@@ -1064,6 +1070,10 @@ impl<E: Executor> Scheduler<E> {
 
     pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
         self.exec.offload_stats()
+    }
+
+    pub fn pipeline_report(&self) -> Option<crate::pipeline::PipelineReport> {
+        self.exec.pipeline_report()
     }
 
     pub fn offload_plan(&self) -> Option<crate::offload::OffloadPlan> {
@@ -1928,6 +1938,7 @@ mod tests {
         chunk: usize,
         pub token_cost: Duration,
         pub row_cost: Duration,
+        pub report: Option<crate::pipeline::PipelineReport>,
         pub decode_calls: Vec<usize>,
         pub prefill_calls: Vec<usize>,
         pub state_budget: usize,
@@ -1988,6 +1999,7 @@ mod tests {
                 block_copies: 0,
                 spec_k: 0,
                 spec_cap: 0,
+                report: None,
                 spec_calls: Vec::new(),
                 accept_counts: Vec::new(),
                 k_used: Vec::new(),
@@ -2049,6 +2061,9 @@ mod tests {
     }
 
     impl Executor for Fake {
+        fn pipeline_report(&self) -> Option<crate::pipeline::PipelineReport> {
+            self.report.clone()
+        }
         fn measured_step_secs(&mut self) -> Option<f64> {
             self.step_cost.take().map(|d| d.as_secs_f64())
         }
@@ -4061,5 +4076,26 @@ mod tests {
             pool.release(&mut v);
         }
         assert_eq!(pool.free_count(), 97);
+    }
+
+    #[test]
+    fn the_scheduler_hands_the_executors_per_stage_report_to_the_serving_log() {
+        use crate::pipeline::{PipelineReport, StageReport};
+        let off = |h, m| crate::offload::OffloadStats { vram_hits: h, host_hits: m, nvme_reads: 2, nvme_read_bytes: 40, host_to_vram_bytes: 500, ..Default::default() };
+        let mut fake = Fake::new(256, 2, 64, 64);
+        assert!(Scheduler::new(Fake::new(256, 2, 64, 64), Config::default()).pipeline_report().is_none());
+        fake.report = Some(PipelineReport {
+            stages: vec![
+                StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 0.6, calls: 2, offload: Some(off(10, 4)) },
+                StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 3.0, calls: 2, offload: Some(off(1, 30)) },
+            ],
+            hop_secs: 0.004,
+            hops: 2,
+            hop_bytes: 8192,
+        });
+        let line = Scheduler::new(fake, Config::default()).pipeline_report().unwrap().describe();
+        assert!(line.contains("stage0 gpu0 layers 0..20 calls=2 busy_ms_per_call=300.0 hits=10 misses=6 host_to_vram_bytes=500 nvme_reads=2 nvme_read_bytes=40"), "{line}");
+        assert!(line.contains("stage1 gpu1 layers 20..40 calls=2 busy_ms_per_call=1500.0 hits=1 misses=32"), "{line}");
+        assert!(line.contains("hop calls=2 ms_per_hop=2.00 bytes=8192"), "{line}");
     }
 }

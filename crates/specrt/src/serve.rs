@@ -317,6 +317,8 @@ pub struct Stats {
     pub offload: Option<crate::offload::OffloadStats>,
     pub offload_plan: Option<crate::offload::OffloadPlan>,
     #[serde(default)]
+    pub pipeline: Option<crate::pipeline::PipelineReport>,
+    #[serde(default)]
     pub step_secs_fine: Histogram,
     #[serde(default)]
     pub inter_token_secs_fine: Histogram,
@@ -363,6 +365,7 @@ impl Default for Stats {
             sessions: None,
             offload: None,
             offload_plan: None,
+            pipeline: None,
             step_secs_fine: Histogram::new(&fine_latency_buckets()),
             inter_token_secs_fine: Histogram::new(&fine_latency_buckets()),
         }
@@ -1038,6 +1041,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
         };
         let now = Instant::now();
         let mut s = stats.lock().unwrap();
+        let mut finished_now = false;
         if let Some(r) = report {
             s.steps += 1;
             s.spec_drafted += r.drafted as u64;
@@ -1078,6 +1082,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
                 Event::Preempted { id } => (id, SeqEvent::Preempted),
                 Event::Logprob { id, logprob } => (id, SeqEvent::Logprob(logprob)),
                 Event::Finished { id, finish, prompt_tokens, completion_tokens, cached_tokens } => {
+                    finished_now = true;
                     if finish != Finish::Cancelled || completion_tokens > 0 {
                         s.prompt_tokens.observe(prompt_tokens as f64);
                         s.cached_prompt_tokens.observe(cached_tokens as f64);
@@ -1108,6 +1113,12 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
         s.chain = sched.chain_metrics();
         s.offload = sched.offload_stats();
         s.offload_plan = sched.offload_plan();
+        s.pipeline = sched.pipeline_report();
+        if let Some(r) = &s.pipeline
+            && finished_now
+        {
+            tracing::info!(report = %r.describe(), "pipeline step report");
+        }
         let p = sched.prefix_stats();
         s.prefix_queries = p.queries;
         s.prefix_hits = p.hits;
