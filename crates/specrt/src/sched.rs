@@ -1956,6 +1956,7 @@ mod tests {
         pub k_used: Vec<usize>,
         pub verify_cost: Option<fn(usize, usize) -> Duration>,
         pub accept_all: bool,
+        pub block_corrupt: Option<fn(usize) -> Option<usize>>,
         pub virtual_clock: bool,
         step_cost: Option<Duration>,
         last_decode: Vec<u32>,
@@ -2005,6 +2006,7 @@ mod tests {
                 k_used: Vec::new(),
                 verify_cost: None,
                 accept_all: false,
+                block_corrupt: None,
                 virtual_clock: false,
                 step_cost: None,
                 last_decode: Vec::new(),
@@ -2230,6 +2232,9 @@ mod tests {
             self.speculate_with(rows, self.spec_k)
         }
         fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+            if let Some(corrupt) = self.block_corrupt {
+                return self.block_speculate(rows, k, corrupt);
+            }
             assert!(k >= 1 && k <= self.spec_k);
             self.k_used.push(k);
             let mut seen = std::collections::HashSet::new();
@@ -2548,6 +2553,102 @@ mod tests {
             assert_eq!(drafted, s.exec.spec_calls.iter().sum::<usize>() * k);
             assert!(accepted <= drafted && accepted >= counts.iter().sum::<usize>() / 2);
         }
+    }
+
+    struct Scripted(Vec<u32>);
+
+    impl crate::runtime::block_draft::BlockDrafter for Scripted {
+        fn draft(&mut self, _slot: usize, _taps: &crate::runtime::block_draft::TapWindow, _pos: usize, _token: u32) -> Result<crate::runtime::block_draft::Drafted> {
+            Ok(crate::runtime::block_draft::Drafted { tokens: self.0.clone(), confidence: Vec::new() })
+        }
+    }
+
+    struct FakeTarget<'a>(&'a mut Fake);
+
+    impl FakeTarget<'_> {
+        fn chain(&self, slot: usize, token: u32, drafts: &[u32]) -> Vec<u32> {
+            let mut h = mix(self.0.state[slot].0, token);
+            let mut out = vec![next_token(h)];
+            for &d in drafts {
+                h = mix(h, d);
+                out.push(next_token(h));
+            }
+            out
+        }
+    }
+
+    impl crate::runtime::block_draft::BlockTarget for FakeTarget<'_> {
+        fn tap_window(&mut self, _slot: usize, _pos: usize) -> Result<crate::runtime::block_draft::TapWindow> {
+            Ok(Vec::new())
+        }
+        fn greedy_after(&mut self, slot: usize, _pos: usize, token: u32, drafts: &[u32]) -> Result<Vec<u32>> {
+            Ok(self.chain(slot, token, drafts))
+        }
+        fn commit(&mut self, slot: usize, pos: usize, token: u32, emitted: &[u32], _drafts: &[u32]) -> Result<()> {
+            self.0.write(slot, pos, token);
+            for (j, &t) in emitted[..emitted.len() - 1].iter().enumerate() {
+                self.0.write(slot, pos + 1 + j, t);
+            }
+            Ok(())
+        }
+    }
+
+    impl Fake {
+        fn block_speculate(&mut self, rows: &[SpecRow], k: usize, corrupt: fn(usize) -> Option<usize>) -> Result<Vec<Vec<u32>>> {
+            self.k_used.push(k);
+            self.spec_calls.push(rows.len());
+            let mut out = Vec::new();
+            for r in rows {
+                let mut target = FakeTarget(self);
+                let mut truth = Vec::new();
+                for _ in 0..k {
+                    truth.push(target.chain(r.slot, r.token, &truth)[truth.len()]);
+                }
+                if let Some(j) = corrupt(r.pos).filter(|&j| j < k) {
+                    truth[j] = (truth[j] + 1) % VOCAB;
+                }
+                let emitted = crate::runtime::block_draft::verify_block(&mut target, &mut Scripted(truth), r.slot, r.pos, r.token, k, r.max_accept)?;
+                self.accept_counts.push(emitted.len() - 1);
+                out.push(emitted);
+            }
+            Ok(out)
+        }
+    }
+
+    fn block_run(corrupt: fn(usize) -> Option<usize>, k: usize, stop_inside: bool) -> (Vec<usize>, usize) {
+        let mut fake = Fake::new(2048, 8, 200, 256);
+        fake.spec_k = k;
+        fake.spec_cap = 8;
+        fake.block_corrupt = Some(corrupt);
+        let cfg = Config { max_num_seqs: 8, max_batched_tokens: 512, reserve_blocks: Some(1), admit_lookahead: 0, ..Config::default() };
+        let mut s = Scheduler::new(fake, cfg);
+        let mut want = HashMap::new();
+        for q in 0..12u32 {
+            let mut r = request(5 + q as usize * 7, 60, q);
+            if stop_inside && q % 2 == 0 {
+                let full = expected(&r.prompt, r.max_tokens, &[]);
+                r.stop = vec![full[10 + q as usize]];
+            }
+            want.insert(s.submit(r.clone()).unwrap(), expected(&r.prompt, r.max_tokens, &r.stop));
+        }
+        let (got, _, _) = drain(&mut s);
+        assert_eq!(got, want, "the verified output equals no draft");
+        assert_eq!(s.blocks_used(), 0);
+        let counts = s.exec.accept_counts.clone();
+        (counts, s.exec.spec_calls.iter().sum())
+    }
+
+    #[test]
+    fn a_block_draft_is_lossless_whichever_prefix_is_accepted() {
+        let (counts, calls) = block_run(|_| None, 4, false);
+        assert!(calls > 0 && counts.iter().all(|&a| a == 4 || a <= 4));
+        assert!(counts.contains(&4), "every drafted token accepted");
+        let (counts, _) = block_run(|_| Some(0), 4, false);
+        assert!(counts.iter().all(|&a| a == 0), "nothing accepted");
+        let (counts, _) = block_run(|_| Some(2), 4, false);
+        assert!(counts.contains(&2) && counts.iter().all(|&a| a <= 2), "rejected at position 2");
+        let (counts, _) = block_run(|p| Some(p % 5), 4, true);
+        assert!((0..4).all(|a| counts.contains(&a)), "mixed prefixes with a stop token inside a block");
     }
 
     fn adaptive_run(plain: Duration, cost: fn(usize, usize) -> Duration, accept_all: bool, seqs: u32, tokens: usize) -> (Vec<usize>, usize) {

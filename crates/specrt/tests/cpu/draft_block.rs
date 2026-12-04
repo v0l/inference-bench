@@ -135,6 +135,28 @@ fn markov_and_confidence_kernels_match_the_draft_round() {
     assert!(worst < LOGITS_BOUND && worst_conf < CONFIDENCE_BOUND);
 }
 
+#[test]
+fn the_host_drafter_through_the_trait_gives_the_dspark_rounds_from_a_window_of_taps() {
+    use specrt::runtime::block_draft::{BlockDrafter, HostDrafter};
+    let (c, t, meta) = setup();
+    let rows = meta["rows"].as_u64().unwrap() as usize;
+    let h = c.hidden_size;
+    let all = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, h);
+    let mut drafter = HostDrafter::new(c.clone(), t);
+    for round in meta["rounds"].as_array().unwrap() {
+        let pos = round["pos"].as_u64().unwrap() as usize;
+        let token = round["token"].as_u64().unwrap() as u32;
+        let first = window_start(&c, pos);
+        let window: Vec<Vec<Vec<f32>>> = (first..=pos).map(|r| (0..c.targets.len()).map(|k| all[k][r * h..(r + 1) * h].to_vec()).collect()).collect();
+        let got = drafter.draft(0, &window, pos, token).unwrap();
+        let want: Vec<u32> = round["ids"].as_array().unwrap().iter().skip(1).map(|v| v.as_u64().unwrap() as u32).collect();
+        assert_eq!(got.tokens, want);
+        for (g, w) in got.confidence.iter().zip(round["confidence"].as_array().unwrap()) {
+            assert!((g - w.as_f64().unwrap() as f32).abs() < CONFIDENCE_BOUND);
+        }
+    }
+}
+
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
     specrt::spec::Spec::from_hf_config_serving(&json).unwrap()

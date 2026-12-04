@@ -68,6 +68,60 @@ pub fn accepted_prefix(drafts: &[u32], target_greedy: &[u32]) -> usize {
     drafts.iter().zip(target_greedy).take_while(|(d, t)| d == t).count()
 }
 
+pub type TapWindow = Vec<Vec<Vec<f32>>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drafted {
+    pub tokens: Vec<u32>,
+    pub confidence: Vec<f32>,
+}
+
+pub trait BlockDrafter {
+    fn draft(&mut self, slot: usize, taps: &TapWindow, pos: usize, token: u32) -> Result<Drafted>;
+}
+
+pub trait BlockTarget {
+    fn tap_window(&mut self, slot: usize, pos: usize) -> Result<TapWindow>;
+    fn greedy_after(&mut self, slot: usize, pos: usize, token: u32, drafts: &[u32]) -> Result<Vec<u32>>;
+    fn commit(&mut self, slot: usize, pos: usize, token: u32, emitted: &[u32], drafts: &[u32]) -> Result<()>;
+}
+
+pub fn verify_block<T: BlockTarget, D: BlockDrafter + ?Sized>(target: &mut T, drafter: &mut D, slot: usize, pos: usize, token: u32, k: usize, max_accept: usize) -> Result<Vec<u32>> {
+    anyhow::ensure!(pos >= 1, "a block draft needs a computed token before it");
+    let taps = target.tap_window(slot, pos - 1)?;
+    let drafted = drafter.draft(slot, &taps, pos - 1, token)?;
+    anyhow::ensure!(drafted.tokens.len() >= k, "the drafter returned {} tokens for k = {k}", drafted.tokens.len());
+    let drafts = &drafted.tokens[..k];
+    let greedy = target.greedy_after(slot, pos, token, drafts)?;
+    anyhow::ensure!(greedy.len() == k + 1, "the target returned {} tokens for k = {k}", greedy.len());
+    let accepted = accepted_prefix(drafts, &greedy[..k]).min(max_accept);
+    let emitted = greedy[..=accepted].to_vec();
+    target.commit(slot, pos, token, &emitted, drafts)?;
+    Ok(emitted)
+}
+
+pub struct HostDrafter {
+    config: crate::draft_block::BlockDraftConfig,
+    tensors: crate::draft_block::Tensors,
+}
+
+impl HostDrafter {
+    pub fn new(config: crate::draft_block::BlockDraftConfig, tensors: crate::draft_block::Tensors) -> HostDrafter {
+        HostDrafter { config, tensors }
+    }
+}
+
+impl BlockDrafter for HostDrafter {
+    fn draft(&mut self, _slot: usize, taps: &TapWindow, pos: usize, token: u32) -> Result<Drafted> {
+        let c = &self.config;
+        let first = crate::draft_block::window_start(c, pos);
+        anyhow::ensure!(taps.len() == pos + 1 - first, "{} tapped rows for the window {first}..={pos}", taps.len());
+        let per_target: Vec<Vec<f32>> = (0..c.targets.len()).map(|t| taps.iter().flat_map(|row| row[t].iter().cloned()).collect()).collect();
+        let round = crate::draft_block::draft_window(c, &self.tensors, &per_target, first, token as usize, pos)?;
+        Ok(Drafted { tokens: round.ids[1..].iter().map(|&i| i as u32).collect(), confidence: round.confidence })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
