@@ -825,7 +825,7 @@ impl Description {
 
     pub fn token_hash(&self, shape: &Shape) -> Result<crate::hash::TokenHash, String> {
         use crate::int::IntExpr;
-        let n = self.sizes_except(shape, &self.args, &["context", "heads", "out_row", "layers", "blank"], &["index", "map", "chain"], "[args]")?;
+        let n = self.sizes_except(shape, &self.args, &["context", "heads", "out_row", "layers", "blank"], &["index", "map", "chain", "dead"], "[args]")?;
         let parse = |text: &str, what: &str| IntExpr::parse(text).map_err(|e| format!("{}: {what}: {e}", self.name));
         let symbol = |name: &str| -> Option<u64> {
             match shape.get(name)? {
@@ -893,6 +893,10 @@ impl Description {
             Some(Value::Boolean(b)) => *b,
             Some(o) => return Err(format!("{}: chain is {o}, not a boolean", self.name)),
         };
+        let dead = match self.args.get("dead") {
+            None => None,
+            Some(v) => Some(self.size(shape, v, "dead")?),
+        };
         Ok(crate::hash::TokenHash {
             context: n["context"],
             heads: n["heads"],
@@ -904,6 +908,7 @@ impl Description {
             index: index.fold().map_err(|e| format!("{}: index: {e}", self.name))?,
             map,
             chain,
+            dead,
         })
     }
 

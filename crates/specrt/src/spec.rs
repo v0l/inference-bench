@@ -1275,6 +1275,8 @@ pub struct Moe {
     pub topk_group: usize,
     #[serde(default, skip_serializing_if = "is_false")]
     pub score_bias: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image_bias: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expert_block: Option<crate::dequant::BlockFormat>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2714,10 +2716,15 @@ impl Spec {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
         let outer = value.clone();
         let quant_config = value.get("quantization_config").cloned();
+        let vision_present = value.get("vision_config").is_some_and(|v| v.is_object());
         let outer_type = value.get("model_type").cloned();
         let text_key = outer_type.as_ref().and_then(|t| t.as_str()).and_then(|t| registry.for_model_type(t)).and_then(|f| f.text_config.clone()).unwrap_or_else(|| "text_config".into());
         if let Some(text) = value.get_mut(&text_key).map(serde_json::Value::take) {
+            let lifted = registry.for_model_type(outer_type.as_ref().and_then(|t| t.as_str()).unwrap_or("")).and_then(|f| value.get(&f.vision.token_keys.image).cloned().map(|v| (f.vision.token_keys.image.clone(), v)));
             value = text;
+            if let Some((k, v)) = lifted.filter(|(k, _)| value.get(k).is_none()) {
+                value[k] = v;
+            }
             if let Some(t) = outer_type {
                 value["model_type"] = t;
             }
@@ -2925,6 +2932,7 @@ impl Spec {
                     groups: hf.n_group.filter(|g| *g > 1).unwrap_or(0),
                     topk_group: if hf.n_group.is_some_and(|g| g > 1) { hf.topk_group.unwrap_or(1) } else { 0 },
                     score_bias: family.moe.score_bias,
+                    image_bias: family.moe.image_bias && vision_present,
                     expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))),
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,

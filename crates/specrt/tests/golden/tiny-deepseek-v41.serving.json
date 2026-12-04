@@ -618,6 +618,7 @@
     "shared_module": "shared_experts",
     "routed_scale": 1.5,
     "score_bias": true,
+    "image_bias": true,
     "fused_experts": true,
     "hash_table": "tid2eid"
   },
@@ -641,6 +642,7 @@
     "count": "engram_layers",
     "params": {
       "engram_cvocab": 449.0,
+      "engram_dead": 511.0,
       "engram_eps": 1e-6,
       "engram_gate_scale": 0.0625,
       "engram_head_dim": 16.0,
@@ -657,6 +659,7 @@
     "scratch": {
       "engram_emb": "engram_width",
       "engram_key": "hc_width",
+      "engram_owned": "1",
       "engram_value": "hidden"
     },
     "int_scratch": {
@@ -716,6 +719,9 @@
           "map": {
             "weight": "token_map",
             "len": "token_map_len"
+          },
+          "owned": {
+            "buffer": "engram_owned"
           },
           "state": {
             "state": "engram_history"
@@ -806,6 +812,9 @@
           },
           "out": {
             "buffer": "streams"
+          },
+          "owned": {
+            "buffer": "engram_owned"
           },
           "q_weight": {
             "weight": "q_weight",

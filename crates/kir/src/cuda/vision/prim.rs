@@ -137,6 +137,39 @@ pub fn layernorm_apply(row: &str, width: &str, threads: &str, mean: &str, inv: &
     )
 }
 
+pub fn glu_rows(up: &str, inter: &str) -> String {
+    format!(
+        "    const float* row = {up} + (size_t)blockIdx.x * 2 * {inter};
+    size_t base = (size_t)blockIdx.x * {inter};
+    for (int i = threadIdx.x * 2; i < {inter}; i += blockDim.x * 2) {{
+        float g0 = row[i], g1 = row[i + 1];
+        float a = g0 / (1.0f + expf(-g0)) * row[{inter} + i];
+        float c = g1 / (1.0f + expf(-g1)) * row[{inter} + i + 1];
+        store_act2(hi, lo, base + i, a, c);
+    }}
+"
+    )
+}
+
+pub fn unfold_cell(src: &str, dst: &str, ratio: &str) -> String {
+    format!(
+        "    int ow = (w + {ratio} - 1) / {ratio};
+    int cell = blockIdx.x;
+    int by = cell / ow, bx = cell % ow;
+    int width = channels * {ratio} * {ratio};
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {{
+        int c = i / ({ratio} * {ratio});
+        int dy = (i / {ratio}) % {ratio}, dx = i % {ratio};
+        int y = by * {ratio} + dy, x = bx * {ratio} + dx;
+        bool inside = y < h && x < w;
+        size_t from = ((size_t)y * w + x) * channels + c;
+        {dst}_hi[(size_t)cell * width + i] = inside ? {src}_hi[from] : (bf16_t)0;
+        {dst}_lo[(size_t)cell * width + i] = inside ? {src}_lo[from] : (bf16_t)0;
+    }}
+"
+    )
+}
+
 pub fn pool_stats(var: &str, row: &str, width: &str, threads: &str, red: &str, mean: &str, inv: &str) -> String {
     format!(
         "            float {var} = 0.0f;

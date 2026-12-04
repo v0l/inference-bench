@@ -68,6 +68,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
         groups: m.groups,
         topk_group: m.topk_group,
         score_bias: m.score_bias,
+        image_bias: m.image_bias,
         router_bias: m.router_bias,
         expert_bias: m.expert_bias,
         hash: m.hash_table.is_some(),

@@ -120,6 +120,51 @@ fn the_ngram_hash_refuses_an_ngram_size_it_does_not_spell() {
     assert!(desc("ple_ngram_hash").token_hash(&shape).unwrap_err().contains("division by zero"));
 }
 
+fn engram_shape(dead: Option<f64>) -> Shape {
+    let s = Shape::new()
+        .num("engram_heads", 6.0)
+        .num("engram_ngram", 4.0)
+        .num("engram_cvocab", 50.0)
+        .num("engram_layer", 1.0)
+        .num("engram_vocab", 97.0)
+        .num("engram_index", 0.0)
+        .num("engram_pad", 2.0)
+        .num("token_map_len", 64.0)
+        .num("engram_layers", 1.0);
+    s.num("engram_dead", dead.unwrap_or(2147483647.0))
+}
+
+#[test]
+fn a_dead_token_ends_every_ngram_that_would_reach_back_across_it() {
+    let d = desc("v41_engram_hash");
+    let map: Vec<i64> = (0..64).map(|i| (i * 7 + 3) % 50).collect();
+    let hash = d.token_hash(&engram_shape(Some(60.0))).unwrap();
+    let tokens: Vec<i64> = vec![5, 9, 60, 60, 11, 12, 13, 14];
+    let mut history = vec![2; 3];
+    let got = hash.eval_mapped(&tokens, &mut history, &map).unwrap();
+    let plain = d.token_hash(&engram_shape(None)).unwrap();
+    let heads = 6;
+    let row = |v: &[i64], t: usize| v[t * heads..(t + 1) * heads].to_vec();
+    let blanked: Vec<i64> = vec![5, 9, 2, 2, 11, 12, 13, 14];
+    let mut history = vec![2; 3];
+    let want = plain.eval_mapped(&blanked, &mut history, &map).unwrap();
+    for t in 6..tokens.len() {
+        assert_eq!(row(&got, t), row(&want, t), "row {t}");
+    }
+    let mut history = vec![2; 3];
+    let untouched = plain.eval_mapped(&tokens, &mut history, &map).unwrap();
+    assert_ne!(row(&got, 6), row(&untouched, 6), "the dead token must change the hash of the rows after it");
+    assert_eq!(row(&got, 1), row(&untouched, 1), "rows before the dead token are untouched");
+}
+
+#[test]
+fn the_dead_hash_emits_an_owned_mask_the_gate_reads() {
+    let k = desc("v41_engram_hash").build(&Target::sm_120(), &engram_shape(Some(60.0))).unwrap();
+    let src = kir::cuda::emit_module(std::slice::from_ref(&k)).unwrap().to_string();
+    assert!(src.contains("constexpr int DEAD = 60;"));
+    assert!(src.contains("owned[(size_t)seq * rows_per_seq + t] = tok[t] == DEAD ? 0.0f : 1.0f;"), "{src}");
+}
+
 fn ple_shape() -> Shape {
     Shape::new()
         .num("hidden", 128.0)

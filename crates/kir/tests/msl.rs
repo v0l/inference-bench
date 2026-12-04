@@ -214,6 +214,7 @@ fn moe_shape() -> kir::moe::MoeShape {
         groups: 0,
         topk_group: 0,
         score_bias: false,
+        image_bias: false,
         router_bias: false,
         expert_bias: false,
         hash: false,

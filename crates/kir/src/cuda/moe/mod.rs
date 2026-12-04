@@ -11,7 +11,7 @@ fn experts(k: &MoeKernel) -> String {
     let mut out = prim::constants(&k.shape);
     out.push_str(&gemv::gemv(if k.shape.fp8_channel { 1 } else { crate::gemm::FP8_BLOCK }));
     out.push_str(&route::route_logits(k.shape.split_input));
-    out.push_str(&route::route(k.shape.expert_scale));
+    out.push_str(&route::route(k.shape.expert_scale, k.shape.image_bias));
     out.push_str(&gemv::pair_entries());
     out.push_str(&route::combine());
     out.push_str(&route::scale_inputs());

@@ -21,6 +21,7 @@ fn shape(input_norm: bool) -> MoeShape {
         groups: 0,
         topk_group: 0,
         score_bias: false,
+        image_bias: false,
         router_bias: false,
         expert_bias: false,
         hash: false,
@@ -32,6 +33,19 @@ fn shape(input_norm: bool) -> MoeShape {
         expert_scale: false,
         fp8_channel: false,
     }
+}
+
+#[test]
+fn the_route_picks_the_image_bias_for_image_tokens_only_when_the_shape_asks() {
+    let mut s = shape(true);
+    s.score_bias = true;
+    let plain = kir::cuda::emit_moe(&[MoeKernel::new(&Target::sm_120(), Family::Experts, s.clone()).unwrap()]).unwrap().into_string();
+    assert!(plain.contains("constexpr bool MOE_IMAGE_BIAS = false;") && !plain.contains("bias_vl") || !plain.contains("const float* bias_vl"));
+    s.image_bias = true;
+    let image = kir::cuda::emit_moe(&[MoeKernel::new(&Target::sm_120(), Family::Experts, s).unwrap()]).unwrap().into_string();
+    assert!(image.contains("constexpr bool MOE_IMAGE_BIAS = true;"));
+    assert!(image.contains("int first, const float* bias_vl, int image_id)"));
+    assert!(image.contains("tokens[t] == image_id ? bias_vl[e] : bias[e]"));
 }
 
 fn source(input_norm: bool) -> String {

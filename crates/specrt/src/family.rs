@@ -758,6 +758,7 @@ pub struct FamilyMoe {
     pub router: Option<crate::spec::RouterAct>,
     pub norm_topk: Option<bool>,
     pub score_bias: bool,
+    pub image_bias: bool,
     pub expert_block: Option<crate::dequant::BlockFormat>,
     pub act_quant: Option<crate::spec::ActQuant>,
     pub act_planes: Option<u8>,

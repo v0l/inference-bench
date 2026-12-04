@@ -143,7 +143,7 @@ fn probabilities() -> String {
         }
         __syncwarp();
     } else {
-    for (int e = lane; e < MOE_E; e += 32) sel[e] = MOE_BIAS ? probs[e] + bias[e] : probs[e];
+    for (int e = lane; e < MOE_E; e += 32) sel[e] = MOE_BIAS ? probs[e] + (MOE_IMAGE_BIAS && tokens[t] == image_id ? bias_vl[e] : bias[e]) : probs[e];
     __syncwarp();
     if (MOE_GROUPS > 1) {
         constexpr int PER = MOE_E / MOE_GROUPS;
@@ -216,14 +216,15 @@ fn emit_pairs(expert_scale: bool) -> String {
     )
 }
 
-pub fn route(expert_scale: bool) -> String {
+pub fn route(expert_scale: bool, image_bias: bool) -> String {
     let scale = if expert_scale { "const float* expert_scale, " } else { "" };
+    let image = if image_bias { ", const float* bias_vl, int image_id" } else { "" };
     format!(
         "constexpr bool MOE_PARALLEL = MOE_LOCAL != MOE_E;\n\n{}",
         prim::global(
             Some(crate::moe::ROUTE_THREADS),
             "moe_route",
-            &format!("const float* logits, const float* bias, {scale}const int* table, const int* tokens, int hashed, int* idx, float* coef, int first"),
+            &format!("const float* logits, const float* bias, {scale}const int* table, const int* tokens, int hashed, int* idx, float* coef, int first{image}"),
             &format!("{}{}{}", probabilities(), top_k(), emit_pairs(expert_scale))
         )
     )

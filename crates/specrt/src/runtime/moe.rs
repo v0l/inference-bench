@@ -19,6 +19,7 @@ pub(super) struct DeviceMoe {
     parallel: Option<DeviceParallel>,
     shared_gate: CudaSlice<f32>,
     score_bias: CudaSlice<f32>,
+    image_bias: CudaSlice<f32>,
     router_bias: CudaSlice<f32>,
     gate_up_bias: CudaSlice<f32>,
     down_bias: CudaSlice<f32>,
@@ -113,6 +114,7 @@ impl DeviceMoe {
             parallel: m.norms.as_ref().map(|n| DeviceParallel::upload(stream, n)).transpose()?,
             shared_gate: stream.clone_htod(m.shared_gate.as_deref().unwrap_or(&[0.0]))?,
             score_bias: stream.clone_htod(m.score_bias.as_deref().unwrap_or(&[0.0]))?,
+            image_bias: stream.clone_htod(m.image_bias.as_deref().or(m.score_bias.as_deref()).unwrap_or(&[0.0]))?,
             router_bias: stream.clone_htod(m.router_bias.as_deref().unwrap_or(&[0.0]))?,
             gate_up_bias: stream.clone_htod(m.gate_up_bias.as_deref().unwrap_or(&[0.0]))?,
             down_bias: stream.clone_htod(m.down_bias.as_deref().unwrap_or(&[0.0]))?,
@@ -138,6 +140,7 @@ impl DeviceMoe {
             + (self.router.num_bytes()
                 + self.shared_gate.num_bytes()
                 + self.score_bias.num_bytes()
+                + self.image_bias.num_bytes()
                 + self.router_bias.num_bytes()
                 + self.gate_up_bias.num_bytes()
                 + self.down_bias.num_bytes()
@@ -286,6 +289,10 @@ impl Runtime {
             b.arg(&p.expert_scale);
         }
         b.arg(&w.hash_table).arg(tokens).arg(&w.hashed).arg(&mb.idx).arg(&mb.coef).arg(&first);
+        let image_id = self.spec.vision.as_ref().map_or(-1, |v| v.tokens.image as i32);
+        if self.spec.moe.as_ref().is_some_and(|m| m.image_bias) {
+            b.arg(&w.image_bias).arg(&image_id);
+        }
         unsafe { b.launch(cfg(n as u32, kir::moe::ROUTE_THREADS)) }?;
         if self.spec.moe.as_ref().expect("moe spec").input_scaled {
             let m = self.spec.moe.as_ref().expect("moe spec");

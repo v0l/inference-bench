@@ -3,6 +3,7 @@ kir-kernel v41_engram_hash {
         blank = "engram_pad";
         chain = false;
         context = "engram_ngram - 1";
+        dead = "engram_dead";
         heads = "engram_heads";
         index = "rem(select(ge(head, 2 * hpn), mixed3, select(ge(head, hpn), mixed2, mixed1)), size) + offset";
         layers = "engram_layers";
@@ -28,6 +29,7 @@ kir-kernel v41_engram_hash {
         { access = "read", name = "tokens", role = "activation", type = "i32" },
         { access = "write", name = "idx", role = "activation", type = "i32" },
         { access = "write", name = "state", role = "activation", type = "f32" },
+        { access = "write", name = "owned", role = "activation", type = "f32" },
         { access = "read", name = "map", role = "weight", type = "i32" },
         { access = "read", name = "slots", role = "activation", type = "i32" },
         { access = "read", name = "layer", role = "value", type = "i32" },

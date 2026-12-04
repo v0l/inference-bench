@@ -19,7 +19,7 @@ pub fn constants(m: &crate::ops::MoeShape) -> String {
 
 fn values(m: &crate::ops::MoeShape) -> String {
     format!(
-        "constexpr int MOE_E = {};\nconstexpr int MOE_LOCAL = {};\nconstexpr int MOE_K = {};\nconstexpr int MOE_PAIRS = {};\nconstexpr int MOE_INTER = {};\nconstexpr int MOE_SHARED = {};\nconstexpr bool MOE_NORM_TOPK = {};\nconstexpr float MOE_ROUTED_SCALE = {};\nconstexpr float MOE_OUT_SCALE = {};\nconstexpr bool MOE_SHARED_GATE = {};\nconstexpr bool MOE_SIGMOID = {};\nconstexpr bool MOE_SOFTPLUS = {};\nconstexpr int MOE_GROUPS = {};\nconstexpr int MOE_TOPK_GROUP = {};\nconstexpr bool MOE_BIAS = {};\nconstexpr bool MOE_ROUTER_BIAS = {};\nconstexpr bool MOE_EBIAS = {};\nconstexpr bool MOE_HASH = {};\nconstexpr int MOE_BLOCK = {};\nconstexpr bool MOE_MAPPED = {};\nconstexpr int MOE_UP_WEIGHTS = {};\nconstexpr bool MOE_INPUT_SCALED = {};\nconstexpr bool MOE_INPUT_NORM = {};\nconstexpr int MOE_WIDTH = {};\nconstexpr bool MOE_ASSIGN = {};\n",
+        "constexpr int MOE_E = {};\nconstexpr int MOE_LOCAL = {};\nconstexpr int MOE_K = {};\nconstexpr int MOE_PAIRS = {};\nconstexpr int MOE_INTER = {};\nconstexpr int MOE_SHARED = {};\nconstexpr bool MOE_NORM_TOPK = {};\nconstexpr float MOE_ROUTED_SCALE = {};\nconstexpr float MOE_OUT_SCALE = {};\nconstexpr bool MOE_SHARED_GATE = {};\nconstexpr bool MOE_SIGMOID = {};\nconstexpr bool MOE_SOFTPLUS = {};\nconstexpr int MOE_GROUPS = {};\nconstexpr int MOE_TOPK_GROUP = {};\nconstexpr bool MOE_BIAS = {};\nconstexpr bool MOE_IMAGE_BIAS = {};\nconstexpr bool MOE_ROUTER_BIAS = {};\nconstexpr bool MOE_EBIAS = {};\nconstexpr bool MOE_HASH = {};\nconstexpr int MOE_BLOCK = {};\nconstexpr bool MOE_MAPPED = {};\nconstexpr int MOE_UP_WEIGHTS = {};\nconstexpr bool MOE_INPUT_SCALED = {};\nconstexpr bool MOE_INPUT_NORM = {};\nconstexpr int MOE_WIDTH = {};\nconstexpr bool MOE_ASSIGN = {};\n",
         m.experts,
         m.local,
         m.top_k,
@@ -35,6 +35,7 @@ fn values(m: &crate::ops::MoeShape) -> String {
         m.groups.max(1),
         m.topk_group.max(1),
         m.score_bias,
+        m.image_bias,
         m.router_bias,
         m.expert_bias,
         m.hash,

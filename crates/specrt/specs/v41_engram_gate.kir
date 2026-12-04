@@ -10,6 +10,7 @@ kir-kernel v41_engram_gate {
     param = [
         { access = "read", name = "key", role = "activation" },
         { access = "read", name = "value", role = "activation" },
+        { access = "read", name = "owned", role = "activation" },
         { access = "read", name = "streams", role = "activation" },
         { access = "read", name = "q_weight", role = "weight" },
         { access = "read", name = "k_weight", role = "weight" },
@@ -27,7 +28,8 @@ kir-kernel v41_engram_gate {
         { expr = "sqrt(max(abs(g), 0.000001))", name = "mag", op = "scalar" },
         { expr = "sigmoid(select(g < 0.0, -mag, mag))", name = "gate", op = "scalar" },
         { name = "v", op = "load", row = "hidden", src = "value" },
-        { dst = "out", head = "hidden", op = "store", row = "hc_width", value = "h + gate * v" },
+        { name = "own", op = "pick", row = 1, src = "owned" },
+        { dst = "out", head = "hidden", op = "store", row = "hc_width", value = "h + own * gate * v" },
     ];
     threads = 128;
 }
