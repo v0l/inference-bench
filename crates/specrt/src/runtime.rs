@@ -13,7 +13,7 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
 
-mod block_draft;
+pub mod block_draft;
 mod exec;
 mod fused;
 mod moe;
