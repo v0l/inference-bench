@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub mod block_draft;
+pub mod block_device;
 mod exec;
 mod fused;
 mod moe;
@@ -1213,6 +1214,7 @@ pub struct Runtime {
     ctx: Arc<CudaContext>,
     baseline_free: usize,
     mtp: Option<mtp::MtpState>,
+    block: Option<block_device::BlockState>,
     snap: snapshot::SnapshotPool,
     host: crate::hostpool::HostPool,
     streamer: Option<stream::Streamer>,
@@ -1748,6 +1750,7 @@ impl Runtime {
             ctx: ctx.clone(),
             baseline_free: free_before,
             mtp: None,
+            block: None,
             snap: Default::default(),
             host: crate::hostpool::HostPool::new(ctx.clone()),
             streamer,
@@ -1761,6 +1764,9 @@ impl Runtime {
         };
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
+        }
+        if spec.block_drafter().is_some() && tp.is_none() && role.whole() {
+            rt.block = Some(block_device::BlockState::load(&rt, &checkpoint)?);
         }
         rt.build_expert_cache(weight_bytes, (layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {

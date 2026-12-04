@@ -380,7 +380,14 @@ pub fn draft_window_with(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], f
         sink(&format!("l{s}.q"), flat(&trace.queries));
         sink(&format!("l{s}.peers"), flat(&trace.window_keys.iter().chain(trace.block_keys.iter()).cloned().collect::<Vec<_>>()));
         sink(&format!("l{s}.attn"), flat(&trace.attended));
-        traces.push(AttentionTrace { queries: trace.queries.clone(), window_keys: trace.window_keys.clone(), block_keys: trace.block_keys.clone(), sinks: trace.sinks.clone(), scale: trace.scale, attended: trace.attended.clone() });
+        traces.push(AttentionTrace {
+            queries: trace.queries.clone(),
+            window_keys: trace.window_keys.clone(),
+            block_keys: trace.block_keys.clone(),
+            sinks: trace.sinks.clone(),
+            scale: trace.scale,
+            attended: trace.attended.clone(),
+        });
         let y = attention_out(c, t, &layer, trace, pos)?;
         sink(&format!("l{s}.y"), flat(&y));
         streams = streams.iter().zip(&mixes).zip(&y).map(|((st, mix), y)| expand(c, mix, y, st)).collect();

@@ -236,6 +236,39 @@ fn a_model_without_mtp_has_no_block_drafter_weights_to_load() {
     assert!(ck.block_draft(&spec).is_err());
 }
 
+#[test]
+fn the_device_stage_table_names_every_stage_the_host_reference_emits_with_the_same_size() {
+    use specrt::runtime::block_device::{Dims, float_table, stage_names};
+    use specrt::runtime::block_draft::BlockPlan;
+    let (c, t, meta) = setup();
+    let spec = v41_spec();
+    let plan = BlockPlan::from_spec(&spec).unwrap();
+    let d = Dims::new(&spec, &plan).unwrap();
+    let rows = meta["rows"].as_u64().unwrap() as usize;
+    let pos = meta["rounds"][0]["pos"].as_u64().unwrap() as usize;
+    let token = meta["rounds"][0]["token"].as_u64().unwrap() as usize;
+    let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    draft_window_with(&c, &t, &taps, 0, token, pos, &mut |name, v| seen.push((name.to_string(), v.len()))).unwrap();
+    let want = stage_names(c.layers);
+    let got: Vec<&str> = seen.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(got, want.iter().map(String::as_str).collect::<Vec<_>>(), "the host emits the stages in the order of the device table");
+    let size = |n: &str| seen.iter().find(|(s, _)| s == n).unwrap().1;
+    let table: std::collections::BTreeMap<_, _> = float_table(&d).into_iter().collect();
+    let live = (pos + 1).min(d.window);
+    assert_eq!(size("main_x"), live * d.hidden);
+    assert_eq!(size("streams0"), d.n * d.streams * d.hidden);
+    for s in 0..c.layers {
+        assert_eq!(size(&format!("l{s}.q")), table["q"]);
+        assert_eq!(size(&format!("l{s}.peers")), (live + d.n) * d.head_dim);
+        assert_eq!(size(&format!("l{s}.attn")), table["o_heads"]);
+        assert_eq!(size(&format!("l{s}.y")), d.n * d.hidden);
+        assert_eq!(size(&format!("l{s}.streams")), d.n * d.streams * d.hidden);
+    }
+    assert_eq!(size("base_logits"), table["logits"]);
+    assert_eq!(size("confidence"), table["conf"]);
+}
+
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
     let mut spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
