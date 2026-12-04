@@ -50,6 +50,7 @@ pub mod loops;
 pub mod media;
 pub mod media_encode;
 pub mod mp4;
+pub mod draft_block;
 pub mod mtp;
 pub mod nvfp4;
 pub mod nvrtc;

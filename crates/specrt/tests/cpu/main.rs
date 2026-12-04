@@ -10,6 +10,7 @@ mod compile_plan;
 mod denoiser;
 mod diffusion;
 mod direct_fallback;
+mod draft_block;
 mod family;
 mod fusion_exhaustive;
 mod fusion_plan;
