@@ -137,4 +137,5 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.offload.policy` | `"score"` | lru, frequency, score | Which resident page leaves first when a tier is full. Score keeps a decaying use score per expert and refills the expert cache between decode steps, off the token's path. |
 | `runtime.offload.promote_margin` | `1.15` | int, 1 to 16 | With the score policy, a resident expert is replaced only when the newcomer's score is this many times higher, so the cache does not thrash. |
 | `runtime.offload.score_half_life` | `64` | int, 1 to 1048576 | Forward passes after which an expert's use score has halved, for the score policy. One decode step is one pass. |
+| `runtime.offload.row_cache_mb` | `512` | int, 0 to 1048576 | Megabytes per host table (such as an embedding table kept in a file) for rows already read, so repeated token ids skip the disk. 0 turns the cache off. |
 | `runtime.offload.promote_per_step` | `16` | int, 0 to 1048576 | Most experts the score policy copies in between two decode steps. |

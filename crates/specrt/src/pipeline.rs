@@ -33,6 +33,8 @@ pub struct StageReport {
     pub busy_secs: f64,
     pub calls: u64,
     pub offload: Option<crate::offload::OffloadStats>,
+    #[serde(default)]
+    pub rows: Option<crate::rowcache::RowCacheStats>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -68,6 +70,11 @@ impl PipelineReport {
             .collect();
         let hop_ms = if self.hops == 0 { 0.0 } else { self.hop_secs / self.hops as f64 * 1000.0 };
         parts.push(format!("hop calls={} ms_per_hop={hop_ms:.2} bytes={}", self.hops, self.hop_bytes));
+        for (i, s) in self.stages.iter().enumerate() {
+            if let Some(r) = s.rows {
+                parts.push(format!("stage{i} row_cache hits={} misses={} prefetched={} read_bytes={} hit_ratio={:.3}", r.hits, r.misses, r.prefetched, r.read_bytes, r.ratio()));
+            }
+        }
         parts.join("; ")
     }
 }
@@ -178,7 +185,7 @@ impl Pipeline {
                 .iter()
                 .zip(&self.ranges)
                 .zip(&self.stage_stats)
-                .map(|((rt, &(device, first_layer, end_layer)), st)| StageReport { device, first_layer, end_layer, busy_secs: st.busy.as_secs_f64(), calls: st.calls, offload: rt.offload_stats() })
+                .map(|((rt, &(device, first_layer, end_layer)), st)| StageReport { device, first_layer, end_layer, busy_secs: st.busy.as_secs_f64(), calls: st.calls, offload: rt.offload_stats(), rows: rt.row_cache_stats() })
                 .collect(),
             hop_secs: self.stats.time.as_secs_f64(),
             hops: self.stats.hops,

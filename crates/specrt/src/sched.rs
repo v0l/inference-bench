@@ -4086,8 +4086,8 @@ mod tests {
         assert!(Scheduler::new(Fake::new(256, 2, 64, 64), Config::default()).pipeline_report().is_none());
         fake.report = Some(PipelineReport {
             stages: vec![
-                StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 0.6, calls: 2, offload: Some(off(10, 4)) },
-                StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 3.0, calls: 2, offload: Some(off(1, 30)) },
+                StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 0.6, calls: 2, offload: Some(off(10, 4)), rows: Some(crate::rowcache::RowCacheStats { hits: 90, misses: 10, prefetched: 3, read_bytes: 4096 }) },
+                StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 3.0, calls: 2, offload: Some(off(1, 30)), rows: None },
             ],
             hop_secs: 0.004,
             hops: 2,
@@ -4097,5 +4097,7 @@ mod tests {
         assert!(line.contains("stage0 gpu0 layers 0..20 calls=2 busy_ms_per_call=300.0 hits=10 misses=6 host_to_vram_bytes=500 nvme_reads=2 nvme_read_bytes=40"), "{line}");
         assert!(line.contains("stage1 gpu1 layers 20..40 calls=2 busy_ms_per_call=1500.0 hits=1 misses=32"), "{line}");
         assert!(line.contains("hop calls=2 ms_per_hop=2.00 bytes=8192"), "{line}");
+        assert!(line.contains("stage0 row_cache hits=90 misses=10 prefetched=3 read_bytes=4096 hit_ratio=0.900"), "{line}");
+        assert!(!line.contains("stage1 row_cache"), "{line}");
     }
 }

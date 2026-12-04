@@ -219,7 +219,7 @@ fn main() -> Result<()> {
                 println!("slots={slots} policy={policy:?} touches={} hits={} ratio={:.4}", r.touches, r.hits, r.ratio());
             }
             let r = specrt::offload::replay_hotlist(&trace, local, slots);
-            println!("slots={slots} policy=hotlist touches={} hits={} ratio={:.4}", r.touches, r.hits, r.ratio());
+            println!("slots={slots} policy=hotlist_heldout touches={} hits={} ratio={:.4}", r.touches, r.hits, r.ratio());
         }
         return Ok(());
     }

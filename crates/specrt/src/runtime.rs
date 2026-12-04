@@ -123,13 +123,22 @@ type StoredWeights = std::collections::BTreeMap<String, CudaSlice<u8>>;
 
 struct HostRuntime {
     table: crate::weights::HostTable,
-    ck: Checkpoint,
+    rows: Arc<crate::rowcache::RowCache<crate::weights::CheckpointRows>>,
+    gathers: std::sync::atomic::AtomicU64,
     staging: std::sync::Mutex<Option<CudaSlice<u8>>>,
     iota: std::sync::Mutex<Option<CudaSlice<i32>>>,
 }
 
 fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
-    Ok(ck.host_prelude_tables(spec, i, global)?.into_iter().map(|table| HostRuntime { table, ck: ck.with_staged(None), staging: Default::default(), iota: Default::default() }).collect())
+    let cache_bytes = spec.runtime.offload.row_cache_mb << 20;
+    Ok(ck
+        .host_prelude_tables(spec, i, global)?
+        .into_iter()
+        .map(|table| {
+            let rows = Arc::new(crate::rowcache::RowCache::new(crate::weights::CheckpointRows::new(ck.with_staged(None), table.clone()), cache_bytes));
+            HostRuntime { table, rows, gathers: Default::default(), staging: Default::default(), iota: Default::default() }
+        })
+        .collect())
 }
 
 fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<StoredWeights> {
@@ -1918,6 +1927,10 @@ impl Runtime {
         self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx).with_delta_joins(spec.runtime.delta_joins), self.role)?;
         self.spec = spec;
         Ok(bytes)
+    }
+
+    pub fn row_cache_stats(&self) -> Option<crate::rowcache::RowCacheStats> {
+        self.layers.iter().flat_map(|l| l.prelude_host.iter()).map(|h| h.rows.stats()).reduce(|a, b| a.plus(&b))
     }
 
     pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
