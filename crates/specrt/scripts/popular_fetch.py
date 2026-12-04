@@ -515,11 +515,7 @@ def main():
     cutoff = months_ago(today, LABS["selection"]["months"])
     lab_repos = lab_listing(cutoff)
     OUT.mkdir(parents=True, exist_ok=True)
-    for d in OUT.iterdir():
-        if d.is_dir():
-            for f in d.iterdir():
-                f.unlink()
-            d.rmdir()
+    wipe_fixtures(OUT)
     groups = {}
     order = {}
     for name, items in lists.items():
