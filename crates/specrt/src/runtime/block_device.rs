@@ -56,6 +56,7 @@ pub fn float_table(d: &Dims) -> Vec<(&'static str, usize)> {
     vec![
         ("joined", d.window * d.taps * d.hidden),
         ("main_x", d.window * d.hidden),
+        ("xn", d.n * d.hidden),
         ("q_a", d.n * d.q_rank),
         ("q", d.n * d.heads * d.head_dim),
         ("peers", d.peers * d.head_dim),
@@ -73,7 +74,7 @@ pub fn int_table(d: &Dims) -> Vec<(&'static str, usize)> {
 pub fn stage_names(layers: usize) -> Vec<String> {
     let mut out = vec!["main_x".to_string(), "streams0".to_string()];
     for s in 0..layers {
-        for part in ["q", "peers", "attn", "y", "streams_attn", "ffn_y", "streams"] {
+        for part in ["streams_in", "mix_attn", "x_attn", "q", "peers", "attn", "y", "x_post", "streams_attn", "mix_ffn", "x_ffn", "ffn_y", "streams"] {
             out.push(format!("l{s}.{part}"));
         }
     }
@@ -276,7 +277,7 @@ impl Runtime {
         let b = self.block_of();
         let d = &b.dims;
         let w = &b.layers[s].attn;
-        let (xn, q_a, q) = (self.pre.xn.as_view(), b.f["q_a"].as_view(), b.f["q"].as_view());
+        let (xn, q_a, q) = (b.f["xn"].as_view(), b.f["q_a"].as_view(), b.f["q"].as_view());
         self.block_matvec("block_q_a", &xn, &w["q_a_proj"], &q_a, 1, d.n)?;
         self.block_segnorm("block_q_a_norm", &q_a, &w["q_a_norm"], &q_a, d.n)?;
         self.block_matvec("block_q_b", &q_a, &w["q_b_proj"], &q, d.heads, d.n)?;
@@ -288,7 +289,7 @@ impl Runtime {
         let b = self.block_of();
         let d = &b.dims;
         let w = &b.layers[s].attn;
-        let (main_x, xn) = (b.f["main_x"].as_view(), self.pre.xn.as_view());
+        let (main_x, xn) = (b.f["main_x"].as_view(), b.f["xn"].as_view());
         let peers = b.f["peers"].as_view();
         let (window_rows, block_rows) = (b.f["peers"].slice(..d.window * d.head_dim), b.f["peers"].slice(d.window * d.head_dim..));
         self.block_matvec("block_kv_proj", &main_x, &w["kv_proj"], &window_rows, 1, d.window)?;
@@ -313,8 +314,14 @@ impl Runtime {
         self.dump_stage(&format!("l{s}.attn"), &b.f["o_heads"], 0, d.n * d.heads * d.head_dim)?;
         self.block_rope("v4_o_rope", &o_heads, &b.i["pos_q"], self.rope_layer(s), d.heads, d.n)?;
         self.block_matvec("block_o_a", &o_heads, &w["o_a_proj"], &o_a, d.o_groups, d.n)?;
+        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?) } else { None };
         self.block_matvec("block_o_b", &o_a, &w["o_b_proj"], &y, 1, d.n)?;
-        self.dump_stage(&format!("l{s}.y"), &self.pre.x, 0, d.n * d.hidden)
+        if let Some(before) = before {
+            let after = self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?;
+            let delta = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+            b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.y"), delta));
+        }
+        Ok(())
     }
 
     fn block_head(&self) -> Result<()> {
@@ -375,18 +382,41 @@ impl Runtime {
             let mut posts = 0;
             for op in &ops[expand + 1..mean] {
                 match op {
+                    Op::Norm { which, into: _ } => {
+                        let w = self.norm_weight(*which, Some(&l.layer));
+                        self.rmsnorm_rows(&self.pre.x, w, &b.f["xn"], d.n)?;
+                    }
                     Op::BlockQ => self.block_q(s)?,
                     Op::BlockKv => self.block_kv(s, skip)?,
-                    Op::BlockOut => self.block_out(s, skip)?,
+                    Op::BlockOut => {
+                        self.block_out(s, skip)?;
+                        self.dump_stage(&format!("l{s}.x_post"), &self.pre.x, 0, d.n * d.hidden)?;
+                    }
+                    Op::MoeCombine => {
+                        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?) } else { None };
+                        self.run_one(op, Some(&l.layer), &run)?;
+                        if let Some(before) = before {
+                            let after = self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?;
+                            let delta = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+                            b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.ffn_y"), delta));
+                        }
+                    }
                     other => {
                         self.run_one(other, Some(&l.layer), &run)?;
                         match other {
+                            Op::HyperPre { site } => {
+                                let name = if *site == 0 { "attn" } else { "ffn" };
+                                if *site == 0 {
+                                    self.dump_stage(&format!("l{s}.streams_in"), &self.pre.streams, 0, d.n * d.streams * d.hidden)?;
+                                }
+                                self.dump_stage(&format!("l{s}.mix_{name}"), &self.pre.hyper_mix, 0, d.n * (2 + d.streams) * d.streams)?;
+                                self.dump_stage(&format!("l{s}.x_{name}"), &self.pre.x, 0, d.n * d.hidden)?;
+                            }
                             Op::HyperPost => {
                                 posts += 1;
                                 let name = if posts == 1 { "streams_attn" } else { "streams" };
                                 self.dump_stage(&format!("l{s}.{name}"), &self.pre.streams, 0, d.n * d.streams * d.hidden)?;
                             }
-                            Op::MoeCombine => self.dump_stage(&format!("l{s}.ffn_y"), &self.pre.x, 0, d.n * d.hidden)?,
                             _ => {}
                         }
                     }
@@ -402,6 +432,12 @@ impl Runtime {
         let prev = self.stream.clone_dtoh(&b.i["prev"].slice(..d.n + 1))?;
         let confidence = self.stream.clone_dtoh(&b.f["conf"].slice(..d.n))?;
         Ok(Drafted { tokens: prev[1..].iter().map(|&t| t as u32).collect(), confidence })
+    }
+
+    pub fn block_verify(&mut self, st: &mut Stepper, row: &SpecRow, drafts: &[u32]) -> Result<Vec<u32>> {
+        ensure!(self.block.is_some(), "the spec has no block drafter or it is off");
+        let mut joint = GpuBlock { rt: self, st, max_accept: row.max_accept.min(drafts.len()) };
+        super::block_draft::accept_block(&mut joint, row.slot, row.pos, row.token, drafts, row.max_accept)
     }
 
     pub fn block_speculate(&mut self, st: &mut Stepper, row: &SpecRow, k: usize) -> Result<Vec<u32>> {

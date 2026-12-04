@@ -60,6 +60,15 @@ fn source(text: &str) -> String {
 }
 
 #[test]
+fn the_output_projection_adds_onto_the_collapsed_residual_that_hyper_post_subtracts() {
+    let out = source(STAGES[9].1);
+    assert!(out.contains("block_o_b("), "{out}");
+    assert!(out.contains("] += acc;"), "hyper_post reads x as collapsed plus the projection, so the projection accumulates: {out}");
+    let other = source(STAGES[8].1);
+    assert!(other.contains("] = acc;") && !other.contains("+= acc"), "the other projections still overwrite: {other}");
+}
+
+#[test]
 fn every_block_stage_kernel_source_is_golden() {
     for (name, text) in STAGES {
         golden(&format!("{name}_sm120.cu"), &source(text));

@@ -736,7 +736,7 @@ impl Description {
     fn sizes(&self, shape: &Shape, table: &BTreeMap<String, Value>, keys: &[&str], what: &str) -> Result<BTreeMap<String, u32>, String> {
         if let Some(k) = table.keys().find(|k| {
             !keys.contains(&k.as_str())
-                && !matches!(k.as_str(), "src" | "style" | "name" | "space" | "act" | "input" | "output" | "expr" | "eps" | "mix_eps" | "invert" | "stride" | "theta" | "angles")
+                && !matches!(k.as_str(), "src" | "style" | "name" | "space" | "act" | "input" | "output" | "expr" | "eps" | "mix_eps" | "invert" | "stride" | "theta" | "angles" | "accumulate")
         }) {
             return Err(format!("{}: {what} has no key {k:?}", self.name));
         }
@@ -1343,6 +1343,11 @@ impl Description {
                     y_row: n["y_row"],
                     y_head: n["y_head"],
                     y_offset: n["y_offset"],
+                    accumulate: match self.args.get("accumulate") {
+                        None => false,
+                        Some(Value::Boolean(b)) => *b,
+                        Some(o) => return Err(format!("{}: accumulate is {o}, not a boolean", self.name)),
+                    },
                 }
             }
             f => return Err(format!("{}: unknown row family {f:?}", self.name)),

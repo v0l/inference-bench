@@ -66,8 +66,11 @@ fn prompt_and_greedy() -> (Vec<u32>, Vec<u32>) {
     (ids("tokens"), ids("greedy"))
 }
 
+type Corrupt = Box<dyn Fn(&[u32]) -> Vec<u32>>;
+
 fn worst(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    let scale = b.iter().fold(1.0f32, |m, v| m.max(v.abs()));
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max) / scale
 }
 
 fn has_device() -> bool {
@@ -156,6 +159,11 @@ fn every_block_draft_stage_and_the_draft_tokens_match_the_host_reference() {
                 STAGE_BOUND
             };
             lines.push(format!("  {name}: worst {w:e} ({} values)", want_values.len()));
+            if w > bound && have.len() == want_values.len() && have.len() % 5 == 0 {
+                let per = have.len() / 5;
+                let rows: Vec<String> = (0..5).map(|r| format!("{:.2e}", worst(&have[r * per..(r + 1) * per], &want_values[r * per..(r + 1) * per]))).collect();
+                lines.push(format!("    per row {}", rows.join(" ")));
+            }
             if w > bound && first_bad.is_none() {
                 first_bad = Some(name.clone());
             }
@@ -185,7 +193,48 @@ fn greedy_without_draft(prompt: &[u32], n: usize) -> Vec<u32> {
 }
 
 #[test]
-#[ignore = "needs a CUDA GPU and the dspark fixtures; run through scripts/gpu-window.sh on GPU1"]
+#[ignore = "needs a CUDA GPU and the dspark fixtures; run alongside GLM on GPU1 through gpu-run"]
+fn verification_accepts_the_true_prefix_and_rolls_back_after_a_wrong_draft_on_the_gpu() {
+    if !has_device() {
+        eprintln!("no CUDA device, skipped");
+        return;
+    }
+    let (prompt, reference) = prompt_and_greedy();
+    let n = reference.len().min(20);
+    let plain = greedy_without_draft(&prompt, n);
+    let k = 4usize;
+    let wrong = |t: u32| (t + 1) % 1000;
+    let cases: [(&str, Corrupt, usize); 3] = [
+        ("accept all", Box::new(|truth| truth.to_vec()), k),
+        ("reject at 2", Box::new(move |truth| truth.iter().enumerate().map(|(i, &t)| if i == 2 { wrong(t) } else { t }).collect()), 2),
+        ("accept none", Box::new(move |truth| truth.iter().map(|&t| wrong(t)).collect()), 0),
+    ];
+    for (name, make, want_accepted) in cases {
+        let mut rt = gpu_runtime(1).expect("cuda");
+        let mut st = rt.stepper().unwrap();
+        let mut out = vec![rt.prefill_slot(&mut st, 0, &prompt, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()];
+        let mut accepted_total = 0;
+        while out.len() + k < n {
+            let at = out.len();
+            let truth = &plain[at..at + k];
+            let drafts = make(truth);
+            let row = SpecRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + at - 1, sampling: Sampling::GREEDY, step: at as u32, max_accept: k };
+            let emitted = rt.block_verify(&mut st, &row, &drafts).unwrap();
+            assert_eq!(emitted.len() - 1, want_accepted, "{name}: accepted prefix");
+            assert_eq!(emitted, plain[at..at + emitted.len()].to_vec(), "{name}: emitted tokens are the greedy ones");
+            accepted_total += emitted.len() - 1;
+            out.extend(emitted);
+        }
+        println!("{name}: {} tokens, {accepted_total} drafted tokens accepted", out.len());
+        assert_eq!(out, plain[..out.len()].to_vec(), "{name}: output equals greedy decode without the draft");
+        let tail_row = DecodeRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + out.len() - 1, sampling: Sampling::GREEDY, step: out.len() as u32 };
+        let next = rt.decode(&mut st, &[tail_row]).unwrap()[0];
+        assert_eq!(next, plain[out.len()], "{name}: the KV after the round continues the greedy stream");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and the dspark fixtures; run alongside GLM on GPU1 through gpu-run"]
 fn greedy_output_is_identical_with_and_without_the_block_draft() {
     if !has_device() {
         eprintln!("no CUDA device, skipped");

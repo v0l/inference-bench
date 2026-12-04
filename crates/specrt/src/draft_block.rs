@@ -375,6 +375,9 @@ pub fn draft_window_with(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], f
         let attn_norm = t.get(&format!("{layer}.attn_norm.weight"))?;
         let ffn_norm = t.get(&format!("{layer}.ffn_norm.weight"))?;
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "attn", st)).collect::<Result<_>>()?;
+        sink(&format!("l{s}.streams_in"), flat(&streams));
+        sink(&format!("l{s}.mix_attn"), mixes.iter().zip(&carry).flat_map(|(m, held)| held.iter().chain(&m.post).chain(&m.comb).copied().collect::<Vec<_>>()).collect());
+        sink(&format!("l{s}.x_attn"), streams.iter().zip(&carry).flat_map(|(st, pre)| collapse(c, pre, st)).collect());
         let normed: Vec<Vec<f32>> = streams.iter().zip(&carry).map(|(st, pre)| rms(&collapse(c, pre, st), Some(attn_norm), c.rms_norm_eps)).collect();
         let trace = attention_trace(c, t, &layer, &normed, &main_x, pos)?;
         sink(&format!("l{s}.q"), flat(&trace.queries));
@@ -390,10 +393,13 @@ pub fn draft_window_with(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], f
         });
         let y = attention_out(c, t, &layer, trace, pos)?;
         sink(&format!("l{s}.y"), flat(&y));
+        sink(&format!("l{s}.x_post"), streams.iter().zip(&carry).zip(&y).flat_map(|((st, pre), y)| collapse(c, pre, st).iter().zip(y).map(|(a, b)| a + b).collect::<Vec<_>>()).collect());
         streams = streams.iter().zip(&mixes).zip(&y).map(|((st, mix), y)| expand(c, mix, y, st)).collect();
         sink(&format!("l{s}.streams_attn"), flat(&streams));
         carry = mixes.into_iter().map(|m| m.pre).collect();
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "ffn", st)).collect::<Result<_>>()?;
+        sink(&format!("l{s}.mix_ffn"), mixes.iter().zip(&carry).flat_map(|(m, held)| held.iter().chain(&m.post).chain(&m.comb).copied().collect::<Vec<_>>()).collect());
+        sink(&format!("l{s}.x_ffn"), streams.iter().zip(&carry).flat_map(|(st, pre)| collapse(c, pre, st)).collect());
         let mut next = Vec::new();
         let mut ffn = Vec::new();
         for (r, st) in streams.iter().enumerate() {

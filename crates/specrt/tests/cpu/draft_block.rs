@@ -237,6 +237,22 @@ fn a_model_without_mtp_has_no_block_drafter_weights_to_load() {
 }
 
 #[test]
+fn the_drafter_owns_an_f32_normed_input_buffer_because_the_shared_one_is_one_element_on_the_tensor_core_path() {
+    use specrt::runtime::block_device::{Dims, float_table};
+    use specrt::runtime::block_draft::BlockPlan;
+    let spec = v41_spec();
+    let d = Dims::new(&spec, &BlockPlan::from_spec(&spec).unwrap()).unwrap();
+    let table: std::collections::BTreeMap<_, _> = float_table(&d).into_iter().collect();
+    assert_eq!(table.get("xn"), Some(&(d.n * d.hidden)), "the normed block rows have their own buffer");
+    let plan = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Decode, true);
+    let norm = plan.block_draft.iter().find_map(|o| match o {
+        specrt::plan::Op::Norm { into, .. } => Some(*into),
+        _ => None,
+    });
+    assert_eq!(norm, Some(specrt::plan::Buf::Xn), "the plan norms into Xn, which the drafter redirects");
+}
+
+#[test]
 fn the_device_stage_table_names_every_stage_the_host_reference_emits_with_the_same_size() {
     use specrt::runtime::block_device::{Dims, float_table, stage_names};
     use specrt::runtime::block_draft::BlockPlan;

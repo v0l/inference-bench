@@ -16,7 +16,7 @@ pub enum RowBody {
     StateWrite { src_row: u32, src_offset: u32, layers: u32, rows: u32, width: u32, stride: u32 },
     IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32, candidates: u32, block: u32 },
     LayerNorm { width: u32, row: u32, head: u32, offset: u32, eps: f32 },
-    HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32 },
+    HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32, accumulate: bool },
     HyperPre { streams: u32, hidden: u32, iters: u32, norm_eps: f32, eps: f32 },
     HyperHead { streams: u32, hidden: u32, norm_eps: f32, eps: f32 },
     HyperPost { streams: u32, hidden: u32 },
@@ -1152,7 +1152,7 @@ impl RowBody {
                 score_decl = if Self::shared_scores(*heads, *dim, *max_groups) { "    __shared__ float score[MAX_GROUPS];\n" } else { "" },
                 score_row = if Self::shared_scores(*heads, *dim, *max_groups) { "" } else { "    float* score = scores + (size_t)row * MAX_GROUPS;\n" },
             ),
-            RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset } => {
+            RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset, accumulate } => {
                 let store = if Self::planes(&k.params) {
                     format!(
                         "        unsigned hi, lo;
@@ -1163,7 +1163,7 @@ impl RowBody {
 "
                     )
                 } else {
-                    format!("        y[(size_t)row * {y_row} + (size_t)h * {y_head} + {y_offset} + o] = acc;\n")
+                    format!("        y[(size_t)row * {y_row} + (size_t)h * {y_head} + {y_offset} + o] {} acc;\n", if *accumulate { "+=" } else { "=" })
                 };
                 format!(
                     "    const int h = blockIdx.x;

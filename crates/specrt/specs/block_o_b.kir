@@ -12,6 +12,7 @@ kir-kernel block_o_b {
         y_head = 0;
         y_offset = 0;
         y_row = "hidden";
+        accumulate = true;
     }
     family = "head_matvec";
     param = [
