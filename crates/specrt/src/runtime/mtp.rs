@@ -379,7 +379,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn up_i32(&self, host: &[i32], dst: &impl cudarc::driver::DevicePtr<i32>) -> Result<()> {
+    pub(super) fn up_i32(&self, host: &[i32], dst: &impl cudarc::driver::DevicePtr<i32>) -> Result<()> {
         ensure!(host.len() <= dst.len(), "{} values for a device buffer of {}", host.len(), dst.len());
         if host.is_empty() {
             return Ok(());

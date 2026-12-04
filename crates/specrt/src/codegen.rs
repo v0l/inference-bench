@@ -150,6 +150,7 @@ pub fn kir_shape(spec: &Spec) -> kir::desc::Shape {
 }
 
 pub fn attention_shape(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::attention::AttentionShape {
+    let extra_layers = spec.speculative().or(spec.block_drafter().map(|(m, _)| m)).map_or(0, |m| m.layers);
     let a = &spec.attention;
     let rope = spec.rope_constants();
     kir::attention::AttentionShape {
@@ -182,11 +183,11 @@ pub fn attention_shape(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::at
         softcap: spec.attention.softcap.unwrap_or(0.0),
         bidirectional: spec.vision.as_ref().is_some_and(|v| v.config.bidirectional),
         local_theta: spec.rope.local_theta.unwrap_or_else(|| spec.theta()),
-        nope: (0..spec.layers.count).filter(|&i| spec.block(i).is_attention()).map(|i| spec.nope(i)).chain(std::iter::repeat_n(false, spec.speculative().map_or(0, |m| m.layers) + 1)).collect(),
+        nope: (0..spec.layers.count).filter(|&i| spec.block(i).is_attention()).map(|i| spec.nope(i)).chain(std::iter::repeat_n(false, extra_layers + 1)).collect(),
         local_rope: (0..spec.layers.count)
             .filter(|&i| spec.block(i).is_attention())
             .map(|i| spec.block(i) == crate::spec::Block::Sliding && spec.rope.local_theta.is_some())
-            .chain(std::iter::repeat_n(false, spec.speculative().map_or(0, |m| m.layers) + 1))
+            .chain(std::iter::repeat_n(spec.block_drafter().is_some() && spec.rope.local_theta.is_some(), extra_layers + 1))
             .collect(),
     }
 }

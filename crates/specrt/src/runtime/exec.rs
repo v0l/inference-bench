@@ -265,7 +265,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn hyper_op(&self, op: &Op, layer: Option<&DeviceLayer>, n: usize, run: &Run) -> Result<()> {
+    pub(super) fn hyper_op(&self, op: &Op, layer: Option<&DeviceLayer>, n: usize, run: &Run) -> Result<()> {
         if *op == Op::HyperTap {
             return self.hyper_tap(layer, n, run);
         }
