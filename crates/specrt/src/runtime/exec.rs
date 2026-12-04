@@ -148,7 +148,7 @@ impl Runtime {
             Op::Fused(f) if f.members.first() == Some(&Op::AllReduce) => self.allreduce_norm_op(f.norm().context("a fused allreduce runs with its norm")?, layer, n),
             Op::Fused(f) if matches!(f.members.first(), Some(Op::GdnConv | Op::GdnGatedNorm)) => self.gdn_joined_op(f, layer, run),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => unreachable!("{} runs on the single row plan", op.label()),
-            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => self.hyper_op(op, layer, n),
+            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperTap | Op::HyperHead => self.hyper_op(op, layer, n, run),
             Op::PerLayer { node, stage } => self.per_layer_op(node, stage, layer, run),
             Op::Input { node } => self.input_op(node, run),
             Op::Dit(_) => anyhow::bail!("{} runs in the denoiser, not the token runtime", op.label()),
@@ -250,7 +250,24 @@ impl Runtime {
         Ok(())
     }
 
-    fn hyper_op(&self, op: &Op, layer: Option<&DeviceLayer>, n: usize) -> Result<()> {
+    fn hyper_tap(&self, layer: Option<&DeviceLayer>, n: usize, run: &Run) -> Result<()> {
+        let h = self.spec.hyper.as_ref().context("hyper_tap needs [hyper]")?;
+        let at = layer.context("hyper tap runs inside a layer")?.ple_at;
+        let tap = h.taps.iter().position(|&t| t as i32 == at).map_or(-1, |p| p as i32);
+        let (slots, pos, pos_step, row_step, base) = match run.bb {
+            Some(bb) => (&bb.slots, &bb.pos, 1i32, 0i32, 0i32),
+            None => (&self.buf.zero_slots, &self.buf.pos, 0, 1, self.seq),
+        };
+        let mut b = self.launcher(self.kernel("hyper_tap"));
+        b.arg(&self.pre.streams).arg(&self.tap).arg(pos).arg(&tap).arg(&pos_step).arg(&row_step).arg(slots).arg(&base);
+        unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (128, 1, 1), shared_mem_bytes: 0 }) }?;
+        Ok(())
+    }
+
+    fn hyper_op(&self, op: &Op, layer: Option<&DeviceLayer>, n: usize, run: &Run) -> Result<()> {
+        if *op == Op::HyperTap {
+            return self.hyper_tap(layer, n, run);
+        }
         let carry = self.spec.hyper.as_ref().is_some_and(|h| h.carry);
         let (name, threads) = match (*op, carry) {
             (Op::HyperExpand, false) => ("hyper_expand", 128),

@@ -1169,6 +1169,7 @@ pub struct Runtime {
     hyper_head: GatedWeights,
     prelude: Option<PreludeBuffers>,
     ple: Option<PleBuffers>,
+    tap: CudaSlice<f32>,
     inputs: Option<InputBuffers>,
     residual: Option<ResidualBuffers>,
     latent: Option<LatentBuffers>,
@@ -1646,6 +1647,7 @@ impl Runtime {
                 None => None,
             },
             prelude: PreludeBuffers::new(&stream, spec, layout.slots + 1, chunk, max_ctx, &target)?,
+            tap: stream.alloc_zeros(spec.hyper.as_ref().map_or(1, |h| (layout.slots + 1) * h.tap_rows * h.taps.len() * d.hidden).max(1))?,
             ple: match spec.per_layer() {
                 Some(p) => Some(PleBuffers {
                     scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,

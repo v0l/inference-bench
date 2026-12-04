@@ -246,6 +246,7 @@ impl Node {
             "hyper_pre" => Op::HyperPre { site: field(&self.weight, "weight")?.parse().with_context(|| format!("hyper_pre weight is a site index, not {:?}", self.weight))? },
             "hyper_post" => Op::HyperPost,
             "hyper_mean" => Op::HyperMean,
+            "hyper_tap" => Op::HyperTap,
             "hyper_head" => Op::HyperHead,
             "block_res" => Op::BlockRes {
                 stage: match field(&self.weight, "weight")?.as_str() {
@@ -286,6 +287,7 @@ fn holds(when: Option<&str>, tensor_core: bool, spec: &Spec, tail: bool) -> bool
             "latent" => spec.moe.as_ref().is_some_and(|m| m.latent.is_some()),
             "flatmoe" => spec.moe.as_ref().is_some_and(|m| m.latent.is_none()),
             "hyper" => spec.hyper.is_some(),
+            "tapped" => spec.hyper.as_ref().is_some_and(|h| !h.taps.is_empty()),
             "headless" => spec.hyper.as_ref().is_some_and(|h| h.head.is_none()),
             "hyperhead" => spec.hyper.as_ref().is_some_and(|h| h.head.is_some()),
             "gated" => spec.gated_residual().is_some(),

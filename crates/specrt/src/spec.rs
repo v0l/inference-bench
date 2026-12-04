@@ -822,6 +822,10 @@ pub struct Hyper {
     pub head: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub carry: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taps: Vec<usize>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub tap_rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -10,7 +10,8 @@ use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
 
-pub const ROW_FAMILIES: [&str; 16] = [
+pub const ROW_FAMILIES: [&str; 17] = [
+    "hyper_tap",
     "span_rope",
     "state_write",
     "head_matvec",
@@ -1272,6 +1273,10 @@ impl Description {
                     "hyper_expand" => RowBody::HyperExpand { streams, hidden },
                     _ => RowBody::HyperMean { streams, hidden },
                 }
+            }
+            "hyper_tap" => {
+                let n = self.sizes(shape, &self.args, &["streams", "hidden", "window", "taps"], "[args]")?;
+                RowBody::HyperTap { streams: n["streams"], hidden: n["hidden"], window: n["window"], taps: n["taps"] }
             }
             "pool_topk" => {
                 let n = self.sizes(shape, &self.args, &["heads", "dim", "pool", "pick", "max_pools", "q_row", "q_offset", "w_row", "w_offset", "out_row", "layers", "tail"], "[args]")?;

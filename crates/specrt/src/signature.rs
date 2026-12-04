@@ -203,7 +203,7 @@ fn class_of(body: &kir::Body) -> Class {
             RowBody::StateWrite { .. } | RowBody::BlockPool { .. } | RowBody::IndexTopk { .. } | RowBody::PoolTopk { .. } | RowBody::GroupPool { .. } | RowBody::GroupTopk { .. } => Class::Gather,
             RowBody::HeadMatvec { .. } => Class::Gemm,
             RowBody::HyperPre { .. } | RowBody::HyperHead { .. } => Class::RowReduce,
-            RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } => Class::Elementwise,
+            RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } | RowBody::HyperTap { .. } => Class::Elementwise,
         },
         kir::Body::Recurrence(_) => Class::Scan,
         kir::Body::Seq(kir::recur::SeqBody::Conv { .. }) => Class::Scan,
@@ -815,7 +815,7 @@ impl<'a> Signer<'a> {
                 let partial = Tensor::buf(Buf::Partial, Rows::Tokens, h);
                 sig(Class::Elementwise, vec![partial.clone(), self.x()], vec![self.x(), partial])
             }
-            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperHead => {
+            Op::HyperExpand | Op::HyperPre { .. } | Op::HyperPost | Op::HyperMean | Op::HyperTap | Op::HyperHead => {
                 let n = spec.hyper.as_ref().map_or(1, |hc| hc.streams);
                 let streams = Tensor::buf(Buf::Streams, Rows::Tokens, n * h);
                 let mix = Tensor::new(Place::Local("hyper weights".into()), Rows::Tokens, (2 + n) * n, Form::F32);
@@ -832,6 +832,7 @@ impl<'a> Signer<'a> {
                     Op::HyperPre { .. } => sig(Class::RowReduce, with(vec![streams, Tensor::weight("hyper fn", (2 + n) * n, n * h, Form::Bf16)]), with(vec![self.x(), mix])),
                     Op::HyperPost => sig(Class::Elementwise, vec![self.x(), mix, streams.clone()], vec![streams]),
                     Op::HyperMean => sig(Class::Elementwise, with(vec![streams]), vec![self.x()]),
+                    Op::HyperTap => sig(Class::Elementwise, vec![streams], vec![Tensor::new(Place::State("hyper tap".into()), Rows::Seqs, 1, Form::F32)]),
                     _ => sig(Class::Elementwise, vec![streams], vec![self.x()]),
                 }
             }

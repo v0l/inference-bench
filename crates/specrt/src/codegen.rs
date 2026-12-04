@@ -355,13 +355,16 @@ pub fn mixer_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir
 
 pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let Some(h) = &spec.hyper else { return Ok(Vec::new()) };
-    let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps);
+    let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps).num("tap_count", h.taps.len().max(1) as f64).num("tap_window", h.tap_rows.max(1) as f64);
     let registry = crate::kir_kernel::Registry::active();
-    let names: &[&str] = match (h.carry, h.head.is_some()) {
-        (true, _) => &["hyper_carry_expand", "hyper_carry_pre", "hyper_post", "hyper_carry_mean"],
-        (false, true) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"],
-        (false, false) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"],
+    let mut names: Vec<&str> = match (h.carry, h.head.is_some()) {
+        (true, _) => vec!["hyper_carry_expand", "hyper_carry_pre", "hyper_post", "hyper_carry_mean"],
+        (false, true) => vec!["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"],
+        (false, false) => vec!["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"],
     };
+    if !h.taps.is_empty() {
+        names.push("hyper_tap");
+    }
     names
         .iter()
         .map(|n| {

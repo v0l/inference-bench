@@ -630,7 +630,13 @@
       "hc_attn",
       "hc_ffn"
     ],
-    "carry": true
+    "carry": true,
+    "taps": [
+      3,
+      4,
+      5
+    ],
+    "tap_rows": 16
   },
   "prelude": {
     "module": "engram",

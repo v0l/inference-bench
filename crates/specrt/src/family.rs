@@ -315,12 +315,16 @@ pub struct FamilyHyper {
     pub sites: Vec<String>,
     pub head: Option<String>,
     pub carry: bool,
+    pub taps: Option<String>,
+    pub tap_rows: Option<String>,
 }
 
 impl FamilyHyper {
     pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::Hyper> {
         let at = |k: &Option<String>| k.as_deref().and_then(|k| dotted(config, k));
         let streams = at(&self.streams)?.as_u64().filter(|n| *n > 1)? as usize;
+        let taps: Vec<usize> = at(&self.taps).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
+        let tap_rows = if taps.is_empty() { 0 } else { at(&self.tap_rows).and_then(|v| v.as_u64()).unwrap_or(0) as usize };
         Some(crate::spec::Hyper {
             streams,
             sinkhorn_iters: at(&self.sinkhorn_iters).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
@@ -328,11 +332,13 @@ impl FamilyHyper {
             sites: self.sites.clone(),
             head: self.head.clone().filter(|h| !h.is_empty()),
             carry: self.carry,
+            taps,
+            tap_rows,
         })
     }
 
     fn keys(&self) -> impl Iterator<Item = &str> {
-        [&self.streams, &self.sinkhorn_iters, &self.eps].into_iter().flatten().map(String::as_str)
+        [&self.streams, &self.sinkhorn_iters, &self.eps, &self.taps, &self.tap_rows].into_iter().flatten().map(String::as_str)
     }
 }
 

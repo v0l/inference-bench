@@ -129,9 +129,20 @@ fn a_context_shorter_than_index_topk_still_builds_the_module() {
 #[test]
 fn the_module_builds_every_v41_kernel_from_descriptions() {
     let module = specrt::codegen::Module::generate_kv(&spec(), 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
-    for k in ["hyper_carry_pre", "hyper_carry_expand", "hyper_carry_mean", "v41_pool", "v41_topk", "v41_attn", "v41_engram_hash", "v41_engram_gate"] {
+    for k in ["hyper_carry_pre", "hyper_carry_expand", "hyper_carry_mean", "hyper_tap", "v41_pool", "v41_topk", "v41_attn", "v41_engram_hash", "v41_engram_gate"] {
         assert!(module.kernels.contains(&k) && module.source.contains(&format!("{k}(")), "{k}");
     }
+}
+
+#[test]
+fn the_spec_taps_the_dspark_target_layers_with_a_window_ring() {
+    let spec = spec();
+    let hyper = spec.hyper.as_ref().unwrap();
+    assert_eq!(hyper.taps, text("dspark_target_layer_ids"));
+    assert_eq!(hyper.tap_rows, config()["text_config"]["sliding_window"].as_u64().unwrap() as usize);
+    let plan = specrt::plan::Plan::build(&spec, Phase::Prefill, true);
+    let taps = plan.blocks.iter().flat_map(|b| b.ops.iter()).filter(|o| **o == Op::HyperTap).count();
+    assert!(taps > 0, "the layer blocks carry the tap op");
 }
 
 #[test]

@@ -126,6 +126,8 @@ family deepseek_v41 {
         sinkhorn_iters = "hc_sinkhorn_iters";
         sites = ["hc_attn", "hc_ffn"];
         streams = "hc_mult";
+        tap_rows = "sliding_window";
+        taps = "dspark_target_layer_ids";
     }
     match {
         architectures = ["DeepseekV41ForCausalLM"];

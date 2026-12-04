@@ -22,6 +22,7 @@ pub enum RowBody {
     HyperPost { streams: u32, hidden: u32 },
     HyperExpand { streams: u32, hidden: u32 },
     HyperMean { streams: u32, hidden: u32 },
+    HyperTap { streams: u32, hidden: u32, window: u32, taps: u32 },
     PoolTopk { heads: u32, dim: u32, pool: u32, pick: u32, max_pools: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, tail: bool },
     BlockRes { hidden: u32, blocks: u32, eps: f32, mode: ResMode },
 }
@@ -77,6 +78,7 @@ impl RowBody {
             RowBody::HyperPost { .. } => "hyper_post",
             RowBody::HyperExpand { .. } => "hyper_expand",
             RowBody::HyperMean { .. } => "hyper_mean",
+            RowBody::HyperTap { .. } => "hyper_tap",
             RowBody::PoolTopk { .. } => "pool_topk",
             RowBody::GroupPool { .. } => "group_pool",
             RowBody::GroupTopk { .. } => "group_topk",
@@ -227,6 +229,13 @@ impl RowBody {
                     out.push(("carry", Scalar::F32, Role::Activation, Access::Read));
                 }
             }
+            RowBody::HyperTap { .. } => {
+                out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("tap", Scalar::F32, Role::Activation, Access::Write));
+                out.extend(POSITION);
+                out.push(("slots", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("slot_base", Scalar::I32, Role::Value, Access::Read));
+            }
             RowBody::PoolTopk { .. } => {
                 out.push(("q", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("w", Scalar::F32, Role::Activation, Access::Read));
@@ -334,6 +343,7 @@ impl RowBody {
             | RowBody::HyperPost { streams, hidden }
             | RowBody::HyperExpand { streams, hidden }
             | RowBody::HyperMean { streams, hidden }
+            | RowBody::HyperTap { streams, hidden, .. }
                 if !(2..=MAX_STREAMS).contains(streams) || *hidden == 0 =>
             {
                 Err(format!("{} needs 2 to {MAX_STREAMS} streams and a positive hidden size", self.family()))
@@ -341,6 +351,7 @@ impl RowBody {
             RowBody::HyperPre { iters, norm_eps, eps, .. } if *iters == 0 || !norm_eps.is_finite() || *norm_eps < 0.0 || !eps.is_finite() || *eps < 0.0 => {
                 Err("hyper_pre needs at least one Sinkhorn iteration and finite eps values".into())
             }
+            RowBody::HyperTap { window, taps, .. } if *window == 0 || *taps == 0 => Err("hyper_tap needs a positive window and tap count".into()),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, .. } if *heads == 0 || *heads > 64 || *dim == 0 || *pool == 0 || *pick == 0 || *max_pools == 0 => {
                 Err("pool_topk needs 1 to 64 heads and positive dim, pool, pick and max_pools".into())
             }
@@ -830,6 +841,24 @@ impl RowBody {
 ",
                 term = if Self::has(&k.params, "carry") { "carry[(size_t)row * N + k] * streams[((size_t)row * N + k) * H + d]" } else { "streams[((size_t)row * N + k) * H + d]" },
                 total = if Self::has(&k.params, "carry") { "acc" } else { "acc / N" },
+            ),
+            RowBody::HyperTap { streams, hidden, window, taps } => format!(
+                "    constexpr int N = {streams};
+    constexpr int H = {hidden};
+    constexpr int WINDOW = {window};
+    constexpr int TAPS = {taps};
+    const int row = blockIdx.y;
+    if (layer < 0) return;
+    const int p = pos[row * pos_step] + row * row_step;
+    const int slot = slots[row] + slot_base;
+    float* out = tap + (((size_t)slot * WINDOW + p % WINDOW) * TAPS + layer) * H;
+    const float* in = streams + (size_t)row * N * H;
+    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
+        float acc = 0.0f;
+        for (int k = 0; k < N; k++) acc += in[k * H + d];
+        out[d] = acc / N;
+    }}
+"
             ),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, q_row, q_offset, w_row, w_offset, out_row, layers, tail } => format!(
                 "    constexpr int HEADS = {heads};
