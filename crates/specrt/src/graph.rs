@@ -80,6 +80,8 @@ pub struct Graph {
     #[serde(default)]
     pub mtp_head: Vec<Node>,
     #[serde(default)]
+    pub block_draft: Vec<Node>,
+    #[serde(default)]
     pub window: Vec<Node>,
 }
 
@@ -465,7 +467,7 @@ impl Graph {
 
     pub fn shards(&self) -> Result<std::collections::BTreeMap<String, crate::tp::Shard>> {
         let mut out = std::collections::BTreeMap::new();
-        let nodes = self.head.iter().chain(self.block.iter().flat_map(|b| b.node.iter())).chain(&self.tail).chain(&self.mtp).chain(&self.mtp_head);
+        let nodes = self.head.iter().chain(self.block.iter().flat_map(|b| b.node.iter())).chain(&self.tail).chain(&self.mtp).chain(&self.mtp_head).chain(&self.block_draft);
         for n in nodes.filter(|n| n.op == "linear") {
             let (Some(w), Some(s)) = (&n.weight, &n.shard) else { bail!("linear node {:?} declares no shard", n.weight) };
             let shard = crate::tp::Shard::parse(s)?;
@@ -522,6 +524,7 @@ impl Graph {
             tail: lower(&self.tail, phase, tensor_core, spec, None, false)?,
             mtp: lower(&self.mtp, phase, tensor_core, spec, None, false)?,
             mtp_head: lower(&self.mtp_head, phase, tensor_core, spec, None, false)?,
+            block_draft: lower(&self.block_draft, phase, tensor_core, spec, None, false)?,
             window: lower(&self.window, phase, tensor_core, spec, None, false)?,
         })
     }

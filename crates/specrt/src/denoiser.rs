@@ -435,6 +435,7 @@ impl DenoiserGraph {
             tail: lower(&self.tail, "")?,
             mtp: Vec::new(),
             mtp_head: Vec::new(),
+            block_draft: Vec::new(),
             window: Vec::new(),
         })
     }

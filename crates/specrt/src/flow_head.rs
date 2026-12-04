@@ -92,6 +92,7 @@ impl FlowHead {
             tail: lower(&graph.tail, root)?,
             mtp: Vec::new(),
             mtp_head: Vec::new(),
+            block_draft: Vec::new(),
             window: Vec::new(),
         };
         let steps = spec.size("num_steps")?;

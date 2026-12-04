@@ -951,6 +951,7 @@ pub struct Plan {
     pub tail: Vec<Op>,
     pub mtp: Vec<Op>,
     pub mtp_head: Vec<Op>,
+    pub block_draft: Vec<Op>,
     pub window: Vec<Op>,
 }
 

@@ -415,6 +415,7 @@ fn single_plan(spec: &Spec) -> Plan {
     let mut plan = Plan::build(spec, Phase::Decode, true);
     plan.mtp.clear();
     plan.mtp_head.clear();
+    plan.block_draft.clear();
     plan
 }
 
