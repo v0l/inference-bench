@@ -11,6 +11,7 @@ pub const MAX_HEAD_DIM: usize = 128;
 
 pub const KERNELS: &[&str] = &["vis_mma", "vis_split", "vis_layernorm", "vis_pos", "vis_rope_pack", "vis_flash", "vis_to_f16", "vis_pool"];
 pub const TILED_KERNELS: &[&str] = &["vis_assemble", "vis_rope_pairs", "vis_layernorm_f32", "vis_shuffle_norm"];
+pub const PADDED_KERNELS: &[&str] = &["vis_glu", "vis_unfold"];
 pub const JOINT_KERNELS: &[&str] = &["vis_axis_rope", "vis_qk_pack", "vis_flash_kv", "vis_flash_kv_rows"];
 pub const ROWS_THREADS: u32 = 256;
 
@@ -24,6 +25,7 @@ pub struct VisionKernel {
     pub head_dim: usize,
     pub precise: bool,
     pub tiled: bool,
+    pub padded: bool,
     pub joint: bool,
 }
 
@@ -44,13 +46,18 @@ pub fn head_pad(head_dim: usize) -> usize {
 
 impl VisionKernel {
     pub fn new(t: &Target, head_dim: usize, precise: bool) -> Result<VisionKernel, VisionError> {
-        let k = VisionKernel { target: *t, head_dim, precise, tiled: false, joint: false };
+        let k = VisionKernel { target: *t, head_dim, precise, tiled: false, padded: false, joint: false };
         k.validate()?;
         Ok(k)
     }
 
     pub fn tiled(mut self) -> VisionKernel {
         self.tiled = true;
+        self
+    }
+
+    pub fn padded(mut self) -> VisionKernel {
+        self.padded = true;
         self
     }
 
@@ -98,6 +105,7 @@ impl VisionKernel {
 
     pub fn describe(&self) -> String {
         let tiled = if self.tiled { " tiled" } else { "" };
+        let tiled = if self.padded { format!("{tiled} padded") } else { tiled.to_string() };
         let joint = if self.joint { " joint" } else { "" };
         format!(
             "{}\nvision head_dim={} hdp={} precise={} gemm_smem={} flash_smem={}{tiled}{joint}",

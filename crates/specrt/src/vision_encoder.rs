@@ -10,7 +10,7 @@ use std::sync::Arc;
 use kir::vision::{FLASH_BQ, FLASH_THREADS, GEMM_BM, GEMM_BN, GEMM_SMEM, GEMM_THREADS, KERNELS, head_pad};
 
 fn flash_smem(head_dim: usize) -> u32 {
-    kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim, precise: false, tiled: false, joint: false }.flash_smem()
+    kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim, precise: false, tiled: false, padded: false, joint: false }.flash_smem()
 }
 pub const MAX_ENCODE_PATCHES: usize = 32768;
 pub const WORKSPACE_PATCHES: usize = 4800;
@@ -176,15 +176,19 @@ enum Out<'a> {
 
 pub fn encoder_module(cfg: &VisionConfig, precision: VisionPrecision, target: &kir::Target) -> Result<Module> {
     let head_dim = cfg.hidden_size / cfg.num_heads.max(1);
-    module(head_dim, precision == VisionPrecision::Exact, cfg.tiled(), target)
+    module(head_dim, precision == VisionPrecision::Exact, cfg.tiled(), cfg.padded(), target)
 }
 
-fn module(head_dim: usize, precise: bool, tiled: bool, target: &kir::Target) -> Result<Module> {
+fn module(head_dim: usize, precise: bool, tiled: bool, padded: bool, target: &kir::Target) -> Result<Module> {
     let mut k = kir::vision::VisionKernel::new(target, head_dim, precise).map_err(anyhow::Error::msg)?;
     let mut kernels = KERNELS.to_vec();
     if tiled {
         k = k.tiled();
         kernels.extend_from_slice(kir::vision::TILED_KERNELS);
+    }
+    if padded {
+        k = k.padded();
+        kernels.extend_from_slice(kir::vision::PADDED_KERNELS);
     }
     let source = kir::cuda::emit_vision(&k).map_err(anyhow::Error::msg)?;
     Ok(Module { source, kernels, smem: BTreeMap::new(), arch_features: false, kir_hash: k.hash() })
@@ -639,8 +643,9 @@ impl VisionEncoder {
         ensure!(width.is_multiple_of(2), "layernorm width {width} is odd");
         let w = width as i32;
         let eps = self.cfg.eps();
+        let rms = i32::from(self.cfg.padded());
         let mut b = self.stream.launch_builder(&self.layernorm);
-        b.arg(x).arg(&nm.w).arg(&nm.b).arg(&mut out.hi).arg(&mut out.lo).arg(&w).arg(&eps);
+        b.arg(x).arg(&nm.w).arg(&nm.b).arg(&mut out.hi).arg(&mut out.lo).arg(&w).arg(&eps).arg(&rms);
         unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }

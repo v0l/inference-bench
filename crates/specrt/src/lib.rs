@@ -88,6 +88,7 @@ pub mod vae;
 pub mod vision;
 pub mod vision_encoder;
 pub mod vision_padded;
+pub mod vision_padded_host;
 pub mod weights;
 pub mod wgsl;
 pub mod wire;

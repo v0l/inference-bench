@@ -725,7 +725,7 @@ impl Denoiser {
                 let (hi, lo) = self.ptr_planes(a, into, r0)?;
                 let (kt, qs, ks, t32, h32, hd32) = ((a.seqs * k_seq) as i32, q_seq as i32, k_seq as i32, tokens as i32, heads as i32, self.head_dim as i32);
                 let scale_log2 = (1.0 / (self.head_dim as f32).sqrt()) * std::f32::consts::LOG2_E;
-                let smem = kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim: self.head_dim, precise: true, tiled: false, joint: true }.flash_smem();
+                let smem = kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim: self.head_dim, precise: true, tiled: false, padded: false, joint: true }.flash_smem();
                 let mut b = s.launch_builder(&self.vision["vis_flash_kv"]);
                 b.arg(&a.planes).arg(&kvp).arg(&kt).arg(&qs).arg(&ks).arg(&hi).arg(&lo).arg(&t32).arg(&h32).arg(&hd32).arg(&scale_log2);
                 unsafe { b.launch(LaunchConfig { grid_dim: (grid(tokens, FLASH_BQ as usize), heads as u32, 1), block_dim: (FLASH_THREADS, 1, 1), shared_mem_bytes: smem }) }?;
@@ -803,7 +803,7 @@ impl Denoiser {
                 let (hi, lo) = self.ptr_planes(a, into, 0)?;
                 let (t32, h32, hd32) = (rows as i32, heads as i32, self.head_dim as i32);
                 let scale_log2 = (1.0 / (self.head_dim as f32).sqrt()) * std::f32::consts::LOG2_E;
-                let smem = kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim: self.head_dim, precise: true, tiled: false, joint: true }.flash_smem();
+                let smem = kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim: self.head_dim, precise: true, tiled: false, padded: false, joint: true }.flash_smem();
                 let mut b = s.launch_builder(&self.vision["vis_flash"]);
                 b.arg(&a.planes).arg(&a.seg_lo).arg(&a.seg_hi).arg(&hi).arg(&lo).arg(&t32).arg(&h32).arg(&hd32).arg(&scale_log2);
                 unsafe { b.launch(LaunchConfig { grid_dim: (grid(rows, FLASH_BQ as usize), heads as u32, 1), block_dim: (FLASH_THREADS, 1, 1), shared_mem_bytes: smem }) }?;

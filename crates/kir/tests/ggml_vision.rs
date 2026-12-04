@@ -55,7 +55,20 @@ fn vision_goldens() {
             let k = VisionKernel::new(&t, hd, precise).unwrap();
             golden(&format!("vision_{hd}_{precise}_{tag}.cu"), &format!("// {}\n{}", k.describe().replace('\n', "\n// "), kir::cuda::emit_vision(&k).unwrap()));
         }
+        let k = VisionKernel::new(&t, 64, false).unwrap().padded();
+        golden(&format!("vision_64_padded_{tag}.cu"), &format!("// {}\n{}", k.describe().replace('\n', "\n// "), kir::cuda::emit_vision(&k).unwrap()));
     }
+}
+
+#[test]
+fn the_padded_variant_emits_the_glu_and_unfold_kernels_and_an_rms_switch() {
+    let plain = kir::cuda::emit_vision(&VisionKernel::new(&Target::sm_120(), 64, false).unwrap()).unwrap();
+    let padded = kir::cuda::emit_vision(&VisionKernel::new(&Target::sm_120(), 64, false).unwrap().padded()).unwrap();
+    for name in kir::vision::PADDED_KERNELS {
+        assert!(padded.contains(&format!("void {name}(")), "{name}");
+        assert!(!plain.contains(&format!("void {name}(")), "{name} leaks into the plain tower");
+    }
+    assert!(padded.contains("int rms)"));
 }
 
 #[test]

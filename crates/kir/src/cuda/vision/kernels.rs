@@ -105,11 +105,11 @@ extern "C" __global__ void vis_split(const float* x, bf16_t* hi, bf16_t* lo, int
     store_act2(hi, lo, i, v.x, v.y);
 }}
 
-extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps) {{
+extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps, int rms) {{
     __shared__ float red[2][32];
     const float* row = x + (size_t)blockIdx.x * width;
-{moments}{warp}{share}    float mean = s / width;
-    float var = s2 / width - mean * mean;
+{moments}{warp}{share}    float mean = rms ? 0.0f : s / width;
+    float var = rms ? s2 / width : s2 / width - mean * mean;
     float inv = rsqrtf(fmaxf(var, 0.0f) + eps);
     size_t base = (size_t)blockIdx.x * width;
 {apply}}}
@@ -120,6 +120,38 @@ extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const 
         share = prim::lane_share("s", "red"),
         apply = prim::layernorm_apply("row", "width", "blockDim.x", "mean", "inv"),
     )
+}
+
+pub fn padded_kernels() -> String {
+    r#"
+extern "C" __global__ void vis_glu(const float* up, bf16_t* hi, bf16_t* lo, int inter) {
+    const float* row = up + (size_t)blockIdx.x * 2 * inter;
+    size_t base = (size_t)blockIdx.x * inter;
+    for (int i = threadIdx.x * 2; i < inter; i += blockDim.x * 2) {
+        float g0 = row[i], g1 = row[i + 1];
+        float a = g0 / (1.0f + expf(-g0)) * row[inter + i];
+        float c = g1 / (1.0f + expf(-g1)) * row[inter + i + 1];
+        store_act2(hi, lo, base + i, a, c);
+    }
+}
+
+extern "C" __global__ void vis_unfold(const bf16_t* src_hi, const bf16_t* src_lo, bf16_t* dst_hi, bf16_t* dst_lo, int h, int w, int channels, int ratio) {
+    int ow = (w + ratio - 1) / ratio;
+    int cell = blockIdx.x;
+    int by = cell / ow, bx = cell % ow;
+    int width = channels * ratio * ratio;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {
+        int c = i / (ratio * ratio);
+        int dy = (i / ratio) % ratio, dx = i % ratio;
+        int y = by * ratio + dy, x = bx * ratio + dx;
+        bool inside = y < h && x < w;
+        size_t from = ((size_t)y * w + x) * channels + c;
+        dst_hi[(size_t)cell * width + i] = inside ? src_hi[from] : (bf16_t)0;
+        dst_lo[(size_t)cell * width + i] = inside ? src_lo[from] : (bf16_t)0;
+    }
+}
+"#
+    .to_string()
 }
 
 pub fn pos_kernel() -> String {

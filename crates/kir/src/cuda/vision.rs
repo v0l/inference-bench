@@ -30,6 +30,9 @@ pub fn emit_vision(k: &VisionKernel) -> Result<crate::KirSource, VisionError> {
     if k.tiled {
         out += &kernels::tiled_kernels();
     }
+    if k.padded {
+        out += &kernels::padded_kernels();
+    }
     if k.joint {
         out += &kernels::joint_kernels();
         out += &kernels::cross_attention_kernel(k).map_err(VisionError)?;

@@ -275,7 +275,7 @@ extern "C" __global__ void vis_split(const float* x, bf16_t* hi, bf16_t* lo, int
     store_act2(hi, lo, i, v.x, v.y);
 }
 
-extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps) {
+extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps, int rms) {
     __shared__ float red[2][32];
     const float* row = x + (size_t)blockIdx.x * width;
     float s = 0.0f, s2 = 0.0f;
@@ -300,8 +300,8 @@ extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const 
         s += red[0][i];
         s2 += red[1][i];
     }
-    float mean = s / width;
-    float var = s2 / width - mean * mean;
+    float mean = rms ? 0.0f : s / width;
+    float var = rms ? s2 / width : s2 / width - mean * mean;
     float inv = rsqrtf(fmaxf(var, 0.0f) + eps);
     size_t base = (size_t)blockIdx.x * width;
     for (int i = threadIdx.x * 2; i < width; i += blockDim.x * 2) {
