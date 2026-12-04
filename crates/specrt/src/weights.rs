@@ -3286,5 +3286,10 @@ mod ue8m0_checkpoint_tests {
 }
 
 fn layer_index(prefix: &str) -> usize {
-    prefix.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+    let mut parts = prefix.rsplit('.');
+    let last = parts.next();
+    if parts.next() == Some("mtp") {
+        return usize::MAX;
+    }
+    last.and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
 }

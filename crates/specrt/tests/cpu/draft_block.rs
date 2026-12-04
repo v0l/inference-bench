@@ -176,7 +176,8 @@ fn the_block_draft_plan_runs_the_ops_in_the_order_of_the_host_reference() {
     let plan = Plan::build(&spec, Phase::Decode, true);
     let ops = &plan.block_draft;
     let at = |op: &Op| ops.iter().position(|o| o == op).unwrap_or_else(|| panic!("{op:?} is not in the block draft plan"));
-    assert!(at(&Op::BlockIn) < at(&Op::HyperPre { site: 0 }));
+    assert!(at(&Op::BlockIn) < at(&Op::HyperExpand));
+    assert!(at(&Op::HyperExpand) < at(&Op::HyperPre { site: 0 }));
     assert!(at(&Op::HyperPre { site: 0 }) < at(&Op::BlockQ));
     assert!(at(&Op::BlockQ) < at(&Op::BlockKv));
     assert!(at(&Op::BlockKv) < at(&Op::BlockOut));
@@ -186,6 +187,7 @@ fn the_block_draft_plan_runs_the_ops_in_the_order_of_the_host_reference() {
     assert!(at(&Op::MoeRoute) < at(&Op::MoeExperts) && at(&Op::MoeExperts) < at(&Op::MoeCombine));
     assert_eq!(ops.iter().filter(|o| **o == Op::HyperPost).count(), 2);
     assert_eq!(ops.last(), Some(&Op::BlockHead), "the head runs once, after the last hyper post");
+    assert!(at(&Op::HyperMean) < at(&Op::BlockHead), "the carry mean collapses the streams before the head");
     assert!(plan.mtp.is_empty() && plan.mtp_head.is_empty(), "the chained draft lists stay empty");
 }
 

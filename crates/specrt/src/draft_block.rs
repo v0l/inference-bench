@@ -280,6 +280,11 @@ pub fn attention_trace(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<
 }
 
 pub fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<Vec<Vec<f32>>> {
+    let trace = attention_trace(c, t, layer, x, main_x, pos)?;
+    attention_out(c, t, layer, trace, pos)
+}
+
+pub fn attention_out(c: &BlockDraftConfig, t: &Tensors, layer: &str, trace: AttentionTrace, pos: usize) -> Result<Vec<Vec<f32>>> {
     let a = format!("{layer}.attn");
     let (heads, hd, rot) = (c.num_attention_heads, c.head_dim, c.qk_rope_head_dim);
     let inv = inv_freq(rot, c.rope_theta);
@@ -288,7 +293,6 @@ pub fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<
     let wo_b = t.get(&format!("{a}.wo_b.weight"))?;
     let per_group = heads * hd / g;
     let o_rank = wo_a.len() / (g * per_group);
-    let trace = attention_trace(c, t, layer, x, main_x, pos)?;
     let mut out = Vec::new();
     for (i, mut attended) in trace.attended.into_iter().enumerate() {
         for h in 0..heads {
@@ -313,6 +317,7 @@ pub struct Round {
     pub hidden: Vec<Vec<f32>>,
     pub base_logits: Vec<Vec<f32>>,
     pub markov_rank: usize,
+    pub traces: Vec<AttentionTrace>,
 }
 
 pub fn draft_round(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], rows: usize, token: usize, pos: usize) -> Result<Round> {
@@ -354,13 +359,16 @@ pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first:
     ids[0] = token;
     let mut streams: Vec<Vec<f32>> = ids.iter().map(|id| (0..n).flat_map(|_| embed[id * h..(id + 1) * h].iter().cloned()).collect()).collect();
     let mut carry: Vec<Vec<f32>> = (0..block).map(|_| (0..n).map(|j| if j == 0 { 1.0 } else { 0.0 }).collect()).collect();
+    let mut traces = Vec::new();
     for s in 0..c.layers {
         let layer = format!("mtp.{s}");
         let attn_norm = t.get(&format!("{layer}.attn_norm.weight"))?;
         let ffn_norm = t.get(&format!("{layer}.ffn_norm.weight"))?;
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "attn", st)).collect::<Result<_>>()?;
         let normed: Vec<Vec<f32>> = streams.iter().zip(&carry).map(|(st, pre)| rms(&collapse(c, pre, st), Some(attn_norm), c.rms_norm_eps)).collect();
-        let y = block_attention(c, t, &layer, &normed, &main_x, pos)?;
+        let trace = attention_trace(c, t, &layer, &normed, &main_x, pos)?;
+        traces.push(AttentionTrace { queries: trace.queries.clone(), window_keys: trace.window_keys.clone(), block_keys: trace.block_keys.clone(), sinks: trace.sinks.clone(), scale: trace.scale, attended: trace.attended.clone() });
+        let y = attention_out(c, t, &layer, trace, pos)?;
         streams = streams.iter().zip(&mixes).zip(&y).map(|((st, mix), y)| expand(c, mix, y, st)).collect();
         carry = mixes.into_iter().map(|m| m.pre).collect();
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "ffn", st)).collect::<Result<_>>()?;
@@ -400,5 +408,5 @@ pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first:
         out_ids.push(best);
         logits.push(l);
     }
-    Ok(Round { ids: out_ids, logits, confidence, hidden, base_logits, markov_rank: rank })
+    Ok(Round { ids: out_ids, logits, confidence, hidden, base_logits, markov_rank: rank, traces })
 }

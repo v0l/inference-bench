@@ -89,7 +89,9 @@ graph decoder {
     ];
     block_draft = [
         { op = "block_in", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_expand", when = "blockdraft+hyper+tensor_core" },
         { op = "hyper_pre", weight = "0", when = "blockdraft+hyper+tensor_core" },
+        { in = "x", op = "rmsnorm", out = "xn", weight = "input_layernorm.weight", when = "blockdraft+hyper+tensor_core" },
         { op = "block_q", when = "blockdraft+hyper+tensor_core" },
         { op = "block_kv", when = "blockdraft+hyper+tensor_core" },
         { op = "block_out", when = "blockdraft+hyper+tensor_core" },
@@ -99,6 +101,7 @@ graph decoder {
         { op = "moe_experts", when = "blockdraft+hyper+tensor_core+moe" },
         { op = "moe_combine", when = "blockdraft+hyper+tensor_core+moe" },
         { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_mean", when = "blockdraft+hyper+tensor_core" },
         { op = "block_head", when = "blockdraft+hyper+tensor_core" },
     ];
     tail = [
