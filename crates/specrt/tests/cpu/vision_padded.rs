@@ -15,6 +15,37 @@ fn meta() -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(dir().join("meta.json")).unwrap()).unwrap()
 }
 
+fn patches(h: usize, w: usize) -> specrt::vision::Patches {
+    specrt::vision::Patches { grid: [1, h, w], data: Vec::new(), layout: [0, 0] }
+}
+
+#[test]
+fn the_placeholder_expands_to_one_token_per_span_slot() {
+    let p = patches(7, 10);
+    let n = image_tokens(3, 4);
+    let out = expand_padded("a<img>b<img>c", "<img>", "<t>", 3, &[&p, &p]).unwrap();
+    assert_eq!(out.matches("<t>").count(), 2 * n);
+    assert!(out.starts_with("a<t>") && out.ends_with("<t>c"));
+    assert!(expand_padded("a", "<img>", "<t>", 3, &[&p]).is_err());
+    assert!(expand_padded("<img><img>", "<img>", "<t>", 3, &[&p]).is_err());
+}
+
+#[test]
+fn the_plan_gives_each_span_slot_an_embedding_row_in_order() {
+    let (a, b) = (patches(6, 6), patches(3, 9));
+    let (na, nb) = (image_tokens(2, 2), image_tokens(1, 3));
+    let mut ids = vec![5u32, 6];
+    ids.extend(std::iter::repeat_n(9u32, na));
+    ids.push(7);
+    ids.extend(std::iter::repeat_n(9u32, nb));
+    let plan = plan_padded(&ids, 9, 3, &[&a, &b], &[[1; 32], [2; 32]]).unwrap();
+    assert_eq!(plan.delta, 0);
+    let rows: Vec<i32> = plan.positions.iter().map(|p| p[3]).filter(|r| *r >= 0).collect();
+    assert_eq!(rows, (0..(na + nb) as i32).collect::<Vec<_>>());
+    assert_eq!(plan.positions[0], [0, 0, 0, -1]);
+    assert!(plan_padded(&ids[..ids.len() - 1], 9, 3, &[&a, &b], &[[1; 32], [2; 32]]).is_err());
+}
+
 fn pair(v: &serde_json::Value) -> [usize; 2] {
     [v[0].as_u64().unwrap() as usize, v[1].as_u64().unwrap() as usize]
 }

@@ -177,6 +177,54 @@ pub fn image_span(llm_h: usize, llm_w: usize) -> Vec<SpanSlot> {
     out
 }
 
+pub fn llm_tokens_of(patches: &Patches, ratio: usize) -> usize {
+    let [_, h, w] = patches.grid;
+    image_tokens(h.div_ceil(ratio), w.div_ceil(ratio))
+}
+
+pub fn expand_padded(prompt: &str, placeholder: &str, token: &str, ratio: usize, images: &[&Patches]) -> Result<String> {
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    for p in images {
+        let at = rest.find(placeholder).context("prompt has fewer image placeholders than images")?;
+        out.push_str(&rest[..at]);
+        out.push_str(&token.repeat(llm_tokens_of(p, ratio)));
+        rest = &rest[at + placeholder.len()..];
+    }
+    ensure!(!rest.contains(placeholder), "prompt has more image placeholders than images");
+    out.push_str(rest);
+    Ok(out)
+}
+
+pub fn plan_padded(ids: &[u32], image: u32, ratio: usize, images: &[&Patches], hashes: &[[u8; 32]]) -> Result<crate::vision::MediaPlan> {
+    ensure!(images.len() == hashes.len(), "one hash per image");
+    let mut positions: Vec<[i32; 4]> = (0..ids.len() as i32).map(|v| [v, v, v, -1]).collect();
+    let mut tags = vec![0u32; ids.len()];
+    let (mut next, mut row, mut i) = (0usize, 0i32, 0usize);
+    while i < ids.len() {
+        if ids[i] != image {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < ids.len() && ids[j] == image {
+            j += 1;
+        }
+        let item = images.get(next).context("more image tokens than images")?;
+        let want = llm_tokens_of(item, ratio);
+        ensure!(j - i == want, "an image run of {} tokens, the padded layout needs {want}", j - i);
+        for (k, p) in positions[i..j].iter_mut().enumerate() {
+            p[3] = row + k as i32;
+            tags[i + k] = crate::vision::row_tag(&hashes[next], k);
+        }
+        row += want as i32;
+        next += 1;
+        i = j;
+    }
+    ensure!(next == images.len(), "fewer image tokens than images");
+    Ok(crate::vision::MediaPlan { positions, delta: 0, tags, embeds: std::sync::Arc::new(Vec::new()), deepstack: Vec::new(), spans: Vec::new() })
+}
+
 pub fn aligner_input(x: &[f32], channels: usize, h: usize, w: usize, ratio: usize) -> Vec<f32> {
     let (oh, ow) = (h.div_ceil(ratio), w.div_ceil(ratio));
     let width = channels * ratio * ratio;

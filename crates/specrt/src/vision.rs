@@ -1075,6 +1075,10 @@ impl MediaPlan {
     }
 }
 
+pub fn row_tag(hash: &[u8; 32], row: usize) -> u32 {
+    tag(hash, row)
+}
+
 fn tag(hash: &[u8; 32], row: usize) -> u32 {
     let mut h = Sha256::new();
     h.update(hash);
