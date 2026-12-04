@@ -2,6 +2,9 @@ use serde_json::Value;
 use specrt::draft_block::*;
 use std::path::{Path, PathBuf};
 
+const LOGITS_BOUND: f32 = 1e-5;
+const CONFIDENCE_BOUND: f32 = 1e-5;
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
@@ -28,6 +31,7 @@ fn block_draft_round_matches_the_torch_oracle() {
     let rows = meta["rows"].as_u64().unwrap() as usize;
     let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
     let mut worst = 0f32;
+    let mut worst_conf = 0f32;
     for (j, round) in meta["rounds"].as_array().unwrap().iter().enumerate() {
         let pos = round["pos"].as_u64().unwrap() as usize;
         let token = round["token"].as_u64().unwrap() as usize;
@@ -41,8 +45,10 @@ fn block_draft_round_matches_the_torch_oracle() {
             }
         }
         for (g, w) in got.confidence.iter().zip(round["confidence"].as_array().unwrap()) {
-            assert!((g - w.as_f64().unwrap() as f32).abs() < 2e-3, "round {j} confidence {g} vs {w}");
+            worst_conf = worst_conf.max((g - w.as_f64().unwrap() as f32).abs());
         }
     }
-    assert!(worst < 2e-3, "logits differ from torch by {worst}");
+    println!("worst logits {worst:e} worst confidence {worst_conf:e}");
+    assert!(worst < LOGITS_BOUND, "logits differ from torch by {worst}");
+    assert!(worst_conf < CONFIDENCE_BOUND, "confidence differs from torch by {worst_conf}");
 }
