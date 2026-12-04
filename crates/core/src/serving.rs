@@ -333,6 +333,7 @@ pub fn render(s: &Stats) -> String {
             off.host_to_vram_bytes + off.nvme_read_bytes
         );
     }
+    pipeline_series(&mut o, s);
     gauge(&mut o, "inference_prefix_cache_snapshot_bytes", "Host bytes of the recurrent state snapshots.", s.prefix_snapshot_bytes as f64);
     let _ = writeln!(
         o,
@@ -357,9 +358,57 @@ pub fn render(s: &Stats) -> String {
     o
 }
 
+fn pipeline_series(o: &mut String, s: &Stats) {
+    let Some(p) = &s.pipeline else { return };
+    let _ = writeln!(o, "# HELP specrt_stage_busy_seconds_total Wall time a pipeline stage spent in decode and prefill calls.\n# TYPE specrt_stage_busy_seconds_total counter");
+    for (i, st) in p.stages.iter().enumerate() {
+        let _ = writeln!(o, "specrt_stage_busy_seconds_total{{stage=\"{i}\",gpu=\"{}\"}} {}", st.device, st.busy_secs);
+    }
+    let _ = writeln!(o, "# TYPE specrt_stage_calls_total counter");
+    for (i, st) in p.stages.iter().enumerate() {
+        let _ = writeln!(o, "specrt_stage_calls_total{{stage=\"{i}\"}} {}", st.calls);
+    }
+    let _ = writeln!(o, "# TYPE specrt_stage_offload_hits_total counter");
+    let _ = writeln!(o, "# TYPE specrt_stage_offload_misses_total counter");
+    let _ = writeln!(o, "# TYPE specrt_stage_offload_host_to_vram_bytes_total counter");
+    let _ = writeln!(o, "# TYPE specrt_stage_offload_nvme_reads_total counter");
+    for (i, st) in p.stages.iter().enumerate() {
+        let Some(off) = &st.offload else { continue };
+        let _ = writeln!(o, "specrt_stage_offload_hits_total{{stage=\"{i}\"}} {}", off.vram_hits);
+        let _ = writeln!(o, "specrt_stage_offload_misses_total{{stage=\"{i}\"}} {}", off.host_hits + off.nvme_reads);
+        let _ = writeln!(o, "specrt_stage_offload_host_to_vram_bytes_total{{stage=\"{i}\"}} {}", off.host_to_vram_bytes);
+        let _ = writeln!(o, "specrt_stage_offload_nvme_reads_total{{stage=\"{i}\"}} {}", off.nvme_reads);
+    }
+    let _ = writeln!(o, "# TYPE specrt_pipeline_hop_seconds_total counter\nspecrt_pipeline_hop_seconds_total {}", p.hop_secs);
+    let _ = writeln!(o, "# TYPE specrt_pipeline_hops_total counter\nspecrt_pipeline_hops_total {}", p.hops);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipeline_stage_series_render_per_stage_and_hop() {
+        let off = |h, m| specrt::offload::OffloadStats { vram_hits: h, host_hits: m, host_to_vram_bytes: m * 10, ..Default::default() };
+        let s = Stats {
+            pipeline: Some(specrt::pipeline::PipelineReport {
+                stages: vec![
+                    specrt::pipeline::StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 1.5, calls: 3, offload: Some(off(8, 2)) },
+                    specrt::pipeline::StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 2.5, calls: 3, offload: Some(off(1, 9)) },
+                ],
+                hop_secs: 0.03,
+                hops: 3,
+                hop_bytes: 6144,
+            }),
+            ..Stats::default()
+        };
+        let t = render(&s);
+        assert!(t.contains("specrt_stage_busy_seconds_total{stage=\"1\",gpu=\"1\"} 2.5"), "{t}");
+        assert!(t.contains("specrt_stage_offload_misses_total{stage=\"1\"} 9"), "{t}");
+        assert!(t.contains("specrt_stage_offload_host_to_vram_bytes_total{stage=\"0\"} 20"), "{t}");
+        assert!(t.contains("specrt_pipeline_hops_total 3"), "{t}");
+        assert!(!render(&Stats::default()).contains("specrt_stage_"));
+    }
 
     #[test]
     fn offload_stats_render_the_two_issue_series() {

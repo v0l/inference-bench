@@ -133,6 +133,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.offload.expert_slots` | `0` | int, 0 to 1048576 | Experts kept on the card for a mixture of experts model, shared by every layer. Missing experts copy in after the router picks them. 0 sizes the cache from the gpu offload setting. |
 | `runtime.offload.pointer_table` |  | bool | Decode a layer whose experts are all on the card from a device table of expert addresses, with no wait on the host. Layers with a missing expert use the staged copy path. |
 | `runtime.offload.hotlist` |  | text | File of expert use counts from a calibration run. The most used experts are loaded first and guide prefetch before the router has history. |
+| `runtime.offload.routing_trace` |  | text | File that receives one line per layer and step with the expert ids the router picked, for replaying cache policies offline. Off when unset, with no cost. |
 | `runtime.offload.policy` | `"score"` | lru, frequency, score | Which resident page leaves first when a tier is full. Score keeps a decaying use score per expert and refills the expert cache between decode steps, off the token's path. |
 | `runtime.offload.promote_margin` | `1.15` | int, 1 to 16 | With the score policy, a resident expert is replaced only when the newcomer's score is this many times higher, so the cache does not thrash. |
 | `runtime.offload.score_half_life` | `64` | int, 1 to 1048576 | Forward passes after which an expert's use score has halved, for the score policy. One decode step is one pass. |

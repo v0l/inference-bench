@@ -208,6 +208,21 @@ fn main() -> Result<()> {
     if metal {
         args.remove(0);
     }
+    if args.first().is_some_and(|a| a == "--replay-trace") {
+        let file = args.get(1).context("--replay-trace <file> <experts per layer> <slots>...")?;
+        let local: usize = args.get(2).context("experts per layer")?.parse()?;
+        let trace = specrt::offload::parse_trace(&std::fs::read_to_string(file)?)?;
+        for s in &args[3..] {
+            let slots: usize = s.parse()?;
+            for policy in [specrt::offload::Policy::Lru, specrt::offload::Policy::Frequency] {
+                let r = specrt::offload::replay_trace(&trace, local, slots, policy);
+                println!("slots={slots} policy={policy:?} touches={} hits={} ratio={:.4}", r.touches, r.hits, r.ratio());
+            }
+            let r = specrt::offload::replay_hotlist(&trace, local, slots);
+            println!("slots={slots} policy=hotlist touches={} hits={} ratio={:.4}", r.touches, r.hits, r.ratio());
+        }
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "--text") {
         let model = args.get(1).context("--text <model> <prompt> [tokens]")?;
         let prompt = args.get(2).context("--text <model> <prompt> [tokens]")?;

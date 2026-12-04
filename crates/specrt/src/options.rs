@@ -915,6 +915,14 @@ const META: &[Meta] = &[
         range: (0, 0),
     },
     Meta {
+        key: "runtime.offload.routing_trace",
+        label: "routing trace",
+        group: Group::Offload,
+        help: "File that receives one line per layer and step with the expert ids the router picked, for replaying cache policies offline. Off when unset, with no cost.",
+        choices: &[],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.offload.policy",
         label: "eviction policy",
         group: Group::Offload,
@@ -1085,6 +1093,7 @@ fn populated_runtime() -> RuntimeOptions {
             expert_slots: 3,
             pointer_table: true,
             hotlist: Some("x".into()),
+            routing_trace: Some("x".into()),
             promote_margin: 1.5,
             score_half_life: 8,
             promote_per_step: 4,

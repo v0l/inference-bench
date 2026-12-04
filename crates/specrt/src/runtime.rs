@@ -1474,7 +1474,7 @@ impl Runtime {
         checkpoint.check_quant_layout(&checkpoint.quant_map()?.renamed(&spec.tensors))?;
         let weights_started = Instant::now();
         let Weights { mut layers, embed, norm, lm_head, mtp: mtp_weights, direct: weights_direct, gated: mut gated_head, ple: ple_head, read_bytes } =
-            load_weights(&ctx, &stream, &checkpoint, spec, range, role)?;
+            load_weights(&ctx, &stream, &checkpoint, spec, range, role).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceWeights, 0, 0))?;
         let res_head = gated_head.remove(RES_HEAD);
         let weight_secs = weights_started.elapsed().as_secs_f64();
         let quantized = checkpoint.quantized();
@@ -1750,7 +1750,7 @@ impl Runtime {
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
         }
-        rt.build_expert_cache(weight_bytes)?;
+        rt.build_expert_cache(weight_bytes, (layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -1788,7 +1788,10 @@ impl Runtime {
             n => n,
         };
         rt.buf.caches = crate::state::positional(spec)
-            .map(|s| rt.stream.alloc_zeros(((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1)).with_context(|| format!("KV cache {}", s.name)))
+            .map(|s| {
+                let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
+                rt.stream.alloc_zeros(bytes).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64)).with_context(|| format!("KV cache {}", s.name))
+            })
             .collect::<Result<_>>()?;
         if rt.buf.caches.is_empty() {
             rt.buf.caches.push(rt.stream.alloc_zeros(1)?);
@@ -1813,6 +1816,9 @@ impl Runtime {
         rt.device_bytes = free_before.saturating_sub(free_after) as u64;
         rt.load_secs = load_started.elapsed().as_secs_f64();
         rt.peak_host_rss_bytes = peak_rss_bytes().unwrap_or(0);
+        if let Some(f) = crate::weights::host_footprint() {
+            tracing::info!(anonymous_bytes = f.anonymous, file_bytes = f.file, shared_bytes = f.shared, "host footprint after stage load");
+        }
         tracing::info!(
             spec = %rt.spec.name,
             jit_key = %rt.jit_key,
@@ -1953,7 +1959,7 @@ impl Runtime {
         h.save(path)
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64) -> Result<()> {
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -1961,34 +1967,46 @@ impl Runtime {
         }
         let off = &self.spec.runtime.offload;
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
-        let entry = (like.entry_bytes() / (local + shared).max(1)).max(1) as u64;
-        let slots = if off.expert_slots > 0 {
-            off.expert_slots
-        } else {
-            let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
-            let room = off.vram_budget.saturating_sub(resident + self.staging_bytes());
-            (room / entry).min(usize::MAX as u64 / 2) as usize
-        };
+        let entry = like.slot_bytes();
+        let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
+        let resident = crate::offload::device_in_use(self.baseline_free as u64, free, weight_bytes);
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
-        let ceiling = if off.pointer_table { local * cached_layers } else { local };
-        let slots = slots.clamp(top_k.min(local), ceiling);
+        let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
+            explicit: off.expert_slots,
+            vram_budget: off.vram_budget,
+            resident,
+            staging: self.staging_bytes(),
+            kv_reserve,
+            entry,
+            local,
+            cached_layers,
+            top_k,
+            device_free: free,
+        });
+        tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,
         };
-        let cache = moe::experts::ExpertCache::new(
-            &self.stream,
-            like,
-            self.layers.len(),
-            cached_layers,
-            slots,
-            local,
-            shared,
-            off,
-            top_k,
-            prior,
-            m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
-        )?;
+        let floor = top_k.min(local);
+        let explicit = off.expert_slots > 0;
+        let (cache, slots) = crate::offload::alloc_shrinking(slots, if explicit { slots } else { floor }, |n| {
+            moe::experts::ExpertCache::new(
+                &self.stream,
+                like,
+                self.layers.len(),
+                cached_layers,
+                n,
+                local,
+                shared,
+                off,
+                top_k,
+                prior.clone(),
+                m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
+            )
+            .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceCache, n as u64 * entry, self.host.used() as u64))
+        })?;
+        tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
         cache.warm(&self.stream, &hosts, top_k)?;
         self.expert_cache = Some(cache);
