@@ -62,6 +62,7 @@ pub mod plan;
 pub mod prebuild;
 pub mod prefix;
 pub mod progress;
+pub mod rowcache;
 pub mod quant_cache;
 pub mod quant_map;
 pub mod quantcheck;

@@ -287,6 +287,34 @@ pub struct HostTable {
     pub rows: usize,
 }
 
+pub struct CheckpointRows {
+    ck: Checkpoint,
+    table: HostTable,
+}
+
+impl CheckpointRows {
+    pub fn new(ck: Checkpoint, table: HostTable) -> Self {
+        CheckpointRows { ck, table }
+    }
+}
+
+impl crate::rowcache::RowSource for CheckpointRows {
+    fn rows(&self) -> usize {
+        self.table.rows
+    }
+
+    fn row_bytes(&self) -> usize {
+        self.table.row_bytes
+    }
+
+    fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()> {
+        let v = self.ck.full_view(&self.table.name)?;
+        let rb = self.table.row_bytes;
+        out.copy_from_slice(&v.data[id * rb..(id + 1) * rb]);
+        Ok(())
+    }
+}
+
 pub struct StoredParts<'a> {
     pub elem: usize,
     pub parts: Vec<&'a [u8]>,

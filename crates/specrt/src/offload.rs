@@ -31,6 +31,7 @@ pub struct OffloadSettings {
     pub promote_margin: f64,
     pub score_half_life: u32,
     pub promote_per_step: usize,
+    pub row_cache_mb: u64,
 }
 
 impl Eq for OffloadSettings {}
@@ -64,6 +65,7 @@ impl Default for OffloadSettings {
             promote_margin: 1.15,
             score_half_life: 64,
             promote_per_step: 16,
+            row_cache_mb: 512,
         }
     }
 }

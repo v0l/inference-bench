@@ -7,6 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaSlice, LaunchConfig};
 use std::ops::Range;
 
+const HOT_REPIN_EVERY: u64 = 64;
+
 pub(super) struct Plans {
     pub prefill: Plan,
     pub decode: Plan,
@@ -704,7 +706,13 @@ impl Runtime {
                 ids_host = self.stream.clone_dtoh(&ids.slice(..rows * width))?;
                 read_for.clone_from(&h.table.index);
             }
-            h.ck.host_rows(&h.table, &ids_host, &mut bytes)?;
+            h.rows.gather(&ids_host, &mut bytes)?;
+            if h.gathers.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % HOT_REPIN_EVERY == HOT_REPIN_EVERY - 1 {
+                let rows = h.rows.clone();
+                std::thread::spawn(move || {
+                    let _ = rows.pin_hot(rows.capacity_rows() / 2);
+                });
+            }
             let mut staging = h.staging.lock().expect("host staging lock");
             if staging.as_ref().is_none_or(|s| s.len() < bytes.len()) {
                 *staging = Some(self.stream.alloc_zeros(bytes.len())?);
