@@ -216,7 +216,16 @@ fn routed_ffn(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[f32]) -> Resu
     Ok(out)
 }
 
-fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<Vec<Vec<f32>>> {
+pub struct AttentionTrace {
+    pub queries: Vec<Vec<f32>>,
+    pub window_keys: Vec<Vec<f32>>,
+    pub block_keys: Vec<Vec<f32>>,
+    pub sinks: Vec<f32>,
+    pub scale: f32,
+    pub attended: Vec<Vec<f32>>,
+}
+
+pub fn attention_trace(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<AttentionTrace> {
     let a = format!("{layer}.attn");
     let (heads, hd, rot, eps) = (c.num_attention_heads, c.head_dim, c.qk_rope_head_dim, c.rms_norm_eps);
     let inv = inv_freq(rot, c.rope_theta);
@@ -227,22 +236,17 @@ fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>
         kv
     };
     let lo = (pos + 1).saturating_sub(c.sliding_window);
-    let mut keys: Vec<Vec<f32>> = (lo..=pos).map(|p| kv_of(&main_x[p], p)).collect();
+    let window_keys: Vec<Vec<f32>> = (lo..=pos).map(|p| kv_of(&main_x[p], p)).collect();
     let block_pos: Vec<usize> = (0..x.len()).map(|i| pos + 1 + i).collect();
-    for (i, row) in x.iter().enumerate() {
-        keys.push(kv_of(row, block_pos[i]));
-    }
+    let block_keys: Vec<Vec<f32>> = x.iter().enumerate().map(|(i, row)| kv_of(row, block_pos[i])).collect();
+    let keys: Vec<&Vec<f32>> = window_keys.iter().chain(block_keys.iter()).collect();
     let q_a = t.get(&format!("{a}.wq_a.weight"))?;
     let q_norm = t.get(&format!("{a}.q_norm.weight"))?;
     let q_b = t.get(&format!("{a}.wq_b.weight"))?;
     let ql = q_norm.len();
     let sinks = t.get(&format!("{a}.attn_sink"))?;
-    let g = c.o_groups;
-    let wo_a = t.get(&format!("{a}.wo_a.weight"))?;
-    let wo_b = t.get(&format!("{a}.wo_b.weight"))?;
-    let per_group = heads * hd / g;
-    let o_rank = wo_a.len() / (g * per_group);
-    let mut out = Vec::new();
+    let mut queries = Vec::new();
+    let mut attended_rows = Vec::new();
     for (i, row) in x.iter().enumerate() {
         let qr = rms(&matvec(q_a, ql, c.hidden_size, row), Some(q_norm), eps);
         let mut q = matvec(q_b, heads * hd, ql, &qr);
@@ -250,7 +254,7 @@ fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>
         for h in 0..heads {
             let qh = &mut q[h * hd..(h + 1) * hd];
             rope(qh, rot, block_pos[i], &inv, false);
-            let mut s: Vec<f32> = keys.iter().map(|k| qh.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() * (hd as f32).powf(-0.5)).collect();
+            let mut s: Vec<f32> = keys.iter().map(|k| qh.iter().zip(k.iter()).map(|(a, b)| a * b).sum::<f32>() * (hd as f32).powf(-0.5)).collect();
             s.push(sinks[h]);
             let top = s.iter().cloned().fold(f32::MIN, f32::max);
             let e: Vec<f32> = s.iter().map(|v| (v - top).exp()).collect();
@@ -260,7 +264,27 @@ fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>
                     attended[h * hd + d] += e[k] / sum * key[d];
                 }
             }
-            rope(&mut attended[h * hd..(h + 1) * hd], rot, block_pos[i], &inv, true);
+        }
+        queries.push(q);
+        attended_rows.push(attended);
+    }
+    Ok(AttentionTrace { queries, window_keys, block_keys, sinks: sinks.to_vec(), scale: (hd as f32).powf(-0.5), attended: attended_rows })
+}
+
+fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<Vec<Vec<f32>>> {
+    let a = format!("{layer}.attn");
+    let (heads, hd, rot) = (c.num_attention_heads, c.head_dim, c.qk_rope_head_dim);
+    let inv = inv_freq(rot, c.rope_theta);
+    let g = c.o_groups;
+    let wo_a = t.get(&format!("{a}.wo_a.weight"))?;
+    let wo_b = t.get(&format!("{a}.wo_b.weight"))?;
+    let per_group = heads * hd / g;
+    let o_rank = wo_a.len() / (g * per_group);
+    let trace = attention_trace(c, t, layer, x, main_x, pos)?;
+    let mut out = Vec::new();
+    for (i, mut attended) in trace.attended.into_iter().enumerate() {
+        for h in 0..heads {
+            rope(&mut attended[h * hd..(h + 1) * hd], rot, pos + 1 + i, &inv, true);
         }
         let mut z = vec![0f32; g * o_rank];
         for gi in 0..g {

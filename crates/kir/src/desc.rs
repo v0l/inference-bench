@@ -95,6 +95,8 @@ pub struct Description {
     #[serde(default)]
     pub blocks: Option<BTreeMap<String, Value>>,
     #[serde(default)]
+    pub peers: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
     pub recurrence: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub input: Vec<BTreeMap<String, Value>>,
@@ -781,8 +783,17 @@ impl Description {
                 })
             }
         };
+        let peers = match &self.peers {
+            None => None,
+            Some(p) => {
+                let n = self.sizes_except(shape, p, &["count"], &["keys"], "[peers]")?;
+                let keys = p.get("keys").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("{}: [peers] needs keys", self.name))?;
+                Some(crate::scan::Peers { keys, count: n["count"] })
+            }
+        };
         Ok(Some(crate::scan::Geometry {
             blocks,
+            peers,
             query,
             layers: s["layers"],
             kv_rows: s["kv_rows"],
@@ -1419,7 +1430,7 @@ impl Description {
         {
             return Err(format!("{}: only family compose takes rows, param, const and stage", self.name));
         }
-        if self.family != "scan_attention" && (self.geometry.is_some() || !self.query.is_empty() || self.blocks.is_some()) {
+        if self.family != "scan_attention" && (self.geometry.is_some() || !self.query.is_empty() || self.blocks.is_some() || self.peers.is_some()) {
             return Err(format!("{}: only family scan_attention takes [geometry] and [[query]]", self.name));
         }
         if self.family != "recurrence" && (self.recurrence.is_some() || !self.input.is_empty()) {

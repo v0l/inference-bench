@@ -181,8 +181,15 @@ pub struct Blocks {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Peers {
+    pub keys: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
     pub blocks: Option<Blocks>,
+    pub peers: Option<Peers>,
     pub query: Vec<Segment>,
     pub layers: u32,
     pub kv_rows: u32,
@@ -351,6 +358,17 @@ impl Scan {
             }
             if b.layers == 0 || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
                 return Err("a block source needs positive layers and keys equal to values".into());
+            }
+        }
+        if let Some(g) = &self.geometry
+            && let Some(p) = &g.peers
+        {
+            match params.iter().find(|q| q.name == p.keys) {
+                Some(q) if q.ty == Scalar::F32 && q.role == Role::Activation && q.access == Access::Read => {}
+                _ => return Err(format!("peer keys {:?} must be an f32 activation read param", p.keys)),
+            }
+            if p.count == 0 || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
+                return Err("peer keys need a positive count and keys equal to values".into());
             }
         }
         self.lines(params, true, false)?;
@@ -608,6 +626,39 @@ impl Scan {
                 )
             }
         };
+        let peers = match &g.peers {
+            None => String::new(),
+            Some(p) => format!(
+                "    {{
+        const float* peer_base = {keys} + ((size_t)row / {count}) * {count} * QK;
+        for (int j = warp; j < {count}; j += SCAN_WARPS) {{
+            const int t = q_pos_i + 1 + j;
+            const float* kr = peer_base + (size_t)j * QK;
+            float part = 0.0f;
+#pragma unroll
+            for (int i = 0; i < QK_LANES; i++) {{
+                int d = lane + 32 * i;
+                if (d < QK) part += q[i] * kr[d];
+            }}
+            float dot = warp_sum(part);
+{block_body}            float m_new = fmaxf(m, {value});
+            float corr = m == NEG_INF ? 0.0f : expf(m - m_new);
+            float p = expf({value} - m_new);
+            l = l * corr + p;
+#pragma unroll
+            for (int i = 0; i < V_LANES; i++) {{
+                int d = lane + 32 * i;
+                if (d < VD) acc[i] = acc[i] * corr + p * kr[d];
+            }}
+            m = m_new;
+        }}
+    }}
+",
+                keys = p.keys,
+                count = p.count,
+                value = value,
+            ),
+        };
         let (sink_decl, top_init, sink_denom) = match self.sink() {
             Some(n) => (format!("    float sink_logit = {n}[head];\n"), "sink_logit", "expf(sink_logit - top)"),
             None => (String::new(), "NEG_INF", "0.0f"),
@@ -641,7 +692,7 @@ impl Scan {
     const int head = blockIdx.x;
     const int row = blockIdx.y;
     const int kv_head = head / ({heads_per_row});
-    const int q_pos_i = pos[row * pos_step] + row * row_step;
+    const int q_pos_i = pos[row * pos_step] + row * row_step{peer_shift};
     const int* table = seq_table(block_table, slots, row, pages);
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -679,7 +730,7 @@ impl Scan {
         }}
         m = m_new;
     }}
-{blocks}    if (lane == 0) {{
+{blocks}{peers}    if (lane == 0) {{
         m_s[warp] = m;
         l_s[warp] = l;
     }}
@@ -708,6 +759,7 @@ impl Scan {
             qk = g.k_width,
             vd = g.v_width,
             heads_per_row = "gridDim.x / KV_ROWS",
+            peer_shift = g.peers.as_ref().map_or(String::new(), |p| format!(" - (row % {}) - 1", p.count)),
             layers = g.layers,
             v_stride = g.v_stride,
             v_offset = g.v_offset,

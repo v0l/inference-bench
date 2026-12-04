@@ -1,0 +1,48 @@
+use kir::Target;
+use kir::desc::{Description, Shape};
+use std::path::PathBuf;
+
+const SPEC: &str = include_str!("../../specrt/specs/v41_block_attn.kir");
+
+fn golden(name: &str, actual: &str) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/block_attn").join(name);
+    if std::env::var_os("KIR_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}, run with KIR_BLESS=1"));
+    assert_eq!(actual, want, "golden {name} differs");
+}
+
+fn shape() -> Shape {
+    Shape::new().num("heads", 4.0).num("head_dim", 64.0).num("kv_layers", 1.0).num("draft_block", 5.0)
+}
+
+fn source() -> String {
+    let k = Description::parse(SPEC).unwrap().build(&Target::sm_120(), &shape()).unwrap();
+    kir::cuda::emit_module(&[k]).unwrap().to_string()
+}
+
+#[test]
+fn the_block_attention_source_is_golden() {
+    golden("v41_block_attn_sm120.cu", &source());
+}
+
+#[test]
+fn block_keys_follow_the_window_and_stay_visible_to_every_row_of_the_block() {
+    let src = source();
+    assert!(src.contains("const float* peer_base = peer_kv + ((size_t)row / 5) * 5 * QK;"), "{src}");
+    assert!(src.contains("for (int j = warp; j < 5; j += SCAN_WARPS)"), "{src}");
+    assert!(src.contains("const int q_pos_i = pos[row * pos_step] + row * row_step - (row % 5) - 1;"), "{src}");
+    let peers = src.split("peer_base").nth(1).unwrap();
+    assert!(!peers.split("if (lane == 0)").next().unwrap().contains("if (!("), "the window mask must not gate block keys");
+    assert!(src.contains("float sink_logit = sinks[head];"), "{src}");
+}
+
+#[test]
+fn bad_peer_sources_are_refused_with_the_kernel_name() {
+    let t = Target::sm_120();
+    let err = |text: &str| Description::parse(text).unwrap().build(&t, &shape()).unwrap_err();
+    assert!(err(&SPEC.replace("keys = \"peer_kv\"", "keys = \"nope\"")).contains("peer keys"));
+    assert!(err(&SPEC.replace("count = \"draft_block\"", "count = 0")).contains("positive count"));
+}
