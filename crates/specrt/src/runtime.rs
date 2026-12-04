@@ -1800,10 +1800,7 @@ impl Runtime {
         rt.buf.caches = crate::state::positional(spec)
             .map(|s| {
                 let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
-                rt.stream
-                    .alloc_zeros(bytes)
-                    .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64))
-                    .with_context(|| format!("KV cache {}", s.name))
+                rt.stream.alloc_zeros(bytes).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64)).with_context(|| format!("KV cache {}", s.name))
             })
             .collect::<Result<_>>()?;
         if rt.buf.caches.is_empty() {
@@ -2000,20 +1997,7 @@ impl Runtime {
             top_k,
             device_free: free,
         });
-        tracing::info!(
-            slots,
-            entry_bytes = entry,
-            resident,
-            staging = self.staging_bytes(),
-            kv_reserve,
-            free,
-            baseline_free = self.baseline_free,
-            vram_budget = off.vram_budget,
-            top_k,
-            local,
-            cached_layers,
-            "expert cache sized"
-        );
+        tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,
