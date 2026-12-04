@@ -375,7 +375,7 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .collect()
 }
 
-pub const BLOCK_DRAFT_KERNELS: [&str; 16] = [
+pub const BLOCK_DRAFT_KERNELS: [&str; 14] = [
     "block_gather",
     "block_main_proj",
     "block_main_norm",
@@ -388,8 +388,6 @@ pub const BLOCK_DRAFT_KERNELS: [&str; 16] = [
     "v41_block_attn",
     "block_o_a",
     "block_o_b",
-    "block_final_norm",
-    "block_head",
     "markov_bias",
     "confidence_head",
 ];

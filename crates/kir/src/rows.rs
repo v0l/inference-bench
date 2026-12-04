@@ -895,8 +895,9 @@ impl RowBody {
     constexpr int TAPS = {taps};
     const int row = blockIdx.y;
     const int p = first + row;
+    const int pc = p < 0 ? 0 : p;
     for (int t = 0; t < TAPS; t++) {{
-        const float* in = tap + (((size_t)slot * RING + p % RING) * TAPS + t) * H;
+        const float* in = tap + (((size_t)slot * RING + pc % RING) * TAPS + t) * H;
         for (int d = threadIdx.x; d < H; d += blockDim.x) joined[((size_t)row * TAPS + t) * H + d] = in[d];
     }}
 "

@@ -3088,6 +3088,7 @@ impl Spec {
             moe,
             mtp: (family.mtp && (hybrid || family.mtp_layout.is_some() || block_draft.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp")).then(|| Mtp {
                 layout: family.mtp_layout.clone(),
+                speculate: block_draft.is_none(),
                 block: block_draft,
                 ..Mtp::new(hf.mtp_num_hidden_layers)
             }),

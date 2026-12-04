@@ -33,8 +33,9 @@ fn the_block_gather_source_is_golden() {
 #[test]
 fn the_block_gather_reads_the_ring_cell_the_tap_kernel_writes() {
     let src = source(GATHER);
-    assert!(src.contains("tap + (((size_t)slot * RING + p % RING) * TAPS + t) * H"), "{src}");
+    assert!(src.contains("tap + (((size_t)slot * RING + pc % RING) * TAPS + t) * H"), "{src}");
     assert!(src.contains("const int p = first + row;"), "{src}");
+    assert!(src.contains("const int pc = p < 0 ? 0 : p;"), "a window that starts before position 0 reads cell 0, never a negative cell: {src}");
 }
 
 #[test]

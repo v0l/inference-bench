@@ -2,7 +2,7 @@ use kir::Target;
 use kir::desc::{Description, Shape};
 use std::path::PathBuf;
 
-const STAGES: [(&str, &str); 13] = [
+const STAGES: [(&str, &str); 11] = [
     ("block_gather", include_str!("../../specrt/specs/block_gather.kir")),
     ("block_main_proj", include_str!("../../specrt/specs/block_main_proj.kir")),
     ("block_main_norm", include_str!("../../specrt/specs/block_main_norm.kir")),
@@ -13,8 +13,6 @@ const STAGES: [(&str, &str); 13] = [
     ("block_q_b", include_str!("../../specrt/specs/block_q_b.kir")),
     ("block_o_a", include_str!("../../specrt/specs/block_o_a.kir")),
     ("block_o_b", include_str!("../../specrt/specs/block_o_b.kir")),
-    ("block_final_norm", include_str!("../../specrt/specs/block_final_norm.kir")),
-    ("block_head", include_str!("../../specrt/specs/block_head.kir")),
     ("markov_bias", include_str!("../../specrt/specs/markov_bias.kir")),
 ];
 

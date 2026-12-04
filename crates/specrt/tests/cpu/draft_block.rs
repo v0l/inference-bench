@@ -238,7 +238,22 @@ fn a_model_without_mtp_has_no_block_drafter_weights_to_load() {
 
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
-    specrt::spec::Spec::from_hf_config_serving(&json).unwrap()
+    let mut spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
+    spec.mtp.as_mut().unwrap().speculate = true;
+    spec
+}
+
+#[test]
+fn a_v41_spec_does_not_load_the_block_drafter_unless_speculation_is_turned_on() {
+    let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
+    let spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
+    assert!(spec.block_drafter().is_none(), "serving a V4.1 checkpoint must not need its mtp tensors until speculation is on");
+    assert!(spec.speculative().is_none());
+    let plan = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Decode, true);
+    assert!(plan.block_draft.is_empty());
+    let mut on = spec.clone();
+    on.mtp.as_mut().unwrap().speculate = true;
+    assert!(on.block_drafter().is_some());
 }
 
 #[test]

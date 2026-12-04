@@ -843,7 +843,7 @@ impl Op {
             Op::BlockKv => names(&["block_kv_proj", "block_kv_norm", "block_kv_rope"]),
             Op::BlockQ => names(&["block_q_a", "block_q_a_norm", "block_q_b"]),
             Op::BlockOut => names(&["v41_block_attn", "v4_o_rope", "block_o_a", "block_o_b"]),
-            Op::BlockHead => names(&["rms_split", "lm_head", "markov_bias", "confidence_head"]),
+            Op::BlockHead => names(&["rms_split", "lm_head", "mtp_draft", "markov_bias", "confidence_head"]),
             Op::MoeRoute => names(&["moe_route_logits", "moe_route"]),
             Op::MoeExperts => names(&["moe_up_bf16", "moe_down_bf16"]),
             Op::MoeCombine | Op::MoeCombineInto { .. } => names(&["moe_combine"]),

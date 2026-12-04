@@ -824,12 +824,12 @@ impl<'a> Signer<'a> {
             }
             Op::BlockKv => sig(
                 Class::Gemm,
-                vec![Tensor::new(Place::Local("main rows".into()), Rows::Tokens, h, Form::F32), Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), Tensor::weight("block kv", spec.attention.head_dim, h, Form::Bf16)],
+                vec![Tensor::buf(Buf::Xn, Rows::Tokens, h), Tensor::weight("block kv", spec.attention.head_dim, h, Form::Bf16)],
                 vec![Tensor::new(Place::Local("peers".into()), Rows::Tokens, spec.attention.head_dim, Form::F32)],
             ),
             Op::BlockQ => sig(
                 Class::Gemm,
-                vec![Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), Tensor::weight("block q", spec.q_dim(), h, Form::Bf16)],
+                vec![Tensor::buf(Buf::Xn, Rows::Tokens, h), Tensor::weight("block q", spec.q_dim(), h, Form::Bf16)],
                 vec![Tensor::new(Place::Local("block q".into()), Rows::Tokens, spec.q_dim(), Form::F32)],
             ),
             Op::BlockHead => sig(

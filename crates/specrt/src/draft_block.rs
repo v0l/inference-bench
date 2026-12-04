@@ -348,16 +348,26 @@ pub fn main_rows(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: us
 }
 
 pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, token: usize, pos: usize) -> Result<Round> {
+    draft_window_with(c, t, taps, first, token, pos, &mut |_, _| {})
+}
+
+fn flat(rows: &[Vec<f32>]) -> Vec<f32> {
+    rows.iter().flatten().copied().collect()
+}
+
+pub fn draft_window_with(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, token: usize, pos: usize, sink: &mut dyn FnMut(&str, Vec<f32>)) -> Result<Round> {
     ensure!(taps.len() == c.targets.len(), "{} taps for {} target layers", taps.len(), c.targets.len());
     let lo = window_start(c, pos);
     ensure!(first <= lo, "tapped rows start at {first}, the window starts at {lo}");
     let (h, n, block) = (c.hidden_size, c.hc_mult, c.block);
     ensure!(taps.iter().all(|tap| tap.len() >= (pos + 1 - first) * h), "a tap holds fewer than {} rows", pos + 1 - first);
     let main_x = main_rows(c, t, taps, first, pos)?;
+    sink("main_x", flat(&main_x[lo..]));
     let embed = t.get("embed.weight")?;
     let mut ids = vec![c.noise_token; block];
     ids[0] = token;
     let mut streams: Vec<Vec<f32>> = ids.iter().map(|id| (0..n).flat_map(|_| embed[id * h..(id + 1) * h].iter().cloned()).collect()).collect();
+    sink("streams0", flat(&streams));
     let mut carry: Vec<Vec<f32>> = (0..block).map(|_| (0..n).map(|j| if j == 0 { 1.0 } else { 0.0 }).collect()).collect();
     let mut traces = Vec::new();
     for s in 0..c.layers {
@@ -367,18 +377,27 @@ pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first:
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "attn", st)).collect::<Result<_>>()?;
         let normed: Vec<Vec<f32>> = streams.iter().zip(&carry).map(|(st, pre)| rms(&collapse(c, pre, st), Some(attn_norm), c.rms_norm_eps)).collect();
         let trace = attention_trace(c, t, &layer, &normed, &main_x, pos)?;
+        sink(&format!("l{s}.q"), flat(&trace.queries));
+        sink(&format!("l{s}.peers"), flat(&trace.window_keys.iter().chain(trace.block_keys.iter()).cloned().collect::<Vec<_>>()));
+        sink(&format!("l{s}.attn"), flat(&trace.attended));
         traces.push(AttentionTrace { queries: trace.queries.clone(), window_keys: trace.window_keys.clone(), block_keys: trace.block_keys.clone(), sinks: trace.sinks.clone(), scale: trace.scale, attended: trace.attended.clone() });
         let y = attention_out(c, t, &layer, trace, pos)?;
+        sink(&format!("l{s}.y"), flat(&y));
         streams = streams.iter().zip(&mixes).zip(&y).map(|((st, mix), y)| expand(c, mix, y, st)).collect();
+        sink(&format!("l{s}.streams_attn"), flat(&streams));
         carry = mixes.into_iter().map(|m| m.pre).collect();
         let mixes: Vec<Mix> = streams.iter().map(|st| hc_mixes(c, t, &layer, "ffn", st)).collect::<Result<_>>()?;
         let mut next = Vec::new();
+        let mut ffn = Vec::new();
         for (r, st) in streams.iter().enumerate() {
             let x = rms(&collapse(c, &carry[r], st), Some(ffn_norm), c.rms_norm_eps);
             let y = routed_ffn(c, t, &layer, &x)?;
             next.push(expand(c, &mixes[r], &y, st));
+            ffn.push(y);
         }
+        sink(&format!("l{s}.ffn_y"), flat(&ffn));
         streams = next;
+        sink(&format!("l{s}.streams"), flat(&streams));
         carry = mixes.into_iter().map(|m| m.pre).collect();
     }
     let last = format!("mtp.{}", c.layers - 1);
@@ -408,5 +427,9 @@ pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first:
         out_ids.push(best);
         logits.push(l);
     }
+    sink("hidden", flat(&hidden));
+    sink("base_logits", flat(&base_logits));
+    sink("logits", flat(&logits));
+    sink("confidence", confidence.clone());
     Ok(Round { ids: out_ids, logits, confidence, hidden, base_logits, markov_rank: rank, traces })
 }
