@@ -184,6 +184,9 @@ pub struct Blocks {
 pub struct Peers {
     pub keys: String,
     pub count: u32,
+    pub rows: u32,
+    pub paged: bool,
+    pub skip: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -367,7 +370,13 @@ impl Scan {
                 Some(q) if q.ty == Scalar::F32 && q.role == Role::Activation && q.access == Access::Read => {}
                 _ => return Err(format!("peer keys {:?} must be an f32 activation read param", p.keys)),
             }
-            if p.count == 0 || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
+            if let Some(s) = &p.skip {
+                match params.iter().find(|q| q.name == *s) {
+                    Some(q) if q.ty == Scalar::I32 && q.role == Role::Value && q.access == Access::Read => {}
+                    _ => return Err(format!("peer skip {s:?} must be an i32 value param")),
+                }
+            }
+            if p.count == 0 || p.rows == 0 || p.rows > p.count || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
                 return Err("peer keys need a positive count and keys equal to values".into());
             }
         }
@@ -630,9 +639,9 @@ impl Scan {
             None => String::new(),
             Some(p) => format!(
                 "    {{
-        const float* peer_base = {keys} + ((size_t)row / {count}) * {count} * QK;
+        const float* peer_base = {keys} + ((size_t)row / {rows}) * {count} * QK;
         for (int j = warp; j < {count}; j += SCAN_WARPS) {{
-            const int t = q_pos_i + 1 + j;
+{skip}            const int t = q_pos_i + 1 + j{back};
             const float* kr = peer_base + (size_t)j * QK;
             float part = 0.0f;
 #pragma unroll
@@ -656,6 +665,9 @@ impl Scan {
 ",
                 keys = p.keys,
                 count = p.count,
+                rows = p.rows,
+                back = if p.count > p.rows { format!(" - {}", p.count - p.rows) } else { String::new() },
+                skip = p.skip.as_ref().map_or(String::new(), |s| format!("            if (j < {s}) continue;\n")),
                 value = value,
             ),
         };
@@ -708,7 +720,7 @@ impl Scan {
     float acc[V_LANES];
 #pragma unroll
     for (int j = 0; j < V_LANES; j++) acc[j] = 0.0f;
-    for (int t = warp; t <= q_pos_i; t += SCAN_WARPS) {{
+    for (int t = warp; t <= {paged_end}; t += SCAN_WARPS) {{
         size_t slot = (((size_t)table[t / PAGE] * {layers} + layer) * KV_ROWS + kv_head) * PAGE + t % PAGE;
         const bf16_t* kr = k_cache + slot * QK * KV_PLANES;
         const bf16_t* vr = v_cache + slot * {v_stride} * KV_PLANES;
@@ -759,7 +771,8 @@ impl Scan {
             qk = g.k_width,
             vd = g.v_width,
             heads_per_row = "gridDim.x / KV_ROWS",
-            peer_shift = g.peers.as_ref().map_or(String::new(), |p| format!(" - (row % {}) - 1", p.count)),
+            peer_shift = g.peers.as_ref().map_or(String::new(), |p| format!(" - (row % {}) - 1", p.rows)),
+            paged_end = if g.peers.as_ref().is_some_and(|p| !p.paged) { "-1" } else { "q_pos_i" },
             layers = g.layers,
             v_stride = g.v_stride,
             v_offset = g.v_offset,

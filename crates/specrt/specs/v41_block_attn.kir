@@ -27,10 +27,14 @@ kir-kernel v41_block_attn {
         { access = "read", name = "window", role = "value", type = "i32" },
         { access = "read", name = "softmax_scale", role = "value", type = "f32" },
         { access = "read", name = "peer_kv", role = "activation", type = "f32" },
+        { access = "read", name = "peer_skip", role = "value", type = "i32" },
     ];
     peers {
-        count = "draft_block";
+        count = "draft_window + draft_block";
         keys = "peer_kv";
+        paged = "false";
+        rows = "draft_block";
+        skip = "peer_skip";
     }
     query = [
         { head = "head_dim", offset = 0, row = "heads * head_dim", src = "qh", width = "head_dim" },

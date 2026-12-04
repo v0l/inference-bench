@@ -376,7 +376,7 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
 
 pub fn block_draft_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let Some((_, b)) = spec.block_drafter() else { return Ok(Vec::new()) };
-    let symbols = attention_symbols(spec, kv_planes, max_ctx).num("draft_block", b.size as f64).num("markov_rank", b.markov_rank as f64);
+    let symbols = attention_symbols(spec, kv_planes, max_ctx).num("draft_block", b.size as f64).num("draft_window", spec.hyper.as_ref().map_or(0, |h| h.tap_rows) as f64).num("markov_rank", b.markov_rank as f64);
     let registry = crate::kir_kernel::Registry::active();
     ["markov_bias", "confidence_head", "v41_block_attn"]
         .iter()

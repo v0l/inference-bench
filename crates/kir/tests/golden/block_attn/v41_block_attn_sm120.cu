@@ -1,4 +1,4 @@
-extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const float* peer_kv) {
+extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const float* peer_kv, int peer_skip) {
     constexpr int SCAN_WARPS = 4;
     constexpr int QK = 64;
     constexpr int VD = 64;
@@ -29,7 +29,7 @@ extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh
     float acc[V_LANES];
 #pragma unroll
     for (int j = 0; j < V_LANES; j++) acc[j] = 0.0f;
-    for (int t = warp; t <= q_pos_i; t += SCAN_WARPS) {
+    for (int t = warp; t <= -1; t += SCAN_WARPS) {
         size_t slot = (((size_t)table[t / PAGE] * 1 + layer) * KV_ROWS + kv_head) * PAGE + t % PAGE;
         const bf16_t* kr = k_cache + slot * QK * KV_PLANES;
         const bf16_t* vr = v_cache + slot * 64 * KV_PLANES;
@@ -54,9 +54,10 @@ extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh
         m = m_new;
     }
     {
-        const float* peer_base = peer_kv + ((size_t)row / 5) * 5 * QK;
-        for (int j = warp; j < 5; j += SCAN_WARPS) {
-            const int t = q_pos_i + 1 + j;
+        const float* peer_base = peer_kv + ((size_t)row / 5) * 21 * QK;
+        for (int j = warp; j < 21; j += SCAN_WARPS) {
+            if (j < peer_skip) continue;
+            const int t = q_pos_i + 1 + j - 16;
             const float* kr = peer_base + (size_t)j * QK;
             float part = 0.0f;
 #pragma unroll
