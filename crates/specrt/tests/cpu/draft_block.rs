@@ -200,6 +200,40 @@ fn models_without_a_block_drafter_have_an_empty_block_draft_plan() {
     assert!(Plan::build(&off, Phase::Decode, true).block_draft.is_empty());
 }
 
+#[test]
+fn the_block_drafter_weights_of_every_mtp_layer_resolve_on_the_tiny_fixture() {
+    let spec = v41_spec();
+    let ck = specrt::weights::Checkpoint::open(&root().join("tiny-deepseek-v41")).unwrap().renamed(&spec.tensors);
+    let w = ck.block_draft(&spec).unwrap_or_else(|e| panic!("{e:#}"));
+    let (c, t, _) = setup();
+    assert_eq!(w.layers.len(), c.layers);
+    let h = c.hidden_size;
+    assert_eq!(w.main_proj.len(), h * c.targets.len() * h);
+    assert_eq!(w.main_norm.len(), h);
+    let rank = spec.block_drafter().unwrap().1.markov_rank;
+    assert_eq!(w.markov_head.len(), c.vocab_size * rank);
+    assert_eq!(w.confidence.len(), h + rank);
+    for (s, layer) in w.layers.iter().enumerate() {
+        assert_eq!(layer.ln1.len(), h);
+        assert_eq!(layer.hyper.len(), 6);
+        assert!(layer.moe.is_some());
+        let sinks = layer.extra.iter().find(|(n, _)| n == "sinks").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(sinks.as_slice(), t.get(&format!("mtp.{s}.attn.attn_sink")).unwrap());
+        let q_a = layer.extra.iter().find(|(n, _)| n == "q_a_proj").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(q_a.as_slice(), t.get(&format!("mtp.{s}.attn.wq_a.weight")).unwrap());
+    }
+    assert_eq!(w.markov_embed.as_slice(), t.get(&format!("mtp.{}.markov_head.embed.weight", c.layers - 1)).unwrap());
+}
+
+#[test]
+fn a_model_without_mtp_has_no_block_drafter_weights_to_load() {
+    let json = std::fs::read_to_string(root().join("tiny-qwen3.5-mtp/config.json")).unwrap();
+    let spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
+    assert!(spec.block_drafter().is_none());
+    let ck = specrt::weights::Checkpoint::open(&root().join("tiny-qwen3.5-mtp")).unwrap();
+    assert!(ck.block_draft(&spec).is_err());
+}
+
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
     specrt::spec::Spec::from_hf_config_serving(&json).unwrap()

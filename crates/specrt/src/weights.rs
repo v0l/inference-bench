@@ -184,6 +184,24 @@ pub struct Outside<'a> {
     pub lm_head: Matrix<'a>,
 }
 
+pub struct BlockLayerWeights {
+    pub ln1: Vec<f32>,
+    pub ln2: Vec<f32>,
+    pub hyper: Vec<Vec<f32>>,
+    pub extra: Vec<(String, Vec<f32>)>,
+    pub moe: Option<MoeWeights>,
+}
+
+pub struct BlockDraftWeights {
+    pub main_proj: Vec<f32>,
+    pub main_norm: Vec<f32>,
+    pub layers: Vec<BlockLayerWeights>,
+    pub final_norm: Vec<f32>,
+    pub markov_embed: Vec<f32>,
+    pub markov_head: Vec<f32>,
+    pub confidence: Vec<f32>,
+}
+
 pub struct MtpWeights<'a> {
     pub fc: Matrix<'a>,
     pub fc_hidden: Option<Matrix<'a>>,
@@ -2524,6 +2542,51 @@ impl Checkpoint {
             spec.mtp = None;
         }
         absent
+    }
+
+    pub fn block_draft(&self, spec: &Spec) -> Result<BlockDraftWeights> {
+        let (m, b) = spec.block_drafter().context("the spec has no block drafter")?;
+        let h = spec.dims.hidden;
+        let taps = spec.hyper.as_ref().map_or(0, |x| x.taps.len());
+        let mut layers = Vec::new();
+        for s in 0..m.layers {
+            let p = format!("mtp.{s}");
+            let attn = format!("{p}.self_attn");
+            let mut extra = Vec::new();
+            for bind in spec.attention.node.iter().flat_map(|n| n.bind.values()) {
+                if let crate::graph::Bind::Weight { weight, len } = bind
+                    && weight == "sinks"
+                    && !extra.iter().any(|(n, _): &(String, Vec<f32>)| n == weight)
+                {
+                    extra.push((weight.clone(), self.flat(&format!("{attn}.{weight}"), spec.weight_len(len)?)?));
+                }
+            }
+            for t in ["q_a_proj", "q_a_norm", "q_b_proj", "kv_proj", "kv_norm", "o_a_proj", "o_b_proj"] {
+                let name = format!("{attn}.{t}.weight");
+                ensure!(self.has(&name), "the checkpoint has no {name}");
+                let shape = self.view(&name)?.shape.clone();
+                extra.push((t.to_string(), self.floats(&name, &shape)?));
+            }
+            let moe = Some(self.moe_layer_searched(spec, &p, if spec.quant == Quant::Fp8Block128 { Quant::Fp8Block128 } else { Quant::Bf16 }, false)?);
+            layers.push(BlockLayerWeights {
+                ln1: self.norm(spec, &format!("{p}.input_layernorm.weight"), h)?,
+                ln2: self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)?,
+                hyper: self.hyper(spec, &p)?,
+                extra,
+                moe,
+            });
+        }
+        let last = format!("mtp.{}", m.layers - 1);
+        let rank = b.markov_rank;
+        Ok(BlockDraftWeights {
+            main_proj: self.floats("mtp.0.main_proj.weight", &[h, taps * h])?,
+            main_norm: self.f32("mtp.0.main_norm.weight", h)?,
+            layers,
+            final_norm: self.f32(&format!("{last}.norm.weight"), h)?,
+            markov_embed: self.floats(&format!("{last}.markov_head.embed.weight"), &[spec.dims.vocab, rank])?,
+            markov_head: self.floats(&format!("{last}.markov_head.head.weight"), &[spec.dims.vocab, rank])?,
+            confidence: self.floats(&format!("{last}.confidence_head.proj.weight"), &[1, h + rank])?,
+        })
     }
 
     pub fn mtp<'a>(&'a self, spec: &Spec) -> Result<MtpWeights<'a>> {
