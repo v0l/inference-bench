@@ -106,7 +106,7 @@ pub fn route_logits(split: bool) -> String {
     )
 }
 
-fn probabilities() -> String {
+fn probabilities(image_bias: bool) -> String {
     let body = r##"    __shared__ float probs[MOE_E];
     __shared__ float sel[MOE_E];
     __shared__ float group_score[MOE_GROUPS];
@@ -143,7 +143,7 @@ fn probabilities() -> String {
         }
         __syncwarp();
     } else {
-    for (int e = lane; e < MOE_E; e += 32) sel[e] = MOE_BIAS ? probs[e] + (MOE_IMAGE_BIAS && tokens[t] == image_id ? bias_vl[e] : bias[e]) : probs[e];
+    for (int e = lane; e < MOE_E; e += 32) sel[e] = MOE_BIAS ? probs[e] + BIAS_PICK : probs[e];
     __syncwarp();
     if (MOE_GROUPS > 1) {
         constexpr int PER = MOE_E / MOE_GROUPS;
@@ -174,7 +174,8 @@ fn probabilities() -> String {
     }
     }
 "##;
-    body.replace("WARP_MAX_M", &warp_reduce(Reduce::Max, "m")).replace("WARP_SUM_S", &warp_reduce(Reduce::Sum, "s"))
+    let pick = if image_bias { "(MOE_IMAGE_BIAS && tokens[t] == image_id ? bias_vl[e] : bias[e])" } else { "bias[e]" };
+    body.replace("BIAS_PICK", pick).replace("WARP_MAX_M", &warp_reduce(Reduce::Max, "m")).replace("WARP_SUM_S", &warp_reduce(Reduce::Sum, "s"))
 }
 
 fn top_k() -> String {
@@ -225,7 +226,7 @@ pub fn route(expert_scale: bool, image_bias: bool) -> String {
             Some(crate::moe::ROUTE_THREADS),
             "moe_route",
             &format!("const float* logits, const float* bias, {scale}const int* table, const int* tokens, int hashed, int* idx, float* coef, int first{image}"),
-            &format!("{}{}{}", probabilities(), top_k(), emit_pairs(expert_scale))
+            &format!("{}{}{}", probabilities(image_bias), top_k(), emit_pairs(expert_scale))
         )
     )
 }
