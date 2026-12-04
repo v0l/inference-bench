@@ -73,9 +73,9 @@ family qwen4_exp {
         gate_key = "output_gate_type";
     }
     match {
-        architectures = ["Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"];
+        architectures = ["Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM", "Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM"];
         gguf = [];
-        model_types = ["qwen4_exp", "qwen4_exp_text"];
+        model_types = ["qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"];
     }
     min_engine = 18;
     moe {

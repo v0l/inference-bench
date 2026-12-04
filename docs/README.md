@@ -42,6 +42,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [models/ergo.md](models/ergo.md) | Amazon Ergo: gap list against the engine, tiny fixture, what the family file waits for | `crates/specrt/scripts/tiny_ergo.py`, `crates/specrt/tests/fixtures/tiny-ergo` |
 | [models/glm5.md](models/glm5.md) | GLM-5.3 Flash: mHC, KDA, pooled DSA, ModelOpt mixed precision | `crates/specrt/specs/family-glm5_next.kir`, `crates/specrt/src/quant_map.rs`, `csf.rs` |
 | [models/qwen4exp.md](models/qwen4exp.md) | Qwen3.8-Flash-Next: gated residual, QSA, PLE, MTP | `crates/specrt/specs/family-qwen4_exp.kir` |
+| [models/qwen4.md](models/qwen4.md) | Qwen4-35B-A3B: gap list against qwen4_exp, tiny fixture, real load plan | `crates/specrt/specs/family-qwen4_exp.kir`, `crates/specrt/tests/qwen4.rs` |
 | [models/hy4-flash.md](models/hy4-flash.md) | Hy4-flash: iHC, gated MLA with sinks, compressed indexer, latent MoE, Engram | `crates/specrt/specs/family-hy_v4_flash.kir` |
 | [models/gemma3.md](models/gemma3.md) | Gemma 3 and 3n text, the SigLIP image path | `crates/specrt/specs/family-gemma3.kir`, `family-gemma3n.kir` |
 | [models/deepseek-v4.md](models/deepseek-v4.md) | DeepSeek V4 and V4.1: compressed attention, mHC, hash and sqrtsoftplus MoE, V4.1 shared KV and index state, candidate blocks, Engram | `crates/specrt/specs/family-deepseek_v4.kir`, `crates/specrt/specs/family-deepseek_v41.kir`, `crates/specrt/tests/v4_model.rs`, `crates/specrt/tests/v41_model.rs` |
