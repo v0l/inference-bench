@@ -1,0 +1,11 @@
+{
+  "bos_token_id": 200000,
+  "do_sample": false,
+  "eos_token_id": [
+    200001,
+    200008
+  ],
+  "max_length": 131072,
+  "pad_token_id": 200018,
+  "transformers_version": "5.16.0.dev0"
+}

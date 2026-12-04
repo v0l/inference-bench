@@ -1104,6 +1104,9 @@
             "mtp.layers.0.self_attn.o_proj",
             "mtp.layers.0.self_attn.q_proj",
             "mtp.layers.0.self_attn.v_proj"
+        ],
+        "modules_to_convert": [
+            "ple.ple_embedding.ngram_embedding"
         ]
     }
 }

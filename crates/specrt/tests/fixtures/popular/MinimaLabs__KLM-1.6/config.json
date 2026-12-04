@@ -1,0 +1,33 @@
+{
+  "architectures": [
+    "KLMForCausalLM"
+  ],
+  "attention_every": 4,
+  "auto_map": {
+    "AutoConfig": "configuration_klm.KLMConfig",
+    "AutoModelForCausalLM": "modeling_klm.KLMForCausalLM"
+  },
+  "bos_token_id": 1,
+  "decay_floor": -20.0,
+  "dtype": "float32",
+  "eos_token_id": 2,
+  "gdn_head_dim": 128,
+  "gdn_heads": 4,
+  "gdn_norm_eps": 1e-05,
+  "hidden_size": 512,
+  "intermediate_size": 1408,
+  "max_position_embeddings": 2048,
+  "model_type": "klm",
+  "n_bigrams": 125000,
+  "n_trigrams": 38000,
+  "ngram_dim": 32,
+  "num_attention_heads": 8,
+  "num_hidden_layers": 24,
+  "num_key_value_heads": 4,
+  "pad_token_id": 0,
+  "rms_norm_eps": 1e-06,
+  "rope_theta": 10000.0,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.20.2",
+  "vocab_size": 4160
+}

@@ -6,5 +6,8 @@
   ],
   "pad_token_id": 200018,
   "max_length": 131072,
-  "do_sample": false
+  "do_sample": true,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 64
 }
