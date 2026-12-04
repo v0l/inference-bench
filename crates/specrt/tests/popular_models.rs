@@ -183,6 +183,12 @@ fn excluded() -> BTreeSet<String> {
     t.get("excluded").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
+fn unproven_vision() -> BTreeSet<String> {
+    let Ok(text) = std::fs::read_to_string(popular().join("gaps.toml")) else { return BTreeSet::new() };
+    let t: toml::Table = toml::from_str(&text).unwrap();
+    t.get("unproven_vision").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
 fn is_excluded(row: &Row, out: &BTreeSet<String>) -> bool {
     out.contains(row.s("base")) || out.contains(row.repo())
 }
@@ -316,8 +322,12 @@ fn classify_config(json: &str, row: &Row) -> Verdict {
             Some(Gap { kind: Kind::Quant, key: "quantisation declared only in hf_quant_config.json".into() }),
         ),
         Ok(spec) => {
+            let unproven = v["model_type"].as_str().is_some_and(|m| unproven_vision().contains(m));
             let unread: Vec<&str> = media.iter().copied().filter(|k| *k != "vision_config" || spec.vision.is_none()).collect();
-            if unread.is_empty() {
+            if unproven && spec.vision.is_some() {
+                let key = "vision_config run on a tiny fixture only".to_string();
+                Verdict::new(Class::TextOnly, format!("{key}; {}", describe(&spec)), Some(Gap { kind: Kind::Media, key }))
+            } else if unread.is_empty() {
                 Verdict::new(Class::Loads, describe(&spec), None)
             } else {
                 let key = format!("{} not read", unread.join(" and "));

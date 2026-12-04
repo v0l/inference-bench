@@ -54,6 +54,17 @@ fn source(input_norm: bool) -> String {
 }
 
 #[test]
+fn a_text_only_moe_module_is_byte_identical_to_the_one_before_image_bias_routing() {
+    let mut s = shape(true);
+    s.score_bias = true;
+    let k = MoeKernel::new(&Target::sm_120(), Family::Experts, s).unwrap();
+    let text = kir::cuda::emit_moe(&[k]).unwrap().into_string();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/moe_input/text_only_experts.cu");
+    let want = std::fs::read_to_string(path).unwrap();
+    assert_eq!(text, want);
+}
+
+#[test]
 fn the_route_norms_its_input_only_when_the_shape_asks() {
     let normed = source(true);
     assert!(normed.contains("constexpr bool MOE_INPUT_NORM = true;"), "{normed}");
