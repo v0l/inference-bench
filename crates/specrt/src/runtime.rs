@@ -1925,6 +1925,10 @@ impl Runtime {
         Ok(bytes)
     }
 
+    pub fn row_cache_stats(&self) -> Option<crate::rowcache::RowCacheStats> {
+        self.layers.iter().flat_map(|l| l.prelude_host.iter()).map(|h| h.rows.stats()).reduce(|a, b| a.plus(&b))
+    }
+
     pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
         let s = self.streamer.as_ref().map(|s| s.stats());
         let e = self.expert_cache.as_ref().map(|c| c.stats());

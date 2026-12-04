@@ -9,14 +9,19 @@ pub trait RowSource: Send + Sync + 'static {
     fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()>;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RowCacheStats {
     pub hits: u64,
     pub misses: u64,
     pub prefetched: u64,
+    pub read_bytes: u64,
 }
 
 impl RowCacheStats {
+    pub fn plus(&self, o: &RowCacheStats) -> RowCacheStats {
+        RowCacheStats { hits: self.hits + o.hits, misses: self.misses + o.misses, prefetched: self.prefetched + o.prefetched, read_bytes: self.read_bytes + o.read_bytes }
+    }
+
     pub fn ratio(&self) -> f64 {
         let t = self.hits + self.misses;
         if t == 0 { 1.0 } else { self.hits as f64 / t as f64 }
@@ -65,12 +70,13 @@ pub struct RowCache<S: RowSource> {
     hits: AtomicU64,
     misses: AtomicU64,
     prefetched: AtomicU64,
+    read_bytes: AtomicU64,
 }
 
 impl<S: RowSource> RowCache<S> {
     pub fn new(src: S, cache_bytes: u64) -> Self {
         let cap = (cache_bytes / src.row_bytes().max(1) as u64) as usize;
-        RowCache { src, cap, inner: Mutex::new(Inner::default()), hits: 0.into(), misses: 0.into(), prefetched: 0.into() }
+        RowCache { src, cap, inner: Mutex::new(Inner::default()), hits: 0.into(), misses: 0.into(), prefetched: 0.into(), read_bytes: 0.into() }
     }
 
     pub fn capacity_rows(&self) -> usize {
@@ -78,7 +84,7 @@ impl<S: RowSource> RowCache<S> {
     }
 
     pub fn stats(&self) -> RowCacheStats {
-        RowCacheStats { hits: self.hits.load(Ordering::Relaxed), misses: self.misses.load(Ordering::Relaxed), prefetched: self.prefetched.load(Ordering::Relaxed) }
+        RowCacheStats { hits: self.hits.load(Ordering::Relaxed), misses: self.misses.load(Ordering::Relaxed), prefetched: self.prefetched.load(Ordering::Relaxed), read_bytes: self.read_bytes.load(Ordering::Relaxed) }
     }
 
     fn clamp(&self, id: i32) -> usize {
@@ -112,6 +118,7 @@ impl<S: RowSource> RowCache<S> {
                 continue;
             }
             self.src.read_row(id, &mut out[i * rb..(i + 1) * rb])?;
+            self.read_bytes.fetch_add(rb as u64, Ordering::Relaxed);
             seen.insert(id, i);
             self.inner.lock().expect("row cache lock").insert(id, out[i * rb..(i + 1) * rb].into(), self.cap);
         }
@@ -127,6 +134,7 @@ impl<S: RowSource> RowCache<S> {
             }
             let mut buf = vec![0u8; rb];
             self.src.read_row(id, &mut buf)?;
+            self.read_bytes.fetch_add(rb as u64, Ordering::Relaxed);
             self.prefetched.fetch_add(1, Ordering::Relaxed);
             self.inner.lock().expect("row cache lock").insert(id, buf.into(), self.cap);
         }
@@ -200,6 +208,7 @@ mod tests {
         assert_eq!(decode(&out), vec![9, 7]);
         assert_eq!(reads.load(Ordering::SeqCst), 3);
         assert_eq!(c.stats().hits, 2);
+        assert_eq!(c.stats().read_bytes, 12);
     }
 
     #[test]

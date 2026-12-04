@@ -526,16 +526,17 @@ pub fn replay_trace(trace: &[(usize, Vec<usize>)], local: usize, slots: usize, p
 }
 
 pub fn replay_hotlist(trace: &[(usize, Vec<usize>)], local: usize, slots: usize) -> Replay {
-    let layers = trace.iter().map(|(l, _)| l + 1).max().unwrap_or(0);
+    let (train, test) = trace.split_at(trace.len() / 2);
+    let layers = train.iter().map(|(l, _)| l + 1).max().unwrap_or(0);
     let mut seen = ExpertHotlist::new(layers, local);
-    for (layer, ids) in trace {
+    for (layer, ids) in train {
         for &e in ids {
             seen.record(*layer, e);
         }
     }
     let kept: std::collections::HashSet<(usize, usize)> = seen.hottest(slots).into_iter().collect();
     let mut out = Replay { touches: 0, hits: 0 };
-    for (layer, ids) in trace {
+    for (layer, ids) in test {
         for &e in ids {
             out.touches += 1;
             out.hits += u64::from(kept.contains(&(*layer, e)));
@@ -1595,8 +1596,12 @@ mod tests {
         assert_eq!(big.touches, 12);
         assert_eq!(big.hits, 7);
         let hot = replay_hotlist(&trace, 3, 2);
-        assert_eq!(hot.touches, 12);
-        assert_eq!(hot.hits, 6);
+        assert_eq!(hot.touches, 6);
+        assert_eq!(hot.hits, 2);
+        let mut shifted = trace.clone();
+        shifted.extend((0..6).map(|_| (0usize, vec![2usize])));
+        let drift = replay_hotlist(&shifted, 3, 2);
+        assert_eq!((drift.touches, drift.hits), (6, 0));
         assert!(replay_trace(&trace, 3, 1, Policy::Lru).ratio() < big.ratio());
     }
 
