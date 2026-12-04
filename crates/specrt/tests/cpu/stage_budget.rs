@@ -36,14 +36,12 @@ fn the_failed_two_card_run_replays_to_a_cache_that_leaves_stage_one_its_kv_pool(
     use specrt::runtime::kv_spare_bytes;
     const ENTRY: u64 = 18_800_000;
     const BUDGET: u64 = 78_000_000_000;
-    let stages = [
-        (84_941_537_280u64, 98_000_633_856u64 - 84_941_537_280, 62_390_272u64),
-        (89_730_318_336u64, 101_890_000_000u64 - 89_730_318_336, 48_758_784u64),
-    ];
+    let stages = [(84_941_537_280u64, 98_000_633_856u64 - 84_941_537_280, 62_390_272u64), (89_730_318_336u64, 101_890_000_000u64 - 89_730_318_336, 48_758_784u64)];
     let old_slots = (BUDGET / 48_832).min(384 * 20) as usize;
     assert_eq!(old_slots, 7680);
     for (free, used, kv_reserve) in stages {
-        let slots = expert_cache_slots(&SlotSizing { explicit: 0, vram_budget: BUDGET, resident: used, staging: 0, kv_reserve, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: free });
+        let slots =
+            expert_cache_slots(&SlotSizing { explicit: 0, vram_budget: BUDGET, resident: used, staging: 0, kv_reserve, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: free });
         assert!(slots < old_slots && slots > 3000, "{slots}");
         let cache = slots as u64 * ENTRY;
         assert!(cache + kv_reserve + EXPERT_CACHE_HEADROOM <= free, "{cache} does not fit {free}");
@@ -123,11 +121,13 @@ fn an_allocator_that_always_fails_stops_after_one_top_k_pass_and_says_how_far_it
 #[test]
 fn an_allocation_failure_names_the_kind_the_bytes_both_cards_and_the_pinned_total() {
     use specrt::offload::{AllocKind, DeviceMemory, describe_alloc_failure};
-    let text = describe_alloc_failure(AllocKind::DeviceCache, 18_800_000_000, &[DeviceMemory { ordinal: 0, free: 5_000_000_000, total: 97_000_000_000 }, DeviceMemory { ordinal: 1, free: 90_000_000_000, total: 97_000_000_000 }], 12_000_000_000);
-    assert_eq!(
-        text,
-        "device cache allocation of 18800000000 bytes failed; gpu0 free 5000000000 of 97000000000, gpu1 free 90000000000 of 97000000000; pinned host held 12000000000"
+    let text = describe_alloc_failure(
+        AllocKind::DeviceCache,
+        18_800_000_000,
+        &[DeviceMemory { ordinal: 0, free: 5_000_000_000, total: 97_000_000_000 }, DeviceMemory { ordinal: 1, free: 90_000_000_000, total: 97_000_000_000 }],
+        12_000_000_000,
     );
+    assert_eq!(text, "device cache allocation of 18800000000 bytes failed; gpu0 free 5000000000 of 97000000000, gpu1 free 90000000000 of 97000000000; pinned host held 12000000000");
     for k in [AllocKind::DeviceWeights, AllocKind::KvPool, AllocKind::PinnedHost] {
         assert!(describe_alloc_failure(k, 1, &[], 0).starts_with(k.label()));
     }

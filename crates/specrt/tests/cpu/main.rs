@@ -40,6 +40,7 @@ mod unipc;
 mod vae;
 mod vision;
 mod vision_padded;
+mod vision_padded_fixture;
 mod vision_padded_host;
 mod wan_denoiser;
 mod wire;

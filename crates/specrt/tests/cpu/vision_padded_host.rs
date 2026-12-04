@@ -49,15 +49,7 @@ fn aligner_unfold_gelu_matches_torch() {
     let (ch, d) = (u(&c["channels"]), u(&c["out_dim"]));
     let ratio = u(&c["ratio"]);
     let (w1, b1, w2, b2) = (f(&c["w1"]), f(&c["b1"]), f(&c["w2"]), f(&c["b2"]));
-    let out = aligner(
-        &Linear { w: &w1, b: Some(&b1), rows: d, cols: ch * ratio * ratio },
-        &Linear { w: &w2, b: Some(&b2), rows: d, cols: d },
-        &f(&c["x"]),
-        ch,
-        u(&c["n_h"]),
-        u(&c["n_w"]),
-        ratio,
-    );
+    let out = aligner(&Linear { w: &w1, b: Some(&b1), rows: d, cols: ch * ratio * ratio }, &Linear { w: &w2, b: Some(&b2), rows: d, cols: d }, &f(&c["x"]), ch, u(&c["n_h"]), u(&c["n_w"]), ratio);
     assert!(worst(&out, &f(&c["out"])) < 2e-6);
 }
 

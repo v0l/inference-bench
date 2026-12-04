@@ -144,7 +144,13 @@ impl TokenHash {
 
     pub fn emit(&self, k: &Kernel, head: &str) -> Result<String, String> {
         let mut s = head.to_string();
-        s.push_str(&format!("    constexpr int CTX = {};\n    constexpr int HEADS = {};\n    constexpr int BLANK = {};\n    constexpr int DEAD = {};\n", self.context, self.heads, self.blank, self.dead.map_or(-1, |d| d as i64)));
+        s.push_str(&format!(
+            "    constexpr int CTX = {};\n    constexpr int HEADS = {};\n    constexpr int BLANK = {};\n    constexpr int DEAD = {};\n",
+            self.context,
+            self.heads,
+            self.blank,
+            self.dead.map_or(-1, |d| d as i64)
+        ));
         for (n, table) in &self.per_head {
             let values: Vec<String> = table.iter().map(|v| format!("{v}ull")).collect();
             s.push_str(&format!("    const unsigned long long {n}_tab[HEADS] = {{{}}};\n", values.join(", ")));

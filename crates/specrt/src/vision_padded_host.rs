@@ -71,10 +71,10 @@ pub fn glu_mlp(w1: &Linear, w2: &Linear, x: &[f32], n: usize, inter: usize) -> V
 }
 
 fn gelu(v: f32) -> f32 {
-    0.5 * v * (1.0 + libm_erf(v * std::f32::consts::FRAC_1_SQRT_2))
+    0.5 * v * (1.0 + erf_approx(v as f64 * std::f64::consts::FRAC_1_SQRT_2) as f32)
 }
 
-fn libm_erf(x: f32) -> f32 {
+fn erf_approx(x: f64) -> f64 {
     let t = 1.0 / (1.0 + 0.3275911 * x.abs());
     let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
     let y = 1.0 - poly * (-x * x).exp();

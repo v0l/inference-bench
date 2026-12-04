@@ -320,7 +320,8 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
         let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
         let top: serde_json::Value = serde_json::from_str(&read("config.json").context("config.json")?)?;
         let padded = crate::vision_padded::PaddedConfig::from_vision_config(&top["vision_config"])?;
-        let tokens = MediaTokens { image: text(vision.tokens.image)?, video: String::new(), start: String::new(), end: String::new(), placeholder: vision.config.placeholder.clone(), ..MediaTokens::default() };
+        let tokens =
+            MediaTokens { image: text(vision.tokens.image)?, video: String::new(), start: String::new(), end: String::new(), placeholder: vision.config.placeholder.clone(), ..MediaTokens::default() };
         return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: None, padded: Some(padded) }));
     }
     if vision.config.tile_grid() {

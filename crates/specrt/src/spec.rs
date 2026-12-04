@@ -2720,7 +2720,9 @@ impl Spec {
         let outer_type = value.get("model_type").cloned();
         let text_key = outer_type.as_ref().and_then(|t| t.as_str()).and_then(|t| registry.for_model_type(t)).and_then(|f| f.text_config.clone()).unwrap_or_else(|| "text_config".into());
         if let Some(text) = value.get_mut(&text_key).map(serde_json::Value::take) {
-            let lifted = registry.for_model_type(outer_type.as_ref().and_then(|t| t.as_str()).unwrap_or("")).and_then(|f| value.get(&f.vision.token_keys.image).cloned().map(|v| (f.vision.token_keys.image.clone(), v)));
+            let lifted = registry
+                .for_model_type(outer_type.as_ref().and_then(|t| t.as_str()).unwrap_or(""))
+                .and_then(|f| value.get(&f.vision.token_keys.image).cloned().map(|v| (f.vision.token_keys.image.clone(), v)));
             value = text;
             if let Some((k, v)) = lifted.filter(|(k, _)| value.get(k).is_none()) {
                 value[k] = v;

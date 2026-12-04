@@ -202,7 +202,7 @@ def srem(a, b):
     return -r if a < 0 else r
 
 
-def engram_hashes(ids, tmap, c, slot):
+def engram_hashes(ids, tmap, c, slot, dead=None):
     n_max = c["engram_max_ngram_size"]
     pad = tmap[c["engram_pad_token_id"]]
     primes = engram_layout(c)[slot]
@@ -211,9 +211,11 @@ def engram_hashes(ids, tmap, c, slot):
     offsets = np.cumsum([0] + flat[:-1])
     out = []
     for p in range(len(ids)):
-        row, rolling = [], 0
+        row, rolling, blocked = [], 0, False
         for k in range(n_max):
-            v = tmap[ids[p - k]] if p - k >= 0 else pad
+            if p - k < 0 or (dead is not None and dead[p - k]):
+                blocked = True
+            v = pad if blocked else tmap[ids[p - k]]
             rolling = int(np.int64(rolling) ^ np.int64(mul64(v, int(mult[k]))))
             if k > 0:
                 for h in range(c["engram_n_heads"]):
@@ -285,10 +287,10 @@ class Model:
         collapsed = (pre_in[:, :, None] * x).sum(1)
         return collapsed, post, comb, pre
 
-    def engram(self, x, ids, l):
+    def engram(self, x, ids, l, owned=None):
         c = self.c
         slot = c["engram_layer_ids"].index(l)
-        hashes = engram_hashes(ids, self.tmap, c, slot)
+        hashes = engram_hashes(ids, self.tmap, c, slot, None if owned is None else ~owned)
         rows = self.p(f"layers.{l}.engram.embed.weight")[hashes].flatten(1)
         kv = rows @ self.p(f"layers.{l}.engram.wkv.weight").T
         n, h = c["hc_mult"], c["hidden_size"]
@@ -303,6 +305,8 @@ class Model:
             g = torch.sqrt(dot.abs().clamp(min=1e-6)) * torch.sign(dot)
             g = torch.where(dot == 0, torch.sqrt(torch.tensor(1e-6)), g)
             out[:, s] = hid + torch.sigmoid(g)[:, None] * value
+        if owned is not None:
+            out = torch.where(owned[:, None, None], out, x)
         return out
 
     def attention(self, x, l, pos, state):
@@ -398,13 +402,16 @@ class Model:
         z = torch.einsum("tgi,goi->tgo", grouped, wa).flatten(1)
         return z @ self.p(f"{a}.wo_b.weight").T
 
-    def ffn(self, x, l):
+    def ffn(self, x, l, image=None):
         c = self.c
         f = f"layers.{l}.ffn"
         limit = c["swiglu_limit"]
         logits = x @ self.p(f"{f}.gate.weight").T
         scores = torch.sqrt(F.softplus(logits))
-        choose = torch.topk(scores + self.p(f"{f}.gate.bias"), c["num_experts_per_tok"], -1).indices
+        bias = self.p(f"{f}.gate.bias")
+        if image is not None:
+            bias = torch.where(image[:, None], self.p(f"{f}.gate.bias_vl"), bias[None])
+        choose = torch.topk(scores + bias, c["num_experts_per_tok"], -1).indices
         wts = scores.gather(1, choose)
         wts = wts / (wts.sum(-1, keepdim=True) + 1e-20) * c["routed_scaling_factor"]
 
@@ -420,25 +427,30 @@ class Model:
                 out[i] += wts[i, j] * mlp(x[i : i + 1], f"{f}.experts.{e}")[0]
         return out
 
-    def forward(self, ids):
+    def forward(self, ids, image=None):
         c = self.c
         n, eps = c["hc_mult"], c["rms_norm_eps"]
         t = len(ids)
         pos = torch.arange(t)
         x = self.p("embed.weight")[torch.tensor(ids)]
+        owned = None
+        if image is not None:
+            x = x.clone()
+            x[image["rows"]] = image["embeds"]
+            owned = ~image["mask"]
         streams = x[:, None].repeat(1, n, 1)
         carry = torch.zeros(t, n)
         carry[:, 0] = 1
         state = {"comp": {}, "ikey": {}, "idx": None, "cand": None}
         for l in range(c["num_hidden_layers"]):
             if l in c["engram_layer_ids"]:
-                streams = self.engram(streams, ids, l)
+                streams = self.engram(streams, ids, l, owned)
             collapsed, post, comb, pre = self.hc(streams, l, "attn", carry)
             y = self.attention(rms(collapsed, self.p(f"layers.{l}.attn_norm.weight"), eps), l, pos, state)
             streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
             carry = pre
             collapsed, post, comb, pre = self.hc(streams, l, "ffn", carry)
-            y = self.ffn(rms(collapsed, self.p(f"layers.{l}.ffn_norm.weight"), eps), l)
+            y = self.ffn(rms(collapsed, self.p(f"layers.{l}.ffn_norm.weight"), eps), l, None if image is None else image["mask"])
             streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
             carry = pre
         x = (carry[:, :, None] * streams).sum(1)
@@ -494,6 +506,7 @@ def tensors(c):
         f = f"{p}.ffn"
         lin(f"{f}.gate.weight", experts, h, gain=4.0)
         out[f"{f}.gate.bias"] = (0.3 * torch.randn(experts, generator=g)).float()
+        out[f"{f}.gate.bias_vl"] = (0.3 * torch.randn(experts, generator=torch.Generator().manual_seed(SEED + 100 + l))).float()
         for e in list(range(experts)) + ["shared"]:
             q = f"{f}.experts.{e}" if e != "shared" else f"{f}.shared_experts"
             lin(f"{q}.w1.weight", inter, h)
@@ -509,7 +522,41 @@ def tensors(c):
             out[f"{p}.engram.q_weight"] = out[f"{p}.engram.q_weight"].view(n, h)
             vec(f"{p}.engram.k_weight", n * h)
             out[f"{p}.engram.k_weight"] = out[f"{p}.engram.k_weight"].view(n, h)
+    out.update(vision_tensors(c))
     return {k: v.contiguous() for k, v in out.items()}
+
+
+VISION = {"dim": 64, "heads": 4, "inter": 96, "layers": 2, "patch": 14, "ratio": 3, "theta": 10000.0}
+
+
+def vision_tensors(c):
+    g = torch.Generator().manual_seed(SEED + 500)
+    v, h = VISION, c["hidden_size"]
+    out = {}
+
+    def lin(name, rows, cols, gain=1.0, bias=False):
+        out[f"{name}.weight"] = (gain * torch.randn(rows, cols, generator=g) / cols ** 0.5).to(torch.bfloat16)
+        if bias:
+            out[f"{name}.bias"] = (0.1 * torch.randn(rows, generator=g)).to(torch.bfloat16)
+
+    def norm(name, width):
+        out[f"{name}.weight"] = (1.0 + 0.1 * torch.randn(width, generator=g)).to(torch.bfloat16)
+
+    lin("vision.patch_embed.proj", v["dim"], 3 * v["patch"] ** 2, bias=True)
+    for i in range(v["layers"]):
+        b = f"vision.blocks.{i}"
+        norm(f"{b}.norm1", v["dim"])
+        lin(f"{b}.attn.wqkv", 3 * v["dim"], v["dim"], bias=True)
+        lin(f"{b}.attn.wo", v["dim"], v["dim"], bias=True)
+        norm(f"{b}.norm2", v["dim"])
+        lin(f"{b}.mlp.w1", 2 * v["inter"], v["dim"])
+        lin(f"{b}.mlp.w2", v["dim"], v["inter"])
+    norm("vision.norm", v["dim"])
+    lin("aligner.w1", h, v["dim"] * v["ratio"] ** 2, bias=True)
+    lin("aligner.w2", h, h, bias=True)
+    for name in ("image_start", "image_end", "image_newline"):
+        out[name] = torch.randn(h, generator=g).to(torch.bfloat16)
+    return out
 
 
 def make():
@@ -635,6 +682,49 @@ def make_real():
     return Model(c, dequant, tmap), c, tmap
 
 
+def image_case(model, c, g):
+    import sys as _sys
+    from types import SimpleNamespace
+
+    base = Path.home() / ".cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash/snapshots"
+    _sys.path.insert(0, str(next(base.iterdir()) / "inference"))
+    import vision
+
+    v, h = VISION, c["hidden_size"]
+    n_h, n_w = 6, 9
+    args = SimpleNamespace(vision_dim=v["dim"], vision_n_heads=v["heads"], vision_inter_dim=v["inter"], vision_n_layers=v["layers"], vision_patch_size=v["patch"], vision_rope_theta=v["theta"], vision_downsample_ratio=v["ratio"], dim=h)
+    vit, aligner = vision.ViT(args), vision.Aligner(args)
+    weights = {k: t.float() for k, t in model.w.items()}
+    vit.load_state_dict({k[len("vision."):]: t for k, t in weights.items() if k.startswith("vision.")})
+    aligner.load_state_dict({k[len("aligner."):]: t for k, t in weights.items() if k.startswith("aligner.")})
+    patches = (torch.randn(n_h * n_w, 3 * v["patch"] ** 2, generator=g)).to(torch.bfloat16).float()
+    rows = vision_rows(vit, aligner, patches, n_h, n_w, weights)
+    llm_h, llm_w = (n_h + v["ratio"] - 1) // v["ratio"], (n_w + v["ratio"] - 1) // v["ratio"]
+    span = 2 + llm_h * (llm_w + 1)
+    ids = torch.randint(3, VOCAB - 1, (24,), generator=g).tolist()
+    at = 8
+    ids = ids[:at] + [IMAGE_TOKEN] * span + ids[at:]
+    embeds = torch.zeros(span, h)
+    embeds[0] = weights["image_start"]
+    k = 1
+    for y in range(llm_h):
+        for x in range(llm_w):
+            embeds[k] = rows[y * llm_w + x]
+            k += 1
+        embeds[k] = weights["image_newline"]
+        k += 1
+    embeds[k] = weights["image_end"]
+    mask = torch.zeros(len(ids), dtype=torch.bool)
+    mask[at : at + span] = True
+    image = {"rows": torch.arange(at, at + span), "embeds": embeds, "mask": mask}
+    return ids, patches, (n_h, n_w), rows, image
+
+
+def vision_rows(vit, aligner, patches, n_h, n_w, weights):
+    with torch.inference_mode():
+        return aligner(vit(patches, n_h, n_w), n_h, n_w)
+
+
 def main(out_dir, real=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -649,6 +739,18 @@ def main(out_dir, real=False):
     logits.float().numpy().astype(np.float32).tofile(out / f"{NAME}.ref.bin")
     hashes = {str(l): engram_hashes(ids, tmap, c, i).tolist() for i, l in enumerate(c["engram_layer_ids"])}
     (out / f"{NAME}.ref.json").write_text(json.dumps({"tokens": ids, "greedy": seq[PROMPT:], "vocab": VOCAB, "token_map": tmap, "hashes": hashes}))
+    ig = torch.Generator().manual_seed(SEED + 900)
+    image_ids, patches, grid, rows, image = image_case(model, c, ig)
+    with torch.inference_mode():
+        image_logits = model.forward(image_ids, image)
+        text_logits = model.forward(image_ids)
+    image_logits.float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.ref.bin")
+    patches.numpy().astype(np.float32).tofile(out / f"{NAME}.image.patches.bin")
+    rows.detach().float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.rows.bin")
+    image["embeds"].float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.embeds.bin")
+    shift = float((image_logits - text_logits).abs().max())
+    (out / f"{NAME}.image.json").write_text(json.dumps({"tokens": image_ids, "grid": [1, grid[0], grid[1]], "image_token": IMAGE_TOKEN, "vocab": VOCAB, "image_effect": shift}))
+    print(NAME, "image effect on logits", shift)
     print(NAME, "->", out)
 
 

@@ -54,7 +54,15 @@ impl PipelineReport {
                 let o = s.offload.unwrap_or_default();
                 format!(
                     "stage{i} gpu{} layers {}..{} calls={} busy_ms_per_call={per_call:.1} hits={} misses={} host_to_vram_bytes={} nvme_reads={} nvme_read_bytes={}",
-                    s.device, s.first_layer, s.end_layer, s.calls, o.vram_hits, o.host_hits + o.nvme_reads, o.host_to_vram_bytes, o.nvme_reads, o.nvme_read_bytes
+                    s.device,
+                    s.first_layer,
+                    s.end_layer,
+                    s.calls,
+                    o.vram_hits,
+                    o.host_hits + o.nvme_reads,
+                    o.host_to_vram_bytes,
+                    o.nvme_reads,
+                    o.nvme_read_bytes
                 )
             })
             .collect();
