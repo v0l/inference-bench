@@ -826,6 +826,32 @@
       }
     ]
   },
+  "vision": {
+    "config": {
+      "depth": 2,
+      "hidden_size": 64,
+      "intermediate_size": 96,
+      "num_heads": 4,
+      "patch_size": 14,
+      "spatial_merge_size": 1,
+      "temporal_patch_size": 1,
+      "out_hidden_size": 256,
+      "num_position_embeddings": 0,
+      "hidden_act": "silu",
+      "tower": "padded",
+      "rope_theta": 10000.0,
+      "placeholder": "<｜deepseek_image｜>",
+      "downsample_ratio": 3,
+      "max_image_tokens": 64,
+      "min_pixels": 7056
+    },
+    "tokens": {
+      "image": 511,
+      "video": 4294967295,
+      "start": 4294967295,
+      "end": 4294967295
+    }
+  },
   "state": [
     {
       "name": "kv",

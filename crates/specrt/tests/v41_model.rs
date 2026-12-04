@@ -37,7 +37,7 @@ fn the_nested_text_config_reads_ratios_one_and_two_as_layer_kinds() {
     }
     let hyper = spec.hyper.as_ref().unwrap();
     assert!(hyper.carry && hyper.head.is_none());
-    assert!(spec.vision.is_none(), "the vision tower is ignored");
+    assert!(spec.vision.as_ref().is_some_and(|v| v.config.padded()), "the padded vision tower is read");
 }
 
 #[test]

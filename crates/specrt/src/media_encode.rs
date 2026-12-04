@@ -83,6 +83,7 @@ pub struct MediaEncoder {
     tokens: VisionTokens,
     merge: usize,
     tile_tokens: usize,
+    padded_ratio: usize,
     max_batch: usize,
     max_patches: usize,
     levels: usize,
@@ -107,6 +108,7 @@ impl MediaEncoder {
             tokens,
             merge,
             tile_tokens,
+            padded_ratio: 0,
             max_batch: opts.max_batch.max(1),
             max_patches: BATCH_PATCHES,
             levels: 0,
@@ -114,6 +116,11 @@ impl MediaEncoder {
             stats: Mutex::new(EncodeStats::default()),
             gpu: Mutex::new(()),
         }
+    }
+
+    pub fn with_padded_ratio(mut self, ratio: usize) -> Self {
+        self.padded_ratio = ratio;
+        self
     }
 
     pub fn with_deepstack_levels(mut self, levels: usize) -> Self {
@@ -139,7 +146,10 @@ impl MediaEncoder {
             .map(|r| {
                 let processed: Vec<crate::vision::Processed> = r.media.iter().map(|m| m.processed.clone()).collect();
                 let hashes: Vec<[u8; 32]> = r.media.iter().map(|m| m.hash).collect();
-                if self.tile_tokens > 0 {
+                if self.padded_ratio > 0 {
+                    let images: Vec<&Patches> = r.media.iter().map(|m| m.processed.patches()).collect();
+                    crate::vision_padded::plan_padded(r.prompt, self.tokens.image, self.padded_ratio, &images, &hashes)
+                } else if self.tile_tokens > 0 {
                     crate::vision::plan_tiles(r.prompt, &self.tokens, self.tile_tokens, &processed, &hashes)
                 } else {
                     crate::vision::plan_media(r.prompt, &self.tokens, self.merge, &processed, &hashes)

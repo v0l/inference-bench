@@ -16,6 +16,7 @@ FIXTURES = Path(__file__).parent.parent / "tests/fixtures"
 NAME = "tiny-deepseek-v41"
 VOCAB = 512
 PAD = 2
+IMAGE_TOKEN = 511
 
 
 def config():
@@ -79,7 +80,20 @@ def config():
             "engram_compressed_vocab_size": 0,
             "num_nextn_predict_layers": 0,
         },
-        "vision_config": {"model_type": "deepseek_v41_vision", "num_hidden_layers": 1, "hidden_size": 32},
+        "image_token_id": IMAGE_TOKEN,
+        "vision_config": {
+            "model_type": "deepseek_v41_vision",
+            "num_hidden_layers": 2,
+            "hidden_size": 64,
+            "num_attention_heads": 4,
+            "intermediate_size": 96,
+            "patch_size": 14,
+            "rope_theta": 10000,
+            "downsample_ratio": 3,
+            "max_image_tokens": 64,
+            "min_pixels": 7056,
+            "max_wh_ratio": None,
+        },
     }
 
 

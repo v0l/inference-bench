@@ -1772,7 +1772,8 @@ impl Runtime {
             let enc = crate::vision_encoder::VisionEncoder::load_with(&rt.ctx, &stream, &jit, &checkpoint, &v.config, opts.precision)?;
             rt.vision = Some(Arc::new(
                 crate::media_encode::MediaEncoder::with_tiles(Box::new(enc), v.tokens.clone(), v.config.spatial_merge_size, if v.config.tile_grid() { v.config.tokens_per_tile() } else { 0 }, opts)
-                    .with_deepstack_levels(v.config.deepstack_visual_indexes.len()),
+                    .with_deepstack_levels(v.config.deepstack_visual_indexes.len())
+                    .with_padded_ratio(if v.config.padded() { v.config.downsample_ratio.unwrap_or(0) } else { 0 }),
             ));
             checkpoint.release();
         }

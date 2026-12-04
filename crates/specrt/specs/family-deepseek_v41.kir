@@ -261,6 +261,12 @@ family deepseek_v41 {
     }
     text_config = "text_config";
     vision {
-        ignore = true;
+        padded = true;
+        placeholder = "<｜deepseek_image｜>";
+        token_keys {
+            end = "";
+            start = "";
+            video = "";
+        }
     }
 }

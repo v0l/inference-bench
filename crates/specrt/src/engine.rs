@@ -316,6 +316,13 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
     use crate::vision::{MediaAssets, MediaTokens, Preprocessor};
     let Some(vision) = &spec.vision else { return Ok(None) };
     let read = |f: &str| find_in_snapshot(&spec.repo, f).ok().and_then(|p| std::fs::read_to_string(p).ok());
+    if vision.config.padded() {
+        let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
+        let top: serde_json::Value = serde_json::from_str(&read("config.json").context("config.json")?)?;
+        let padded = crate::vision_padded::PaddedConfig::from_vision_config(&top["vision_config"])?;
+        let tokens = MediaTokens { image: text(vision.tokens.image)?, video: String::new(), start: String::new(), end: String::new(), placeholder: vision.config.placeholder.clone(), ..MediaTokens::default() };
+        return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: None, padded: Some(padded) }));
+    }
     if vision.config.tile_grid() {
         let Some(image) = read("preprocessor_config.json") else { return Ok(None) };
         let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
@@ -335,12 +342,12 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
             },
         };
         let tiles = crate::vision::TileAssets { config, patch: vision.config.patch_size, pan_and_scan, canvas: vision.config.tiled() };
-        return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: Some(tiles) }));
+        return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: Some(tiles), padded: None }));
     }
     let (Some(image), Some(video)) = (read("preprocessor_config.json"), read("video_preprocessor_config.json")) else { return Ok(None) };
     let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
     let tokens = MediaTokens { image: text(vision.tokens.image)?, video: text(vision.tokens.video)?, start: text(vision.tokens.start)?, end: text(vision.tokens.end)?, ..MediaTokens::default() };
-    Ok(Some(MediaAssets { image: Preprocessor::from_json(&image)?, video: Preprocessor::from_json(&video)?, tokens, ids: vision.tokens.clone(), tiles: None }))
+    Ok(Some(MediaAssets { image: Preprocessor::from_json(&image)?, video: Preprocessor::from_json(&video)?, tokens, ids: vision.tokens.clone(), tiles: None, padded: None }))
 }
 
 pub fn render_prompt(chat: Option<&ChatTemplate>, messages: &[Value], template: Option<&Value>) -> Result<String> {

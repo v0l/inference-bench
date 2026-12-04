@@ -729,6 +729,7 @@ pub enum Tower {
     Merged,
     Pooled,
     Tiled,
+    Padded,
 }
 
 fn one() -> usize {
@@ -782,6 +783,14 @@ pub struct VisionConfig {
     pub wrap: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid_tokens: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downsample_ratio: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_image_tokens: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_pixels: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wh_ratio: Option<f64>,
 }
 
 fn is_default_tower(t: &Tower) -> bool {
@@ -795,6 +804,10 @@ impl VisionConfig {
 
     pub fn tiled(&self) -> bool {
         self.tower == Tower::Tiled
+    }
+
+    pub fn padded(&self) -> bool {
+        self.tower == Tower::Padded
     }
 
     pub fn tile_grid(&self) -> bool {
@@ -874,6 +887,14 @@ impl Vision {
             config.hidden_act.get_or_insert_with(|| "gelu".into());
             ensure!(config.projector_input_dim.is_some() && config.projector_output_dim.is_some(), "vision_config has no projector dims");
         }
+        if spec.padded {
+            let text = top.get("text_config").unwrap_or(&top);
+            config.tower = Tower::Padded;
+            config.placeholder = spec.placeholder.clone();
+            config.out_hidden_size = text.get("hidden_size").and_then(|v| v.as_u64()).context("text_config has no hidden_size")? as usize;
+            ensure!(config.downsample_ratio.is_some() && config.max_image_tokens.is_some() && config.min_pixels.is_some(), "vision_config has no downsample_ratio, max_image_tokens or min_pixels");
+            config.hidden_act.get_or_insert_with(|| "silu".into());
+        }
         if spec.pooled {
             let text = top.get("text_config").unwrap_or(&top);
             config.tower = Tower::Pooled;
@@ -888,7 +909,8 @@ impl Vision {
         }
         let id = |k: &str| top.get(k).and_then(|v| v.as_u64()).map(|v| v as u32).with_context(|| format!("config.json has no {k}"));
         let keys = &spec.token_keys;
-        let tokens = VisionTokens { image: id(&keys.image)?, video: if keys.video.is_empty() { u32::MAX } else { id(&keys.video)? }, start: id(&keys.start)?, end: id(&keys.end)? };
+        let optional = |k: &str| if k.is_empty() { Ok(u32::MAX) } else { id(k) };
+        let tokens = VisionTokens { image: id(&keys.image)?, video: optional(&keys.video)?, start: optional(&keys.start)?, end: optional(&keys.end)? };
         Ok(Some(Vision { config, tokens }))
     }
 }
@@ -938,6 +960,7 @@ pub struct MediaAssets {
     pub tokens: MediaTokens,
     pub ids: VisionTokens,
     pub tiles: Option<TileAssets>,
+    pub padded: Option<crate::vision_padded::PaddedConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -971,6 +994,19 @@ impl MediaAssets {
     }
 
     pub fn process(&self, items: &[MediaItem], budget: MediaBudget) -> Result<Vec<Processed>> {
+        if let Some(cfg) = &self.padded {
+            return items
+                .iter()
+                .map(|item| match item.kind {
+                    MediaKind::Image => {
+                        let (p, _) = crate::vision_padded::preprocess_padded(cfg, &item.bytes)?;
+                        check_patches(&p, &budget)?;
+                        Ok(Processed::Image(p))
+                    }
+                    MediaKind::Video => bail!("the model takes images only"),
+                })
+                .collect();
+        }
         if let Some(t) = &self.tiles {
             return items
                 .iter()
@@ -1014,6 +1050,10 @@ impl MediaAssets {
     }
 
     pub fn expand(&self, prompt: &str, processed: &[Processed]) -> Result<String> {
+        if let Some(cfg) = &self.padded {
+            let images: Vec<&Patches> = processed.iter().map(Processed::patches).collect();
+            return crate::vision_padded::expand_padded(prompt, &self.tokens.image, &self.tokens.image, cfg.downsample_ratio, &images);
+        }
         let media: Vec<Media> = processed
             .iter()
             .map(|p| match p {

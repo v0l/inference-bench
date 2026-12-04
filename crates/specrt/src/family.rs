@@ -865,6 +865,7 @@ pub struct FamilyVision {
     pub ignore: bool,
     pub pooled: bool,
     pub tiled: bool,
+    pub padded: bool,
     pub grid_tokens: Option<FamilyGridTokens>,
     pub bidirectional: bool,
     pub soft_tokens_key: String,
