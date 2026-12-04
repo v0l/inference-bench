@@ -97,3 +97,46 @@ Step 1, whole model on one card with the expert cache (`bench --runs 2 --vram-gb
 | copy stream share (nsys, 64 prompt, 256 decode, cuda trace) | 64 slots: lru copy stream busy 24.1% of the span (100.5 GB, 157k copies, 46.6 GB/s), score 17.3% (66.6 GB) plus the promotion stream 0.4% (1.3 GB, 2187 copies). 256 slots: lru 15.0% (55.1 GB), score 10.8% (38.1 GB) plus 0.5% promotions. Compute kernels busy 16 to 19% of the span in every run | `nsys profile -t cuda bench --runs 1 --layers 8 --vram-gb 90 --expert-slots <S> --set policy=<P> MODEL 64 256`, `share.py` over the sqlite export | 2026-11-24 | card 0, quiet | promotions are under 1% of the span; the staged miss copies are the cost |
 | both on (`pointer_table` and score) against both off | 256 slots: batch 1 1.204 / 1.203 (128.4 to 154.6 tok/s), batch 8 2.126 / 2.124 (144.0 to 308.4). 2048 slots: batch 1 1.766 / 1.740 (130.1 to 226.6), batch 8 6.98 / 6.93 (144.5 to 1009.8; score forces 0 promotions when every expert fits) | `run.sh both.log --layers 8 --vram-gb 90 --ab --rounds 3 --expert-slots <S> --a-set pointer_table=false --a-set policy=lru --b-set pointer_table=true --b-set policy=score MODEL <B> 64` | 2026-11-24 | card 0, quiet | at 256 slots the gain is the score policy alone (same as the score row, the table never fires); at 2048 it is the table alone |
 | defaults | `policy` default is now `score` (clears the bar: +5.3% to +37% decode at batch 1, 1.4x to 2.1x at batch 8). `pointer_table` stays off: 0.988 to 1.001 at every partial pool, and when the pool holds everything `vram_budget = 0` is 1.35x faster still | | 2026-11-24 | | score kept, table off |
+
+## Mac Metal and AMD laptop refresh (2026-12-04, #1892)
+
+The rows above were measured on the Spark and the desktop cards. This section is the Mac (M1 Pro, 16 GB, Metal) and the AMD laptop (Ryzen AI 7 PRO 350, Radeon 860M, 23.6 GB shared, Vulkan) against llama.cpp on the same machine and the same GGUF file. vLLM and SGLang do not run on either machine, so there are no rows for them. specrt is `bench` at commit 8e7dcfdb (clean tree). Ratios are specrt / llama.cpp, above 1.00 means we are faster. Decode b1 is 128 new tokens after a prompt of 128 for specrt and `tg128` from an empty context for llama.cpp. Median of 3 for every cell except where a row says otherwise. Decode batch 8 is not measured: the Metal and wgpu backends decode one sequence (docs/design/wgpu.md, docs/design/kir-metal.md), so there is no specrt number to pair with llama.cpp. The runtime has no HIP backend (only the kernel tests in `crates/specrt/tests/hip.rs`), so there are no AMD HIP rows.
+
+Mac cells were recorded only when the 1 minute load average was below the 15 minute average and no heavy process ran at both the start and the end of the cell (a wrapper retried every 30 s). Five runs failed the gate and were rerun; every cell below passed both checks. The AMD laptop had no user session and no heavy process, and has no gate.
+
+### Mac Metal
+
+specrt `bench --metal --runs 3 <gguf> 128,1024 128`; llama.cpp a274a39 (build 484, built here with `-DGGML_METAL=ON`) `llama-bench -m <gguf> -ngl 99 -p 128,1024 -n 128 -r 3`.
+
+| model | quant | ours decode b1 | ours prefill 128 | ours prefill 1024 | their decode b1 | their prefill 128 | their prefill 1024 | decode ratio | prefill 128 ratio | prefill 1024 ratio | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Qwen3-0.6B | BF16 | 116.9 | 1994.5 | 1036.4 | 110.1 | 2905.7 | 2952.0 | 1.06 | 0.69 | 0.35 | decode ahead, prefill behind |
+| Qwen3-0.6B | Q4_K_M | 165.2 | 1919.9 | 1015.6 | 188.8 | 2931.1 | 2992.7 | 0.88 | 0.66 | 0.34 | behind |
+| Qwen3-0.6B | Q8_0 | n/a | n/a | n/a | 137.4 | 3304.1 | 3284.3 | n/a | n/a | n/a | specrt refuses the file: `q8 safetensors weights are not yet on wgpu (GGUF Q8_0 is)` |
+| Llama-3.2-1B-Instruct | Q4_K_M | 124.9 | 1236.6 | 1035.7 | 139.9 | 1687.9 | 1724.0 | 0.89 | 0.73 | 0.60 | behind |
+| Qwen3-4B | Q4_K_M | 38.1 | 312.0 | 229.8 | 45.7 | 456.4 | 454.9 | 0.83 | 0.68 | 0.51 | behind |
+| Qwen2.5-7B-Instruct | Q4_K_M | 23.5 | 195.8 | 181.8 | 27.3 | 272.3 | 265.8 | 0.86 | 0.72 | 0.68 | behind |
+
+specrt prefill halves from prompt 128 to 1024 on the 0.6B rows while llama.cpp stays flat. The 7B decodes 4.77 GB at 23.5 tok/s, 112 GB/s; llama.cpp reaches 130 GB/s.
+
+### AMD Vulkan (wgpu)
+
+specrt `bench.exe --wgpu --runs 3 <gguf> 128,1024 128`; llama.cpp b12870 (c2d2fc6a1, the Vulkan release already on the box, not rebuilt) `llama-bench.exe -m <gguf> -ngl 99 -p 128,1024 -n 128 -r 3`. On the 4B the 1024 prompt died with a lost wgpu device after the prompt 128 line printed. On the 7B the same command died; a prompt 128, 64 token, `--runs 1` run (the numbers below) survived once in three tries.
+
+| model | quant | ours decode b1 | ours prefill 128 | ours prefill 1024 | their decode b1 | their prefill 128 | their prefill 1024 | decode ratio | prefill 128 ratio | prefill 1024 ratio | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Qwen3-0.6B | BF16 | 36.0 | 599.7 | 356.9 | 64.3 | 1329.4 | 1366.0 | 0.56 | 0.45 | 0.26 | behind |
+| Qwen3-0.6B | Q4_K_M | 33.9 | 884.8 | 376.3 | 157.3 | 2711.7 | 2448.3 | 0.22 | 0.33 | 0.15 | behind |
+| Qwen3-0.6B | Q8_0 | n/a | n/a | n/a | 110.6 | 2858.2 | 2515.4 | n/a | n/a | n/a | specrt refuses the file (same error as the Mac) |
+| Qwen3-4B | Q4_K_M | 5.3 | 120.5 | device lost | 28.5 | 347.1 | 395.3 | 0.19 | 0.35 | n/a | behind; `Parent device is lost` at prompt 1024 |
+| Qwen2.5-7B-Instruct | Q4_K_M | 2.4 | 62.7 | device lost | 17.1 | 204.3 | 222.5 | 0.14 | 0.31 | n/a | behind; one run only, same device loss at prompt 1024 |
+
+### Models added
+
+Both through `hf download` (HF cache layout on winamd, `~/models` on the Mac). Qwen3-4B Q4_K_M is 2.50 GB plus 0.17 GB of f16 KV at the 1152 token test context (36 layers, 8 KV heads, head dim 128); specrt reports 2.88 GB of weights, so it fits the Mac beside the OS and the 13.2 GiB Vulkan heap. Qwen3-0.6B Q8_0 is 0.64 GB. The 7B (4.68 GB) was already on both machines and is the largest that fits both.
+
+### Gaps
+
+Mac: prefill at prompt 1024 (0.34 to 0.68 of llama.cpp, worst on the 0.6B), decode on the Q4_K_M rows (0.83 to 0.89), Q8_0 GGUF not loading. Suspects: the prefill GEMM and attention at length, and the Q4_K GEMV for decode.
+
+AMD Vulkan: decode on quantised weights (0.14 to 0.22, worse than bf16 at 0.56, so not bandwidth bound), prefill (0.15 to 0.35), and the device loss at long prompts on the 4B and 7B. Suspects: the generic WGSL GEMVs with subgroups off (#1691) and the cooperative matrix GEMM tile shape.
