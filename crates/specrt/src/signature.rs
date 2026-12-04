@@ -205,6 +205,7 @@ fn class_of(body: &kir::Body) -> Class {
             RowBody::HyperPre { .. } | RowBody::HyperHead { .. } => Class::RowReduce,
             RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } | RowBody::HyperTap { .. } => Class::Elementwise,
             RowBody::MarkovBias { .. } => Class::Elementwise,
+            RowBody::BlockGather { .. } => Class::Gather,
             RowBody::ConfidenceHead { .. } => Class::RowReduce,
         },
         kir::Body::Recurrence(_) => Class::Scan,

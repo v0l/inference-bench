@@ -24,6 +24,7 @@ pub enum RowBody {
     HyperMean { streams: u32, hidden: u32 },
     HyperTap { streams: u32, hidden: u32, window: u32, taps: u32 },
     MarkovBias { vocab: u32, rank: u32 },
+    BlockGather { hidden: u32, ring: u32, taps: u32 },
     ConfidenceHead { hidden: u32, rank: u32 },
     PoolTopk { heads: u32, dim: u32, pool: u32, pick: u32, max_pools: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, tail: bool },
     BlockRes { hidden: u32, blocks: u32, eps: f32, mode: ResMode },
@@ -82,6 +83,7 @@ impl RowBody {
             RowBody::HyperMean { .. } => "hyper_mean",
             RowBody::HyperTap { .. } => "hyper_tap",
             RowBody::MarkovBias { .. } => "markov_bias",
+            RowBody::BlockGather { .. } => "block_gather",
             RowBody::ConfidenceHead { .. } => "confidence_head",
             RowBody::PoolTopk { .. } => "pool_topk",
             RowBody::GroupPool { .. } => "group_pool",
@@ -233,6 +235,12 @@ impl RowBody {
                     out.push(("carry", Scalar::F32, Role::Activation, Access::Read));
                 }
             }
+            RowBody::BlockGather { .. } => {
+                out.push(("tap", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("joined", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("first", Scalar::I32, Role::Value, Access::Read));
+                out.push(("slot", Scalar::I32, Role::Value, Access::Read));
+            }
             RowBody::MarkovBias { .. } => {
                 out.push(("logits", Scalar::F32, Role::Activation, Access::Write));
                 out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
@@ -368,6 +376,7 @@ impl RowBody {
             RowBody::HyperPre { iters, norm_eps, eps, .. } if *iters == 0 || !norm_eps.is_finite() || *norm_eps < 0.0 || !eps.is_finite() || *eps < 0.0 => {
                 Err("hyper_pre needs at least one Sinkhorn iteration and finite eps values".into())
             }
+            RowBody::BlockGather { hidden, ring, taps } if *hidden == 0 || *ring == 0 || *taps == 0 => Err("block_gather needs a positive hidden size, ring and tap count".into()),
             RowBody::MarkovBias { vocab, rank } if *vocab == 0 || *rank == 0 => Err("markov_bias needs a positive vocab and rank".into()),
             RowBody::ConfidenceHead { hidden, rank } if *hidden == 0 || *rank == 0 => Err("confidence_head needs a positive hidden size and rank".into()),
             RowBody::HyperTap { window, taps, .. } if *window == 0 || *taps == 0 => Err("hyper_tap needs a positive window and tap count".into()),
@@ -876,6 +885,18 @@ impl RowBody {
         float acc = 0.0f;
         for (int k = 0; k < N; k++) acc += in[k * H + d];
         out[d] = acc / N;
+    }}
+"
+            ),
+            RowBody::BlockGather { hidden, ring, taps } => format!(
+                "    constexpr int H = {hidden};
+    constexpr int RING = {ring};
+    constexpr int TAPS = {taps};
+    const int row = blockIdx.y;
+    const int p = first + row;
+    for (int t = 0; t < TAPS; t++) {{
+        const float* in = tap + (((size_t)slot * RING + p % RING) * TAPS + t) * H;
+        for (int d = threadIdx.x; d < H; d += blockDim.x) joined[((size_t)row * TAPS + t) * H + d] = in[d];
     }}
 "
             ),

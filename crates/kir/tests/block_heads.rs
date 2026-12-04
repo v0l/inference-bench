@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 const MARKOV: &str = include_str!("../../specrt/specs/markov_bias.kir");
 const CONFIDENCE: &str = include_str!("../../specrt/specs/confidence_head.kir");
+const GATHER: &str = include_str!("../../specrt/specs/block_gather.kir");
 
 fn golden(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/block_heads").join(name);
@@ -16,12 +17,24 @@ fn golden(name: &str, actual: &str) {
 }
 
 fn shape() -> Shape {
-    Shape::new().num("vocab", 512.0).num("markov_rank", 8.0).num("hidden", 64.0)
+    Shape::new().num("vocab", 512.0).num("markov_rank", 8.0).num("hidden", 64.0).num("tap_window", 21.0).num("tap_count", 3.0)
 }
 
 fn source(text: &str) -> String {
     let k = Description::parse(text).unwrap().build(&Target::sm_120(), &shape()).unwrap();
     kir::cuda::emit_module(&[k]).unwrap().to_string()
+}
+
+#[test]
+fn the_block_gather_source_is_golden() {
+    golden("block_gather_sm120.cu", &source(GATHER));
+}
+
+#[test]
+fn the_block_gather_reads_the_ring_cell_the_tap_kernel_writes() {
+    let src = source(GATHER);
+    assert!(src.contains("tap + (((size_t)slot * RING + p % RING) * TAPS + t) * H"), "{src}");
+    assert!(src.contains("const int p = first + row;"), "{src}");
 }
 
 #[test]

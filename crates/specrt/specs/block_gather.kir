@@ -1,0 +1,15 @@
+kir-kernel block_gather {
+    args {
+        hidden = "hidden";
+        ring = "tap_window";
+        taps = "tap_count";
+    }
+    family = "block_gather";
+    param = [
+        { access = "read", name = "tap", role = "activation", type = "f32" },
+        { access = "write", name = "joined", role = "activation", type = "f32" },
+        { access = "read", name = "first", role = "value", type = "i32" },
+        { access = "read", name = "slot", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}
