@@ -3086,8 +3086,11 @@ impl Spec {
                 bias: family.mlp.bias,
             },
             moe,
-            mtp: (family.mtp && (hybrid || family.mtp_layout.is_some() || block_draft.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp"))
-                .then(|| Mtp { layout: family.mtp_layout.clone(), block: block_draft, ..Mtp::new(hf.mtp_num_hidden_layers) }),
+            mtp: (family.mtp && (hybrid || family.mtp_layout.is_some() || block_draft.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp")).then(|| Mtp {
+                layout: family.mtp_layout.clone(),
+                block: block_draft,
+                ..Mtp::new(hf.mtp_num_hidden_layers)
+            }),
             linear_attention,
             mixer,
             hyper: family.hyper.read(&value),
