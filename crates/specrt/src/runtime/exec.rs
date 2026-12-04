@@ -709,6 +709,7 @@ impl Runtime {
             h.rows.gather(&ids_host, &mut bytes)?;
             if h.gathers.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % HOT_REPIN_EVERY == HOT_REPIN_EVERY - 1 {
                 let rows = h.rows.clone();
+                tracing::info!(table = %h.table.name, stats = ?rows.stats(), cached_rows = rows.capacity_rows(), "host row cache");
                 std::thread::spawn(move || {
                     let _ = rows.pin_hot(rows.capacity_rows() / 2);
                 });

@@ -33,6 +33,7 @@ The mma path runs with NVFP4 experts and `[mlp] act_quant = "fp4"` on sm_12x for
 | `expert_slots` | 0 (derived from `vram_budget`) | VRAM slots for experts |
 | `policy` | `score` | `lru`, `frequency`, `score` |
 | `promote_margin`, `score_half_life`, `promote_per_step` | 1.15, 64, 16 | score policy |
+| `row_cache_mb` | 512 | megabytes per host mapped table (an Engram table) of rows already read, least recently used out, the hottest half pinned every 64 gathers (`rowcache::RowCache`); 0 turns it off |
 | `pointer_table` | off | decode a fully resident layer straight from a slot table |
 | `hotlist` | none | expert use counts from a calibration run (`--save-hotlist`, or `<spec>.hotlist`) |
 | `routing_trace` | none | file that gets one line per layer and step, `<layer> <expert ids>` (a pipeline writes `<file>.stage<N>` per stage, layers numbered within the stage); replay it with `bench --replay-trace <file> <experts per layer> <slots>...` (LRU, frequency, hotlist hit ratios) |
