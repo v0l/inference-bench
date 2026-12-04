@@ -91,11 +91,11 @@ pub fn wants(name: &str) -> bool {
     name.starts_with("mtp.") || name == "embed.weight" || name == "head.weight"
 }
 
-fn matvec(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
+pub fn matvec(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
     (0..rows).map(|r| w[r * cols..(r + 1) * cols].iter().zip(x).map(|(a, b)| a * b).sum()).collect()
 }
 
-fn rms(x: &[f32], w: Option<&[f32]>, eps: f32) -> Vec<f32> {
+pub fn rms(x: &[f32], w: Option<&[f32]>, eps: f32) -> Vec<f32> {
     let inv = 1.0 / (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 + eps).sqrt();
     x.iter().enumerate().map(|(i, v)| v * inv * w.map_or(1.0, |w| w[i])).collect()
 }
@@ -104,11 +104,11 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-fn inv_freq(rot: usize, theta: f32) -> Vec<f32> {
+pub fn inv_freq(rot: usize, theta: f32) -> Vec<f32> {
     (0..rot / 2).map(|i| 1.0 / theta.powf(2.0 * i as f32 / rot as f32)).collect()
 }
 
-fn rope(x: &mut [f32], rot: usize, pos: usize, inv: &[f32], inverse: bool) {
+pub fn rope(x: &mut [f32], rot: usize, pos: usize, inv: &[f32], inverse: bool) {
     let start = x.len() - rot;
     for (i, f) in inv.iter().enumerate() {
         let (mut s, c) = (pos as f32 * f).sin_cos();
@@ -279,7 +279,7 @@ pub fn attention_trace(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<
     Ok(AttentionTrace { queries, window_keys, block_keys, sinks: sinks.to_vec(), scale: (hd as f32).powf(-0.5), attended: attended_rows })
 }
 
-fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<Vec<Vec<f32>>> {
+pub fn block_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, x: &[Vec<f32>], main_x: &[Vec<f32>], pos: usize) -> Result<Vec<Vec<f32>>> {
     let a = format!("{layer}.attn");
     let (heads, hd, rot) = (c.num_attention_heads, c.head_dim, c.qk_rope_head_dim);
     let inv = inv_freq(rot, c.rope_theta);
@@ -325,15 +325,12 @@ pub fn window_start(c: &BlockDraftConfig, pos: usize) -> usize {
     (pos + 1).saturating_sub(c.sliding_window)
 }
 
-pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, token: usize, pos: usize) -> Result<Round> {
-    ensure!(taps.len() == c.targets.len(), "{} taps for {} target layers", taps.len(), c.targets.len());
+pub fn main_rows(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, pos: usize) -> Result<Vec<Vec<f32>>> {
     let lo = window_start(c, pos);
-    ensure!(first <= lo, "tapped rows start at {first}, the window starts at {lo}");
-    let (h, n, block) = (c.hidden_size, c.hc_mult, c.block);
-    ensure!(taps.iter().all(|tap| tap.len() >= (pos + 1 - first) * h), "a tap holds fewer than {} rows", pos + 1 - first);
+    let h = c.hidden_size;
     let proj = t.get("mtp.0.main_proj.weight")?;
     let norm = t.get("mtp.0.main_norm.weight")?;
-    let main_x: Vec<Vec<f32>> = (0..=pos)
+    Ok((0..=pos)
         .map(|r| {
             if r < lo {
                 return Vec::new();
@@ -342,7 +339,16 @@ pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first:
             let joined: Vec<f32> = taps.iter().flat_map(|tap| tap[at * h..(at + 1) * h].iter().cloned()).collect();
             rms(&matvec(proj, h, joined.len(), &joined), Some(norm), c.rms_norm_eps)
         })
-        .collect();
+        .collect())
+}
+
+pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, token: usize, pos: usize) -> Result<Round> {
+    ensure!(taps.len() == c.targets.len(), "{} taps for {} target layers", taps.len(), c.targets.len());
+    let lo = window_start(c, pos);
+    ensure!(first <= lo, "tapped rows start at {first}, the window starts at {lo}");
+    let (h, n, block) = (c.hidden_size, c.hc_mult, c.block);
+    ensure!(taps.iter().all(|tap| tap.len() >= (pos + 1 - first) * h), "a tap holds fewer than {} rows", pos + 1 - first);
+    let main_x = main_rows(c, t, taps, first, pos)?;
     let embed = t.get("embed.weight")?;
     let mut ids = vec![c.noise_token; block];
     ids[0] = token;

@@ -374,11 +374,46 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .collect()
 }
 
+pub const BLOCK_DRAFT_KERNELS: [&str; 16] = [
+    "block_gather",
+    "block_main_proj",
+    "block_main_norm",
+    "block_kv_proj",
+    "block_kv_norm",
+    "block_kv_rope",
+    "block_q_a",
+    "block_q_a_norm",
+    "block_q_b",
+    "v41_block_attn",
+    "block_o_a",
+    "block_o_b",
+    "block_final_norm",
+    "block_head",
+    "markov_bias",
+    "confidence_head",
+];
+
+pub fn block_draft_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::desc::Shape {
+    let b = spec.mtp.as_ref().and_then(|m| m.block.as_ref()).expect("a block drafter spec");
+    let mut symbols = attention_symbols(spec, kv_planes, max_ctx)
+        .num("draft_block", b.size as f64)
+        .num("draft_window", spec.hyper.as_ref().map_or(0, |h| h.tap_rows) as f64)
+        .num("markov_rank", b.markov_rank as f64)
+        .num("tap_count", spec.hyper.as_ref().map_or(1, |h| h.taps.len().max(1)) as f64)
+        .num("tap_window", spec.tap_ring_rows().max(1) as f64);
+    for (n, v) in &spec.attention.params {
+        symbols = symbols.num(n, *v);
+    }
+    symbols
+}
+
 pub fn block_draft_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
-    let Some((_, b)) = spec.block_drafter() else { return Ok(Vec::new()) };
-    let symbols = attention_symbols(spec, kv_planes, max_ctx).num("draft_block", b.size as f64).num("draft_window", spec.hyper.as_ref().map_or(0, |h| h.tap_rows) as f64).num("markov_rank", b.markov_rank as f64);
+    if spec.block_drafter().is_none() {
+        return Ok(Vec::new());
+    }
+    let symbols = block_draft_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
-    ["markov_bias", "confidence_head", "v41_block_attn"]
+    BLOCK_DRAFT_KERNELS
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;

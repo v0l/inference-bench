@@ -1,0 +1,10 @@
+kir-kernel block_final_norm {
+    args {
+        eps = "norm_eps";
+        start = 0;
+        stride = "hidden";
+        width = "hidden";
+    }
+    family = "rmsnorm_segment";
+    threads = 128;
+}

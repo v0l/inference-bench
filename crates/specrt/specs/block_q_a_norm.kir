@@ -1,0 +1,10 @@
+kir-kernel block_q_a_norm {
+    args {
+        eps = "norm_eps";
+        start = 0;
+        stride = "q_lora_rank";
+        width = "q_lora_rank";
+    }
+    family = "rmsnorm_segment";
+    threads = 128;
+}

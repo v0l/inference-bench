@@ -122,6 +122,100 @@ impl BlockDrafter for HostDrafter {
     }
 }
 
+pub mod stages {
+    use crate::draft_block::{BlockDraftConfig, Tensors, inv_freq, matvec, rms, rope};
+    use anyhow::Result;
+
+    pub fn block_in(c: &BlockDraftConfig, t: &Tensors, ring: &[Vec<Vec<f32>>], ids: &[usize]) -> Result<(Vec<Vec<f32>>, Vec<Vec<f32>>)> {
+        let h = c.hidden_size;
+        let proj = t.get("mtp.0.main_proj.weight")?;
+        let norm = t.get("mtp.0.main_norm.weight")?;
+        let main: Vec<Vec<f32>> = ring
+            .iter()
+            .map(|row| {
+                let joined: Vec<f32> = row.iter().flat_map(|tap| tap.iter().cloned()).collect();
+                rms(&matvec(proj, h, joined.len(), &joined), Some(norm), c.rms_norm_eps)
+            })
+            .collect();
+        let embed = t.get("embed.weight")?;
+        let streams = ids.iter().map(|id| (0..c.hc_mult).flat_map(|_| embed[id * h..(id + 1) * h].iter().cloned()).collect()).collect();
+        Ok((main, streams))
+    }
+
+    pub fn block_kv(c: &BlockDraftConfig, t: &Tensors, layer: &str, rows: &[(usize, &[f32])]) -> Result<Vec<Vec<f32>>> {
+        let a = format!("{layer}.attn");
+        let wkv = t.get(&format!("{a}.wkv.weight"))?;
+        let kv_norm = t.get(&format!("{a}.kv_norm.weight"))?;
+        let inv = inv_freq(c.qk_rope_head_dim, c.rope_theta);
+        Ok(rows
+            .iter()
+            .map(|(pos, x)| {
+                let kv = matvec(wkv, c.head_dim, c.hidden_size, x);
+                let mut kv = rms(&kv, Some(kv_norm), c.rms_norm_eps);
+                rope(&mut kv, c.qk_rope_head_dim, *pos, &inv, false);
+                kv
+            })
+            .collect())
+    }
+
+    pub fn block_q(c: &BlockDraftConfig, t: &Tensors, layer: &str, rows: &[(usize, &[f32])]) -> Result<Vec<Vec<f32>>> {
+        let a = format!("{layer}.attn");
+        let q_a = t.get(&format!("{a}.wq_a.weight"))?;
+        let q_norm = t.get(&format!("{a}.q_norm.weight"))?;
+        let q_b = t.get(&format!("{a}.wq_b.weight"))?;
+        let inv = inv_freq(c.qk_rope_head_dim, c.rope_theta);
+        let ql = q_norm.len();
+        Ok(rows
+            .iter()
+            .map(|(pos, x)| {
+                let qa = matvec(q_a, ql, c.hidden_size, x);
+                let qr = rms(&qa, Some(q_norm), c.rms_norm_eps);
+                let mut q = matvec(q_b, c.num_attention_heads * c.head_dim, ql, &qr);
+                for h in 0..c.num_attention_heads {
+                    rope(&mut q[h * c.head_dim..(h + 1) * c.head_dim], c.qk_rope_head_dim, *pos, &inv, false);
+                }
+                q
+            })
+            .collect())
+    }
+
+    pub fn block_out_attention(c: &BlockDraftConfig, t: &Tensors, layer: &str, attended: &[Vec<f32>], first_pos: usize) -> Result<Vec<Vec<f32>>> {
+        let a = format!("{layer}.attn");
+        let (heads, hd) = (c.num_attention_heads, c.head_dim);
+        let inv = inv_freq(c.qk_rope_head_dim, c.rope_theta);
+        let wo_a = t.get(&format!("{a}.wo_a.weight"))?;
+        let wo_b = t.get(&format!("{a}.wo_b.weight"))?;
+        let g = c.o_groups;
+        let per_group = heads * hd / g;
+        let o_rank = wo_a.len() / (g * per_group);
+        Ok(attended
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut row = row.clone();
+                for h in 0..heads {
+                    rope(&mut row[h * hd..(h + 1) * hd], c.qk_rope_head_dim, first_pos + i, &inv, true);
+                }
+                let mut z = vec![0f32; g * o_rank];
+                for gi in 0..g {
+                    for o in 0..o_rank {
+                        let w = &wo_a[(gi * o_rank + o) * per_group..(gi * o_rank + o + 1) * per_group];
+                        z[gi * o_rank + o] = w.iter().zip(&row[gi * per_group..(gi + 1) * per_group]).map(|(a, b)| a * b).sum();
+                    }
+                }
+                matvec(wo_b, c.hidden_size, g * o_rank, &z)
+            })
+            .collect())
+    }
+
+    pub fn block_out_head(c: &BlockDraftConfig, t: &Tensors, hidden: &[f32]) -> Result<Vec<f32>> {
+        let last = format!("mtp.{}", c.layers - 1);
+        let final_norm = t.get(&format!("{last}.norm.weight"))?;
+        let head = t.get("head.weight")?;
+        Ok(matvec(head, c.vocab_size, c.hidden_size, &rms(hidden, Some(final_norm), c.rms_norm_eps)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

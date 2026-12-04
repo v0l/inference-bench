@@ -157,6 +157,18 @@ fn the_host_drafter_through_the_trait_gives_the_dspark_rounds_from_a_window_of_t
     }
 }
 
+#[test]
+fn the_block_drafter_module_holds_every_stage_kernel_in_plan_order() {
+    let module = specrt::codegen::Module::generate_kv(&v41_spec(), 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+    let at = |n: &str| module.source.find(&format!("{n}(")).unwrap_or_else(|| panic!("{n} is not in the module"));
+    for n in specrt::codegen::BLOCK_DRAFT_KERNELS {
+        assert!(module.kernels.contains(&n), "{n}");
+        at(n);
+    }
+    let rope = module.source.split("block_kv_rope(").nth(1).unwrap();
+    assert!(rope.contains("ROT_SPAN"), "the kv rope stage is a span rope");
+}
+
 fn v41_spec() -> specrt::spec::Spec {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
     specrt::spec::Spec::from_hf_config_serving(&json).unwrap()
@@ -196,4 +208,88 @@ fn a_block_drafter_without_taps_or_with_too_many_draft_tokens_is_refused() {
     spec.hyper.as_mut().unwrap().taps.clear();
     let e = spec.validate().unwrap_err().to_string();
     assert!(e.contains("taps"), "{e}");
+}
+
+mod stages {
+    use super::*;
+    use specrt::runtime::block_draft::stages;
+
+    fn tap_window(c: &BlockDraftConfig, rows: usize, pos: usize) -> Vec<Vec<Vec<f32>>> {
+        let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
+        let h = c.hidden_size;
+        (window_start(c, pos)..=pos).map(|r| (0..c.targets.len()).map(|k| taps[k][r * h..(r + 1) * h].to_vec()).collect()).collect()
+    }
+
+    fn worst(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| (p - q).abs())).fold(0.0, f32::max)
+    }
+
+    fn setup_round() -> (BlockDraftConfig, Tensors, usize, usize, usize) {
+        let (c, t, meta) = setup();
+        let rows = meta["rows"].as_u64().unwrap() as usize;
+        let pos = meta["rounds"][0]["pos"].as_u64().unwrap() as usize;
+        let token = meta["rounds"][0]["token"].as_u64().unwrap() as usize;
+        (c, t, rows, pos, token)
+    }
+
+    fn synthetic(c: &BlockDraftConfig, rows: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let h = c.hidden_size;
+        let main_x = (0..rows).map(|r| (0..h).map(|d| ((r * 31 + d * 7) % 23) as f32 / 23.0 - 0.5).collect()).collect();
+        let x = (0..c.block).map(|r| (0..h).map(|d| ((r * 17 + d * 5) % 19) as f32 / 19.0 - 0.5).collect()).collect();
+        (main_x, x)
+    }
+
+    #[test]
+    fn block_in_matches_the_main_rows_and_the_embedded_streams_of_the_draft() {
+        let (c, t, rows, pos, token) = setup_round();
+        let ring = tap_window(&c, rows, pos);
+        let mut ids = vec![c.noise_token; c.block];
+        ids[0] = token;
+        let (main, streams) = stages::block_in(&c, &t, &ring, &ids).unwrap();
+        let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
+        let want = main_rows(&c, &t, &taps, 0, pos).unwrap();
+        let w = worst(&main, &want[window_start(&c, pos)..]);
+        let embed = t.get("embed.weight").unwrap();
+        let h = c.hidden_size;
+        for (r, s) in streams.iter().enumerate() {
+            for k in 0..c.hc_mult {
+                assert_eq!(&s[k * h..(k + 1) * h], &embed[ids[r] * h..(ids[r] + 1) * h]);
+            }
+        }
+        println!("worst block_in {w:e}");
+        assert!(w < LOGITS_BOUND);
+    }
+
+    #[test]
+    fn block_kv_and_block_q_match_the_keys_and_queries_of_the_draft_attention() {
+        let (c, t, rows, pos, _) = setup_round();
+        let (main_x, x) = synthetic(&c, rows);
+        let trace = attention_trace(&c, &t, "mtp.0", &x, &main_x, pos).unwrap();
+        let lo = window_start(&c, pos);
+        let window: Vec<(usize, &[f32])> = (lo..=pos).map(|p| (p, main_x[p].as_slice())).collect();
+        let block: Vec<(usize, &[f32])> = (0..c.block).map(|i| (pos + 1 + i, x[i].as_slice())).collect();
+        let peers: Vec<(usize, &[f32])> = window.iter().chain(block.iter()).cloned().collect();
+        let kv = stages::block_kv(&c, &t, "mtp.0", &peers).unwrap();
+        let want: Vec<Vec<f32>> = trace.window_keys.iter().chain(trace.block_keys.iter()).cloned().collect();
+        let (wk, wq) = (worst(&kv, &want), worst(&stages::block_q(&c, &t, "mtp.0", &block).unwrap(), &trace.queries));
+        println!("worst block_kv {wk:e} block_q {wq:e}");
+        assert!(wk < LOGITS_BOUND && wq < LOGITS_BOUND);
+    }
+
+    #[test]
+    fn block_out_matches_the_attention_output_and_the_head_logits_of_the_draft() {
+        let (c, t, rows, pos, token) = setup_round();
+        let (main_x, x) = synthetic(&c, rows);
+        let trace = attention_trace(&c, &t, "mtp.0", &x, &main_x, pos).unwrap();
+        let got = stages::block_out_attention(&c, &t, "mtp.0", &trace.attended, pos + 1).unwrap();
+        let want = block_attention(&c, &t, "mtp.0", &x, &main_x, pos).unwrap();
+        let w = worst(&got, &want);
+        let taps = split_taps(&floats("dspark.taps.bin"), c.targets.len(), rows, c.hidden_size);
+        let round = draft_round(&c, &t, &taps, rows, token, pos).unwrap();
+        let head = stages::block_out_head(&c, &t, &round.hidden[0]).unwrap();
+        let wh = head.iter().zip(&round.base_logits[0]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        println!("worst block_out attention {w:e} head {wh:e}");
+        assert!(w < LOGITS_BOUND && wh < LOGITS_BOUND);
+    }
 }
