@@ -242,6 +242,7 @@ impl Node {
             "block_kv" => Op::BlockKv,
             "block_q" => Op::BlockQ,
             "block_out" => Op::BlockOut,
+            "block_head" => Op::BlockHead,
             "moe_route" => Op::MoeRoute,
             "moe_experts" => Op::MoeExperts,
             "moe_combine" => match self.out.as_deref() {

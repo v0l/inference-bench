@@ -99,6 +99,7 @@ graph decoder {
         { op = "moe_experts", when = "blockdraft+hyper+tensor_core+moe" },
         { op = "moe_combine", when = "blockdraft+hyper+tensor_core+moe" },
         { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_head", when = "blockdraft+hyper+tensor_core" },
     ];
     tail = [
         { op = "hyper_mean", when = "hyper+tensor_core+headless" },

@@ -346,7 +346,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             Op::NormAdd { .. } | Op::Clear { .. } | Op::Split { .. } | Op::QkNorm | Op::ScaledAdd { .. } | Op::LogitScale | Op::LogitSoftcap => bail!("{} is not yet on wgpu", op.label()),
             Op::Splice | Op::Input { .. } => bail!("vision and input streams are not yet on wgpu"),
             Op::GdnConv | Op::GdnQkNorm | Op::GdnGates | Op::GdnScan | Op::GdnGatedNorm | Op::GdnDecode | Op::GdnVerify => bail!("delta-net is not yet on wgpu"),
-            Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft | Op::BlockIn | Op::BlockKv | Op::BlockQ | Op::BlockOut => bail!("MTP is not yet on wgpu"),
+            Op::MtpIn | Op::MtpGather | Op::MtpNorm | Op::MtpDraft | Op::BlockIn | Op::BlockKv | Op::BlockQ | Op::BlockOut | Op::BlockHead => bail!("MTP is not yet on wgpu"),
             Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => bail!("mixture of experts is not yet on wgpu"),
             Op::AllReduce => bail!("tensor parallel is not on wgpu"),
             Op::Fused(_) | Op::StepAttention | Op::GdnStep => bail!("the single row cuda plan is not on wgpu"),

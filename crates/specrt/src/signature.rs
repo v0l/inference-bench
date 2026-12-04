@@ -832,6 +832,11 @@ impl<'a> Signer<'a> {
                 vec![Tensor::buf(Buf::XnPlanes, Rows::Tokens, h), Tensor::weight("block q", spec.q_dim(), h, Form::Bf16)],
                 vec![Tensor::new(Place::Local("block q".into()), Rows::Tokens, spec.q_dim(), Form::F32)],
             ),
+            Op::BlockHead => sig(
+                Class::Gemm,
+                vec![Tensor::new(Place::Local("streams".into()), Rows::Tokens, spec.draft_width(), Form::F32), Tensor::weight("lm head", spec.dims.vocab, h, Form::Bf16)],
+                vec![Tensor::new(Place::Local("drafts".into()), Rows::Tokens, 1, Form::I32)],
+            ),
             Op::BlockOut => sig(
                 Class::Attention,
                 vec![Tensor::new(Place::Local("block q".into()), Rows::Tokens, spec.q_dim(), Form::F32), Tensor::new(Place::Local("peers".into()), Rows::Tokens, spec.attention.head_dim, Form::F32)],
