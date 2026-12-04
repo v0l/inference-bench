@@ -267,6 +267,11 @@ impl Runtime {
         Ok(())
     }
 
+    fn rope_layer(&self, s: usize) -> i32 {
+        let main = (0..self.spec.layers.count).filter(|&i| self.spec.block(i).is_attention()).count();
+        (main + s) as i32
+    }
+
     fn block_q(&self, s: usize) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
@@ -275,7 +280,7 @@ impl Runtime {
         self.block_matvec("block_q_a", &xn, &w["q_a_proj"], &q_a, 1, d.n)?;
         self.block_segnorm("block_q_a_norm", &q_a, &w["q_a_norm"], &q_a, d.n)?;
         self.block_matvec("block_q_b", &q_a, &w["q_b_proj"], &q, d.heads, d.n)?;
-        self.block_rope("v4_q_rope", &q, &b.i["pos_q"], self.spec.attention_layers() as i32 + s as i32, d.heads, d.n)?;
+        self.block_rope("v4_q_rope", &q, &b.i["pos_q"], self.rope_layer(s), d.heads, d.n)?;
         self.dump_stage(&format!("l{s}.q"), &b.f["q"], 0, d.n * d.heads * d.head_dim)
     }
 
@@ -289,7 +294,7 @@ impl Runtime {
         self.block_matvec("block_kv_proj", &main_x, &w["kv_proj"], &window_rows, 1, d.window)?;
         self.block_matvec("block_kv_proj", &xn, &w["kv_proj"], &block_rows, 1, d.n)?;
         self.block_segnorm("block_kv_norm", &peers, &w["kv_norm"], &peers, d.peers)?;
-        self.block_rope("block_kv_rope", &peers, &b.i["pos_kv"], self.spec.attention_layers() as i32 + s as i32, 1, d.peers)?;
+        self.block_rope("block_kv_rope", &peers, &b.i["pos_kv"], self.rope_layer(s), 1, d.peers)?;
         self.dump_stage(&format!("l{s}.peers"), &b.f["peers"], skip * d.head_dim, (d.peers - skip) * d.head_dim)
     }
 
@@ -306,7 +311,7 @@ impl Runtime {
         a.arg(&layer).arg(&pages).arg(&pos_step).arg(&row_step).arg(&w["sinks"]).arg(&window).arg(&scale).arg(&b.f["peers"]).arg(&skip_i);
         unsafe { a.launch(self.block_cfg("v41_block_attn", d.heads, d.n)) }?;
         self.dump_stage(&format!("l{s}.attn"), &b.f["o_heads"], 0, d.n * d.heads * d.head_dim)?;
-        self.block_rope("v4_o_rope", &o_heads, &b.i["pos_q"], self.spec.attention_layers() as i32 + s as i32, d.heads, d.n)?;
+        self.block_rope("v4_o_rope", &o_heads, &b.i["pos_q"], self.rope_layer(s), d.heads, d.n)?;
         self.block_matvec("block_o_a", &o_heads, &w["o_a_proj"], &o_a, d.o_groups, d.n)?;
         self.block_matvec("block_o_b", &o_a, &w["o_b_proj"], &y, 1, d.n)?;
         self.dump_stage(&format!("l{s}.y"), &self.pre.x, 0, d.n * d.hidden)

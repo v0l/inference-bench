@@ -350,18 +350,24 @@ impl Executor for GpuExecutor {
     }
 
     fn draft_tokens(&self) -> usize {
-        self.rt.draft_tokens().unwrap_or(0)
+        self.rt.draft_tokens().or(self.rt.block_draft_tokens()).unwrap_or(0)
     }
 
     fn speculation_cap(&self) -> usize {
-        self.rt.speculation_cap()
+        if self.rt.has_block_drafter() { self.rt.slots() } else { self.rt.speculation_cap() }
     }
 
     fn speculate(&mut self, rows: &[SpecRow]) -> Result<Vec<Vec<u32>>> {
-        self.rt.speculate(rows)
+        match self.rt.block_draft_tokens() {
+            Some(k) => self.speculate_with(rows, k),
+            None => self.rt.speculate(rows),
+        }
     }
 
     fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+        if self.rt.has_block_drafter() {
+            return rows.iter().map(|r| self.rt.block_speculate(&mut self.st, r, k)).collect();
+        }
         self.rt.speculate_k(rows, k)
     }
 
