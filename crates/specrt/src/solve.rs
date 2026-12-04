@@ -207,7 +207,7 @@ impl<'a> Search<'a> {
     }
 
     fn options(&self, fallback: bool) -> Vec<Opt> {
-        let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.is_some();
+        let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.as_ref().is_some_and(|m| m.block.is_none());
         let dtypes: Vec<KvDtype> = match (self.pinned_dtype(), self.req.mode, fallback) {
             (Some(d), _, _) => vec![d],
             (None, _, true) => vec![KvDtype::Fp8],

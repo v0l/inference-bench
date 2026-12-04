@@ -308,6 +308,25 @@ impl FamilyIndexer {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct FamilyMtpBlock {
+    pub size: Option<String>,
+    pub noise_token: Option<String>,
+    pub markov_rank: Option<String>,
+}
+
+impl FamilyMtpBlock {
+    pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::BlockDraft> {
+        let at = |k: &Option<String>| k.as_deref().and_then(|k| dotted(config, k)).and_then(|v| v.as_u64()).map(|n| n as usize);
+        Some(crate::spec::BlockDraft { size: at(&self.size).filter(|n| *n > 1)?, noise_token: at(&self.noise_token)?, markov_rank: at(&self.markov_rank).filter(|n| *n > 0)? })
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        [&self.size, &self.noise_token, &self.markov_rank].into_iter().flatten().map(String::as_str)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct FamilyHyper {
     pub streams: Option<String>,
     pub sinkhorn_iters: Option<String>,
@@ -1263,6 +1282,8 @@ pub struct Family {
     #[serde(default)]
     pub mtp_layout: Option<crate::spec::MtpLayout>,
     #[serde(default)]
+    pub mtp_block: FamilyMtpBlock,
+    #[serde(default)]
     pub activation: FamilyActivation,
     #[serde(default)]
     pub dtypes: FamilyDtypes,
@@ -1432,6 +1453,7 @@ impl Family {
         for k in self
             .hyper
             .keys()
+            .chain(self.mtp_block.keys())
             .chain(self.gated_residual.streams.as_deref())
             .chain(self.per_layer.dim.as_deref())
             .chain(self.block_residual.size.as_deref())

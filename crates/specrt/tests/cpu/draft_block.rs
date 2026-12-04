@@ -134,3 +134,30 @@ fn markov_and_confidence_kernels_match_the_draft_round() {
     println!("worst markov {worst:e} worst confidence {worst_conf:e}");
     assert!(worst < LOGITS_BOUND && worst_conf < CONFIDENCE_BOUND);
 }
+
+fn v41_spec() -> specrt::spec::Spec {
+    let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
+    specrt::spec::Spec::from_hf_config_serving(&json).unwrap()
+}
+
+#[test]
+fn the_v41_spec_reads_a_block_drafter_from_its_family_and_config() {
+    let spec = v41_spec();
+    let (m, b) = spec.block_drafter().expect("block drafter");
+    let (c, _, _) = setup();
+    assert_eq!((m.layers, b.size, b.noise_token, b.markov_rank), (c.layers, c.block, c.noise_token, 32));
+    assert!(spec.speculative().is_none(), "the chained draft path stays off");
+    assert!(m.layout.is_none());
+}
+
+#[test]
+fn a_block_drafter_without_taps_or_with_too_many_draft_tokens_is_refused() {
+    let mut spec = v41_spec();
+    spec.mtp.as_mut().unwrap().draft_tokens = 5;
+    let e = spec.validate().unwrap_err().to_string();
+    assert!(e.contains("below the block size"), "{e}");
+    let mut spec = v41_spec();
+    spec.hyper.as_mut().unwrap().taps.clear();
+    let e = spec.validate().unwrap_err().to_string();
+    assert!(e.contains("taps"), "{e}");
+}

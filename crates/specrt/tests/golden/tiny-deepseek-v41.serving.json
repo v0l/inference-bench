@@ -836,6 +836,16 @@
       }
     ]
   },
+  "mtp": {
+    "layers": 2,
+    "draft_tokens": 2,
+    "speculate": true,
+    "block": {
+      "size": 5,
+      "noise_token": 3,
+      "markov_rank": 32
+    }
+  },
   "vision": {
     "config": {
       "depth": 2,

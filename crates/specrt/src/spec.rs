@@ -1961,6 +1961,16 @@ pub struct Mtp {
     pub layout: Option<MtpLayout>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub defer_commit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockDraft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDraft {
+    pub size: usize,
+    pub noise_token: usize,
+    pub markov_rank: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2035,7 +2045,7 @@ fn default_true() -> bool {
 
 impl Mtp {
     pub fn new(layers: usize) -> Mtp {
-        Mtp { layers, draft_tokens: default_draft_tokens(), speculate: true, max_batch: None, graph: false, head_quant: None, layout: None, defer_commit: true }
+        Mtp { layers, draft_tokens: default_draft_tokens(), speculate: true, max_batch: None, graph: false, head_quant: None, layout: None, defer_commit: true, block: None }
     }
 }
 
@@ -2834,6 +2844,7 @@ impl Spec {
             crate::family::BlockKind::FromConfig => config_hybrid,
         };
         let (qkv_bias, o_bias, qk_norm, output_gate) = attn_flags;
+        let block_draft = family.mtp_block.read(&value);
         let multiplier = |key: &Option<String>| key.as_deref().and_then(|k| value.get(k)).and_then(|v| v.as_f64());
         let head_dim = match family.attention.head_dim.as_deref() {
             Some(expr) => {
@@ -3075,8 +3086,8 @@ impl Spec {
                 bias: family.mlp.bias,
             },
             moe,
-            mtp: (family.mtp && (hybrid || family.mtp_layout.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp"))
-                .then(|| Mtp { layout: family.mtp_layout.clone(), ..Mtp::new(hf.mtp_num_hidden_layers) }),
+            mtp: (family.mtp && (hybrid || family.mtp_layout.is_some() || block_draft.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp"))
+                .then(|| Mtp { layout: family.mtp_layout.clone(), block: block_draft, ..Mtp::new(hf.mtp_num_hidden_layers) }),
             linear_attention,
             mixer,
             hyper: family.hyper.read(&value),
@@ -3135,7 +3146,13 @@ impl Spec {
             Some(h) => bail!("head_quant {h:?} is not supported (bf16, fp8_channel and nvfp4_g16 are)"),
         }
         if let Some(m) = &self.mtp {
-            ensure!(m.layers == 1, "[mtp] layers = {} is not supported (one MTP layer is)", m.layers);
+            ensure!(m.block.is_some() || m.layers == 1, "[mtp] layers = {} is not supported (one MTP layer is)", m.layers);
+            if let Some(b) = &m.block {
+                ensure!(m.layers >= 1, "[mtp.block] needs at least one drafter layer");
+                ensure!(self.hyper.as_ref().is_some_and(|h| !h.taps.is_empty() && h.tap_rows > 0), "[mtp.block] reads the [hyper] taps: the spec needs taps and tap_rows");
+                ensure!(m.draft_tokens < b.size, "[mtp] draft_tokens {} must be below the block size {}", m.draft_tokens, b.size);
+                ensure!(m.layout.is_none(), "[mtp.block] names its tensors itself, it takes no [mtp.layout]");
+            }
             ensure!((1..=MAX_DRAFT_TOKENS).contains(&m.draft_tokens), "[mtp] draft_tokens must be 1 to {MAX_DRAFT_TOKENS}, not {}", m.draft_tokens);
             ensure!(m.max_batch != Some(0), "[mtp] max_batch must be at least 1");
             match m.head_quant {
@@ -3151,7 +3168,8 @@ impl Spec {
             if let Some(l) = &m.layout {
                 l.validate()?;
             }
-            if let Some(h) = self.gated_residual() {
+            if m.block.is_some() {
+            } else if let Some(h) = self.gated_residual() {
                 let l = self.mtp_layout();
                 ensure!(l.fc_hidden.is_some() && l.mixer.is_some(), "[mtp] on a [gated_residual] spec takes the {} stream hidden: its [mtp.layout] needs fc_hidden and mixer", h.streams);
                 ensure!(self.moe.is_some(), "[mtp] on a [gated_residual] spec runs the gated MoE block, so it needs [moe]");
@@ -3159,7 +3177,7 @@ impl Spec {
                 let l = self.mtp_layout();
                 ensure!(l.fc_hidden.is_none() && l.mixer.is_none(), "[mtp.layout] fc_hidden and mixer take the streams of a [gated_residual] spec");
             }
-            ensure!(self.linear_attention.is_some() || m.layout.is_some(), "[mtp] on a spec without [linear_attention] needs a [mtp.layout] naming its tensors");
+            ensure!(m.block.is_some() || self.linear_attention.is_some() || m.layout.is_some(), "[mtp] on a spec without [linear_attention] needs a [mtp.layout] naming its tensors");
         }
         match self.act_quant {
             ActQuant::None => {}
@@ -4004,7 +4022,11 @@ impl Spec {
     }
 
     pub fn speculative(&self) -> Option<&Mtp> {
-        self.mtp.as_ref().filter(|m| m.speculate)
+        self.mtp.as_ref().filter(|m| m.speculate && m.block.is_none())
+    }
+
+    pub fn block_drafter(&self) -> Option<(&Mtp, &BlockDraft)> {
+        self.mtp.as_ref().filter(|m| m.speculate).and_then(|m| m.block.as_ref().map(|b| (m, b)))
     }
 
     pub fn streamed_mtp(&self) -> bool {

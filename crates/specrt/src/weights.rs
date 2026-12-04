@@ -2515,7 +2515,11 @@ impl Checkpoint {
     }
 
     pub fn drop_absent_mtp(&self, spec: &mut Spec) -> bool {
-        let absent = spec.mtp.is_some() && !self.has(&spec.mtp_layout().fc);
+        let probe = match spec.mtp.as_ref().and_then(|m| m.block.as_ref()) {
+            Some(_) => "mtp.0.main_proj.weight".to_string(),
+            None => spec.mtp_layout().fc,
+        };
+        let absent = spec.mtp.is_some() && !self.has(&probe);
         if absent {
             spec.mtp = None;
         }

@@ -119,6 +119,9 @@ family deepseek_v41 {
         }
     }
     extends = "deepseek_v4";
+    fields {
+        mtp_num_hidden_layers = ["num_nextn_predict_layers"];
+    }
     hyper {
         carry = true;
         eps = "hc_eps";
@@ -137,7 +140,12 @@ family deepseek_v41 {
     moe {
         image_bias = true;
     }
-    mtp = false;
+    mtp = true;
+    mtp_block {
+        markov_rank = "dspark_markov_rank";
+        noise_token = "dspark_noise_token_id";
+        size = "dspark_block_size";
+    }
     prelude {
         count = "engram_layers";
         host {
