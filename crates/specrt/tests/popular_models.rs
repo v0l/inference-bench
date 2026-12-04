@@ -1196,7 +1196,7 @@ fn a_parked_gap_is_listed_with_its_reason_and_never_ranked() {
     }
     let listed = section(&doc, "Parked gaps");
     let line = listed.lines().find(|l| l.starts_with("| model_type llada |")).expect("llada row");
-    assert!(line.contains("#1336") && line.contains("GSAI-ML/LLaDA-8B-Instruct"), "{line}");
+    assert!(line.contains("#1336") && line.contains("GSAI-ML/LLaDA-1.5"), "{line}");
 }
 
 #[test]
