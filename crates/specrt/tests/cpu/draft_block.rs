@@ -141,6 +141,20 @@ fn v41_spec() -> specrt::spec::Spec {
 }
 
 #[test]
+fn the_block_drafter_kernels_compile_with_nvrtc_without_a_device() {
+    if specrt::hardware::skip_without_nvrtc() {
+        return;
+    }
+    use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+    let module = specrt::codegen::Module::generate_kv(&v41_spec(), 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+    let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string()], ..Default::default() };
+    let ptx = compile_ptx_with_opts(&module.source, opts).unwrap_or_else(|e| panic!("{e:?}")).to_src();
+    for name in ["markov_bias", "confidence_head", "v41_block_attn"] {
+        assert!(module.kernels.contains(&name) && ptx.contains(name), "{name}");
+    }
+}
+
+#[test]
 fn the_v41_spec_reads_a_block_drafter_from_its_family_and_config() {
     let spec = v41_spec();
     let (m, b) = spec.block_drafter().expect("block drafter");
