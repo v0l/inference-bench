@@ -7,7 +7,6 @@ excluded = [
   "bigscience/bloomz-560m",
 ]
 
-unproven_vision = ["deepseek_v41"]
 
 [parked."model_type llada"]
 issue = 1336

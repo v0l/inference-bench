@@ -34,6 +34,7 @@ The mma path runs with NVFP4 experts and `[mlp] act_quant = "fp4"` on sm_12x for
 | `policy` | `score` | `lru`, `frequency`, `score` |
 | `promote_margin`, `score_half_life`, `promote_per_step` | 1.15, 64, 16 | score policy |
 | `row_cache_mb` | 512 | megabytes per host mapped table (an Engram table) of rows already read, least recently used out, the hottest half pinned every 64 gathers (`rowcache::RowCache`); 0 turns it off |
+| `table_dir` | none | folder of raw copies of host mapped tables, one file per tensor named like the tensor without its root (`layers.1.engram.table.weight`); with the folder set every host mapped table must have its file there (a missing or wrong sized file fails the load) and is read from it (`rowcache::FileRows`, size checked against rows times row bytes) instead of the checkpoint shard, so a table can sit on NVMe while the shards stay on slow disks |
 | `pointer_table` | off | decode a fully resident layer straight from a slot table |
 | `hotlist` | none | expert use counts from a calibration run (`--save-hotlist`, or `<spec>.hotlist`) |
 | `routing_trace` | none | file that gets one line per layer and step, `<layer> <expert ids>` (a pipeline writes `<file>.stage<N>` per stage, layers numbered within the stage); replay it with `bench --replay-trace <file> <experts per layer> <slots>...` (LRU, frequency and a held out hotlist: built from the first half of the trace, counted on the second) |

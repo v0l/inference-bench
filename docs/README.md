@@ -65,6 +65,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [guides/server.md](guides/server.md) | `inference-bench-server`: endpoints, config, metrics, packaging, request fields |
 | [guides/specs-update.md](guides/specs-update.md) | where specs come from and how they update from GitHub |
 | [guides/haru-validation.md](guides/haru-validation.md) | checking the Haru engine against its reference package |
+| [guides/gpu-windows.md](guides/gpu-windows.md) | `scripts/gpu-window.sh`: GLM stop window, own capped unit, restart watchdog, dry run |
 
 ## generated: written or read by scripts and tests
 

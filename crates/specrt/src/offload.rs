@@ -32,6 +32,8 @@ pub struct OffloadSettings {
     pub score_half_life: u32,
     pub promote_per_step: usize,
     pub row_cache_mb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_dir: Option<String>,
 }
 
 impl Eq for OffloadSettings {}
@@ -66,6 +68,7 @@ impl Default for OffloadSettings {
             score_half_life: 64,
             promote_per_step: 16,
             row_cache_mb: 512,
+            table_dir: None,
         }
     }
 }

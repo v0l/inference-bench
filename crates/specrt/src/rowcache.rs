@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,6 +7,46 @@ pub trait RowSource: Send + Sync + 'static {
     fn rows(&self) -> usize;
     fn row_bytes(&self) -> usize;
     fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()>;
+}
+
+impl RowSource for Box<dyn RowSource> {
+    fn rows(&self) -> usize {
+        (**self).rows()
+    }
+    fn row_bytes(&self) -> usize {
+        (**self).row_bytes()
+    }
+    fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()> {
+        (**self).read_row(id, out)
+    }
+}
+
+pub struct FileRows {
+    map: memmap2::Mmap,
+    rows: usize,
+    row_bytes: usize,
+}
+
+impl FileRows {
+    pub fn open(path: &std::path::Path, rows: usize, row_bytes: usize) -> Result<Self> {
+        let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let map = unsafe { memmap2::Mmap::map(&file)? };
+        anyhow::ensure!(map.len() == rows * row_bytes, "{} holds {} bytes, expected {rows} rows of {row_bytes}", path.display(), map.len());
+        Ok(FileRows { map, rows, row_bytes })
+    }
+}
+
+impl RowSource for FileRows {
+    fn rows(&self) -> usize {
+        self.rows
+    }
+    fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+    fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()> {
+        out.copy_from_slice(&self.map[id * self.row_bytes..(id + 1) * self.row_bytes]);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -195,6 +235,21 @@ mod tests {
 
     fn decode(out: &[u8]) -> Vec<u32> {
         out.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn a_table_file_serves_rows_and_refuses_a_wrong_size() {
+        let dir = std::env::temp_dir().join(format!("rowfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t");
+        let bytes: Vec<u8> = (0..10u32).flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let c = RowCache::new(FileRows::open(&path, 10, 4).unwrap(), 0);
+        let mut out = Vec::new();
+        c.gather(&[7, 2, 99], &mut out).unwrap();
+        assert_eq!(decode(&out), vec![7, 2, 0]);
+        assert!(FileRows::open(&path, 11, 4).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
