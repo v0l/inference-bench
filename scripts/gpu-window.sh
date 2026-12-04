@@ -86,9 +86,9 @@ if [ -z "$WINDOW_DRY" ]; then
   run=$(curl -s localhost:8001/metrics | grep '^vllm:num_requests_running' | awk '{print $2}')
   log "glm stop $(date +%T) running=$run"
   [ "$run" = "0.0" ] || { log "busy, abort"; exit 1; }
-  SERVER_CMD="$D/release/inference-bench-server --config $D/server.toml"
-  SERVER_UP="curl -s localhost:8199/v1/models | grep -q v41"
-  ASK='for q in "What is the capital of France?" "Write one sentence about the sea."; do s=$(date +%s.%N); curl -s localhost:8199/v1/chat/completions -H "content-type: application/json" -d "{\"model\":\"v41\",\"max_tokens\":24,\"messages\":[{\"role\":\"user\",\"content\":\"$q\"}]}" >> $D/replies.log; echo " wall=$(echo "$(date +%s.%N) - $s" | bc) q=$q" >> $D/replies.log; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader >> $D/replies.log; done; curl -s localhost:8199/metrics > $D/metrics.txt'
+  [ -n "$SERVER_CMD" ] || SERVER_CMD="$D/release/inference-bench-server --config $D/server.toml"
+  [ -n "$SERVER_UP" ] || SERVER_UP="curl -s localhost:8199/v1/models | grep -q v41"
+  [ -n "$ASK" ] || ASK='for q in "What is the capital of France?" "Write one sentence about the sea."; do s=$(date +%s.%N); curl -s localhost:8199/v1/chat/completions -H "content-type: application/json" -d "{\"model\":\"v41\",\"max_tokens\":24,\"messages\":[{\"role\":\"user\",\"content\":\"$q\"}]}" >> $D/replies.log; echo " wall=$(echo "$(date +%s.%N) - $s" | bc) q=$q" >> $D/replies.log; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader >> $D/replies.log; done; curl -s localhost:8199/metrics > $D/metrics.txt'
   systemctl --user stop glm53-flash.service
   docker rm -f glm-uncensored >/dev/null 2>&1
   sleep 5
