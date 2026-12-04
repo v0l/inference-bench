@@ -55,6 +55,14 @@ pub struct Tensors {
 }
 
 impl Tensors {
+    pub fn empty() -> Self {
+        Self { map: HashMap::new() }
+    }
+
+    pub fn insert(&mut self, name: String, values: Vec<f32>) {
+        self.map.insert(name, values);
+    }
+
     pub fn load(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Self> {
         let bytes = std::fs::read(path)?;
         let st = SafeTensors::deserialize(&bytes)?;
@@ -310,12 +318,28 @@ pub struct Round {
 pub fn draft_round(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], rows: usize, token: usize, pos: usize) -> Result<Round> {
     ensure!(taps.len() == c.targets.len(), "{} taps for {} target layers", taps.len(), c.targets.len());
     ensure!(pos < rows, "position {pos} is past the {rows} tapped rows");
+    draft_window(c, t, taps, 0, token, pos)
+}
+
+pub fn window_start(c: &BlockDraftConfig, pos: usize) -> usize {
+    (pos + 1).saturating_sub(c.sliding_window)
+}
+
+pub fn draft_window(c: &BlockDraftConfig, t: &Tensors, taps: &[Vec<f32>], first: usize, token: usize, pos: usize) -> Result<Round> {
+    ensure!(taps.len() == c.targets.len(), "{} taps for {} target layers", taps.len(), c.targets.len());
+    let lo = window_start(c, pos);
+    ensure!(first <= lo, "tapped rows start at {first}, the window starts at {lo}");
     let (h, n, block) = (c.hidden_size, c.hc_mult, c.block);
+    ensure!(taps.iter().all(|tap| tap.len() >= (pos + 1 - first) * h), "a tap holds fewer than {} rows", pos + 1 - first);
     let proj = t.get("mtp.0.main_proj.weight")?;
     let norm = t.get("mtp.0.main_norm.weight")?;
     let main_x: Vec<Vec<f32>> = (0..=pos)
         .map(|r| {
-            let joined: Vec<f32> = taps.iter().flat_map(|tap| tap[r * h..(r + 1) * h].iter().cloned()).collect();
+            if r < lo {
+                return Vec::new();
+            }
+            let at = r - first;
+            let joined: Vec<f32> = taps.iter().flat_map(|tap| tap[at * h..(at + 1) * h].iter().cloned()).collect();
             rms(&matvec(proj, h, joined.len(), &joined), Some(norm), c.rms_norm_eps)
         })
         .collect();

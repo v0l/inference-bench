@@ -4028,6 +4028,11 @@ impl Spec {
         self.mtp.as_ref().filter(|m| m.speculate && m.block.is_none())
     }
 
+    pub fn tap_ring_rows(&self) -> usize {
+        let rows = self.hyper.as_ref().map_or(0, |h| h.tap_rows);
+        rows + self.block_drafter().map_or(0, |(_, b)| b.size)
+    }
+
     pub fn block_drafter(&self) -> Option<(&Mtp, &BlockDraft)> {
         self.mtp.as_ref().filter(|m| m.speculate).and_then(|m| m.block.as_ref().map(|b| (m, b)))
     }
