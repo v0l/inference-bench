@@ -141,15 +141,14 @@ fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable)
 
 fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
     let cache_bytes = spec.runtime.offload.row_cache_mb << 20;
-    Ok(ck
-        .host_prelude_tables(spec, i, global)?
+    ck.host_prelude_tables(spec, i, global)?
         .into_iter()
         .map(|table| {
             let source = table_source(ck, spec, &table)?;
             let rows = Arc::new(crate::rowcache::RowCache::new(source, cache_bytes));
             Ok(HostRuntime { table, rows, gathers: Default::default(), staging: Default::default(), iota: Default::default() })
         })
-        .collect::<Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<StoredWeights> {
