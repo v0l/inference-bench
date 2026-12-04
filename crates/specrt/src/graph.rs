@@ -424,6 +424,8 @@ fn vision_op(node: &Node, block: usize, deepstack: Option<usize>) -> Result<Visi
         "vpool" => VisionOp::Pool,
         "vshuffle" => VisionOp::Shuffle,
         "vadapter" => VisionOp::Adapter,
+        "vfinal_norm" => VisionOp::FinalNorm,
+        "valign" => VisionOp::Align,
         other => bail!("unknown vision op {other}"),
     })
 }
@@ -434,6 +436,7 @@ fn vision_holds(when: Option<&str>, deepstack: Option<usize>, cfg: &VisionConfig
             "deepstack" => deepstack.is_some(),
             "pooled" => cfg.pooled(),
             "tiled" => cfg.tiled(),
+            "padded" => cfg.padded(),
             "merged" => cfg.tower == crate::vision::Tower::Merged,
             _ => false,
         })

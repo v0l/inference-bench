@@ -120,6 +120,8 @@ graph decoder {
         { op = "vpool", when = "pooled" },
         { op = "vshuffle", when = "tiled" },
         { op = "vadapter", when = "tiled" },
+        { op = "vfinal_norm", when = "padded" },
+        { op = "valign", when = "padded" },
     ];
     window = [
         { op = "cross_kv", when = "cross" },

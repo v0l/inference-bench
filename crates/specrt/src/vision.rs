@@ -893,7 +893,6 @@ impl Vision {
             config.placeholder = spec.placeholder.clone();
             config.out_hidden_size = text.get("hidden_size").and_then(|v| v.as_u64()).context("text_config has no hidden_size")? as usize;
             ensure!(config.downsample_ratio.is_some() && config.max_image_tokens.is_some() && config.min_pixels.is_some(), "vision_config has no downsample_ratio, max_image_tokens or min_pixels");
-            config.hidden_act.get_or_insert_with(|| "silu".into());
         }
         if spec.pooled {
             let text = top.get("text_config").unwrap_or(&top);

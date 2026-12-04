@@ -16,7 +16,7 @@ Real checkpoints are over one card (V4-Flash 160 GB), so they load through place
 
 ## V4.1 (`deepseek_v41`)
 
-`family-deepseek_v41.kir` extends this family. The checkpoint config nests the text model under `text_config` beside a `vision_config`; the family reads `text_config` and ignores the vision tower. Reference: vLLM `vllm/models/deepseek_v41/` (`attention.py`, `compressor.py`, `common/ops/fused_compress_quant_cache.py`, `common/ops/indexer_k_store.py`, `common/engram.py`, `nvidia/model.py`) and `model_executor/kernels/attention/dsa/candidate_blocks.py`. There is no transformers class.
+`family-deepseek_v41.kir` extends this family. The checkpoint config nests the text model under `text_config` beside a `vision_config`; the family reads `text_config` and the padded `vision_config` (see `docs/design/vision.md`). Reference: vLLM `vllm/models/deepseek_v41/` (`attention.py`, `compressor.py`, `common/ops/fused_compress_quant_cache.py`, `common/ops/indexer_k_store.py`, `common/engram.py`, `nvidia/model.py`) and `model_executor/kernels/attention/dsa/candidate_blocks.py`. There is no transformers class.
 
 ### The math
 
@@ -42,7 +42,7 @@ Notation: token position `p`, layer `l`, `r = compress_ratios[l]`, `rms(v, w) = 
 
 **Engram** (on `engram_layer_ids`, before the layer's attention mix, on all streams). Token ids go through a compressed map built from the tokenizer (`NFKC, NFD, strip accents, lowercase, collapse whitespace, strip`; a token whose single token decode holds U+FFFD keys by its raw piece), size `engram_compressed_vocab_size`. With `N = engram_max_ngram_size`, multipliers `m_k = 2 numpy default_rng(10007 l).integers(0, max(1, (2^63 - 1) / V_c / 2))[k] + 1`, `k < N`. For order `n = 2 .. N`: `h_n = xor_{k < n} m_k t_{p-k}` (positions before 0 read the mapped `engram_pad_token_id`); head `j` of order `n` gathers row `h_n mod P + O` of the layer's table, where the primes `P` are the primes above `engram_vocab_size - 1` taken in order over (layer, order, head) and `O` sums the earlier primes of the layer. The `(N - 1) engram_n_heads` rows of `engram_head_dim` go through `wkv` to `hc_mult` keys and one value of `hidden_size`; per stream `s`: `g = sum(x_s q_s k_s key_s) rsqrt(mean x_s^2 + eps) rsqrt(mean key_s^2 + eps) / sqrt(hidden)`, `x_s += sigmoid(sign(g) sqrt(max(|g|, 1e-6))) value`.
 
-**Not served:** the vision tower, the `num_nextn_predict_layers` MTP layers and the `dspark_*` draft heads.
+**Not served:** the `num_nextn_predict_layers` MTP layers and the `dspark_*` draft heads. Image input is implemented (tower, aligner, span, `bias_vl`, Engram mask) and checked on the tiny fixture on CPU against torch; the GPU run and the real shards are not verified yet.
 
 ### In the family
 
