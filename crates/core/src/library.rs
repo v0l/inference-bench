@@ -637,7 +637,19 @@ fn folder_model_name(dir: &Path) -> Option<String> {
     dir.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
+fn hub_repo_of(dir: &Path) -> Option<(String, PathBuf)> {
+    dir.ancestors().find_map(|d| {
+        let slug = d.file_name()?.to_str()?.strip_prefix("models--")?;
+        Some((slug.replacen("--", "/", 1), d.to_path_buf()))
+    })
+}
+
 fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> {
+    if repo.is_empty()
+        && let Some((repo, root)) = hub_repo_of(dir)
+    {
+        return safetensors_model(dir, &repo, &root);
+    }
     if dir.join("model_index.json").is_file() {
         return pipeline_model(dir, repo, root);
     }
@@ -954,6 +966,19 @@ mod tests {
         std::fs::write(dir.join("config.json"), fixture("qwen3-0.6b.config.json")).unwrap();
         std::fs::write(dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_model_folder_that_is_the_hub_dir_lists_each_snapshot_by_its_repo_id() {
+        let hub = temp("hubdir");
+        let config = fixture("qwen3-0.6b.config.json");
+        let snap = hf_model(&hub, "Qwen/Qwen4-35B-A3B", &config);
+        let found = scan_folder(&hub);
+        assert_eq!(found.len(), 1, "{:?}", found.iter().map(|m| &m.name).collect::<Vec<_>>());
+        assert_eq!(found[0].name, "Qwen/Qwen4-35B-A3B");
+        assert_eq!(found[0].model_id("specrt"), "Qwen/Qwen4-35B-A3B");
+        assert_eq!(found[0].path, snap);
+        assert_eq!(found[0].root, hub.join("models--Qwen--Qwen4-35B-A3B"));
     }
 
     #[test]
