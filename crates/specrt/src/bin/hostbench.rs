@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use cudarc::driver::CudaContext;
 use specrt::diskio::{DirectFile, ReadAt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 const GIB: usize = 1 << 30;
