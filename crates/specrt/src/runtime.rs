@@ -2017,6 +2017,12 @@ impl Runtime {
             device_free: free,
         });
         tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
+        let pinned = self.layers.iter().filter_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).all(|h| h.is_pinned());
+        let policy = crate::offload::effective_policy(off.policy, pinned);
+        if policy != off.policy {
+            tracing::info!(configured = ?off.policy, using = ?policy, "expert pages are not all pinned in host memory, so the score policy cannot promote them; using lru");
+        }
+        let off = &crate::offload::OffloadSettings { policy, ..off.clone() };
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,

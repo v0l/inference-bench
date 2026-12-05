@@ -119,6 +119,10 @@ impl HostExperts {
         self.parts.iter().map(|p| p.per).sum()
     }
 
+    pub(in crate::runtime) fn is_pinned(&self) -> bool {
+        matches!(self.buf, Backing::Pinned(_))
+    }
+
     pub(in crate::runtime) fn slot_bytes(&self) -> u64 {
         self.entry_bytes().max(1) as u64
     }

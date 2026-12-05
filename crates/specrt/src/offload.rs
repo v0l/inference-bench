@@ -648,6 +648,10 @@ pub fn scratch_slots(slots: usize, top_k: usize) -> usize {
     top_k.max(slots / 16).clamp(1, slots.max(1))
 }
 
+pub fn effective_policy(policy: Policy, every_layer_pinned: bool) -> Policy {
+    if policy == Policy::Score && !every_layer_pinned { Policy::Lru } else { policy }
+}
+
 pub fn score_pool(slots: usize, top_k: usize, cached_pages: usize, settings: &OffloadSettings) -> (usize, usize) {
     if settings.pointer_table && slots >= cached_pages { (0, 0) } else { (scratch_slots(slots, top_k), settings.promote_per_step) }
 }
@@ -957,6 +961,13 @@ impl OffloadPlan {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn score_policy_needs_every_layer_pinned_else_lru() {
+        use super::{Policy, effective_policy};
+        assert_eq!(effective_policy(Policy::Score, true), Policy::Score);
+        assert_eq!(effective_policy(Policy::Score, false), Policy::Lru);
+        assert_eq!(effective_policy(Policy::Frequency, false), Policy::Frequency);
+    }
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
