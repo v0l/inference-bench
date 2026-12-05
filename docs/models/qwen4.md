@@ -40,19 +40,28 @@ Nothing needs a new kir primitive or pipeline feature, so the engine pieces step
 ## Real load plan
 
 The planner counts 111.0 GB for the text and MTP weights (hub 113.6 GB with the vision tower), so one 96 GB card does not hold it. Two cards (192 GB) hold it with about 80 GB left for KV and activations, so the plan is a two stage split across both cards with no host or NVMe tier; one card plus host RAM also works but is slower. The n-gram table (128 shards joined into one `ple_table`, bf16) sits on the first stage. 
-## Real load result (5 Dec, #1917, both cards, GLM stopped by the user)
+## Real load result (5 Dec, #1952, both cards)
 
-Download: `HF_HUB_CACHE=/core/Backup/models/huggingface/hub hf download Qwen/Qwen4-35B-A3B`, 113.6 GB in 33 shards plus tokenizer files, about 16 min on /core (3.1 TB free before). The load dialog lists it through a symlink in `~/.cache/huggingface/hub` to the /core hub folder (a model folder pointing at the hub dir itself gives a mangled id).
+Weights come from `/core/Backup/models/huggingface/hub` (`HF_HUB_CACHE`). The 128 n-gram shards (41.0 GB bf16) are one stored `ple_table`: the loader keeps them as bf16 parts and uploads them part by part into one device buffer, never as f32 (test `the_ngram_table_is_uploaded_in_its_stored_bf16_bytes_and_the_planner_counts_those_bytes`). The planner and the loader agree on TP through the served spec (`fit::as_served` takes the whole served spec, test `the_planner_offers_tp_only_where_the_loader_accepts_it`), the profiles pick fp8 KV only for stock k and v states (`solve::tests::the_profiles_pick_fp8_kv_only_for_stock_states`), and a model folder that is the hub dir lists each snapshot by its repo id.
 
-The repo ships `tokenizer.json` only under `tokenizer-compat/`; `find_in_snapshot` now looks there too (test `find_in_snapshot_reads_the_tokenizer_compat_folder`).
+Server run on both cards (`inference-bench-server --config` with two `[[placement.devices]]`, 90 GiB each), 4096 context, 2 slots:
 
-The real load did not reach serving. Dialog journey in headless sway on lavapipe, read from screenshots:
-
-| Step | Result |
+| Measure | Result |
 |---|---|
-| Models page, search Qwen4 | one card, 105.8 GB, `Qwen4MoeForConditionalGeneration`, BF16, context 1,048,576, runs here |
-| Load dialog, max performance | plans TP 2 on both cards, 36.5 GB each, 187.9 GB free; load fails: `tp does not split appended attention projections yet` |
-| Load dialog, low memory | plans one card, 64.9 GB on GPU 0; load fails: `fp8 KV needs the stock k and v states` |
-| Low memory with FP16 KV | plans 65.0 GB on GPU 0; load fails after about 6 min at 2.7 GB used: `CUDA_ERROR_OUT_OF_MEMORY`, log `device weights allocation of 0 bytes failed; gpu0 free 98.4 GB` |
+| Plan | pipeline, GPU 0 layers 0..2 (45.5 GB), GPU 1 layers 2..40 (66.2 GB); MTP off in a pipeline |
+| Load time (cold /core) | 285 s (128 s and 138 s weight reads per stage) |
+| Host RAM after stage load | 0.56 GB anonymous |
+| "The capital of France is" | `The capital of France is **Paris**.`, 8 tokens |
+| TTFT | 0.14 to 0.16 s (5 and 36 token prompts) |
+| Decode | 7.4 tok/s, 134 ms per step, stage 1 holds 123 ms of it |
+| Cards after the run | no process of ours on either card (checked by uuid) |
 
-The last failure is the n-gram table: 41.0 GB of the 113.6 GB are `ngram_embedding` shards, and `Checkpoint::ple_head` reads them as f32 and `upload_ple` uploads f32, so the table is about 82 GB on one stage while the planner counts bf16. Filed as #1952 with the other two gaps. No prompt was sent, so there are no TTFT or decode numbers; the tiny fixture result stays the numeric proof (a transformers run of this size does not fit on CPU). `nvidia-smi --query-compute-apps` showed no process of ours on either card after each failure; GLM was not restarted (the user's call).
+One card does not hold the model (103.4 GB of weights against 86 GiB after the reserve), and the planner says so instead of failing at upload. TP 2 stays off for qwen4 because the QSA indexer projection is appended, which `tp::supports` refuses.
+
+## Dialog walk (5 Dec, #1952)
+
+`inference-bench-ui` in a private headless sway on lavapipe, model folder set to the hub dir itself, both cards through `gpu-run 0,1`. Max performance showed pipeline GPU 0 layers 0..22 (77.8 GB) and GPU 1 layers 22..39 (32.3 GB), MTP on, 32 requests. The server then placed the same split (`solved placement ... GPU 0 layers 0..22, GPU 1 layers 22..40`), and nvidia-smi showed 46.7 GB and 32.7 GB while the first stages loaded. Low memory first planned fp8 KV and layers 0..23 and 23..39; with the fix it plans f16 KV, MTP off, GPU 0 layers 0..2 (42.3 GB) and GPU 1 layers 2..40 (61.4 GB). The app loaded it in 281 s on GPU 0 + GPU 1 (111.2 GB) and answered `/v1/chat/completions` through its own server, 7.5 tok/s, TTFT 0.14 s, stage busy 15.8 ms and 118.0 ms.
+
+Split A/B at 4096 context, one stream, greedy decode: GPU 0 layers 0..2 and GPU 1 layers 2..40 gave 7.40 to 7.50 tok/s (stage busy 15.8 ms and 118.0 ms per step); GPU 0 layers 0..23 and GPU 1 layers 23..40 gave 7.40 tok/s (79.8 ms and 55.4 ms). The two stage times add up to about 134 ms either way, because one stream runs the stages one after the other, so balancing the layers does not speed up a single stream (it helps only when several requests keep both stages busy). Run to run spread was 7.39 to 7.41 tok/s inside one run. The first stage must hold the 41 GB table: `placement::fit_stage` refuses a prelude layer on any later stage (`hold a prelude layer, which needs the token history only the first stage has`), and the planner then fills GPU 0 up to its free memory.
+
+Peak host memory while loading (VmHWM of the server process at the end of the load) was 16.8 GB, of which the anonymous part was 0.5 GB after each stage load (the rest is mmap'd shard pages that the kernel drops under pressure).

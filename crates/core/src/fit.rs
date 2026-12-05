@@ -325,8 +325,13 @@ pub fn as_served(m: &crate::library::LocalModel, d: &mut Described) {
     }
     let Some(served) = std::fs::read_to_string(m.path.join("config.json")).ok().and_then(|t| specrt::spec::Spec::from_hf_config_serving(&t).ok()) else { return };
     let mtp = if served.speculative().is_some() { d.anatomy.mtp_layers } else { 0 };
-    d.spec.mtp = served.mtp;
-    d.spec.mixer = served.mixer;
+    let (name, vision) = (std::mem::take(&mut d.spec.name), d.spec.vision.take());
+    d.spec = served;
+    d.spec.name = name;
+    d.spec.vision = vision;
+    if let Some(st) = &d.structure {
+        d.spec.apply_structure(st);
+    }
     d.anatomy = ModelAnatomy::new(&d.spec, mtp, Some(d.anatomy.max_context));
 }
 
@@ -403,6 +408,48 @@ pub fn plan_for(a: &ModelAnatomy, input: &PlanInput, free: Option<u64>) -> LoadP
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn safetensors_model(name: &str, dir: &std::path::Path) -> crate::library::LocalModel {
+        crate::library::LocalModel {
+            name: name.into(),
+            repo: String::new(),
+            path: dir.to_path_buf(),
+            root: dir.to_path_buf(),
+            format: crate::library::Format::Safetensors,
+            size_bytes: 0,
+            architecture: String::new(),
+            quant: String::new(),
+            context_length: None,
+            files: std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "safetensors")).collect(),
+            support: vec![],
+            origin: None,
+            spec_source: None,
+            vision: false,
+            lineage: None,
+            kind: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_planner_offers_tp_only_where_the_loader_accepts_it() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures");
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&fixtures).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config.json").exists()).collect();
+        dirs.extend(std::fs::read_dir(fixtures.join("popular")).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config.json").exists()));
+        dirs.sort();
+        let mut checked = 0;
+        for dir in dirs {
+            let text = std::fs::read_to_string(dir.join("config.json")).unwrap();
+            let Ok(loader) = specrt::spec::Spec::from_hf_config_serving(&text) else { continue };
+            let name = dir.file_name().unwrap().to_string_lossy().to_string();
+            let m = safetensors_model(&name, &dir);
+            let Ok(mut planned) = describe(&m) else { continue };
+            as_served(&m, &mut planned);
+            let (plan, load) = (specrt::tp::supports(&planned.spec, 2), specrt::tp::supports(&loader, 2));
+            assert_eq!(plan.is_ok(), load.is_ok(), "{name}: planner {plan:?}, loader {load:?}");
+            checked += 1;
+        }
+        assert!(checked > 20, "{checked}");
+    }
 
     fn spec() -> specrt::spec::Spec {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/tests/fixtures/qwen3.5-4b-base.config.json")).unwrap();

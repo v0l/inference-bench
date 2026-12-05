@@ -3998,6 +3998,21 @@ fn low_memory_on_two_gpus_plans_one_gpu_and_shows_one_plan_row() {
 }
 
 #[test]
+fn low_memory_keeps_f16_kv_when_the_model_states_are_not_stock() {
+    let mut h = two_gpu_27b_dialog("low-memory-non-stock");
+    {
+        let d = h.state_mut().load.as_mut().unwrap();
+        d.choice.select(specrt::options::Profile::LowMemory);
+        assert_eq!(d.kv_dtype(), specrt::spec::KvDtype::Fp8);
+        let view = d.view.as_mut().unwrap();
+        let mut extra = view.spec.state[0].clone();
+        extra.name = "index_raw".into();
+        view.spec.state.push(extra);
+        assert_eq!(d.kv_dtype(), specrt::spec::KvDtype::F16);
+    }
+}
+
+#[test]
 fn the_load_dialog_fits_every_window_size() {
     for (w, hgt) in [(1024.0, 700.0), (1280.0, 800.0), (1920.0, 1080.0), (390.0, 844.0)] {
         let mut h = two_gpu_27b_dialog_at(&format!("dialog-fit-{w}"), egui::vec2(w, hgt));

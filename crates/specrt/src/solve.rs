@@ -208,11 +208,13 @@ impl<'a> Search<'a> {
 
     fn options(&self, fallback: bool) -> Vec<Opt> {
         let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.as_ref().is_some_and(|m| m.block.is_none());
-        let dtypes: Vec<KvDtype> = match (self.pinned_dtype(), self.req.mode, fallback) {
-            (Some(d), _, _) => vec![d],
-            (None, _, true) => vec![KvDtype::Fp8],
-            (None, Profile::MaxPerformance, false) => vec![KvDtype::F16, KvDtype::Fp8],
-            (None, Profile::LowMemory, false) => vec![KvDtype::Fp8],
+        let fp8 = crate::state::is_stock(&self.req.spec.state);
+        let dtypes: Vec<KvDtype> = match (self.pinned_dtype(), self.req.mode, fallback, fp8) {
+            (Some(d), _, _, _) => vec![d],
+            (None, _, _, false) => vec![KvDtype::F16],
+            (None, _, true, _) => vec![KvDtype::Fp8],
+            (None, Profile::MaxPerformance, false, _) => vec![KvDtype::F16, KvDtype::Fp8],
+            (None, Profile::LowMemory, false, _) => vec![KvDtype::Fp8],
         };
         let mtps: Vec<bool> = match (self.pinned_mtp(), self.req.mode, has_mtp, fallback) {
             (_, _, false, _) => vec![false],
@@ -626,6 +628,39 @@ mod tests {
         assert!(s.strategy.starts_with(&format!("TP 2 across {} + {}:", names[0], names[1])), "{}", s.strategy);
         assert!(!s.strategy.contains('×'), "{}", s.strategy);
         assert!(s.shortfall.is_none());
+    }
+
+    fn state_kind_specs() -> Vec<(String, Spec, KvDtype)> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut out = vec![("stock k and v".to_string(), spec(), KvDtype::Fp8)];
+        for entry in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let dir = entry.path();
+            let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { continue };
+            let Ok(mut s) = Spec::from_hf_config_serving(&text) else { continue };
+            if crate::state::is_stock(&s.state) || s.attention_layers() == 0 {
+                continue;
+            }
+            s.repo = dir.display().to_string();
+            out.push((format!("non stock states of {}", dir.display()), s, KvDtype::F16));
+        }
+        assert!(out.len() > 1);
+        out
+    }
+
+    #[test]
+    fn the_profiles_pick_fp8_kv_only_for_stock_states() {
+        for (kind, spec, want) in state_kind_specs() {
+            for mode in [Profile::LowMemory, Profile::MaxPerformance] {
+                let s = run(mode, Target::default(), &[], &pair(), &spec);
+                if mode == Profile::LowMemory || want == KvDtype::F16 {
+                    assert_eq!(s.kv_dtype, want, "{kind} {mode:?}");
+                }
+                assert!(want == KvDtype::Fp8 || !s.kv_dtype.is_fp8(), "{kind} {mode:?}");
+                let mut staged = spec.clone();
+                staged.runtime.kv_dtype = s.kv_dtype;
+                crate::state::validate(&staged).unwrap_or_else(|e| panic!("{kind} {mode:?}: {e:#}"));
+            }
+        }
     }
 
     #[test]

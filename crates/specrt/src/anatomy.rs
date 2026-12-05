@@ -294,18 +294,29 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
     }
 }
 
+pub fn prelude_weight_bytes(spec: &Spec, index: usize) -> Vec<(String, u64)> {
+    prelude_weights(spec, index).into_iter().map(|(w, _, bytes, _)| (w, bytes)).collect()
+}
+
+fn prelude_weights(spec: &Spec, index: usize) -> Vec<(String, u64, u64, bool)> {
+    let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(index).is_some()) else { return Vec::new() };
+    let table_width = if spec.quant == Quant::Bf16 && spec.mlp.quant.is_none() { 2 } else { 1 };
+    p.weights()
+        .into_iter()
+        .map(|(w, l)| {
+            let n = spec.weight_len(&l).unwrap_or(0) as u64;
+            let table = n > 1 << 24;
+            (w, n, n * if table { table_width } else { 2 }, table)
+        })
+        .collect()
+}
+
 fn residual_counts(spec: &Spec, index: usize) -> (u64, u64) {
     let len = |w: &str| spec.weight_len(w).unwrap_or(0) as u64;
     let gated: u64 = spec.gated_residual().map_or(0, |h| h.layer_weights().iter().map(|(_, l)| len(l)).sum::<u64>() * h.sites.len() as u64);
-    let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(index).is_some()) else { return (gated, 2 * gated) };
-    let table_width = if spec.quant == Quant::Bf16 && spec.mlp.quant.is_none() { 2 } else { 1 };
-    let mut params = gated;
-    let mut bytes = 2 * gated;
-    for (_, l) in p.weights() {
-        let n = len(&l);
-        params += n;
-        bytes += n * if n > 1 << 24 { table_width } else { 2 };
-    }
+    let weights = prelude_weights(spec, index);
+    let params = gated + weights.iter().map(|w| w.1).sum::<u64>();
+    let bytes = 2 * gated + weights.iter().map(|w| w.2).sum::<u64>();
     (params, bytes)
 }
 

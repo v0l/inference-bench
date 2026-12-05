@@ -347,8 +347,9 @@ impl LoadDialog {
     }
 
     pub fn kv_dtype(&self) -> specrt::spec::KvDtype {
+        let stock = self.view.as_ref().map_or(true, |v| specrt::state::is_stock(&v.spec.state));
         match self.choice.value("runtime.kv_dtype").as_str() {
-            Some("fp8") => specrt::spec::KvDtype::Fp8,
+            Some("fp8") if stock => specrt::spec::KvDtype::Fp8,
             _ => specrt::spec::KvDtype::F16,
         }
     }
@@ -679,7 +680,8 @@ fn context_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field, env: &Env) {
 fn kv_type_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field) {
     let current = kv_kind_of(&d.choice);
     let mut pick = current;
-    let effective = kv_kind_effective(&d.choice);
+    let stock = d.view.as_ref().map_or(true, |v| specrt::state::is_stock(&v.spec.state));
+    let effective = if stock { kv_kind_effective(&d.choice) } else { KvKind::F16 };
     let sizes: Vec<(KvKind, u64)> = KvKind::ALL
         .iter()
         .map(|k| {
