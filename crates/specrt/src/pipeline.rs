@@ -56,7 +56,15 @@ impl PipelineReport {
                 let o = s.offload.unwrap_or_default();
                 format!(
                     "stage{i} gpu{} layers {}..{} calls={} busy_ms_per_call={per_call:.1} hits={} misses={} host_to_vram_bytes={} nvme_reads={} nvme_read_bytes={}",
-                    s.device, s.first_layer, s.end_layer, s.calls, o.vram_hits, o.host_hits + o.nvme_reads, o.host_to_vram_bytes, o.nvme_reads, o.nvme_read_bytes
+                    s.device,
+                    s.first_layer,
+                    s.end_layer,
+                    s.calls,
+                    o.vram_hits,
+                    o.host_hits + o.nvme_reads,
+                    o.host_to_vram_bytes,
+                    o.nvme_reads,
+                    o.nvme_read_bytes
                 )
             })
             .collect();
@@ -177,7 +185,15 @@ impl Pipeline {
                 .iter()
                 .zip(&self.ranges)
                 .zip(&self.stage_stats)
-                .map(|((rt, &(device, first_layer, end_layer)), st)| StageReport { device, first_layer, end_layer, busy_secs: st.busy.as_secs_f64(), calls: st.calls, offload: rt.offload_stats(), rows: rt.row_cache_stats() })
+                .map(|((rt, &(device, first_layer, end_layer)), st)| StageReport {
+                    device,
+                    first_layer,
+                    end_layer,
+                    busy_secs: st.busy.as_secs_f64(),
+                    calls: st.calls,
+                    offload: rt.offload_stats(),
+                    rows: rt.row_cache_stats(),
+                })
                 .collect(),
             hop_secs: self.stats.time.as_secs_f64(),
             hops: self.stats.hops,
