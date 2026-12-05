@@ -155,6 +155,26 @@ fn the_loader_joins_the_ngram_shards_and_reads_the_fused_experts() {
     ck.layer(&s, 3).unwrap();
 }
 
+#[test]
+fn the_ngram_table_is_uploaded_in_its_stored_bf16_bytes_and_the_planner_counts_those_bytes() {
+    let s = Spec::from_hf_config_serving(&config()).unwrap();
+    let ck = specrt::weights::Checkpoint::open(&fixture()).unwrap();
+    let mut staged = s.clone();
+    ck.complete_prelude(&mut staged, 0).unwrap();
+    let stored = ck.stored_prelude(&staged, 1, 1).unwrap();
+    let (name, parts) = stored.iter().find(|(n, _)| n == "ple_embedding.ngram_embedding.weight").expect("the table stays stored");
+    let uploaded: usize = parts.parts.iter().map(|p| p.len()).sum();
+    let pre = staged.prelude.as_ref().unwrap();
+    let (_, len) = pre.weights().into_iter().find(|(w, _)| w == name).unwrap();
+    let values = staged.prelude_weight_len(&len, 1).unwrap();
+    assert_eq!((parts.elem, uploaded), (2, values * 2), "bf16 on the device, never widened to f32");
+    assert!(parts.parts.len() > 1, "one part per checkpoint shard, joined only on the device");
+    let counted = specrt::anatomy::ModelAnatomy::new(&staged, 0, None).layers[1].params;
+    assert!(counted >= values as u64);
+    let planned: Vec<String> = specrt::runtime::planned_weight_names(&ck, &staged);
+    assert!(planned.iter().all(|n| !n.contains("ngram_embedding.shard_")), "the parts are not planned twice");
+}
+
 fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
 }
