@@ -1238,32 +1238,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gathered_table_costs_memory_but_no_decode_reads_so_the_first_stage_takes_its_share_of_layers() {
-        let json = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/Qwen__Qwen4-35B-A3B/config.json")).unwrap();
-        let spec = Spec::from_hf_config_serving(&json).unwrap();
-        let m = CostModel::new(&spec, 4096, 2);
-        let table = crate::anatomy::prelude_weight_bytes(&spec, 1).iter().map(|(_, b)| *b).max().unwrap();
-        assert!(table > 40_000_000_000);
-        assert!(m.layers[1].read_bytes < 1e9, "{}", m.layers[1].read_bytes);
-        assert!(m.layers[1].weight_bytes >= table);
-        let devices = [gpu("g0", "box", 90.0), gpu("g1", "box", 90.0)];
-        for objective in [Objective::Latency, Objective::Throughput] {
-            let mut config = devices.to_vec();
-            config.iter_mut().for_each(|d| d.tp = 1);
-            let p = plan_pipeline_only(&m, &config, objective);
-            let first = p.stages[0].end - p.stages[0].start;
-            eprintln!("{}", p.render());
-            assert!(first >= 8, "{objective:?} gave {first} layers to the first stage\n{}", p.render());
-        }
-    }
-
-    fn plan_pipeline_only(m: &CostModel, devices: &[Device], objective: Objective) -> Placement {
-        let mut m = m.clone();
-        m.max_tp = 1;
-        plan(&m, devices, objective).unwrap()
-    }
-
-    #[test]
     fn a_two_gpu_host_picks_tp2_when_it_fits_one_gpu_but_tp_is_faster() {
         let m = CostModel::new(&qwen27(), 8192, 4);
         let devices = [gpu("g0", "box", 96.0), gpu("g1", "box", 96.0)];

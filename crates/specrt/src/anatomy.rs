@@ -274,9 +274,7 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
     let norm_params = if spec.layers.split { 1 } else { 2 } * spec.dims.hidden as u64;
     let mixer_params = mixer.quantised + mixer.plain;
     let (residual_params, residual_bytes) = residual_counts(spec, index);
-    let (table_params, table_bytes) = gathered_tables(spec, index);
     let fixed = quant_bytes(mixer.quantised, mixer_quant) + 2 * mixer.plain + 2 * norm_params + residual_bytes;
-    let read_fixed = fixed - table_bytes;
     LayerInfo {
         index,
         kind,
@@ -288,8 +286,8 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         router_params: parts.router,
         routed_params: parts.routed,
         shared_params: parts.shared,
-        active_params: mixer_params + parts.active() + norm_params + residual_params - table_params,
-        active_bytes: read_fixed + parts.active_bytes(mlp_quant, expert_quant(spec, mlp_quant)),
+        active_params: mixer_params + parts.active() + norm_params + residual_params,
+        active_bytes: fixed + parts.active_bytes(mlp_quant, expert_quant(spec, mlp_quant)),
         norm_params,
         params: mixer_params + mlp + norm_params + residual_params,
         bytes: fixed + parts.bytes(mlp_quant, expert_quant(spec, mlp_quant)),
@@ -320,10 +318,6 @@ fn residual_counts(spec: &Spec, index: usize) -> (u64, u64) {
     let params = gated + weights.iter().map(|w| w.1).sum::<u64>();
     let bytes = 2 * gated + weights.iter().map(|w| w.2).sum::<u64>();
     (params, bytes)
-}
-
-fn gathered_tables(spec: &Spec, index: usize) -> (u64, u64) {
-    prelude_weights(spec, index).iter().filter(|w| w.3).fold((0, 0), |(p, b), w| (p + w.1, b + w.2))
 }
 
 fn mtp_counts(spec: &Spec, count: usize) -> (u64, u64) {
