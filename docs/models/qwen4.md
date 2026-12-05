@@ -39,4 +39,20 @@ Nothing needs a new kir primitive or pipeline feature, so the engine pieces step
 
 ## Real load plan
 
-The planner counts 111.0 GB for the text and MTP weights (hub 113.6 GB with the vision tower), so one 96 GB card does not hold it. Two cards (192 GB) hold it with about 80 GB left for KV and activations, so the plan is a two stage split across both cards with no host or NVMe tier; one card plus host RAM also works but is slower. The n-gram table (128 shards joined into one `ple_table`, bf16) sits on the first stage. The real load is for a GPU window with the supervisor's go; the window issue carries the exact command.
+The planner counts 111.0 GB for the text and MTP weights (hub 113.6 GB with the vision tower), so one 96 GB card does not hold it. Two cards (192 GB) hold it with about 80 GB left for KV and activations, so the plan is a two stage split across both cards with no host or NVMe tier; one card plus host RAM also works but is slower. The n-gram table (128 shards joined into one `ple_table`, bf16) sits on the first stage. 
+## Real load result (5 Dec, #1917, both cards, GLM stopped by the user)
+
+Download: `HF_HUB_CACHE=/core/Backup/models/huggingface/hub hf download Qwen/Qwen4-35B-A3B`, 113.6 GB in 33 shards plus tokenizer files, about 16 min on /core (3.1 TB free before). The load dialog lists it through a symlink in `~/.cache/huggingface/hub` to the /core hub folder (a model folder pointing at the hub dir itself gives a mangled id).
+
+The repo ships `tokenizer.json` only under `tokenizer-compat/`; `find_in_snapshot` now looks there too (test `find_in_snapshot_reads_the_tokenizer_compat_folder`).
+
+The real load did not reach serving. Dialog journey in headless sway on lavapipe, read from screenshots:
+
+| Step | Result |
+|---|---|
+| Models page, search Qwen4 | one card, 105.8 GB, `Qwen4MoeForConditionalGeneration`, BF16, context 1,048,576, runs here |
+| Load dialog, max performance | plans TP 2 on both cards, 36.5 GB each, 187.9 GB free; load fails: `tp does not split appended attention projections yet` |
+| Load dialog, low memory | plans one card, 64.9 GB on GPU 0; load fails: `fp8 KV needs the stock k and v states` |
+| Low memory with FP16 KV | plans 65.0 GB on GPU 0; load fails after about 6 min at 2.7 GB used: `CUDA_ERROR_OUT_OF_MEMORY`, log `device weights allocation of 0 bytes failed; gpu0 free 98.4 GB` |
+
+The last failure is the n-gram table: 41.0 GB of the 113.6 GB are `ngram_embedding` shards, and `Checkpoint::ple_head` reads them as f32 and `upload_ple` uploads f32, so the table is about 82 GB on one stage while the planner counts bf16. Filed as #1952 with the other two gaps. No prompt was sent, so there are no TTFT or decode numbers; the tiny fixture result stays the numeric proof (a transformers run of this size does not fit on CPU). `nvidia-smi --query-compute-apps` showed no process of ours on either card after each failure; GLM was not restarted (the user's call).
