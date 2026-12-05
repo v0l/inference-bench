@@ -1,0 +1,44 @@
+spec "qwen2.5-0.5b-yarn4" {
+    attention {
+        head_dim = 64;
+        heads = 14;
+        kind = "gqa";
+        kv_heads = 2;
+        qk_norm = false;
+        qkv_bias = true;
+    }
+    dims {
+        hidden = 896;
+        intermediate = 4864;
+        tie_embeddings = true;
+        vocab = 151936;
+    }
+    layers {
+        count = 24;
+        pattern = ["dense"];
+    }
+    mlp {
+        activation = "swiglu";
+    }
+    norm {
+        eps = 1e-6;
+        kind = "rmsnorm";
+    }
+    quant = "bf16";
+    repo = "Qwen/Qwen2.5-0.5B";
+    rope {
+        scaling {
+            factor = 4.0;
+            kind = "yarn";
+            original_max_positions = 32768.0;
+            yarn {
+                attention_factor = 1.138629436111989;
+                beta_fast = 32.0;
+                beta_slow = 1.0;
+                truncate = true;
+            }
+        }
+        style = "neox";
+        theta = 1000000.0;
+    }
+}

@@ -40,6 +40,7 @@ impl HostPool {
             Ok(host) => Ok(PinnedBuf { host, len, used: self.used.clone() }),
             Err(e) => {
                 self.used.fetch_sub(len, Ordering::SeqCst);
+                crate::offload::log_alloc_failure(crate::offload::AllocKind::PinnedHost, len as u64, before as u64);
                 Err(e)
             }
         }

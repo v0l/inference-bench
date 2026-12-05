@@ -19,6 +19,7 @@ pub(super) struct DeviceMoe {
     parallel: Option<DeviceParallel>,
     shared_gate: CudaSlice<f32>,
     score_bias: CudaSlice<f32>,
+    image_bias: CudaSlice<f32>,
     router_bias: CudaSlice<f32>,
     gate_up_bias: CudaSlice<f32>,
     down_bias: CudaSlice<f32>,
@@ -68,12 +69,9 @@ impl StackWeights {
             Stacked::Fp8 { values, grid } => StackWeights::Fp8 { values: stream.clone_htod(values)?, grid: stream.clone_htod(grid)? },
             Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)? },
             Stacked::Ggml { data, tables } => StackWeights::Ggml { data: stream.clone_htod(data)?, tables: stream.clone_htod(tables)? },
-            Stacked::Fp4 { packed, scales, inv_global, input_global } => StackWeights::Fp4 {
-                input_global: *input_global,
-                packed: stream.clone_htod(packed)?,
-                scales: stream.clone_htod(scales)?,
-                inv_global: stream.clone_htod(inv_global)?,
-            },
+            Stacked::Fp4 { packed, scales, inv_global, input_global } => {
+                StackWeights::Fp4 { input_global: *input_global, packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)?, inv_global: stream.clone_htod(inv_global)? }
+            }
         })
     }
 
@@ -116,6 +114,7 @@ impl DeviceMoe {
             parallel: m.norms.as_ref().map(|n| DeviceParallel::upload(stream, n)).transpose()?,
             shared_gate: stream.clone_htod(m.shared_gate.as_deref().unwrap_or(&[0.0]))?,
             score_bias: stream.clone_htod(m.score_bias.as_deref().unwrap_or(&[0.0]))?,
+            image_bias: stream.clone_htod(m.image_bias.as_deref().or(m.score_bias.as_deref()).unwrap_or(&[0.0]))?,
             router_bias: stream.clone_htod(m.router_bias.as_deref().unwrap_or(&[0.0]))?,
             gate_up_bias: stream.clone_htod(m.gate_up_bias.as_deref().unwrap_or(&[0.0]))?,
             down_bias: stream.clone_htod(m.down_bias.as_deref().unwrap_or(&[0.0]))?,
@@ -137,7 +136,16 @@ impl DeviceMoe {
     }
 
     pub(super) fn bytes(&self) -> u64 {
-        self.parallel.as_ref().map_or(0, DeviceParallel::bytes) + (self.router.num_bytes() + self.shared_gate.num_bytes() + self.score_bias.num_bytes() + self.router_bias.num_bytes() + self.gate_up_bias.num_bytes() + self.down_bias.num_bytes() + self.hash_table.num_bytes()) as u64 + self.stacks.as_ref().map_or(0, |s| s.gate.bytes() + s.up.bytes() + s.down.bytes())
+        self.parallel.as_ref().map_or(0, DeviceParallel::bytes)
+            + (self.router.num_bytes()
+                + self.shared_gate.num_bytes()
+                + self.score_bias.num_bytes()
+                + self.image_bias.num_bytes()
+                + self.router_bias.num_bytes()
+                + self.gate_up_bias.num_bytes()
+                + self.down_bias.num_bytes()
+                + self.hash_table.num_bytes()) as u64
+            + self.stacks.as_ref().map_or(0, |s| s.gate.bytes() + s.up.bytes() + s.down.bytes())
     }
 }
 
@@ -281,6 +289,10 @@ impl Runtime {
             b.arg(&p.expert_scale);
         }
         b.arg(&w.hash_table).arg(tokens).arg(&w.hashed).arg(&mb.idx).arg(&mb.coef).arg(&first);
+        let image_id = self.spec.vision.as_ref().map_or(-1, |v| v.tokens.image as i32);
+        if self.spec.moe.as_ref().is_some_and(|m| m.image_bias) {
+            b.arg(&w.image_bias).arg(&image_id);
+        }
         unsafe { b.launch(cfg(n as u32, kir::moe::ROUTE_THREADS)) }?;
         if self.spec.moe.as_ref().expect("moe spec").input_scaled {
             let m = self.spec.moe.as_ref().expect("moe spec");
@@ -327,8 +339,7 @@ impl Runtime {
         let mb = self.moe.as_ref().expect("moe buffers");
         let cache = self.expert_cache.as_ref().expect("expert cache");
         let host = w.host.as_ref().expect("cached layer has host experts");
-        if let Some(table) = cache.table_for(&self.stream, w.index, host, n)?
-        {
+        if let Some(table) = cache.table_for(&self.stream, w.index, host, n)? {
             self.moe_experts_with(w, &cache.stacks, Some(host.input_globals), Some(table), None, n)?;
             return self.end_step_after(w.index, cache);
         }
@@ -576,9 +587,7 @@ impl Runtime {
         use crate::codegen::{MOE_MMA_BM, MOE_MMA_BM_SMALL, MOE_MMA_BN, moe_mma_bf16_smem};
         let m = self.spec.moe.as_ref().expect("moe spec");
         let mma = mb.mmb.as_ref().expect("bf16 mma buffers");
-        let (StackWeights::Bf16(gw), StackWeights::Bf16(uw), StackWeights::Bf16(dw)) = (&st.gate, &st.up, &st.down) else {
-            unreachable!("the bf16 mma path needs bf16 experts")
-        };
+        let (StackWeights::Bf16(gw), StackWeights::Bf16(uw), StackWeights::Bf16(dw)) = (&st.gate, &st.up, &st.down) else { unreachable!("the bf16 mma path needs bf16 experts") };
         let (h, inter) = (self.width(), m.expert_intermediate);
         let mapped = self.spec.mlp.mapped.is_some();
         let up_weights = if mapped { 1 } else { 2 };

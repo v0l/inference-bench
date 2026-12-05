@@ -32,12 +32,7 @@ fn reference(name: &str) -> Reference {
     let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
     let ids = |k: &str| -> Vec<u32> { meta[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
     let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
-    Reference {
-        tokens: ids("tokens"),
-        greedy: ids("greedy"),
-        vocab: meta["vocab"].as_u64().unwrap() as usize,
-        logits: bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
-    }
+    Reference { tokens: ids("tokens"), greedy: ids("greedy"), vocab: meta["vocab"].as_u64().unwrap() as usize, logits: bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() }
 }
 
 fn check(name: &str, tolerance: f32) {
@@ -328,7 +323,11 @@ fn mistral_small_fp8_first_four_layers_match_transformers() {
         let (la, lb) = (log_softmax(a), log_softmax(b));
         let kl: f64 = lb.iter().zip(&la).map(|(q, p)| q.exp() * (q - p)).sum();
         let top = |v: &[f32]| v.iter().enumerate().max_by(|x, y| x.1.total_cmp(y.1)).unwrap().0;
-        let margin = { let mut t = b.to_vec(); t.sort_by(|x, y| y.total_cmp(x)); t[0] - t[1] };
+        let margin = {
+            let mut t = b.to_vec();
+            t.sort_by(|x, y| y.total_cmp(x));
+            t[0] - t[1]
+        };
         eprintln!("mistral-small-4l row {r} kl {kl} top1 ours {} ref {} margin {margin}", top(a), top(b));
         worst = worst.max(kl);
     }

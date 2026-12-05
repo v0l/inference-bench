@@ -1,7 +1,7 @@
-use inference_bench_core::target::{Target, Capabilities, Request};
 use inference_bench_core::chat::{ChatRequest, Message, Role, Sampling};
 use inference_bench_core::engine::{ChatEvent, Handle};
 use inference_bench_core::result::{BackendError, ErrorKind, Generation};
+use inference_bench_core::target::{Capabilities, Request, Target};
 
 use crate::manager::{ModelSource, SourceModel};
 
@@ -110,7 +110,11 @@ impl Target for EngineBackend {
         self.loaded().and_then(|l| l.media)
     }
 
-    fn generate_media(&mut self, job: &inference_bench_core::specrt_media::MediaJob, on_event: &mut dyn FnMut(inference_bench_core::specrt_media::MediaEvent) -> bool) -> Result<inference_bench_core::specrt_media::MediaOutput, BackendError> {
+    fn generate_media(
+        &mut self,
+        job: &inference_bench_core::specrt_media::MediaJob,
+        on_event: &mut dyn FnMut(inference_bench_core::specrt_media::MediaEvent) -> bool,
+    ) -> Result<inference_bench_core::specrt_media::MediaOutput, BackendError> {
         use inference_bench_core::engine::MediaUpdate;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let updates = self.handle.generate_media(self.model.as_deref(), job.clone(), cancel.clone());

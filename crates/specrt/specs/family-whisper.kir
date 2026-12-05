@@ -1,0 +1,119 @@
+family whisper {
+    activation {
+        map {
+            gelu = "mapped";
+        }
+    }
+    attention {
+        k_bias = false;
+        o_bias = true;
+        qkv_bias = true;
+    }
+    cross {
+        rows = "max_source_positions";
+        source = "model.encoder";
+        state = "cross_kv";
+    }
+    embedding {
+        positions = "embed_positions.weight";
+        tie = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["WhisperForConditionalGeneration"];
+        model_types = ["whisper"];
+    }
+    mlp {
+        bias = true;
+        mapped {
+            expr = "gelu(x)";
+        }
+    }
+    norm {
+        eps = 1e-5;
+        kind = "layer_norm";
+    }
+    refuse = [
+        { message = "Whisper is a speech to text model: its decoder reads encoder states of audio through cross attention, so it transcribes audio and does not serve text chat", part = "text", when = "d_model > 0" },
+    ];
+    remap {
+        hidden_act = "activation_function";
+        hidden_size = "d_model";
+        intermediate_size = "decoder_ffn_dim";
+        max_position_embeddings = "max_target_positions";
+        num_attention_heads = "decoder_attention_heads";
+        num_hidden_layers = "decoder_layers";
+        num_key_value_heads = "decoder_attention_heads";
+    }
+    rope {
+        nope_all = true;
+    }
+    speech {
+        decode {
+            begin_suppress = "begin_suppress_tokens";
+            compression_ratio_threshold = 2.4;
+            condition_below = 0.5;
+            forced = "forced_decoder_ids";
+            languages = "lang_to_id";
+            logprob_threshold = -1.0;
+            multilingual = "is_multilingual";
+            no_speech_threshold = 0.6;
+            params {
+                eot {
+                    config = "eos_token_id";
+                }
+                max_initial_timestamp {
+                    config = "max_initial_timestamp_index";
+                    default = -1;
+                }
+                max_length {
+                    alt = "max_target_positions";
+                    config = "max_length";
+                }
+                max_target {
+                    config = "max_target_positions";
+                }
+                no_speech {
+                    expr = "no_timestamps_token_id - 1";
+                }
+                no_timestamps {
+                    config = "no_timestamps_token_id";
+                }
+                prev {
+                    config = "prev_sot_token_id";
+                    default = -1;
+                }
+                prev_cutoff {
+                    expr = "floor(max_target_positions / 2) - 1";
+                }
+                sot {
+                    config = "decoder_start_token_id";
+                }
+                timestamp_begin {
+                    expr = "no_timestamps_token_id + 1";
+                }
+            }
+            suppress = "suppress_tokens";
+            tasks = "task_to_id";
+            temperatures = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+            time_precision = 0.02;
+            top_k = 50;
+        }
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "f32", layers = "attention", name = "cross_kv", per = "sequence", prefix_share = false, rollback = "checkpoint", shape = ["2", "cross_rows", "hidden"] },
+    ];
+    tensors {
+        "encoder_attn." = "cross_attn.";
+        "encoder_attn_layer_norm." = "cross_attn_layernorm.";
+        "fc1." = "mlp.up_proj.";
+        "fc2." = "mlp.down_proj.";
+        "final_layer_norm." = "post_attention_layernorm.";
+        "model.decoder." = "model.";
+        "model.layer_norm." = "model.norm.";
+        "out_proj." = "o_proj.";
+        "self_attn_layer_norm." = "input_layernorm.";
+    }
+}

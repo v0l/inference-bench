@@ -1,0 +1,14 @@
+kernel mamba2_conv over ssm_conv per element threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param bias: f32 weight read;
+    param y: f32 activation write;
+    param state: f32 activation write;
+    param slots: i32 activation read;
+    param layer: i32 value read;
+    param slot_base: i32 value read;
+    param slot_step: i32 value read;
+    param rows_per_seq: i32 value read;
+    let v = conv(x[row * ssm_in + ssm_inner + i], ssm_taps, 1, linear_layers);
+    y[row * ssm_conv + i] = silu(v);
+}

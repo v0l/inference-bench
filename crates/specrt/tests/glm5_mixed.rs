@@ -265,10 +265,15 @@ fn nvfp4_routed_experts_stack_as_fp4_and_take_a_requantised_fp8_shared_expert() 
     let f = a.fp4(&format!("{P}3.mlp.experts.5.gate_proj"), inter, h).unwrap();
     assert_eq!(&packed[5 * inter * h / 2..6 * inter * h / 2], &f.packed[..], "routed expert bytes are kept as stored");
     let b = open(&twin, &twin_spec);
-    let shared: Vec<f32> = b.layer(&twin_spec, 3).unwrap().moe.map(|m| match m.gate {
-        Stacked::Bf16(w) => w[experts * inter * h..].iter().map(|v| specrt::weights::bf16_to_f32(*v)).collect(),
-        _ => panic!(),
-    }).unwrap();
+    let shared: Vec<f32> = b
+        .layer(&twin_spec, 3)
+        .unwrap()
+        .moe
+        .map(|m| match m.gate {
+            Stacked::Bf16(w) => w[experts * inter * h..].iter().map(|v| specrt::weights::bf16_to_f32(*v)).collect(),
+            _ => panic!(),
+        })
+        .unwrap();
     let requant = specrt::weights::quantize_nvfp4(&shared.iter().map(|v| f32_to_bf16(*v)).collect::<Vec<_>>(), h);
     assert_eq!(&packed[experts * inter * h / 2..], &requant.packed[..], "the FP8 shared expert is decoded, then requantised to fp4");
     std::fs::remove_dir_all(mixed.parent().unwrap()).ok();

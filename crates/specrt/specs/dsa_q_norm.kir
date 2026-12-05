@@ -1,0 +1,10 @@
+kir-kernel dsa_q_norm {
+    args {
+        eps = 1e-6;
+        start = 0;
+        stride = "qkv_row";
+        width = "q_lora_rank";
+    }
+    family = "rmsnorm_segment";
+    threads = 256;
+}

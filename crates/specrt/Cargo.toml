@@ -12,6 +12,7 @@ name = "specrt"
 [features]
 default = []
 wgpu = ["dep:wgpu", "dep:pollster"]
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 
 [dependencies]
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
@@ -22,6 +23,7 @@ ureq.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
 inference-bench-kir = { path = "../kir" }
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }
 cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13000"] }
 dirs.workspace = true
 memmap2 = "0.9"
@@ -46,8 +48,16 @@ minijinja = { version = "2", features = ["json", "serde_json", "preserve_order",
 minijinja-contrib = { version = "2", features = ["pycompat"] }
 fancy-regex = "0.17"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-metal = { version = "0.3", optional = true }
+
 [target.'cfg(any(windows, unix))'.dependencies]
 libloading = "0.8"
 
 [dev-dependencies]
 inference-bench-kir = { path = "../kir", features = ["test-text"] }
+
+[build-dependencies]
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }

@@ -1,35 +1,35 @@
 #![allow(deprecated, clippy::too_many_arguments)]
 
-mod working;
-mod chat;
-mod breakdown;
-mod table;
 mod block;
+mod breakdown;
+mod chat;
 mod detail;
 mod duplex;
 mod engine;
 mod fmt;
 mod hardware;
 mod imagegen;
-mod videogen;
-mod strip;
 mod job;
 mod kinds;
 mod load;
-mod loadpage;
 mod loadedlist;
-mod tiers;
-mod running;
+mod loadpage;
+mod logs;
 mod modelbar;
 mod models;
-mod logs;
+mod running;
 mod server;
 mod serving;
 mod sessions;
 mod settings;
 mod shell;
-mod speech;
 mod specs;
+mod speech;
+mod strip;
+mod table;
+mod tiers;
+mod videogen;
+mod working;
 
 use eframe::egui;
 use inference_bench_core::engine::{Command, Engine, EngineEvent, Wake};
@@ -331,12 +331,7 @@ impl eframe::App for App {
         if self.models.take_rescan() {
             self.rescan();
         }
-        let animating = self.chat.streaming()
-            || self.generate.busy()
-            || self.loading.is_some()
-            || self.models.downloading()
-            || self.specs.busy()
-            || self.scan.busy();
+        let animating = self.chat.streaming() || self.generate.busy() || self.loading.is_some() || self.models.downloading() || self.specs.busy() || self.scan.busy();
         self.engine.watch(self.tab == Tab::Server && self.loaded().is_some());
         root.ctx().request_repaint_after(Duration::from_millis(if animating { 100 } else { 2000 }));
         agent_ui::serve(self, &root.ctx().clone());
@@ -376,10 +371,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0])
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))
-                    .unwrap_or_default(),
-            ),
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()),
         ..Default::default()
     };
     eframe::run_native(
@@ -397,10 +389,10 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_images;
-#[cfg(test)]
-mod tests_video;
-#[cfg(test)]
 mod tests_duplex;
 #[cfg(test)]
+mod tests_images;
+#[cfg(test)]
 mod tests_kinds;
+#[cfg(test)]
+mod tests_video;

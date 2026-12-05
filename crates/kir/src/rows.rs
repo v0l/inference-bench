@@ -16,12 +16,16 @@ pub enum RowBody {
     StateWrite { src_row: u32, src_offset: u32, layers: u32, rows: u32, width: u32, stride: u32 },
     IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32, candidates: u32, block: u32 },
     LayerNorm { width: u32, row: u32, head: u32, offset: u32, eps: f32 },
-    HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32 },
+    HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32, accumulate: bool },
     HyperPre { streams: u32, hidden: u32, iters: u32, norm_eps: f32, eps: f32 },
     HyperHead { streams: u32, hidden: u32, norm_eps: f32, eps: f32 },
     HyperPost { streams: u32, hidden: u32 },
     HyperExpand { streams: u32, hidden: u32 },
     HyperMean { streams: u32, hidden: u32 },
+    HyperTap { streams: u32, hidden: u32, window: u32, taps: u32 },
+    MarkovBias { vocab: u32, rank: u32 },
+    BlockGather { hidden: u32, ring: u32, taps: u32 },
+    ConfidenceHead { hidden: u32, rank: u32 },
     PoolTopk { heads: u32, dim: u32, pool: u32, pick: u32, max_pools: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, tail: bool },
     BlockRes { hidden: u32, blocks: u32, eps: f32, mode: ResMode },
 }
@@ -59,11 +63,8 @@ const POSITION: [(&str, Scalar, Role, Access); 4] = [
     ("row_step", Scalar::I32, Role::Value, Access::Read),
 ];
 
-const PAGED: [(&str, Scalar, Role, Access); 3] = [
-    ("block_table", Scalar::I32, Role::Activation, Access::Read),
-    ("slots", Scalar::I32, Role::Activation, Access::Read),
-    ("pages", Scalar::I32, Role::Value, Access::Read),
-];
+const PAGED: [(&str, Scalar, Role, Access); 3] =
+    [("block_table", Scalar::I32, Role::Activation, Access::Read), ("slots", Scalar::I32, Role::Activation, Access::Read), ("pages", Scalar::I32, Role::Value, Access::Read)];
 
 impl RowBody {
     pub fn family(&self) -> &'static str {
@@ -80,6 +81,10 @@ impl RowBody {
             RowBody::HyperPost { .. } => "hyper_post",
             RowBody::HyperExpand { .. } => "hyper_expand",
             RowBody::HyperMean { .. } => "hyper_mean",
+            RowBody::HyperTap { .. } => "hyper_tap",
+            RowBody::MarkovBias { .. } => "markov_bias",
+            RowBody::BlockGather { .. } => "block_gather",
+            RowBody::ConfidenceHead { .. } => "confidence_head",
             RowBody::PoolTopk { .. } => "pool_topk",
             RowBody::GroupPool { .. } => "group_pool",
             RowBody::GroupTopk { .. } => "group_topk",
@@ -230,6 +235,32 @@ impl RowBody {
                     out.push(("carry", Scalar::F32, Role::Activation, Access::Read));
                 }
             }
+            RowBody::BlockGather { .. } => {
+                out.push(("tap", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("joined", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("first", Scalar::I32, Role::Value, Access::Read));
+                out.push(("slot", Scalar::I32, Role::Value, Access::Read));
+            }
+            RowBody::MarkovBias { .. } => {
+                out.push(("logits", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("head", Scalar::F32, Role::Weight, Access::Read));
+            }
+            RowBody::ConfidenceHead { .. } => {
+                out.push(("x", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("proj", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("conf", Scalar::F32, Role::Activation, Access::Write));
+            }
+            RowBody::HyperTap { .. } => {
+                out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("tap", Scalar::F32, Role::Activation, Access::Write));
+                out.extend(POSITION);
+                out.push(("slots", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("slot_base", Scalar::I32, Role::Value, Access::Read));
+            }
             RowBody::PoolTopk { .. } => {
                 out.push(("q", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("w", Scalar::F32, Role::Activation, Access::Read));
@@ -312,21 +343,32 @@ impl RowBody {
             RowBody::GroupTopk { heads, topk, max_groups, .. } if *heads == 0 || *topk == 0 || *max_groups == 0 => Err("group_topk needs positive heads, topk and max_groups".into()),
             RowBody::GroupTopk { topk, max_groups, .. } if topk > max_groups => Err("group_topk cannot select more groups than it scores".into()),
             RowBody::GroupTopk { heads, dim, .. } if heads * dim > GROUP_TOPK_SHARED => Err(format!("group_topk keeps the query in shared memory, at most {GROUP_TOPK_SHARED} values")),
-            RowBody::GroupTopk { heads, dim, max_groups, .. } if !Self::shared_scores(*heads, *dim, *max_groups) && !params.iter().any(|p| p.name == "scores") => Err(format!(
-                "group_topk keeps the query and the group scores in shared memory, at most {GROUP_TOPK_SHARED} values; bind a scores scratch of max_groups floats per row for more"
-            )),
-            RowBody::IndexTopk { expand, out_row, topk, .. } if *expand > 0 && *out_row < (topk + 1) * expand => Err("index_topk expand writes topk + 1 groups of expand tokens; out_row is too small".into()),
+            RowBody::GroupTopk { heads, dim, max_groups, .. } if !Self::shared_scores(*heads, *dim, *max_groups) && !params.iter().any(|p| p.name == "scores") => {
+                Err(format!("group_topk keeps the query and the group scores in shared memory, at most {GROUP_TOPK_SHARED} values; bind a scores scratch of max_groups floats per row for more"))
+            }
+            RowBody::IndexTopk { expand, out_row, topk, .. } if *expand > 0 && *out_row < (topk + 1) * expand => {
+                Err("index_topk expand writes topk + 1 groups of expand tokens; out_row is too small".into())
+            }
             RowBody::IndexTopk { expand, .. } if *expand > 0 && !params.iter().any(|p| p.name == "ratio") => Err("index_topk expand needs the ratio param".into()),
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
             RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
             RowBody::IndexTopk { candidates, block, topk, .. } if *candidates > 0 && candidates * block < *topk => Err("index_topk candidate blocks must hold at least topk keys".into()),
             RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
-            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into()),
-            RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into()),
+            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => {
+                Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into())
+            }
+            RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => {
+                Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into())
+            }
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
-            RowBody::HyperPre { streams, hidden, .. } | RowBody::HyperHead { streams, hidden, .. } | RowBody::HyperPost { streams, hidden } | RowBody::HyperExpand { streams, hidden } | RowBody::HyperMean { streams, hidden }
+            RowBody::HyperPre { streams, hidden, .. }
+            | RowBody::HyperHead { streams, hidden, .. }
+            | RowBody::HyperPost { streams, hidden }
+            | RowBody::HyperExpand { streams, hidden }
+            | RowBody::HyperMean { streams, hidden }
+            | RowBody::HyperTap { streams, hidden, .. }
                 if !(2..=MAX_STREAMS).contains(streams) || *hidden == 0 =>
             {
                 Err(format!("{} needs 2 to {MAX_STREAMS} streams and a positive hidden size", self.family()))
@@ -334,12 +376,18 @@ impl RowBody {
             RowBody::HyperPre { iters, norm_eps, eps, .. } if *iters == 0 || !norm_eps.is_finite() || *norm_eps < 0.0 || !eps.is_finite() || *eps < 0.0 => {
                 Err("hyper_pre needs at least one Sinkhorn iteration and finite eps values".into())
             }
+            RowBody::BlockGather { hidden, ring, taps } if *hidden == 0 || *ring == 0 || *taps == 0 => Err("block_gather needs a positive hidden size, ring and tap count".into()),
+            RowBody::MarkovBias { vocab, rank } if *vocab == 0 || *rank == 0 => Err("markov_bias needs a positive vocab and rank".into()),
+            RowBody::ConfidenceHead { hidden, rank } if *hidden == 0 || *rank == 0 => Err("confidence_head needs a positive hidden size and rank".into()),
+            RowBody::HyperTap { window, taps, .. } if *window == 0 || *taps == 0 => Err("hyper_tap needs a positive window and tap count".into()),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, .. } if *heads == 0 || *heads > 64 || *dim == 0 || *pool == 0 || *pick == 0 || *max_pools == 0 => {
                 Err("pool_topk needs 1 to 64 heads and positive dim, pool, pick and max_pools".into())
             }
             RowBody::PoolTopk { max_pools, .. } if *max_pools > 12288 => Err("pool_topk scores live in shared memory, at most 12288 pools".into()),
             RowBody::PoolTopk { pick, pool, out_row, .. } if *out_row < pick * pool + pool - 1 => Err("pool_topk out_row must hold the picked pools and the open tail".into()),
-            RowBody::BlockRes { hidden, blocks, eps, .. } if *hidden == 0 || *blocks == 0 || *blocks > 64 || !eps.is_finite() || *eps < 0.0 => Err("block_res needs a positive hidden size, 1 to 64 blocks and a finite eps".into()),
+            RowBody::BlockRes { hidden, blocks, eps, .. } if *hidden == 0 || *blocks == 0 || *blocks > 64 || !eps.is_finite() || *eps < 0.0 => {
+                Err("block_res needs a positive hidden size, 1 to 64 blocks and a finite eps".into())
+            }
             _ => Ok(()),
         }
     }
@@ -355,6 +403,7 @@ impl RowBody {
                     Scalar::Bf16 => "bf16_t",
                     Scalar::I32 => "int",
                     Scalar::U8 => "unsigned char",
+                    Scalar::F16 => "f16_t",
                 };
                 match (p.role, p.access) {
                     (Role::Value, _) => format!("{ty} {}", p.name),
@@ -497,7 +546,7 @@ impl RowBody {
                     String::new()
                 };
                 format!(
-                "    constexpr int HEADS = {heads};
+                    "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
     constexpr int TOPK = {topk};
     constexpr int MAX_KEYS = {max_keys};
@@ -554,7 +603,7 @@ impl RowBody {
         __syncthreads();
     }}
 {tail}",
-                masked = if *candidates > 0 { " && v > -1.0e30f" } else { "" },
+                    masked = if *candidates > 0 { " && v > -1.0e30f" } else { "" },
                 )
             }
             RowBody::HeadRms { row, head, offset, width, eps } => format!(
@@ -579,7 +628,7 @@ impl RowBody {
                 let bias = if Self::has(&k.params, "bias") { " + bias[(size_t)j * stride + col]" } else { "" };
                 let latent = if Self::has(&k.params, "latent") { "    for (int d = threadIdx.x; d < DIM; d += blockDim.x) latent[(size_t)row * DIM + d] = pooled[d];\n" } else { "" };
                 format!(
-                "    constexpr int DIM = {dim};
+                    "    constexpr int DIM = {dim};
     constexpr int ROT = {rot};
     constexpr int RAW = {raw_width};
     __shared__ float pooled[DIM];
@@ -655,8 +704,8 @@ impl RowBody {
         if (KV_PLANES == 2) out[DIM + DIM - ROT + 2 * i + 1] = (bf16_t)lo;
     }}
 ",
-                eps = crate::lit(*eps),
-            )
+                    eps = crate::lit(*eps),
+                )
             }
             RowBody::HyperPre { streams, hidden, iters, norm_eps, eps } => format!(
                 "    constexpr int N = {streams};
@@ -820,6 +869,64 @@ impl RowBody {
 ",
                 term = if Self::has(&k.params, "carry") { "carry[(size_t)row * N + k] * streams[((size_t)row * N + k) * H + d]" } else { "streams[((size_t)row * N + k) * H + d]" },
                 total = if Self::has(&k.params, "carry") { "acc" } else { "acc / N" },
+            ),
+            RowBody::HyperTap { streams, hidden, window, taps } => format!(
+                "    constexpr int N = {streams};
+    constexpr int H = {hidden};
+    constexpr int WINDOW = {window};
+    constexpr int TAPS = {taps};
+    const int row = blockIdx.y;
+    if (layer < 0) return;
+    if (row_step != 0 && row + WINDOW < (int)gridDim.y) return;
+    const int p = pos[row * pos_step] + row * row_step;
+    const int slot = slots[row] + slot_base;
+    float* out = tap + (((size_t)slot * WINDOW + p % WINDOW) * TAPS + layer) * H;
+    const float* in = streams + (size_t)row * N * H;
+    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
+        float acc = 0.0f;
+        for (int k = 0; k < N; k++) acc += in[k * H + d];
+        out[d] = acc / N;
+    }}
+"
+            ),
+            RowBody::BlockGather { hidden, ring, taps } => format!(
+                "    constexpr int H = {hidden};
+    constexpr int RING = {ring};
+    constexpr int TAPS = {taps};
+    const int row = blockIdx.y;
+    const int p = first + row;
+    const int pc = p < 0 ? 0 : p;
+    for (int t = 0; t < TAPS; t++) {{
+        const float* in = tap + (((size_t)slot * RING + pc % RING) * TAPS + t) * H;
+        for (int d = threadIdx.x; d < H; d += blockDim.x) joined[((size_t)row * TAPS + t) * H + d] = in[d];
+    }}
+"
+            ),
+            RowBody::MarkovBias { vocab, rank } => format!(
+                "    constexpr int VOCAB = {vocab};
+    constexpr int RANK = {rank};
+    const int row = blockIdx.y;
+    const float* e = embed + (size_t)prev[row] * RANK;
+    for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < VOCAB; v += gridDim.x * blockDim.x) {{
+        const float* hv = head + (size_t)v * RANK;
+        float acc = 0.0f;
+        for (int r = 0; r < RANK; r++) acc += hv[r] * e[r];
+        logits[(size_t)row * VOCAB + v] += acc;
+    }}
+"
+            ),
+            RowBody::ConfidenceHead { hidden, rank } => format!(
+                "    constexpr int H = {hidden};
+    constexpr int RANK = {rank};
+    __shared__ float scratch[32];
+    const int row = blockIdx.y;
+    const float* e = embed + (size_t)prev[row] * RANK;
+    float acc = 0.0f;
+    for (int i = threadIdx.x; i < H; i += blockDim.x) acc += x[(size_t)row * H + i] * proj[i];
+    for (int i = threadIdx.x; i < RANK; i += blockDim.x) acc += e[i] * proj[H + i];
+    const float total = kir_block_sum(acc, scratch);
+    if (threadIdx.x == 0) conf[row] = total;
+"
             ),
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, q_row, q_offset, w_row, w_offset, out_row, layers, tail } => format!(
                 "    constexpr int HEADS = {heads};
@@ -1045,7 +1152,7 @@ impl RowBody {
                 score_decl = if Self::shared_scores(*heads, *dim, *max_groups) { "    __shared__ float score[MAX_GROUPS];\n" } else { "" },
                 score_row = if Self::shared_scores(*heads, *dim, *max_groups) { "" } else { "    float* score = scores + (size_t)row * MAX_GROUPS;\n" },
             ),
-            RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset } => {
+            RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset, accumulate } => {
                 let store = if Self::planes(&k.params) {
                     format!(
                         "        unsigned hi, lo;
@@ -1056,7 +1163,7 @@ impl RowBody {
 "
                     )
                 } else {
-                    format!("        y[(size_t)row * {y_row} + (size_t)h * {y_head} + {y_offset} + o] = acc;\n")
+                    format!("        y[(size_t)row * {y_row} + (size_t)h * {y_head} + {y_offset} + o] {} acc;\n", if *accumulate { "+=" } else { "=" })
                 };
                 format!(
                     "    const int h = blockIdx.x;
@@ -1108,9 +1215,15 @@ impl RowBody {
     for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) stack[((size_t)row * {blocks} + slot) * {hidden} + i] = prefix[(size_t)row * {hidden} + i];
 "
                 ),
-                ResMode::Add => format!("    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) prefix[(size_t)row * {hidden} + i] += x[(size_t)row * {hidden} + i];\n"),
-                ResMode::Set => format!("    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) prefix[(size_t)row * {hidden} + i] = x[(size_t)row * {hidden} + i];\n"),
-                ResMode::Out => format!("    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) {{\n        const size_t at = (size_t)row * {hidden} + i;\n        prefix[at] += x[at];\n        x[at] = prefix[at];\n    }}\n"),
+                ResMode::Add => {
+                    format!("    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) prefix[(size_t)row * {hidden} + i] += x[(size_t)row * {hidden} + i];\n")
+                }
+                ResMode::Set => {
+                    format!("    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) prefix[(size_t)row * {hidden} + i] = x[(size_t)row * {hidden} + i];\n")
+                }
+                ResMode::Out => format!(
+                    "    const int row = blockIdx.y;\n    for (int i = threadIdx.x; i < {hidden}; i += blockDim.x) {{\n        const size_t at = (size_t)row * {hidden} + i;\n        prefix[at] += x[at];\n        x[at] = prefix[at];\n    }}\n"
+                ),
             },
         };
         Ok(format!("{head}{body}}}\n\n"))

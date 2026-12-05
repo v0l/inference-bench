@@ -209,6 +209,7 @@ pub struct PrefixCache {
     tails_by_parent: HashMap<Hash, Vec<Hash>>,
     order: BTreeSet<(u64, bool, Hash)>,
     evictions: u64,
+    eviction_probes: u64,
     tick: u64,
 }
 
@@ -224,12 +225,17 @@ impl PrefixCache {
             tails_by_parent: HashMap::new(),
             order: BTreeSet::new(),
             evictions: 0,
+            eviction_probes: 0,
             tick: 0,
         }
     }
 
     pub fn evictions(&self) -> u64 {
         self.evictions
+    }
+
+    pub fn eviction_probes(&self) -> u64 {
+        self.eviction_probes
     }
 
     pub fn blocks(&self) -> usize {
@@ -245,8 +251,7 @@ impl PrefixCache {
     }
 
     pub fn snapshot_bytes(&self) -> usize {
-        self.states.values().map(|s| s.state.bytes()).sum::<usize>()
-            + self.tails.values().filter_map(|t| t.state.as_ref()).map(|s| s.bytes()).sum::<usize>()
+        self.states.values().map(|s| s.state.bytes()).sum::<usize>() + self.tails.values().filter_map(|t| t.state.as_ref()).map(|s| s.bytes()).sum::<usize>()
     }
 
     fn touch_entry(&mut self, hash: &Hash, tick: u64) {
@@ -452,14 +457,17 @@ impl PrefixCache {
     }
 
     pub fn evict_one(&mut self, pool: &mut BlockPool) -> bool {
+        let mut probes = 0;
         let victim = self
             .order
             .iter()
             .find(|(_, is_entry, h)| {
+                probes += 1;
                 let block = if *is_entry { self.entries[h].block } else { self.tails[h].block };
                 pool.refs(block) == 1
             })
             .copied();
+        self.eviction_probes += probes;
         self.evictions += u64::from(victim.is_some());
         match victim {
             Some((_, false, k)) => {

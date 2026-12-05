@@ -16,10 +16,17 @@ FIXTURES = Path(__file__).parent.parent / "tests/fixtures"
 NAME = "tiny-deepseek-v41"
 VOCAB = 512
 PAD = 2
+IMAGE_TOKEN = 511
+DSPARK_LAYERS = 2
+DSPARK_BLOCK = 5
+DSPARK_NOISE = 3
+DSPARK_TARGETS = [3, 4, 5]
+DSPARK_RANK = 32
+DSPARK_STEPS = 4
 
 
 def config():
-    ratios = [0, 2, 2, 2, 1, 1, 0]
+    ratios = [0, 2, 2, 2, 1, 1] + [0] * DSPARK_LAYERS
     return {
         "architectures": ["DeepseekV41ForCausalLM"],
         "model_type": "deepseek_v41",
@@ -77,9 +84,28 @@ def config():
             "engram_head_dim": 16,
             "engram_pad_token_id": PAD,
             "engram_compressed_vocab_size": 0,
-            "num_nextn_predict_layers": 0,
+            "num_nextn_predict_layers": DSPARK_LAYERS,
+            "dspark_block_size": DSPARK_BLOCK,
+            "dspark_noise_token_id": DSPARK_NOISE,
+            "dspark_target_layer_ids": DSPARK_TARGETS,
+            "dspark_markov_rank": DSPARK_RANK,
+            "dspark_n_routed_experts": 4,
+            "dspark_num_experts_per_tok": 2,
         },
-        "vision_config": {"model_type": "deepseek_v41_vision", "num_hidden_layers": 1, "hidden_size": 32},
+        "image_token_id": IMAGE_TOKEN,
+        "vision_config": {
+            "model_type": "deepseek_v41_vision",
+            "num_hidden_layers": 2,
+            "hidden_size": 64,
+            "num_attention_heads": 4,
+            "intermediate_size": 96,
+            "patch_size": 14,
+            "rope_theta": 10000,
+            "downsample_ratio": 3,
+            "max_image_tokens": 64,
+            "min_pixels": 7056,
+            "max_wh_ratio": None,
+        },
     }
 
 
@@ -188,7 +214,7 @@ def srem(a, b):
     return -r if a < 0 else r
 
 
-def engram_hashes(ids, tmap, c, slot):
+def engram_hashes(ids, tmap, c, slot, dead=None):
     n_max = c["engram_max_ngram_size"]
     pad = tmap[c["engram_pad_token_id"]]
     primes = engram_layout(c)[slot]
@@ -197,9 +223,11 @@ def engram_hashes(ids, tmap, c, slot):
     offsets = np.cumsum([0] + flat[:-1])
     out = []
     for p in range(len(ids)):
-        row, rolling = [], 0
+        row, rolling, blocked = [], 0, False
         for k in range(n_max):
-            v = tmap[ids[p - k]] if p - k >= 0 else pad
+            if p - k < 0 or (dead is not None and dead[p - k]):
+                blocked = True
+            v = pad if blocked else tmap[ids[p - k]]
             rolling = int(np.int64(rolling) ^ np.int64(mul64(v, int(mult[k]))))
             if k > 0:
                 for h in range(c["engram_n_heads"]):
@@ -271,10 +299,10 @@ class Model:
         collapsed = (pre_in[:, :, None] * x).sum(1)
         return collapsed, post, comb, pre
 
-    def engram(self, x, ids, l):
+    def engram(self, x, ids, l, owned=None):
         c = self.c
         slot = c["engram_layer_ids"].index(l)
-        hashes = engram_hashes(ids, self.tmap, c, slot)
+        hashes = engram_hashes(ids, self.tmap, c, slot, None if owned is None else ~owned)
         rows = self.p(f"layers.{l}.engram.embed.weight")[hashes].flatten(1)
         kv = rows @ self.p(f"layers.{l}.engram.wkv.weight").T
         n, h = c["hc_mult"], c["hidden_size"]
@@ -289,6 +317,8 @@ class Model:
             g = torch.sqrt(dot.abs().clamp(min=1e-6)) * torch.sign(dot)
             g = torch.where(dot == 0, torch.sqrt(torch.tensor(1e-6)), g)
             out[:, s] = hid + torch.sigmoid(g)[:, None] * value
+        if owned is not None:
+            out = torch.where(owned[:, None, None], out, x)
         return out
 
     def attention(self, x, l, pos, state):
@@ -384,13 +414,16 @@ class Model:
         z = torch.einsum("tgi,goi->tgo", grouped, wa).flatten(1)
         return z @ self.p(f"{a}.wo_b.weight").T
 
-    def ffn(self, x, l):
+    def ffn(self, x, l, image=None):
         c = self.c
         f = f"layers.{l}.ffn"
         limit = c["swiglu_limit"]
         logits = x @ self.p(f"{f}.gate.weight").T
         scores = torch.sqrt(F.softplus(logits))
-        choose = torch.topk(scores + self.p(f"{f}.gate.bias"), c["num_experts_per_tok"], -1).indices
+        bias = self.p(f"{f}.gate.bias")
+        if image is not None:
+            bias = torch.where(image[:, None], self.p(f"{f}.gate.bias_vl"), bias[None])
+        choose = torch.topk(scores + bias, c["num_experts_per_tok"], -1).indices
         wts = scores.gather(1, choose)
         wts = wts / (wts.sum(-1, keepdim=True) + 1e-20) * c["routed_scaling_factor"]
 
@@ -406,25 +439,102 @@ class Model:
                 out[i] += wts[i, j] * mlp(x[i : i + 1], f"{f}.experts.{e}")[0]
         return out
 
-    def forward(self, ids):
+    def alias_dspark(self):
+        c = self.c
+        for s in range(c["num_nextn_predict_layers"]):
+            for name in list(self.w):
+                if name.startswith(f"mtp.{s}.") and name.split(".")[2] in ("hc_attn_fn", "hc_attn_base", "hc_attn_scale", "hc_ffn_fn", "hc_ffn_base", "hc_ffn_scale", "attn_norm", "ffn_norm", "attn", "ffn"):
+                    self.w[f"layers.{c['num_hidden_layers'] + s}." + name.split(".", 2)[2]] = self.w[name]
+
+    def dspark_attention(self, x, l, main_x, pos):
+        c = self.c
+        a = f"layers.{l}.attn"
+        heads, hd, eps, win = c["num_attention_heads"], c["head_dim"], c["rms_norm_eps"], c["sliding_window"]
+        block = x.shape[0]
+        inv = self.inv_main
+        main_pos = torch.arange(main_x.shape[0])
+        main_kv = rope(rms(main_x @ self.p(f"{a}.wkv.weight").T, self.p(f"{a}.kv_norm.weight"), eps), main_pos, inv)
+        window = main_kv[max(0, pos - win + 1) : pos + 1]
+        bpos = pos + 1 + torch.arange(block)
+        qr = rms(x @ self.p(f"{a}.wq_a.weight").T, self.p(f"{a}.q_norm.weight"), eps)
+        q = rope((qr @ self.p(f"{a}.wq_b.weight").T).view(block, heads, hd), bpos, inv)
+        kv = rope(rms(x @ self.p(f"{a}.wkv.weight").T, self.p(f"{a}.kv_norm.weight"), eps), bpos, inv)
+        keys = torch.cat([window, kv])
+        sinks = self.p(f"{a}.attn_sink")
+        out = torch.zeros(block, heads, hd)
+        for i in range(block):
+            s = torch.einsum("hd,kd->hk", q[i], keys) * hd ** -0.5
+            s = torch.cat([s, sinks[:, None]], -1)
+            p = (s - s.max(-1, keepdim=True).values).softmax(-1)[:, :-1]
+            out[i] = p @ keys
+        out = rope(out, bpos, inv, inverse=True)
+        g = c["o_groups"]
+        grouped = out.reshape(block, g, -1)
+        wa = self.p(f"{a}.wo_a.weight").view(g, -1, grouped.shape[-1])
+        z = torch.einsum("tgi,goi->tgo", grouped, wa).flatten(1)
+        return z @ self.p(f"{a}.wo_b.weight").T
+
+    def dspark_round(self, taps, token, pos):
+        c = self.c
+        n, eps = c["hc_mult"], c["rms_norm_eps"]
+        block, layers = c["dspark_block_size"], c["num_nextn_predict_layers"]
+        base = c["num_hidden_layers"]
+        main_hidden = torch.cat([t[: pos + 1] for t in taps], -1)
+        main_x = rms(main_hidden @ self.p("mtp.0.main_proj.weight").T, self.p("mtp.0.main_norm.weight"), eps)
+        ids = torch.full((block,), c["dspark_noise_token_id"])
+        ids[0] = token
+        streams = self.p("embed.weight")[ids][:, None].repeat(1, n, 1)
+        carry = torch.zeros(block, n)
+        carry[:, 0] = 1
+        for s in range(layers):
+            l = base + s
+            collapsed, post, comb, pre = self.hc(streams, l, "attn", carry)
+            y = self.dspark_attention(rms(collapsed, self.p(f"layers.{l}.attn_norm.weight"), eps), l, main_x, pos)
+            streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
+            carry = pre
+            collapsed, post, comb, pre = self.hc(streams, l, "ffn", carry)
+            y = self.ffn(rms(collapsed, self.p(f"layers.{l}.ffn_norm.weight"), eps), l)
+            streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
+            carry = pre
+        last = f"mtp.{layers - 1}"
+        x = (carry[:, :, None] * streams).sum(1)
+        logits = rms(x, self.p(f"{last}.norm.weight"), eps) @ self.p("head.weight").T
+        out = [int(token)]
+        embeds = []
+        for i in range(block):
+            e = self.p(f"{last}.markov_head.embed.weight")[out[-1]]
+            logits[i] = logits[i] + self.p(f"{last}.markov_head.head.weight") @ e
+            embeds.append(e)
+            out.append(int(logits[i].argmax()))
+        confidence = torch.cat([x, torch.stack(embeds)], -1) @ self.p(f"{last}.confidence_head.proj.weight").T
+        return out, logits, confidence.squeeze(-1)
+
+    def forward(self, ids, image=None, taps=None):
         c = self.c
         n, eps = c["hc_mult"], c["rms_norm_eps"]
         t = len(ids)
         pos = torch.arange(t)
         x = self.p("embed.weight")[torch.tensor(ids)]
+        owned = None
+        if image is not None:
+            x = x.clone()
+            x[image["rows"]] = image["embeds"]
+            owned = ~image["mask"]
         streams = x[:, None].repeat(1, n, 1)
         carry = torch.zeros(t, n)
         carry[:, 0] = 1
         state = {"comp": {}, "ikey": {}, "idx": None, "cand": None}
         for l in range(c["num_hidden_layers"]):
             if l in c["engram_layer_ids"]:
-                streams = self.engram(streams, ids, l)
+                streams = self.engram(streams, ids, l, owned)
+            if taps is not None and l in c["dspark_target_layer_ids"]:
+                taps.append(streams.mean(1))
             collapsed, post, comb, pre = self.hc(streams, l, "attn", carry)
             y = self.attention(rms(collapsed, self.p(f"layers.{l}.attn_norm.weight"), eps), l, pos, state)
             streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
             carry = pre
             collapsed, post, comb, pre = self.hc(streams, l, "ffn", carry)
-            y = self.ffn(rms(collapsed, self.p(f"layers.{l}.ffn_norm.weight"), eps), l)
+            y = self.ffn(rms(collapsed, self.p(f"layers.{l}.ffn_norm.weight"), eps), l, None if image is None else image["mask"])
             streams = post[:, :, None] * y[:, None] + torch.einsum("tjk,tjd->tkd", comb, streams)
             carry = pre
         x = (carry[:, :, None] * streams).sum(1)
@@ -480,6 +590,7 @@ def tensors(c):
         f = f"{p}.ffn"
         lin(f"{f}.gate.weight", experts, h, gain=4.0)
         out[f"{f}.gate.bias"] = (0.3 * torch.randn(experts, generator=g)).float()
+        out[f"{f}.gate.bias_vl"] = (0.3 * torch.randn(experts, generator=torch.Generator().manual_seed(SEED + 100 + l))).float()
         for e in list(range(experts)) + ["shared"]:
             q = f"{f}.experts.{e}" if e != "shared" else f"{f}.shared_experts"
             lin(f"{q}.w1.weight", inter, h)
@@ -495,7 +606,94 @@ def tensors(c):
             out[f"{p}.engram.q_weight"] = out[f"{p}.engram.q_weight"].view(n, h)
             vec(f"{p}.engram.k_weight", n * h)
             out[f"{p}.engram.k_weight"] = out[f"{p}.engram.k_weight"].view(n, h)
+    out.update(vision_tensors(c))
+    out.update(dspark_tensors(c))
     return {k: v.contiguous() for k, v in out.items()}
+
+
+def dspark_tensors(c):
+    g = torch.Generator().manual_seed(SEED + 700)
+    h, n = c["hidden_size"], c["hc_mult"]
+    hd, ql, heads = c["head_dim"], c["q_lora_rank"], c["num_attention_heads"]
+    inter, experts = c["moe_intermediate_size"], c["dspark_n_routed_experts"]
+    layers = c["num_nextn_predict_layers"]
+    out = {}
+
+    def lin(name, rows, cols, gain=1.0):
+        out[name] = (gain * torch.randn(rows, cols, generator=g) / cols ** 0.5).to(torch.bfloat16)
+
+    def vec(name, size, mean=1.0, spread=0.1):
+        out[name] = (mean + spread * torch.randn(size, generator=g)).to(torch.bfloat16)
+
+    m = (2 + n) * n
+    for s in range(layers):
+        p = f"mtp.{s}"
+        for site in ("attn", "ffn"):
+            out[f"{p}.hc_{site}_fn"] = (0.5 * torch.randn(m, n * h, generator=g) / (n * h) ** 0.5).float()
+            out[f"{p}.hc_{site}_base"] = (0.3 * torch.randn(m, generator=g)).float()
+            out[f"{p}.hc_{site}_scale"] = (1.0 + 0.1 * torch.randn(3, generator=g)).float()
+        vec(f"{p}.attn_norm.weight", h)
+        vec(f"{p}.ffn_norm.weight", h)
+        a = f"{p}.attn"
+        lin(f"{a}.wq_a.weight", ql, h)
+        lin(f"{a}.wkv.weight", hd, h)
+        vec(f"{a}.q_norm.weight", ql)
+        vec(f"{a}.kv_norm.weight", hd)
+        lin(f"{a}.wq_b.weight", heads * hd, ql)
+        lin(f"{a}.wo_a.weight", c["o_groups"] * c["o_lora_rank"], heads * hd // c["o_groups"])
+        lin(f"{a}.wo_b.weight", h, c["o_groups"] * c["o_lora_rank"])
+        out[f"{a}.attn_sink"] = (2.0 * torch.randn(heads, generator=g)).float()
+        f = f"{p}.ffn"
+        lin(f"{f}.gate.weight", experts, h, gain=4.0)
+        out[f"{f}.gate.bias"] = (0.3 * torch.randn(experts, generator=g)).float()
+        out[f"{f}.gate.bias_vl"] = (0.3 * torch.randn(experts, generator=g)).float()
+        for e in list(range(experts)) + ["shared"]:
+            q = f"{f}.experts.{e}" if e != "shared" else f"{f}.shared_experts"
+            lin(f"{q}.w1.weight", inter, h)
+            lin(f"{q}.w3.weight", inter, h)
+            lin(f"{q}.w2.weight", h, inter)
+    lin("mtp.0.main_proj.weight", h, h * len(c["dspark_target_layer_ids"]))
+    vec("mtp.0.main_norm.weight", h)
+    last = f"mtp.{layers - 1}"
+    vec(f"{last}.norm.weight", h)
+    rank = c["dspark_markov_rank"]
+    out[f"{last}.markov_head.embed.weight"] = torch.randn(VOCAB, rank, generator=g).to(torch.bfloat16)
+    lin(f"{last}.markov_head.head.weight", VOCAB, rank, gain=2.0)
+    lin(f"{last}.confidence_head.proj.weight", 1, h + rank)
+    return out
+
+
+VISION = {"dim": 64, "heads": 4, "inter": 96, "layers": 2, "patch": 14, "ratio": 3, "theta": 10000.0}
+
+
+def vision_tensors(c):
+    g = torch.Generator().manual_seed(SEED + 500)
+    v, h = VISION, c["hidden_size"]
+    out = {}
+
+    def lin(name, rows, cols, gain=1.0, bias=False):
+        out[f"{name}.weight"] = (gain * torch.randn(rows, cols, generator=g) / cols ** 0.5).to(torch.bfloat16)
+        if bias:
+            out[f"{name}.bias"] = (0.1 * torch.randn(rows, generator=g)).to(torch.bfloat16)
+
+    def norm(name, width):
+        out[f"{name}.weight"] = (1.0 + 0.1 * torch.randn(width, generator=g)).to(torch.bfloat16)
+
+    lin("vision.patch_embed.proj", v["dim"], 3 * v["patch"] ** 2, bias=True)
+    for i in range(v["layers"]):
+        b = f"vision.blocks.{i}"
+        norm(f"{b}.norm1", v["dim"])
+        lin(f"{b}.attn.wqkv", 3 * v["dim"], v["dim"], bias=True)
+        lin(f"{b}.attn.wo", v["dim"], v["dim"], bias=True)
+        norm(f"{b}.norm2", v["dim"])
+        lin(f"{b}.mlp.w1", 2 * v["inter"], v["dim"])
+        lin(f"{b}.mlp.w2", v["dim"], v["inter"])
+    norm("vision.norm", v["dim"])
+    lin("aligner.w1", h, v["dim"] * v["ratio"] ** 2, bias=True)
+    lin("aligner.w2", h, h, bias=True)
+    for name in ("image_start", "image_end", "image_newline"):
+        out[name] = torch.randn(h, generator=g).to(torch.bfloat16)
+    return out
 
 
 def make():
@@ -621,6 +819,65 @@ def make_real():
     return Model(c, dequant, tmap), c, tmap
 
 
+def image_case(model, c, g):
+    import sys as _sys
+    from types import SimpleNamespace
+
+    base = Path.home() / ".cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash/snapshots"
+    _sys.path.insert(0, str(next(base.iterdir()) / "inference"))
+    import vision
+
+    v, h = VISION, c["hidden_size"]
+    n_h, n_w = 6, 9
+    args = SimpleNamespace(vision_dim=v["dim"], vision_n_heads=v["heads"], vision_inter_dim=v["inter"], vision_n_layers=v["layers"], vision_patch_size=v["patch"], vision_rope_theta=v["theta"], vision_downsample_ratio=v["ratio"], dim=h)
+    vit, aligner = vision.ViT(args), vision.Aligner(args)
+    weights = {k: t.float() for k, t in model.w.items()}
+    vit.load_state_dict({k[len("vision."):]: t for k, t in weights.items() if k.startswith("vision.")})
+    aligner.load_state_dict({k[len("aligner."):]: t for k, t in weights.items() if k.startswith("aligner.")})
+    patches = (torch.randn(n_h * n_w, 3 * v["patch"] ** 2, generator=g)).to(torch.bfloat16).float()
+    rows = vision_rows(vit, aligner, patches, n_h, n_w, weights)
+    llm_h, llm_w = (n_h + v["ratio"] - 1) // v["ratio"], (n_w + v["ratio"] - 1) // v["ratio"]
+    span = 2 + llm_h * (llm_w + 1)
+    ids = torch.randint(3, VOCAB - 1, (24,), generator=g).tolist()
+    at = 8
+    ids = ids[:at] + [IMAGE_TOKEN] * span + ids[at:]
+    embeds = torch.zeros(span, h)
+    embeds[0] = weights["image_start"]
+    k = 1
+    for y in range(llm_h):
+        for x in range(llm_w):
+            embeds[k] = rows[y * llm_w + x]
+            k += 1
+        embeds[k] = weights["image_newline"]
+        k += 1
+    embeds[k] = weights["image_end"]
+    mask = torch.zeros(len(ids), dtype=torch.bool)
+    mask[at : at + span] = True
+    image = {"rows": torch.arange(at, at + span), "embeds": embeds, "mask": mask}
+    return ids, patches, (n_h, n_w), rows, image
+
+
+def vision_rows(vit, aligner, patches, n_h, n_w, weights):
+    with torch.inference_mode():
+        return aligner(vit(patches, n_h, n_w), n_h, n_w)
+
+
+def dspark_case(model, c, ids, seq, out):
+    taps = []
+    with torch.inference_mode():
+        model.forward(seq[:-1], taps=taps)
+        rounds = []
+        for j in range(DSPARK_STEPS):
+            pos = len(ids) + j - 1
+            token = seq[pos + 1]
+            out_ids, logits, conf = model.dspark_round(taps, token, pos)
+            rounds.append({"pos": pos, "token": token, "ids": out_ids, "confidence": conf.tolist()})
+            logits.float().numpy().astype(np.float32).tofile(out / f"{NAME}.dspark.{j}.logits.bin")
+    torch.stack(taps).float().numpy().astype(np.float32).tofile(out / f"{NAME}.dspark.taps.bin")
+    (out / f"{NAME}.dspark.json").write_text(json.dumps({"block": c["dspark_block_size"], "targets": c["dspark_target_layer_ids"], "rows": len(seq) - 1, "rounds": rounds}))
+    print(NAME, "dspark rounds", [r["ids"] for r in rounds])
+
+
 def main(out_dir, real=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -635,6 +892,20 @@ def main(out_dir, real=False):
     logits.float().numpy().astype(np.float32).tofile(out / f"{NAME}.ref.bin")
     hashes = {str(l): engram_hashes(ids, tmap, c, i).tolist() for i, l in enumerate(c["engram_layer_ids"])}
     (out / f"{NAME}.ref.json").write_text(json.dumps({"tokens": ids, "greedy": seq[PROMPT:], "vocab": VOCAB, "token_map": tmap, "hashes": hashes}))
+    model.alias_dspark()
+    dspark_case(model, c, ids, seq, out)
+    ig = torch.Generator().manual_seed(SEED + 900)
+    image_ids, patches, grid, rows, image = image_case(model, c, ig)
+    with torch.inference_mode():
+        image_logits = model.forward(image_ids, image)
+        text_logits = model.forward(image_ids)
+    image_logits.float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.ref.bin")
+    patches.numpy().astype(np.float32).tofile(out / f"{NAME}.image.patches.bin")
+    rows.detach().float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.rows.bin")
+    image["embeds"].float().numpy().astype(np.float32).tofile(out / f"{NAME}.image.embeds.bin")
+    shift = float((image_logits - text_logits).abs().max())
+    (out / f"{NAME}.image.json").write_text(json.dumps({"tokens": image_ids, "grid": [1, grid[0], grid[1]], "image_token": IMAGE_TOKEN, "vocab": VOCAB, "image_effect": shift}))
+    print(NAME, "image effect on logits", shift)
     print(NAME, "->", out)
 
 

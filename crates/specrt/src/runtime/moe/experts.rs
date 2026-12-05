@@ -2,7 +2,7 @@ use super::{Bias, StackWeights, Stacks};
 use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::{Acquired, CopyEngine, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
 use crate::weights::{MoeWeights, Stacked};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUdeviceptr, CUevent_flags};
 use cudarc::driver::{CudaEvent, CudaSlice, CudaStream, DevicePtr};
 use std::sync::{Arc, Mutex};
@@ -23,7 +23,7 @@ struct Part {
 
 enum Backing {
     Pinned(PinnedBuf),
-    File { file: Arc<dyn crate::diskio::ReadAt>, path: std::path::PathBuf, len: u64 },
+    File { file: Arc<dyn crate::diskio::ReadAt>, path: std::path::PathBuf },
 }
 
 impl Drop for Backing {
@@ -108,7 +108,7 @@ impl HostExperts {
                 }
                 f.sync_all()?;
                 drop(f);
-                Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path, len: total as u64 }
+                Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path }
             }
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
@@ -119,15 +119,12 @@ impl HostExperts {
         self.parts.iter().map(|p| p.per).sum()
     }
 
-    pub(in crate::runtime) fn same_slots(&self, other: &HostExperts) -> bool {
-        self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
+    pub(in crate::runtime) fn slot_bytes(&self) -> u64 {
+        self.entry_bytes().max(1) as u64
     }
 
-    pub(in crate::runtime) fn host_bytes(&self) -> u64 {
-        match &self.buf {
-            Backing::Pinned(b) => b.len() as u64,
-            Backing::File { len, .. } => *len,
-        }
+    pub(in crate::runtime) fn same_slots(&self, other: &HostExperts) -> bool {
+        self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
     }
 
     fn allocate(&self, stream: &Arc<CudaStream>, cap: usize) -> Result<Stacks> {
@@ -216,6 +213,7 @@ pub(in crate::runtime) struct ExpertCache {
     pub(in crate::runtime) stacks: Stacks,
     addrs: Vec<CUdeviceptr>,
     pub(in crate::runtime) slots: usize,
+    trace: Option<Mutex<std::io::BufWriter<std::fs::File>>>,
     pub(in crate::runtime) bias: Option<(CudaSlice<f32>, CudaSlice<f32>)>,
     bias_dims: Option<(usize, usize)>,
     stall_ms: std::sync::atomic::AtomicU64,
@@ -242,7 +240,19 @@ pub(in crate::runtime) struct Staged {
 }
 
 impl ExpertCache {
-    pub(in crate::runtime) fn new(compute: &Arc<CudaStream>, like: &HostExperts, layers: usize, cached_layers: usize, slots: usize, local: usize, shared: usize, settings: &OffloadSettings, top_k: usize, prior: Option<ExpertHotlist>, bias_dims: Option<(usize, usize)>) -> Result<Self> {
+    pub(in crate::runtime) fn new(
+        compute: &Arc<CudaStream>,
+        like: &HostExperts,
+        layers: usize,
+        cached_layers: usize,
+        slots: usize,
+        local: usize,
+        shared: usize,
+        settings: &OffloadSettings,
+        top_k: usize,
+        prior: Option<ExpertHotlist>,
+        bias_dims: Option<(usize, usize)>,
+    ) -> Result<Self> {
         let bias = match bias_dims {
             Some((inter, hidden)) => Some((compute.alloc_zeros::<f32>((slots + shared) * 2 * inter)?, compute.alloc_zeros::<f32>((slots + shared) * hidden)?)),
             None => None,
@@ -268,12 +278,24 @@ impl ExpertCache {
             bias_dims,
             stall_ms: std::sync::atomic::AtomicU64::new(0),
             tables,
+            trace: match &settings.routing_trace {
+                Some(p) => Some(Mutex::new(std::io::BufWriter::new(std::fs::File::create(p).with_context(|| format!("routing trace {p}"))?))),
+                None => None,
+            },
             table_launches: std::sync::atomic::AtomicU64::new(0),
             local,
-            top_k,            shared,
+            top_k,
+            shared,
             staging: Mutex::new(Staging { buf: None }),
             staging_pool: HostPool::new(ctx.clone()),
-            state: Mutex::new(State { book: SlotBook::new(slots, settings.policy), scored, last: vec![Vec::new(); layers], seen: ExpertHotlist::new(layers, local), prior, mirror: vec![Vec::new(); layers] }),
+            state: Mutex::new(State {
+                book: SlotBook::new(slots, settings.policy),
+                scored,
+                last: vec![Vec::new(); layers],
+                seen: ExpertHotlist::new(layers, local),
+                prior,
+                mirror: vec![Vec::new(); layers],
+            }),
         })
     }
 
@@ -577,6 +599,11 @@ impl ExpertCache {
     }
 
     pub(in crate::runtime) fn observe(&self, layer: usize, used: &[usize]) {
+        if let Some(t) = &self.trace {
+            use std::io::Write;
+            let line: String = used.iter().map(|e| format!(" {e}")).collect();
+            let _ = writeln!(t.lock().unwrap(), "{layer}{line}");
+        }
         let mut g = self.state.lock().unwrap();
         for &e in used {
             g.seen.record(layer, e);
@@ -668,8 +695,7 @@ impl ExpertCache {
         let mut queued = Ok(());
         for (page, slot) in placed {
             let Some(&(_, host, bias)) = hosts.iter().find(|(l, _, _)| *l == page / self.local) else { continue };
-            if let Err(err) = self.copy_bias(&self.copy, bias, page % self.local, slot)
-            {
+            if let Err(err) = self.copy_bias(&self.copy, bias, page % self.local, slot) {
                 queued = Err(err);
                 break;
             }
@@ -742,6 +768,18 @@ mod tests {
         let tickets: Vec<_> = (0..reads).map(|i| unsafe { submit_counted(&pool, &file, (i * bytes) as u64, base.add(i * bytes), bytes, &mut stats) }).collect();
         let r = wait_counted(tickets, &mut stats);
         (r, stats, dst)
+    }
+
+    #[test]
+    fn a_cache_slot_is_one_expert_not_one_expert_divided_by_the_expert_count() {
+        let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
+        let host = HostExperts {
+            buf: Backing::File { file, path: std::path::PathBuf::new() },
+            kinds: [Kind::Block, Kind::Block, Kind::Block],
+            input_globals: [1.0; 3],
+            parts: vec![Part { offset: 0, per: 10_000_000 }, Part { offset: 0, per: 8_800_000 }],
+        };
+        assert_eq!(host.slot_bytes(), 18_800_000);
     }
 
     #[test]

@@ -1,0 +1,13 @@
+kir-kernel hyper_carry_expand {
+    args {
+        hidden = "hidden";
+        streams = "hc_streams";
+    }
+    family = "hyper_expand";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "write", name = "streams", role = "activation" },
+        { access = "write", name = "carry", role = "activation" },
+    ];
+    threads = 128;
+}

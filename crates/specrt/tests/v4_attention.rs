@@ -51,7 +51,24 @@ fn each_layer_kind_runs_only_its_own_kernels() {
 #[test]
 fn the_module_builds_every_v4_kernel_from_descriptions() {
     let module = specrt::codegen::Module::generate_kv(&spec(), 256, 1, &kir::Target::sm_120()).unwrap();
-    for k in ["v4_q_a_norm", "v4_kv_norm", "v4_q_matvec", "v4_q_rms", "v4_q_rope", "v4_kv_rope", "v4_kv_write", "v4_hca_pool", "v4_csa_pool", "v4_idx_pool", "v4_idx_topk", "v4_hca_attn", "v4_csa_attn", "v4_swa_attn", "v4_o_rope", "v4_o_group"] {
+    for k in [
+        "v4_q_a_norm",
+        "v4_kv_norm",
+        "v4_q_matvec",
+        "v4_q_rms",
+        "v4_q_rope",
+        "v4_kv_rope",
+        "v4_kv_write",
+        "v4_hca_pool",
+        "v4_csa_pool",
+        "v4_idx_pool",
+        "v4_idx_topk",
+        "v4_hca_attn",
+        "v4_csa_attn",
+        "v4_swa_attn",
+        "v4_o_rope",
+        "v4_o_group",
+    ] {
         assert!(module.kernels.contains(&k), "{k}");
         assert!(module.source.contains(&format!("{k}(")), "{k}");
     }

@@ -72,7 +72,16 @@ fn mixer_modules<'a>(layer: &'a Layer, mlp: Option<&str>) -> Vec<&'a str> {
 
 fn rope_text(spec: &Spec, head_dim: usize) -> String {
     let scaling = match &spec.rope.scaling {
-        Some(s) => format!(", {} x {}", match s.kind { RopeScalingKind::Linear => "linear", RopeScalingKind::Banded => "banded", RopeScalingKind::Yarn => "yarn", RopeScalingKind::Longrope => "longrope" }, s.factor),
+        Some(s) => format!(
+            ", {} x {}",
+            match s.kind {
+                RopeScalingKind::Linear => "linear",
+                RopeScalingKind::Banded => "banded",
+                RopeScalingKind::Yarn => "yarn",
+                RopeScalingKind::Longrope => "longrope",
+            },
+            s.factor
+        ),
         None => String::new(),
     };
     format!("theta {}, {} of {head_dim} dims{scaling}", theta_text(spec.rope.theta), spec.rotary_dim().min(head_dim))
@@ -108,10 +117,7 @@ fn mixer_rows(layer: &Layer, module: &str, spec: &Spec) -> Vec<Row> {
         let gating = if a.output_gate { ", sigmoid output gate" } else { "" };
         rows.push(Row::Boxes(vec![computed("attention", format!("{heads} heads, {kv} kv, {group} per group{gating}"))]));
     } else if let Some(la) = spec.linear_attention.as_ref().filter(|_| has("conv1d")) {
-        rows.push(Row::Boxes(vec![computed(
-            "gated delta rule",
-            format!("{} key, {} value heads, state {} x {} per head", la.key_heads, la.value_heads, la.key_head_dim, la.value_head_dim),
-        )]));
+        rows.push(Row::Boxes(vec![computed("gated delta rule", format!("{} key, {} value heads, state {} x {} per head", la.key_heads, la.value_heads, la.key_head_dim, la.value_head_dim))]));
     }
     if !outputs.is_empty() {
         rows.push(Row::Boxes(outputs.iter().map(|g| stored(g)).collect()));
@@ -174,12 +180,7 @@ fn mlp_rows(layer: &Layer, module: &str, spec: &Spec) -> Vec<Row> {
 }
 
 pub fn rows_for(layer: &Layer, spec: &Spec) -> Vec<Row> {
-    let hidden = layer
-        .groups
-        .iter()
-        .find(|g| g.is_norm() && !g.path.contains('.'))
-        .map(norm_weight_width)
-        .unwrap_or_else(|| spec.dims.hidden.to_string());
+    let hidden = layer.groups.iter().find(|g| g.is_norm() && !g.path.contains('.')).map(norm_weight_width).unwrap_or_else(|| spec.dims.hidden.to_string());
     let top: Vec<&Group> = layer.groups.iter().filter(|g| !g.path.contains('.')).collect();
     let before_mixer: Vec<Node> = top.iter().filter(|g| g.is_norm() && g.name().contains("input")).map(|g| stored(g)).collect();
     let before_mlp: Vec<Node> = top.iter().filter(|g| g.is_norm() && !g.name().contains("input") && !g.name().contains("post_feedforward")).map(|g| stored(g)).collect();

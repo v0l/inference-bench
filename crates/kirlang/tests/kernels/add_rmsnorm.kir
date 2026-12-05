@@ -1,0 +1,20 @@
+kernel add_rmsnorm over hidden per row threads 1024 {
+    address base;
+    param x: f32 activation read;
+    param delta: f32 activation read;
+    param weight: f32 weight read;
+    param sum: f32 activation write;
+    param out: f32 activation write;
+    const eps = norm_eps wgsl;
+    const offset = 0 fold;
+    let a = x[row * width + i];
+    let b = delta[row * width + i];
+    keep v = a + b;
+    sum[row * width + i] = v;
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let sv = sum[row * width + i];
+    let w = weight[i];
+    let y = (w + offset) * (sv * inv);
+    out[row * width + i] = y;
+}

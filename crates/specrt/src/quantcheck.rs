@@ -318,7 +318,14 @@ pub fn run(spec: &Spec, opts: &Options, log: &mut dyn FnMut(String)) -> Result<R
                 let quant = LayerQuant::new(format, search);
                 let bytes = session.set_layer(layer, quant)?;
                 let kl = session.measure()?;
-                log(format!("layer {layer} {format:?} {}: mean KL {:.5}, max KL {:.4}, top-1 {:.1}%, {} bytes", if search { "search" } else { "plain" }, kl.mean_kl, kl.max_kl, 100.0 * kl.top1, bytes));
+                log(format!(
+                    "layer {layer} {format:?} {}: mean KL {:.5}, max KL {:.4}, top-1 {:.1}%, {} bytes",
+                    if search { "search" } else { "plain" },
+                    kl.mean_kl,
+                    kl.max_kl,
+                    100.0 * kl.top1,
+                    bytes
+                ));
                 probes.push(Probe { layer, quant, bytes, kl });
             }
         }
@@ -352,7 +359,16 @@ fn settle(spec: &Spec, session: &mut Session, options: &[Vec<LayerOption>], fixe
         let mut r = recipe_from(spec, options, &at, fixed, budget, session.positions());
         session.apply(&r.plan())?;
         let check = session.measure()?;
-        log(format!("budget KL {} bytes {:?}, round {round}: estimated KL {:.5}, whole model mean KL {:.5}, max KL {:.4}, top-1 {:.1}%, {} bytes", budget.kl, budget.bytes, r.estimated_kl, check.mean_kl, check.max_kl, 100.0 * check.top1, r.bytes));
+        log(format!(
+            "budget KL {} bytes {:?}, round {round}: estimated KL {:.5}, whole model mean KL {:.5}, max KL {:.4}, top-1 {:.1}%, {} bytes",
+            budget.kl,
+            budget.bytes,
+            r.estimated_kl,
+            check.mean_kl,
+            check.max_kl,
+            100.0 * check.top1,
+            r.bytes
+        ));
         r.check = Some(check);
         let room = at.iter().zip(options).any(|(&i, o)| i + 1 < o.len());
         let done = check.mean_kl <= budget.kl || r.estimated_kl <= 0.0 || !room;

@@ -31,10 +31,7 @@ impl Announcer {
 
     pub fn start_on(device: &DeviceConfig, addr: SocketAddr, port: u16, interface: Option<&str>) -> Result<Announcer> {
         let daemon = daemon_on(port, interface)?;
-        let txt: Vec<(String, String)> = encode_announcement(device, &addr.to_string())
-            .into_iter()
-            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
-            .collect();
+        let txt: Vec<(String, String)> = encode_announcement(device, &addr.to_string()).into_iter().filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
         let host = format!("{}.local.", device.name);
         let ip = if addr.ip().is_unspecified() { String::new() } else { addr.ip().to_string() };
         let mut info = ServiceInfo::new(SERVICE_NAME, &device.name, &host, ip.as_str(), addr.port(), &txt[..]).context("mdns service info")?;

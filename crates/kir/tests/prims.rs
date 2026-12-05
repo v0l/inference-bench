@@ -1,8 +1,8 @@
+use kir::Target;
 use kir::gemv::{Gemv, GemvKernel};
 use kir::ops::WgslShape;
 use kir::prims::{Prim, PrimKernel, RowSource};
 use kir::wgsl::OpKind;
-use kir::Target;
 use std::path::PathBuf;
 
 fn golden(name: &str, actual: &str) {
@@ -42,9 +42,7 @@ fn shape(rope_kind: u32, head_dim: usize) -> WgslShape {
 
 fn validate_wgsl(name: &str, src: &str) {
     let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
 }
 
 #[test]

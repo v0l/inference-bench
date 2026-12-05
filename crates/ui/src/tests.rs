@@ -246,7 +246,17 @@ fn click_settled(h: &mut Harness<'static, App>, label: &str) {
 
 pub(crate) fn with_gpu(h: &mut Harness<'static, App>, used: u64, total: u64) {
     let app = h.state_mut();
-    app.gpu = vec![inference_bench_core::gpu::GpuStats { name: "test".into(), used_bytes: used, total_bytes: total, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() }];
+    app.gpu = vec![inference_bench_core::gpu::GpuStats {
+        name: "test".into(),
+        used_bytes: used,
+        total_bytes: total,
+        util_percent: None,
+        uuid: String::new(),
+        own_bytes: 0,
+        display: false,
+        index: None,
+        others: Vec::new(),
+    }];
     app.gpu_at = Some(Instant::now() + Duration::from_secs(600));
     app.gpu_poll = Default::default();
 }
@@ -287,7 +297,17 @@ fn the_27b_config_gives_the_load_dialog_a_262144_maximum() {
 #[test]
 fn the_load_dialog_judges_fit_across_every_gpu_like_discover_does() {
     let mut h = harness("load-three-gpus", Tab::Models);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats {
+        name: "card".into(),
+        used_bytes: 0,
+        total_bytes: total << 30,
+        util_percent: None,
+        uuid: String::new(),
+        own_bytes: 0,
+        display: false,
+        index: None,
+        others: Vec::new(),
+    };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(24), gpu(24), gpu(24)];
@@ -504,7 +524,17 @@ fn the_card_says_what_memory_is_missing_and_who_holds_it() {
     let m = real_model("Qwen3-0.6B");
     let mut big = m.clone();
     big.size_bytes = 160 << 30;
-    let gpu = |others: Vec<(String, u64)>| GpuStats { name: "RTX".into(), used_bytes: 57 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: Some(0), others };
+    let gpu = |others: Vec<(String, u64)>| GpuStats {
+        name: "RTX".into(),
+        used_bytes: 57 << 30,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: "GPU-a".into(),
+        own_bytes: 0,
+        display: false,
+        index: Some(0),
+        others,
+    };
     let gpus = vec![gpu(vec![("VLLM::EngineCore".into(), 57 << 30)]), gpu(Vec::new())];
     let line = models::memory_shortfall(&big, &gpus).unwrap();
     assert_eq!(line, "cannot load now: needs 160.0 GB, 78.0 GB free, 114.0 GB used by other processes: VLLM::EngineCore 57.0 GB");
@@ -552,7 +582,17 @@ fn the_load_dialog_says_what_memory_is_missing_and_who_holds_it() {
     let mut h = harness("load-shortfall", Tab::Models);
     let mut m = real_model("Qwen3-0.6B");
     m.size_bytes = 160 << 30;
-    let gpu = |others: Vec<(String, u64)>| GpuStats { name: "RTX".into(), used_bytes: 57 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: Some(0), others };
+    let gpu = |others: Vec<(String, u64)>| GpuStats {
+        name: "RTX".into(),
+        used_bytes: 57 << 30,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: "GPU-a".into(),
+        own_bytes: 0,
+        display: false,
+        index: Some(0),
+        others,
+    };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(vec![("VLLM::EngineCore".into(), 57 << 30)])];
@@ -602,17 +642,13 @@ fn the_server_tab_starts_and_serves_the_loaded_model() {
     let v: serde_json::Value = resp.body_mut().read_json().unwrap();
     assert_eq!(v["data"][0]["id"], "Qwen3-0.6B");
     h.run();
-    let mut resp = ureq::post(format!("{url}/v1/chat/completions"))
-        .send_json(serde_json::json!({"model":"yesterdays-model","messages":[{"role":"user","content":"hi"}],"max_tokens":8}))
-        .unwrap();
+    let mut resp = ureq::post(format!("{url}/v1/chat/completions")).send_json(serde_json::json!({"model":"yesterdays-model","messages":[{"role":"user","content":"hi"}],"max_tokens":8})).unwrap();
     let v: serde_json::Value = resp.body_mut().read_json().unwrap();
     assert_eq!(v["model"], "yesterdays-model");
     h.run();
     let logged = h.state().logs.snapshot(tracing::Level::INFO, "request finished");
     assert!(logged.iter().any(|e| e.field("path") == Some("/v1/models") && e.field("status") == Some("200")), "{logged:?}");
-    let mut resp = ureq::post(format!("{url}/v1/chat/completions"))
-        .send_json(serde_json::json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":8}))
-        .unwrap();
+    let mut resp = ureq::post(format!("{url}/v1/chat/completions")).send_json(serde_json::json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":8})).unwrap();
     let v: serde_json::Value = resp.body_mut().read_json().unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], "Hello **world**!");
     h.state_mut().server.stop();
@@ -683,8 +719,19 @@ impl inference_bench_core::native::Model for XmlThenAnswer {
         anyhow::bail!("chat only")
     }
 
-    fn chat(&mut self, messages: &[serde_json::Value], _: Option<&serde_json::Value>, _: usize, _: specrt::runtime::Sampling, on_text: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<specrt::engine::Reply> {
-        let text = if messages.iter().any(|m| m["role"] == "tool") { "Nothing more to check.\n</think>\n\nThe workspace is ready." } else { "The user wants the workspace checked, so I will call the workspace tool first.\n</think>\n\n<tool_call>\n<function=workspace>\n</function>\n</tool_call>" };
+    fn chat(
+        &mut self,
+        messages: &[serde_json::Value],
+        _: Option<&serde_json::Value>,
+        _: usize,
+        _: specrt::runtime::Sampling,
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<specrt::engine::Reply> {
+        let text = if messages.iter().any(|m| m["role"] == "tool") {
+            "Nothing more to check.\n</think>\n\nThe workspace is ready."
+        } else {
+            "The user wants the workspace checked, so I will call the workspace tool first.\n</think>\n\n<tool_call>\n<function=workspace>\n</function>\n</tool_call>"
+        };
         on_text(text);
         Ok(specrt::engine::Reply { text: text.into(), prompt_tokens: 4, completion_tokens: 4, prefill_secs: 0.0, decode_secs: 0.0, peak_device_bytes: 0 })
     }
@@ -757,7 +804,13 @@ fn the_agent_chat_shows_the_reasoning_parser_output_as_thinking() {
     assert!(turns.iter().any(|t| matches!(t, Turn::Thinking(s) if s.contains("weigh the options"))), "no thinking turn in {} turns", turns.len());
     assert!(turns.iter().any(|t| matches!(t, Turn::Said(s) if s.contains("The answer is 42.") && !s.contains("think>") && !s.contains("weigh"))));
     assert!(!turns.iter().any(|t| matches!(t, Turn::Fault(_))));
-    let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
+    let thoughts: Vec<String> = turns
+        .iter()
+        .filter_map(|t| match t {
+            Turn::Thinking(s) => Some(s.trim().to_string()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(thoughts, ["weigh the options"]);
 }
 
@@ -781,7 +834,13 @@ fn the_agent_chat_splits_a_think_block_the_model_opens_itself_at_desktop_and_pho
         pump_until(&mut h, 20, "agent turn", |a| !a.chat.agent.chat.busy());
         h.run();
         let turns = &h.state().chat.agent.chat.turns;
-        let thoughts: Vec<String> = turns.iter().filter_map(|t| match t { Turn::Thinking(s) => Some(s.trim().to_string()), _ => None }).collect();
+        let thoughts: Vec<String> = turns
+            .iter()
+            .filter_map(|t| match t {
+                Turn::Thinking(s) => Some(s.trim().to_string()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(thoughts, ["weigh it"], "{size:?}");
         assert!(turns.iter().any(|t| matches!(t, Turn::Said(s) if s.contains("The answer is 42.") && !s.contains("think>") && !s.contains("weigh"))), "{size:?}");
     }
@@ -871,7 +930,16 @@ fn serving_harness(name: &str, seqs: usize) -> Harness<'static, App> {
         let app = h.state_mut();
         app.engine = inference_bench_core::fake::engine(app.wake.clone(), slow_script());
         let m = app.library[0].clone();
-        app.engine.send(Command::Load { alongside: false, model_id: m.model_id(inference_bench_core::target::NATIVE), display: m.name.clone(), max_ctx: Some(4096), max_num_seqs: Some(seqs), kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default() });
+        app.engine.send(Command::Load {
+            alongside: false,
+            model_id: m.model_id(inference_bench_core::target::NATIVE),
+            display: m.name.clone(),
+            max_ctx: Some(4096),
+            max_num_seqs: Some(seqs),
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+        });
     }
     pump_until(&mut h, 20, "load", |a| a.loaded().is_some());
     let handle = h.state().engine.handle();
@@ -880,9 +948,7 @@ fn serving_harness(name: &str, seqs: usize) -> Harness<'static, App> {
 }
 
 fn chat_once(url: &str) {
-    let mut resp = ureq::post(format!("{url}/v1/chat/completions"))
-        .send_json(serde_json::json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":40}))
-        .unwrap();
+    let mut resp = ureq::post(format!("{url}/v1/chat/completions")).send_json(serde_json::json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":40})).unwrap();
     let _: serde_json::Value = resp.body_mut().read_json().unwrap();
 }
 
@@ -980,7 +1046,20 @@ fn loading_from_the_dialog_passes_parallel_requests_to_the_engine_and_remembers_
 
 fn offloaded_script() -> Script {
     use specrt::offload::{LayerResidency, OffloadPlan, OffloadStats, Tier};
-    let layers = (0..4).map(|i| LayerResidency { layer: i, bytes: 2 << 30, tier: if i < 2 { Tier::Vram } else if i == 2 { Tier::Host } else { Tier::Nvme }, pinned: i < 2 }).collect();
+    let layers = (0..4)
+        .map(|i| LayerResidency {
+            layer: i,
+            bytes: 2 << 30,
+            tier: if i < 2 {
+                Tier::Vram
+            } else if i == 2 {
+                Tier::Host
+            } else {
+                Tier::Nvme
+            },
+            pinned: i < 2,
+        })
+        .collect();
     let plan = OffloadPlan { layers, staging_bytes: 1 << 30, vram_bytes: 5 << 30, host_bytes: 2 << 30, nvme_bytes: 2 << 30, host_staging_bytes: 0, swap_staging_bytes: 0 };
     let stats = OffloadStats { vram_hits: 3, host_hits: 1, nvme_reads: 0, host_to_vram_bytes: 10, ..Default::default() };
     Script { offload: Some((plan, stats)), ..script() }
@@ -1141,7 +1220,17 @@ fn screenshots_of_the_weight_tiers_and_hit_rate_at_desktop_and_phone_width() {
 
 #[test]
 fn without_offload_no_weight_readings_show() {
-    let r = inference_bench_core::live::Reading { generated: 0, prefilled: 0, requests: 0, running: 0, waiting: 0, max_seqs: 1, ttft: specrt::serve::Histogram::new(&[1.0]), itl: specrt::serve::Histogram::new(&[1.0]), serving: Some(specrt::serve::Stats::default()) };
+    let r = inference_bench_core::live::Reading {
+        generated: 0,
+        prefilled: 0,
+        requests: 0,
+        running: 0,
+        waiting: 0,
+        max_seqs: 1,
+        ttft: specrt::serve::Histogram::new(&[1.0]),
+        itl: specrt::serve::Histogram::new(&[1.0]),
+        serving: Some(specrt::serve::Stats::default()),
+    };
     assert!(crate::serving::offload_readings(&r, 0.0).is_empty());
 }
 
@@ -1283,7 +1372,9 @@ fn burst(url: &str, n: usize, tokens: usize) -> (f64, u64) {
             .map(|i| {
                 scope.spawn(move || {
                     let mut resp = ureq::post(format!("{url}/v1/chat/completions"))
-                        .send_json(serde_json::json!({"messages":[{"role":"user","content":format!("Write a long story about robot number {i}.")}],"max_tokens":tokens,"temperature":0.0,"ignore_eos":true}))
+                        .send_json(
+                            serde_json::json!({"messages":[{"role":"user","content":format!("Write a long story about robot number {i}.")}],"max_tokens":tokens,"temperature":0.0,"ignore_eos":true}),
+                        )
                         .unwrap();
                     let v: serde_json::Value = resp.body_mut().read_json().unwrap();
                     v["usage"]["completion_tokens"].as_u64().unwrap()
@@ -1412,14 +1503,7 @@ fn the_logs_tab_filters_searches_and_saves() {
         let app = h.state_mut();
         app.logs = inference_bench_core::logging::LogBuffer::new(50);
         for (level, text) in [(tracing::Level::ERROR, "disk failed"), (tracing::Level::INFO, "model loaded"), (tracing::Level::DEBUG, "token step")] {
-            app.logs.push(inference_bench_core::logging::LogEntry {
-                time: chrono::Utc::now(),
-                level,
-                target: "t".into(),
-                message: text.into(),
-                fields: vec![],
-                spans: vec![],
-            });
+            app.logs.push(inference_bench_core::logging::LogEntry { time: chrono::Utc::now(), level, target: "t".into(), message: text.into(), fields: vec![], spans: vec![] });
         }
     }
     h.run();
@@ -1529,11 +1613,11 @@ fn there_is_no_bench_tab() {
 #[test]
 fn the_model_list_refreshes_when_a_spec_update_lands() {
     use inference_bench_core::fake::publish_specs;
-    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.toml")).unwrap();
-    let fresh = base.replace("name = \"qwen3-0.6b\"", "name = \"landed-from-github\"");
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs/qwen3-0.6b.kir")).unwrap();
+    let fresh = base.replace("spec \"qwen3-0.6b\" {", "spec \"landed-from-github\" {");
     let gh = Script::default();
     let server = FakeServer::start(gh.clone());
-    publish_specs(&gh, "v0l/inference-bench", "refs/heads/master", "feed42a", "x", &[("landed.toml", fresh.as_bytes())]);
+    publish_specs(&gh, "v0l/inference-bench", "refs/heads/master", "feed42a", "x", &[("landed.kir", fresh.as_bytes())]);
     let mut h = harness("specs-landed", Tab::Models);
     h.state_mut().specs.base = Some(server.url.clone());
     h.state_mut().rescan();
@@ -1614,8 +1698,8 @@ fn screenshot_of_spec_provenance_and_update_settings() {
     std::fs::create_dir_all(&out).unwrap();
     let specs_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/specs");
     let read = |f: &str| std::fs::read_to_string(format!("{specs_dir}/{f}")).unwrap();
-    let newer = read("qwen3-0.6b.toml").replace("name = \"qwen3-0.6b\"", "name = \"qwen3-0.6b-new\"");
-    let future = format!("min_engine = 3\n{}", read("qwen2.5-0.5b.toml").replace("name = \"qwen2.5-0.5b\"", "name = \"qwen2.5-0.5b-moe\""));
+    let newer = read("qwen3-0.6b.kir").replace("spec \"qwen3-0.6b\" {", "spec \"qwen3-0.6b-new\" {");
+    let future = read("qwen2.5-0.5b.kir").replace("spec \"qwen2.5-0.5b\" {", "spec \"qwen2.5-0.5b-moe\" {\n    min_engine = 3;");
     let gh = Script::default();
     let server = FakeServer::start(gh.clone());
     publish_specs(
@@ -1624,12 +1708,12 @@ fn screenshot_of_spec_provenance_and_update_settings() {
         "refs/heads/master",
         "5f9d34982b950f61d8f0a238aff52c4676d8b9b1",
         "s",
-        &[("qwen3-0.6b.toml", read("qwen3-0.6b.toml").as_bytes()), ("qwen3-0.6b-new.toml", newer.as_bytes()), ("qwen2.5-0.5b-moe.toml", future.as_bytes())],
+        &[("qwen3-0.6b.kir", read("qwen3-0.6b.kir").as_bytes()), ("qwen3-0.6b-new.kir", newer.as_bytes()), ("qwen2.5-0.5b-moe.kir", future.as_bytes())],
     );
     let d = dir("spec-shot");
     let mine = d.join("my-specs");
     std::fs::create_dir_all(&mine).unwrap();
-    std::fs::write(mine.join("llama.toml"), read("llama-3.2-1b.toml")).unwrap();
+    std::fs::write(mine.join("llama.kir"), read("llama-3.2-1b.kir")).unwrap();
     let size = egui::vec2(1280.0, 1000.0);
     let mut h = Harness::builder().with_size(size).with_accessibility_check(false).allow_missing_glyphs().wgpu().build_eframe(move |cc| {
         egui_bench::install(&cc.egui_ctx);
@@ -1708,8 +1792,7 @@ fn screenshots_of_the_server_and_logs_tabs() {
             let url = app.server.running.as_ref().unwrap().url();
             let _ = ureq::get(format!("{url}/v1/models")).call();
             let _ = ureq::get(format!("{url}/health")).call();
-            let _ = ureq::post(format!("{url}/v1/chat/completions"))
-                .send_json(serde_json::json!({"messages":[{"role":"user","content":"Say hi"}],"max_tokens":24}));
+            let _ = ureq::post(format!("{url}/v1/chat/completions")).send_json(serde_json::json!({"messages":[{"role":"user","content":"Say hi"}],"max_tokens":24}));
             let _ = ureq::get(format!("{url}/nothing")).call();
             tracing::warn!(target: "specrt", "jit cache miss, compiling kernels");
             std::thread::sleep(Duration::from_millis(200));
@@ -1842,27 +1925,43 @@ fn screenshots_of_the_model_detail_view() {
     let out = PathBuf::from(std::env::var("SHOTS").unwrap_or("/tmp/shots".into()));
     std::fs::create_dir_all(&out).unwrap();
     let cases: [(&str, detail::View, Option<detail::View>); 7] = [
-        ("moe-35b", {
-            let json = std::fs::read_to_string(fixtures().join("qwen3.6-35b-a3b-fp8.config.json")).unwrap();
-            let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
-            detail::View::new("Qwen3.6-35B-A3B-FP8", spec, detail::Source::HfConfig, 1, Some(262144)).with_structure(header_structure("qwen3.6-35b-a3b-fp8"))
-        }, None),
+        (
+            "moe-35b",
+            {
+                let json = std::fs::read_to_string(fixtures().join("qwen3.6-35b-a3b-fp8.config.json")).unwrap();
+                let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
+                detail::View::new("Qwen3.6-35B-A3B-FP8", spec, detail::Source::HfConfig, 1, Some(262144)).with_structure(header_structure("qwen3.6-35b-a3b-fp8"))
+            },
+            None,
+        ),
         ("27b-nvfp4", detail_view("qwen3.8-27b-nvfp4", Some("qwen3.8-27b-nvfp4-exact.toml")), None),
         ("27b-fp8", detail_view("qwen3.8-27b", Some("qwen3.8-27b-exact.toml")), None),
-        ("qwen3-0.6b", {
-            let spec = specrt::spec::Spec::load(&fixtures().join("../../specs/qwen3-0.6b.toml")).unwrap();
-            detail::View::new("Qwen3-0.6B", spec, detail::Source::SpecToml, 0, Some(40960)).with_structure(header_structure("qwen3-0.6b"))
-        }, None),
-        ("llama", {
-            let json = std::fs::read_to_string(fixtures().join("llama-3.2-1b.config.json")).unwrap();
-            let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
-            detail::View::new("Llama-3.2-1B", spec, detail::Source::HfConfig, 0, None).with_structure(header_structure("llama-3.2-1b"))
-        }, None),
-        ("gemma4", {
-            let json = std::fs::read_to_string(fixtures().join("gemma4-31b.config.json")).unwrap();
-            let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
-            detail::View::new("gemma-4-31B-it", spec, detail::Source::HfConfig, 0, None).with_structure(header_structure("gemma4-31b"))
-        }, None),
+        (
+            "qwen3-0.6b",
+            {
+                let spec = specrt::spec::Spec::load(&fixtures().join("../../specs/qwen3-0.6b.kir")).unwrap();
+                detail::View::new("Qwen3-0.6B", spec, detail::Source::SpecToml, 0, Some(40960)).with_structure(header_structure("qwen3-0.6b"))
+            },
+            None,
+        ),
+        (
+            "llama",
+            {
+                let json = std::fs::read_to_string(fixtures().join("llama-3.2-1b.config.json")).unwrap();
+                let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
+                detail::View::new("Llama-3.2-1B", spec, detail::Source::HfConfig, 0, None).with_structure(header_structure("llama-3.2-1b"))
+            },
+            None,
+        ),
+        (
+            "gemma4",
+            {
+                let json = std::fs::read_to_string(fixtures().join("gemma4-31b.config.json")).unwrap();
+                let spec = specrt::spec::Spec::describe_hf_config(&json).unwrap();
+                detail::View::new("gemma-4-31B-it", spec, detail::Source::HfConfig, 0, None).with_structure(header_structure("gemma4-31b"))
+            },
+            None,
+        ),
         ("compare", detail_view("qwen3.8-27b", Some("qwen3.8-27b-exact.toml")), Some(detail_view("qwen3.8-27b-nvfp4", Some("qwen3.8-27b-nvfp4-exact.toml")))),
     ];
     for (name, view, other) in cases {
@@ -2106,14 +2205,7 @@ fn the_detail_tree_shows_the_chain_and_local_siblings_and_a_click_opens_one() {
     let t = h.state().models.detail.as_ref().unwrap().tree.clone().unwrap().unwrap();
     let rows = detail::lineage_rows(&t.chain, &t.relations, &h.state().library);
     let shape: Vec<(&str, usize, Option<usize>, bool)> = rows.iter().map(|r| (r.name.as_str(), r.depth, r.local, r.current)).collect();
-    assert_eq!(
-        shape,
-        [
-            ("Qwen/Qwen3.8-27B", 0, None, false),
-            ("orcarouter/Qwen3.8-27B-Uncensored-NVFP4", 1, Some(1), false),
-            ("Qwen/Qwen3.8-27B-FP8", 1, Some(0), true),
-        ]
-    );
+    assert_eq!(shape, [("Qwen/Qwen3.8-27B", 0, None, false), ("orcarouter/Qwen3.8-27B-Uncensored-NVFP4", 1, Some(1), false), ("Qwen/Qwen3.8-27B-FP8", 1, Some(0), true),]);
     for _ in 0..8 {
         h.step();
     }
@@ -2392,7 +2484,13 @@ fn the_load_page_fits_phone_width_with_every_section_open() {
         let screen = h.ctx.content_rect();
         for n in h.query_all_by(|_| true).filter(|n| n.accesskit_node().bounding_box().is_some()) {
             let r = n.rect();
-            assert!(r.right() <= screen.right() + 0.5 && r.left() >= screen.left() - 0.5, "{:?} {:?} at {r:?} past {screen:?} {:?}", n.accesskit_node().role(), n.accesskit_node().label(), n.accesskit_node().value());
+            assert!(
+                r.right() <= screen.right() + 0.5 && r.left() >= screen.left() - 0.5,
+                "{:?} {:?} at {r:?} past {screen:?} {:?}",
+                n.accesskit_node().role(),
+                n.accesskit_node().label(),
+                n.accesskit_node().value()
+            );
         }
         let b = h.get_all_by_label("load model").last().unwrap().accesskit_node().bounding_box().unwrap();
         assert!(b.y1 <= hgt as f64 && b.x1 <= w as f64, "{b:?}");
@@ -2862,12 +2960,7 @@ fn the_rope_box_and_both_kv_rows_fit_desktop_and_phone_widths() {
         h.state_mut().open_load_dialog(&m);
         h.run();
         type Step = (&'static str, fn(&mut crate::load::LoadDialog));
-        let steps: [Step; 4] = [
-            ("rope-off", |_| {}),
-            ("rope-on4", |d| d.set_extension(Some(4))),
-            ("kv-locked", |d| d.set_extension(None)),
-            ("kv-unlocked", |d| d.set_locked(false)),
-        ];
+        let steps: [Step; 4] = [("rope-off", |_| {}), ("rope-on4", |d| d.set_extension(Some(4))), ("kv-locked", |d| d.set_extension(None)), ("kv-unlocked", |d| d.set_locked(false))];
         for (name, step) in steps {
             step(h.state_mut().load.as_mut().unwrap());
             h.run();
@@ -3000,7 +3093,17 @@ fn peers_from_fake_announcements_show_name_gpus_memory_and_busy_state() {
 #[test]
 fn switching_a_gpu_off_in_the_hardware_tab_removes_it_from_every_budget() {
     let mut h = hardware_harness("hwswitch", 2);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats {
+        name: "card".into(),
+        used_bytes: 0,
+        total_bytes: total << 30,
+        util_percent: None,
+        uuid: String::new(),
+        own_bytes: 0,
+        display: false,
+        index: None,
+        others: Vec::new(),
+    };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(24), gpu(24)];
@@ -3098,7 +3201,8 @@ fn screenshot_of_the_hardware_tab() {
 fn gguf_header(arch: &str, context: u32) -> Vec<u8> {
     use specrt::gguf::writer::{Kv as W, build};
     let key = |k: &str| format!("{arch}.{k}");
-    let (a, b, c, d, e, f, g) = (key("block_count"), key("embedding_length"), key("feed_forward_length"), key("attention.head_count"), key("attention.head_count_kv"), key("attention.key_length"), key("context_length"));
+    let (a, b, c, d, e, f, g) =
+        (key("block_count"), key("embedding_length"), key("feed_forward_length"), key("attention.head_count"), key("attention.head_count_kv"), key("attention.key_length"), key("context_length"));
     let eps = key("attention.layer_norm_rms_epsilon");
     build(
         3,
@@ -3257,12 +3361,18 @@ fn screenshot_of_discover() {
     fixture.run();
     fixture.render().unwrap().save(out.join("discover-fixture.png")).unwrap();
     let mut gpus = inference_bench_core::gpu::sample();
-    let apps = std::process::Command::new("nvidia-smi").args(["--query-compute-apps=gpu_uuid,pid,used_memory,process_name", "--format=csv,noheader,nounits"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let apps = std::process::Command::new("nvidia-smi")
+        .args(["--query-compute-apps=gpu_uuid,pid,used_memory,process_name", "--format=csv,noheader,nounits"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     let running_app: Vec<u32> = apps.lines().filter(|l| l.contains("inference-bench-ui")).filter_map(|l| l.split(',').nth(1)?.trim().parse().ok()).collect();
     let parsed = inference_bench_core::gpu::parse_compute_apps(&apps.lines().map(|l| l.rsplitn(2, ',').last().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n"));
     inference_bench_core::gpu::attribute(&mut gpus, &parsed, &running_app);
     assert!(!gpus.is_empty(), "no gpu reading on this machine");
-    for (file, query) in [("discover-1017.png", "1017"), ("discover-qwen3.8-27b.png", "qwen3.8 27b"), ("discover-qwen3.8-27b-fp8.png", "Qwen3.8-27B-FP8"), ("discover-qwen3-8b-gguf.png", "Qwen3-8B-GGUF")] {
+    for (file, query) in
+        [("discover-1017.png", "1017"), ("discover-qwen3.8-27b.png", "qwen3.8 27b"), ("discover-qwen3.8-27b-fp8.png", "Qwen3.8-27B-FP8"), ("discover-qwen3-8b-gguf.png", "Qwen3-8B-GGUF")]
+    {
         let mut h = harness_sized("discover-live", Tab::Models, 1400.0);
         {
             let app = h.state_mut();
@@ -3283,7 +3393,8 @@ fn screenshot_of_discover() {
 #[test]
 fn the_budget_excludes_this_apps_own_memory_and_a_model_that_fits_then_shows_as_fitting() {
     use inference_bench_core::gpu::{GpuStats, attribute, parse_compute_apps};
-    let mut gpu = vec![GpuStats { name: "RTX".into(), used_bytes: 87 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: None, others: Vec::new() }];
+    let mut gpu =
+        vec![GpuStats { name: "RTX".into(), used_bytes: 87 << 30, total_bytes: 96 << 30, util_percent: None, uuid: "GPU-a".into(), own_bytes: 0, display: false, index: None, others: Vec::new() }];
     attribute(&mut gpu, &parse_compute_apps("GPU-a, 4242, 61440\nGPU-a, 7, 12288\n"), &[4242]);
     let mut h = harness("budget", Tab::Models);
     h.state_mut().gpu = gpu;
@@ -3388,11 +3499,8 @@ fn waited(mut r: inference_bench_core::live::RequestRecord, admission: f64, wait
 #[test]
 fn the_server_tab_per_request_table_fits_desktop_and_phone_with_the_wait_columns() {
     let _guard = PAINTED_TEXT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let recent = vec![
-        request(0.842, 625, 0, 1574, 742.3, 35.4),
-        waited(request(8.7, 14_500, 0, 912, 6431.0, 33.1), 7.4, 0.5, "long_cap"),
-        waited(request(2.1, 3000, 1000, 40, 2310.4, 31.9), 1.6, 0.2, "kv"),
-    ];
+    let recent =
+        vec![request(0.842, 625, 0, 1574, 742.3, 35.4), waited(request(8.7, 14_500, 0, 912, 6431.0, 33.1), 7.4, 0.5, "long_cap"), waited(request(2.1, 3000, 1000, 40, 2310.4, 31.9), 1.6, 0.2, "kv")];
     for (size, want) in [(egui::vec2(1280.0, 800.0), vec!["held by", "admit", "wait", "long cap", "7.40 s", "500 ms"]), (egui::vec2(390.0, 844.0), vec!["held", "long cap", "kv"])] {
         let recent = recent.clone();
         let mut h = Harness::builder().with_size(size).with_accessibility_check(false).allow_missing_glyphs().build_ui(move |ui| {
@@ -3460,12 +3568,8 @@ fn many_hub(repos: usize, sha: std::sync::Arc<std::sync::Mutex<String>>) -> (Str
     let counter = hits.clone();
     let list = format!("[{}]", (0..repos).map(|i| format!(r#"{{"id":"acme/M{i}-GGUF","downloads":{},"likes":1}}"#, 1000 - i)).collect::<Vec<_>>().join(","));
     let gb = |n: u64| n << 30;
-    let tree = format!(
-        r#"[{{"type":"file","path":"M-Q4_K_M.gguf","size":{}}},{{"type":"file","path":"M-Q5_K_M.gguf","size":{}}},{{"type":"file","path":"M-Q8_0.gguf","size":{}}}]"#,
-        gb(5),
-        gb(6),
-        gb(9)
-    );
+    let tree =
+        format!(r#"[{{"type":"file","path":"M-Q4_K_M.gguf","size":{}}},{{"type":"file","path":"M-Q5_K_M.gguf","size":{}}},{{"type":"file","path":"M-Q8_0.gguf","size":{}}}]"#, gb(5), gb(6), gb(9));
     std::thread::spawn(move || {
         for mut s in listener.incoming().flatten() {
             let (list, tree, sha, counter) = (list.clone(), tree.clone(), sha.clone(), counter.clone());
@@ -3519,23 +3623,19 @@ fn many_harness(name: &str, repos: usize, sha: &std::sync::Arc<std::sync::Mutex<
     (h, hits)
 }
 
-fn frame_ms(h: &mut Harness<'static, App>, frames: usize) -> f64 {
-    let start = Instant::now();
-    for _ in 0..frames {
-        h.step();
-    }
-    start.elapsed().as_secs_f64() * 1000.0 / frames as f64
-}
-
 #[test]
-fn discover_plans_once_and_frames_stay_cheap_with_100_results() {
+fn discover_plans_once_and_frames_draw_only_visible_rows_with_100_results() {
     let sha = std::sync::Arc::new(std::sync::Mutex::new("abc".to_string()));
     let (mut h, _) = many_harness("frame-time-100", 100, &sha);
     let runs = h.state().models.plan_runs;
-    let ms = frame_ms(&mut h, 30);
-    eprintln!("discover frame 100 results: {ms:.2} ms");
+    let mut drawn = Vec::new();
+    for _ in 0..30 {
+        h.step();
+        drawn.push(h.state().models.drawn_rows);
+    }
+    eprintln!("discover rows drawn per frame with 100 results: {drawn:?}");
     assert_eq!(h.state().models.plan_runs, runs, "frames must not replan");
-    assert!(ms < 6.0, "{ms} ms per frame");
+    assert!(drawn.iter().all(|&n| n > 0 && n <= 20), "{drawn:?} rows drawn per frame");
     assert!(runs <= 3, "{runs} plan runs while loading");
 }
 
@@ -3583,7 +3683,12 @@ fn the_server_tab_lists_saved_sessions_with_restore_strip_and_delete() {
     s.sessions = std::sync::Arc::new(std::sync::Mutex::new(Some(shared.clone())));
     {
         let app = h.state_mut();
-        app.engine = inference_bench_core::engine::Engine::with_factories_sampled(app.wake.clone(), ScriptedModel::factory(s.clone()), inference_bench_core::fake::ScriptedServing::factory(s), inference_bench_core::engine::no_gpu_sampler());
+        app.engine = inference_bench_core::engine::Engine::with_factories_sampled(
+            app.wake.clone(),
+            ScriptedModel::factory(s.clone()),
+            inference_bench_core::fake::ScriptedServing::factory(s),
+            inference_bench_core::engine::no_gpu_sampler(),
+        );
         app.settings.server.port = 0;
         let m = app.library[0].clone();
         app.load_model(&m);
@@ -3610,7 +3715,17 @@ fn the_server_tab_lists_saved_sessions_with_restore_strip_and_delete() {
 fn two_card_moe_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> {
     let mut h = harness_at(name, Tab::Models, size);
     let free: u64 = (92.7 * (1u64 << 30) as f64) as u64;
-    let gpu = |uuid: &str| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: (96 << 30) - free, total_bytes: 96 << 30, util_percent: None, uuid: uuid.into(), own_bytes: 0, display: false, index: None, others: Vec::new() };
+    let gpu = |uuid: &str| inference_bench_core::gpu::GpuStats {
+        name: "card".into(),
+        used_bytes: (96 << 30) - free,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: uuid.into(),
+        own_bytes: 0,
+        display: false,
+        index: None,
+        others: Vec::new(),
+    };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu("GPU-fake-0"), gpu("GPU-fake-1")];
@@ -3662,7 +3777,17 @@ fn two_gpu_27b_dialog(name: &str) -> Harness<'static, App> {
 
 fn two_gpu_27b_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> {
     let mut h = harness_at(name, Tab::Models, size);
-    let gpu = |total: u64| inference_bench_core::gpu::GpuStats { name: "card".into(), used_bytes: 0, total_bytes: total << 30, util_percent: None, uuid: String::new(), own_bytes: 0, display: false, index: None, others: Vec::new() };
+    let gpu = |total: u64| inference_bench_core::gpu::GpuStats {
+        name: "card".into(),
+        used_bytes: 0,
+        total_bytes: total << 30,
+        util_percent: None,
+        uuid: String::new(),
+        own_bytes: 0,
+        display: false,
+        index: None,
+        others: Vec::new(),
+    };
     {
         let app = h.state_mut();
         app.gpu = vec![gpu(96), gpu(96)];

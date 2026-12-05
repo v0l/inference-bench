@@ -22,11 +22,7 @@ fn header(text: &str) -> (Channel, Option<String>) {
         Some(c) if c.starts_with("commentary") => Channel::Commentary,
         _ => Channel::Final,
     };
-    let recipient = text
-        .split(|c: char| c.is_whitespace() || c == '<')
-        .find_map(|w| w.strip_prefix("to="))
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty());
+    let recipient = text.split(|c: char| c.is_whitespace() || c == '<').find_map(|w| w.strip_prefix("to=")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
     (channel, recipient)
 }
 

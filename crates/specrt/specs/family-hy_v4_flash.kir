@@ -1,0 +1,347 @@
+family hy_v4_flash {
+    attention {
+        head_dim = "qk_nope_head_dim + qk_rope_head_dim";
+        int_scratch {
+            idx = "index_out";
+        }
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_q_lora_norm", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_kv_lora_norm", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_rope_k", op = "kernel" },
+            { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_latent_write", op = "kernel" },
+            { bind = { w = { len = "heads_s * qk * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["heads_s", "rows"], kernel = "hy4_q_b", layers = ["sliding"], op = "kernel" },
+            { bind = { w = { len = "heads_i * qk * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["heads_i", "rows"], kernel = "hy4_q_b", layers = ["indexed"], op = "kernel" },
+            { bind = { x = { buffer = "qr" } }, grid = ["heads_s", "rows"], kernel = "hy4_rope_q", layers = ["sliding"], op = "kernel" },
+            { bind = { x = { buffer = "qr" } }, grid = ["heads_i", "rows"], kernel = "hy4_rope_q", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "heads_s * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads_s", "rows"], kernel = "hy4_absorb_q", layers = ["sliding"], op = "kernel" },
+            { bind = { w = { len = "heads_i * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads_i", "rows"], kernel = "hy4_absorb_q", layers = ["indexed"], op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "index_head_dim", weight = "compressed_indexer.token_key_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "hy4_ik_norm", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "index_head_dim * index_head_dim", weight = "compressed_indexer.key_value_projection.weight" }, x = { buffer = "qkv" }, y = { buffer = "ik" } }, grid = ["1", "rows"], kernel = "hy4_ik_value", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "index_head_dim * index_head_dim", weight = "compressed_indexer.key_gate_projection.weight" }, x = { buffer = "qkv" }, y = { buffer = "ik" } }, grid = ["1", "rows"], kernel = "hy4_ik_gate", layers = ["indexed"], op = "kernel" },
+            { bind = { dst = { state = "raw_i" }, src = { buffer = "ik" } }, grid = ["1", "rows"], kernel = "hy4_ik_write", layers = ["indexed"], op = "kernel" },
+            { bind = { bias = { len = "index_kpool * index_head_dim", weight = "compressed_indexer.intra_group_ape" }, dst = { state = "comp_i" }, norm = { len = "index_head_dim", weight = "compressed_indexer.key_norm.weight" }, overlap = 0, ratio = "index_kpool", raw = { state = "raw_i" } }, grid = ["1", "rows"], kernel = "hy4_ik_pool", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "iq_w * q_lora_rank", weight = "compressed_indexer.query_projection.weight" }, x = { buffer = "qkv" }, y = { buffer = "iq" } }, grid = ["1", "rows"], kernel = "hy4_iq", layers = ["indexed"], op = "kernel" },
+            { bind = { x = { buffer = "iq" } }, grid = ["index_heads", "rows"], kernel = "hy4_iq_rope", layers = ["indexed"], op = "kernel" },
+            { bind = { idx = { buffer = "idx" }, keys = { state = "comp_i" }, q = { buffer = "iq" }, ratio = "index_kpool", scale = "index_scale", w = { buffer = "qkv" }, w_scale = "index_w_scale" }, grid = ["1", "rows"], kernel = "hy4_index_topk", layers = ["indexed"], op = "kernel" },
+            { bind = { k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, qr = { buffer = "qr" }, sinks = { len = "heads_s", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" }, window = "window" }, grid = ["heads_s", "rows"], kernel = "hy4_swa_attention", layers = ["sliding"], op = "kernel" },
+            { bind = { idx = { buffer = "idx" }, k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, qr = { buffer = "qr" }, sinks = { len = "heads_i", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" } }, grid = ["heads_i", "rows"], kernel = "hy4_dsa_attention", layers = ["indexed"], op = "kernel" },
+            { bind = { w = { len = "heads_s * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" }, y = { buffer = "v_out" } }, grid = ["heads_s", "rows"], kernel = "hy4_expand_v", layers = ["sliding"], op = "kernel" },
+            { bind = { w = { len = "heads_i * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" }, y = { buffer = "v_out" } }, grid = ["heads_i", "rows"], kernel = "hy4_expand_v", layers = ["indexed"], op = "kernel" },
+            { bind = { attn = { buffer = "v_out" }, gate = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "hy4_out_gate", op = "kernel" },
+        ];
+        o_cols = "o_w";
+        o_cols_by = [
+            { cols = "heads_s * v_head_dim", layers = ["sliding"] },
+            { cols = "heads_i * v_head_dim", layers = ["indexed"] },
+        ];
+        params {
+            gate_off {
+                expr = "q_lora_rank + kv_lora_rank + qk_rope_head_dim";
+            }
+            heads_i {
+                config = "num_attention_heads";
+            }
+            heads_max {
+                expr = "max(heads_s, heads_i)";
+            }
+            heads_s {
+                alt = "num_attention_heads";
+                config = "swa_num_attention_heads";
+            }
+            index_head_dim {
+                config = "index_head_dim";
+            }
+            index_heads {
+                config = "index_n_heads";
+            }
+            index_k_offset {
+                expr = "gate_off + o_w";
+            }
+            index_kpool {
+                config = "index_kpool";
+            }
+            index_out {
+                expr = "(index_pick + 1) * index_kpool";
+            }
+            index_pick {
+                expr = "floor(index_topk / index_kpool) - 1";
+            }
+            index_scale = 1.0;
+            index_topk {
+                config = "index_topk";
+            }
+            index_w_offset {
+                expr = "gate_off + o_w + index_head_dim";
+            }
+            index_w_scale {
+                expr = "rsqrt(index_heads * index_head_dim)";
+            }
+            iq_w {
+                expr = "index_heads * index_head_dim";
+            }
+            kv_lora_rank {
+                config = "kv_lora_rank";
+            }
+            o_w {
+                expr = "heads_max * v_head_dim";
+            }
+            q_lora_rank {
+                config = "q_lora_rank";
+            }
+            qk {
+                expr = "qk_nope_head_dim + qk_rope_head_dim";
+            }
+            qk_nope_head_dim {
+                config = "qk_nope_head_dim";
+            }
+            qk_rope_head_dim {
+                config = "qk_rope_head_dim";
+            }
+            ql_w {
+                expr = "heads_max * kv_lora_rank";
+            }
+            qr_w {
+                expr = "heads_max * qk";
+            }
+            softmax_scale {
+                expr = "rsqrt(qk)";
+            }
+            v_head_dim {
+                config = "v_head_dim";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "kv_lora_rank + qk_rope_head_dim", tensor = "kv_a_proj_with_mqa" },
+            { layers = ["sliding"], rows = "heads_s * v_head_dim", slot = "o_w", tensor = "linear_gate" },
+            { layers = ["indexed"], rows = "heads_i * v_head_dim", slot = "o_w", tensor = "linear_gate" },
+            { layers = ["indexed"], rows = "index_head_dim", tensor = "compressed_indexer.token_key_projection" },
+            { layers = ["indexed"], rows = "index_heads", tensor = "compressed_indexer.head_weight_projection" },
+        ];
+        qk_norm = false;
+        scratch {
+            ik = "2 * index_head_dim";
+            iq = "iq_w";
+            o_latent = "ql_w";
+            q_latent = "ql_w";
+            qr = "qr_w";
+            v_out = "o_w";
+        }
+    }
+    blocks {
+        from_layer_types = true;
+        layer_types {
+            deepseek_sparse_attention = "indexed";
+            indexed_attention = "indexed";
+            sliding_attention = "sliding";
+        }
+    }
+    extends = "generic";
+    fields {
+        index_kpool = ["compressed_indexer_compress_ratio"];
+    }
+    gated_residual {
+        final_norm = true;
+        module = "hc_head";
+        node = [
+            { bind = { a = { buffer = "x" }, x = { buffer = "streams" } }, grid = ["hc_blocks", "rows"], kernel = "hc_expand", op = "expand" },
+            { bind = { w = { len = "hc_mixes * hc_width", weight = "hc_fn" }, x = { buffer = "streams" }, y = { buffer = "hc_raw" } }, grid = ["1", "rows"], kernel = "ihc_mix", op = "pre" },
+            { bind = { base = { len = "hc_mixes", weight = "hc_base" }, coef = { buffer = "hc_pre" }, raw = { buffer = "hc_raw" }, scale = { len = "2", weight = "hc_scale" }, streams = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "ihc_coef_pre", op = "pre" },
+            { bind = { base = { len = "hc_mixes", weight = "hc_base" }, coef = { buffer = "hc_post" }, raw = { buffer = "hc_raw" }, scale = { len = "2", weight = "hc_scale" }, streams = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "ihc_coef_post", op = "pre" },
+            { bind = { a = { buffer = "streams" }, c = { buffer = "hc_pre" }, y = { buffer = "x" } }, grid = ["hc_blocks", "rows"], kernel = "ihc_collapse", op = "pre" },
+            { bind = { g = { buffer = "x" }, w = { len = "hidden", weight = "pre_norm.weight" }, x = { buffer = "x" }, y = { buffer = "x" } }, grid = ["1", "rows"], kernel = "ihc_norm", op = "pre" },
+            { bind = { g = { buffer = "x" }, w = { len = "hidden", weight = "post_proj_norm.weight" }, x = { buffer = "x" }, y = { buffer = "x" } }, grid = ["1", "rows"], kernel = "ihc_norm", op = "post" },
+            { bind = { a = { buffer = "x" }, c = { buffer = "hc_post" }, x = { buffer = "streams" } }, grid = ["hc_blocks", "rows"], kernel = "ihc_add", op = "post" },
+            { bind = { w = { len = "hc_streams * hc_width", weight = "hc_fn" }, x = { buffer = "streams" }, y = { buffer = "hc_raw" } }, grid = ["1", "rows"], kernel = "ihc_head_mix", op = "collapse" },
+            { bind = { base = { len = "hc_streams", weight = "hc_base" }, coef = { buffer = "hc_pre" }, raw = { buffer = "hc_raw" }, scale = { len = "1", weight = "hc_scale" }, streams = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "ihc_head_coef", op = "collapse" },
+            { bind = { a = { buffer = "streams" }, c = { buffer = "hc_pre" }, y = { buffer = "x" } }, grid = ["hc_blocks", "rows"], kernel = "ihc_collapse", op = "collapse" },
+        ];
+        params {
+            hc_blocks {
+                expr = "floor((hidden_size + 127) / 128)";
+            }
+            hc_eps {
+                config = "hc_eps";
+                default = 1e-6;
+            }
+            hc_magnitude {
+                config = "hc_magnitude";
+                default = 2.0;
+            }
+            hc_mixes {
+                expr = "2 * hc_mult";
+            }
+        }
+        scratch {
+            hc_post = "hc_streams";
+            hc_pre = "hc_streams";
+            hc_raw = "hc_mixes";
+        }
+        sites = ["hc_attn", "hc_mlp"];
+        streams = "hc_mult";
+    }
+    hyper {
+        streams = "";
+    }
+    match {
+        architectures = ["HYV4FlashForConditionalGeneration", "HYV4FlashForCausalLM"];
+        model_types = ["hy_v4_flash", "hy_v4_flash_text"];
+    }
+    min_engine = 19;
+    moe {
+        fused_experts = true;
+        gated {
+            expr = "silu(min(g, limit)) * max(min(u, limit), -limit)";
+            params {
+                limit {
+                    config = "swiglu_limit";
+                }
+            }
+        }
+        latent {
+            down = "routed_expert_down_proj";
+            norm = "routed_expert_norm";
+            norm_key = "routed_expert_norm_enabled";
+            up = "routed_expert_up_proj";
+            width = "routed_expert_hidden_size";
+        }
+        router = "sigmoid";
+        score_bias = true;
+        shared_gate = false;
+        shared_module = "shared_experts";
+    }
+    mtp = false;
+    norm {
+        pre = false;
+        unit_offset = false;
+    }
+    prelude {
+        count = "engram_layers";
+        index = "engram_index";
+        int_scratch {
+            engram_ids = "engram_heads";
+        }
+        int_weights {
+            map = "lookup_table";
+        }
+        layers_base = 1;
+        layers_key = "engram_layer_ids";
+        lists {
+            engram_layer = "{layer}";
+            engram_sizes = "engram_layer_head_vocab_sizes.{layer}";
+        }
+        measured {
+            engram_map = "len:lookup_table";
+            engram_vocab = "max:lookup_table";
+        }
+        module = "engram_layer";
+        node = [
+            { bind = { idx = { buffer = "engram_ids" }, map = { len = "engram_map", weight = "lookup_table" }, owned = { buffer = "engram_owned" }, state = { state = "engram_history" }, tokens = { buffer = "tokens" } }, grid = ["seqs"], kernel = "engram_hash", op = "kernel" },
+            { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, norm = { len = "engram_heads * engram_head_dim", weight = "head_norm.weight" }, table = { len = "engram_table_rows * engram_head_dim", weight = "multi_head_embedding.embedding.weight" } }, grid = ["engram_heads", "rows"], kernel = "engram_gather", op = "kernel", when = "!engram_fp8" },
+            { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, norm = { len = "engram_heads * engram_head_dim", weight = "head_norm.weight" }, table = { len = "engram_table_rows * engram_head_dim", weight = "multi_head_embedding.embedding.weight" } }, grid = ["engram_heads", "rows"], kernel = "engram_gather_fp8", op = "kernel", when = "engram_fp8" },
+            { bind = { w = { len = "hidden * engram_width", weight = "value_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_value" } }, grid = ["1", "rows"], kernel = "engram_value_proj", op = "kernel" },
+            { bind = { w = { len = "streams * hidden * engram_width", weight = "key.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_key" } }, grid = ["streams", "rows"], kernel = "engram_key_proj", op = "kernel" },
+            { bind = { branch = { len = "streams * hidden", weight = "branch" }, gamma = { len = "hidden", weight = "unified_pre_gamma" }, key = { buffer = "engram_key" }, key_bias = { len = "streams * hidden", weight = "key.bias" }, key_norm = { len = "streams * hidden", weight = "key_norm.weight" }, out = { buffer = "streams" }, owned = { buffer = "engram_owned" }, query_norm = { len = "streams * hidden", weight = "query_norm.weight" }, streams = { buffer = "streams" }, value = { buffer = "engram_value" }, value_bias = { len = "hidden", weight = "value_proj.bias" } }, grid = ["streams", "rows"], kernel = "engram_gate", op = "kernel" },
+        ];
+        params {
+            engram_embed {
+                config = "engram_n_embed_per_ngram";
+            }
+            engram_fp8 {
+                config = "engram_fp8_embedding";
+                default = 1.0;
+            }
+            engram_gate_scale {
+                expr = "rsqrt(hidden_size)";
+            }
+            engram_head_dim {
+                expr = "engram_embed / engram_per_ngram";
+            }
+            engram_heads {
+                expr = "(engram_ngram - 1) * engram_per_ngram";
+            }
+            engram_map {
+                alt = "vocab_size";
+                config = "engram_lookup_table_size";
+            }
+            engram_ngram {
+                config = "engram_max_ngram_size";
+                default = 3.0;
+            }
+            engram_norm_eps = 1.1920928955078125e-7;
+            engram_pad {
+                config = "engram_pad_id";
+            }
+            engram_per_ngram {
+                config = "engram_n_head_per_ngram";
+                default = 8.0;
+            }
+            engram_seed {
+                config = "engram_seed";
+                default = 0.0;
+            }
+            engram_vocab {
+                expr = "engram_map";
+            }
+            engram_width {
+                expr = "(engram_ngram - 1) * engram_embed";
+            }
+            hc_blocks {
+                expr = "floor((hidden_size + 127) / 128)";
+            }
+            streams {
+                config = "hc_mult";
+            }
+        }
+        scratch {
+            engram_emb = "engram_width";
+            engram_key = "hc_width";
+            engram_owned = "1";
+            engram_value = "hidden";
+        }
+        stored {
+            engram_table = "multi_head_embedding.embedding.weight";
+        }
+        sums {
+            engram_table_rows = "engram_sizes";
+        }
+    }
+    refuse = [
+        { message = "Hy4-flash sliding layers with head dims other than the sparse layers (swa_qk_*_head_dim, swa_v_head_dim) are not supported yet", when = "swa_qk_nope_head_dim != qk_nope_head_dim || swa_qk_rope_head_dim != qk_rope_head_dim || swa_v_head_dim != v_head_dim" },
+        { message = "Hy4-flash without the compressed indexer (use_compressed_indexer false) is not supported yet", when = "use_compressed_indexer == 0" },
+        { message = "Hy4-flash grouped expert routing (n_group) is not supported yet", when = "n_group > 1" },
+        { message = "Hy4-flash Engram with n-grams other than orders 2 and 3 (engram_max_ngram_size) is not supported yet", when = "engram_max_ngram_size != 3" },
+    ];
+    rope {
+        interleaved = true;
+        local_theta_key = "rope_parameters.sliding_attention.rope_theta";
+        rotary_dim_key = "qk_rope_head_dim";
+        scaling_path = "rope_parameters.deepseek_sparse_attention";
+        theta_key = "rope_parameters.deepseek_sparse_attention.rope_theta";
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "raw_i", per = "token", rollback = "positional", shape = ["1", "2 * index_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "comp_i", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
+        { dtype = "f32", layers = "prelude", name = "engram_history", per = "sequence", rollback = "checkpoint", shape = ["engram_ngram - 1"] },
+    ];
+    tensors {
+        ".engram_layer.key_projs." = ".engram_layer.key.shard_";
+        ".engram_layer.lookup_per_head_norms." = ".engram_layer.head_norm.shard_";
+        ".engram_layer.norm_key." = ".engram_layer.key_norm.shard_";
+        ".engram_layer.norm_query." = ".engram_layer.query_norm.shard_";
+        ".engram_layer.unified_per_hc_scales." = ".engram_layer.branch.shard_";
+        ".hc_attn_layer.hc_pre." = ".hc_attn.";
+        ".hc_mlp_layer.hc_pre." = ".hc_mlp.";
+        ".input_layernorm." = ".hc_attn.pre_norm.";
+        ".mlp.combine_output_norm." = ".hc_mlp.post_proj_norm.";
+        ".mlp.post_fc2_norm." = ".hc_mlp.post_proj_norm.";
+        ".post_attention_layernorm." = ".hc_mlp.pre_norm.";
+        ".self_attn.learnable_sink_param" = ".self_attn.sinks";
+        ".self_attn.post_proj_norm." = ".hc_attn.post_proj_norm.";
+        "model.hc_head.hc_head_" = "model.hc_head.hc_";
+    }
+    vision {
+        ignore = true;
+    }
+}

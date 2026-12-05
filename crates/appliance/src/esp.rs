@@ -83,26 +83,13 @@ pub fn civil(unix_secs: u64) -> (u16, u16, u16, u16, u16, u16) {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    (
-        year as u16,
-        month as u16,
-        day as u16,
-        (rem / 3600) as u16,
-        (rem / 60 % 60) as u16,
-        (rem % 60) as u16,
-    )
+    (year as u16, month as u16, day as u16, (rem / 3600) as u16, (rem / 60 % 60) as u16, (rem % 60) as u16)
 }
 
 fn now() -> fatfs::DateTime {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (year, month, day, hour, min, sec) = civil(secs.max(315_532_800));
-    fatfs::DateTime {
-        date: fatfs::Date { year, month, day },
-        time: fatfs::Time { hour, min, sec, millis: 0 },
-    }
+    fatfs::DateTime { date: fatfs::Date { year, month, day }, time: fatfs::Time { hour, min, sec, millis: 0 } }
 }
 
 impl fatfs::TimeProvider for Clock {
@@ -123,11 +110,7 @@ fn esp_partition(disk: &mut File) -> Result<Partition> {
 }
 
 fn open_fs(path: &Path) -> Result<Fs> {
-    let mut disk = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .with_context(|| path.display().to_string())?;
+    let mut disk = OpenOptions::new().read(true).write(true).open(path).with_context(|| path.display().to_string())?;
     let p = esp_partition(&mut disk)?;
     let slice = Slice::new(disk, p.offset(SECTOR), p.len(SECTOR))?;
     Ok(fatfs::FileSystem::new(slice, fatfs::FsOptions::new().time_provider(&CLOCK))?)
@@ -138,28 +121,17 @@ pub fn create(path: &Path, size_mb: u64, label: &str) -> Result<Guid> {
     if total < 64 * (1 << 20) / SECTOR {
         bail!("a boot disk needs at least 64 MB");
     }
-    let mut disk =
-        OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+    let mut disk = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
     disk.set_len(total * SECTOR)?;
     let unique = Guid::random()?;
-    let esp = Partition {
-        number: 1,
-        kind: ESP_TYPE,
-        unique,
-        first: START,
-        last: gpt::last_usable(total, SECTOR),
-        name: "EFI system partition".into(),
-    };
+    let esp = Partition { number: 1, kind: ESP_TYPE, unique, first: START, last: gpt::last_usable(total, SECTOR), name: "EFI system partition".into() };
     gpt::write(&mut disk, total, SECTOR, Guid::random()?, std::slice::from_ref(&esp))?;
     let mut name = [b' '; 11];
     for (d, s) in name.iter_mut().zip(label.to_ascii_uppercase().bytes()) {
         *d = s;
     }
     let slice = Slice::new(disk, esp.offset(SECTOR), esp.len(SECTOR))?;
-    fatfs::format_volume(
-        slice,
-        fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(name),
-    )?;
+    fatfs::format_volume(slice, fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(name))?;
     Ok(unique)
 }
 
@@ -193,13 +165,7 @@ pub fn read(path: &Path, file: &str) -> Result<Vec<u8>> {
 
 fn names(fs: &Fs) -> Vec<String> {
     let Ok(dir) = fs.root_dir().open_dir(DIR) else { return Vec::new() };
-    let mut out: Vec<String> = dir
-        .iter()
-        .flatten()
-        .filter(|e| !e.is_dir())
-        .map(|e| e.file_name())
-        .filter(|n| Entry::parse(n).is_some())
-        .collect();
+    let mut out: Vec<String> = dir.iter().flatten().filter(|e| !e.is_dir()).map(|e| e.file_name()).filter(|n| Entry::parse(n).is_some()).collect();
     out.sort();
     out
 }
@@ -211,8 +177,7 @@ pub fn list(path: &Path) -> Result<Vec<String>> {
 pub fn uki_name(uki: &[u8], tries: Option<u32>) -> Result<String> {
     let osrel = crate::pe::section_data(uki, ".osrel").context("the UKI has no .osrel section")?;
     let text = String::from_utf8_lossy(osrel);
-    let (id, version) = slots::image_identity(&text)
-        .context("the UKI os-release names no IMAGE_ID or ID with IMAGE_VERSION or VERSION_ID")?;
+    let (id, version) = slots::image_identity(&text).context("the UKI os-release names no IMAGE_ID or ID with IMAGE_VERSION or VERSION_ID")?;
     Ok(slots::file_name(&id, &version, tries))
 }
 
@@ -259,9 +224,7 @@ mod tests {
         let plan = install(&path, &uki("2"), Some(1), None).unwrap();
         assert_eq!((plan.keep.as_deref(), plan.write.as_str()), (Some("ib-1.efi"), "ib-2+1.efi"));
         assert_eq!(list(&path).unwrap(), vec!["ib-1.efi".to_string(), "ib-2+1.efi".to_string()]);
-        assert!(
-            install(&path, &uki("0"), Some(1), None).unwrap_err().to_string().contains("not newer")
-        );
+        assert!(install(&path, &uki("0"), Some(1), None).unwrap_err().to_string().contains("not newer"));
         let plan = install(&path, &uki("3"), Some(1), None).unwrap();
         assert_eq!(plan.remove, vec!["ib-2+1.efi".to_string()]);
         assert_eq!(list(&path).unwrap(), vec!["ib-1.efi".to_string(), "ib-3+1.efi".to_string()]);
@@ -283,29 +246,18 @@ mod tests {
         create(&path, 64, "ib-boot").unwrap();
         install(&path, &uki("1"), Some(1), None).unwrap();
         let fs = open_fs(&path).unwrap();
-        let e = fs
-            .root_dir()
-            .open_dir(DIR)
-            .unwrap()
-            .iter()
-            .flatten()
-            .find(|e| e.file_name() == "ib-1+1.efi")
-            .unwrap();
+        let e = fs.root_dir().open_dir(DIR).unwrap().iter().flatten().find(|e| e.file_name() == "ib-1+1.efi").unwrap();
         let (created, modified) = (e.created(), e.modified());
         drop(fs);
         std::fs::remove_file(&path).unwrap();
         for d in [created.date, modified.date] {
-            assert!(
-                d.year >= 2024 && (1..=12).contains(&d.month) && (1..=31).contains(&d.day),
-                "{d:?}"
-            );
+            assert!(d.year >= 2024 && (1..=12).contains(&d.month) && (1..=31).contains(&d.day), "{d:?}");
         }
     }
 
     #[test]
     fn a_uki_without_a_version_cannot_name_a_slot() {
-        let bare =
-            crate::pe::add_sections(&crate::pe::fake::stub(), &[(".osrel", b"ID=x\n")]).unwrap();
+        let bare = crate::pe::add_sections(&crate::pe::fake::stub(), &[(".osrel", b"ID=x\n")]).unwrap();
         assert!(uki_name(&bare, None).is_err());
         assert_eq!(uki_name(&uki("7"), Some(2)).unwrap(), "ib-7+2.efi");
     }

@@ -252,11 +252,7 @@ impl Target {
     }
 
     pub fn describe(&self) -> String {
-        let features: Vec<String> = FEATURES
-        .into_iter()
-        .filter(|f| self.has(*f))
-        .map(|f| format!("{f:?}"))
-        .collect();
+        let features: Vec<String> = FEATURES.into_iter().filter(|f| self.has(*f)).map(|f| format!("{f:?}")).collect();
         format!(
             "target {:?} cc={}.{}{} sms={} warp={} threads={} smem={} graphs={} pdl={} features=[{}]",
             self.language,
@@ -296,6 +292,14 @@ impl BlockSum {
             BlockSum::WarpShuffle => &[Feature::WarpShuffle],
             BlockSum::Subgroup => &[Feature::Subgroups],
             BlockSum::SharedTree => &[],
+        }
+    }
+
+    pub fn scratch_bytes(self, language: Language, threads: u32) -> u32 {
+        match (self, language) {
+            (BlockSum::WarpShuffle, _) => 32 * 4,
+            (BlockSum::Subgroup, Language::Msl) => threads.div_ceil(MSL_SIMD_WIDTH) * 4,
+            (BlockSum::Subgroup | BlockSum::SharedTree, _) => threads * 4,
         }
     }
 

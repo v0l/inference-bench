@@ -1,4 +1,3 @@
-
 mod rewrite;
 
 pub use rewrite::{Rules, rewrite_word};
@@ -14,60 +13,16 @@ pub struct SpecialChars {
     pub underscore: &'static str,
 }
 
-pub const SPECIAL_CHARS_EN: SpecialChars = SpecialChars {
-    at: "at",
-    plus: "plus",
-    equals: "equals",
-    colon: "colon",
-    slash: "slash",
-    dash: "dash",
-    dot: "dot",
-    underscore: "underscore",
-};
+pub const SPECIAL_CHARS_EN: SpecialChars = SpecialChars { at: "at", plus: "plus", equals: "equals", colon: "colon", slash: "slash", dash: "dash", dot: "dot", underscore: "underscore" };
 
-pub const SPECIAL_CHARS_FR: SpecialChars = SpecialChars {
-    at: "arobaze",
-    plus: "plus",
-    equals: "égal",
-    colon: "deux-points",
-    slash: "slash",
-    dash: "tiret",
-    dot: "point",
-    underscore: "underscore",
-};
+pub const SPECIAL_CHARS_FR: SpecialChars = SpecialChars { at: "arobaze", plus: "plus", equals: "égal", colon: "deux-points", slash: "slash", dash: "tiret", dot: "point", underscore: "underscore" };
 
-pub const SPECIAL_CHARS_DE: SpecialChars = SpecialChars {
-    at: "ät",
-    plus: "Plus",
-    equals: "Gleich",
-    colon: "Doppelpunkt",
-    slash: "Slash",
-    dash: "Bindestrich",
-    dot: "Punkt",
-    underscore: "Unterstrich",
-};
+pub const SPECIAL_CHARS_DE: SpecialChars =
+    SpecialChars { at: "ät", plus: "Plus", equals: "Gleich", colon: "Doppelpunkt", slash: "Slash", dash: "Bindestrich", dot: "Punkt", underscore: "Unterstrich" };
 
-pub const SPECIAL_CHARS_ES: SpecialChars = SpecialChars {
-    at: "arroba",
-    plus: "mas",
-    equals: "igual",
-    colon: "dos-puntos",
-    slash: "slash",
-    dash: "guion",
-    dot: "punto",
-    underscore: "guion bajo",
-};
+pub const SPECIAL_CHARS_ES: SpecialChars = SpecialChars { at: "arroba", plus: "mas", equals: "igual", colon: "dos-puntos", slash: "slash", dash: "guion", dot: "punto", underscore: "guion bajo" };
 
-pub const SPECIAL_CHARS_PT: SpecialChars = SpecialChars {
-    at: "arroba",
-    plus: "mais",
-    equals: "igual",
-    colon: "dois-pontos",
-    slash: "slash",
-    dash: "hifen",
-    dot: "ponto",
-    underscore: "underscore",
-};
+pub const SPECIAL_CHARS_PT: SpecialChars = SpecialChars { at: "arroba", plus: "mais", equals: "igual", colon: "dois-pontos", slash: "slash", dash: "hifen", dot: "ponto", underscore: "underscore" };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     En,
@@ -268,9 +223,8 @@ impl Lang {
 
     fn greek(self, c: char) -> Option<String> {
         const NAMES: [&str; 24] = [
-            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
-            "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi",
-            "chi", "psi", "omega",
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi",
+            "omega",
         ];
         let i = match c {
             'α'..='ρ' => c as usize - 'α' as usize,
@@ -324,10 +278,7 @@ impl Normalize {
         if languages.is_empty() || languages.iter().any(|l| l == lang) {
             return None;
         }
-        Some(format!(
-            "text is normalized as {lang}, but the model was trained for {}",
-            languages.join(", ")
-        ))
+        Some(format!("text is normalized as {lang}, but the model was trained for {}", languages.join(", ")))
     }
     pub const fn rules(self) -> Rules {
         self.rules
@@ -371,11 +322,7 @@ impl StringAppender {
 
     fn push(&mut self, c: char) {
         if c == '.' || c == ',' {
-            while self
-                .buffer
-                .last()
-                .is_some_and(|&l| l.is_whitespace() || (l.is_ascii_punctuation() && !self.keeps(l)))
-            {
+            while self.buffer.last().is_some_and(|&l| l.is_whitespace() || (l.is_ascii_punctuation() && !self.keeps(l))) {
                 self.buffer.pop();
             }
         }
@@ -396,34 +343,23 @@ impl StringAppender {
     }
 
     fn ends_with_one(&self) -> bool {
-        let b = &self.buffer
-            [..self.buffer.iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1)];
-        b.last() == Some(&'1')
-            && !b
-                .len()
-                .checked_sub(2)
-                .is_some_and(|i| b[i].is_ascii_digit() || b[i] == '.' || b[i] == ',')
+        let b = &self.buffer[..self.buffer.iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1)];
+        b.last() == Some(&'1') && !b.len().checked_sub(2).is_some_and(|i| b[i].is_ascii_digit() || b[i] == '.' || b[i] == ',')
     }
     fn ends_with_n(&self) -> bool {
         let b = self.buffer.strip_suffix(&['.']).unwrap_or(&self.buffer);
-        matches!(b.last(), Some('n' | 'N'))
-            && !b.len().checked_sub(2).is_some_and(|i| b[i].is_alphanumeric())
+        matches!(b.last(), Some('n' | 'N')) && !b.len().checked_sub(2).is_some_and(|i| b[i].is_alphanumeric())
     }
     fn ends_with_spaced_digit(&self) -> bool {
         let b = &self.buffer;
-        self.last_is_whitespace()
-            && b.iter().rev().find(|c| !c.is_whitespace()).is_some_and(char::is_ascii_digit)
+        self.last_is_whitespace() && b.iter().rev().find(|c| !c.is_whitespace()).is_some_and(char::is_ascii_digit)
     }
     fn thousands_lead(&self) -> Option<usize> {
         let b = &self.buffer;
         let n = b.iter().rev().take_while(|c| c.is_ascii_digit()).count();
         let before = &b[..b.len() - n];
         let word_before = before.iter().rev().find(|c| !c.is_whitespace());
-        ((1..=3).contains(&n)
-            && b[b.len() - n] != '0'
-            && !before.last().is_some_and(|&c| c.is_alphanumeric() || ",.".contains(c))
-            && !word_before.is_some_and(char::is_ascii_digit))
-        .then_some(n)
+        ((1..=3).contains(&n) && b[b.len() - n] != '0' && !before.last().is_some_and(|&c| c.is_alphanumeric() || ",.".contains(c)) && !word_before.is_some_and(char::is_ascii_digit)).then_some(n)
     }
     fn push_spoken(&mut self, word: &str) {
         self.push_whitespace();
@@ -513,45 +449,10 @@ fn is_emoji(c: char) -> bool {
     )
 }
 fn is_double_quote(c: char) -> bool {
-    matches!(
-        c,
-        '»' | '«'
-            | '‹'
-            | '›'
-            | '“'
-            | '”'
-            | '„'
-            | '‟'
-            | '″'
-            | '‶'
-            | '⹂'
-            | '❝'
-            | '❞'
-            | '❠'
-            | '〝'
-            | '〞'
-            | '〟'
-            | '＂'
-    )
+    matches!(c, '»' | '«' | '‹' | '›' | '“' | '”' | '„' | '‟' | '″' | '‶' | '⹂' | '❝' | '❞' | '❠' | '〝' | '〞' | '〟' | '＂')
 }
 fn is_single_quote(c: char) -> bool {
-    matches!(
-        c,
-        '‘' | '’'
-            | '‚'
-            | '‛'
-            | '′'
-            | '‵'
-            | '❛'
-            | '❜'
-            | '❟'
-            | '＇'
-            | 'ʼ'
-            | 'ʻ'
-            | 'ʹ'
-            | '´'
-            | '`'
-    )
+    matches!(c, '‘' | '’' | '‚' | '‛' | '′' | '‵' | '❛' | '❜' | '❟' | '＇' | 'ʼ' | 'ʻ' | 'ʹ' | '´' | '`')
 }
 pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
     let mut res = StringAppender::new();
@@ -598,9 +499,7 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 };
                 let mut after = chars.clone();
                 after.next();
-                if let Some(scale) =
-                    scale.filter(|_| !after.peek().is_some_and(|c| c.is_alphanumeric()))
-                {
+                if let Some(scale) = scale.filter(|_| !after.peek().is_some_and(|c| c.is_alphanumeric())) {
                     chars.next();
                     res.push_str(scale);
                 }
@@ -628,28 +527,18 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 res.push_spoken(lang.love());
             }
             '~' if chars.peek().is_some_and(char::is_ascii_digit) => res.push_spoken(lang.about()),
-            '*' if prev.is_none_or(char::is_whitespace)
-                && chars.peek().is_some_and(char::is_ascii_digit) =>
-            {
-                res.push_spoken(lang.star())
-            }
+            '*' if prev.is_none_or(char::is_whitespace) && chars.peek().is_some_and(char::is_ascii_digit) => res.push_spoken(lang.star()),
             '–' | '*' | '—' | '[' | ']' | '{' | '}' => res.push_whitespace(),
             '•' | '‣' | '◦' | '·' | '→' | '←' | '↑' | '↓' | '➡' | '➜' => {
                 res.push_whitespace();
             }
-            c if rewrite::is_currency_symbol(c)
-                && res.ends_with_spaced_digit()
-                && !chars.peek().is_some_and(char::is_ascii_digit) =>
-            {
+            c if rewrite::is_currency_symbol(c) && res.ends_with_spaced_digit() && !chars.peek().is_some_and(char::is_ascii_digit) => {
                 res.pop_whitespace();
                 res.push(c);
             }
             c if c.is_whitespace()
                 && lang == Lang::Fr
-                && (res.buffer.len() == grouped
-                    || res
-                        .thousands_lead()
-                        .is_some_and(|n| n < 3 || thousands_groups(chars.clone()) == 1))
+                && (res.buffer.len() == grouped || res.thousands_lead().is_some_and(|n| n < 3 || thousands_groups(chars.clone()) == 1))
                 && thousands_groups(chars.clone()) > 0 =>
             {
                 grouped = res.buffer.len() + 3;
@@ -661,11 +550,7 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 && chars.clone().find(|c| !c.is_ascii_digit()) != Some('-') => {}
             '…' => res.push('.'),
             '=' => res.push_spoken(lang.special_chars().equals),
-            ':' if !prev.is_none_or(char::is_whitespace)
-                && !chars.peek().is_none_or(|c| c.is_whitespace()) =>
-            {
-                res.push(':')
-            }
+            ':' if !prev.is_none_or(char::is_whitespace) && !chars.peek().is_none_or(|c| c.is_whitespace()) => res.push(':'),
             ';' | ':' | '(' | ')' => {
                 res.pop_whitespace();
                 res.push(',');
@@ -711,8 +596,7 @@ fn strip_closing_quote(text: &str) -> &str {
 }
 fn spell_symbols(word: &str, lang: Lang, rules: Rules) -> String {
     if let Some(text) = split_slash(word) {
-        let words =
-            text.split(' ').map(|w| rewrite_word(w, lang, rules).unwrap_or_else(|| w.into()));
+        let words = text.split(' ').map(|w| rewrite_word(w, lang, rules).unwrap_or_else(|| w.into()));
         return words.collect::<Vec<_>>().join(" ");
     }
     if !word.contains(['@', '+']) {
@@ -730,18 +614,13 @@ fn spell_symbols(word: &str, lang: Lang, rules: Rules) -> String {
     let words = text.split(' ').map(|w| rewrite_word(w, lang, rules).unwrap_or_else(|| w.into()));
     words.collect::<Vec<_>>().join(" ")
 }
-const SLASH_UNITS: &[&str] = &[
-    "km", "kg", "mg", "ml", "mL", "dL", "mol", "kJ", "kW", "kWh", "Hz", "min", "hr", "hrs", "sec",
-    "ft", "lb", "lbs", "oz", "mi", "mph", "kph", "yd", "cm", "mm", "yr", "wk", "mo", "kcal", "rpm",
-];
+const SLASH_UNITS: &[&str] =
+    &["km", "kg", "mg", "ml", "mL", "dL", "mol", "kJ", "kW", "kWh", "Hz", "min", "hr", "hrs", "sec", "ft", "lb", "lbs", "oz", "mi", "mph", "kph", "yd", "cm", "mm", "yr", "wk", "mo", "kcal", "rpm"];
 fn split_slash(word: &str) -> Option<String> {
     let body = word.trim_end_matches(|c: char| c.is_ascii_punctuation() && c != '/');
     let parts: Vec<&str> = body.split('/').collect();
-    let wordlike = |p: &&str| {
-        p.chars().count() >= 2 && p.chars().all(char::is_alphabetic) && !SLASH_UNITS.contains(p)
-    };
-    (parts.len() > 1 && parts.iter().all(wordlike))
-        .then(|| format!("{}{}", parts.join(" "), &word[body.len()..]))
+    let wordlike = |p: &&str| p.chars().count() >= 2 && p.chars().all(char::is_alphabetic) && !SLASH_UNITS.contains(p);
+    (parts.len() > 1 && parts.iter().all(wordlike)).then(|| format!("{}{}", parts.join(" "), &word[body.len()..]))
 }
 
 #[cfg(test)]
@@ -752,10 +631,7 @@ mod tests {
     fn a_language_the_model_lacks_is_warned_about() {
         let langs = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let fr = Normalize::for_lang(Lang::Fr);
-        assert_eq!(
-            fr.language_warning(&langs(&["en"])).as_deref(),
-            Some("text is normalized as fr, but the model was trained for en")
-        );
+        assert_eq!(fr.language_warning(&langs(&["en"])).as_deref(), Some("text is normalized as fr, but the model was trained for en"));
         assert_eq!(fr.language_warning(&langs(&["en", "fr"])), None);
         assert_eq!(fr.language_warning(&[]), None);
         assert_eq!(Normalize::OFF.language_warning(&langs(&["en"])), None);
@@ -790,25 +666,12 @@ mod tests {
             ("a   b\t\tc\n\nd", "a b c d"),
             ("hello   ", "hello"),
             ("a • b • c", "a b c"),
-            (
-                "“Hello”; please email user@host (now)… 🚀",
-                "\"Hello\", please email user at host, now.",
-            ),
-            (
-                "Numbers: one, two, three, four, five. Special items: at sign, hash, dollar, percent.",
-                "Numbers, one, two, three, four, five. Special items, at sign, hash, dollar, percent.",
-            ),
-            (
-                "The conference will be held on Tuesday, March 15th at 3:30 PM.",
-                "The conference will be held on Tuesday, March 15th at 3:30 PM.",
-            ),
+            ("“Hello”; please email user@host (now)… 🚀", "\"Hello\", please email user at host, now."),
+            ("Numbers: one, two, three, four, five. Special items: at sign, hash, dollar, percent.", "Numbers, one, two, three, four, five. Special items, at sign, hash, dollar, percent."),
+            ("The conference will be held on Tuesday, March 15th at 3:30 PM.", "The conference will be held on Tuesday, March 15th at 3:30 PM."),
         ];
         for (input, expected) in cases {
-            assert_eq!(
-                &normalize_text(input, Lang::En, Rules::DEFAULT),
-                expected,
-                "input: {input:?}"
-            );
+            assert_eq!(&normalize_text(input, Lang::En, Rules::DEFAULT), expected, "input: {input:?}");
         }
     }
 
@@ -852,17 +715,9 @@ mod tests {
             (Lang::En, "The fee is 2.9% plus 30¢.", "The fee is 2.9% plus 30 cents."),
             (Lang::Fr, "Ça coûte 500€ aujourd'hui.", "Ça coûte 500 euros aujourd'hui."),
             (Lang::De, "Es kostet $2500 heute.", "Es kostet 2 Tausend 500 Dollar heute."),
-            (
-                Lang::En,
-                "Call 555-123-4567 before 2024-05-12, it costs 12345678.",
-                "Call 555 123 4 5 6 7 before 2024-05-12, it costs 12 million 345 thousand 678.",
-            ),
+            (Lang::En, "Call 555-123-4567 before 2024-05-12, it costs 12345678.", "Call 555 123 4 5 6 7 before 2024-05-12, it costs 12 million 345 thousand 678."),
             (Lang::En, "Visit www.kyutai.fr today.", "Visit W-W-W dot kyutai dot F-R today."),
-            (
-                Lang::Fr,
-                "Voir https://www.kyutai.fr/.",
-                "Voir H-T-T-P-S deux-points slash slash W-W-W point kyutai point F-R.",
-            ),
+            (Lang::Fr, "Voir https://www.kyutai.fr/.", "Voir H-T-T-P-S deux-points slash slash W-W-W point kyutai point F-R."),
             (Lang::En, "It's 1:06pm on 20/12/2015.", "It's 1:06pm on 20/12/2015."),
         ];
         for (lang, input, expected) in cases {
@@ -870,26 +725,14 @@ mod tests {
         }
         let en = [
             ("It sold for £3.2m.", "It sold for 3 point 2 million pounds."),
-            (
-                "We raised $2 million, then €3bn.",
-                "We raised 2 million dollars, then 3 billion euros.",
-            ),
-            (
-                "Ring +44 20 7946 0958.",
-                "Ring plus four four, two zero, seven nine four six, zero nine five eight.",
-            ),
-            (
-                "Text 07700 900123 now.",
-                "Text zero seven seven zero zero, nine zero zero one two three now.",
-            ),
+            ("We raised $2 million, then €3bn.", "We raised 2 million dollars, then 3 billion euros."),
+            ("Ring +44 20 7946 0958.", "Ring plus four four, two zero, seven nine four six, zero nine five eight."),
+            ("Text 07700 900123 now.", "Text zero seven seven zero zero, nine zero zero one two three now."),
             ("In 2019 2020 2021", "In 2019 2020 2021"),
             ("The card ending in -4098.", "The card ending in four zero nine eight."),
             ("It fell to -12.", "It fell to minus 12."),
             ("Your order number is 48213.", "Your order number is 48 thousand 213."),
-            (
-                "Lt Col Vann and Lt. Col. Harris.",
-                "Lieutenant Colonel Vann and Lieutenant Colonel Harris.",
-            ),
+            ("Lt Col Vann and Lt. Col. Harris.", "Lieutenant Colonel Vann and Lieutenant Colonel Harris."),
             ("Rated ★★★★☆, or ★★★½.", "Rated 4 out of 5 stars, or 3 point 5 stars."),
             ("Wait ~10 minutes, ±2.", "Wait about 10 minutes, plus or minus 2."),
             ("I ❤️ NY, dial *67, it's 4.5%.", "I love NY, dial star 67, it's 4.5%."),
@@ -899,14 +742,8 @@ mod tests {
             ("It's the boys'", "It's the boys'"),
             ("'Stop it.'", "'Stop it."),
             ("It's -40° outside.", "It's minus 40 degrees outside."),
-            (
-                "Water boils at 100°C, or 212 °F.",
-                "Water boils at 100 degrees Celsius, or 212 degrees Fahrenheit.",
-            ),
-            (
-                "It was -3.5°C, then 1°C.",
-                "It was minus 3 point 5 degrees Celsius, then 1 degree Celsius.",
-            ),
+            ("Water boils at 100°C, or 212 °F.", "Water boils at 100 degrees Celsius, or 212 degrees Fahrenheit."),
+            ("It was -3.5°C, then 1°C.", "It was minus 3 point 5 degrees Celsius, then 1 degree Celsius."),
             ("Turn 90°, then 1°.", "Turn 90 degrees, then 1 degree."),
             ("A 45°Ceiling", "A 45 degrees Ceiling"),
             (
@@ -924,39 +761,15 @@ mod tests {
         for (input, expected) in en {
             assert_eq!(normalize_text(input, Lang::En, Rules::DEFAULT), expected, "{input:?}");
         }
-        assert_eq!(
-            normalize_text("Il fait -5°C.", Lang::Fr, Rules::DEFAULT),
-            "Il fait moins 5 degrés Celsius."
-        );
-        assert_eq!(
-            normalize_text("Appelez le n°5, ou le N° 12.", Lang::Fr, Rules::DEFAULT),
-            "Appelez le numéro 5, ou le Numéro 12."
-        );
-        assert_eq!(
-            normalize_text("Turn 90°, then 10n°.", Lang::En, Rules::DEFAULT),
-            "Turn 90 degrees, then 10n degrees."
-        );
-        assert_eq!(
-            normalize_text("El n.º 5, el nº 6, el n.° 7 y la N.º 8.", Lang::Es, Rules::DEFAULT),
-            "El número 5, el número 6, el número 7 y la Número 8."
-        );
+        assert_eq!(normalize_text("Il fait -5°C.", Lang::Fr, Rules::DEFAULT), "Il fait moins 5 degrés Celsius.");
+        assert_eq!(normalize_text("Appelez le n°5, ou le N° 12.", Lang::Fr, Rules::DEFAULT), "Appelez le numéro 5, ou le Numéro 12.");
+        assert_eq!(normalize_text("Turn 90°, then 10n°.", Lang::En, Rules::DEFAULT), "Turn 90 degrees, then 10n degrees.");
+        assert_eq!(normalize_text("El n.º 5, el nº 6, el n.° 7 y la N.º 8.", Lang::Es, Rules::DEFAULT), "El número 5, el número 6, el número 7 y la Número 8.");
         assert_eq!(normalize_text("Casa nº3.", Lang::Pt, Rules::DEFAULT), "Casa número 3.");
-        assert_eq!(
-            normalize_text("Es ist Haus n°3.", Lang::De, Rules::DEFAULT),
-            "Es ist Haus Nummer 3."
-        );
-        assert_eq!(
-            normalize_text("Es sind 21°C.", Lang::De, Rules::DEFAULT),
-            "Es sind 21 Grad Celsius."
-        );
-        assert_eq!(
-            normalize_text("Hace 1° y 3×2.", Lang::Es, Rules::DEFAULT),
-            "Hace 1 grado y 3 por 2."
-        );
-        assert_eq!(
-            normalize_text("Il a levé 2 € millions, ★★★☆☆.", Lang::Fr, Rules::DEFAULT),
-            "Il a levé 2 millions d'euros, 3 étoiles sur 5."
-        );
+        assert_eq!(normalize_text("Es ist Haus n°3.", Lang::De, Rules::DEFAULT), "Es ist Haus Nummer 3.");
+        assert_eq!(normalize_text("Es sind 21°C.", Lang::De, Rules::DEFAULT), "Es sind 21 Grad Celsius.");
+        assert_eq!(normalize_text("Hace 1° y 3×2.", Lang::Es, Rules::DEFAULT), "Hace 1 grado y 3 por 2.");
+        assert_eq!(normalize_text("Il a levé 2 € millions, ★★★☆☆.", Lang::Fr, Rules::DEFAULT), "Il a levé 2 millions d'euros, 3 étoiles sur 5.");
         let spaced = [
             (Lang::Fr, "Ça coûte 250 €.", "Ça coûte 250 euros."),
             (Lang::Fr, "Ça coûte 42,00\u{a0}€.", "Ça coûte 42 euros."),
@@ -990,30 +803,15 @@ mod tests {
             ("La prime est de 1 000 €.", "La prime est de mille euros."),
             ("Il y a 1 200 000 habitants.", "Il y a 1 million 200 mille habitants."),
             ("Soit 1 234,56 kg.", "Soit mille 234 virgule 56 kg."),
-            (
-                "Le code est RR 123 456 789 GB.",
-                "Le code est RR un deux trois, quatre cinq six, sept huit neuf GB.",
-            ),
-            (
-                "Appelez le 01 23 45 67 89.",
-                "Appelez le zéro un, deux trois, quatre cinq, six sept, huit neuf.",
-            ),
-            (
-                "Les numéros 12 1234 et 07 123.",
-                "Les numéros 12 mille 234 et zéro sept, un deux trois.",
-            ),
+            ("Le code est RR 123 456 789 GB.", "Le code est RR un deux trois, quatre cinq six, sept huit neuf GB."),
+            ("Appelez le 01 23 45 67 89.", "Appelez le zéro un, deux trois, quatre cinq, six sept, huit neuf."),
+            ("Les numéros 12 1234 et 07 123.", "Les numéros 12 mille 234 et zéro sept, un deux trois."),
         ];
         for (input, expected) in grouped {
             assert_eq!(normalize_text(input, Lang::Fr, Rules::DEFAULT), expected, "{input:?}");
         }
-        assert_eq!(
-            normalize_text("Sie zahlte $2 Millionen.", Lang::De, Rules::DEFAULT),
-            "Sie zahlte 2 Millionen Dollar."
-        );
-        assert_eq!(
-            normalize_text("It's 1:06pm on 20/12/2015.", Lang::En, Rules::ALL),
-            "It's 1-06 PM on 20-12 2015."
-        );
+        assert_eq!(normalize_text("Sie zahlte $2 Millionen.", Lang::De, Rules::DEFAULT), "Sie zahlte 2 Millionen Dollar.");
+        assert_eq!(normalize_text("It's 1:06pm on 20/12/2015.", Lang::En, Rules::ALL), "It's 1-06 PM on 20-12 2015.");
         assert_eq!(normalize_text("Um 08:20 Uhr.", Lang::De, Rules::ALL), "Um 8 Uhr 20 Uhr.");
     }
     #[test]
@@ -1051,13 +849,7 @@ mod tests {
     #[test]
     fn lang_round_trips_through_str() {
         use std::str::FromStr;
-        for (s, lang) in [
-            ("en", Lang::En),
-            ("FR", Lang::Fr),
-            ("de", Lang::De),
-            ("es", Lang::Es),
-            ("pt", Lang::Pt),
-        ] {
+        for (s, lang) in [("en", Lang::En), ("FR", Lang::Fr), ("de", Lang::De), ("es", Lang::Es), ("pt", Lang::Pt)] {
             assert_eq!(Lang::from_str(s).unwrap(), lang);
         }
         assert!(Lang::from_str("klingon").is_err());

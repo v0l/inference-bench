@@ -69,7 +69,8 @@
       "num_passes": 3,
       "gate_rank": 64,
       "is_varloop": true
-    }
+    },
+    "tool_call_author_name_mode": "independent"
   },
   "vision_config": {
     "model_type": "inkling2_vision",

@@ -1,0 +1,9 @@
+kir-kernel logit_scale {
+    args {
+        op = "scale";
+        value = "logit_scale";
+        width = "vocab";
+    }
+    family = "pointwise";
+    threads = 256;
+}

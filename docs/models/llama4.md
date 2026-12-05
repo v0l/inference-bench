@@ -1,13 +1,13 @@
 # Llama 4
 
-Llama 4 Scout and Maverick (`model_type llama4`, `llama4_text`) run from `specs/family-llama4.toml` over `family-base.toml`, with no Llama code in Rust. Text and the tiled image tower are both served; Scout and Maverick need offload over two cards and host memory ([../generated/model-coverage.md](../generated/model-coverage.md)).
+Llama 4 Scout and Maverick (`model_type llama4`, `llama4_text`) run from `specs/family-llama4.kir` over `family-base.kir`, with no Llama code in Rust. Text and the tiled image tower are both served; Scout and Maverick need offload over two cards and host memory ([../generated/model-coverage.md](../generated/model-coverage.md)).
 
 ## What the family maps
 
 | Piece | Config | Family |
 |---|---|---|
 | layer pattern | `no_rope_layers`: three chunked attention layers with rope, then one full NoPE layer; an empty list (base Scout and Maverick) is filled as transformers does, NoPE every `no_rope_layer_interval` (default 4) | `[blocks] types_key`, `[blocks.layer_types]`, `[rope] nope_flags`, `[layer_lists.no_rope_layers]` |
-| chunked local attention | `attention_chunk_size` (8192 on Scout) | `sliding_window` alias; `[[attention.node]]` kernel `attn_chunked` (`specs/attn_chunked.toml`, a `scan_attention` with a chunked mask) |
+| chunked local attention | `attention_chunk_size` (8192 on Scout) | `sliding_window` alias; `[[attention.node]]` kernel `attn_chunked` (`specs/attn_chunked.kir`, a `scan_attention` with a chunked mask) |
 | attention temperature on NoPE layers | `attn_scale`, `floor_scale`, `attn_temperature_tuning` (transformers defaults 0.1, 8192, on when absent) | `[attention.params]`, bound into `attn_chunked`: `1 + attn_scale * ln(1 + floor((pos + 1) / floor_scale))` |
 | rope | interleaved pairs | `[rope] interleaved` |
 | qk norm | weightless, `use_qk_norm` (default on) | `qk_norm_unit` |

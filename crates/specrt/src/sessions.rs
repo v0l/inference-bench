@@ -376,11 +376,7 @@ impl SessionStore {
 
     pub fn find_prefix(&self, scope: &[u8; 32], prompt: &[u32]) -> Option<Entry> {
         let index = self.index.lock().expect("index");
-        index
-            .values()
-            .filter(|i| &i.scope == scope && !i.entry.stripped && i.tokens.len() < prompt.len() && prompt.starts_with(&i.tokens))
-            .max_by_key(|i| i.tokens.len())
-            .map(|i| i.entry.clone())
+        index.values().filter(|i| &i.scope == scope && !i.entry.stripped && i.tokens.len() < prompt.len() && prompt.starts_with(&i.tokens)).max_by_key(|i| i.tokens.len()).map(|i| i.entry.clone())
     }
 
     pub fn load(&self, id: &str, now: u64) -> Result<Session> {
@@ -598,12 +594,7 @@ impl Tracker {
     }
 
     pub fn due(&self, now: u64, idle: u64, min_tokens: usize) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .live
-            .iter()
-            .filter(|(_, l)| !l.saved && l.tokens >= min_tokens && now >= l.last_request + idle)
-            .map(|(k, _)| k.clone())
-            .collect();
+        let mut v: Vec<String> = self.live.iter().filter(|(_, l)| !l.saved && l.tokens >= min_tokens && now >= l.last_request + idle).map(|(k, _)| k.clone()).collect();
         v.sort();
         v
     }
@@ -872,12 +863,7 @@ mod tests {
         let root = tmp("compat");
         let store = SessionStore::open(&root, compat()).unwrap();
         let e = store.write(&session(64, 3), 0).unwrap();
-        for other in [
-            Compat { spec_hash: [9; 32], ..compat() },
-            Compat { kv_dtype: 1, ..compat() },
-            Compat { layers: 5, ..compat() },
-            Compat { block_size: 32, ..compat() },
-        ] {
+        for other in [Compat { spec_hash: [9; 32], ..compat() }, Compat { kv_dtype: 1, ..compat() }, Compat { layers: 5, ..compat() }, Compat { block_size: 32, ..compat() }] {
             let dir = store.dir().to_path_buf();
             let foreign = SessionStore { dir, compat: other, index: Mutex::new(HashMap::new()), metrics: Metrics::default() };
             foreign.rescan().unwrap();
@@ -916,11 +902,7 @@ mod tests {
         let root = tmp("kill");
         let store = SessionStore::open(&root, compat()).unwrap();
         let dir = store.dir().to_path_buf();
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("head -c 5000 /dev/zero > {}/.tmp-1-1; sleep 30", dir.display()))
-            .spawn()
-            .unwrap();
+        let mut child = std::process::Command::new("sh").arg("-c").arg(format!("head -c 5000 /dev/zero > {}/.tmp-1-1; sleep 30", dir.display())).spawn().unwrap();
         for _ in 0..50 {
             if dir.join(".tmp-1-1").exists() {
                 break;

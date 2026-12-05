@@ -100,9 +100,6 @@
             {%- if fn.name is not defined or fn.name is not string -%}
                 {{- raise_exception("tool call function name must be a string") -}}
             {%- endif -%}
-            {%- if message.name is defined and message.name and message.name != fn.name -%}
-                {{- raise_exception("assistant name " ~ message.name ~ " does not match its tool call " ~ fn.name) -}}
-            {%- endif -%}
             {%- set args = fn.arguments if fn.arguments is defined and fn.arguments else {} -%}
             {%- if args is string -%}
                 {{- raise_exception("tool call arguments must be a parsed object, not a JSON string; canonicalize upstream") -}}
@@ -110,7 +107,8 @@
             {%- if args is not mapping -%}
                 {{- raise_exception("tool call arguments must be an object") -}}
             {%- endif -%}
-            {{- "<|message_model|>" ~ fn.name ~ "<|content_invoke_tool_json|>" -}}
+            {#- The header carries the assistant's own name, or none: never the tool's. -#}
+            {{- rtok ~ "<|content_invoke_tool_json|>" -}}
             {{- '{"name":' ~ (fn.name | tojson(sort_keys=true, separators=(",", ":"))) ~ ',"args":' -}}
             {{- "{" -}}
             {%- for key, value in args | dictsort(case_sensitive=true) -%}

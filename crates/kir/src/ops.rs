@@ -60,6 +60,7 @@ pub struct MoeShape {
     pub groups: usize,
     pub topk_group: usize,
     pub score_bias: bool,
+    pub image_bias: bool,
     pub router_bias: bool,
     pub expert_bias: bool,
     pub hash: bool,

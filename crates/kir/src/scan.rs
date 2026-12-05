@@ -7,14 +7,133 @@ pub const WARP: u32 = 32;
 pub const BUILTINS: [&str; 6] = ["s", "scale", "q_pos", "k_pos", "head", "kv_head"];
 
 const GENERATED: &[&str] = &[
-    "dot", "m", "l", "m_new", "corr", "p", "t", "q", "acc", "lane", "warp", "row", "table", "top", "denom", "total", "kr", "vr", "ksc", "vsc", "part", "d", "j", "at", "hi", "lo", "v", "w", "q_pos_i", "sink_logit", "visible", "e", "r", "slot",
+    "dot",
+    "m",
+    "l",
+    "m_new",
+    "corr",
+    "p",
+    "t",
+    "q",
+    "acc",
+    "lane",
+    "warp",
+    "row",
+    "table",
+    "top",
+    "denom",
+    "total",
+    "kr",
+    "vr",
+    "ksc",
+    "vsc",
+    "part",
+    "d",
+    "j",
+    "at",
+    "hi",
+    "lo",
+    "v",
+    "w",
+    "q_pos_i",
+    "sink_logit",
+    "visible",
+    "e",
+    "r",
+    "slot",
 ];
 
 const TILE_NAMES: &[&str] = &[
-    "key", "live", "tokens", "base", "pos0", "pos1", "row0", "row1", "tid", "g", "kt", "k0", "nb", "np", "kb", "m0", "m1", "l0", "l1", "n0", "n1", "a0", "a1", "i0", "i1", "ph", "pl", "qh", "ql", "bh", "bl", "mx0", "mx1", "sum0", "sum1", "nm", "tiles", "key_end", "warp_last", "sink_l2", "mf0", "mf1", "LOG2E", "part_acc", "part_ml", "splits", "split_span", "key_begin", "z", "len", "base0", "base1",
-    "o", "dst", "src",
+    "key",
+    "live",
+    "tokens",
+    "base",
+    "pos0",
+    "pos1",
+    "row0",
+    "row1",
+    "tid",
+    "g",
+    "kt",
+    "k0",
+    "nb",
+    "np",
+    "kb",
+    "m0",
+    "m1",
+    "l0",
+    "l1",
+    "n0",
+    "n1",
+    "a0",
+    "a1",
+    "i0",
+    "i1",
+    "ph",
+    "pl",
+    "qh",
+    "ql",
+    "bh",
+    "bl",
+    "mx0",
+    "mx1",
+    "sum0",
+    "sum1",
+    "nm",
+    "tiles",
+    "key_end",
+    "warp_last",
+    "sink_l2",
+    "mf0",
+    "mf1",
+    "LOG2E",
+    "part_acc",
+    "part_ml",
+    "splits",
+    "split_span",
+    "key_begin",
+    "z",
+    "len",
+    "base0",
+    "base1",
+    "o",
+    "dst",
+    "src",
     "which",
-    "dot", "m", "l", "m_new", "corr", "p", "t", "q", "acc", "lane", "warp", "row", "table", "top", "denom", "total", "kr", "vr", "ksc", "vsc", "part", "d", "j", "at", "hi", "lo", "v", "w", "q_pos_i", "sink_logit", "visible", "e", "r", "slot",
+    "dot",
+    "m",
+    "l",
+    "m_new",
+    "corr",
+    "p",
+    "t",
+    "q",
+    "acc",
+    "lane",
+    "warp",
+    "row",
+    "table",
+    "top",
+    "denom",
+    "total",
+    "kr",
+    "vr",
+    "ksc",
+    "vsc",
+    "part",
+    "d",
+    "j",
+    "at",
+    "hi",
+    "lo",
+    "v",
+    "w",
+    "q_pos_i",
+    "sink_logit",
+    "visible",
+    "e",
+    "r",
+    "slot",
 ];
 
 pub const LAUNCH: [&str; 12] = ["qkv", "k_cache", "v_cache", "block_table", "pos", "slots", "out_hi", "out_lo", "layer", "pages", "pos_step", "row_step"];
@@ -62,8 +181,18 @@ pub struct Blocks {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Peers {
+    pub keys: String,
+    pub count: u32,
+    pub rows: u32,
+    pub paged: bool,
+    pub skip: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
     pub blocks: Option<Blocks>,
+    pub peers: Option<Peers>,
     pub query: Vec<Segment>,
     pub layers: u32,
     pub kv_rows: u32,
@@ -234,6 +363,23 @@ impl Scan {
                 return Err("a block source needs positive layers and keys equal to values".into());
             }
         }
+        if let Some(g) = &self.geometry
+            && let Some(p) = &g.peers
+        {
+            match params.iter().find(|q| q.name == p.keys) {
+                Some(q) if q.ty == Scalar::F32 && q.role == Role::Activation && q.access == Access::Read => {}
+                _ => return Err(format!("peer keys {:?} must be an f32 activation read param", p.keys)),
+            }
+            if let Some(s) = &p.skip {
+                match params.iter().find(|q| q.name == *s) {
+                    Some(q) if q.ty == Scalar::I32 && q.role == Role::Value && q.access == Access::Read => {}
+                    _ => return Err(format!("peer skip {s:?} must be an i32 value param")),
+                }
+            }
+            if p.count == 0 || p.rows == 0 || p.rows > p.count || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
+                return Err("peer keys need a positive count and keys equal to values".into());
+            }
+        }
         self.lines(params, true, false)?;
         self.lines(params, false, false)?;
         if self.tile_eligible() && self.tile_names_free(params) {
@@ -316,6 +462,7 @@ impl Scan {
                     Scalar::Bf16 => "bf16_t",
                     Scalar::I32 => "int",
                     Scalar::U8 => "unsigned char",
+                    Scalar::F16 => "f16_t",
                 };
                 match (p.role, p.access) {
                     (Role::Value, _) => format!("{ty} {}", p.name),
@@ -431,6 +578,7 @@ impl Scan {
                     Scalar::Bf16 => "bf16_t",
                     Scalar::I32 => "int",
                     Scalar::U8 => "unsigned char",
+                    Scalar::F16 => "f16_t",
                 };
                 match (p.role, p.access) {
                     (Role::Value, _) => format!("{ty} {}", p.name),
@@ -487,6 +635,42 @@ impl Scan {
                 )
             }
         };
+        let peers = match &g.peers {
+            None => String::new(),
+            Some(p) => format!(
+                "    {{
+        const float* peer_base = {keys} + ((size_t)row / {rows}) * {count} * QK;
+        for (int j = warp; j < {count}; j += SCAN_WARPS) {{
+{skip}            const int t = q_pos_i + 1 + j{back};
+            const float* kr = peer_base + (size_t)j * QK;
+            float part = 0.0f;
+#pragma unroll
+            for (int i = 0; i < QK_LANES; i++) {{
+                int d = lane + 32 * i;
+                if (d < QK) part += q[i] * kr[d];
+            }}
+            float dot = warp_sum(part);
+{block_body}            float m_new = fmaxf(m, {value});
+            float corr = m == NEG_INF ? 0.0f : expf(m - m_new);
+            float p = expf({value} - m_new);
+            l = l * corr + p;
+#pragma unroll
+            for (int i = 0; i < V_LANES; i++) {{
+                int d = lane + 32 * i;
+                if (d < VD) acc[i] = acc[i] * corr + p * kr[d];
+            }}
+            m = m_new;
+        }}
+    }}
+",
+                keys = p.keys,
+                count = p.count,
+                rows = p.rows,
+                back = if p.count > p.rows { format!(" - {}", p.count - p.rows) } else { String::new() },
+                skip = p.skip.as_ref().map_or(String::new(), |s| format!("            if (j < {s}) continue;\n")),
+                value = value,
+            ),
+        };
         let (sink_decl, top_init, sink_denom) = match self.sink() {
             Some(n) => (format!("    float sink_logit = {n}[head];\n"), "sink_logit", "expf(sink_logit - top)"),
             None => (String::new(), "NEG_INF", "0.0f"),
@@ -520,7 +704,7 @@ impl Scan {
     const int head = blockIdx.x;
     const int row = blockIdx.y;
     const int kv_head = head / ({heads_per_row});
-    const int q_pos_i = pos[row * pos_step] + row * row_step;
+    const int q_pos_i = pos[row * pos_step] + row * row_step{peer_shift};
     const int* table = seq_table(block_table, slots, row, pages);
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -536,7 +720,7 @@ impl Scan {
     float acc[V_LANES];
 #pragma unroll
     for (int j = 0; j < V_LANES; j++) acc[j] = 0.0f;
-    for (int t = warp; t <= q_pos_i; t += SCAN_WARPS) {{
+    for (int t = warp; t <= {paged_end}; t += SCAN_WARPS) {{
         size_t slot = (((size_t)table[t / PAGE] * {layers} + layer) * KV_ROWS + kv_head) * PAGE + t % PAGE;
         const bf16_t* kr = k_cache + slot * QK * KV_PLANES;
         const bf16_t* vr = v_cache + slot * {v_stride} * KV_PLANES;
@@ -558,7 +742,7 @@ impl Scan {
         }}
         m = m_new;
     }}
-{blocks}    if (lane == 0) {{
+{blocks}{peers}    if (lane == 0) {{
         m_s[warp] = m;
         l_s[warp] = l;
     }}
@@ -587,6 +771,8 @@ impl Scan {
             qk = g.k_width,
             vd = g.v_width,
             heads_per_row = "gridDim.x / KV_ROWS",
+            peer_shift = g.peers.as_ref().map_or(String::new(), |p| format!(" - (row % {}) - 1", p.rows)),
+            paged_end = if g.peers.as_ref().is_some_and(|p| !p.paged) { "-1" } else { "q_pos_i" },
             layers = g.layers,
             v_stride = g.v_stride,
             v_offset = g.v_offset,

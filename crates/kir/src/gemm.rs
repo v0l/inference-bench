@@ -87,6 +87,20 @@ impl Fp4Down {
     }
 }
 pub const DEQUANT_TILE: u32 = 16;
+pub const SIMDGROUP_K_STEP: usize = 32;
+pub const SIMDGROUP_SPLIT: usize = 2;
+const SIMDGROUP_TILES: [(usize, usize); 2] = [(64, 64), (64, 32)];
+
+pub fn simdgroup_smem(tile: Tile, half: bool) -> u32 {
+    let elem = if half { 2 } else { 4 };
+    ((tile.bm + tile.bn) * SIMDGROUP_K_STEP * elem).max(tile.bm * tile.bn * 4) as u32
+}
+
+pub fn simdgroup_tile(t: &Target) -> (Tile, bool) {
+    let fits = |&tile: &Tile| simdgroup_smem(tile, true) <= t.smem_limit;
+    let tile = SIMDGROUP_TILES.iter().map(|&(bm, bn)| Tile { bm, bn, wm: SIMDGROUP_SPLIT, wn: SIMDGROUP_SPLIT }).find(fits);
+    (tile.unwrap_or(Tile { bm: 32, bn: 32, wm: SIMDGROUP_SPLIT, wn: SIMDGROUP_SPLIT }), true)
+}
 const MAX_BLOCKS_PER_SM: usize = 4;
 const BIG_DEFAULT: Tile = Tile { bm: 128, bn: 128, wm: 2, wn: 4 };
 const BF16_BIG: Tile = Tile { bm: 256, bn: 128, wm: 4, wn: 2 };
@@ -106,6 +120,7 @@ pub enum WeightFormat {
     Fp8,
     Ggml,
     Fp4,
+    Affine(crate::dequant::Affine),
 }
 
 impl WeightFormat {
@@ -116,10 +131,21 @@ impl WeightFormat {
             WeightFormat::Fp8 => "DecFp8",
             WeightFormat::Ggml => "DecGgml",
             WeightFormat::Fp4 => "DecFp4",
+            WeightFormat::Affine(_) => "DecAffine",
+        }
+    }
+
+    pub fn decoder_text(self) -> String {
+        match self {
+            WeightFormat::Affine(a) => a.name(),
+            other => other.decoder().to_string(),
         }
     }
 
     pub fn from_decoder(decoder: &str) -> Option<WeightFormat> {
+        if let Some(a) = crate::dequant::Affine::from_name(decoder) {
+            return Some(WeightFormat::Affine(a));
+        }
         [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].into_iter().find(|w| w.decoder() == decoder)
     }
 
@@ -137,6 +163,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => "fp8",
             WeightFormat::Ggml => "ggml",
             WeightFormat::Fp4 => "nvfp4",
+            WeightFormat::Affine(_) => "affine",
         }
     }
 
@@ -151,6 +178,7 @@ impl WeightFormat {
             WeightFormat::Fp8 => 1.0 + 4.0 / FP8_BLOCK as f64,
             WeightFormat::Fp4 => 0.5 + 1.0 / FP4_GROUP as f64,
             WeightFormat::Ggml => 0.5625,
+            WeightFormat::Affine(a) => a.bytes_per_weight(),
         }
     }
 
@@ -158,7 +186,7 @@ impl WeightFormat {
         match self {
             WeightFormat::Q8 | WeightFormat::Fp8 => bk + 16,
             WeightFormat::Fp4 => F4W_ROW,
-            WeightFormat::Bf16 | WeightFormat::Ggml => bk * 2,
+            WeightFormat::Bf16 | WeightFormat::Ggml | WeightFormat::Affine(_) => bk * 2,
         }
     }
 }
@@ -373,7 +401,6 @@ impl Tuning {
         self.fp4_pipe != Some(Fp4Pipe::CpAsync) && Variant::FP4_TMA.iter().all(|&v| Fp4Pipe::fits(t, shape, self.tile(v)))
     }
 
-
     pub fn f4a_stages(&self, t: &Target, tile: Tile) -> usize {
         let shape = GemmShape::new(tile.bn, F4A_BK, Epilogue::Store, false);
         fp4_act_depth(t, shape, tile, Fp4Pipe::CpAsync, self.fp4_stages).expect("the fp4 act rule lowers every tile")
@@ -520,6 +547,7 @@ pub enum Fp8Scale {
 pub enum Mainloop {
     Mma(MmaShape),
     DequantF16 { tile: u32 },
+    Simdgroup { tile: Tile, half: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -549,6 +577,7 @@ impl Kind {
         match self {
             Kind::Tile { main: Mainloop::Mma(_), .. } => "TileMma",
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => "DequantF16",
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => "SimdgroupTile",
             Kind::Fp8Act { .. } => "Fp8ActMma",
             Kind::Fp4Act { .. } => "BlockScaledFp4Mma",
             Kind::Batch { .. } => "BatchRowsMma",
@@ -567,6 +596,7 @@ impl Kind {
         match self {
             Kind::Tile { main: Mainloop::Mma(_), .. } | Kind::Batch { .. } | Kind::GgmlBatch { .. } => &[Feature::Mma16816, Feature::CpAsync],
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Feature::ShaderF16],
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => &[Feature::SimdgroupMatrix],
             Kind::Fp8Act { .. } => &[Feature::Fp8Mma, Feature::CpAsync],
             Kind::Fp4Act { pipe: Fp4Pipe::Tma, .. } => &[Feature::BlockScaledFp4, Feature::Tma],
             Kind::Fp4Act { .. } => &[Feature::BlockScaledFp4, Feature::CpAsync],
@@ -582,6 +612,8 @@ impl Kind {
     pub fn languages(&self) -> &'static [Language] {
         match self {
             Kind::Tile { main: Mainloop::DequantF16 { .. }, .. } => &[Language::Wgsl],
+            Kind::Tile { main: Mainloop::Simdgroup { .. }, .. } => &[Language::Msl],
+            Kind::GgmlGemv { .. } => &[Language::Cuda, Language::Msl],
             _ => &[Language::Cuda],
         }
     }
@@ -631,6 +663,7 @@ pub fn rule_of(t: &Target, name: &str, kind: &Kind) -> Result<crate::ir::gemm::R
             let (tile, split) = match main {
                 Mainloop::Mma(m) => (m.tile, m.split),
                 Mainloop::DequantF16 { tile } => (Tile { bm: tile as usize, bn: tile as usize, wm: 1, wn: 1 }, false),
+                Mainloop::Simdgroup { .. } => return Err(format!("{name}: block {} has no gemm lowering rule", kind.block())),
             };
             rule::tile_rule(name, t, shape.n as u64, shape.k as u64, wf, tile, split, token_major, &bare(shape.n))
         }
@@ -688,8 +721,10 @@ impl KernelInstance {
                 Err(unsupported(name, &kind, "has no HIP lowering yet".to_string()))
             }
             Language::Msl => {
-                let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
-                Err(unsupported(name, &kind, "has no MSL lowering yet".to_string()))
+                let (formula, half) = simdgroup_tile(t);
+                let tile = if tile.wm == SIMDGROUP_SPLIT && tile.wn == SIMDGROUP_SPLIT { tile } else { formula };
+                let kind = Kind::Tile { shape, wf, main: Mainloop::Simdgroup { tile, half }, token_major };
+                KernelInstance::build(t, name.to_string(), kind, tile.threads(), simdgroup_smem(tile, half))
             }
         }
     }
@@ -826,6 +861,7 @@ impl KernelInstance {
                 let t = tile as usize;
                 Some(Tile { bm: t, bn: t, wm: 1, wn: 1 })
             }
+            Kind::Tile { main: Mainloop::Simdgroup { tile, .. }, .. } => Some(tile),
             Kind::Fp8Act { tile, .. } | Kind::Fp4Act { tile, .. } => Some(tile),
             _ => None,
         }
@@ -839,6 +875,12 @@ impl KernelInstance {
     }
 
     pub fn needs(&self) -> &'static [Feature] {
+        if matches!(self.kind, Kind::GgmlGemv { .. }) && self.target.language == Language::Msl {
+            return &[Feature::Subgroups];
+        }
+        if matches!(self.kind, Kind::Tile { main: Mainloop::Simdgroup { .. }, .. }) && self.target.has(Feature::NeuralAccel) {
+            return &[Feature::SimdgroupMatrix, Feature::NeuralAccel];
+        }
         self.kind.needs()
     }
 
@@ -892,6 +934,23 @@ impl KernelInstance {
             Kind::Tile { shape, main: Mainloop::DequantF16 { tile }, wf, .. } => {
                 let step = if *wf == WeightFormat::Fp8 { FP8_BLOCK } else { *tile as usize };
                 check_shape(shape, step)?;
+            }
+            Kind::Tile { shape, main: Mainloop::Simdgroup { tile, half }, wf, .. } => {
+                check_tile(*tile)?;
+                if tile.wm != SIMDGROUP_SPLIT || tile.wn != SIMDGROUP_SPLIT {
+                    return bad(format!("tile {tile:?} needs a {SIMDGROUP_SPLIT}x{SIMDGROUP_SPLIT} simdgroup split"));
+                }
+                if !matches!(wf, WeightFormat::Bf16 | WeightFormat::Ggml) {
+                    return bad(format!("the simdgroup mainloop has no {} decoder", wf.label()));
+                }
+                if shape.epi == Epilogue::Map {
+                    return bad("the simdgroup mainloop has no mapped epilogue".into());
+                }
+                let need = simdgroup_smem(*tile, *half);
+                if need > t.smem_limit {
+                    return bad(format!("tile {tile:?} needs {need} bytes of threadgroup memory, the target has {}", t.smem_limit));
+                }
+                check_shape(shape, if *wf == WeightFormat::Ggml { GGML_SUPER_BLOCK } else { SIMDGROUP_K_STEP })?;
             }
             Kind::Fp8Act { shape, tile, .. } => {
                 check_tile(*tile)?;
@@ -976,6 +1035,7 @@ pub fn instances_hash(kernels: &[KernelInstance]) -> String {
 pub enum GemmPath {
     Mma,
     Ggb,
+    Affb,
     F4w,
     F4a,
     F8a,
@@ -1039,6 +1099,7 @@ fn decoder_for(path: GemmPath, weight: WeightFormat) -> &'static str {
         GemmPath::Ggv => "ggml gemv",
         GemmPath::Rows => "bf16 one block per row",
         GemmPath::Ggb => "ggml to bf16 scratch",
+        GemmPath::Affb => "affine to bf16 scratch",
         GemmPath::Mma | GemmPath::F4w => weight.decoder(),
     }
 }
@@ -1371,15 +1432,7 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
     let ggr = auto && mma && r.tokens <= GGB_MIN_TOKENS && (GGB_LINEARS.contains(&r.linear) || r.linear == "lm_head");
     let ggv = ggr && r.tokens == 1 && r.shape.k.is_multiple_of(GGML_SUPER_BLOCK) && r.shape.k <= GGML_GEMV_MAX_K && r.shape.n.is_multiple_of(ggml_gemv_rows(r.shape.n));
     let f4b = auto && mma && r.tokens <= BATCH_MAX_TOKENS && (!head || r.linear == "mtp_head");
-    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice {
-        name,
-        quant: None,
-        reduce: None,
-        tile,
-        path,
-        decoder: decoder_for(path, r.weight),
-        kernel,
-    };
+    let plain = |name: String, path: GemmPath, tile: Tile, kernel: Option<KernelInstance>| Choice { name, quant: None, reduce: None, tile, path, decoder: decoder_for(path, r.weight), kernel };
     if auto && mma && r.linear == "lin_ba" && r.tokens <= BATCH_MAX_TOKENS && r.weight == WeightFormat::Bf16 {
         return Ok(plain("lin_ba_rows".to_string(), GemmPath::Rows, tile, None));
     }
@@ -1430,6 +1483,12 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             let name = format!("{}_ggb{suffix}", r.linear);
             let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, true)?;
             Choice { quant: Some("gg_dequant_bf16"), ..plain(name, GemmPath::Ggb, tile, Some(k)) }
+        }
+        WeightFormat::Affine(_) => {
+            let name = format!("{}_mma{suffix}", r.linear);
+            let tile = tuning.mma_tile(t, variant, WeightFormat::Bf16, r.shape.n);
+            let k = KernelInstance::gemm(t, &name, r.shape, WeightFormat::Bf16, tile, r.split, false)?;
+            Choice { quant: Some("affine_dequant_bf16"), ..plain(name, GemmPath::Affb, tile, Some(k)) }
         }
         w => {
             let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !head { "f8w" } else { "mma" };

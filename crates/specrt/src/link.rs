@@ -36,12 +36,7 @@ impl DeviceLink {
             for (from, to) in [(dst, src), (src, dst)] {
                 from.bind_to_thread()?;
                 let r = unsafe { sys::cuCtxEnablePeerAccess(to.cu_ctx(), 0) };
-                ensure!(
-                    r == sys::CUresult::CUDA_SUCCESS || r == sys::CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED,
-                    "enable peer access {} to {}: {r:?}",
-                    from.ordinal(),
-                    to.ordinal()
-                );
+                ensure!(r == sys::CUresult::CUDA_SUCCESS || r == sys::CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED, "enable peer access {} to {}: {r:?}", from.ordinal(), to.ordinal());
             }
         }
         Ok(DeviceLink { src: src.clone(), dst: dst.clone(), mode })
@@ -51,14 +46,7 @@ impl DeviceLink {
         self.mode
     }
 
-    pub fn copy<T: DeviceRepr + ValidAsZeroBits>(
-        &self,
-        src: &CudaSlice<T>,
-        src_stream: &Arc<CudaStream>,
-        dst: &mut CudaSlice<T>,
-        dst_stream: &Arc<CudaStream>,
-        len: usize,
-    ) -> Result<()> {
+    pub fn copy<T: DeviceRepr + ValidAsZeroBits>(&self, src: &CudaSlice<T>, src_stream: &Arc<CudaStream>, dst: &mut CudaSlice<T>, dst_stream: &Arc<CudaStream>, len: usize) -> Result<()> {
         ensure!(len <= src.len() && len <= dst.len(), "copy of {len} elements exceeds a buffer");
         ensure!(src_stream.context().ordinal() == self.src.ordinal() && dst_stream.context().ordinal() == self.dst.ordinal(), "stream on the wrong device");
         let bytes = len * std::mem::size_of::<T>();

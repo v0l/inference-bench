@@ -1,0 +1,24 @@
+kir-kernel g4_ple_add {
+    args {
+        width = "hidden";
+    }
+    const = [
+        { name = "eps", value = "norm_eps" },
+    ];
+    family = "group_map";
+    param = [
+        { access = "read", name = "pout", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "read", name = "xin", role = "activation" },
+        { access = "write", name = "x", role = "activation" },
+    ];
+    stage = [
+        { name = "p", op = "load", row = "hidden", src = "pout" },
+        { expr = "p * p", name = "ss", op = "sum" },
+        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
+        { name = "wv", op = "load", src = "w" },
+        { name = "xv", op = "load", row = "hidden", src = "xin" },
+        { dst = "x", op = "store", row = "hidden", value = "xv + p * inv * wv" },
+    ];
+    threads = 128;
+}

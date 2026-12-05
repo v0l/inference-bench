@@ -63,7 +63,17 @@ pub enum IntExpr {
     Call(&'static str, Vec<IntExpr>),
 }
 
-const CALLS: [(&str, usize, bool); 9] = [("rem", 2, true), ("max", 2, true), ("min", 2, true), ("ge", 2, true), ("select", 3, true), ("splitmix64", 1, false), ("prime_after", 2, false), ("prime_sum", 3, false), ("numpy_integers", 3, false)];
+const CALLS: [(&str, usize, bool); 9] = [
+    ("rem", 2, true),
+    ("max", 2, true),
+    ("min", 2, true),
+    ("ge", 2, true),
+    ("select", 3, true),
+    ("splitmix64", 1, false),
+    ("prime_after", 2, false),
+    ("prime_sum", 3, false),
+    ("numpy_integers", 3, false),
+];
 
 pub fn splitmix64(v: u64) -> u64 {
     let v = v.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -311,7 +321,9 @@ impl Parser<'_> {
         }
         let mut l = self.binary(level + 1)?;
         loop {
-            let op = [IntOp::Or, IntOp::Xor, IntOp::And, IntOp::Shl, IntOp::Shr, IntOp::Add, IntOp::Sub, IntOp::Mul, IntOp::Div, IntOp::Rem].into_iter().find(|op| op.prec() == level && matches!(self.toks.get(self.at), Some(Tok::Sym(x)) if *x == op.text()));
+            let op = [IntOp::Or, IntOp::Xor, IntOp::And, IntOp::Shl, IntOp::Shr, IntOp::Add, IntOp::Sub, IntOp::Mul, IntOp::Div, IntOp::Rem]
+                .into_iter()
+                .find(|op| op.prec() == level && matches!(self.toks.get(self.at), Some(Tok::Sym(x)) if *x == op.text()));
             let Some(op) = op else { return Ok(l) };
             self.at += 1;
             let r = self.binary(level + 1)?;

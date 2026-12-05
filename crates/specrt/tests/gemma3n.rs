@@ -167,7 +167,7 @@ fn gemma3n_without_the_altup_correction_misses_transformers() {
     let d = max_abs(&trace.layers[..per], &r.streams[..per]);
     eprintln!("tiny-gemma3n correcting with the wrong layer output: layer 0 streams max_abs {d}");
     assert!(d >= 2e-2 * 25.0, "the stream bound must catch a correction fed the wrong innovation, max abs {d}");
-    let texts: Vec<String> = specrt::spec::EMBEDDED.iter().map(|(n, t)| if *n == "g3n_correct.toml" { t.replace("1.0 + c0", "c0") } else { t.to_string() }).collect();
+    let texts: Vec<String> = specrt::spec::EMBEDDED.iter().map(|(n, t)| if *n == "g3n_correct.kir" { t.replace("1.0 + c0", "c0") } else { t.to_string() }).collect();
     assert!(texts.iter().any(|t| t.contains("expr = \"c0 * m0")), "the red edit hit g3n_correct");
     specrt::kir_kernel::Registry::install(specrt::kir_kernel::Registry::from_texts(texts.iter().map(String::as_str)).unwrap());
     let ran = std::panic::catch_unwind(|| prompt_logits(&tiny(), &r.tokens));
@@ -209,7 +209,7 @@ fn the_e2b_attention_scores_are_not_scaled_by_the_head_dim() {
     let kernels: Vec<&str> = spec.attention.node.iter().filter_map(|n| n.kernel.as_deref()).filter(|k| k.contains("attn")).collect();
     assert_eq!(kernels, ["g4_attn_s", "g4_attn_g"]);
     for k in kernels {
-        let text = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == format!("{k}.toml")).unwrap().1;
+        let text = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == format!("{k}.kir")).unwrap().1;
         let d = kir::desc::Description::parse(text).unwrap();
         let score = d.stage.iter().find(|s| s.name.as_deref() == Some("score")).and_then(|s| s.expr.clone());
         assert_eq!(score.as_deref(), Some("s"), "{k} scores q.k as is, like scaling = 1.0");
@@ -245,10 +245,14 @@ fn the_e2b_plan_runs_altup_laurel_and_the_stored_gate_up_in_order() {
     assert_eq!(&tail[..5], &["g3n_unembed_1", "g3n_unembed_2", "g3n_unembed_3", "g3n_collapse", "norm.weight"]);
     let head: Vec<String> = plan.head.iter().map(kernel).collect();
     assert!(head.ends_with(&["g3n_alt_proj".into(), "g3n_alt_proj".into(), "g3n_alt_proj".into(), "g3n_expand".into()]), "{head:?}");
-    let per_layer: Vec<String> = plan.layer_tail().iter().map(|o| match o {
-        Op::PerLayer { node, .. } => spec.per_layer().unwrap().node[*node as usize].kernel.clone().unwrap(),
-        other => other.label(),
-    }).collect();
+    let per_layer: Vec<String> = plan
+        .layer_tail()
+        .iter()
+        .map(|o| match o {
+            Op::PerLayer { node, .. } => spec.per_layer().unwrap().node[*node as usize].kernel.clone().unwrap(),
+            other => other.label(),
+        })
+        .collect();
     assert_eq!(per_layer, ["g3n_scaled", "g4_ple_gate", "g4_ple_act", "g4_ple_out", "g3n_ple_add"]);
     for phase in [Phase::Prefill, Phase::Decode] {
         specrt::signature::validate_plan(&Plan::build(&spec, phase, true), &spec).unwrap();
@@ -272,7 +276,17 @@ fn every_e2b_weight_the_plan_reads_is_named_like_the_checkpoint() {
     let mut names: Vec<String> = plan.blocks.iter().flat_map(|b| b.ops.iter()).chain(plan.layer_tail()).flat_map(|o| o.tensors(&spec)).collect();
     names.sort();
     names.dedup();
-    for want in ["altup.prediction_coefs.weight", "altup.correction_coefs.weight", "altup.modality_router.weight", "altup.router_norm.weight", "altup.correct_output_scale", "laurel.linear_left.weight", "laurel.linear_right.weight", "laurel.post_laurel_norm.weight", "per_layer_input_gate.weight"] {
+    for want in [
+        "altup.prediction_coefs.weight",
+        "altup.correction_coefs.weight",
+        "altup.modality_router.weight",
+        "altup.router_norm.weight",
+        "altup.correct_output_scale",
+        "laurel.linear_left.weight",
+        "laurel.linear_right.weight",
+        "laurel.post_laurel_norm.weight",
+        "per_layer_input_gate.weight",
+    ] {
         assert!(names.iter().any(|n| n == want), "{want} not in {names:?}");
     }
 }

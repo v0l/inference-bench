@@ -1,7 +1,7 @@
 #![allow(dead_code)]
-use inference_bench_core::target::{Target, Capabilities, Request};
 use inference_bench_core::chat::ChatRequest;
 use inference_bench_core::result::{BackendError, ErrorKind, Generation};
+use inference_bench_core::target::{Capabilities, Request, Target};
 use inference_bench_server::{Server, ServerConfig, ServerHandle};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -18,6 +18,7 @@ pub struct Stats {
     pub requests: Mutex<Vec<ChatRequest>>,
     pub loaded_names: Mutex<Vec<String>>,
     pub hung: AtomicBool,
+    pub hold: AtomicBool,
     pub refusal: Mutex<Option<String>>,
     pub consumed: AtomicUsize,
     pub sessions: Mutex<Option<Arc<inference_bench_core::specrt_sessions::Shared>>>,
@@ -61,7 +62,15 @@ impl Target for Fake {
     }
 
     fn share(&self) -> Option<Box<dyn Target>> {
-        Some(Box::new(Fake { tokens: self.tokens, first_delay_ms: self.first_delay_ms, token_delay_ms: self.token_delay_ms, pieces: self.pieces.clone(), vision: self.vision, batched: self.batched, stats: self.stats.clone() }))
+        Some(Box::new(Fake {
+            tokens: self.tokens,
+            first_delay_ms: self.first_delay_ms,
+            token_delay_ms: self.token_delay_ms,
+            pieces: self.pieces.clone(),
+            vision: self.vision,
+            batched: self.batched,
+            stats: self.stats.clone(),
+        }))
     }
 
     fn sessions(&self) -> Option<Arc<inference_bench_core::specrt_sessions::Shared>> {
@@ -78,14 +87,12 @@ impl Target for Fake {
 }
 
 impl Fake {
-    fn run(
-        &mut self,
-        prompt: &str,
-        max_tokens: usize,
-        request: Option<&ChatRequest>,
-        on_text: &mut dyn FnMut(&str),
-    ) -> Result<Generation, BackendError> {
+    fn run(&mut self, prompt: &str, max_tokens: usize, request: Option<&ChatRequest>, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
         self.stats.prompts.lock().unwrap().push(prompt.to_string());
+        let held_until = Instant::now() + Duration::from_secs(60);
+        while self.stats.hold.load(Ordering::SeqCst) && Instant::now() < held_until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let started = Instant::now();
         std::thread::sleep(Duration::from_millis(self.first_delay_ms));
         let ttft = started.elapsed().as_secs_f64();
@@ -224,9 +231,7 @@ pub fn start_probed(config: ServerConfig, shape: Shape, free_mib: Arc<std::sync:
 pub fn start_with(config: ServerConfig, factory: impl inference_bench_server::EngineFactory, stats: Arc<Stats>) -> Rig {
     init_logs();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-    let handle = rt
-        .block_on(Server::new(config).with_factory(factory).with_gpu_probe(Arc::new(|| Some(1_000_000))).start())
-        .unwrap();
+    let handle = rt.block_on(Server::new(config).with_factory(factory).with_gpu_probe(Arc::new(|| Some(1_000_000))).start()).unwrap();
     let url = handle.url();
     Rig { rt, handle: Some(handle), stats, url }
 }
@@ -266,12 +271,7 @@ impl Rig {
         let addr = self.handle.as_ref().unwrap().addr;
         let mut s = TcpStream::connect(addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        write!(
-            s,
-            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
+        write!(s, "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         s
     }
 
@@ -291,11 +291,7 @@ pub fn agent() -> ureq::Agent {
 
 fn collect(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> (u16, String, Vec<(String, String)>) {
     let mut resp = r.unwrap();
-    let headers = resp
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
-        .collect();
+    let headers = resp.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
     (resp.status().as_u16(), resp.body_mut().read_to_string().unwrap(), headers)
 }
 
@@ -360,27 +356,17 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
 
 fn init_logs() {
     INIT.call_once(|| {
-        let sub = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(Sink)
-            .finish();
+        let sub = tracing_subscriber::fmt().json().with_max_level(tracing::Level::TRACE).with_writer(Sink).finish();
         tracing::subscriber::set_global_default(sub).unwrap();
     });
 }
 
 pub fn log_lines() -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(&LOGS.lock().unwrap())
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("log line is not JSON: {l}: {e}")))
-        .collect()
+    String::from_utf8_lossy(&LOGS.lock().unwrap()).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("log line is not JSON: {l}: {e}"))).collect()
 }
 
 pub fn lines_for(request_id: &str) -> Vec<serde_json::Value> {
-    log_lines()
-        .into_iter()
-        .filter(|l| l["spans"].as_array().is_some_and(|s| s.iter().any(|s| s["request_id"] == request_id)))
-        .collect()
+    log_lines().into_iter().filter(|l| l["spans"].as_array().is_some_and(|s| s.iter().any(|s| s["request_id"] == request_id))).collect()
 }
 
 #[allow(dead_code)]

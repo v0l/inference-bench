@@ -1,13 +1,13 @@
-#[cfg(feature = "cuda")]
-pub mod cuda;
 pub mod allreduce;
 pub mod attention;
 pub mod bandwidth;
 pub mod compose;
 pub mod conv;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod debug;
-pub mod desc;
 pub mod dequant;
+pub mod desc;
 pub mod duplex;
 pub mod expr;
 pub mod gemm;
@@ -18,12 +18,23 @@ pub mod hash;
 pub mod heavy;
 pub mod hip;
 pub mod int;
-pub mod ir;
 pub mod iq_tables;
+pub mod ir;
 pub mod layout;
 pub mod linear;
 pub mod mel;
+pub mod module;
 pub mod moe;
+#[cfg(feature = "msl")]
+pub mod msl;
+#[cfg(feature = "msl")]
+pub mod msl_flash;
+#[cfg(feature = "msl")]
+pub mod msl_gemm;
+#[cfg(feature = "msl")]
+pub mod msl_gemv;
+#[cfg(feature = "msl")]
+pub mod msl_ops;
 pub mod ops;
 pub mod prims;
 pub mod recur;
@@ -38,19 +49,20 @@ pub mod wgsl;
 
 pub use layout::{Dialect, Layout};
 pub use source::KirSource;
-pub use target::{BlockSum, Feature, Language, Target};
+pub use target::{BlockSum, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 mod source;
 
 use std::fmt::{self, Write as _};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scalar {
     F32,
     U32,
     Bf16,
     I32,
     U8,
+    F16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,18 +146,11 @@ impl Kernel {
     pub fn rmsnorm_offset(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "rmsnorm",
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("weight", Role::Weight, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("weight", Role::Weight, Access::Read), param("out", Role::Activation, Access::Write)],
             threads,
             smem_bytes,
             body: Body::RmsNorm { width, eps, sum, offset },
@@ -157,18 +162,11 @@ impl Kernel {
     pub fn rmsnorm_segment(t: &Target, name: &'static str, width: u32, stride: u32, start: u32, eps: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("weight", Role::Weight, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("weight", Role::Weight, Access::Read), param("out", Role::Activation, Access::Write)],
             threads,
             smem_bytes,
             body: Body::RmsNormSegment { width, stride, start, eps, sum },
@@ -180,10 +178,7 @@ impl Kernel {
     pub fn add_rmsnorm(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "add_rmsnorm",
             target: *t,
@@ -206,11 +201,7 @@ impl Kernel {
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("x", Role::Activation, Access::Read),
-                param("delta", Role::Activation, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("x", Role::Activation, Access::Read), param("delta", Role::Activation, Access::Read), param("out", Role::Activation, Access::Write)],
             threads: pick_threads(t, threads),
             smem_bytes: 0,
             body: Body::Add { width, scale: 1.0 },
@@ -229,10 +220,7 @@ impl Kernel {
     pub fn norm_add(t: &Target, width: u32, eps: f32, offset: f32, threads: u32) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
         let sum = BlockSum::for_target(t);
-        let smem_bytes = match sum {
-            BlockSum::WarpShuffle => 32 * 4,
-            BlockSum::Subgroup | BlockSum::SharedTree => threads * 4,
-        };
+        let smem_bytes = sum.scratch_bytes(t.language, threads);
         let k = Kernel {
             name: "norm_add",
             target: *t,
@@ -267,10 +255,7 @@ impl Kernel {
         let k = Kernel {
             name,
             target: *t,
-            params: vec![
-                param("gate_up", Role::Activation, Access::Read),
-                param("out", Role::Activation, Access::Write),
-            ],
+            params: vec![param("gate_up", Role::Activation, Access::Read), param("out", Role::Activation, Access::Write)],
             threads: pick_threads(t, threads),
             smem_bytes: 0,
             body: Body::GatedActivation { width, act },
@@ -281,7 +266,7 @@ impl Kernel {
 
     pub fn compose(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: compose::Compose) -> Result<Kernel, String> {
         let threads = pick_threads(t, threads);
-        let smem_bytes = body.smem_bytes(threads);
+        let smem_bytes = body.smem_bytes(t.language, threads);
         let k = Kernel { name, target: *t, params, threads, smem_bytes, body: Body::Compose(body) };
         k.validate()?;
         Ok(k)
@@ -349,10 +334,7 @@ impl Kernel {
         t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
         let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
         if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
-            return Err(format!(
-                "{}: threads {} must be a power of two up to the target limit {}",
-                self.name, self.threads, t.max_threads
-            ));
+            return Err(format!("{}: threads {} must be a power of two up to the target limit {}", self.name, self.threads, t.max_threads));
         }
         if self.smem_bytes > t.smem_limit {
             return Err(format!("{}: {} bytes of shared memory exceeds the target limit {}", self.name, self.smem_bytes, t.smem_limit));
@@ -371,13 +353,7 @@ impl Kernel {
                 if !sum.fits(t.language) {
                     return Err(format!("{}: block sum {sum:?} cannot run on {:?}", self.name, t.language));
                 }
-                &[
-                    (Role::Activation, Access::Read),
-                    (Role::Activation, Access::Read),
-                    (Role::Weight, Access::Read),
-                    (Role::Activation, Access::Write),
-                    (Role::Activation, Access::Write),
-                ]
+                &[(Role::Activation, Access::Read), (Role::Activation, Access::Read), (Role::Weight, Access::Read), (Role::Activation, Access::Write), (Role::Activation, Access::Write)]
             }
             Body::NormAdd { width, eps, sum, .. } => {
                 if *width == 0 || !eps.is_finite() || *eps < 0.0 {

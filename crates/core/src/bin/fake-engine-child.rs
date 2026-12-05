@@ -1,5 +1,5 @@
-use inference_bench_core::child::{ChildBuild, TargetWire, run_child};
 use inference_bench_core::chat::ChatRequest;
+use inference_bench_core::child::{ChildBuild, TargetWire, run_child};
 use inference_bench_core::result::{BackendError, ErrorKind, Generation};
 use inference_bench_core::target::{Capabilities, Request, Target};
 use std::sync::{Arc, Mutex};

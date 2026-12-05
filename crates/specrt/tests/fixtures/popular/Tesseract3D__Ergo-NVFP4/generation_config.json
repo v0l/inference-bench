@@ -1,0 +1,11 @@
+{
+  "bos_token_id": 2,
+  "eos_token_id": [
+    1,
+    248
+  ],
+  "max_new_tokens": 131072,
+  "pad_token_id": 0,
+  "temperature": 1.0,
+  "top_p": 0.99
+}

@@ -14,6 +14,7 @@ pub struct TokenHash {
     pub index: IntExpr,
     pub map: u32,
     pub chain: bool,
+    pub dead: Option<u32>,
 }
 
 fn history_name(n: &str, context: u32) -> Option<u32> {
@@ -36,11 +37,7 @@ impl TokenHash {
         if t.language != Language::Cuda {
             return Err("a token_hash body has only a CUDA lowering".into());
         }
-        let want = [
-            ("tokens", Scalar::I32, Role::Activation, Access::Read),
-            ("idx", Scalar::I32, Role::Activation, Access::Write),
-            ("state", Scalar::F32, Role::Activation, Access::Write),
-        ];
+        let want = [("tokens", Scalar::I32, Role::Activation, Access::Read), ("idx", Scalar::I32, Role::Activation, Access::Write), ("state", Scalar::F32, Role::Activation, Access::Write)];
         let map = (self.map > 0).then_some(("map", Scalar::I32, Role::Weight, Access::Read));
         let live = params.iter().any(|p| p.name == "owned").then_some(("owned", Scalar::F32, Role::Activation, Access::Write));
         for &(name, ty, role, access) in want.iter().chain(map.iter()).chain(live.iter()).chain(SEQUENCE.iter()) {
@@ -107,7 +104,11 @@ impl TokenHash {
     fn body(&self, live: bool) -> Result<String, String> {
         let mut s = String::new();
         if live {
-            s.push_str("        if (head == 0) owned[(size_t)seq * rows_per_seq + t] = tok[t] == BLANK ? 0.0f : 1.0f;\n");
+            let own = match self.dead {
+                Some(_) => "tok[t] == DEAD",
+                None => "tok[t] == BLANK",
+            };
+            s.push_str(&format!("        if (head == 0) owned[(size_t)seq * rows_per_seq + t] = {own} ? 0.0f : 1.0f;\n"));
         }
         let mapped = |v: &str| format!("(long long)map[{v} >= 0 && {v} < {} ? {v} : BLANK]", self.map);
         for k in 1..=self.context {
@@ -117,10 +118,19 @@ impl TokenHash {
                 ));
                 continue;
             }
-            let value = if self.chain { "live ? v : (long long)BLANK" } else { "v" };
+            let tracked = self.chain || self.dead.is_some();
+            let value = if tracked { "live ? v : (long long)BLANK" } else { "v" };
             let value = if self.map > 0 { mapped(&format!("({value})")) } else { value.to_string() };
-            let live = if self.chain { "\n            live = live && v != (long long)BLANK;" } else { "" };
-            s.push_str(&format!("        {{\n            const int j = t - {k};\n            const long long v = j >= 0 ? (long long)tok[j] : (long long)(__float_as_int(st[CTX + j]) ^ BLANK);\n            h{k} = {value};{live}\n        }}\n"));
+            let mut update = String::new();
+            if self.dead.is_some() {
+                update.push_str("\n            live = live && v != (long long)DEAD;");
+            }
+            if self.chain {
+                update.push_str("\n            live = live && v != (long long)BLANK;");
+            }
+            let first = if self.dead.is_some() { update.as_str() } else { "" };
+            let last = if self.dead.is_some() { "" } else { update.as_str() };
+            s.push_str(&format!("        {{\n            const int j = t - {k};\n            const long long v = j >= 0 ? (long long)tok[j] : (long long)(__float_as_int(st[CTX + j]) ^ BLANK);{first}\n            h{k} = {value};{last}\n        }}\n"));
         }
         if self.map > 0 {
             s.push_str(&format!("        h0 = {};\n", mapped("h0")));
@@ -134,7 +144,13 @@ impl TokenHash {
 
     pub fn emit(&self, k: &Kernel, head: &str) -> Result<String, String> {
         let mut s = head.to_string();
-        s.push_str(&format!("    constexpr int CTX = {};\n    constexpr int HEADS = {};\n    constexpr int BLANK = {};\n", self.context, self.heads, self.blank));
+        s.push_str(&format!(
+            "    constexpr int CTX = {};\n    constexpr int HEADS = {};\n    constexpr int BLANK = {};\n    constexpr int DEAD = {};\n",
+            self.context,
+            self.heads,
+            self.blank,
+            self.dead.map_or(-1, |d| d as i64)
+        ));
         for (n, table) in &self.per_head {
             let values: Vec<String> = table.iter().map(|v| format!("{v}ull")).collect();
             s.push_str(&format!("    const unsigned long long {n}_tab[HEADS] = {{{}}};\n", values.join(", ")));
@@ -193,6 +209,9 @@ impl TokenHash {
             let mut live = true;
             for k in 1..=ctx {
                 let v = at(t as isize - k as isize);
+                if let Some(d) = self.dead {
+                    live = live && v != i64::from(d);
+                }
                 h.push(look(if live { v } else { blank }));
                 live = live && (!self.chain || v != blank);
             }

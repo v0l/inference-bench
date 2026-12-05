@@ -16,10 +16,7 @@ fn serve(tls: Option<Arc<rustls::ServerConfig>>, requests: usize) -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming().take(requests) {
             let Ok(tcp) = stream else { continue };
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/toml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BODY}",
-                BODY.len()
-            );
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/toml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BODY}", BODY.len());
             let answer = |s: &mut dyn ReadWrite| {
                 let mut buf = [0u8; 1024];
                 let mut seen = Vec::new();
@@ -55,20 +52,14 @@ impl<T: Read + Write> ReadWrite for T {}
 
 fn tls_server() -> (Arc<rustls::ServerConfig>, String) {
     let key = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().self_signed(&key).unwrap();
     let pin = pin_of_cert(cert.der()).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(cert.der().to_vec())],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        )
+        .with_single_cert(vec![CertificateDer::from(cert.der().to_vec())], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())))
         .unwrap();
     (Arc::new(cfg), pin)
 }
@@ -77,8 +68,7 @@ fn tls_server() -> (Arc<rustls::ServerConfig>, String) {
 fn https_config_is_fetched_only_from_the_pinned_key() {
     let (cfg, pin) = tls_server();
     let port = serve(Some(cfg), 3);
-    let url =
-        Url::parse(&format!("https://127.0.0.1:{port}/hosts/52-54-00-12-34-56.toml")).unwrap();
+    let url = Url::parse(&format!("https://127.0.0.1:{port}/hosts/52-54-00-12-34-56.toml")).unwrap();
     let t = Duration::from_secs(5);
     let body = get(&url, &parse_pins(&pin).unwrap(), t).unwrap();
     assert_eq!(String::from_utf8(body).unwrap(), BODY);

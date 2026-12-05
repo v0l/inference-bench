@@ -54,18 +54,22 @@ impl Coeff {
         if self.0.is_empty() {
             return "0".into();
         }
-        self.0
-            .iter()
-            .map(|m| {
-                let mut parts: Vec<String> = Vec::new();
-                if m.coeff != 1 || m.syms.is_empty() {
-                    parts.push(m.coeff.to_string());
-                }
-                parts.extend(m.syms.iter().cloned());
-                parts.join(" * ")
-            })
-            .collect::<Vec<_>>()
-            .join(" + ")
+        let mut out = String::new();
+        for (n, m) in self.0.iter().enumerate() {
+            let mut parts: Vec<String> = Vec::new();
+            if m.coeff.abs() != 1 || m.syms.is_empty() {
+                parts.push(m.coeff.abs().to_string());
+            }
+            parts.extend(m.syms.iter().cloned());
+            let body = parts.join(" * ");
+            match (n, m.coeff < 0) {
+                (0, false) => out.push_str(&body),
+                (0, true) => out.push_str(&format!("-{body}")),
+                (_, false) => out.push_str(&format!(" + {body}")),
+                (_, true) => out.push_str(&format!(" - {body}")),
+            }
+        }
+        out
     }
 
     pub fn render(&self, width: &str) -> String {

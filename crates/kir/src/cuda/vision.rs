@@ -30,6 +30,9 @@ pub fn emit_vision(k: &VisionKernel) -> Result<crate::KirSource, VisionError> {
     if k.tiled {
         out += &kernels::tiled_kernels();
     }
+    if k.padded {
+        out += &kernels::padded_kernels();
+    }
     if k.joint {
         out += &kernels::joint_kernels();
         out += &kernels::cross_attention_kernel(k).map_err(VisionError)?;
@@ -55,7 +58,10 @@ pub fn step_gemm(k: &VisionKernel, rule: &crate::expr::Expr) -> Result<String, V
     if !text.contains(resid) || !text.contains(" vis_mma(") {
         return Err(bad("the gemm store has no residual slot".into()));
     }
-    Ok(format!("__device__ __forceinline__ float gm_step(float st_x, float st_v, float st_s0, float st_s1) {{\n    return {body};\n}}\n\n{}", text.replace(" vis_mma(", " vis_mma_step(").replace(resid, step)))
+    Ok(format!(
+        "__device__ __forceinline__ float gm_step(float st_x, float st_v, float st_s0, float st_s1) {{\n    return {body};\n}}\n\n{}",
+        text.replace(" vis_mma(", " vis_mma_step(").replace(resid, step)
+    ))
 }
 
 pub fn emit_vision_step(k: &VisionKernel, rule: &crate::expr::Expr) -> Result<crate::KirSource, VisionError> {

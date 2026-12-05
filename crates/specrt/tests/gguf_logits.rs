@@ -34,13 +34,7 @@ struct Outcome {
 
 fn run(file: &str) -> Outcome {
     let stem = file.trim_end_matches(".gguf").trim_start_matches("Qwen3-0.6B-");
-    let reference: Vec<f32> = std::fs::read(dir().join(format!("q3-{stem}.logits.bin")))
-        .unwrap()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
+    let reference: Vec<f32> = std::fs::read(dir().join(format!("q3-{stem}.logits.bin"))).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let greedy: Vec<u32> = std::fs::read_to_string(dir().join(format!("q3-{stem}.greedy.txt"))).unwrap().lines().map(|l| l.parse().unwrap()).collect();
     let spec = Spec::from_gguf_file(&dir().join(file)).unwrap();
     let mut rt = Runtime::load(&spec, 256).unwrap();
@@ -52,7 +46,15 @@ fn run(file: &str) -> Outcome {
     let out = rt.generate(&PROMPT, greedy.len(), Sampling::GREEDY).unwrap();
     let greedy_match = out.tokens.iter().zip(&greedy).take_while(|(a, b)| a == b).count();
     let o = Outcome { mean_kl: kls.iter().sum::<f64>() / rows as f64, max_kl: kls.iter().copied().fold(0.0, f64::max), top1, greedy_match, greedy_len: greedy.len() };
-    eprintln!("{file}: mean KL {:.3e} max KL {:.3e} top1 {}/{rows} greedy prefix {}/{} per position {:?}", o.mean_kl, o.max_kl, o.top1, o.greedy_match, o.greedy_len, kls.iter().map(|k| format!("{k:.1e}")).collect::<Vec<_>>());
+    eprintln!(
+        "{file}: mean KL {:.3e} max KL {:.3e} top1 {}/{rows} greedy prefix {}/{} per position {:?}",
+        o.mean_kl,
+        o.max_kl,
+        o.top1,
+        o.greedy_match,
+        o.greedy_len,
+        kls.iter().map(|k| format!("{k:.1e}")).collect::<Vec<_>>()
+    );
     o
 }
 
@@ -85,10 +87,12 @@ fn the_engine_chats_with_a_gguf_file_using_its_own_tokenizer_and_template() {
     let messages = [serde_json::json!({"role": "user", "content": "What is the capital of France? Answer in one word."})];
     let vars = serde_json::json!({"enable_thinking": false});
     let mut text = String::new();
-    let reply = engine.chat(&messages, Some(&vars), 32, Sampling::GREEDY, &mut |t| {
-        text.push_str(t);
-        true
-    }).unwrap();
+    let reply = engine
+        .chat(&messages, Some(&vars), 32, Sampling::GREEDY, &mut |t| {
+            text.push_str(t);
+            true
+        })
+        .unwrap();
     eprintln!("reply {:?} prompt {} completion {}", reply.text, reply.prompt_tokens, reply.completion_tokens);
     assert!(reply.text.contains("Paris"), "{}", reply.text);
     assert!(reply.completion_tokens < 32, "stops at the template end of turn");
@@ -179,7 +183,17 @@ fn qwen3_bf16_gguf_logits_match_llama_cpp_closely() {
 #[ignore = "needs a CUDA GPU and Qwen3-0.6B-IQ*.gguf in ~/.cache/specrt-gguf"]
 fn qwen3_iq_native_kernels_match_the_same_weights_dequantised_to_bf16() {
     // Bounds are 1.5x the mean and max KL measured on the engine against the same weights dequantised to bf16.
-    let bounds = [("IQ4_NL", 7e-5, 3.1e-4), ("IQ4_XS", 7e-5, 1.7e-4), ("IQ3_S", 9e-5, 2.6e-4), ("IQ3_XXS", 7e-5, 3e-4), ("IQ2_S", 2.3e-4, 5.9e-4), ("IQ2_XS", 3.9e-4, 1.1e-3), ("IQ2_XXS", 7.5e-3, 3.5e-2), ("IQ1_S", 2.2e-1, 2.1), ("IQ1_M", 9.4e-2, 7.4e-1)];
+    let bounds = [
+        ("IQ4_NL", 7e-5, 3.1e-4),
+        ("IQ4_XS", 7e-5, 1.7e-4),
+        ("IQ3_S", 9e-5, 2.6e-4),
+        ("IQ3_XXS", 7e-5, 3e-4),
+        ("IQ2_S", 2.3e-4, 5.9e-4),
+        ("IQ2_XS", 3.9e-4, 1.1e-3),
+        ("IQ2_XXS", 7.5e-3, 3.5e-2),
+        ("IQ1_S", 2.2e-1, 2.1),
+        ("IQ1_M", 9.4e-2, 7.4e-1),
+    ];
     let mut failed = Vec::new();
     for (q, mean_bound, max_bound) in bounds {
         let (mean, max, _) = native_against_bf16(&format!("Qwen3-0.6B-{q}.gguf"));

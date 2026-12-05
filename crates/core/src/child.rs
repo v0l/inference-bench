@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specrt::grammar::Schema;
 use specrt::progress::{Sink, Stage};
-use specrt::spec::RuntimeOptions;
 use specrt::serve::{ServeOptions, SpeculativeOptions, Stats};
+use specrt::spec::RuntimeOptions;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -864,7 +864,15 @@ impl ChildTarget {
         self.shared().state.lock().unwrap().proc.as_ref().map(|p| p.child.id())
     }
 
-    fn collect(&self, id: u64, rx: Receiver<Event>, stdin: &Mutex<ChildStdin>, cancel: Option<&AtomicBool>, sink: Option<&crate::chat::LogprobSink>, on_text: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
+    fn collect(
+        &self,
+        id: u64,
+        rx: Receiver<Event>,
+        stdin: &Mutex<ChildStdin>,
+        cancel: Option<&AtomicBool>,
+        sink: Option<&crate::chat::LogprobSink>,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<Generation, BackendError> {
         let mut cancel_sent = false;
         loop {
             if !cancel_sent && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -911,10 +919,7 @@ impl Target for ChildTarget {
         *shared.setup.lock().unwrap() = Some(setup);
         if !shared.monitor_started.swap(true, Ordering::SeqCst) {
             let monitor = shared.clone();
-            std::thread::Builder::new()
-                .name("engine-child-monitor".into())
-                .spawn(move || monitor.monitor())
-                .map_err(|e| BackendError::failed(format!("cannot start the engine monitor: {e}")))?;
+            std::thread::Builder::new().name("engine-child-monitor".into()).spawn(move || monitor.monitor()).map_err(|e| BackendError::failed(format!("cannot start the engine monitor: {e}")))?;
         }
         Ok(())
     }
@@ -995,7 +1000,20 @@ mod tests {
 
     #[test]
     fn serving_options_survive_the_wire() {
-        let opts = ServeOptions { max_num_seqs: 4, kv_cache_bytes: Some(7), watchdog: Some(Duration::from_secs(9)), step_cost: 1.5, swap_space_gb: 2.0, admit_lookahead: 8, max_overtakes: 3, stall_budget: Duration::from_millis(40), tp: 2, grammar_cache: 9, sessions: Some(Default::default()), ..ServeOptions::default() };
+        let opts = ServeOptions {
+            max_num_seqs: 4,
+            kv_cache_bytes: Some(7),
+            watchdog: Some(Duration::from_secs(9)),
+            step_cost: 1.5,
+            swap_space_gb: 2.0,
+            admit_lookahead: 8,
+            max_overtakes: 3,
+            stall_budget: Duration::from_millis(40),
+            tp: 2,
+            grammar_cache: 9,
+            sessions: Some(Default::default()),
+            ..ServeOptions::default()
+        };
         let json = serde_json::to_string(&TargetWire::Serving(ServeWire::from_options(&opts))).unwrap();
         let TargetWire::Serving(w) = serde_json::from_str(&json).unwrap() else { panic!() };
         assert_eq!(w.options(), opts);

@@ -6,35 +6,30 @@ use inference_bench_core::library::human_size;
 const PICKER_W: f32 = 360.0;
 
 pub fn usable(app: &App, query: &str) -> Vec<usize> {
-    (0..app.library.len())
-        .filter(|&i| crate::models::runs_here(&app.library[i]) && crate::models::matches(&app.library[i], query))
-        .collect()
+    (0..app.library.len()).filter(|&i| crate::models::runs_here(&app.library[i]) && crate::models::matches(&app.library[i], query)).collect()
 }
 
 fn picker(app: &mut App, ui: &mut egui::Ui) {
     let open = ui.add(Key::new("select a model").outline(VALUE).min_width(150.0).id_salt("model-bar-pick"));
     let mut chosen = None;
-    egui::Popup::menu(&open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(PICKER_W)
-        .show(|ui| {
-            ui.set_width(PICKER_W);
-            field(ui, &mut app.picker_query, "search your models");
-            ui.add_space(4.0);
-            let found = usable(app, &app.picker_query);
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for &i in &found {
-                    let m = &app.library[i];
-                    let label = format!("{}  {}  {}  {}", m.name, crate::kinds::label(m.kind), m.quant, human_size(m.size_bytes));
-                    if ui.add(Key::new(label).outline(VALUE).min_width(ui.available_width()).id_salt(("pick", i))).clicked() {
-                        chosen = Some(i);
-                    }
+    egui::Popup::menu(&open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(PICKER_W).show(|ui| {
+        ui.set_width(PICKER_W);
+        field(ui, &mut app.picker_query, "search your models");
+        ui.add_space(4.0);
+        let found = usable(app, &app.picker_query);
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for &i in &found {
+                let m = &app.library[i];
+                let label = format!("{}  {}  {}  {}", m.name, crate::kinds::label(m.kind), m.quant, human_size(m.size_bytes));
+                if ui.add(Key::new(label).outline(VALUE).min_width(ui.available_width()).id_salt(("pick", i))).clicked() {
+                    chosen = Some(i);
                 }
-                if found.is_empty() {
-                    note(ui, "no model on disk matches", LEGEND);
-                }
-            });
+            }
+            if found.is_empty() {
+                note(ui, "no model on disk matches", LEGEND);
+            }
         });
+    });
     if let Some(i) = chosen {
         egui::Popup::close_all(ui.ctx());
         app.picker_query.clear();

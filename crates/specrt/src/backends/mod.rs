@@ -1,8 +1,11 @@
 use crate::wgsl::WgslKernel;
 use anyhow::Result;
 
-#[cfg(feature = "wgpu")]
+pub mod admission;
+#[cfg(any(feature = "wgpu", all(feature = "metal", target_os = "macos")))]
 pub mod dense;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub mod metal;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 
@@ -32,6 +35,9 @@ pub trait Backend {
 
     fn description(&self) -> String;
     fn limits(&self) -> DeviceLimits;
+    fn target(&self) -> kir::Target {
+        self.limits().target()
+    }
     fn alloc(&self, bytes: u64) -> Result<Self::Buffer>;
     fn upload(&self, buffer: &Self::Buffer, offset: u64, data: &[u8]);
     fn alloc_filled(&self, parts: &[&[u8]]) -> Result<Self::Buffer> {
@@ -44,8 +50,26 @@ pub trait Backend {
         }
         Ok(buffer)
     }
+    fn alloc_weights(&self, parts: &[&[u8]], _mapped: bool) -> Result<Self::Buffer> {
+        self.alloc_filled(parts)
+    }
     fn download(&self, buffer: &Self::Buffer, offset: u64, len: u64) -> Result<Vec<u8>>;
     fn compile(&mut self, kernels: &[WgslKernel]) -> Result<()>;
     fn dispatch(&mut self, kernel: &str, buffers: &[&Self::Buffer], params: [u32; 8], grid: [u32; 3]) -> Result<()>;
     fn submit(&mut self) -> Result<()>;
+    fn pipeline_depth(&self) -> usize {
+        0
+    }
+    fn submit_async(&mut self) -> Result<()> {
+        self.submit()
+    }
+    fn wait_one(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn replay_begin(&mut self, _key: u64) -> Result<()> {
+        Ok(())
+    }
+    fn replay_end(&mut self) -> Result<()> {
+        Ok(())
+    }
 }

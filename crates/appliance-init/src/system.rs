@@ -8,20 +8,9 @@ fn cstr(p: &Path) -> CString {
     CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
 }
 
-pub fn mount(
-    source: &str,
-    target: &Path,
-    fstype: &str,
-    flags: libc::c_ulong,
-    data: &str,
-) -> io::Result<()> {
+pub fn mount(source: &str, target: &Path, fstype: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
     std::fs::create_dir_all(target)?;
-    let (s, t, f, d) = (
-        CString::new(source).unwrap_or_default(),
-        cstr(target),
-        CString::new(fstype).unwrap_or_default(),
-        CString::new(data).unwrap_or_default(),
-    );
+    let (s, t, f, d) = (CString::new(source).unwrap_or_default(), cstr(target), CString::new(fstype).unwrap_or_default(), CString::new(data).unwrap_or_default());
     let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, d.as_ptr().cast()) };
     if r == 0 {
         return Ok(());
@@ -30,20 +19,13 @@ pub fn mount(
     if e.raw_os_error() == Some(libc::EBUSY) { Ok(()) } else { Err(e) }
 }
 
-pub fn base_mounts() -> Vec<(&'static str, &'static str, &'static str, libc::c_ulong, &'static str)>
-{
+pub fn base_mounts() -> Vec<(&'static str, &'static str, &'static str, libc::c_ulong, &'static str)> {
     let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     vec![
         ("proc", "/proc", "proc", quiet, ""),
         ("sysfs", "/sys", "sysfs", quiet, ""),
         ("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "mode=0755"),
-        (
-            "devpts",
-            "/dev/pts",
-            "devpts",
-            libc::MS_NOSUID | libc::MS_NOEXEC,
-            "mode=0620,ptmxmode=0666",
-        ),
+        ("devpts", "/dev/pts", "devpts", libc::MS_NOSUID | libc::MS_NOEXEC, "mode=0620,ptmxmode=0666"),
         ("tmpfs", "/dev/shm", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=1777"),
         ("tmpfs", "/run", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=0755"),
         ("tmpfs", "/tmp", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=1777"),
@@ -51,34 +33,19 @@ pub fn base_mounts() -> Vec<(&'static str, &'static str, &'static str, libc::c_u
 }
 
 pub fn mount_base() -> Vec<String> {
-    base_mounts()
-        .into_iter()
-        .filter_map(|(s, t, f, fl, d)| {
-            mount(s, Path::new(t), f, fl, d).err().map(|e| format!("{t}: {e}"))
-        })
-        .collect()
+    base_mounts().into_iter().filter_map(|(s, t, f, fl, d)| mount(s, Path::new(t), f, fl, d).err().map(|e| format!("{t}: {e}"))).collect()
 }
 
 pub fn mount_points(mounts: &str) -> Vec<PathBuf> {
-    mounts
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(1))
-        .map(|p| PathBuf::from(p.replace("\\040", " ")))
-        .collect()
+    mounts.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|p| PathBuf::from(p.replace("\\040", " "))).collect()
 }
 
 pub fn is_mount_point(p: &Path) -> bool {
-    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
-        .iter()
-        .any(|m| m == p)
+    mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()).iter().any(|m| m == p)
 }
 
 pub fn remount_root_read_only() -> io::Result<()> {
-    let (s, t, f) = (
-        CString::new("rootfs").unwrap_or_default(),
-        CString::new("/").unwrap_or_default(),
-        CString::new("").unwrap_or_default(),
-    );
+    let (s, t, f) = (CString::new("rootfs").unwrap_or_default(), CString::new("/").unwrap_or_default(), CString::new("").unwrap_or_default());
     let flags = libc::MS_REMOUNT | libc::MS_RDONLY;
     let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, std::ptr::null()) };
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
@@ -136,9 +103,7 @@ pub fn fsck_status(code: i32) -> Result<&'static str, String> {
 }
 
 pub fn ensure_dirs(dirs: &[&Path]) -> Vec<String> {
-    dirs.iter()
-        .filter_map(|d| std::fs::create_dir_all(d).err().map(|e| format!("{}: {e}", d.display())))
-        .collect()
+    dirs.iter().filter_map(|d| std::fs::create_dir_all(d).err().map(|e| format!("{}: {e}", d.display()))).collect()
 }
 
 pub fn user_processes(proc_dir: &Path) -> Vec<(u32, String)> {
@@ -170,10 +135,7 @@ mod tests {
             std::fs::write(dir.join(pid).join("cmdline"), cmdline).unwrap();
         }
         std::fs::create_dir_all(dir.join("self")).unwrap();
-        assert_eq!(
-            user_processes(&dir),
-            vec![(1, "/init".to_string()), (57, "/usr/bin/x".to_string())]
-        );
+        assert_eq!(user_processes(&dir), vec![(1, "/init".to_string()), (57, "/usr/bin/x".to_string())]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -188,9 +150,6 @@ mod tests {
     #[test]
     fn mount_points_come_from_the_second_field() {
         let m = "rootfs / rootfs ro 0 0\n/dev/vdb /var/lib/inference-bench ext4 rw 0 0\n";
-        assert_eq!(
-            mount_points(m),
-            vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]
-        );
+        assert_eq!(mount_points(m), vec![PathBuf::from("/"), PathBuf::from("/var/lib/inference-bench")]);
     }
 }

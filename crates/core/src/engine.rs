@@ -1,14 +1,14 @@
 use crate::chat::ChatRequest;
-use crate::live::{History, HISTORY_SAMPLES, Meter, Reading, RequestRecord};
+use crate::live::{HISTORY_SAMPLES, History, Meter, Reading, RequestRecord};
 use crate::native::{Factory, Native, specrt_factory};
 use crate::result::{BackendError, ErrorKind, Generation};
 use crate::target::Target;
 use specrt::serve::{ServeOptions, Stats};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use std::time::Instant;
 
 pub const MAX_PARALLEL: usize = 64;
@@ -64,20 +64,45 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn answers_to(&self, name: &str) -> bool {
-        self.model_id == name
-            || self.display == name
-            || self.served_names.iter().any(|n| n == name)
-            || crate::library::short_alias(&self.display).is_some_and(|a| a == name)
+        self.model_id == name || self.display == name || self.served_names.iter().any(|n| n == name) || crate::library::short_alias(&self.display).is_some_and(|a| a == name)
     }
 }
 
 pub enum Command {
-    Load { model_id: String, display: String, max_ctx: Option<usize>, max_num_seqs: Option<usize>, kv_cache_bytes: Option<u64>, served_names: Vec<String>, engine: specrt::options::EngineChoice, alongside: bool },
-    Unload { model: Option<String> },
-    Suspend { model: Option<String>, done: Sender<bool> },
-    Resume { model: Option<String>, done: Sender<Result<(), BackendError>> },
-    Chat { model: Option<String>, request: ChatRequest, events: Sender<ChatEvent>, queued: Instant, meter: Arc<Meter> },
-    Media { model: Option<String>, job: specrt::media::MediaJob, events: Sender<MediaUpdate>, cancel: Arc<AtomicBool> },
+    Load {
+        model_id: String,
+        display: String,
+        max_ctx: Option<usize>,
+        max_num_seqs: Option<usize>,
+        kv_cache_bytes: Option<u64>,
+        served_names: Vec<String>,
+        engine: specrt::options::EngineChoice,
+        alongside: bool,
+    },
+    Unload {
+        model: Option<String>,
+    },
+    Suspend {
+        model: Option<String>,
+        done: Sender<bool>,
+    },
+    Resume {
+        model: Option<String>,
+        done: Sender<Result<(), BackendError>>,
+    },
+    Chat {
+        model: Option<String>,
+        request: ChatRequest,
+        events: Sender<ChatEvent>,
+        queued: Instant,
+        meter: Arc<Meter>,
+    },
+    Media {
+        model: Option<String>,
+        job: specrt::media::MediaJob,
+        events: Sender<MediaUpdate>,
+        cancel: Arc<AtomicBool>,
+    },
     Shutdown,
 }
 
@@ -360,7 +385,18 @@ impl Engine {
         let max_loaded = Arc::new(AtomicUsize::new(DEFAULT_MAX_LOADED));
         let watching = Arc::new(AtomicBool::new(false));
         let stop_sampler = Arc::new(AtomicBool::new(false));
-        let shared = Shared { loaded: loaded.clone(), suspended: suspended.clone(), lives: lives.clone(), stats: stats.clone(), max_loaded: max_loaded.clone(), duplexes: duplexes.clone(), transcribers: transcribers.clone(), speakers: speakers.clone(), duplex_options: duplex_options.clone(), duplex_loader: duplex_loader.clone() };
+        let shared = Shared {
+            loaded: loaded.clone(),
+            suspended: suspended.clone(),
+            lives: lives.clone(),
+            stats: stats.clone(),
+            max_loaded: max_loaded.clone(),
+            duplexes: duplexes.clone(),
+            transcribers: transcribers.clone(),
+            speakers: speakers.clone(),
+            duplex_options: duplex_options.clone(),
+            duplex_loader: duplex_loader.clone(),
+        };
         let this = Self { commands, events, loaded, suspended, lives, idle, stats, watching, stop_sampler, max_loaded, duplexes, transcribers, speakers, duplex_options, duplex_loader };
         let handle = this.handle();
         let (stop, wake_sampler) = (this.stop_sampler.clone(), wake.clone());
@@ -516,13 +552,7 @@ pub fn serve_options(max_ctx: Option<usize>, seqs: usize, kv_cache_bytes: Option
         let base = engine.apply_overrides(ServeOptions::default()).map_err(|e| BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("engine options: {e:#}")))?;
         return ServeOptions::from_solved(solved, base).map_err(|e| BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("solved placement: {e:#}")));
     }
-    let base = ServeOptions {
-        max_model_len: max_ctx,
-        max_num_seqs: seqs,
-        kv_cache_bytes,
-        kv_cache_tokens: None,
-        ..ServeOptions::default()
-    };
+    let base = ServeOptions { max_model_len: max_ctx, max_num_seqs: seqs, kv_cache_bytes, kv_cache_tokens: None, ..ServeOptions::default() };
     engine.apply(base).map_err(|e| BackendError::new(crate::result::ErrorKind::InvalidRequest, format!("engine options: {e:#}")))
 }
 
@@ -586,11 +616,26 @@ fn open(
         let caps = target.capabilities();
         let share = target.share();
         let speculation = target.speculation();
-        return Ok(Opened { backend: Backend::Batched { target, running: Vec::new() }, vision: caps.vision, thinking: caps.thinking, tools: caps.tools, seqs: solved.slots, note: None, speculation, share });
+        return Ok(Opened {
+            backend: Backend::Batched { target, running: Vec::new() },
+            vision: caps.vision,
+            thinking: caps.thinking,
+            tools: caps.tools,
+            seqs: solved.slots,
+            note: None,
+            speculation,
+            share,
+        });
     }
     let mut note = None;
     let placed = seqs <= 1 && serving(serve_options(max_ctx, 1, kv_cache_bytes, engine)?).is_some_and(|t| t.requires_serving());
-    let attempts = if seqs > 1 { vec![seqs, 1] } else if placed { vec![1] } else { Vec::new() };
+    let attempts = if seqs > 1 {
+        vec![seqs, 1]
+    } else if placed {
+        vec![1]
+    } else {
+        Vec::new()
+    };
     for (n, attempt) in attempts.into_iter().enumerate() {
         let pool = if attempt > 1 { kv_cache_bytes } else { None };
         let Some(mut target) = serving(serve_options(max_ctx, attempt, pool, engine)?) else { break };
@@ -600,7 +645,16 @@ fn open(
                 let caps = target.capabilities();
                 let share = target.share();
                 let speculation = target.speculation();
-                return Ok(Opened { backend: Backend::Batched { target, running: Vec::new() }, vision: caps.vision, thinking: caps.thinking, tools: caps.tools, seqs: attempt, note, speculation, share });
+                return Ok(Opened {
+                    backend: Backend::Batched { target, running: Vec::new() },
+                    vision: caps.vision,
+                    thinking: caps.thinking,
+                    tools: caps.tools,
+                    seqs: attempt,
+                    note,
+                    speculation,
+                    share,
+                });
             }
             Err(e) => {
                 tracing::warn!(model = model_id, seqs = attempt, error = %e, "the serving engine could not load");
@@ -645,15 +699,7 @@ fn drop_stats(shared: &Shared, model_id: &str) {
     shared.speakers.lock().unwrap().retain(|(id, _)| id != model_id);
 }
 
-fn run(
-    inbox: Receiver<Command>,
-    events: Sender<EngineEvent>,
-    shared: Shared,
-    wake: Wake,
-    factory: Factory,
-    serving: ServingFactory,
-    gpu: GpuSampler,
-) {
+fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wake: Wake, factory: Factory, serving: ServingFactory, gpu: GpuSampler) {
     let mut slots: Vec<Slot> = Vec::new();
     let mut parked: Vec<Parked> = Vec::new();
     let emit = |e: EngineEvent| {
@@ -734,7 +780,16 @@ fn run(
                 }
             }
             Command::Load { model_id, display, max_ctx, max_num_seqs, kv_cache_bytes, served_names, engine, alongside } => {
-                let reload = Command::Load { model_id: model_id.clone(), display: display.clone(), max_ctx, max_num_seqs, kv_cache_bytes, served_names: served_names.clone(), engine: engine.clone(), alongside: true };
+                let reload = Command::Load {
+                    model_id: model_id.clone(),
+                    display: display.clone(),
+                    max_ctx,
+                    max_num_seqs,
+                    kv_cache_bytes,
+                    served_names: served_names.clone(),
+                    engine: engine.clone(),
+                    alongside: true,
+                };
                 let reply_failure = |e: BackendError, resume_reply: &mut Option<Sender<Result<(), BackendError>>>| {
                     if let Some(done) = resume_reply.take() {
                         let _ = done.send(Err(e.clone()));
@@ -803,7 +858,12 @@ fn run(
                             tools: o.tools,
                             vram_bytes,
                             landed,
-                            kind: match &o.backend { Backend::Single(n) if n.duplex().is_some() => specrt::media::ModelKind::Duplex, Backend::Single(n) if n.transcriber().is_some() => specrt::media::ModelKind::Transcription, Backend::Single(n) if n.speaker().is_some() => specrt::media::ModelKind::Speech, b => b.media().map(|m| m.kind).unwrap_or_default() },
+                            kind: match &o.backend {
+                                Backend::Single(n) if n.duplex().is_some() => specrt::media::ModelKind::Duplex,
+                                Backend::Single(n) if n.transcriber().is_some() => specrt::media::ModelKind::Transcription,
+                                Backend::Single(n) if n.speaker().is_some() => specrt::media::ModelKind::Speech,
+                                b => b.media().map(|m| m.kind).unwrap_or_default(),
+                            },
                             media: o.backend.media(),
                         };
                         if let Some(share) = o.share {
@@ -858,10 +918,13 @@ fn run(
                         !cancel.load(Ordering::SeqCst)
                     }),
                 };
-                send(&out, match result {
-                    Ok(o) => MediaUpdate::Done(o),
-                    Err(e) => MediaUpdate::Failed(e),
-                });
+                send(
+                    &out,
+                    match result {
+                        Ok(o) => MediaUpdate::Done(o),
+                        Err(e) => MediaUpdate::Failed(e),
+                    },
+                );
             }
             Command::Chat { model, mut request, events: out, queued, meter } => {
                 let send = {
@@ -968,7 +1031,16 @@ mod tests {
     }
 
     fn load(model: &str, display: &str) -> Command {
-        Command::Load { model_id: model.into(), display: display.into(), max_ctx: None, max_num_seqs: None, kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default(), alongside: false }
+        Command::Load {
+            model_id: model.into(),
+            display: display.into(),
+            max_ctx: None,
+            max_num_seqs: None,
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        }
     }
 
     fn engine() -> Engine {
@@ -1083,7 +1155,16 @@ mod tests {
         let dir = crate::fake::tiny_haru().display().to_string();
         let mut engine_choice = specrt::options::EngineChoice::default();
         engine_choice.overrides.insert(specrt::media::DEVICE_KEY.into(), serde_json::json!(1));
-        e.send(Command::Load { model_id: dir.clone(), display: "tiny-haru".into(), max_ctx: Some(1024), max_num_seqs: Some(3), kv_cache_bytes: None, served_names: Vec::new(), engine: engine_choice, alongside: false });
+        e.send(Command::Load {
+            model_id: dir.clone(),
+            display: "tiny-haru".into(),
+            max_ctx: Some(1024),
+            max_num_seqs: Some(3),
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: engine_choice,
+            alongside: false,
+        });
         assert!(matches!(wait_event(&e), EngineEvent::Loading(_)));
         let EngineEvent::Loaded(l) = wait_event(&e) else { panic!("not loaded") };
         assert_eq!((l.kind, l.max_num_seqs, l.ctx), (specrt::media::ModelKind::Duplex, 3, 1024));
@@ -1157,7 +1238,16 @@ mod tests {
 
     fn batched(seqs: Option<usize>) -> Engine {
         let e = crate::fake::engine(Arc::new(|| {}), slow_script());
-        e.send(Command::Load { model_id: "m".into(), display: "M".into(), max_ctx: Some(4096), max_num_seqs: seqs, kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default(), alongside: false });
+        e.send(Command::Load {
+            model_id: "m".into(),
+            display: "M".into(),
+            max_ctx: Some(4096),
+            max_num_seqs: seqs,
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
         wait_event(&e);
         assert!(matches!(wait_event(&e), EngineEvent::Loaded(_)));
         e
@@ -1279,7 +1369,16 @@ mod tests {
             if opts.max_num_seqs > 1 { Some(Box::new(NoParallel) as Box<dyn Target>) } else { inner(opts) }
         });
         let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(slow_script()), serving);
-        e.send(Command::Load { model_id: "m".into(), display: "M".into(), max_ctx: Some(4096), max_num_seqs: Some(4), kv_cache_bytes: Some(1 << 30), served_names: Vec::new(), engine: Default::default(), alongside: false });
+        e.send(Command::Load {
+            model_id: "m".into(),
+            display: "M".into(),
+            max_ctx: Some(4096),
+            max_num_seqs: Some(4),
+            kv_cache_bytes: Some(1 << 30),
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
         wait_event(&e);
         let EngineEvent::Loaded(l) = wait_event(&e) else { panic!("not loaded") };
         assert_eq!(l.max_num_seqs, 1);
@@ -1321,7 +1420,16 @@ mod tests {
             Some(Box::new(StageOom) as Box<dyn Target>)
         });
         let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(slow_script()), serving);
-        e.send(Command::Load { model_id: "m".into(), display: "M".into(), max_ctx: Some(4096), max_num_seqs: Some(21), kv_cache_bytes: Some(1 << 30), served_names: Vec::new(), engine: Default::default(), alongside: false });
+        e.send(Command::Load {
+            model_id: "m".into(),
+            display: "M".into(),
+            max_ctx: Some(4096),
+            max_num_seqs: Some(21),
+            kv_cache_bytes: Some(1 << 30),
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
         wait_event(&e);
         match wait_event(&e) {
             EngineEvent::LoadFailed(err) => assert!(err.message.contains("stage 1 (layers 36..64) on GPU 1"), "{}", err.message),
@@ -1334,7 +1442,16 @@ mod tests {
     #[test]
     fn the_scripted_fake_cannot_load_unknown_models_batched_either() {
         let e = crate::fake::engine(Arc::new(|| {}), slow_script());
-        e.send(Command::Load { model_id: "other".into(), display: "O".into(), max_ctx: None, max_num_seqs: Some(4), kv_cache_bytes: None, served_names: Vec::new(), engine: Default::default(), alongside: false });
+        e.send(Command::Load {
+            model_id: "other".into(),
+            display: "O".into(),
+            max_ctx: None,
+            max_num_seqs: Some(4),
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
         wait_event(&e);
         match wait_event(&e) {
             EngineEvent::Loaded(l) => panic!("{l:?}"),
@@ -1351,7 +1468,9 @@ mod tests {
 
     fn alongside(model: &str, display: &str) -> Command {
         match load(model, display) {
-            Command::Load { model_id, display, max_ctx, max_num_seqs, kv_cache_bytes, served_names, engine, .. } => Command::Load { model_id, display, max_ctx, max_num_seqs, kv_cache_bytes, served_names, engine, alongside: true },
+            Command::Load { model_id, display, max_ctx, max_num_seqs, kv_cache_bytes, served_names, engine, .. } => {
+                Command::Load { model_id, display, max_ctx, max_num_seqs, kv_cache_bytes, served_names, engine, alongside: true }
+            }
             other => other,
         }
     }

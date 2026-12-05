@@ -1,5 +1,4 @@
 use crate::codegen::{Module, PAGE};
-use kir::linear::LinearTuning;
 use crate::jit::{Jit, default_cache_dir};
 use crate::plan::Op;
 use crate::spec::{LinearAttention, Spec};
@@ -7,14 +6,15 @@ use crate::statepool::StatePool;
 use crate::weights::{Checkpoint, Feed, Matrix, Mixer, peak_rss_bytes};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
-use cudarc::driver::{
-    CudaContext, CudaFunction, CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig,
-};
+use cudarc::driver::{CudaContext, CudaFunction, CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig};
+use kir::linear::LinearTuning;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub mod block_draft;
+pub mod block_device;
 mod exec;
 mod fused;
 mod moe;
@@ -25,16 +25,26 @@ mod stage;
 pub mod step;
 mod stream;
 mod tune;
-pub use tune::{TUNE_FILE, TunedPick, load_picks, tune_path};
-pub use fused::PrefillPart;
 use exec::Plans;
+pub use fused::PrefillPart;
 pub use mtp::{SpecRow, SpecStats};
 pub use stage::{StageRange, StageRole};
 pub use step::{DecodeRow, GRAPH_SIZES, Mask, Stepper, pad_rows};
+pub use tune::{TUNE_FILE, TunedPick, load_picks, tune_path};
 
 struct Plan {
     groups: Vec<Vec<String>>,
     work: Vec<Work>,
+}
+
+pub fn planned_weight_names(ck: &Checkpoint, spec: &Spec) -> Vec<String> {
+    let range = StageRange::whole(spec);
+    weight_plan(ck, spec, range, StageRole::of(spec, range)).groups.into_iter().flatten().collect()
+}
+
+pub fn kv_spare_bytes(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
+    let spare = free.saturating_sub(headroom);
+    if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
 }
 
 fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole) -> Plan {
@@ -60,7 +70,7 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
     let layers: Vec<usize> = (0..spec.layers.count).collect();
     let half = layers.len() / 2;
     for &i in &layers[..half] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     if role.first && !(tied && role.last) {
         push(ck.tensor_names(&[embed]), Work::Embed);
@@ -73,13 +83,14 @@ fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole)
         push(names, Work::Mtp);
     }
     for &i in &layers[half..] {
-        push(layer_names(ck, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
+        push(layer_names(ck, spec, i, range.start + i, &format!("{root}.layers.{}.", range.start + i)), Work::Layer(i));
     }
     plan
 }
 
-fn layer_names(ck: &Checkpoint, prefix: &str) -> Vec<String> {
-    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n))).collect()
+fn layer_names(ck: &Checkpoint, spec: &Spec, local: usize, global: usize, prefix: &str) -> Vec<String> {
+    let hosted: Vec<String> = ck.host_prelude_tables(spec, local, global).map(|t| t.into_iter().map(|t| t.name).collect()).unwrap_or_default();
+    ck.names_under(prefix).into_iter().filter(|n| !ck.is_part(n) && !ck.quant_store().is_some_and(|s| s.covers(n)) && !hosted.contains(n)).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -114,13 +125,32 @@ type StoredWeights = std::collections::BTreeMap<String, CudaSlice<u8>>;
 
 struct HostRuntime {
     table: crate::weights::HostTable,
-    ck: Checkpoint,
+    rows: Arc<crate::rowcache::RowCache<Box<dyn crate::rowcache::RowSource>>>,
+    gathers: std::sync::atomic::AtomicU64,
     staging: std::sync::Mutex<Option<CudaSlice<u8>>>,
     iota: std::sync::Mutex<Option<CudaSlice<i32>>>,
 }
 
+fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable) -> Result<Box<dyn crate::rowcache::RowSource>> {
+    if let Some(dir) = &spec.runtime.offload.table_dir {
+        let leaf = table.name.strip_prefix(&format!("{}.", ck.root())).unwrap_or(&table.name);
+        let path = std::path::Path::new(dir).join(leaf);
+        tracing::info!(table = %table.name, path = %path.display(), "hosted table read from a copy");
+        return Ok(Box::new(crate::rowcache::FileRows::open(&path, table.rows, table.row_bytes)?));
+    }
+    Ok(Box::new(crate::weights::CheckpointRows::new(ck.with_staged(None), table.clone())))
+}
+
 fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
-    Ok(ck.host_prelude_tables(spec, i, global)?.into_iter().map(|table| HostRuntime { table, ck: ck.with_staged(None), staging: Default::default(), iota: Default::default() }).collect())
+    let cache_bytes = spec.runtime.offload.row_cache_mb << 20;
+    ck.host_prelude_tables(spec, i, global)?
+        .into_iter()
+        .map(|table| {
+            let source = table_source(ck, spec, &table)?;
+            let rows = Arc::new(crate::rowcache::RowCache::new(source, cache_bytes));
+            Ok(HostRuntime { table, rows, gathers: Default::default(), staging: Default::default(), iota: Default::default() })
+        })
+        .collect::<Result<_>>()
 }
 
 fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<StoredWeights> {
@@ -151,7 +181,8 @@ const RES_HEAD: &str = "block residual output";
 fn upload_prelude_ints(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<std::collections::BTreeMap<String, CudaSlice<i32>>> {
     let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(i).is_some()) else { return Ok(Default::default()) };
     let root = ck.root();
-    let mut out: std::collections::BTreeMap<String, CudaSlice<i32>> = p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect::<Result<_>>()?;
+    let mut out: std::collections::BTreeMap<String, CudaSlice<i32>> =
+        p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect::<Result<_>>()?;
     if let Some(t) = &p.token_map {
         let json = std::fs::read_to_string(crate::weights::find_in_snapshot(&spec.repo, "tokenizer.json")?)?;
         let (map, _) = crate::weights::build_token_map(&json, &t.normalizer)?;
@@ -219,10 +250,30 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             slot: before(true),
         }),
     };
-    let layer = DeviceLayer { ln1: stream.clone_htod(&l.ln1)?, ln2: stream.clone_htod(&l.ln2)?, ln_pre_mlp: up_opt(&l.ln_pre_mlp)?, ln_post_mlp: up_opt(&l.ln_post_mlp)?, mixer, gate_up: up_m(&l.gate_up)?, down: up_m(&l.down)?, moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?, hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?, prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?, prelude_stored: upload_stored(stream, ck, spec, i, global)?, prelude_host: host_tables(ck, spec, i, global)?, prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?, ple: upload_ple(stream, &l.ple)?, ple_at: i as i32, residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?, latent: match &l.latent {
-        Some(w) => Some(DeviceLatent { down: up_m(&w.down)?, up: up_m(&w.up)?, norm: stream.clone_htod(&w.norm)?, shared_gate_up: up_m(&w.shared_gate_up)?, shared_down: up_m(&w.shared_down)? }),
-        None => None,
-    }, global };
+    let layer = DeviceLayer {
+        ln1: stream.clone_htod(&l.ln1)?,
+        ln2: stream.clone_htod(&l.ln2)?,
+        ln_pre_mlp: up_opt(&l.ln_pre_mlp)?,
+        ln_post_mlp: up_opt(&l.ln_post_mlp)?,
+        mixer,
+        gate_up: up_m(&l.gate_up)?,
+        down: up_m(&l.down)?,
+        moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?,
+        hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?,
+        gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?,
+        prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?,
+        prelude_stored: upload_stored(stream, ck, spec, i, global)?,
+        prelude_host: host_tables(ck, spec, i, global)?,
+        prelude_ints: upload_prelude_ints(stream, ck, spec, i, global)?,
+        ple: upload_ple(stream, &l.ple)?,
+        ple_at: i as i32,
+        residual: l.residual.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?,
+        latent: match &l.latent {
+            Some(w) => Some(DeviceLatent { down: up_m(&w.down)?, up: up_m(&w.up)?, norm: stream.clone_htod(&w.norm)?, shared_gate_up: up_m(&w.shared_gate_up)?, shared_down: up_m(&w.shared_down)? }),
+            None => None,
+        },
+        global,
+    };
     copied(stream)?;
     Ok(layer)
 }
@@ -239,7 +290,14 @@ impl Drop for Runtime {
     }
 }
 
-fn offload_layers(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, spec: &Spec, layers: &mut [DeviceLayer], weight_bytes: u64, swap_staging: u64) -> Result<(Option<stream::Streamer>, Option<crate::offload::OffloadPlan>)> {
+fn offload_layers(
+    ctx: &Arc<CudaContext>,
+    stream: &Arc<CudaStream>,
+    spec: &Spec,
+    layers: &mut [DeviceLayer],
+    weight_bytes: u64,
+    swap_staging: u64,
+) -> Result<(Option<stream::Streamer>, Option<crate::offload::OffloadPlan>)> {
     use crate::offload::{Tier, plan_layers};
     let off = &spec.runtime.offload;
     if !off.enabled() {
@@ -474,24 +532,18 @@ enum DeviceMatrix {
     Fp8 { values: CudaSlice<u8>, scales: CudaSlice<f32> },
     Fp4 { packed: CudaSlice<u8>, scales: CudaSlice<u8>, act: bool },
     Ggml { data: CudaSlice<u8>, table: CudaSlice<u32> },
+    Affine { words: CudaSlice<u8>, params: CudaSlice<u8>, affine: kir::dequant::Affine, cols: usize },
 }
 
 impl DeviceMatrix {
     fn upload(stream: &Arc<CudaStream>, m: &Matrix) -> Result<Self> {
         Ok(match m {
             Matrix::Bf16(w) => DeviceMatrix::Bf16(stream.clone_htod(w.as_ref())?),
-            Matrix::Q8 { values, scales } => {
-                DeviceMatrix::Q8 { values: stream.clone_htod(values)?, scales: stream.clone_htod(scales)? }
-            }
-            Matrix::Fp8 { values, scales } => {
-                DeviceMatrix::Fp8 { values: stream.clone_htod(values.as_ref())?, scales: stream.clone_htod(scales)? }
-            }
+            Matrix::Q8 { values, scales } => DeviceMatrix::Q8 { values: stream.clone_htod(values)?, scales: stream.clone_htod(scales)? },
+            Matrix::Fp8 { values, scales } => DeviceMatrix::Fp8 { values: stream.clone_htod(values.as_ref())?, scales: stream.clone_htod(scales)? },
             Matrix::Ggml(m) => DeviceMatrix::Ggml { data: stream.clone_htod(m.data().as_ref())?, table: stream.clone_htod(&m.rows)? },
-            Matrix::Fp4(m) => DeviceMatrix::Fp4 {
-                packed: stream.clone_htod(m.packed.as_ref())?,
-                scales: stream.clone_htod(&m.device_scales())?,
-                act: m.input_global > 0.0,
-            },
+            Matrix::Affine { affine, cols, words, params } => DeviceMatrix::Affine { words: stream.clone_htod(words.as_ref())?, params: stream.clone_htod(params)?, affine: *affine, cols: *cols },
+            Matrix::Fp4(m) => DeviceMatrix::Fp4 { packed: stream.clone_htod(m.packed.as_ref())?, scales: stream.clone_htod(&m.device_scales())?, act: m.input_global > 0.0 },
         })
     }
 
@@ -502,6 +554,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => values.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Fp4 { packed, scales, .. } => packed.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Ggml { data, table } => data.num_bytes() + table.num_bytes(),
+            DeviceMatrix::Affine { words, params, .. } => words.num_bytes() + params.num_bytes(),
         }) as u64
     }
 
@@ -513,6 +566,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { .. } => WeightKind::Fp8,
             DeviceMatrix::Fp4 { .. } => WeightKind::Fp4,
             DeviceMatrix::Ggml { .. } => WeightKind::Ggml,
+            DeviceMatrix::Affine { affine, .. } => WeightKind::Affine(crate::affine_quant::AffineQuant { bits: affine.bits, group: affine.group }),
         }
     }
 
@@ -523,6 +577,7 @@ impl DeviceMatrix {
             DeviceMatrix::Fp8 { values, scales } => b.arg(values).arg(scales),
             DeviceMatrix::Fp4 { packed, scales, .. } => b.arg(packed).arg(scales),
             DeviceMatrix::Ggml { data, table } => b.arg(data).arg(table),
+            DeviceMatrix::Affine { words, params, .. } => b.arg(words).arg(params),
         };
     }
 }
@@ -662,7 +717,8 @@ struct PreludeBuffers {
 impl PreludeBuffers {
     fn new(stream: &Arc<CudaStream>, spec: &Spec, slots: usize, chunk: usize, max_ctx: usize, target: &kir::Target) -> Result<Option<Self>> {
         let Some(p) = &spec.prelude else { return Ok(None) };
-        let launch = crate::codegen::prelude_kernels(spec, max_ctx, target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect();
+        let launch =
+            crate::codegen::prelude_kernels(spec, max_ctx, target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect();
         let mut states = Vec::new();
         for s in crate::state::sequence(spec).filter(|s| s.layers == crate::state::Layers::Prelude) {
             ensure!(s.dtype == crate::state::Dtype::F32, "[[state]] {} on the prelude is not f32", s.name);
@@ -737,20 +793,8 @@ impl DeviceLayer {
 
     fn bytes(&self) -> u64 {
         let mixer = match &self.mixer {
-            DeviceMixer::Attention(a) => {
-                a.qkv.bytes()
-                    + a.o.bytes()
-                    + opt_bytes(&a.qkv_bias)
-                    + opt_bytes(&a.o_bias)
-                    + opt_bytes(&a.q_norm)
-                    + opt_bytes(&a.k_norm)
-            }
-            DeviceMixer::Linear(g) => {
-                g.in_proj.bytes()
-                    + g.ba.bytes()
-                    + g.out.bytes()
-                    + (g.conv.num_bytes() + g.neg_a.num_bytes() + g.dt_bias.num_bytes() + g.norm.num_bytes()) as u64
-            }
+            DeviceMixer::Attention(a) => a.qkv.bytes() + a.o.bytes() + opt_bytes(&a.qkv_bias) + opt_bytes(&a.o_bias) + opt_bytes(&a.q_norm) + opt_bytes(&a.k_norm),
+            DeviceMixer::Linear(g) => g.in_proj.bytes() + g.ba.bytes() + g.out.bytes() + (g.conv.num_bytes() + g.neg_a.num_bytes() + g.dt_bias.num_bytes() + g.norm.num_bytes()) as u64,
             DeviceMixer::Described(d) => d.in_proj.bytes() + d.out.bytes() + d.extra.values().map(|v| v.num_bytes() as u64).sum::<u64>(),
             DeviceMixer::None => 0,
         };
@@ -811,7 +855,14 @@ impl ChunkOverlap {
     fn new(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, flags: usize) -> Result<Self> {
         let (_, top) = cudarc::driver::result::stream::get_priority_range()?;
         let quiet = Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DISABLE_TIMING);
-        Ok(ChunkOverlap { side: ctx.new_stream_with_priority(top)?, fork: ctx.new_event(quiet)?, join: ctx.new_event(quiet)?, ready: stream.alloc_zeros(flags)?, epoch: Default::default(), concurrent: false })
+        Ok(ChunkOverlap {
+            side: ctx.new_stream_with_priority(top)?,
+            fork: ctx.new_event(quiet)?,
+            join: ctx.new_event(quiet)?,
+            ready: stream.alloc_zeros(flags)?,
+            epoch: Default::default(),
+            concurrent: false,
+        })
     }
 
     fn next_epoch(&self) -> u32 {
@@ -869,24 +920,12 @@ impl BlockUse {
 
 fn scan_beside_prep(sm: SmLimits, scan: BlockUse, scan_blocks: u32, prep: BlockUse) -> bool {
     let fewest = scan_blocks / sm.sms;
-    fewest < sm.blocks
-        && fewest * scan.threads + prep.threads <= sm.threads
-        && fewest * scan.warp_regs() + prep.warp_regs() <= sm.regs
-        && fewest * scan.block_smem() + prep.block_smem() <= sm.smem
+    fewest < sm.blocks && fewest * scan.threads + prep.threads <= sm.threads && fewest * scan.warp_regs() + prep.warp_regs() <= sm.regs && fewest * scan.block_smem() + prep.block_smem() <= sm.smem
 }
 
 impl GdnBuffers {
     #[allow(clippy::too_many_arguments)]
-    fn new(
-        ctx: &Arc<CudaContext>,
-        stream: &Arc<CudaStream>,
-        la: &LinearAttention,
-        layers: usize,
-        slots: usize,
-        chunk: usize,
-        tuning: LinearTuning,
-        ssm_dtype: crate::spec::SsmDtype,
-    ) -> Result<Self> {
+    fn new(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, la: &LinearAttention, layers: usize, slots: usize, chunk: usize, tuning: LinearTuning, ssm_dtype: crate::spec::SsmDtype) -> Result<Self> {
         let d = la.key_head_dim;
         let la_chunk = tuning.chunk;
         let conv_pool = StatePool::new(ctx, layers * la.conv_dim() * (la.conv_kernel - 1) * 4, slots)?;
@@ -945,10 +984,13 @@ impl GdnBuffers {
         if self.ssm_dtype.is_f32() {
             return words;
         }
-        words.iter().flat_map(|w| {
-            let b = w.to_bits();
-            [to(b as u16), to((b >> 16) as u16)]
-        }).collect()
+        words
+            .iter()
+            .flat_map(|w| {
+                let b = w.to_bits();
+                [to(b as u16), to((b >> 16) as u16)]
+            })
+            .collect()
     }
 }
 
@@ -1139,6 +1181,7 @@ pub struct Runtime {
     hyper_head: GatedWeights,
     prelude: Option<PreludeBuffers>,
     ple: Option<PleBuffers>,
+    tap: CudaSlice<f32>,
     inputs: Option<InputBuffers>,
     residual: Option<ResidualBuffers>,
     latent: Option<LatentBuffers>,
@@ -1181,6 +1224,7 @@ pub struct Runtime {
     ctx: Arc<CudaContext>,
     baseline_free: usize,
     mtp: Option<mtp::MtpState>,
+    block: Option<block_device::BlockState>,
     snap: snapshot::SnapshotPool,
     host: crate::hostpool::HostPool,
     streamer: Option<stream::Streamer>,
@@ -1238,15 +1282,7 @@ pub struct Layout {
 
 impl Layout {
     pub fn contiguous(max_ctx: usize, slots: usize) -> Layout {
-        Layout {
-            max_ctx,
-            slots,
-            kv_blocks: slots * max_ctx.div_ceil(PAGE),
-            prefill_chunk: PREFILL_CHUNK,
-            kv_planes: 2,
-            kv_headroom: 0,
-            state_on_demand: false,
-        }
+        Layout { max_ctx, slots, kv_blocks: slots * max_ctx.div_ceil(PAGE), prefill_chunk: PREFILL_CHUNK, kv_planes: 2, kv_headroom: 0, state_on_demand: false }
     }
 
     pub fn serving(spec: &Spec, max_ctx: usize, slots: usize, kv_bytes: Option<usize>) -> Layout {
@@ -1295,7 +1331,8 @@ pub fn warmup(spec: &Spec, max_ctx: usize, slots: usize) -> Result<Warmup> {
     let ctx = crate::hardware::cuda_context(0).context("cuda init")?;
     let target = crate::codegen::cuda_target(&ctx)?;
     let module = Module::generate_kv(&resolved, layout.max_ctx, layout.kv_planes, &target)?;
-    let jit = Jit::new(ctx, cache_dir.clone())?.with_limits(resolved.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), resolved.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
+    let jit = Jit::new(ctx, cache_dir.clone())?
+        .with_limits(resolved.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), resolved.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
     let loaded = jit.load(&module)?;
     Ok(Warmup { key: loaded.key, cache_hit: loaded.cache_hit, binary: loaded.binary, compile_secs: loaded.compile_secs, module_secs: loaded.module_secs, cache_dir })
 }
@@ -1418,7 +1455,8 @@ impl Runtime {
         unsafe { ctx.disable_event_tracking() };
         let stream = ctx.new_stream()?;
         let cache_dir = spec.runtime.cache_dir.clone().unwrap_or_else(default_cache_dir);
-        let jit = Jit::new(ctx.clone(), cache_dir.clone())?.with_limits(spec.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), spec.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
+        let jit = Jit::new(ctx.clone(), cache_dir.clone())?
+            .with_limits(spec.runtime.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), spec.runtime.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
         let comm = match tp {
             Some((n, rank, fabric)) => {
                 let gather = match &spec.dims.head_rows {
@@ -1459,7 +1497,7 @@ impl Runtime {
         checkpoint.check_quant_layout(&checkpoint.quant_map()?.renamed(&spec.tensors))?;
         let weights_started = Instant::now();
         let Weights { mut layers, embed, norm, lm_head, mtp: mtp_weights, direct: weights_direct, gated: mut gated_head, ple: ple_head, read_bytes } =
-            load_weights(&ctx, &stream, &checkpoint, spec, range, role)?;
+            load_weights(&ctx, &stream, &checkpoint, spec, range, role).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceWeights, 0, 0))?;
         let res_head = gated_head.remove(RES_HEAD);
         let weight_secs = weights_started.elapsed().as_secs_f64();
         let quantized = checkpoint.quantized();
@@ -1471,10 +1509,7 @@ impl Runtime {
             }),
             (None, None) => None,
         };
-        let weight_bytes = layers.iter().map(DeviceLayer::bytes).sum::<u64>()
-            + (embed.num_bytes() + norm.num_bytes()) as u64
-            + lm_head.bytes()
-            + mtp_weights.as_ref().map_or(0, mtp::DeviceMtp::bytes);
+        let weight_bytes = layers.iter().map(DeviceLayer::bytes).sum::<u64>() + (embed.num_bytes() + norm.num_bytes()) as u64 + lm_head.bytes() + mtp_weights.as_ref().map_or(0, mtp::DeviceMtp::bytes);
         let swap_staging = crate::offload::swap_staging_for((layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64);
         let (streamer, offload_plan) = offload_layers(&ctx, &stream, spec, &mut layers, weight_bytes, swap_staging)?;
         let d = &spec.dims;
@@ -1562,32 +1597,25 @@ impl Runtime {
         };
         ensure!(use_mma || mixer.is_none(), "a described mixer needs the tensor core path (sm_80 or newer)");
         ensure!(use_mma || (!spec.layers.split && spec.mlp.mapped.is_none()), "mlp-only layers and non-gated mlps need the tensor core path (sm_80 or newer)");
-        let widest = [d.hidden, spec.max_intermediate(), spec.q_dim()]
-            .into_iter()
-            .chain(spec.linear_attention.as_ref().map(|l| l.value_dim()))
-            .max()
-            .unwrap_or(d.hidden);
+        let widest = [d.hidden, spec.max_intermediate(), spec.q_dim()].into_iter().chain(spec.linear_attention.as_ref().map(|l| l.value_dim())).max().unwrap_or(d.hidden);
         let fp8_act = if spec.quant.is_fp8() && crate::codegen::fp8_act_enabled(spec) {
-            Some(Fp8Act {
-                q: stream.alloc_zeros(chunk * widest)?,
-                scale: stream.alloc_zeros(chunk * widest / crate::codegen::FP8_BLOCK)?,
-                per_token: spec.quant == crate::spec::Quant::Fp8Channel,
-            })
+            Some(Fp8Act { q: stream.alloc_zeros(chunk * widest)?, scale: stream.alloc_zeros(chunk * widest / crate::codegen::FP8_BLOCK)?, per_token: spec.quant == crate::spec::Quant::Fp8Channel })
         } else {
             None
         };
         let fp4_act = if spec.mlp.quant == Some(crate::spec::Quant::Nvfp4G16) && crate::codegen::fp4_act_enabled(spec) {
             let widest = d.hidden.max(spec.max_intermediate());
-            Some(Fp4Act {
-                q: stream.alloc_zeros(chunk * widest / 2)?,
-                scales: stream.alloc_zeros(chunk * widest / crate::nvfp4::GROUP)?,
-            })
+            Some(Fp4Act { q: stream.alloc_zeros(chunk * widest / 2)?, scales: stream.alloc_zeros(chunk * widest / crate::nvfp4::GROUP)? })
         } else {
             None
         };
         let target = crate::codegen::cuda_target(&ctx)?;
         let sms = target.sm_count;
-        let f4b_part = if spec.mlp.quant == Some(crate::spec::Quant::Nvfp4G16) || spec.serves_fp4_mlp() || !spec.served_linears(crate::spec::Quant::Nvfp4G16).is_empty() || spec.draft_head_quant() == Some(crate::spec::Quant::Nvfp4G16) {
+        let f4b_part = if spec.mlp.quant == Some(crate::spec::Quant::Nvfp4G16)
+            || spec.serves_fp4_mlp()
+            || !spec.served_linears(crate::spec::Quant::Nvfp4G16).is_empty()
+            || spec.draft_head_quant() == Some(crate::spec::Quant::Nvfp4G16)
+        {
             stream.alloc_zeros(crate::gemm::batch_part_len(spec, &target, true))?
         } else {
             stream.alloc_zeros(1)?
@@ -1610,11 +1638,7 @@ impl Runtime {
             mixer,
             mixer_launch,
             residual: match (&spec.block_residual, res_head) {
-                (Some(r), Some(head)) => Some(ResidualBuffers {
-                    stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?,
-                    prefix: stream.alloc_zeros(chunk * d.hidden)?,
-                    head,
-                }),
+                (Some(r), Some(head)) => Some(ResidualBuffers { stack: stream.alloc_zeros(chunk * r.blocks(spec.layers.count) * d.hidden)?, prefix: stream.alloc_zeros(chunk * d.hidden)?, head }),
                 _ => None,
             },
             hyper_head: if spec.hyper.is_some() { std::mem::take(&mut gated_head) } else { GatedWeights::new() },
@@ -1626,17 +1650,24 @@ impl Runtime {
                 Some(h) => Some(GatedBuffers {
                     streams: stream.alloc_zeros(chunk * h.width(d.hidden))?,
                     scratch: h.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
-                    launch: crate::codegen::gated_kernels(spec, &target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect(),
+                    launch: crate::codegen::gated_kernels(spec, &target)?
+                        .into_iter()
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .collect(),
                     head: gated_head,
                     trace: std::sync::Mutex::new(None),
                 }),
                 None => None,
             },
             prelude: PreludeBuffers::new(&stream, spec, layout.slots + 1, chunk, max_ctx, &target)?,
+            tap: stream.alloc_zeros(spec.hyper.as_ref().map_or(1, |h| (layout.slots + 1) * spec.tap_ring_rows() * h.taps.len() * d.hidden).max(1))?,
             ple: match spec.per_layer() {
                 Some(p) => Some(PleBuffers {
                     scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
-                    launch: crate::codegen::per_layer_kernels(spec, &target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect(),
+                    launch: crate::codegen::per_layer_kernels(spec, &target)?
+                        .into_iter()
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .collect(),
                     head: ple_head,
                 }),
                 None => None,
@@ -1645,20 +1676,30 @@ impl Runtime {
                 Some(p) if role.first => Some(InputBuffers {
                     streams: p.buffers().into_iter().map(|(n, w)| Ok((n, stream.alloc_zeros(chunk * w)?))).collect::<Result<_>>()?,
                     scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
-                    launch: crate::codegen::input_kernels(spec, &target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect(),
+                    launch: crate::codegen::input_kernels(spec, &target)?
+                        .into_iter()
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .collect(),
                     weights: checkpoint.input_weights(spec)?.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
                 }),
                 _ => None,
             },
             moe: match &spec.moe {
-                Some(_) => Some(moe::MoeBuffers::new(&stream, chunk, spec, crate::codegen::moe_mma_enabled(spec, &target), crate::codegen::moe_mma_fp8_enabled(spec, &target), crate::codegen::moe_mma_bf16_enabled(spec, &target))?),
+                Some(_) => Some(moe::MoeBuffers::new(
+                    &stream,
+                    chunk,
+                    spec,
+                    crate::codegen::moe_mma_enabled(spec, &target),
+                    crate::codegen::moe_mma_fp8_enabled(spec, &target),
+                    crate::codegen::moe_mma_bf16_enabled(spec, &target),
+                )?),
                 None => None,
             },
             fp8_act,
             fp4_act,
             f4b_part,
             f8b_part,
-            ggb_scratch: stream.alloc_zeros(if spec.quant == crate::spec::Quant::Gguf { crate::codegen::ggb_scratch_len(spec) } else { 8 })?,
+            ggb_scratch: stream.alloc_zeros(if matches!(spec.quant, crate::spec::Quant::Gguf | crate::spec::Quant::Affine) { crate::codegen::ggb_scratch_len(spec) } else { 8 })?,
             chunk,
             prefill_limit,
             seq: 0,
@@ -1675,7 +1716,7 @@ impl Runtime {
             plans: {
                 let opts = match tp {
                     Some(_) => crate::compile::Options::ranked(crate::graph::Graph::decoder().shards()?, spec.runtime.fuse, max_ctx),
-                    None => crate::compile::Options::planes(max_ctx),
+                    None => crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins),
                 };
                 Plans::compile(spec, use_mma, &target, &opts, role)?
             },
@@ -1696,18 +1737,8 @@ impl Runtime {
             described,
             scan_launches: Default::default(),
             scan_tile_off: Default::default(),
-            scratch: spec
-                .attention
-                .scratch
-                .iter()
-                .map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim_at(spec, w, max_ctx)?)?)))
-                .collect::<Result<_>>()?,
-            int_scratch: spec
-                .attention
-                .int_scratch
-                .iter()
-                .map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim_at(spec, w, max_ctx)?)?)))
-                .collect::<Result<_>>()?,
+            scratch: spec.attention.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim_at(spec, w, max_ctx)?)?))).collect::<Result<_>>()?,
+            int_scratch: spec.attention.int_scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim_at(spec, w, max_ctx)?)?))).collect::<Result<_>>()?,
             buf,
             kernels,
             stream,
@@ -1729,6 +1760,7 @@ impl Runtime {
             ctx: ctx.clone(),
             baseline_free: free_before,
             mtp: None,
+            block: None,
             snap: Default::default(),
             host: crate::hostpool::HostPool::new(ctx.clone()),
             streamer,
@@ -1743,13 +1775,16 @@ impl Runtime {
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
         }
-        rt.build_expert_cache(weight_bytes)?;
+        if spec.block_drafter().is_some() && tp.is_none() && role.whole() {
+            rt.block = Some(block_device::BlockState::load(&rt, &checkpoint)?);
+        }
+        rt.build_expert_cache(weight_bytes, (layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
             let picks = rt.tune_gemms()?;
             if !picks.is_empty() {
-                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx), role)?;
+                rt.plans = Plans::compile(spec, use_mma, &target, &crate::compile::Options::planes(max_ctx).with_delta_joins(spec.runtime.delta_joins), role)?;
             }
             let measured = picks.iter().filter(|p| !p.cached).count();
             rt.gemm_tune_secs = started.elapsed().as_secs_f64();
@@ -1758,26 +1793,34 @@ impl Runtime {
         }
         let hosts_vision = role.first && tp.is_none_or(|(_, rank, _)| rank == 0);
         if let Some(v) = spec.vision.as_ref().filter(|_| hosts_vision)
-            && crate::vision_encoder::has_tower(&checkpoint, &v.config) {
-                let opts = spec.runtime.vision;
-                let stream = rt.ctx.new_stream()?;
-                let enc = crate::vision_encoder::VisionEncoder::load_with(&rt.ctx, &stream, &jit, &checkpoint, &v.config, opts.precision)?;
-                rt.vision = Some(Arc::new(crate::media_encode::MediaEncoder::with_tiles(Box::new(enc), v.tokens.clone(), v.config.spatial_merge_size, if v.config.tile_grid() { v.config.tokens_per_tile() } else { 0 }, opts).with_deepstack_levels(v.config.deepstack_visual_indexes.len())));
-                checkpoint.release();
-            }
+            && crate::vision_encoder::has_tower(&checkpoint, &v.config)
+        {
+            let opts = spec.runtime.vision;
+            let stream = rt.ctx.new_stream()?;
+            let enc = crate::vision_encoder::VisionEncoder::load_with(&rt.ctx, &stream, &jit, &checkpoint, &v.config, opts.precision)?;
+            rt.vision = Some(Arc::new(
+                crate::media_encode::MediaEncoder::with_tiles(Box::new(enc), v.tokens.clone(), v.config.spatial_merge_size, if v.config.tile_grid() { v.config.tokens_per_tile() } else { 0 }, opts)
+                    .with_deepstack_levels(v.config.deepstack_visual_indexes.len())
+                    .with_padded_ratio(if v.config.padded() { v.config.downsample_ratio.unwrap_or(0) } else { 0 }),
+            ));
+            checkpoint.release();
+        }
         rt.stream.synchronize()?;
         crate::progress::report(crate::progress::Stage::KvCache, 0, 1);
         let kv_blocks = match layout.kv_blocks {
             0 => {
                 let free = ctx.mem_get_info().map(|(f, _)| f).unwrap_or(0);
-                let spare = free.saturating_sub(layout.kv_headroom);
+                let spare = kv_spare_bytes(free, layout.kv_headroom, spec.runtime.offload.vram_budget, free_before.saturating_sub(free));
                 ensure!(spare >= 2 * block_elems * 4, "no device memory left for the KV cache ({free} bytes free)");
                 spare / (block_elems.max(1) * 4)
             }
             n => n,
         };
         rt.buf.caches = crate::state::positional(spec)
-            .map(|s| rt.stream.alloc_zeros(((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1)).with_context(|| format!("KV cache {}", s.name)))
+            .map(|s| {
+                let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
+                rt.stream.alloc_zeros(bytes).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64)).with_context(|| format!("KV cache {}", s.name))
+            })
             .collect::<Result<_>>()?;
         if rt.buf.caches.is_empty() {
             rt.buf.caches.push(rt.stream.alloc_zeros(1)?);
@@ -1802,6 +1845,9 @@ impl Runtime {
         rt.device_bytes = free_before.saturating_sub(free_after) as u64;
         rt.load_secs = load_started.elapsed().as_secs_f64();
         rt.peak_host_rss_bytes = peak_rss_bytes().unwrap_or(0);
+        if let Some(f) = crate::weights::host_footprint() {
+            tracing::info!(anonymous_bytes = f.anonymous, file_bytes = f.file, shared_bytes = f.shared, "host footprint after stage load");
+        }
         tracing::info!(
             spec = %rt.spec.name,
             jit_key = %rt.jit_key,
@@ -1880,7 +1926,11 @@ impl Runtime {
         ensure!(!self.spec.quant_plan.layers.is_empty(), "requantising a layer needs a runtime loaded with a per layer quant plan");
         let mut spec = self.spec.clone();
         spec.quant_plan.layers[layer] = quant;
-        ensure!(quant.format == crate::spec::Quant::Bf16 || spec.quant_plan.kernels.contains(&quant.format), "the runtime has no {:?} kernels; load it with that format in quant_plan.kernels", quant.format);
+        ensure!(
+            quant.format == crate::spec::Quant::Bf16 || spec.quant_plan.kernels.contains(&quant.format),
+            "the runtime has no {:?} kernels; load it with that format in quant_plan.kernels",
+            quant.format
+        );
         let ck = Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors);
         let store = moe::experts::ExpertStore::new(self.ctx.clone(), 0, None);
         let global = self.layers[layer].global;
@@ -1890,9 +1940,13 @@ impl Runtime {
         let bytes = fresh.bytes();
         self.weight_bytes = self.weight_bytes - self.layers[layer].bytes() + bytes;
         self.layers[layer] = fresh;
-        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx), self.role)?;
+        self.plans = exec::Plans::compile(&spec, self.use_mma, &self.target, &crate::compile::Options::planes(self.max_ctx).with_delta_joins(spec.runtime.delta_joins), self.role)?;
         self.spec = spec;
         Ok(bytes)
+    }
+
+    pub fn row_cache_stats(&self) -> Option<crate::rowcache::RowCacheStats> {
+        self.layers.iter().flat_map(|l| l.prelude_host.iter()).map(|h| h.rows.stats()).reduce(|a, b| a.plus(&b))
     }
 
     pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
@@ -1938,7 +1992,7 @@ impl Runtime {
         h.save(path)
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64) -> Result<()> {
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -1946,22 +2000,46 @@ impl Runtime {
         }
         let off = &self.spec.runtime.offload;
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
-        let entry = (like.entry_bytes() / (local + shared).max(1)).max(1) as u64;
-        let slots = if off.expert_slots > 0 {
-            off.expert_slots
-        } else {
-            let resident = weight_bytes.saturating_sub(self.layers.iter().filter_map(|l| l.moe.as_ref()).filter_map(|x| x.host.as_ref()).map(|h| h.host_bytes()).sum::<u64>());
-            let room = off.vram_budget.saturating_sub(resident + self.staging_bytes());
-            (room / entry).min(usize::MAX as u64 / 2) as usize
-        };
+        let entry = like.slot_bytes();
+        let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
+        let resident = crate::offload::device_in_use(self.baseline_free as u64, free, weight_bytes);
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
-        let ceiling = if off.pointer_table { local * cached_layers } else { local };
-        let slots = slots.clamp(top_k.min(local), ceiling);
+        let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
+            explicit: off.expert_slots,
+            vram_budget: off.vram_budget,
+            resident,
+            staging: self.staging_bytes(),
+            kv_reserve,
+            entry,
+            local,
+            cached_layers,
+            top_k,
+            device_free: free,
+        });
+        tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
         let prior = match &off.hotlist {
             Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
             _ => None,
         };
-        let cache = moe::experts::ExpertCache::new(&self.stream, like, self.layers.len(), cached_layers, slots, local, shared, off, top_k, prior, m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)))?;
+        let floor = top_k.min(local);
+        let explicit = off.expert_slots > 0;
+        let (cache, slots) = crate::offload::alloc_shrinking(slots, if explicit { slots } else { floor }, |n| {
+            moe::experts::ExpertCache::new(
+                &self.stream,
+                like,
+                self.layers.len(),
+                cached_layers,
+                n,
+                local,
+                shared,
+                off,
+                top_k,
+                prior.clone(),
+                m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
+            )
+            .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceCache, n as u64 * entry, self.host.used() as u64))
+        })?;
+        tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
         cache.warm(&self.stream, &hosts, top_k)?;
         self.expert_cache = Some(cache);
@@ -2061,7 +2139,10 @@ impl Runtime {
 
     fn step_traced(&self, trace: Option<&CudaSlice<f32>>) -> Result<()> {
         ensure!(self.head_part.is_none(), "a vocabulary sharded rank decodes through the plan, not the single stream step");
-        ensure!(self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split && self.spec.mlp.mapped.is_none(), "mixers, hyper-connections, gated residuals, mlp-only layers and non-gated mlps run on the batched decode path (generate_batch and the scheduler), not the single stream step");
+        ensure!(
+            self.spec.mixer.is_none() && self.spec.hyper.is_none() && self.spec.gated_residual().is_none() && !self.spec.layers.split && self.spec.mlp.mapped.is_none(),
+            "mixers, hyper-connections, gated residuals, mlp-only layers and non-gated mlps run on the batched decode path (generate_batch and the scheduler), not the single stream step"
+        );
         if !self.spec.attention.node.is_empty() || !self.spec.requanted_linears().is_empty() {
             ensure!(self.use_mma, "described attention and requantised projections need the tensor core path");
             let run = exec::Run { n: 1, tokens: &self.buf.token, logits: &self.buf.logits, rows: 0..1, bb: None, start: None, qlen: 1, mtp: None };
@@ -2075,40 +2156,18 @@ impl Runtime {
         crate::executor::run_plan(self, plan, &single::Single, &mut |i| self.trace_layer(trace, i, 1))
     }
 
-    fn gemm(
-        &self,
-        name: &str,
-        w: &DeviceMatrix,
-        bias: Option<&CudaSlice<f32>>,
-        x: &CudaView<f32>,
-        out: &CudaSlice<f32>,
-        rows: usize,
-        tokens: usize,
-    ) -> Result<()> {
+    fn gemm(&self, name: &str, w: &DeviceMatrix, bias: Option<&CudaSlice<f32>>, x: &CudaView<f32>, out: &CudaSlice<f32>, rows: usize, tokens: usize) -> Result<()> {
         let mut b = self.launcher(self.kernel(name));
         w.args(&mut b, &self.buf.dummy);
         let n = tokens as i32;
         b.arg(bias.unwrap_or(&self.buf.dummy)).arg(x).arg(out).arg(&n);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, GEMM_TILE), grid(tokens, GEMM_TILE), 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, GEMM_TILE), grid(tokens, GEMM_TILE), 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tc(
-        &self,
-        name: &str,
-        w: &DeviceMatrix,
-        bias: Option<&CudaSlice<f32>>,
-        x: (CudaView<u16>, CudaView<u16>),
-        out: GemmOut,
-        rows: usize,
-        tokens: usize,
-    ) -> Result<()> {
+    fn tc(&self, name: &str, w: &DeviceMatrix, bias: Option<&CudaSlice<f32>>, x: (CudaView<u16>, CudaView<u16>), out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
         let choice = crate::codegen::select_act(&self.spec, &self.target, name, tokens, w.kind(), !matches!(w, DeviceMatrix::Fp4 { act: false, .. }))?;
         self.tc_choice(&choice, w, bias, x, out, rows, tokens)
     }
@@ -2142,6 +2201,7 @@ impl Runtime {
             (GemmPath::Ggr, _, _) => return self.tc_ggr(choice, w, bias, x, out, rows, tokens),
             (GemmPath::Ggv, _, _) => return self.tc_ggv(choice, w, bias, x, out, rows),
             (GemmPath::Ggb, _, _) => return self.tc_ggb(choice, w, bias, x, out, rows, tokens),
+            (GemmPath::Affb, _, _) => return self.tc_affb(choice, w, bias, x, out, rows, tokens),
             _ => {}
         }
         let (kernel, tile) = (choice.name.as_str(), choice.tile);
@@ -2154,36 +2214,18 @@ impl Runtime {
         };
         let n = tokens as i32;
         b.arg(&n);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1),
-            block_dim: (tile.threads(), 1, 1),
-            shared_mem_bytes: self.smem[kernel],
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
 
-    fn tc_rows(
-        &self,
-        choice: &crate::codegen::KernelChoice,
-        w: &DeviceMatrix,
-        x: (CudaView<u16>, CudaView<u16>),
-        out: GemmOut,
-        rows: usize,
-        tokens: usize,
-    ) -> Result<()> {
+    fn tc_rows(&self, choice: &crate::codegen::KernelChoice, w: &DeviceMatrix, x: (CudaView<u16>, CudaView<u16>), out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
         let GemmOut::F32(o) = out else { unreachable!("tc_rows writes f32") };
         let n = tokens as i32;
         let mut b = self.launcher(self.kernel(&choice.name));
         w.args(&mut b, &self.buf.dummy);
         b.arg(&self.buf.dummy).arg(&x.0).arg(&x.1).arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16).arg(&n);
-        unsafe {
-            b.launch(LaunchConfig {
-                grid_dim: (rows as u32, tokens.div_ceil(crate::codegen::ROWS_MAX_TOKENS) as u32, 1),
-                block_dim: (256, 1, 1),
-                shared_mem_bytes: 0,
-            })
-        }?;
+        unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, tokens.div_ceil(crate::codegen::ROWS_MAX_TOKENS) as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }
 
@@ -2216,17 +2258,13 @@ impl Runtime {
         };
         let n = tokens as i32;
         b.arg(&n);
-        let config = LaunchConfig {
-            grid_dim: (grid(tokens, tile.bm), grid(rows, tile.bn), 1),
-            block_dim: (tile.threads(), 1, 1),
-            shared_mem_bytes: self.smem[kernel],
-        };
+        let config = LaunchConfig { grid_dim: (grid(tokens, tile.bm), grid(rows, tile.bn), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tc_ggv(
+    fn tc_affb(
         &self,
         choice: &crate::codegen::KernelChoice,
         w: &DeviceMatrix,
@@ -2234,7 +2272,31 @@ impl Runtime {
         x: (CudaView<u16>, CudaView<u16>),
         out: GemmOut,
         rows: usize,
+        tokens: usize,
     ) -> Result<()> {
+        let DeviceMatrix::Affine { words, params, affine, cols } = w else { unreachable!("tc_affb takes affine weights") };
+        let (r, c, bits, group, has_bias, awq) = (rows as i32, *cols as i32, affine.bits as i32, affine.group as i32, affine.bias.is_some() as i32, (affine.order == kir::dequant::Pack::Awq) as i32);
+        let mut b = self.launcher(self.kernel("affine_dequant_bf16"));
+        b.arg(words).arg(params).arg(&self.ggb_scratch).arg(&r).arg(&c).arg(&bits).arg(&group).arg(&has_bias).arg(&awq);
+        unsafe { b.launch(cfg(grid(rows * cols, 256), 256)) }?;
+        let tile = choice.tile;
+        let kernel = choice.name.as_str();
+        let mut b = self.launcher(self.kernel(kernel));
+        b.arg(&self.ggb_scratch).arg(&self.buf.dummy);
+        b.arg(bias.unwrap_or(&self.buf.dummy)).arg(&x.0).arg(&x.1);
+        match out {
+            GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
+            GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
+        };
+        let n = tokens as i32;
+        b.arg(&n);
+        let config = LaunchConfig { grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
+        unsafe { b.launch(config) }?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tc_ggv(&self, choice: &crate::codegen::KernelChoice, w: &DeviceMatrix, bias: Option<&CudaSlice<f32>>, x: (CudaView<u16>, CudaView<u16>), out: GemmOut, rows: usize) -> Result<()> {
         let DeviceMatrix::Ggml { data, table } = w else { unreachable!("tc_ggv takes GGUF weights") };
         let mut b = self.launcher(self.kernel(&choice.name));
         b.arg(data).arg(table);
@@ -2275,11 +2337,7 @@ impl Runtime {
             GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
         };
         b.arg(&self.f8b_part).arg(&n).arg(&s);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, shape.rows()), splits as u32, 1),
-            block_dim: (shape.threads(), 1, 1),
-            shared_mem_bytes: shape.smem(),
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, shape.rows()), splits as u32, 1), block_dim: (shape.threads(), 1, 1), shared_mem_bytes: shape.smem() };
         unsafe { b.launch(config) }?;
         if splits == 1 {
             return Ok(());
@@ -2330,11 +2388,7 @@ impl Runtime {
             GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
         };
         b.arg(&self.f8b_part).arg(&n).arg(&s);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, shape.rows()), splits as u32, 1),
-            block_dim: (shape.threads(), 1, 1),
-            shared_mem_bytes: shape.smem(),
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, shape.rows()), splits as u32, 1), block_dim: (shape.threads(), 1, 1), shared_mem_bytes: shape.smem() };
         unsafe { b.launch(config) }?;
         if splits == 1 {
             return Ok(());
@@ -2355,15 +2409,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn tc_f4b(
-        &self,
-        choice: &crate::codegen::KernelChoice,
-        w: &DeviceMatrix,
-        x: (CudaView<u16>, CudaView<u16>),
-        out: GemmOut,
-        rows: usize,
-        tokens: usize,
-    ) -> Result<()> {
+    fn tc_f4b(&self, choice: &crate::codegen::KernelChoice, w: &DeviceMatrix, x: (CudaView<u16>, CudaView<u16>), out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
         use crate::codegen::{BATCH_REDUCE_BLOCK as F4B_REDUCE_BLOCK, BatchShape};
         let DeviceMatrix::Fp4 { packed, .. } = w else { unreachable!("tc_f4b takes NVFP4 weights") };
         let width = packed.len() * 2 / rows;
@@ -2378,11 +2424,7 @@ impl Runtime {
             GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
         };
         b.arg(&self.f4b_part).arg(&n).arg(&s);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, shape.rows()), splits as u32, 1),
-            block_dim: (shape.threads(), 1, 1),
-            shared_mem_bytes: shape.smem(),
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, shape.rows()), splits as u32, 1), block_dim: (shape.threads(), 1, 1), shared_mem_bytes: shape.smem() };
         unsafe { b.launch(config) }?;
         if splits == 1 {
             return Ok(());
@@ -2487,27 +2529,14 @@ impl Runtime {
         let config = if fa.per_token {
             LaunchConfig { grid_dim: (tokens as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }
         } else {
-            LaunchConfig {
-                grid_dim: ((width / crate::codegen::FP8_BLOCK) as u32, tokens as u32, 1),
-                block_dim: ((crate::codegen::FP8_BLOCK / 2) as u32, 1, 1),
-                shared_mem_bytes: 0,
-            }
+            LaunchConfig { grid_dim: ((width / crate::codegen::FP8_BLOCK) as u32, tokens as u32, 1), block_dim: ((crate::codegen::FP8_BLOCK / 2) as u32, 1, 1), shared_mem_bytes: 0 }
         };
         unsafe { b.launch(config) }?;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tc_fp4(
-        &self,
-        fa: &Fp4Act,
-        choice: &crate::codegen::KernelChoice,
-        w: &DeviceMatrix,
-        x: (CudaView<u16>, CudaView<u16>),
-        out: GemmOut,
-        rows: usize,
-        tokens: usize,
-    ) -> Result<()> {
+    fn tc_fp4(&self, fa: &Fp4Act, choice: &crate::codegen::KernelChoice, w: &DeviceMatrix, x: (CudaView<u16>, CudaView<u16>), out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
         let DeviceMatrix::Fp4 { packed, scales, .. } = w else { unreachable!("tc_fp4 takes NVFP4 weights") };
         self.quant_fp4(fa, choice, w, x, rows, tokens)?;
         let (kernel, tile) = (choice.name.as_str(), choice.tile);
@@ -2562,11 +2591,7 @@ impl Runtime {
         };
         let n = tokens as i32;
         b.arg(&n);
-        let config = LaunchConfig {
-            grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1),
-            block_dim: (tile.threads(), 1, 1),
-            shared_mem_bytes: self.smem[kernel],
-        };
+        let config = LaunchConfig { grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -2575,39 +2600,21 @@ impl Runtime {
         self.rms_split_into(x, w, &out.hi.as_view(), &out.lo.as_view(), tokens)
     }
 
-    fn rms_split_into(
-        &self,
-        x: &CudaView<f32>,
-        w: &CudaSlice<f32>,
-        hi: &CudaView<u16>,
-        lo: &CudaView<u16>,
-        tokens: usize,
-    ) -> Result<()> {
+    fn rms_split_into(&self, x: &CudaView<f32>, w: &CudaSlice<f32>, hi: &CudaView<u16>, lo: &CudaView<u16>, tokens: usize) -> Result<()> {
         let mut b = self.launcher(self.kernel("rms_split"));
         b.arg(x).arg(w).arg(hi).arg(lo);
         unsafe { b.launch(cfg(tokens as u32, 256)) }?;
         Ok(())
     }
 
-    fn rmsnorm_rows(
-        &self,
-        x: &CudaSlice<f32>,
-        w: &CudaSlice<f32>,
-        out: &CudaSlice<f32>,
-        tokens: usize,
-    ) -> Result<()> {
+    fn rmsnorm_rows(&self, x: &CudaSlice<f32>, w: &CudaSlice<f32>, out: &CudaSlice<f32>, tokens: usize) -> Result<()> {
         let mut b = self.launcher(self.kernel("rmsnorm"));
         b.arg(x).arg(w).arg(out);
         unsafe { b.launch(cfg(tokens as u32, 1024)) }?;
         Ok(())
     }
 
-    fn prefill_chunk(
-        &mut self,
-        tokens: &[u32],
-        start: usize,
-        all_logits: Option<&CudaSlice<f32>>,
-    ) -> Result<()> {
+    fn prefill_chunk(&mut self, tokens: &[u32], start: usize, all_logits: Option<&CudaSlice<f32>>) -> Result<()> {
         self.prefill_chunk_traced(tokens, start, all_logits, None)
     }
 
@@ -2661,6 +2668,51 @@ impl Runtime {
         Ok(())
     }
 
+    fn gdn_conv_qk_norm(&self, g: &DeviceGdn, threads: u32, n: usize) -> Result<()> {
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let la = &gb.la;
+        let slot = g.slot + self.seq * self.spec.linear_layers() as i32;
+        let ntok = n as i32;
+        let mut b = self.launcher(self.kernel(crate::codegen::DELTA_CONV_QK_NORM));
+        b.arg(&gb.pre_lin).arg(&g.conv).arg(&*gb.conv_state).arg(&slot).arg(&gb.pre_mix).arg(&gb.qn).arg(&gb.kn);
+        unsafe { b.launch(LaunchConfig { grid_dim: (la.conv_dim().div_ceil(threads as usize) as u32, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
+        let mut b = self.launcher(self.kernel("gdn_conv_keep"));
+        b.arg(&gb.pre_lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
+        unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
+        Ok(())
+    }
+
+    fn gdn_norm_quant(&self, g: &DeviceGdn, weight: crate::plan::Weight, threads: u32, n: usize) -> Result<bool> {
+        let choice = crate::codegen::select_act(&self.spec, &self.target, weight.name(), n, g.out.kind(), true)?;
+        let (Some(fa), crate::codegen::GemmPath::F8a, Some("quant_rows_fp8_token")) = (&self.fp8_act, choice.path, choice.quant) else { return Ok(false) };
+        if !fa.per_token || !self.kernels.contains_key(crate::codegen::DELTA_GATED_NORM_QUANT) {
+            return Ok(false);
+        }
+        let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
+        let mut b = self.launcher(self.kernel(crate::codegen::DELTA_GATED_NORM_QUANT));
+        b.arg(&gb.o).arg(&gb.pre_lin).arg(&g.norm).arg(&gb.planes.hi).arg(&gb.planes.lo).arg(&fa.q).arg(&fa.scale);
+        unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
+        Ok(true)
+    }
+
+    fn tc_quantised(&self, name: &str, w: &DeviceMatrix, bias: Option<&CudaSlice<f32>>, out: GemmOut, rows: usize, tokens: usize) -> Result<()> {
+        let choice = crate::codegen::select_act(&self.spec, &self.target, name, tokens, w.kind(), true)?;
+        let fa = self.fp8_act.as_ref().context("a quantised input needs fp8 act buffers")?;
+        let (kernel, tile) = (choice.name.as_str(), choice.tile);
+        let mut b = self.launcher(self.kernel(kernel));
+        w.args(&mut b, &self.buf.dummy);
+        b.arg(bias.unwrap_or(&self.buf.dummy)).arg(&fa.q).arg(&fa.scale);
+        match out {
+            GemmOut::F32(o) => b.arg(o).arg(&self.pre.dummy_u16).arg(&self.pre.dummy_u16),
+            GemmOut::Planes(p) => b.arg(&self.buf.dummy).arg(&p.hi).arg(&p.lo),
+        };
+        let n = tokens as i32;
+        b.arg(&n);
+        let config = LaunchConfig { grid_dim: (grid(rows, tile.bn), grid(tokens, tile.bm), 1), block_dim: (tile.threads(), 1, 1), shared_mem_bytes: self.smem[kernel] };
+        unsafe { b.launch(config) }?;
+        Ok(())
+    }
+
     fn gdn_scan_rows(&self, mix: &CudaView<f32>, o: &CudaView<f32>, slot: i32, n: usize) -> Result<()> {
         let gb = self.gdn.as_ref().expect("linear layers have gdn buffers");
         let la = &gb.la;
@@ -2675,20 +2727,7 @@ impl Runtime {
             ov.side.wait(&ov.fork)?;
         }
         let mut b = self.launcher(self.kernel("gdn_chunk_prep"));
-        b.arg(&gb.qn)
-            .arg(&gb.kn)
-            .arg(mix)
-            .arg(&gb.g)
-            .arg(&gb.beta)
-            .arg(&gb.w)
-            .arg(&gb.u)
-            .arg(&gb.aqk)
-            .arg(&gb.gc)
-            .arg(&gb.qe)
-            .arg(&gb.kt)
-            .arg(&ntok)
-            .arg(&ov.ready)
-            .arg(&epoch);
+        b.arg(&gb.qn).arg(&gb.kn).arg(mix).arg(&gb.g).arg(&gb.beta).arg(&gb.w).arg(&gb.u).arg(&gb.aqk).arg(&gb.gc).arg(&gb.qe).arg(&gb.kt).arg(&ntok).arg(&ov.ready).arg(&epoch);
         let smem = self.smem["gdn_chunk_prep"];
         unsafe { b.launch(launch((la.value_heads as u32, chunks, 1), 256, smem)) }?;
         let scan = self.kernel("gdn_chunk_scan");
@@ -2696,18 +2735,7 @@ impl Runtime {
         let scan_cfg = launch(scan_grid, self.linear_tuning.chunk_threads(), 0);
         let run_scan = || -> Result<(), cudarc::driver::DriverError> {
             let mut b = if ov.concurrent { crate::launch::Launch::new(&ov.side, scan, false, 0) } else { self.launcher(scan) };
-            b.arg(&gb.w)
-                .arg(&gb.qe)
-                .arg(&gb.kt)
-                .arg(&gb.u)
-                .arg(&gb.aqk)
-                .arg(&gb.gc)
-                .arg(&*gb.ssm_state)
-                .arg(o)
-                .arg(&slot)
-                .arg(&ntok)
-                .arg(&ov.ready)
-                .arg(&epoch);
+            b.arg(&gb.w).arg(&gb.qe).arg(&gb.kt).arg(&gb.u).arg(&gb.aqk).arg(&gb.gc).arg(&*gb.ssm_state).arg(o).arg(&slot).arg(&ntok).arg(&ov.ready).arg(&epoch);
             unsafe { b.launch(scan_cfg) }
         };
         if ov.concurrent {
@@ -2745,11 +2773,7 @@ impl Runtime {
             .arg(&self.mm_table)
             .arg(&mm_stride)
             .arg(&self.seq);
-        let config = LaunchConfig {
-            grid_dim: ((2 * a.kv_heads) as u32, n as u32, 1),
-            block_dim: (a.head_dim.max(32) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: ((2 * a.kv_heads) as u32, n as u32, 1), block_dim: (a.head_dim.max(32) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -2783,11 +2807,7 @@ impl Runtime {
             .arg(&self.mm_bidi)
             .arg(&self.key_limit);
         let rows = crate::codegen::flash_rows(a.head_dim, self.kv_planes);
-        let config = LaunchConfig {
-            grid_dim: (grid(n, rows), a.heads as u32, 1),
-            block_dim: (rows as u32 * 2, 1, 1),
-            shared_mem_bytes: self.smem["flash_mma"],
-        };
+        let config = LaunchConfig { grid_dim: (grid(n, rows), a.heads as u32, 1), block_dim: (rows as u32 * 2, 1, 1), shared_mem_bytes: self.smem["flash_mma"] };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -2803,13 +2823,7 @@ impl Runtime {
         self.tc("down", &l.down, None, pre.act_planes.all(), GemmOut::F32(&pre.x), hidden, n)
     }
 
-    fn prefill_chunk_traced(
-        &mut self,
-        tokens: &[u32],
-        start: usize,
-        all_logits: Option<&CudaSlice<f32>>,
-        trace: Option<&CudaSlice<f32>>,
-    ) -> Result<()> {
+    fn prefill_chunk_traced(&mut self, tokens: &[u32], start: usize, all_logits: Option<&CudaSlice<f32>>, trace: Option<&CudaSlice<f32>>) -> Result<()> {
         let n = tokens.len();
         self.check_tokens(tokens)?;
         self.settle([self.seq as usize])?;
@@ -2828,11 +2842,7 @@ impl Runtime {
 
     fn prefill(&mut self, tokens: &[u32], all_logits: bool) -> Result<Vec<f32>> {
         let vocab = self.spec.dims.vocab;
-        let scratch = if all_logits {
-            Some(self.stream.alloc_zeros::<f32>(self.prefill_limit * vocab)?)
-        } else {
-            None
-        };
+        let scratch = if all_logits { Some(self.stream.alloc_zeros::<f32>(self.prefill_limit * vocab)?) } else { None };
         let mut out = Vec::new();
         for (c, piece) in tokens.chunks(self.prefill_limit).enumerate() {
             self.prefill_chunk(piece, c * self.prefill_limit, scratch.as_ref())?;
@@ -2883,41 +2893,18 @@ impl Runtime {
         graph.context("empty graph")
     }
 
-    pub fn generate(
-        &mut self,
-        prompt: &[u32],
-        new_tokens: usize,
-        sampling: Sampling,
-    ) -> Result<Generation> {
+    pub fn generate(&mut self, prompt: &[u32], new_tokens: usize, sampling: Sampling) -> Result<Generation> {
         self.generate_with(prompt, new_tokens, sampling, &[], false, &mut |_| true)
     }
 
-    pub fn generate_until(
-        &mut self,
-        prompt: &[u32],
-        new_tokens: usize,
-        sampling: Sampling,
-        stop: &[u32],
-        on_tokens: &mut dyn FnMut(&[u32]) -> bool,
-    ) -> Result<Generation> {
+    pub fn generate_until(&mut self, prompt: &[u32], new_tokens: usize, sampling: Sampling, stop: &[u32], on_tokens: &mut dyn FnMut(&[u32]) -> bool) -> Result<Generation> {
         self.generate_with(prompt, new_tokens, sampling, stop, true, on_tokens)
     }
 
-    pub fn generate_with(
-        &mut self,
-        prompt: &[u32],
-        new_tokens: usize,
-        sampling: Sampling,
-        stop: &[u32],
-        chunked: bool,
-        on_tokens: &mut dyn FnMut(&[u32]) -> bool,
-    ) -> Result<Generation> {
+    pub fn generate_with(&mut self, prompt: &[u32], new_tokens: usize, sampling: Sampling, stop: &[u32], chunked: bool, on_tokens: &mut dyn FnMut(&[u32]) -> bool) -> Result<Generation> {
         ensure!(self.comm.is_none(), "a tensor parallel rank generates through the scheduler, not the single stream loop");
         ensure!(!prompt.is_empty() && new_tokens > 0, "empty prompt or nothing to generate");
-        ensure!(
-            prompt.len() + new_tokens <= self.max_ctx,
-            "prompt plus generation exceeds max_ctx"
-        );
+        ensure!(prompt.len() + new_tokens <= self.max_ctx, "prompt plus generation exceeds max_ctx");
         let started = Instant::now();
         self.stream.memcpy_htod(&[0i32], &mut self.buf.count)?;
         self.reset_linear_state()?;
@@ -2966,8 +2953,7 @@ impl Runtime {
         self.stream.synchronize()?;
         let decode_secs = started.elapsed().as_secs_f64();
         let free_now = self.ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
-        let peak_device_bytes =
-            (self.baseline_free.saturating_sub(free_now) as u64).max(self.device_bytes);
+        let peak_device_bytes = (self.baseline_free.saturating_sub(free_now) as u64).max(self.device_bytes);
         Ok(Generation { tokens, prefill_secs, decode_secs, peak_device_bytes })
     }
 
@@ -2987,29 +2973,11 @@ impl Runtime {
         let seq_slots = self.spec.linear_layers() as i32;
         let mut b = self.launcher(self.kernel("gdn_conv_step"));
         b.arg(&gb.pre_lin).arg(&g.conv).arg(&*gb.conv_state).arg(&gb.pre_mix).arg(&g.slot).arg(&seq_slots).arg(slots);
-        let config = LaunchConfig {
-            grid_dim: (grid(la.conv_dim(), 256), n as u32, 1),
-            block_dim: (256, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: (grid(la.conv_dim(), 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("gdn_step"));
-        b.arg(&gb.pre_mix)
-            .arg(&gb.pre_lin)
-            .arg(&gb.pre_ba)
-            .arg(&g.neg_a)
-            .arg(&g.dt_bias)
-            .arg(&g.norm)
-            .arg(&*gb.ssm_state)
-            .arg(&gb.o)
-            .arg(&g.slot)
-            .arg(&seq_slots)
-            .arg(slots);
-        let config = LaunchConfig {
-            grid_dim: (la.value_heads as u32, n as u32, 1),
-            block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        b.arg(&gb.pre_mix).arg(&gb.pre_lin).arg(&gb.pre_ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&g.norm).arg(&*gb.ssm_state).arg(&gb.o).arg(&g.slot).arg(&seq_slots).arg(slots);
+        let config = LaunchConfig { grid_dim: (la.value_heads as u32, n as u32, 1), block_dim: ((la.value_head_dim * self.linear_tuning.ksplit) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("split_rows"));
         let count = (n * la.value_dim()) as i32;
@@ -3091,10 +3059,7 @@ impl Runtime {
         if gb.ssm_pool.is_live(slot) {
             return Ok(());
         }
-        ensure!(
-            free >= need + STATE_FREE_MARGIN,
-            "{free} bytes of device memory free, a recurrent state slot needs {need} plus a margin"
-        );
+        ensure!(free >= need + STATE_FREE_MARGIN, "{free} bytes of device memory free, a recurrent state slot needs {need} plus a margin");
         gb.conv_pool.acquire(slot)?;
         if let Err(e) = gb.ssm_pool.acquire(slot) {
             gb.conv_pool.release(slot);
@@ -3207,7 +3172,7 @@ impl Runtime {
             self.stream.memcpy_htod(&[0i32, 0], &mut self.mm_meta.slice_mut(2 * slot..2 * slot + 2))?;
             return Ok(());
         };
-        ensure!(self.spec.rope.mrope.is_some() || self.spec.vision.as_ref().is_some_and(|v| v.config.tile_grid()), "the model has no mrope section in its spec");
+        ensure!(self.spec.rope.mrope.is_some() || self.spec.vision.as_ref().is_some_and(|v| v.config.tile_grid() || v.config.padded()), "the model has no mrope section in its spec");
         let n = plan.positions.len();
         ensure!(n <= self.max_ctx, "media prompt longer than max_ctx");
         let hidden = self.spec.dims.hidden;
@@ -3328,10 +3293,7 @@ impl Runtime {
         let gb = self.gdn.as_ref().context("no linear layers")?;
         let conv = self.slots * gb.conv_words();
         let ssm = self.slots * gb.ssm_words();
-        Ok(LinearStates {
-            conv: self.stream.clone_dtoh(&gb.conv_state.slice(..conv))?,
-            state: gb.ssm_floats(self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?),
-        })
+        Ok(LinearStates { conv: self.stream.clone_dtoh(&gb.conv_state.slice(..conv))?, state: gb.ssm_floats(self.stream.clone_dtoh(&gb.ssm_state.slice(..ssm))?) })
     }
 
     pub fn hidden_states(&mut self, tokens: &[u32], real: usize, layers: &[usize]) -> Result<Vec<f32>> {
@@ -3471,11 +3433,7 @@ impl Runtime {
             .arg(&self.mm_meta)
             .arg(&self.mm_table)
             .arg(&0i32);
-        let config = LaunchConfig {
-            grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1),
-            block_dim: (a.head_dim.max(32) as u32, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let config = LaunchConfig { grid_dim: ((a.heads + 2 * a.kv_heads) as u32, n as u32, 1), block_dim: (a.head_dim.max(32) as u32, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         Ok(())
     }
@@ -3535,11 +3493,7 @@ impl Runtime {
         })
     }
 
-    pub fn generate_batch(
-        &mut self,
-        prompts: &[Vec<u32>],
-        new_tokens: usize,
-    ) -> Result<BatchGeneration> {
+    pub fn generate_batch(&mut self, prompts: &[Vec<u32>], new_tokens: usize) -> Result<BatchGeneration> {
         ensure!(self.use_mma, "batch decode needs the tensor core path");
         ensure!(prompts.len() == self.batch, "expected {} prompts", self.batch);
         let len = prompts[0].len();
@@ -3576,10 +3530,7 @@ impl Runtime {
         self.stream.synchronize()?;
         let decode_secs = started.elapsed().as_secs_f64();
         let history = self.stream.clone_dtoh(&bb.history)?;
-        let tokens = history
-            .chunks(self.max_ctx)
-            .map(|h| h[..new_tokens].iter().map(|&t| t as u32).collect())
-            .collect();
+        let tokens = history.chunks(self.max_ctx).map(|h| h[..new_tokens].iter().map(|&t| t as u32).collect()).collect();
         Ok(BatchGeneration { tokens, prefill_secs, decode_secs })
     }
 }

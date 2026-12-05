@@ -39,7 +39,14 @@ fn the_nano_9b_pattern_string_becomes_mixer_attention_and_mlp_layers_from_the_fa
     let spec = serving(&config("nemotron-nano-9b-v2.config.json")).unwrap_or_else(|e| panic!("{e:#}"));
     let pattern = "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-";
     assert_eq!(spec.layers.count, 56);
-    let kinds: String = (0..56).map(|i| match spec.block(i) { Block::Linear => 'M', Block::Full => '*', Block::Mlp => '-', other => panic!("layer {i} is {other:?}") }).collect();
+    let kinds: String = (0..56)
+        .map(|i| match spec.block(i) {
+            Block::Linear => 'M',
+            Block::Full => '*',
+            Block::Mlp => '-',
+            other => panic!("layer {i} is {other:?}"),
+        })
+        .collect();
     assert_eq!(kinds, pattern);
     assert!(spec.layers.split);
     assert_eq!((spec.linear_layers(), spec.attention_layers()), (27, 4));

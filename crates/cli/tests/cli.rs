@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_inference-bench"))
+    Command::new(std::env::var_os("NEXTEST_BIN_EXE_inference-bench").unwrap_or_else(|| env!("CARGO_BIN_EXE_inference-bench").into()))
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -61,11 +61,7 @@ fn bench_streams_prints_and_saves_one_result() {
 fn bench_against_a_missing_model_exits_nonzero_and_saves_the_error() {
     let out = tmp("missing");
     let s = server(&["qwen3"]);
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "bench", "--target", &format!("openai:{}", s.url)])
-        .args(["--model", "nope", "--prompt", "x"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "bench", "--target", &format!("openai:{}", s.url)]).args(["--model", "nope", "--prompt", "x"]).output().unwrap();
     assert!(!o.status.success());
     assert!(stdout(&o).contains("model not found"), "{}", stdout(&o));
     let saved = store::load_all(&out);
@@ -133,11 +129,7 @@ fn batch_runs_each_size_concurrently_and_prints_json() {
 #[test]
 fn an_unreachable_openai_backend_is_a_failed_run_not_a_crash() {
     let out = tmp("dead");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "bench", "--target", "openai:http://127.0.0.1:1"])
-        .args(["--model", "m", "--prompt", "x"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "bench", "--target", "openai:http://127.0.0.1:1"]).args(["--model", "m", "--prompt", "x"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(store::load_all(&out)[0].error.as_ref().unwrap().kind, ErrorKind::Unreachable);
 }
@@ -146,10 +138,7 @@ fn an_unreachable_openai_backend_is_a_failed_run_not_a_crash() {
 fn run_without_a_backend_flag_runs_the_native_engine() {
     let out = tmp("native");
     let spec = out.join("missing.toml");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "run", "--model", spec.to_str().unwrap(), "--prompt", "x", "--json"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "run", "--model", spec.to_str().unwrap(), "--prompt", "x", "--json"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
     let printed: Vec<RunResult> = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(printed[0].backend, "specrt");
@@ -181,8 +170,8 @@ fn an_unknown_flag_or_target_is_a_clear_error() {
 }
 
 fn spec_body(name: &str, layers: u32) -> String {
-    let base = specrt_spec("qwen3-0.6b.toml");
-    base.replace("name = \"qwen3-0.6b\"", &format!("name = \"{name}\"")).replace("count = 28", &format!("count = {layers}"))
+    let base = specrt_spec("qwen3-0.6b.kir");
+    base.replace("spec \"qwen3-0.6b\" {", &format!("spec \"{name}\" {{")).replace("count = 28;", &format!("count = {layers};"))
 }
 
 fn specrt_spec(file: &str) -> String {
@@ -211,11 +200,11 @@ fn specs_update_status_and_rollback() {
     assert!(text.contains("cache        empty, using the embedded snapshot"), "{text}");
     assert!(text.lines().any(|l| l.starts_with("llama-3.2-1b") && l.contains("embedded")), "{text}");
 
-    publish(&script, &[("qwen3-0.6b.toml", spec_body("qwen3-0.6b", 2)), ("new-model.toml", spec_body("new-model", 3))], "v1", "aaaaaaa1111");
+    publish(&script, &[("qwen3-0.6b.kir", spec_body("qwen3-0.6b", 2)), ("new-model.kir", spec_body("new-model", 3))], "v1", "aaaaaaa1111");
     let o = specs_cmd(&out, &s.url, &["update"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(stdout(&o).trim(), "specs updated: added new-model, qwen3-0.6b");
-    publish(&script, &[("qwen3-0.6b.toml", spec_body("qwen3-0.6b", 4)), ("new-model.toml", spec_body("new-model", 3))], "v2", "bbbbbbb2222");
+    publish(&script, &[("qwen3-0.6b.kir", spec_body("qwen3-0.6b", 4)), ("new-model.kir", spec_body("new-model", 3))], "v2", "bbbbbbb2222");
     assert_eq!(stdout(&specs_cmd(&out, &s.url, &["update"])).trim(), "specs updated: updated qwen3-0.6b");
     assert_eq!(stdout(&specs_cmd(&out, &s.url, &["update"])).trim(), "specs are up to date");
 
@@ -246,7 +235,7 @@ fn a_failed_specs_update_exits_nonzero_and_status_shows_it() {
 }
 
 fn kernels_output(target: &str) -> String {
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.toml");
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.kir");
     let o = bin().args(["kernels", "--spec", spec.to_str().unwrap(), "--target", target]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     stdout(&o)
@@ -276,7 +265,7 @@ fn kernels_prints_wgsl_with_and_without_subgroups() {
 
 #[test]
 fn kernels_rejects_an_unknown_target() {
-    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.toml");
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/qwen3-0.6b.kir");
     let o = bin().args(["kernels", "--spec", spec.to_str().unwrap(), "--target", "sm_50"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("sm_50"));
@@ -289,10 +278,7 @@ fn fixture_dir(name: &str) -> String {
 #[test]
 fn launch_plan_prints_the_fit_as_json_and_text_and_changes_nothing() {
     let out = tmp("launch-plan");
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--output", "json", "--assume-free-mib", "24576"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--output", "json", "--assume-free-mib", "24576"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["source"], "disk");
@@ -300,10 +286,7 @@ fn launch_plan_prints_the_fit_as_json_and_text_and_changes_nothing() {
     assert_eq!(v["bind"], "127.0.0.1:8080");
     assert_eq!(v["context"], 4096);
     assert!(v["kv_cache_bytes"].as_u64().unwrap() > 0);
-    let o = bin()
-        .args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--access", "lan", "--assume-free-mib", "0"])
-        .output()
-        .unwrap();
+    let o = bin().args(["--out", out.to_str().unwrap(), "launch", &fixture_dir("tiny-qwen3.5"), "--plan", "--access", "lan", "--assume-free-mib", "0"]).output().unwrap();
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.contains("does not fit in free memory"), "{text}");
     assert!(text.contains("0.0.0.0:8080 (LAN, API key required)"), "{text}");

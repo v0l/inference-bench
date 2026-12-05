@@ -45,7 +45,7 @@ fn single_plane_is_the_default_for_the_measured_families_and_the_exact_path_stay
         spec.runtime.split_activations = Some(true);
         assert!(spec.split_activations(), "{name}");
     }
-    let explicit = Spec::load(&root().join("specs/llama-3.2-1b.toml")).unwrap();
+    let explicit = Spec::load(&root().join("specs/llama-3.2-1b.kir")).unwrap();
     assert!(explicit.split_activations());
 }
 

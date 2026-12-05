@@ -59,11 +59,7 @@ impl Default for ServerState {
             span: crate::serving::Span::Five,
             placement: None,
             placement_seen: None,
-            runtime: tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("tokio runtime"),
+            runtime: tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"),
         }
     }
 }
@@ -83,9 +79,7 @@ impl ServerState {
         }
         let source = engine.clone();
         config = config.with_thinking(engine.thinking());
-        let factory = move |_: Option<usize>| {
-            Ok(Box::new(EngineBackend::new(engine.clone())) as Box<dyn inference_bench_core::target::Target>)
-        };
+        let factory = move |_: Option<usize>| Ok(Box::new(EngineBackend::new(engine.clone())) as Box<dyn inference_bench_core::target::Target>);
         self.runtime.block_on(Server::new(config).with_factory(factory).with_model_source(source).with_gpu_probe(std::sync::Arc::new(|| None)).start())
     }
 
@@ -240,7 +234,13 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 hint(ui, "1 swaps models on load. Higher keeps several loaded if they fit in memory.");
             });
             let mut any = app.settings.server.any_model_name;
-            if switch(ui, "answer to any model name", &mut any, "Answer to any model name when one model is loaded", "Callers keep working when you switch models. With none or several loaded, unknown names still fail.") {
+            if switch(
+                ui,
+                "answer to any model name",
+                &mut any,
+                "Answer to any model name when one model is loaded",
+                "Callers keep working when you switch models. With none or several loaded, unknown names still fail.",
+            ) {
                 app.settings.server.any_model_name = any;
                 app.save_settings();
             }

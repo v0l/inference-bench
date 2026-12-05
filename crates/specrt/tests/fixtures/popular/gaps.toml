@@ -7,6 +7,7 @@ excluded = [
   "bigscience/bloomz-560m",
 ]
 
+
 [parked."model_type llada"]
 issue = 1336
 reason = "masked diffusion LM: every step re-runs the whole block bidirectionally, so no KV reuse and a separate scheduler loop; not on the main-lab list and vLLM does not serve it. The forward pass is the llama family with a non-causal mask"
@@ -18,6 +19,7 @@ reason = "masked diffusion LM: every step re-runs the whole block bidirectionall
 "model_type gemma4_unified" = 1194
 "Gemma 4 per-layer input embeddings (hidden_size_per_layer_input) are not supported yet" = 1239
 "vision_config not read" = 1237
+"vision_config run on a tiny fixture only" = 1865
 "vision_config and audio_config not read" = 1237
 "model_type gpt2" = 1195
 "model_type qwen3_vl" = 1197

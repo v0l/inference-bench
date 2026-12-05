@@ -161,7 +161,16 @@ mod tests {
     use super::*;
 
     fn rules() -> Rules {
-        Rules { max_tokens: 50, frame_rate: 12.5, short_words: 4, frames_after_eos: 1, frames_after_eos_short: 3, eos_threshold: 4.0, min_frames_before_eos: 0, frame_budget: kir::expr::Expr::parse("ceil((tokens / 3 + 2) * frame_rate)").unwrap() }
+        Rules {
+            max_tokens: 50,
+            frame_rate: 12.5,
+            short_words: 4,
+            frames_after_eos: 1,
+            frames_after_eos_short: 3,
+            eos_threshold: 4.0,
+            min_frames_before_eos: 0,
+            frame_budget: kir::expr::Expr::parse("ceil((tokens / 3 + 2) * frame_rate)").unwrap(),
+        }
     }
 
     #[test]

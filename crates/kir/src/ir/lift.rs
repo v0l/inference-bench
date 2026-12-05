@@ -36,10 +36,13 @@ pub fn tile_map(tile: &Tile, var: &str) -> Result<Ix, String> {
 }
 
 pub fn domain(stages: &[Light], n: u64) -> Result<u64, String> {
-    let tiles: Vec<&Tile> = stages.iter().filter_map(|s| match s {
-        Light::TileLoad { tile: Some(t), .. } | Light::TileStore { tile: Some(t), .. } => Some(t),
-        _ => None,
-    }).collect();
+    let tiles: Vec<&Tile> = stages
+        .iter()
+        .filter_map(|s| match s {
+            Light::TileLoad { tile: Some(t), .. } | Light::TileStore { tile: Some(t), .. } => Some(t),
+            _ => None,
+        })
+        .collect();
     match tiles.first() {
         None => Ok(n),
         Some(t) => {

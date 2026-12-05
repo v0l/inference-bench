@@ -1,0 +1,32 @@
+kir-kernel qsa_index_select {
+    args {
+        dim = "index_head_dim";
+        eps = "norm_eps";
+        heads = "index_heads";
+        layers = "index_pool_layers";
+        max_groups = "floor(max_context / index_ratio)";
+        q_offset = "qkv_append";
+        q_row = "qkv_row";
+        ratio = "index_ratio";
+        rot = "rotary_dim";
+        topk = "index_groups";
+        unit = "norm_unit_offset";
+    }
+    family = "group_topk";
+    param = [
+        { access = "read", name = "q", role = "activation", type = "f32" },
+        { access = "read", name = "norm", role = "weight", type = "f32" },
+        { access = "read", name = "keys", role = "activation", type = "bf16" },
+        { access = "write", name = "idx", role = "activation", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "block_table", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "pages", role = "value", type = "i32" },
+        { access = "read", name = "scale", role = "value", type = "f32" },
+        { access = "write", name = "scores", role = "activation", type = "f32" },
+    ];
+    threads = 128;
+}

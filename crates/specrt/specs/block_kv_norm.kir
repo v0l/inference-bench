@@ -1,0 +1,10 @@
+kir-kernel block_kv_norm {
+    args {
+        eps = "norm_eps";
+        start = 0;
+        stride = "head_dim";
+        width = "head_dim";
+    }
+    family = "rmsnorm_segment";
+    threads = 128;
+}

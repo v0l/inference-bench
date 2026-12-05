@@ -25,11 +25,70 @@ pub struct StageStats {
     pub tokens: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StageReport {
+    pub device: usize,
+    pub first_layer: usize,
+    pub end_layer: usize,
+    pub busy_secs: f64,
+    pub calls: u64,
+    pub offload: Option<crate::offload::OffloadStats>,
+    #[serde(default)]
+    pub rows: Option<crate::rowcache::RowCacheStats>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PipelineReport {
+    pub stages: Vec<StageReport>,
+    pub hop_secs: f64,
+    pub hops: u64,
+    pub hop_bytes: u64,
+}
+
+impl PipelineReport {
+    pub fn describe(&self) -> String {
+        let mut parts: Vec<String> = self
+            .stages
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let per_call = if s.calls == 0 { 0.0 } else { s.busy_secs / s.calls as f64 * 1000.0 };
+                let o = s.offload.unwrap_or_default();
+                format!(
+                    "stage{i} gpu{} layers {}..{} calls={} busy_ms_per_call={per_call:.1} hits={} misses={} host_to_vram_bytes={} nvme_reads={} nvme_read_bytes={}",
+                    s.device, s.first_layer, s.end_layer, s.calls, o.vram_hits, o.host_hits + o.nvme_reads, o.host_to_vram_bytes, o.nvme_reads, o.nvme_read_bytes
+                )
+            })
+            .collect();
+        let hop_ms = if self.hops == 0 { 0.0 } else { self.hop_secs / self.hops as f64 * 1000.0 };
+        parts.push(format!("hop calls={} ms_per_hop={hop_ms:.2} bytes={}", self.hops, self.hop_bytes));
+        for (i, s) in self.stages.iter().enumerate() {
+            if let Some(r) = s.rows {
+                parts.push(format!("stage{i} row_cache hits={} misses={} prefetched={} read_bytes={} hit_ratio={:.3}", r.hits, r.misses, r.prefetched, r.read_bytes, r.ratio()));
+            }
+        }
+        parts.join("; ")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PrefillStats {
     pub wall: Duration,
     pub micro_batches: u64,
     pub overlapped_calls: u64,
+}
+
+pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
+    let mut staged = spec.clone();
+    let off = &mut staged.runtime.offload;
+    if off.host_budget > 0 && stages > 1 {
+        off.host_budget /= stages as u64;
+    }
+    staged
+}
+
+pub fn stage_trace_path(path: &str, stage: usize, stages: usize) -> String {
+    if stages > 1 { format!("{path}.stage{stage}") } else { path.to_string() }
 }
 
 struct Lane<'a> {
@@ -75,21 +134,16 @@ impl Pipeline {
         let mut stages = Vec::new();
         let mut steppers = Vec::new();
         for (i, &(device, start, end)) in ranges.iter().enumerate() {
-            let rt = Runtime::load_stage(spec, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
+            let mut staged = with_stage_host_budget(spec, ranges.len());
+            if let Some(p) = staged.runtime.offload.routing_trace.take() {
+                staged.runtime.offload.routing_trace = Some(stage_trace_path(&p, i, ranges.len()));
+            }
+            let rt = Runtime::load_stage(&staged, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);
         }
         let stage_stats = vec![StageStats::default(); stages.len()];
-        Ok(Pipeline {
-            stages,
-            steppers,
-            ranges: ranges.to_vec(),
-            hop,
-            stats: HopStats::default(),
-            stage_stats,
-            prefill_stats: PrefillStats::default(),
-            micro_batch: 0,
-        })
+        Ok(Pipeline { stages, steppers, ranges: ranges.to_vec(), hop, stats: HopStats::default(), stage_stats, prefill_stats: PrefillStats::default(), micro_batch: 0 })
     }
 
     pub fn set_micro_batch(&mut self, tokens: usize) {
@@ -110,6 +164,25 @@ impl Pipeline {
 
     pub fn kv_blocks(&self) -> usize {
         self.stages.iter().map(|s| s.kv_blocks()).min().unwrap_or(0)
+    }
+
+    pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
+        self.stages.iter().filter_map(|s| s.offload_stats()).reduce(|a, b| a.plus(&b))
+    }
+
+    pub fn report(&self) -> PipelineReport {
+        PipelineReport {
+            stages: self
+                .stages
+                .iter()
+                .zip(&self.ranges)
+                .zip(&self.stage_stats)
+                .map(|((rt, &(device, first_layer, end_layer)), st)| StageReport { device, first_layer, end_layer, busy_secs: st.busy.as_secs_f64(), calls: st.calls, offload: rt.offload_stats(), rows: rt.row_cache_stats() })
+                .collect(),
+            hop_secs: self.stats.time.as_secs_f64(),
+            hops: self.stats.hops,
+            hop_bytes: self.stats.bytes,
+        }
     }
 
     pub fn chunk_limit(&self) -> usize {
@@ -206,11 +279,7 @@ impl Pipeline {
     pub fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>> {
         let micro = self.micro_batch;
         let began = Instant::now();
-        let out = if micro > 0 && micro < tokens.len() && self.stages.len() > 1 {
-            self.prefill_overlapped(slot, tokens, start, sample, micro)
-        } else {
-            self.prefill_slot(slot, tokens, start, sample)
-        };
+        let out = if micro > 0 && micro < tokens.len() && self.stages.len() > 1 { self.prefill_overlapped(slot, tokens, start, sample, micro) } else { self.prefill_slot(slot, tokens, start, sample) };
         self.prefill_stats.wall += began.elapsed();
         out
     }

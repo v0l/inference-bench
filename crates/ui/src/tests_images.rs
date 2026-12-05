@@ -143,7 +143,8 @@ fn the_real_engine_loads_the_tiny_pipeline_through_the_page_and_generates() {
     let mut h = harness_at("img-real", Tab::Models, egui::vec2(1280.0, 800.0));
     with_gpu(&mut h, 0, 96 << 30);
     let wake = h.state().wake.clone();
-    h.state_mut().engine = inference_bench_core::engine::Engine::with_factories_sampled(wake, inference_bench_core::native::specrt_factory(), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
+    h.state_mut().engine =
+        inference_bench_core::engine::Engine::with_factories_sampled(wake, inference_bench_core::native::specrt_factory(), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
     let m = image_model();
     h.state_mut().library.push(m.clone());
     h.state_mut().open_load_dialog(&m);
@@ -188,7 +189,17 @@ fn a_remembered_size_the_family_no_longer_offers_falls_back_to_its_default() {
 #[test]
 fn the_image_load_page_picks_the_freest_gpu_and_loads_there() {
     let mut h = image_app("img-gpu", egui::vec2(1280.0, 800.0));
-    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats { name: format!("card{i}"), used_bytes: used, total_bytes: 96 << 30, util_percent: None, uuid: format!("GPU-{i}"), own_bytes: 0, display: false, index: Some(i as u32), others: Vec::new() };
+    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats {
+        name: format!("card{i}"),
+        used_bytes: used,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: format!("GPU-{i}"),
+        own_bytes: 0,
+        display: false,
+        index: Some(i as u32),
+        others: Vec::new(),
+    };
     h.state_mut().gpu = vec![mk(0, 60 << 30), mk(1, 1 << 30)];
     let m = image_model();
     h.state_mut().open_load_dialog(&m);
@@ -205,7 +216,17 @@ fn the_image_load_page_picks_the_freest_gpu_and_loads_there() {
 #[test]
 fn the_image_load_page_keeps_the_gpu_row_inside_a_phone_width() {
     let mut h = image_app("img-gpu-phone", egui::vec2(390.0, 844.0));
-    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats { name: format!("card{i}"), used_bytes: used, total_bytes: 96 << 30, util_percent: None, uuid: format!("GPU-{i}"), own_bytes: 0, display: false, index: Some(i as u32), others: Vec::new() };
+    let mk = |i: usize, used: u64| inference_bench_core::gpu::GpuStats {
+        name: format!("card{i}"),
+        used_bytes: used,
+        total_bytes: 96 << 30,
+        util_percent: None,
+        uuid: format!("GPU-{i}"),
+        own_bytes: 0,
+        display: false,
+        index: Some(i as u32),
+        others: Vec::new(),
+    };
     h.state_mut().gpu = vec![mk(0, 1 << 30), mk(1, 60 << 30)];
     let m = image_model();
     h.state_mut().open_load_dialog(&m);

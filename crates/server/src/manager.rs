@@ -1,8 +1,8 @@
 use crate::config::{ModelConfig, ServerConfig};
 use crate::error::ApiError;
 use crate::metrics::Metrics;
-use inference_bench_core::target::Target;
 use inference_bench_core::result::BackendError;
+use inference_bench_core::target::Target;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -278,14 +278,7 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(
-        config: Arc<ServerConfig>,
-        factory: Arc<dyn EngineFactory>,
-        probe: GpuProbe,
-        total: TotalProbe,
-        metrics: Arc<Metrics>,
-        source: Option<Arc<dyn ModelSource>>,
-    ) -> Self {
+    pub fn new(config: Arc<ServerConfig>, factory: Arc<dyn EngineFactory>, probe: GpuProbe, total: TotalProbe, metrics: Arc<Metrics>, source: Option<Arc<dyn ModelSource>>) -> Self {
         Self { config, factory, probe, total, metrics, loaded: Mutex::default(), loading: Default::default(), load_lock: Default::default(), source, failed: Default::default() }
     }
 
@@ -327,23 +320,18 @@ impl Manager {
     pub async fn gate_load(&self, id: &str) -> Result<(), ApiError> {
         if let Some(min) = self.config.min_free_vram_mib
             && let Some(free) = self.gpu_free()
-                && free < min << 20 {
-                    tracing::warn!(model = %id, free_mib = free >> 20, min_free_mib = min, "not loading: the GPU is busy");
-                    let mut e = ApiError::unavailable(format!(
-                        "the GPU has {} MiB free and {} MiB are required to load {id}; retry when the other job is done",
-                        free >> 20,
-                        min
-                    ));
-                    e.retry_after = Some(self.config.retry_after_secs.max(1));
-                    return Err(e);
-                }
+            && free < min << 20
+        {
+            tracing::warn!(model = %id, free_mib = free >> 20, min_free_mib = min, "not loading: the GPU is busy");
+            let mut e = ApiError::unavailable(format!("the GPU has {} MiB free and {} MiB are required to load {id}; retry when the other job is done", free >> 20, min));
+            e.retry_after = Some(self.config.retry_after_secs.max(1));
+            return Err(e);
+        }
         if let Some(command) = self.config.before_load.clone() {
             let id = id.to_string();
-            let status = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("sh").arg("-c").arg(&command).env("INFERENCE_BENCH_MODEL", &id).status()
-            })
-            .await
-            .map_err(|e| ApiError::internal(format!("before_load task failed: {e}")))?;
+            let status = tokio::task::spawn_blocking(move || std::process::Command::new("sh").arg("-c").arg(&command).env("INFERENCE_BENCH_MODEL", &id).status())
+                .await
+                .map_err(|e| ApiError::internal(format!("before_load task failed: {e}")))?;
             match status {
                 Ok(s) if s.success() => {}
                 Ok(s) => return Err(ApiError::unavailable(format!("before_load command failed: {s}"))),
@@ -398,8 +386,7 @@ impl Manager {
         match named.filter(|m| !m.is_empty()) {
             Some(m) => Ok(m.to_string()),
             None => self.default_model().ok_or_else(|| match &self.source {
-                Some(_) => ApiError::new(axum::http::StatusCode::NOT_FOUND, "not_found_error", "no model is loaded")
-                    .with_code("model_not_found", "model"),
+                Some(_) => ApiError::new(axum::http::StatusCode::NOT_FOUND, "not_found_error", "no model is loaded").with_code("model_not_found", "model"),
                 None => ApiError::bad_request("model is required"),
             }),
         }
@@ -409,10 +396,7 @@ impl Manager {
         if self.source.is_some() {
             return self.source_models().into_iter().next().map(|m| m.id);
         }
-        self.config
-            .default_model
-            .clone()
-            .or_else(|| (self.config.models.len() == 1).then(|| self.config.models[0].id.clone()))
+        self.config.default_model.clone().or_else(|| (self.config.models.len() == 1).then(|| self.config.models[0].id.clone()))
     }
 
     fn get(&self, id: &str) -> Option<Arc<LoadedModel>> {
@@ -479,10 +463,7 @@ impl Manager {
     pub fn engine_metrics(&self) -> String {
         let mut models: Vec<Arc<LoadedModel>> = self.loaded.lock().unwrap().values().cloned().collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
-        models
-            .iter()
-            .filter_map(|m| m.stats.lock().unwrap().as_ref().and_then(|t| t.metrics()).map(|t| crate::metrics::label_vllm(&t, &m.id)))
-            .collect()
+        models.iter().filter_map(|m| m.stats.lock().unwrap().as_ref().and_then(|t| t.metrics()).map(|t| crate::metrics::label_vllm(&t, &m.id))).collect()
     }
 
     fn kind_on_disk(&self, m: &ModelConfig) -> inference_bench_core::specrt_media::ModelKind {
@@ -552,7 +533,8 @@ impl Manager {
             None => self.load(&cfg).await?,
         };
         let held = InUse { model: Some(model.clone()) };
-        let service = model.transcriber.clone().ok_or_else(|| ApiError::bad_request(format!("model {} is a {} model; /v1/audio/transcriptions needs a speech to text model", cfg.id, model.kind.label())))?;
+        let service =
+            model.transcriber.clone().ok_or_else(|| ApiError::bad_request(format!("model {} is a {} model; /v1/audio/transcriptions needs a speech to text model", cfg.id, model.kind.label())))?;
         Ok((cfg.id, service, held))
     }
 
@@ -609,25 +591,22 @@ impl Manager {
                     kind: m.kind,
                 })
                 .collect();
-            out.extend(source
-                .loaded()
-                .into_iter()
-                .map(|m| {
-                    let l = loaded.get(&m.id);
-                    let loading = self.loading_of(&m.id);
-                    let failed = self.failed.lock().unwrap().get(&m.id).cloned().or_else(|| l.and_then(|l| l.failure()));
-                    ModelStatus {
-                        id: m.id,
-                        backend: l.map(|l| l.backend_label.clone()).unwrap_or_else(|| "engine".to_string()),
-                        loaded: true,
-                        vram_bytes: l.map(|l| l.vram).unwrap_or(0),
-                        active_requests: l.map(|l| l.active()).unwrap_or(0),
-                        idle_secs: l.map(|l| l.idle_for().as_secs_f64()),
-                        loading,
-                        failed,
-                        kind: m.kind,
-                    }
-                }));
+            out.extend(source.loaded().into_iter().map(|m| {
+                let l = loaded.get(&m.id);
+                let loading = self.loading_of(&m.id);
+                let failed = self.failed.lock().unwrap().get(&m.id).cloned().or_else(|| l.and_then(|l| l.failure()));
+                ModelStatus {
+                    id: m.id,
+                    backend: l.map(|l| l.backend_label.clone()).unwrap_or_else(|| "engine".to_string()),
+                    loaded: true,
+                    vram_bytes: l.map(|l| l.vram).unwrap_or(0),
+                    active_requests: l.map(|l| l.active()).unwrap_or(0),
+                    idle_secs: l.map(|l| l.idle_for().as_secs_f64()),
+                    loading,
+                    failed,
+                    kind: m.kind,
+                }
+            }));
             return out;
         }
         let mut out: Vec<ModelStatus> = self
@@ -681,12 +660,7 @@ impl Manager {
             None => self.load(&cfg).await?,
         };
         let mut lease = Lease { model: model.clone(), permit: None, backend: None };
-        let permit = model
-            .sem
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| ApiError::unavailable("model was unloaded"))?;
+        let permit = model.sem.clone().acquire_owned().await.map_err(|_| ApiError::unavailable("model was unloaded"))?;
         lease.permit = Some(permit);
         lease.backend = model.pool.lock().unwrap().pop();
         if lease.backend.is_none() {
@@ -708,9 +682,7 @@ impl Manager {
         let started = Instant::now();
         let source_in = source.clone();
         let parked_id = parked.id.clone();
-        tokio::task::spawn_blocking(move || source_in.resume(&parked_id))
-            .await
-            .map_err(|e| ApiError::internal(format!("resume task failed: {e}")))??;
+        tokio::task::spawn_blocking(move || source_in.resume(&parked_id)).await.map_err(|e| ApiError::internal(format!("resume task failed: {e}")))??;
         tracing::info!(model = %id, load_secs = started.elapsed().as_secs_f64(), "model resumed");
         self.metrics.model_loaded(id);
         Ok(())
@@ -745,7 +717,9 @@ impl Manager {
             Some(_) => cfg.id.clone(),
             None => self.config.specs.resolve(cfg.upstream_name()),
         };
-        let is_duplex = inference_bench_core::specrt_duplex::service::resolve_dir(&upstream).is_some() || inference_bench_core::specrt_speech::service::resolve_dir(&upstream).is_some() || inference_bench_core::specrt_speech::tts::service::resolve_dir(&upstream).is_some();
+        let is_duplex = inference_bench_core::specrt_duplex::service::resolve_dir(&upstream).is_some()
+            || inference_bench_core::specrt_speech::service::resolve_dir(&upstream).is_some()
+            || inference_bench_core::specrt_speech::tts::service::resolve_dir(&upstream).is_some();
         let serving = if is_duplex { None } else { self.config.serve_options(cfg) };
         let duplex_options = self.config.duplex.service_options();
         let runtime = self.config.runtime.clone();
@@ -825,7 +799,9 @@ impl Manager {
         let transcriber = backends.first().and_then(|b| b.transcriber());
         let speaker = backends.first().and_then(|b| b.speaker());
         match (tools, &self.config.tool_parser) {
-            (inference_bench_core::specrt_chat::ToolFormat::Unparsed, None) => tracing::warn!(model = %cfg.id, "the chat template has a tool format this server cannot parse: tool calls will come back as raw text"),
+            (inference_bench_core::specrt_chat::ToolFormat::Unparsed, None) => {
+                tracing::warn!(model = %cfg.id, "the chat template has a tool format this server cannot parse: tool calls will come back as raw text")
+            }
             (format, None) => tracing::info!(model = %cfg.id, tool_parser = ?format.parser(), "tool parser inferred from the chat template"),
             _ => {}
         }
@@ -865,18 +841,11 @@ impl Manager {
         loop {
             let (count, used, victim) = {
                 let loaded = self.loaded.lock().unwrap();
-                let victim = loaded
-                    .values()
-                    .filter(|m| m.active() == 0)
-                    .max_by_key(|m| m.idle_for())
-                    .map(|m| m.id.clone());
+                let victim = loaded.values().filter(|m| m.active() == 0).max_by_key(|m| m.idle_for()).map(|m| m.id.clone());
                 (loaded.len(), loaded.values().map(|m| m.vram).sum::<u64>(), victim)
             };
             let over_count = count >= self.config.max_loaded_models;
-            let over_budget = self
-                .config
-                .vram_budget_bytes
-                .is_some_and(|b| used + incoming.vram_bytes.unwrap_or(0) > b && count > 0);
+            let over_budget = self.config.vram_budget_bytes.is_some_and(|b| used + incoming.vram_bytes.unwrap_or(0) > b && count > 0);
             if !over_count && !over_budget {
                 return Ok(());
             }
@@ -886,10 +855,7 @@ impl Manager {
                     self.unload(&id);
                 }
                 None => {
-                    return Err(ApiError::unavailable(format!(
-                        "no capacity to load {}: loaded models are busy",
-                        incoming.id
-                    )));
+                    return Err(ApiError::unavailable(format!("no capacity to load {}: loaded models are busy", incoming.id)));
                 }
             }
         }
@@ -945,14 +911,7 @@ impl Manager {
     }
 
     pub fn reap_idle(&self, idle: Duration) -> usize {
-        let stale: Vec<String> = self
-            .loaded
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|m| m.active() == 0 && m.idle_for() >= idle)
-            .map(|m| m.id.clone())
-            .collect();
+        let stale: Vec<String> = self.loaded.lock().unwrap().values().filter(|m| m.active() == 0 && m.idle_for() >= idle).map(|m| m.id.clone()).collect();
         stale.iter().filter(|id| self.release(id)).count()
     }
 

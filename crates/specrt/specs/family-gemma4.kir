@@ -1,0 +1,184 @@
+family gemma4 {
+    attention {
+        node = [
+            { bind = { w = { len = "hd_s", weight = "q_norm.weight" }, x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "g4_q_norm_s", layers = ["sliding"], op = "kernel" },
+            { bind = { w = { len = "hd_s", weight = "k_norm.weight" }, x = { buffer = "qkv" } }, grid = ["kvh_s", "rows"], kernel = "g4_k_norm_s", layers = ["sliding"], op = "kernel", when = "kv_owner" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["kvh_s", "rows"], kernel = "g4_v_norm_s", layers = ["sliding"], op = "kernel", when = "kv_owner" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "g4_q_rope_s", layers = ["sliding"], op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["kvh_s", "rows"], kernel = "g4_k_rope_s", layers = ["sliding"], op = "kernel", when = "kv_owner" },
+            { bind = { dst = { state = "k_s" }, layer = "kind_layer", src = { buffer = "qkv" } }, grid = ["kvh_s", "rows"], kernel = "g4_k_write_s", layers = ["sliding"], op = "kernel", when = "kv_owner" },
+            { bind = { dst = { state = "v_s" }, layer = "kind_layer", src = { buffer = "qkv" } }, grid = ["kvh_s", "rows"], kernel = "g4_v_write_s", layers = ["sliding"], op = "kernel", when = "kv_owner" },
+            { bind = { k_cache = { state = "k_s" }, layer = "kind_layer", v_cache = { state = "v_s" }, window = "window" }, grid = ["heads", "rows"], kernel = "g4_attn_s", layers = ["sliding"], op = "kernel" },
+            { bind = { w = { len = "hd_g", weight = "q_norm.weight" }, x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "g4_q_norm_g", layers = ["full"], op = "kernel" },
+            { bind = { w = { len = "hd_g", weight = "k_norm.weight" }, x = { buffer = "qkv" } }, grid = ["kvh_g", "rows"], kernel = "g4_k_norm_g", layers = ["full"], op = "kernel", when = "kv_owner" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["kvh_g", "rows"], kernel = "g4_v_norm_g", layers = ["full"], op = "kernel", when = "kv_owner" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "g4_q_rope_g", layers = ["full"], op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["kvh_g", "rows"], kernel = "g4_k_rope_g", layers = ["full"], op = "kernel", when = "kv_owner" },
+            { bind = { dst = { state = "k_g" }, layer = "kind_layer", src = { buffer = "qkv" } }, grid = ["kvh_g", "rows"], kernel = "g4_k_write_g", layers = ["full"], op = "kernel", when = "kv_owner" },
+            { bind = { dst = { state = "v_g" }, layer = "kind_layer", src = { buffer = "qkv" } }, grid = ["kvh_g", "rows"], kernel = "g4_v_write_g", layers = ["full"], op = "kernel", when = "kv_owner" },
+            { bind = { k_cache = { state = "k_g" }, layer = "kind_layer", v_cache = { state = "v_g" } }, grid = ["heads", "rows"], kernel = "g4_attn_g", layers = ["full"], op = "kernel" },
+        ];
+        o_cols = "q_w";
+        o_cols_by = [
+            { cols = "heads * hd_s", layers = ["sliding"] },
+            { cols = "heads * hd_g", layers = ["full"] },
+        ];
+        params {
+            angles_g {
+                expr = "floor(rotary_g * hd_g / 2)";
+            }
+            angles_s {
+                expr = "hd_s / 2";
+            }
+            hd_g {
+                alt = "head_dim";
+                config = "global_head_dim";
+            }
+            hd_s {
+                config = "head_dim";
+            }
+            heads_n {
+                config = "num_attention_heads";
+            }
+            k_eq_v {
+                config = "attention_k_eq_v";
+                default = 0.0;
+            }
+            k_w {
+                expr = "kv_w";
+            }
+            kv_w {
+                expr = "max(kvh_s * hd_s, kvh_g * hd_g)";
+            }
+            kvh_g {
+                expr = "select(k_eq_v, kvh_global, kvh_s)";
+            }
+            kvh_global {
+                alt = "num_key_value_heads";
+                config = "num_global_key_value_heads";
+            }
+            kvh_s {
+                config = "num_key_value_heads";
+            }
+            q_w {
+                expr = "heads_n * max(hd_s, hd_g)";
+            }
+            rotary_g {
+                config = "rope_parameters.full_attention.partial_rotary_factor";
+                default = 1.0;
+            }
+            theta_g {
+                config = "rope_parameters.full_attention.rope_theta";
+                default = 1000000.0;
+            }
+            theta_s {
+                config = "rope_parameters.sliding_attention.rope_theta";
+                default = 10000.0;
+            }
+            v_w {
+                expr = "kv_w";
+            }
+        }
+        projection = [
+            { layers = ["sliding"], rows = "heads * hd_s", slot = "q_w", tensor = "q_proj" },
+            { layers = ["full"], rows = "heads * hd_g", slot = "q_w", tensor = "q_proj" },
+            { kv_owner = true, layers = ["sliding"], rows = "kvh_s * hd_s", slot = "k_w", tensor = "k_proj" },
+            { kv_owner = true, layers = ["full"], rows = "kvh_g * hd_g", slot = "k_w", tensor = "k_proj" },
+            { kv_owner = true, layers = ["sliding"], rows = "kvh_s * hd_s", slot = "v_w", tensor = "v_proj" },
+            { kv_owner = true, layers = ["full"], rows = "kvh_g * hd_g", slot = "v_w", tensor = "v_proj", when = "!k_eq_v" },
+            { kv_owner = true, layers = ["full"], rows = "kvh_g * hd_g", slot = "v_w", tensor = "k_proj", when = "k_eq_v" },
+        ];
+        qk_norm = false;
+    }
+    blocks {
+        shared_tail_key = "num_kv_shared_layers";
+    }
+    extends = "gemma3";
+    fields {
+        num_experts_per_tok = ["top_k_experts"];
+    }
+    match {
+        architectures = ["Gemma4ForConditionalGeneration", "Gemma4ForCausalLM", "Gemma4UnifiedForConditionalGeneration"];
+        model_types = ["gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text"];
+    }
+    mlp {
+        shared_tail_wide_key = "use_double_wide_mlp";
+    }
+    moe {
+        expert_scale = "mlp.router.per_expert_scale";
+        fused_experts = true;
+        input_norm = "pre_feedforward_layernorm_2.weight";
+        norm_topk = true;
+        parallel_dense = true;
+        router_module = "router.proj";
+        router_norm = "mlp.router.scale";
+        router_norm_scale = "1 / sqrt(hidden_size)";
+        shared_gate = false;
+    }
+    norm {
+        layer_scale = "layer_scalar";
+        unit_offset = false;
+    }
+    per_layer {
+        dim = "hidden_size_per_layer_input";
+        node = [
+            { bind = { w = { len = "ple_width * hidden", weight = "per_layer_model_projection.weight" }, x = { buffer = "x" }, y = { buffer = "ple_proj" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_proj", op = "head" },
+            { bind = { idx = { buffer = "tokens" }, ple = { buffer = "ple" }, proj = { buffer = "ple_proj" }, table = { len = "ple_vocab * ple_width", weight = "embed_tokens_per_layer.weight" }, w = { len = "ple_dim", weight = "per_layer_projection_norm.weight" } }, grid = ["ple_layers", "rows"], kernel = "g4_ple_mix", op = "head" },
+            { bind = { w = { len = "ple_dim * hidden", weight = "per_layer_input_gate.weight" }, x = { buffer = "x" }, y = { buffer = "ple_gate" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_gate", op = "layer" },
+            { bind = { gate = { buffer = "ple_gate" }, gp = { buffer = "ple_gate" }, layer = "layer", ple = { buffer = "ple" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_act", op = "layer" },
+            { bind = { w = { len = "ple_dim * hidden", weight = "per_layer_projection.weight" }, x = { buffer = "ple_gate" }, y = { buffer = "ple_out" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_out", op = "layer" },
+            { bind = { pout = { buffer = "ple_out" }, w = { len = "hidden", weight = "post_per_layer_input_norm.weight" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["ple_one", "rows"], kernel = "g4_ple_add", op = "layer" },
+        ];
+        params {
+            ple_dim {
+                expr = "hidden_size_per_layer_input";
+            }
+            ple_embed_scale {
+                expr = "sqrt(hidden_size_per_layer_input)";
+            }
+            ple_layers {
+                expr = "num_hidden_layers";
+            }
+            ple_mix_scale {
+                expr = "sqrt(0.5)";
+            }
+            ple_one {
+                expr = "1";
+            }
+            ple_proj_scale {
+                expr = "rsqrt(hidden_size)";
+            }
+            ple_vocab {
+                alt = "vocab_size";
+                config = "vocab_size_per_layer_input";
+            }
+            ple_width {
+                expr = "ple_dim * num_hidden_layers";
+            }
+        }
+        scratch {
+            ple = "ple_width";
+            ple_gate = "ple_dim";
+            ple_out = "ple_dim";
+            ple_proj = "ple_width";
+        }
+    }
+    rope {
+        unscaled = ["default", "proportional"];
+    }
+    state = [
+        { blocks = ["sliding"], dtype = "bf16", layers = "attention", name = "k_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
+        { blocks = ["sliding"], dtype = "bf16", layers = "attention", name = "v_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
+        { blocks = ["full"], dtype = "bf16", layers = "attention", name = "k_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
+        { blocks = ["full"], dtype = "bf16", layers = "attention", name = "v_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
+    ];
+    tensors {
+        ".experts." = ".mlp.experts.";
+        ".router." = ".mlp.router.";
+        "mlp.experts.down_proj" = "mlp.experts.down_proj.weight";
+        "mlp.experts.gate_up_proj" = "mlp.experts.gate_up_proj.weight";
+    }
+    vision {
+        ignore = true;
+    }
+}

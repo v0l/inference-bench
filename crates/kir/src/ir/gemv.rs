@@ -41,6 +41,7 @@ pub fn format(wf: WeightFormat) -> Form {
         WeightFormat::Fp8 => Form::Fp8 { block: crate::gemm::FP8_BLOCK as u64 },
         WeightFormat::Ggml => Form::Ggml,
         WeightFormat::Fp4 => Form::Fp4 { group: crate::gemm::FP4_GROUP as u64 },
+        WeightFormat::Affine(a) => Form::Affine(a),
     }
 }
 
@@ -49,6 +50,7 @@ pub fn atom(format: Form) -> (u64, u32) {
         Form::Bf16 => (8, 8),
         Form::Q8 { .. } | Form::Fp8 { .. } => (16, 2),
         Form::Ggml => (8, 4),
+        Form::Affine(_) => (32, 1),
         Form::Fp4 { .. } => (16, 4),
         Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier => (4, 1),
     }
@@ -106,6 +108,15 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
         Form::Q8 { group } => vec![grid(group, Form::F32)?],
         Form::Fp8 { block } => vec![grid(block, Form::F32)?],
         Form::Fp4 { group } => vec![grid(group, Form::Fp8 { block: group })?, Buffer::flat(SG, Space::Global, &[1], Form::F32)?],
+        Form::Affine(a) => {
+            let ty = match a.scale {
+                crate::Scalar::F32 => Form::F32,
+                crate::Scalar::Bf16 => Form::Bf16,
+                _ => Form::F16,
+            };
+            let per = if a.bias.is_some() { 2 } else { 1 };
+            vec![Buffer::flat(S, Space::Global, &[n, per * k.div_ceil(a.group as u64)], ty)?]
+        }
         _ => Vec::new(),
     })
 }
@@ -113,6 +124,14 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
 fn scale_access(format: Form, row: &Ix) -> Vec<Access> {
     match format {
         Form::Q8 { group: g } | Form::Fp4 { group: g } | Form::Fp8 { block: g } => vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g as i64)])],
+        Form::Affine(a) => {
+            let g = a.group as i64;
+            let mut v = vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g)])];
+            if a.bias.is_some() {
+                v.push(Access::new(S, vec![row.clone(), Ix::var("k").over(g).plus(Ix::var("kk").over(g))]));
+            }
+            v
+        }
         _ => Vec::new(),
     }
 }
@@ -194,14 +213,32 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
         Stage::Decode { dst: "wv".into(), src: Access::wide(W, vec![row.clone(), Ix::var("kk")], width), scales: scale_access(r.format, &row), format: r.format, via: Via::Plain },
         Stage::Dot { acc: reg("acc"), a: "wv".into(), b: Access::wide(x_name, vec![Ix::var("kk")], width), atom: Atom::Fma },
     ];
-    let k_loop = Stage::Loop { var: "kk".into(), axis: "k".into(), start: Ix::var("lane").times(r.vec as i64), end: Ix::var("k"), step: Ix::lit(32 * r.vec as i64), schedule: Schedule::Unroll(r.unroll), owner: Owner::Lane, body: dot };
+    let k_loop = Stage::Loop {
+        var: "kk".into(),
+        axis: "k".into(),
+        start: Ix::var("lane").times(r.vec as i64),
+        end: Ix::var("k"),
+        step: Ix::lit(32 * r.vec as i64),
+        schedule: Schedule::Unroll(r.unroll),
+        owner: Owner::Lane,
+        body: dot,
+    };
     let mut per_row = vec![Stage::Map { dst: "acc".into(), expr: Expr::Lit("0".into()) }, k_loop, Stage::Reduce { dst: reg("acc"), value: reg("acc"), scope: Scope::Warp, op: ReduceOp::Sum }];
     if matches!(r.format, Form::Fp4 { .. }) {
         per_row.push(Stage::Load { dst: "gs".into(), src: Access::new(SG, vec![Ix::lit(0)]), via: Via::Plain });
         per_row.push(Stage::Map { dst: "acc".into(), expr: Expr::parse("acc * gs").expect("scale parses") });
     }
     per_row.push(Stage::Store { dst: Access::new(FRAG, vec![row]), value: "acc".into(), form: Form::F32, by: By::Lane0 });
-    let rows_loop = Stage::Loop { var: "j".into(), axis: "n".into(), start: Ix::lit(0), end: Ix::lit(r.rows as i64), step: Ix::lit(1), schedule: Schedule::Unroll(r.rows as u32), owner: Owner::Warp, body: per_row };
+    let rows_loop = Stage::Loop {
+        var: "j".into(),
+        axis: "n".into(),
+        start: Ix::lit(0),
+        end: Ix::lit(r.rows as i64),
+        step: Ix::lit(1),
+        schedule: Schedule::Unroll(r.rows as u32),
+        owner: Owner::Warp,
+        body: per_row,
+    };
     let mut epi = Vec::new();
     if needs_acc(&r.epilogue) {
         epi.push(Stage::Load { dst: ACC.into(), src: Access::new(FRAG, vec![Ix::var("i")]), via: Via::Plain });

@@ -1,6 +1,6 @@
 # Hy4-flash (hy_v4_flash)
 
-`tencent/Hy4-flash`, `tencent/Hy4-flash-base` and `tencent/Hy4-flash-FP8`, served by `specs/family-hy_v4_flash.toml` (extends `family-generic`) as text only, with no architecture name in Rust. Reference: transformers PR 50903 at commit eb1d5db4 (`models/hy_v4_flash/modeling_hy_v4_flash.py`, not in a release yet); the vision tower and the `dfly` draft layers are not served.
+`tencent/Hy4-flash`, `tencent/Hy4-flash-base` and `tencent/Hy4-flash-FP8`, served by `specs/family-hy_v4_flash.kir` (extends `family-generic`) as text only, with no architecture name in Rust. Reference: transformers PR 50903 at commit eb1d5db4 (`models/hy_v4_flash/modeling_hy_v4_flash.py`, not in a release yet); the vision tower and the `dfly` draft layers are not served.
 
 ## The model
 

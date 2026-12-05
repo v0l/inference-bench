@@ -7,7 +7,11 @@ use std::sync::OnceLock;
 #[serde(untagged)]
 pub enum Flag {
     Fixed(bool),
-    Config { config: String, #[serde(default)] default: bool },
+    Config {
+        config: String,
+        #[serde(default)]
+        default: bool,
+    },
 }
 
 impl Flag {
@@ -23,9 +27,19 @@ impl Flag {
 #[serde(untagged)]
 pub enum ParamSource {
     Number(f64),
-    Config { config: String, #[serde(default)] default: Option<f64>, #[serde(default)] alt: Option<String> },
-    Expr { expr: String },
-    Int { int: String },
+    Config {
+        config: String,
+        #[serde(default)]
+        default: Option<f64>,
+        #[serde(default)]
+        alt: Option<String>,
+    },
+    Expr {
+        expr: String,
+    },
+    Int {
+        int: String,
+    },
 }
 
 pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, config: &serde_json::Value) -> Result<std::collections::BTreeMap<String, f64>> {
@@ -71,11 +85,16 @@ impl ParamSource {
         match self {
             ParamSource::Number(v) => Ok(*v),
             ParamSource::Expr { .. } | ParamSource::Int { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config).map(|m| m[name]),
-            ParamSource::Config { config: key, default, alt } => std::iter::once(key).chain(alt.as_ref())
-                .find_map(|key| key.split('.').try_fold(config, |v, k| match k.parse::<usize>() {
-                    Ok(i) if v.is_array() => v.get(i),
-                    _ => v.get(k),
-                }).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from))))
+            ParamSource::Config { config: key, default, alt } => std::iter::once(key)
+                .chain(alt.as_ref())
+                .find_map(|key| {
+                    key.split('.')
+                        .try_fold(config, |v, k| match k.parse::<usize>() {
+                            Ok(i) if v.is_array() => v.get(i),
+                            _ => v.get(k),
+                        })
+                        .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)))
+                })
                 .or(*default)
                 .with_context(|| format!("attention param {name} reads config.json key {key}, which is missing")),
         }
@@ -164,8 +183,15 @@ pub enum LayerPick {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FamilyLayerValue {
-    Pick { list: String, pick: LayerPick, #[serde(default)] default: Option<f64> },
-    Expr { expr: String },
+    Pick {
+        list: String,
+        pick: LayerPick,
+        #[serde(default)]
+        default: Option<f64>,
+    },
+    Expr {
+        expr: String,
+    },
 }
 
 impl FamilyLayerValue {
@@ -208,7 +234,11 @@ impl FamilyLayerValue {
             .collect()
     }
 
-    pub fn read_all(values: &std::collections::BTreeMap<String, FamilyLayerValue>, params: &std::collections::BTreeMap<String, f64>, config: &serde_json::Value) -> Result<std::collections::BTreeMap<String, Vec<f64>>> {
+    pub fn read_all(
+        values: &std::collections::BTreeMap<String, FamilyLayerValue>,
+        params: &std::collections::BTreeMap<String, f64>,
+        config: &serde_json::Value,
+    ) -> Result<std::collections::BTreeMap<String, Vec<f64>>> {
         let layers = config.get("num_hidden_layers").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let mut out: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
         for (n, v) in values {
@@ -272,12 +302,26 @@ pub struct FamilyIndexer {
 impl FamilyIndexer {
     pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::Indexer> {
         let n = |k: &str| dotted(config, k).and_then(|v| v.as_u64()).map(|n| n as usize);
-        Some(crate::spec::Indexer {
-            heads: n(&self.heads)?,
-            head_dim: n(&self.head_dim)?,
-            topk: n(&self.topk)?,
-            kpool: self.kpool.as_deref().and_then(n).unwrap_or(1),
-        })
+        Some(crate::spec::Indexer { heads: n(&self.heads)?, head_dim: n(&self.head_dim)?, topk: n(&self.topk)?, kpool: self.kpool.as_deref().and_then(n).unwrap_or(1) })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FamilyMtpBlock {
+    pub size: Option<String>,
+    pub noise_token: Option<String>,
+    pub markov_rank: Option<String>,
+}
+
+impl FamilyMtpBlock {
+    pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::BlockDraft> {
+        let at = |k: &Option<String>| k.as_deref().and_then(|k| dotted(config, k)).and_then(|v| v.as_u64()).map(|n| n as usize);
+        Some(crate::spec::BlockDraft { size: at(&self.size).filter(|n| *n > 1)?, noise_token: at(&self.noise_token)?, markov_rank: at(&self.markov_rank).filter(|n| *n > 0)? })
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        [&self.size, &self.noise_token, &self.markov_rank].into_iter().flatten().map(String::as_str)
     }
 }
 
@@ -290,12 +334,16 @@ pub struct FamilyHyper {
     pub sites: Vec<String>,
     pub head: Option<String>,
     pub carry: bool,
+    pub taps: Option<String>,
+    pub tap_rows: Option<String>,
 }
 
 impl FamilyHyper {
     pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::Hyper> {
         let at = |k: &Option<String>| k.as_deref().and_then(|k| dotted(config, k));
         let streams = at(&self.streams)?.as_u64().filter(|n| *n > 1)? as usize;
+        let taps: Vec<usize> = at(&self.taps).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
+        let tap_rows = if taps.is_empty() { 0 } else { at(&self.tap_rows).and_then(|v| v.as_u64()).unwrap_or(0) as usize };
         Some(crate::spec::Hyper {
             streams,
             sinkhorn_iters: at(&self.sinkhorn_iters).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
@@ -303,11 +351,13 @@ impl FamilyHyper {
             sites: self.sites.clone(),
             head: self.head.clone().filter(|h| !h.is_empty()),
             carry: self.carry,
+            taps,
+            tap_rows,
         })
     }
 
     fn keys(&self) -> impl Iterator<Item = &str> {
-        [&self.streams, &self.sinkhorn_iters, &self.eps].into_iter().flatten().map(String::as_str)
+        [&self.streams, &self.sinkhorn_iters, &self.eps, &self.taps, &self.tap_rows].into_iter().flatten().map(String::as_str)
     }
 }
 
@@ -360,7 +410,16 @@ impl FamilyGatedResidual {
         let streams = dotted(config, key).and_then(|v| v.as_u64()).with_context(|| format!("[gated_residual] streams reads {key}, which the config does not hold"))? as usize;
         let layers = config.get("num_hidden_layers").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let layer_params = self.layer_params.iter().map(|(n, p)| Ok((n.clone(), p.read(n, config, layers)?))).collect::<Result<_>>()?;
-        Ok(Some(crate::spec::GatedResidual { streams, module: self.module.clone(), sites: self.sites.clone(), params: read_params(&self.params, config)?, layer_params, scratch: self.scratch.clone(), final_norm: self.final_norm, node: self.node.clone() }))
+        Ok(Some(crate::spec::GatedResidual {
+            streams,
+            module: self.module.clone(),
+            sites: self.sites.clone(),
+            params: read_params(&self.params, config)?,
+            layer_params,
+            scratch: self.scratch.clone(),
+            final_norm: self.final_norm,
+            node: self.node.clone(),
+        }))
     }
 }
 
@@ -652,7 +711,8 @@ impl FamilyInputs {
             .streams
             .iter()
             .map(|s| {
-                let width = dotted(config, &s.width).and_then(|v| v.as_u64()).with_context(|| format!("[[inputs.streams]] {} reads width {}, which the config does not hold", s.name, s.width))? as usize;
+                let width =
+                    dotted(config, &s.width).and_then(|v| v.as_u64()).with_context(|| format!("[[inputs.streams]] {} reads width {}, which the config does not hold", s.name, s.width))? as usize;
                 Ok(crate::spec::InputStream { name: s.name.clone(), width, mask: s.mask.clone() })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -723,6 +783,7 @@ pub struct FamilyMoe {
     pub router: Option<crate::spec::RouterAct>,
     pub norm_topk: Option<bool>,
     pub score_bias: bool,
+    pub image_bias: bool,
     pub expert_block: Option<crate::dequant::BlockFormat>,
     pub act_quant: Option<crate::spec::ActQuant>,
     pub act_planes: Option<u8>,
@@ -830,6 +891,7 @@ pub struct FamilyVision {
     pub ignore: bool,
     pub pooled: bool,
     pub tiled: bool,
+    pub padded: bool,
     pub grid_tokens: Option<FamilyGridTokens>,
     pub bidirectional: bool,
     pub soft_tokens_key: String,
@@ -837,7 +899,6 @@ pub struct FamilyVision {
     pub wrap: String,
     pub token_keys: VisionTokenKeys,
 }
-
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -948,6 +1009,10 @@ pub struct Rule<T> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FamilyQuant {
+    pub affine_default_bits: u8,
+    pub affine_default_group: u16,
+    pub affine_keys: Vec<String>,
+    pub affine_modes: Vec<String>,
     pub method_key: String,
     pub grouped_methods: Vec<String>,
     pub groups_key: String,
@@ -1217,6 +1282,8 @@ pub struct Family {
     #[serde(default)]
     pub mtp_layout: Option<crate::spec::MtpLayout>,
     #[serde(default)]
+    pub mtp_block: FamilyMtpBlock,
+    #[serde(default)]
     pub activation: FamilyActivation,
     #[serde(default)]
     pub dtypes: FamilyDtypes,
@@ -1302,7 +1369,22 @@ impl Family {
         for s in &self.inputs.streams {
             push(&s.width, &mut out);
         }
-        for (_, key) in self.attention.params.iter().chain(self.mixer.params.iter()).chain(self.inputs.params.iter()).chain(self.gated_residual.params.iter()).chain(self.per_layer.params.iter()).chain(self.prelude.params.iter()).chain(self.head.params.iter()).chain(self.duplex.params.iter()).chain(self.duplex.tokens.iter()).chain(self.tts.params.iter()).chain(self.tts.tokens.iter()).chain(self.tts.condition.params.iter()) {
+        for (_, key) in self
+            .attention
+            .params
+            .iter()
+            .chain(self.mixer.params.iter())
+            .chain(self.inputs.params.iter())
+            .chain(self.gated_residual.params.iter())
+            .chain(self.per_layer.params.iter())
+            .chain(self.prelude.params.iter())
+            .chain(self.head.params.iter())
+            .chain(self.duplex.params.iter())
+            .chain(self.duplex.tokens.iter())
+            .chain(self.tts.params.iter())
+            .chain(self.tts.tokens.iter())
+            .chain(self.tts.condition.params.iter())
+        {
             match key {
                 ParamSource::Config { config, alt, .. } => {
                     push(config, &mut out);
@@ -1368,7 +1450,15 @@ impl Family {
         if let Some(k) = self.rope.nope_zero_key.as_deref() {
             push(k, &mut out);
         }
-        for k in self.hyper.keys().chain(self.gated_residual.streams.as_deref()).chain(self.per_layer.dim.as_deref()).chain(self.block_residual.size.as_deref()).chain(self.gated_residual.layer_params.values().map(|p| p.config.as_str())) {
+        for k in self
+            .hyper
+            .keys()
+            .chain(self.mtp_block.keys())
+            .chain(self.gated_residual.streams.as_deref())
+            .chain(self.per_layer.dim.as_deref())
+            .chain(self.block_residual.size.as_deref())
+            .chain(self.gated_residual.layer_params.values().map(|p| p.config.as_str()))
+        {
             push(k, &mut out);
         }
         if let Some(l) = &self.moe.latent {
@@ -1536,7 +1626,8 @@ impl Registry {
     pub fn from_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Registry> {
         let mut tables: Vec<toml::Table> = Vec::new();
         for text in texts {
-            let table: toml::Table = toml::from_str(text)?;
+            let text = crate::spec::normalize(text)?;
+            let table: toml::Table = toml::from_str(&text)?;
             if is_family(&table) {
                 tables.push(table);
             }
@@ -1551,9 +1642,7 @@ impl Registry {
 
     pub fn embedded() -> &'static Registry {
         static EMBEDDED_FAMILIES: OnceLock<Registry> = OnceLock::new();
-        EMBEDDED_FAMILIES.get_or_init(|| {
-            Registry::from_texts(crate::spec::EMBEDDED.iter().map(|(_, t)| *t)).expect("the embedded family specs parse")
-        })
+        EMBEDDED_FAMILIES.get_or_init(|| Registry::from_texts(crate::spec::EMBEDDED.iter().map(|(_, t)| *t)).expect("the embedded family specs parse"))
     }
 
     pub fn families(&self) -> &[Family] {
@@ -1613,10 +1702,7 @@ impl Registry {
 fn resolve(table: &toml::Table, all: &[toml::Table], depth: usize) -> Result<toml::Table> {
     ensure!(depth < 8, "family specs extend each other in a loop");
     let Some(parent) = table.get("extends").and_then(|e| e.as_str()) else { return Ok(table.clone()) };
-    let base = all
-        .iter()
-        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(parent))
-        .with_context(|| format!("family extends {parent}, which does not exist"))?;
+    let base = all.iter().find(|t| t.get("name").and_then(|n| n.as_str()) == Some(parent)).with_context(|| format!("family extends {parent}, which does not exist"))?;
     let mut merged = resolve(base, all, depth + 1)?;
     if let Some(toml::Value::Table(m)) = merged.get_mut("match") {
         m.remove("gguf");

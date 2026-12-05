@@ -1,6 +1,6 @@
 # Qwen3.8-Flash-Next (qwen4_exp)
 
-`Qwen/Qwen3.8-Flash-Next` and its FP8 and NVFP4 copies, served by `specs/family-qwen4_exp.toml` (extends `family-qwen3_5`) as text only, with no architecture name in Rust. Reference: transformers 5.23 `models/qwen4_exp/modeling_qwen4_exp.py`; the MTP layer from vLLM `vllm/models/qwen4_exp/nvidia/mtp.py` (transformers ignores it).
+`Qwen/Qwen3.8-Flash-Next` and its FP8 and NVFP4 copies, served by `specs/family-qwen4_exp.kir` (extends `family-qwen3_5`) as text only, with no architecture name in Rust. Reference: transformers 5.23 `models/qwen4_exp/modeling_qwen4_exp.py`; the MTP layer from vLLM `vllm/models/qwen4_exp/nvidia/mtp.py` (transformers ignores it).
 
 ## The model
 

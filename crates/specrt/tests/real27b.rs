@@ -3,9 +3,7 @@ use specrt::spec::{Quant, Spec};
 use std::path::{Path, PathBuf};
 
 fn out_dir() -> PathBuf {
-    std::env::var_os("SPECRT_REF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out"))
+    std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out"))
 }
 
 fn floats(name: &str) -> Vec<f32> {
@@ -42,8 +40,7 @@ fn mean_kl(p: &[f32], q: &[f32], vocab: usize) -> f64 {
 
 fn top1_agreement(p: &[f32], q: &[f32], vocab: usize) -> f64 {
     let rows = p.len() / vocab;
-    (0..rows).filter(|&r| argmax(&p[r * vocab..(r + 1) * vocab]) == argmax(&q[r * vocab..(r + 1) * vocab])).count() as f64
-        / rows as f64
+    (0..rows).filter(|&r| argmax(&p[r * vocab..(r + 1) * vocab]) == argmax(&q[r * vocab..(r + 1) * vocab])).count() as f64 / rows as f64
 }
 
 fn full_spec() -> Spec {
@@ -98,8 +95,7 @@ fn head_name(q: Quant) -> &'static str {
 #[ignore = "needs about 31 GB of free GPU memory and scripts/reference.py real-prompts output"]
 fn real_27b_generates_greedy_and_dumps_logits() {
     let spec = full_spec();
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out_dir().join("real27b-prompts.json")).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir().join("real27b-prompts.json")).unwrap()).unwrap();
     let new = meta["new_tokens"].as_u64().unwrap() as usize;
     let mut rt = Runtime::load(&spec, 8192).unwrap();
     eprintln!(
@@ -146,8 +142,7 @@ fn real_27b_generates_greedy_and_dumps_logits() {
 fn real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs() {
     let spec = nvfp4_spec();
     assert_eq!(spec.mlp.quant, Some(Quant::Nvfp4G16), "SPECRT_27B_NVFP4_SPEC must name an NVFP4 spec for the vLLM comparison");
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out_dir().join("vllm-nvfp4.json")).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir().join("vllm-nvfp4.json")).unwrap()).unwrap();
     let new = meta["new_tokens"].as_u64().unwrap() as usize;
     let records = meta["records"].as_array().unwrap();
     let mut rt = Runtime::load(&spec, 8192).unwrap();
@@ -185,8 +180,7 @@ fn real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs() {
             let l = &logits[at..at + vocab];
             let max = l.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
             let lse = max + l.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln() as f32;
-            let top: Vec<(usize, f64)> =
-                row.as_object().unwrap().iter().map(|(k, v)| (k.parse().unwrap(), v.as_f64().unwrap())).collect();
+            let top: Vec<(usize, f64)> = row.as_object().unwrap().iter().map(|(k, v)| (k.parse().unwrap(), v.as_f64().unwrap())).collect();
             let p_mass: f64 = top.iter().map(|(_, lp)| lp.exp()).sum();
             let mut kl = 0.0;
             for &(t, lp) in &top {
@@ -330,17 +324,14 @@ fn teacher_forced(file: &str) {
 #[ignore = "needs about 25 GB of free GPU memory and scripts/reference.py real-full output"]
 fn real_27b_per_layer_trace_matches_the_cpu_oracle() {
     let spec = named_spec("SPECRT_27B_TRACE_SPEC", "qwen3.8-27b-exact");
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out_dir().join("real27b-ref.json")).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir().join("real27b-ref.json")).unwrap()).unwrap();
     let seq = ids(&meta["sequences"][0]);
     let n = 64;
     let mut rt = Runtime::load(&spec, 8192).unwrap();
     let trace = rt.trace_prefill(&seq[..n]).unwrap();
     let theirs = floats("real27b-ref.layers.bin");
     let h = spec.dims.hidden;
-    let per_layer: Vec<f32> = (0..spec.layers.count)
-        .map(|l| relative(&trace.layers[l * n * h..(l + 1) * n * h], &theirs[l * n * h..(l + 1) * n * h]))
-        .collect();
+    let per_layer: Vec<f32> = (0..spec.layers.count).map(|l| relative(&trace.layers[l * n * h..(l + 1) * n * h], &theirs[l * n * h..(l + 1) * n * h])).collect();
     let first_bad = per_layer.iter().position(|&e| e > 1e-3);
     eprintln!("per-layer max error / max |x|: {per_layer:?}; first above 1e-3: {first_bad:?}");
     assert!(first_bad.is_none(), "layer {first_bad:?}");
@@ -350,9 +341,7 @@ fn real_27b_per_layer_trace_matches_the_cpu_oracle() {
 #[ignore = "needs real27b_generates_greedy_and_dumps_logits and scripts/reference.py real-full output (both act and weight-only)"]
 fn real_27b_greedy_and_logits_match_the_fp8_reference() {
     let vocab = full_spec().dims.vocab;
-    let read = |name: &str| -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(out_dir().join(name)).unwrap()).unwrap()
-    };
+    let read = |name: &str| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(out_dir().join(name)).unwrap()).unwrap() };
     let weight_meta = read("real27b-specrt-weight.json");
     let prompt_len = weight_meta["prompt_len"].as_u64().unwrap() as usize;
     let forced: Vec<Vec<u32>> = weight_meta["sequences"].as_array().unwrap().iter().map(ids).collect();
@@ -432,8 +421,7 @@ fn first_layers_match(fixture: &str, reference: &str, quant: Quant) {
     spec.runtime.split_activations = Some(true);
     spec.repo = dir.display().to_string();
     assert_eq!(spec.quant, quant);
-    let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out_dir().join(format!("{reference}.json"))).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir().join(format!("{reference}.json"))).unwrap()).unwrap();
     let tokens: Vec<u32> = meta["tokens"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
     let mut rt = Runtime::load(&spec, 256).unwrap();
     eprintln!(
@@ -448,14 +436,10 @@ fn first_layers_match(fixture: &str, reference: &str, quant: Quant) {
     let trace = rt.trace_prefill(&tokens).unwrap();
     let (n, hidden, vocab) = (tokens.len(), spec.dims.hidden, spec.dims.vocab);
     let theirs = floats(&format!("{reference}.layers.bin"));
-    let per_layer: Vec<f32> = (0..spec.layers.count)
-        .map(|l| relative(&trace.layers[l * n * hidden..(l + 1) * n * hidden], &theirs[l * n * hidden..(l + 1) * n * hidden]))
-        .collect();
+    let per_layer: Vec<f32> = (0..spec.layers.count).map(|l| relative(&trace.layers[l * n * hidden..(l + 1) * n * hidden], &theirs[l * n * hidden..(l + 1) * n * hidden])).collect();
     let logits_ref = floats(&format!("{reference}.logits.bin"));
     let logits = relative(&trace.logits, &logits_ref);
-    let top1 = (0..n)
-        .filter(|&i| argmax(&trace.logits[i * vocab..(i + 1) * vocab]) == argmax(&logits_ref[i * vocab..(i + 1) * vocab]))
-        .count();
+    let top1 = (0..n).filter(|&i| argmax(&trace.logits[i * vocab..(i + 1) * vocab]) == argmax(&logits_ref[i * vocab..(i + 1) * vocab])).count();
     eprintln!("prefill {n} tokens: per-layer max error / max |x| {per_layer:?}, logits {logits}, top1 {top1}/{n}");
     assert!(per_layer.iter().all(|&e| e <= 2e-3), "{per_layer:?}");
     assert!(logits <= 2e-3, "{logits}");
@@ -486,12 +470,7 @@ fn needle_prompt(engine: &specrt::engine::Engine, tokens: usize, depth: f64) -> 
 fn needle_at(tokens: usize, depth: f64) {
     use specrt::spec::{KvDtype, RopeExtension, RopeExtensionKind, RuntimeOptions};
     let model = std::env::var("SPECRT_27B_NEEDLE_MODEL").unwrap_or_else(|_| "orcarouter/Qwen3.8-27B-Uncensored-NVFP4".into());
-    let runtime = RuntimeOptions {
-        kv_dtype: KvDtype::Fp8,
-        prefill_chunk: Some(4096),
-        rope_extension: Some(RopeExtension { kind: RopeExtensionKind::Yarn, factor: 4 }),
-        ..RuntimeOptions::default()
-    };
+    let runtime = RuntimeOptions { kv_dtype: KvDtype::Fp8, prefill_chunk: Some(4096), rope_extension: Some(RopeExtension { kind: RopeExtensionKind::Yarn, factor: 4 }), ..RuntimeOptions::default() };
     let ctx = tokens + 2048;
     let mut engine = specrt::engine::Engine::load_with(&model, Some(ctx), Some(&runtime)).unwrap();
     let (prompt, code) = needle_prompt(&engine, tokens, depth);

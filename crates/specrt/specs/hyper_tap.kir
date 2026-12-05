@@ -1,0 +1,20 @@
+kir-kernel hyper_tap {
+    args {
+        hidden = "hidden";
+        streams = "hc_streams";
+        taps = "tap_count";
+        window = "tap_window";
+    }
+    family = "hyper_tap";
+    param = [
+        { access = "read", name = "streams", role = "activation" },
+        { access = "write", name = "tap", role = "activation" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "slot_base", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

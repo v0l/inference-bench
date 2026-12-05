@@ -14,11 +14,13 @@ serde.workspace = true
 toml.workspace = true
 
 [features]
-default = ["cuda", "wgsl"]
+default = ["cuda", "msl", "wgsl"]
 cuda = []
+msl = []
 wgsl = []
 test-text = []
 
 [dev-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in"] }
 serde_json.workspace = true
+kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }

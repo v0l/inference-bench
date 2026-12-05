@@ -1,0 +1,23 @@
+kir-kernel g3n_unembed_3 {
+    args {
+        inner = "hidden";
+        out = "hidden";
+        w_head = 0;
+        w_inner = 1;
+        w_offset = 0;
+        w_out = "hidden";
+        x_head = 0;
+        x_offset = "3 * hidden";
+        x_row = "hc_width";
+        y_head = 0;
+        y_offset = 0;
+        y_row = "hidden";
+    }
+    family = "head_matvec";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

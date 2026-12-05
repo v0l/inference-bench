@@ -65,12 +65,7 @@ fn fixture_case(spec: &Spec) -> Case {
     let ck = Checkpoint::open(Path::new(&spec.repo)).unwrap();
     let layer = ck.layer(spec, 0).unwrap();
     let (Matrix::Fp4(gate_up), Matrix::Fp4(down)) = (&layer.gate_up, &layer.down) else { panic!("layer 0 is not nvfp4") };
-    Case {
-        gate_up: gate_up.packed.to_vec(),
-        gate_up_scales: gate_up.device_scales(),
-        down: down.packed.to_vec(),
-        down_scales: down.device_scales(),
-    }
+    Case { gate_up: gate_up.packed.to_vec(), gate_up_scales: gate_up.device_scales(), down: down.packed.to_vec(), down_scales: down.device_scales() }
 }
 
 fn tiny_spec() -> Spec {
@@ -107,11 +102,7 @@ fn compare(label: &str, spec: &Spec, case: &Case) -> bool {
     let dn = stream.clone_htod(&nw).unwrap();
     let da = stream.clone_htod(&act_in).unwrap();
     let dummy = stream.clone_htod(&[0.0f32]).unwrap();
-    let cfg = |rows: usize, threads: u32| LaunchConfig {
-        grid_dim: (rows.div_ceil(threads as usize / 32) as u32, 1, 1),
-        block_dim: (threads, 1, 1),
-        shared_mem_bytes: 0,
-    };
+    let cfg = |rows: usize, threads: u32| LaunchConfig { grid_dim: (rows.div_ceil(threads as usize / 32) as u32, 1, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 };
     let mut gate_out = Vec::new();
     let mut down_out = Vec::new();
     let sms = specrt::codegen::cuda_target(&ctx).unwrap().sm_count;

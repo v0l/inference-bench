@@ -61,15 +61,9 @@ pub fn blocks_in(sys: &Path) -> Vec<Block> {
             continue;
         }
         let real = std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path());
-        let partition = std::fs::read_to_string(real.join("partition"))
-            .ok()
-            .and_then(|p| p.trim().parse().ok());
+        let partition = std::fs::read_to_string(real.join("partition")).ok().and_then(|p| p.trim().parse().ok());
         let disk = match partition {
-            Some(_) => real
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| name.clone()),
+            Some(_) => real.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone()),
             None => name.clone(),
         };
         out.push(Block { name, disk, partition });
@@ -103,16 +97,12 @@ pub fn wait_for_label(label: &str, wait: Duration) -> Option<(PathBuf, Filesyste
 }
 
 fn sector_size(disk: &str) -> u64 {
-    std::fs::read_to_string(format!("/sys/block/{disk}/queue/logical_block_size"))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(512)
+    std::fs::read_to_string(format!("/sys/block/{disk}/queue/logical_block_size")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(512)
 }
 
 pub fn find_partuuid(wanted: Guid) -> Option<PathBuf> {
     let all = blocks();
-    let mut disks: Vec<&str> =
-        all.iter().filter(|b| b.partition.is_none()).map(|b| b.name.as_str()).collect();
+    let mut disks: Vec<&str> = all.iter().filter(|b| b.partition.is_none()).map(|b| b.name.as_str()).collect();
     disks.dedup();
     for disk in disks {
         let Ok(mut f) = File::open(Path::new("/dev").join(disk)) else { continue };
@@ -143,22 +133,14 @@ mod tests {
     use super::*;
 
     fn sbin(name: &str) -> PathBuf {
-        ["/usr/sbin", "/sbin", "/usr/bin"]
-            .iter()
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.exists())
-            .unwrap_or_else(|| panic!("{name} is missing (package e2fsprogs)"))
+        ["/usr/sbin", "/sbin", "/usr/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.exists()).unwrap_or_else(|| panic!("{name} is missing (package e2fsprogs)"))
     }
 
     #[test]
     fn a_real_ext4_label_is_found() {
         let img = std::env::temp_dir().join(format!("ib-probe-{}.img", std::process::id()));
         File::create(&img).unwrap().set_len(8 << 20).unwrap();
-        let ok = std::process::Command::new(sbin("mkfs.ext4"))
-            .args(["-q", "-F", "-L", "ib-data"])
-            .arg(&img)
-            .status()
-            .unwrap();
+        let ok = std::process::Command::new(sbin("mkfs.ext4")).args(["-q", "-F", "-L", "ib-data"]).arg(&img).status().unwrap();
         assert!(ok.success());
         let fs = probe(&read_head(&img).unwrap());
         std::fs::remove_file(&img).unwrap();
@@ -198,12 +180,6 @@ mod tests {
         std::os::unix::fs::symlink(&devices, class.join("loop0")).unwrap();
         let found = blocks_in(&class);
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(
-            found,
-            vec![
-                Block { name: "vda".into(), disk: "vda".into(), partition: None },
-                Block { name: "vda2".into(), disk: "vda".into(), partition: Some(2) },
-            ]
-        );
+        assert_eq!(found, vec![Block { name: "vda".into(), disk: "vda".into(), partition: None }, Block { name: "vda2".into(), disk: "vda".into(), partition: Some(2) },]);
     }
 }

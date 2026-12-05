@@ -105,14 +105,7 @@ pub struct Meter {
 impl Default for Meter {
     fn default() -> Self {
         Self {
-            inner: Mutex::new(MeterInner {
-                generated: 0,
-                prefilled: 0,
-                requests: 0,
-                ttft: Histogram::new(&TTFT_BUCKETS),
-                itl: Histogram::new(&LATENCY_BUCKETS),
-                recent: Ring::new(RECENT_REQUESTS),
-            }),
+            inner: Mutex::new(MeterInner { generated: 0, prefilled: 0, requests: 0, ttft: Histogram::new(&TTFT_BUCKETS), itl: Histogram::new(&LATENCY_BUCKETS), recent: Ring::new(RECENT_REQUESTS) }),
             in_flight: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
         }
@@ -276,7 +269,16 @@ impl History {
     }
 
     pub fn push(&mut self, now: Instant, r: Reading) {
-        let mut p = Point { running: r.running, waiting: r.waiting, requests: r.requests, ttft_p50: self.held.ttft_p50, ttft_p95: self.held.ttft_p95, itl_p50: self.held.itl_p50, itl_p95: self.held.itl_p95, ..Point::default() };
+        let mut p = Point {
+            running: r.running,
+            waiting: r.waiting,
+            requests: r.requests,
+            ttft_p50: self.held.ttft_p50,
+            ttft_p95: self.held.ttft_p95,
+            itl_p50: self.held.itl_p50,
+            itl_p95: self.held.itl_p95,
+            ..Point::default()
+        };
         if let Some((at, prev)) = &self.prev {
             let dt = now.duration_since(*at).as_secs_f64().max(1e-3);
             p.gen_tok_s = r.generated.saturating_sub(prev.generated) as f64 / dt;
@@ -523,7 +525,17 @@ mod tests {
     fn a_request_record_keeps_the_admission_wait_prefill_wait_and_reason() {
         let meter = Arc::new(Meter::default());
         let t = meter.begin(meter.submitted());
-        t.finish(&Generation { prompt_tokens: 1000, completion_tokens: 2, ttft_secs: 8.7, prefill_secs: 0.8, queue_secs: 7.9, admission_secs: 7.4, prefill_wait_secs: 0.5, held_by: Some("kv".into()), ..Generation::default() });
+        t.finish(&Generation {
+            prompt_tokens: 1000,
+            completion_tokens: 2,
+            ttft_secs: 8.7,
+            prefill_secs: 0.8,
+            queue_secs: 7.9,
+            admission_secs: 7.4,
+            prefill_wait_secs: 0.5,
+            held_by: Some("kv".into()),
+            ..Generation::default()
+        });
         let rec = meter.recent();
         assert_eq!((rec[0].admission_secs, rec[0].prefill_wait_secs, rec[0].held_by.as_deref()), (7.4, 0.5, Some("kv")));
         let old: Generation = serde_json::from_str(r#"{"text":"","prompt_tokens":1,"completion_tokens":1,"ttft_secs":0.1,"prefill_secs":0.1,"decode_secs":0.1,"peak_memory_bytes":null}"#).unwrap();

@@ -227,7 +227,9 @@ impl Writer {
                 (format!("{what}.fp4.scales"), Dtype::U8, vec![f.scales.len()], f.scales.to_vec()),
                 (format!("{what}.fp4.global"), Dtype::F32, vec![2], f32_bytes(&[f.global, f.input_global])),
             ],
-            Matrix::Fp8 { values, scales } => vec![(format!("{what}.fp8.values"), Dtype::U8, vec![values.len()], values.to_vec()), (format!("{what}.fp8.scales"), Dtype::F32, vec![scales.len()], f32_bytes(scales))],
+            Matrix::Fp8 { values, scales } => {
+                vec![(format!("{what}.fp8.values"), Dtype::U8, vec![values.len()], values.to_vec()), (format!("{what}.fp8.scales"), Dtype::F32, vec![scales.len()], f32_bytes(scales))]
+            }
             _ => return,
         };
         let mut pending = self.pending.lock().unwrap();
@@ -272,7 +274,16 @@ impl Writer {
         }
         let mut files = w.files;
         files.sort();
-        let manifest = Manifest { version: CACHE_VERSION, key: self.key.clone(), model: self.model.clone(), format_version: crate::quantize::FORMAT_VERSION, bytes: w.bytes, tensors: w.tensors, files, sources: w.sources.into_iter().collect() };
+        let manifest = Manifest {
+            version: CACHE_VERSION,
+            key: self.key.clone(),
+            model: self.model.clone(),
+            format_version: crate::quantize::FORMAT_VERSION,
+            bytes: w.bytes,
+            tensors: w.tensors,
+            files,
+            sources: w.sources.into_iter().collect(),
+        };
         std::fs::write(self.partial.join(MANIFEST), toml::to_string(&manifest)?).with_context(|| self.partial.display().to_string())?;
         if self.dir.exists() {
             std::fs::remove_dir_all(&self.partial).ok();

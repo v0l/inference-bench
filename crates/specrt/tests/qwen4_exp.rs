@@ -1,7 +1,7 @@
 use serde_json::Value;
 use specrt::family::Registry;
 use specrt::plan::{Buf, GATED_MODULE, Op, Phase, Plan};
-use specrt::spec::{AttentionKind, Block, Quant, Spec, EMBEDDED};
+use specrt::spec::{AttentionKind, Block, EMBEDDED, Quant, Spec};
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "tiny-qwen4-exp";
@@ -126,7 +126,10 @@ fn the_real_qwen3_8_flash_next_config_serves_text_with_offload_sized_pieces() {
     assert!(s.streamed_mtp());
     assert_eq!(s.draft_width(), 4 * 2560);
     let lay = s.mtp_layout();
-    assert_eq!((lay.fc.as_str(), lay.fc_hidden.as_deref(), lay.norm_hidden.as_str(), lay.mixer.as_deref()), ("mtp.fc_embedding.weight", Some("mtp.fc_hidden.weight"), "mtp.pre_fc_norm_hidden.weight", Some("mtp.hyper_connection_mixer")));
+    assert_eq!(
+        (lay.fc.as_str(), lay.fc_hidden.as_deref(), lay.norm_hidden.as_str(), lay.mixer.as_deref()),
+        ("mtp.fc_embedding.weight", Some("mtp.fc_hidden.weight"), "mtp.pre_fc_norm_hidden.weight", Some("mtp.hyper_connection_mixer"))
+    );
     let mut on = s.clone();
     specrt::serve::SpeculativeOptions { enabled: Some(true), ..Default::default() }.apply(&mut on).unwrap_or_else(|e| panic!("{e:#}"));
     assert!(on.speculative().is_some());
@@ -180,12 +183,12 @@ fn engine() -> Spec {
 }
 
 fn harness_family() -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.toml")).unwrap();
+    let text = specrt::spec::normalize(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/family-qwen4_exp.kir")).unwrap()).unwrap().into_owned();
     text.replacen("name = \"qwen4_exp\"", "name = \"edited\"", 1)
 }
 
 fn harness_with(family: &str) -> anyhow::Result<Spec> {
-    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| *n != "family-qwen4_exp.toml").map(|(_, t)| *t).chain([family]))?;
+    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| *n != "family-qwen4_exp.kir").map(|(_, t)| *t).chain([family]))?;
     let mut s = Spec::from_hf_config_serving_in(&registry, &config())?;
     s.repo = fixture().display().to_string();
     s.runtime.split_activations = Some(true);
@@ -216,7 +219,7 @@ fn a_gated_residual_is_checked_against_the_spec() {
     let both = harness_family().replace("[norm]\npre = false", "[norm]\npre = false\n\n[hyper]\nstreams = \"hc_count\"");
     assert!(format!("{:#}", harness_with(&both).unwrap_err()).contains("[hyper]"));
     assert!(bad("op = \"post\"", "op = \"pre\"").contains("Post"));
-    assert!(bad("b = { buffer = \"hc_normed\" }", "b = { buffer = \"nowhere\" }").contains("nowhere"));
+    assert!(bad("b]\nbuffer = \"hc_normed\"", "b]\nbuffer = \"nowhere\"").contains("nowhere"));
     assert!(bad("hc_inject = \"hc_streams\"", "hc_inject = \"hc_nothing\"").contains("hc_nothing"));
     let missing = harness_with(&harness_family().replacen("kernel = \"hc_up\"", "kernel = \"hc_missing\"", 1)).unwrap();
     let e = specrt::codegen::gated_kernels(&missing, &kir::Target::sm_120()).unwrap_err().to_string();
@@ -329,10 +332,10 @@ fn the_plan_runs_the_ple_prelude_before_the_attn_residual_of_each_block() {
 fn a_prelude_is_checked_against_the_spec() {
     let bad = |from: &str, to: &str| format!("{:#}", harness_with(&harness_family().replacen(from, to, 1)).unwrap_err());
     assert!(bad("ple_ids = \"ngram_heads\"", "ple_ids = \"ngram_nothing\"").contains("ngram_nothing"));
-    assert!(bad("idx = { buffer = \"ple_ids\" }", "idx = { buffer = \"nowhere\" }").contains("nowhere"));
-    assert!(bad("state = { state = \"ngram_history\" }", "state = { state = \"ssm\" }").contains("prelude layers"));
+    assert!(bad("idx]\nbuffer = \"ple_ids\"", "idx]\nbuffer = \"nowhere\"").contains("nowhere"));
+    assert!(bad("state = \"ngram_history\"", "state = \"ssm\"").contains("prelude layers"));
     assert!(bad("layers_base = 1", "layers_base = 3").contains("ple_layer_ids"));
-    let wrong = harness_with(&harness_family().replacen("idx = { buffer = \"ple_ids\" }", "idx = { buffer = \"ple_emb\" }", 1)).unwrap();
+    let wrong = harness_with(&harness_family().replacen("[prelude.node.bind.idx]\nbuffer = \"ple_ids\"", "[prelude.node.bind.idx]\nbuffer = \"ple_emb\"", 1)).unwrap();
     let e = specrt::codegen::prelude_kernels(&wrong, 256, &kir::Target::sm_120()).unwrap_err().to_string();
     assert!(e.contains("wrong kind"), "{e}");
     let mut two = config().replace("\"ple_layer_ids\": [\n      2\n    ]", "\"ple_layer_ids\": [2, 3]");
@@ -422,7 +425,11 @@ fn served_greedy(rt: &mut specrt::runtime::Runtime, prompts: &[(usize, &[u32])],
         }
     }
     for step in 0..steps {
-        let rows: Vec<DecodeRow> = prompts.iter().zip(&out).map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 }).collect();
+        let rows: Vec<DecodeRow> = prompts
+            .iter()
+            .zip(&out)
+            .map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 })
+            .collect();
         let next = rt.decode(&mut st, &rows).unwrap();
         for (o, t) in out.iter_mut().zip(next) {
             o.push(t);

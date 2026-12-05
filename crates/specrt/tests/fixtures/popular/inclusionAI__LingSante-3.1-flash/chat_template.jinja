@@ -2,11 +2,16 @@
 {#- Supports: thinking option, tool calling -#}
 
 {#- ==================== thinking option normalization ==================== -#}
-{%- if enable_thinking is defined and enable_thinking %}
-    {%- set thinking_option = 'on' %}
-{%- elif thinking_option is not defined %}
-    {%- set thinking_option = 'off' %}
+{%- if enable_thinking is defined %}
+{%- if enable_thinking %}
+{%- set thinking_option = 'on' %}
+{%- else %}
+{%- set thinking_option = 'off' %}
 {%- endif %}
+{%- elif thinking_option is not defined %}
+{%- set thinking_option = 'on' %}
+{%- endif %}
+
 
 {#- ==================== preserved thinking  ==================== -#}
 {% set preserved_thinking = true %}

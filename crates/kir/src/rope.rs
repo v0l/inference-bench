@@ -118,11 +118,9 @@ pub fn inv_freq_fn(d: Dialect, kinds: &[u32]) -> String {
         branches.push((k, body));
     }
     let (sig, local, lit_kind) = match d {
-        Dialect::Cuda => (
-            "__device__ __forceinline__ float rope_inv_freq(int i, int layer) {\n    if (LOCAL_ROPE[layer]) return 1.0f / powf(LOCAL_THETA, (float)(2 * i) / (float)ROT);\n".to_string(),
-            "float",
-            "",
-        ),
+        Dialect::Cuda => {
+            ("__device__ __forceinline__ float rope_inv_freq(int i, int layer) {\n    if (LOCAL_ROPE[layer]) return 1.0f / powf(LOCAL_THETA, (float)(2 * i) / (float)ROT);\n".to_string(), "float", "")
+        }
         Dialect::Wgsl => ("fn inv_freq(i: u32) -> f32 {\n".to_string(), "var", "u"),
         Dialect::Msl => ("inline float inv_freq(uint i) {\n".to_string(), "float", "u"),
     };

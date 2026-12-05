@@ -277,6 +277,7 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
     let request = match build(&service) {
         Ok(r) => r,
         Err(m) => {
+            drop((permit, ticket));
             refuse(ws, state, "invalid", m).await;
             return None;
         }
@@ -288,7 +289,7 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
             match key {
                 Some(key) => StartRequest { resume: Some(key), ..request },
                 None => {
-                    drop(permit);
+                    drop((permit, ticket));
                     refuse(ws, state, "resume", format!("no parked session {token}: it expired, was resumed already, or this server keeps none")).await;
                     return None;
                 }
@@ -301,10 +302,12 @@ async fn open_session(ws: &mut WebSocket, state: &Arc<AppState>, model: Option<&
     let mut session = match started {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
+            drop((permit, ticket));
             refuse(ws, state, "start", format!("{e:#}")).await;
             return None;
         }
         Err(e) => {
+            drop((permit, ticket));
             refuse(ws, state, "start", format!("start task failed: {e}")).await;
             return None;
         }
@@ -407,7 +410,9 @@ struct NativeDialect;
 impl Dialect for NativeDialect {
     fn ready(&self, live: &Live) -> Vec<Value> {
         let i = &live.service.info;
-        vec![json!({"type": "ready", "session": live.session.id, "model": live.model, "sample_rate": i.sample_rate, "frame_samples": i.frame_samples, "frame_bytes": i.frame_samples * 2, "format": "pcm16le mono", "resume": live.resume_token})]
+        vec![
+            json!({"type": "ready", "session": live.session.id, "model": live.model, "sample_rate": i.sample_rate, "frame_samples": i.frame_samples, "frame_bytes": i.frame_samples * 2, "format": "pcm16le mono", "resume": live.resume_token}),
+        ]
     }
 
     fn frame(&mut self, o: &Out) -> (Option<Message>, Vec<Value>) {
@@ -583,7 +588,9 @@ pub async fn native(AxState(state): AxState<Arc<AppState>>, Extension(rid): Exte
         };
         let model = body["model"].as_str().map(String::from);
         let st = state.clone();
-        let Some(mut live) = open_session(&mut socket, &state, model.as_deref(), |svc| parse_start(&st.duplex, &body, svc.info.sample_rate, &st.config.duplex).map(|p| p.request)).await else { return };
+        let Some(mut live) = open_session(&mut socket, &state, model.as_deref(), |svc| parse_start(&st.duplex, &body, svc.info.sample_rate, &st.config.duplex).map(|p| p.request)).await else {
+            return;
+        };
         let first = std::mem::replace(&mut live.session.first, Out { audio: Vec::new(), token: None, text: String::new(), index: 0, late: false, done: false, error: None, input: None });
         pump(&mut socket, &state, live, first, &mut NativeDialect, &rid.0, "/v1/duplex").await;
     })
@@ -647,7 +654,9 @@ impl Dialect for RealtimeDialect {
             Some("session.update") => {
                 let asked = v["session"]["instructions"].as_str();
                 match asked {
-                    Some(i) if i.trim() != self.instructions.trim() => json!({"type": "error", "error": {"type": "invalid_request_error", "code": "instructions_fixed", "message": "instructions are the character card at position 0 of the session; they cannot change once audio has started. Open a new session"}}),
+                    Some(i) if i.trim() != self.instructions.trim() => {
+                        json!({"type": "error", "error": {"type": "invalid_request_error", "code": "instructions_fixed", "message": "instructions are the character card at position 0 of the session; they cannot change once audio has started. Open a new session"}})
+                    }
                     _ => json!({"type": "session.updated", "session": {"instructions": self.instructions}}),
                 }
             }
@@ -660,7 +669,12 @@ impl Dialect for RealtimeDialect {
 
 pub async fn realtime(AxState(state): AxState<Arc<AppState>>, Extension(rid): Extension<RequestId>, Query(q): Query<RealtimeQuery>, ws: WebSocketUpgrade) -> Response {
     ws.protocols(["realtime"]).max_message_size(state.config.media.request_body_limit()).on_upgrade(move |mut socket| async move {
-        let mut dialect = RealtimeDialect { response: format!("resp_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]), item: format!("item_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]), counter: 0, instructions: String::new() };
+        let mut dialect = RealtimeDialect {
+            response: format!("resp_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
+            item: format!("item_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
+            counter: 0,
+            instructions: String::new(),
+        };
         let created = dialect.event(json!({"type": "session.created", "session": {"object": "realtime.session", "model": q.model, "output_modalities": ["audio"], "note": REALTIME_UNSUPPORTED}}));
         if !send_json(&mut socket, created).await {
             return;
@@ -699,7 +713,13 @@ pub async fn realtime(AxState(state): AxState<Arc<AppState>>, Extension(rid): Ex
             }
         }
         let card = dialect.instructions.clone();
-        let Some(mut live) = open_session(&mut socket, &state, q.model.as_deref(), |_| Ok(StartRequest { options: StartOptions { card, seed: uuid::Uuid::new_v4().as_u64_pair().0 >> 12, ..StartOptions::default() }, card_fields: BTreeMap::new(), prompt: None, resume: None })).await else { return };
+        let Some(mut live) = open_session(&mut socket, &state, q.model.as_deref(), |_| {
+            Ok(StartRequest { options: StartOptions { card, seed: uuid::Uuid::new_v4().as_u64_pair().0 >> 12, ..StartOptions::default() }, card_fields: BTreeMap::new(), prompt: None, resume: None })
+        })
+        .await
+        else {
+            return;
+        };
         let _ = live.session.handle().audio(early_audio);
         let first = std::mem::replace(&mut live.session.first, Out { audio: Vec::new(), token: None, text: String::new(), index: 0, late: false, done: false, error: None, input: None });
         pump(&mut socket, &state, live, first, &mut dialect, &rid.0, "/v1/realtime").await;
@@ -736,7 +756,13 @@ mod tests {
     fn a_start_message_reads_card_text_or_fields_voice_and_sampling() {
         let s = State::default();
         let pcm = base64::engine::general_purpose::STANDARD.encode(wav::f32_to_pcm16(&[0.5, -0.5]));
-        let p = parse_start(&s, &json!({"type": "start", "model": "haru", "card": "Be calm.", "voice": pcm, "speak_first": true, "guidance": 1.5, "temperature": 0.5, "mode": "relay", "seed": 7}), 24000, &Default::default()).unwrap();
+        let p = parse_start(
+            &s,
+            &json!({"type": "start", "model": "haru", "card": "Be calm.", "voice": pcm, "speak_first": true, "guidance": 1.5, "temperature": 0.5, "mode": "relay", "seed": 7}),
+            24000,
+            &Default::default(),
+        )
+        .unwrap();
         let o = &p.request.options;
         assert_eq!((p.model.as_deref(), o.card.as_str(), o.speak_first, o.guidance, o.temperature, o.mode, o.seed), (Some("haru"), "Be calm.", true, Some(1.5), Some(0.5), Mode::Relay, 7));
         assert_eq!(o.reference.as_ref().unwrap().len(), 2);

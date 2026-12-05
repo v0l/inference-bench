@@ -41,10 +41,14 @@ impl<'a> HostDenoiser<'a> {
             for op in ops {
                 let Op::Dit(d) = op else { continue };
                 let ws: Vec<String> = match d {
-                    DitOp::Linear { weight, bias, .. } => weight_names(weight, None).into_iter().zip(crate::denoiser::biased_parts(weight)).flat_map(|((n, _), biased)| {
-                        let b = n.strip_suffix(".weight").map(|s| format!("{s}.bias"));
-                        std::iter::once(n).chain(b.filter(|_| *bias && biased))
-                    }).collect(),
+                    DitOp::Linear { weight, bias, .. } => weight_names(weight, None)
+                        .into_iter()
+                        .zip(crate::denoiser::biased_parts(weight))
+                        .flat_map(|((n, _), biased)| {
+                            let b = n.strip_suffix(".weight").map(|s| format!("{s}.bias"));
+                            std::iter::once(n).chain(b.filter(|_| *bias && biased))
+                        })
+                        .collect(),
                     DitOp::AxisRope { text, image, .. } => [text, image].iter().flat_map(|w| ["q", "k"].map(|q| format!("{w}_{q}.weight"))).collect(),
                     DitOp::TableAdd { table, .. } => vec![table.to_string()],
                     DitOp::LayerNorm { weight, .. } => vec![format!("{weight}.weight"), format!("{weight}.bias")],
@@ -113,7 +117,8 @@ impl<'a> HostDenoiser<'a> {
         for (name, v) in inputs {
             bufs.insert(crate::denoiser::intern_name(name), v.clone());
         }
-        let mut planes = vec![0f32; total * 3 * self.spec.hidden()];        let run = |ops: &[Op], block: Option<usize>, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut Vec<f32>| -> Result<()> {
+        let mut planes = vec![0f32; total * 3 * self.spec.hidden()];
+        let run = |ops: &[Op], block: Option<usize>, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut Vec<f32>| -> Result<()> {
             for op in ops {
                 let Op::Dit(d) = op else { bail!("{} is not a denoiser op", op.label()) };
                 self.op(d, block, x, bufs, planes)?;
@@ -147,7 +152,19 @@ impl<'a> HostDenoiser<'a> {
 
     fn local_span(&self, name: &str, rows: Stream, x: &Inputs) -> (usize, usize) {
         let decl = self.graph.decl(name).map(|d| d.rows.as_str()).unwrap_or("joint");
-        if decl == "joint" { self.span(rows, x) } else { (0, match rows { Stream::Image | Stream::Latent => x.image, Stream::Text => x.text_rows, Stream::Joint => x.image + x.text_rows, Stream::Seqs => 1 }) }
+        if decl == "joint" {
+            self.span(rows, x)
+        } else {
+            (
+                0,
+                match rows {
+                    Stream::Image | Stream::Latent => x.image,
+                    Stream::Text => x.text_rows,
+                    Stream::Joint => x.image + x.text_rows,
+                    Stream::Seqs => 1,
+                },
+            )
+        }
     }
 
     fn op(&self, d: &DitOp, block: Option<usize>, x: &Inputs, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut [f32]) -> Result<()> {
@@ -367,8 +384,14 @@ impl<'a> HostDenoiser<'a> {
                 let theta = self.spec.get("rope_theta")?;
                 let (cos, sin) = rope_tables(&self.spec.axes, x.ids, theta);
                 let src = &bufs[from];
-                let tw = [self.weight(&format!("{}_q.weight", text.replace("{i}", &block.unwrap_or(0).to_string())))?, self.weight(&format!("{}_k.weight", text.replace("{i}", &block.unwrap_or(0).to_string())))?];
-                let iw = [self.weight(&format!("{}_q.weight", image.replace("{i}", &block.unwrap_or(0).to_string())))?, self.weight(&format!("{}_k.weight", image.replace("{i}", &block.unwrap_or(0).to_string())))?];
+                let tw = [
+                    self.weight(&format!("{}_q.weight", text.replace("{i}", &block.unwrap_or(0).to_string())))?,
+                    self.weight(&format!("{}_k.weight", text.replace("{i}", &block.unwrap_or(0).to_string())))?,
+                ];
+                let iw = [
+                    self.weight(&format!("{}_q.weight", image.replace("{i}", &block.unwrap_or(0).to_string())))?,
+                    self.weight(&format!("{}_k.weight", image.replace("{i}", &block.unwrap_or(0).to_string())))?,
+                ];
                 let total = x.text_rows + x.image;
                 for t in 0..total {
                     for part in 0..3 {

@@ -1,0 +1,23 @@
+kir-kernel hc_up {
+    args {
+        inner = "hc_lowrank";
+        out = "hidden";
+        w_head = "hidden * hc_lowrank";
+        w_inner = 1;
+        w_offset = 0;
+        w_out = "hc_lowrank";
+        x_head = 0;
+        x_offset = 0;
+        x_row = "hc_lowrank";
+        y_head = "hidden";
+        y_offset = 0;
+        y_row = "hc_width";
+    }
+    family = "head_matvec";
+    param = [
+        { access = "read", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "w", role = "weight", type = "f32" },
+        { access = "write", name = "y", role = "activation", type = "f32" },
+    ];
+    threads = 128;
+}

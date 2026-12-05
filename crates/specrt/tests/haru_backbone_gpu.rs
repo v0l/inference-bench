@@ -31,7 +31,7 @@ fn spec() -> Spec {
     let texts: Vec<String> = specrt::spec::EMBEDDED
         .iter()
         .map(|(_, text)| {
-            let mut table: toml::Table = toml::from_str(text).unwrap();
+            let mut table: toml::Table = toml::from_str(&specrt::spec::normalize(text).unwrap()).unwrap();
             if table.get("name").and_then(|n| n.as_str()) == Some("haru") {
                 table.remove("refuse");
             }
@@ -166,11 +166,13 @@ fn the_tiny_haru_prompt_fed_one_embedding_row_at_a_time_matches_whole_prefill() 
     let spec = spec();
     let d = 64;
     let tokens: Vec<u32> = reference("prompt.tokens").iter().map(|&t| t as u32).collect();
-    let (model, user, model_mask, user_mask, want) = (reference("prompt.model_latents"), reference("prompt.user_latents"), reference("prompt.model_mask"), reference("prompt.user_mask"), reference("prompt.hidden"));
+    let (model, user, model_mask, user_mask, want) =
+        (reference("prompt.model_latents"), reference("prompt.user_latents"), reference("prompt.model_mask"), reference("prompt.user_mask"), reference("prompt.hidden"));
     let mut rt = Runtime::load_layout(&spec, serving(1)).unwrap();
     let mut st = rt.stepper().unwrap();
     let set = |rt: &mut Runtime, i: usize| {
-        rt.set_inputs(1, &[("model_latent", &model[i * d..(i + 1) * d]), ("user_latent", &user[i * d..(i + 1) * d]), ("model_mask", &model_mask[i..i + 1]), ("user_mask", &user_mask[i..i + 1])]).unwrap();
+        rt.set_inputs(1, &[("model_latent", &model[i * d..(i + 1) * d]), ("user_latent", &user[i * d..(i + 1) * d]), ("model_mask", &model_mask[i..i + 1]), ("user_mask", &user_mask[i..i + 1])])
+            .unwrap();
     };
     set(&mut rt, 0);
     rt.prefill_slot(&mut st, 0, &tokens[..1], 0, None).unwrap();
@@ -192,7 +194,8 @@ fn the_tiny_haru_session_replays_frame_by_frame_through_batched_decode() {
     let (h, d) = (spec.dims.hidden, 64);
     let tokens: Vec<u32> = reference("prompt.tokens").iter().map(|&t| t as u32).collect();
     let n = tokens.len();
-    let (frame_tokens, latents, users, want_hidden, want_embeds) = (reference("session.token"), reference("session.latent"), reference("session.user_latent"), reference("session.hidden"), reference("session.embeds"));
+    let (frame_tokens, latents, users, want_hidden, want_embeds) =
+        (reference("session.token"), reference("session.latent"), reference("session.user_latent"), reference("session.hidden"), reference("session.embeds"));
     let frames = users.len() / d;
     let mut rt = Runtime::load_layout(&spec, serving(2)).unwrap();
     let mut st = rt.stepper().unwrap();

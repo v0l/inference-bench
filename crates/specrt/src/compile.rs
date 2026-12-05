@@ -1,7 +1,7 @@
 use crate::fusion::{self, CaptureSection, Costs, FusionReport, Part, Probe, Section, SectionFusion, Unit};
 use crate::gemm;
 use crate::plan::{Buf, Emitted, Fused, Op, Phase, Plan, QuantSource, Weight, weight_kind};
-use crate::signature::{Count, Contract, Declared, Signature, Tensor, check_contract, contract, key, Place, Signer, layers_using, ranked};
+use crate::signature::{Contract, Count, Declared, Place, Signature, Signer, Tensor, check_contract, contract, key, layers_using, ranked};
 use crate::spec::Spec;
 use crate::tp::Shard;
 use anyhow::{Result, bail};
@@ -26,19 +26,24 @@ pub struct Options {
     pub context: usize,
     pub capture_groups: bool,
     pub probe: Option<Probe>,
+    pub delta_joins: bool,
 }
 
 impl Options {
     pub fn planes(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
     }
 
     pub fn ranked(shards: BTreeMap<String, Shard>, fuse: bool, context: usize) -> Options {
-        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None }
+        Options { shards, fuse, family: Family::Planes, context, capture_groups: false, probe: None, delta_joins: false }
+    }
+
+    pub fn with_delta_joins(self, on: bool) -> Options {
+        Options { delta_joins: on, ..self }
     }
 
     pub fn gemv(context: usize) -> Options {
-        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None }
+        Options { shards: BTreeMap::new(), fuse: true, family: Family::Gemv, context, capture_groups: false, probe: None, delta_joins: false }
     }
 }
 
@@ -105,7 +110,17 @@ pub fn gemv_layout(signer: &Signer, ops: &[Op], layer: usize) -> Result<Vec<Op>>
             Op::Linear { weight, quant, input, output } => Op::Linear { weight, quant, input: read(input, &alias)?, output: row_form(output) },
             Op::DecodeAttention => Op::StepAttention,
             Op::GdnDecode => Op::GdnStep,
-            Op::Embed | Op::Clear { .. } | Op::NormAdd { .. } | Op::ScaledAdd { .. } | Op::QkNorm | Op::LogitScale | Op::LogitSoftcap | Op::MoeRoute | Op::MoeExperts | Op::MoeCombine | Op::MoeCombineInto { .. } => *op,
+            Op::Embed
+            | Op::Clear { .. }
+            | Op::NormAdd { .. }
+            | Op::ScaledAdd { .. }
+            | Op::QkNorm
+            | Op::LogitScale
+            | Op::LogitSoftcap
+            | Op::MoeRoute
+            | Op::MoeExperts
+            | Op::MoeCombine
+            | Op::MoeCombineInto { .. } => *op,
             ref other => bail!("pass {GEMV_LAYOUT}: {} has no single row form", other.label()),
         };
         if alias == Alias::X && writes_x(signer, &lowered, layer)? {
@@ -123,13 +138,14 @@ struct Ctx<'a> {
     ops: &'a [Op],
     layers: &'a [usize],
     writes_x: Vec<bool>,
+    joins: Vec<Emitted>,
 }
 
 impl Ctx<'_> {
     fn gemvs(&self, weight: Weight, quant: QuantSource, normed: bool, store: bool, act: bool) -> Option<Vec<(usize, Emitted)>> {
         let mut out: Vec<(usize, Emitted)> = Vec::new();
         for &l in self.layers {
-            let e = gemm::emit_gemv(self.spec, self.target, weight.name(), weight_kind(quant.resolve_for(self.spec, l, weight)), normed, store, act)?;
+            let e = gemm::emit_gemv(self.spec, self.target, weight.name(), weight_kind(self.spec, quant.resolve_for(self.spec, l, weight)), normed, store, act)?;
             out.push((l, e));
         }
         if out.windows(2).all(|w| w[0].1 == w[1].1) {
@@ -146,8 +162,41 @@ impl Ctx<'_> {
         use kir::allreduce::{AllReduceKernel, Dtype, Mode};
         let mode = Mode::AddRmsNorm { width: self.spec.dims.hidden as u32, eps: self.spec.norm.eps as f32 };
         let k = AllReduceKernel::new(self.target, 2, Dtype::F32, mode, 1).ok()?;
-        let e = Emitted { kernel: gemm::intern(&crate::allreduce::kernel_name(mode, Dtype::F32)), params: k.params(), threads: k.threads, rows: self.spec.dims.hidden, rows_per_block: self.spec.dims.hidden, blocks_per_sm: None };
+        let e = Emitted {
+            kernel: gemm::intern(&crate::allreduce::kernel_name(mode, Dtype::F32)),
+            params: k.params(),
+            threads: k.threads,
+            rows: self.spec.dims.hidden,
+            rows_per_block: self.spec.dims.hidden,
+            blocks_per_sm: None,
+        };
         Some(Ctx::fused(vec![Op::AllReduce, Op::Norm { which, into: Buf::XnPlanes }], vec![(0, e)]))
+    }
+
+    fn joined(&self, kernel: &str, members: Vec<Op>) -> Option<Op> {
+        let e = self.joins.iter().find(|e| e.kernel == kernel)?;
+        Some(Ctx::fused(members, vec![(0, *e)]))
+    }
+
+    fn delta(&self, a: usize, b: usize, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
+        if self.opts.family != Family::Planes || b != a + 1 {
+            return None;
+        }
+        match (self.ops[a], self.ops[b]) {
+            (Op::GdnConv, Op::GdnQkNorm) if units.iter().all(|u| u.part == Part::Whole) && units.iter().any(|u| u.op == a) => {
+                Some((b, vec![self.joined(crate::codegen::DELTA_CONV_QK_NORM, vec![Op::GdnConv, Op::GdnQkNorm])?]))
+            }
+            (Op::GdnGatedNorm, linear @ Op::Linear { weight: Weight::LinOut, input: Buf::GdnPlanes, .. }) => {
+                let quant = units.iter().filter(|u| u.op == b).all(|u| u.part == Part::Quant);
+                (quant && units.iter().any(|u| u.op == b)).then_some(())?;
+                Some((b, vec![self.joined(crate::codegen::DELTA_GATED_NORM_QUANT, vec![Op::GdnGatedNorm, linear])?]))
+            }
+            _ => None,
+        }
+    }
+
+    fn whole(&self, ops: &[usize]) -> bool {
+        matches!(ops, [a, b] if self.opts.family == Family::Planes && matches!((self.ops[*a], self.ops[*b]), (Op::GdnConv, Op::GdnQkNorm) | (Op::GdnGatedNorm, Op::Linear { .. })))
     }
 
     fn emit(&self, units: &[&Unit]) -> Option<(usize, Vec<Op>)> {
@@ -173,7 +222,7 @@ impl Ctx<'_> {
                     let emitted = self.gemvs(weight, quant, false, true, false).filter(|_| whole)?;
                     Some((b, vec![Ctx::fused(vec![clear, linear], emitted)]))
                 }
-                _ => None,
+                _ => self.delta(a, b, units),
             },
             _ => None,
         }
@@ -222,16 +271,21 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
         return Ok((Vec::new(), None));
     }
     let writes_x = ops.iter().map(|o| writes_x(signer, o, layer)).collect::<Result<Vec<bool>>>()?;
-    let ctx = Ctx { spec, target, opts, ops, layers, writes_x };
+    let joins = if opts.delta_joins && opts.family == Family::Planes && phase == Phase::Prefill && opts.shards.is_empty() {
+        crate::codegen::delta_join_launches(spec, target).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let ctx = Ctx { spec, target, opts, ops, layers, writes_x, joins };
     let emits = |units: &[&Unit]| ctx.launches(units);
-    let count = Count::new(phase, 1, opts.context);
+    let count = Count::new(phase, if phase == Phase::Prefill { prefill_tokens(spec, opts) } else { 1 }, opts.context);
     let section = Section { name, repeats: layers.len(), phase, layer, ops };
     let fused = fusion::fuse_ops_probed(spec, signer, target, count, costs, section, Some(&emits), opts.probe)?;
     let mut at: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut dropped: BTreeSet<usize> = BTreeSet::new();
     for g in fused.groups.iter().filter(|g| g.ops.len() > 1) {
         let units: Vec<&Unit> = g.members.iter().map(|&u| &fused.units[u]).collect();
-        let complete = fused.units.iter().filter(|u| g.ops.contains(&u.op)).count() == units.len();
+        let complete = fused.units.iter().filter(|u| g.ops.contains(&u.op)).count() == units.len() || ctx.whole(&g.ops);
         let Some((pos, emitted)) = ctx.emit(&units).filter(|_| complete) else {
             bail!("pass {FUSE}: the passes emit no kernel for group [{}]", g.units.join(" + "));
         };
@@ -248,6 +302,12 @@ fn fuse(spec: &Spec, signer: &Signer, target: &kir::Target, costs: &Costs, opts:
     }
     Ok((out, Some(fused)))
 }
+
+fn prefill_tokens(spec: &Spec, opts: &Options) -> usize {
+    spec.runtime.prefill_chunk.unwrap_or(PREFILL_TOKENS).min(opts.context.max(1))
+}
+
+const PREFILL_TOKENS: usize = 2048;
 
 fn sections_mut<'p>(spec: &Spec, plan: &'p mut Plan) -> Vec<(String, Vec<usize>, &'p mut Vec<Op>)> {
     let count = spec.layers.count;
@@ -295,7 +355,7 @@ pub fn compile_traced(spec: &Spec, plan: Plan, target: &kir::Target, opts: &Opti
     let costs = Costs::for_target(target);
     let phase = plan.phase;
     let mut report = FusionReport { phase, count: Count::new(phase, 1, opts.context), costs, sections: Vec::new(), capture: Vec::new() };
-    if opts.family == Family::Planes && !(opts.fuse && ranked(&plan)) {
+    if opts.family == Family::Planes && !opts.fuse {
         return Ok((plan, report));
     }
     for (name, layers, ops) in sections_mut(spec, &mut plan) {
@@ -355,6 +415,7 @@ fn single_plan(spec: &Spec) -> Plan {
     let mut plan = Plan::build(spec, Phase::Decode, true);
     plan.mtp.clear();
     plan.mtp_head.clear();
+    plan.block_draft.clear();
     plan
 }
 

@@ -97,13 +97,7 @@ fn stepped_greedy(s: &Spec, prompts: &[Vec<u32>], new: usize, chunk: usize) -> V
         let rows: Vec<DecodeRow> = prompts
             .iter()
             .enumerate()
-            .map(|(i, p)| DecodeRow {
-                slot: slots - 1 - i,
-                token: *out[i].last().unwrap(),
-                pos: p.len() + out[i].len() - 1,
-                sampling: Sampling::GREEDY,
-                step: out[i].len() as u32,
-            })
+            .map(|(i, p)| DecodeRow { slot: slots - 1 - i, token: *out[i].last().unwrap(), pos: p.len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32 })
             .collect();
         for (i, t) in rt.decode(&mut st, &rows).unwrap().into_iter().enumerate() {
             out[i].push(t);
@@ -113,11 +107,7 @@ fn stepped_greedy(s: &Spec, prompts: &[Vec<u32>], new: usize, chunk: usize) -> V
 }
 
 fn mixed_prompts() -> Vec<Vec<u32>> {
-    [5usize, 40, 129, 300]
-        .iter()
-        .enumerate()
-        .map(|(q, &n)| (0..n as u32).map(|i| (i * 7 + q as u32 * 131 + 3) % 1024).collect())
-        .collect()
+    [5usize, 40, 129, 300].iter().enumerate().map(|(q, &n)| (0..n as u32).map(|i| (i * 7 + q as u32 * 131 + 3) % 1024).collect()).collect()
 }
 
 fn stepped_matches_single(dir: &str) {
@@ -241,13 +231,10 @@ fn scheduled_spec_matches_single(s: &Spec) {
     use specrt::sched::{Config, Event, GpuExecutor, Request, Scheduler};
     let s = s.clone();
     let lens = [3usize, 17, 64, 65, 130, 250, 400];
-    let prompts: Vec<Vec<u32>> = (0..64u32)
-        .map(|q| (0..lens[q as usize % lens.len()] as u32).map(|i| (i * 13 + q * 97 + 1) % 1024).collect())
-        .collect();
+    let prompts: Vec<Vec<u32>> = (0..64u32).map(|q| (0..lens[q as usize % lens.len()] as u32).map(|i| (i * 13 + q * 97 + 1) % 1024).collect()).collect();
     let new: Vec<usize> = (0..64).map(|q| 8 + (q * 7) % 40).collect();
     let mut single = Runtime::load(&s, 512).unwrap();
-    let want: Vec<Vec<u32>> =
-        prompts.iter().zip(&new).map(|(p, &n)| single.generate(p, n, Sampling::GREEDY).unwrap().tokens).collect();
+    let want: Vec<Vec<u32>> = prompts.iter().zip(&new).map(|(p, &n)| single.generate(p, n, Sampling::GREEDY).unwrap().tokens).collect();
     drop(single);
     let layout = Layout { max_ctx: 512, slots: 16, kv_blocks: 48, prefill_chunk: 256, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
     let exec = GpuExecutor::new(Runtime::load_layout(&s, layout).unwrap()).unwrap();
@@ -380,9 +367,7 @@ fn prefix_cached_scheduler_matches_single(dir: &str) {
     let s = spec_for(dir);
     let vocab = s.dims.vocab as u32;
     let shared: Vec<u32> = (0..160u32).map(|i| (i * 29 + 7) % vocab).collect();
-    let prompts: Vec<Vec<u32>> = (0..24u32)
-        .map(|q| [shared.clone(), (0..(5 + q * 11 % 90)).map(|i| (i * 13 + q * 97 + 1) % vocab).collect::<Vec<u32>>()].concat())
-        .collect();
+    let prompts: Vec<Vec<u32>> = (0..24u32).map(|q| [shared.clone(), (0..(5 + q * 11 % 90)).map(|i| (i * 13 + q * 97 + 1) % vocab).collect::<Vec<u32>>()].concat()).collect();
     let mut single = Runtime::load(&s, 512).unwrap();
     let want: Vec<Vec<u32>> = if s.mixer.is_some() {
         prompts.iter().map(|p| single.generate_batch(std::slice::from_ref(p), 20).unwrap().tokens.remove(0)).collect()
@@ -600,13 +585,7 @@ fn schema_conforms(schema: &serde_json::Value, v: &serde_json::Value) -> bool {
     let age_ok = o.get("age").is_some_and(|x| x.is_i64() || x.is_u64() || x.as_f64().is_some_and(|f| f.fract() == 0.0));
     let kind_ok = o.get("kind").is_some_and(|x| ["red", "green", "blue"].iter().any(|k| x == k));
     let items_ok = o.get("items").is_some_and(|x| {
-        x.as_array().is_some_and(|a| {
-            a.iter().all(|e| {
-                e.as_object().is_some_and(|e| {
-                    e.len() == 2 && e.get("id").is_some_and(|x| x.is_number()) && e.get("label").is_some_and(|x| x.is_string())
-                })
-            })
-        })
+        x.as_array().is_some_and(|a| a.iter().all(|e| e.as_object().is_some_and(|e| e.len() == 2 && e.get("id").is_some_and(|x| x.is_number()) && e.get("label").is_some_and(|x| x.is_string()))))
     });
     let allowed = schema["properties"].as_object().unwrap();
     name_ok && age_ok && kind_ok && items_ok && o.keys().all(|k| allowed.contains_key(k))
@@ -643,7 +622,9 @@ fn tiny_json_schema_grammar_output_validates_over_many_seeds() {
         for i in 0..8u32 {
             let seed = round * 16 + i;
             let prompt: Vec<u32> = (0..20u32).map(|j| (j * 37 + seed * 11) % 700 + 300).collect();
-            ids.push(sched.submit(Request { prompt, max_tokens: 900, sampling: Sampling::new(1.0, seed), stop: vec![], salt: String::new(), media: Vec::new(), grammar: Some(grammar.clone()) }).unwrap());
+            ids.push(
+                sched.submit(Request { prompt, max_tokens: 900, sampling: Sampling::new(1.0, seed), stop: vec![], salt: String::new(), media: Vec::new(), grammar: Some(grammar.clone()) }).unwrap(),
+            );
         }
         let mut out: std::collections::HashMap<u64, Vec<u32>> = Default::default();
         let mut finish: std::collections::HashMap<u64, Finish> = Default::default();

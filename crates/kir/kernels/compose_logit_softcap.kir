@@ -1,0 +1,24 @@
+kir-kernel logit_softcap {
+    args {
+        width = "vocab";
+    }
+    const = [
+        { name = "cap", value = "logit_softcap" },
+    ];
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "write", name = "out", role = "activation" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["x", "out"];
+    }
+    stage = [
+        { materialize = "cuda", name = "v", op = "tile_load", src = "x" },
+        { expr = "cap * tanh(v / cap)", name = "y", op = "epilogue" },
+        { dst = "out", op = "tile_store", value = "y" },
+    ];
+    threads = 256;
+}

@@ -1,0 +1,1 @@
+{"n": 24, "k": 128, "scale": "f16", "cases": [{"bits": 3, "group": 32, "tag": "b3_g32"}, {"bits": 3, "group": 64, "tag": "b3_g64"}, {"bits": 4, "group": 32, "tag": "b4_g32"}, {"bits": 4, "group": 64, "tag": "b4_g64"}, {"bits": 6, "group": 32, "tag": "b6_g32"}, {"bits": 6, "group": 64, "tag": "b6_g64"}]}

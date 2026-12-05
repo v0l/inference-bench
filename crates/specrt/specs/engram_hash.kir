@@ -1,0 +1,38 @@
+kir-kernel engram_hash {
+    args {
+        blank = "engram_pad";
+        chain = false;
+        context = "engram_ngram - 1";
+        heads = "engram_heads";
+        index = "rem(select(ge(head, hpn), mixed3, mixed2), size) + offset";
+        layers = "engram_layers";
+        map = "engram_map";
+        out_row = "engram_heads";
+    }
+    family = "token_hash";
+    int = [
+        { expr = "engram_heads / (engram_ngram - 1)", name = "hpn" },
+        { expr = "max(1, 9223372036854775807 / engram_vocab / 2)", name = "half" },
+        { expr = "engram_seed + 10007 * engram_layer", name = "base" },
+        { expr = "2 * numpy_integers(base, half, 0) + 1", name = "m0" },
+        { expr = "2 * numpy_integers(base, half, 1) + 1", name = "m1" },
+        { expr = "2 * numpy_integers(base, half, 2) + 1", name = "m2" },
+        { expr = "engram_sizes_at_head", name = "size", per = "head" },
+        { expr = "engram_sizes_before_head", name = "offset", per = "head" },
+        { expr = "(t0 * m0) ^ (t1 * m1)", name = "mixed2", per = "row" },
+        { expr = "mixed2 ^ (t2 * m2)", name = "mixed3", per = "row" },
+    ];
+    param = [
+        { access = "read", name = "tokens", role = "activation", type = "i32" },
+        { access = "write", name = "idx", role = "activation", type = "i32" },
+        { access = "write", name = "state", role = "activation" },
+        { access = "read", name = "map", role = "weight", type = "i32" },
+        { access = "write", name = "owned", role = "activation" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "slot_base", role = "value", type = "i32" },
+        { access = "read", name = "slot_step", role = "value", type = "i32" },
+        { access = "read", name = "rows_per_seq", role = "value", type = "i32" },
+    ];
+    threads = 256;
+}

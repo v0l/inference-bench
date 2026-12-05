@@ -1,4 +1,3 @@
-
 use super::{all_digits, split_suffix, suffix};
 use crate::speech::tts::text::Lang;
 pub(super) fn numbers(word: &str, lang: Lang) -> Option<String> {
@@ -32,11 +31,8 @@ pub(super) fn numbers(word: &str, lang: Lang) -> Option<String> {
 fn range(body: &str, lang: Lang) -> Option<String> {
     let (from, to) = body.split_once('-')?;
     let shortest = if lang == Lang::De { 1 } else { 2 };
-    let small = |s: &str| {
-        (shortest..=3).contains(&s.len()) && all_digits(s) && (s.len() == 1 || !s.starts_with('0'))
-    };
-    let year =
-        |s: &str| s.len() == 4 && all_digits(s) && (s.starts_with("1") || s.starts_with("20"));
+    let small = |s: &str| (shortest..=3).contains(&s.len()) && all_digits(s) && (s.len() == 1 || !s.starts_with('0'));
+    let year = |s: &str| s.len() == 4 && all_digits(s) && (s.starts_with("1") || s.starts_with("20"));
     let ok = match (from.len(), to.len()) {
         _ if small(from) && small(to) => from.parse::<u32>().ok()? < to.parse::<u32>().ok()?,
         (4, 4) => year(from) && year(to) && from < to,
@@ -57,21 +53,11 @@ fn range(body: &str, lang: Lang) -> Option<String> {
 
 fn spell(s: &str, lang: Lang) -> String {
     let words: [&str; 10] = match lang {
-        Lang::En => {
-            ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-        }
-        Lang::Fr => {
-            ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf"]
-        }
-        Lang::De => {
-            ["null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"]
-        }
-        Lang::Es => {
-            ["cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"]
-        }
-        Lang::Pt => {
-            ["zero", "um", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove"]
-        }
+        Lang::En => ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"],
+        Lang::Fr => ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf"],
+        Lang::De => ["null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"],
+        Lang::Es => ["cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"],
+        Lang::Pt => ["zero", "um", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove"],
     };
     let spoken = s.chars().filter(|&c| c != '-').map(|c| match c.to_digit(10) {
         Some(d) => words[d as usize].to_string(),
@@ -81,11 +67,7 @@ fn spell(s: &str, lang: Lang) -> String {
 }
 
 pub(super) fn digit_run(words: &[&str], lang: Lang) -> Option<(String, usize)> {
-    let group = |s: &str| {
-        (1..=8).contains(&s.len())
-            && s.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-            && s.bytes().any(|b| b.is_ascii_digit())
-    };
+    let group = |s: &str| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()) && s.bytes().any(|b| b.is_ascii_digit());
     let plus = words.first()?.starts_with('+');
     let mut bodies = vec![];
     let mut end = "";
@@ -134,8 +116,7 @@ pub(super) fn number_words(word: &str, lang: Lang) -> Option<(String, &str)> {
         Lang::Fr => (None, ','),
         _ => {
             let int = word.rsplit_once(',').map_or(word, |(before, _)| before);
-            let grouped = int.contains('.')
-                && int.split('.').enumerate().all(|(i, g)| i == 0 || g.len() == 3);
+            let grouped = int.contains('.') && int.split('.').enumerate().all(|(i, g)| i == 0 || g.len() == 3);
             (grouped.then_some('.'), ',')
         }
     };
@@ -166,31 +147,11 @@ pub(super) fn number_words(word: &str, lang: Lang) -> Option<(String, &str)> {
         value.to_string()
     } else {
         let scales = match lang {
-            Lang::En => [
-                (1_000_000_000, "billion", "billion"),
-                (1_000_000, "million", "million"),
-                (1000, "thousand", "thousand"),
-            ],
-            Lang::Fr => [
-                (1_000_000_000, "milliard", "milliards"),
-                (1_000_000, "million", "millions"),
-                (1000, "mille", "mille"),
-            ],
-            Lang::De => [
-                (1_000_000_000, "Milliarde", "Milliarden"),
-                (1_000_000, "Million", "Millionen"),
-                (1000, "Tausend", "Tausend"),
-            ],
-            Lang::Es => [
-                (1_000_000_000, "mil millones", "mil millones"),
-                (1_000_000, "millón", "millones"),
-                (1000, "mil", "mil"),
-            ],
-            Lang::Pt => [
-                (1_000_000_000, "bilhão", "bilhões"),
-                (1_000_000, "milhão", "milhões"),
-                (1000, "mil", "mil"),
-            ],
+            Lang::En => [(1_000_000_000, "billion", "billion"), (1_000_000, "million", "million"), (1000, "thousand", "thousand")],
+            Lang::Fr => [(1_000_000_000, "milliard", "milliards"), (1_000_000, "million", "millions"), (1000, "mille", "mille")],
+            Lang::De => [(1_000_000_000, "Milliarde", "Milliarden"), (1_000_000, "Million", "Millionen"), (1000, "Tausend", "Tausend")],
+            Lang::Es => [(1_000_000_000, "mil millones", "mil millones"), (1_000_000, "millón", "millones"), (1000, "mil", "mil")],
+            Lang::Pt => [(1_000_000_000, "bilhão", "bilhões"), (1_000_000, "milhão", "milhões"), (1000, "mil", "mil")],
         };
         let mut parts: Vec<String> = scales
             .iter()

@@ -113,10 +113,11 @@ fn layer_split(name: &str) -> Option<(String, usize, String)> {
     let parts: Vec<&str> = name.split('.').collect();
     for i in 0..parts.len().saturating_sub(2) {
         if matches!(parts[i], "layers" | "blk" | "h" | "blocks")
-            && let Ok(index) = parts[i + 1].parse::<usize>() {
-                let prefix = parts[..=i].join(".");
-                return Some((prefix, index, parts[i + 2..].join(".")));
-            }
+            && let Ok(index) = parts[i + 1].parse::<usize>()
+        {
+            let prefix = parts[..=i].join(".");
+            return Some((prefix, index, parts[i + 2..].join(".")));
+        }
     }
     None
 }
@@ -178,13 +179,7 @@ impl Structure {
                 None => outside.push((name, dtype, shape)),
             }
         }
-        let stacks = stacks
-            .into_iter()
-            .map(|(prefix, layers)| Stack {
-                prefix,
-                layers: layers.into_iter().map(|(index, t)| Layer { index, groups: group_tensors(&t) }).collect(),
-            })
-            .collect();
+        let stacks = stacks.into_iter().map(|(prefix, layers)| Stack { prefix, layers: layers.into_iter().map(|(index, t)| Layer { index, groups: group_tensors(&t) }).collect() }).collect();
         Structure { stacks, outside: group_tensors(&outside), tensors }
     }
 
@@ -205,12 +200,8 @@ impl Structure {
     }
 
     pub fn read_dir(dir: &Path) -> Result<Self> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-            .with_context(|| dir.display().to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "safetensors"))
-            .collect();
+        let mut files: Vec<PathBuf> =
+            std::fs::read_dir(dir).with_context(|| dir.display().to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "safetensors")).collect();
         files.sort();
         Self::read(&files)
     }
@@ -274,12 +265,7 @@ pub fn read_header(path: &Path) -> Result<Vec<Raw>> {
             continue;
         }
         let dtype = entry["dtype"].as_str().context("tensor without dtype")?.to_string();
-        let shape = entry["shape"]
-            .as_array()
-            .context("tensor without shape")?
-            .iter()
-            .map(|d| d.as_u64().unwrap_or(0) as usize)
-            .collect();
+        let shape = entry["shape"].as_array().context("tensor without shape")?.iter().map(|d| d.as_u64().unwrap_or(0) as usize).collect();
         out.push((name.clone(), dtype, shape));
     }
     Ok(out)

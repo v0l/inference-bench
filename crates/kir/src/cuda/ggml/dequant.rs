@@ -42,10 +42,7 @@ fn kquant_branch() -> String {
         let htags: Vec<&str> = qh.iter().map(|k| k.0).collect();
         let off = qh[0].1;
         let off4 = off + 4;
-        format!(
-            "        if ({}) {{\n            qh[0] = gg_u32(sb + {off} + l);\n            qh[1] = gg_u32(sb + {off4} + l);\n        }}\n",
-            cond(&htags)
-        )
+        format!("        if ({}) {{\n            qh[0] = gg_u32(sb + {off} + l);\n            qh[1] = gg_u32(sb + {off4} + l);\n        }}\n", cond(&htags))
     };
     let paren = if ks.len() > 1 { format!("({qs})") } else { qs };
     r##"    if (@COND@) {
@@ -70,9 +67,9 @@ fn kquant_branch() -> String {
             w[i] = __fsub_rn(__fmul_rn(dl, (float)(nib + 16u * hb)), ml);
         }
     }"##
-        .replace("@COND@", &cond(&tags))
-        .replace("@QS@", &paren)
-        .replace("@HIGH@", &high)
+    .replace("@COND@", &cond(&tags))
+    .replace("@QS@", &paren)
+    .replace("@HIGH@", &high)
 }
 
 fn q6k_branch(tag: &str, qh: usize, scales: usize, d: usize) -> String {
@@ -94,10 +91,10 @@ fn q6k_branch(tag: &str, qh: usize, scales: usize, d: usize) -> String {
             w[i] = __fmul_rn(ds, (float)((int)(lo | (hi << 4)) - 32));
         }
     }"##
-        .replace("@ID@", &id(tag))
-        .replace("@D@", &d.to_string())
-        .replace("@SC@", &scales.to_string())
-        .replace("@QH@", &qh.to_string())
+    .replace("@ID@", &id(tag))
+    .replace("@D@", &d.to_string())
+    .replace("@SC@", &scales.to_string())
+    .replace("@QH@", &qh.to_string())
 }
 
 fn blocks_branch(tag: &str, block: usize) -> String {
@@ -112,8 +109,8 @@ fn blocks_branch(tag: &str, block: usize) -> String {
             w[2 * k + 1] = __fmul_rn((float)(signed char)(two >> 8), d);
         }
     }"##
-        .replace("@ID@", &id(tag))
-        .replace("@B@", &block.to_string())
+    .replace("@ID@", &id(tag))
+    .replace("@B@", &block.to_string())
 }
 
 const HALF_BRANCH: &str = r##" else {
@@ -170,10 +167,7 @@ pub fn fused_tags() -> Vec<&'static str> {
 }
 
 pub fn row_dot() -> String {
-    let dispatch: String = fused_tags()
-        .iter()
-        .map(|t| format!("    if (type == {}) return gg_{}_dot<K>(base, x, lane);\n", id(t), t.to_lowercase()))
-        .collect();
+    let dispatch: String = fused_tags().iter().map(|t| format!("    if (type == {}) return gg_{}_dot<K>(base, x, lane);\n", id(t), t.to_lowercase())).collect();
     let body = r##"    int type;
     const unsigned char* base = gg_row(w, table, row, type);
 @DISPATCH@    int bytes = gg_bytes(type);

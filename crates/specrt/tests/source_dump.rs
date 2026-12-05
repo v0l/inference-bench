@@ -12,7 +12,13 @@ fn dump_module_sources() {
     for e in std::fs::read_dir(root.join("tests/fixtures")).unwrap().flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        let json = if p.is_dir() { p.join("config.json") } else if name.ends_with(".config.json") { p.clone() } else { continue };
+        let json = if p.is_dir() {
+            p.join("config.json")
+        } else if name.ends_with(".config.json") {
+            p.clone()
+        } else {
+            continue;
+        };
         let Ok(text) = std::fs::read_to_string(&json) else { continue };
         if let Ok(s) = Spec::from_hf_config(&text) {
             specs.push((format!("hf-{name}"), s));
@@ -24,10 +30,10 @@ fn dump_module_sources() {
     for dir in [root.join("tests/fixtures"), root.join("specs")] {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".toml")
+            if (name.ends_with(".toml") || name.ends_with(".kir"))
                 && let Ok(s) = Spec::load(&e.path())
             {
-                specs.push((format!("toml-{name}"), s));
+                specs.push((format!("toml-{}", name.replace(".kir", ".toml")), s));
             }
         }
     }

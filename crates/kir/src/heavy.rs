@@ -1,6 +1,6 @@
 use crate::compose::{Mat, Stage, Tile as StageTile};
 use crate::expr::Expr;
-use crate::gemm::{Epilogue, Fp4Gemv, Fp8Scale, GemmError, GemmShape, Kind, KernelInstance, Mainloop, Tile, Tuning, WeightFormat, ggml_gemv_rows};
+use crate::gemm::{Epilogue, Fp4Gemv, Fp8Scale, GemmError, GemmShape, KernelInstance, Kind, Mainloop, Tile, Tuning, WeightFormat, ggml_gemv_rows};
 use crate::gemv::{Gemv, GemvKernel};
 use crate::layout::Layout;
 use crate::{Activation, Target};
@@ -210,7 +210,14 @@ fn rename(s: Stage, from: &str, to: &str) -> Result<Stage, String> {
 
 fn shape_of(k: &KernelInstance) -> Option<GemmShape> {
     match k.kind {
-        Kind::Tile { shape, .. } | Kind::Fp8Act { shape, .. } | Kind::Fp4Act { shape, .. } | Kind::Batch { shape, .. } | Kind::Swap { shape, .. } | Kind::GgmlBatch { shape, .. } | Kind::GgmlGemv { shape, .. } | Kind::BatchReduce { shape, .. } => Some(shape),
+        Kind::Tile { shape, .. }
+        | Kind::Fp8Act { shape, .. }
+        | Kind::Fp4Act { shape, .. }
+        | Kind::Batch { shape, .. }
+        | Kind::Swap { shape, .. }
+        | Kind::GgmlBatch { shape, .. }
+        | Kind::GgmlGemv { shape, .. }
+        | Kind::BatchReduce { shape, .. } => Some(shape),
         Kind::QuantFp8 { .. } | Kind::QuantFp4 | Kind::Gemv { .. } | Kind::HeadNormFp4 { .. } => None,
     }
 }
@@ -335,9 +342,13 @@ impl Heavy {
     }
 
     pub fn lower_gemv(&self, t: &Target) -> Result<GemvKernel, String> {
-        let Family::Gemv { wf } = self.family else { return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)) };
-        let (normed, epi, bias) = self.spell_ir(Some(OUT))?;
-        let decoder = wf.decoder().to_string();
+        let wf = match self.family {
+            Family::Gemv { wf } => wf,
+            Family::GgmlGemv { .. } if t.language == crate::Language::Msl => WeightFormat::Ggml,
+            _ => return Err(format!("{}: family {:?} does not lower to a gemv", self.name, self.family)),
+        };
+        let (normed, epi, bias) = self.spell_ir(if matches!(self.family, Family::GgmlGemv { .. }) { None } else { Some(OUT) })?;
+        let decoder = wf.decoder_text();
         let (n, k) = (self.problem.n, self.problem.k);
         let op = match (normed, epi) {
             (false, Epilogue::Store | Epilogue::Residual) => Gemv::Linear { decoder, n, k, bias, residual: epi == Epilogue::Residual },
@@ -390,7 +401,12 @@ impl Heavy {
     }
 
     fn build(&self, t: &Target, shape: GemmShape) -> Result<KernelInstance, GemmError> {
-        let tile = || self.tile.ok_or_else(|| GemmError::Invalid(format!("{}: family {:?} needs a tile", self.name, self.family)));
+        let tile = || {
+            if t.language == crate::Language::Msl {
+                return Ok(self.tile.unwrap_or_else(|| crate::gemm::simdgroup_tile(t).0));
+            }
+            self.tile.ok_or_else(|| GemmError::Invalid(format!("{}: family {:?} needs a tile", self.name, self.family)))
+        };
         let name = self.name.as_str();
         match self.family {
             Family::Tile { wf, split, token_major } => KernelInstance::gemm(t, name, shape, wf, tile()?, split, token_major),
@@ -424,7 +440,7 @@ impl Heavy {
         let (epi, bias) = match self.family {
             Family::GgmlGemv { .. } => self.spell_ir(None).map(|(_, e, b)| (e, b)),
             Family::BatchReduce { .. } => spelled(&self.epilogue, self.problem.n),
-            _ if t.language == crate::Language::Wgsl => spelled(&self.epilogue, self.problem.n),
+            _ if matches!(t.language, crate::Language::Wgsl | crate::Language::Msl) => spelled(&self.epilogue, self.problem.n),
             _ => self.spell_gemm(t),
         }
         .map_err(|e| GemmError::Invalid(format!("{}: {e}", self.name)))?;
@@ -432,7 +448,11 @@ impl Heavy {
         if !self.prologue.is_empty() {
             let main = self.build(t, shape)?;
             self.ir_for(t).map_err(GemmError::Invalid)?;
-            return Err(GemmError::Unsupported { kernel: self.name.clone(), block: main.kind.block(), reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into() });
+            return Err(GemmError::Unsupported {
+                kernel: self.name.clone(),
+                block: main.kind.block(),
+                reason: "stages the norm prologue in the IR (Heavy::ir_for), and its CUDA text comes with the emitted kernels of #1593".into(),
+            });
         }
         self.build(t, shape)
     }
@@ -448,8 +468,12 @@ impl Heavy {
     }
 
     fn mainloop(&self, t: &Target, pass: &str) -> Result<(u32, u32, usize, usize), HeavyError> {
-        if let Family::Gemv { wf } = self.family {
-            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder().into(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
+        if matches!(self.family, Family::Gemv { .. }) || (matches!(self.family, Family::GgmlGemv { .. }) && t.language == crate::Language::Msl) {
+            let wf = match self.family {
+                Family::Gemv { wf } => wf,
+                _ => WeightFormat::Ggml,
+            };
+            let g = GemvKernel::new(t, &self.name, Gemv::Linear { decoder: wf.decoder_text(), n: self.problem.n, k: self.problem.k, bias: false, residual: false })
                 .map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })?;
             return Ok((g.threads(), 0, 1, g.threads() as usize));
         }
@@ -494,6 +518,7 @@ impl Heavy {
     fn check(&self, t: &Target, pass: &str) -> Result<(), HeavyError> {
         match self.family {
             Family::Gemv { .. } => self.compile_gemv(t, pass).map(|_| ()),
+            Family::GgmlGemv { .. } if t.language == crate::Language::Msl => self.compile_gemv(t, pass).map(|_| ()),
             Family::Tile { .. } if !self.prologue.is_empty() => {
                 self.budget(t, pass)?;
                 self.ir_for(t).map(|_| ()).map_err(|reason| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason })
@@ -549,10 +574,14 @@ impl Heavy {
 
     pub fn fill(mut self, t: &Target, pass: &str, src: &str, value: f32) -> Result<Heavy, HeavyError> {
         let lower = |reason: String| HeavyError::Lower { pass: pass.into(), kernel: self.name.clone(), reason };
-        let filled: Vec<String> = self.epilogue.iter().filter_map(|s| match s {
-            Stage::TileLoad { dst, src: from, .. } if from == src => Some(dst.clone()),
-            _ => None,
-        }).collect();
+        let filled: Vec<String> = self
+            .epilogue
+            .iter()
+            .filter_map(|s| match s {
+                Stage::TileLoad { dst, src: from, .. } if from == src => Some(dst.clone()),
+                _ => None,
+            })
+            .collect();
         if filled.is_empty() {
             return Err(lower(format!("the epilogue reads no {src}")));
         }

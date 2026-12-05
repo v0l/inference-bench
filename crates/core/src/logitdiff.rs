@@ -1,5 +1,5 @@
-use crate::target::{Target, Logits};
 use crate::result::BackendError;
+use crate::target::{Logits, Target};
 use serde::{Deserialize, Serialize};
 
 pub const FIXED_PROMPT: &str = "The spec-driven runtime reads a TOML file describing the model, renders CUDA templates for every operator, and compiles them at load time. A paged key value cache keeps the attention state between decode steps, so";
@@ -43,17 +43,10 @@ fn argmax(row: &[f32]) -> usize {
 
 pub fn diff(ours: &Logits, reference: &Logits) -> Result<LogitDiff, BackendError> {
     if ours.tokens != reference.tokens {
-        return Err(BackendError::failed(format!(
-            "the backends tokenised the prompt differently: {} tokens against {}",
-            ours.tokens.len(),
-            reference.tokens.len()
-        )));
+        return Err(BackendError::failed(format!("the backends tokenised the prompt differently: {} tokens against {}", ours.tokens.len(), reference.tokens.len())));
     }
     if ours.vocab != reference.vocab || ours.values.len() != reference.values.len() {
-        return Err(BackendError::failed(format!(
-            "logit shapes differ: vocab {} against {}",
-            ours.vocab, reference.vocab
-        )));
+        return Err(BackendError::failed(format!("logit shapes differ: vocab {} against {}", ours.vocab, reference.vocab)));
     }
     let mut max_abs = 0f32;
     let mut sum = 0f64;
@@ -64,13 +57,7 @@ pub fn diff(ours: &Logits, reference: &Logits) -> Result<LogitDiff, BackendError
     }
     let rows = ours.rows();
     let agree = (0..rows).filter(|&r| argmax(ours.row(r)) == argmax(reference.row(r))).count();
-    Ok(LogitDiff {
-        rows,
-        vocab: ours.vocab,
-        max_abs,
-        mean_abs: (sum / ours.values.len().max(1) as f64) as f32,
-        top1_agreement: agree as f32 / rows.max(1) as f32,
-    })
+    Ok(LogitDiff { rows, vocab: ours.vocab, max_abs, mean_abs: (sum / ours.values.len().max(1) as f64) as f32, top1_agreement: agree as f32 / rows.max(1) as f32 })
 }
 
 pub fn check(target: &mut dyn Target, reference: &Logits, prompt: &str) -> Result<LogitDiff, BackendError> {
@@ -78,14 +65,9 @@ pub fn check(target: &mut dyn Target, reference: &Logits, prompt: &str) -> Resul
 }
 
 pub fn read_reference(json: &std::path::Path) -> Result<Logits, BackendError> {
-    let text = std::fs::read_to_string(json)
-        .map_err(|e| BackendError::failed(format!("{}: {e}", json.display())))?;
-    let meta: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| BackendError::failed(format!("{}: {e}", json.display())))?;
-    let tokens: Vec<u32> = meta["tokens"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect())
-        .unwrap_or_default();
+    let text = std::fs::read_to_string(json).map_err(|e| BackendError::failed(format!("{}: {e}", json.display())))?;
+    let meta: serde_json::Value = serde_json::from_str(&text).map_err(|e| BackendError::failed(format!("{}: {e}", json.display())))?;
+    let tokens: Vec<u32> = meta["tokens"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
     let vocab = meta["vocab"].as_u64().unwrap_or(0) as usize;
     let name = json.to_string_lossy();
     let bin = std::path::PathBuf::from(format!("{}.bin", name.strip_suffix(".json").unwrap_or(&name)));
@@ -138,11 +120,7 @@ mod tests {
             fn load(&mut self, _: &str) -> Result<(), BackendError> {
                 Ok(())
             }
-            fn generate(
-                &mut self,
-                _: &crate::target::Request,
-                _: &mut dyn FnMut(&str),
-            ) -> Result<crate::result::Generation, BackendError> {
+            fn generate(&mut self, _: &crate::target::Request, _: &mut dyn FnMut(&str)) -> Result<crate::result::Generation, BackendError> {
                 unreachable!()
             }
             fn logits(&mut self, prompt: &str) -> Result<Logits, BackendError> {

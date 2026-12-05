@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const GRAPH: &str = include_str!("../graphs/pipeline.toml");
+pub const GRAPH: &str = include_str!("../graphs/pipeline.kir");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -241,13 +241,13 @@ impl Pipeline {
     }
 
     pub fn from_configs(configs: &BTreeMap<String, serde_json::Value>) -> Result<Pipeline> {
-        let g: GraphFile = toml::from_str(GRAPH).context("graphs/pipeline.toml")?;
-        ensure!(g.kind == "pipeline-graph" && g.name == "pipeline", "graphs/pipeline.toml is not the pipeline graph");
+        let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/pipeline.kir")?;
+        ensure!(g.kind == "pipeline-graph" && g.name == "pipeline", "graphs/pipeline.kir is not the pipeline graph");
         let class = configs.get("pipeline").and_then(|p| p["_class_name"].as_str()).context("model_index.json has no _class_name")?;
         let scheduler = class_of(configs, "scheduler").context("the pipeline names no scheduler")?;
         let Some(d) = g.pipeline.iter().find(|p| p.classes.iter().any(|c| c == class)) else {
             let known: Vec<&str> = g.pipeline.iter().flat_map(|p| p.classes.iter().map(String::as_str)).collect();
-            bail!("no pipeline graph for {class} (graphs/pipeline.toml has {})", known.join(", "));
+            bail!("no pipeline graph for {class} (graphs/pipeline.kir has {})", known.join(", "));
         };
         ensure!(d.schedulers.contains(&scheduler), "the {} pipeline runs {}, not {scheduler}", d.name, d.schedulers.join(", "));
         for (path, want) in &d.require {
@@ -501,7 +501,8 @@ impl Pipeline {
 fn f32_eval(e: &Expr, env: &dyn Fn(&str) -> Option<f64>) -> Result<f32> {
     let mut names = Vec::new();
     e.names(&mut names);
-    let values: BTreeMap<String, f32> = names.iter().map(|n| env(n).map(|v| (n.clone(), v as f32)).with_context(|| format!("the step rule names {n:?}, which is not a step input"))).collect::<Result<_>>()?;
+    let values: BTreeMap<String, f32> =
+        names.iter().map(|n| env(n).map(|v| (n.clone(), v as f32)).with_context(|| format!("the step rule names {n:?}, which is not a step input"))).collect::<Result<_>>()?;
     eval32(e, &values).context("the step rule does not evaluate")
 }
 
@@ -529,7 +530,13 @@ fn eval32(e: &Expr, v: &BTreeMap<String, f32>) -> Option<f32> {
                 ("max", [p, q]) => p.max(*q),
                 ("sqrt", [p]) => p.sqrt(),
                 ("exp", [p]) => p.exp(),
-                ("select", [c, p, q]) => if *c != 0.0 { *p } else { *q },
+                ("select", [c, p, q]) => {
+                    if *c != 0.0 {
+                        *p
+                    } else {
+                        *q
+                    }
+                }
                 ("abs", [p]) => p.abs(),
                 _ => e.eval(&|n| v.get(n).map(|x| f64::from(*x)))? as f32,
             }

@@ -19,14 +19,7 @@ pub fn rows(shared: &inference_bench_core::specrt_sessions::Shared, now: u64) ->
         .store
         .list()
         .into_iter()
-        .map(|e| Row {
-            tokens: e.tokens,
-            bytes: e.bytes,
-            age_secs: now.saturating_sub(e.last_used),
-            expires_in_secs: e.expires(ttl).saturating_sub(now),
-            stripped: e.stripped,
-            id: e.id,
-        })
+        .map(|e| Row { tokens: e.tokens, bytes: e.bytes, age_secs: now.saturating_sub(e.last_used), expires_in_secs: e.expires(ttl).saturating_sub(now), stripped: e.stripped, id: e.id })
         .collect()
 }
 
@@ -50,7 +43,18 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         for (i, r) in list.iter().enumerate() {
             ui.horizontal(|ui| {
                 let state = if r.stripped { "stripped" } else { "saved" };
-                note(ui, format!("{} {} tokens {} idle {} expires in {}", &r.id[..8.min(r.id.len())], r.tokens, size(r.bytes), crate::fmt::duration(r.age_secs as f64), crate::fmt::duration(r.expires_in_secs as f64)), VALUE);
+                note(
+                    ui,
+                    format!(
+                        "{} {} tokens {} idle {} expires in {}",
+                        &r.id[..8.min(r.id.len())],
+                        r.tokens,
+                        size(r.bytes),
+                        crate::fmt::duration(r.age_secs as f64),
+                        crate::fmt::duration(r.expires_in_secs as f64)
+                    ),
+                    VALUE,
+                );
                 note(ui, state, LEGEND);
                 if ui.add(Key::new("restore").outline(READOUT).enabled(!r.stripped).id_salt(("session-restore", i))).clicked() {
                     if let Err(e) = shared.store.verify(&r.id) {
@@ -60,9 +64,10 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 if ui.add(Key::new("strip").outline(VALUE).enabled(!r.stripped).id_salt(("session-strip", i))).clicked()
-                    && let Err(e) = shared.store.strip(&r.id, now_seconds()) {
-                        app.notice = Some((false, format!("{e:#}")));
-                    }
+                    && let Err(e) = shared.store.strip(&r.id, now_seconds())
+                {
+                    app.notice = Some((false, format!("{e:#}")));
+                }
                 if ui.add(Key::new("delete").outline(FAULT).id_salt(("session-delete", i))).clicked() {
                     let _ = shared.store.delete(&r.id);
                 }

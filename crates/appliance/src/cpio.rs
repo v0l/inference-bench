@@ -57,10 +57,7 @@ impl Tree {
     }
 
     pub fn file_bytes(&self) -> u64 {
-        self.nodes
-            .values()
-            .map(|n| if let Node::File { data, .. } = n { data.len() as u64 } else { 0 })
-            .sum()
+        self.nodes.values().map(|n| if let Node::File { data, .. } = n { data.len() as u64 } else { 0 }).sum()
     }
 }
 
@@ -70,17 +67,8 @@ fn pad4(out: &mut Vec<u8>) {
     }
 }
 
-fn header(
-    out: &mut Vec<u8>,
-    ino: u32,
-    mode: u32,
-    nlink: u32,
-    size: usize,
-    rdev: (u32, u32),
-    name: &str,
-) {
-    let fields =
-        [ino, mode, 0, 0, nlink, 0, size as u32, 0, 0, rdev.0, rdev.1, name.len() as u32 + 1, 0];
+fn header(out: &mut Vec<u8>, ino: u32, mode: u32, nlink: u32, size: usize, rdev: (u32, u32), name: &str) {
+    let fields = [ino, mode, 0, 0, nlink, 0, size as u32, 0, 0, rdev.0, rdev.1, name.len() as u32 + 1, 0];
     out.extend_from_slice(b"070701");
     for f in fields {
         let _ = write!(out, "{f:08X}");
@@ -98,9 +86,7 @@ pub fn newc(tree: &Tree) -> Vec<u8> {
             Node::Dir => (0o040755, 2, &[], (0, 0)),
             Node::File { data, mode } => (0o100000 | (mode & 0o7777), 1, data.as_slice(), (0, 0)),
             Node::Symlink(target) => (0o120777, 1, target.as_bytes(), (0, 0)),
-            Node::CharDev { major, minor, mode } => {
-                (0o020000 | (mode & 0o7777), 1, &[], (*major, *minor))
-            }
+            Node::CharDev { major, minor, mode } => (0o020000 | (mode & 0o7777), 1, &[], (*major, *minor)),
         };
         header(&mut out, ino, mode, nlink, data.len(), rdev, name);
         out.extend_from_slice(data);
@@ -136,8 +122,7 @@ mod tests {
             assert_eq!(&h[..6], b"070701");
             let size = field(h, 6) as usize;
             let namesize = field(h, 11) as usize;
-            let name =
-                std::str::from_utf8(&a[at + 110..at + 110 + namesize - 1]).unwrap().to_string();
+            let name = std::str::from_utf8(&a[at + 110..at + 110 + namesize - 1]).unwrap().to_string();
             let data_at = (at + 110 + namesize).next_multiple_of(4);
             let data = &a[data_at..data_at + size];
             if name == "usr/bin/x" {

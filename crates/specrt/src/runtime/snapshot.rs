@@ -1,6 +1,6 @@
 use super::Runtime;
-use crate::prefix::{SnapshotData, StateSnapshot};
 use crate::hostpool::PinnedBuf;
+use crate::prefix::{SnapshotData, StateSnapshot};
 use crate::sched::HostSeq;
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::{CudaEvent, CudaSlice, CudaStream, DevicePtr, PinnedHostSlice, result};
@@ -159,11 +159,7 @@ impl Runtime {
         let gb = self.gdn.as_ref().context("no linear layers")?;
         self.stream.synchronize()?;
         let pending = self.pending_host(slot)?;
-        Ok(StateSnapshot::new(
-            self.stream.clone_dtoh(&gb.conv_state.slice(slot * conv..(slot + 1) * conv))?,
-            self.stream.clone_dtoh(&gb.ssm_state.slice(slot * ssm..(slot + 1) * ssm))?,
-            pending,
-        ))
+        Ok(StateSnapshot::new(self.stream.clone_dtoh(&gb.conv_state.slice(slot * conv..(slot + 1) * conv))?, self.stream.clone_dtoh(&gb.ssm_state.slice(slot * ssm..(slot + 1) * ssm))?, pending))
     }
 
     pub fn snapshot_state_async(&mut self, slot: usize) -> Result<StateSnapshot> {
@@ -223,10 +219,7 @@ impl Runtime {
         }
         let (conv, ssm) = self.state_lens()?;
         let pending = self.pending_len();
-        ensure!(
-            snap.conv().len() == conv && snap.ssm().len() == ssm && snap.pending().len() == pending,
-            "snapshot does not match this model's recurrent state"
-        );
+        ensure!(snap.conv().len() == conv && snap.ssm().len() == ssm && snap.pending().len() == pending, "snapshot does not match this model's recurrent state");
         self.acquire_state(slot)?;
         self.forget_deferred(slot)?;
         let gb = self.gdn.as_mut().context("no linear layers")?;
@@ -251,9 +244,7 @@ impl Runtime {
         ensure!((src as usize) <= self.kv_blocks && (dst as usize) <= self.kv_blocks, "KV block out of range");
         for (cache, bytes) in self.buf.caches.iter().zip(self.cache_block_bytes()) {
             let (base, _guard) = cache.device_ptr(&self.stream);
-            unsafe {
-                result::memcpy_dtod_async(base + (dst as usize * bytes) as u64, base + (src as usize * bytes) as u64, bytes, self.stream.cu_stream())
-            }?;
+            unsafe { result::memcpy_dtod_async(base + (dst as usize * bytes) as u64, base + (src as usize * bytes) as u64, bytes, self.stream.cu_stream()) }?;
         }
         Ok(())
     }

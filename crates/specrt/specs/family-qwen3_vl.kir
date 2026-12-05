@@ -1,0 +1,8 @@
+family qwen3_vl {
+    extends = "qwen3";
+    match {
+        architectures = ["Qwen3VLForConditionalGeneration", "Qwen3VLMoeForConditionalGeneration"];
+        gguf = ["qwen3vl", "qwen3vlmoe"];
+        model_types = ["qwen3_vl", "qwen3_vl_text", "qwen3_vl_moe", "qwen3_vl_moe_text"];
+    }
+}

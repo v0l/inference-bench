@@ -71,6 +71,19 @@ impl Parser {
     }
 
     fn size(&mut self) -> R<Size> {
+        let mut l = self.size_atom()?;
+        loop {
+            let mul = self.sym("*");
+            if !mul && !self.sym("/") {
+                break;
+            }
+            let r = self.size_atom()?;
+            l = if mul { Size::Mul(Box::new(l), Box::new(r)) } else { Size::Div(Box::new(l), Box::new(r)) };
+        }
+        Ok(l)
+    }
+
+    fn size_atom(&mut self) -> R<Size> {
         match self.toks.get(self.at).cloned() {
             Some((Tok::Number(n), span)) => {
                 self.at += 1;
@@ -162,7 +175,17 @@ impl Parser {
                     }
                     _ => return self.expected("a number or a model symbol"),
                 };
-                Item::Const { name, value }
+                let fold = self.keyword("fold");
+                let wgsl = self.keyword("wgsl");
+                Item::Const { name, value, fold, wgsl }
+            }
+            Some("address") => {
+                let span = self.span();
+                self.at += 1;
+                if !self.keyword("base") {
+                    return self.expected("base");
+                }
+                Item::Address { span }
             }
             Some("word") => {
                 self.at += 1;
@@ -171,8 +194,15 @@ impl Parser {
                 Item::Word { name, value: self.ident()? }
             }
             Some(k @ ("let" | "keep")) => {
-                let keep = k == "keep";
+                let mut keep = if k == "keep" { Keep::Both } else { Keep::No };
                 self.at += 1;
+                if keep == Keep::Both && matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) {
+                    if self.keyword("cuda") {
+                        keep = Keep::Cuda;
+                    } else if self.keyword("wgsl") {
+                        keep = Keep::Wgsl;
+                    }
+                }
                 let name = self.ident()?;
                 self.need("=")?;
                 let rhs = if self.peek_ident() == Some("reduce") {
@@ -217,6 +247,8 @@ impl Parser {
             "bf16" => Type::Bf16,
             "i32" => Type::I32,
             "u32" => Type::U32,
+            "u8" => Type::U8,
+            "f16" => Type::F16,
             w @ ("stored" | "scale") => {
                 self.need("(")?;
                 let p = self.ident()?.text;
@@ -225,7 +257,7 @@ impl Parser {
             }
             _ => {
                 self.at -= 1;
-                return self.expected("f32, bf16, i32, u32, stored(...) or scale(...)");
+                return self.expected("f32, bf16, f16, i32, u32, u8, stored(...) or scale(...)");
             }
         })
     }

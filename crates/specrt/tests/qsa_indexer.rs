@@ -52,7 +52,16 @@ struct Index {
 impl Index {
     fn of(spec: &Spec) -> Index {
         let p = |n: &str| spec.attention.params[n] as usize;
-        Index { heads: p("index_heads"), dim: p("index_head_dim"), ratio: p("index_ratio"), groups: p("index_groups"), out: p("index_out"), rot: spec.rotary_dim(), theta: spec.theta(), eps: spec.norm.eps as f32 }
+        Index {
+            heads: p("index_heads"),
+            dim: p("index_head_dim"),
+            ratio: p("index_ratio"),
+            groups: p("index_groups"),
+            out: p("index_out"),
+            rot: spec.rotary_dim(),
+            theta: spec.theta(),
+            eps: spec.norm.eps as f32,
+        }
     }
 
     fn norm(&self, x: &[f32], w: &[f32]) -> Vec<f32> {
@@ -306,7 +315,21 @@ impl Gpu {
         let (layer, per_row, slot_base, mm_stride) = (0i32, i32::from(decode), 0i32, self.max_ctx as i32);
         let f = self.loaded.function("qk_norm_rope").unwrap();
         let mut b = stream.launch_builder(&f);
-        b.arg(&qkv_d).arg(&self.q_norm).arg(&self.k_norm).arg(&self.k_cache).arg(&self.v_cache).arg(&self.table).arg(&pos).arg(&slots).arg(&layer).arg(&per_row).arg(&self.pages).arg(&mm_stride).arg(&self.dummy).arg(&self.dummy).arg(&slot_base);
+        b.arg(&qkv_d)
+            .arg(&self.q_norm)
+            .arg(&self.k_norm)
+            .arg(&self.k_cache)
+            .arg(&self.v_cache)
+            .arg(&self.table)
+            .arg(&pos)
+            .arg(&slots)
+            .arg(&layer)
+            .arg(&per_row)
+            .arg(&self.pages)
+            .arg(&mm_stride)
+            .arg(&self.dummy)
+            .arg(&self.dummy)
+            .arg(&slot_base);
         unsafe { b.launch(LaunchConfig { grid_dim: ((a.heads + 2 * a.kv_heads) as u32, rows as u32, 1), block_dim: (a.head_dim.max(32) as u32, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         for (i, node) in a.node.iter().enumerate() {
             let Some(k) = self.described[i].as_ref() else { continue };
@@ -353,12 +376,16 @@ impl Gpu {
                     (_, n, _) => panic!("{} param {n} has no buffer", k.name),
                 };
             }
-            let grid: Vec<u32> = node.grid.iter().map(|g| match g.as_str() {
-                "rows" => rows as u32,
-                "heads" => a.heads as u32,
-                "kv_heads" => a.kv_heads as u32,
-                n => n.parse().unwrap(),
-            }).collect();
+            let grid: Vec<u32> = node
+                .grid
+                .iter()
+                .map(|g| match g.as_str() {
+                    "rows" => rows as u32,
+                    "heads" => a.heads as u32,
+                    "kv_heads" => a.kv_heads as u32,
+                    n => n.parse().unwrap(),
+                })
+                .collect();
             unsafe { b.launch(LaunchConfig { grid_dim: (grid[0], grid[1], 1), block_dim: (k.threads, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         }
         stream.synchronize().unwrap();

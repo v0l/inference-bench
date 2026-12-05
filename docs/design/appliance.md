@@ -43,7 +43,7 @@ systemd-boot does the counting ([Automatic Boot Assessment](https://systemd.io/A
 
 | Server key | Path on the data disk |
 |---|---|
-| `models_dir` | `models` (every `*.toml` spec there is a model) |
+| `models_dir` | `models` (every `*.kir` or `*.toml` spec there is a model) |
 | `[specs] data_dir` | the mount itself, so spec updates land in `specs/` |
 | `[sessions] dir` | `sessions` |
 | `[duplex] snapshot_dir` | `duplex` |

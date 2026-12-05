@@ -31,20 +31,10 @@ fn live_search_and_a_resumed_download() {
     let again = Progress::default();
     let path = hub.download("HuggingFaceTB/SmolLM2-135M", "tokenizer.json", &dir, &again).unwrap();
     let full = std::fs::read(&path).unwrap();
-    println!(
-        "resumed: total {} bytes, {} fetched after the pause",
-        full.len(),
-        again.done.load(Ordering::Relaxed) - partial
-    );
+    println!("resumed: total {} bytes, {} fetched after the pause", full.len(), again.done.load(Ordering::Relaxed) - partial);
     assert_eq!(full.len() as u64, tok.size);
     let snapshots = inference_bench_core::library::hub_dir().join("models--HuggingFaceTB--SmolLM2-135M/snapshots");
-    let cached = snapshots
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .map(|e| e.path().join("tokenizer.json"))
-        .find(|p| p.exists())
-        .map(|p| std::fs::read(p).unwrap());
+    let cached = snapshots.read_dir().unwrap().flatten().map(|e| e.path().join("tokenizer.json")).find(|p| p.exists()).map(|p| std::fs::read(p).unwrap());
     if let Some(cached) = cached {
         assert_eq!(full, cached, "resumed file differs from the cached copy");
         println!("matches the copy already in the hub cache byte for byte");

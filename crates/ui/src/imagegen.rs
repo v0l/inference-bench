@@ -60,7 +60,23 @@ pub struct GenerateState {
 
 impl Default for GenerateState {
     fn default() -> Self {
-        Self { prompt: String::new(), negative: String::new(), show_negative: false, size: "1024x1024".into(), seed: 1, lock_seed: false, steps: 4, guidance: 1.0, n: 1, running: None, results: Vec::new(), rows: Vec::new(), error: None, enlarged: None, for_model: String::new() }
+        Self {
+            prompt: String::new(),
+            negative: String::new(),
+            show_negative: false,
+            size: "1024x1024".into(),
+            seed: 1,
+            lock_seed: false,
+            steps: 4,
+            guidance: 1.0,
+            n: 1,
+            running: None,
+            results: Vec::new(),
+            rows: Vec::new(),
+            error: None,
+            enlarged: None,
+            for_model: String::new(),
+        }
     }
 }
 
@@ -81,7 +97,14 @@ impl GenerateState {
 
     pub fn job(&self, offload_text_encoder: bool) -> Result<MediaJob, String> {
         let (w, h) = parse_size(&self.size).ok_or_else(|| format!("size {:?} is not WIDTHxHEIGHT", self.size))?;
-        Ok(MediaJob { negative_prompt: self.negative.clone(), n: self.n.max(1), steps: Some(self.steps), guidance: Some(self.guidance), offload_text_encoder: Some(offload_text_encoder), ..MediaJob::image(&self.prompt, w, h, self.seed) })
+        Ok(MediaJob {
+            negative_prompt: self.negative.clone(),
+            n: self.n.max(1),
+            steps: Some(self.steps),
+            guidance: Some(self.guidance),
+            offload_text_encoder: Some(offload_text_encoder),
+            ..MediaJob::image(&self.prompt, w, h, self.seed)
+        })
     }
 
     pub fn start(&mut self, handle: &inference_bench_core::engine::Handle, model: &str, job: MediaJob) {
@@ -117,7 +140,15 @@ impl GenerateState {
         let size = format!("{}x{}", r.job.width, r.job.height);
         match outcome {
             Ok(out) => {
-                self.rows.push(JobRow { prompt: r.job.prompt.clone(), size, images: out.images.len(), steps: out.steps, steps_per_sec: out.steps_per_sec(), total_secs: out.total_secs, outcome: "done".into() });
+                self.rows.push(JobRow {
+                    prompt: r.job.prompt.clone(),
+                    size,
+                    images: out.images.len(),
+                    steps: out.steps,
+                    steps_per_sec: out.steps_per_sec(),
+                    total_secs: out.total_secs,
+                    outcome: "done".into(),
+                });
                 for p in out.images {
                     let img = egui::ColorImage::from_rgb([p.width, p.height], &p.rgb);
                     let texture = Some(ctx.load_texture(format!("gen-{}-{}", p.seed, self.results.len()), img, egui::TextureOptions::LINEAR));
@@ -129,7 +160,15 @@ impl GenerateState {
             }
             Err(e) => {
                 let stopped = r.cancel.load(Ordering::SeqCst);
-                self.rows.push(JobRow { prompt: r.job.prompt.clone(), size, images: 0, steps: r.step, steps_per_sec: 0.0, total_secs: r.started.elapsed().as_secs_f64(), outcome: if stopped { "stopped".into() } else { "failed".into() } });
+                self.rows.push(JobRow {
+                    prompt: r.job.prompt.clone(),
+                    size,
+                    images: 0,
+                    steps: r.step,
+                    steps_per_sec: 0.0,
+                    total_secs: r.started.elapsed().as_secs_f64(),
+                    outcome: if stopped { "stopped".into() } else { "failed".into() },
+                });
                 if !stopped {
                     self.error = Some(e);
                 }
@@ -265,10 +304,12 @@ fn results(app: &mut App, ui: &mut egui::Ui, columns: usize) {
         let p = &g.results[i].picture;
         let dir = app.dir.join("images");
         let path = dir.join(format!("image-{}-{}.png", chrono::Utc::now().format("%Y%m%d-%H%M%S"), p.seed));
-        app.notice = Some(match std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| p.png().map_err(|e| e.to_string())).and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string())) {
-            Ok(()) => (true, format!("saved {}", path.display())),
-            Err(e) => (false, format!("save: {e}")),
-        });
+        app.notice = Some(
+            match std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| p.png().map_err(|e| e.to_string())).and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string())) {
+                Ok(()) => (true, format!("saved {}", path.display())),
+                Err(e) => (false, format!("save: {e}")),
+            },
+        );
     }
     if let Some(i) = copy {
         let p = &g.results[i].picture;
@@ -383,16 +424,19 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     } else {
-        egui::Panel::left("gen-controls").exact_size(340.0).resizable(false).frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 8, top: 4, bottom: 4 })).show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                if video {
-                    crate::videogen::controls(app, ui, &info, &model);
-                } else {
-                    controls(app, ui, &info, &model);
-                }
-            });
-        });
+        egui::Panel::left("gen-controls").exact_size(340.0).resizable(false).frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(egui::Margin { left: 12, right: 8, top: 4, bottom: 4 })).show_inside(
+            ui,
+            |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if video {
+                        crate::videogen::controls(app, ui, &info, &model);
+                    } else {
+                        controls(app, ui, &info, &model);
+                    }
+                });
+            },
+        );
         egui::CentralPanel::no_frame().show_inside(ui, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 12, top: 4, bottom: 4 }).show(ui, |ui| {
                 let w = ui.available_width();
@@ -461,7 +505,13 @@ pub fn load_page(app: &mut App, ui: &mut egui::Ui) -> bool {
             row(ui, "guidance", |ui| {
                 ui.add(egui::DragValue::new(&mut d.defaults.guidance).range(0.0..=30.0).speed(0.05).max_decimals(2));
             });
-            switch(ui, "text encoder", &mut d.defaults.offload_text_encoder, "release after encoding", "The text encoder runs once per prompt. Released, its memory goes back to the GPU before the denoiser steps; kept, the next prompt starts sooner.");
+            switch(
+                ui,
+                "text encoder",
+                &mut d.defaults.offload_text_encoder,
+                "release after encoding",
+                "The text encoder runs once per prompt. Released, its memory goes back to the GPU before the denoiser steps; kept, the next prompt starts sooner.",
+            );
         });
         section(ui, "memory", "where each part lives", |ui| {
             if !cards.is_empty() {
@@ -481,7 +531,10 @@ pub fn load_page(app: &mut App, ui: &mut egui::Ui) -> bool {
             }
             crate::loadpage::memory(ui, "resident", d.resident_bytes(), "plus the activations the admission check reserves per request", free, "on the GPU");
         });
-        hint(ui, "Requests are checked against free memory before any step runs: a VAE that does not fit decodes in tiles, guidance that does not fit runs as two passes, anything else is refused with the bytes it needs.");
+        hint(
+            ui,
+            "Requests are checked against free memory before any step runs: a VAE that does not fit decodes in tiles, guidance that does not fit runs as two passes, anything else is refused with the bytes it needs.",
+        );
     });
     match action {
         crate::loadpage::Action::Load => {

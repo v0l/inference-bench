@@ -20,14 +20,7 @@ impl StopFilter {
             self.held.truncate(at);
             return self.release(at);
         }
-        let keep = self
-            .stops
-            .iter()
-            .flat_map(|s| s.char_indices().skip(1).map(|(i, _)| &s[..i]))
-            .filter(|prefix| self.held.ends_with(prefix))
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
+        let keep = self.stops.iter().flat_map(|s| s.char_indices().skip(1).map(|(i, _)| &s[..i])).filter(|prefix| self.held.ends_with(prefix)).map(str::len).max().unwrap_or(0);
         self.release(self.held.len() - keep)
     }
 

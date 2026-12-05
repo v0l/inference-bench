@@ -683,13 +683,24 @@ fn plain_decode_after_speculation(defer: bool) {
             let speculating: Vec<usize> = live.iter().copied().filter(|&i| (round + i) % 3 != 0).collect();
             let plain: Vec<usize> = live.iter().copied().filter(|i| !speculating.contains(i)).collect();
             if !speculating.is_empty() {
-                let rows: Vec<SpecRow> = speculating.iter().map(|&i| SpecRow { slot: i, token: *out[i].last().unwrap(), pos: ps[i].len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32, max_accept: NEW - out[i].len() - 1 }).collect();
+                let rows: Vec<SpecRow> = speculating
+                    .iter()
+                    .map(|&i| SpecRow {
+                        slot: i,
+                        token: *out[i].last().unwrap(),
+                        pos: ps[i].len() + out[i].len() - 1,
+                        sampling: Sampling::GREEDY,
+                        step: out[i].len() as u32,
+                        max_accept: NEW - out[i].len() - 1,
+                    })
+                    .collect();
                 for (&i, e) in speculating.iter().zip(rt.speculate(&rows).unwrap()) {
                     out[i].extend(e);
                 }
             }
             if !plain.is_empty() {
-                let rows: Vec<DecodeRow> = plain.iter().map(|&i| DecodeRow { slot: i, token: *out[i].last().unwrap(), pos: ps[i].len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32 }).collect();
+                let rows: Vec<DecodeRow> =
+                    plain.iter().map(|&i| DecodeRow { slot: i, token: *out[i].last().unwrap(), pos: ps[i].len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32 }).collect();
                 for (&i, t) in plain.iter().zip(rt.decode(&mut st, &rows).unwrap()) {
                     out[i].push(t);
                 }
@@ -713,9 +724,7 @@ fn a_speculative_round_synchronises_the_stream_at_most_once() {
         tables(&mut rt, 3);
         rt.set_speculative_graphs(graphs);
         let mut st = rt.stepper().unwrap();
-        let mut out: Vec<Vec<u32>> = (0..3)
-            .map(|i| vec![rt.prefill_slot(&mut st, i, &ps[i], 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()])
-            .collect();
+        let mut out: Vec<Vec<u32>> = (0..3).map(|i| vec![rt.prefill_slot(&mut st, i, &ps[i], 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()]).collect();
         for round in 0..8 {
             let rows: Vec<SpecRow> = (0..3)
                 .map(|i| SpecRow { slot: i, token: *out[i].last().unwrap(), pos: ps[i].len() + out[i].len() - 1, sampling: Sampling::GREEDY, step: out[i].len() as u32, max_accept: 2 })
@@ -803,11 +812,7 @@ fn mixed_trace(fused: bool, k: usize) -> (Vec<Vec<u32>>, Vec<Vec<u32>>, u32) {
     let decoders = [0usize, 1];
     let ps: Vec<Vec<u32>> = decoders.iter().map(|&i| prompt(i + 3)).collect();
     let lens: Vec<usize> = ps.iter().map(Vec::len).collect();
-    let mut out: Vec<Vec<u32>> = ps
-        .iter()
-        .zip(decoders)
-        .map(|(p, slot)| vec![rt.prefill_slot(&mut st, slot, p, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()])
-        .collect();
+    let mut out: Vec<Vec<u32>> = ps.iter().zip(decoders).map(|(p, slot)| vec![rt.prefill_slot(&mut st, slot, p, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()]).collect();
     let long = prompt(9);
     let chunks = [(0usize, &long[..40]), (40, &long[40..])];
     let mut first = None;

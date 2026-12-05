@@ -45,12 +45,32 @@ pub struct Options {
 
 impl Options {
     pub fn greedy() -> Options {
-        Options { language: None, task: None, timestamps: false, temperatures: vec![0.0], compression_ratio_threshold: None, logprob_threshold: None, no_speech_threshold: None, condition_on_prev: false, max_new_tokens: None, seed: 0, prompt: Vec::new() }
+        Options {
+            language: None,
+            task: None,
+            timestamps: false,
+            temperatures: vec![0.0],
+            compression_ratio_threshold: None,
+            logprob_threshold: None,
+            no_speech_threshold: None,
+            condition_on_prev: false,
+            max_new_tokens: None,
+            seed: 0,
+            prompt: Vec::new(),
+        }
     }
 
     pub fn from_rules(r: &Rules) -> Options {
         let d = &r.decode;
-        Options { temperatures: d.temperatures.clone(), compression_ratio_threshold: d.compression_ratio_threshold, logprob_threshold: d.logprob_threshold, no_speech_threshold: d.no_speech_threshold, condition_on_prev: true, timestamps: true, ..Options::greedy() }
+        Options {
+            temperatures: d.temperatures.clone(),
+            compression_ratio_threshold: d.compression_ratio_threshold,
+            logprob_threshold: d.logprob_threshold,
+            no_speech_threshold: d.no_speech_threshold,
+            condition_on_prev: true,
+            timestamps: true,
+            ..Options::greedy()
+        }
     }
 }
 
@@ -106,10 +126,13 @@ impl Rules {
         let need = |k: &str| whole(k)?.with_context(|| format!("[speech.decode.params] {k} is negative"));
         let forced = match merged.get(&decode.forced).and_then(|f| f.as_array()) {
             None => Vec::new(),
-            Some(rows) => rows.iter().map(|r| {
-                let pos = r.get(0).and_then(|p| p.as_u64()).context("a forced decoder id has no position")? as usize;
-                Ok((pos, r.get(1).and_then(|t| t.as_u64()).map(|t| t as u32)))
-            }).collect::<Result<_>>()?,
+            Some(rows) => rows
+                .iter()
+                .map(|r| {
+                    let pos = r.get(0).and_then(|p| p.as_u64()).context("a forced decoder id has no position")? as usize;
+                    Ok((pos, r.get(1).and_then(|t| t.as_u64()).map(|t| t as u32)))
+                })
+                .collect::<Result<_>>()?,
         };
         let vocab = merged.get("vocab_size").and_then(|v| v.as_u64()).context("config.json has no vocab_size")? as usize;
         let r = Rules {
@@ -282,10 +305,14 @@ impl Rules {
     pub fn avg_logprob(scores: &[Vec<f32>], tokens: &[u32], temperature: f64) -> f64 {
         let scale = if temperature > 0.0 { temperature } else { 1.0 };
         let (scores, tokens) = if scores.len() > tokens.len() { (&scores[..tokens.len()], tokens) } else { (scores, &tokens[tokens.len() - scores.len()..]) };
-        let sum: f64 = scores.iter().zip(tokens).map(|(s, t)| {
-            let scaled: Vec<f32> = s.iter().map(|v| (f64::from(*v) * scale) as f32).collect();
-            log_softmax(&scaled)[*t as usize]
-        }).sum();
+        let sum: f64 = scores
+            .iter()
+            .zip(tokens)
+            .map(|(s, t)| {
+                let scaled: Vec<f32> = s.iter().map(|v| (f64::from(*v) * scale) as f32).collect();
+                log_softmax(&scaled)[*t as usize]
+            })
+            .sum();
         sum / tokens.len() as f64
     }
 

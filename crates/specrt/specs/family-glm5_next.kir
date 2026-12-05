@@ -1,0 +1,208 @@
+family glm5_next {
+    attention {
+        int_scratch {
+            index_buf = "index_out_row";
+        }
+        node = [
+            { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_q_lora_norm", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_kv_lora_norm", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["1", "rows"], kernel = "dsa_q_b", op = "kernel" },
+            { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_latent_write", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads", "rows"], kernel = "dsa_absorb_q", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * index_q_row", weight = "indexer.wq_b.weight" }, x = { buffer = "qkv" }, y = { buffer = "index_q" } }, grid = ["1", "rows"], kernel = "dsa_index_q", op = "kernel" },
+            { bind = { b = { len = "index_head_dim", weight = "indexer.k_norm.bias" }, w = { len = "index_head_dim", weight = "indexer.k_norm.weight" }, x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_index_k_norm", op = "kernel" },
+            { bind = { dst = { state = "index_key" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "pool_index_write", op = "kernel" },
+            { bind = { ape = { len = "index_kpool * index_head_dim", weight = "indexer.index_kpool_compress_ape" }, idx = { buffer = "index_buf" }, keys = { state = "index_key" }, q = { buffer = "index_q" }, scale = "index_scale", w = { buffer = "qkv" }, w_scale = "index_w_scale" }, grid = ["1", "rows"], kernel = "pool_index_topk", op = "kernel" },
+            { bind = { idx = { buffer = "index_buf" }, k_cache = { state = "latent" }, out = { buffer = "o_latent" }, q_latent = { buffer = "q_latent" }, softmax_scale = "softmax_scale", v_cache = { state = "latent" } }, grid = ["heads", "rows"], kernel = "dsa_latent_attention", op = "kernel" },
+            { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "o_latent" } }, grid = ["heads", "rows"], kernel = "mla_expand_v", op = "kernel" },
+        ];
+        o_cols = "heads * v_head_dim";
+        params {
+            index_head_dim {
+                config = "index_head_dim";
+            }
+            index_heads {
+                config = "index_n_heads";
+            }
+            index_kpool {
+                config = "index_kpool";
+            }
+            index_out_row {
+                expr = "index_pick * index_kpool + index_kpool - 1";
+            }
+            index_pick {
+                expr = "floor(index_topk / index_kpool)";
+            }
+            index_q_row {
+                expr = "index_heads * index_head_dim";
+            }
+            index_scale {
+                expr = "rsqrt(index_head_dim)";
+            }
+            index_tail {
+                config = "index_kpool_always_select_tail";
+            }
+            index_topk {
+                config = "index_topk";
+            }
+            index_w_offset {
+                expr = "q_lora_rank + kv_lora_rank + qk_rope_head_dim + 2 * index_head_dim";
+            }
+            index_w_scale {
+                expr = "rsqrt(index_heads)";
+            }
+            kv_lora_rank {
+                config = "kv_lora_rank";
+            }
+            q_lora_rank {
+                config = "q_lora_rank";
+            }
+            qk_nope_head_dim {
+                config = "qk_nope_head_dim";
+            }
+            qk_rope_head_dim {
+                config = "qk_rope_head_dim";
+            }
+            softmax_scale {
+                expr = "rsqrt(qk_nope_head_dim + qk_rope_head_dim)";
+            }
+            v_head_dim {
+                config = "v_head_dim";
+            }
+        }
+        projection = [
+            { rows = "q_lora_rank", tensor = "q_a_proj" },
+            { rows = "kv_lora_rank + qk_rope_head_dim", tensor = "kv_a_proj_with_mqa" },
+            { rows = "index_head_dim", tensor = "indexer.wk" },
+            { rows = "index_head_dim", tensor = "indexer.kpool_gate" },
+            { rows = "index_heads", tensor = "indexer.weights_proj" },
+        ];
+        scratch {
+            index_q = "index_q_row";
+            o_latent = "heads * kv_lora_rank";
+            q_latent = "heads * kv_lora_rank";
+            qr = "heads * (qk_nope_head_dim + qk_rope_head_dim)";
+        }
+    }
+    blocks {
+        layer_types {
+            deepseek_sparse_attention = "full";
+        }
+    }
+    extends = "generic";
+    hyper {
+        sites = ["hc_attn", "hc_ffn"];
+    }
+    match {
+        architectures = ["Glm5NextForConditionalGeneration", "Glm5NextForCausalLM"];
+        model_types = ["glm5_next", "glm5_next_text"];
+    }
+    min_engine = 15;
+    mixer {
+        module = "self_attn";
+        node = [
+            { bind = { state = { state = "conv_q" }, w = { len = "kda_qkv * kda_taps", weight = "q_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_q", op = "kernel" },
+            { bind = { state = { state = "conv_k" }, w = { len = "kda_qkv * kda_taps", weight = "k_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_k", op = "kernel" },
+            { bind = { state = { state = "conv_v" }, w = { len = "kda_qkv * kda_taps", weight = "v_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_v", op = "kernel" },
+            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "f_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "gate" } }, grid = ["1", "rows"], kernel = "kda_forget_up", op = "kernel" },
+            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "g_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "ogate" } }, grid = ["1", "rows"], kernel = "kda_out_gate_up", op = "kernel" },
+            { bind = { a_log = { len = "kda_heads", weight = "A_log" }, betas = { buffer = "mix" }, dt_bias = { len = "kda_qkv", weight = "dt_bias" }, gates = { buffer = "gate" }, kda = { state = "kda" }, mix = { buffer = "conv" }, y = { buffer = "core" } }, grid = ["kda_heads", "seqs"], kernel = "kda_recurrence", op = "kernel" },
+            { bind = { g = { buffer = "ogate" }, w = { len = "kda_head_dim", weight = "o_norm.weight" }, x = { buffer = "core" } }, grid = ["kda_heads", "rows"], kernel = "kda_gated_norm", op = "kernel" },
+        ];
+        out_cols = "kda_qkv";
+        out_tensor = "o_proj";
+        params {
+            kda_beta_offset {
+                expr = "3 * kda_qkv + 2 * kda_head_dim";
+            }
+            kda_beta_row {
+                expr = "3 * kda_qkv + 2 * kda_head_dim + kda_heads";
+            }
+            kda_conv_blocks {
+                expr = "floor((kda_qkv + 127) / 128)";
+            }
+            kda_f_offset {
+                expr = "3 * kda_qkv";
+            }
+            kda_g_offset {
+                expr = "3 * kda_qkv + kda_head_dim";
+            }
+            kda_gate_offset = 0;
+            kda_gate_row {
+                expr = "kda_qkv";
+            }
+            kda_head_dim {
+                config = "linear_attn_config.head_dim";
+            }
+            kda_heads {
+                config = "linear_attn_config.num_heads";
+            }
+            kda_lower_bound {
+                config = "linear_attn_config.gate_lower_bound";
+            }
+            kda_qkv {
+                expr = "kda_heads * kda_head_dim";
+            }
+            kda_row {
+                expr = "3 * kda_qkv";
+            }
+            kda_taps {
+                config = "linear_attn_config.short_conv_kernel_size";
+            }
+        }
+        projection = [
+            { rows = "kda_qkv", tensor = "q_proj" },
+            { rows = "kda_qkv", tensor = "k_proj" },
+            { rows = "kda_qkv", tensor = "v_proj" },
+            { rows = "kda_head_dim", tensor = "f_a_proj" },
+            { rows = "kda_head_dim", tensor = "g_a_proj" },
+            { rows = "kda_heads", tensor = "b_proj" },
+        ];
+        scratch {
+            conv = "3 * kda_qkv";
+            core = "kda_qkv";
+            gate = "kda_qkv";
+            ogate = "kda_qkv";
+        }
+    }
+    mlp {
+        gated {
+            expr = "silu(min(g, limit)) * max(min(u, limit), -limit)";
+            params {
+                limit {
+                    config = "swiglu_limit";
+                }
+            }
+        }
+    }
+    moe {
+        router = "sigmoid";
+        score_bias = true;
+        shared_gate = false;
+        shared_module = "shared_experts";
+    }
+    mtp = false;
+    quantization {
+        per_tensor = true;
+    }
+    rope {
+        nope_all = true;
+    }
+    runtime {
+        split_activations = true;
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "index_key", per = "token", rollback = "positional", shape = ["1", "2 * index_head_dim"] },
+        { dtype = "f32", layers = "linear", name = "conv_q", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
+        { dtype = "f32", layers = "linear", name = "conv_k", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
+        { dtype = "f32", layers = "linear", name = "conv_v", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
+        { dtype = "f32", layers = "linear", name = "kda", per = "sequence", rollback = "checkpoint", shape = ["kda_heads", "kda_head_dim", "kda_head_dim"] },
+    ];
+    tensors {
+        index_kpool_compress_gate = "kpool_gate.weight";
+    }
+    vision {
+        ignore = true;
+    }
+}

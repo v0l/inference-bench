@@ -113,7 +113,7 @@ impl Runtime {
         let (weight, quant, input, output) = f.linear().with_context(|| format!("{:?} has no single row launch", f.members))?;
         let e = f.at(index).with_context(|| format!("no kernel was emitted for {} at layer {index}", weight.name()))?;
         let (w, bias): (&DeviceMatrix, _) = self.weight_of(weight, layer);
-        let kind = weight_kind(quant.resolve_for(&self.spec, index, weight));
+        let kind = weight_kind(&self.spec, quant.resolve_for(&self.spec, index, weight));
         ensure!(w.kind() == kind, "{} is planned as {kind:?} but loaded as {:?}", weight.name(), w.kind());
         let input = if f.norm().is_some() { Buf::X } else { input };
         let mut b = self.launcher(self.kernel(e.kernel));
@@ -215,17 +215,7 @@ impl Runtime {
         b.arg(&gb.lin).arg(&g.conv).arg(&*gb.conv_state).arg(&gb.mix).arg(&g.slot).arg(&zero).arg(&self.buf.zero_slots);
         unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;
         let mut b = self.launcher(self.kernel("gdn_step"));
-        b.arg(&gb.mix)
-            .arg(&gb.lin)
-            .arg(&gb.ba)
-            .arg(&g.neg_a)
-            .arg(&g.dt_bias)
-            .arg(&g.norm)
-            .arg(&*gb.ssm_state)
-            .arg(&gb.out)
-            .arg(&g.slot)
-            .arg(&zero)
-            .arg(&self.buf.zero_slots);
+        b.arg(&gb.mix).arg(&gb.lin).arg(&gb.ba).arg(&g.neg_a).arg(&g.dt_bias).arg(&g.norm).arg(&*gb.ssm_state).arg(&gb.out).arg(&g.slot).arg(&zero).arg(&self.buf.zero_slots);
         unsafe { b.launch(cfg(la.value_heads as u32, (la.value_head_dim * self.linear_tuning.ksplit) as u32)) }?;
         Ok(())
     }

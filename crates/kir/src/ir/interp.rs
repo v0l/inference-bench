@@ -214,7 +214,13 @@ impl Block<'_> {
                             let form = self.buffer(&sa.buf)?.form;
                             scale *= code(form, self.read(t, sa)?[0]);
                         }
-                        let v = raw.iter().map(|r| code(*format, *r) * scale).collect();
+                        let v = match (format, scales.len()) {
+                            (Form::Affine(a), 2) if a.bias.is_some() => {
+                                let (s, b) = (self.read(t, &scales[0])?[0], self.read(t, &scales[1])?[0]);
+                                raw.iter().map(|r| s * r + b).collect()
+                            }
+                            _ => raw.iter().map(|r| code(*format, *r) * scale).collect(),
+                        };
                         self.threads[t].regs.insert(dst.clone(), v);
                     }
                 }
@@ -351,7 +357,11 @@ pub fn run(k: &Kernel, mem: &mut Memory, f: &Funcs) -> Result<(), String> {
         }
         let threads = (0..threads)
             .map(|t| {
-                let mut vars: HashMap<String, i64> = [("blk", ids[0]), ("grid", dims[0] as i64), ("thread", t as i64), ("threads", threads as i64), ("warp", (t / lanes) as i64), ("lane", (t % lanes) as i64)].iter().map(|(n, v)| (n.to_string(), *v)).collect();
+                let mut vars: HashMap<String, i64> =
+                    [("blk", ids[0]), ("grid", dims[0] as i64), ("thread", t as i64), ("threads", threads as i64), ("warp", (t / lanes) as i64), ("lane", (t % lanes) as i64)]
+                        .iter()
+                        .map(|(n, v)| (n.to_string(), *v))
+                        .collect();
                 for (d, i) in k.grid.rest.iter().zip(&ids[1..]) {
                     vars.insert(d.var.clone(), *i);
                 }

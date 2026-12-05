@@ -1,0 +1,16 @@
+kernel norm_add over hidden per row threads 1024 {
+    address base;
+    param delta: f32 activation read;
+    param weight: f32 weight read;
+    param resid: f32 activation read;
+    param out: f32 activation write;
+    const eps = norm_eps wgsl;
+    const offset = 0 fold;
+    let d = delta[row * width + i];
+    let total = reduce sum(d * d);
+    let inv = rsqrt(total / width + eps);
+    let w = weight[i];
+    let r = resid[row * width + i];
+    let y = r + (w + offset) * (d * inv);
+    out[row * width + i] = y;
+}

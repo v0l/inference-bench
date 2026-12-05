@@ -3,14 +3,16 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 
 pub use crate::gemm::{
-    BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, BatchShape, FP4_GEMV_THREADS, FP8_ACT_LINEARS, GDN_LINEARS, GGB_LINEARS,
-    GGB_MIN_TOKENS, GGML_GEMV_THREADS, GemmPath, KernelChoice, MMA_LINEARS, MmaShape, ROWS_MAX_TOKENS, Tile, WeightFormat, WeightKind,
-    fp4_act_enabled, fp8_act_enabled, select, select_act, linear_dims, linear_shape,
+    BATCH_MAX_TOKENS, BATCH_REDUCE_BLOCK, BATCH_VARIANTS, BatchShape, FP4_GEMV_THREADS, FP8_ACT_LINEARS, GDN_LINEARS, GGB_LINEARS, GGB_MIN_TOKENS, GGML_GEMV_THREADS, GemmPath, KernelChoice,
+    MMA_LINEARS, MmaShape, ROWS_MAX_TOKENS, Tile, WeightFormat, WeightKind, fp4_act_enabled, fp8_act_enabled, linear_dims, linear_shape, select, select_act,
 };
 
 pub const MOE_KERNELS: &[&str] = kir::moe::Family::Experts.kernels();
 pub const MOE_MMA_KERNELS: &[&str] = kir::moe::Family::GroupedMma.kernels();
-pub use kir::moe::{mma8_smem as moe_mma8_smem, mma_bf16_smem as moe_mma_bf16_smem, MMA_BM as MOE_MMA_BM, MMA_BM_SMALL as MOE_MMA_BM_SMALL, MMA_BN as MOE_MMA_BN, MMA_STAGES as MOE_MMA_STAGES, mma_smem as moe_mma_smem};
+pub use kir::moe::{
+    MMA_BM as MOE_MMA_BM, MMA_BM_SMALL as MOE_MMA_BM_SMALL, MMA_BN as MOE_MMA_BN, MMA_STAGES as MOE_MMA_STAGES, mma_bf16_smem as moe_mma_bf16_smem, mma_smem as moe_mma_smem,
+    mma8_smem as moe_mma8_smem,
+};
 
 pub fn moe_mma_enabled(spec: &Spec, target: &kir::Target) -> bool {
     let Some(m) = &spec.moe else { return false };
@@ -66,6 +68,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
         groups: m.groups,
         topk_group: m.topk_group,
         score_bias: m.score_bias,
+        image_bias: m.image_bias,
         router_bias: m.router_bias,
         expert_bias: m.expert_bias,
         hash: m.hash_table.is_some(),
@@ -100,7 +103,9 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
 pub use kir::attention::PAGE;
 pub const Q8_GROUP: usize = 32;
 pub const FP8_BLOCK: usize = 128;
-pub use kir::attention::{flash_rows, DECODE_CHUNK, DECODE_CHUNK_MIN, DECODE_KEYS, DECODE_MAX_QLEN, DECODE_MAX_SPLITS, DECODE_STAGES, DecodeGrid, decode_splits, decode_step_splits, flash_keys, flash_stages};
+pub use kir::attention::{
+    DECODE_CHUNK, DECODE_CHUNK_MIN, DECODE_KEYS, DECODE_MAX_QLEN, DECODE_MAX_SPLITS, DECODE_STAGES, DecodeGrid, decode_splits, decode_step_splits, flash_keys, flash_rows, flash_stages,
+};
 
 pub fn decode_warps(group: usize, qlen: usize) -> usize {
     kir::attention::decode_warps(group, qlen)
@@ -145,6 +150,7 @@ pub fn kir_shape(spec: &Spec) -> kir::desc::Shape {
 }
 
 pub fn attention_shape(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::attention::AttentionShape {
+    let extra_layers = spec.speculative().or(spec.block_drafter().map(|(m, _)| m)).map_or(0, |m| m.layers);
     let a = &spec.attention;
     let rope = spec.rope_constants();
     kir::attention::AttentionShape {
@@ -177,11 +183,11 @@ pub fn attention_shape(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::at
         softcap: spec.attention.softcap.unwrap_or(0.0),
         bidirectional: spec.vision.as_ref().is_some_and(|v| v.config.bidirectional),
         local_theta: spec.rope.local_theta.unwrap_or_else(|| spec.theta()),
-        nope: (0..spec.layers.count).filter(|&i| spec.block(i).is_attention()).map(|i| spec.nope(i)).chain(std::iter::repeat_n(false, spec.speculative().map_or(0, |m| m.layers) + 1)).collect(),
+        nope: (0..spec.layers.count).filter(|&i| spec.block(i).is_attention()).map(|i| spec.nope(i)).chain(std::iter::repeat_n(false, extra_layers + 1)).collect(),
         local_rope: (0..spec.layers.count)
             .filter(|&i| spec.block(i).is_attention())
             .map(|i| spec.block(i) == crate::spec::Block::Sliding && spec.rope.local_theta.is_some())
-            .chain(std::iter::repeat_n(false, spec.speculative().map_or(0, |m| m.layers) + 1))
+            .chain(std::iter::repeat_n(spec.block_drafter().is_some() && spec.rope.local_theta.is_some(), extra_layers + 1))
             .collect(),
     }
 }
@@ -223,9 +229,7 @@ pub fn attention_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::
         .flags("nope", &shape.nope)
         .flags("local_rope", &shape.local_rope);
     if let Some(m) = &shape.rope.mrope {
-        symbols = symbols
-            .nums("mrope_section", &m.section.iter().map(|s| *s as f64).collect::<Vec<_>>())
-            .flag("mrope_interleaved", m.interleaved);
+        symbols = symbols.nums("mrope_section", &m.section.iter().map(|s| *s as f64).collect::<Vec<_>>()).flag("mrope_interleaved", m.interleaved);
     }
     symbols
 }
@@ -234,7 +238,7 @@ pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
     kir::desc::ATTENTION
         .iter()
-        .filter(|(n, _)| attention_available(n, target))
+        .filter(|(n, _)| attention_available(n, target) && (spec.attention.node.is_empty() || kir::attention::Family::RopeKv.kernels().contains(n)))
         .map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg))
         .collect()
 }
@@ -279,7 +283,11 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
                 (kir::Role::Weight, crate::graph::Bind::Weight { .. }) => {}
                 (kir::Role::Activation, crate::graph::Bind::Buffer { buffer }) => {
                     let ints = spec.attention.int_scratch.contains_key(buffer);
-                    anyhow::ensure!(param.ty == if ints { kir::Scalar::I32 } else { kir::Scalar::F32 }, "[[attention.node]] {i} binds buffer {buffer:?} to {b:?}, which is not {}", if ints { "i32" } else { "f32" })
+                    anyhow::ensure!(
+                        param.ty == if ints { kir::Scalar::I32 } else { kir::Scalar::F32 },
+                        "[[attention.node]] {i} binds buffer {buffer:?} to {b:?}, which is not {}",
+                        if ints { "i32" } else { "f32" }
+                    )
                 }
                 (kir::Role::Activation, crate::graph::Bind::State { .. }) => anyhow::ensure!(param.ty == kir::Scalar::Bf16, "[[attention.node]] {i} binds a state to {b:?}, which is not bf16"),
                 (kir::Role::Value, crate::graph::Bind::Weight { .. } | crate::graph::Bind::Buffer { .. } | crate::graph::Bind::State { .. })
@@ -288,7 +296,10 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
                     anyhow::bail!("[[attention.node]] {i} binds {b:?} to the wrong kind of value")
                 }
                 (_, crate::graph::Bind::Name(n)) => anyhow::ensure!(
-                    matches!(n.as_str(), "window" | "nope" | "kind_layer") || spec.attention.params.contains_key(n) || spec.attention.layer_values.contains_key(n) || n.split_once('@').is_some_and(|(s, at)| crate::state::named(spec, s).is_some() && (at.is_empty() || spec.attention.layer_values.contains_key(at))),
+                    matches!(n.as_str(), "window" | "nope" | "kind_layer")
+                        || spec.attention.params.contains_key(n)
+                        || spec.attention.layer_values.contains_key(n)
+                        || n.split_once('@').is_some_and(|(s, at)| crate::state::named(spec, s).is_some() && (at.is_empty() || spec.attention.layer_values.contains_key(at))),
                     "[[attention.node]] {i} binds {b:?} to {n:?}, which is not window, nope, kind_layer, a state@value slot, a layer value or an [attention.params] entry"
                 ),
                 _ => {}
@@ -345,14 +356,63 @@ pub fn mixer_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir
 
 pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let Some(h) = &spec.hyper else { return Ok(Vec::new()) };
-    let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps);
+    let symbols = kir_shape(spec).num("hc_streams", h.streams as f64).num("hc_sinkhorn_iters", h.sinkhorn_iters as f64).num("hc_eps", h.eps).num("tap_count", h.taps.len().max(1) as f64).num("tap_window", spec.tap_ring_rows().max(1) as f64);
     let registry = crate::kir_kernel::Registry::active();
-    let names: &[&str] = match (h.carry, h.head.is_some()) {
-        (true, _) => &["hyper_carry_expand", "hyper_carry_pre", "hyper_post", "hyper_carry_mean"],
-        (false, true) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"],
-        (false, false) => &["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"],
+    let mut names: Vec<&str> = match (h.carry, h.head.is_some()) {
+        (true, _) => vec!["hyper_carry_expand", "hyper_carry_pre", "hyper_post", "hyper_carry_mean"],
+        (false, true) => vec!["hyper_expand", "hyper_pre", "hyper_post", "hyper_head"],
+        (false, false) => vec!["hyper_expand", "hyper_pre", "hyper_post", "hyper_mean"],
     };
+    if !h.taps.is_empty() {
+        names.push("hyper_tap");
+    }
     names
+        .iter()
+        .map(|n| {
+            let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
+            d.build(target, &symbols).map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
+pub const BLOCK_DRAFT_KERNELS: [&str; 14] = [
+    "block_gather",
+    "block_main_proj",
+    "block_main_norm",
+    "block_kv_proj",
+    "block_kv_norm",
+    "block_kv_rope",
+    "block_q_a",
+    "block_q_a_norm",
+    "block_q_b",
+    "v41_block_attn",
+    "block_o_a",
+    "block_o_b",
+    "markov_bias",
+    "confidence_head",
+];
+
+pub fn block_draft_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::desc::Shape {
+    let b = spec.mtp.as_ref().and_then(|m| m.block.as_ref()).expect("a block drafter spec");
+    let mut symbols = attention_symbols(spec, kv_planes, max_ctx)
+        .num("draft_block", b.size as f64)
+        .num("draft_window", spec.hyper.as_ref().map_or(0, |h| h.tap_rows) as f64)
+        .num("markov_rank", b.markov_rank as f64)
+        .num("tap_count", spec.hyper.as_ref().map_or(1, |h| h.taps.len().max(1)) as f64)
+        .num("tap_window", spec.tap_ring_rows().max(1) as f64);
+    for (n, v) in &spec.attention.params {
+        symbols = symbols.num(n, *v);
+    }
+    symbols
+}
+
+pub fn block_draft_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    if spec.block_drafter().is_none() {
+        return Ok(Vec::new());
+    }
+    let symbols = block_draft_symbols(spec, kv_planes, max_ctx);
+    let registry = crate::kir_kernel::Registry::active();
+    BLOCK_DRAFT_KERNELS
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
@@ -374,6 +434,7 @@ pub fn delta_symbols(spec: &Spec) -> kir::desc::Shape {
             .num("la_value_dim", la.value_dim() as f64)
             .num("la_value_heads", la.value_heads as f64)
             .num("la_conv_dim", la.conv_dim() as f64)
+            .num("la_conv_k", la.conv_kernel as f64)
             .num("la_in_rows", la.in_proj_rows() as f64)
             .num("la_ba_rows", la.ba_rows() as f64)
             .word("la_gate", if la.gate_sigmoid { "sigmoid" } else { "silu" });
@@ -394,6 +455,56 @@ pub fn delta_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
             d.build(target, &symbols).map_err(anyhow::Error::msg)
         })
         .collect()
+}
+
+pub const DELTA_CONV_QK_NORM: &str = "delta_conv_qk_norm";
+pub const DELTA_GATED_NORM_QUANT: &str = "delta_gated_norm_quant";
+
+fn delta_described(spec: &Spec, target: &kir::Target, name: &str) -> Result<kir::Kernel> {
+    let d = crate::kir_kernel::Registry::active().get(name).cloned().ok_or_else(|| anyhow::anyhow!("no kernel description provides {name}"))?;
+    d.build(target, &delta_symbols(spec)).map_err(anyhow::Error::msg)
+}
+
+pub fn delta_quant_joins(spec: &Spec) -> bool {
+    let policy = crate::gemm::policy(spec);
+    policy.fp8_act && policy.fp8_weights == Some(kir::gemm::Fp8Scale::Channel) && spec.linear_quant("lin_out", 0) == Quant::Fp8Channel
+}
+
+pub fn delta_joins(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    let Some(la) = spec.linear_attention.as_ref().filter(|_| spec.mixer.is_none() && target.language == kir::Language::Cuda) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    if la.conv_dim().is_multiple_of(256) {
+        out.extend(
+            kir::group::join_groups(
+                target,
+                DELTA_CONV_QK_NORM,
+                &delta_described(spec, target, "delta_conv")?,
+                &delta_described(spec, target, "delta_qk_norm")?,
+                &[("mix", "mix")],
+                la.key_heads as u32,
+            )
+            .ok(),
+        );
+    }
+    if delta_quant_joins(spec) {
+        let norm = delta_described(spec, target, "delta_gated_norm")?;
+        let quant = delta_described(spec, target, "act_quant_fp8_token")?;
+        out.extend(kir::group::join_rows(target, DELTA_GATED_NORM_QUANT, &norm, &quant, &[("in_hi", "out_hi"), ("in_lo", "out_lo")], la.value_heads as u32).ok());
+    }
+    Ok(out)
+}
+
+pub fn delta_join_launches(spec: &Spec, target: &kir::Target) -> Result<Vec<crate::plan::Emitted>> {
+    let Some(la) = spec.linear_attention.as_ref() else { return Ok(Vec::new()) };
+    Ok(delta_joins(spec, target)?
+        .iter()
+        .map(|k| {
+            let conv = k.name == DELTA_CONV_QK_NORM;
+            let params: &'static [&'static str] = if conv { &["lin", "conv_w", "conv_state", "slot", "mix", "qn", "kn"] } else { &["o", "lin", "norm_w", "out_hi", "out_lo", "q", "scale"] };
+            let (rows, per) = if conv { (la.conv_dim(), k.threads as usize) } else { (la.value_dim(), la.value_dim()) };
+            crate::plan::Emitted { kernel: k.name, params, threads: k.threads, rows, rows_per_block: per, blocks_per_sm: None }
+        })
+        .collect())
 }
 
 pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
@@ -657,7 +768,16 @@ pub fn linear_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::line
         if spec.speculative().is_none() {
             return Ok(Vec::new());
         }
-        let unused = kir::linear::LinearShape { key_heads: 1, value_heads: 1, head_dim: 16, conv_kernel: 2, tiled_value_heads: false, gate_sigmoid: false, chunk_single_bf16: kir::linear::ChunkProducts::NONE, state: kir::linear::StateDtype::F32 };
+        let unused = kir::linear::LinearShape {
+            key_heads: 1,
+            value_heads: 1,
+            head_dim: 16,
+            conv_kernel: 2,
+            tiled_value_heads: false,
+            gate_sigmoid: false,
+            chunk_single_bf16: kir::linear::ChunkProducts::NONE,
+            state: kir::linear::StateDtype::F32,
+        };
         return Ok(vec![kir::linear::LinearKernel::new(target, kir::linear::Family::Draft, unused).map_err(anyhow::Error::msg)?]);
     };
     let shape = linear_kernel_shape(la, spec.runtime.ssm_dtype);
@@ -676,7 +796,6 @@ pub fn linear_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::line
     }
     Ok(out)
 }
-
 
 pub const KERNELS: &[&str] = &[
     "embed",
@@ -718,7 +837,6 @@ pub const KERNELS: &[&str] = &[
 ];
 
 pub const GDN_KERNELS: &[&str] = &["lin_in_norm", "lin_ba_norm", "lin_out_proj", "lin_ba_rows"];
-
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
@@ -786,8 +904,8 @@ pub fn ops_shape(spec: &Spec) -> kir::ops::OpsShape {
         gated: spec.mlp.gated.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         mapped: spec.mlp.mapped.as_ref().map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
         expert_gated: spec.moe.as_ref().and_then(|m| m.gated.as_ref()).map(|g| kir::ops::GatedExpr { expr: g.expr.clone(), params: g.params.iter().map(|(k, v)| (k.clone(), *v)).collect() }),
-        weight_decoder: crate::gemm::weight_format(spec.quant).decoder().to_string(),
-        head_decoder: crate::gemm::head_format(spec).decoder().to_string(),
+        weight_decoder: crate::gemm::weight_format(spec, spec.quant).decoder_text(),
+        head_decoder: crate::gemm::head_format(spec).decoder_text(),
     }
 }
 
@@ -849,7 +967,14 @@ pub fn store_gemvs(spec: &Spec, target: &kir::Target, ops: &kir::ops::OpsShape) 
 }
 
 pub fn ggb_scratch_len(spec: &Spec) -> usize {
-    GGB_LINEARS.iter().map(|l| { let (n, k, _, _) = linear_dims(spec, l); n * k }).max().unwrap_or(0)
+    GGB_LINEARS
+        .iter()
+        .map(|l| {
+            let (n, k, _, _) = linear_dims(spec, l);
+            n * k
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 impl Module {
@@ -883,7 +1008,21 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described.into_iter().flatten().chain(mixer_kernels(spec, kv_planes, max_ctx, target)?).chain(hyper_kernels(spec, target)?).chain(gated_kernels(spec, target)?).chain(per_layer_kernels(spec, target)?).chain(input_kernels(spec, target)?).chain(prelude_kernels(spec, max_ctx, target)?).chain(prelude_variants(spec, max_ctx, target)?).chain(residual_kernels(spec, target)?).chain(delta_kernels(spec, target)?) {
+        for k in described
+            .into_iter()
+            .flatten()
+            .chain(mixer_kernels(spec, kv_planes, max_ctx, target)?)
+            .chain(hyper_kernels(spec, target)?)
+            .chain(block_draft_kernels(spec, kv_planes, max_ctx, target)?)
+            .chain(gated_kernels(spec, target)?)
+            .chain(per_layer_kernels(spec, target)?)
+            .chain(input_kernels(spec, target)?)
+            .chain(prelude_kernels(spec, max_ctx, target)?)
+            .chain(prelude_variants(spec, max_ctx, target)?)
+            .chain(residual_kernels(spec, target)?)
+            .chain(delta_kernels(spec, target)?)
+            .chain(if spec.runtime.delta_joins { delta_joins(spec, target)? } else { Vec::new() })
+        {
             if !distinct.iter().any(|d| d.name == k.name) {
                 distinct.push(k);
             }
@@ -917,7 +1056,8 @@ impl Module {
             ],
             "\n",
         );
-        let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target)).collect();
+        let emitted = |k: &str| spec.attention.node.is_empty() || !kir::attention::Family::ALL.iter().any(|f| f.kernels().contains(&k)) || kir::attention::Family::RopeKv.kernels().contains(&k);
+        let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target) && emitted(k)).collect();
         kernels.extend(store_names);
         for k in kir_kernels.iter().chain(&distinct) {
             if !kernels.contains(&k.name) {
@@ -970,10 +1110,17 @@ impl Module {
         if spec.quant == Quant::Gguf {
             kernels.push("gg_dequant_bf16");
         }
+        if spec.quant == Quant::Affine {
+            kernels.push("affine_dequant_bf16");
+        }
         kernels.extend(gemms.names());
         smem.extend(gemms.smem());
         let arch_features = moe_arch || kir::cuda::needs_arch_features(&gemms.kernels);
-        let (source, kir_hash) = if spec.runtime.pdl && target.pdl { (kir::cuda::with_pdl(&source, target.sm_count, spec.runtime.pdl_hoist), kir::fold_hashes([kir_hash, if spec.runtime.pdl_hoist { "pdl-hoist" } else { "pdl" }.to_string()])) } else { (source, kir_hash) };
+        let (source, kir_hash) = if spec.runtime.pdl && target.pdl {
+            (kir::cuda::with_pdl(&source, target.sm_count, spec.runtime.pdl_hoist), kir::fold_hashes([kir_hash, if spec.runtime.pdl_hoist { "pdl-hoist" } else { "pdl" }.to_string()]))
+        } else {
+            (source, kir_hash)
+        };
         Ok(Module { source, kernels, smem, arch_features, kir_hash })
     }
 }

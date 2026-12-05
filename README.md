@@ -29,7 +29,7 @@ inference-bench run --model Qwen/Qwen3-0.6B --prompt-file p.txt
 inference-bench bench --target openai:http://localhost:8080 --label llama.cpp --model qwen3 --prompt-len 512
 inference-bench batch --model Qwen/Qwen3-0.6B --sizes 1,4,16
 inference-bench matrix matrix.toml
-inference-bench logit-diff --model crates/specrt/specs/qwen3-0.6b.toml --reference out/qwen3-0.6b.ref.json
+inference-bench logit-diff --model crates/specrt/specs/qwen3-0.6b.kir --reference out/qwen3-0.6b.ref.json
 ```
 
 `run` always uses the native engine. `bench`, `batch` and `matrix` take a target: `native` (the

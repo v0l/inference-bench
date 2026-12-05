@@ -80,7 +80,8 @@ pub fn run(a: &DuplexArgs) -> Result<()> {
     std::fs::write(&a.out, wav::wav_bytes(&run.audio, out_rate)).with_context(|| a.out.display().to_string())?;
     let (p50, p95) = (run.percentile(0.5), run.percentile(0.95));
     if let Some(e) = &a.events {
-        let report: Value = json!({"ready": run.ready, "frames": run.frames.len(), "late": run.late, "latency_ms": run.latency_ms, "p50_ms": p50, "p95_ms": p95, "text": run.text, "events": run.events});
+        let report: Value =
+            json!({"ready": run.ready, "frames": run.frames.len(), "late": run.late, "latency_ms": run.latency_ms, "p50_ms": p50, "p95_ms": p95, "text": run.text, "events": run.events});
         std::fs::write(e, serde_json::to_string_pretty(&report)?)?;
     }
     println!("{} frames in, {} frames out, {} late -> {}", input.len().div_ceil(run.ready["frame_samples"].as_u64().unwrap_or(3200) as usize), run.frames.len(), run.late, a.out.display());

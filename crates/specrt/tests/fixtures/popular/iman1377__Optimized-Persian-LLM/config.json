@@ -1,0 +1,22 @@
+{
+  "architectures": [
+    "ImanParsForCausalLM"
+  ],
+  "model_type": "gemma2",
+  "auto_map": {
+    "AutoModelForCausalLM": "modeling_iman_pars.ImanParsForCausalLM"
+  },
+  "vocab_size": 185869,
+  "clean_vocab_size": 185869,
+  "hidden_size": 2304,
+  "intermediate_size": 9216,
+  "num_hidden_layers": 26,
+  "num_attention_heads": 8,
+  "num_key_value_heads": 4,
+  "head_dim": 256,
+  "max_position_embeddings": 1024,
+  "rms_norm_eps": 1e-06,
+  "attn_logit_softcapping": 50.0,
+  "final_logit_softcapping": 30.0,
+  "torch_dtype": "float16"
+}

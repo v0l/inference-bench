@@ -1,0 +1,40 @@
+spec "llama-3.2-1b" {
+    attention {
+        head_dim = 64;
+        heads = 32;
+        kind = "gqa";
+        kv_heads = 8;
+        qk_norm = false;
+        qkv_bias = false;
+    }
+    dims {
+        hidden = 2048;
+        intermediate = 8192;
+        tie_embeddings = true;
+        vocab = 128256;
+    }
+    layers {
+        count = 16;
+        pattern = ["dense"];
+    }
+    mlp {
+        activation = "swiglu";
+    }
+    norm {
+        eps = 1e-5;
+        kind = "rmsnorm";
+    }
+    quant = "bf16";
+    repo = "unsloth/Llama-3.2-1B";
+    rope {
+        scaling {
+            factor = 32.0;
+            high_freq_factor = 4.0;
+            kind = "banded";
+            low_freq_factor = 1.0;
+            original_max_positions = 8192.0;
+        }
+        style = "neox";
+        theta = 500000.0;
+    }
+}

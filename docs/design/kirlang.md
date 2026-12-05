@@ -27,7 +27,7 @@ kernel   = "kernel" ident "over" size "per" shape "threads" ( int | ident ) "{" 
 shape    = "row" | "element" | "group" ;
 item     = param | const | word | stmt ;
 param    = "param" ident ":" type role mode ";" ;
-type     = "f32" | "bf16" | "i32" | "u32" | "stored" "(" ident ")" | "scale" "(" ident ")" ;
+type     = "f32" | "bf16" | "f16" | "i32" | "u32" | "u8" | "stored" "(" ident ")" | "scale" "(" ident ")" ;
 role     = "activation" | "weight" | "value" ;
 mode     = "read" | "write" ;
 const    = "const" ident "=" ( number | "-" number | ident ) ";" ;
@@ -58,10 +58,12 @@ Whitespace separates tokens; `//` starts a comment to the end of the line. Keywo
 | `bf16` | 2 bytes, the high half of an f32 | `type = "bf16"` | read as `__uint_as_float(x << 16)` by the emitters |
 | `i32` | 4 bytes | `type = "i32"` | index buffers and value params (shifts) |
 | `u32` | 4 bytes | `type = "u32"` | value params |
+| `f16` | 2 bytes, IEEE half | `type = "f16"` | read by `kir_f16` (`cvt.f32.f16`) in a per group kernel, activation read only |
+| `u8` | 1 byte | `type = "u8"` | written by `pack_e4m3(a, b)`, two e4m3 bytes per store |
 | `stored(p)` | f32, bf16, fp8 e4m3 or fp8 with e8m0 group scales, picked by the model config symbol `p_dtype` | `stored = "p"` | the storage format is model data, not kernel text: `p_scale` is the per tensor fp8 scale, `p_group` the group size of `fp8g` |
 | `scale(w)` | u8, one e8m0 per group | `scale_of = "w"` | the group scales of a `stored` weight `w` |
 
-`f16` and the packed `u8` formats (ggml blocks, fp4 e2m1 with e4m3 group scales) are storage types of the GEMM families, decoded by `kir::dequant`; kirlang refuses them as params until a description family reads them (gap 4 below). fp8 and fp4 are never compute types: a load decodes to f32, a store of a quantised form is a family of its own (`planes` bf16 hi and lo is the only split store a description has).
+The packed formats (ggml blocks, fp4 e2m1 with e4m3 group scales) are storage types of the GEMM families, decoded by `kir::dequant`; kirlang has them only as `stored(...)` and `scale(...)`. fp8 and fp4 are never compute types: a load decodes to f32, a store of a quantised form is a family of its own (`planes` bf16 hi and lo is the only split store a description has).
 
 ## Kernel header
 
@@ -102,6 +104,12 @@ Names in a value expression are `let` and `keep` names, `const` names, value par
 | `let m = reduce max(EXPR);` | row max | refused (no compose stage) | `max` |
 | `y[INDEX] = EXPR;` | store | `tile_store` (an expression gets an `epilogue` named `y_value` first) | `store` (index has `i`) or `put` (no `i`) |
 | `x[INDEX] = rms_norm(x[INDEX], EPS) * w[i];` | in place rms norm over `i` | refused | the whole body: `family = "head_rms"` |
+| `keep cuda v = ...;` and `keep wgsl v = ...;` | hold in a register on one backend only | `materialize = "cuda"` or `"wgsl"` | refused |
+| `address base;` | rows addressed from a `base` offset | `[rows] address = "base"` | refused |
+| `const c = V fold;` and `const c = V wgsl;` | fold identity values away; name the constant in WGSL | `fold = true`, `wgsl_const = true` | not used |
+| `planes[INDEX] = EXPR;` | bf16 hi and lo split store into `out_hi` and `out_lo` | `split_store` | `planes` |
+| `let col = i;` | the column index as a value | `index` stage (only a kernel name `col`) | refused |
+| `let s = x[row];` | a value broadcast along `i` | `tile_load` with layout `(width):(0)` | `pick` |
 
 A buffer read is the whole right side of a `let` or `keep`, or the argument of `rms_norm`; it does not appear inside a larger expression. Statements run in order and each name is defined once.
 
@@ -198,7 +206,7 @@ role = "weight"
 access = "read"
 ```
 
-(`crates/specrt/specs/v41_ik_norm.toml`.)
+(`crates/kirlang/tests/reference/v41_ik_norm.toml`.)
 
 ### Delta rule gates (`delta_gates`)
 
@@ -239,7 +247,7 @@ stage = [
 ]
 ```
 
-(`crates/specrt/specs/delta_gates.toml`, here in inline table form.)
+(`crates/kirlang/tests/reference/delta_gates.toml`, here in inline table form.)
 
 ### Gated activation (`swiglu`)
 
@@ -273,11 +281,11 @@ stage = [
 ]
 ```
 
-(`crates/kir/kernels/compose_swiglu.toml`; the spec's `crates/kir/kernels/swiglu.toml` is `family = "gated_activation"`, which `kir::desc::lowered` turns into this one.)
+(`crates/kir/kernels/compose_swiglu.kir`; the spec's `crates/kir/kernels/swiglu.kir` is `family = "gated_activation"`, which `kir::desc::lowered` turns into this one.)
 
 ### Row softmax (`row_softmax`)
 
-No spec ships a standalone row softmax (attention keeps its softmax inside `online_softmax`), so the TOML is written for this proof as `crates/kirlang/tests/kernels/row_softmax.toml`.
+No spec ships a standalone row softmax (attention keeps its softmax inside `online_softmax`), so the TOML is written for this proof as `crates/kirlang/tests/reference/row_softmax.toml`.
 
 ```
 kernel row_softmax over vocab per group threads 256 {
@@ -313,11 +321,15 @@ stage = [
 
 Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 
-1. Indexed access: `gather`, `gather_row` (with `limit`), `lookup`, `scatter`, `load` with `shift`. They need an index that reads another buffer (`table[idx[row] * G + i]`).
-2. Other description families: the row families besides `head_rms` (`span_rope`, `layernorm_segment`, `block_pool`, ...), `recurrence`, `seq_conv`, `group_norm`, `group_sum`, `group_update`, `token_hash`, `scan_attention` (a `scan` statement over KV rows with `online_softmax`) and the attention families. Each is a named parametric prim; a statement form per family, like `rms_norm` for `head_rms`, is the path.
-3. Emitter hints: `materialize = "cuda"` or `"wgsl"`, `address = "base"`, `const` with `fold` or `wgsl_const`, `split_store`, `index` stages. `rmsnorm`, `add_rmsnorm`, `norm_add` and `residual_add` use them, so their compose TOMLs cannot be written as `.kir` with the same text.
-4. Storage types `f16`, packed `u8` and fp4 params.
+1. Indexed access is closed: `gather`, `gather_row` with `limit`, `load` with `shift` (per group, proven on `ple_embed_gather`, `engram_gather`, `g4_ple_mix`, `g3n_ple_mix`, `v41_engram_gather`, `engram_gather_fp8`) and compose `gather`, `lookup`, `scatter` (`embed_rows`, `pick_rows`, `scatter_rows` in `golden.rs`). The compose forms take `idx[row]` with no `limit`.
+2. Other description families, partly closed: `head_rms` (all seven variants) and `seq_conv` (`conv(x[INDEX], taps, dilation, layers)` in a per element kernel; `kda_conv_q`, `kda_conv_k`, `kda_conv_v`, `mamba2_conv`, and `ple_conv` whose extent is the product `streams * hidden`) are byte identical to their TOMLs in `golden.rs`. A kernel extent is one size or a product of sizes. A per group kernel whose one store is `x[IDX] = rope(x[IDX], span, pairs|halves[, theta, angles])` (or `rope_inverse`) is `span_rope`, `x[IDX] = layer_norm(x[IDX], eps) * w[i] + b[i]` is `layernorm_segment` and `dst[row] = block_pool(rot, layers, raw_width, gate_offset, eps)` is `block_pool`; all 25 of their TOMLs are byte identical in `golden.rs`. Still open: `recurrence`, `group_norm`, `group_sum`, `group_update`, `token_hash`, `scan_attention` (a `scan` statement over KV rows with `online_softmax`) and the attention families. Each is a named parametric prim; a statement form per family, like `rms_norm` for `head_rms`, is the path.
+3. Emitter hints are all source, written as annotations: `keep cuda` and `keep wgsl` (materialize), `address base`, `const ... fold` and `const ... wgsl`, `planes` (split store) and `let col = i` (index stage). None is derived yet: deriving `fold` from an identity value and `materialize` from use counts is the compiler pass work of the kir fusion issue, and removing the annotation needs the golden to show the same text. `rmsnorm`, `add_rmsnorm`, `norm_add`, `residual_add`, `logit_scale` and `dit_split` are byte identical to their TOMLs on every target in `golden.rs`.
+4. Storage types are closed: `f16` and `u8` are param types (`param q: u8 activation write;`), `f16` loads through `kir_f16` (a `cvt.f32.f16`) and `stored(p)` also takes `p_dtype = f16`. `act_quant_fp8_token` is the golden for `u8`: `planes[...]` on the right of a let reads the `in_hi` and `in_lo` bf16 pair, `pack_e4m3(a, b)` stores two e4m3 bytes, and a kernel extent may divide (`la_value_dim / 2`). Packed fp4 and ggml blocks stay `stored(...)` and `scale(...)`.
 5. `planes` (the bf16 hi and lo split store of a group_map).
+
+## Module level forms
+
+Specs, families and graphs are `.kir` modules in a block form that maps the TOML data model one to one, with the table of every TOML key against its `.kir` form, the loaders and `kirlang convert`: see [kirlang-modules.md](kirlang-modules.md).
 
 ## Code
 
@@ -331,6 +343,8 @@ Gaps, constructs a TOML kernel uses that kirlang does not express yet:
 | `crates/kirlang/src/index.rs` | affine index analysis |
 | `crates/kirlang/src/lower.rs` | lowering to `kir::desc::Description` and build |
 | `crates/kirlang/src/cli.rs` | `inference-bench kirlang check` and `emit` |
+| `crates/kirlang/src/convert.rs` | `convert`, `normalize`, `to_toml`: TOML to `.kir` with the equal data check |
+| `crates/kir/src/module.rs` | the module level block form: lexer, parser, printer |
 
 ```
 inference-bench kirlang check FILE.kir

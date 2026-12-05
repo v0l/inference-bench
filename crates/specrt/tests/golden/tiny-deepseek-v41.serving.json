@@ -618,6 +618,7 @@
     "shared_module": "shared_experts",
     "routed_scale": 1.5,
     "score_bias": true,
+    "image_bias": true,
     "fused_experts": true,
     "hash_table": "tid2eid"
   },
@@ -629,7 +630,13 @@
       "hc_attn",
       "hc_ffn"
     ],
-    "carry": true
+    "carry": true,
+    "taps": [
+      3,
+      4,
+      5
+    ],
+    "tap_rows": 16
   },
   "prelude": {
     "module": "engram",
@@ -641,6 +648,7 @@
     "count": "engram_layers",
     "params": {
       "engram_cvocab": 449.0,
+      "engram_dead": 511.0,
       "engram_eps": 1e-6,
       "engram_gate_scale": 0.0625,
       "engram_head_dim": 16.0,
@@ -657,6 +665,7 @@
     "scratch": {
       "engram_emb": "engram_width",
       "engram_key": "hc_width",
+      "engram_owned": "1",
       "engram_value": "hidden"
     },
     "int_scratch": {
@@ -716,6 +725,9 @@
           "map": {
             "weight": "token_map",
             "len": "token_map_len"
+          },
+          "owned": {
+            "buffer": "engram_owned"
           },
           "state": {
             "state": "engram_history"
@@ -807,6 +819,9 @@
           "out": {
             "buffer": "streams"
           },
+          "owned": {
+            "buffer": "engram_owned"
+          },
           "q_weight": {
             "weight": "q_weight",
             "len": "streams * hidden"
@@ -820,6 +835,41 @@
         }
       }
     ]
+  },
+  "mtp": {
+    "layers": 2,
+    "draft_tokens": 2,
+    "speculate": false,
+    "block": {
+      "size": 5,
+      "noise_token": 3,
+      "markov_rank": 32
+    }
+  },
+  "vision": {
+    "config": {
+      "depth": 2,
+      "hidden_size": 64,
+      "intermediate_size": 96,
+      "num_heads": 4,
+      "patch_size": 14,
+      "spatial_merge_size": 1,
+      "temporal_patch_size": 1,
+      "out_hidden_size": 256,
+      "num_position_embeddings": 0,
+      "tower": "padded",
+      "rope_theta": 10000.0,
+      "placeholder": "<｜deepseek_image｜>",
+      "downsample_ratio": 3,
+      "max_image_tokens": 64,
+      "min_pixels": 7056
+    },
+    "tokens": {
+      "image": 511,
+      "video": 4294967295,
+      "start": 4294967295,
+      "end": 4294967295
+    }
   },
   "state": [
     {

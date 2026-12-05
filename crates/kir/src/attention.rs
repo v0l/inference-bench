@@ -206,6 +206,7 @@ pub enum Family {
     FlashLegacy,
     FlashMma,
     GroupedDecode,
+    FlashSimdgroup,
 }
 
 impl Family {
@@ -218,6 +219,7 @@ impl Family {
             Family::FlashLegacy => "FlashScalar",
             Family::FlashMma => "FlashMma",
             Family::GroupedDecode => "GroupedDecodeMma",
+            Family::FlashSimdgroup => "FlashSimdgroup",
         }
     }
 
@@ -228,6 +230,7 @@ impl Family {
             Family::FlashLegacy => &["flash_attention"],
             Family::FlashMma => &["flash_mma"],
             Family::GroupedDecode => &["batch_decode_attention", "batch_decode_combine", "decode_step_combine"],
+            Family::FlashSimdgroup => &["flash_prefill"],
         }
     }
 
@@ -236,6 +239,7 @@ impl Family {
             Family::RopeKv | Family::FlashLegacy => &[Feature::WarpShuffle],
             Family::SplitDecode => &[Feature::WarpShuffle],
             Family::FlashMma | Family::GroupedDecode => &[Feature::Mma16816, Feature::CpAsync],
+            Family::FlashSimdgroup => &[Feature::SimdgroupMatrix],
         }
     }
 }
@@ -268,6 +272,7 @@ impl AttentionKernel {
             Family::FlashLegacy => (128, shape.legacy_flash_smem() as u32),
             Family::FlashMma => (32 * shape.flash_warps() as u32, shape.flash_smem() as u32),
             Family::GroupedDecode => (shape.decode_threads(DECODE_MAX_QLEN) as u32, shape.decode_smem() as u32),
+            Family::FlashSimdgroup => crate::msl_flash::geometry(shape.head_dim),
         };
         let k = AttentionKernel { family, target: *t, shape: shape.clone(), threads, smem_bytes };
         k.validate()?;
@@ -282,7 +287,8 @@ impl AttentionKernel {
         let t = &self.target;
         let bad = |s: String| Err(AttentionError(format!("{}: {s}", self.family.block())));
         t.check_msl(self.family.block(), self.threads, self.smem_bytes, self.family.needs()).map_err(AttentionError)?;
-        if t.language != Language::Cuda {
+        let wanted = if self.family == Family::FlashSimdgroup { Language::Msl } else { Language::Cuda };
+        if t.language != wanted {
             return bad(format!("has no {:?} lowering", t.language));
         }
         for &f in self.family.needs() {
@@ -300,8 +306,12 @@ impl AttentionKernel {
         if s.kv_heads == 0 || !s.heads.is_multiple_of(s.kv_heads) {
             return bad("heads must be a multiple of kv_heads".into());
         }
-        if !s.head_dim.is_multiple_of(16) || s.head_dim > 256 {
-            return bad(format!("head_dim {} must be a multiple of 16 and at most 256", s.head_dim));
+        if self.family == Family::FlashSimdgroup {
+            if !s.head_dim.is_multiple_of(8) || s.head_dim > crate::msl_flash::MAX_HEAD_DIM || s.head_dim == 0 {
+                return bad(format!("head_dim {} must be a multiple of 8 and at most {}", s.head_dim, crate::msl_flash::MAX_HEAD_DIM));
+            }
+        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > if self.family == Family::RopeKv { 1024 } else { 256 } {
+            return bad(format!("head_dim {} must be a multiple of 16 and at most {}", s.head_dim, if self.family == Family::RopeKv { 1024 } else { 256 }));
         }
         if s.kv_planes != 1 && s.kv_planes != 2 {
             return bad("kv planes must be 1 or 2".into());

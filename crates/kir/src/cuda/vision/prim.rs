@@ -32,22 +32,20 @@ pub fn scalar_prelude() -> String {
     s += &forceinline("unsigned", "f16_bits", "float v", "    unsigned short h;\n    asm(\"cvt.rn.f16.f32 %0, %1;\" : \"=h\"(h) : \"f\"(v));\n    return h;\n");
     s += &forceinline("float", "f16_float", "unsigned bits", "    float f;\n    asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"((unsigned short)bits));\n    return f;\n");
     s += "__device__ __forceinline__ unsigned pack_f16_hi(float a, float b) { return f16_bits(a) | (f16_bits(b) << 16); }\n\n";
-    s += &forceinline(
-        "unsigned",
-        "pack_f16_lo",
-        "float a, float b",
-        "    return f16_bits(a - f16_float(f16_bits(a))) | (f16_bits(b - f16_float(f16_bits(b))) << 16);\n",
-    );
+    s += &forceinline("unsigned", "pack_f16_lo", "float a, float b", "    return f16_bits(a - f16_float(f16_bits(a))) | (f16_bits(b - f16_float(f16_bits(b))) << 16);\n");
     s
 }
 
 pub fn store_act2(split: &str) -> String {
-    format!("\n{}", forceinline(
-        "void",
-        "store_act2",
-        "bf16_t* hi, bf16_t* lo, size_t at, float a, float b",
-        &format!("    if ({split}) {{\n        split_store2(hi, lo, at, a, b);\n    }} else {{\n        *(unsigned*)(hi + at) = pack_f16_hi(a, b);\n    }}\n"),
-    ))
+    format!(
+        "\n{}",
+        forceinline(
+            "void",
+            "store_act2",
+            "bf16_t* hi, bf16_t* lo, size_t at, float a, float b",
+            &format!("    if ({split}) {{\n        split_store2(hi, lo, at, a, b);\n    }} else {{\n        *(unsigned*)(hi + at) = pack_f16_hi(a, b);\n    }}\n"),
+        )
+    )
 }
 
 pub fn to_f16_kernel() -> String {
@@ -79,7 +77,9 @@ pub fn warp_pair(var: &str) -> String {
 pub fn lane_share(var: &str, red: &str) -> String {
     let mut s = String::from("    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;\n");
     s += &format!("    if (lane == 0) {{\n        {red}[0][warp] = {var};\n        {red}[1][warp] = {var}2;\n    }}\n");
-    s += &format!("    __syncthreads();\n    {var} = 0.0f;\n    {var}2 = 0.0f;\n    for (int i = 0; i < blockDim.x / 32; i++) {{\n        {var} += {red}[0][i];\n        {var}2 += {red}[1][i];\n    }}\n");
+    s += &format!(
+        "    __syncthreads();\n    {var} = 0.0f;\n    {var}2 = 0.0f;\n    for (int i = 0; i < blockDim.x / 32; i++) {{\n        {var} += {red}[0][i];\n        {var}2 += {red}[1][i];\n    }}\n"
+    );
     s
 }
 
@@ -137,6 +137,39 @@ pub fn layernorm_apply(row: &str, width: &str, threads: &str, mean: &str, inv: &
     )
 }
 
+pub fn glu_rows(up: &str, inter: &str) -> String {
+    format!(
+        "    const float* row = {up} + (size_t)blockIdx.x * 2 * {inter};
+    size_t base = (size_t)blockIdx.x * {inter};
+    for (int i = threadIdx.x * 2; i < {inter}; i += blockDim.x * 2) {{
+        float g0 = row[i], g1 = row[i + 1];
+        float a = g0 / (1.0f + expf(-g0)) * row[{inter} + i];
+        float c = g1 / (1.0f + expf(-g1)) * row[{inter} + i + 1];
+        store_act2(hi, lo, base + i, a, c);
+    }}
+"
+    )
+}
+
+pub fn unfold_cell(src: &str, dst: &str, ratio: &str) -> String {
+    format!(
+        "    int ow = (w + {ratio} - 1) / {ratio};
+    int cell = blockIdx.x;
+    int by = cell / ow, bx = cell % ow;
+    int width = channels * {ratio} * {ratio};
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {{
+        int c = i / ({ratio} * {ratio});
+        int dy = (i / {ratio}) % {ratio}, dx = i % {ratio};
+        int y = by * {ratio} + dy, x = bx * {ratio} + dx;
+        bool inside = y < h && x < w;
+        size_t from = ((size_t)y * w + x) * channels + c;
+        {dst}_hi[(size_t)cell * width + i] = inside ? {src}_hi[from] : (bf16_t)0;
+        {dst}_lo[(size_t)cell * width + i] = inside ? {src}_lo[from] : (bf16_t)0;
+    }}
+"
+    )
+}
+
 pub fn pool_stats(var: &str, row: &str, width: &str, threads: &str, red: &str, mean: &str, inv: &str) -> String {
     format!(
         "            float {var} = 0.0f;
@@ -171,7 +204,9 @@ pub fn ldsm_x4(trans: bool) -> String {
         "void",
         name,
         "unsigned* r, const void* p",
-        &format!("    unsigned s = (unsigned)__cvta_generic_to_shared(p);\n    asm volatile(\"{op} {{%0,%1,%2,%3}}, [%4];\"\n                 : \"=r\"(r[0]), \"=r\"(r[1]), \"=r\"(r[2]), \"=r\"(r[3]) : \"r\"(s));\n"),
+        &format!(
+            "    unsigned s = (unsigned)__cvta_generic_to_shared(p);\n    asm volatile(\"{op} {{%0,%1,%2,%3}}, [%4];\"\n                 : \"=r\"(r[0]), \"=r\"(r[1]), \"=r\"(r[2]), \"=r\"(r[3]) : \"r\"(s));\n"
+        ),
     )
 }
 
@@ -180,7 +215,9 @@ pub fn mma(name: &str, elem: &str) -> String {
         "void",
         name,
         "float* c, const unsigned* a, unsigned b0, unsigned b1",
-        &format!("#if __CUDA_ARCH__ >= 800\n    asm(\"mma.sync.aligned.m16n8k16.row.col.f32.{elem}.{elem}.f32 {{%0,%1,%2,%3}}, {{%4,%5,%6,%7}}, {{%8,%9}}, {{%0,%1,%2,%3}};\"\n        : \"+f\"(c[0]), \"+f\"(c[1]), \"+f\"(c[2]), \"+f\"(c[3])\n        : \"r\"(a[0]), \"r\"(a[1]), \"r\"(a[2]), \"r\"(a[3]), \"r\"(b0), \"r\"(b1));\n#endif\n"),
+        &format!(
+            "#if __CUDA_ARCH__ >= 800\n    asm(\"mma.sync.aligned.m16n8k16.row.col.f32.{elem}.{elem}.f32 {{%0,%1,%2,%3}}, {{%4,%5,%6,%7}}, {{%8,%9}}, {{%0,%1,%2,%3}};\"\n        : \"+f\"(c[0]), \"+f\"(c[1]), \"+f\"(c[2]), \"+f\"(c[3])\n        : \"r\"(a[0]), \"r\"(a[1]), \"r\"(a[2]), \"r\"(a[3]), \"r\"(b0), \"r\"(b1));\n#endif\n"
+        ),
     )
 }
 
@@ -197,21 +234,27 @@ pub fn swz4() -> String {
 }
 
 pub fn block_sum() -> String {
-    format!("\n{}", forceinline(
-        "float",
-        "block_sum",
-        "float v, float* red",
-        "    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);\n    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;\n    __syncthreads();\n    if (lane == 0) red[warp] = v;\n    __syncthreads();\n    float t = 0.0f;\n    for (int i = 0; i < blockDim.x / 32; i++) t += red[i];\n    return t;\n",
-    ))
+    format!(
+        "\n{}",
+        forceinline(
+            "float",
+            "block_sum",
+            "float v, float* red",
+            "    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);\n    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;\n    __syncthreads();\n    if (lane == 0) red[warp] = v;\n    __syncthreads();\n    float t = 0.0f;\n    for (int i = 0; i < blockDim.x / 32; i++) t += red[i];\n    return t;\n",
+        )
+    )
 }
 
 pub fn block_max() -> String {
-    format!("\n{}", forceinline(
-        "float",
-        "block_max",
-        "float v, float* red",
-        "    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));\n    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;\n    __syncthreads();\n    if (lane == 0) red[warp] = v;\n    __syncthreads();\n    float t = red[0];\n    for (int i = 1; i < blockDim.x / 32; i++) t = fmaxf(t, red[i]);\n    return t;\n",
-    ))
+    format!(
+        "\n{}",
+        forceinline(
+            "float",
+            "block_max",
+            "float v, float* red",
+            "    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));\n    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;\n    __syncthreads();\n    if (lane == 0) red[warp] = v;\n    __syncthreads();\n    float t = red[0];\n    for (int i = 1; i < blockDim.x / 32; i++) t = fmaxf(t, red[i]);\n    return t;\n",
+        )
+    )
 }
 
 pub fn row_dot(acc: &str, a: &str, b: &str, n: &str) -> String {
@@ -227,7 +270,13 @@ pub fn fill(template: &str, slots: &[(&str, String)]) -> String {
 }
 
 pub fn zero_tiles(indent: &str, name: &str, dims: &[&str]) -> String {
-    let vars: &[&str] = if dims.len() == 3 { &["i", "j", "e"] } else if name == "s" { &["nb", "e"] } else { &["i", "e"] };
+    let vars: &[&str] = if dims.len() == 3 {
+        &["i", "j", "e"]
+    } else if name == "s" {
+        &["nb", "e"]
+    } else {
+        &["i", "e"]
+    };
     let mut s = String::new();
     for (n, (v, d)) in vars.iter().zip(dims).enumerate() {
         let pad = if n == 0 { indent.to_string() } else { format!("{indent}    {}", "    ".repeat(n - 1)) };

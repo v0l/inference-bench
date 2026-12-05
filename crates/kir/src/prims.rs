@@ -1,6 +1,6 @@
 use crate::layout::Dialect;
-use crate::{Language, Target, fnv};
 use crate::ops::f32_literal;
+use crate::{Language, Target, fnv};
 use std::fmt::Write as _;
 
 pub const ARGMAX_THREADS: u32 = 1024;
@@ -41,8 +41,8 @@ pub enum Prim {
 impl Prim {
     pub fn languages(&self) -> &'static [Language] {
         match self {
-            Prim::Embed { source: RowSource::Bf16, .. } => &[Language::Cuda],
-            Prim::Embed { source: RowSource::Ggml, .. } | Prim::Sample { .. } | Prim::DequantRows | Prim::AddBias => &[Language::Wgsl],
+            Prim::Embed { source: RowSource::Bf16, .. } => &[Language::Cuda, Language::Msl],
+            Prim::Embed { source: RowSource::Ggml, .. } | Prim::Sample { .. } | Prim::DequantRows | Prim::AddBias => &[Language::Wgsl, Language::Msl],
             _ => &[Language::Cuda],
         }
     }
@@ -123,7 +123,7 @@ impl PrimKernel {
             Language::Cuda => Dialect::Cuda,
             Language::Wgsl => Dialect::Wgsl,
             Language::Hip => return Err(format!("{}: prims have no HIP lowering yet", self.name)),
-            Language::Msl => return Err(format!("{}: prims have no MSL lowering yet", self.name)),
+            Language::Msl => return crate::msl_ops::prim_module(self),
         };
         Ok(match (d, self.prim) {
             (Dialect::Cuda, Prim::RmsSplit { width, eps }) => cuda_rms_split(self.name, width, eps),
@@ -135,11 +135,7 @@ impl PrimKernel {
             (Dialect::Cuda, Prim::SampleRows { vocab }) => cuda_sample_rows(self.name, vocab),
             (Dialect::Cuda, Prim::ArgmaxAdvance { vocab }) => cuda_argmax_advance(self.name, vocab),
             (Dialect::Cuda, Prim::Bump) => format!("extern \"C\" __global__ void {}(int* pos, int* count) {{\n    pos[threadIdx.x] += 1;\n    if (threadIdx.x == 0) count[0] += 1;\n}}\n\n", self.name),
-            (Dialect::Cuda, Prim::CopyRows) => format!(
-                "extern \"C\" __global__ void {}(const float* src, float* dst, int n) {{\n    {} dst[i] = src[i];\n}}\n\n",
-                self.name,
-                grid_stride("n", 1)
-            ),
+            (Dialect::Cuda, Prim::CopyRows) => format!("extern \"C\" __global__ void {}(const float* src, float* dst, int n) {{\n    {} dst[i] = src[i];\n}}\n\n", self.name, grid_stride("n", 1)),
             (Dialect::Cuda, Prim::SplitRows) => format!(
                 "extern \"C\" __global__ void {}(const float* src, bf16_t* hi, bf16_t* lo, int n) {{\n    {}\n        split_store2(hi, lo, i, src[i], src[i + 1]);\n}}\n\n",
                 self.name,
@@ -241,7 +237,7 @@ pub fn gumbel(d: Dialect) -> String {
     s
 }
 
-fn argmax_tree(d: Dialect, half: &str) -> String {
+pub(crate) fn argmax_tree(d: Dialect, half: &str) -> String {
     let (tid, int, bar, zero, shift, decl_v, decl_i) = match d {
         Dialect::Cuda => ("threadIdx.x", "int s", "__syncthreads();", "0", "1", "float ov", "int oi"),
         Dialect::Wgsl => ("li", "var s", "workgroupBarrier();", "0u", "1u", "let ov", "let oi"),

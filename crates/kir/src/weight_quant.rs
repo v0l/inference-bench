@@ -100,7 +100,14 @@ impl WeightQuant {
     }
 
     pub fn describe(&self) -> String {
-        format!("{}\nnvfp4 weight quant group={GROUP} header={SCALE_HEADER} amax_threads={} quant_threads={} fp4_max={} e4m3_max={}", self.target.describe(), self.amax_threads, self.quant_threads, self.fp4_max, self.e4m3_max)
+        format!(
+            "{}\nnvfp4 weight quant group={GROUP} header={SCALE_HEADER} amax_threads={} quant_threads={} fp4_max={} e4m3_max={}",
+            self.target.describe(),
+            self.amax_threads,
+            self.quant_threads,
+            self.fp4_max,
+            self.e4m3_max
+        )
     }
 
     pub fn hash(&self) -> String {

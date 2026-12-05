@@ -146,7 +146,13 @@ fn speak_options(ui: &mut egui::Ui, d: &mut SpeechLoad) {
                         choice(ui, "speech-voice", &mut d.voice, options);
                     });
                 });
-                Line::new().legend("voices").column(ui, 120.0).value(format!("{} in {}", f.voices.len(), f.language)).gap(10.0).note(format!("{} on disk", f.voices.iter().filter(|v| v.1).count())).wrapped(ui);
+                Line::new()
+                    .legend("voices")
+                    .column(ui, 120.0)
+                    .value(format!("{} in {}", f.voices.len(), f.language))
+                    .gap(10.0)
+                    .note(format!("{} on disk", f.voices.iter().filter(|v| v.1).count()))
+                    .wrapped(ui);
             }
         }
         reading(ui, "sample rate", format!("{} Hz", f.sample_rate));
@@ -236,7 +242,10 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     };
     let defaults = match l.kind {
         ModelKind::Speech => handle.speaker_of(Some(&l.display)).map(|s| s.default_voice()).filter(|v| !v.is_empty()).map(|v| format!("voice {v}")),
-        _ => handle.transcriber_of(Some(&l.display)).map(|s| s.defaults()).map(|d| format!("language {}, {}", d.language.unwrap_or_else(|| "auto".into()), d.task.unwrap_or_else(|| "transcribe".into()))),
+        _ => handle
+            .transcriber_of(Some(&l.display))
+            .map(|s| s.defaults())
+            .map(|d| format!("language {}, {}", d.language.unwrap_or_else(|| "auto".into()), d.task.unwrap_or_else(|| "transcribe".into()))),
     };
     let name = l.served_names.first().cloned().unwrap_or_else(|| default_name(l.kind).into());
     egui::CentralPanel::no_frame().show_inside(ui, |ui| {

@@ -1,9 +1,9 @@
 use specrt::options::Profile;
 use specrt::runtime::Sampling;
 use specrt::serve::{ServeOptions, Serving};
-use specrt::solve::{solve, PlacementRequest, Target};
-use std::sync::atomic::AtomicBool;
+use specrt::solve::{PlacementRequest, Target, solve};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 fn gpu_used_mib() -> Vec<u64> {
     let out = std::process::Command::new("nvidia-smi").args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).output().unwrap();

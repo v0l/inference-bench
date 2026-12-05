@@ -88,13 +88,13 @@ Representation changes are declared, never chosen by a pass:
 | fp32 accumulate | `[runtime] gemm_fp32` |
 | rank partials and allreduce | `[tp]` shards |
 
-Two changes are let through by a pass flag instead of the spec (#1398): `gemv_layout` drops the plane rounding in the single row plan, and drops the media splice from the decode head. Tests: `crates/specrt/tests/plan_check.rs`, `compile_plan.rs`, `fusion_plan.rs`, `capture_plan.rs`, `prologue_bits.rs`, `spec_mix.rs`.
+Two changes are let through by a pass flag instead of the spec (#1398): `gemv_layout` drops the plane rounding in the single row plan, and drops the media splice from the decode head. Tests: `crates/specrt/tests/cpu/plan_check.rs`, `compile_plan.rs`, `fusion_plan.rs`, `capture_plan.rs`, `prologue_bits.rs`, `spec_mix.rs`.
 
 ## Greedy versus exhaustive
 
 `fusion_exhaustive.rs` walks every grouping reachable by the merges the engine itself offers (same candidates, legality, emitter and budget; `Cost` refusals stay open), deduplicated, capped at 200,000 states per section, and scores both on the final grouping with `Engine::cost`. It covers every fixture config and spec at decode 1 token and prefill 512 on sm_120 and sm_80, the compiled single step plans and the klein-4b denoiser (436 plans, #1370).
 
-Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick` reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a new gap is found, add its cause and rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test fusion_exhaustive print_doc_rows -- --nocapture`.
+Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_*` (six tests: sm_120, sm_80, and tiny-gemma3n split by phase and target, so they run in parallel) reads this table and fails when a plan's gap goes above its row (an unlisted plan is held at 0) or a search hits the cap; `a_worse_pair_order_breaks_the_recorded_gaps` checks the table catches a bad order. When a new gap is found, add its cause and rows; print fresh rows with `FUSION_TABLE=1 cargo test -p inference-bench-specrt --test cpu fusion_exhaustive::print_doc_rows -- --nocapture`.
 
 | Cause | What greedy builds | What the best builds | Why greedy missed it | Issue |
 |---|---|---|---|---|
@@ -103,12 +103,13 @@ Every plan, dry run and compiled, is at 0, so the gap table below has no rows. `
 
 ## Greedy gap table
 
-Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). A row marked capped is a plan whose exhaustive search passes the 200,000 state cap, so greedy is not checked against it.
+Gap in percent of the best saving, sm_120 then sm_80 (decode 1 token, prefill 512). A row marked capped is a plan whose exhaustive search passes the 200,000 state cap, so greedy is not checked against it and the tests skip its search.
 
 | Plan | Phase | sm_120 | sm_80 | Cause |
 |---|---|---|---|---|
 | tiny-deepseek-v4 | prefill | 12.55 | 12.55 | the sparse MoE block with mHC: greedy keeps `[hyper pre 0 + input norm]` apart from `[o + o residual + hyper post + hyper pre 1]`, the best pick is one group of all five. Same family of cause as B, on the MoE block where `hyper pre 1` has no GEMV to feed |
-| tiny-deepseek-v41 | prefill | 4.04 | 4.04 | the sparse MoE block with mHC and the Engram prelude: greedy builds `[described prelude kernel 5 + hyper pre 0 + input norm + qkv]` (the Engram gate, which writes the streams, joined to the attention input), the best pick leaves all four unfused. The same hyper site as tiny-deepseek-v4, reached through the prelude; #1696 |
+| tiny-deepseek-v41 | prefill | 4.06 | 4.06 | the sparse MoE block with mHC and the Engram prelude: greedy builds `[described prelude kernel 5 + hyper pre 0 + input norm + qkv]` (the Engram gate, which writes the streams, joined to the attention input), the best pick leaves all four unfused. The same hyper site as tiny-deepseek-v4, reached through the prelude; #1696 |
+| tiny-deepseek-v41-ue8m0 | prefill | 4.06 | 4.06 | the real format V4.1 fixture, same block and same cause as tiny-deepseek-v41; #1696 |
 | tiny-hy4-flash | decode | capped | capped | the sliding MoE layer section holds 49 units (Engram prelude, two iHC sites, gated MLA, latent MoE); #1642 |
 | tiny-hy4-flash | prefill | capped | capped | as decode |
 

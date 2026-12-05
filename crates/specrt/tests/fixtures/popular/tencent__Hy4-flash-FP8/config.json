@@ -1220,6 +1220,7 @@
     "vision_full_attention": false
   },
   "vision_start_token_id": 120118,
+  "dfly_block_size": 6,
   "dfly_mtp_fusion": "slot0",
   "dfly_target_index_topk": 2048,
   "dfly_context_local_window": null,

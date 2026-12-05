@@ -58,13 +58,7 @@ impl SpecsUpdater {
         }));
     }
 
-    pub fn pump(
-        &mut self,
-        wake: &Wake,
-        dir: &Path,
-        settings: &inference_bench_core::settings::Settings,
-        notice: &mut Option<(bool, String)>,
-    ) -> bool {
+    pub fn pump(&mut self, wake: &Wake, dir: &Path, settings: &inference_bench_core::settings::Settings, notice: &mut Option<(bool, String)>) -> bool {
         self.auto_check(wake, dir, settings);
         let Some(done) = self.check.poll() else { return false };
         self.load_state(dir);
@@ -108,8 +102,5 @@ pub fn when(t: Option<chrono::DateTime<chrono::Utc>>) -> String {
 }
 
 pub fn rollback(dir: &Path) -> Result<String, String> {
-    specs::SpecStore::new(dir)
-        .rollback()
-        .map(|g| format!("rolled back to {} from {}", g.short_commit(), when(Some(g.fetched_at))))
-        .map_err(|e| e.to_string())
+    specs::SpecStore::new(dir).rollback().map(|g| format!("rolled back to {} from {}", g.short_commit(), when(Some(g.fetched_at)))).map_err(|e| e.to_string())
 }

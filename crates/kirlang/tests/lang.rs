@@ -1,12 +1,14 @@
 use kirlang::{Module, parse};
 
 fn kernels() -> Vec<(String, String)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/kernels");
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out: Vec<(String, String)> = [root.join("tests/kernels"), root.join("../specrt/specs")]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "kir"))
         .map(|p| (p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read_to_string(&p).unwrap()))
+        .filter(|(_, src)| kir::module::is_native_kernel(src))
         .collect();
     out.sort();
     out
@@ -33,7 +35,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 4);
+    assert_eq!(kernels().len(), 60);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -61,6 +63,23 @@ fn lowering_a_printed_module_gives_the_same_description() {
         let again = parse(&m.to_string()).unwrap();
         assert_eq!(kirlang::toml(&m).unwrap(), kirlang::toml(&again).unwrap(), "{name}");
     }
+}
+
+#[test]
+fn storage_types_parse_and_print() {
+    for ty in ["f16", "u8", "bf16"] {
+        let src = OK.replace("param x: f32", &format!("param x: {ty}"));
+        let m = parse(&src).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        assert_eq!(m.to_string(), src);
+        assert!(kirlang::toml(&m).unwrap()[0].contains(&format!("type = \"{ty}\"")));
+    }
+}
+
+#[test]
+fn a_kernel_extent_is_a_product_of_sizes() {
+    let m = parse(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/specs/ple_conv.kir")).unwrap()).unwrap();
+    assert_eq!(m.kernels[0].extent.text(), "streams * hidden");
+    assert_err(&OK.replace("over n ", "over n * 1.5 "), 1, 19, "not a whole number");
 }
 
 #[test]
@@ -112,8 +131,8 @@ fn a_non_affine_index_is_an_error() {
     assert_err(&OK.replace("y[row * n + i]", "y[row * i]"), 5, 11, "not affine in i, row and grp: row * i");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n + exp(i)]"), 5, 17, "index calls \"exp\"");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n + i / 2]"), 5, 19, "not affine");
-    assert_err(&OK.replace("y[row * n + i]", "y[row * n + v]"), 5, 17, "not an axis or a model symbol");
-    assert_err(&OK.replace("y[row * n + i]", "y[row * n + x[i]]"), 5, 17, "gather");
+    assert_err(&OK.replace("y[row * n + i]", "y[row * n + v]"), 5, 17, "not an axis, a model symbol or a value param");
+    assert_err(&OK.replace("y[row * n + i]", "y[row * n + x[i]]"), 5, 17, "not affine");
     assert_err(&OK.replace("y[row * n + i]", "y[row * n - i]"), 5, 5, "the i term of an index is negative");
 }
 
@@ -124,7 +143,12 @@ fn a_construct_the_shape_does_not_have_is_an_error() {
     assert_err(&element.replace("    y[", "    let s = reduce sum(v);\n    y["), 5, 13, "a per element kernel has no reduce");
     assert_err(&OK.replace("per group", "per row").replace("    y[", "    let s = reduce max(v);\n    y["), 5, 13, "reduce max needs a per group kernel");
     assert_err(&OK.replace("let v", "keep v"), 4, 10, "keep is for per row");
-    assert_err(&OK.replace("per group", "per row").replace("    y[row * n + i] = v;", "    y[row * 3 + i] = v;\n    let u = x[row * n + 2 * i + 2];"), 6, 13, "a strided index 2 * i takes a whole offset below 2");
+    assert_err(
+        &OK.replace("per group", "per row").replace("    y[row * n + i] = v;", "    y[row * 3 + i] = v;\n    let u = x[row * n + 2 * i + 2];"),
+        6,
+        13,
+        "a strided index 2 * i takes a whole offset below 2",
+    );
 }
 
 #[test]
@@ -133,6 +157,18 @@ fn naming_the_gpu_is_refused() {
     assert_err(&OK.replace("threads 32", "threads warpSize"), 1, 1, "warpSize names the GPU");
     assert_err(&OK.replace("= v;", "= v * lane;"), 5, 26, "lane names the GPU");
     assert_err(&OK.replace("param y", "param threadIdx").replace("y[", "threadIdx["), 3, 11, "threadIdx names the GPU");
+}
+
+#[test]
+fn emitter_hints_are_checked() {
+    assert_err(&OK.replace("    param x", "    address base;\n    param x"), 2, 5, "address base is for per row");
+    assert_err(&OK.replace("    param x", "    address top;\n    param x"), 2, 13, "expected base");
+    assert_err(&OK.replace("let v", "keep cuda v"), 4, 15, "keep is for per row");
+    let src = OK.replace("per group", "per row").replace("    param x", "    const c = 2 fold wgsl;\n    address base;\n    param x").replace("let v", "keep wgsl v");
+    let m = parse(&src).unwrap();
+    assert_eq!(m.to_string(), src);
+    let toml = kirlang::toml(&m).unwrap().remove(0);
+    assert!(toml.contains("fold = true") && toml.contains("wgsl_const = true") && toml.contains("address = \"base\"") && toml.contains("materialize = \"wgsl\""), "{toml}");
 }
 
 #[test]
@@ -176,8 +212,54 @@ impl Rng {
 }
 
 const WORDS: [&str; 48] = [
-    "kernel", "k", "over", "n", "per", "row", "element", "group", "threads", "32", "{", "}", "param", "x", "y", ":", "f32", "stored", "(", ")", "activation", "weight", "write", "read", ";", "let", "keep", "=", "reduce",
-    "sum", "max", "[", "]", "i", "grp", "+", "-", "*", "/", "<=", "&&", "exp", "select", ",", "1.0", "rms_norm", "word", "const",
+    "kernel",
+    "k",
+    "over",
+    "n",
+    "per",
+    "row",
+    "element",
+    "group",
+    "threads",
+    "32",
+    "{",
+    "}",
+    "param",
+    "x",
+    "y",
+    ":",
+    "f32",
+    "stored",
+    "(",
+    ")",
+    "activation",
+    "weight",
+    "write",
+    "read",
+    ";",
+    "let",
+    "keep",
+    "=",
+    "reduce",
+    "sum",
+    "max",
+    "[",
+    "]",
+    "i",
+    "grp",
+    "+",
+    "-",
+    "*",
+    "/",
+    "<=",
+    "&&",
+    "exp",
+    "select",
+    ",",
+    "1.0",
+    "rms_norm",
+    "word",
+    "const",
 ];
 
 #[test]
@@ -223,7 +305,28 @@ fn mutated_examples_never_panic() {
 
 #[test]
 fn the_crate_names_no_gpu_or_model_architecture() {
-    let names = ["deepseek", "glm", "gpt_oss", "mamba", "llama", "mixtral", "gemma", "phi3", "falcon", "olmo", "minimax", "kimi", "nemotron", "granite", "qwen", "sm_90", "hopper", "blackwell", "ampere", "rdna"];
+    let names = [
+        "deepseek",
+        "glm",
+        "gpt_oss",
+        "mamba",
+        "llama",
+        "mixtral",
+        "gemma",
+        "phi3",
+        "falcon",
+        "olmo",
+        "minimax",
+        "kimi",
+        "nemotron",
+        "granite",
+        "qwen",
+        "sm_90",
+        "hopper",
+        "blackwell",
+        "ampere",
+        "rdna",
+    ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for e in std::fs::read_dir(src).unwrap() {
         let p = e.unwrap().path();

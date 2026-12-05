@@ -201,24 +201,41 @@ fn check(name: &str, t: &Target, r: &Rule, epi: Epilogue, bias: bool, tokens: us
 const N: usize = 64;
 const K: usize = 128;
 
-fn tile_cases(t: &Target, tag: &str, formats: &[WeightFormat]) {
+fn tile_cases(t: &Target, tag: &str, formats: &[WeightFormat], first: usize, token_major: bool) {
     let small = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
     let epis = [(Epilogue::Store, true), (Epilogue::Residual, false), (Epilogue::Act, false), (Epilogue::Map, false)];
     for (i, wf) in formats.iter().copied().enumerate() {
+        let i = i + first;
         for (j, split) in [false, true].into_iter().enumerate() {
             let (epi, bias) = epis[(i + 2 * j) % epis.len()];
             let r = rule::tile_rule("t", t, N as u64, K as u64, wf, small, split, false, &epi_stages(epi, bias, N)).unwrap();
             check(&format!("{tag} tile {wf:?} {epi:?} split={split}"), t, &r, epi, bias, 19, 1);
         }
     }
+    if !token_major {
+        return;
+    }
     let r = rule::tile_rule("t", t, N as u64, K as u64, WeightFormat::Bf16, small, true, true, &epi_stages(Epilogue::Store, false, N)).unwrap();
     check(&format!("{tag} tile token major"), t, &r, Epilogue::Store, false, 19, 1);
 }
 
 #[test]
-fn the_tile_rule_and_every_pass_match_a_cpu_gemm() {
-    tile_cases(&Target::sm_120(), "sm120", &[WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4]);
-    tile_cases(&Target::sm_80(), "sm80", &[WeightFormat::Fp8, WeightFormat::Fp4]);
+fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_sm_120_bf16_q8_fp8() {
+    tile_cases(&Target::sm_120(), "sm120", &[WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8], 0, false);
+}
+
+#[test]
+fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_sm_120_ggml_fp4() {
+    tile_cases(&Target::sm_120(), "sm120", &[WeightFormat::Ggml, WeightFormat::Fp4], 3, true);
+}
+
+#[test]
+fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_sm_80() {
+    tile_cases(&Target::sm_80(), "sm80", &[WeightFormat::Fp8, WeightFormat::Fp4], 0, true);
+}
+
+#[test]
+fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_wgpu() {
     let w = Target::wgpu_baseline().with_subgroups(32).with_feature(Feature::ShaderF16);
     for wf in [WeightFormat::Bf16, WeightFormat::Fp8, WeightFormat::Fp4] {
         let r = rule::tile_rule("w", &w, N as u64, K as u64, wf, Tile::SMALL, true, false, &epi_stages(Epilogue::Residual, true, N)).unwrap();
@@ -227,7 +244,7 @@ fn the_tile_rule_and_every_pass_match_a_cpu_gemm() {
 }
 
 #[test]
-fn the_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
+fn the_fp8_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
     let t = Target::sm_120();
     let tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
     for scale in [Fp8Scale::Block, Fp8Scale::Channel] {
@@ -236,6 +253,12 @@ fn the_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
             check(&format!("fp8 act {scale:?} {epi:?}"), &t, &r, epi, bias, 19, 1);
         }
     }
+}
+
+#[test]
+fn the_fp4_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
+    let t = Target::sm_120();
+    let tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
     for pipe in [Fp4Pipe::CpAsync, Fp4Pipe::Tma] {
         for epi in [Epilogue::Residual, Epilogue::Act] {
             let r = rule::fp4_act_rule("f4", N as u64, 512, tile, pipe, None, &epi_stages(epi, false, N));
@@ -291,7 +314,7 @@ fn a_norm_prologue_on_a_tile_gemm_is_a_staged_recompute_per_row() {
         h.prologue = heavy::norm_prologue();
         let k = sized(h.ir_for(&t).unwrap(), tokens, 1);
         assert!(k.buffer(heavy::STAGED).is_some_and(|b| b.space == Space::Staged && b.dims == [32, K as u64]), "{}", k.describe());
-        let mut d = data(&k, 7 + wf as u64);
+        let mut d = data(&k, 7 + [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].iter().position(|w| *w == wf).unwrap() as u64);
         let nw: Vec<f64> = (0..K).map(|i| 0.5 + (i % 7) as f64 / 8.0).collect();
         let mut mem = load(&k, &d);
         put(&k, &mut mem, heavy::NORM, &nw);

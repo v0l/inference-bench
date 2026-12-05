@@ -33,7 +33,7 @@ The repository is never downloaded. An update asks the GitHub API for three smal
    It carries `If-None-Match` set to the ETag of the last answer (kept in `<data dir>/specs/.etag`).
    An unchanged branch answers 304 and nothing else happens. No git is needed.
 2. `GET .../contents/crates/specrt/specs?ref=<commit>`: the directory listing.
-3. `GET .../contents/crates/specrt/specs/<name>.toml?ref=<commit>` with
+3. `GET .../contents/crates/specrt/specs/<name>.kir?ref=<commit>` with
    `Accept: application/vnd.github.raw+json`, once per spec file.
 
 Every file is read from the same commit, so a push in the middle of an update cannot mix two
@@ -41,12 +41,12 @@ generations. The limits:
 
 - Each spec file is capped at 256 KiB, the listing at 4 MiB, all the specs together at 8 MiB, and
   the whole update at 60 s. The size of the rest of the repository does not matter.
-- Only regular files directly in `crates/specrt/specs/` whose name is a plain `name.toml`
+- Only regular files directly in `crates/specrt/specs/` whose name is a plain `name.kir` or `name.toml`
   (letters, digits, `-`, `_`, `.`, no leading dot, no `..`) are taken. Everything else in the
   listing, including directories, links and other file types, is ignored and never fetched.
 - Each spec is parsed with the engine's own spec check before it is accepted. A spec that fails
   to parse is skipped with a warning, and the previous copy of that spec is kept.
-- Nothing downloaded is executed or interpreted beyond the TOML.
+- Nothing downloaded is executed or interpreted beyond the `.kir` text. A plain `name.toml` is still accepted in this release and warns.
 
 An unauthenticated client gets 60 API requests an hour from one IP address. A check costs
 2 + (number of specs) requests only when the branch moved, and 1 when it did not.
@@ -64,7 +64,7 @@ update lands.
 ## Specs for a newer engine
 
 A spec may set `min_engine`, a whole number that defaults to 0. The engine reads specs up to
-`SPEC_FORMAT` (`crates/specrt/src/spec.rs`, currently 20: 20 added `[match] pipelines` and the family `[pipeline]` table, so image and video families match a diffusers `model_index.json` class, and `family-flux2_klein.toml`, 19 added the family `[gated_residual] layer_params` (per layer values read from a config array, with a `map` expression and the host only `probit`) and `final_norm`, tagged `[[gated_residual.node]]` groups run by the `gated_sandwich` decoder block with their own `collapse` nodes, root `module` and `sites` (`"."`), an empty `[norm] layer_scale` that unsets an inherited one, `[mlp] stored_gate_up` and `family-gemma3n.toml`, 18 added `fc_hidden` and `mixer` to `[mtp_layout]` (a four stream MTP layer on a `[gated_residual]` spec, with `norm` left out) and the Qwen4Exp MTP layer, 17 added the family `[block_residual]` table, `[moe.latent]` experts, the `act` key on `[mlp.gated]` and `family-kimi_k3.toml`, 16 added the family `[prelude]` table (described kernel nodes before a layer's residual, on the layers a config list names, with `layers = "prelude"` sequence states), `{ int = "..." }` params, the `[[refuse]] part = "mtp"` partial refusal and `family-qwen4_exp.toml`, 15 added the family `[quantization] per_tensor` (a MIXED_PRECISION checkpoint served from its `quant_map`) and `family-glm5_next.toml`, 14 added the per tensor `quant_map` and the family `[[quantization.tensor_rules]]`, 9 added `[[attention.node]]` and `[attention.params]`, 2 added hybrid linear attention, 3 added `quant = "fp8_block128"`, 4 added `quant = "fp8_channel"` and `[mlp] quant = "nvfp4_g16"` with `quant_until`, 8 added the family `[gguf]` name maps, `v_heads` and hybrid GGUF keys). A spec with a higher `min_engine` is
+`SPEC_FORMAT` (`crates/specrt/src/spec.rs`, currently 20: 20 added `[match] pipelines` and the family `[pipeline]` table, so image and video families match a diffusers `model_index.json` class, and `family-flux2_klein.kir`, 19 added the family `[gated_residual] layer_params` (per layer values read from a config array, with a `map` expression and the host only `probit`) and `final_norm`, tagged `[[gated_residual.node]]` groups run by the `gated_sandwich` decoder block with their own `collapse` nodes, root `module` and `sites` (`"."`), an empty `[norm] layer_scale` that unsets an inherited one, `[mlp] stored_gate_up` and `family-gemma3n.kir`, 18 added `fc_hidden` and `mixer` to `[mtp_layout]` (a four stream MTP layer on a `[gated_residual]` spec, with `norm` left out) and the Qwen4Exp MTP layer, 17 added the family `[block_residual]` table, `[moe.latent]` experts, the `act` key on `[mlp.gated]` and `family-kimi_k3.kir`, 16 added the family `[prelude]` table (described kernel nodes before a layer's residual, on the layers a config list names, with `layers = "prelude"` sequence states), `{ int = "..." }` params, the `[[refuse]] part = "mtp"` partial refusal and `family-qwen4_exp.kir`, 15 added the family `[quantization] per_tensor` (a MIXED_PRECISION checkpoint served from its `quant_map`) and `family-glm5_next.kir`, 14 added the per tensor `quant_map` and the family `[[quantization.tensor_rules]]`, 9 added `[[attention.node]]` and `[attention.params]`, 2 added hybrid linear attention, 3 added `quant = "fp8_block128"`, 4 added `quant = "fp8_channel"` and `[mlp] quant = "nvfp4_g16"` with `quant_until`, 8 added the family `[gguf]` name maps, `v_heads` and hybrid GGUF keys). A spec with a higher `min_engine` is
 listed with "needs a newer inference-bench" and cannot be loaded; the app never tries to parse the
 parts it does not know. When a spec needs an engine change, raise `SPEC_FORMAT` in the same commit
 and set `min_engine` in the spec to the new value, so older apps skip it instead of failing.
@@ -115,6 +115,6 @@ Settings has a "roll back" button that does the same as `specs rollback`.
 
 ## Release check
 
-`crates/specrt/tests/spec.rs` `the_embedded_snapshot_equals_the_specs_folder` compares the
+`crates/specrt/tests/cpu/spec.rs` `the_embedded_snapshot_equals_the_specs_folder` compares the
 embedded table with `crates/specrt/specs` and parses every entry. The release workflow runs it
 before building, so a release always embeds the specs at its tag.

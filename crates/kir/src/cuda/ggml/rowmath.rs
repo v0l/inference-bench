@@ -1,5 +1,5 @@
-use crate::cuda::gemm::prim;
 use super::rows::{self, Format, Layout, RowLoop};
+use crate::cuda::gemm::prim;
 
 const KQ_LANE_SETUP: &str = "    int j = (lane & 7) >> 1;\n    int l0 = (lane & 1) * 16;\n";
 const Q6_LANE_SETUP: &str = "    int h = (lane & 7) >> 2;\n    int l0 = (lane & 3) * 8;\n";
@@ -34,10 +34,7 @@ fn nibble_dot(word: &str, first_shift: usize, x: &str) -> String {
 }
 
 fn scale_min_pair(head: &str) -> String {
-    format!(
-        "unsigned scales[3] = {{{h}.y, {h}.z, {h}.w}};\nfloat sc1, m1, sc2, m2;\ngg_scale_min(scales, 2 * j, sc1, m1);\ngg_scale_min(scales, 2 * j + 1, sc2, m2);\n",
-        h = head
-    )
+    format!("unsigned scales[3] = {{{h}.y, {h}.z, {h}.w}};\nfloat sc1, m1, sc2, m2;\ngg_scale_min(scales, 2 * j, sc1, m1);\ngg_scale_min(scales, 2 * j + 1, sc2, m2);\n", h = head)
 }
 
 fn half_pair(head: &str) -> String {
@@ -132,17 +129,10 @@ fn q6k_rows(f: &Format, qh: usize, scales: usize, d: usize) -> String {
         scales + 4
     );
     let lane_stores = |v: &str, base: usize| (0..4).map(|c| format!("xv[k][{}] = {v}.{}; ", base + c, ["x", "y", "z", "w"][c])).collect::<String>();
-    let x_body = [
-        prim::load_f4("float4 u", "xs", "32 * k"),
-        prim::load_f4("float4 v", "xs", "32 * k + 4"),
-        format!("{}\n", lane_stores("u", 0).trim_end()),
-        format!("{}\n", lane_stores("v", 4).trim_end()),
-    ]
-    .concat();
-    let shared = &format!(
-        "        const float* xs = x + sl * GG_SB + 128 * h + l0;\n        float xv[4][8];\n{}",
-        prim::unroll_nest(8, &[("k", "4")], true, &x_body)
-    );
+    let x_body =
+        [prim::load_f4("float4 u", "xs", "32 * k"), prim::load_f4("float4 v", "xs", "32 * k + 4"), format!("{}\n", lane_stores("u", 0).trim_end()), format!("{}\n", lane_stores("v", 4).trim_end())]
+            .concat();
+    let shared = &format!("        const float* xs = x + sl * GG_SB + 128 * h + l0;\n        float xv[4][8];\n{}", prim::unroll_nest(8, &[("k", "4")], true, &x_body));
     rows::dequant_rows(&RowLoop {
         tag: f.tag,
         setup: Q6_LANE_SETUP,

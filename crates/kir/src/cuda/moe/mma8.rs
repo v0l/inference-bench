@@ -150,15 +150,7 @@ fn gemm() -> String {
             "void",
             "moe_gemm_f8",
             "const unsigned char* w0, const float* g0, const unsigned char* w1, const float* g1, const unsigned char* aq, const float* xs,\n                                            const int* offsets, const int* sorted, const int* tile_map, float* out",
-            &format!(
-                "{}{}{}{}{}{}",
-                geometry(),
-                mma::tile_setup(),
-                load_stage(),
-                prim::pipeline_prologue("KT", "load_stage(st, st)"),
-                mainloop(),
-                epilogue()
-            )
+            &format!("{}{}{}{}{}{}", geometry(), mma::tile_setup(), load_stage(), prim::pipeline_prologue("KT", "load_stage(st, st)"), mainloop(), epilogue())
         )
     )
 }

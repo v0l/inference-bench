@@ -71,18 +71,10 @@ fn percent(num: u64, den: u64) -> Option<String> {
 }
 
 pub fn readings(r: &Reading, per_minute: f64) -> Vec<(&'static str, String, egui::Color32)> {
-    let mut out = vec![
-        ("requests per min", format!("{per_minute:.1}"), TRACE),
-        ("running", format!("{} / {}", r.running, r.max_seqs), TRACE),
-        ("waiting", r.waiting.to_string(), TRACE),
-    ];
+    let mut out = vec![("requests per min", format!("{per_minute:.1}"), TRACE), ("running", format!("{} / {}", r.running, r.max_seqs), TRACE), ("waiting", r.waiting.to_string(), TRACE)];
     if let Some(s) = &r.serving {
         let block = s.kv_block_bytes as u64;
-        out.push((
-            "kv cache",
-            format!("{} / {}", size(s.kv_blocks_used as u64 * block), size(s.kv_blocks_total as u64 * block)),
-            TRACE,
-        ));
+        out.push(("kv cache", format!("{} / {}", size(s.kv_blocks_used as u64 * block), size(s.kv_blocks_total as u64 * block)), TRACE));
         out.push(("kv blocks", format!("{} / {}", s.kv_blocks_used, s.kv_blocks_total), TRACE));
         out.push(("reusable kv", size(s.kv_blocks_cached as u64 * block), TRACE));
         out.push(("prefix hits", percent(s.prefix_hits, s.prefix_queries).unwrap_or_else(|| "none yet".into()), TRACE));

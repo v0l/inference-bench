@@ -270,25 +270,13 @@ impl OutputParser {
     }
 
     pub fn result(&self) -> Parsed {
-        let tool_calls: Vec<ToolCall> = self
-            .slots
-            .iter()
-            .filter(|s| s.name_sent)
-            .map(|s| ToolCall {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                arguments: s.arguments.clone().unwrap_or_else(|| "{}".into()),
-            })
-            .collect();
+        let tool_calls: Vec<ToolCall> =
+            self.slots.iter().filter(|s| s.name_sent).map(|s| ToolCall { id: s.id.clone(), name: s.name.clone(), arguments: s.arguments.clone().unwrap_or_else(|| "{}".into()) }).collect();
         let content = match tool_calls.is_empty() {
             true => self.content.clone(),
             false => self.content.trim().to_string(),
         };
-        Parsed {
-            content: (!content.is_empty()).then_some(content),
-            reasoning: (!self.reasoning.is_empty()).then(|| self.reasoning.clone()),
-            tool_calls,
-        }
+        Parsed { content: (!content.is_empty()).then_some(content), reasoning: (!self.reasoning.is_empty()).then(|| self.reasoning.clone()), tool_calls }
     }
 
     pub fn parse(tools: &[Value], tool_parsing: bool, reasoning: bool, text: &str) -> Parsed {
@@ -867,11 +855,7 @@ fn py_int(value: &str) -> Option<String> {
         Some(d) => (true, d),
         None => (false, v.strip_prefix('+').unwrap_or(v)),
     };
-    let ok = !digits.is_empty()
-        && digits.chars().all(|c| c.is_ascii_digit() || c == '_')
-        && !digits.starts_with('_')
-        && !digits.ends_with('_')
-        && !digits.contains("__");
+    let ok = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '_') && !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__");
     if !ok {
         return None;
     }

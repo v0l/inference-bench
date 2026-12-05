@@ -1,0 +1,22 @@
+kir-kernel ihc_norm {
+    args {
+        eps = "norm_eps";
+        g_offset = 0;
+        g_row = "hidden";
+        input = "x";
+        out_row = "hidden";
+        output = "w * n";
+        w_group = 0;
+        width = "hidden";
+        x_offset = 0;
+        x_row = "hidden";
+    }
+    family = "group_norm";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "read", name = "g", role = "activation" },
+        { access = "read", name = "w", role = "weight" },
+        { access = "write", name = "y", role = "activation" },
+    ];
+    threads = 128;
+}

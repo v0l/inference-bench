@@ -1,0 +1,40 @@
+family gemma3 {
+    attention {
+        qk_norm = true;
+    }
+    blocks {
+        sliding_period_key = "sliding_window_pattern";
+    }
+    embedding {
+        scale = "sqrt_hidden";
+        tie = true;
+    }
+    extends = "base";
+    match {
+        architectures = ["Gemma3ForCausalLM", "Gemma3ForConditionalGeneration"];
+        model_types = ["gemma3_text", "gemma3"];
+    }
+    norm {
+        sandwich = true;
+        unit_offset = true;
+    }
+    rope {
+        local_theta_key = "rope_local_base_freq";
+    }
+    runtime {
+        split_activations = false;
+    }
+    vision {
+        bidirectional = true;
+        placeholder = "<start_of_image>";
+        pooled = true;
+        soft_tokens_key = "mm_tokens_per_image";
+        token_keys {
+            end = "eoi_token_index";
+            image = "image_token_index";
+            start = "boi_token_index";
+            video = "";
+        }
+        wrap = "\n\n";
+    }
+}

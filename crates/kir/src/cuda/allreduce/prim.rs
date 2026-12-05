@@ -48,8 +48,7 @@ pub fn global_timer() -> String {
 }
 
 pub fn system_flags() -> String {
-    flag_ops()
-        + &device("unsigned*", "ar_flags", "const unsigned long long* table, int rank", "    return (unsigned*)table[AR_RANKS + rank];\n")
+    flag_ops() + &device("unsigned*", "ar_flags", "const unsigned long long* table, int rank", "    return (unsigned*)table[AR_RANKS + rank];\n")
 }
 
 fn epoch_word() -> &'static str {

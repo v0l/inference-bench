@@ -50,10 +50,7 @@ impl Rdma {
         self.soft_roce.iter().enumerate().map(|(i, n)| (format!("rxe{i}"), n.clone())).collect()
     }
 
-    pub fn parsed_addresses(
-        &self,
-        extra: &[String],
-    ) -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>, String> {
+    pub fn parsed_addresses(&self, extra: &[String]) -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>, String> {
         self.addresses.iter().chain(extra).map(|a| parse_address(a)).collect()
     }
 }
@@ -136,14 +133,7 @@ impl Default for DataDisk {
 
 impl Default for Slots {
     fn default() -> Self {
-        Self {
-            esp_label: None,
-            esp_mount: "/run/inference-bench/esp".into(),
-            health_path: "/health".into(),
-            trial_secs: 600,
-            reboot_on_failure: true,
-            wait_secs: 3,
-        }
+        Self { esp_label: None, esp_mount: "/run/inference-bench/esp".into(), health_path: "/health".into(), trial_secs: 600, reboot_on_failure: true, wait_secs: 3 }
     }
 }
 
@@ -167,13 +157,7 @@ pub struct DataPaths {
 
 impl DataPaths {
     pub fn under(root: &Path) -> Self {
-        Self {
-            models: root.join("models"),
-            specs: root.to_path_buf(),
-            sessions: root.join("sessions"),
-            duplex: root.join("duplex"),
-            jit_cache: root.join(".cache/specrt"),
-        }
+        Self { models: root.join("models"), specs: root.to_path_buf(), sessions: root.join("sessions"), duplex: root.join("duplex"), jit_cache: root.join(".cache/specrt") }
     }
 
     pub fn dirs(&self) -> Vec<&Path> {
@@ -200,10 +184,7 @@ impl DataPaths {
         if let Some(toml::Value::Table(runtime)) = config.get_mut("runtime")
             && !runtime.contains_key("cache_dir")
         {
-            runtime.insert(
-                "cache_dir".into(),
-                toml::Value::String(self.jit_cache.display().to_string()),
-            );
+            runtime.insert("cache_dir".into(), toml::Value::String(self.jit_cache.display().to_string()));
         }
     }
 }
@@ -224,10 +205,7 @@ mod tests {
         assert_eq!(s.modules, vec![PathBuf::from("/lib/modules/a.ko.xz")]);
         assert_eq!(s.data_config(), Some(PathBuf::from("/var/lib/inference-bench/server.toml")));
         let d = s.data.unwrap();
-        assert_eq!(
-            (d.label.as_deref(), d.device, d.fstype.as_str()),
-            (Some("ib-data"), None, "auto")
-        );
+        assert_eq!((d.label.as_deref(), d.device, d.fstype.as_str()), (Some("ib-data"), None, "auto"));
         let s = Settings::parse("[data]\ndevice = '/dev/vdb'\nfstype = 'xfs'\n").unwrap();
         assert_eq!(s.data.unwrap().device, Some(PathBuf::from("/dev/vdb")));
     }
@@ -235,30 +213,16 @@ mod tests {
     #[test]
     fn slots_default_to_a_ten_minute_trial_on_health() {
         let s = Settings::parse("[slots]\ntrial_secs = 30\n").unwrap().slots.unwrap();
-        assert_eq!(
-            (s.trial_secs, s.health_path.as_str(), s.reboot_on_failure),
-            (30, "/health", true)
-        );
+        assert_eq!((s.trial_secs, s.health_path.as_str(), s.reboot_on_failure), (30, "/health", true));
     }
 
     #[test]
     fn rdma_names_soft_roce_links_and_reads_static_addresses() {
-        let r = Settings::parse(
-            "[rdma]\nsoft_roce = ['eth0', 'eth1']\naddresses = ['eth1=10.100.60.2/24']\n",
-        )
-        .unwrap()
-        .rdma
-        .unwrap();
-        assert_eq!(
-            r.soft_roce_links(),
-            vec![("rxe0".into(), "eth0".into()), ("rxe1".into(), "eth1".into())]
-        );
+        let r = Settings::parse("[rdma]\nsoft_roce = ['eth0', 'eth1']\naddresses = ['eth1=10.100.60.2/24']\n").unwrap().rdma.unwrap();
+        assert_eq!(r.soft_roce_links(), vec![("rxe0".into(), "eth0".into()), ("rxe1".into(), "eth1".into())]);
         assert_eq!(
             r.parsed_addresses(&["eth0=10.100.60.1/24".into()]).unwrap(),
-            vec![
-                ("eth1".into(), Ipv4Addr::new(10, 100, 60, 2), Ipv4Addr::new(255, 255, 255, 0)),
-                ("eth0".into(), Ipv4Addr::new(10, 100, 60, 1), Ipv4Addr::new(255, 255, 255, 0))
-            ]
+            vec![("eth1".into(), Ipv4Addr::new(10, 100, 60, 2), Ipv4Addr::new(255, 255, 255, 0)), ("eth0".into(), Ipv4Addr::new(10, 100, 60, 1), Ipv4Addr::new(255, 255, 255, 0))]
         );
         assert_eq!((r.wait_secs, r.memlock_bytes), (5, None));
         let bad = Rdma { addresses: vec!["eth1=10.0.0.1".into()], ..Rdma::default() };

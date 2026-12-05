@@ -490,6 +490,13 @@ def machine_inputs():
     }
 
 
+def wipe_fixtures(dir):
+    out = Path(dir)
+    for d in out.iterdir():
+        if d.is_dir():
+            shutil.rmtree(d)
+
+
 def main():
     today = datetime.date.today().isoformat()
     previous = OUT / "manifest.json"
@@ -508,11 +515,7 @@ def main():
     cutoff = months_ago(today, LABS["selection"]["months"])
     lab_repos = lab_listing(cutoff)
     OUT.mkdir(parents=True, exist_ok=True)
-    for d in OUT.iterdir():
-        if d.is_dir():
-            for f in d.iterdir():
-                f.unlink()
-            d.rmdir()
+    wipe_fixtures(OUT)
     groups = {}
     order = {}
     for name, items in lists.items():

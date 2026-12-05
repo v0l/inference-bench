@@ -17,12 +17,7 @@ fn node(op: &Op, spec: &Spec, layer: usize, phase: Phase, root: &str, index: Opt
     target.sm_count = SMS;
     let kernels = op.kernels(spec, layer, tokens, &target).join(", ");
     let decoder = op.decoder(spec, layer, tokens, &target).map(|d| format!(" [{d}]")).unwrap_or_default();
-    Node {
-        title: op.label(),
-        shape: format!("{}: {kernels}{decoder}", op.flow()),
-        dtype: op.quant(spec, layer).map(|q| quant_tag(q).to_string()),
-        tensors: op.checkpoint_tensors(spec, root, index),
-    }
+    Node { title: op.label(), shape: format!("{}: {kernels}{decoder}", op.flow()), dtype: op.quant(spec, layer).map(|q| quant_tag(q).to_string()), tensors: op.checkpoint_tensors(spec, root, index) }
 }
 
 fn column(ops: &[Op], spec: &Spec, layer: usize, phase: Phase, root: &str, index: Option<usize>) -> Vec<Row> {

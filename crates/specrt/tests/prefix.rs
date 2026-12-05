@@ -1,5 +1,5 @@
 use specrt::codegen::PAGE;
-use specrt::prefix::{block_hashes, namespace, snapshot_points, PrefixCache, StateSnapshot};
+use specrt::prefix::{PrefixCache, StateSnapshot, block_hashes, namespace, snapshot_points};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::sched::BlockPool;
 use specrt::spec::{PrefixCacheOptions, Spec};
@@ -478,9 +478,7 @@ fn a_restored_snapshot_is_independent_of_the_slot_it_came_from() {
 fn thinking_template() -> specrt::chat::ChatTemplate {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-    specrt::chat::ChatTemplate::from_files(&read("qwen3.8-27b.tokenizer_config.json"), Some(&read("qwen3.8-27b.chat_template.jinja")))
-        .unwrap()
-        .unwrap()
+    specrt::chat::ChatTemplate::from_files(&read("qwen3.8-27b.tokenizer_config.json"), Some(&read("qwen3.8-27b.chat_template.jinja"))).unwrap().unwrap()
 }
 
 fn qwen_tokenizer() -> Option<tokenizers::Tokenizer> {
@@ -532,37 +530,32 @@ fn the_cache_key_follows_the_final_templated_ids_across_thinking_turns() {
     assert_eq!(shared_blocks(&r, &turn1, &turn2), divergence / PAGE, "the chain forks at the first changed token block");
 
     let as_text = ids(&t, &tok, &[system.clone(), user1.clone()], &vars);
-    let as_parts = ids(
-        &t,
-        &tok,
-        &[system.clone(), json!({"role": "user", "content": [{"type": "text", "text": user1["content"].as_str().unwrap()}]})],
-        &vars,
-    );
+    let as_parts = ids(&t, &tok, &[system.clone(), json!({"role": "user", "content": [{"type": "text", "text": user1["content"].as_str().unwrap()}]})], &vars);
     assert_eq!(block_hashes(&r, &as_text), block_hashes(&r, &as_parts), "equal templated ids give equal keys whatever the request shape");
 
     let off = ids(&t, &tok, &[system, user1], &json!({"enable_thinking": false}));
     assert_ne!(block_hashes(&r, &off).last(), block_hashes(&r, &as_text).last(), "thinking on and off are different prompts and never share a tail");
 }
 
-fn evict_cost(chains: usize) -> std::time::Duration {
+fn evict_probes(chains: usize) -> u64 {
     let mut pool = BlockPool::new(chains * 4 + 64);
     let mut cache = PrefixCache::new(&options(0, 4), false);
     for c in 0..chains {
         let (_, mut blocks) = register_chain(&mut cache, &mut pool, &root(&c.to_string()), &tokens(4 * PAGE, 1));
         pool.release(&mut blocks);
     }
-    let start = std::time::Instant::now();
+    let before = cache.eviction_probes();
     for _ in 0..3000 {
         assert!(cache.evict_one(&mut pool));
     }
-    start.elapsed()
+    cache.eviction_probes() - before
 }
 
 #[test]
 fn evicting_a_never_hit_block_costs_the_same_with_ten_times_the_blocks_cached() {
-    let small = (0..3).map(|_| evict_cost(1000)).min().unwrap();
-    let large = (0..3).map(|_| evict_cost(10000)).min().unwrap();
-    assert!(large < small * 2 + std::time::Duration::from_millis(1), "3000 evictions took {small:?} with 4k blocks cached and {large:?} with 40k");
+    let small = evict_probes(1000);
+    let large = evict_probes(10000);
+    assert!(large <= small, "3000 evictions probed {small} candidates with 4k blocks cached and {large} with 40k");
 }
 
 #[test]

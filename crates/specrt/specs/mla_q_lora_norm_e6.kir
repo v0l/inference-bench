@@ -1,0 +1,10 @@
+kir-kernel mla_q_lora_norm_e6 {
+    args {
+        eps = "mla_lora_eps";
+        start = 0;
+        stride = "qkv_row";
+        width = "q_lora_rank";
+    }
+    family = "rmsnorm_segment";
+    threads = 256;
+}

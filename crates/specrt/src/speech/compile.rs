@@ -95,7 +95,15 @@ pub fn fuse(plan: &SpeechPlan, target: &kir::Target, on: bool) -> Result<Section
 }
 
 pub fn steps(plan: &SpeechPlan, fused: &SectionFusion) -> Result<Vec<Step>> {
-    let mut groups: Vec<Vec<usize>> = fused.groups.iter().map(|g| { let mut m = g.members.clone(); m.sort(); m }).collect();
+    let mut groups: Vec<Vec<usize>> = fused
+        .groups
+        .iter()
+        .map(|g| {
+            let mut m = g.members.clone();
+            m.sort();
+            m
+        })
+        .collect();
     groups.sort();
     let mut out = Vec::new();
     for g in groups {

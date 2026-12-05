@@ -89,9 +89,6 @@ fn main() -> Result<()> {
     let gb = entry.bytes as f64 / (1u64 << 30) as f64;
     println!("| model | context | snapshot bytes | write s | restore s | prefill s (cold turn) | ttft restored s | ttft full prefill s | tokens not prefilled |");
     println!("|---|---|---|---|---|---|---|---|---|");
-    println!(
-        "| {} | {} | {:.2} GiB | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {} |",
-        spec.name, context, gb, write_secs, stats.restore_seconds, cold_ttft, restored_ttft, full_ttft, cached
-    );
+    println!("| {} | {} | {:.2} GiB | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {} |", spec.name, context, gb, write_secs, stats.restore_seconds, cold_ttft, restored_ttft, full_ttft, cached);
     Ok(())
 }

@@ -1,7 +1,7 @@
+use crate::plan::{Buf, GATED_MODULE, NormKind, Op, Phase, Plan, PlanBlock, QuantSource, ResStage, Weight};
 use crate::spec::{Block, GatedStage, Spec};
 use crate::vision::VisionConfig;
 use crate::vision_encoder::VisionOp;
-use crate::plan::{Buf, GATED_MODULE, QuantSource, NormKind, Op, Phase, Plan, PlanBlock, ResStage, Weight};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -80,10 +80,12 @@ pub struct Graph {
     #[serde(default)]
     pub mtp_head: Vec<Node>,
     #[serde(default)]
+    pub block_draft: Vec<Node>,
+    #[serde(default)]
     pub window: Vec<Node>,
 }
 
-pub const DECODER: &str = include_str!("../graphs/decoder.toml");
+pub const DECODER: &str = include_str!("../graphs/decoder.kir");
 
 fn buffer(name: &str) -> Result<Buf> {
     Ok(match name {
@@ -180,14 +182,16 @@ impl Node {
     }
 
     fn runs_in(&self, phase: Phase, tensor_core: bool, spec: &Spec, kind: Option<Block>, tail: bool) -> bool {
-        kind.is_none_or(|b| self.present_in(b)) && holds(self.when.as_deref(), tensor_core, spec, tail) && match self.phase.as_deref() {
-            None => true,
-            Some("prefill") => phase == Phase::Prefill,
-            Some("decode") => phase == Phase::Decode,
-            Some("verify") => phase == Phase::Verify,
-            Some("rows") => phase != Phase::Prefill,
-            Some(_) => false,
-        }
+        kind.is_none_or(|b| self.present_in(b))
+            && holds(self.when.as_deref(), tensor_core, spec, tail)
+            && match self.phase.as_deref() {
+                None => true,
+                Some("prefill") => phase == Phase::Prefill,
+                Some("decode") => phase == Phase::Decode,
+                Some("verify") => phase == Phase::Verify,
+                Some("rows") => phase != Phase::Prefill,
+                Some(_) => false,
+            }
     }
 
     fn lower_described(&self, index: usize) -> Result<Op> {
@@ -234,6 +238,11 @@ impl Node {
             "mtp_gather" => Op::MtpGather,
             "mtp_norm" => Op::MtpNorm,
             "mtp_draft" => Op::MtpDraft,
+            "block_in" => Op::BlockIn,
+            "block_kv" => Op::BlockKv,
+            "block_q" => Op::BlockQ,
+            "block_out" => Op::BlockOut,
+            "block_head" => Op::BlockHead,
             "moe_route" => Op::MoeRoute,
             "moe_experts" => Op::MoeExperts,
             "moe_combine" => match self.out.as_deref() {
@@ -244,6 +253,7 @@ impl Node {
             "hyper_pre" => Op::HyperPre { site: field(&self.weight, "weight")?.parse().with_context(|| format!("hyper_pre weight is a site index, not {:?}", self.weight))? },
             "hyper_post" => Op::HyperPost,
             "hyper_mean" => Op::HyperMean,
+            "hyper_tap" => Op::HyperTap,
             "hyper_head" => Op::HyperHead,
             "block_res" => Op::BlockRes {
                 stage: match field(&self.weight, "weight")?.as_str() {
@@ -284,6 +294,7 @@ fn holds(when: Option<&str>, tensor_core: bool, spec: &Spec, tail: bool) -> bool
             "latent" => spec.moe.as_ref().is_some_and(|m| m.latent.is_some()),
             "flatmoe" => spec.moe.as_ref().is_some_and(|m| m.latent.is_none()),
             "hyper" => spec.hyper.is_some(),
+            "tapped" => spec.hyper.as_ref().is_some_and(|h| !h.taps.is_empty()),
             "headless" => spec.hyper.as_ref().is_some_and(|h| h.head.is_none()),
             "hyperhead" => spec.hyper.as_ref().is_some_and(|h| h.head.is_some()),
             "gated" => spec.gated_residual().is_some(),
@@ -300,6 +311,7 @@ fn holds(when: Option<&str>, tensor_core: bool, spec: &Spec, tail: bool) -> bool
             "logit_softcap" => spec.dims.logit_softcap.is_some(),
             "logit_scale" => spec.dims.logit_scale.is_some(),
             "speculative" => spec.speculative().is_some(),
+            "blockdraft" => spec.block_drafter().is_some(),
             "vision" => spec.vision.is_some(),
             "moe" => spec.moe.is_some(),
             "parallel" => spec.parallel_moe(),
@@ -422,6 +434,8 @@ fn vision_op(node: &Node, block: usize, deepstack: Option<usize>) -> Result<Visi
         "vpool" => VisionOp::Pool,
         "vshuffle" => VisionOp::Shuffle,
         "vadapter" => VisionOp::Adapter,
+        "vfinal_norm" => VisionOp::FinalNorm,
+        "valign" => VisionOp::Align,
         other => bail!("unknown vision op {other}"),
     })
 }
@@ -432,6 +446,7 @@ fn vision_holds(when: Option<&str>, deepstack: Option<usize>, cfg: &VisionConfig
             "deepstack" => deepstack.is_some(),
             "pooled" => cfg.pooled(),
             "tiled" => cfg.tiled(),
+            "padded" => cfg.padded(),
             "merged" => cfg.tower == crate::vision::Tower::Merged,
             _ => false,
         })
@@ -458,7 +473,7 @@ impl Graph {
 
     pub fn shards(&self) -> Result<std::collections::BTreeMap<String, crate::tp::Shard>> {
         let mut out = std::collections::BTreeMap::new();
-        let nodes = self.head.iter().chain(self.block.iter().flat_map(|b| b.node.iter())).chain(&self.tail).chain(&self.mtp).chain(&self.mtp_head);
+        let nodes = self.head.iter().chain(self.block.iter().flat_map(|b| b.node.iter())).chain(&self.tail).chain(&self.mtp).chain(&self.mtp_head).chain(&self.block_draft);
         for n in nodes.filter(|n| n.op == "linear") {
             let (Some(w), Some(s)) = (&n.weight, &n.shard) else { bail!("linear node {:?} declares no shard", n.weight) };
             let shard = crate::tp::Shard::parse(s)?;
@@ -475,7 +490,7 @@ impl Graph {
     }
 
     pub fn parse(text: &str) -> Result<Graph> {
-        let graph: Graph = toml::from_str(text)?;
+        let graph: Graph = toml::from_str(&crate::spec::normalize(text)?)?;
         if graph.kind != "graph" {
             bail!("{} is not a graph spec", graph.name);
         }
@@ -506,7 +521,17 @@ impl Graph {
             Some(p) => p.nodes("layer").map(|(i, _)| Op::PerLayer { node: i as u8, stage: crate::plan::PLE_LAYER }).collect(),
             None => Vec::new(),
         };
-        Ok(Plan { phase, tensor_core, head: lower(&self.head, phase, tensor_core, spec, None, false)?, blocks, per_layer, tail: lower(&self.tail, phase, tensor_core, spec, None, false)?, mtp: lower(&self.mtp, phase, tensor_core, spec, None, false)?, mtp_head: lower(&self.mtp_head, phase, tensor_core, spec, None, false)?, window: lower(&self.window, phase, tensor_core, spec, None, false)? })
+        Ok(Plan {
+            phase,
+            tensor_core,
+            head: lower(&self.head, phase, tensor_core, spec, None, false)?,
+            blocks,
+            per_layer,
+            tail: lower(&self.tail, phase, tensor_core, spec, None, false)?,
+            mtp: lower(&self.mtp, phase, tensor_core, spec, None, false)?,
+            mtp_head: lower(&self.mtp_head, phase, tensor_core, spec, None, false)?,
+            block_draft: lower(&self.block_draft, phase, tensor_core, spec, None, false)?,
+            window: lower(&self.window, phase, tensor_core, spec, None, false)?,
+        })
     }
 }
-

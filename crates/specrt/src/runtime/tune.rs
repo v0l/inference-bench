@@ -143,7 +143,13 @@ impl Runtime {
                     continue;
                 }
                 let full = kir::gemm::eligible(t, &policy, &r);
-                let all: Vec<KernelChoice> = full.iter().filter(|c| self.kernels.contains_key(c.name.as_str()) && c.quant.is_none_or(|q| self.kernels.contains_key(q)) && c.reduce.as_ref().is_none_or(|q| self.kernels.contains_key(q.as_str()))).cloned().collect();
+                let all: Vec<KernelChoice> = full
+                    .iter()
+                    .filter(|c| {
+                        self.kernels.contains_key(c.name.as_str()) && c.quant.is_none_or(|q| self.kernels.contains_key(q)) && c.reduce.as_ref().is_none_or(|q| self.kernels.contains_key(q.as_str()))
+                    })
+                    .cloned()
+                    .collect();
                 if all.len() < 2 {
                     continue;
                 }

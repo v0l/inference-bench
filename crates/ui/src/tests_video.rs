@@ -19,7 +19,8 @@ fn video_app(name: &str, size: egui::Vec2, step_ms: u64) -> Harness<'static, App
     with_gpu(&mut h, 0, 96 << 30);
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let wake = h.state().wake.clone();
-    h.state_mut().engine = inference_bench_core::engine::Engine::with_factories_sampled(wake, FakeImage::factory(step_ms, runs, None), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
+    h.state_mut().engine =
+        inference_bench_core::engine::Engine::with_factories_sampled(wake, FakeImage::factory(step_ms, runs, None), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
     h.state_mut().library.push(video_model());
     h
 }
@@ -170,7 +171,8 @@ fn the_real_engine_generates_plays_and_saves_the_tiny_wan_clip() {
     let mut h = harness_at("vid-real", Tab::Models, egui::vec2(1280.0, 800.0));
     with_gpu(&mut h, 0, 96 << 30);
     let wake = h.state().wake.clone();
-    h.state_mut().engine = inference_bench_core::engine::Engine::with_factories_sampled(wake, inference_bench_core::native::specrt_factory(), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
+    h.state_mut().engine =
+        inference_bench_core::engine::Engine::with_factories_sampled(wake, inference_bench_core::native::specrt_factory(), Arc::new(|_| None), inference_bench_core::engine::no_gpu_sampler());
     h.state_mut().library.push(video_model());
     h.state_mut().open_load_dialog(&video_model());
     h.run();

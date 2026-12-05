@@ -10,7 +10,7 @@ use std::sync::Arc;
 use kir::vision::{FLASH_BQ, FLASH_THREADS, GEMM_BM, GEMM_BN, GEMM_SMEM, GEMM_THREADS, KERNELS, head_pad};
 
 fn flash_smem(head_dim: usize) -> u32 {
-    kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim, precise: false, tiled: false, joint: false }.flash_smem()
+    kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim, precise: false, tiled: false, padded: false, joint: false }.flash_smem()
 }
 pub const MAX_ENCODE_PATCHES: usize = 32768;
 pub const WORKSPACE_PATCHES: usize = 4800;
@@ -57,6 +57,8 @@ pub enum VisionOp {
     Pool,
     Shuffle,
     Adapter,
+    FinalNorm,
+    Align,
     DeepstackMerger { index: usize, after_block: usize },
 }
 
@@ -75,6 +77,8 @@ impl VisionOp {
             VisionOp::Pool => "post norm, average pool, soft embedding norm, projector".into(),
             VisionOp::Shuffle => "post norm, pixel shuffle".into(),
             VisionOp::Adapter => "adapter mlp, projector".into(),
+            VisionOp::FinalNorm => "final rmsnorm".into(),
+            VisionOp::Align => "unfold, aligner mlp, span delimiters".into(),
             VisionOp::DeepstackMerger { index, after_block } => format!("deepstack merger {index} after block {after_block}"),
         }
     }
@@ -138,6 +142,7 @@ pub struct VisionEncoder {
     pool: Option<Pool>,
     pool_fn: CudaFunction,
     tiled: Option<Tiled>,
+    padded: Option<Padded>,
     deepstack: Vec<Merger>,
     workspace: std::sync::Mutex<Workspace>,
     ops: Vec<VisionOp>,
@@ -176,18 +181,32 @@ enum Out<'a> {
 
 pub fn encoder_module(cfg: &VisionConfig, precision: VisionPrecision, target: &kir::Target) -> Result<Module> {
     let head_dim = cfg.hidden_size / cfg.num_heads.max(1);
-    module(head_dim, precision == VisionPrecision::Exact, cfg.tiled(), target)
+    module(head_dim, precision == VisionPrecision::Exact, cfg.tiled(), cfg.padded(), target)
 }
 
-fn module(head_dim: usize, precise: bool, tiled: bool, target: &kir::Target) -> Result<Module> {
+fn module(head_dim: usize, precise: bool, tiled: bool, padded: bool, target: &kir::Target) -> Result<Module> {
     let mut k = kir::vision::VisionKernel::new(target, head_dim, precise).map_err(anyhow::Error::msg)?;
     let mut kernels = KERNELS.to_vec();
     if tiled {
         k = k.tiled();
         kernels.extend_from_slice(kir::vision::TILED_KERNELS);
     }
+    if padded {
+        k = k.padded();
+        kernels.extend_from_slice(kir::vision::PADDED_KERNELS);
+    }
     let source = kir::cuda::emit_vision(&k).map_err(anyhow::Error::msg)?;
     Ok(Module { source, kernels, smem: BTreeMap::new(), arch_features: false, kir_hash: k.hash() })
+}
+
+struct Padded {
+    final_norm: Norm,
+    up: Linear,
+    down: Linear,
+    glu: CudaFunction,
+    unfold: CudaFunction,
+    delimiters: [Vec<f32>; 3],
+    ratio: usize,
 }
 
 struct Tiled {
@@ -215,6 +234,63 @@ fn tiled_projector_prefix(ck: &Checkpoint) -> &'static str {
 fn bias_free(stream: &Arc<CudaStream>, ck: &Checkpoint, name: &str, rows: usize, cols: usize) -> Result<Linear> {
     ensure!(cols.is_multiple_of(8) && rows.is_multiple_of(2), "{name}: {rows}x{cols} is not a multiple of the mma tile steps");
     Ok(Linear { w: upload(stream, ck, name, &[rows, cols])?, b: stream.clone_htod(&vec![0u16; rows])?, rows, cols })
+}
+
+fn first_present(ck: &Checkpoint, names: &[String]) -> Result<String> {
+    names.iter().find(|n| ck.has(n)).cloned().with_context(|| format!("the checkpoint has none of {names:?}"))
+}
+
+fn padded_name(ck: &Checkpoint, stem: &str, renames: &[(&str, &str)]) -> Result<String> {
+    let mut names = vec![format!("{stem}.weight")];
+    let mut renamed = stem.to_string();
+    for (from, to) in renames {
+        renamed = renamed.replace(from, to);
+    }
+    names.push(format!("{renamed}.weight"));
+    first_present(ck, &names).map(|n| n.trim_end_matches(".weight").to_string())
+}
+
+fn rms_norm_weights(stream: &Arc<CudaStream>, ck: &Checkpoint, name: &str, width: usize) -> Result<Norm> {
+    Ok(Norm { w: upload(stream, ck, name, &[width])?, b: stream.clone_htod(&vec![0u16; width])? })
+}
+
+fn host_vector(ck: &Checkpoint, name: &str, width: usize) -> Result<Vec<f32>> {
+    Ok(ck.bf16(name, &[width])?.iter().map(|&v| bf16_to_f32(v)).collect())
+}
+
+fn padded_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig, loaded: &crate::jit::Loaded) -> Result<(Linear, Vec<Block>, Padded)> {
+    let hidden = cfg.hidden_size;
+    let raw = cfg.in_channels.unwrap_or(3) * cfg.patch_size * cfg.patch_size;
+    let cols = raw.div_ceil(8) * 8;
+    let proj = ck.bf16("vision.patch_embed.proj.weight", &[hidden, raw])?;
+    let patch = Linear { w: stream.clone_htod(&padded_columns(&proj, hidden, raw, cols))?, b: upload(stream, ck, "vision.patch_embed.proj.bias", &[hidden])?, rows: hidden, cols };
+    let mut blocks = Vec::with_capacity(cfg.depth);
+    for i in 0..cfg.depth {
+        let b = format!("vision.blocks.{i}");
+        let rename = [(".attn.", ".self_attn."), (".w1", ".gate_proj"), (".w2", ".down_proj")];
+        let (qkv, wo) = (padded_name(ck, &format!("{b}.attn.wqkv"), &rename)?, padded_name(ck, &format!("{b}.attn.wo"), &rename)?);
+        let (w1, w2) = (padded_name(ck, &format!("{b}.mlp.w1"), &rename)?, padded_name(ck, &format!("{b}.mlp.w2"), &rename)?);
+        blocks.push(Block {
+            norm1: rms_norm_weights(stream, ck, &format!("{b}.norm1.weight"), hidden)?,
+            norm2: rms_norm_weights(stream, ck, &format!("{b}.norm2.weight"), hidden)?,
+            qkv: linear(stream, ck, &qkv, 3 * hidden, hidden)?,
+            proj: linear(stream, ck, &wo, hidden, hidden)?,
+            up: bias_free(stream, ck, &format!("{w1}.weight"), 2 * cfg.intermediate_size, hidden)?,
+            down: bias_free(stream, ck, &format!("{w2}.weight"), hidden, cfg.intermediate_size)?,
+        });
+    }
+    let ratio = cfg.downsample_ratio.context("vision_config has no downsample_ratio")?;
+    let out = cfg.out_hidden_size;
+    let padded = Padded {
+        final_norm: rms_norm_weights(stream, ck, "vision.norm.weight", hidden)?,
+        up: linear(stream, ck, &padded_name(ck, "aligner.w1", &[(".w1", ".gate_proj")])?, out, hidden * ratio * ratio)?,
+        down: linear(stream, ck, &padded_name(ck, "aligner.w2", &[(".w2", ".down_proj")])?, out, out)?,
+        glu: loaded.function("vis_glu")?,
+        unfold: loaded.function("vis_unfold")?,
+        delimiters: [host_vector(ck, "image_start", out)?, host_vector(ck, "image_end", out)?, host_vector(ck, "image_newline", out)?],
+        ratio,
+    };
+    Ok((patch, blocks, padded))
 }
 
 fn tiled_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig, loaded: &crate::jit::Loaded) -> Result<(Linear, CudaSlice<f32>, Vec<Block>, Tiled)> {
@@ -269,7 +345,15 @@ fn prefix(ck: &Checkpoint) -> Result<&'static str> {
 }
 
 pub fn has_tower(ck: &Checkpoint, cfg: &VisionConfig) -> bool {
-    if cfg.tiled() { tiled_prefix(ck).is_some() } else if cfg.pooled() { pooled_prefix(ck).is_some() } else { prefix(ck).is_ok() }
+    if cfg.padded() {
+        ck.has("vision.patch_embed.proj.weight")
+    } else if cfg.tiled() {
+        tiled_prefix(ck).is_some()
+    } else if cfg.pooled() {
+        pooled_prefix(ck).is_some()
+    } else {
+        prefix(ck).is_ok()
+    }
 }
 
 fn pooled_prefix(ck: &Checkpoint) -> Option<&'static str> {
@@ -305,12 +389,7 @@ fn pooled_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig) -
     let raw = channels * cfg.patch_size * cfg.patch_size;
     let cols = raw.div_ceil(8) * 8;
     let conv = ck.bf16(&format!("{p}.embeddings.patch_embedding.weight"), &[hidden, channels, cfg.patch_size, cfg.patch_size])?;
-    let patch = Linear {
-        w: stream.clone_htod(&padded_columns(&conv, hidden, raw, cols))?,
-        b: upload(stream, ck, &format!("{p}.embeddings.patch_embedding.bias"), &[hidden])?,
-        rows: hidden,
-        cols,
-    };
+    let patch = Linear { w: stream.clone_htod(&padded_columns(&conv, hidden, raw, cols))?, b: upload(stream, ck, &format!("{p}.embeddings.patch_embedding.bias"), &[hidden])?, rows: hidden, cols };
     let positions = ck.bf16(&format!("{p}.embeddings.position_embedding.weight"), &[cfg.num_position_embeddings, hidden])?;
     let positions: Vec<f32> = positions.iter().map(|&v| bf16_to_f32(v)).collect();
     let pos_embed = stream.clone_htod(&positions)?;
@@ -339,14 +418,7 @@ fn pooled_parts(stream: &Arc<CudaStream>, ck: &Checkpoint, cfg: &VisionConfig) -
         }
     }
     let proj = Linear { w: stream.clone_htod(&transposed)?, b: stream.clone_htod(&vec![0u16; out])?, rows: out, cols: hidden };
-    let pool = Pool {
-        post: norm(stream, ck, &format!("{p}.post_layernorm"), hidden)?,
-        soft_norm,
-        proj,
-        kernel: cfg.pool_kernel(),
-        side: cfg.side(),
-        eps: cfg.layer_norm_eps.unwrap_or(1e-6) as f32,
-    };
+    let pool = Pool { post: norm(stream, ck, &format!("{p}.post_layernorm"), hidden)?, soft_norm, proj, kernel: cfg.pool_kernel(), side: cfg.side(), eps: cfg.layer_norm_eps.unwrap_or(1e-6) as f32 };
     Ok((patch, pos_embed, blocks, pool))
 }
 
@@ -357,12 +429,7 @@ fn upload(stream: &Arc<CudaStream>, ck: &Checkpoint, name: &str, shape: &[usize]
 
 fn linear(stream: &Arc<CudaStream>, ck: &Checkpoint, base: &str, rows: usize, cols: usize) -> Result<Linear> {
     ensure!(cols.is_multiple_of(8) && rows.is_multiple_of(2), "{base}: {rows}x{cols} is not a multiple of the mma tile steps");
-    Ok(Linear {
-        w: upload(stream, ck, &format!("{base}.weight"), &[rows, cols])?,
-        b: upload(stream, ck, &format!("{base}.bias"), &[rows])?,
-        rows,
-        cols,
-    })
+    Ok(Linear { w: upload(stream, ck, &format!("{base}.weight"), &[rows, cols])?, b: upload(stream, ck, &format!("{base}.bias"), &[rows])?, rows, cols })
 }
 
 fn norm(stream: &Arc<CudaStream>, ck: &Checkpoint, base: &str, width: usize) -> Result<Norm> {
@@ -459,6 +526,7 @@ struct Workspace {
     mid: Planes,
     scratch: Planes,
     up: Planes,
+    align: Planes,
     out: CudaSlice<f32>,
 }
 
@@ -467,17 +535,22 @@ impl Workspace {
         let hidden = cfg.hidden_size;
         let unit = cfg.spatial_merge_size * cfg.spatial_merge_size;
         let hdp = head_pad(hidden / cfg.num_heads);
+        let (wide, ratio2) = match cfg.padded() {
+            true => (hidden.max(cfg.out_hidden_size), cfg.downsample_ratio.unwrap_or(1).pow(2)),
+            false => (hidden, 1),
+        };
         Ok(Workspace {
             patches,
             input: unsafe { s.alloc::<f32>(patches * patch_cols) }?,
             x: unsafe { s.alloc::<f32>(patches * hidden) }?,
-            qkv: unsafe { s.alloc::<f32>(patches * 3 * hidden) }?,
+            qkv: unsafe { s.alloc::<f32>(patches * (3 * hidden).max(2 * cfg.intermediate_size)) }?,
             packed: unsafe { s.alloc::<u16>(6 * cfg.num_heads * patches * hdp) }?,
             xn: Planes::new(s, patches * hidden)?,
             att: Planes::new(s, patches * hidden)?,
             mid: Planes::new(s, patches * cfg.intermediate_size.max(patch_cols).max(hidden))?,
             scratch: Planes::new(s, patches * hidden)?,
-            up: Planes::new(s, patches * hidden)?,
+            up: Planes::new(s, patches * wide)?,
+            align: Planes::new(s, if cfg.padded() { patches * hidden * ratio2 } else { 1 })?,
             out: unsafe { s.alloc::<f32>(patches / unit * cfg.out_hidden_size) }?,
         })
     }
@@ -491,6 +564,7 @@ struct BatchLayout {
     seg_lo: Vec<i32>,
     seg_hi: Vec<i32>,
     merged_rows: Vec<usize>,
+    grids: Vec<[usize; 2]>,
 }
 
 impl VisionEncoder {
@@ -506,7 +580,12 @@ impl VisionEncoder {
         let act = Act::from_config(cfg.hidden_act.as_deref())?;
         let loaded = jit.load(&encoder_module(cfg, precision, &crate::codegen::cuda_target(ctx)?)?)?;
         let mut tiled = None;
-        let (mut patch, pos_embed, mut blocks, mut main, mut deepstack, mut pool) = if cfg.tiled() {
+        let mut padded = None;
+        let (mut patch, pos_embed, mut blocks, mut main, mut deepstack, mut pool) = if cfg.padded() {
+            let (patch, blocks, p) = padded_parts(stream, ck, cfg, &loaded)?;
+            padded = Some(p);
+            (patch, stream.alloc_zeros::<f32>(1)?, blocks, None, Vec::new(), None)
+        } else if cfg.tiled() {
             let (patch, pos_embed, blocks, t) = tiled_parts(stream, ck, cfg, &loaded)?;
             tiled = Some(t);
             (patch, pos_embed, blocks, None, Vec::new(), None)
@@ -576,6 +655,11 @@ impl VisionEncoder {
             if let Some(p) = pool.as_mut() {
                 convert(&mut p.proj.w)?;
             }
+            if let Some(p) = padded.as_mut() {
+                for l in [&mut p.up, &mut p.down] {
+                    convert(&mut l.w)?;
+                }
+            }
             if let Some(t) = tiled.as_mut() {
                 for l in [&mut t.adapter_up, &mut t.adapter_down, &mut t.proj] {
                     convert(&mut l.w)?;
@@ -603,6 +687,7 @@ impl VisionEncoder {
             pool,
             pool_fn: loaded.function("vis_pool")?,
             tiled,
+            padded,
             deepstack,
         })
     }
@@ -627,11 +712,7 @@ impl VisionEncoder {
             Out::AddInPlace(o) => o.device_ptr(&self.stream).0,
             _ => 0,
         };
-        let cfg = LaunchConfig {
-            grid_dim: ((l.rows as u32).div_ceil(GEMM_BN), (rows as u32).div_ceil(GEMM_BM), 1),
-            block_dim: (GEMM_THREADS, 1, 1),
-            shared_mem_bytes: GEMM_SMEM,
-        };
+        let cfg = LaunchConfig { grid_dim: ((l.rows as u32).div_ceil(GEMM_BN), (rows as u32).div_ceil(GEMM_BM), 1), block_dim: (GEMM_THREADS, 1, 1), shared_mem_bytes: GEMM_SMEM };
         let mut b = self.stream.launch_builder(&self.mma);
         b.arg(&a.hi).arg(&a.lo).arg(&l.w).arg(&l.b);
         match out {
@@ -654,8 +735,9 @@ impl VisionEncoder {
         ensure!(width.is_multiple_of(2), "layernorm width {width} is odd");
         let w = width as i32;
         let eps = self.cfg.eps();
+        let rms = i32::from(self.cfg.padded());
         let mut b = self.stream.launch_builder(&self.layernorm);
-        b.arg(x).arg(&nm.w).arg(&nm.b).arg(&mut out.hi).arg(&mut out.lo).arg(&w).arg(&eps);
+        b.arg(x).arg(&nm.w).arg(&nm.b).arg(&mut out.hi).arg(&mut out.lo).arg(&w).arg(&eps).arg(&rms);
         unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }
@@ -680,7 +762,26 @@ impl VisionEncoder {
         let cfg = &self.cfg;
         let merge = cfg.spatial_merge_size;
         let side = cfg.side();
-        let mut l = BatchLayout { tokens: 0, taps: Vec::new(), tap_weights: Vec::new(), hw: Vec::new(), seg_lo: Vec::new(), seg_hi: Vec::new(), merged_rows: Vec::new() };
+        let mut l = BatchLayout { tokens: 0, taps: Vec::new(), tap_weights: Vec::new(), hw: Vec::new(), seg_lo: Vec::new(), seg_hi: Vec::new(), merged_rows: Vec::new(), grids: Vec::new() };
+        if cfg.padded() {
+            for p in items {
+                let [t, h, w] = p.grid;
+                ensure!(t == 1 && h > 0 && w > 0, "grid {t}x{h}x{w} is not one padded image");
+                ensure!(h * w <= MAX_ENCODE_PATCHES, "grid {h}x{w} is more patches than the encoder takes");
+                ensure!(p.data.len() == h * w * self.raw_cols(), "patch tensor has {} values, grid needs {}", p.data.len(), h * w * self.raw_cols());
+                l.hw.extend(position_ids(p.grid, 1).into_iter().flat_map(|(a, b)| [a as i32, b as i32]));
+                for _ in 0..h * w {
+                    l.seg_lo.push(l.tokens as i32);
+                    l.seg_hi.push((l.tokens + h * w) as i32);
+                }
+                l.tokens += h * w;
+                l.grids.push([h, w]);
+                l.merged_rows.push(crate::vision_padded::llm_tokens_of(p, self.padded.as_ref().map_or(1, |q| q.ratio)));
+            }
+            l.taps = vec![0; 4];
+            l.tap_weights = vec![0.0; 4];
+            return Ok(l);
+        }
         if cfg.tiled() {
             let per_tile = side * side + 1;
             for p in items {
@@ -792,13 +893,69 @@ impl VisionEncoder {
         let hw = s.clone_htod(&l.hw)?;
         let seg_lo = s.clone_htod(&l.seg_lo)?;
         let seg_hi = s.clone_htod(&l.seg_hi)?;
-        let Workspace { input, x, qkv, packed, xn, att, mid, scratch, up, out, .. } = ws;
+        let Workspace { input, x, qkv, packed, xn, att, mid, scratch, up, align, out, .. } = ws;
         let (t32, h32, hd32) = (tokens as i32, heads as i32, head_dim as i32);
         let scale_log2 = (1.0 / (head_dim as f32).sqrt()) * std::f32::consts::LOG2_E;
         let mut deepstack = Vec::new();
         let mut merged = Vec::new();
         for op in &self.ops {
             match *op {
+                VisionOp::PatchEmbed if self.padded.is_some() => {
+                    let n = (tokens * self.patch.cols) as i32;
+                    let mut b = s.launch_builder(&self.split);
+                    b.arg(&*input).arg(&mut mid.hi).arg(&mut mid.lo).arg(&n);
+                    unsafe { b.launch(LaunchConfig { grid_dim: ((n as u32 / 2).div_ceil(256), 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
+                    self.gemm(&self.patch, mid, Out::Store(x), tokens, Act::None)?;
+                }
+                VisionOp::MlpUp { block } if self.padded.is_some() => {
+                    let p = self.padded.as_ref().expect("checked");
+                    self.gemm(&self.blocks[block].up, xn, Out::Store(qkv), tokens, Act::None)?;
+                    let inter = cfg.intermediate_size as i32;
+                    let mut b = s.launch_builder(&p.glu);
+                    b.arg(&*qkv).arg(&mut mid.hi).arg(&mut mid.lo).arg(&inter);
+                    unsafe { b.launch(LaunchConfig { grid_dim: (tokens as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
+                }
+                VisionOp::FinalNorm => {
+                    let p = self.padded.as_ref().context("this tower has no final rmsnorm")?;
+                    self.layernorm(x, &p.final_norm, scratch, tokens, hidden)?;
+                }
+                VisionOp::Align => {
+                    let p = self.padded.as_ref().context("this tower has no aligner")?;
+                    let ratio = p.ratio as i32;
+                    let (mut from, mut cells) = (0usize, 0usize);
+                    for &[h, w] in &l.grids {
+                        let (oh, ow) = (h.div_ceil(p.ratio), w.div_ceil(p.ratio));
+                        let width = hidden * p.ratio * p.ratio;
+                        let (h32, w32, c32) = (h as i32, w as i32, hidden as i32);
+                        let (src_hi, src_lo) = (scratch.hi.slice(from * hidden..), scratch.lo.slice(from * hidden..));
+                        let (mut dst_hi, mut dst_lo) = (align.hi.slice_mut(cells * width..), align.lo.slice_mut(cells * width..));
+                        let mut b = s.launch_builder(&p.unfold);
+                        b.arg(&src_hi).arg(&src_lo).arg(&mut dst_hi).arg(&mut dst_lo).arg(&h32).arg(&w32).arg(&c32).arg(&ratio);
+                        unsafe { b.launch(LaunchConfig { grid_dim: ((oh * ow) as u32, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
+                        from += h * w;
+                        cells += oh * ow;
+                    }
+                    self.gemm(&p.up, align, Out::Split(up), cells, Act::GeluErf)?;
+                    self.gemm(&p.down, up, Out::Store(out), cells, Act::None)?;
+                    let width = cfg.out_hidden_size;
+                    let mut host = vec![0f32; cells * width];
+                    s.memcpy_dtoh(&out.slice(..host.len()), &mut host)?;
+                    let mut rows = host.chunks(width).map(<[f32]>::to_vec).collect::<Vec<_>>().into_iter();
+                    merged = Vec::new();
+                    for &[h, w] in &l.grids {
+                        let (lh, lw) = (h.div_ceil(p.ratio), w.div_ceil(p.ratio));
+                        let mut item = Vec::new();
+                        for slot in crate::vision_padded::image_span(lh, lw) {
+                            match slot {
+                                crate::vision_padded::SpanSlot::Start => item.extend_from_slice(&p.delimiters[0]),
+                                crate::vision_padded::SpanSlot::End => item.extend_from_slice(&p.delimiters[1]),
+                                crate::vision_padded::SpanSlot::Newline => item.extend_from_slice(&p.delimiters[2]),
+                                crate::vision_padded::SpanSlot::Row(_) => item.extend(rows.next().context("aligner produced fewer rows than the span needs")?),
+                            }
+                        }
+                        merged.push(item);
+                    }
+                }
                 VisionOp::PatchEmbed if self.tiled.is_some() => {
                     let t = self.tiled.as_ref().expect("checked");
                     let per_tile = cfg.side() * cfg.side() + 1;
@@ -864,20 +1021,14 @@ impl VisionEncoder {
                 VisionOp::Qkv { block } => self.gemm(&self.blocks[block].qkv, xn, Out::Store(qkv), tokens, Act::None)?,
                 VisionOp::Rope => {
                     let mut b = s.launch_builder(&self.rope_pack);
-                    let theta = if cfg.pooled() { 0.0 } else { ROPE_THETA };
+                    let theta = if cfg.pooled() { 0.0 } else { cfg.rope_theta.map_or(ROPE_THETA, |t| t as f32) };
                     b.arg(&*qkv).arg(&hw).arg(&mut *packed).arg(&t32).arg(&h32).arg(&hd32).arg(&theta);
                     unsafe { b.launch(LaunchConfig { grid_dim: (tokens as u32, heads as u32, 1), block_dim: (hdp as u32, 1, 1), shared_mem_bytes: 0 }) }?;
                 }
                 VisionOp::Attention => {
                     let mut b = s.launch_builder(&self.flash);
                     b.arg(&*packed).arg(&seg_lo).arg(&seg_hi).arg(&mut att.hi).arg(&mut att.lo).arg(&t32).arg(&h32).arg(&hd32).arg(&scale_log2);
-                    unsafe {
-                        b.launch(LaunchConfig {
-                            grid_dim: ((tokens as u32).div_ceil(FLASH_BQ), heads as u32, 1),
-                            block_dim: (FLASH_THREADS, 1, 1),
-                            shared_mem_bytes: flash_smem(head_dim),
-                        })
-                    }?;
+                    unsafe { b.launch(LaunchConfig { grid_dim: ((tokens as u32).div_ceil(FLASH_BQ), heads as u32, 1), block_dim: (FLASH_THREADS, 1, 1), shared_mem_bytes: flash_smem(head_dim) }) }?;
                 }
                 VisionOp::Proj { block } => self.gemm(&self.blocks[block].proj, att, Out::AddInPlace(x), tokens, Act::None)?,
                 VisionOp::MlpUp { block } => self.gemm(&self.blocks[block].up, xn, Out::Split(mid), tokens, self.act)?,
@@ -933,6 +1084,19 @@ pub struct TowerPart {
 pub fn tower_parts(cfg: &VisionConfig) -> Vec<TowerPart> {
     let h = cfg.hidden_size as u64;
     let i = cfg.intermediate_size as u64;
+    if cfg.padded() {
+        let out = cfg.out_hidden_size as u64;
+        let ratio = cfg.downsample_ratio.unwrap_or(1) as u64;
+        let patch = (cfg.in_channels.unwrap_or(3) * cfg.patch_size * cfg.patch_size) as u64;
+        return vec![
+            TowerPart { name: "patch embed".into(), count: 1, params: h * patch + h },
+            TowerPart { name: "attention (qkv, wo)".into(), count: cfg.depth, params: 4 * h * h + 4 * h },
+            TowerPart { name: "gated mlp (w1, w2)".into(), count: cfg.depth, params: 3 * h * i },
+            TowerPart { name: "rmsnorms".into(), count: cfg.depth, params: 2 * h },
+            TowerPart { name: "final rmsnorm".into(), count: 1, params: h },
+            TowerPart { name: "aligner and span embeddings".into(), count: 1, params: ratio * ratio * h * out + out + out * out + out + 3 * out },
+        ];
+    }
     if cfg.tiled() {
         let (pin, pout) = (cfg.projector_input_dim.unwrap_or(0) as u64, cfg.projector_output_dim.unwrap_or(0) as u64);
         let patch = (cfg.in_channels.unwrap_or(3) * cfg.patch_size * cfg.patch_size) as u64;

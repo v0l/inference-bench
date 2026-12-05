@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 use crate::supervise::{Backoff, Launch};
 
 pub const STOP: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGPWR];
-const HANDLED: [libc::c_int; 5] =
-    [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT, libc::SIGPWR, libc::SIGUSR1];
+const HANDLED: [libc::c_int; 5] = [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT, libc::SIGPWR, libc::SIGUSR1];
 
 fn signal_set() -> libc::sigset_t {
     unsafe {
@@ -24,10 +23,7 @@ pub fn block_signals() {
 
 pub fn next_signal(wait: Duration) -> Option<libc::c_int> {
     let set = signal_set();
-    let ts = libc::timespec {
-        tv_sec: wait.as_secs() as libc::time_t,
-        tv_nsec: wait.subsec_nanos() as libc::c_long,
-    };
+    let ts = libc::timespec { tv_sec: wait.as_secs() as libc::time_t, tv_nsec: wait.subsec_nanos() as libc::c_long };
     let s = unsafe { libc::sigtimedwait(&set, std::ptr::null_mut(), &ts) };
     (s > 0).then_some(s)
 }
@@ -62,11 +58,7 @@ pub enum Event {
     RestartRequested { pid: libc::pid_t },
 }
 
-pub fn run(
-    launch: &Launch,
-    backoff: &mut Backoff,
-    mut on: impl FnMut(&Event) -> bool,
-) -> Option<libc::pid_t> {
+pub fn run(launch: &Launch, backoff: &mut Backoff, mut on: impl FnMut(&Event) -> bool) -> Option<libc::pid_t> {
     let mut server: Option<(libc::pid_t, Instant)> = None;
     let mut restart_at = Some(Instant::now());
     loop {
@@ -89,9 +81,7 @@ pub fn run(
                 return server.map(|s| s.0);
             }
         }
-        let wait = restart_at
-            .map(|at| at.saturating_duration_since(Instant::now()))
-            .unwrap_or(Duration::from_secs(3600));
+        let wait = restart_at.map(|at| at.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_secs(3600));
         match next_signal(wait) {
             Some(s) if STOP.contains(&s) => return server.map(|s| s.0),
             Some(libc::SIGUSR1) => {

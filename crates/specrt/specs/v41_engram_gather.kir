@@ -1,0 +1,8 @@
+kernel v41_engram_gather over engram_head_dim per group threads 32 {
+    param idx: i32 activation read;
+    param table: stored(engram_table) weight read;
+    param table_scale: scale(table) weight read;
+    param emb: f32 activation write;
+    let e = table[idx[row * engram_heads + grp] * width + i];
+    emb[row * engram_width + grp * engram_head_dim + i] = e;
+}

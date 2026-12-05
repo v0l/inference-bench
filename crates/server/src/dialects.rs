@@ -1,11 +1,11 @@
 use crate::app::{AppState, CancelOnDrop, Gen, Prepared, cache_salt, collect_all, finish_reason, now, prepare, state_shares_keys};
 use crate::error::ApiError;
 use crate::tools::{Delta, OutputParser, Parsed};
+use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use futures_util::stream::{self, Stream, StreamExt};
 use inference_bench_core::result::Generation;
 use serde_json::{Value, json};
@@ -716,7 +716,11 @@ impl ResponseEvents {
                     let index = self.output.len();
                     let id = new_id("msg");
                     self.emit(&mut out, "response.output_item.added", json!({"output_index": index, "item": message_item(&id, "", "in_progress")}));
-                    self.emit(&mut out, "response.content_part.added", json!({"item_id": id, "output_index": index, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}}));
+                    self.emit(
+                        &mut out,
+                        "response.content_part.added",
+                        json!({"item_id": id, "output_index": index, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}}),
+                    );
                     self.current = Current::Message { id, text: String::new() };
                 }
                 if let Current::Message { id, text } = &mut self.current {
@@ -854,9 +858,7 @@ pub(crate) async fn slots(State(state): State<Arc<AppState>>, Query(query): Quer
     let id = state.manager.resolve(&id)?.id;
     let n_ctx = state.manager.props(&id).and_then(|p| p["n_ctx"].as_u64()).or(state.config.max_model_len.map(|n| n as u64));
     let active = state.manager.active_of(&id);
-    let list: Vec<Value> = (0..state.config.concurrency())
-        .map(|i| json!({"id": i, "n_ctx": n_ctx, "is_processing": i < active, "model": id}))
-        .collect();
+    let list: Vec<Value> = (0..state.config.concurrency()).map(|i| json!({"id": i, "n_ctx": n_ctx, "is_processing": i < active, "model": id})).collect();
     Ok(Json(Value::Array(list)))
 }
 

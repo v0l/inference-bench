@@ -76,10 +76,7 @@ fn composed_swiglu_is_byte_identical_for_both_activations() {
 fn composed_reduction_kernels_are_byte_identical_on_cuda() {
     let s = shape();
     for t in cuda_targets() {
-        let cases = [
-            ("norm_add", Kernel::norm_add(&t, 1024, 1e-6, 0.0, 1024).unwrap()),
-            ("add_rmsnorm", Kernel::add_rmsnorm(&t, 1024, 1e-6, 0.0, 1024).unwrap()),
-        ];
+        let cases = [("norm_add", Kernel::norm_add(&t, 1024, 1e-6, 0.0, 1024).unwrap()), ("add_rmsnorm", Kernel::add_rmsnorm(&t, 1024, 1e-6, 0.0, 1024).unwrap())];
         for (name, rust) in cases {
             assert_eq!(emit(&composed(name, &t, &s)), emit(&rust), "{name} {}", t.describe());
         }
@@ -332,7 +329,7 @@ fn indexed_access_checks_the_index_buffer_and_has_no_wgsl_lowering() {
     assert!(wgsl.is_err(), "{wgsl:?}");
 }
 
-const MODULATE: &str = include_str!("../../specrt/specs/dit_modulate.toml");
+const MODULATE: &str = include_str!("../../specrt/specs/dit_modulate.kir");
 
 #[test]
 fn two_block_sums_give_a_layernorm_in_three_passes() {

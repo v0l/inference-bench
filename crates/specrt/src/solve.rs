@@ -207,7 +207,7 @@ impl<'a> Search<'a> {
     }
 
     fn options(&self, fallback: bool) -> Vec<Opt> {
-        let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.is_some();
+        let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.as_ref().is_some_and(|m| m.block.is_none());
         let dtypes: Vec<KvDtype> = match (self.pinned_dtype(), self.req.mode, fallback) {
             (Some(d), _, _) => vec![d],
             (None, _, true) => vec![KvDtype::Fp8],
@@ -533,11 +533,7 @@ pub fn solve(req: &PlacementRequest) -> Result<Solved> {
         return Ok(s);
     }
     if let Some((best, mut s)) = search.largest_context(None) {
-        s.shortfall = Some(format!(
-            "context {context} does not fit: the most is {best} with {} KV and {} slot(s) ({error})",
-            if s.kv_dtype.is_fp8() { "fp8" } else { "f16" },
-            s.slots
-        ));
+        s.shortfall = Some(format!("context {context} does not fit: the most is {best} with {} KV and {} slot(s) ({error})", if s.kv_dtype.is_fp8() { "fp8" } else { "f16" }, s.slots));
         return Ok(s);
     }
     bail!("{} does not fit on these devices: {error}", req.spec.name)
@@ -581,17 +577,10 @@ mod tests {
 
     #[test]
     fn server_options_with_devices_and_no_tp_are_solved_for_max_performance() {
-        let opts = crate::serve::ServeOptions {
-            max_num_seqs: 8,
-            placement: Some(crate::placement::PlacementConfig { devices: pair(), ..Default::default() }),
-            ..Default::default()
-        };
+        let opts = crate::serve::ServeOptions { max_num_seqs: 8, placement: Some(crate::placement::PlacementConfig { devices: pair(), ..Default::default() }), ..Default::default() };
         let s = for_options(&spec(), &opts).unwrap().unwrap();
         assert_eq!((s.tp, s.slots), (2, 8), "{}", s.strategy);
-        let one = crate::serve::ServeOptions {
-            placement: Some(crate::placement::PlacementConfig { devices: pair(), max_tp: Some(1), ..Default::default() }),
-            ..opts.clone()
-        };
+        let one = crate::serve::ServeOptions { placement: Some(crate::placement::PlacementConfig { devices: pair(), max_tp: Some(1), ..Default::default() }), ..opts.clone() };
         assert_eq!(for_options(&spec(), &one).unwrap().unwrap().tp, 1);
         let plain = crate::serve::ServeOptions::default();
         assert!(for_options(&spec(), &plain).unwrap().is_none());

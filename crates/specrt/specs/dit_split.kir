@@ -1,0 +1,21 @@
+kir-kernel dit_split {
+    args {
+        width = "split_width";
+    }
+    family = "compose";
+    param = [
+        { access = "read", name = "x", role = "activation" },
+        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
+        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
+    ];
+    rows {
+        address = "advance";
+        iter = "grid";
+        per_row = ["x", "out_hi", "out_lo"];
+    }
+    stage = [
+        { name = "v", op = "tile_load", src = "x" },
+        { dst = "out_hi", lo = "out_lo", op = "split_store", value = "v" },
+    ];
+    threads = 256;
+}

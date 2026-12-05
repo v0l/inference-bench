@@ -3,12 +3,7 @@ use crate::cuda::attention::prim::{self as attn, Scores};
 use crate::vision::VisionKernel;
 
 fn slots(k: &VisionKernel) -> Vec<(&'static str, String)> {
-    let scores = Scores {
-        neg: "NEG",
-        binds: "                bool ok = e < 2 ? (key >= lo0 && key < hi0) : (key >= lo1 && key < hi1);\n",
-        live: "ok",
-        score: "s[nb][e] * scale_log2",
-    };
+    let scores = Scores { neg: "NEG", binds: "                bool ok = e < 2 ? (key >= lo0 && key < hi0) : (key >= lo1 && key < hi1);\n", live: "ok", score: "s[nb][e] * scale_log2" };
     vec![
         ("LOAD_STAGE", prim::gemm_load_stage()),
         ("MAINLOOP", prim::gemm_mainloop()),
@@ -102,7 +97,7 @@ extern "C" __global__ void __launch_bounds__(GM_THREADS) vis_mma(const bf16_t* a
 
 pub fn norm_kernels() -> String {
     format!(
-            r#"
+        r#"
 extern "C" __global__ void vis_split(const float* x, bf16_t* hi, bf16_t* lo, int n) {{
     int i = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
     if (i >= n) return;
@@ -110,26 +105,40 @@ extern "C" __global__ void vis_split(const float* x, bf16_t* hi, bf16_t* lo, int
     store_act2(hi, lo, i, v.x, v.y);
 }}
 
-extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps) {{
+extern "C" __global__ void vis_layernorm(const float* x, const bf16_t* w, const bf16_t* b, bf16_t* hi, bf16_t* lo, int width, float eps, int rms) {{
     __shared__ float red[2][32];
     const float* row = x + (size_t)blockIdx.x * width;
-{moments}{warp}{share}    float mean = s / width;
-    float var = s2 / width - mean * mean;
+{moments}{warp}{share}    float mean = rms ? 0.0f : s / width;
+    float var = rms ? s2 / width : s2 / width - mean * mean;
     float inv = rsqrtf(fmaxf(var, 0.0f) + eps);
     size_t base = (size_t)blockIdx.x * width;
 {apply}}}
 
 "#,
-            moments = prim::row_moments("s", "row", "width", "blockDim.x"),
-            warp = prim::warp_pair("s"),
-            share = prim::lane_share("s", "red"),
-            apply = prim::layernorm_apply("row", "width", "blockDim.x", "mean", "inv"),
+        moments = prim::row_moments("s", "row", "width", "blockDim.x"),
+        warp = prim::warp_pair("s"),
+        share = prim::lane_share("s", "red"),
+        apply = prim::layernorm_apply("row", "width", "blockDim.x", "mean", "inv"),
+    )
+}
+
+pub fn padded_kernels() -> String {
+    format!(
+        r#"
+extern "C" __global__ void vis_glu(const float* up, bf16_t* hi, bf16_t* lo, int inter) {{
+{glu}}}
+
+extern "C" __global__ void vis_unfold(const bf16_t* src_hi, const bf16_t* src_lo, bf16_t* dst_hi, bf16_t* dst_lo, int h, int w, int channels, int ratio) {{
+{unfold}}}
+"#,
+        glu = prim::glu_rows("up", "inter"),
+        unfold = prim::unfold_cell("src", "dst", "ratio"),
     )
 }
 
 pub fn pos_kernel() -> String {
     format!(
-            r#"extern "C" __global__ void vis_pos(const float* table, const int* taps, const float* weights, float* out, int hidden) {{
+        r#"extern "C" __global__ void vis_pos(const float* table, const int* taps, const float* weights, float* out, int hidden) {{
     int tok = blockIdx.x;
     const int* ti = taps + tok * 4;
     const float* tw = weights + tok * 4;
@@ -138,7 +147,7 @@ pub fn pos_kernel() -> String {
 }}
 
 "#,
-            gather = prim::gather4("v", "table", "ti", "tw", "hidden", "blockDim.x"),
+        gather = prim::gather4("v", "table", "ti", "tw", "hidden", "blockDim.x"),
     )
 }
 
@@ -268,7 +277,7 @@ extern "C" __global__ void __launch_bounds__(32 * AT_WARPS) vis_flash(const bf16
 
 pub fn pool_kernel() -> String {
     format!(
-            r#"extern "C" __global__ void vis_pool(const float* x, const bf16_t* w, const bf16_t* b, const float* soft, bf16_t* hi, bf16_t* lo,
+        r#"extern "C" __global__ void vis_pool(const float* x, const bf16_t* w, const bf16_t* b, const float* soft, bf16_t* hi, bf16_t* lo,
                                     int hidden, int side, int kernel, int out_side, float eps, float soft_eps) {{
     extern __shared__ float acc[];
     __shared__ float red[32];
@@ -297,7 +306,7 @@ pub fn pool_kernel() -> String {
     for (int i = threadIdx.x * 2; i < hidden; i += blockDim.x * 2) store_act2(hi, lo, at + i, acc[i] * rinv * soft[i], acc[i + 1] * rinv * soft[i + 1]);
 }}
 "#,
-            stats = prim::pool_stats("s", "row", "hidden", "blockDim.x", "red", "mean", "inv"),
+        stats = prim::pool_stats("s", "row", "hidden", "blockDim.x", "red", "mean", "inv"),
     )
 }
 
@@ -383,7 +392,10 @@ pub fn cross_attention_kernel(k: &VisionKernel) -> Result<String, String> {
         ("int lo1 = row1 < tokens ? seg_lo[row1] : 0, hi1 = row1 < tokens ? seg_hi[row1] : 0;", "int lo1 = row1 < tokens ? row1 / q_seq * k_seq : 0, hi1 = row1 < tokens ? lo1 + k_seq : 0;"),
         ("int kstart = seg_lo[q0];", "int kstart = q0 / q_seq * k_seq;"),
         ("int kend = seg_hi[min(q0 + AT_BQ, tokens) - 1];", "int kend = (min(q0 + AT_BQ, tokens) - 1) / q_seq * k_seq + k_seq;"),
-        ("const bf16_t* src = head_base + (size_t)(2 + p) * plane + (size_t)min(key, tokens - 1) * AT_HDP + c * 8;", "const bf16_t* src = kv + (size_t)head * kv_tokens * AT_HDP + (size_t)p * kv_plane + (size_t)min(key, kv_tokens - 1) * AT_HDP + c * 8;"),
+        (
+            "const bf16_t* src = head_base + (size_t)(2 + p) * plane + (size_t)min(key, tokens - 1) * AT_HDP + c * 8;",
+            "const bf16_t* src = kv + (size_t)head * kv_tokens * AT_HDP + (size_t)p * kv_plane + (size_t)min(key, kv_tokens - 1) * AT_HDP + c * 8;",
+        ),
     ];
     for (from, to) in swaps {
         if !text.contains(from) {
@@ -511,4 +523,3 @@ extern "C" __global__ void vis_shuffle_norm(const float* x, const bf16_t* w, con
         stats = prim::pool_stats("s", "row", "hidden", "blockDim.x", "red", "mean", "inv"),
     )
 }
-

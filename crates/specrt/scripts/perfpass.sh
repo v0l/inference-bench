@@ -98,7 +98,7 @@ snap() { ls -d "$hub/models--$1/snapshots/"* 2>/dev/null | head -1; }
 pick_model() {
     case $1 in
         qwen2) snap Qwen--Qwen2.5-0.5B ;;
-        qwen3) echo "$repo/crates/specrt/specs/qwen3-0.6b.toml" ;;
+        qwen3) echo "$repo/crates/specrt/specs/qwen3-0.6b.kir" ;;
         qwen3_moe) echo "$models/Qwen3-30B-A3B" ;;
         qwen3_5) echo "$HOME/models/Qwen3.5-9B" ;;
         qwen3_next) echo "" ;;

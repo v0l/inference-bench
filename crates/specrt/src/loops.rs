@@ -29,11 +29,7 @@ pub fn detect_span(tokens: &[u32], span: usize, repeats: usize) -> LoopReport {
         }
         worst = worst.max(*n);
     }
-    LoopReport {
-        repeat_ratio: again as f64 / (tokens.len() - span + 1) as f64,
-        worst_repeats: worst,
-        looping: worst >= repeats,
-    }
+    LoopReport { repeat_ratio: again as f64 / (tokens.len() - span + 1) as f64, worst_repeats: worst, looping: worst >= repeats }
 }
 
 #[cfg(test)]
