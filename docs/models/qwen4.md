@@ -57,3 +57,11 @@ Server run on both cards (`inference-bench-server --config` with two `[[placemen
 | Cards after the run | no process of ours on either card (checked by uuid) |
 
 One card does not hold the model (103.4 GB of weights against 86 GiB after the reserve), and the planner says so instead of failing at upload. TP 2 stays off for qwen4 because the QSA indexer projection is appended, which `tp::supports` refuses.
+
+## Dialog walk (5 Dec, #1952)
+
+`inference-bench-ui` in a private headless sway on lavapipe, model folder set to the hub dir itself, both cards through `gpu-run 0,1`. Max performance showed pipeline GPU 0 layers 0..22 (77.8 GB) and GPU 1 layers 22..39 (32.3 GB), MTP on, 32 requests. The server then placed the same split (`solved placement ... GPU 0 layers 0..22, GPU 1 layers 22..40`), and nvidia-smi showed 46.7 GB and 32.7 GB while the first stages loaded. Low memory first planned fp8 KV and layers 0..23 and 23..39; with the fix it plans f16 KV, MTP off, GPU 0 layers 0..2 (42.3 GB) and GPU 1 layers 2..40 (61.4 GB). The app loaded it in 281 s on GPU 0 + GPU 1 (111.2 GB) and answered `/v1/chat/completions` through its own server, 7.5 tok/s, TTFT 0.14 s, stage busy 15.8 ms and 118.0 ms.
+
+Split A/B at 4096 context, one stream, greedy decode: GPU 0 layers 0..2 and GPU 1 layers 2..40 gave 7.40 to 7.50 tok/s (stage busy 15.8 ms and 118.0 ms per step); GPU 0 layers 0..23 and GPU 1 layers 23..40 gave 7.40 tok/s (79.8 ms and 55.4 ms). The two stage times add up to about 134 ms either way, because one stream runs the stages one after the other, so balancing the layers does not speed up a single stream (it helps only when several requests keep both stages busy). Run to run spread was 7.39 to 7.41 tok/s inside one run. The first stage must hold the 41 GB table: `placement::fit_stage` refuses a prelude layer on any later stage (`hold a prelude layer, which needs the token history only the first stage has`), and the planner then fills GPU 0 up to its free memory.
+
+Peak host memory while loading (VmHWM of the server process at the end of the load) was 16.8 GB, of which the anonymous part was 0.5 GB after each stage load (the rest is mmap'd shard pages that the kernel drops under pressure).
