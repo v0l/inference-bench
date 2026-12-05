@@ -175,6 +175,35 @@ fn the_ngram_table_is_uploaded_in_its_stored_bf16_bytes_and_the_planner_counts_t
     assert!(planned.iter().all(|n| !n.contains("ngram_embedding.shard_")), "the parts are not planned twice");
 }
 
+fn planner_and_loader_table_bytes(spec: &Spec, ck: &specrt::weights::Checkpoint, layer: usize) -> (u64, u64) {
+    let mut staged = spec.clone();
+    ck.complete_prelude(&mut staged, 0).unwrap();
+    let planned: u64 = specrt::anatomy::prelude_weight_bytes(&staged, layer).into_iter().filter(|(w, _)| w.contains("ngram_embedding")).map(|(_, b)| b).sum();
+    let stored = ck.stored_prelude(&staged, layer, layer).unwrap();
+    let uploaded: u64 = stored.iter().filter(|(n, _)| n.contains("ngram_embedding")).map(|(_, s)| s.parts.iter().map(|p| p.len() as u64).sum::<u64>()).sum();
+    (planned, uploaded)
+}
+
+#[test]
+fn the_planner_counts_the_ngram_table_bytes_the_loader_uploads_on_the_tiny_fixture() {
+    let s = Spec::from_hf_config_serving(&config()).unwrap();
+    let ck = specrt::weights::Checkpoint::open(&fixture()).unwrap();
+    let (planned, uploaded) = planner_and_loader_table_bytes(&s, &ck, 1);
+    assert!(planned > 0);
+    assert_eq!(planned, uploaded);
+}
+
+#[test]
+#[ignore = "reads the real Qwen4 safetensors headers from the hub, set HF_HUB_CACHE"]
+fn the_planner_counts_the_ngram_table_bytes_the_loader_uploads_on_the_real_headers() {
+    let mut s = Spec::from_hf_config_serving(&real_config()).unwrap();
+    s.repo = "Qwen/Qwen4-35B-A3B".into();
+    let ck = specrt::weights::Checkpoint::for_repo(&s.repo).unwrap();
+    let (planned, uploaded) = planner_and_loader_table_bytes(&s, &ck, 1);
+    assert_eq!(planned, 40_960_917_504);
+    assert_eq!(planned, uploaded);
+}
+
 fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
 }
