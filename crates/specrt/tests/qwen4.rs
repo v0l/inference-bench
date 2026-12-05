@@ -188,8 +188,11 @@ fn the_four_stream_residual_matches_the_reference_streams_of_layers_0_1_and_3() 
     let trace = rt.trace_streams(&tokens, &Default::default()).unwrap();
     let want = hidden_streams();
     let n = tokens.len();
-    let worst: Vec<f32> =
-        [0usize, 1, 3].into_iter().enumerate().map(|(k, layer)| max_diff(&trace.layers[layer * n * width..(layer + 1) * n * width], &want[k * n * width..(k + 1) * n * width])).collect();
+    let worst: Vec<f32> = [0usize, 1, 3]
+        .into_iter()
+        .enumerate()
+        .map(|(k, layer)| max_diff(&trace.layers[layer * n * width..(layer + 1) * n * width], &want[k * n * width..(k + 1) * n * width]))
+        .collect();
     eprintln!("stream diffs {worst:?}");
     assert!(worst.iter().all(|&d| d <= TOLERANCE), "{worst:?}");
 }
@@ -240,11 +243,7 @@ fn two_served_slots_decode_side_by_side_and_match_greedy() {
             out[i].push(t);
         }
         for step in 0..4 {
-            let rows: Vec<DecodeRow> = prompts
-                .iter()
-                .zip(&out)
-                .map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 })
-                .collect();
+            let rows: Vec<DecodeRow> = prompts.iter().zip(&out).map(|((slot, prompt), o)| DecodeRow { slot: *slot, token: *o.last().unwrap(), pos: prompt.len() + o.len() - 1, sampling: Sampling::GREEDY, step: step as u32 + 1 }).collect();
             let next = rt.decode(&mut st, &rows).unwrap();
             for (o, t) in out.iter_mut().zip(next) {
                 o.push(t);
