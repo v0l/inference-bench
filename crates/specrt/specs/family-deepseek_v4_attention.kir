@@ -6,7 +6,7 @@ family deepseek_v4_attention {
         node = [
             { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_q_a_norm", op = "kernel" },
             { bind = { out = { buffer = "qkv" }, weight = { len = "head_dim", weight = "kv_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_kv_norm", op = "kernel" },
-            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_matvec", op = "kernel" },
+            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows", "128"], kernel = "v4_q_matvec", op = "kernel" },
             { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rms", op = "kernel" },
             { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rope", op = "kernel" },
             { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_rope", op = "kernel" },
@@ -24,7 +24,7 @@ family deepseek_v4_attention {
             { bind = { comp = { state = "comp" }, idx = { buffer = "idx" }, k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, ratio = "csa_ratio", sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_csa_attn", layers = ["indexed"], op = "kernel" },
             { bind = { k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_swa_attn", layers = ["sliding"], op = "kernel" },
             { bind = { x = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "v4_o_rope", op = "kernel" },
-            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows"], kernel = "v4_o_group", op = "kernel" },
+            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows", "256"], kernel = "v4_o_group", op = "kernel" },
         ];
         o_cols = "o_groups * o_lora_rank";
         o_tensor = "o_b_proj";

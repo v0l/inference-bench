@@ -223,6 +223,9 @@ pub(in crate::runtime) struct ExpertCache {
     stall_ms: std::sync::atomic::AtomicU64,
     tables: Option<Vec<CudaSlice<i32>>>,
     table_launches: std::sync::atomic::AtomicU64,
+    router_syncs: std::sync::atomic::AtomicU64,
+    router_wait_nanos: std::sync::atomic::AtomicU64,
+    load_nanos: std::sync::atomic::AtomicU64,
     local: usize,
     top_k: usize,
     shared: usize,
@@ -287,6 +290,9 @@ impl ExpertCache {
                 None => None,
             },
             table_launches: std::sync::atomic::AtomicU64::new(0),
+            router_syncs: std::sync::atomic::AtomicU64::new(0),
+            router_wait_nanos: std::sync::atomic::AtomicU64::new(0),
+            load_nanos: std::sync::atomic::AtomicU64::new(0),
             local,
             top_k,
             shared,
@@ -305,7 +311,20 @@ impl ExpertCache {
 
     pub(in crate::runtime) fn stats(&self) -> OffloadStats {
         let g = self.state.lock().unwrap();
-        g.scored.as_ref().map_or(g.book.stats, |b| b.stats)
+        let mut s = g.scored.as_ref().map_or(g.book.stats, |b| b.stats);
+        s.router_syncs = self.router_syncs.load(std::sync::atomic::Ordering::Relaxed);
+        s.router_wait_nanos = self.router_wait_nanos.load(std::sync::atomic::Ordering::Relaxed);
+        s.load_nanos = self.load_nanos.load(std::sync::atomic::Ordering::Relaxed);
+        s
+    }
+
+    pub(in crate::runtime) fn count_router_wait(&self, nanos: u64) {
+        self.router_syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.router_wait_nanos.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(in crate::runtime) fn count_load(&self, nanos: u64) {
+        self.load_nanos.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(in crate::runtime) fn scored(&self) -> bool {

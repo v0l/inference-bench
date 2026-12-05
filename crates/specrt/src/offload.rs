@@ -98,6 +98,12 @@ pub struct OffloadStats {
     pub evictions: u64,
     #[serde(default)]
     pub promotions: u64,
+    #[serde(default)]
+    pub router_syncs: u64,
+    #[serde(default)]
+    pub router_wait_nanos: u64,
+    #[serde(default)]
+    pub load_nanos: u64,
 }
 
 impl OffloadStats {
@@ -112,6 +118,9 @@ impl OffloadStats {
             host_to_vram_bytes: self.host_to_vram_bytes + o.host_to_vram_bytes,
             evictions: self.evictions + o.evictions,
             promotions: self.promotions + o.promotions,
+            router_syncs: self.router_syncs + o.router_syncs,
+            router_wait_nanos: self.router_wait_nanos + o.router_wait_nanos,
+            load_nanos: self.load_nanos + o.load_nanos,
         }
     }
 

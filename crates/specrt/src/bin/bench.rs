@@ -826,6 +826,9 @@ fn delta(before: &specrt::offload::OffloadStats, after: &specrt::offload::Offloa
         host_to_vram_bytes: after.host_to_vram_bytes - before.host_to_vram_bytes,
         evictions: after.evictions - before.evictions,
         promotions: after.promotions - before.promotions,
+        router_syncs: after.router_syncs - before.router_syncs,
+        router_wait_nanos: after.router_wait_nanos - before.router_wait_nanos,
+        load_nanos: after.load_nanos - before.load_nanos,
     }
 }
 

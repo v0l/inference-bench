@@ -55,7 +55,7 @@ impl PipelineReport {
                 let per_call = if s.calls == 0 { 0.0 } else { s.busy_secs / s.calls as f64 * 1000.0 };
                 let o = s.offload.unwrap_or_default();
                 format!(
-                    "stage{i} gpu{} layers {}..{} calls={} busy_ms_per_call={per_call:.1} hits={} misses={} host_to_vram_bytes={} nvme_reads={} nvme_read_bytes={} nvme_wait_ms_per_call={:.1}",
+                    "stage{i} gpu{} layers {}..{} calls={} busy_ms_per_call={per_call:.1} hits={} misses={} host_to_vram_bytes={} nvme_reads={} nvme_read_bytes={} nvme_wait_ms_per_call={:.1} router_syncs_per_call={:.1} router_wait_ms_per_call={:.1} load_ms_per_call={:.1}",
                     s.device,
                     s.first_layer,
                     s.end_layer,
@@ -65,7 +65,10 @@ impl PipelineReport {
                     o.host_to_vram_bytes,
                     o.nvme_reads,
                     o.nvme_read_bytes,
-                    if s.calls == 0 { 0.0 } else { o.nvme_wait_nanos as f64 / 1e6 / s.calls as f64 }
+                    if s.calls == 0 { 0.0 } else { o.nvme_wait_nanos as f64 / 1e6 / s.calls as f64 },
+                    if s.calls == 0 { 0.0 } else { o.router_syncs as f64 / s.calls as f64 },
+                    if s.calls == 0 { 0.0 } else { o.router_wait_nanos as f64 / 1e6 / s.calls as f64 },
+                    if s.calls == 0 { 0.0 } else { o.load_nanos as f64 / 1e6 / s.calls as f64 }
                 )
             })
             .collect();

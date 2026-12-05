@@ -4201,7 +4201,7 @@ mod tests {
             hop_bytes: 8192,
         });
         let line = Scheduler::new(fake, Config::default()).pipeline_report().unwrap().describe();
-        assert!(line.contains("stage0 gpu0 layers 0..20 calls=2 busy_ms_per_call=300.0 hits=10 misses=6 host_to_vram_bytes=500 nvme_reads=2 nvme_read_bytes=40 nvme_wait_ms_per_call=2.0"), "{line}");
+        assert!(line.contains("stage0 gpu0 layers 0..20 calls=2 busy_ms_per_call=300.0 hits=10 misses=6 host_to_vram_bytes=500 nvme_reads=2 nvme_read_bytes=40 nvme_wait_ms_per_call=2.0 router_syncs_per_call=0.0 router_wait_ms_per_call=0.0 load_ms_per_call=0.0"), "{line}");
         assert!(line.contains("stage1 gpu1 layers 20..40 calls=2 busy_ms_per_call=1500.0 hits=1 misses=32"), "{line}");
         assert!(line.contains("hop calls=2 ms_per_hop=2.00 bytes=8192"), "{line}");
         assert!(line.contains("stage0 row_cache hits=90 misses=10 prefetched=3 read_bytes=4096 hit_ratio=0.900"), "{line}");

@@ -76,7 +76,8 @@
         "kernel": "v4_q_matvec",
         "grid": [
           "heads",
-          "rows"
+          "rows",
+          "128"
         ],
         "bind": {
           "w": {
@@ -401,7 +402,8 @@
         "kernel": "v4_o_group",
         "grid": [
           "o_groups",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {
@@ -765,7 +767,8 @@
         "kernel": "v41_engram_key",
         "grid": [
           "streams",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {
@@ -785,7 +788,8 @@
         "kernel": "v41_engram_value",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {

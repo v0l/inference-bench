@@ -344,7 +344,10 @@ impl Runtime {
             return self.end_step_after(w.index, cache);
         }
         let total = n * m.pairs();
+        let waited = std::time::Instant::now();
         let routed = self.stream.clone_dtoh(&mb.idx.slice(..total))?;
+        cache.count_router_wait(waited.elapsed().as_nanos() as u64);
+        let loading = std::time::Instant::now();
         let mut used: Vec<usize> = routed.iter().filter(|&&e| e >= 0 && (e as usize) < m.local_experts()).map(|&e| e as usize).collect();
         used.sort_unstable();
         used.dedup();
@@ -352,11 +355,14 @@ impl Runtime {
         let shared_at = m.local_experts() as i32;
         let has_shared = routed.iter().any(|&e| e >= shared_at);
         if cache.scored() {
-            return self.moe_experts_scored(w, cache, host, &routed, &used, has_shared, n);
+            let out = self.moe_experts_scored(w, cache, host, &routed, &used, has_shared, n);
+            cache.count_load(loading.elapsed().as_nanos() as u64);
+            return out;
         }
         let groups: Vec<&[usize]> = if used.is_empty() { vec![&[][..]] } else { used.chunks(cache.slots).collect() };
         for (g, group) in groups.iter().enumerate() {
             let staged = cache.stage(&self.stream, w.index, host, group, g == 0 && has_shared, n >= GROUP_MIN_TOKENS)?;
+            cache.count_load(loading.elapsed().as_nanos() as u64);
             let slot_of: std::collections::HashMap<usize, usize> = staged.mapping.iter().copied().collect();
             let remapped: Vec<i32> = routed
                 .iter()

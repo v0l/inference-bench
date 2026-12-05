@@ -73,7 +73,8 @@
         "kernel": "v4_q_matvec",
         "grid": [
           "heads",
-          "rows"
+          "rows",
+          "128"
         ],
         "bind": {
           "w": {
@@ -476,7 +477,8 @@
         "kernel": "v4_o_group",
         "grid": [
           "o_groups",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {

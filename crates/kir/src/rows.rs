@@ -1165,6 +1165,27 @@ impl RowBody {
                 } else {
                     format!("        y[(size_t)row * {y_row} + (size_t)h * {y_head} + {y_offset} + o] {} acc;\n", if *accumulate { "+=" } else { "=" })
                 };
+                if *w_inner == 1 {
+                    let body = store.replace('\n', "\n    ");
+                    return Ok(format!(
+                        "{head}    const int h = blockIdx.x;
+    const int row = blockIdx.y;
+    const int lane = threadIdx.x & 31;
+    const float* xv = x + (size_t)row * {x_row} + (size_t)h * {x_head} + {x_offset};
+    const float* wv = w + (size_t)h * {w_head} + {w_offset};
+    for (int o = blockIdx.z * (blockDim.x >> 5) + (threadIdx.x >> 5); o < {out}; o += gridDim.z * (blockDim.x >> 5)) {{
+        const float* wo = wv + (size_t)o * {w_out};
+        float acc = 0.0f;
+        for (int i = lane; i < {inner}; i += 32) acc += xv[i] * wo[i];
+        for (int s = 16; s > 0; s >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, s);
+        if (lane == 0) {{
+    {body}}}
+    }}
+}}
+
+"
+                    ));
+                }
                 format!(
                     "    const int h = blockIdx.x;
     const int row = blockIdx.y;

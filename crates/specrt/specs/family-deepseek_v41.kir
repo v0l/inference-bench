@@ -58,7 +58,7 @@ family deepseek_v41 {
         node = [
             { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_q_a_norm", op = "kernel" },
             { bind = { out = { buffer = "qkv" }, weight = { len = "head_dim", weight = "kv_norm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "v4_kv_norm", op = "kernel" },
-            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_matvec", op = "kernel" },
+            { bind = { w = { len = "heads * head_dim * q_lora_rank", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "q_heads" } }, grid = ["heads", "rows", "128"], kernel = "v4_q_matvec", op = "kernel" },
             { bind = { x = { buffer = "q_heads" } }, grid = ["heads", "rows"], kernel = "v4_q_rope", op = "kernel" },
             { bind = { x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_rope", op = "kernel" },
             { bind = { dst = { state = "kv" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_write", op = "kernel" },
@@ -74,7 +74,7 @@ family deepseek_v41 {
             { bind = { k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v4_swa_attn", on = "sliding", op = "kernel" },
             { bind = { comp = { state = "comp" }, idx = { buffer = "idx" }, k_cache = { state = "kv" }, out = { buffer = "o_heads" }, qh = { buffer = "q_heads" }, ratio = "ratio", sinks = { len = "heads", weight = "sinks" }, softmax_scale = "softmax_scale", source = "comp@kv_from", v_cache = { state = "kv" }, window = "window" }, grid = ["heads", "rows"], kernel = "v41_attn", on = "compressed", op = "kernel" },
             { bind = { x = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "v4_o_rope", op = "kernel" },
-            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows"], kernel = "v4_o_group", op = "kernel" },
+            { bind = { w = { len = "o_lora_rank * heads * head_dim", weight = "o_a_proj.weight" }, x = { buffer = "o_heads" } }, grid = ["o_groups", "rows", "256"], kernel = "v4_o_group", op = "kernel" },
         ];
         params {
             cand_block {
@@ -174,8 +174,8 @@ family deepseek_v41 {
         node = [
             { bind = { idx = { buffer = "engram_ids" }, map = { len = "token_map_len", weight = "token_map" }, owned = { buffer = "engram_owned" }, state = { state = "engram_history" }, tokens = { buffer = "tokens" } }, grid = ["seqs"], kernel = "v41_engram_hash", op = "kernel" },
             { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, table = { len = "engram_table_rows * engram_head_dim", weight = "table.weight" }, table_scale = { len = "engram_table_rows * engram_head_dim / engram_table_group", weight = "table.scale" } }, grid = ["engram_heads", "rows"], kernel = "v41_engram_gather", op = "kernel" },
-            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_key" } }, grid = ["streams", "rows"], kernel = "v41_engram_key", op = "kernel" },
-            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_value" } }, grid = ["1", "rows"], kernel = "v41_engram_value", op = "kernel" },
+            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_key" } }, grid = ["streams", "rows", "256"], kernel = "v41_engram_key", op = "kernel" },
+            { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_value" } }, grid = ["1", "rows", "256"], kernel = "v41_engram_value", op = "kernel" },
             { bind = { k_weight = { len = "streams * hidden", weight = "k_weight" }, key = { buffer = "engram_key" }, out = { buffer = "streams" }, owned = { buffer = "engram_owned" }, q_weight = { len = "streams * hidden", weight = "q_weight" }, streams = { buffer = "streams" }, value = { buffer = "engram_value" } }, grid = ["streams", "rows"], kernel = "v41_engram_gate", op = "kernel" },
         ];
         params {
