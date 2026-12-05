@@ -63,3 +63,42 @@ Notation: token position `p`, layer `l`, `r = compress_ratios[l]`, `rms(v, w) = 
 Test: `crates/specrt/tests/v41_model.rs` on `tests/fixtures/tiny-deepseek-v41` (6 layers: ratios 0, 2, 2, 2, 1, 1; kv sources 1 and 4; index sources 1, 3, 4; candidate source 1 with 3 blocks of 4; Engram on layers 2 and 4 with orders 2 to 4; 2 streams). The reference is `scripts/tiny_deepseek_v41.py`, a plain torch port of the vLLM modules run on the CPU, which also writes the fixture and its word level tokenizer. `scripts/check_v41_reference.py` runs vLLM's own kernels (`fused_save_compress_norm` for ratios 1 and 2, `select_candidate_blocks` and `apply_candidate_mask`, `_hash_ids_kernel`, `_fused_engram_post_wkv_kernel`) on GPU1 against the port: compressor 1e-2 (bf16 latent), the rest equal or 4.8e-7. CPU: the nested config, layer kinds and values, slots of shared state, the stage cut rule, the plan, the module and the token map. GPU1: prefill max abs 3.9e-5 and 32 equal greedy decode steps, and four red checks (no Engram, no candidate blocks, no carried pre mix, the wrong kv source) that each miss by more than 1.3.
 
 Coverage: the architecture and the checkpoint format pass; V4.1-Flash and V4.1-Flash-1017 read SUPPORTED-WITH-OFFLOAD. Format (#1695): the flat rule `fp8` with `weight_block_size [32, 32]` and `scale_fmt ue8m0` reads linears as F8_E4M3 with a `<module>.scale` F8_E8M0 grid (`Checkpoint::block_scale`, decoded to bf16 at load); `[[quantization.expert_block_rules]]` gives `expert_dtype = fp4` the MXFP4 `expert_block`, loaded per expert from I8 `.weight` plus `.scale` (`block_per_expert`, the shared expert requantised to MXFP4). Engram tables with a `.scale` sibling load as `fp8g`: `kir_e4m3(table[i]) * kir_e8m0(table_scale[i / group])` in `v41_engram_gather` (`scale_of` param, `table_group` words). Engram tables of at least `min_bytes` (`[prelude.host."table.weight"]` and `table.scale` in the family) are not uploaded: the loader keeps the mapped shard, and each prelude launch copies only the gathered rows to a staging buffer (`stage_host_rows`, graphs off for such a model). The NVIDIA NVFP4 copies (modelopt NVFP4 experts with `quant_method fp8`, `engram_embed_quant = mxfp4`) are still UNKNOWN-QUANT, #1698. Real shards (#1697): `tests/v41_real.rs` loads a 4 layer cut of Flash and of Flash-1017 (layers 0, 1 with the 98 GB hosted Engram table, 2 at ratio 2, and layer 20 at ratio 1 as layer 3; 64 of 384 experts, built by `scripts/v41_real_subset.py`) and matches a torch reference from the same shard tensors (`scripts/v41_real_reference.py`, shared expert requantised to MXFP4 as specrt does) to 2.6e-5 per layer and 1e-4 on the logits, 6.7 GB peak host memory. Hosted tables are not in the prefetch plan. The attention nodes of the spec replace the stock attention kernels, and the rope kernel takes head_dim 512. Real format tiny fixture `tiny-deepseek-v41-ue8m0` (`tiny_deepseek_v41.py <dir> real`: F8_E4M3 32x32 blocks with e8m0 `.scale`, I8 MXFP4 experts, fp8 table with `[rows, groups]` scales; the reference runs the dequantised weights) is tested in `v41_ue8m0.rs`.
+
+### Decode bound on two cards (V4.1-Flash-1017, issue 1954)
+
+Setup: two stage layout (gpu0 layers 0 to 20, gpu1 20 to 40), 78 GB budget per card, 3,307 expert slots per stage, 24 GB host budget, experts in an NVMe page file, Engram tables of 1017 on NVMe (`models-nvme/deepseek-v4.1-flash-1017-engram`, different bytes from the base copy), greedy, one sequence. The 1017 checkpoint has 49 shards and every blob sha256 equals its Hub blob name.
+
+Measured link and disk (`src/bin/hostbench.rs`, 5 runs):
+
+| Path | Copy or read size | GB/s |
+|---|---|---|
+| Host to device, pinned | 64 KiB, 1 MiB, 18.9 MB (one expert), 64 MB | 31.5, 54.5, 57.2, 57.3 |
+| Host to device, pageable | same sizes | 6.5, 14.6, 19.9, 23.2 |
+| NVMe O_DIRECT random, 18.9 MB reads | queue depth 1, 4, 16, 32 | 10.4, 12.5, 11.7, 11.6 |
+| NVMe O_DIRECT random, 1 MiB reads | queue depth 1, 4, 16 | 4.9, 11.0, 11.8 |
+
+The 2.3 GB/s assumed in earlier placement configs is far under both the link and the disk. One decode token reads 6 experts in each of 40 layers, 4.51 GB (240 experts of 18.8 MB).
+
+Expert reuse, real trace of 127 decode steps (`scripts/expert_histogram.py`, per stage trace): the top 16 of 384 experts of a layer hold 37 percent of the picks (uniform 4.2), the top 64 hold 71.5 percent, the top 128 hold 90 percent.
+
+Cache policy on the same prompts (stage report after 127 calls):
+
+| Policy | Hit ratio stage 0, 1 | Host to VRAM bytes | Stage busy ms per call (0, 1) | NVMe wait ms per call (0, 1) |
+|---|---|---|---|---|
+| score (old default) | 0.0001, 0.0007 | 401 GB | 471, 369 | 265, 239 |
+| lru | 0.72, 0.73 | 192 GB | 342, 240 | 148, 134 |
+
+`score` promotes only experts whose pages are pinned in host memory, so with the experts on NVMe it never filled the cache. `effective_policy` now falls back to lru when any cached layer is not pinned. Replay of the real trace at 3,307 slots, cold start: lru 0.78 and 0.79, frequency 0.78 and 0.79, held out hotlist 0.85 and 0.90.
+
+Bound: tokens per second from the floor time of the missed bytes, 4.51 GB x (1 - hit ratio), at the measured rates above. The floor ignores compute, which the stage report puts at about 0.2 s per token for both stages today.
+
+| Hit ratio | Missed GB per token | NVMe at 12.5 GB/s | Pinned host at 57 GB/s |
+|---|---|---|---|
+| 0.50 | 2.25 | 5.5 tok/s | 25 |
+| 0.72 | 1.26 | 9.9 | 45 |
+| 0.90 | 0.45 | 28 | 126 |
+| 0.95 | 0.23 | 55 | 253 |
+
+On NVMe the 100 tok/s line needs a hit ratio of about 0.975. It is reachable only when misses come from pinned host memory, and 62 GB of host RAM (already in use) holds under a quarter of the 272 GB of experts. The pipelined server runs without the block drafter (`pipelined serving runs without MTP speculative decoding` in the log, `speculative.enabled` had no effect), so there is no acceptance figure and the with-draft bound is open.
+
+Decode after the lru fallback (two cards, 91 prompt tokens, 96 new tokens, second pass): 38.7 s wall, against 79.9 s with score (first pass, 56.2 s with lru).
