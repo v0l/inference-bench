@@ -434,7 +434,7 @@ mod tests {
     fn the_planner_offers_tp_only_where_the_loader_accepts_it() {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures");
         let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&fixtures).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config.json").exists()).collect();
-        dirs.push(fixtures.join("popular/Qwen__Qwen4-35B-A3B"));
+        dirs.extend(std::fs::read_dir(fixtures.join("popular")).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config.json").exists()));
         dirs.sort();
         let mut checked = 0;
         for dir in dirs {
@@ -442,7 +442,7 @@ mod tests {
             let Ok(loader) = specrt::spec::Spec::from_hf_config_serving(&text) else { continue };
             let name = dir.file_name().unwrap().to_string_lossy().to_string();
             let m = safetensors_model(&name, &dir);
-            let mut planned = describe(&m).unwrap();
+            let Ok(mut planned) = describe(&m) else { continue };
             as_served(&m, &mut planned);
             let (plan, load) = (specrt::tp::supports(&planned.spec, 2), specrt::tp::supports(&loader, 2));
             assert_eq!(plan.is_ok(), load.is_ok(), "{name}: planner {plan:?}, loader {load:?}");

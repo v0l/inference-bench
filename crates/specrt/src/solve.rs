@@ -630,11 +630,21 @@ mod tests {
         assert!(s.shortfall.is_none());
     }
 
-    fn state_kind_specs() -> Vec<(&'static str, Spec, KvDtype)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen4");
-        let mut qwen4 = Spec::from_hf_config_serving(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
-        qwen4.repo = dir.display().to_string();
-        vec![("stock k and v", spec(), KvDtype::Fp8), ("indexer and prelude states", qwen4, KvDtype::F16)]
+    fn state_kind_specs() -> Vec<(String, Spec, KvDtype)> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut out = vec![("stock k and v".to_string(), spec(), KvDtype::Fp8)];
+        for entry in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let dir = entry.path();
+            let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { continue };
+            let Ok(mut s) = Spec::from_hf_config_serving(&text) else { continue };
+            if crate::state::is_stock(&s.state) || s.attention_layers() == 0 {
+                continue;
+            }
+            s.repo = dir.display().to_string();
+            out.push((format!("non stock states of {}", dir.display()), s, KvDtype::F16));
+        }
+        assert!(out.len() > 1);
+        out
     }
 
     #[test]

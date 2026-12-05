@@ -971,14 +971,13 @@ mod tests {
     #[test]
     fn a_model_folder_that_is_the_hub_dir_lists_each_snapshot_by_its_repo_id() {
         let hub = temp("hubdir");
-        let config = fixture("qwen3-0.6b.config.json");
-        let snap = hf_model(&hub, "Qwen/Qwen4-35B-A3B", &config);
+        let snap = nested_checkout(&hub, "models--acme--Big-Model/snapshots/abc");
         let found = scan_folder(&hub);
         assert_eq!(found.len(), 1, "{:?}", found.iter().map(|m| &m.name).collect::<Vec<_>>());
-        assert_eq!(found[0].name, "Qwen/Qwen4-35B-A3B");
-        assert_eq!(found[0].model_id("specrt"), "Qwen/Qwen4-35B-A3B");
+        assert_eq!(found[0].name, "acme/Big-Model");
+        assert_eq!(found[0].model_id("specrt"), "acme/Big-Model");
         assert_eq!(found[0].path, snap);
-        assert_eq!(found[0].root, hub.join("models--Qwen--Qwen4-35B-A3B"));
+        assert_eq!(found[0].root, hub.join("models--acme--Big-Model"));
     }
 
     #[test]
