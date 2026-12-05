@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use cudarc::driver::CudaContext;
 use specrt::diskio::{DirectFile, ReadAt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -61,7 +61,7 @@ fn copies(ordinal: usize, sizes: &[usize], runs: usize) -> Result<()> {
     Ok(())
 }
 
-fn reads(path: &PathBuf, sizes: &[usize], depths: &[usize], bytes_each: usize) -> Result<()> {
+fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize) -> Result<()> {
     let file = Arc::new(DirectFile::open(path)?);
     let len = file.len()? as usize;
     println!("file {} len={} direct={}", path.display(), len, file.is_direct());
