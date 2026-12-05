@@ -90,15 +90,33 @@ Cache policy on the same prompts (stage report after 127 calls):
 
 `score` promotes only experts whose pages are pinned in host memory, so with the experts on NVMe it never filled the cache. `effective_policy` now falls back to lru when any cached layer is not pinned. Replay of the real trace at 3,307 slots, cold start: lru 0.78 and 0.79, frequency 0.78 and 0.79, held out hotlist 0.85 and 0.90.
 
-Bound: tokens per second from the floor time of the missed bytes, 4.51 GB x (1 - hit ratio), at the measured rates above. The floor ignores compute, which the stage report puts at about 0.2 s per token for both stages today.
+Compute per token, measured. The stage busy time contains the router sync wait (`router_wait_ms_per_call`, the host blocked on the previous layers' compute before it can read the router result), so with the lru fallback it is the compute time of the layers: 125 ms on stage 0 and 73 ms on stage 1 per token, 0.2 s in total. nsys of a 25 s decode window (87 tokens, `--trace=cuda`), kernel time per token:
+
+| Kernel | Stage 0 ms | Stage 1 ms | Launches per token (per stage) |
+|---|---|---|---|
+| `v4_o_group` (grouped o projection) | 39.5 | 40.9 | 20 |
+| `v41_engram_key` | 29.6 | 0 | 2 |
+| `v41_engram_value` | 28.4 | 0 | 2 |
+| `v4_q_matvec` | 8.4 | 8.5 | 20 |
+| `hyper_carry_pre` | 5.3 | 5.2 | 40 |
+| `moe_up_mx`, `moe_down_mx` | 3.6, 2.0 | 3.7, 2.0 | 20 |
+| `v41_topk` | 2.1 | 3.9 | 3 to 5 |
+| all kernels | 124.9 | 71.1 | about 480 |
+
+The kernel sum equals the stage compute: nothing is lost to launch gaps (gaps under 20 us total 0.15 ms per token, gaps from 20 us to 1 ms 0.6 ms). The 0.2 s was three head matvec kernels (`v4_o_group`, the two Engram projections and `v4_q_matvec`), which launched 8, 4, 1 and 64 blocks of 128 threads with one thread per output and a serial inner loop over thousands of inputs on a card with 188 SMs. The `head_matvec` row family now runs one warp per output with a shuffle reduction and takes a third grid axis that splits outputs over more blocks (`grid = [heads, rows, 256]` in the family spec). Same weights, same inputs: the tiny fixture on GPU1 matches the torch reference (`v41_model`, 14 passed), per token kernel time falls to 24.3 ms and 25.6 ms (`v4_o_group` 2.0, `v4_q_matvec` 2.5, the Engram projections off the top), and the 96 token request on two cards goes from 27.4 s to 12.6 s (0.13 s per token, 7.6 tok/s) with identical text. What is left per token is `hyper_carry_pre` 5.3 ms, `moe_up_mx` 3.5, `v41_topk` 2.1 to 3.8 and smaller kernels, about 25 ms per stage, 50 ms for two stages. The published four card system at 196 to 227 tok/s spends under 5 ms per token.
+
+Host syncs: the cached expert path reads the router result back once per layer (`router_syncs_per_call` 20 on each stage, 40 per token), each stalling the host until the layer's kernels finish, and only then queues the expert copy and the launches, so the copy cannot overlap the previous layer's compute. The time from the sync returning to the layer's kernels being queued (`load_ms_per_call`) is 55 and 49 ms per token, of which the NVMe read wait is 59 and 53 ms: the load time is the NVMe read.
+
+Bound with compute added, no overlap (what the code does today): time per token is the measured compute (50 ms for both stages) plus the missed bytes over the rate of the tier the miss comes from.
 
 | Hit ratio | Missed GB per token | NVMe at 12.5 GB/s | Pinned host at 57 GB/s |
 |---|---|---|---|
-| 0.50 | 2.25 | 5.5 tok/s | 25 |
-| 0.72 | 1.26 | 9.9 | 45 |
-| 0.90 | 0.45 | 28 | 126 |
-| 0.95 | 0.23 | 55 | 253 |
+| 0.50 | 2.25 | 5.2 tok/s | 9.9 |
+| 0.72 | 1.26 | 7.0 | 12.6 |
+| 0.90 | 0.45 | 10.5 | 16.3 |
+| 0.95 | 0.23 | 12.3 | 17.9 |
+| 1.00 | 0 | 20 | 20 |
 
-On NVMe the 100 tok/s line needs a hit ratio of about 0.975. It is reachable only when misses come from pinned host memory, and 62 GB of host RAM (already in use) holds under a quarter of the 272 GB of experts. The pipelined server runs without the block drafter (`pipelined serving runs without MTP speculative decoding` in the log, `speculative.enabled` had no effect), so there is no acceptance figure and the with-draft bound is open.
+With every expert resident the same code gives about 20 tok/s, so compute is the first bound on the way to 100 tok/s. The measured 0.13 s per token is the 50 ms of compute plus about 80 ms of waiting for misses at expert hit ratio 0.76 (51,224 hits against 16,020 missed experts on stage 0, the report's `misses` counts five tensor reads per expert). The load and router wait averages in the step report include the cold first request, so only the wall time of the later requests (12.6 s per 96 tokens) is a steady figure. The pipelined server runs without the block drafter (`pipelined serving runs without MTP speculative decoding` in the log, `speculative.enabled` had no effect), so there is no acceptance figure and the with-draft bound is open.
 
 Decode after the lru fallback (two cards, 91 prompt tokens, 96 new tokens, second pass): 38.7 s wall, against 79.9 s with score (first pass, 56.2 s with lru).
