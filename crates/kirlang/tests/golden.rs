@@ -502,14 +502,7 @@ fn segment_norm_statements_lower_byte_identical_to_their_toml() {
     }
 }
 
-const COMPOSE_STATEMENTS: [&str; 6] = [
-    "dit_copy",
-    "dit_silu_split",
-    "dit_gated_add",
-    "dit_row_gated_add",
-    "hc_act",
-    "dit_rms_norm",
-];
+const COMPOSE_STATEMENTS: [&str; 6] = ["dit_copy", "dit_silu_split", "dit_gated_add", "dit_row_gated_add", "hc_act", "dit_rms_norm"];
 
 #[test]
 fn compose_statements_lower_byte_identical_to_their_toml() {

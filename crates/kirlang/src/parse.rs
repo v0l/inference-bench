@@ -219,7 +219,8 @@ impl Parser {
                 }
                 let name = self.ident()?;
                 self.need("=")?;
-                let series = self.peek_ident() == Some("sum") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _))) && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
+                let series =
+                    self.peek_ident() == Some("sum") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _))) && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
                 let rhs = if series {
                     let span = self.span();
                     self.at += 3;

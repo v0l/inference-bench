@@ -292,7 +292,10 @@ impl Lower<'_> {
         let lets: Vec<(&Name, &Rhs)> = self.k.items.iter().filter_map(|i| if let Item::Let { name, rhs, .. } = i { Some((name, rhs)) } else { None }).collect();
         let stores: Vec<(&Access, &Expr)> = self.k.items.iter().filter_map(|i| if let Item::Store { dst, value } = i { Some((dst, value)) } else { None }).collect();
         let consts: Vec<(&Name, &ConstValue)> = self.k.items.iter().filter_map(|i| if let Item::Const { name, value, .. } = i { Some((name, value)) } else { None }).collect();
-        let ([(v, Rhs::Expr(Expr::Index(first))), (total, Rhs::Reduce(Reduce::Sum, square, _)), (inv, Rhs::Expr(norm)), (xv, Rhs::Expr(Expr::Index(again))), (w, Rhs::Expr(Expr::Index(weight)))], [(dst, value)]) = (lets.as_slice(), stores.as_slice())
+        let (
+            [(v, Rhs::Expr(Expr::Index(first))), (total, Rhs::Reduce(Reduce::Sum, square, _)), (inv, Rhs::Expr(norm)), (xv, Rhs::Expr(Expr::Index(again))), (w, Rhs::Expr(Expr::Index(weight)))],
+            [(dst, value)],
+        ) = (lets.as_slice(), stores.as_slice())
         else {
             return None;
         };
