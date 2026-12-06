@@ -462,6 +462,41 @@ fn group_shape(toml: &str) -> Shape {
 }
 
 #[test]
+fn state_write_statements_lower_byte_identical_to_their_toml() {
+    let names = [
+        "dsa_index_write",
+        "dsa_latent_write",
+        "g4_k_write_g",
+        "g4_k_write_s",
+        "g4_v_write_g",
+        "g4_v_write_s",
+        "hy4_ik_write",
+        "mla_latent_write",
+        "pool_index_write",
+        "qsa_index_raw_write",
+        "v41_ik_write",
+        "v41_raw_write",
+        "v4_csa_raw_write",
+        "v4_hca_raw_write",
+        "v4_idx_raw_write",
+        "v4_kv_write",
+    ];
+    for name in names {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn segment_norm_statements_lower_byte_identical_to_their_toml() {
     let names = [
         "block_kv_norm",
