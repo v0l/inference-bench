@@ -1,0 +1,101 @@
+family = "index_topk"
+kind = "kir-kernel"
+name = "hy4_index_topk"
+threads = 256
+
+[args]
+dim = "index_head_dim"
+expand = "index_kpool"
+heads = "index_heads"
+layers = "comp_i_layers"
+max_keys = "floor(max_context / index_kpool) + 1"
+out_row = "index_out"
+q_offset = 0
+q_row = "iq_w"
+topk = "index_pick"
+w_offset = "index_w_offset"
+w_row = "qkv_row"
+
+[[param]]
+access = "read"
+name = "q"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "w"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "keys"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "idx"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "scale"
+role = "value"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "w_scale"
+role = "value"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "ratio"
+role = "value"
+type = "i32"

@@ -1,0 +1,43 @@
+family = "group_norm"
+kind = "kir-kernel"
+name = "mamba2_gated_norm"
+threads = 128
+
+[args]
+eps = "norm_eps"
+g_offset = 0
+g_row = "ssm_in"
+input = "x * silu(g)"
+out_row = "ssm_inner"
+output = "w * n"
+w_group = "ssm_inner / ssm_groups"
+width = "ssm_inner / ssm_groups"
+x_offset = 0
+x_row = "ssm_inner"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "g"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"

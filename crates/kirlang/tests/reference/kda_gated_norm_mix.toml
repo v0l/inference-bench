@@ -1,0 +1,43 @@
+family = "group_norm"
+kind = "kir-kernel"
+name = "kda_gated_norm_mix"
+threads = 128
+
+[args]
+eps = "norm_eps"
+g_offset = "kda_g_offset"
+g_row = "mix_in"
+input = "x"
+out_row = "kda_qkv"
+output = "w * n * sigmoid(g)"
+w_group = 0
+width = "kda_head_dim"
+x_offset = 0
+x_row = "kda_qkv"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "g"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"

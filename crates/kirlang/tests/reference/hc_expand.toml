@@ -1,0 +1,21 @@
+family = "group_update"
+kind = "kir-kernel"
+name = "hc_expand"
+threads = 128
+
+[args]
+a_row = "hidden"
+expr = "a"
+groups = "hc_streams"
+width = "hidden"
+x_row = "hc_width"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "a"
+role = "activation"

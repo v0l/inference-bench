@@ -1,0 +1,170 @@
+family = "recurrence"
+kind = "kir-kernel"
+name = "mamba2_scan"
+
+[[input]]
+head = "ssm_state"
+name = "b"
+offset = "ssm_inner"
+per = "ssm_heads / ssm_groups"
+row = "ssm_conv"
+space = "key"
+src = "xbc"
+
+[[input]]
+head = "ssm_state"
+name = "c"
+offset = "ssm_inner + ssm_groups * ssm_state"
+per = "ssm_heads / ssm_groups"
+row = "ssm_conv"
+space = "key"
+src = "xbc"
+
+[[input]]
+head = "ssm_head_dim"
+name = "x"
+offset = 0
+row = "ssm_conv"
+space = "value"
+src = "xbc"
+
+[[input]]
+head = 1
+name = "dt_raw"
+offset = "ssm_inner + ssm_conv"
+row = "ssm_in"
+space = "scalar"
+src = "mix"
+
+[[input]]
+head = 1
+name = "a"
+offset = 0
+row = 0
+space = "scalar"
+src = "a_log"
+
+[[input]]
+head = 1
+name = "dtb"
+offset = 0
+row = 0
+space = "scalar"
+src = "dt_bias"
+
+[[input]]
+head = 1
+name = "d"
+offset = 0
+row = 0
+space = "scalar"
+src = "skip"
+
+[[param]]
+access = "read"
+name = "mix"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "xbc"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "a_log"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "dt_bias"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "skip"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "ssm"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_base"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "rows_per_seq"
+role = "value"
+type = "i32"
+
+[recurrence]
+keys = "ssm_state"
+ksplit = 4
+layers = "linear_layers"
+state = "ssm"
+values = "ssm_head_dim"
+
+[[stage]]
+expr = "softplus(dt_raw + dtb)"
+name = "dt"
+op = "scalar"
+
+[[stage]]
+expr = "exp(-exp(a) * dt)"
+name = "keep"
+op = "scalar"
+
+[[stage]]
+expr = "dt * x"
+name = "u"
+op = "value"
+
+[[stage]]
+expr = "keep"
+op = "decay"
+
+[[stage]]
+key = "b"
+op = "update"
+value = "u"
+
+[[stage]]
+key = "c"
+name = "o"
+op = "read"
+
+[[stage]]
+dst = "y"
+head = "ssm_head_dim"
+offset = 0
+op = "store"
+row = "ssm_inner"
+value = "o + d * x"

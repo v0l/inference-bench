@@ -462,6 +462,24 @@ fn group_shape(toml: &str) -> Shape {
 }
 
 #[test]
+fn group_norm_statements_lower_byte_identical_to_their_toml() {
+    let names = ["hc_norm", "ihc_norm", "kda_gated_norm", "kda_gated_norm_mix", "latent_norm", "mamba2_gated_norm"];
+    for name in names {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn state_write_statements_lower_byte_identical_to_their_toml() {
     let names = [
         "dsa_index_write",

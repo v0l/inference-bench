@@ -1,0 +1,197 @@
+family = "recurrence"
+kind = "kir-kernel"
+name = "kda_softplus_recurrence"
+
+[[const]]
+name = "dk"
+value = "kda_head_dim"
+
+[[input]]
+head = "kda_head_dim"
+name = "q"
+offset = 0
+row = "kda_row"
+space = "key"
+src = "mix"
+
+[[input]]
+head = "kda_head_dim"
+name = "k"
+offset = "kda_heads * kda_head_dim"
+row = "kda_row"
+space = "key"
+src = "mix"
+
+[[input]]
+head = "kda_head_dim"
+name = "v"
+offset = "2 * kda_heads * kda_head_dim"
+row = "kda_row"
+space = "value"
+src = "mix"
+
+[[input]]
+head = "kda_head_dim"
+name = "f"
+offset = "kda_gate_offset"
+row = "kda_gate_row"
+space = "key"
+src = "gates"
+
+[[input]]
+head = 1
+name = "b"
+offset = "kda_beta_offset"
+row = "kda_beta_row"
+space = "scalar"
+src = "betas"
+
+[[input]]
+head = "kda_head_dim"
+name = "dtb"
+offset = 0
+row = 0
+space = "key"
+src = "dt_bias"
+
+[[input]]
+head = 1
+name = "a"
+offset = 0
+row = 0
+space = "scalar"
+src = "a_log"
+
+[[param]]
+access = "read"
+name = "mix"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "betas"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "gates"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "dt_bias"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "a_log"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "kda"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_base"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "rows_per_seq"
+role = "value"
+type = "i32"
+
+[recurrence]
+keys = "kda_head_dim"
+ksplit = 4
+layers = "linear_layers"
+state = "kda"
+values = "kda_head_dim"
+
+[[stage]]
+expr = "q * q"
+name = "qq"
+op = "key_sum"
+
+[[stage]]
+expr = "k * k"
+name = "kk"
+op = "key_sum"
+
+[[stage]]
+expr = "q / sqrt(qq + 0.000001) * rsqrt(dk)"
+name = "qn"
+op = "key"
+
+[[stage]]
+expr = "k / sqrt(kk + 0.000001)"
+name = "kn"
+op = "key"
+
+[[stage]]
+expr = "exp(-exp(a) * softplus(f + dtb))"
+name = "decay"
+op = "key"
+
+[[stage]]
+expr = "sigmoid(b)"
+name = "beta"
+op = "scalar"
+
+[[stage]]
+expr = "decay"
+op = "decay"
+
+[[stage]]
+key = "kn"
+name = "mem"
+op = "read"
+
+[[stage]]
+expr = "(v - mem) * beta"
+name = "delta"
+op = "value"
+
+[[stage]]
+key = "kn"
+op = "update"
+value = "delta"
+
+[[stage]]
+key = "qn"
+name = "o"
+op = "read"
+
+[[stage]]
+dst = "y"
+head = "kda_head_dim"
+offset = 0
+op = "store"
+row = "kda_heads * kda_head_dim"
+value = "o"

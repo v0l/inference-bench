@@ -1,0 +1,134 @@
+family = "scan_attention"
+kind = "kir-kernel"
+name = "hy4_dsa_attention"
+threads = 128
+
+[geometry]
+k_width = "kv_lora_rank + qk_rope_head_dim"
+kv_rows = 1
+layers = "latent_layers"
+out_head = "kv_lora_rank"
+out_offset = 0
+out_row = "ql_w"
+v_offset = 0
+v_stride = "kv_lora_rank + qk_rope_head_dim"
+v_width = "kv_lora_rank"
+
+[[param]]
+access = "read"
+name = "qr"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "q_latent"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "idx"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "k_cache"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "v_cache"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "sinks"
+role = "weight"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "softmax_scale"
+role = "value"
+type = "f32"
+
+[[query]]
+head = "kv_lora_rank"
+offset = 0
+row = "ql_w"
+src = "q_latent"
+width = "kv_lora_rank"
+
+[[query]]
+head = "qk"
+offset = "qk_nope_head_dim"
+row = "qr_w"
+src = "qr"
+width = "qk_rope_head_dim"
+
+[[stage]]
+index = "idx"
+op = "select_from"
+row = "index_out"
+
+[[stage]]
+expr = "s * softmax_scale"
+name = "score"
+op = "epilogue"
+
+[[stage]]
+op = "online_softmax"
+sink = "sinks"
+value = "score"
