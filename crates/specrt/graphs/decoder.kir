@@ -30,6 +30,23 @@ graph decoder {
         { layers = ["mlp"], mlp = "dense", name = "split_mlp", node = [{ in = "x", op = "rmsnorm", out = "xn_planes", weight = "input_layernorm.weight" }, { in = "xn_planes", op = "linear", out = "act_planes", quant = "mlp", shard = "column", weight = "gate_up" }, { in = "act_planes", op = "linear", out = "x", quant = "mlp", shard = "row", weight = "down" }], when = "split+tensor_core" },
         { layers = ["mlp"], mlp = "sparse", name = "split_moe", node = [{ op = "moe_route" }, { op = "moe_experts" }, { op = "moe_combine" }], when = "split+tensor_core+moe" },
     ];
+    block_draft = [
+        { op = "block_in", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_expand", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_pre", weight = "0", when = "blockdraft+hyper+tensor_core" },
+        { in = "x", op = "rmsnorm", out = "xn", weight = "input_layernorm.weight", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_q", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_kv", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_out", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_pre", weight = "1", when = "blockdraft+hyper+tensor_core" },
+        { op = "moe_route", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "moe_experts", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "moe_combine", when = "blockdraft+hyper+tensor_core+moe" },
+        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
+        { op = "hyper_mean", when = "blockdraft+hyper+tensor_core" },
+        { op = "block_head", when = "blockdraft+hyper+tensor_core" },
+    ];
     head = [
         { op = "embed", out = "x" },
         { op = "position_add", when = "positions" },
@@ -86,23 +103,6 @@ graph decoder {
         { in = "x", op = "split", out = "xn_planes", when = "speculative+gated+tensor_core" },
         { in = "xn_planes", op = "linear", out = "mtp_logits", quant = "draft_head", shard = "vocab", weight = "mtp_head", when = "speculative+gated+tensor_core" },
         { op = "mtp_draft", when = "speculative+gated+tensor_core" },
-    ];
-    block_draft = [
-        { op = "block_in", when = "blockdraft+hyper+tensor_core" },
-        { op = "hyper_expand", when = "blockdraft+hyper+tensor_core" },
-        { op = "hyper_pre", weight = "0", when = "blockdraft+hyper+tensor_core" },
-        { in = "x", op = "rmsnorm", out = "xn", weight = "input_layernorm.weight", when = "blockdraft+hyper+tensor_core" },
-        { op = "block_q", when = "blockdraft+hyper+tensor_core" },
-        { op = "block_kv", when = "blockdraft+hyper+tensor_core" },
-        { op = "block_out", when = "blockdraft+hyper+tensor_core" },
-        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
-        { op = "hyper_pre", weight = "1", when = "blockdraft+hyper+tensor_core" },
-        { op = "moe_route", when = "blockdraft+hyper+tensor_core+moe" },
-        { op = "moe_experts", when = "blockdraft+hyper+tensor_core+moe" },
-        { op = "moe_combine", when = "blockdraft+hyper+tensor_core+moe" },
-        { op = "hyper_post", when = "blockdraft+hyper+tensor_core" },
-        { op = "hyper_mean", when = "blockdraft+hyper+tensor_core" },
-        { op = "block_head", when = "blockdraft+hyper+tensor_core" },
     ];
     tail = [
         { op = "hyper_mean", when = "hyper+tensor_core+headless" },
