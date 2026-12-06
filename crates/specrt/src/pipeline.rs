@@ -52,10 +52,7 @@ impl StageReport {
         let from_pinned = o.host_to_vram_bytes.saturating_sub(from_page_file);
         let rows = self.rows.map_or(0, |r| r.hits);
         let per_layer: Vec<String> = self.layer_picks.iter().enumerate().filter(|(_, p)| p.1 > 0).map(|(i, p)| format!("{}:{:.2}", self.first_layer + i, p.0 as f64 / p.1 as f64)).collect();
-        Some(format!(
-            "tiers resident_bytes={resident} pinned_host_bytes={from_pinned} page_file_bytes={from_page_file} host_row_cache_hits={rows} layer_hit_ratio=[{}]",
-            per_layer.join(" ")
-        ))
+        Some(format!("tiers resident_bytes={resident} pinned_host_bytes={from_pinned} page_file_bytes={from_page_file} host_row_cache_hits={rows} layer_hit_ratio=[{}]", per_layer.join(" ")))
     }
 }
 

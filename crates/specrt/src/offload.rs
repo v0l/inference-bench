@@ -394,7 +394,17 @@ pub struct Acquired {
 
 impl SlotBook {
     pub fn new(slots: usize, policy: Policy) -> Self {
-        SlotBook { page_of: vec![None; slots], slot_of: HashMap::new(), last_use: vec![0; slots], uses: vec![0; slots], pinned: vec![false; slots], reserved: vec![false; slots], clock: 0, policy, stats: OffloadStats::default() }
+        SlotBook {
+            page_of: vec![None; slots],
+            slot_of: HashMap::new(),
+            last_use: vec![0; slots],
+            uses: vec![0; slots],
+            pinned: vec![false; slots],
+            reserved: vec![false; slots],
+            clock: 0,
+            policy,
+            stats: OffloadStats::default(),
+        }
     }
 
     pub fn slots(&self) -> usize {
@@ -996,9 +1006,9 @@ mod tests {
             b.acquire(p, false, false).unwrap();
         }
         b.clear_unpinned();
-        assert_eq!(b.resident(100).is_some(), true);
-        assert_eq!(b.resident(101).is_some(), true);
-        assert_eq!(b.evict(100), true);
+        assert!(b.resident(100).is_some());
+        assert!(b.resident(101).is_some());
+        assert!(b.evict(100));
         assert_eq!(b.reserved_slots(), 1);
     }
     #[test]
