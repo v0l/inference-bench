@@ -712,7 +712,7 @@ impl RowBody {
     constexpr int H = {hidden};
     constexpr int W = N * H;
     constexpr int M = (2 + N) * N;
-    __shared__ float red[32];
+    __shared__ float part[32 * (M + 1)];
     __shared__ float raw[M];
     __shared__ float coef[M];
     const int row = blockIdx.y;
@@ -721,19 +721,33 @@ impl RowBody {
     const int warps = (blockDim.x + 31) >> 5;
     const float* s = streams + (size_t)row * W;
     float ss = 0.0f;
-    for (int i = threadIdx.x; i < W; i += blockDim.x) ss += s[i] * s[i];
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
-    if (lane == 0) red[warp] = ss;
+    float acc[M];
+#pragma unroll
+    for (int m = 0; m < M; m++) acc[m] = 0.0f;
+    for (int i = threadIdx.x; i < W; i += blockDim.x) {{
+        const float v = s[i];
+        ss += v * v;
+#pragma unroll
+        for (int m = 0; m < M; m++) acc[m] += proj[(size_t)m * W + i] * v;
+    }}
+    for (int o = 16; o > 0; o >>= 1) {{
+        ss += __shfl_xor_sync(0xffffffffu, ss, o);
+#pragma unroll
+        for (int m = 0; m < M; m++) acc[m] += __shfl_xor_sync(0xffffffffu, acc[m], o);
+    }}
+    if (lane == 0) {{
+        part[warp * (M + 1) + M] = ss;
+#pragma unroll
+        for (int m = 0; m < M; m++) part[warp * (M + 1) + m] = acc[m];
+    }}
     __syncthreads();
     float total = 0.0f;
-    for (int i = 0; i < warps; i++) total += red[i];
+    for (int i = 0; i < warps; i++) total += part[i * (M + 1) + M];
     const float inv = rsqrtf(total / W + {norm_eps}f);
-    for (int m = warp; m < M; m += warps) {{
-        const float* f = proj + (size_t)m * W;
-        float acc = 0.0f;
-        for (int i = lane; i < W; i += 32) acc += f[i] * s[i];
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
-        if (lane == 0) raw[m] = acc * inv;
+    for (int m = threadIdx.x; m < M; m += blockDim.x) {{
+        float t = 0.0f;
+        for (int i = 0; i < warps; i++) t += part[i * (M + 1) + m];
+        raw[m] = t * inv;
     }}
     __syncthreads();
     if (threadIdx.x == 0) {{
