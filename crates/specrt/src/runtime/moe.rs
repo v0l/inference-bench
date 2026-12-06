@@ -370,7 +370,7 @@ impl Runtime {
                     if e < 0 {
                         -1
                     } else if e >= shared_at {
-                        if g == 0 { (cache.slots as i32) + (e - shared_at) } else { -1 }
+                        if g == 0 { cache.shared_slot(w.index, (e - shared_at) as usize) as i32 } else { -1 }
                     } else {
                         slot_of.get(&(e as usize)).map_or(-1, |&s| s as i32)
                     }
@@ -417,7 +417,7 @@ impl Runtime {
             groups.truncate(1);
         }
         for (g, group) in groups.iter().enumerate() {
-            cache.load_group(&self.stream, host, group, g == 0 && has_shared, (&w.gate_up_bias, &w.down_bias))?;
+            cache.load_group(&self.stream, w.index, host, group, g == 0 && has_shared, (&w.gate_up_bias, &w.down_bias))?;
             let slot_of: std::collections::HashMap<usize, usize> = group.iter().map(|&(e, s, _)| (e, s)).collect();
             let remapped: Vec<i32> = routed
                 .iter()
@@ -425,7 +425,7 @@ impl Runtime {
                     if e < 0 {
                         -1
                     } else if e >= shared_at {
-                        if g == 0 { (cache.slots as i32) + (e - shared_at) } else { -1 }
+                        if g == 0 { cache.shared_slot(w.index, (e - shared_at) as usize) as i32 } else { -1 }
                     } else {
                         slot_of.get(&(e as usize)).map_or(-1, |&s| s as i32)
                     }

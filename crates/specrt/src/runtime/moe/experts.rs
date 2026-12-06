@@ -177,6 +177,7 @@ struct State {
     seen: ExpertHotlist,
     prior: Option<ExpertHotlist>,
     mirror: Vec<Vec<i32>>,
+    shared_ready: Vec<bool>,
 }
 
 struct Promotions<'a> {
@@ -262,12 +263,13 @@ impl ExpertCache {
         prior: Option<ExpertHotlist>,
         bias_dims: Option<(usize, usize)>,
     ) -> Result<Self> {
+        let held = if slots > local { shared * layers } else { shared };
         let bias = match bias_dims {
-            Some((inter, hidden)) => Some((compute.alloc_zeros::<f32>((slots + shared) * 2 * inter)?, compute.alloc_zeros::<f32>((slots + shared) * hidden)?)),
+            Some((inter, hidden)) => Some((compute.alloc_zeros::<f32>((slots + held) * 2 * inter)?, compute.alloc_zeros::<f32>((slots + held) * hidden)?)),
             None => None,
         };
         let ctx = compute.context().clone();
-        let stacks = like.allocate(compute, slots + shared)?;
+        let stacks = like.allocate(compute, slots + held)?;
         let addrs = pointers(compute, &stacks);
         let (lowest, _) = cudarc::driver::result::stream::get_priority_range()?;
         let scored = (settings.policy == Policy::Score).then(|| {
@@ -309,6 +311,7 @@ impl ExpertCache {
                 seen: ExpertHotlist::new(layers, local),
                 prior,
                 mirror: vec![Vec::new(); layers],
+                shared_ready: vec![false; layers],
             }),
         })
     }
@@ -348,6 +351,18 @@ impl ExpertCache {
 
     pub(in crate::runtime) fn hotlist(&self) -> ExpertHotlist {
         self.state.lock().unwrap().seen.clone()
+    }
+
+    pub(in crate::runtime) fn shared_slot(&self, layer: usize, s: usize) -> usize {
+        self.slots + if self.persistent_shared() { layer * self.shared } else { 0 } + s
+    }
+
+    fn persistent_shared(&self) -> bool {
+        self.slots > self.local
+    }
+
+    fn take_shared_load(&self, g: &mut State, layer: usize) -> bool {
+        !self.persistent_shared() || !std::mem::replace(&mut g.shared_ready[layer], true)
     }
 
     fn page(&self, layer: usize, expert: usize) -> usize {
@@ -473,10 +488,11 @@ impl ExpertCache {
             mapping.push((e, slot));
         }
         self.count_picks(layer, mapping.len() - copies.len(), mapping.len());
+        let load_shared = with_shared && self.take_shared_load(g, layer);
         let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
-            if with_shared {
+            if load_shared {
                 for s in 0..self.shared {
-                    self.enqueue(host, self.local + s, self.slots + s, &mut stats)?;
+                    self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats)?;
                 }
             }
             Ok(())
@@ -494,9 +510,9 @@ impl ExpertCache {
         let (table, full) = match g.scored.as_mut() {
             Some(book) => {
                 book.poll(|ev| ev.is_complete());
-                crate::offload::pointer_table_of(|p| book.resident(p), |e| self.page(layer, e), self.local, self.shared, self.slots)
+                crate::offload::pointer_table_of(|p| book.resident(p), |e| self.page(layer, e), self.local, self.shared, self.shared_slot(layer, 0))
             }
-            None => crate::offload::pointer_table(&g.book, |e| self.page(layer, e), self.local, self.shared, self.slots),
+            None => crate::offload::pointer_table(&g.book, |e| self.page(layer, e), self.local, self.shared, self.shared_slot(layer, 0)),
         };
         if crate::offload::expert_route(true, full, tokens, TABLE_MAX_TOKENS) == crate::offload::ExpertRoute::Staged {
             return Ok(None);
@@ -518,11 +534,11 @@ impl ExpertCache {
             unsafe { cudarc::driver::result::memcpy_htod_async(ptr, &table, compute.cu_stream()) }?;
             g.mirror[layer] = table;
         }
-        if self.shared > 0 {
+        if self.shared > 0 && self.take_shared_load(g, layer) {
             self.mark.record(compute)?;
             self.copy.wait(&self.mark)?;
             let mut stats = OffloadStats::default();
-            let queued = (0..self.shared).try_for_each(|s| self.enqueue(host, self.local + s, self.slots + s, &mut stats));
+            let queued = (0..self.shared).try_for_each(|s| self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats));
             match g.scored.as_mut() {
                 Some(b) => b.stats.absorb_io(&stats),
                 None => g.book.stats.absorb_io(&stats),
@@ -552,7 +568,7 @@ impl ExpertCache {
             let book = g.scored.as_mut().expect("score policy");
             let Some(slot) = book.fill(&[self.page(layer, expert)]).first().map(|p| p.1) else { return Ok(()) };
             drop(g);
-            self.load_group(compute, host, &[(expert, slot, true)], false, bias)?;
+            self.load_group(compute, layer, host, &[(expert, slot, true)], false, bias)?;
             return Ok(());
         }
         self.prefetch(compute, layer, host, &[expert])?;
@@ -577,11 +593,12 @@ impl ExpertCache {
         Ok(groups.into_iter().map(|grp| grp.into_iter().map(|p| (p.page - layer * self.local, p.slot, p.copy)).collect()).collect())
     }
 
-    pub(in crate::runtime) fn load_group(&self, compute: &Arc<CudaStream>, host: &HostExperts, group: &[(usize, usize, bool)], with_shared: bool, bias: Bias) -> Result<()> {
+    pub(in crate::runtime) fn load_group(&self, compute: &Arc<CudaStream>, layer: usize, host: &HostExperts, group: &[(usize, usize, bool)], with_shared: bool, bias: Bias) -> Result<()> {
         let mut copies: Vec<(usize, usize)> = group.iter().filter(|g| g.2).map(|g| (g.0, g.1)).collect();
         for &(e, slot) in &copies {
             self.copy_bias(compute, bias, e, slot)?;
         }
+        let with_shared = with_shared && self.take_shared_load(&mut self.state.lock().unwrap(), layer);
         if copies.is_empty() && !with_shared {
             return Ok(());
         }
@@ -591,7 +608,7 @@ impl ExpertCache {
         let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
             if with_shared {
                 for s in 0..self.shared {
-                    self.enqueue(host, self.local + s, self.slots + s, &mut stats)?;
+                    self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats)?;
                 }
             }
             Ok(())
