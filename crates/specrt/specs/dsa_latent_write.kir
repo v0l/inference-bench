@@ -1,22 +1,12 @@
-kir-kernel dsa_latent_write {
-    args {
-        layers = "latent_layers";
-        rows = 1;
-        src_offset = "q_lora_rank";
-        src_row = "qkv_row";
-        width = "kv_lora_rank + qk_rope_head_dim";
-    }
-    family = "state_write";
-    param = [
-        { access = "read", name = "src", role = "activation", type = "f32" },
-        { access = "write", name = "dst", role = "activation", type = "bf16" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-        { access = "read", name = "block_table", role = "activation", type = "i32" },
-        { access = "read", name = "slots", role = "activation", type = "i32" },
-        { access = "read", name = "pages", role = "value", type = "i32" },
-    ];
-    threads = 128;
+kernel dsa_latent_write over kv_lora_rank + qk_rope_head_dim per group threads 128 {
+    param src: f32 activation read;
+    param dst: bf16 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param block_table: i32 activation read;
+    param slots: i32 activation read;
+    param pages: i32 value read;
+    dst[paged(latent_layers, 1)] = src[row * qkv_row + q_lora_rank + i];
 }

@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, accumulate_form, e4m3_pair, norm_form, row_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, accumulate_form, e4m3_pair, norm_form, paged_store, row_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -251,8 +251,47 @@ impl Lower<'_> {
         self.decls(out)
     }
 
+    fn paged(&self, out: &mut Out) -> Option<R<()>> {
+        let (dst, args, value) = self.k.items.iter().find_map(|i| match i {
+            Item::Store { dst, value } => paged_store(dst).map(|a| (dst, a, value)),
+            _ => None,
+        })?;
+        Some((|| {
+            let Expr::Index(src) = value else { return Err(Diagnostic::new(dst.buf.span, "a paged store writes a buffer read")) };
+            let ix = self.index(src)?;
+            let s = src.buf.span;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                return Err(Diagnostic::new(s, "a paged store reads along i with unit step"));
+            }
+            if !ix.has(Axis::Grp) {
+            } else if ix.coeff(Some(Axis::Grp)).text() != "width" {
+                return Err(Diagnostic::new(s, "a paged store reads one width per grp"));
+            }
+            let mut f = vec![
+                ("src_row", self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?),
+                ("src_offset", self.coeff(&ix.coeff(None), s, "offset")?),
+                ("layers", self.size_expr(&args[0], "paged layers")?),
+                ("rows", self.size_expr(&args[1], "paged rows")?),
+                ("width", size(&self.k.extent)),
+            ];
+            if let Some(stride) = args.get(2) {
+                f.push(("stride", self.size_expr(stride, "paged stride")?));
+            }
+            self.head("state_write", out);
+            out.line("\n[args]");
+            for (k, v) in &f {
+                out.line(format!("{k} = {v}"));
+            }
+            self.decls(out)
+        })())
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if let Some(done) = self.paged(&mut out) {
+            done?;
+            return Ok(out.text);
+        }
         if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. })) {
             self.matvec(&mut out)?;
             return Ok(out.text);

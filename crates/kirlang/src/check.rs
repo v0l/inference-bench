@@ -70,6 +70,14 @@ pub const ROPE: &str = "rope";
 pub const ROPE_INVERSE: &str = "rope_inverse";
 pub const LAYER_NORM: &str = "layer_norm";
 pub const BLOCK_POOL: &str = "block_pool";
+pub const PAGED: &str = "paged";
+
+pub fn paged_store(dst: &Access) -> Option<&[Expr]> {
+    match &dst.index {
+        Expr::Call(n, args) if n.text == PAGED => Some(args),
+        _ => None,
+    }
+}
 
 pub enum RowForm<'a> {
     Rope { at: &'a Access, rot: &'a Expr, style: &'a Name, invert: bool, trig: Option<(&'a Name, &'a Name)> },
@@ -145,7 +153,7 @@ impl Scope<'_> {
         if self.gpu(n) {
             return;
         }
-        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PLANES {
+        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PAGED || n.text == PLANES {
             self.err(n.span, format!("{:?} is an axis or a builtin and cannot be redefined", n.text));
         } else if self.def(&n.text).is_some() {
             self.err(n.span, format!("{:?} is defined twice", n.text));
@@ -232,6 +240,10 @@ impl Scope<'_> {
                 }
                 Item::Store { dst, value } => {
                     stores += 1;
+                    if let Some(args) = paged_store(dst) {
+                        self.paged(k, dst, args, value);
+                        continue;
+                    }
                     if let Some(rest) = accumulate_form(dst, value).filter(|_| k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. }))) {
                         self.value(rest);
                         self.write(dst);
@@ -290,6 +302,27 @@ impl Scope<'_> {
                 _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
             },
             _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
+        }
+    }
+
+    fn paged(&mut self, k: &Kernel, dst: &Access, args: &[Expr], value: &Expr) {
+        if k.shape != Shape::Group {
+            self.err(dst.buf.span, "a paged store needs a per group kernel");
+        }
+        if !(2..=3).contains(&args.len()) {
+            self.err(dst.buf.span, "paged takes paged(layers, rows) or paged(layers, rows, stride)");
+        }
+        for a in args {
+            self.plain(a);
+        }
+        match value {
+            Expr::Index(src) => self.read(src),
+            other => self.err(other.span(), "a paged store writes a buffer read: dst[paged(layers, rows)] = src[...]"),
+        }
+        match self.param(dst) {
+            Some((Mode::Read, _)) => self.err(dst.buf.span, format!("store to {:?}, which is a read param", dst.buf.text)),
+            Some((_, Role::Value)) => self.err(dst.buf.span, format!("{:?} is a value param, not a buffer", dst.buf.text)),
+            _ => {}
         }
     }
 
@@ -463,7 +496,7 @@ impl Scope<'_> {
         if GPU_NAMES.contains(&n.text.as_str()) {
             return Some(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text)));
         }
-        if n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL {
+        if n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PAGED {
             return Some(Diagnostic::new(n.span, format!("{} is only the whole value of an in place store", n.text)));
         }
         if n.text == "rms_norm" {
