@@ -22,7 +22,7 @@ kernel engram_gate over hidden per group threads 128 {
     let qw = query_norm[grp * hidden + i];
     let qss = reduce sum(q * q);
     let qinv = rsqrt(qss / width + eps);
-    let dot = reduce sum((k * kinv * kw) * (q * qinv * qw));
+    let dot = reduce sum(k * kinv * kw * (q * qinv * qw));
     let g = dot * scale;
     let mag = sqrt(max(abs(g), 0.000001));
     let gate = sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)));

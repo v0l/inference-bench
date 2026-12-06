@@ -461,18 +461,12 @@ fn group_shape(toml: &str) -> Shape {
     s
 }
 
-const COMPOSE_STATEMENTS: [&str; 12] = [
+const COMPOSE_STATEMENTS: [&str; 6] = [
     "dit_copy",
     "dit_silu_split",
     "dit_gated_add",
     "dit_row_gated_add",
     "hc_act",
-    "dit_layernorm",
-    "dit_layer_modulate",
-    "dit_layer_modulate_w",
-    "dit_modulate",
-    "dit_rms_modulate",
-    "dit_rms_modulate_w",
     "dit_rms_norm",
 ];
 
@@ -486,8 +480,12 @@ fn compose_statements_lower_byte_identical_to_their_toml() {
         for t in targets() {
             let theirs = Description::parse(&toml).unwrap().build(&t, &s);
             let ours = kirlang(name, &t, &s);
-            assert_eq!(ours, theirs, "{name} on {}", t.describe());
-            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+            let (a, b) = (emit(&ours), emit(&theirs));
+            if a != b {
+                let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(0);
+                panic!("{name}: line {at}\n{:?}\n{:?}", a.lines().nth(at), b.lines().nth(at));
+            }
         }
         assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
     }

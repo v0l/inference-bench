@@ -1,20 +1,6 @@
-kir-kernel dit_copy {
-    args {
-        width = "split_width";
-    }
-    family = "compose";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "write", name = "out", role = "activation" },
-    ];
-    rows {
-        address = "advance";
-        iter = "grid";
-        per_row = ["x", "out"];
-    }
-    stage = [
-        { name = "v", op = "tile_load", src = "x" },
-        { dst = "out", op = "tile_store", value = "v" },
-    ];
-    threads = 256;
+kernel dit_copy over split_width per element threads 256 {
+    param x: f32 activation read;
+    param out: f32 activation write;
+    let v = x[row * width + i];
+    out[row * width + i] = v;
 }
