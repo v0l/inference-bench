@@ -1,0 +1,34 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_unpatchify_last"
+threads = 256
+
+[args]
+width = "grid_elems"
+
+[[param]]
+access = "read"
+name = "tokens"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "velocity"
+role = "activation"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["velocity"]
+
+[[stage]]
+at = ["i"]
+layout = "((latent_patch,patch_w,latent_patch,patch_h,grid_channels)):((grid_channels,in_channels,latent_patch * grid_channels,patch_w * in_channels,1))"
+name = "v"
+op = "tile_load"
+src = "tokens"
+
+[[stage]]
+dst = "velocity"
+op = "tile_store"
+value = "v"

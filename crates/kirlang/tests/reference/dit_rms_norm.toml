@@ -1,0 +1,66 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_rms_norm"
+threads = 256
+
+[args]
+width = "row_width"
+
+[[const]]
+name = "eps"
+value = "row_eps"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "gamma"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[rows]
+address = "advance"
+iter = "block"
+per_row = ["x", "out"]
+
+[[stage]]
+name = "v"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+expr = "v * v"
+name = "total"
+op = "block_sum"
+
+[[stage]]
+expr = "rsqrt(total / width + eps)"
+name = "inv"
+op = "epilogue"
+
+[[stage]]
+name = "u"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+name = "g"
+op = "tile_load"
+src = "gamma"
+
+[[stage]]
+expr = "g * u * inv"
+name = "y"
+op = "epilogue"
+
+[[stage]]
+dst = "out"
+op = "tile_store"
+value = "y"

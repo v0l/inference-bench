@@ -1,0 +1,42 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_patchify"
+threads = 256
+
+[args]
+width = "grid_elems"
+
+[[param]]
+access = "read"
+name = "grid"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["grid"]
+
+[[stage]]
+name = "v"
+op = "tile_load"
+src = "grid"
+
+[[stage]]
+at = ["i"]
+dst = "out_hi"
+layout = "((latent_patch,patch_w,latent_patch,patch_h,grid_channels)):((1,in_channels,latent_patch,patch_w * in_channels,latent_patch * latent_patch))"
+lo = "out_lo"
+op = "split_store"
+value = "v"

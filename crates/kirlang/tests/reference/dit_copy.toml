@@ -1,0 +1,32 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_copy"
+threads = 256
+
+[args]
+width = "split_width"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["x", "out"]
+
+[[stage]]
+name = "v"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+dst = "out"
+op = "tile_store"
+value = "v"

@@ -1,0 +1,52 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_table_add"
+threads = 256
+
+[args]
+width = "table_out"
+
+[[param]]
+access = "read"
+name = "table"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "temb"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["out"]
+
+[rows.stride]
+temb = "table_in"
+
+[[stage]]
+name = "tab"
+op = "tile_load"
+src = "table"
+
+[[stage]]
+at = ["i"]
+layout = "((table_in,table_rep)):((1,0))"
+name = "e"
+op = "tile_load"
+src = "temb"
+
+[[stage]]
+expr = "tab + e"
+name = "y"
+op = "epilogue"
+
+[[stage]]
+dst = "out"
+op = "tile_store"
+value = "y"
