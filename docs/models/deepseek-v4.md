@@ -149,8 +149,16 @@ Same prompts, greedy, one sequence, 96 token request, steady requests of one ses
 | Router syncs per token | 40 | 40 |
 | Bytes from the page file per generated token, both stages | 5.7 GB (master: 275 and 277 GB per 96 call request) | 0.71 GB (new: 34.3 GB on each stage per 96 call request; a request is one prefill call of 58 tokens plus 95 decode calls, so this slightly overstates the decode figure) |
 | Bytes from pinned host memory per generated token, both stages | n/a | 0.04 GB (36.1 minus 34.3 GB of host to VRAM copies per stage per request) |
-| Ttft warm | 13.1 s (image request, #1865) | not measured on a text prompt in this issue |
+| Ttft warm | 13.1 s (image request, #1865) | 0.59 s for the 11 token prompts (1 token reply, 3 repeats 0.59 to 0.79 s), 2.9 s for the 58 token agent prompt (first repeat 9.2 s) |
 | With DSpark | not served | not served: the pipelined path does not run the drafter |
 | Published 4 card system | 196 to 227 tok/s, 705 to 729 tok/s with 8 requests | |
 
 100 tok/s is 13 times away. The measured bound on this machine with the code as it is: 50 ms of compute plus 40 router syncs plus the miss wait, which is the NVMe read at 12.5 GB/s for about 0.71 GB per token, about 57 ms. Compute alone allows 20 tok/s. To reach 100 tok/s the compute per token has to fall from 50 ms to under 5 ms (the published system spends under 5 ms), which needs the remaining kernels (`hyper_carry_pre` 5.3 ms, `moe_up_mx` 3.5, `v41_topk` 2.1 to 3.8 per stage) fused or launched once per step instead of per layer, and the missed experts have to come from memory at 57 GB/s, not from NVMe: 4.51 GB per token at hit ratio 0.95 is 0.23 GB, 4 ms, so a hit ratio near 0.95 from host memory would fit, but 62 GB of host RAM holds under a quarter of the 272 GB of experts. Two more cards would hold the experts the way the published system does (320 GB of compute weights over 384 GB of cards).
+
+Levers tried in the last round, with the same alternating session method:
+
+| Lever | Result | Decision |
+|---|---|---|
+| Prefetch the next layer's experts from the previous token's picks (device copy overlapping this layer's kernels) | Not built. Replay of the real trace (`scripts/guess_misses.py`, 3,307 slots): of 4,147 and 4,007 misses on stage 0 and 1, none was among the previous token's picks at that layer, which is expected since those picks are resident. The previous token's picks cover 0.25 and 0.28 of the experts a layer needs (`scripts/guess_coverage.py`), and those are the ones the cache already holds. | The guess has no value as a prefetch for the misses. The router result of the same layer is the only predictor, so removing the 40 syncs needs a device side gather of the missing list, not done. |
+| 8 I/O threads instead of 4 for the page file reads | base 12.67 and 12.54 s, 8 threads 12.80 and 12.64 s per request, same answer md5 | Not kept, within the 6 to 9 percent spread. 4 threads stay. |
+| DSpark round touching the union of 5 positions | Replay of the real trace (`scripts/round_union.py`): a round of 5 needs 20.5 and 19.3 experts per layer against 6 for one token, and misses per token at 100 percent acceptance stay 23 and 21 (one token: 22 and 21). | With the experts on NVMe a 5 position round does not lower the miss bytes per accepted token, so the drafter can only pay through its fewer sequential steps, not through fewer misses. The pipelined path does not run the drafter, so no acceptance was measured. |
