@@ -136,3 +136,21 @@ The A/A control is the same binary in two sessions: old differs by 2.5 s between
 Hot set lever (`hot_fraction` 0.5: half of each stage's 3,307 slots filled from a hotlist built from the 127 step trace and never evicted, the rest under lru; four sessions alternating hot, plain, hot, plain, same prompt, same answer md5): hot 15.3 s and 15.4 s per request (range 15.2 to 15.5), plain 12.7 s and 12.7 s (range 12.7 to 12.9). The spread is 0.1 s, the hot set is 2.7 s slower, so it does not pay and `hot_fraction` stays 0 (the option remains, off). The held out replay (`scripts/hotset_replay.py`) had predicted a higher hit ratio at 50 percent reserved (0.84 against 0.74 on stage 0) on the same trace the hotlist came from, so the replay and the live run disagree. The cause was not measured: the replay does not model the scratch slots, the per pass slot cap or the start up copies.
 
 Per tier report: the step report now carries, per stage, `tiers resident_bytes`, `pinned_host_bytes`, `page_file_bytes`, `host_row_cache_hits` and `layer_hit_ratio=[layer:ratio ...]` (tests in `sched.rs`). Resident bytes are slot hits times the expert size, page file bytes are the O_DIRECT reads, pinned host bytes are the rest of the host to VRAM copies.
+
+### Result on two cards (issue 1954)
+
+Same prompts, greedy, one sequence, 96 token request, steady requests of one session (the first request of a session is slower while the row caches warm), 1017 on two RTX PRO 6000, experts on NVMe, Engram tables on NVMe, 3,307 expert slots per stage:
+
+| | Start of the issue | Now |
+|---|---|---|
+| Decode tok/s | 1.24 to 1.41 (1.23 measured here on master) | 7.4 (12.5 to 13.7 s per 96 tokens, five session spread above) |
+| Expert slot hit ratio, stage 0 and 1 | 0.0001, 0.0007 | 0.72, 0.73 on a cold session, per layer 0.91 to 0.96 on stage 1 after the whole run |
+| Compute per token, both stages | 0.2 s | about 50 ms |
+| Router syncs per token | 40 | 40 |
+| Bytes per token from the page file | 5.8 GB (master session: 1,405 and 1,417 GB over 488 calls) | 1.17 GB (new session: 284 and 285 GB over 488 calls; calls include the prefill calls of the session, so this is bytes per call) |
+| Bytes per token from pinned host memory | n/a | 0.07 GB (16.8 and 15.1 GB over 488 calls) |
+| Ttft warm | 13.1 s (image request, #1865) | not measured on a text prompt in this issue |
+| With DSpark | not served | not served: the pipelined path does not run the drafter |
+| Published 4 card system | 196 to 227 tok/s, 705 to 729 tok/s with 8 requests | |
+
+100 tok/s is 13 times away. The measured bound on this machine with the code as it is: 50 ms of compute plus 40 router syncs plus the miss wait, which is the NVMe read at 12.5 GB/s for about 1.2 GB per call, about 90 ms. Compute alone allows 20 tok/s. To reach 100 tok/s the compute per token has to fall from 50 ms to under 5 ms (the published system spends under 5 ms), which needs the remaining kernels (`hyper_carry_pre` 5.3 ms, `moe_up_mx` 3.5, `v41_topk` 2.1 to 3.8 per stage) fused or launched once per step instead of per layer, and the missed experts have to come from memory at 57 GB/s, not from NVMe: 4.51 GB per token at hit ratio 0.95 is 0.23 GB, 4 ms, so a hit ratio near 0.95 from host memory would fit, but 62 GB of host RAM holds under a quarter of the 272 GB of experts. Two more cards would hold the experts the way the published system does (320 GB of compute weights over 384 GB of cards).
