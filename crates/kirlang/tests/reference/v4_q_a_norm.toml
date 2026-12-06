@@ -1,0 +1,10 @@
+family = "rmsnorm_segment"
+kind = "kir-kernel"
+name = "v4_q_a_norm"
+threads = 128
+
+[args]
+eps = "norm_eps"
+start = 0
+stride = "qkv_row"
+width = "q_lora_rank"

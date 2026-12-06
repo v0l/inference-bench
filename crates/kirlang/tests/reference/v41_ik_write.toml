@@ -1,0 +1,77 @@
+family = "state_write"
+kind = "kir-kernel"
+name = "v41_ik_write"
+threads = 64
+
+[args]
+layers = "comp_i_layers"
+rows = 1
+src_offset = 0
+src_row = "index_head_dim"
+width = "index_head_dim"
+
+[[param]]
+access = "read"
+name = "src"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "dst"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "ratio"
+role = "value"
+type = "i32"

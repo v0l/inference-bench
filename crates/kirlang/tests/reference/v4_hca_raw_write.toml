@@ -1,0 +1,66 @@
+family = "state_write"
+kind = "kir-kernel"
+name = "v4_hca_raw_write"
+threads = 128
+
+[args]
+layers = "raw_layers"
+rows = 1
+src_offset = "q_lora_rank + head_dim"
+src_row = "qkv_row"
+stride = "4 * head_dim"
+width = "2 * head_dim"
+
+[[param]]
+access = "read"
+name = "src"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "dst"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"

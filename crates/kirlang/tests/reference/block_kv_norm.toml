@@ -1,0 +1,10 @@
+family = "rmsnorm_segment"
+kind = "kir-kernel"
+name = "block_kv_norm"
+threads = 128
+
+[args]
+eps = "norm_eps"
+start = 0
+stride = "head_dim"
+width = "head_dim"
