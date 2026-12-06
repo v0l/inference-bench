@@ -1949,6 +1949,14 @@ impl Runtime {
         self.layers.iter().flat_map(|l| l.prelude_host.iter()).map(|h| h.rows.stats()).reduce(|a, b| a.plus(&b))
     }
 
+    pub fn layer_picks(&self) -> Vec<(u64, u64)> {
+        self.expert_cache.as_ref().map(|c| c.layer_picks()).unwrap_or_default()
+    }
+
+    pub fn expert_entry_bytes(&self) -> u64 {
+        self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).map_or(0, |h| h.slot_bytes())
+    }
+
     pub fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
         let s = self.streamer.as_ref().map(|s| s.stats());
         let e = self.expert_cache.as_ref().map(|c| c.stats());

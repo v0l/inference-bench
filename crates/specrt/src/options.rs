@@ -963,6 +963,14 @@ const META: &[Meta] = &[
         range: (0, 0),
     },
     Meta {
+        key: "runtime.offload.hot_fraction",
+        label: "pinned hot share",
+        group: Group::Offload,
+        help: "Share of the expert slots, 0 to 1, filled from the hotlist and never evicted by the cache policy. 0 keeps every slot under the policy.",
+        choices: &[],
+        range: (0, 1),
+    },
+    Meta {
         key: "runtime.offload.promote_per_step",
         label: "promotions per step",
         group: Group::Offload,
@@ -1113,6 +1121,7 @@ fn populated_runtime() -> RuntimeOptions {
             promote_margin: 1.5,
             score_half_life: 8,
             promote_per_step: 4,
+            hot_fraction: 0.5,
             row_cache_mb: 3,
             table_dir: Some("x".into()),
         },

@@ -35,6 +35,28 @@ pub struct StageReport {
     pub offload: Option<crate::offload::OffloadStats>,
     #[serde(default)]
     pub rows: Option<crate::rowcache::RowCacheStats>,
+    #[serde(default)]
+    pub layer_picks: Vec<(u64, u64)>,
+    #[serde(default)]
+    pub expert_entry_bytes: u64,
+}
+
+impl StageReport {
+    pub fn tiers(&self) -> Option<String> {
+        let o = self.offload?;
+        if self.expert_entry_bytes == 0 {
+            return None;
+        }
+        let resident = o.vram_hits * self.expert_entry_bytes;
+        let from_page_file = o.nvme_read_bytes;
+        let from_pinned = o.host_to_vram_bytes.saturating_sub(from_page_file);
+        let rows = self.rows.map_or(0, |r| r.hits);
+        let per_layer: Vec<String> = self.layer_picks.iter().enumerate().filter(|(_, p)| p.1 > 0).map(|(i, p)| format!("{}:{:.2}", self.first_layer + i, p.0 as f64 / p.1 as f64)).collect();
+        Some(format!(
+            "tiers resident_bytes={resident} pinned_host_bytes={from_pinned} page_file_bytes={from_page_file} host_row_cache_hits={rows} layer_hit_ratio=[{}]",
+            per_layer.join(" ")
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -74,6 +96,11 @@ impl PipelineReport {
             .collect();
         let hop_ms = if self.hops == 0 { 0.0 } else { self.hop_secs / self.hops as f64 * 1000.0 };
         parts.push(format!("hop calls={} ms_per_hop={hop_ms:.2} bytes={}", self.hops, self.hop_bytes));
+        for (i, s) in self.stages.iter().enumerate() {
+            if let Some(t) = s.tiers() {
+                parts.push(format!("stage{i} {t}"));
+            }
+        }
         for (i, s) in self.stages.iter().enumerate() {
             if let Some(r) = s.rows {
                 parts.push(format!("stage{i} row_cache hits={} misses={} prefetched={} read_bytes={} hit_ratio={:.3}", r.hits, r.misses, r.prefetched, r.read_bytes, r.ratio()));
@@ -150,6 +177,9 @@ impl Pipeline {
             if let Some(p) = staged.runtime.offload.routing_trace.take() {
                 staged.runtime.offload.routing_trace = Some(stage_trace_path(&p, i, ranges.len()));
             }
+            if let Some(p) = staged.runtime.offload.hotlist.take() {
+                staged.runtime.offload.hotlist = Some(stage_trace_path(&p, i, ranges.len()));
+            }
             let rt = Runtime::load_stage(&staged, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);
@@ -197,6 +227,8 @@ impl Pipeline {
                     calls: st.calls,
                     offload: rt.offload_stats(),
                     rows: rt.row_cache_stats(),
+                    layer_picks: rt.layer_picks(),
+                    expert_entry_bytes: rt.expert_entry_bytes(),
                 })
                 .collect(),
             hop_secs: self.stats.time.as_secs_f64(),

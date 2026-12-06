@@ -393,8 +393,8 @@ mod tests {
         let s = Stats {
             pipeline: Some(specrt::pipeline::PipelineReport {
                 stages: vec![
-                    specrt::pipeline::StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 1.5, calls: 3, offload: Some(off(8, 2)), rows: None },
-                    specrt::pipeline::StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 2.5, calls: 3, offload: Some(off(1, 9)), rows: None },
+                    specrt::pipeline::StageReport { device: 0, first_layer: 0, end_layer: 20, busy_secs: 1.5, calls: 3, offload: Some(off(8, 2)), rows: None, layer_picks: Vec::new(), expert_entry_bytes: 0 },
+                    specrt::pipeline::StageReport { device: 1, first_layer: 20, end_layer: 40, busy_secs: 2.5, calls: 3, offload: Some(off(1, 9)), rows: None, layer_picks: Vec::new(), expert_entry_bytes: 0 },
                 ],
                 hop_secs: 0.03,
                 hops: 3,

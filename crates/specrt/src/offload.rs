@@ -31,6 +31,7 @@ pub struct OffloadSettings {
     pub promote_margin: f64,
     pub score_half_life: u32,
     pub promote_per_step: usize,
+    pub hot_fraction: f64,
     pub row_cache_mb: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table_dir: Option<String>,
@@ -67,6 +68,7 @@ impl Default for OffloadSettings {
             promote_margin: 1.15,
             score_half_life: 64,
             promote_per_step: 16,
+            hot_fraction: 0.0,
             row_cache_mb: 512,
             table_dir: None,
         }
@@ -357,6 +359,7 @@ pub struct SlotBook {
     last_use: Vec<u64>,
     uses: Vec<u64>,
     pinned: Vec<bool>,
+    reserved: Vec<bool>,
     clock: u64,
     policy: Policy,
     pub stats: OffloadStats,
@@ -391,7 +394,7 @@ pub struct Acquired {
 
 impl SlotBook {
     pub fn new(slots: usize, policy: Policy) -> Self {
-        SlotBook { page_of: vec![None; slots], slot_of: HashMap::new(), last_use: vec![0; slots], uses: vec![0; slots], pinned: vec![false; slots], clock: 0, policy, stats: OffloadStats::default() }
+        SlotBook { page_of: vec![None; slots], slot_of: HashMap::new(), last_use: vec![0; slots], uses: vec![0; slots], pinned: vec![false; slots], reserved: vec![false; slots], clock: 0, policy, stats: OffloadStats::default() }
     }
 
     pub fn slots(&self) -> usize {
@@ -405,8 +408,19 @@ impl SlotBook {
     pub fn evict(&mut self, page: usize) -> bool {
         let Some(slot) = self.slot_of.remove(&page) else { return false };
         self.page_of[slot] = None;
+        self.reserved[slot] = false;
         self.stats.evictions += 1;
         true
+    }
+
+    pub fn reserve(&mut self, page: usize) -> Option<Acquired> {
+        let got = self.acquire(page, false, true)?;
+        self.reserved[got.slot] = true;
+        Some(got)
+    }
+
+    pub fn reserved_slots(&self) -> usize {
+        self.reserved.iter().filter(|r| **r).count()
     }
 
     pub fn touch(&mut self, page: usize) -> Option<usize> {
@@ -423,6 +437,7 @@ impl SlotBook {
     pub fn clear_unpinned(&mut self) {
         for s in 0..self.page_of.len() {
             if !self.pinned[s]
+                && !self.reserved[s]
                 && let Some(old) = self.page_of[s].take()
             {
                 self.slot_of.remove(&old);
@@ -448,7 +463,7 @@ impl SlotBook {
         }
         let slot = match self.page_of.iter().position(Option::is_none) {
             Some(free) => free,
-            None => (0..self.page_of.len()).filter(|&s| !self.pinned[s]).min_by_key(|&s| match self.policy {
+            None => (0..self.page_of.len()).filter(|&s| !self.pinned[s] && !self.reserved[s]).min_by_key(|&s| match self.policy {
                 Policy::Lru | Policy::Score => (self.last_use[s], 0, s),
                 Policy::Frequency => (self.uses[s], self.last_use[s], s),
             })?,
@@ -970,6 +985,22 @@ impl OffloadPlan {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reserved_hot_pages_survive_a_scan_and_a_clear() {
+        use super::{Policy, SlotBook};
+        let mut b = SlotBook::new(4, Policy::Lru);
+        b.reserve(100).unwrap();
+        b.reserve(101).unwrap();
+        assert_eq!(b.reserved_slots(), 2);
+        for p in 0..20 {
+            b.acquire(p, false, false).unwrap();
+        }
+        b.clear_unpinned();
+        assert_eq!(b.resident(100).is_some(), true);
+        assert_eq!(b.resident(101).is_some(), true);
+        assert_eq!(b.evict(100), true);
+        assert_eq!(b.reserved_slots(), 1);
+    }
     #[test]
     fn score_policy_needs_every_layer_pinned_else_lru() {
         use super::{Policy, effective_policy};

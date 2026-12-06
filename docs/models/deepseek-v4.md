@@ -120,3 +120,15 @@ Bound with compute added, no overlap (what the code does today): time per token 
 With every expert resident the same code gives about 20 tok/s, so compute is the first bound on the way to 100 tok/s. The measured 0.13 s per token is the 50 ms of compute plus about 80 ms of waiting for misses at expert hit ratio 0.76 (51,224 hits against 16,020 missed experts on stage 0, the report's `misses` counts five tensor reads per expert). The load and router wait averages in the step report include the cold first request, so only the wall time of the later requests (12.6 s per 96 tokens) is a steady figure. The pipelined server runs without the block drafter (`pipelined serving runs without MTP speculative decoding` in the log, `speculative.enabled` had no effect), so there is no acceptance figure and the with-draft bound is open.
 
 Decode after the lru fallback (two cards, 91 prompt tokens, 96 new tokens, second pass): 38.7 s wall, against 79.9 s with score (first pass, 56.2 s with lru).
+
+Paired runs with the run to run spread (five server sessions alternating new, old, new, old, master; each session loads the model, then answers the same 96 token prompt four times after a warm up; greedy, every answer has the same md5 in all five sessions). Wall seconds per request, mean and range of the four measured requests:
+
+| Arm | Session | Mean | Range within session |
+|---|---|---|---|
+| master (`score` policy, old matvec) | 5 | 76.5 | 76.3 to 76.7 |
+| old (`lru` fallback, old matvec) | 2 | 27.2 | 26.8 to 27.7 |
+| old (same binary again) | 4 | 29.7 | 29.6 to 29.7 |
+| new (`lru`, warp matvec) | 1 | 12.55 | 12.54 to 12.57 |
+| new (same binary again) | 3 | 13.4 | 13.0 to 13.7 |
+
+The A/A control is the same binary in two sessions: old differs by 2.5 s between sessions (9 percent), new by 0.8 s (6 percent), and the in session range is under 1 s. The warp matvec gain is 2.19 times on the means and 1.96 times on the worst pairing (slowest new against fastest old); the `lru` fallback gain is 2.69 times and 2.57 on the worst pairing. Both gains are several times the spread, so both changes stay. Decode rates: master 1.25 tok/s, old 3.4, new 7.4.

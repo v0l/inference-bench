@@ -226,6 +226,8 @@ pub(in crate::runtime) struct ExpertCache {
     router_syncs: std::sync::atomic::AtomicU64,
     router_wait_nanos: std::sync::atomic::AtomicU64,
     load_nanos: std::sync::atomic::AtomicU64,
+    layer_picks: Mutex<Vec<(u64, u64)>>,
+    hot_fraction: f64,
     local: usize,
     top_k: usize,
     shared: usize,
@@ -293,6 +295,8 @@ impl ExpertCache {
             router_syncs: std::sync::atomic::AtomicU64::new(0),
             router_wait_nanos: std::sync::atomic::AtomicU64::new(0),
             load_nanos: std::sync::atomic::AtomicU64::new(0),
+            layer_picks: Mutex::new(vec![(0, 0); layers]),
+            hot_fraction: settings.hot_fraction.clamp(0.0, 1.0),
             local,
             top_k,
             shared,
@@ -321,6 +325,17 @@ impl ExpertCache {
     pub(in crate::runtime) fn count_router_wait(&self, nanos: u64) {
         self.router_syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.router_wait_nanos.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn count_picks(&self, layer: usize, hits: usize, total: usize) {
+        if let Some(p) = self.layer_picks.lock().unwrap().get_mut(layer) {
+            p.0 += hits as u64;
+            p.1 += total as u64;
+        }
+    }
+
+    pub(in crate::runtime) fn layer_picks(&self) -> Vec<(u64, u64)> {
+        self.layer_picks.lock().unwrap().clone()
     }
 
     pub(in crate::runtime) fn count_load(&self, nanos: u64) {
@@ -457,6 +472,7 @@ impl ExpertCache {
             }
             mapping.push((e, slot));
         }
+        self.count_picks(layer, mapping.len() - copies.len(), mapping.len());
         let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
             if with_shared {
                 for s in 0..self.shared {
@@ -553,6 +569,8 @@ impl ExpertCache {
         book.poll(|ev| ev.is_complete());
         let pages: Vec<usize> = routed.iter().map(|&(e, _)| self.page(layer, e)).collect();
         let groups = book.plan(&pages, borrow)?;
+        let missed: usize = groups.iter().flatten().filter(|p| p.copy).count();
+        self.count_picks(layer, pages.len() - missed.min(pages.len()), pages.len());
         for &(e, uses) in routed {
             book.record(self.page(layer, e), uses as f64 / rows.max(1) as f64);
         }
@@ -675,11 +693,13 @@ impl ExpertCache {
                 hosts.iter().flat_map(|(l, _, _)| (0..self.local).map(move |e| (*l, e))).collect()
             } else {
                 let Some(prior) = &g.prior else { return Ok(()) };
-                let mut pairs = prior.hottest(self.slots);
+                let reserve = (self.slots as f64 * self.hot_fraction) as usize;
+                let mut pairs = prior.hottest(if reserve > 0 { reserve } else { self.slots });
                 pairs.sort_unstable();
                 pairs
             }
         };
+        let reserve = (self.slots as f64 * self.hot_fraction) as usize;
         self.mark.record(compute)?;
         self.copy.wait(&self.mark)?;
         let mut g = self.state.lock().unwrap();
@@ -688,7 +708,8 @@ impl ExpertCache {
         let mut queued = Ok(());
         for (layer, e) in hot {
             let Some((_, host, _)) = hosts.iter().find(|(l, _, _)| *l == layer) else { continue };
-            if let Some(Acquired { slot, copy: true }) = g.book.acquire(self.page(layer, e), false, true)
+            let got = if reserve > 0 { g.book.reserve(self.page(layer, e)) } else { g.book.acquire(self.page(layer, e), false, true) };
+            if let Some(Acquired { slot, copy: true }) = got
                 && let Err(err) = self.enqueue(host, e, slot, &mut stats)
             {
                 queued = Err(err);
