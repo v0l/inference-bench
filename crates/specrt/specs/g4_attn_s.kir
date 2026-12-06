@@ -1,38 +1,22 @@
-kir-kernel g4_attn_s {
-    family = "scan_attention";
-    geometry {
-        k_width = "hd_s";
-        kv_rows = "kvh_s";
-        layers = "k_s_layers";
-        out_head = "hd_s";
-        out_offset = 0;
-        out_row = "o_dim";
-        v_offset = 0;
-        v_stride = "hd_s";
-        v_width = "hd_s";
-    }
-    param = [
-        { access = "read", name = "qkv", role = "activation", type = "f32" },
-        { access = "read", name = "k_cache", role = "activation", type = "bf16" },
-        { access = "read", name = "v_cache", role = "activation", type = "bf16" },
-        { access = "read", name = "block_table", role = "activation", type = "i32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "slots", role = "activation", type = "i32" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pages", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-        { access = "read", name = "window", role = "value", type = "i32" },
-    ];
-    query = [
-        { head = "hd_s", offset = 0, row = "qkv_row", src = "qkv", width = "hd_s" },
-    ];
-    stage = [
-        { expr = "s", name = "score", op = "epilogue" },
-        { expr = "window <= 0 || k_pos > q_pos - window", op = "mask" },
-        { op = "online_softmax", value = "score" },
-    ];
-    threads = 128;
+kernel g4_attn_s over 1 per scan threads 128 {
+    param qkv: f32 activation read;
+    param k_cache: bf16 activation read;
+    param v_cache: bf16 activation read;
+    param block_table: i32 activation read;
+    param pos: i32 activation read;
+    param slots: i32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    param layer: i32 value read;
+    param pages: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param window: i32 value read;
+    keys hd_s rows kvh_s layers k_s_layers;
+    values hd_s stride hd_s offset 0;
+    output o_dim head hd_s offset 0;
+    query qkv head hd_s offset 0 row qkv_row width hd_s;
+    let score = s;
+    mask window <= 0 || k_pos > q_pos - window;
+    softmax score;
 }

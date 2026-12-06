@@ -132,8 +132,10 @@ impl Parser {
             Shape::Element
         } else if self.keyword("group") {
             Shape::Group
+        } else if self.keyword("scan") {
+            Shape::Scan
         } else {
-            return self.expected("row, element or group");
+            return self.expected("row, element, group or scan");
         };
         self.need_keyword("threads")?;
         let threads = self.size()?;
@@ -150,6 +152,17 @@ impl Parser {
 
     fn item(&mut self) -> R<Item> {
         let item = match self.peek_ident() {
+            Some(k @ ("query" | "keys" | "values" | "mask" | "select" | "softmax" | "output" | "blocks" | "peers")) if matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) => {
+                let kind = Name { text: k.to_string(), span: self.span() };
+                self.at += 1;
+                let first = Some(self.expr()?);
+                let mut args = Vec::new();
+                while !matches!(self.toks.get(self.at), Some((Tok::Sym(";"), _))) {
+                    let key = self.ident()?;
+                    args.push((key, self.expr()?));
+                }
+                Item::Scan { kind, first, args }
+            }
             Some("param") => {
                 self.at += 1;
                 let name = self.ident()?;

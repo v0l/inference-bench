@@ -173,6 +173,10 @@ impl Scope<'_> {
         self.gpu(&k.name);
         self.size(&k.extent, k.span);
         self.size(&k.threads, k.span);
+        if k.shape == Shape::Scan {
+            self.scan_kernel();
+            return;
+        }
         let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         let mut stores = 0;
         for item in &k.items {
@@ -238,6 +242,7 @@ impl Scope<'_> {
                     }
                     self.define(name, Def::Value);
                 }
+                Item::Scan { .. } => {}
                 Item::Store { dst, value } => {
                     stores += 1;
                     if let Some(args) = paged_store(dst) {
@@ -287,6 +292,54 @@ impl Scope<'_> {
         }
         if stores == 0 {
             self.err(k.span, format!("kernel {:?} stores nothing", k.name.text));
+        }
+    }
+
+    fn scan_kernel(&mut self) {
+        let k = self.kernel;
+        let mut softmax = 0;
+        for item in &k.items {
+            match item {
+                Item::Param { name, role, mode, .. } => self.define(name, Def::Param(*mode, *role)),
+                Item::Const { name, .. } => self.define(name, Def::Const),
+                Item::Let { name, rhs: Rhs::Expr(_), .. } => self.define(name, Def::Value),
+                Item::Scan { kind, first, args } => {
+                    let allowed: &[&str] = match kind.text.as_str() {
+                        "query" => &["row", "head", "offset", "width"],
+                        "keys" => &["width", "rows", "layers"],
+                        "values" => &["stride", "offset", "width"],
+                        "output" => &["row", "head", "offset"],
+                        "blocks" => &["layers", "ratio", "slot", "topk", "index"],
+                        "peers" => &["count", "rows", "paged", "skip"],
+                        "select" => &["row"],
+                        "softmax" => &["sink"],
+                        _ => &[],
+                    };
+                    if kind.text == "softmax" {
+                        softmax += 1;
+                    }
+                    if first.is_none() {
+                        self.err(kind.span, format!("{} needs an argument", kind.text));
+                    }
+                    for (key, _) in args {
+                        if !allowed.contains(&key.text.as_str()) {
+                            self.err(key.span, format!("{} has no key {:?}; it takes {}", kind.text, key.text, allowed.join(", ")));
+                        }
+                    }
+                }
+                other => {
+                    let span = match other {
+                        Item::Store { dst, .. } => dst.buf.span,
+                        Item::Address { span } => *span,
+                        Item::Word { name, .. } | Item::Let { name, .. } => name.span,
+                        _ => k.span,
+                    };
+                    self.err(span, "a scan kernel holds params, consts, lets, query, keys, values, output, blocks, peers, select, mask and softmax");
+                }
+            }
+        }
+        if softmax != 1 {
+            self.err(k.span, format!("kernel {:?} needs exactly one softmax", k.name.text));
         }
     }
 

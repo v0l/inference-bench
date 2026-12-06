@@ -1,40 +1,24 @@
-kir-kernel dsa_attention {
-    family = "scan_attention";
-    geometry {
-        k_width = "kv_lora_rank + qk_rope_head_dim";
-        kv_rows = 1;
-        layers = "latent_layers";
-        out_head = "kv_lora_rank";
-        out_offset = 0;
-        out_row = "heads * kv_lora_rank";
-        v_offset = 0;
-        v_stride = "kv_lora_rank + qk_rope_head_dim";
-        v_width = "kv_lora_rank";
-    }
-    param = [
-        { access = "read", name = "qr", role = "activation", type = "f32" },
-        { access = "read", name = "q_latent", role = "activation", type = "f32" },
-        { access = "read", name = "idx", role = "activation", type = "i32" },
-        { access = "read", name = "k_cache", role = "activation", type = "bf16" },
-        { access = "read", name = "v_cache", role = "activation", type = "bf16" },
-        { access = "read", name = "block_table", role = "activation", type = "i32" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "slots", role = "activation", type = "i32" },
-        { access = "write", name = "out", role = "activation", type = "f32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pages", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-        { access = "read", name = "softmax_scale", role = "value", type = "f32" },
-    ];
-    query = [
-        { head = "kv_lora_rank", offset = 0, row = "heads * kv_lora_rank", src = "q_latent", width = "kv_lora_rank" },
-        { head = "qk_nope_head_dim + qk_rope_head_dim", offset = "qk_nope_head_dim", row = "heads * (qk_nope_head_dim + qk_rope_head_dim)", src = "qr", width = "qk_rope_head_dim" },
-    ];
-    stage = [
-        { index = "idx", op = "select_from", row = "index_topk" },
-        { expr = "s * softmax_scale", name = "score", op = "epilogue" },
-        { op = "online_softmax", value = "score" },
-    ];
-    threads = 128;
+kernel dsa_attention over 1 per scan threads 128 {
+    param qr: f32 activation read;
+    param q_latent: f32 activation read;
+    param idx: i32 activation read;
+    param k_cache: bf16 activation read;
+    param v_cache: bf16 activation read;
+    param block_table: i32 activation read;
+    param pos: i32 activation read;
+    param slots: i32 activation read;
+    param out: f32 activation write;
+    param layer: i32 value read;
+    param pages: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param softmax_scale: f32 value read;
+    keys kv_lora_rank + qk_rope_head_dim rows 1 layers latent_layers;
+    values kv_lora_rank stride kv_lora_rank + qk_rope_head_dim offset 0;
+    output heads * kv_lora_rank head kv_lora_rank offset 0;
+    query q_latent head kv_lora_rank offset 0 row heads * kv_lora_rank width kv_lora_rank;
+    query qr head qk_nope_head_dim + qk_rope_head_dim offset qk_nope_head_dim row heads * (qk_nope_head_dim + qk_rope_head_dim) width qk_rope_head_dim;
+    select idx row index_topk;
+    let score = s * softmax_scale;
+    softmax score;
 }

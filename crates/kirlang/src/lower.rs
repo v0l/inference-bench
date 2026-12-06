@@ -47,6 +47,14 @@ fn rename(e: &Expr, map: &[(&str, &str)]) -> Expr {
     }
 }
 
+fn scan_arg<'a>(args: &'a [(Name, Expr)], key: &str) -> Option<&'a Expr> {
+    args.iter().find(|(k, _)| k.text == key).map(|(_, v)| v)
+}
+
+fn scan_need<'a>(args: &'a [(Name, Expr)], kind: &Name, key: &str) -> R<&'a Expr> {
+    scan_arg(args, key).ok_or_else(|| Diagnostic::new(kind.span, format!("{} needs {key}", kind.text)))
+}
+
 struct Out {
     text: String,
 }
@@ -379,8 +387,79 @@ impl Lower<'_> {
         })())
     }
 
+    fn scan(&self, out: &mut Out) -> R<()> {
+        let text = |e: &Expr| e.to_string();
+        let quoted = |e: &Expr| match e {
+            Expr::Num(n, _) if n.parse::<i64>().is_ok() => n.clone(),
+            other => format!("{:?}", other.to_string()),
+        };
+        let scans: Vec<(&Name, &Expr, &Vec<(Name, Expr)>)> = self.k.items.iter().filter_map(|i| if let Item::Scan { kind, first: Some(f), args } = i { Some((kind, f, args)) } else { None }).collect();
+        let find = |kind: &str| scans.iter().find(|(k, _, _)| k.text == kind);
+        let arg = scan_arg;
+        let need = scan_need;
+        self.head("scan_attention", out);
+        if let (Some((kk, kw, ka)), Some((vk, vw, va)), Some((ok, orow, oa))) = (find("keys"), find("values"), find("output")) {
+            out.line("\n[geometry]");
+            out.line(format!("k_width = {}", quoted(kw)));
+            out.line(format!("kv_rows = {}", quoted(need(ka, kk, "rows")?)));
+            out.line(format!("layers = {}", quoted(need(ka, kk, "layers")?)));
+            out.line(format!("v_stride = {}", quoted(need(va, vk, "stride")?)));
+            out.line(format!("v_offset = {}", arg(va, "offset").map_or("0".to_string(), quoted)));
+            out.line(format!("v_width = {}", quoted(vw)));
+            out.line(format!("out_row = {}", quoted(orow)));
+            out.line(format!("out_head = {}", quoted(need(oa, ok, "head")?)));
+            out.line(format!("out_offset = {}", arg(oa, "offset").map_or("0".to_string(), quoted)));
+        }
+        for kind in ["blocks", "peers"] {
+            if let Some((_, first, args)) = find(kind) {
+                out.line(format!("\n[{kind}]"));
+                let lead = if kind == "blocks" { "cache" } else { "keys" };
+                out.line(format!("{lead} = {}", quoted(first)));
+                for (k, v) in args.iter() {
+                    out.line(format!("{} = {}", k.text, quoted(v)));
+                }
+            }
+        }
+        for (kind, first, args) in &scans {
+            if kind.text == "query" {
+                out.line("\n[[query]]");
+                out.line(format!("src = {}", quoted(first)));
+                for (k, v) in args.iter() {
+                    out.line(format!("{} = {}", k.text, quoted(v)));
+                }
+            }
+        }
+        self.decls(out)?;
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(e), .. } => out.stage("epilogue", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
+                Item::Scan { kind, first: Some(first), args } => match kind.text.as_str() {
+                    "mask" => out.stage("mask", &[("expr", self.render(first))]),
+                    "select" => {
+                        let row = need(args, kind, "row")?;
+                        out.stage("select_from", &[("index", format!("{:?}", text(first))), ("row", quoted(row))]);
+                    }
+                    "softmax" => {
+                        let mut f = vec![("value", format!("{:?}", text(first)))];
+                        if let Some(sink) = arg(args, "sink") {
+                            f.push(("sink", format!("{:?}", text(sink))));
+                        }
+                        out.stage("online_softmax", &f);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if self.k.shape == Shape::Scan {
+            self.scan(&mut out)?;
+            return Ok(out.text);
+        }
         if let Some(done) = self.paged(&mut out) {
             done?;
             return Ok(out.text);
@@ -405,7 +484,7 @@ impl Lower<'_> {
                     None => self.group(&mut out)?,
                 },
             },
-            Shape::Row | Shape::Element => {
+            Shape::Row | Shape::Element | Shape::Scan => {
                 if let Some(done) = self.segment_norm(&mut out) {
                     done?;
                 } else {

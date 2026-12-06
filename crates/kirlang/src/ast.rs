@@ -55,6 +55,7 @@ pub enum Shape {
     Row,
     Element,
     Group,
+    Scan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +190,7 @@ pub enum Item {
     Address { span: Span },
     Let { keep: Keep, name: Name, rhs: Rhs },
     Store { dst: Access, value: Expr },
+    Scan { kind: Name, first: Option<Expr>, args: Vec<(Name, Expr)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -311,6 +313,16 @@ impl Module {
                             }
                         }
                     }
+                    Item::Scan { kind, first, args } => {
+                        kind.span = Span::default();
+                        if let Some(e) = first {
+                            e.erase();
+                        }
+                        for (k, v) in args {
+                            k.span = Span::default();
+                            v.erase();
+                        }
+                    }
                     Item::Store { dst, value } => {
                         dst.erase();
                         value.erase();
@@ -348,6 +360,7 @@ impl Shape {
             Shape::Row => "row",
             Shape::Element => "element",
             Shape::Group => "group",
+            Shape::Scan => "scan",
         }
     }
 }
@@ -400,6 +413,16 @@ impl fmt::Display for Module {
                             Rhs::Reduce(Reduce::Max, e, _) => format!("reduce max({e})"),
                         };
                         writeln!(f, "    {} {} = {rhs};", keep.word(), name.text)?
+                    }
+                    Item::Scan { kind, first, args } => {
+                        write!(f, "    {}", kind.text)?;
+                        if let Some(e) = first {
+                            write!(f, " {e}")?;
+                        }
+                        for (k, v) in args {
+                            write!(f, " {} {v}", k.text)?;
+                        }
+                        writeln!(f, ";")?
                     }
                     Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.index)?,
                 }
