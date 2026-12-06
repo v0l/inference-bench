@@ -1,0 +1,82 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "latent_proj_out"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "h"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "b"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "m"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "xin"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "hv"
+op = "load"
+row = "hidden"
+src = "h"
+
+[[stage]]
+head = "hidden"
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+expr = "hv * wv"
+name = "d"
+op = "sum"
+
+[[stage]]
+head = 1
+name = "bv"
+op = "pick"
+row = 0
+src = "b"
+
+[[stage]]
+head = 0
+name = "mv"
+op = "pick"
+row = 1
+src = "m"
+
+[[stage]]
+head = 1
+name = "xv"
+op = "pick"
+row = "hidden"
+src = "xin"
+
+[[stage]]
+dst = "x"
+head = 1
+op = "put"
+row = "hidden"
+value = "xv + mv * (d + bv)"

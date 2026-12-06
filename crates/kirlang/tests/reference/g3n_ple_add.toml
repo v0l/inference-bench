@@ -1,0 +1,68 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_ple_add"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[param]]
+access = "read"
+name = "pout"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "sin"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "streams"
+role = "activation"
+
+[[stage]]
+name = "p"
+op = "load"
+row = "hidden"
+src = "pout"
+
+[[stage]]
+expr = "p * p"
+name = "ss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(ss / width + eps)"
+name = "inv"
+op = "scalar"
+
+[[stage]]
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+head = "hidden"
+name = "s"
+offset = "hidden"
+op = "load"
+row = "hc_width"
+src = "sin"
+
+[[stage]]
+dst = "streams"
+head = "hidden"
+offset = "hidden"
+op = "store"
+row = "hc_width"
+value = "s + p * inv * wv"

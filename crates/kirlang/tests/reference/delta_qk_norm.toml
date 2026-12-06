@@ -1,0 +1,65 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "delta_qk_norm"
+threads = "la_head_dim"
+
+[args]
+width = "la_head_dim"
+
+[[const]]
+name = "eps"
+value = 0.000001
+
+[[param]]
+access = "read"
+name = "mix"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "qn"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "kn"
+role = "activation"
+
+[[stage]]
+head = "la_head_dim"
+name = "q"
+op = "load"
+row = "la_conv_dim"
+src = "mix"
+
+[[stage]]
+head = "la_head_dim"
+name = "k"
+offset = "la_key_dim"
+op = "load"
+row = "la_conv_dim"
+src = "mix"
+
+[[stage]]
+expr = "q * q"
+name = "qss"
+op = "sum"
+
+[[stage]]
+expr = "k * k"
+name = "kss"
+op = "sum"
+
+[[stage]]
+dst = "qn"
+head = "la_head_dim"
+op = "store"
+row = "la_key_dim"
+value = "q * rsqrt(qss + eps) * rsqrt(width)"
+
+[[stage]]
+dst = "kn"
+head = "la_head_dim"
+op = "store"
+row = "la_key_dim"
+value = "k * rsqrt(kss + eps)"

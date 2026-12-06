@@ -1,0 +1,82 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "latent_proj_in"
+threads = 64
+
+[args]
+width = "latent_dim"
+
+[[param]]
+access = "read"
+name = "raw"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "scale"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "shift"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "b"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+
+[[stage]]
+head = 0
+name = "ls"
+op = "pick"
+row = 0
+src = "scale"
+
+[[stage]]
+head = 0
+name = "lb"
+op = "pick"
+row = 0
+src = "shift"
+
+[[stage]]
+name = "r"
+op = "load"
+row = "latent_dim"
+src = "raw"
+
+[[stage]]
+head = "latent_dim"
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+expr = "(r + lb) * ls * wv"
+name = "d"
+op = "sum"
+
+[[stage]]
+head = 1
+name = "bv"
+op = "pick"
+row = 0
+src = "b"
+
+[[stage]]
+dst = "y"
+head = 1
+op = "put"
+row = "hidden"
+value = "d + bv"

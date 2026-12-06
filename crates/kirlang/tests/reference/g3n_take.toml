@@ -1,0 +1,29 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_take"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "pred"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "v"
+op = "load"
+row = "hc_width"
+src = "pred"
+
+[[stage]]
+dst = "x"
+op = "store"
+row = "hidden"
+value = "v"

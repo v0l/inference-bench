@@ -1,0 +1,53 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "delta_conv"
+threads = 256
+
+[args]
+width = 256
+
+[[param]]
+access = "read"
+name = "lin"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "conv_w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "conv_state"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "slot"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "write"
+name = "mix"
+role = "activation"
+
+[[stage]]
+channels = "la_conv_dim"
+expr = "silu(x)"
+head = 256
+name = "v"
+op = "conv"
+row = "la_in_rows"
+slot = "slot"
+src = "lin"
+state = "conv_state"
+taps = "la_conv_k"
+weight = "conv_w"
+
+[[stage]]
+dst = "mix"
+head = 256
+op = "store"
+row = "la_conv_dim"
+value = "v"

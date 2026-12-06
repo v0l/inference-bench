@@ -1,0 +1,72 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "ple_add"
+threads = 128
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "gated"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "conv"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "ple"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[[stage]]
+head = "hidden"
+name = "a"
+op = "load"
+row = "streams * hidden"
+src = "x"
+
+[[stage]]
+head = "hidden"
+name = "g"
+op = "load"
+row = "streams * hidden"
+src = "gated"
+
+[[stage]]
+head = "hidden"
+name = "c"
+op = "load"
+row = "streams * hidden"
+src = "conv"
+
+[[stage]]
+expr = "g + c"
+name = "p"
+op = "value"
+
+[[stage]]
+dst = "ple"
+head = "hidden"
+op = "store"
+row = "streams * hidden"
+value = "p"
+
+[[stage]]
+dst = "out"
+head = "hidden"
+op = "store"
+row = "streams * hidden"
+value = "a + p"

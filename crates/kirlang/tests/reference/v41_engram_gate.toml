@@ -1,0 +1,125 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "v41_engram_gate"
+threads = 128
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "engram_eps"
+
+[[const]]
+name = "scale"
+value = "engram_gate_scale"
+
+[[param]]
+access = "read"
+name = "key"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "value"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "owned"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "streams"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "q_weight"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "k_weight"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[[stage]]
+head = "hidden"
+name = "k"
+op = "load"
+row = "hc_width"
+src = "key"
+
+[[stage]]
+head = "hidden"
+name = "h"
+op = "load"
+row = "hc_width"
+src = "streams"
+
+[[stage]]
+head = "hidden"
+name = "qw"
+op = "load"
+src = "q_weight"
+
+[[stage]]
+head = "hidden"
+name = "kw"
+op = "load"
+src = "k_weight"
+
+[[stage]]
+expr = "h * h"
+name = "hss"
+op = "sum"
+
+[[stage]]
+expr = "k * k"
+name = "kss"
+op = "sum"
+
+[[stage]]
+expr = "h * qw * kw * k"
+name = "dot"
+op = "sum"
+
+[[stage]]
+expr = "dot * rsqrt(hss / width + eps) * rsqrt(kss / width + eps) * scale"
+name = "g"
+op = "scalar"
+
+[[stage]]
+expr = "sqrt(max(abs(g), 0.000001))"
+name = "mag"
+op = "scalar"
+
+[[stage]]
+expr = "sigmoid(select(g < 0.0, -mag, mag))"
+name = "gate"
+op = "scalar"
+
+[[stage]]
+name = "v"
+op = "load"
+row = "hidden"
+src = "value"
+
+[[stage]]
+name = "own"
+op = "pick"
+row = 1
+src = "owned"
+
+[[stage]]
+dst = "out"
+head = "hidden"
+op = "store"
+row = "hc_width"
+value = "h + own * gate * v"

@@ -401,6 +401,84 @@ fn symbols(toml: &str) -> Vec<String> {
     out
 }
 
+const GROUP_MAP_STATEMENTS: [&str; 29] = [
+    "delta_conv",
+    "delta_gated_norm",
+    "delta_qk_norm",
+    "engram_gate",
+    "g3n_collapse",
+    "g3n_correct",
+    "g3n_expand",
+    "g3n_laurel_add",
+    "g3n_laurel_left",
+    "g3n_ple_add",
+    "g3n_predict",
+    "g3n_router_s",
+    "g3n_router_x",
+    "g3n_scaled",
+    "g3n_take",
+    "g4_ple_add",
+    "hy4_out_gate",
+    "ihc_coef_post",
+    "ihc_coef_pre",
+    "ihc_head_coef",
+    "latent_proj_in",
+    "latent_proj_norm",
+    "latent_proj_out",
+    "mla_out_gate",
+    "ple_add",
+    "ple_gate",
+    "stream_replace",
+    "stream_replace_unbiased",
+    "v41_engram_gate",
+];
+
+fn quoted(v: &toml::Value, out: &mut Vec<String>) {
+    match v {
+        toml::Value::String(text) => {
+            for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if w.starts_with(|c: char| c.is_ascii_alphabetic()) && !out.iter().any(|o| o == w) {
+                    out.push(w.to_string());
+                }
+            }
+        }
+        toml::Value::Array(a) => a.iter().for_each(|x| quoted(x, out)),
+        toml::Value::Table(t) => t.values().for_each(|x| quoted(x, out)),
+        _ => {}
+    }
+}
+
+fn group_shape(toml: &str) -> Shape {
+    let table: toml::Table = toml::from_str(toml).unwrap();
+    let mut names = Vec::new();
+    table.values().for_each(|v| quoted(v, &mut names));
+    let mut s = shape().word("la_gate", "silu");
+    for name in names {
+        if s.get(&name).is_none() && shape().get(&name).is_none() {
+            let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            s = s.num(&name, (64u32 << (h % 4)) as f64);
+        }
+    }
+    s
+}
+
+#[test]
+fn group_map_statements_lower_byte_identical_to_their_toml() {
+    for name in GROUP_MAP_STATEMENTS {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert!(theirs.is_ok() || t.language != Language::Cuda, "{name}: {theirs:?}");
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+    }
+}
+
 fn matvec_shape(syms: &[String]) -> Shape {
     let mut s = Shape::new();
     for name in syms {

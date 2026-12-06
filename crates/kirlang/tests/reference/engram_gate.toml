@@ -1,0 +1,197 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "engram_gate"
+threads = 128
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "engram_norm_eps"
+
+[[const]]
+name = "scale"
+value = "engram_gate_scale"
+
+[[param]]
+access = "read"
+name = "key"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "key_bias"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "value"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "value_bias"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "streams"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "key_norm"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "query_norm"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "gamma"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "branch"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "owned"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out"
+role = "activation"
+
+[[stage]]
+head = "hidden"
+name = "k0"
+op = "load"
+row = "hc_width"
+src = "key"
+
+[[stage]]
+head = "hidden"
+name = "kb"
+op = "load"
+src = "key_bias"
+
+[[stage]]
+expr = "k0 + kb"
+name = "k"
+op = "value"
+
+[[stage]]
+head = "hidden"
+name = "kw"
+op = "load"
+src = "key_norm"
+
+[[stage]]
+expr = "k * k"
+name = "kss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(kss / width + eps)"
+name = "kinv"
+op = "scalar"
+
+[[stage]]
+head = "hidden"
+name = "q"
+op = "load"
+row = "hc_width"
+src = "streams"
+
+[[stage]]
+head = "hidden"
+name = "qw"
+op = "load"
+src = "query_norm"
+
+[[stage]]
+expr = "q * q"
+name = "qss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(qss / width + eps)"
+name = "qinv"
+op = "scalar"
+
+[[stage]]
+expr = "(k * kinv * kw) * (q * qinv * qw)"
+name = "dot"
+op = "sum"
+
+[[stage]]
+expr = "dot * scale"
+name = "g"
+op = "scalar"
+
+[[stage]]
+expr = "sqrt(max(abs(g), 0.000001))"
+name = "mag"
+op = "scalar"
+
+[[stage]]
+expr = "sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)))"
+name = "gate"
+op = "scalar"
+
+[[stage]]
+name = "v0"
+op = "load"
+row = "hidden"
+src = "value"
+
+[[stage]]
+name = "vb"
+op = "load"
+src = "value_bias"
+
+[[stage]]
+expr = "v0 + vb"
+name = "v"
+op = "value"
+
+[[stage]]
+expr = "v * v"
+name = "vss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(vss / width + eps)"
+name = "vinv"
+op = "scalar"
+
+[[stage]]
+name = "gw"
+op = "load"
+src = "gamma"
+
+[[stage]]
+head = "hidden"
+name = "bw"
+op = "load"
+src = "branch"
+
+[[stage]]
+name = "own"
+op = "pick"
+row = 1
+src = "owned"
+
+[[stage]]
+dst = "out"
+head = "hidden"
+op = "store"
+row = "hc_width"
+value = "q + own * (gate + bw) * gw * v * vinv"

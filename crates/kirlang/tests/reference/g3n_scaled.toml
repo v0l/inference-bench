@@ -1,0 +1,39 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_scaled"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "streams"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "v"
+op = "load"
+row = "hc_width"
+src = "streams"
+
+[[stage]]
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+dst = "x"
+op = "store"
+row = "hidden"
+value = "v * wv"
