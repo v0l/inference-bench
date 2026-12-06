@@ -13,8 +13,8 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub mod block_draft;
 pub mod block_device;
+pub mod block_draft;
 mod exec;
 mod fused;
 mod moe;
@@ -1819,7 +1819,10 @@ impl Runtime {
         rt.buf.caches = crate::state::positional(spec)
             .map(|s| {
                 let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
-                rt.stream.alloc_zeros(bytes).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64)).with_context(|| format!("KV cache {}", s.name))
+                rt.stream
+                    .alloc_zeros(bytes)
+                    .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64))
+                    .with_context(|| format!("KV cache {}", s.name))
             })
             .collect::<Result<_>>()?;
         if rt.buf.caches.is_empty() {
@@ -2024,7 +2027,20 @@ impl Runtime {
             top_k,
             device_free: free,
         });
-        tracing::info!(slots, entry_bytes = entry, resident, staging = self.staging_bytes(), kv_reserve, free, baseline_free = self.baseline_free, vram_budget = off.vram_budget, top_k, local, cached_layers, "expert cache sized");
+        tracing::info!(
+            slots,
+            entry_bytes = entry,
+            resident,
+            staging = self.staging_bytes(),
+            kv_reserve,
+            free,
+            baseline_free = self.baseline_free,
+            vram_budget = off.vram_budget,
+            top_k,
+            local,
+            cached_layers,
+            "expert cache sized"
+        );
         let pinned = self.layers.iter().filter_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).all(|h| h.is_pinned());
         let policy = crate::offload::effective_policy(off.policy, pinned);
         if policy != off.policy {
