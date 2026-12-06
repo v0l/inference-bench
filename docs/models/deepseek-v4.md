@@ -177,4 +177,16 @@ The A/A spread of the same binary between sessions is 5 percent (master 19.6 and
 
 `async_gather` (a `moe_gather` kernel writes the router picks to a pinned ring, a host thread stages the missing experts and the layer's slot table on the copy stream, `moe_wait` makes the expert kernels wait on the device): router syncs per call fall from 20.0 to 0.2 and router wait from 25 ms to 1.3 ms, but a request takes 16.9 s against 11.9 s, so it is slower and stays off. The expert reads still start only after the router kernel and the NVMe wait is unchanged (50 ms per call on stage 0, 53 on stage 1) with nothing earlier to hide it behind, while the host thread adds a handoff per layer. The kernels, ring and event ordering are checked bit identical on the tiny fixtures (`device_side_gather_decodes_bit_identically_with_missing_experts`).
 
-Step 2: `hyper_pre` (and so `hyper_carry_pre`) now accumulates the norm sum and all (2 + N) * N projection rows in one pass over the streams instead of one warp pass per row (`RowBody::HyperPre` in `crates/kir/src/rows.rs`). The tiny V4.1 fixture on GPU1 still matches the torch reference (`v41_model`, 14 passed), the CPU suite and kir tests pass with no golden change. The live A/B on two cards is pending a window; `merge` of `ib1959-window.sh` results goes in this section.
+Paired window run on two cards (same prompt, greedy, md5 b83ac22e in all 28 requests, mean of the four measured requests per session, seconds per request; session order shared, gather alternating three times, then fused, shared, fused):
+
+| Arm | Sessions | Seconds per request |
+|---|---|---|
+| shared (the kept code) | 1, 2, 3, 4 | 12.23 (one request at 20.09 s, a stall, left out of the mean 14.2 with it), 12.09, 12.10, 12.03 |
+| `async_gather` | 1, 2, 3 | 17.19, 17.30, 16.96 |
+| `hyper_pre` single pass (fused) | 1, 2 | 12.26, 12.24 |
+
+The A/A spread of the shared binary over four sessions is 12.03 to 12.23 s (1.7 percent). `async_gather` is 1.41 times slower than shared in all three alternations, far outside the spread, so it stays off. The single pass `hyper_pre` is 12.25 against 12.12 s for shared: not faster, inside the spread, so the change was reverted (`Revert "Fused projection pass in hyper pre"`). The one projection pass saves no time because the layer is bound by the expert miss wait, not by the stage kernel sum (stage busy 43 ms per call on stage 0 and 106 ms on stage 1 in the shared run, of which the NVMe wait is 13 and 67 ms).
+
+The nsys timelines were started for both arms but the profiler wrote no report file (`--trace=cuda,nvtx` under `gpu-run` left no `.nsys-rep`), so there is no per layer timeline. The step report fields stand in for it: router syncs per call 20.0 shared against 0.2 gather, router wait 25 ms against 1.3 ms, NVMe wait unchanged.
+
+Step 2 is not done: fusing `moe_up_mx` and `v41_topk` was not tried, because the shared run shows the kernel sum is not the bound.
