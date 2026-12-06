@@ -1,0 +1,64 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g4_ple_add"
+threads = 128
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[param]]
+access = "read"
+name = "pout"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "xin"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "p"
+op = "load"
+row = "hidden"
+src = "pout"
+
+[[stage]]
+expr = "p * p"
+name = "ss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(ss / width + eps)"
+name = "inv"
+op = "scalar"
+
+[[stage]]
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+name = "xv"
+op = "load"
+row = "hidden"
+src = "xin"
+
+[[stage]]
+dst = "x"
+op = "store"
+row = "hidden"
+value = "xv + p * inv * wv"

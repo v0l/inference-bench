@@ -55,7 +55,8 @@ fn shape() -> Shape {
 }
 
 fn source(text: &str) -> String {
-    let k = Description::parse(text).unwrap().build(&Target::sm_120(), &shape()).unwrap_or_else(|e| panic!("{e}"));
+    let text = kirlang::convert::normalize(text).unwrap();
+    let k = Description::parse(&text).unwrap().build(&Target::sm_120(), &shape()).unwrap_or_else(|e| panic!("{e}"));
     kir::cuda::emit_module(&[k]).unwrap().into_string()
 }
 

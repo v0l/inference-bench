@@ -1,0 +1,119 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_correct"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "pred"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "m"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "c"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "streams"
+role = "activation"
+
+[[stage]]
+name = "m0"
+offset = 0
+op = "pick"
+row = "hc_streams"
+src = "m"
+
+[[stage]]
+name = "m1"
+offset = 1
+op = "pick"
+row = "hc_streams"
+src = "m"
+
+[[stage]]
+name = "m2"
+offset = 2
+op = "pick"
+row = "hc_streams"
+src = "m"
+
+[[stage]]
+name = "m3"
+offset = 3
+op = "pick"
+row = "hc_streams"
+src = "m"
+
+[[stage]]
+head = 4
+name = "c0"
+offset = 0
+op = "pick"
+src = "c"
+
+[[stage]]
+head = 4
+name = "c1"
+offset = 1
+op = "pick"
+src = "c"
+
+[[stage]]
+head = 4
+name = "c2"
+offset = 2
+op = "pick"
+src = "c"
+
+[[stage]]
+head = 4
+name = "c3"
+offset = 3
+op = "pick"
+src = "c"
+
+[[stage]]
+expr = "1.0 + c0 * m0 + c1 * m1 + c2 * m2 + c3 * m3"
+name = "k"
+op = "scalar"
+
+[[stage]]
+head = "hidden"
+name = "own"
+op = "load"
+row = "hc_width"
+src = "pred"
+
+[[stage]]
+name = "p0"
+op = "load"
+row = "hc_width"
+src = "pred"
+
+[[stage]]
+name = "a"
+op = "load"
+row = "hidden"
+src = "x"
+
+[[stage]]
+dst = "streams"
+head = "hidden"
+op = "store"
+row = "hc_width"
+value = "own + k * (a - p0)"

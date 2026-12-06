@@ -1,23 +1,12 @@
-kir-kernel delta_qk_norm {
-    args {
-        width = "la_head_dim";
-    }
-    const = [
-        { name = "eps", value = 1e-6 },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "mix", role = "activation" },
-        { access = "write", name = "qn", role = "activation" },
-        { access = "write", name = "kn", role = "activation" },
-    ];
-    stage = [
-        { head = "la_head_dim", name = "q", op = "load", row = "la_conv_dim", src = "mix" },
-        { head = "la_head_dim", name = "k", offset = "la_key_dim", op = "load", row = "la_conv_dim", src = "mix" },
-        { expr = "q * q", name = "qss", op = "sum" },
-        { expr = "k * k", name = "kss", op = "sum" },
-        { dst = "qn", head = "la_head_dim", op = "store", row = "la_key_dim", value = "q * rsqrt(qss + eps) * rsqrt(width)" },
-        { dst = "kn", head = "la_head_dim", op = "store", row = "la_key_dim", value = "k * rsqrt(kss + eps)" },
-    ];
-    threads = "la_head_dim";
+kernel delta_qk_norm over la_head_dim per group threads la_head_dim {
+    param mix: f32 activation read;
+    param qn: f32 activation write;
+    param kn: f32 activation write;
+    const eps = 1e-6;
+    let q = mix[row * la_conv_dim + grp * la_head_dim + i];
+    let k = mix[row * la_conv_dim + grp * la_head_dim + la_key_dim + i];
+    let qss = reduce sum(q * q);
+    let kss = reduce sum(k * k);
+    qn[row * la_key_dim + grp * la_head_dim + i] = q * rsqrt(qss + eps) * rsqrt(width);
+    kn[row * la_key_dim + grp * la_head_dim + i] = k * rsqrt(kss + eps);
 }

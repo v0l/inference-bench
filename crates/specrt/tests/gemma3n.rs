@@ -210,7 +210,7 @@ fn the_e2b_attention_scores_are_not_scaled_by_the_head_dim() {
     assert_eq!(kernels, ["g4_attn_s", "g4_attn_g"]);
     for k in kernels {
         let text = specrt::spec::EMBEDDED.iter().find(|(n, _)| *n == format!("{k}.kir")).unwrap().1;
-        let d = kir::desc::Description::parse(text).unwrap();
+        let d = kir::desc::Description::parse(&kirlang::convert::normalize(text).unwrap()).unwrap();
         let score = d.stage.iter().find(|s| s.name.as_deref() == Some("score")).and_then(|s| s.expr.clone());
         assert_eq!(score.as_deref(), Some("s"), "{k} scores q.k as is, like scaling = 1.0");
     }

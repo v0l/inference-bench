@@ -1,23 +1,7 @@
-kir-kernel v4_q_matvec {
-    args {
-        inner = "q_lora_rank";
-        out = "head_dim";
-        w_head = "head_dim * q_lora_rank";
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "q_lora_rank";
-        x_head = 0;
-        x_offset = 0;
-        x_row = "qkv_row";
-        y_head = "head_dim";
-        y_offset = 0;
-        y_row = "heads * head_dim";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel v4_q_matvec over head_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < q_lora_rank) x[row * qkv_row + k] * w[grp * (head_dim * q_lora_rank) + i * q_lora_rank + k];
+    y[row * (heads * head_dim) + grp * head_dim + i] = acc;
 }

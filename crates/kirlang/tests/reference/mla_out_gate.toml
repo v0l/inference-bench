@@ -1,0 +1,47 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "mla_out_gate"
+threads = 128
+
+[args]
+width = "heads * v_head_dim"
+
+[[param]]
+access = "read"
+name = "attn"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "gate"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[[stage]]
+name = "a"
+op = "load"
+row = "heads * v_head_dim"
+src = "attn"
+
+[[stage]]
+name = "g"
+offset = "mla_gate_offset"
+op = "load"
+row = "qkv_row"
+src = "gate"
+
+[[stage]]
+op = "planes"
+row = "heads * v_head_dim"
+value = "a * sigmoid(g)"

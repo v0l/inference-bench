@@ -1,18 +1,9 @@
-kir-kernel hy4_out_gate {
-    args {
-        width = "o_w";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "attn", role = "activation" },
-        { access = "read", name = "gate", role = "activation" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    stage = [
-        { name = "a", op = "load", row = "o_w", src = "attn" },
-        { name = "g", offset = "gate_off", op = "load", row = "qkv_row", src = "gate" },
-        { op = "planes", row = "o_w", value = "a * sigmoid(g)" },
-    ];
-    threads = 128;
+kernel hy4_out_gate over o_w per group threads 128 {
+    param attn: f32 activation read;
+    param gate: f32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    let a = attn[row * o_w + i];
+    let g = gate[row * qkv_row + gate_off + i];
+    planes[row * o_w + i] = a * sigmoid(g);
 }

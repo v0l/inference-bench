@@ -1,27 +1,10 @@
-kir-kernel dit_row_gated_add {
-    args {
-        width = "hidden";
-    }
-    family = "compose";
-    param = [
-        { access = "write", name = "x", role = "activation" },
-        { access = "read", name = "branch", role = "activation" },
-        { access = "read", name = "gate", role = "activation" },
-    ];
-    rows {
-        address = "advance";
-        iter = "grid";
-        per_row = ["x", "branch"];
-        stride {
-            gate = "mod_stride";
-        }
-    }
-    stage = [
-        { name = "r", op = "tile_load", src = "x" },
-        { name = "b", op = "tile_load", src = "branch" },
-        { name = "g", op = "tile_load", src = "gate" },
-        { expr = "r + g * b", name = "y", op = "epilogue" },
-        { dst = "x", op = "tile_store", value = "y" },
-    ];
-    threads = 256;
+kernel dit_row_gated_add over hidden per element threads 256 {
+    param x: f32 activation write;
+    param branch: f32 activation read;
+    param gate: f32 activation read;
+    let r = x[row * width + i];
+    let b = branch[row * width + i];
+    let g = gate[row * mod_stride + i];
+    let y = r + g * b;
+    x[row * width + i] = y;
 }

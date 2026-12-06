@@ -1,0 +1,45 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_silu_split"
+threads = 256
+
+[args]
+width = "split_width"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["x", "out_hi", "out_lo"]
+
+[[stage]]
+name = "v"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+expr = "silu(v)"
+name = "y"
+op = "epilogue"
+
+[[stage]]
+dst = "out_hi"
+lo = "out_lo"
+op = "split_store"
+value = "y"

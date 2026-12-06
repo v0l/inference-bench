@@ -1,0 +1,75 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_timestep_table"
+threads = 256
+
+[args]
+width = "freq_width"
+
+[[const]]
+name = "half"
+value = "freq_half"
+
+[[param]]
+access = "read"
+name = "steps"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "freqs"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[rows]
+address = "advance"
+iter = "grid"
+per_row = ["out_hi", "out_lo"]
+
+[rows.stride]
+steps = 1
+
+[[stage]]
+name = "col"
+op = "index"
+
+[[stage]]
+at = ["i"]
+layout = "(width):(0)"
+name = "ts"
+op = "tile_load"
+src = "steps"
+
+[[stage]]
+at = ["i"]
+layout = "((freq_half,2)):((1,0))"
+name = "f"
+op = "tile_load"
+src = "freqs"
+
+[[stage]]
+expr = "ts * f"
+name = "angle"
+op = "epilogue"
+
+[[stage]]
+expr = "select(col < half, cos(angle), sin(angle))"
+name = "y"
+op = "epilogue"
+
+[[stage]]
+dst = "out_hi"
+lo = "out_lo"
+op = "split_store"
+value = "y"

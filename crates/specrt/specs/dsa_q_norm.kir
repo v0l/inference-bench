@@ -1,10 +1,12 @@
-kir-kernel dsa_q_norm {
-    args {
-        eps = 1e-6;
-        start = 0;
-        stride = "qkv_row";
-        width = "q_lora_rank";
-    }
-    family = "rmsnorm_segment";
-    threads = 256;
+kernel dsa_q_norm over q_lora_rank per row threads 256 {
+    param x: f32 activation read;
+    param weight: f32 weight read;
+    param out: f32 activation write;
+    const eps = 1e-6;
+    let v = x[row * qkv_row + i];
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let xv = x[row * qkv_row + i];
+    let w = weight[i];
+    out[row * qkv_row + i] = w * (xv * inv);
 }

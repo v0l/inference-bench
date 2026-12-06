@@ -1,26 +1,15 @@
-kir-kernel ihc_head_coef {
-    args {
-        width = "hc_width";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-        { name = "mix_eps", value = "hc_eps" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "streams", role = "activation" },
-        { access = "read", name = "raw", role = "activation" },
-        { access = "read", name = "base", role = "weight" },
-        { access = "read", name = "scale", role = "weight" },
-        { access = "write", name = "coef", role = "activation" },
-    ];
-    stage = [
-        { name = "v", op = "load", row = "hc_width", src = "streams" },
-        { expr = "v * v", name = "ss", op = "sum" },
-        { head = 1, name = "r", op = "pick", row = "hc_mixes", src = "raw" },
-        { head = 1, name = "b", op = "pick", src = "base" },
-        { name = "s", op = "pick", src = "scale" },
-        { dst = "coef", head = 1, op = "put", row = "hc_streams", value = "sigmoid(r * rsqrt(ss / width + eps) * s + b) + mix_eps" },
-    ];
-    threads = 256;
+kernel ihc_head_coef over hc_width per group threads 256 {
+    param streams: f32 activation read;
+    param raw: f32 activation read;
+    param base: f32 weight read;
+    param scale: f32 weight read;
+    param coef: f32 activation write;
+    const eps = norm_eps;
+    const mix_eps = hc_eps;
+    let v = streams[row * hc_width + i];
+    let ss = reduce sum(v * v);
+    let r = raw[row * hc_mixes + grp];
+    let b = base[grp];
+    let s = scale[0];
+    coef[row * hc_streams + grp] = sigmoid(r * rsqrt(ss / width + eps) * s + b) + mix_eps;
 }

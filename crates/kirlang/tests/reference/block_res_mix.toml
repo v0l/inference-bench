@@ -1,0 +1,36 @@
+family = "block_res"
+kind = "kir-kernel"
+name = "block_res_mix"
+threads = 256
+
+[args]
+blocks = "res_blocks"
+eps = "norm_eps"
+hidden = "hidden"
+mode = "mix"
+
+[[param]]
+access = "read"
+name = "stack"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "prefix"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "count"
+role = "value"
+type = "i32"

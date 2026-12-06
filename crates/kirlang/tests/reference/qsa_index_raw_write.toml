@@ -1,0 +1,65 @@
+family = "state_write"
+kind = "kir-kernel"
+name = "qsa_index_raw_write"
+threads = 64
+
+[args]
+layers = "index_raw_layers"
+rows = 1
+src_offset = "qkv_append + index_heads * index_head_dim"
+src_row = "qkv_row"
+width = "index_head_dim"
+
+[[param]]
+access = "read"
+name = "src"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "dst"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"

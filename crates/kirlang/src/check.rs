@@ -34,6 +34,17 @@ struct Scope<'a> {
     defs: Vec<(String, Def)>,
     errors: Vec<Diagnostic>,
     stored: Vec<String>,
+    in_series: bool,
+}
+
+pub fn accumulate_form<'a>(dst: &Access, value: &'a Expr) -> Option<&'a Expr> {
+    match value {
+        Expr::Bin(BinOp::Add, l, r, _) => match &**l {
+            Expr::Index(a) if a.buf.text == dst.buf.text && a.index.to_string() == dst.index.to_string() => Some(r),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub fn check(m: &Module) -> Vec<Diagnostic> {
@@ -42,7 +53,13 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
         if m.kernels[..n].iter().any(|o| o.name.text == k.name.text) {
             errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
         }
-        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new(), stored: Vec::new() };
+        let mut s = Scope {
+            kernel: k,
+            defs: Vec::new(),
+            errors: Vec::new(),
+            stored: k.items.iter().filter_map(|i| if let Item::Store { dst, .. } = i { Some(dst.buf.text.clone()) } else { None }).collect(),
+            in_series: false,
+        };
         s.kernel();
         errors.extend(s.errors);
     }
@@ -53,6 +70,14 @@ pub const ROPE: &str = "rope";
 pub const ROPE_INVERSE: &str = "rope_inverse";
 pub const LAYER_NORM: &str = "layer_norm";
 pub const BLOCK_POOL: &str = "block_pool";
+pub const PAGED: &str = "paged";
+
+pub fn paged_store(dst: &Access) -> Option<&[Expr]> {
+    match &dst.index {
+        Expr::Call(n, args) if n.text == PAGED => Some(args),
+        _ => None,
+    }
+}
 
 pub enum RowForm<'a> {
     Rope { at: &'a Access, rot: &'a Expr, style: &'a Name, invert: bool, trig: Option<(&'a Name, &'a Name)> },
@@ -128,7 +153,7 @@ impl Scope<'_> {
         if self.gpu(n) {
             return;
         }
-        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PLANES {
+        if AXES.contains(&n.text.as_str()) || n.text == "rms_norm" || n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PAGED || n.text == PLANES {
             self.err(n.span, format!("{:?} is an axis or a builtin and cannot be redefined", n.text));
         } else if self.def(&n.text).is_some() {
             self.err(n.span, format!("{:?} is defined twice", n.text));
@@ -148,6 +173,10 @@ impl Scope<'_> {
         self.gpu(&k.name);
         self.size(&k.extent, k.span);
         self.size(&k.threads, k.span);
+        if k.shape == Shape::Scan {
+            self.scan_kernel();
+            return;
+        }
         let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         let mut stores = 0;
         for item in &k.items {
@@ -195,6 +224,13 @@ impl Scope<'_> {
                             _ => self.err(n.span, "conv takes conv(x[INDEX], taps, dilation, layers)"),
                         },
                         Rhs::Expr(e) => self.value(e),
+                        Rhs::Series(bound, e, span) => {
+                            if k.shape != Shape::Group {
+                                self.err(*span, "sum(k < n) needs a per group kernel");
+                            }
+                            self.size(bound, *span);
+                            self.series(e);
+                        }
                         Rhs::Reduce(op, e, span) => {
                             match (k.shape, op) {
                                 (Shape::Element, _) => self.err(*span, "a per element kernel has no reduce; use per row or per group"),
@@ -206,8 +242,18 @@ impl Scope<'_> {
                     }
                     self.define(name, Def::Value);
                 }
+                Item::Scan { .. } => {}
                 Item::Store { dst, value } => {
                     stores += 1;
+                    if let Some(args) = paged_store(dst) {
+                        self.paged(k, dst, args, value);
+                        continue;
+                    }
+                    if let Some(rest) = accumulate_form(dst, value).filter(|_| k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. }))) {
+                        self.value(rest);
+                        self.write(dst);
+                        continue;
+                    }
                     if let Some((src, eps, w)) = norm_form(value) {
                         if k.shape != Shape::Group {
                             self.err(dst.buf.span, "rms_norm in place needs a per group kernel");
@@ -246,6 +292,90 @@ impl Scope<'_> {
         }
         if stores == 0 {
             self.err(k.span, format!("kernel {:?} stores nothing", k.name.text));
+        }
+    }
+
+    fn scan_kernel(&mut self) {
+        let k = self.kernel;
+        let mut softmax = 0;
+        for item in &k.items {
+            match item {
+                Item::Param { name, role, mode, .. } => self.define(name, Def::Param(*mode, *role)),
+                Item::Const { name, .. } => self.define(name, Def::Const),
+                Item::Let { name, rhs: Rhs::Expr(_), .. } => self.define(name, Def::Value),
+                Item::Scan { kind, first, args } => {
+                    let allowed: &[&str] = match kind.text.as_str() {
+                        "query" => &["row", "head", "offset", "width"],
+                        "keys" => &["width", "rows", "layers"],
+                        "values" => &["stride", "offset", "width"],
+                        "output" => &["row", "head", "offset"],
+                        "blocks" => &["layers", "ratio", "slot", "topk", "index"],
+                        "peers" => &["count", "rows", "paged", "skip"],
+                        "select" => &["row"],
+                        "softmax" => &["sink"],
+                        _ => &[],
+                    };
+                    if kind.text == "softmax" {
+                        softmax += 1;
+                    }
+                    if first.is_none() {
+                        self.err(kind.span, format!("{} needs an argument", kind.text));
+                    }
+                    for (key, _) in args {
+                        if !allowed.contains(&key.text.as_str()) {
+                            self.err(key.span, format!("{} has no key {:?}; it takes {}", kind.text, key.text, allowed.join(", ")));
+                        }
+                    }
+                }
+                other => {
+                    let span = match other {
+                        Item::Store { dst, .. } => dst.buf.span,
+                        Item::Address { span } => *span,
+                        Item::Word { name, .. } | Item::Let { name, .. } => name.span,
+                        _ => k.span,
+                    };
+                    self.err(span, "a scan kernel holds params, consts, lets, query, keys, values, output, blocks, peers, select, mask and softmax");
+                }
+            }
+        }
+        if softmax != 1 {
+            self.err(k.span, format!("kernel {:?} needs exactly one softmax", k.name.text));
+        }
+    }
+
+    fn series(&mut self, e: &Expr) {
+        match e {
+            Expr::Bin(BinOp::Mul, a, b, _) => match (&**a, &**b) {
+                (Expr::Index(x), Expr::Index(w)) => {
+                    self.in_series = true;
+                    self.read(x);
+                    self.read(w);
+                    self.in_series = false;
+                }
+                _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
+            },
+            _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
+        }
+    }
+
+    fn paged(&mut self, k: &Kernel, dst: &Access, args: &[Expr], value: &Expr) {
+        if k.shape != Shape::Group {
+            self.err(dst.buf.span, "a paged store needs a per group kernel");
+        }
+        if !(2..=3).contains(&args.len()) {
+            self.err(dst.buf.span, "paged takes paged(layers, rows) or paged(layers, rows, stride)");
+        }
+        for a in args {
+            self.plain(a);
+        }
+        match value {
+            Expr::Index(src) => self.read(src),
+            other => self.err(other.span(), "a paged store writes a buffer read: dst[paged(layers, rows)] = src[...]"),
+        }
+        match self.param(dst) {
+            Some((Mode::Read, _)) => self.err(dst.buf.span, format!("store to {:?}, which is a read param", dst.buf.text)),
+            Some((_, Role::Value)) => self.err(dst.buf.span, format!("{:?} is a value param, not a buffer", dst.buf.text)),
+            _ => {}
         }
     }
 
@@ -382,9 +512,11 @@ impl Scope<'_> {
         e.walk(&mut |x| match x {
             Expr::Name(n) if GPU_NAMES.contains(&n.text.as_str()) => errs.push(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text))),
             Expr::Name(n) if n.text == "grp" && shape != Shape::Group => errs.push(Diagnostic::new(n.span, "grp is only an axis of a per group kernel")),
+            Expr::Name(n) if n.text == "k" && !self.in_series && self.def("k").is_none() => errs.push(Diagnostic::new(n.span, "k is only an axis inside sum(k < n)")),
             Expr::Name(n) if matches!(self.def(&n.text), Some(Def::Param(_, Role::Value))) && shape == Shape::Group => {}
             Expr::Name(n) if self.def(&n.text).is_some() => errs.push(Diagnostic::new(n.span, format!("index names {:?}, which is not an axis, a model symbol or a value param", n.text))),
             Expr::Index(a) => errs.push(Diagnostic::new(a.buf.span, "an index reads one buffer at most, as idx[...] * size or limit(idx[...], n) * size added to the rest")),
+            Expr::Call(n, _) if n.text == "size" => {}
             Expr::Call(n, _) => errs.push(Diagnostic::new(n.span, format!("index calls {:?}; an index is affine in i, row and grp", n.text))),
             _ => {}
         });
@@ -418,7 +550,7 @@ impl Scope<'_> {
         if GPU_NAMES.contains(&n.text.as_str()) {
             return Some(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text)));
         }
-        if n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL {
+        if n.text == ROPE || n.text == ROPE_INVERSE || n.text == LAYER_NORM || n.text == BLOCK_POOL || n.text == PAGED {
             return Some(Diagnostic::new(n.span, format!("{} is only the whole value of an in place store", n.text)));
         }
         if n.text == "rms_norm" {

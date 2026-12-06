@@ -11,7 +11,7 @@ fn shape() -> Shape {
 }
 
 fn build(text: &str, t: &Target) -> Kernel {
-    Description::parse(text).unwrap().build(t, &shape()).unwrap()
+    Description::parse(&kirlang::convert::normalize(text).unwrap()).unwrap().build(t, &shape()).unwrap()
 }
 
 fn emit(k: &Kernel) -> String {

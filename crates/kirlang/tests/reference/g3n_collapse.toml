@@ -1,0 +1,102 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_collapse"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[param]]
+access = "read"
+name = "streams"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "u1"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "u2"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "u3"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "v0"
+op = "load"
+row = "hc_width"
+src = "streams"
+
+[[stage]]
+name = "v1"
+op = "load"
+row = "hidden"
+src = "u1"
+
+[[stage]]
+name = "v2"
+op = "load"
+row = "hidden"
+src = "u2"
+
+[[stage]]
+name = "v3"
+op = "load"
+row = "hidden"
+src = "u3"
+
+[[stage]]
+expr = "v0 * v0"
+name = "s0"
+op = "sum"
+
+[[stage]]
+expr = "v1 * v1"
+name = "s1"
+op = "sum"
+
+[[stage]]
+expr = "v2 * v2"
+name = "s2"
+op = "sum"
+
+[[stage]]
+expr = "v3 * v3"
+name = "s3"
+op = "sum"
+
+[[stage]]
+expr = "sqrt(s0 / width)"
+name = "m0"
+op = "scalar"
+
+[[stage]]
+expr = "m0 / sqrt(max(s1 / width, 0.00001))"
+name = "r1"
+op = "scalar"
+
+[[stage]]
+expr = "m0 / sqrt(max(s2 / width, 0.00001))"
+name = "r2"
+op = "scalar"
+
+[[stage]]
+expr = "m0 / sqrt(max(s3 / width, 0.00001))"
+name = "r3"
+op = "scalar"
+
+[[stage]]
+dst = "x"
+op = "store"
+row = "hidden"
+value = "(v0 + v1 * r1 + v2 * r2 + v3 * r3) * 0.25"

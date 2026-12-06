@@ -1,0 +1,37 @@
+family = "head_matvec"
+kind = "kir-kernel"
+name = "block_o_b"
+threads = 128
+
+[args]
+accumulate = true
+inner = "o_groups * o_lora_rank"
+out = "hidden"
+w_head = 0
+w_inner = 1
+w_offset = 0
+w_out = "o_groups * o_lora_rank"
+x_head = 0
+x_offset = 0
+x_row = "o_groups * o_lora_rank"
+y_head = 0
+y_offset = 0
+y_row = "hidden"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+type = "f32"

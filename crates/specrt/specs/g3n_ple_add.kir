@@ -1,24 +1,13 @@
-kir-kernel g3n_ple_add {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "pout", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "read", name = "sin", role = "activation" },
-        { access = "write", name = "streams", role = "activation" },
-    ];
-    stage = [
-        { name = "p", op = "load", row = "hidden", src = "pout" },
-        { expr = "p * p", name = "ss", op = "sum" },
-        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
-        { name = "wv", op = "load", src = "w" },
-        { head = "hidden", name = "s", offset = "hidden", op = "load", row = "hc_width", src = "sin" },
-        { dst = "streams", head = "hidden", offset = "hidden", op = "store", row = "hc_width", value = "s + p * inv * wv" },
-    ];
-    threads = 256;
+kernel g3n_ple_add over hidden per group threads 256 {
+    param pout: f32 activation read;
+    param w: f32 weight read;
+    param sin: f32 activation read;
+    param streams: f32 activation write;
+    const eps = norm_eps;
+    let p = pout[row * hidden + i];
+    let ss = reduce sum(p * p);
+    let inv = rsqrt(ss / width + eps);
+    let wv = w[i];
+    let s = sin[row * hc_width + grp * hidden + hidden + i];
+    streams[row * hc_width + grp * hidden + hidden + i] = s + p * inv * wv;
 }

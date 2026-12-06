@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, e4m3_pair, norm_form, row_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, accumulate_form, e4m3_pair, norm_form, paged_store, row_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -32,6 +32,29 @@ fn size_of(s: &Size) -> String {
 
 fn n_span(e: &Expr) -> Span {
     e.span()
+}
+
+fn rename(e: &Expr, map: &[(&str, &str)]) -> Expr {
+    match e {
+        Expr::Name(n) => match map.iter().find(|(from, _)| *from == n.text) {
+            Some((_, to)) => Expr::Name(Name { text: (*to).to_string(), span: n.span }),
+            None => e.clone(),
+        },
+        Expr::Neg(x, s) => Expr::Neg(Box::new(rename(x, map)), *s),
+        Expr::Bin(op, a, b, s) => Expr::Bin(*op, Box::new(rename(a, map)), Box::new(rename(b, map)), *s),
+        Expr::Call(n, args) => Expr::Call(n.clone(), args.iter().map(|a| rename(a, map)).collect()),
+        other => other.clone(),
+    }
+}
+
+type ScanItem<'a> = (&'a Name, &'a Expr, &'a Vec<(Name, Expr)>);
+
+fn scan_arg<'a>(args: &'a [(Name, Expr)], key: &str) -> Option<&'a Expr> {
+    args.iter().find(|(k, _)| k.text == key).map(|(_, v)| v)
+}
+
+fn scan_need<'a>(args: &'a [(Name, Expr)], kind: &Name, key: &str) -> R<&'a Expr> {
+    scan_arg(args, key).ok_or_else(|| Diagnostic::new(kind.span, format!("{} needs {key}", kind.text)))
 }
 
 struct Out {
@@ -196,8 +219,257 @@ impl Lower<'_> {
         self.decls(out)
     }
 
+    fn matvec(&self, out: &mut Out) -> R<()> {
+        let (name, bound, series, span) = self
+            .k
+            .items
+            .iter()
+            .find_map(|i| if let Item::Let { name, rhs: Rhs::Series(b, e, s), .. } = i { Some((name, b, e, *s)) } else { None })
+            .ok_or_else(|| Diagnostic::new(self.k.span, "a matvec kernel has a sum(k < n) let"))?;
+        let Expr::Bin(BinOp::Mul, a, b, _) = series else { return Err(Diagnostic::new(span, "a sum multiplies two buffer reads")) };
+        let (Expr::Index(x), Expr::Index(w)) = (&**a, &**b) else { return Err(Diagnostic::new(span, "a sum multiplies two buffer reads")) };
+        if x.buf.text != "x" || w.buf.text != "w" {
+            return Err(Diagnostic::new(x.buf.span, "a matvec sum reads x[...] * w[...]"));
+        }
+        let (dst, accumulate) = self
+            .k
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Store { dst, value: Expr::Name(n) } if n.text == name.text => Some((dst, false)),
+                Item::Store { dst, value } if accumulate_form(dst, value).is_some_and(|r| matches!(r, Expr::Name(n) if n.text == name.text)) => Some((dst, true)),
+                _ => None,
+            })
+            .ok_or_else(|| Diagnostic::new(self.k.span, format!("a matvec kernel stores {:?}", name.text)))?;
+        let (xi, wi, yi) = (self.index(x)?, self.index(w)?, self.index(dst)?);
+        if xi.coeff(Some(Axis::K)).int() != Some(1) || xi.has(Axis::I) {
+            return Err(Diagnostic::new(x.buf.span, "the matvec input steps by one along k"));
+        }
+        if yi.coeff(Some(Axis::I)).int() != Some(1) || yi.has(Axis::K) {
+            return Err(Diagnostic::new(dst.buf.span, "the matvec output steps by one along i"));
+        }
+        let at = |a: &Access, ix: &Affine, axis: Option<Axis>, what: &str| self.coeff(&ix.coeff(axis), a.buf.span, what);
+        let f = vec![
+            ("inner", size(bound)),
+            ("out", size(&self.k.extent)),
+            ("x_row", at(x, &xi, Some(Axis::Row), "input row")?),
+            ("x_head", at(x, &xi, Some(Axis::Grp), "input group")?),
+            ("x_offset", at(x, &xi, None, "input offset")?),
+            ("w_head", at(w, &wi, Some(Axis::Grp), "weight group")?),
+            ("w_inner", at(w, &wi, Some(Axis::K), "weight inner")?),
+            ("w_out", at(w, &wi, Some(Axis::I), "weight out")?),
+            ("w_offset", at(w, &wi, None, "weight offset")?),
+            ("y_row", at(dst, &yi, Some(Axis::Row), "output row")?),
+            ("y_head", at(dst, &yi, Some(Axis::Grp), "output group")?),
+            ("y_offset", at(dst, &yi, None, "output offset")?),
+        ];
+        self.head("head_matvec", out);
+        out.line("\n[args]");
+        for (k, v) in &f {
+            out.line(format!("{k} = {v}"));
+        }
+        if accumulate {
+            out.line("accumulate = true");
+        }
+        self.decls(out)
+    }
+
+    fn paged(&self, out: &mut Out) -> Option<R<()>> {
+        let (dst, args, value) = self.k.items.iter().find_map(|i| match i {
+            Item::Store { dst, value } => paged_store(dst).map(|a| (dst, a, value)),
+            _ => None,
+        })?;
+        Some((|| {
+            let Expr::Index(src) = value else { return Err(Diagnostic::new(dst.buf.span, "a paged store writes a buffer read")) };
+            let ix = self.index(src)?;
+            let s = src.buf.span;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                return Err(Diagnostic::new(s, "a paged store reads along i with unit step"));
+            }
+            if !ix.has(Axis::Grp) {
+            } else if ix.coeff(Some(Axis::Grp)).text() != "width" {
+                return Err(Diagnostic::new(s, "a paged store reads one width per grp"));
+            }
+            let mut f = vec![
+                ("src_row", self.coeff(&ix.coeff(Some(Axis::Row)), s, "row")?),
+                ("src_offset", self.coeff(&ix.coeff(None), s, "offset")?),
+                ("layers", self.size_expr(&args[0], "paged layers")?),
+                ("rows", self.size_expr(&args[1], "paged rows")?),
+                ("width", size(&self.k.extent)),
+            ];
+            if let Some(stride) = args.get(2) {
+                f.push(("stride", self.size_expr(stride, "paged stride")?));
+            }
+            self.head("state_write", out);
+            out.line("\n[args]");
+            for (k, v) in &f {
+                out.line(format!("{k} = {v}"));
+            }
+            self.decls(out)
+        })())
+    }
+
+    fn group_norm(&self, out: &mut Out) -> Option<R<()>> {
+        let params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let planes = match params.as_slice() {
+            ["x", "g", "w", "out_hi", "out_lo"] => true,
+            ["x", "g", "w", "y"] => false,
+            _ => return None,
+        };
+        let lets: Vec<(&Name, &Rhs)> = self.k.items.iter().filter_map(|i| if let Item::Let { name, rhs, .. } = i { Some((name, rhs)) } else { None }).collect();
+        let stores: Vec<(&Access, &Expr)> = self.k.items.iter().filter_map(|i| if let Item::Store { dst, value } = i { Some((dst, value)) } else { None }).collect();
+        let consts: Vec<(&Name, &ConstValue)> = self.k.items.iter().filter_map(|i| if let Item::Const { name, value, .. } = i { Some((name, value)) } else { None }).collect();
+        let [(eps_name, eps_value)] = consts.as_slice() else { return None };
+        let [(dst, output)] = stores.as_slice() else { return None };
+        let (xv, gv, input, tail) = match lets.as_slice() {
+            [(xv, Rhs::Expr(Expr::Index(x))), (gv, Rhs::Expr(Expr::Index(g))), (a, Rhs::Expr(input)), rest @ ..] if !matches!(input, Expr::Index(_)) && rest.len() == 3 => {
+                ((xv, x), (gv, g), Some((a, input)), rest)
+            }
+            [(xv, Rhs::Expr(Expr::Index(x))), (gv, Rhs::Expr(Expr::Index(g))), rest @ ..] if rest.len() == 3 => ((xv, x), (gv, g), None, rest),
+            _ => return None,
+        };
+        let [(ss, Rhs::Reduce(Reduce::Sum, square, _)), (n, Rhs::Expr(norm)), (wv, Rhs::Expr(Expr::Index(w)))] = tail else { return None };
+        let a = input.map_or(xv.0.text.clone(), |(a, _)| a.text.clone());
+        let shaped = xv.1.buf.text == "x"
+            && gv.1.buf.text == "g"
+            && w.buf.text == "w"
+            && square.to_string() == format!("{a} * {a}")
+            && norm.to_string() == format!("{a} * rsqrt({} / width + {})", ss.text, eps_name.text)
+            && dst.buf.text == if planes { "planes" } else { "y" };
+        if !shaped {
+            return None;
+        }
+        Some((|| {
+            let map = [(xv.0.text.as_str(), "x"), (gv.0.text.as_str(), "g")];
+            let pre = match input {
+                Some((_, e)) => rename(e, &map),
+                None => Expr::Name(Name { text: "x".into(), span: xv.0.span }),
+            };
+            let post = rename(output, &[(xv.0.text.as_str(), "x"), (gv.0.text.as_str(), "g"), (wv.text.as_str(), "w"), (n.text.as_str(), "n")]);
+            let unit = |a: &Access, what: &str| -> R<Affine> {
+                let ix = self.index(a)?;
+                if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                    return Err(Diagnostic::new(a.buf.span, format!("the {what} runs along i with unit step")));
+                }
+                Ok(ix)
+            };
+            let per_group = |a: &Access, ix: &Affine| -> R<()> {
+                let text = ix.coeff(Some(Axis::Grp)).text();
+                if text != "width" && text != format!("({})", self.k.extent.text()) {
+                    return Err(Diagnostic::new(a.buf.span, "a group norm reads one width per grp"));
+                }
+                Ok(())
+            };
+            let at = |a: &Access, ix: &Affine, axis: Option<Axis>, what: &str| self.coeff(&ix.coeff(axis), a.buf.span, what);
+            let (xi, gi, yi, wi) = (unit(xv.1, "input")?, unit(gv.1, "gate")?, unit(dst, "output")?, unit(w, "weight")?);
+            per_group(xv.1, &xi)?;
+            per_group(gv.1, &gi)?;
+            per_group(dst, &yi)?;
+            let eps = match eps_value {
+                ConstValue::Num(v) => number(v, eps_name.span)?,
+                ConstValue::Sym(s) => format!("{s:?}"),
+            };
+            self.head("group_norm", out);
+            out.line("\n[args]");
+            for (k, v) in [
+                ("width", size(&self.k.extent)),
+                ("x_row", at(xv.1, &xi, Some(Axis::Row), "input row")?),
+                ("x_offset", at(xv.1, &xi, None, "input offset")?),
+                ("g_row", at(gv.1, &gi, Some(Axis::Row), "gate row")?),
+                ("g_offset", at(gv.1, &gi, None, "gate offset")?),
+                ("w_group", at(w, &wi, Some(Axis::Grp), "weight group")?),
+                ("out_row", at(dst, &yi, Some(Axis::Row), "output row")?),
+                ("eps", eps),
+                ("input", format!("{:?}", pre.to_string())),
+                ("output", format!("{:?}", post.to_string())),
+            ] {
+                out.line(format!("{k} = {v}"));
+            }
+            self.decls(out)
+        })())
+    }
+
+    fn scan(&self, out: &mut Out) -> R<()> {
+        let text = |e: &Expr| e.to_string();
+        let quoted = |e: &Expr| match e {
+            Expr::Num(n, _) if n.parse::<i64>().is_ok() => n.clone(),
+            other => format!("{:?}", other.to_string()),
+        };
+        let scans: Vec<ScanItem> = self.k.items.iter().filter_map(|i| if let Item::Scan { kind, first: Some(f), args } = i { Some((kind, f, args)) } else { None }).collect();
+        let find = |kind: &str| scans.iter().find(|(k, _, _)| k.text == kind);
+        let arg = scan_arg;
+        let need = scan_need;
+        self.head("scan_attention", out);
+        if let (Some((kk, kw, ka)), Some((vk, vw, va)), Some((ok, orow, oa))) = (find("keys"), find("values"), find("output")) {
+            out.line("\n[geometry]");
+            out.line(format!("k_width = {}", quoted(kw)));
+            out.line(format!("kv_rows = {}", quoted(need(ka, kk, "rows")?)));
+            out.line(format!("layers = {}", quoted(need(ka, kk, "layers")?)));
+            out.line(format!("v_stride = {}", quoted(need(va, vk, "stride")?)));
+            out.line(format!("v_offset = {}", arg(va, "offset").map_or("0".to_string(), quoted)));
+            out.line(format!("v_width = {}", quoted(vw)));
+            out.line(format!("out_row = {}", quoted(orow)));
+            out.line(format!("out_head = {}", quoted(need(oa, ok, "head")?)));
+            out.line(format!("out_offset = {}", arg(oa, "offset").map_or("0".to_string(), quoted)));
+        }
+        for kind in ["blocks", "peers"] {
+            if let Some((_, first, args)) = find(kind) {
+                out.line(format!("\n[{kind}]"));
+                let lead = if kind == "blocks" { "cache" } else { "keys" };
+                out.line(format!("{lead} = {}", quoted(first)));
+                for (k, v) in args.iter() {
+                    out.line(format!("{} = {}", k.text, quoted(v)));
+                }
+            }
+        }
+        for (kind, first, args) in &scans {
+            if kind.text == "query" {
+                out.line("\n[[query]]");
+                out.line(format!("src = {}", quoted(first)));
+                for (k, v) in args.iter() {
+                    out.line(format!("{} = {}", k.text, quoted(v)));
+                }
+            }
+        }
+        self.decls(out)?;
+        for item in &self.k.items {
+            match item {
+                Item::Let { name, rhs: Rhs::Expr(e), .. } => out.stage("epilogue", &[("name", format!("{:?}", name.text)), ("expr", self.render(e))]),
+                Item::Scan { kind, first: Some(first), args } => match kind.text.as_str() {
+                    "mask" => out.stage("mask", &[("expr", self.render(first))]),
+                    "select" => {
+                        let row = need(args, kind, "row")?;
+                        out.stage("select_from", &[("index", format!("{:?}", text(first))), ("row", quoted(row))]);
+                    }
+                    "softmax" => {
+                        let mut f = vec![("value", format!("{:?}", text(first)))];
+                        if let Some(sink) = arg(args, "sink") {
+                            f.push(("sink", format!("{:?}", text(sink))));
+                        }
+                        out.stage("online_softmax", &f);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if self.k.shape == Shape::Scan {
+            self.scan(&mut out)?;
+            return Ok(out.text);
+        }
+        if let Some(done) = self.paged(&mut out) {
+            done?;
+            return Ok(out.text);
+        }
+        if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. })) {
+            self.matvec(&mut out)?;
+            return Ok(out.text);
+        }
         if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Expr(Expr::Call(n, _)), .. } if n.text == "conv")) {
             self.conv(&mut out)?;
             return Ok(out.text);
@@ -209,11 +481,74 @@ impl Lower<'_> {
         match self.k.shape {
             Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
-                None => self.group(&mut out)?,
+                None => match self.group_norm(&mut out) {
+                    Some(done) => done?,
+                    None => self.group(&mut out)?,
+                },
             },
-            Shape::Row | Shape::Element => self.compose(&mut out)?,
+            Shape::Row | Shape::Element | Shape::Scan => {
+                if let Some(done) = self.segment_norm(&mut out) {
+                    done?;
+                } else {
+                    self.compose(&mut out)?;
+                }
+            }
         }
         Ok(out.text)
+    }
+
+    fn segment_norm(&self, out: &mut Out) -> Option<R<()>> {
+        if self.k.shape != Shape::Row || self.k.items.iter().any(|i| matches!(i, Item::Address { .. })) {
+            return None;
+        }
+        let params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        if params != ["x", "weight", "out"] {
+            return None;
+        }
+        let lets: Vec<(&Name, &Rhs)> = self.k.items.iter().filter_map(|i| if let Item::Let { name, rhs, .. } = i { Some((name, rhs)) } else { None }).collect();
+        let stores: Vec<(&Access, &Expr)> = self.k.items.iter().filter_map(|i| if let Item::Store { dst, value } = i { Some((dst, value)) } else { None }).collect();
+        let consts: Vec<(&Name, &ConstValue)> = self.k.items.iter().filter_map(|i| if let Item::Const { name, value, .. } = i { Some((name, value)) } else { None }).collect();
+        let (
+            [(v, Rhs::Expr(Expr::Index(first))), (total, Rhs::Reduce(Reduce::Sum, square, _)), (inv, Rhs::Expr(norm)), (xv, Rhs::Expr(Expr::Index(again))), (w, Rhs::Expr(Expr::Index(weight)))],
+            [(dst, value)],
+        ) = (lets.as_slice(), stores.as_slice())
+        else {
+            return None;
+        };
+        let at = first.index.to_string();
+        let norm = norm.to_string();
+        let eps = norm.strip_prefix(&format!("rsqrt({} / width + ", total.text)).and_then(|r| r.strip_suffix(')'))?;
+        let same = first.buf.text == "x"
+            && again.buf.text == "x"
+            && again.index.to_string() == at
+            && weight.buf.text == "weight"
+            && weight.index.to_string() == "i"
+            && dst.buf.text == "out"
+            && dst.index.to_string() == at
+            && square.to_string() == format!("{0} * {0}", v.text)
+            && value.to_string() == format!("{} * ({} * {})", w.text, xv.text, inv.text);
+        if !same || consts.len() > 1 {
+            return None;
+        }
+        Some((|| {
+            let ix = self.index(first)?;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) || ix.has(Axis::Grp) {
+                return Err(Diagnostic::new(first.buf.span, "a segment norm runs over i with unit step"));
+            }
+            let eps = match consts.first() {
+                Some((n, ConstValue::Num(v))) if n.text == eps => number(v, n.span)?,
+                Some((n, ConstValue::Sym(s))) if n.text == eps => format!("{s:?}"),
+                None => number(eps, first.buf.span)?,
+                _ => return Err(Diagnostic::new(first.buf.span, "the segment norm eps is a number or a const")),
+            };
+            self.head("rmsnorm_segment", out);
+            out.line("\n[args]");
+            out.line(format!("width = {}", size(&self.k.extent)));
+            out.line(format!("stride = {}", self.coeff(&ix.coeff(Some(Axis::Row)), first.buf.span, "row")?));
+            out.line(format!("start = {}", self.coeff(&ix.coeff(None), first.buf.span, "offset")?));
+            out.line(format!("eps = {eps}"));
+            Ok(())
+        })())
     }
 
     fn size_expr(&self, e: &Expr, what: &str) -> R<String> {

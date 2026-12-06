@@ -1,23 +1,15 @@
-kir-kernel mamba2_gated_norm {
-    args {
-        eps = "norm_eps";
-        g_offset = 0;
-        g_row = "ssm_in";
-        input = "x * silu(g)";
-        out_row = "ssm_inner";
-        output = "w * n";
-        w_group = "ssm_inner / ssm_groups";
-        width = "ssm_inner / ssm_groups";
-        x_offset = 0;
-        x_row = "ssm_inner";
-    }
-    family = "group_norm";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "g", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    threads = 128;
+kernel mamba2_gated_norm over ssm_inner / ssm_groups per group threads 128 {
+    param x: f32 activation read;
+    param g: f32 activation read;
+    param w: f32 weight read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    const eps = norm_eps;
+    let xr = x[row * ssm_inner + grp * (ssm_inner / ssm_groups) + i];
+    let gv = g[row * ssm_in + grp * (ssm_inner / ssm_groups) + i];
+    let a = xr * silu(gv);
+    let ss = reduce sum(a * a);
+    let n = a * rsqrt(ss / width + eps);
+    let wv = w[grp * (ssm_inner / ssm_groups) + i];
+    planes[row * ssm_inner + grp * (ssm_inner / ssm_groups) + i] = wv * n;
 }

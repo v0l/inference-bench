@@ -1,10 +1,12 @@
-kir-kernel block_main_norm {
-    args {
-        eps = "norm_eps";
-        start = 0;
-        stride = "hidden";
-        width = "hidden";
-    }
-    family = "rmsnorm_segment";
-    threads = 128;
+kernel block_main_norm over hidden per row threads 128 {
+    param x: f32 activation read;
+    param weight: f32 weight read;
+    param out: f32 activation write;
+    const eps = norm_eps;
+    let v = x[row * hidden + i];
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let xv = x[row * hidden + i];
+    let w = weight[i];
+    out[row * hidden + i] = w * (xv * inv);
 }

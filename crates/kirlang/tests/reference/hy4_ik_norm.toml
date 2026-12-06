@@ -1,0 +1,10 @@
+family = "rmsnorm_segment"
+kind = "kir-kernel"
+name = "hy4_ik_norm"
+threads = 128
+
+[args]
+eps = "norm_eps"
+start = "index_k_offset"
+stride = "qkv_row"
+width = "index_head_dim"

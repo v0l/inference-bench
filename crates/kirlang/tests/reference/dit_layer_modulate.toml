@@ -1,0 +1,105 @@
+family = "compose"
+kind = "kir-kernel"
+name = "dit_layer_modulate"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "shift"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "scale"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[rows]
+address = "advance"
+iter = "block"
+per_row = ["x"]
+
+[rows.stride]
+out_hi = "hidden"
+out_lo = "hidden"
+scale = "mod_stride"
+shift = "mod_stride"
+
+[[stage]]
+name = "v"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+expr = "v"
+name = "total"
+op = "block_sum"
+
+[[stage]]
+expr = "total / width"
+name = "mean"
+op = "epilogue"
+
+[[stage]]
+name = "w"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+expr = "(w - mean) * (w - mean)"
+name = "spread"
+op = "block_sum"
+
+[[stage]]
+expr = "rsqrt(spread / width + eps)"
+name = "inv"
+op = "epilogue"
+
+[[stage]]
+name = "u"
+op = "tile_load"
+src = "x"
+
+[[stage]]
+name = "b"
+op = "tile_load"
+src = "shift"
+
+[[stage]]
+name = "s"
+op = "tile_load"
+src = "scale"
+
+[[stage]]
+expr = "(u - mean) * inv * (1.0 + s) + b"
+name = "y"
+op = "epilogue"
+
+[[stage]]
+dst = "out_hi"
+lo = "out_lo"
+op = "split_store"
+value = "y"

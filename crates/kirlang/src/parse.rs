@@ -71,6 +71,15 @@ impl Parser {
     }
 
     fn size(&mut self) -> R<Size> {
+        let mut l = self.size_prod()?;
+        while self.sym("+") {
+            let r = self.size_prod()?;
+            l = Size::Add(Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+
+    fn size_prod(&mut self) -> R<Size> {
         let mut l = self.size_atom()?;
         loop {
             let mul = self.sym("*");
@@ -84,6 +93,11 @@ impl Parser {
     }
 
     fn size_atom(&mut self) -> R<Size> {
+        if self.sym("(") {
+            let s = self.size()?;
+            self.need(")")?;
+            return Ok(s);
+        }
         match self.toks.get(self.at).cloned() {
             Some((Tok::Number(n), span)) => {
                 self.at += 1;
@@ -118,8 +132,10 @@ impl Parser {
             Shape::Element
         } else if self.keyword("group") {
             Shape::Group
+        } else if self.keyword("scan") {
+            Shape::Scan
         } else {
-            return self.expected("row, element or group");
+            return self.expected("row, element, group or scan");
         };
         self.need_keyword("threads")?;
         let threads = self.size()?;
@@ -136,6 +152,17 @@ impl Parser {
 
     fn item(&mut self) -> R<Item> {
         let item = match self.peek_ident() {
+            Some(k @ ("query" | "keys" | "values" | "mask" | "select" | "softmax" | "output" | "blocks" | "peers")) if matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) => {
+                let kind = Name { text: k.to_string(), span: self.span() };
+                self.at += 1;
+                let first = Some(self.expr()?);
+                let mut args = Vec::new();
+                while !matches!(self.toks.get(self.at), Some((Tok::Sym(";"), _))) {
+                    let key = self.ident()?;
+                    args.push((key, self.expr()?));
+                }
+                Item::Scan { kind, first, args }
+            }
             Some("param") => {
                 self.at += 1;
                 let name = self.ident()?;
@@ -205,7 +232,16 @@ impl Parser {
                 }
                 let name = self.ident()?;
                 self.need("=")?;
-                let rhs = if self.peek_ident() == Some("reduce") {
+                let series =
+                    self.peek_ident() == Some("sum") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _))) && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
+                let rhs = if series {
+                    let span = self.span();
+                    self.at += 3;
+                    self.need("<")?;
+                    let bound = self.size()?;
+                    self.need(")")?;
+                    Rhs::Series(bound, self.expr()?, span)
+                } else if self.peek_ident() == Some("reduce") {
                     let span = self.span();
                     self.at += 1;
                     let op = if self.keyword("sum") {

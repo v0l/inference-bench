@@ -1,22 +1,12 @@
-kir-kernel g4_k_write_g {
-    args {
-        layers = "k_g_layers";
-        rows = "kvh_g";
-        src_offset = "q_w";
-        src_row = "qkv_row";
-        width = "hd_g";
-    }
-    family = "state_write";
-    param = [
-        { access = "read", name = "src", role = "activation", type = "f32" },
-        { access = "write", name = "dst", role = "activation", type = "bf16" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-        { access = "read", name = "block_table", role = "activation", type = "i32" },
-        { access = "read", name = "slots", role = "activation", type = "i32" },
-        { access = "read", name = "pages", role = "value", type = "i32" },
-    ];
-    threads = 128;
+kernel g4_k_write_g over hd_g per group threads 128 {
+    param src: f32 activation read;
+    param dst: bf16 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param block_table: i32 activation read;
+    param slots: i32 activation read;
+    param pages: i32 value read;
+    dst[paged(k_g_layers, kvh_g)] = src[row * qkv_row + q_w + grp * hd_g + i];
 }

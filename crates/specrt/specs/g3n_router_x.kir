@@ -1,26 +1,15 @@
-kir-kernel g3n_router_x {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-        { name = "hid", value = "hidden" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "n", role = "weight" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "m", role = "activation" },
-    ];
-    stage = [
-        { name = "v", op = "load", row = "hidden", src = "x" },
-        { expr = "v * v", name = "ss", op = "sum" },
-        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
-        { name = "nv", op = "load", src = "n" },
-        { head = "hidden", name = "wv", op = "load", src = "w" },
-        { expr = "v * inv * nv * wv", name = "d", op = "sum" },
-        { dst = "m", head = 1, op = "put", row = "hc_streams", value = "tanh(d / hid)" },
-    ];
-    threads = 256;
+kernel g3n_router_x over hidden per group threads 256 {
+    param x: f32 activation read;
+    param n: f32 weight read;
+    param w: f32 weight read;
+    param m: f32 activation write;
+    const eps = norm_eps;
+    const hid = hidden;
+    let v = x[row * hidden + i];
+    let ss = reduce sum(v * v);
+    let inv = rsqrt(ss / width + eps);
+    let nv = n[i];
+    let wv = w[grp * hidden + i];
+    let d = reduce sum(v * inv * nv * wv);
+    m[row * hc_streams + grp] = tanh(d / hid);
 }

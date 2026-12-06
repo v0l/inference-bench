@@ -1,0 +1,103 @@
+family = "scan_attention"
+kind = "kir-kernel"
+name = "g4_attn_g"
+threads = 128
+
+[geometry]
+k_width = "hd_g"
+kv_rows = "kvh_g"
+layers = "k_g_layers"
+out_head = "hd_g"
+out_offset = 0
+out_row = "o_dim"
+v_offset = 0
+v_stride = "hd_g"
+v_width = "hd_g"
+
+[[param]]
+access = "read"
+name = "qkv"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "k_cache"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "v_cache"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "block_table"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "write"
+name = "out_hi"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "write"
+name = "out_lo"
+role = "activation"
+type = "bf16"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pages"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "pos_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "row_step"
+role = "value"
+type = "i32"
+
+[[query]]
+head = "hd_g"
+offset = 0
+row = "qkv_row"
+src = "qkv"
+width = "hd_g"
+
+[[stage]]
+expr = "s"
+name = "score"
+op = "epilogue"
+
+[[stage]]
+op = "online_softmax"
+value = "score"

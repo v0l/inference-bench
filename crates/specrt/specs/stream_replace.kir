@@ -1,24 +1,15 @@
-kir-kernel stream_replace {
-    args {
-        width = "latent_dim";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "raw", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "read", name = "b", role = "weight" },
-        { access = "read", name = "m", role = "activation" },
-        { access = "read", name = "xin", role = "activation" },
-        { access = "write", name = "x", role = "activation" },
-    ];
-    stage = [
-        { name = "r", op = "load", row = "latent_dim", src = "raw" },
-        { head = "latent_dim", name = "wv", op = "load", src = "w" },
-        { expr = "r * wv", name = "d", op = "sum" },
-        { head = 1, name = "bv", op = "pick", row = 0, src = "b" },
-        { head = 0, name = "mv", op = "pick", row = 1, src = "m" },
-        { head = 1, name = "xv", op = "pick", row = "hidden", src = "xin" },
-        { dst = "x", head = 1, op = "put", row = "hidden", value = "xv + mv * (d + bv - xv)" },
-    ];
-    threads = 64;
+kernel stream_replace over latent_dim per group threads 64 {
+    param raw: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param m: f32 activation read;
+    param xin: f32 activation read;
+    param x: f32 activation write;
+    let r = raw[row * latent_dim + i];
+    let wv = w[grp * latent_dim + i];
+    let d = reduce sum(r * wv);
+    let bv = b[grp];
+    let mv = m[row];
+    let xv = xin[row * hidden + grp];
+    x[row * hidden + grp] = xv + mv * (d + bv - xv);
 }

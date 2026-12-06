@@ -1,23 +1,7 @@
-kir-kernel hy4_absorb_q {
-    args {
-        inner = "qk_nope_head_dim";
-        out = "kv_lora_rank";
-        w_head = "(qk_nope_head_dim + v_head_dim) * kv_lora_rank";
-        w_inner = "kv_lora_rank";
-        w_offset = 0;
-        w_out = 1;
-        x_head = "qk";
-        x_offset = 0;
-        x_row = "qr_w";
-        y_head = "kv_lora_rank";
-        y_offset = 0;
-        y_row = "ql_w";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel hy4_absorb_q over kv_lora_rank per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < qk_nope_head_dim) x[row * qr_w + grp * qk + k] * w[grp * ((qk_nope_head_dim + v_head_dim) * kv_lora_rank) + i + k * kv_lora_rank];
+    y[row * ql_w + grp * kv_lora_rank + i] = acc;
 }

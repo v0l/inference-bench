@@ -1,23 +1,7 @@
-kir-kernel ple_key_proj {
-    args {
-        inner = "ple_embed_dim";
-        out = "streams * hidden";
-        w_head = 0;
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "ple_embed_dim";
-        x_head = 0;
-        x_offset = 0;
-        x_row = "ple_embed_dim";
-        y_head = 0;
-        y_offset = 0;
-        y_row = "streams * hidden";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "y", role = "activation" },
-    ];
-    threads = 128;
+kernel ple_key_proj over streams * hidden per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < ple_embed_dim) x[row * ple_embed_dim + k] * w[i * ple_embed_dim + k];
+    y[row * (streams * hidden) + i] = acc;
 }

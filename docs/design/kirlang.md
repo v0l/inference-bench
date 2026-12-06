@@ -113,6 +113,15 @@ Names in a value expression are `let` and `keep` names, `const` names, value par
 
 A buffer read is the whole right side of a `let` or `keep`, or the argument of `rms_norm`; it does not appear inside a larger expression. Statements run in order and each name is defined once.
 
+### Primitives added for the statement forms
+
+| Form | Meaning | Lowers to |
+|---|---|---|
+| `let acc = sum(k < N) x[..] * w[..];` then `y[..] = acc;` (or `y[..] = y[..] + acc;`) | matvec series over the axis `k`, `per group` | `head_matvec` |
+| `dst[paged(LAYERS, ROWS[, STRIDE])] = src[..];` | write one row into the paged cache | `state_write` |
+| `size(S)` inside an index | a model size that is not the row width | the size symbol in a stride |
+| `kernel k over N per scan threads T { .. }` with `query SRC head H offset O row R width W;`, `keys W rows N layers L;`, `values W stride S offset O;`, `output ROW head H offset O;`, `blocks CACHE index I layers L ratio R slot S topk K;`, `peers KEYS count C rows R skip S paged P;`, `select IDX row R;`, `mask EXPR;`, `softmax NAME [sink S];` and `let` scores over the builtins `s`, `scale`, `q_pos`, `k_pos` | one online softmax attention scan over a paged kv cache | `scan_attention` |
+
 ### Index maps
 
 An index is index arithmetic over the axes `i`, `row` and `grp`, integers and model symbols. kirlang expands it into a sum of terms, one coefficient per axis, and refuses anything that is not affine in the axes (`i * i`, `row * grp`, an axis under `/` or inside a function).

@@ -1,24 +1,15 @@
-kir-kernel latent_proj_in {
-    args {
-        width = "latent_dim";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "raw", role = "activation" },
-        { access = "read", name = "scale", role = "weight" },
-        { access = "read", name = "shift", role = "weight" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "read", name = "b", role = "weight" },
-        { access = "write", name = "y", role = "activation" },
-    ];
-    stage = [
-        { head = 0, name = "ls", op = "pick", row = 0, src = "scale" },
-        { head = 0, name = "lb", op = "pick", row = 0, src = "shift" },
-        { name = "r", op = "load", row = "latent_dim", src = "raw" },
-        { head = "latent_dim", name = "wv", op = "load", src = "w" },
-        { expr = "(r + lb) * ls * wv", name = "d", op = "sum" },
-        { head = 1, name = "bv", op = "pick", row = 0, src = "b" },
-        { dst = "y", head = 1, op = "put", row = "hidden", value = "d + bv" },
-    ];
-    threads = 64;
+kernel latent_proj_in over latent_dim per group threads 64 {
+    param raw: f32 activation read;
+    param scale: f32 weight read;
+    param shift: f32 weight read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    let ls = scale[0];
+    let lb = shift[0];
+    let r = raw[row * latent_dim + i];
+    let wv = w[grp * latent_dim + i];
+    let d = reduce sum((r + lb) * ls * wv);
+    let bv = b[grp];
+    y[row * hidden + grp] = d + bv;
 }

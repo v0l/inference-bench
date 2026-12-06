@@ -1,0 +1,167 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "ple_gate"
+threads = 128
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[const]]
+name = "scale"
+value = "ple_gate_scale"
+
+[[param]]
+access = "read"
+name = "key"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "value"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "norm_key"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "norm_query"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "norm_conv"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "gated"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "normed"
+role = "activation"
+
+[[stage]]
+head = "hidden"
+name = "k"
+op = "load"
+row = "streams * hidden"
+src = "key"
+
+[[stage]]
+head = "hidden"
+name = "kw"
+op = "load"
+src = "norm_key"
+
+[[stage]]
+expr = "k * k"
+name = "kss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(kss / width + eps)"
+name = "kinv"
+op = "scalar"
+
+[[stage]]
+expr = "k * kinv * (1.0 + kw)"
+name = "kn"
+op = "value"
+
+[[stage]]
+head = "hidden"
+name = "q"
+op = "load"
+row = "streams * hidden"
+src = "x"
+
+[[stage]]
+head = "hidden"
+name = "qw"
+op = "load"
+src = "norm_query"
+
+[[stage]]
+expr = "q * q"
+name = "qss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(qss / width + eps)"
+name = "qinv"
+op = "scalar"
+
+[[stage]]
+expr = "kn * (q * qinv * (1.0 + qw))"
+name = "dot"
+op = "sum"
+
+[[stage]]
+expr = "dot * scale"
+name = "g"
+op = "scalar"
+
+[[stage]]
+expr = "sqrt(max(abs(g), 0.000001))"
+name = "mag"
+op = "scalar"
+
+[[stage]]
+expr = "sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)))"
+name = "s"
+op = "scalar"
+
+[[stage]]
+name = "v"
+op = "load"
+row = "hidden"
+src = "value"
+
+[[stage]]
+expr = "s * v"
+name = "gv"
+op = "value"
+
+[[stage]]
+head = "hidden"
+name = "cw"
+op = "load"
+src = "norm_conv"
+
+[[stage]]
+expr = "gv * gv"
+name = "gss"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(gss / width + eps)"
+name = "ginv"
+op = "scalar"
+
+[[stage]]
+dst = "gated"
+head = "hidden"
+op = "store"
+row = "streams * hidden"
+value = "gv"
+
+[[stage]]
+dst = "normed"
+head = "hidden"
+op = "store"
+row = "streams * hidden"
+value = "gv * ginv * (1.0 + cw)"

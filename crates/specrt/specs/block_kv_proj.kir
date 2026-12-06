@@ -1,23 +1,7 @@
-kir-kernel block_kv_proj {
-    args {
-        inner = "hidden";
-        out = "head_dim";
-        w_head = 0;
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "hidden";
-        x_head = 0;
-        x_offset = 0;
-        x_row = "hidden";
-        y_head = 0;
-        y_offset = 0;
-        y_row = "head_dim";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel block_kv_proj over head_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < hidden) x[row * hidden + k] * w[i * hidden + k];
+    y[row * head_dim + i] = acc;
 }

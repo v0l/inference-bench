@@ -1,0 +1,25 @@
+family = "block_res"
+kind = "kir-kernel"
+name = "block_res_push"
+threads = 256
+
+[args]
+blocks = "res_blocks"
+hidden = "hidden"
+mode = "push"
+
+[[param]]
+access = "write"
+name = "stack"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "prefix"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "slot"
+role = "value"
+type = "i32"

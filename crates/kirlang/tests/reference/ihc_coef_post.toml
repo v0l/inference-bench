@@ -1,0 +1,83 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "ihc_coef_post"
+threads = 256
+
+[args]
+width = "hc_width"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[const]]
+name = "mix_eps"
+value = "hc_eps"
+
+[[const]]
+name = "magnitude"
+value = "hc_magnitude"
+
+[[param]]
+access = "read"
+name = "streams"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "raw"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "base"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "scale"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "coef"
+role = "activation"
+
+[[stage]]
+name = "v"
+op = "load"
+row = "hc_width"
+src = "streams"
+
+[[stage]]
+expr = "v * v"
+name = "ss"
+op = "sum"
+
+[[stage]]
+head = 1
+name = "r"
+offset = "hc_streams"
+op = "pick"
+row = "hc_mixes"
+src = "raw"
+
+[[stage]]
+head = 1
+name = "b"
+offset = "hc_streams"
+op = "pick"
+src = "base"
+
+[[stage]]
+name = "s"
+offset = 1
+op = "pick"
+src = "scale"
+
+[[stage]]
+dst = "coef"
+head = 1
+op = "put"
+row = "hc_streams"
+value = "magnitude * sigmoid(r * rsqrt(ss / width + eps) * s + b) + mix_eps"

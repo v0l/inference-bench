@@ -1,0 +1,70 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "stream_replace_unbiased"
+threads = 256
+
+[args]
+width = "prompt_dim"
+
+[[param]]
+access = "read"
+name = "raw"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "m"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "xin"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "r"
+op = "load"
+row = "prompt_dim"
+src = "raw"
+
+[[stage]]
+head = "prompt_dim"
+name = "wv"
+op = "load"
+src = "w"
+
+[[stage]]
+expr = "r * wv"
+name = "d"
+op = "sum"
+
+[[stage]]
+head = 0
+name = "mv"
+op = "pick"
+row = 1
+src = "m"
+
+[[stage]]
+head = 1
+name = "xv"
+op = "pick"
+row = "hidden"
+src = "xin"
+
+[[stage]]
+dst = "x"
+head = 1
+op = "put"
+row = "hidden"
+value = "xv + mv * (d - xv)"

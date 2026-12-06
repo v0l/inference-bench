@@ -1,29 +1,13 @@
-kir-kernel dit_rms_norm {
-    args {
-        width = "row_width";
-    }
-    const = [
-        { name = "eps", value = "row_eps" },
-    ];
-    family = "compose";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "gamma", role = "activation" },
-        { access = "write", name = "out", role = "activation" },
-    ];
-    rows {
-        address = "advance";
-        iter = "block";
-        per_row = ["x", "out"];
-    }
-    stage = [
-        { name = "v", op = "tile_load", src = "x" },
-        { expr = "v * v", name = "total", op = "block_sum" },
-        { expr = "rsqrt(total / width + eps)", name = "inv", op = "epilogue" },
-        { name = "u", op = "tile_load", src = "x" },
-        { name = "g", op = "tile_load", src = "gamma" },
-        { expr = "g * u * inv", name = "y", op = "epilogue" },
-        { dst = "out", op = "tile_store", value = "y" },
-    ];
-    threads = 256;
+kernel dit_rms_norm over row_width per row threads 256 {
+    param x: f32 activation read;
+    param gamma: f32 activation read;
+    param out: f32 activation write;
+    const eps = row_eps;
+    let v = x[row * width + i];
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let u = x[row * width + i];
+    let g = gamma[i];
+    let y = g * u * inv;
+    out[row * width + i] = y;
 }

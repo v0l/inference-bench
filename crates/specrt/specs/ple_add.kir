@@ -1,22 +1,13 @@
-kir-kernel ple_add {
-    args {
-        width = "hidden";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "gated", role = "activation" },
-        { access = "read", name = "conv", role = "activation" },
-        { access = "write", name = "ple", role = "activation" },
-        { access = "write", name = "out", role = "activation" },
-    ];
-    stage = [
-        { head = "hidden", name = "a", op = "load", row = "streams * hidden", src = "x" },
-        { head = "hidden", name = "g", op = "load", row = "streams * hidden", src = "gated" },
-        { head = "hidden", name = "c", op = "load", row = "streams * hidden", src = "conv" },
-        { expr = "g + c", name = "p", op = "value" },
-        { dst = "ple", head = "hidden", op = "store", row = "streams * hidden", value = "p" },
-        { dst = "out", head = "hidden", op = "store", row = "streams * hidden", value = "a + p" },
-    ];
-    threads = 128;
+kernel ple_add over hidden per group threads 128 {
+    param x: f32 activation read;
+    param gated: f32 activation read;
+    param conv: f32 activation read;
+    param ple: f32 activation write;
+    param out: f32 activation write;
+    let a = x[row * (streams * hidden) + grp * hidden + i];
+    let g = gated[row * (streams * hidden) + grp * hidden + i];
+    let c = conv[row * (streams * hidden) + grp * hidden + i];
+    let p = g + c;
+    ple[row * (streams * hidden) + grp * hidden + i] = p;
+    out[row * (streams * hidden) + grp * hidden + i] = a + p;
 }

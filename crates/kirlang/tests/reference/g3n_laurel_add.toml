@@ -1,0 +1,95 @@
+family = "group_map"
+kind = "kir-kernel"
+name = "g3n_laurel_add"
+threads = 256
+
+[args]
+width = "hidden"
+
+[[const]]
+name = "eps"
+value = "norm_eps"
+
+[[param]]
+access = "read"
+name = "xin"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "pred"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "n"
+role = "weight"
+
+[[param]]
+access = "read"
+name = "lr"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "pn"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[stage]]
+name = "p0"
+op = "load"
+row = "hc_width"
+src = "pred"
+
+[[stage]]
+expr = "p0 * p0"
+name = "sp"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(sp / width + eps)"
+name = "ip"
+op = "scalar"
+
+[[stage]]
+name = "r"
+op = "load"
+row = "hidden"
+src = "lr"
+
+[[stage]]
+expr = "r * r"
+name = "sr"
+op = "sum"
+
+[[stage]]
+expr = "rsqrt(sr / width + eps)"
+name = "ir"
+op = "scalar"
+
+[[stage]]
+name = "nv"
+op = "load"
+src = "n"
+
+[[stage]]
+name = "pv"
+op = "load"
+src = "pn"
+
+[[stage]]
+name = "a"
+op = "load"
+row = "hidden"
+src = "xin"
+
+[[stage]]
+dst = "x"
+op = "store"
+row = "hidden"
+value = "(a + p0 * ip * nv + r * ir * pv) * 0.7071067811865476"

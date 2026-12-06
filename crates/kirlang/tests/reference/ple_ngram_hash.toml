@@ -1,0 +1,107 @@
+family = "token_hash"
+kind = "kir-kernel"
+name = "ple_ngram_hash"
+threads = 256
+
+[args]
+blank = "ngram_eos"
+context = "ngram_size - 1"
+heads = "ngram_heads"
+index = "rem(select(ge(head, hpn), mixed3, mixed2), size) + offset"
+layers = "ple_layers"
+out_row = "ngram_heads"
+
+[[int]]
+expr = "1 / (ge(ngram_size, 3) & ge(3, ngram_size))"
+name = "ngram_is_three"
+
+[[int]]
+expr = "ngram_heads / (ngram_size - 1)"
+name = "hpn"
+
+[[int]]
+expr = "max(1, 9223372036854775807 / max(vocab, 1) / 2)"
+name = "half"
+
+[[int]]
+expr = "ngram_seed + 10007 * ple_index"
+name = "base"
+
+[[int]]
+expr = "2 * (splitmix64(base + 0x9E3779B97F4A7C15 * 1) % half) + 1"
+name = "m0"
+
+[[int]]
+expr = "2 * (splitmix64(base + 0x9E3779B97F4A7C15 * 2) % half) + 1"
+name = "m1"
+
+[[int]]
+expr = "2 * (splitmix64(base + 0x9E3779B97F4A7C15 * 3) % half) + 1"
+name = "m2"
+
+[[int]]
+expr = "prime_after(ngram_base - 1, ple_index * ngram_heads + head + 1)"
+name = "size"
+per = "head"
+
+[[int]]
+expr = "prime_sum(ngram_base - 1, ple_index * ngram_heads + 1, head)"
+name = "offset"
+per = "head"
+
+[[int]]
+expr = "(t0 * m0) ^ (t1 * m1)"
+name = "mixed2"
+per = "row"
+
+[[int]]
+expr = "mixed2 ^ (t2 * m2)"
+name = "mixed3"
+per = "row"
+
+[[param]]
+access = "read"
+name = "tokens"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "write"
+name = "idx"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "write"
+name = "state"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "slots"
+role = "activation"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "layer"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_base"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "slot_step"
+role = "value"
+type = "i32"
+
+[[param]]
+access = "read"
+name = "rows_per_seq"
+role = "value"
+type = "i32"

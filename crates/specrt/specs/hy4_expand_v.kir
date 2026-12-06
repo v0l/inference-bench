@@ -1,23 +1,7 @@
-kir-kernel hy4_expand_v {
-    args {
-        inner = "kv_lora_rank";
-        out = "v_head_dim";
-        w_head = "(qk_nope_head_dim + v_head_dim) * kv_lora_rank";
-        w_inner = 1;
-        w_offset = "qk_nope_head_dim * kv_lora_rank";
-        w_out = "kv_lora_rank";
-        x_head = "kv_lora_rank";
-        x_offset = 0;
-        x_row = "ql_w";
-        y_head = "v_head_dim";
-        y_offset = 0;
-        y_row = "o_w";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel hy4_expand_v over v_head_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < kv_lora_rank) x[row * ql_w + grp * kv_lora_rank + k] * w[grp * ((qk_nope_head_dim + v_head_dim) * kv_lora_rank) + qk_nope_head_dim * kv_lora_rank + i * kv_lora_rank + k];
+    y[row * o_w + grp * v_head_dim + i] = acc;
 }

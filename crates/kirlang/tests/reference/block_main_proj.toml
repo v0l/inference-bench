@@ -1,0 +1,36 @@
+family = "head_matvec"
+kind = "kir-kernel"
+name = "block_main_proj"
+threads = 128
+
+[args]
+inner = "tap_count * hidden"
+out = "hidden"
+w_head = 0
+w_inner = 1
+w_offset = 0
+w_out = "tap_count * hidden"
+x_head = 0
+x_offset = 0
+x_row = "tap_count * hidden"
+y_head = 0
+y_offset = 0
+y_row = "hidden"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+type = "f32"

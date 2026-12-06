@@ -1,29 +1,20 @@
-kir-kernel g3n_correct {
-    args {
-        width = "hidden";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "pred", role = "activation" },
-        { access = "read", name = "m", role = "activation" },
-        { access = "read", name = "c", role = "weight" },
-        { access = "read", name = "x", role = "activation" },
-        { access = "write", name = "streams", role = "activation" },
-    ];
-    stage = [
-        { name = "m0", offset = 0, op = "pick", row = "hc_streams", src = "m" },
-        { name = "m1", offset = 1, op = "pick", row = "hc_streams", src = "m" },
-        { name = "m2", offset = 2, op = "pick", row = "hc_streams", src = "m" },
-        { name = "m3", offset = 3, op = "pick", row = "hc_streams", src = "m" },
-        { head = 4, name = "c0", offset = 0, op = "pick", src = "c" },
-        { head = 4, name = "c1", offset = 1, op = "pick", src = "c" },
-        { head = 4, name = "c2", offset = 2, op = "pick", src = "c" },
-        { head = 4, name = "c3", offset = 3, op = "pick", src = "c" },
-        { expr = "1.0 + c0 * m0 + c1 * m1 + c2 * m2 + c3 * m3", name = "k", op = "scalar" },
-        { head = "hidden", name = "own", op = "load", row = "hc_width", src = "pred" },
-        { name = "p0", op = "load", row = "hc_width", src = "pred" },
-        { name = "a", op = "load", row = "hidden", src = "x" },
-        { dst = "streams", head = "hidden", op = "store", row = "hc_width", value = "own + k * (a - p0)" },
-    ];
-    threads = 256;
+kernel g3n_correct over hidden per group threads 256 {
+    param pred: f32 activation read;
+    param m: f32 activation read;
+    param c: f32 weight read;
+    param x: f32 activation read;
+    param streams: f32 activation write;
+    let m0 = m[row * hc_streams];
+    let m1 = m[row * hc_streams + 1];
+    let m2 = m[row * hc_streams + 2];
+    let m3 = m[row * hc_streams + 3];
+    let c0 = c[grp * 4];
+    let c1 = c[grp * 4 + 1];
+    let c2 = c[grp * 4 + 2];
+    let c3 = c[grp * 4 + 3];
+    let k = 1.0 + c0 * m0 + c1 * m1 + c2 * m2 + c3 * m3;
+    let own = pred[row * hc_width + grp * hidden + i];
+    let p0 = pred[row * hc_width + i];
+    let a = x[row * hidden + i];
+    streams[row * hc_width + grp * hidden + i] = own + k * (a - p0);
 }

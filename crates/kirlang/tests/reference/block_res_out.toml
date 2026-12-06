@@ -1,0 +1,19 @@
+family = "block_res"
+kind = "kir-kernel"
+name = "block_res_out"
+threads = 256
+
+[args]
+blocks = "res_blocks"
+hidden = "hidden"
+mode = "out"
+
+[[param]]
+access = "write"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "write"
+name = "prefix"
+role = "activation"

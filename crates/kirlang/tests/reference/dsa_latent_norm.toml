@@ -1,0 +1,10 @@
+family = "rmsnorm_segment"
+kind = "kir-kernel"
+name = "dsa_latent_norm"
+threads = 256
+
+[args]
+eps = 0.000001
+start = "q_lora_rank"
+stride = "qkv_row"
+width = "kv_lora_rank"

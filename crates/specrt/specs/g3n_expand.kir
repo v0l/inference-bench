@@ -1,32 +1,23 @@
-kir-kernel g3n_expand {
-    args {
-        width = "hidden";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "a1", role = "activation" },
-        { access = "read", name = "a2", role = "activation" },
-        { access = "read", name = "a3", role = "activation" },
-        { access = "write", name = "streams", role = "activation" },
-    ];
-    stage = [
-        { name = "v0", op = "load", row = "hidden", src = "x" },
-        { name = "v1", op = "load", row = "hidden", src = "a1" },
-        { name = "v2", op = "load", row = "hidden", src = "a2" },
-        { name = "v3", op = "load", row = "hidden", src = "a3" },
-        { expr = "v0 * v0", name = "s0", op = "sum" },
-        { expr = "v1 * v1", name = "s1", op = "sum" },
-        { expr = "v2 * v2", name = "s2", op = "sum" },
-        { expr = "v3 * v3", name = "s3", op = "sum" },
-        { expr = "sqrt(s0 / width)", name = "m0", op = "scalar" },
-        { expr = "m0 / sqrt(max(s1 / width, 0.00001))", name = "r1", op = "scalar" },
-        { expr = "m0 / sqrt(max(s2 / width, 0.00001))", name = "r2", op = "scalar" },
-        { expr = "m0 / sqrt(max(s3 / width, 0.00001))", name = "r3", op = "scalar" },
-        { dst = "streams", op = "store", row = "hc_width", value = "v0" },
-        { dst = "streams", offset = "hidden", op = "store", row = "hc_width", value = "v1 * r1" },
-        { dst = "streams", offset = "2 * hidden", op = "store", row = "hc_width", value = "v2 * r2" },
-        { dst = "streams", offset = "3 * hidden", op = "store", row = "hc_width", value = "v3 * r3" },
-    ];
-    threads = 256;
+kernel g3n_expand over hidden per group threads 256 {
+    param x: f32 activation read;
+    param a1: f32 activation read;
+    param a2: f32 activation read;
+    param a3: f32 activation read;
+    param streams: f32 activation write;
+    let v0 = x[row * hidden + i];
+    let v1 = a1[row * hidden + i];
+    let v2 = a2[row * hidden + i];
+    let v3 = a3[row * hidden + i];
+    let s0 = reduce sum(v0 * v0);
+    let s1 = reduce sum(v1 * v1);
+    let s2 = reduce sum(v2 * v2);
+    let s3 = reduce sum(v3 * v3);
+    let m0 = sqrt(s0 / width);
+    let r1 = m0 / sqrt(max(s1 / width, 0.00001));
+    let r2 = m0 / sqrt(max(s2 / width, 0.00001));
+    let r3 = m0 / sqrt(max(s3 / width, 0.00001));
+    streams[row * hc_width + i] = v0;
+    streams[row * hc_width + hidden + i] = v1 * r1;
+    streams[row * hc_width + 2 * hidden + i] = v2 * r2;
+    streams[row * hc_width + 3 * hidden + i] = v3 * r3;
 }

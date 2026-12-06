@@ -1,10 +1,12 @@
-kir-kernel mla_kv_lora_norm_e6 {
-    args {
-        eps = "mla_lora_eps";
-        start = "q_lora_rank";
-        stride = "qkv_row";
-        width = "kv_lora_rank";
-    }
-    family = "rmsnorm_segment";
-    threads = 256;
+kernel mla_kv_lora_norm_e6 over kv_lora_rank per row threads 256 {
+    param x: f32 activation read;
+    param weight: f32 weight read;
+    param out: f32 activation write;
+    const eps = mla_lora_eps;
+    let v = x[row * qkv_row + q_lora_rank + i];
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let xv = x[row * qkv_row + q_lora_rank + i];
+    let w = weight[i];
+    out[row * qkv_row + q_lora_rank + i] = w * (xv * inv);
 }

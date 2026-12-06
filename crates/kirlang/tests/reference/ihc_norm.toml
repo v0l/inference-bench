@@ -1,0 +1,36 @@
+family = "group_norm"
+kind = "kir-kernel"
+name = "ihc_norm"
+threads = 128
+
+[args]
+eps = "norm_eps"
+g_offset = 0
+g_row = "hidden"
+input = "x"
+out_row = "hidden"
+output = "w * n"
+w_group = 0
+width = "hidden"
+x_offset = 0
+x_row = "hidden"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "g"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"

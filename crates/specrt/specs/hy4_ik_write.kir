@@ -1,22 +1,12 @@
-kir-kernel hy4_ik_write {
-    args {
-        layers = "raw_i_layers";
-        rows = 1;
-        src_offset = 0;
-        src_row = "2 * index_head_dim";
-        width = "2 * index_head_dim";
-    }
-    family = "state_write";
-    param = [
-        { access = "read", name = "src", role = "activation", type = "f32" },
-        { access = "write", name = "dst", role = "activation", type = "bf16" },
-        { access = "read", name = "pos", role = "activation", type = "i32" },
-        { access = "read", name = "layer", role = "value", type = "i32" },
-        { access = "read", name = "pos_step", role = "value", type = "i32" },
-        { access = "read", name = "row_step", role = "value", type = "i32" },
-        { access = "read", name = "block_table", role = "activation", type = "i32" },
-        { access = "read", name = "slots", role = "activation", type = "i32" },
-        { access = "read", name = "pages", role = "value", type = "i32" },
-    ];
-    threads = 64;
+kernel hy4_ik_write over 2 * index_head_dim per group threads 64 {
+    param src: f32 activation read;
+    param dst: bf16 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param block_table: i32 activation read;
+    param slots: i32 activation read;
+    param pages: i32 value read;
+    dst[paged(raw_i_layers, 1)] = src[row * (2 * index_head_dim) + i];
 }

@@ -1,23 +1,7 @@
-kir-kernel g4_ple_gate {
-    args {
-        inner = "hidden";
-        out = "ple_dim";
-        w_head = 0;
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "hidden";
-        x_head = 0;
-        x_offset = 0;
-        x_row = "hidden";
-        y_head = 0;
-        y_offset = 0;
-        y_row = "ple_dim";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "y", role = "activation" },
-    ];
-    threads = 128;
+kernel g4_ple_gate over ple_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < hidden) x[row * hidden + k] * w[i * hidden + k];
+    y[row * ple_dim + i] = acc;
 }
