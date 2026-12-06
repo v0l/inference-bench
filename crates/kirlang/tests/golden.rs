@@ -462,6 +462,40 @@ fn group_shape(toml: &str) -> Shape {
 }
 
 #[test]
+fn scan_attention_statements_lower_byte_identical_to_their_toml() {
+    let names = [
+        "attn_chunked",
+        "attn_sinks",
+        "dsa_attention",
+        "dsa_latent_attention",
+        "g4_attn_g",
+        "g4_attn_s",
+        "hy4_dsa_attention",
+        "hy4_swa_attention",
+        "mla_attention",
+        "mla_lora_attention",
+        "qsa_attention",
+        "v41_attn",
+        "v41_block_attn",
+        "v4_csa_attn",
+        "v4_hca_attn",
+        "v4_swa_attn",
+    ];
+    for name in names {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+    }
+}
+
+#[test]
 fn group_norm_statements_lower_byte_identical_to_their_toml() {
     let names = ["hc_norm", "ihc_norm", "kda_gated_norm", "kda_gated_norm_mix", "latent_norm", "mamba2_gated_norm"];
     for name in names {
