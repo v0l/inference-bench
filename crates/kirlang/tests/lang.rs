@@ -35,7 +35,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 138);
+    assert_eq!(kernels().len(), 151);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();

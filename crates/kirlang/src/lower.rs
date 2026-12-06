@@ -270,9 +270,66 @@ impl Lower<'_> {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
                 None => self.group(&mut out)?,
             },
-            Shape::Row | Shape::Element => self.compose(&mut out)?,
+            Shape::Row | Shape::Element => {
+                if let Some(done) = self.segment_norm(&mut out) {
+                    done?;
+                } else {
+                    self.compose(&mut out)?;
+                }
+            }
         }
         Ok(out.text)
+    }
+
+    fn segment_norm(&self, out: &mut Out) -> Option<R<()>> {
+        if self.k.shape != Shape::Row || self.k.items.iter().any(|i| matches!(i, Item::Address { .. })) {
+            return None;
+        }
+        let params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        if params != ["x", "weight", "out"] {
+            return None;
+        }
+        let lets: Vec<(&Name, &Rhs)> = self.k.items.iter().filter_map(|i| if let Item::Let { name, rhs, .. } = i { Some((name, rhs)) } else { None }).collect();
+        let stores: Vec<(&Access, &Expr)> = self.k.items.iter().filter_map(|i| if let Item::Store { dst, value } = i { Some((dst, value)) } else { None }).collect();
+        let consts: Vec<(&Name, &ConstValue)> = self.k.items.iter().filter_map(|i| if let Item::Const { name, value, .. } = i { Some((name, value)) } else { None }).collect();
+        let ([(v, Rhs::Expr(Expr::Index(first))), (total, Rhs::Reduce(Reduce::Sum, square, _)), (inv, Rhs::Expr(norm)), (xv, Rhs::Expr(Expr::Index(again))), (w, Rhs::Expr(Expr::Index(weight)))], [(dst, value)]) = (lets.as_slice(), stores.as_slice())
+        else {
+            return None;
+        };
+        let at = first.index.to_string();
+        let norm = norm.to_string();
+        let eps = norm.strip_prefix(&format!("rsqrt({} / width + ", total.text)).and_then(|r| r.strip_suffix(')'))?;
+        let same = first.buf.text == "x"
+            && again.buf.text == "x"
+            && again.index.to_string() == at
+            && weight.buf.text == "weight"
+            && weight.index.to_string() == "i"
+            && dst.buf.text == "out"
+            && dst.index.to_string() == at
+            && square.to_string() == format!("{0} * {0}", v.text)
+            && value.to_string() == format!("{} * ({} * {})", w.text, xv.text, inv.text);
+        if !same || consts.len() > 1 {
+            return None;
+        }
+        Some((|| {
+            let ix = self.index(first)?;
+            if ix.coeff(Some(Axis::I)).int() != Some(1) || ix.has(Axis::Grp) {
+                return Err(Diagnostic::new(first.buf.span, "a segment norm runs over i with unit step"));
+            }
+            let eps = match consts.first() {
+                Some((n, ConstValue::Num(v))) if n.text == eps => number(v, n.span)?,
+                Some((n, ConstValue::Sym(s))) if n.text == eps => format!("{s:?}"),
+                None => number(eps, first.buf.span)?,
+                _ => return Err(Diagnostic::new(first.buf.span, "the segment norm eps is a number or a const")),
+            };
+            self.head("rmsnorm_segment", out);
+            out.line("\n[args]");
+            out.line(format!("width = {}", size(&self.k.extent)));
+            out.line(format!("stride = {}", self.coeff(&ix.coeff(Some(Axis::Row)), first.buf.span, "row")?));
+            out.line(format!("start = {}", self.coeff(&ix.coeff(None), first.buf.span, "offset")?));
+            out.line(format!("eps = {eps}"));
+            Ok(())
+        })())
     }
 
     fn size_expr(&self, e: &Expr, what: &str) -> R<String> {

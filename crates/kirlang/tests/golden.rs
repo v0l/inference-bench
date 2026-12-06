@@ -482,14 +482,23 @@ fn segment_norm_statements_lower_byte_identical_to_their_toml() {
         let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
         let src = std::fs::read_to_string(kir_path(name)).unwrap();
         assert!(!src.contains("family ="), "{name}: still a family descriptor");
-        let s = group_shape(&toml);
+        let s = group_shape(&toml)
+            .num("qkv_row", 4096.0)
+            .num("q_lora_rank", 512.0)
+            .num("kv_lora_rank", 512.0)
+            .num("heads", 8.0)
+            .num("qk_nope_head_dim", 128.0)
+            .num("qk_rope_head_dim", 64.0)
+            .num("head_dim", 128.0)
+            .num("index_k_offset", 1024.0)
+            .num("index_head_dim", 128.0);
         for t in targets() {
             let theirs = Description::parse(&toml).unwrap().build(&t, &s);
             let ours = kirlang(name, &t, &s);
             assert_eq!(ours, theirs, "{name} on {}", t.describe());
             assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
         }
-        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
+        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}: {:?}", emit(&kirlang(name, &Target::sm_120(), &s)));
     }
 }
 
