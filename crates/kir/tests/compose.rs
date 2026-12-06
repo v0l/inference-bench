@@ -333,7 +333,7 @@ const MODULATE: &str = include_str!("../../specrt/specs/dit_modulate.kir");
 
 #[test]
 fn two_block_sums_give_a_layernorm_in_three_passes() {
-    let k = Description::parse(MODULATE).unwrap().build(&Target::sm_120(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap();
+    let k = Description::parse(&kirlang::convert::normalize(MODULATE).unwrap()).unwrap().build(&Target::sm_120(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap();
     let cuda = emit(&k);
     assert_eq!(cuda.matches("kir_block_sum(ss, scratch)").count(), 2, "{cuda}");
     assert!(cuda.contains("float total = kir_block_sum(ss, scratch);"), "{cuda}");
@@ -350,7 +350,7 @@ fn two_block_sums_give_a_layernorm_in_three_passes() {
 
 #[test]
 fn several_block_sums_and_split_stores_have_no_wgsl_lowering() {
-    let e = Description::parse(MODULATE).unwrap().build(&Target::wgpu_baseline(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap_err();
+    let e = Description::parse(&kirlang::convert::normalize(MODULATE).unwrap()).unwrap().build(&Target::wgpu_baseline(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap_err();
     assert!(e.contains("CUDA"), "{e}");
 }
 
@@ -449,7 +449,7 @@ fn odd_widths_halve_the_lanes_or_stay_scalar() {
 fn indexed_and_split_kernels_are_not_vectorised() {
     let k = Description::parse(GATHER).unwrap().build(&Target::sm_120(), &Shape::new()).unwrap();
     assert!(!cuda(&k).contains("aligned"));
-    let k = Description::parse(MODULATE).unwrap().build(&Target::sm_120(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap();
+    let k = Description::parse(&kirlang::convert::normalize(MODULATE).unwrap()).unwrap().build(&Target::sm_120(), &Shape::new().num("hidden", 64.0).num("norm_eps", 1e-6)).unwrap();
     assert!(!cuda(&k).contains("aligned"));
 }
 
