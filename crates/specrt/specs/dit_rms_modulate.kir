@@ -1,38 +1,16 @@
-kir-kernel dit_rms_modulate {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-    ];
-    family = "compose";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "shift", role = "activation" },
-        { access = "read", name = "scale", role = "activation" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    rows {
-        address = "advance";
-        iter = "block";
-        per_row = ["x"];
-        stride {
-            out_hi = "hidden";
-            out_lo = "hidden";
-            scale = "mod_stride";
-            shift = "mod_stride";
-        }
-    }
-    stage = [
-        { name = "v", op = "tile_load", src = "x" },
-        { expr = "v * v", name = "total", op = "block_sum" },
-        { expr = "rsqrt(total / width + eps)", name = "inv", op = "epilogue" },
-        { name = "u", op = "tile_load", src = "x" },
-        { name = "b", op = "tile_load", src = "shift" },
-        { name = "s", op = "tile_load", src = "scale" },
-        { expr = "u * inv * (1.0 + s) + b", name = "y", op = "epilogue" },
-        { dst = "out_hi", lo = "out_lo", op = "split_store", value = "y" },
-    ];
-    threads = 256;
+kernel dit_rms_modulate over hidden per row threads 256 {
+    param x: f32 activation read;
+    param shift: f32 activation read;
+    param scale: f32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    const eps = norm_eps;
+    let v = x[row * width + i];
+    let total = reduce sum(v * v);
+    let inv = rsqrt(total / width + eps);
+    let u = x[row * width + i];
+    let b = shift[row * mod_stride + i];
+    let s = scale[row * mod_stride + i];
+    let y = u * inv * (1.0 + s) + b;
+    planes[row * size(hidden) + i] = y;
 }

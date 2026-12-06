@@ -143,6 +143,10 @@ pub fn affine(e: &Expr, extent: Option<&str>) -> Result<Affine, Diagnostic> {
             }
         },
         Expr::Neg(x, _) => Affine::default().add(affine(x, extent)?, -1),
+        Expr::Call(f, args) if f.text == "size" && args.len() == 1 => match &args[0] {
+            Expr::Name(n) if Axis::of(&n.text).is_none() => Affine { terms: vec![(None, Mono { coeff: 1, syms: vec![n.text.clone()] })] },
+            other => return bad(other.span(), "size() takes a model symbol"),
+        },
         Expr::Bin(BinOp::Add, a, b, _) => affine(a, extent)?.add(affine(b, extent)?, 1),
         Expr::Bin(BinOp::Sub, a, b, _) => affine(a, extent)?.add(affine(b, extent)?, -1),
         Expr::Bin(BinOp::Mul, a, b, s) => {

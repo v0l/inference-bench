@@ -463,6 +463,7 @@ impl Scope<'_> {
             Expr::Name(n) if matches!(self.def(&n.text), Some(Def::Param(_, Role::Value))) && shape == Shape::Group => {}
             Expr::Name(n) if self.def(&n.text).is_some() => errs.push(Diagnostic::new(n.span, format!("index names {:?}, which is not an axis, a model symbol or a value param", n.text))),
             Expr::Index(a) => errs.push(Diagnostic::new(a.buf.span, "an index reads one buffer at most, as idx[...] * size or limit(idx[...], n) * size added to the rest")),
+            Expr::Call(n, _) if n.text == "size" => {}
             Expr::Call(n, _) => errs.push(Diagnostic::new(n.span, format!("index calls {:?}; an index is affine in i, row and grp", n.text))),
             _ => {}
         });
