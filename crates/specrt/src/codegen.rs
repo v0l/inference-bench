@@ -81,7 +81,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
         fp8_channel: spec.mlp.quant.unwrap_or(spec.quant) == Quant::Fp8Channel,
     };
     let mut out = vec![kir::moe::MoeKernel::new(target, kir::moe::Family::Experts, shape.clone()).map_err(anyhow::Error::msg)?];
-    if spec.runtime.offload.pointer_table && spec.runtime.offload.enabled() {
+    if (spec.runtime.offload.pointer_table || spec.runtime.offload.async_gather) && spec.runtime.offload.enabled() {
         out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertTable, shape.clone()).map_err(anyhow::Error::msg)?);
     }
     if moe_ggml_experts(spec) {

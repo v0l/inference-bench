@@ -339,6 +339,18 @@ impl Runtime {
         let mb = self.moe.as_ref().expect("moe buffers");
         let cache = self.expert_cache.as_ref().expect("expert cache");
         let host = w.host.as_ref().expect("cached layer has host experts");
+        if cache.gathers() && n < experts::TABLE_MAX_TOKENS && n * m.pairs() <= kir::moe::GATHER_MAX_PAIRS {
+            let pairs = (n * m.pairs()) as i32;
+            let (ring, seq) = cache.gather_begin(w.index, host, pairs as usize)?;
+            let mut b = self.launcher(self.kernel("moe_gather"));
+            b.arg(&mb.idx).arg(&ring).arg(&seq).arg(&pairs);
+            unsafe { b.launch(cfg(1, kir::moe::GATHER_THREADS)) }?;
+            let mut b = self.launcher(self.kernel("moe_wait"));
+            b.arg(&ring).arg(&seq);
+            unsafe { b.launch(cfg(1, 32)) }?;
+            self.moe_experts_with(w, &cache.stacks, Some(host.input_globals), Some(cache.table_of(w.index)), None, n)?;
+            return Ok(());
+        }
         if let Some(table) = cache.table_for(&self.stream, w.index, host, n)? {
             self.moe_experts_with(w, &cache.stacks, Some(host.input_globals), Some(table), None, n)?;
             return self.end_step_after(w.index, cache);

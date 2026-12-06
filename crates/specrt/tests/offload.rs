@@ -271,6 +271,28 @@ fn pointer_table_with_half_the_experts_resident_falls_back_bit_identically() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn device_side_gather_decodes_bit_identically_with_missing_experts() {
+    for (dir, slots) in [("tiny-qwen3.5-moe", 5), ("tiny-qwen3.5-moe", 8), ("tiny-qwen3.5-moe-nvfp4", 4), ("tiny-qwen3.5-moe-fp8", 4)] {
+        let mut full = Runtime::load(&spec_for(dir, 0), 256).unwrap();
+        let p = prompt(40);
+        let want_decode = full.trace_decode(&prompt(6)).unwrap();
+        let want_tokens = full.generate(&p, 16, Sampling::GREEDY).unwrap().tokens;
+        drop(full);
+        let mut spec = moe_spec(dir, slots, None);
+        spec.runtime.offload.policy = Policy::Lru;
+        spec.runtime.offload.async_gather = true;
+        let mut off = Runtime::load(&spec, 256).unwrap();
+        let got = off.trace_decode(&prompt(6)).unwrap();
+        assert_eq!(got.logits, want_decode.logits, "{dir} {slots}: decode logits");
+        assert_eq!(got.layers, want_decode.layers, "{dir} {slots}: decode layer outputs");
+        assert_eq!(off.generate(&p, 16, Sampling::GREEDY).unwrap().tokens, want_tokens, "{dir} {slots}");
+        let stats = off.offload_stats().unwrap();
+        assert!(stats.host_to_vram_bytes > 0 && stats.router_syncs < 64, "{dir} {slots}: {stats:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn pointer_table_on_glm_is_bit_identical() {
     assert_experts_identical_with("tiny-glm4-moe", 24, true);
 }

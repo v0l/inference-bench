@@ -235,6 +235,61 @@ pub(in crate::runtime) struct ExpertCache {
     state: Mutex<State>,
     staging: Mutex<Staging>,
     staging_pool: HostPool,
+    table_route: bool,
+    scored_policy: bool,
+    gather: Option<Gather>,
+}
+
+struct GatherJob {
+    cache: usize,
+    host: usize,
+    layer: usize,
+    seq: i32,
+    pairs: usize,
+}
+
+struct Gather {
+    table_stage: Mutex<PinnedBuf>,
+    _ring: PinnedBuf,
+    base: usize,
+    seqs: Vec<std::sync::atomic::AtomicI32>,
+    tx: Mutex<Option<std::sync::mpsc::Sender<GatherJob>>>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    error: Mutex<Option<String>>,
+}
+
+const GATHER_STRIDE: usize = kir::moe::GATHER_HEADER + kir::moe::GATHER_MAX_PAIRS;
+
+fn gather_serve(rx: std::sync::mpsc::Receiver<GatherJob>) {
+    let mut bound = false;
+    while let Ok(job) = rx.recv() {
+        let cache = unsafe { &*(job.cache as *const ExpertCache) };
+        let host = unsafe { &*(job.host as *const HostExperts) };
+        let gather = cache.gather.as_ref().expect("gather state");
+        let base = (gather.base as *mut i32).wrapping_add(job.layer * GATHER_STRIDE);
+        let mut result = Ok(());
+        if !bound {
+            result = cache.copy.context().bind_to_thread().map_err(anyhow::Error::from);
+            bound = result.is_ok();
+        }
+        let mut spins = 0u32;
+        while unsafe { std::ptr::read_volatile(base) } != job.seq {
+            spins += 1;
+            if spins > 2000 {
+                std::thread::sleep(std::time::Duration::from_micros(20));
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        if result.is_ok() {
+            let routed: Vec<i32> = (0..job.pairs).map(|p| unsafe { std::ptr::read_volatile(base.add(kir::moe::GATHER_HEADER + p)) }).collect();
+            result = cache.gather_stage(job.layer, host, &routed);
+        }
+        if let Err(e) = result {
+            gather.error.lock().unwrap().get_or_insert(format!("{e:#}"));
+        }
+        unsafe { std::ptr::write_volatile(base.add(1), job.seq) };
+    }
 }
 
 const BULK_MIN_EXPERTS: usize = 32;
@@ -276,7 +331,26 @@ impl ExpertCache {
             let (scratch, per_step) = crate::offload::score_pool(slots, top_k, local * cached_layers, settings);
             ExpertBook::new(layers * local, slots, scratch, &OffloadSettings { promote_per_step: per_step, ..settings.clone() })
         });
-        let tables = if settings.pointer_table { Some((0..layers).map(|_| compute.alloc_zeros::<i32>(local + shared)).collect::<Result<Vec<_>, _>>()?) } else { None };
+        let tables = if settings.pointer_table || settings.async_gather { Some((0..layers).map(|_| compute.alloc_zeros::<i32>(local + shared)).collect::<Result<Vec<_>, _>>()?) } else { None };
+        let gather = if settings.async_gather {
+            let mut ring = HostPool::new(ctx.clone()).alloc(layers * GATHER_STRIDE * 4)?;
+            ring.as_mut_slice()?.fill(0);
+            let base = ring.as_mut_slice()?.as_mut_ptr() as usize;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::Builder::new().name("expert-gather".into()).spawn(move || gather_serve(rx))?;
+            let table_stage = HostPool::new(ctx.clone()).alloc(layers * (local + shared) * 4)?;
+            Some(Gather {
+                table_stage: Mutex::new(table_stage),
+                _ring: ring,
+                base,
+                seqs: (0..layers).map(|_| std::sync::atomic::AtomicI32::new(0)).collect(),
+                tx: Mutex::new(Some(tx)),
+                worker: Mutex::new(Some(worker)),
+                error: Mutex::new(None),
+            })
+        } else {
+            None
+        };
         Ok(ExpertCache {
             copy: ctx.new_stream()?,
             promo: ctx.new_stream_with_priority(lowest)?,
@@ -304,6 +378,9 @@ impl ExpertCache {
             shared,
             staging: Mutex::new(Staging { buf: None }),
             staging_pool: HostPool::new(ctx.clone()),
+            table_route: settings.pointer_table,
+            scored_policy: settings.policy == Policy::Score,
+            gather,
             state: Mutex::new(State {
                 book: SlotBook::new(slots, settings.policy),
                 scored,
@@ -505,6 +582,9 @@ impl ExpertCache {
 
     pub(in crate::runtime) fn table_for(&self, compute: &Arc<CudaStream>, layer: usize, host: &HostExperts, tokens: usize) -> Result<Option<&CudaSlice<i32>>> {
         let Some(tables) = &self.tables else { return Ok(None) };
+        if !self.table_route {
+            return Ok(None);
+        }
         let mut g = self.state.lock().unwrap();
         let g = &mut *g;
         let (table, full) = match g.scored.as_mut() {
@@ -547,6 +627,71 @@ impl ExpertCache {
         }
         self.fence(compute)?;
         Ok(Some(&tables[layer]))
+    }
+
+    pub(in crate::runtime) fn gathers(&self) -> bool {
+        self.gather.is_some() && self.bias.is_none() && !self.scored_policy
+    }
+
+    pub(in crate::runtime) fn gather_begin(&self, layer: usize, host: &HostExperts, pairs: usize) -> Result<(u64, i32)> {
+        let g = self.gather.as_ref().context("async gather is off")?;
+        if let Some(e) = g.error.lock().unwrap().take() {
+            anyhow::bail!("expert gather: {e}");
+        }
+        let seq = g.seqs[layer].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let job = GatherJob { cache: self as *const ExpertCache as usize, host: host as *const HostExperts as usize, layer, seq, pairs };
+        g.tx.lock().unwrap().as_ref().context("gather worker stopped")?.send(job).map_err(|_| anyhow::anyhow!("gather worker stopped"))?;
+        Ok(((g.base + layer * GATHER_STRIDE * 4) as u64, seq))
+    }
+
+    pub(in crate::runtime) fn table_of(&self, layer: usize) -> &CudaSlice<i32> {
+        &self.tables.as_ref().expect("pointer tables")[layer]
+    }
+
+    fn gather_stage(&self, layer: usize, host: &HostExperts, routed: &[i32]) -> Result<()> {
+        let mut used: Vec<usize> = routed.iter().filter(|&&e| e >= 0 && (e as usize) < self.local).map(|&e| e as usize).collect();
+        used.sort_unstable();
+        used.dedup();
+        self.observe(layer, &used);
+        let mut state = self.state.lock().unwrap();
+        let g = &mut *state;
+        let mut stats = OffloadStats::default();
+        let mut copies = Vec::new();
+        for &e in &used {
+            let Some(Acquired { slot, copy }) = g.book.acquire(self.page(layer, e), true, false) else {
+                anyhow::bail!("expert cache of {} slots cannot hold {} experts at once", self.slots, used.len());
+            };
+            if copy {
+                copies.push((e, slot));
+            }
+        }
+        self.count_picks(layer, used.len() - copies.len(), used.len());
+        let load_shared = self.shared > 0 && self.take_shared_load(g, layer);
+        let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
+            if load_shared {
+                for s in 0..self.shared {
+                    self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats)?;
+                }
+            }
+            Ok(())
+        });
+        g.book.stats.absorb_io(&stats);
+        queued?;
+        let (table, _) = crate::offload::pointer_table(&g.book, |e| self.page(layer, e), self.local, self.shared, self.shared_slot(layer, 0));
+        if g.mirror[layer] != table {
+            let (ptr, _sync) = self.table_of(layer).device_ptr(&self.copy);
+            let width = (self.local + self.shared) * 4;
+            let gather = self.gather.as_ref().expect("gather state");
+            let mut stage = gather.table_stage.lock().unwrap();
+            let bytes = &mut stage.as_mut_slice()?[layer * width..(layer + 1) * width];
+            bytes.copy_from_slice(as_bytes(&table));
+            unsafe { cudarc::driver::result::memcpy_htod_async(ptr, &*bytes, self.copy.cu_stream()) }?;
+            g.mirror[layer] = table;
+        }
+        g.book.unpin_all();
+        drop(state);
+        self.copy.synchronize()?;
+        Ok(())
     }
 
     pub(in crate::runtime) fn table_launches(&self) -> u64 {
@@ -771,6 +916,12 @@ impl ExpertCache {
     }
 
     pub(in crate::runtime) fn detach(&self, compute: &Arc<CudaStream>) {
+        if let Some(g) = &self.gather {
+            g.tx.lock().unwrap().take();
+            if let Some(w) = g.worker.lock().unwrap().take() {
+                let _ = w.join();
+            }
+        }
         let _ = compute.synchronize();
         let _ = self.copy.synchronize();
         let _ = self.promo.synchronize();

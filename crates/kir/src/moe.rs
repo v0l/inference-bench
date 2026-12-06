@@ -46,7 +46,7 @@ impl Family {
                 "moe_group_up_mx",
                 "moe_group_down_mx",
             ],
-            Family::ExpertTable => &["moe_up_t_bf16", "moe_up_t_fp4", "moe_up_t_fp8", "moe_up_t_mx", "moe_down_t_bf16", "moe_down_t_fp4", "moe_down_t_fp8", "moe_down_t_mx"],
+            Family::ExpertTable => &["moe_gather", "moe_wait", "moe_up_t_bf16", "moe_up_t_fp4", "moe_up_t_fp8", "moe_up_t_mx", "moe_down_t_bf16", "moe_down_t_fp4", "moe_down_t_fp8", "moe_down_t_mx"],
             Family::ExpertsGgml => &["moe_up_gg", "moe_down_gg", "moe_up_t_gg", "moe_down_t_gg", "moe_group_up_gg", "moe_group_down_gg"],
             Family::GroupedMma => &["moe_quant_f32", "moe_tiles", "moe_mma_up", "moe_mma_up_s", "moe_mma_down", "moe_mma_down_s"],
             Family::GroupedMmaBf16 => &["moe_split_bf16", "moe_tiles_b16", "moe_mma_up_b16", "moe_mma_up_b16_s", "moe_mma_down_b16", "moe_mma_down_b16_s"],
@@ -84,6 +84,9 @@ pub const LOGIT_PER_WARP: usize = 4;
 pub const LOGIT_TOKENS: usize = 4;
 pub const ROUTE_THREADS: u32 = 32;
 pub const PERMUTE_THREADS: u32 = 1024;
+pub const GATHER_THREADS: u32 = 64;
+pub const GATHER_HEADER: usize = 2;
+pub const GATHER_MAX_PAIRS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Launch {

@@ -907,6 +907,14 @@ const META: &[Meta] = &[
         range: (0, 0),
     },
     Meta {
+        key: "runtime.offload.async_gather",
+        label: "device side expert gather",
+        group: Group::Offload,
+        help: "Decode a cached expert layer without the host waiting for the router: a kernel writes the router's picks to pinned host memory, a host thread copies the missing experts in and publishes the layer's slot table, and the expert kernels wait for it on the device.",
+        choices: &[],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.offload.hotlist",
         label: "expert hotlist",
         group: Group::Offload,
@@ -1116,6 +1124,7 @@ fn populated_runtime() -> RuntimeOptions {
             policy: crate::offload::Policy::Frequency,
             expert_slots: 3,
             pointer_table: true,
+            async_gather: true,
             hotlist: Some("x".into()),
             routing_trace: Some("x".into()),
             promote_margin: 1.5,

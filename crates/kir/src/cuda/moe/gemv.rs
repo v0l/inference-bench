@@ -253,8 +253,33 @@ pub fn table_gemv() -> String {
     out
 }
 
+pub fn gather_entry() -> String {
+    prim::global(
+        Some(crate::moe::GATHER_THREADS),
+        "moe_gather",
+        "const int* idx, volatile int* ring, int seq, int pairs",
+        &format!(
+            r##"    for (int p = threadIdx.x; p < pairs; p += blockDim.x) ring[{head} + p] = idx[p];
+    __syncthreads();
+    if (threadIdx.x == 0) {{
+        __threadfence_system();
+        ring[0] = seq;
+        __threadfence_system();
+    }}
+"##,
+            head = crate::moe::GATHER_HEADER
+        ),
+    )
+}
+
+pub fn wait_entry() -> String {
+    prim::global(Some(32), "moe_wait", "volatile int* ring, int seq", "    if (threadIdx.x == 0) while (ring[1] < seq) {}\n    __syncthreads();\n")
+}
+
 pub fn table_entries() -> String {
     let mut out = String::new();
+    out.push_str(&gather_entry());
+    out.push_str(&wait_entry());
     entries(&mut out, "moe_up_t", &format!("{UP_ARGS}, const float* xn, const int* idx, float* act, const int* tbl"), "moe_up_tbl_impl", &format!("{UP_CALL}, xn, idx, act, tbl"));
     entries(&mut out, "moe_down_t", &format!("{DOWN_ARGS}, const int* tbl"), "moe_down_tbl_impl", "w, s, g, db, act, idx, out, tbl");
     out
