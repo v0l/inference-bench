@@ -71,6 +71,15 @@ impl Parser {
     }
 
     fn size(&mut self) -> R<Size> {
+        let mut l = self.size_prod()?;
+        while self.sym("+") {
+            let r = self.size_prod()?;
+            l = Size::Add(Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+
+    fn size_prod(&mut self) -> R<Size> {
         let mut l = self.size_atom()?;
         loop {
             let mul = self.sym("*");
@@ -84,6 +93,11 @@ impl Parser {
     }
 
     fn size_atom(&mut self) -> R<Size> {
+        if self.sym("(") {
+            let s = self.size()?;
+            self.need(")")?;
+            return Ok(s);
+        }
         match self.toks.get(self.at).cloned() {
             Some((Tok::Number(n), span)) => {
                 self.at += 1;
@@ -205,7 +219,15 @@ impl Parser {
                 }
                 let name = self.ident()?;
                 self.need("=")?;
-                let rhs = if self.peek_ident() == Some("reduce") {
+                let series = self.peek_ident() == Some("sum") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _))) && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
+                let rhs = if series {
+                    let span = self.span();
+                    self.at += 3;
+                    self.need("<")?;
+                    let bound = self.size()?;
+                    self.need(")")?;
+                    Rhs::Series(bound, self.expr()?, span)
+                } else if self.peek_ident() == Some("reduce") {
                     let span = self.span();
                     self.at += 1;
                     let op = if self.keyword("sum") {

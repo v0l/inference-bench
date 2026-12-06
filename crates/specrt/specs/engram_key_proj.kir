@@ -1,23 +1,7 @@
-kir-kernel engram_key_proj {
-    args {
-        inner = "engram_width";
-        out = "hidden";
-        w_head = "hidden * engram_width";
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "engram_width";
-        x_head = 0;
-        x_offset = 0;
-        x_row = "engram_width";
-        y_head = "hidden";
-        y_offset = 0;
-        y_row = "hc_width";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "y", role = "activation" },
-    ];
-    threads = 128;
+kernel engram_key_proj over hidden per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < engram_width) x[row * engram_width + k] * w[grp * (hidden * engram_width) + i * engram_width + k];
+    y[row * hc_width + grp * hidden + i] = acc;
 }

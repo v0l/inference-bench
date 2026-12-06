@@ -1,24 +1,8 @@
-kir-kernel v4_o_group {
-    args {
-        inner = "heads * head_dim / o_groups";
-        out = "o_lora_rank";
-        w_head = "o_lora_rank * heads * head_dim / o_groups";
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "heads * head_dim / o_groups";
-        x_head = "heads * head_dim / o_groups";
-        x_offset = 0;
-        x_row = "heads * head_dim";
-        y_head = "o_lora_rank";
-        y_offset = 0;
-        y_row = "o_groups * o_lora_rank";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    threads = 128;
+kernel v4_o_group over o_lora_rank per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    let acc = sum(k < heads * head_dim / o_groups) x[row * (heads * head_dim) + grp * (heads * head_dim / o_groups) + k] * w[grp * (o_lora_rank * heads * head_dim / o_groups) + i * (heads * head_dim / o_groups) + k];
+    planes[row * (o_groups * o_lora_rank) + grp * o_lora_rank + i] = acc;
 }

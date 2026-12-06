@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, e4m3_pair, norm_form, row_form};
+use crate::check::{PLANE_INPUTS, PLANE_PARAMS, PLANES, RowForm, accumulate_form, e4m3_pair, norm_form, row_form};
 use crate::gather::{Gather, split};
 use crate::index::{Affine, Axis, Coeff, affine};
 use crate::{Diagnostic, Span};
@@ -196,8 +196,67 @@ impl Lower<'_> {
         self.decls(out)
     }
 
+    fn matvec(&self, out: &mut Out) -> R<()> {
+        let (name, bound, series, span) = self
+            .k
+            .items
+            .iter()
+            .find_map(|i| if let Item::Let { name, rhs: Rhs::Series(b, e, s), .. } = i { Some((name, b, e, *s)) } else { None })
+            .ok_or_else(|| Diagnostic::new(self.k.span, "a matvec kernel has a sum(k < n) let"))?;
+        let Expr::Bin(BinOp::Mul, a, b, _) = series else { return Err(Diagnostic::new(span, "a sum multiplies two buffer reads")) };
+        let (Expr::Index(x), Expr::Index(w)) = (&**a, &**b) else { return Err(Diagnostic::new(span, "a sum multiplies two buffer reads")) };
+        if x.buf.text != "x" || w.buf.text != "w" {
+            return Err(Diagnostic::new(x.buf.span, "a matvec sum reads x[...] * w[...]"));
+        }
+        let (dst, accumulate) = self
+            .k
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Store { dst, value: Expr::Name(n) } if n.text == name.text => Some((dst, false)),
+                Item::Store { dst, value } if accumulate_form(dst, value).is_some_and(|r| matches!(r, Expr::Name(n) if n.text == name.text)) => Some((dst, true)),
+                _ => None,
+            })
+            .ok_or_else(|| Diagnostic::new(self.k.span, format!("a matvec kernel stores {:?}", name.text)))?;
+        let (xi, wi, yi) = (self.index(x)?, self.index(w)?, self.index(dst)?);
+        if xi.coeff(Some(Axis::K)).int() != Some(1) || xi.has(Axis::I) {
+            return Err(Diagnostic::new(x.buf.span, "the matvec input steps by one along k"));
+        }
+        if yi.coeff(Some(Axis::I)).int() != Some(1) || yi.has(Axis::K) {
+            return Err(Diagnostic::new(dst.buf.span, "the matvec output steps by one along i"));
+        }
+        let at = |a: &Access, ix: &Affine, axis: Option<Axis>, what: &str| self.coeff(&ix.coeff(axis), a.buf.span, what);
+        let f = vec![
+            ("inner", size(bound)),
+            ("out", size(&self.k.extent)),
+            ("x_row", at(x, &xi, Some(Axis::Row), "input row")?),
+            ("x_head", at(x, &xi, Some(Axis::Grp), "input group")?),
+            ("x_offset", at(x, &xi, None, "input offset")?),
+            ("w_head", at(w, &wi, Some(Axis::Grp), "weight group")?),
+            ("w_inner", at(w, &wi, Some(Axis::K), "weight inner")?),
+            ("w_out", at(w, &wi, Some(Axis::I), "weight out")?),
+            ("w_offset", at(w, &wi, None, "weight offset")?),
+            ("y_row", at(dst, &yi, Some(Axis::Row), "output row")?),
+            ("y_head", at(dst, &yi, Some(Axis::Grp), "output group")?),
+            ("y_offset", at(dst, &yi, None, "output offset")?),
+        ];
+        self.head("head_matvec", out);
+        out.line("\n[args]");
+        for (k, v) in &f {
+            out.line(format!("{k} = {v}"));
+        }
+        if accumulate {
+            out.line("accumulate = true");
+        }
+        self.decls(out)
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. })) {
+            self.matvec(&mut out)?;
+            return Ok(out.text);
+        }
         if self.k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Expr(Expr::Call(n, _)), .. } if n.text == "conv")) {
             self.conv(&mut out)?;
             return Ok(out.text);

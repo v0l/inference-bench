@@ -6,6 +6,7 @@ pub enum Axis {
     I,
     Row,
     Grp,
+    K,
 }
 
 impl Axis {
@@ -14,6 +15,7 @@ impl Axis {
             "i" => Some(Axis::I),
             "row" => Some(Axis::Row),
             "grp" => Some(Axis::Grp),
+            "k" => Some(Axis::K),
             _ => None,
         }
     }
@@ -159,6 +161,17 @@ pub fn affine(e: &Expr, extent: Option<&str>) -> Result<Affine, Diagnostic> {
                 }
             }
             Affine { terms }.normal()
+        }
+        Expr::Bin(BinOp::Div, a, b, s) => {
+            let (x, y) = (affine(a, extent)?, affine(b, extent)?);
+            match (x.constant(), y.constant()) {
+                (Some(n), Some(d)) if n.len() == 1 && d.len() == 1 && n[0].coeff == 1 && d[0].coeff == 1 && !d[0].syms.is_empty() => {
+                    let num = Coeff(n).text();
+                    let den = Coeff(d).text();
+                    Affine { terms: vec![(None, Mono { coeff: 1, syms: vec![format!("({num} / {den})")] })] }
+                }
+                _ => return bad(*s, &e.to_string()),
+            }
         }
         _ => return bad(e.span(), &e.to_string()),
     })

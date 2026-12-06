@@ -1,23 +1,7 @@
-kir-kernel kda_forget_up {
-    args {
-        inner = "kda_head_dim";
-        out = "kda_qkv";
-        w_head = 0;
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "kda_head_dim";
-        x_head = 0;
-        x_offset = "kda_f_offset";
-        x_row = "mix_in";
-        y_head = 0;
-        y_offset = 0;
-        y_row = "kda_qkv";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel kda_forget_up over kda_qkv per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < kda_head_dim) x[row * mix_in + kda_f_offset + k] * w[i * kda_head_dim + k];
+    y[row * kda_qkv + i] = acc;
 }

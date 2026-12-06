@@ -4,7 +4,7 @@ use crate::{Diagnostic, Span};
 
 const GPU_NAMES: [&str; 9] = ["blockIdx", "threadIdx", "blockDim", "gridDim", "warp", "lane", "subgroup", "warpSize", "__syncthreads"];
 
-const AXES: [&str; 4] = ["i", "row", "grp", "width"];
+const AXES: [&str; 5] = ["i", "row", "grp", "k", "width"];
 
 pub const PLANES: &str = "planes";
 
@@ -34,6 +34,17 @@ struct Scope<'a> {
     defs: Vec<(String, Def)>,
     errors: Vec<Diagnostic>,
     stored: Vec<String>,
+    in_series: bool,
+}
+
+pub fn accumulate_form<'a>(dst: &Access, value: &'a Expr) -> Option<&'a Expr> {
+    match value {
+        Expr::Bin(BinOp::Add, l, r, _) => match &**l {
+            Expr::Index(a) if a.buf.text == dst.buf.text && a.index.to_string() == dst.index.to_string() => Some(r),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub fn check(m: &Module) -> Vec<Diagnostic> {
@@ -42,7 +53,7 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
         if m.kernels[..n].iter().any(|o| o.name.text == k.name.text) {
             errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
         }
-        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new(), stored: Vec::new() };
+        let mut s = Scope { kernel: k, defs: Vec::new(), errors: Vec::new(), stored: Vec::new(), in_series: false };
         s.kernel();
         errors.extend(s.errors);
     }
@@ -195,6 +206,13 @@ impl Scope<'_> {
                             _ => self.err(n.span, "conv takes conv(x[INDEX], taps, dilation, layers)"),
                         },
                         Rhs::Expr(e) => self.value(e),
+                        Rhs::Series(bound, e, span) => {
+                            if k.shape != Shape::Group {
+                                self.err(*span, "sum(k < n) needs a per group kernel");
+                            }
+                            self.size(bound, *span);
+                            self.series(e);
+                        }
                         Rhs::Reduce(op, e, span) => {
                             match (k.shape, op) {
                                 (Shape::Element, _) => self.err(*span, "a per element kernel has no reduce; use per row or per group"),
@@ -208,6 +226,11 @@ impl Scope<'_> {
                 }
                 Item::Store { dst, value } => {
                     stores += 1;
+                    if let Some(rest) = accumulate_form(dst, value).filter(|_| k.items.iter().any(|i| matches!(i, Item::Let { rhs: Rhs::Series(..), .. }))) {
+                        self.value(rest);
+                        self.write(dst);
+                        continue;
+                    }
                     if let Some((src, eps, w)) = norm_form(value) {
                         if k.shape != Shape::Group {
                             self.err(dst.buf.span, "rms_norm in place needs a per group kernel");
@@ -246,6 +269,21 @@ impl Scope<'_> {
         }
         if stores == 0 {
             self.err(k.span, format!("kernel {:?} stores nothing", k.name.text));
+        }
+    }
+
+    fn series(&mut self, e: &Expr) {
+        match e {
+            Expr::Bin(BinOp::Mul, a, b, _) => match (&**a, &**b) {
+                (Expr::Index(x), Expr::Index(w)) => {
+                    self.in_series = true;
+                    self.read(x);
+                    self.read(w);
+                    self.in_series = false;
+                }
+                _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
+            },
+            _ => self.err(e.span(), "a sum multiplies two buffer reads: sum(k < n) x[...] * w[...]"),
         }
     }
 
@@ -382,6 +420,7 @@ impl Scope<'_> {
         e.walk(&mut |x| match x {
             Expr::Name(n) if GPU_NAMES.contains(&n.text.as_str()) => errs.push(Diagnostic::new(n.span, format!("{} names the GPU; the target decides the launch", n.text))),
             Expr::Name(n) if n.text == "grp" && shape != Shape::Group => errs.push(Diagnostic::new(n.span, "grp is only an axis of a per group kernel")),
+            Expr::Name(n) if n.text == "k" && !self.in_series => errs.push(Diagnostic::new(n.span, "k is only an axis inside sum(k < n)")),
             Expr::Name(n) if matches!(self.def(&n.text), Some(Def::Param(_, Role::Value))) && shape == Shape::Group => {}
             Expr::Name(n) if self.def(&n.text).is_some() => errs.push(Diagnostic::new(n.span, format!("index names {:?}, which is not an axis, a model symbol or a value param", n.text))),
             Expr::Index(a) => errs.push(Diagnostic::new(a.buf.span, "an index reads one buffer at most, as idx[...] * size or limit(idx[...], n) * size added to the rest")),

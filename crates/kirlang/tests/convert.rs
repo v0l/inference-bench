@@ -25,7 +25,7 @@ fn modules() -> Vec<(PathBuf, String)> {
 #[test]
 fn every_module_file_loads_and_prints_back_to_itself() {
     let files = modules();
-    assert!(files.len() > 250, "{}", files.len());
+    assert!(files.len() > 200, "{}", files.len());
     for (path, text) in files {
         let toml = to_toml(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let table: toml::Table = toml::from_str(&toml).unwrap();

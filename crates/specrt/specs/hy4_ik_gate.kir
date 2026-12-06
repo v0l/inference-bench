@@ -1,23 +1,7 @@
-kir-kernel hy4_ik_gate {
-    args {
-        inner = "index_head_dim";
-        out = "index_head_dim";
-        w_head = 0;
-        w_inner = 1;
-        w_offset = 0;
-        w_out = "index_head_dim";
-        x_head = 0;
-        x_offset = "index_k_offset";
-        x_row = "qkv_row";
-        y_head = 0;
-        y_offset = "index_head_dim";
-        y_row = "2 * index_head_dim";
-    }
-    family = "head_matvec";
-    param = [
-        { access = "read", name = "x", role = "activation", type = "f32" },
-        { access = "read", name = "w", role = "weight", type = "f32" },
-        { access = "write", name = "y", role = "activation", type = "f32" },
-    ];
-    threads = 128;
+kernel hy4_ik_gate over index_head_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < index_head_dim) x[row * qkv_row + index_k_offset + k] * w[i * index_head_dim + k];
+    y[row * (2 * index_head_dim) + index_head_dim + i] = acc;
 }

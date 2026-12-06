@@ -16,6 +16,7 @@ pub struct Name {
 pub enum Size {
     Int(u64),
     Sym(String),
+    Add(Box<Size>, Box<Size>),
     Mul(Box<Size>, Box<Size>),
     Div(Box<Size>, Box<Size>),
 }
@@ -25,16 +26,26 @@ impl Size {
         match self {
             Size::Int(n) => n.to_string(),
             Size::Sym(s) => s.clone(),
-            Size::Mul(a, b) => format!("{} * {}", a.text(), b.text()),
-            Size::Div(a, b) => format!("{} / {}", a.text(), b.text()),
+            Size::Add(a, b) => format!("{} + {}", a.text(), b.text()),
+            Size::Mul(a, b) => format!("{} * {}", a.factor(false), b.factor(true)),
+            Size::Div(a, b) => format!("{} / {}", a.factor(false), b.factor(true)),
         }
+    }
+
+    fn factor(&self, right: bool) -> String {
+        let wrap = match self {
+            Size::Add(..) => true,
+            Size::Mul(..) | Size::Div(..) => right,
+            _ => false,
+        };
+        if wrap { format!("({})", self.text()) } else { self.text() }
     }
 
     pub fn symbols(&self) -> Vec<&str> {
         match self {
             Size::Int(_) => Vec::new(),
             Size::Sym(s) => vec![s.as_str()],
-            Size::Mul(a, b) | Size::Div(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
+            Size::Add(a, b) | Size::Mul(a, b) | Size::Div(a, b) => a.symbols().into_iter().chain(b.symbols()).collect(),
         }
     }
 }
@@ -166,6 +177,7 @@ pub enum Expr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rhs {
     Expr(Expr),
+    Series(Size, Expr, Span),
     Reduce(Reduce, Expr, Span),
 }
 
@@ -289,6 +301,10 @@ impl Module {
                         name.span = Span::default();
                         match rhs {
                             Rhs::Expr(e) => e.erase(),
+                            Rhs::Series(_, e, s) => {
+                                *s = Span::default();
+                                e.erase();
+                            }
                             Rhs::Reduce(_, e, s) => {
                                 *s = Span::default();
                                 e.erase();
@@ -379,6 +395,7 @@ impl fmt::Display for Module {
                     Item::Let { keep, name, rhs } => {
                         let rhs = match rhs {
                             Rhs::Expr(e) => e.to_string(),
+                            Rhs::Series(n, e, _) => format!("sum(k < {n}) {e}"),
                             Rhs::Reduce(Reduce::Sum, e, _) => format!("reduce sum({e})"),
                             Rhs::Reduce(Reduce::Max, e, _) => format!("reduce max({e})"),
                         };
