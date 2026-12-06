@@ -461,6 +461,38 @@ fn group_shape(toml: &str) -> Shape {
     s
 }
 
+#[test]
+fn segment_norm_statements_lower_byte_identical_to_their_toml() {
+    let names = [
+        "block_kv_norm",
+        "block_main_norm",
+        "block_q_a_norm",
+        "dsa_latent_norm",
+        "dsa_q_norm",
+        "hy4_ik_norm",
+        "mla_kv_lora_norm",
+        "mla_kv_lora_norm_e6",
+        "mla_latent_norm",
+        "mla_q_lora_norm",
+        "mla_q_lora_norm_e6",
+        "v4_kv_norm",
+        "v4_q_a_norm",
+    ];
+    for name in names {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
+    }
+}
+
 const COMPOSE_STATEMENTS: [&str; 6] = [
     "dit_copy",
     "dit_silu_split",
