@@ -461,6 +461,38 @@ fn group_shape(toml: &str) -> Shape {
     s
 }
 
+const COMPOSE_STATEMENTS: [&str; 12] = [
+    "dit_copy",
+    "dit_silu_split",
+    "dit_gated_add",
+    "dit_row_gated_add",
+    "hc_act",
+    "dit_layernorm",
+    "dit_layer_modulate",
+    "dit_layer_modulate_w",
+    "dit_modulate",
+    "dit_rms_modulate",
+    "dit_rms_modulate_w",
+    "dit_rms_norm",
+];
+
+#[test]
+fn compose_statements_lower_byte_identical_to_their_toml() {
+    for name in COMPOSE_STATEMENTS {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = group_shape(&toml);
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(name, &t, &s);
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+        assert!(emit(&kirlang(name, &Target::sm_120(), &s)).is_ok(), "{name}");
+    }
+}
+
 #[test]
 fn group_map_statements_lower_byte_identical_to_their_toml() {
     for name in GROUP_MAP_STATEMENTS {
