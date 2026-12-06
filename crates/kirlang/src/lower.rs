@@ -34,6 +34,19 @@ fn n_span(e: &Expr) -> Span {
     e.span()
 }
 
+fn rename(e: &Expr, map: &[(&str, &str)]) -> Expr {
+    match e {
+        Expr::Name(n) => match map.iter().find(|(from, _)| *from == n.text) {
+            Some((_, to)) => Expr::Name(Name { text: (*to).to_string(), span: n.span }),
+            None => e.clone(),
+        },
+        Expr::Neg(x, s) => Expr::Neg(Box::new(rename(x, map)), *s),
+        Expr::Bin(op, a, b, s) => Expr::Bin(*op, Box::new(rename(a, map)), Box::new(rename(b, map)), *s),
+        Expr::Call(n, args) => Expr::Call(n.clone(), args.iter().map(|a| rename(a, map)).collect()),
+        other => other.clone(),
+    }
+}
+
 struct Out {
     text: String,
 }
@@ -286,6 +299,86 @@ impl Lower<'_> {
         })())
     }
 
+    fn group_norm(&self, out: &mut Out) -> Option<R<()>> {
+        let params: Vec<&str> = self.k.items.iter().filter_map(|i| if let Item::Param { name, .. } = i { Some(name.text.as_str()) } else { None }).collect();
+        let planes = match params.as_slice() {
+            ["x", "g", "w", "out_hi", "out_lo"] => true,
+            ["x", "g", "w", "y"] => false,
+            _ => return None,
+        };
+        let lets: Vec<(&Name, &Rhs)> = self.k.items.iter().filter_map(|i| if let Item::Let { name, rhs, .. } = i { Some((name, rhs)) } else { None }).collect();
+        let stores: Vec<(&Access, &Expr)> = self.k.items.iter().filter_map(|i| if let Item::Store { dst, value } = i { Some((dst, value)) } else { None }).collect();
+        let consts: Vec<(&Name, &ConstValue)> = self.k.items.iter().filter_map(|i| if let Item::Const { name, value, .. } = i { Some((name, value)) } else { None }).collect();
+        let [(eps_name, eps_value)] = consts.as_slice() else { return None };
+        let [(dst, output)] = stores.as_slice() else { return None };
+        let (xv, gv, input, tail) = match lets.as_slice() {
+            [(xv, Rhs::Expr(Expr::Index(x))), (gv, Rhs::Expr(Expr::Index(g))), (a, Rhs::Expr(input)), rest @ ..] if !matches!(input, Expr::Index(_)) && rest.len() == 3 => {
+                ((xv, x), (gv, g), Some((a, input)), rest)
+            }
+            [(xv, Rhs::Expr(Expr::Index(x))), (gv, Rhs::Expr(Expr::Index(g))), rest @ ..] if rest.len() == 3 => ((xv, x), (gv, g), None, rest),
+            _ => return None,
+        };
+        let [(ss, Rhs::Reduce(Reduce::Sum, square, _)), (n, Rhs::Expr(norm)), (wv, Rhs::Expr(Expr::Index(w)))] = tail else { return None };
+        let a = input.map_or(xv.0.text.clone(), |(a, _)| a.text.clone());
+        let shaped = xv.1.buf.text == "x"
+            && gv.1.buf.text == "g"
+            && w.buf.text == "w"
+            && square.to_string() == format!("{a} * {a}")
+            && norm.to_string() == format!("{a} * rsqrt({} / width + {})", ss.text, eps_name.text)
+            && dst.buf.text == if planes { "planes" } else { "y" };
+        if !shaped {
+            return None;
+        }
+        Some((|| {
+            let map = [(xv.0.text.as_str(), "x"), (gv.0.text.as_str(), "g")];
+            let pre = match input {
+                Some((_, e)) => rename(e, &map),
+                None => Expr::Name(Name { text: "x".into(), span: xv.0.span }),
+            };
+            let post = rename(output, &[(xv.0.text.as_str(), "x"), (gv.0.text.as_str(), "g"), (wv.text.as_str(), "w"), (n.text.as_str(), "n")]);
+            let unit = |a: &Access, what: &str| -> R<Affine> {
+                let ix = self.index(a)?;
+                if ix.coeff(Some(Axis::I)).int() != Some(1) {
+                    return Err(Diagnostic::new(a.buf.span, format!("the {what} runs along i with unit step")));
+                }
+                Ok(ix)
+            };
+            let per_group = |a: &Access, ix: &Affine| -> R<()> {
+                let text = ix.coeff(Some(Axis::Grp)).text();
+                if text != "width" && text != format!("({})", self.k.extent.text()) {
+                    return Err(Diagnostic::new(a.buf.span, "a group norm reads one width per grp"));
+                }
+                Ok(())
+            };
+            let at = |a: &Access, ix: &Affine, axis: Option<Axis>, what: &str| self.coeff(&ix.coeff(axis), a.buf.span, what);
+            let (xi, gi, yi, wi) = (unit(xv.1, "input")?, unit(gv.1, "gate")?, unit(dst, "output")?, unit(w, "weight")?);
+            per_group(xv.1, &xi)?;
+            per_group(gv.1, &gi)?;
+            per_group(dst, &yi)?;
+            let eps = match eps_value {
+                ConstValue::Num(v) => number(v, eps_name.span)?,
+                ConstValue::Sym(s) => format!("{s:?}"),
+            };
+            self.head("group_norm", out);
+            out.line("\n[args]");
+            for (k, v) in [
+                ("width", size(&self.k.extent)),
+                ("x_row", at(xv.1, &xi, Some(Axis::Row), "input row")?),
+                ("x_offset", at(xv.1, &xi, None, "input offset")?),
+                ("g_row", at(gv.1, &gi, Some(Axis::Row), "gate row")?),
+                ("g_offset", at(gv.1, &gi, None, "gate offset")?),
+                ("w_group", at(w, &wi, Some(Axis::Grp), "weight group")?),
+                ("out_row", at(dst, &yi, Some(Axis::Row), "output row")?),
+                ("eps", eps),
+                ("input", format!("{:?}", pre.to_string())),
+                ("output", format!("{:?}", post.to_string())),
+            ] {
+                out.line(format!("{k} = {v}"));
+            }
+            self.decls(out)
+        })())
+    }
+
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
         if let Some(done) = self.paged(&mut out) {
@@ -307,7 +400,10 @@ impl Lower<'_> {
         match self.k.shape {
             Shape::Group => match self.k.items.iter().find_map(|i| if let Item::Store { dst, value } = i { norm_form(value).map(|n| (dst, n)) } else { None }) {
                 Some((dst, (_, eps, w))) => self.norm(dst, eps, w, &mut out)?,
-                None => self.group(&mut out)?,
+                None => match self.group_norm(&mut out) {
+                    Some(done) => done?,
+                    None => self.group(&mut out)?,
+                },
             },
             Shape::Row | Shape::Element => {
                 if let Some(done) = self.segment_norm(&mut out) {

@@ -1,23 +1,14 @@
-kir-kernel kda_gated_norm {
-    args {
-        eps = "norm_eps";
-        g_offset = 0;
-        g_row = "kda_qkv";
-        input = "x";
-        out_row = "kda_qkv";
-        output = "w * n * sigmoid(g)";
-        w_group = 0;
-        width = "kda_head_dim";
-        x_offset = 0;
-        x_row = "kda_qkv";
-    }
-    family = "group_norm";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "g", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    threads = 128;
+kernel kda_gated_norm over kda_head_dim per group threads 128 {
+    param x: f32 activation read;
+    param g: f32 activation read;
+    param w: f32 weight read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    const eps = norm_eps;
+    let xv = x[row * kda_qkv + grp * width + i];
+    let gv = g[row * kda_qkv + grp * width + i];
+    let ss = reduce sum(xv * xv);
+    let n = xv * rsqrt(ss / width + eps);
+    let wv = w[i];
+    planes[row * kda_qkv + grp * width + i] = wv * n * sigmoid(gv);
 }

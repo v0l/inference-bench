@@ -1,22 +1,13 @@
-kir-kernel ihc_norm {
-    args {
-        eps = "norm_eps";
-        g_offset = 0;
-        g_row = "hidden";
-        input = "x";
-        out_row = "hidden";
-        output = "w * n";
-        w_group = 0;
-        width = "hidden";
-        x_offset = 0;
-        x_row = "hidden";
-    }
-    family = "group_norm";
-    param = [
-        { access = "read", name = "x", role = "activation" },
-        { access = "read", name = "g", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "write", name = "y", role = "activation" },
-    ];
-    threads = 128;
+kernel ihc_norm over hidden per group threads 128 {
+    param x: f32 activation read;
+    param g: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    const eps = norm_eps;
+    let xv = x[row * hidden + grp * hidden + i];
+    let gv = g[row * hidden + grp * hidden + i];
+    let ss = reduce sum(xv * xv);
+    let n = xv * rsqrt(ss / width + eps);
+    let wv = w[i];
+    y[row * hidden + grp * hidden + i] = wv * n;
 }
