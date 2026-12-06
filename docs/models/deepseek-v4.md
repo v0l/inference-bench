@@ -162,3 +162,19 @@ Levers tried in the last round, with the same alternating session method:
 | Prefetch the next layer's experts from the previous token's picks (device copy overlapping this layer's kernels) | Not built. Replay of the real trace (`scripts/guess_misses.py`, 3,307 slots): of 4,147 and 4,007 misses on stage 0 and 1, none was among the previous token's picks at that layer, which is expected since those picks are resident. The previous token's picks cover 0.25 and 0.28 of the experts a layer needs (`scripts/guess_coverage.py`), and those are the ones the cache already holds. | The guess has no value as a prefetch for the misses. The router result of the same layer is the only predictor, so removing the 40 syncs needs a device side gather of the missing list, not done. |
 | 8 I/O threads instead of 4 for the page file reads | base 12.67 and 12.54 s, 8 threads 12.80 and 12.64 s per request, same answer md5 | Not kept, within the 6 to 9 percent spread. 4 threads stay. |
 | DSpark round touching the union of 5 positions | Replay of the real trace (`scripts/round_union.py`): a round of 5 needs 20.5 and 19.3 experts per layer against 6 for one token, and misses per token at 100 percent acceptance stay 23 and 21 (one token: 22 and 21). | With the experts on NVMe a 5 position round does not lower the miss bytes per accepted token, so the drafter can only pay through its fewer sequential steps, not through fewer misses. The pipelined path does not run the drafter, so no acceptance was measured. |
+
+### Compute round (issue 1959)
+
+Same setup as above, 26 token prompt, 96 new tokens, greedy, one request at a time after a warm up, every answer has md5 b83ac22e in every session. Seconds per request, four requests per session:
+
+| Arm | Session | Seconds per request |
+|---|---|---|
+| master | 1, 2 | 19.55 to 19.68, 20.46 to 20.83 |
+| shared experts kept on the card | 1, 2 | 11.83 to 11.91, 12.38 to 12.56 |
+| `async_gather` on top | 1 | 16.90 to 16.96 |
+
+The A/A spread of the same binary between sessions is 5 percent (master 19.6 and 20.6, shared 11.9 and 12.5), in session under 0.4 s. Resident shared experts: 1.65 times, far outside the spread, kept. The shared expert was copied from the host or the page file on every layer call (20 of the 28 reads per stage 0 call), now it is loaded once per layer and stays in a per layer slot after the cache slots.
+
+`async_gather` (a `moe_gather` kernel writes the router picks to a pinned ring, a host thread stages the missing experts and the layer's slot table on the copy stream, `moe_wait` makes the expert kernels wait on the device): router syncs per call fall from 20.0 to 0.2 and router wait from 25 ms to 1.3 ms, but a request takes 16.9 s against 11.9 s, so it is slower and stays off. The expert reads still start only after the router kernel and the NVMe wait is unchanged (50 ms per call on stage 0, 53 on stage 1) with nothing earlier to hide it behind, while the host thread adds a handoff per layer. The kernels, ring and event ordering are checked bit identical on the tiny fixtures (`device_side_gather_decodes_bit_identically_with_missing_experts`).
+
+Step 2 (fusing `hyper_carry_pre`, `moe_up_mx`, `v41_topk`) was not started: with the miss wait unchanged the kernel sum is not the bound, and the second session pair could not run because the desktop app took GPU0 (87 GB).
