@@ -47,6 +47,8 @@ fn rename(e: &Expr, map: &[(&str, &str)]) -> Expr {
     }
 }
 
+type ScanItem<'a> = (&'a Name, &'a Expr, &'a Vec<(Name, Expr)>);
+
 fn scan_arg<'a>(args: &'a [(Name, Expr)], key: &str) -> Option<&'a Expr> {
     args.iter().find(|(k, _)| k.text == key).map(|(_, v)| v)
 }
@@ -393,7 +395,7 @@ impl Lower<'_> {
             Expr::Num(n, _) if n.parse::<i64>().is_ok() => n.clone(),
             other => format!("{:?}", other.to_string()),
         };
-        let scans: Vec<(&Name, &Expr, &Vec<(Name, Expr)>)> = self.k.items.iter().filter_map(|i| if let Item::Scan { kind, first: Some(f), args } = i { Some((kind, f, args)) } else { None }).collect();
+        let scans: Vec<ScanItem> = self.k.items.iter().filter_map(|i| if let Item::Scan { kind, first: Some(f), args } = i { Some((kind, f, args)) } else { None }).collect();
         let find = |kind: &str| scans.iter().find(|(k, _, _)| k.text == kind);
         let arg = scan_arg;
         let need = scan_need;

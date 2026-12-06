@@ -19,7 +19,7 @@ fn shape() -> Shape {
 }
 
 fn source() -> String {
-    let k = Description::parse(SPEC).unwrap().build(&Target::sm_120(), &shape()).unwrap();
+    let k = Description::parse(&kirlang::convert::normalize(SPEC).unwrap()).unwrap().build(&Target::sm_120(), &shape()).unwrap();
     kir::cuda::emit_module(&[k]).unwrap().to_string()
 }
 
@@ -28,7 +28,7 @@ const MAIN: &str = include_str!("../../specrt/specs/v41_attn.kir");
 #[test]
 fn the_main_v41_attention_source_is_unchanged_by_the_peers_option() {
     let shape = Shape::new().num("heads", 4.0).num("head_dim", 64.0).num("kv_layers", 2.0).num("comp_layers", 2.0).num("index_topk", 8.0);
-    let k = Description::parse(MAIN).unwrap().build(&Target::sm_120(), &shape).unwrap();
+    let k = Description::parse(&kirlang::convert::normalize(MAIN).unwrap()).unwrap().build(&Target::sm_120(), &shape).unwrap();
     golden("v41_attn_sm120.cu", &kir::cuda::emit_module(&[k]).unwrap());
 }
 
@@ -55,7 +55,7 @@ fn block_keys_follow_the_window_and_stay_visible_to_every_row_of_the_block() {
 fn bad_peer_sources_are_refused_with_the_kernel_name() {
     let t = Target::sm_120();
     let err = |text: &str| Description::parse(text).unwrap().build(&t, &shape()).unwrap_err();
-    assert!(err(&SPEC.replace("keys = \"peer_kv\"", "keys = \"nope\"")).contains("peer keys"));
-    assert!(err(&SPEC.replace("count = \"draft_window + draft_block\"", "count = 0")).contains("positive count"));
-    assert!(err(&SPEC.replace("skip = \"peer_skip\"", "skip = \"nope\"")).contains("peer skip"));
+    assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("keys = \"peer_kv\"", "keys = \"nope\"")).contains("peer keys"));
+    assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("count = \"draft_window + draft_block\"", "count = 0")).contains("positive count"));
+    assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("skip = \"peer_skip\"", "skip = \"nope\"")).contains("peer skip"));
 }
