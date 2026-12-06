@@ -401,8 +401,7 @@ fn symbols(toml: &str) -> Vec<String> {
     out
 }
 
-const GROUP_MAP_STATEMENTS: [&str; 29] = [
-    "delta_conv",
+const GROUP_MAP_STATEMENTS: [&str; 28] = [
     "delta_gated_norm",
     "delta_qk_norm",
     "engram_gate",

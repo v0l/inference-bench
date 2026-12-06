@@ -1,24 +1,15 @@
-kir-kernel latent_proj_out {
-    args {
-        width = "hidden";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "h", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "read", name = "b", role = "weight" },
-        { access = "read", name = "m", role = "activation" },
-        { access = "read", name = "xin", role = "activation" },
-        { access = "write", name = "x", role = "activation" },
-    ];
-    stage = [
-        { name = "hv", op = "load", row = "hidden", src = "h" },
-        { head = "hidden", name = "wv", op = "load", src = "w" },
-        { expr = "hv * wv", name = "d", op = "sum" },
-        { head = 1, name = "bv", op = "pick", row = 0, src = "b" },
-        { head = 0, name = "mv", op = "pick", row = 1, src = "m" },
-        { head = 1, name = "xv", op = "pick", row = "hidden", src = "xin" },
-        { dst = "x", head = 1, op = "put", row = "hidden", value = "xv + mv * (d + bv)" },
-    ];
-    threads = 256;
+kernel latent_proj_out over hidden per group threads 256 {
+    param h: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param m: f32 activation read;
+    param xin: f32 activation read;
+    param x: f32 activation write;
+    let hv = h[row * hidden + i];
+    let wv = w[grp * hidden + i];
+    let d = reduce sum(hv * wv);
+    let bv = b[grp];
+    let mv = m[row];
+    let xv = xin[row * hidden + grp];
+    x[row * hidden + grp] = xv + mv * (d + bv);
 }

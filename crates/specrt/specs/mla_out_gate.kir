@@ -1,18 +1,9 @@
-kir-kernel mla_out_gate {
-    args {
-        width = "heads * v_head_dim";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "attn", role = "activation" },
-        { access = "read", name = "gate", role = "activation" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    stage = [
-        { name = "a", op = "load", row = "heads * v_head_dim", src = "attn" },
-        { name = "g", offset = "mla_gate_offset", op = "load", row = "qkv_row", src = "gate" },
-        { op = "planes", row = "heads * v_head_dim", value = "a * sigmoid(g)" },
-    ];
-    threads = 128;
+kernel mla_out_gate over heads * v_head_dim per group threads 128 {
+    param attn: f32 activation read;
+    param gate: f32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    let a = attn[row * (heads * v_head_dim) + i];
+    let g = gate[row * qkv_row + mla_gate_offset + i];
+    planes[row * (heads * v_head_dim) + i] = a * sigmoid(g);
 }

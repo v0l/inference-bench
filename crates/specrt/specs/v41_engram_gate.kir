@@ -1,35 +1,24 @@
-kir-kernel v41_engram_gate {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "engram_eps" },
-        { name = "scale", value = "engram_gate_scale" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "key", role = "activation" },
-        { access = "read", name = "value", role = "activation" },
-        { access = "read", name = "owned", role = "activation" },
-        { access = "read", name = "streams", role = "activation" },
-        { access = "read", name = "q_weight", role = "weight" },
-        { access = "read", name = "k_weight", role = "weight" },
-        { access = "write", name = "out", role = "activation" },
-    ];
-    stage = [
-        { head = "hidden", name = "k", op = "load", row = "hc_width", src = "key" },
-        { head = "hidden", name = "h", op = "load", row = "hc_width", src = "streams" },
-        { head = "hidden", name = "qw", op = "load", src = "q_weight" },
-        { head = "hidden", name = "kw", op = "load", src = "k_weight" },
-        { expr = "h * h", name = "hss", op = "sum" },
-        { expr = "k * k", name = "kss", op = "sum" },
-        { expr = "h * qw * kw * k", name = "dot", op = "sum" },
-        { expr = "dot * rsqrt(hss / width + eps) * rsqrt(kss / width + eps) * scale", name = "g", op = "scalar" },
-        { expr = "sqrt(max(abs(g), 0.000001))", name = "mag", op = "scalar" },
-        { expr = "sigmoid(select(g < 0.0, -mag, mag))", name = "gate", op = "scalar" },
-        { name = "v", op = "load", row = "hidden", src = "value" },
-        { name = "own", op = "pick", row = 1, src = "owned" },
-        { dst = "out", head = "hidden", op = "store", row = "hc_width", value = "h + own * gate * v" },
-    ];
-    threads = 128;
+kernel v41_engram_gate over hidden per group threads 128 {
+    param key: f32 activation read;
+    param value: f32 activation read;
+    param owned: f32 activation read;
+    param streams: f32 activation read;
+    param q_weight: f32 weight read;
+    param k_weight: f32 weight read;
+    param out: f32 activation write;
+    const eps = engram_eps;
+    const scale = engram_gate_scale;
+    let k = key[row * hc_width + grp * hidden + i];
+    let h = streams[row * hc_width + grp * hidden + i];
+    let qw = q_weight[grp * hidden + i];
+    let kw = k_weight[grp * hidden + i];
+    let hss = reduce sum(h * h);
+    let kss = reduce sum(k * k);
+    let dot = reduce sum(h * qw * kw * k);
+    let g = dot * rsqrt(hss / width + eps) * rsqrt(kss / width + eps) * scale;
+    let mag = sqrt(max(abs(g), 0.000001));
+    let gate = sigmoid(select(g < 0.0, -mag, mag));
+    let v = value[row * hidden + i];
+    let own = owned[row];
+    out[row * hc_width + grp * hidden + i] = h + own * gate * v;
 }

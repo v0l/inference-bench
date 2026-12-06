@@ -1,24 +1,13 @@
-kir-kernel g4_ple_add {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "pout", role = "activation" },
-        { access = "read", name = "w", role = "weight" },
-        { access = "read", name = "xin", role = "activation" },
-        { access = "write", name = "x", role = "activation" },
-    ];
-    stage = [
-        { name = "p", op = "load", row = "hidden", src = "pout" },
-        { expr = "p * p", name = "ss", op = "sum" },
-        { expr = "rsqrt(ss / width + eps)", name = "inv", op = "scalar" },
-        { name = "wv", op = "load", src = "w" },
-        { name = "xv", op = "load", row = "hidden", src = "xin" },
-        { dst = "x", op = "store", row = "hidden", value = "xv + p * inv * wv" },
-    ];
-    threads = 128;
+kernel g4_ple_add over hidden per group threads 128 {
+    param pout: f32 activation read;
+    param w: f32 weight read;
+    param xin: f32 activation read;
+    param x: f32 activation write;
+    const eps = norm_eps;
+    let p = pout[row * hidden + i];
+    let ss = reduce sum(p * p);
+    let inv = rsqrt(ss / width + eps);
+    let wv = w[i];
+    let xv = xin[row * hidden + i];
+    x[row * hidden + i] = xv + p * inv * wv;
 }

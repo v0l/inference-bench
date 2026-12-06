@@ -1,49 +1,38 @@
-kir-kernel engram_gate {
-    args {
-        width = "hidden";
-    }
-    const = [
-        { name = "eps", value = "engram_norm_eps" },
-        { name = "scale", value = "engram_gate_scale" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "key", role = "activation" },
-        { access = "read", name = "key_bias", role = "weight" },
-        { access = "read", name = "value", role = "activation" },
-        { access = "read", name = "value_bias", role = "weight" },
-        { access = "read", name = "streams", role = "activation" },
-        { access = "read", name = "key_norm", role = "weight" },
-        { access = "read", name = "query_norm", role = "weight" },
-        { access = "read", name = "gamma", role = "weight" },
-        { access = "read", name = "branch", role = "weight" },
-        { access = "read", name = "owned", role = "activation" },
-        { access = "write", name = "out", role = "activation" },
-    ];
-    stage = [
-        { head = "hidden", name = "k0", op = "load", row = "hc_width", src = "key" },
-        { head = "hidden", name = "kb", op = "load", src = "key_bias" },
-        { expr = "k0 + kb", name = "k", op = "value" },
-        { head = "hidden", name = "kw", op = "load", src = "key_norm" },
-        { expr = "k * k", name = "kss", op = "sum" },
-        { expr = "rsqrt(kss / width + eps)", name = "kinv", op = "scalar" },
-        { head = "hidden", name = "q", op = "load", row = "hc_width", src = "streams" },
-        { head = "hidden", name = "qw", op = "load", src = "query_norm" },
-        { expr = "q * q", name = "qss", op = "sum" },
-        { expr = "rsqrt(qss / width + eps)", name = "qinv", op = "scalar" },
-        { expr = "(k * kinv * kw) * (q * qinv * qw)", name = "dot", op = "sum" },
-        { expr = "dot * scale", name = "g", op = "scalar" },
-        { expr = "sqrt(max(abs(g), 0.000001))", name = "mag", op = "scalar" },
-        { expr = "sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)))", name = "gate", op = "scalar" },
-        { name = "v0", op = "load", row = "hidden", src = "value" },
-        { name = "vb", op = "load", src = "value_bias" },
-        { expr = "v0 + vb", name = "v", op = "value" },
-        { expr = "v * v", name = "vss", op = "sum" },
-        { expr = "rsqrt(vss / width + eps)", name = "vinv", op = "scalar" },
-        { name = "gw", op = "load", src = "gamma" },
-        { head = "hidden", name = "bw", op = "load", src = "branch" },
-        { name = "own", op = "pick", row = 1, src = "owned" },
-        { dst = "out", head = "hidden", op = "store", row = "hc_width", value = "q + own * (gate + bw) * gw * v * vinv" },
-    ];
-    threads = 128;
+kernel engram_gate over hidden per group threads 128 {
+    param key: f32 activation read;
+    param key_bias: f32 weight read;
+    param value: f32 activation read;
+    param value_bias: f32 weight read;
+    param streams: f32 activation read;
+    param key_norm: f32 weight read;
+    param query_norm: f32 weight read;
+    param gamma: f32 weight read;
+    param branch: f32 weight read;
+    param owned: f32 activation read;
+    param out: f32 activation write;
+    const eps = engram_norm_eps;
+    const scale = engram_gate_scale;
+    let k0 = key[row * hc_width + grp * hidden + i];
+    let kb = key_bias[grp * hidden + i];
+    let k = k0 + kb;
+    let kw = key_norm[grp * hidden + i];
+    let kss = reduce sum(k * k);
+    let kinv = rsqrt(kss / width + eps);
+    let q = streams[row * hc_width + grp * hidden + i];
+    let qw = query_norm[grp * hidden + i];
+    let qss = reduce sum(q * q);
+    let qinv = rsqrt(qss / width + eps);
+    let dot = reduce sum((k * kinv * kw) * (q * qinv * qw));
+    let g = dot * scale;
+    let mag = sqrt(max(abs(g), 0.000001));
+    let gate = sigmoid(select(g > 0.0, mag, select(g < 0.0, -mag, 0.0)));
+    let v0 = value[row * hidden + i];
+    let vb = value_bias[i];
+    let v = v0 + vb;
+    let vss = reduce sum(v * v);
+    let vinv = rsqrt(vss / width + eps);
+    let gw = gamma[i];
+    let bw = branch[grp * hidden + i];
+    let own = owned[row];
+    out[row * hc_width + grp * hidden + i] = q + own * (gate + bw) * gw * v * vinv;
 }

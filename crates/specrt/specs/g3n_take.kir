@@ -1,15 +1,6 @@
-kir-kernel g3n_take {
-    args {
-        width = "hidden";
-    }
-    family = "group_map";
-    param = [
-        { access = "read", name = "pred", role = "activation" },
-        { access = "write", name = "x", role = "activation" },
-    ];
-    stage = [
-        { name = "v", op = "load", row = "hc_width", src = "pred" },
-        { dst = "x", op = "store", row = "hidden", value = "v" },
-    ];
-    threads = 256;
+kernel g3n_take over hidden per group threads 256 {
+    param pred: f32 activation read;
+    param x: f32 activation write;
+    let v = pred[row * hc_width + i];
+    x[row * hidden + i] = v;
 }

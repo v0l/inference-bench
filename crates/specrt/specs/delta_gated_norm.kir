@@ -1,31 +1,20 @@
-kir-kernel delta_gated_norm {
-    args {
-        act = "la_gate";
-        width = "la_half_dim";
-    }
-    const = [
-        { name = "eps", value = "norm_eps" },
-        { name = "dim", value = "la_head_dim" },
-    ];
-    family = "group_map";
-    param = [
-        { access = "read", name = "o", role = "activation" },
-        { access = "read", name = "lin", role = "activation" },
-        { access = "read", name = "norm_w", role = "weight" },
-        { access = "write", name = "out_hi", role = "activation", type = "bf16" },
-        { access = "write", name = "out_lo", role = "activation", type = "bf16" },
-    ];
-    stage = [
-        { head = "la_head_dim", name = "a", op = "load", row = "la_value_dim", src = "o", step = 2 },
-        { head = "la_head_dim", name = "b", offset = 1, op = "load", row = "la_value_dim", src = "o", step = 2 },
-        { expr = "a * a + b * b", name = "ss", op = "sum" },
-        { expr = "rsqrt(ss / dim + eps)", name = "inv", op = "scalar" },
-        { head = "la_head_dim", name = "za", offset = "la_conv_dim", op = "load", row = "la_in_rows", src = "lin", step = 2 },
-        { head = "la_head_dim", name = "zb", offset = "la_conv_dim + 1", op = "load", row = "la_in_rows", src = "lin", step = 2 },
-        { name = "wa", op = "load", src = "norm_w", step = 2 },
-        { name = "wb", offset = 1, op = "load", src = "norm_w", step = 2 },
-        { head = "la_head_dim", op = "planes", row = "la_value_dim", step = 2, value = "wa * (a * inv) * ${act}(za)" },
-        { head = "la_head_dim", offset = 1, op = "planes", row = "la_value_dim", step = 2, value = "wb * (b * inv) * ${act}(zb)" },
-    ];
-    threads = "la_half_dim";
+kernel delta_gated_norm over la_half_dim per group threads la_half_dim {
+    param o: f32 activation read;
+    param lin: f32 activation read;
+    param norm_w: f32 weight read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    word act = la_gate;
+    const eps = norm_eps;
+    const dim = la_head_dim;
+    let a = o[row * la_value_dim + grp * la_head_dim + 2 * i];
+    let b = o[row * la_value_dim + grp * la_head_dim + 2 * i + 1];
+    let ss = reduce sum(a * a + b * b);
+    let inv = rsqrt(ss / dim + eps);
+    let za = lin[row * la_in_rows + grp * la_head_dim + la_conv_dim + 2 * i];
+    let zb = lin[row * la_in_rows + grp * la_head_dim + la_conv_dim + 1 + 2 * i];
+    let wa = norm_w[2 * i];
+    let wb = norm_w[2 * i + 1];
+    planes[row * la_value_dim + grp * la_head_dim + 2 * i] = wa * (a * inv) * act(za);
+    planes[row * la_value_dim + grp * la_head_dim + 2 * i + 1] = wb * (b * inv) * act(zb);
 }
