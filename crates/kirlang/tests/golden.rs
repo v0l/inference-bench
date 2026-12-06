@@ -372,3 +372,61 @@ fn a_missing_model_symbol_is_a_lowering_error_at_the_kernel() {
     assert_eq!((e.0[0].span.line, e.0[0].span.col), (1, 1));
     assert!(e.to_string().contains("la_value_heads"), "{e}");
 }
+
+fn head_matvec_names() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir().join("../reference"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter(|p| std::fs::read_to_string(p).unwrap().contains("family = \"head_matvec\""))
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+fn symbols(toml: &str) -> Vec<String> {
+    let table: toml::Table = toml::from_str(toml).unwrap();
+    let mut out = Vec::new();
+    for v in table["args"].as_table().unwrap().values() {
+        if let Some(text) = v.as_str() {
+            for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if w.starts_with(|c: char| c.is_ascii_alphabetic()) && !out.iter().any(|o| o == w) {
+                    out.push(w.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn matvec_shape(syms: &[String]) -> Shape {
+    let mut s = Shape::new();
+    for name in syms {
+        let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+        let v = if name == "o_groups" { 2 } else { 2u32 << (h % 5) };
+        s = s.num(name, v as f64);
+    }
+    s
+}
+
+#[test]
+fn head_matvec_statements_lower_byte_identical_to_their_toml() {
+    let names = head_matvec_names();
+    assert_eq!(names.len(), 43);
+    for name in names {
+        let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
+        let src = std::fs::read_to_string(kir_path(&name)).unwrap();
+        assert!(!src.contains("family ="), "{name}: still a family descriptor");
+        let s = matvec_shape(&symbols(&toml));
+        for t in targets() {
+            let theirs = Description::parse(&toml).unwrap().build(&t, &s);
+            let ours = kirlang(&name, &t, &s);
+            assert!(theirs.is_ok(), "{name}: {theirs:?}");
+            assert_eq!(ours, theirs, "{name} on {}", t.describe());
+            assert_eq!(emit(&ours), emit(&theirs), "{name} on {}", t.describe());
+        }
+        assert!(emit(&kirlang(&name, &Target::sm_120(), &s)).is_ok(), "{name}");
+    }
+}

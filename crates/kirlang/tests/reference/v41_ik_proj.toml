@@ -1,0 +1,36 @@
+family = "head_matvec"
+kind = "kir-kernel"
+name = "v41_ik_proj"
+threads = 128
+
+[args]
+inner = "head_dim"
+out = "index_head_dim"
+w_head = 0
+w_inner = 1
+w_offset = 0
+w_out = "head_dim"
+x_head = 0
+x_offset = 0
+x_row = "head_dim"
+y_head = 0
+y_offset = 0
+y_row = "index_head_dim"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+type = "f32"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+type = "f32"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
+type = "f32"

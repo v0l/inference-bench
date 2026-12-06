@@ -1,0 +1,33 @@
+family = "head_matvec"
+kind = "kir-kernel"
+name = "g4_ple_gate"
+threads = 128
+
+[args]
+inner = "hidden"
+out = "ple_dim"
+w_head = 0
+w_inner = 1
+w_offset = 0
+w_out = "hidden"
+x_head = 0
+x_offset = 0
+x_row = "hidden"
+y_head = 0
+y_offset = 0
+y_row = "ple_dim"
+
+[[param]]
+access = "read"
+name = "x"
+role = "activation"
+
+[[param]]
+access = "read"
+name = "w"
+role = "weight"
+
+[[param]]
+access = "write"
+name = "y"
+role = "activation"
