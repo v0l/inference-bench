@@ -29,4 +29,92 @@ Where "ours" is blank, the feature does not exist in specrt. "Adopt" is judged a
 
 ## Results
 
-Filled by `crates/specrt/scripts/basalt_compare.sh` runs, below.
+Measured 7 Dec 2026 on this desktop, GPU1 (RTX PRO 6000 Max-Q, 300 W cap), user app on GPU0, `crates/specrt/scripts/basalt_compare.sh` (3 rounds, configs alternated and the order reversed on even rounds, each config a fresh server). Full output: `docs/generated/perf/basalt-report.md`. Basalt 0.7.1 at `0a0f07a` built with `-DBASALT_MODELS=qwen35`, CUDA 13.2, gcc 14. Ours at `b0bedd78`, `inference-bench-server`.
+
+### Reproduce
+
+```bash
+git clone https://github.com/jesdga95/basalt /mnt/data/tmp/basalt && git -C /mnt/data/tmp/basalt checkout 0a0f07a
+cmake -S /mnt/data/tmp/basalt -B /mnt/data/cargo-target/basalt -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=qwen35
+cmake --build /mnt/data/cargo-target/basalt -j 4
+python3 -m venv /mnt/data/tmp/basalt-venv && /mnt/data/tmp/basalt-venv/bin/pip install -r /mnt/data/tmp/basalt/requirements.txt
+HF_HUB_CACHE=/core/Backup/models/huggingface/hub hf download QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4 --revision 4a22293a
+hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir /core/Backup/models/basalt
+CUDA_VISIBLE_DEVICES= ~/.venv-vllm/bin/python crates/specrt/scripts/quasar_ab_bf16.py <quasar snapshot> /core/Backup/models/basalt/quasar-ab
+CARGO_TARGET_DIR=/mnt/data/cargo-target/inference-bench-2043 cargo build --release -p inference-bench-server
+CARGO_TARGET_DIR=/mnt/data/cargo-target/inference-bench-2043 OUT=docs/generated/perf/basalt crates/specrt/scripts/basalt_compare.sh
+```
+
+The build puts the Basalt binaries in `/mnt/data/tmp/basalt/bin`. The script takes each run under `gpu-run 1`, starts one server at a time under systemd-run with a 16G cap and no swap, and stops when swap grows by more than 1 GiB. Basalt runs with `--ram-reserve-mib 8192`.
+
+### What each engine ran
+
+| | Basalt | ours |
+|---|---|---|
+| weights | `jesdga/Qwen3.8-27B-Basalt` pack from `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4` (rev 4a22293a): projections NVFP4 bit for bit, head FP8 rows, GDN a and b BF16 | the same QUASAR checkpoint: projections NVFP4 read in place (requant lin_in, lin_out, qkv, o = nvfp4_g16), MLP NVFP4, head requantised to FP8 channel at load, GDN a and b rewritten from NVFP4 to BF16 by `quasar_ab_bf16.py` because our loader reads them as BF16 |
+| activations in prompt | W4A4 FP4 | MLP act fp4 (`[mlp] act_quant = "fp4"`), attention act none |
+| KV | fp16 | f16 |
+| drafter on | DFlash 2 block drafter, window 16 (`--spec 16`) | MTP, 2 draft tokens |
+| drafter off | `--spec 0` | `[speculative] enabled = false` |
+| context | 40,000 | 40,000, 4 GB KV pool |
+| sampling | greedy through the OpenAI API, thinking off, same chat template | the same |
+
+The two engines run the same checkpoint, but our NVIDIA checkpoint could not be used: our loader refuses `nvidia/Qwen3.8-27B-NVFP4` (FP8 attention with static scales, `quant_algo FP8`) and the QUASAR checkpoint needed the a and b rewrite. Basalt's own DFlash 2 pack is the only drafter it ships for this model.
+
+### Decode tok/s (greedy, mean and range of 3 rounds)
+
+Fixtures: conv (B-tree against LSM prompt, 1200 tokens cap), struct (JSON array of 200 objects, 2048 cap), prose (Odyssey essay, 1200). Sent as text through chat completions, so the prompt is Basalt's fixture text through each engine's own template.
+
+| config | conv | struct | prose |
+|---|---|---|---|
+| Basalt, DFlash 2 | 242.8 (242.5 to 243.3) | 666.9 (663.4 to 673.6) | 176.3 (176.1 to 176.6) |
+| ours, MTP | 99.7 (99.6 to 99.8) | 115.8 (115.8 to 115.9) | 88.2 (87.9 to 88.3) |
+| Basalt, no drafter | 78.7 (78.3 to 79.0) | 75.9 (75.2 to 76.3) | 74.8 (74.7 to 74.9) |
+| ours, no drafter | 42.3 (42.2 to 42.4) | 41.4 (41.4 to 41.5) | 41.4 (41.4 to 41.5) |
+
+A/A spread (the run to run range over the mean, same config, 3 runs): Basalt spec 0.3 to 1.5 percent, Basalt plain 0.4 to 1.0, ours MTP 0.1 to 0.4, ours plain 0.2. Every gap below is far larger than both spreads.
+
+### Prefill tok/s and warm time to first token
+
+| config | 512 | 4096 | 32768 | warm TTFT 512, 4096, 32768 (s) |
+|---|---|---|---|---|
+| Basalt, DFlash 2 | 5014 | 11209 | 8404 | 0.05, 0.06, 0.1 |
+| Basalt, no drafter | 5014 | 10935 | 7446 | 0.05, 0.06, 0.1 |
+| ours, MTP | 2676 | 3835 | 3320 | 0.04, 0.04, 0.1 |
+| ours, no drafter | 2797 | 4014 | 3591 | 0.04, 0.04, 0.1 |
+
+Prefill is the cold request's prompt tokens over time to first token (includes request overhead, 0.1 s at 512). Warm TTFT is the same prompt again, a prefix cache hit in both engines.
+
+### Memory and load
+
+| config | load s | peak process VRAM on GPU1 (MiB) |
+|---|---|---|
+| Basalt, DFlash 2 | 47.7 | 21762 |
+| Basalt, no drafter | 43.7 | 19284 |
+| ours, MTP | 48.3 | 38076 |
+| ours, no drafter | 54.0 | 36314 |
+
+Ours has a 4 GB KV pool configured; Basalt allocates KV for 40,000 positions only. The rest of the difference was not broken down.
+
+### Quality: do the outputs agree
+
+First diverging token between replies (greedy, same prompt text; the common prefix in tokens, identical in all 3 rounds):
+
+| pair | conv | struct | prose |
+|---|---|---|---|
+| Basalt DFlash 2 against ours MTP | 21 | 2048 of 2048 identical | 5 |
+| Basalt plain against ours plain | 21 | 1 | 5 |
+| Basalt DFlash 2 against Basalt plain | 1200 of 1200 identical | 2048 identical | 1200 identical |
+| ours MTP against ours plain | 24 | 1 | 11 |
+
+Basalt, plain and drafted, is bitwise identical to itself as it documents. Ours is not: MTP and plain decode differ from the first or early tokens on all three fixtures (struct diverges at token 1: plain starts the array with no newline, MTP starts with a newline, like Basalt). The cause was not investigated. A KL against a reference was not run: both engines diverge at the 5th to 21st token on the two sampled looking fixtures, which is the near tie behaviour the 27B baseline doc already describes, and the struct fixture agrees for the full 2048 tokens between Basalt and our MTP. No logit comparison tool exists on Basalt's server side here.
+
+### Reading
+
+- Decode with the drafter on: Basalt is 2.4x (conv), 5.8x (struct), 2.0x (prose) ours. Without a drafter Basalt is 1.9x, 1.8x and 1.8x. Plain decode alone is a 1.8x gap, so most of the gap is not drafting.
+- Prefill: Basalt is 1.9x at 512, 2.9x at 4096 and 2.5x at 32768.
+- Memory: ours uses 1.8x the VRAM here, mostly the preallocated KV pool.
+- Warm TTFT: no difference outside the spread.
+- Load: no difference outside the spread (43 to 54 s both).
+
+Not run: Qwen4-35B-A3B (34.4 GB pack, not attempted: the 27B comparison needed the time and the spec route for its checkpoint was not checked) and DeepSeek-V4.1-Flash (260 GB pack, needs the user's go for the download and a GPU window).

@@ -55,6 +55,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 |---|---|---|
 | [perf/amd-laptop.md](perf/amd-laptop.md) | the Ryzen AI 7 PRO 350 laptop with a Radeon 860M: what the app detects, wgpu against llama.cpp CPU and Vulkan, measured bandwidth | `crates/specrt/src/hardware.rs`, `crates/specrt/tests/wgsl.rs` |
 | [perf/m1-pro-gemv.md](perf/m1-pro-gemv.md) | the M1 Pro MSL GEMV for bf16 and ggml weights: GB/s before and after the packed decoders, rows per simdgroup, ceiling | `crates/kir/src/msl_gemv.rs`, `crates/kir/src/ggml.rs`, `crates/kir/tests/mac/gemv_exact.swift` |
+| [perf/basalt.md](perf/basalt.md) | Basalt against us on the 27B on this desktop: feature table, what each engine ran, decode and prefill with A/A spreads | `crates/specrt/scripts/basalt_compare.sh`, `crates/specrt/scripts/basalt_report.py` |
 
 ## guides: how to run, test, bench and add models
 
@@ -77,6 +78,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | [generated/qwen27-baseline.md](generated/qwen27-baseline.md) | `crates/specrt/scripts/specrt_baseline.sh` through `baseline_report.py --update-doc` | |
 | [generated/qwen27-run/](generated/qwen27-run/) | `crates/specrt/scripts/specrt_baseline.sh`, `vllm_baseline.py` (vLLM and specrt run JSON and the vLLM logs) | `crates/specrt/tests/cpu/baseline_report.rs`, `baseline_report.py` |
 | [generated/perf/scoreboard.md](generated/perf/scoreboard.md) | `crates/specrt/scripts/perfpass.sh` through `perfpass_report.py merge`; the paired A/B claims by hand | |
+| [generated/perf/basalt-report.md](generated/perf/basalt-report.md) | `crates/specrt/scripts/basalt_compare.sh` (`basalt_report.py`) | |
 | [generated/perf/gemm-select-sweep-sm120.tsv](generated/perf/gemm-select-sweep-sm120.tsv) | `crates/specrt/tests/gemm_select_speed.rs` (`SPECRT_SWEEP_OUT`) | `crates/specrt/tests/cpu/gemm_select.rs` |
 | [generated/perf/split-compile.md](generated/perf/split-compile.md) | `crates/specrt/tests/kernel_static.rs` (`split_compile_study`) | |
 | [generated/perf/kernel-static-tables.md](generated/perf/kernel-static-tables.md) | `crates/specrt/scripts/kernel_static.sh` | |
