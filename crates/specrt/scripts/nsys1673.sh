@@ -9,6 +9,7 @@ port=${PORT:-18673}
 spec=$out/nsys1673.toml
 mkdir -p "$out"
 cp "$here/../tests/fixtures/qwen3.8-27b-nvfp4.toml" "$spec"
+[ -z "${RUNTIME_EXTRA:-}" ] || printf '%s\n' "$RUNTIME_EXTRA" >>"$spec"
 printf '\n[runtime.prefix_cache]\nenabled = true\n' >>"$spec"
 nsys profile --cuda-graph-trace=node --trace=cuda -o "$out/round8" --force-overwrite true \
     "$bin" serve --bind 127.0.0.1:$port --model "$spec" --max-num-seqs 8 --max-model-len 24576 --kv-cache-gb 26 --max-concurrent 1 >"$out/server.log" 2>&1 &
