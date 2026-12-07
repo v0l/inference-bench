@@ -140,4 +140,10 @@ Our plain decode here is 41.4 to 42.3 tok/s (f16 KV, 128 to 4096 token prompts f
 - Warm TTFT: no difference outside the spread.
 - Load: no difference outside the spread (43 to 54 s both).
 
-Not run: Qwen4-35B-A3B (34.4 GB pack, not attempted: the 27B comparison needed the time and the spec route for its checkpoint was not checked) and DeepSeek-V4.1-Flash (260 GB pack, needs the user's go for the download and a GPU window).
+### Qwen4-35B-A3B
+
+Ours: no row. The only Qwen4 checkpoint in the HF cache is the BF16 one (106 GB), which docs/models/qwen4.md says does not fit one card (two stage split, 7.4 tok/s), and the tiny fixtures are not comparable. Filed as issue 2086 (load a quantised Qwen4 checkpoint on one card).
+
+Basalt: the 34.4 GB `Qwen4-35B-A3B-NVFP4.basalt` pack is in `/core/Backup/models/basalt` and a qwen4exp build exists. Two attempts of `basalt_compare.sh` did not get a number: the server was not ready after about 10 minutes, and the host IO stall rose to 80 to 90 percent while the engine read the pack and its n-gram table from /core (spinning disks, the default reads table rows from the file). I stopped both to protect the user's session, so there is no Qwen4 figure. To run it: warm the pack once while the user is idle, set `--ple-io ram`, then `BASALT_PACK=... CONFIGS="basalt-spec basalt-plain" basalt_compare.sh` with a qwen4exp build.
+
+Not run: DeepSeek-V4.1-Flash (260 GB pack, needs the user's go for the download and a GPU window).
