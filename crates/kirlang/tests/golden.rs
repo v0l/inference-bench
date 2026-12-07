@@ -496,6 +496,19 @@ fn scan_attention_statements_lower_byte_identical_to_their_toml() {
 }
 
 #[test]
+fn rope_kv_write_is_math_statements_and_emits_the_golden_cuda() {
+    for name in ["qk_norm_rope", "kv_norm_rope"] {
+        let src = std::fs::read_to_string(kir_path(name)).unwrap();
+        for banned in ["family", "schedule rope_write", "shape {", "layout "] {
+            assert!(!src.contains(banned), "{name}: still a descriptor ({banned:?})");
+        }
+        for math in ["rsqrt(", "cos(", "sin("] {
+            assert!(src.contains(math), "{name}: the kernel must state {math} itself");
+        }
+    }
+}
+
+#[test]
 fn group_norm_statements_lower_byte_identical_to_their_toml() {
     let names = ["hc_norm", "ihc_norm", "kda_gated_norm", "kda_gated_norm_mix", "latent_norm", "mamba2_gated_norm"];
     for name in names {
