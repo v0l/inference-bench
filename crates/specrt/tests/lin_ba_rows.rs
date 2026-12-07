@@ -61,7 +61,7 @@ fn check(spec: &Spec, label: &str, token_counts: &[usize]) -> Option<()> {
         let f = loaded.function("lin_ba_rows").unwrap();
         let mut b = stream.launch_builder(&f);
         b.arg(&dw).arg(&dummy).arg(&dummy).arg(&dh).arg(&dl).arg(&out).arg(&dummy16).arg(&dummy16).arg(&n);
-        unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, tokens.div_ceil(32) as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, tokens.div_ceil(kir::gemv::BA_ROWS_MAX_TOKENS) as u32, 1), block_dim: (kir::gemv::BA_ROWS_THREADS, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         let got = stream.clone_dtoh(&out).unwrap();
 
         let suffix = if tokens <= 16 { "_tiny" } else { "_narrow" };
