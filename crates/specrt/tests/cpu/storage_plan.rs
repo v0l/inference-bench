@@ -182,6 +182,25 @@ fn a_model_larger_than_every_tier_reports_what_fits_nowhere() {
 }
 
 #[test]
+fn placement_moves_by_at_most_one_access_unit_when_the_chunk_cap_changes() {
+    let t = machine(&caps(&[90 * GB, 89 * GB], 62 * GB, 2000 * GB));
+    for demands in [moe_256(), engram_model(), dense_8b(), hybrid()] {
+        let base = specrt::storage::plan_capped(&demands, &t, 4096);
+        for cap in [32, 64, 256] {
+            let p = specrt::storage::plan_capped(&demands, &t, cap);
+            for d in &demands {
+                let step = specrt::storage::chunk_units(d, cap) * d.unit_bytes;
+                for slot in &t.slots {
+                    let a = base.resident(d.dataset, slot.tier);
+                    let b = p.resident(d.dataset, slot.tier);
+                    assert!(a.abs_diff(b) <= 2 * step.max(d.unit_bytes), "{:?} {:?} cap {cap}: {a} vs {b}, unit {step}", d.dataset, slot.tier);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_plan_is_deterministic() {
     let t = machine(&caps(&[90 * GB, 89 * GB], 62 * GB, 2000 * GB));
     assert_eq!(plan(&moe_256(), &t), plan(&moe_256(), &t));
