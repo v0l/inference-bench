@@ -100,6 +100,56 @@ fn lin_ba_rows_matches_the_tile_path_on_a_random_27b_in_proj_ba() {
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU; timing only"]
+fn lin_ba_rows_speed_on_a_27b_in_proj_ba() {
+    let spec = fixture_spec("qwen3.8-27b-nvfp4.toml");
+    let (rows, cols, _, _) = linear_dims(&spec, "lin_ba");
+    let tokens: usize = std::env::var("SPECRT_BA_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+    let ctx = CudaContext::new(0).expect("a CUDA device");
+    let module = Module::generate(&spec, 256).unwrap();
+    let dir = std::env::temp_dir().join(format!("specrt-lin-ba-speed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let loaded = Jit::new(ctx.clone(), dir.clone()).unwrap().load(&module).unwrap();
+    let stream = ctx.default_stream();
+    let mut rng = Lcg(604);
+    let copies = 48usize;
+    let ws: Vec<_> = (0..copies).map(|_| stream.clone_htod(&(0..rows * cols).map(|_| f32_to_bf16(rng.float() * 0.2)).collect::<Vec<u16>>()).unwrap()).collect();
+    let hi: Vec<u16> = (0..tokens * cols).map(|_| f32_to_bf16(rng.float())).collect();
+    let dh = stream.clone_htod(&hi).unwrap();
+    let dl = stream.clone_htod(&hi).unwrap();
+    let dummy = stream.clone_htod(&[0.0f32]).unwrap();
+    let dummy16 = stream.clone_htod(&[0u16]).unwrap();
+    let out = stream.alloc_zeros::<f32>(tokens * rows).unwrap();
+    let f = loaded.function("lin_ba_rows").unwrap();
+    let n = tokens as i32;
+    let launch = |w: &cudarc::driver::CudaSlice<u16>| {
+        let mut b = stream.launch_builder(&f);
+        b.arg(w).arg(&dummy).arg(&dummy).arg(&dh).arg(&dl).arg(&out).arg(&dummy16).arg(&dummy16).arg(&n);
+        unsafe { b.launch(LaunchConfig { grid_dim: (rows as u32, tokens.div_ceil(kir::gemv::BA_ROWS_MAX_TOKENS) as u32, 1), block_dim: (kir::gemv::BA_ROWS_THREADS, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+    };
+    for w in &ws {
+        launch(w);
+    }
+    stream.synchronize().unwrap();
+    let mut times = Vec::new();
+    for _ in 0..10 {
+        let e0 = ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)).unwrap();
+        e0.record(&stream).unwrap();
+        for w in &ws {
+            launch(w);
+        }
+        let e1 = ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)).unwrap();
+        e1.record(&stream).unwrap();
+        stream.synchronize().unwrap();
+        times.push(e0.elapsed_ms(&e1).unwrap() as f64 * 1000.0 / copies as f64);
+    }
+    times.sort_by(f64::total_cmp);
+    let bytes = (rows * cols * 2) as f64;
+    eprintln!("lin_ba_rows {rows}x{cols} tokens {tokens}: {:.1} us per launch (min {:.1}, max {:.1}), weight {:.2} MB, {:.0} GB/s", times[5], times[0], times[9], bytes / 1e6, bytes / times[5] / 1e3);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 #[ignore = "needs a CUDA GPU"]
 fn lin_ba_rows_matches_the_tile_path_on_the_tiny_fixture() {
     let spec = fixture_spec("tiny-qwen3.5");
