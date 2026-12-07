@@ -54,6 +54,7 @@ Every doc, what it covers and the code it describes. Docs describe the current c
 | Doc | Covers | Code |
 |---|---|---|
 | [perf/amd-laptop.md](perf/amd-laptop.md) | the Ryzen AI 7 PRO 350 laptop with a Radeon 860M: what the app detects, wgpu against llama.cpp CPU and Vulkan, measured bandwidth | `crates/specrt/src/hardware.rs`, `crates/specrt/tests/wgsl.rs` |
+| [perf/decode-attention-27b.md](perf/decode-attention-27b.md) | `batch_decode_attention` on the 27B at 13k context: ncu table, sweeps, fp8 KV, the vLLM comparison | `crates/kir/src/cuda/attention/decode.rs`, `crates/specrt/tests/decode_attention.rs` |
 | [perf/m1-pro-gemv.md](perf/m1-pro-gemv.md) | the M1 Pro MSL GEMV for bf16 and ggml weights: GB/s before and after the packed decoders, rows per simdgroup, ceiling | `crates/kir/src/msl_gemv.rs`, `crates/kir/src/ggml.rs`, `crates/kir/tests/mac/gemv_exact.swift` |
 | [perf/basalt.md](perf/basalt.md) | Basalt against us on the 27B on this desktop: feature table, what each engine ran, decode and prefill with A/A spreads | `crates/specrt/scripts/basalt_compare.sh`, `crates/specrt/scripts/basalt_report.py` |
 
