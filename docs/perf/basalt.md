@@ -109,6 +109,29 @@ First diverging token between replies (greedy, same prompt text; the common pref
 
 Basalt, plain and drafted, is bitwise identical to itself as it documents. Ours is not: MTP and plain decode differ from the first or early tokens on all three fixtures (struct diverges at token 1: plain starts the array with no newline, MTP starts with a newline, like Basalt). The cause was not investigated. A KL against a reference was not run: both engines diverge at the 5th to 21st token on the two sampled looking fixtures, which is the near tie behaviour the 27B baseline doc already describes, and the struct fixture agrees for the full 2048 tokens between Basalt and our MTP. No logit comparison tool exists on Basalt's server side here.
 
+### First token of struct, plain against MTP
+
+Both ours configs return the same first four tokens with the same logprobs (top 5, greedy, `basalt_firsttoken.py`): `[` at -0.0672, then `{"` at -0.6899 against `\n` at -0.6986, then `id` at -0.0011. The first token is not a different head. The second token is a tie with a gap of 0.0087 nats, and plain took `{"` while MTP's verify window took `\n`, like Basalt. So a verify window is not bitwise a single row in our engine, where Basalt documents and tests that it is. Filed as issue 2082 (high for greedy correctness of drafting).
+
+### Teacher forced quality on the 20 prompts of `real27b.rs`
+
+The reference is the recorded vLLM run (`~/.cache/specrt-ref-375/vllm-nvfp4.json`, 20 prompts, 64 forced vLLM tokens each, top 20 logprobs). vLLM there ran `orcarouter/Qwen3.8-27B-Uncensored-NVFP4`, a different checkpoint from the QUASAR weights both engines ran here, so the vLLM columns carry a checkpoint difference as well as an engine difference. The pair row compares the two engines on identical weights. Ours: `forcedlp` (prompt logits through `Runtime::prompt_logits`); Basalt: its own `score=` mode (`basalt_forced.py`). No thresholds are applied.
+
+| engine | positions | top-1 equals the forced token | mean target logprob minus vLLM | mean absolute difference |
+|---|---|---|---|---|
+| ours | 1280 | 1178 (92.0 percent) | -0.0341 | 0.0927 |
+| Basalt | 1280 | 1195 (93.4 percent) | -0.0313 | 0.0849 |
+
+| pair, same QUASAR weights | positions | same top-1 | mean target logprob difference | mean absolute difference |
+|---|---|---|---|---|
+| ours minus Basalt | 1280 | 1223 (95.5 percent) | -0.0027 | 0.0602 |
+
+Both engines sit at the same distance from vLLM (top-1 92.0 and 93.4 percent, mean logprob offset -0.034 and -0.031) and agree with each other on 95.5 percent of positions with a mean offset of -0.003. The greedy divergences at token 5 and 21 are therefore the near tie behaviour of two engines with different rounding, not a quality loss in either. A KL was not computed: Basalt's score rows give 20 logprobs per position, and the vLLM reference gives 20 too, so only the target token's logprob is compared. Commands: `basalt_quality.py REF ours=... basalt=...`.
+
+### Plain decode against earlier records
+
+Our plain decode here is 41.4 to 42.3 tok/s (f16 KV, 128 to 4096 token prompts for the earlier rows). `docs/generated/qwen27-baseline.md` recorded for the same model without MTP, GPU1 at 28 Nov, commit 0810eb2e: f16 KV 44.6, 43.5 and 43.2 tok/s at 128, 1,024 and 4,096 prompt tokens, fp8 KV 41.9, 40.0 and 40.7; vLLM 59.9, 59.4 and 58.7. This run is 2 to 6 percent under the earlier f16 figures. The checkpoints differ (orcarouter, FP8 attention and GDN projections with NVFP4 MLPs, against QUASAR with NVFP4 everywhere and an FP8 head requantised at load), so a few percent is not attributable to one cause and no regression is claimed: a 3 round A/A here spans 0.2 percent. The MLP act fp4 and the KV pool size do not enter plain decode (decode reads weights; the pool only sizes capacity), and the 300 W cap applies equally to the earlier GPU1 runs. MTP with k = 2 earlier measured 108 tok/s at 128 and 1,024 tokens on f16 KV (docs/models/qwen3.8-27b.md); here 99.7 to 115.8 across fixtures. The gap to vLLM plain (0.70x then) and to Basalt plain (0.55x now) are the same kind of gap: weight read efficiency of our decode kernels.
+
 ### Reading
 
 - Decode with the drafter on: Basalt is 2.4x (conv), 5.8x (struct), 2.0x (prose) ours. Without a drafter Basalt is 1.9x, 1.8x and 1.8x. Plain decode alone is a 1.8x gap, so most of the gap is not drafting.

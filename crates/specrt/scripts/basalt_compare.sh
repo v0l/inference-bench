@@ -133,7 +133,7 @@ run_one() {
     local sampler=$!
     local model
     model=$(curl -sf "localhost:$port/v1/models" | jq -r '.data[0].id')
-    "$py" "$here/basalt_client.py" --base "http://127.0.0.1:$port" --model "$model" --label "$tag" --out "$out/$tag.json" --depths "$depths" || echo "$tag client failed" >&2
+    ${CLIENT:-$py $here/basalt_client.py} --base "http://127.0.0.1:$port" --model "$model" --label "$tag" --out "$out/$tag.json" --depths "$depths" || echo "$tag client failed" >&2
     kill "$sampler" 2>/dev/null || true
     wait "$sampler" 2>/dev/null || true
     local swap1 p1
