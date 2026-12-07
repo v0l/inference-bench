@@ -39,6 +39,7 @@ pub struct Extras {
     pub window_tokens: Option<usize>,
     pub kv_per_token: Option<KvSplit>,
     pub engram_bytes: u64,
+    pub engram_in_anatomy: u64,
     pub engram_row_bytes: u64,
     pub engram_rows_per_token: u64,
     pub ple_bytes: u64,
@@ -49,6 +50,7 @@ pub struct Extras {
     pub activations_bytes: u64,
     pub workspace_bytes: u64,
     pub embedding_row_bytes: u64,
+    pub expert_entry_bytes: Option<u64>,
     pub expert_skew: Option<Vec<f64>>,
 }
 
@@ -79,10 +81,14 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     let mut out = Vec::new();
     let chunk = p.prefill_chunk.max(1) as u64;
     let seqs = p.seqs.max(1) as u64;
-    let routed = a.moe.as_ref().map_or(0, |m| m.routed_bytes);
+    let mut routed = a.moe.as_ref().map_or(0, |m| m.routed_bytes);
+    let anatomy_routed = routed;
+    if let (Some(m), Some(entry)) = (&a.moe, x.expert_entry_bytes) {
+        routed = entry * (m.moe_layers * m.experts) as u64;
+    }
     let shared = a.moe.as_ref().map_or(0, |m| a.layers.iter().map(|l| l.shared_bytes()).sum::<u64>() * (m.experts > 0) as u64);
     let layer_total: u64 = a.layers.iter().map(|l| l.bytes).sum();
-    let weights = layer_total.saturating_sub(routed).saturating_sub(shared).saturating_sub(x.engram_bytes).saturating_sub(x.ple_bytes).saturating_sub(x.hyper_bytes);
+    let weights = layer_total.saturating_sub(anatomy_routed).saturating_sub(shared).saturating_sub(x.engram_in_anatomy).saturating_sub(x.ple_bytes).saturating_sub(x.hyper_bytes);
     out.push(Demand::uniform(Dataset::Weights, weights, a.layers.len() as u64, weights, weights / chunk));
     if let Some(m) = &a.moe
         && routed > 0
@@ -251,7 +257,13 @@ fn chunks_of(i: usize, d: &Demand, cap: usize) -> Vec<Chunk> {
             };
             let bytes = ((hi - lo) * d.unit_bytes) as f64;
             let traffic_decode = d.touched_decode as f64 * share;
-            let density = if d.dataset.required_fast() { f64::INFINITY } else if bytes > 0.0 { traffic_decode / bytes } else { 0.0 };
+            let density = if d.dataset.required_fast() {
+                f64::INFINITY
+            } else if bytes > 0.0 {
+                traffic_decode / bytes
+            } else {
+                0.0
+            };
             Chunk { dataset: i, index: c, units: hi - lo, traffic_decode, traffic_prefill: d.touched_prefill as f64 * share, density }
         })
         .collect()
@@ -324,24 +336,11 @@ pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> Stor
             prefill_bytes_per_token: cell.prefill.round() as u64,
         });
     }
-    let unplaced: Vec<(Dataset, u64)> = demands
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| left[*i] > 0)
-        .map(|(i, d)| (d.dataset, left[i]))
-        .collect();
+    let unplaced: Vec<(Dataset, u64)> = demands.iter().enumerate().filter(|(i, _)| left[*i] > 0).map(|(i, d)| (d.dataset, left[i])).collect();
     let partial = partials(demands, &rows, &unplaced_units);
     let decode_by_tier: Vec<(Tier, u64)> = decode_by.iter().map(|(t, b)| (*t, b.round() as u64)).collect();
     let prefill_by_tier: Vec<(Tier, u64)> = prefill_by.iter().map(|(t, b)| (*t, b.round() as u64)).collect();
-    StoragePlan {
-        rows,
-        partial,
-        unplaced,
-        decode_bound: bound(&decode_by_tier, tiers),
-        prefill_bound: bound(&prefill_by_tier, tiers),
-        decode_by_tier,
-        prefill_by_tier,
-    }
+    StoragePlan { rows, partial, unplaced, decode_bound: bound(&decode_by_tier, tiers), prefill_bound: bound(&prefill_by_tier, tiers), decode_by_tier, prefill_by_tier }
 }
 
 fn bound(by_tier: &[(Tier, u64)], tiers: &MachineTiers) -> Bound {

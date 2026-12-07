@@ -40,6 +40,7 @@ mod stage_budget;
 mod state;
 mod storage_extras;
 mod storage_plan;
+mod storage_v41_flash;
 mod unipc;
 mod vae;
 mod vision;

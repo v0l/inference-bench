@@ -108,9 +108,21 @@ fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize, foun
             let p50 = lat[lat.len() / 2];
             let p99 = lat[lat.len() * 99 / 100];
             let gbs = (lat.len() * size) as f64 / secs / 1e9;
-            if size >= 16 << 20 && found.nvme_read_gbs.is_none_or(|old| gbs > old) {
+            if size >= 16 << 20 {
+                let best = found.disks.iter_mut().find(|d| d.path == path.display().to_string());
+                match best {
+                    Some(d) if d.read_gbs >= gbs => {}
+                    Some(d) => {
+                        d.read_gbs = gbs;
+                        d.latency_ms = p50;
+                    }
+                    None => found.disks.push(specrt::storage::tier::DiskProfile { path: path.display().to_string(), read_gbs: gbs, latency_ms: p50 }),
+                }
+            }
+            if size >= 16 << 20 && !std::env::args().any(|a| a == "--not-nvme-tier") && found.nvme_read_gbs.is_none_or(|old| gbs > old) {
                 found.nvme_read_gbs = Some(gbs);
                 found.nvme_latency_ms = Some(p50);
+                found.nvme_path = Some(path.display().to_string());
             }
             println!("nvme direct read_bytes={size} qd={depth} reads={} GB/s={gbs:.2} p50_ms={p50:.2} p99_ms={p99:.2}", lat.len());
         }

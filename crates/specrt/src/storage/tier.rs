@@ -58,6 +58,15 @@ pub struct MachineProfile {
     pub nvme_read_gbs: Option<f64>,
     pub nvme_latency_ms: Option<f64>,
     pub network_gbs: Option<f64>,
+    pub nvme_path: Option<String>,
+    pub disks: Vec<DiskProfile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiskProfile {
+    pub path: String,
+    pub read_gbs: f64,
+    pub latency_ms: f64,
 }
 
 impl MachineProfile {
@@ -88,6 +97,15 @@ impl MachineProfile {
             self.host = newer.host.clone();
         }
         take!(vram_gbs, peer_gbs, pinned_h2d_gbs, pageable_h2d_gbs, host_ram_gbs, nvme_read_gbs, nvme_latency_ms, network_gbs);
+        if newer.nvme_path.is_some() {
+            self.nvme_path = newer.nvme_path.clone();
+        }
+        for d in &newer.disks {
+            match self.disks.iter_mut().find(|o| o.path == d.path) {
+                Some(o) => *o = d.clone(),
+                None => self.disks.push(d.clone()),
+            }
+        }
     }
 
     pub fn gbs(&self, tier: Tier) -> Option<f64> {

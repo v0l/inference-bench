@@ -2,9 +2,45 @@ use super::plan::{BLOCK_BYTES, Extras, KvSplit};
 use crate::anatomy::{gated_residual_bytes, prelude_host_weights};
 use crate::spec::{Block, Spec};
 
+fn dtype_bytes(dtype: &str) -> u64 {
+    match dtype {
+        "F32" | "I32" | "U32" => 4,
+        "BF16" | "F16" | "I16" | "U16" => 2,
+        "F64" | "I64" | "U64" => 8,
+        _ => 1,
+    }
+}
+
+pub fn extras_with_checkpoint(spec: &Spec, structure: &crate::structure::Structure, prefill_chunk: usize) -> Extras {
+    let mut x = extras_from_spec(spec, prefill_chunk);
+    let (Some(p), Some(stack)) = (spec.prelude.as_ref().filter(|p| !p.host.is_empty()), structure.main()) else { return x };
+    let (mut bytes, mut rows) = (0u64, 0u64);
+    for layer in stack.layers.iter().filter(|l| p.layers.contains(&l.index)) {
+        for g in layer.in_module(&p.module) {
+            for t in &g.tensors {
+                let elems: u64 = t.shape.iter().map(|&d| d as u64).product();
+                let size = elems * dtype_bytes(&t.dtype);
+                if size >= 1 << 30 {
+                    bytes += size;
+                    if t.leaf == "weight" {
+                        rows += t.shape.first().copied().unwrap_or(0) as u64;
+                    }
+                }
+            }
+        }
+    }
+    if bytes > 0 && rows > 0 {
+        x.engram_bytes = bytes;
+        x.engram_row_bytes = (bytes / rows).max(1);
+    }
+    x
+}
+
 pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
     let mut x = Extras { window_tokens: spec.layers.window.filter(|_| spec.layers.pattern.iter().any(|b| b.windowed())), ..Default::default() };
     x.kv_per_token = Some(kv_split(spec));
+    x.embedding_row_bytes = 2 * spec.dims.hidden as u64;
+    x.expert_entry_bytes = spec.moe.as_ref().and_then(|m| m.expert_block.map(|b| block_entry_bytes(spec, m, b)));
     engram(spec, &mut x);
     ple(spec, &mut x);
     x.hyper_bytes = gated_residual_bytes(spec);
@@ -20,6 +56,12 @@ pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
     x.activations_bytes = 2 * prefill_chunk as u64 * (streams * hidden + ffn);
     x.workspace_bytes = BLOCK_BYTES;
     x
+}
+
+fn block_entry_bytes(spec: &Spec, m: &crate::spec::Moe, b: crate::dequant::BlockFormat) -> u64 {
+    let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
+    let params = matrices * spec.dims.hidden as u64 * m.expert_intermediate as u64;
+    params * b.elem.bits() as u64 / 8 + params / b.group.max(1) as u64
 }
 
 fn kv_split(spec: &Spec) -> KvSplit {
@@ -51,12 +93,13 @@ fn engram(spec: &Spec, x: &mut Extras) {
             let per_token = p.int_scratch.get(&rows.index).and_then(|e| crate::state::dim(spec, e).ok()).unwrap_or(1) as u64;
             let row_bytes = bytes as f64 * row_elems as f64 / elems.max(1) as f64;
             x.engram_bytes += bytes;
+            x.engram_in_anatomy += bytes;
             total_rows += elems / row_elems;
             touched += per_token as f64 * row_bytes;
         }
     }
-    if total_rows > 0 {
-        x.engram_row_bytes = (x.engram_bytes / total_rows).max(1);
+    if let Some(row) = x.engram_bytes.checked_div(total_rows) {
+        x.engram_row_bytes = row.max(1);
         x.engram_rows_per_token = (touched / x.engram_row_bytes as f64).round() as u64;
     }
 }
