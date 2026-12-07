@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CEILING_NOTE: &str = "ceiling, not a prediction";
-pub const MAX_CHUNKS: usize = 64;
+pub const MAX_CHUNKS: usize = 4096;
+
+pub fn chunk_units(d: &Demand, cap: usize) -> u64 {
+    d.units.div_ceil(cap.max(1) as u64).max(1)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Demand {
@@ -33,6 +37,7 @@ impl Demand {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub window_tokens: Option<usize>,
+    pub kv_per_token: Option<KvSplit>,
     pub engram_bytes: u64,
     pub engram_row_bytes: u64,
     pub engram_rows_per_token: u64,
@@ -44,8 +49,23 @@ pub struct Extras {
     pub activations_bytes: u64,
     pub workspace_bytes: u64,
     pub embedding_row_bytes: u64,
-    pub compressed_kv_share: f64,
     pub expert_skew: Option<Vec<f64>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KvSplit {
+    pub full: u64,
+    pub window: u64,
+    pub compressed: u64,
+}
+
+pub const BLOCK_BYTES: u64 = 1 << 20;
+
+pub fn skew_from_hotlist(h: &crate::offload::ExpertHotlist, moe_layers: usize, experts: usize) -> Option<Vec<f64>> {
+    if h.counts.len() != moe_layers || h.counts.iter().any(|l| l.len() != experts) || h.counts.iter().flatten().all(|&c| c == 0) {
+        return None;
+    }
+    Some(h.counts.iter().flatten().map(|&c| c as f64).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,24 +107,23 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     if head > 0 {
         out.push(Demand::uniform(Dataset::Head, head, 1, head, head / chunk));
     }
-    let attn = a.count(LayerKind::Attention) as u64;
-    let sliding = a.count(LayerKind::SlidingAttention) as u64;
-    let kv_layers = (attn + sliding).max(1);
-    let per_token = a.kv_bytes_per_token;
+    let kv_split = x.kv_per_token.unwrap_or_else(|| {
+        let attn = a.count(LayerKind::Attention) as u64;
+        let sliding = a.count(LayerKind::SlidingAttention) as u64;
+        let layers = (attn + sliding).max(1);
+        KvSplit { full: a.kv_bytes_per_token * attn / layers, window: a.kv_bytes_per_token * sliding / layers, compressed: 0 }
+    });
     let ctx = p.ctx as u64;
-    let compressed = x.compressed_kv_share.clamp(0.0, 1.0);
-    let full_share = attn as f64 / kv_layers as f64;
     let window = x.window_tokens.map_or(ctx, |w| (w as u64).min(ctx));
-    let split = |share: f64| (per_token as f64 * share) as u64;
     let kv = |dataset: Dataset, bytes_per_token: u64, tokens: u64, out: &mut Vec<Demand>| {
         let total = bytes_per_token * tokens * seqs;
         if total > 0 {
             out.push(Demand::uniform(dataset, total, tokens * seqs, bytes_per_token * tokens, bytes_per_token));
         }
     };
-    kv(Dataset::KvFull, split(full_share * (1.0 - compressed)), ctx, &mut out);
-    kv(Dataset::KvWindow, split((1.0 - full_share) * (1.0 - compressed)), window, &mut out);
-    kv(Dataset::KvCompressed, split(compressed), ctx, &mut out);
+    kv(Dataset::KvFull, kv_split.full, ctx, &mut out);
+    kv(Dataset::KvWindow, kv_split.window, window, &mut out);
+    kv(Dataset::KvCompressed, kv_split.compressed, ctx, &mut out);
     if a.state_bytes_per_seq > 0 {
         let s = a.state_bytes_per_seq;
         out.push(Demand::uniform(Dataset::RecurrentState, s * seqs, seqs, s, s / chunk));
@@ -210,26 +229,30 @@ struct Chunk {
     density: f64,
 }
 
-fn chunks_of(i: usize, d: &Demand) -> Vec<Chunk> {
-    let n = (d.units as usize).clamp(1, MAX_CHUNKS);
-    let mut weights: Vec<f64> = match &d.skew {
-        Some(w) if w.len() as u64 == d.units => w.clone(),
-        _ => vec![1.0; d.units as usize],
+fn chunks_of(i: usize, d: &Demand, cap: usize) -> Vec<Chunk> {
+    let step = chunk_units(d, cap);
+    let n = d.units.div_ceil(step) as usize;
+    let weights: Option<Vec<f64>> = match &d.skew {
+        Some(w) if w.len() as u64 == d.units => {
+            let mut w = w.clone();
+            w.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            Some(w)
+        }
+        _ => None,
     };
-    if d.skew.is_some() {
-        weights.sort_by(|a, b| b.partial_cmp(a).unwrap());
-    }
-    let sum: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
-    let uniform = d.skew.is_none();
+    let sum: f64 = weights.as_ref().map_or(0.0, |w| w.iter().sum::<f64>().max(f64::MIN_POSITIVE));
     (0..n)
         .map(|c| {
-            let lo = (c as u64 * d.units / n as u64) as usize;
-            let hi = ((c as u64 + 1) * d.units / n as u64) as usize;
-            let share = if uniform { (hi - lo) as f64 / d.units as f64 } else { weights[lo..hi].iter().sum::<f64>() / sum };
-            let bytes = ((hi - lo) as u64 * d.unit_bytes) as f64;
+            let lo = c as u64 * step;
+            let hi = ((c as u64 + 1) * step).min(d.units);
+            let share = match &weights {
+                Some(w) => w[lo as usize..hi as usize].iter().sum::<f64>() / sum,
+                None => (hi - lo) as f64 / d.units as f64,
+            };
+            let bytes = ((hi - lo) * d.unit_bytes) as f64;
             let traffic_decode = d.touched_decode as f64 * share;
             let density = if d.dataset.required_fast() { f64::INFINITY } else if bytes > 0.0 { traffic_decode / bytes } else { 0.0 };
-            Chunk { dataset: i, index: c, units: (hi - lo) as u64, traffic_decode, traffic_prefill: d.touched_prefill as f64 * share, density }
+            Chunk { dataset: i, index: c, units: hi - lo, traffic_decode, traffic_prefill: d.touched_prefill as f64 * share, density }
         })
         .collect()
 }
@@ -243,7 +266,11 @@ struct Cell {
 }
 
 pub fn plan(demands: &[Demand], tiers: &MachineTiers) -> StoragePlan {
-    let mut chunks: Vec<Chunk> = demands.iter().enumerate().flat_map(|(i, d)| chunks_of(i, d)).collect();
+    plan_capped(demands, tiers, MAX_CHUNKS)
+}
+
+pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> StoragePlan {
+    let mut chunks: Vec<Chunk> = demands.iter().enumerate().flat_map(|(i, d)| chunks_of(i, d, cap)).collect();
     chunks.sort_by(|a, b| b.density.partial_cmp(&a.density).unwrap().then(demands[a.dataset].dataset.cmp(&demands[b.dataset].dataset)).then(a.index.cmp(&b.index)));
     let mut free: Vec<u64> = tiers.slots.iter().map(|s| s.capacity).collect();
     let mut left: Vec<u64> = demands.iter().map(|d| d.bytes_total).collect();
@@ -347,6 +374,9 @@ fn partials(demands: &[Demand], rows: &[PlanRow], unplaced_units: &BTreeMap<Data
         }
         if missing > 0 {
             summary.push_str(&format!("; {missing} {} fit nowhere", d.dataset.unit()));
+        }
+        if d.dataset.access() == super::dataset::Access::HotSet {
+            summary.push_str(if d.skew.is_some() { "; hot set from the stored hotlist" } else { "; uniform, no hotlist" });
         }
         out.push(PartialLoad { dataset: d.dataset, total_units: d.units, by_tier, unplaced_units: missing, policy: d.dataset.miss_policy(), summary });
     }

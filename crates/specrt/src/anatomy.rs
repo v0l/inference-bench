@@ -298,6 +298,16 @@ pub fn prelude_weight_bytes(spec: &Spec, index: usize) -> Vec<(String, u64)> {
     prelude_weights(spec, index).into_iter().map(|(w, _, bytes, _)| (w, bytes)).collect()
 }
 
+pub fn prelude_host_weights(spec: &Spec, index: usize) -> Vec<(String, u64, u64)> {
+    let Some(p) = spec.prelude.as_ref() else { return Vec::new() };
+    prelude_weights(spec, index).into_iter().filter(|(w, ..)| p.host.contains_key(w.as_str())).map(|(w, n, bytes, _)| (w, n, bytes)).collect()
+}
+
+pub fn gated_residual_bytes(spec: &Spec) -> u64 {
+    let len = |w: &str| spec.weight_len(w).unwrap_or(0) as u64;
+    spec.gated_residual().map_or(0, |h| 2 * h.layer_weights().iter().map(|(_, l)| len(l)).sum::<u64>() * h.sites.len() as u64) * spec.layers.count as u64
+}
+
 fn prelude_weights(spec: &Spec, index: usize) -> Vec<(String, u64, u64, bool)> {
     let Some(p) = spec.prelude.as_ref().filter(|p| p.slot(index).is_some()) else { return Vec::new() };
     let table_width = if spec.quant == Quant::Bf16 && spec.mlp.quant.is_none() { 2 } else { 1 };

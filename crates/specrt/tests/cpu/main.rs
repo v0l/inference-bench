@@ -38,6 +38,7 @@ mod sampler;
 mod spec;
 mod stage_budget;
 mod state;
+mod storage_extras;
 mod storage_plan;
 mod unipc;
 mod vae;
