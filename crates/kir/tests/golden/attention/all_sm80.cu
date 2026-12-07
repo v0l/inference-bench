@@ -1,7 +1,4 @@
 // target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
-// attention RopeKvWrite threads=256 smem=0
-//   AttentionShape { heads: 24, kv_heads: 4, head_dim: 256, qkv_row: 14336, output_gate: true, qk_norm: true, qk_norm_unit: false, eps: 1e-6, rope: RopeShape { rotary_dim: 64, theta: 10000000.0, kind: 0, factor: 1.0, low: 1.0, high: 1.0, original: 1.0, mscale: 1.0, freq_factors: [], mrope: None, interleaved: false }, kv_layers: 16, kv_planes: 1, kv_fp8: false, kv_f16_layers: 0, query_scale: 0.0625, softcap: 0.0, local_theta: 10000.0, local_rope: [false, true, false, false], bidirectional: false, nope: [false, false, true, false] }
-// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
 // attention SplitDecode threads=128 smem=0
 //   AttentionShape { heads: 24, kv_heads: 4, head_dim: 256, qkv_row: 14336, output_gate: true, qk_norm: true, qk_norm_unit: false, eps: 1e-6, rope: RopeShape { rotary_dim: 64, theta: 10000000.0, kind: 0, factor: 1.0, low: 1.0, high: 1.0, original: 1.0, mscale: 1.0, freq_factors: [], mrope: None, interleaved: false }, kv_layers: 16, kv_planes: 1, kv_fp8: false, kv_f16_layers: 0, query_scale: 0.0625, softcap: 0.0, local_theta: 10000.0, local_rope: [false, true, false, false], bidirectional: false, nope: [false, false, true, false] }
 // target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
@@ -212,74 +209,6 @@ __device__ __forceinline__ int span_end(const int* mm_meta, const int* bidi, int
     return idx < mm_meta[2 * slot] ? max(idx, bidi[(size_t)slot * mm_stride + idx]) : idx;
 }
 
-__device__ __forceinline__ void norm_rope_head(float* qkv, const float* q_norm, const float* k_norm,
-                                               bf16_t* k_cache, bf16_t* v_cache, const int* block_table,
-                                               int pos, int layer, int head, int row,
-                                               const int* mm_meta, const int* mm_table, int mm_stride, int slot) {
-    __shared__ float scratch[32];
-    __shared__ float vec[HEAD_DIM];
-    int d = threadIdx.x;
-    bool is_q = head < HEADS;
-    bool is_k = !is_q && head < HEADS + KV_HEADS;
-    float* src = qkv + (size_t)row * QKV_ROW + head * HEAD_DIM;
-    float v = d < HEAD_DIM ? src[d] : 0.0f;
-    if (QK_NORM && (is_q || is_k) && !(QK_NORM_UNIT && NOPE[layer])) {
-        float inv = rsqrtf(block_reduce<false>(v * v, scratch) / HEAD_DIM + EPS);
-        const float* w = is_q ? q_norm : k_norm;
-        if (d < HEAD_DIM) v = QK_NORM_UNIT ? v * inv : w[d] * (v * inv);
-    }
-    if (d < HEAD_DIM) vec[d] = v;
-    __syncthreads();
-    if (!NOPE[layer] && (is_q || is_k) && d < ROT) {
-        int fi = ROPE_PAIRS ? d >> 1 : (d < ROT_HALF ? d : d - ROT_HALF);
-        float angle = rope_position(mm_meta, mm_table, mm_stride, slot, pos, fi) * rope_inv_freq(fi, layer);
-        float c = cosf(angle) * ROPE_MSCALE;
-        float s = sinf(angle) * ROPE_MSCALE;
-        if (ROPE_PAIRS) v = (d & 1) == 0 ? vec[d] * c - vec[d + 1] * s : vec[d] * c + vec[d - 1] * s;
-        else v = d < ROT_HALF ? vec[d] * c - vec[d + ROT_HALF] * s : vec[d] * c + vec[d - ROT_HALF] * s;
-    }
-    float row_scale = 1.0f;
-    if (kv_q(layer) && !is_q) {
-        float amax = block_reduce<true>(fabsf(v), scratch);
-        row_scale = amax > 0.0f ? amax / FP8_MAX : 1.0f;
-    }
-    if (d >= HEAD_DIM) return;
-    if (is_q) {
-        src[d] = v;
-        return;
-    }
-    int kv_head = is_k ? head - HEADS : head - HEADS - KV_HEADS;
-    bf16_t* dst = kv_row(is_k ? k_cache : v_cache, block_table, layer, kv_head, pos);
-    if (kv_q(layer)) {
-        ((unsigned char*)dst)[d] = (unsigned char)(f32x2_to_e4m3x2(v / row_scale, 0.0f) & 0xffu);
-        if (d == 0) *kv_scale_ptr(is_k ? k_cache : v_cache, block_table, layer, kv_head, pos) = row_scale;
-        return;
-    }
-    unsigned hi, lo;
-    attn_split(v, hi, lo);
-    dst[d] = (bf16_t)hi;
-    if (KV_PLANES == 2) dst[HEAD_DIM + d] = (bf16_t)lo;
-}
-
-
-extern "C" __global__ void qk_norm_rope(float* qkv, const float* q_norm, const float* k_norm,
-                                        bf16_t* k_cache, bf16_t* v_cache, const int* block_table,
-                                        const int* pos, const int* slots, int layer, int per_row, int pages, int mm_stride,
-                                        const int* mm_meta, const int* mm_table, int slot_base) {
-    int row = blockIdx.y;
-    const int* table = per_row ? seq_table(block_table, slots, row, pages) : block_table;
-    int p = per_row ? pos[row] : pos[0] + row;
-    norm_rope_head(qkv, q_norm, k_norm, k_cache, v_cache, table, p, layer, blockIdx.x, row, mm_meta, mm_table, mm_stride,
-                   per_row ? slots[row] : slot_base);
-}
-
-extern "C" __global__ void kv_norm_rope(float* qkv, const float* q_norm, const float* k_norm,
-                                        bf16_t* k_cache, bf16_t* v_cache, const int* block_table,
-                                        const int* pos_ptr, int layer,
-                                        const int* mm_meta, const int* mm_table, int mm_stride, int slot) {
-    norm_rope_head(qkv, q_norm, k_norm, k_cache, v_cache, block_table, pos_ptr[0] + blockIdx.y, layer,
-                   HEADS + blockIdx.x, blockIdx.y, mm_meta, mm_table, mm_stride, slot);
-}
 
 constexpr int ATTN_SPLITS = 64;
 constexpr int ATTN_TILE = 16;

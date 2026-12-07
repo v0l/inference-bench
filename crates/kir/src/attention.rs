@@ -201,7 +201,6 @@ impl AttentionShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
-    RopeKv,
     SplitDecode,
     FlashLegacy,
     FlashMma,
@@ -210,11 +209,10 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 5] = [Family::RopeKv, Family::SplitDecode, Family::FlashLegacy, Family::FlashMma, Family::GroupedDecode];
+    pub const ALL: [Family; 4] = [Family::SplitDecode, Family::FlashLegacy, Family::FlashMma, Family::GroupedDecode];
 
     pub fn block(self) -> &'static str {
         match self {
-            Family::RopeKv => "RopeKvWrite",
             Family::SplitDecode => "SplitDecode",
             Family::FlashLegacy => "FlashScalar",
             Family::FlashMma => "FlashMma",
@@ -225,7 +223,6 @@ impl Family {
 
     pub fn kernels(self) -> &'static [&'static str] {
         match self {
-            Family::RopeKv => &["qk_norm_rope", "kv_norm_rope"],
             Family::SplitDecode => &["attention_split", "attention_reduce"],
             Family::FlashLegacy => &["flash_attention"],
             Family::FlashMma => &["flash_mma"],
@@ -236,7 +233,7 @@ impl Family {
 
     pub fn needs(self) -> &'static [Feature] {
         match self {
-            Family::RopeKv | Family::FlashLegacy => &[Feature::WarpShuffle],
+            Family::FlashLegacy => &[Feature::WarpShuffle],
             Family::SplitDecode => &[Feature::WarpShuffle],
             Family::FlashMma | Family::GroupedDecode => &[Feature::Mma16816, Feature::CpAsync],
             Family::FlashSimdgroup => &[Feature::SimdgroupMatrix],
@@ -267,7 +264,6 @@ impl std::error::Error for AttentionError {}
 impl AttentionKernel {
     pub fn new(t: &Target, family: Family, shape: AttentionShape) -> Result<AttentionKernel, AttentionError> {
         let (threads, smem_bytes) = match family {
-            Family::RopeKv => (shape.head_dim.max(32) as u32, 0),
             Family::SplitDecode => (SPLIT_BLOCK, 0),
             Family::FlashLegacy => (128, shape.legacy_flash_smem() as u32),
             Family::FlashMma => (32 * shape.flash_warps() as u32, shape.flash_smem() as u32),
@@ -310,8 +306,8 @@ impl AttentionKernel {
             if !s.head_dim.is_multiple_of(8) || s.head_dim > crate::msl_flash::MAX_HEAD_DIM || s.head_dim == 0 {
                 return bad(format!("head_dim {} must be a multiple of 8 and at most {}", s.head_dim, crate::msl_flash::MAX_HEAD_DIM));
             }
-        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > if self.family == Family::RopeKv { 1024 } else { 256 } {
-            return bad(format!("head_dim {} must be a multiple of 16 and at most {}", s.head_dim, if self.family == Family::RopeKv { 1024 } else { 256 }));
+        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > 256 {
+            return bad(format!("head_dim {} must be a multiple of 16 and at most 256", s.head_dim));
         }
         if s.kv_planes != 1 && s.kv_planes != 2 {
             return bad("kv planes must be 1 or 2".into());

@@ -67,6 +67,14 @@ impl Out {
         self.text.push('\n');
     }
 
+    fn stage_step(&mut self, op: &str, fields: &[(&str, String)]) {
+        self.line("\n[[step]]");
+        self.line(format!("op = {op:?}"));
+        for (k, v) in fields {
+            self.line(format!("{k} = {v}"));
+        }
+    }
+
     fn stage(&mut self, op: &str, fields: &[(&str, String)]) {
         self.line("\n[[stage]]");
         self.line(format!("op = {op:?}"));
@@ -389,6 +397,69 @@ impl Lower<'_> {
         })())
     }
 
+    fn head_kernel(&self, out: &mut Out) -> R<()> {
+        self.head("head", out);
+        out.line("\n[args]");
+        out.line(format!("width = {}", size(&self.k.extent)));
+        self.decls(out)?;
+        let checked = |e: &Expr| -> R<String> {
+            let text = e.to_string();
+            kir::stmt::Ex::parse(&text).map_err(|m| Diagnostic::new(e.span(), m))?;
+            Ok(format!("{text:?}"))
+        };
+        for item in &self.k.items {
+            if let Item::Symbol { name, ty, table, pad, default } = item {
+                out.line("\n[[symbol]]");
+                out.line(format!("name = {:?}", name.text));
+                out.line(format!("ty = {:?}", ty.word()));
+                if *table {
+                    out.line("table = true");
+                    if *pad > 0 {
+                        out.line(format!("pad = {pad}"));
+                    }
+                }
+                if let Some(d) = default {
+                    out.line(format!("default = {}", if d == "true" || d == "false" || *ty != SymTy::F32 { d.clone() } else { number(d, name.span)? }));
+                }
+            }
+        }
+        for item in &self.k.items {
+            let (when, item) = match item {
+                Item::Guard { when, item } => (Some(when), &**item),
+                other => (None, other),
+            };
+            let mut fields: Vec<(&str, String)> = Vec::new();
+            let op = match item {
+                Item::Require { cond } => {
+                    fields.push(("expr", checked(cond)?));
+                    "require"
+                }
+                Item::Let { name, rhs: Rhs::Expr(e), .. } => {
+                    fields.push(("name", format!("{:?}", name.text)));
+                    fields.push(("expr", checked(e)?));
+                    "let"
+                }
+                Item::Let { name, rhs: Rhs::Reduce(r, e, _), .. } => {
+                    fields.push(("name", format!("{:?}", name.text)));
+                    fields.push(("expr", checked(e)?));
+                    if *r == Reduce::Max { "reduce_max" } else { "reduce_sum" }
+                }
+                Item::Store { dst, value } => {
+                    fields.push(("dst", format!("{:?}", dst.buf.text)));
+                    fields.push(("index", checked(&dst.index)?));
+                    fields.push(("expr", checked(value)?));
+                    "store"
+                }
+                _ => continue,
+            };
+            if let Some(w) = when {
+                fields.push(("when", checked(w)?));
+            }
+            out.stage_step(op, &fields);
+        }
+        Ok(())
+    }
+
     fn scan(&self, out: &mut Out) -> R<()> {
         let text = |e: &Expr| e.to_string();
         let quoted = |e: &Expr| match e {
@@ -458,6 +529,10 @@ impl Lower<'_> {
 
     fn run(&self) -> R<String> {
         let mut out = Out { text: String::new() };
+        if self.k.shape == Shape::Head {
+            self.head_kernel(&mut out)?;
+            return Ok(out.text);
+        }
         if self.k.shape == Shape::Scan {
             self.scan(&mut out)?;
             return Ok(out.text);
@@ -486,7 +561,7 @@ impl Lower<'_> {
                     None => self.group(&mut out)?,
                 },
             },
-            Shape::Row | Shape::Element | Shape::Scan => {
+            Shape::Row | Shape::Element | Shape::Scan | Shape::Head => {
                 if let Some(done) = self.segment_norm(&mut out) {
                     done?;
                 } else {

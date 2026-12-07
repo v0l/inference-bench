@@ -59,9 +59,7 @@ pub const COMPOSED: [(&str, &str); 8] = [
     ("clear_branch", include_str!("../kernels/compose_clear_branch.kir")),
 ];
 
-pub const ATTENTION: [(&str, &str); 9] = [
-    ("qk_norm_rope", include_str!("../kernels/qk_norm_rope.kir")),
-    ("kv_norm_rope", include_str!("../kernels/kv_norm_rope.kir")),
+pub const ATTENTION: [(&str, &str); 7] = [
     ("attention_split", include_str!("../kernels/attention_split.kir")),
     ("attention_reduce", include_str!("../kernels/attention_reduce.kir")),
     ("flash_attention", include_str!("../kernels/flash_attention.kir")),
@@ -105,6 +103,55 @@ pub struct Description {
     pub input: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
     pub int: Vec<IntDesc>,
+    #[serde(default)]
+    pub symbol: Vec<SymbolDesc>,
+    #[serde(default)]
+    pub step: Vec<StepDesc>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolDesc {
+    pub name: String,
+    pub ty: String,
+    #[serde(default)]
+    pub table: bool,
+    #[serde(default)]
+    pub pad: u64,
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepDesc {
+    pub op: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub expr: Option<String>,
+    #[serde(default)]
+    pub when: Option<String>,
+    #[serde(default)]
+    pub dst: Option<String>,
+    #[serde(default)]
+    pub index: Option<String>,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub pos: Option<String>,
+    #[serde(default)]
+    pub scale: Option<String>,
+    #[serde(default)]
+    pub quant: Option<String>,
+    #[serde(default)]
+    pub planes: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -1431,6 +1478,77 @@ impl Description {
             .map_err(|e| format!("{}: {e}", self.name))
     }
 
+    fn head_kernel(&self, t: &Target, shape: &Shape) -> Result<Kernel, String> {
+        use crate::stmt::{Head, Stmt, SymTy, Symbol};
+        self.known(&["width"])?;
+        let width = self.count(shape, "width")?;
+        let min_threads = self.threads(shape)?;
+        let mut symbols = Vec::new();
+        for s in &self.symbol {
+            let ty = match s.ty.as_str() {
+                "i32" => SymTy::I32,
+                "f32" => SymTy::F32,
+                "bool" => SymTy::Bool,
+                o => return Err(format!("{}: symbol {:?} has type {o:?}, not i32, f32 or bool", self.name, s.name)),
+            };
+            let one = |v: &Value| -> Result<f64, String> {
+                let x = match (v, ty) {
+                    (Value::Boolean(b), SymTy::Bool) => f64::from(u8::from(*b)),
+                    (Value::Integer(i), SymTy::I32 | SymTy::F32) => *i as f64,
+                    (Value::Float(f), SymTy::I32 | SymTy::F32) => *f,
+                    (v, _) => return Err(format!("{}: symbol {:?} is {v}, not a {}", self.name, s.name, s.ty)),
+                };
+                if ty == SymTy::I32 && x.fract() != 0.0 {
+                    return Err(format!("{}: symbol {:?} is {x}, not a whole number", self.name, s.name));
+                }
+                Ok(x)
+            };
+            let found = shape.get(&s.name);
+            let values = if s.table {
+                match found {
+                    None => Vec::new(),
+                    Some(Value::Array(a)) => a.iter().map(one).collect::<Result<_, _>>()?,
+                    Some(v) => return Err(format!("{}: symbol {:?} is {v}, not a list", self.name, s.name)),
+                }
+            } else {
+                match found.or(s.default.as_ref()) {
+                    Some(v) => vec![one(v)?],
+                    None => return Err(format!("{}: symbol {:?} is not in the model shape", self.name, s.name)),
+                }
+            };
+            symbols.push(Symbol { name: s.name.clone(), ty, values, table: s.table, pad: s.pad as usize });
+        }
+        let text = |v: &Option<String>, what: &str, op: &str| v.clone().ok_or_else(|| format!("{}: step {op} needs {what}", self.name));
+        let mut stmts = Vec::new();
+        for s in &self.step {
+            let op = s.op.as_str();
+            let when = s.when.as_deref();
+            let at = |r: Result<Stmt, String>| r.map_err(|e| format!("{}: step {op}: {e}", self.name));
+            stmts.push(match op {
+                "let" => at(Stmt::let_(&text(&s.name, "name", op)?, &text(&s.expr, "expr", op)?, when))?,
+                "reduce_sum" | "reduce_max" => at(Stmt::reduce(&text(&s.name, "name", op)?, op == "reduce_max", &text(&s.expr, "expr", op)?, when))?,
+                "require" => at(Stmt::require(&text(&s.expr, "expr", op)?))?,
+                "store" => at(Stmt::store(&text(&s.dst, "dst", op)?, &text(&s.index, "index", op)?, &text(&s.expr, "expr", op)?, when))?,
+                "kv_store" => {
+                    let index = format!(
+                        "paged({}, {}, {}, {}, {})",
+                        text(&s.table, "table", op)?,
+                        text(&s.base, "base", op)?,
+                        text(&s.layer, "layer", op)?,
+                        text(&s.head, "head", op)?,
+                        text(&s.pos, "pos", op)?
+                    );
+                    let value = format!("kv({}, {}, {}, {})", text(&s.expr, "expr", op)?, text(&s.scale, "scale", op)?, text(&s.quant, "quant", op)?, text(&s.planes, "planes", op)?);
+                    at(Stmt::store(&text(&s.dst, "dst", op)?, &index, &value, when))?
+                }
+                o => return Err(format!("{}: unknown step {o:?}", self.name)),
+            });
+        }
+        let head = Head { width, min_threads, symbols, stmts };
+        let threads = head.block();
+        Kernel::head(t, intern(&self.name), threads, self.params()?, head).map_err(|e| format!("{}: {e}", self.name))
+    }
+
     fn threads(&self, shape: &Shape) -> Result<u32, String> {
         match &self.threads {
             Threads::Fixed(n) => Ok(*n),
@@ -1450,6 +1568,7 @@ impl Description {
         }
         if self.family != "compose"
             && self.family != "scan_attention"
+            && self.family != "head"
             && !ROW_FAMILIES.contains(&self.family.as_str())
             && !SEQ_FAMILIES.contains(&self.family.as_str())
             && (self.rows.is_some() || !self.param.is_empty() || !self.consts.is_empty() || !self.stage.is_empty())
@@ -1468,8 +1587,12 @@ impl Description {
         if self.family != "group_map" && self.param.iter().any(|p| p.stored.is_some()) {
             return Err(format!("{}: only family group_map takes a stored param", self.name));
         }
+        if self.family != "head" && (!self.symbol.is_empty() || !self.step.is_empty()) {
+            return Err(format!("{}: only family head takes [[symbol]] and [[step]]", self.name));
+        }
         match self.family.as_str() {
             "compose" => self.compose(t, shape),
+            "head" => self.head_kernel(t, shape),
             "scan_attention" => self.scan(t, shape),
             f if ROW_FAMILIES.contains(&f) => self.row_kernel(t, shape),
             f if SEQ_FAMILIES.contains(&f) => self.seq_kernel(t, shape),
@@ -1524,7 +1647,6 @@ impl Description {
         }
         let resolved = desc.resolved(shape, &self.name)?;
         let family = match self.family.as_str() {
-            "rope_kv_write" => Family::RopeKv,
             "split_decode" => Family::SplitDecode,
             "flash_scalar" => Family::FlashLegacy,
             "flash_mma" => Family::FlashMma,

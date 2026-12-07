@@ -16,12 +16,19 @@ mod flash_mma;
 mod mma;
 #[path = "attention/prim.rs"]
 pub(crate) mod prim;
-#[path = "attention/rope.rs"]
-mod rope;
 #[path = "attention/scan_tile.rs"]
 pub(crate) mod scan_tile;
 #[path = "attention/split.rs"]
 mod split;
+
+pub fn emit_attention_library(shape: &crate::attention::AttentionShape, target: &crate::Target) -> Result<crate::KirSource, AttentionError> {
+    let mut out = constants(shape, &[], target);
+    out.push('\n');
+    out.push_str(&crate::rope::inv_freq_fn(crate::layout::Dialect::Cuda, &[1, 2, 3, 4]));
+    out.push('\n');
+    out.push_str(&common::body(shape));
+    Ok(crate::KirSource::emitted(out))
+}
 
 pub fn emit_attention(kernels: &[AttentionKernel]) -> Result<crate::KirSource, AttentionError> {
     let Some(first) = kernels.first() else { return Ok(crate::KirSource::default()) };
@@ -40,9 +47,6 @@ pub fn emit_attention(kernels: &[AttentionKernel]) -> Result<crate::KirSource, A
     };
     push(&crate::rope::inv_freq_fn(crate::layout::Dialect::Cuda, &[1, 2, 3, 4]));
     push(&common::body(&first.shape));
-    if has(Family::RopeKv) {
-        push(&rope::body());
-    }
     if has(Family::SplitDecode) {
         push(&split::body());
     }

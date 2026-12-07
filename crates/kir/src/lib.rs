@@ -41,6 +41,7 @@ pub mod recur;
 pub mod rope;
 pub mod rows;
 pub mod scan;
+pub mod stmt;
 pub mod target;
 pub mod vision;
 pub mod weight_quant;
@@ -114,6 +115,7 @@ pub enum Body {
     Rows(rows::RowBody),
     Recurrence(recur::Recurrence),
     Seq(recur::SeqBody),
+    Head(stmt::Head),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -290,6 +292,12 @@ impl Kernel {
         Ok(k)
     }
 
+    pub fn head(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: stmt::Head) -> Result<Kernel, String> {
+        let k = Kernel { name, target: *t, params, threads, smem_bytes: 0, body: Body::Head(body) };
+        k.validate()?;
+        Ok(k)
+    }
+
     pub fn seq(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: recur::SeqBody) -> Result<Kernel, String> {
         let k = Kernel { name, target: *t, params, threads: pick_threads(t, threads), smem_bytes: 0, body: Body::Seq(body) };
         k.validate()?;
@@ -321,7 +329,7 @@ impl Kernel {
             Body::Compose(c) => c.sum.map(|s| s.needs().to_vec()).unwrap_or_default(),
             Body::Scan(_) => vec![Feature::WarpShuffle],
             Body::Rows(_) => vec![],
-            Body::Recurrence(_) | Body::Seq(_) => vec![Feature::WarpShuffle],
+            Body::Recurrence(_) | Body::Seq(_) | Body::Head(_) => vec![Feature::WarpShuffle],
             Body::GatedActivation { .. } | Body::Pointwise { .. } | Body::Add { .. } => vec![],
         }
     }
@@ -332,8 +340,8 @@ impl Kernel {
             return Err(format!("kernel name {:?} is not an identifier", self.name));
         }
         t.check_msl(self.name, self.threads, self.smem_bytes, &self.needs())?;
-        let warp_multiple = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32);
-        if self.threads == 0 || !(self.threads.is_power_of_two() || warp_multiple) || self.threads > t.max_threads {
+        let free_threads = matches!(self.body, Body::Recurrence(_)) && self.threads.is_multiple_of(32) || matches!(self.body, Body::Head(_));
+        if self.threads == 0 || !(self.threads.is_power_of_two() || free_threads) || self.threads > t.max_threads {
             return Err(format!("{}: threads {} must be a power of two up to the target limit {}", self.name, self.threads, t.max_threads));
         }
         if self.smem_bytes > t.smem_limit {
@@ -417,6 +425,10 @@ impl Kernel {
                 c.check(t, self.threads, &self.params)?;
                 &roles
             }
+            Body::Head(h) => {
+                h.check(&self.params)?;
+                &roles
+            }
             Body::GatedActivation { width, .. } => {
                 if *width == 0 {
                     return Err(format!("{}: width must be positive", self.name));
@@ -428,7 +440,7 @@ impl Kernel {
             return Err(format!("{}: params {roles:?} do not match the body, want {expected:?}", self.name));
         }
         let wide = |p: &Param| match &self.body {
-            Body::Scan(_) | Body::Rows(_) | Body::Recurrence(_) | Body::Seq(_) => true,
+            Body::Scan(_) | Body::Rows(_) | Body::Recurrence(_) | Body::Seq(_) | Body::Head(_) => true,
             Body::Compose(_) => matches!(p.ty, Scalar::I32 | Scalar::Bf16),
             _ => false,
         };
@@ -482,6 +494,9 @@ impl Kernel {
                 let _ = write!(s, "\n  {}", c.describe());
             }
             Body::Seq(c) => {
+                let _ = write!(s, "\n  {}", c.describe());
+            }
+            Body::Head(c) => {
                 let _ = write!(s, "\n  {}", c.describe());
             }
             Body::GatedActivation { width, act } => {

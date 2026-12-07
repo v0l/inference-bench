@@ -10,9 +10,8 @@ fn attention_shape(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::attent
     specrt::codegen::attention_shape(spec, kv_planes, max_ctx)
 }
 
-fn families() -> [(kir::attention::Family, &'static [&'static str]); 5] {
+fn families() -> [(kir::attention::Family, &'static [&'static str]); 4] {
     [
-        (kir::attention::Family::RopeKv, &["qk_norm_rope", "kv_norm_rope"]),
         (kir::attention::Family::SplitDecode, &["attention_split", "attention_reduce"]),
         (kir::attention::Family::FlashLegacy, &["flash_attention"]),
         (kir::attention::Family::FlashMma, &["flash_mma"]),
@@ -66,7 +65,8 @@ fn codegen_attention_kernels_come_from_descriptions() {
         for planes in [1usize, 2] {
             let want = specrt::codegen::attention_kernels(&spec, planes, 8192, &target).unwrap();
             let shape = attention_shape(&spec, planes, 8192);
-            assert_eq!(want.len(), 9);
+            assert_eq!(want.len(), 7);
+            assert_eq!(specrt::codegen::rope_kernels(&spec, planes, 8192, &target).unwrap().len(), 2);
             for k in &want {
                 assert_eq!(k.shape, shape, "{} planes {planes}", k.family.block());
             }

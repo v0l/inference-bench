@@ -134,8 +134,10 @@ impl Parser {
             Shape::Group
         } else if self.keyword("scan") {
             Shape::Scan
+        } else if self.keyword("head") {
+            Shape::Head
         } else {
-            return self.expected("row, element, group or scan");
+            return self.expected("row, element, group, scan or head");
         };
         self.need_keyword("threads")?;
         let threads = self.size()?;
@@ -151,6 +153,63 @@ impl Parser {
     }
 
     fn item(&mut self) -> R<Item> {
+        if self.peek_ident() == Some("when") {
+            self.at += 1;
+            let when = self.expr()?;
+            self.need(":")?;
+            let item = self.item()?;
+            if !matches!(item, Item::Let { .. } | Item::Store { .. }) {
+                return self.expected("a let or a store after when");
+            }
+            return Ok(Item::Guard { when, item: Box::new(item) });
+        }
+        if self.peek_ident() == Some("require") {
+            self.at += 1;
+            let cond = self.expr()?;
+            self.need(";")?;
+            return Ok(Item::Require { cond });
+        }
+        if self.peek_ident() == Some("symbol") {
+            self.at += 1;
+            let name = self.ident()?;
+            self.need(":")?;
+            let ty = match self.ident()?.text.as_str() {
+                "i32" => SymTy::I32,
+                "f32" => SymTy::F32,
+                "bool" => SymTy::Bool,
+                _ => {
+                    self.at -= 1;
+                    return self.expected("i32, f32 or bool");
+                }
+            };
+            let table = self.keyword("table");
+            let mut pad = 0;
+            if table && self.keyword("pad") {
+                pad = match self.toks.get(self.at).cloned() {
+                    Some((Tok::Number(n), span)) => {
+                        self.at += 1;
+                        n.parse::<u64>().map_err(|_| Diagnostic::new(span, format!("{n} is not a whole number")))?
+                    }
+                    _ => return self.expected("a whole number"),
+                };
+            }
+            let mut default = None;
+            if !table && self.keyword("default") {
+                default = match self.toks.get(self.at).cloned() {
+                    Some((Tok::Number(n), _)) => {
+                        self.at += 1;
+                        Some(n)
+                    }
+                    Some((Tok::Ident(w), _)) if w == "true" || w == "false" => {
+                        self.at += 1;
+                        Some(w)
+                    }
+                    _ => return self.expected("a number, true or false"),
+                };
+            }
+            self.need(";")?;
+            return Ok(Item::Symbol { name, ty, table, pad, default });
+        }
         let item = match self.peek_ident() {
             Some(k @ ("query" | "keys" | "values" | "mask" | "select" | "softmax" | "output" | "blocks" | "peers")) if matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) => {
                 let kind = Name { text: k.to_string(), span: self.span() };

@@ -6,7 +6,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         return Err(format!("{}: the MSL emitter cannot target {:?}", k.name, k.target.language));
     }
     Ok(match &k.body {
-        Body::Scan(_) | Body::Rows(_) | Body::Recurrence(_) | Body::Seq(_) => return Err(format!("{}: a scan, row or recurrence body has no MSL lowering yet", k.name)),
+        Body::Scan(_) | Body::Rows(_) | Body::Recurrence(_) | Body::Seq(_) | Body::Head(_) => return Err(format!("{}: a scan, row or recurrence body has no MSL lowering yet", k.name)),
         Body::Compose(c) => c.emit_msl(k, &header(k))?,
         Body::RmsNormSegment { width, stride, start, eps, sum } => segment_norm(k, *width, *stride, *start, *eps, *sum),
         _ => {

@@ -35,7 +35,7 @@ const OK: &str = "kernel k over n per group threads 32 {\n    param x: f32 activ
 
 #[test]
 fn every_example_round_trips_through_the_printer() {
-    assert_eq!(kernels().len(), 195);
+    assert_eq!(kernels().len(), 197);
     for (name, src) in kernels() {
         let m = parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let printed = m.to_string();
@@ -90,7 +90,7 @@ fn a_lex_error_names_line_and_column() {
 #[test]
 fn a_parse_error_names_what_it_expected() {
     assert_err("kernel k over n per group threads 32 {\n    param x: f32 activation read\n}", 3, 1, "expected ';', found '}'");
-    assert_err("kernel k over n per lane threads 32 {}", 1, 21, "expected row, element, group or scan");
+    assert_err("kernel k over n per lane threads 32 {}", 1, 21, "expected row, element, group, scan or head");
     assert_err("kernel k over n per group threads 32 {\n    param x: f64 activation read;\n}", 2, 14, "expected f32, bf16");
     assert_err("kernel k over n per group threads 32 {\n    param x: f32 scratch read;\n}", 2, 18, "activation, weight or value");
     assert_err("kernel k over n per group threads 32 {\n    let v = (1.0 + ;\n}", 2, 20, "expected an expression");

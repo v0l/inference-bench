@@ -122,6 +122,24 @@ A buffer read is the whole right side of a `let` or `keep`, or the argument of `
 | `size(S)` inside an index | a model size that is not the row width | the size symbol in a stride |
 | `kernel k over N per scan threads T { .. }` with `query SRC head H offset O row R width W;`, `keys W rows N layers L;`, `values W stride S offset O;`, `output ROW head H offset O;`, `blocks CACHE index I layers L ratio R slot S topk K;`, `peers KEYS count C rows R skip S paged P;`, `select IDX row R;`, `mask EXPR;`, `softmax NAME [sink S];` and `let` scores over the builtins `s`, `scale`, `q_pos`, `k_pos` | one online softmax attention scan over a paged kv cache | `scan_attention` |
 
+### Attention statement forms
+
+`kernel k over N per head threads T { .. }` states a kernel that owns one head of one row, in kernel language: model sizes and tables are typed `symbol` lines, the body is `let`, `reduce sum`, `reduce max`, `when COND:` guards, `require`, plain stores and one paged kv store. It lowers to `family = "head"`, which kir builds as a `Body::Head` of typed statements (`crates/kir/src/stmt.rs`) and prints with one generic CUDA printer; the same statements run on a CPU interpreter.
+
+| Form | Meaning |
+|---|---|
+| `symbol NAME: i32 \| f32 \| bool;` | a model size, flag or constant bound from the model shape; `default V` gives a value when the model has none |
+| `symbol NAME: T table [pad N];` | a per layer or per pair list; `len(NAME)` is its length, `pad N` fills missing entries to N |
+| `let x = EXPR;` | a per thread value over `i` (thread in the head), `row` and `grp` (the head index) |
+| `when COND: let x = EXPR;` | the value is computed only where COND holds, and is zero elsewhere |
+| `let s = reduce sum(EXPR);` and `reduce max` | block reduction over the head |
+| `let o = at(v, J);` | the value `v` held by thread `J`, through shared memory |
+| `buf[INDEX] = EXPR;` | a store, guarded by an optional `when COND:` |
+| `kv_buf[paged(TABLE, BASE, LAYER, HEAD, POS)] = kv(V, SCALE, QUANT, PLANES);` | write element `i` of one head to the paged kv cache: fp8 with `SCALE` when `QUANT`, else f16 hi and lo planes |
+| `require COND;` | a build time check on the model symbols |
+
+Functions are `sin cos rsqrt abs pow min max select not mod len f32 size`. `qk_norm_rope.kir` and `kv_norm_rope.kir` are written this way: the rms norm, the frequency of each rope kind, the mrope axis, the pair rotation and the fp8 scale are all in the `.kir` text. Only the paged address (`kv_row`, `kv_scale_ptr`) and the fp8 and f16 conversion helpers stay in the CUDA library in `crates/kir/src/cuda/attention/`.
+
 ### Index maps
 
 An index is index arithmetic over the axes `i`, `row` and `grp`, integers and model symbols. kirlang expands it into a sum of terms, one coefficient per axis, and refuses anything that is not affine in the axes (`i * i`, `row * grp`, an axis under `/` or inside a function).

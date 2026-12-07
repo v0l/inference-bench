@@ -238,8 +238,22 @@ pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
     kir::desc::ATTENTION
         .iter()
-        .filter(|(n, _)| attention_available(n, target) && (spec.attention.node.is_empty() || kir::attention::Family::RopeKv.kernels().contains(n)))
+        .filter(|(n, _)| attention_available(n, target) && spec.attention.node.is_empty())
         .map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg))
+        .collect()
+}
+
+pub const ROPE_KERNELS: [&str; 2] = ["qk_norm_rope", "kv_norm_rope"];
+
+pub fn rope_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    let symbols = attention_symbols(spec, kv_planes, max_ctx);
+    let registry = crate::kir_kernel::Registry::active();
+    ROPE_KERNELS
+        .iter()
+        .map(|n| {
+            let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
+            d.build(target, &symbols).map_err(anyhow::Error::msg)
+        })
         .collect()
 }
 
@@ -1008,9 +1022,9 @@ impl Module {
         let gemms = crate::gemm::gemm_kernels(spec, target)?;
         let described = described_kernels(spec, kv_planes, max_ctx, target)?;
         let mut distinct: Vec<kir::Kernel> = Vec::new();
-        for k in described
+        for k in rope_kernels(spec, kv_planes, max_ctx, target)?
             .into_iter()
-            .flatten()
+            .chain(described.into_iter().flatten())
             .chain(mixer_kernels(spec, kv_planes, max_ctx, target)?)
             .chain(hyper_kernels(spec, target)?)
             .chain(block_draft_kernels(spec, kv_planes, max_ctx, target)?)
@@ -1028,7 +1042,11 @@ impl Module {
             }
         }
         let kir_source = kir::cuda::emit_module(&kir_kernels.iter().chain(&distinct).cloned().collect::<Vec<_>>()).map_err(anyhow::Error::msg)?;
-        let attn_source = kir::cuda::emit_attention(&attn).map_err(anyhow::Error::msg)?;
+        let attn_source = if attn.is_empty() {
+            kir::cuda::emit_attention_library(&attention_shape(spec, kv_planes, max_ctx), target).map_err(anyhow::Error::msg)?
+        } else {
+            kir::cuda::emit_attention(&attn).map_err(anyhow::Error::msg)?
+        };
         let gemm_source = kir::cuda::emit_gemms(&gemms.kernels).map_err(anyhow::Error::msg)?;
         let linear_source = kir::cuda::emit_linear(&linear).map_err(anyhow::Error::msg)?;
         let kir_hash = kir::fold_hashes([
@@ -1056,7 +1074,7 @@ impl Module {
             ],
             "\n",
         );
-        let emitted = |k: &str| spec.attention.node.is_empty() || !kir::attention::Family::ALL.iter().any(|f| f.kernels().contains(&k)) || kir::attention::Family::RopeKv.kernels().contains(&k);
+        let emitted = |k: &str| spec.attention.node.is_empty() || !kir::attention::Family::ALL.iter().any(|f| f.kernels().contains(&k));
         let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target) && emitted(k)).collect();
         kernels.extend(store_names);
         for k in kir_kernels.iter().chain(&distinct) {

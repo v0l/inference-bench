@@ -1,4 +1,4 @@
-use super::prim::{self, Reduce};
+use super::prim;
 use crate::attention::AttentionShape;
 use crate::rope;
 
@@ -45,58 +45,6 @@ __device__ __forceinline__ void attn_split(float v, unsigned& hi, unsigned& lo) 
         r##"__device__ __forceinline__ int span_end(const int* mm_meta, const int* bidi, int mm_stride, int slot, int idx) {
     if (!BIDI) return idx;
     return idx < mm_meta[2 * slot] ? max(idx, bidi[(size_t)slot * mm_stride + idx]) : idx;
-}
-
-__device__ __forceinline__ void norm_rope_head(float* qkv, const float* q_norm, const float* k_norm,
-                                               bf16_t* k_cache, bf16_t* v_cache, const int* block_table,
-                                               int pos, int layer, int head, int row,
-                                               const int* mm_meta, const int* mm_table, int mm_stride, int slot) {
-    __shared__ float scratch[32];
-    __shared__ float vec[HEAD_DIM];
-    int d = threadIdx.x;
-    bool is_q = head < HEADS;
-    bool is_k = !is_q && head < HEADS + KV_HEADS;
-    float* src = qkv + (size_t)row * QKV_ROW + head * HEAD_DIM;
-    float v = d < HEAD_DIM ? src[d] : 0.0f;
-    if (QK_NORM && (is_q || is_k) && !(QK_NORM_UNIT && NOPE[layer])) {
-        float inv = rsqrtf("##
-            .to_string(),
-        prim::block_reduce(Reduce::Sum, "v * v", "scratch"),
-        r##" / HEAD_DIM + EPS);
-        const float* w = is_q ? q_norm : k_norm;
-        if (d < HEAD_DIM) v = QK_NORM_UNIT ? v * inv : w[d] * (v * inv);
-    }
-    if (d < HEAD_DIM) vec[d] = v;
-    __syncthreads();
-    if (!NOPE[layer] && (is_q || is_k) && d < ROT) {
-"##
-        .to_string(),
-        rope::rotate_head(),
-        r##"    }
-    float row_scale = 1.0f;
-    if (kv_q(layer) && !is_q) {
-        float amax = "##
-            .to_string(),
-        prim::block_reduce(Reduce::Max, "fabsf(v)", "scratch"),
-        r##";
-        row_scale = amax > 0.0f ? amax / FP8_MAX : 1.0f;
-    }
-    if (d >= HEAD_DIM) return;
-    if (is_q) {
-        src[d] = v;
-        return;
-    }
-    int kv_head = is_k ? head - HEADS : head - HEADS - KV_HEADS;
-    bf16_t* dst = kv_row(is_k ? k_cache : v_cache, block_table, layer, kv_head, pos);
-    if (kv_q(layer)) {
-        ((unsigned char*)dst)[d] = (unsigned char)(f32x2_to_e4m3x2(v / row_scale, 0.0f) & 0xffu);
-        if (d == 0) *kv_scale_ptr(is_k ? k_cache : v_cache, block_table, layer, kv_head, pos) = row_scale;
-        return;
-    }
-    unsigned hi, lo;
-    attn_split(v, hi, lo);
-    dst[d] = (bf16_t)hi;
-    if (KV_PLANES == 2) dst[HEAD_DIM + d] = (bf16_t)lo;
 }
 
 "##

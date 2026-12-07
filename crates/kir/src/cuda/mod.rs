@@ -8,6 +8,7 @@ mod dequant;
 mod duplex;
 mod gemm;
 mod ggml;
+mod head;
 mod linear;
 mod mel;
 mod moe;
@@ -24,8 +25,8 @@ pub use dequant::emit_block_dequant;
 pub use weight_quant::{emit_scale_search, emit_weight_quant};
 
 pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
-pub use attention::emit_attention;
 pub(crate) use attention::scan_tile::{TileScan, decode as scan_tile_decode, prefill as scan_tile_prefill};
+pub use attention::{emit_attention, emit_attention_library};
 pub use conv::{emit_line, emit_vae};
 pub use duplex::emit_duplex;
 pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_features};
@@ -176,6 +177,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::Rows(c) => c.emit_cuda(k)?,
         Body::Recurrence(c) => c.emit_cuda(k)?,
         Body::Seq(c) => c.emit_cuda(k)?,
+        Body::Head(h) => h.emit_cuda(k.name, &k.params)?,
         Body::RmsNorm { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } | Body::GatedActivation { .. } => {
             return Err(format!("{}: this body lowers to a compose kernel", k.name));
         }

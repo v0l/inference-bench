@@ -73,11 +73,11 @@ fn attention_goldens_per_family_and_variant() {
 fn interleaved_rope_and_unit_qk_norm_are_shape_data() {
     let t = Target::sm_120();
     let mut s = shape(1, false, false);
-    let plain = emit(&t, s.clone(), &[Family::RopeKv, Family::FlashMma]);
+    let plain = emit(&t, s.clone(), &[Family::FlashMma]);
     assert!(plain.contains("constexpr bool ROPE_PAIRS = false;") && plain.contains("constexpr bool QK_NORM_UNIT = false;"));
     s.rope.interleaved = true;
     s.qk_norm_unit = true;
-    let paired = emit(&t, s.clone(), &[Family::RopeKv, Family::FlashMma]);
+    let paired = emit(&t, s.clone(), &[Family::FlashMma]);
     assert!(paired.contains("constexpr bool ROPE_PAIRS = true;") && paired.contains("constexpr bool QK_NORM_UNIT = true;"));
     let hash = |s: AttentionShape| AttentionKernel::new(&t, Family::FlashMma, s).unwrap().hash();
     assert_ne!(hash(shape(1, false, false)), hash(s));
@@ -148,23 +148,23 @@ fn validate_refuses_bad_shapes_and_targets() {
     assert!(AttentionKernel::new(&t, Family::FlashMma, s.clone()).unwrap_err().0.contains("fp8 KV needs a single plane"));
     s = shape(1, false, false);
     s.heads = 25;
-    assert!(AttentionKernel::new(&t, Family::RopeKv, s.clone()).is_err());
+    assert!(AttentionKernel::new(&t, Family::FlashMma, s.clone()).is_err());
     let mut small = t;
     small.smem_limit = 8 * 1024;
     assert!(AttentionKernel::new(&small, Family::FlashMma, shape(1, false, false)).unwrap_err().0.contains("shared memory"));
     let wgpu = Target::wgpu_baseline();
-    assert!(AttentionKernel::new(&wgpu, Family::RopeKv, shape(1, false, false)).unwrap_err().0.contains("lowering"));
+    assert!(AttentionKernel::new(&wgpu, Family::SplitDecode, shape(1, false, false)).unwrap_err().0.contains("lowering"));
     let mut no_mma = Target::sm_80();
     no_mma = no_mma.without_feature(Feature::Mma16816);
     assert!(AttentionKernel::new(&no_mma, Family::GroupedDecode, shape(1, false, false)).unwrap_err().0.contains("Mma16816"));
 }
 
 #[test]
-fn the_rope_kv_family_takes_head_dim_512_and_the_flash_families_do_not() {
+fn the_flash_families_refuse_head_dim_512() {
     let t = Target::sm_120();
     let mut s = shape(1, false, false);
     s.head_dim = 512;
-    assert!(AttentionKernel::new(&t, Family::RopeKv, s.clone()).is_ok());
+    assert!(AttentionKernel::new(&t, Family::SplitDecode, s.clone()).is_err());
     assert!(AttentionKernel::new(&t, Family::FlashMma, s).is_err());
 }
 

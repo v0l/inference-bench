@@ -56,6 +56,24 @@ pub enum Shape {
     Element,
     Group,
     Scan,
+    Head,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymTy {
+    I32,
+    F32,
+    Bool,
+}
+
+impl SymTy {
+    pub fn word(self) -> &'static str {
+        match self {
+            SymTy::I32 => "i32",
+            SymTy::F32 => "f32",
+            SymTy::Bool => "bool",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +209,9 @@ pub enum Item {
     Let { keep: Keep, name: Name, rhs: Rhs },
     Store { dst: Access, value: Expr },
     Scan { kind: Name, first: Option<Expr>, args: Vec<(Name, Expr)> },
+    Symbol { name: Name, ty: SymTy, table: bool, pad: u64, default: Option<String> },
+    Guard { when: Expr, item: Box<Item> },
+    Require { cond: Expr },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -327,6 +348,12 @@ impl Module {
                         dst.erase();
                         value.erase();
                     }
+                    Item::Symbol { name, .. } => name.span = Span::default(),
+                    Item::Guard { when, item } => {
+                        when.erase();
+                        erase_item(item);
+                    }
+                    Item::Require { cond } => cond.erase(),
                 }
             }
         }
@@ -361,6 +388,7 @@ impl Shape {
             Shape::Element => "element",
             Shape::Group => "group",
             Shape::Scan => "scan",
+            Shape::Head => "head",
         }
     }
 }
@@ -387,6 +415,42 @@ impl Mode {
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.render(&|n| n.to_string()))
+    }
+}
+
+fn guarded_text(item: &Item) -> String {
+    match item {
+        Item::Let { keep, name, rhs } => {
+            let rhs = match rhs {
+                Rhs::Expr(e) => e.to_string(),
+                Rhs::Series(n, e, _) => format!("sum(k < {n}) {e}"),
+                Rhs::Reduce(Reduce::Sum, e, _) => format!("reduce sum({e})"),
+                Rhs::Reduce(Reduce::Max, e, _) => format!("reduce max({e})"),
+            };
+            format!("{} {} = {rhs};", keep.word(), name.text)
+        }
+        Item::Store { dst, value } => format!("{}[{}] = {value};", dst.buf.text, dst.index),
+        _ => String::new(),
+    }
+}
+
+fn erase_item(item: &mut Item) {
+    match item {
+        Item::Let { name, rhs, .. } => {
+            name.span = Span::default();
+            match rhs {
+                Rhs::Expr(e) => e.erase(),
+                Rhs::Series(_, e, s) | Rhs::Reduce(_, e, s) => {
+                    *s = Span::default();
+                    e.erase();
+                }
+            }
+        }
+        Item::Store { dst, value } => {
+            dst.erase();
+            value.erase();
+        }
+        _ => {}
     }
 }
 
@@ -425,6 +489,21 @@ impl fmt::Display for Module {
                         writeln!(f, ";")?
                     }
                     Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.index)?,
+                    Item::Symbol { name, ty, table, pad, default } => {
+                        let mut tail = if *table && *pad > 0 {
+                            format!(" table pad {pad}")
+                        } else if *table {
+                            " table".to_string()
+                        } else {
+                            String::new()
+                        };
+                        if let Some(d) = default {
+                            tail.push_str(&format!(" default {d}"));
+                        }
+                        writeln!(f, "    symbol {}: {}{tail};", name.text, ty.word())?
+                    }
+                    Item::Guard { when, item } => writeln!(f, "    when {when}: {}", guarded_text(item))?,
+                    Item::Require { cond } => writeln!(f, "    require {cond};")?,
                 }
             }
             writeln!(f, "}}")?;

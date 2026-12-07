@@ -177,6 +177,10 @@ impl Scope<'_> {
             self.scan_kernel();
             return;
         }
+        if k.shape == Shape::Head {
+            self.head_kernel();
+            return;
+        }
         let norm = k.items.iter().any(|i| matches!(i, Item::Store { value, .. } if norm_form(value).is_some() || row_form(value).is_some()));
         let mut stores = 0;
         for item in &k.items {
@@ -243,6 +247,7 @@ impl Scope<'_> {
                     self.define(name, Def::Value);
                 }
                 Item::Scan { .. } => {}
+                Item::Symbol { .. } | Item::Guard { .. } | Item::Require { .. } => {}
                 Item::Store { dst, value } => {
                     stores += 1;
                     if let Some(args) = paged_store(dst) {
@@ -295,6 +300,45 @@ impl Scope<'_> {
         }
     }
 
+    fn head_kernel(&mut self) {
+        let k = self.kernel;
+        for item in &k.items {
+            self.head_item(item, false);
+        }
+    }
+
+    fn head_item(&mut self, item: &Item, guarded: bool) {
+        match item {
+            Item::Param { name, role, mode, .. } => self.define(name, Def::Param(*mode, *role)),
+            Item::Symbol { name, .. } => self.define(name, Def::Const),
+            Item::Require { .. } => {}
+            Item::Let { name, keep, rhs } => {
+                if *keep != Keep::No {
+                    self.err(name.span, "keep is not used in a head kernel");
+                }
+                if matches!(rhs, Rhs::Series(..)) {
+                    self.err(name.span, "a head kernel has no series; use reduce sum");
+                }
+                self.define(name, Def::Value);
+            }
+            Item::Store { dst, .. } => {
+                if !matches!(self.def(&dst.buf.text), Some(Def::Param(Mode::Write, _))) {
+                    self.err(dst.buf.span, format!("{:?} is not a write param", dst.buf.text));
+                }
+            }
+            Item::Guard { item, .. } if !guarded => self.head_item(item, true),
+            other => {
+                let span = match other {
+                    Item::Const { name, .. } | Item::Word { name, .. } => name.span,
+                    Item::Address { span } => *span,
+                    Item::Scan { kind, .. } => kind.span,
+                    _ => self.kernel.span,
+                };
+                self.err(span, "a head kernel holds params, symbols, require, lets, stores and when guards");
+            }
+        }
+    }
+
     fn scan_kernel(&mut self) {
         let k = self.kernel;
         let mut softmax = 0;
@@ -332,6 +376,8 @@ impl Scope<'_> {
                         Item::Store { dst, .. } => dst.buf.span,
                         Item::Address { span } => *span,
                         Item::Word { name, .. } | Item::Let { name, .. } => name.span,
+                        Item::Symbol { name, .. } => name.span,
+                        Item::Guard { .. } | Item::Require { .. } => k.span,
                         _ => k.span,
                     };
                     self.err(span, "a scan kernel holds params, consts, lets, query, keys, values, output, blocks, peers, select, mask and softmax");

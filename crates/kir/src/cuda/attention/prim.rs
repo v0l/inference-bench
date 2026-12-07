@@ -327,12 +327,3 @@ constexpr size_t KV_BLOCK_BYTES = KV_F16_LAYERS * KV_RAW_LAYER_BYTES + (ATTN_LAY
     );
     o
 }
-
-pub fn norm_rope_call(args: &[&str], slot: &str) -> String {
-    let mut s = format!("norm_rope_head({}", args[0]);
-    for a in &args[1..] {
-        s.push_str(&format!("\n{slot}{a}"));
-    }
-    s.push_str(");");
-    s
-}
