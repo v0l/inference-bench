@@ -20,7 +20,7 @@ fn list(name: &str, default: &[usize]) -> Vec<usize> {
     }
 }
 
-fn copies(ordinal: usize, sizes: &[usize], runs: usize) -> Result<()> {
+fn copies(ordinal: usize, sizes: &[usize], runs: usize, found: &mut specrt::storage::MachineProfile) -> Result<()> {
     let ctx = CudaContext::new(ordinal)?;
     let stream = ctx.new_stream()?;
     let total = 2 * GIB;
@@ -56,12 +56,16 @@ fn copies(ordinal: usize, sizes: &[usize], runs: usize) -> Result<()> {
             let lo = rates.iter().cloned().fold(f64::MAX, f64::min);
             let hi = rates.iter().cloned().fold(0.0, f64::max);
             println!("h2d {label} copy_bytes={size} gpu={ordinal} GB/s mean={mean:.2} min={lo:.2} max={hi:.2}");
+            if size >= 16 << 20 {
+                let slot = if pin { &mut found.pinned_h2d_gbs } else { &mut found.pageable_h2d_gbs };
+                *slot = Some(slot.map_or(mean, |old: f64| old.max(mean)));
+            }
         }
     }
     Ok(())
 }
 
-fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize) -> Result<()> {
+fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize, found: &mut specrt::storage::MachineProfile) -> Result<()> {
     let file = Arc::new(DirectFile::open(path)?);
     let len = file.len()? as usize;
     println!("file {} len={} direct={}", path.display(), len, file.is_direct());
@@ -103,7 +107,12 @@ fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize) -> R
             lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let p50 = lat[lat.len() / 2];
             let p99 = lat[lat.len() * 99 / 100];
-            println!("nvme direct read_bytes={size} qd={depth} reads={} GB/s={:.2} p50_ms={p50:.2} p99_ms={p99:.2}", lat.len(), (lat.len() * size) as f64 / secs / 1e9);
+            let gbs = (lat.len() * size) as f64 / secs / 1e9;
+            if size >= 16 << 20 && found.nvme_read_gbs.is_none_or(|old| gbs > old) {
+                found.nvme_read_gbs = Some(gbs);
+                found.nvme_latency_ms = Some(p50);
+            }
+            println!("nvme direct read_bytes={size} qd={depth} reads={} GB/s={gbs:.2} p50_ms={p50:.2} p99_ms={p99:.2}", lat.len());
         }
     }
     Ok(())
@@ -112,14 +121,23 @@ fn reads(path: &Path, sizes: &[usize], depths: &[usize], bytes_each: usize) -> R
 fn main() -> Result<()> {
     let ordinal: usize = arg("--gpu").map(|v| v.parse()).transpose()?.unwrap_or(1);
     let runs: usize = arg("--runs").map(|v| v.parse()).transpose()?.unwrap_or(5);
+    let mut found = specrt::storage::MachineProfile::default();
     if arg("--copies").is_some() {
-        copies(ordinal, &list("--copies", &[]), runs)?;
+        copies(ordinal, &list("--copies", &[]), runs, &mut found)?;
     }
     if let Some(p) = arg("--file") {
         let sizes = list("--read-sizes", &[1 << 20, 4 << 20, 18_874_368]);
         let depths = list("--depths", &[1, 2, 4, 8, 16, 32]);
         let mb: usize = arg("--read-mb").map(|v| v.parse()).transpose()?.unwrap_or(4096);
-        reads(&PathBuf::from(&p), &sizes, &depths, mb << 20).with_context(|| format!("reading {p}"))?;
+        reads(&PathBuf::from(&p), &sizes, &depths, mb << 20, &mut found).with_context(|| format!("reading {p}"))?;
+    }
+    if std::env::args().any(|a| a == "--profile") || arg("--profile-path").is_some() {
+        let path = arg("--profile-path").map(PathBuf::from).unwrap_or_else(specrt::storage::MachineProfile::default_path);
+        let mut stored = specrt::storage::MachineProfile::load(&path)?.unwrap_or_default();
+        found.host = std::env::var("HOSTNAME").unwrap_or_default();
+        stored.merge(&found);
+        stored.save(&path)?;
+        println!("profile written to {}", path.display());
     }
     Ok(())
 }

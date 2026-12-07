@@ -79,6 +79,7 @@ pub mod signature;
 pub mod solve;
 pub mod spec;
 pub mod speech;
+pub mod storage;
 pub mod stage;
 pub mod state;
 pub mod statepool;

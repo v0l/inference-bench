@@ -1,0 +1,210 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Tier {
+    Vram(usize),
+    PeerVram(usize),
+    HostPinned,
+    HostPageable,
+    Nvme,
+    Network,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum TierKind {
+    Vram,
+    PeerVram,
+    HostPinned,
+    HostPageable,
+    Nvme,
+    Network,
+}
+
+impl Tier {
+    pub fn kind(self) -> TierKind {
+        match self {
+            Tier::Vram(_) => TierKind::Vram,
+            Tier::PeerVram(_) => TierKind::PeerVram,
+            Tier::HostPinned => TierKind::HostPinned,
+            Tier::HostPageable => TierKind::HostPageable,
+            Tier::Nvme => TierKind::Nvme,
+            Tier::Network => TierKind::Network,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Tier::Vram(c) => format!("vram{c}"),
+            Tier::PeerVram(c) => format!("peer vram{c}"),
+            Tier::HostPinned => "host pinned".into(),
+            Tier::HostPageable => "host pageable".into(),
+            Tier::Nvme => "nvme".into(),
+            Tier::Network => "network".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineProfile {
+    pub host: String,
+    pub vram_gbs: Option<f64>,
+    pub peer_gbs: Option<f64>,
+    pub pinned_h2d_gbs: Option<f64>,
+    pub pageable_h2d_gbs: Option<f64>,
+    pub host_ram_gbs: Option<f64>,
+    pub nvme_read_gbs: Option<f64>,
+    pub nvme_latency_ms: Option<f64>,
+    pub network_gbs: Option<f64>,
+}
+
+impl MachineProfile {
+    pub fn default_path() -> PathBuf {
+        crate::sessions::default_dir().join("hostbench.json")
+    }
+
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| path.display().to_string())?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| path.display().to_string()),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self)?).with_context(|| path.display().to_string())
+    }
+
+    pub fn merge(&mut self, newer: &MachineProfile) {
+        macro_rules! take {
+            ($($f:ident),*) => { $(if newer.$f.is_some() { self.$f = newer.$f; })* };
+        }
+        if !newer.host.is_empty() {
+            self.host = newer.host.clone();
+        }
+        take!(vram_gbs, peer_gbs, pinned_h2d_gbs, pageable_h2d_gbs, host_ram_gbs, nvme_read_gbs, nvme_latency_ms, network_gbs);
+    }
+
+    pub fn gbs(&self, tier: Tier) -> Option<f64> {
+        match tier {
+            Tier::Vram(_) => self.vram_gbs,
+            Tier::PeerVram(_) => self.peer_gbs,
+            Tier::HostPinned => self.pinned_h2d_gbs.or(self.host_ram_gbs),
+            Tier::HostPageable => self.pageable_h2d_gbs.or(self.host_ram_gbs),
+            Tier::Nvme => self.nvme_read_gbs,
+            Tier::Network => self.network_gbs,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub free_bytes: u64,
+    pub bandwidth_gbs: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachineCaps {
+    pub cards: Vec<Card>,
+    pub unified: bool,
+    pub ram_available: u64,
+    pub vram_reserve: u64,
+    pub ram_reserve: u64,
+    pub nvme_free: u64,
+    pub network_free: u64,
+}
+
+impl MachineCaps {
+    pub fn from_machine(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, nvme_free: u64) -> Self {
+        MachineCaps {
+            cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs) }).collect(),
+            unified: m.gpus.first().is_some_and(|g| g.backend == crate::hardware::GpuBackend::Metal),
+            ram_available: m.ram_available_bytes,
+            vram_reserve,
+            ram_reserve,
+            nvme_free,
+            network_free: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TierSlot {
+    pub tier: Tier,
+    pub capacity: u64,
+    pub gbs: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MachineTiers {
+    pub slots: Vec<TierSlot>,
+    pub profile_present: bool,
+}
+
+impl MachineTiers {
+    pub fn build(caps: &MachineCaps, profile: Option<&MachineProfile>) -> Self {
+        let none = MachineProfile::default();
+        let p = profile.unwrap_or(&none);
+        let ram = caps.ram_available.saturating_sub(caps.ram_reserve);
+        let mut slots = Vec::new();
+        if caps.unified {
+            slots.push(TierSlot { tier: Tier::Vram(0), capacity: ram, gbs: caps.cards.first().and_then(|c| c.bandwidth_gbs).or(p.vram_gbs) });
+        } else if caps.cards.is_empty() {
+            slots.push(TierSlot { tier: Tier::HostPageable, capacity: ram, gbs: p.host_ram_gbs });
+        } else {
+            for (i, c) in caps.cards.iter().enumerate() {
+                let tier = if i == 0 { Tier::Vram(0) } else { Tier::PeerVram(i) };
+                let gbs = if i == 0 { c.bandwidth_gbs.or(p.vram_gbs) } else { p.peer_gbs };
+                slots.push(TierSlot { tier, capacity: c.free_bytes.saturating_sub(caps.vram_reserve), gbs });
+            }
+            slots.push(TierSlot { tier: Tier::HostPinned, capacity: ram, gbs: p.gbs(Tier::HostPinned) });
+        }
+        if caps.nvme_free > 0 {
+            slots.push(TierSlot { tier: Tier::Nvme, capacity: caps.nvme_free, gbs: p.nvme_read_gbs });
+        }
+        if caps.network_free > 0 {
+            slots.push(TierSlot { tier: Tier::Network, capacity: caps.network_free, gbs: p.network_gbs });
+        }
+        slots.sort_by_key(|s| s.tier);
+        MachineTiers { slots, profile_present: profile.is_some() }
+    }
+
+    pub fn gbs(&self, tier: Tier) -> Option<f64> {
+        self.slots.iter().find(|s| s.tier == tier).and_then(|s| s.gbs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_profile_file_is_none_and_a_saved_one_round_trips() {
+        let dir = std::env::temp_dir().join(format!("tier-profile-{}", std::process::id()));
+        let path = dir.join("hostbench.json");
+        assert_eq!(MachineProfile::load(&path).unwrap(), None);
+        let p = MachineProfile { host: "box".into(), pinned_h2d_gbs: Some(57.2), nvme_read_gbs: Some(10.4), ..Default::default() };
+        p.save(&path).unwrap();
+        assert_eq!(MachineProfile::load(&path).unwrap(), Some(p));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merge_keeps_old_numbers_the_new_run_did_not_measure() {
+        let mut a = MachineProfile { pinned_h2d_gbs: Some(57.2), ..Default::default() };
+        a.merge(&MachineProfile { nvme_read_gbs: Some(10.4), ..Default::default() });
+        assert_eq!((a.pinned_h2d_gbs, a.nvme_read_gbs), (Some(57.2), Some(10.4)));
+    }
+
+    #[test]
+    fn unified_memory_is_one_pool_with_no_host_tier() {
+        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0) }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
+        let m = MachineTiers::build(&caps, None);
+        assert_eq!(m.slots.iter().map(|s| (s.tier, s.capacity)).collect::<Vec<_>>(), vec![(Tier::Vram(0), 16 << 30), (Tier::Nvme, 100 << 30)]);
+    }
+}
