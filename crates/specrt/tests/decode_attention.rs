@@ -228,7 +228,7 @@ impl Harness {
     fn time(&self, b: &Batch) -> (f32, f32) {
         self.launch(b);
         let mut times = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..list("SPECRT_DECODE_ITERS", "8")[0] {
             let e0 = self.ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)).unwrap();
             e0.record(&self.stream).unwrap();
             self.launch(b);
@@ -238,7 +238,7 @@ impl Harness {
             times.push(e0.elapsed_ms(&e1).unwrap());
         }
         times.sort_by(f32::total_cmp);
-        (times[0], times[4])
+        (times[0], times[times.len() / 2])
     }
 }
 
@@ -390,7 +390,7 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
     for seqs in list("SPECRT_DECODE_SEQS", "1,4,12") {
         for ctx_len in list("SPECRT_DECODE_CTX", "8192,32768,131072") {
             let needed = seqs * ctx_len.div_ceil(page);
-            let pool = needed.min(pool_cap);
+            let pool = if std::env::var("SPECRT_DECODE_POOL_MB").is_ok() { pool_cap } else { needed.min(pool_cap) };
             let mut rng = Rng(7);
             let fp8 = h.spec.runtime.kv_dtype.is_fp8();
             let block_u16 = if fp8 { specrt::runtime::kv_block_bytes(&h.spec, 1) / 2 / 2 } else { h.block_elems() };
@@ -422,12 +422,15 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
                 })
                 .collect();
             for qlen in list("SPECRT_DECODE_QLEN", "1,3") {
-                let case = Case { lens: vec![ctx_len; seqs], qlen };
+                let spread = list("SPECRT_DECODE_SPREAD", "0")[0];
+                let case = Case { lens: (0..seqs).map(|s| ctx_len - spread * s / seqs.max(1)).collect(), qlen };
                 let (pos, slots) = rows_of(&case);
                 let qkv: Vec<f32> = (0..pos.len() * spec.qkv_rows()).map(|_| rng.unit() * 0.2).collect();
                 let b = h.batch_on(&qkv, &pos, &slots, qlen, &table, k, v);
                 let (min, median) = h.time(&b);
-                let digest = h.output(&b).iter().fold(0u64, |acc, v| acc.rotate_left(5) ^ v.to_bits() as u64);
+                let out = h.output(&b);
+                assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| *v != 0.0), "the launch produced an all zero or non finite output, its time means nothing");
+                let digest = out.iter().fold(0u64, |acc, v| acc.rotate_left(5) ^ v.to_bits() as u64);
                 eprintln!("output digest {digest:016x}");
                 let bytes = (seqs * ctx_len * a.kv_heads * a.head_dim * 2 * 2) as f64;
                 eprintln!(
