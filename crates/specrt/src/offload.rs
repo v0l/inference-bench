@@ -958,17 +958,25 @@ fn assign_layers(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSe
     ensure!(settings.vram_budget >= fixed, "vram_budget {} cannot hold resident tensors and {} staging bytes", settings.vram_budget, fixed);
     let mut vram_left = settings.vram_budget - fixed;
     let mut host_left = settings.host_budget.saturating_sub(host_staging);
+    let (planned_vram, planned_host) = crate::storage::layer_split(layer_bytes, vram_left, host_left);
     let mut order: Vec<usize> = (0..n).collect();
     if n > 1 {
         order = vec![0, n - 1].into_iter().chain(1..n - 1).collect();
     }
     let mut tiers = vec![Tier::Nvme; n];
-    for &l in &order {
+    for (k, &l) in order.iter().enumerate() {
         let b = layer_bytes[l];
-        if b <= vram_left {
+        let wanted = if k < planned_vram {
+            Tier::Vram
+        } else if k < planned_vram + planned_host {
+            Tier::Host
+        } else {
+            Tier::Nvme
+        };
+        if wanted == Tier::Vram && b <= vram_left {
             vram_left -= b;
             tiers[l] = Tier::Vram;
-        } else if b <= host_left {
+        } else if wanted != Tier::Nvme && b <= host_left {
             host_left -= b;
             tiers[l] = Tier::Host;
         }

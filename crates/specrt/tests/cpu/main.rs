@@ -40,6 +40,7 @@ mod stage_budget;
 mod state;
 mod storage_extras;
 mod storage_migrated;
+mod storage_offload_plan;
 mod storage_plan;
 mod storage_sizing;
 mod storage_v41_flash;
