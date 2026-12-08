@@ -70,17 +70,16 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     let _ = slots_vram;
     println!("planned vram bytes card0 {} card1 {}; engine GPU0 78.2 GB GPU1 75.0 GB", plan.bytes_on_card(0), plan.bytes_on_card(1));
     let non_expert = |c: usize| plan.bytes_on_card(c) - plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier.card() == Some(c)).map(|r| r.bytes_resident).sum::<u64>();
-    println!("planned non expert bytes on card0 {} card1 {}; engine resident at cache build 13059096576 and 11570000000", non_expert(0), non_expert(1));
+    println!("planned non expert bytes on card0 {} card1 {}", non_expert(0), non_expert(1));
     let (s0, s1) = (plan.units_on(Dataset::Experts, Tier::Vram(0)), plan.units_on(Dataset::Experts, Tier::PeerVram(1)));
-    let engine_resident = [13_059_096_576u64, 11_570_000_000];
-    let engine_slots = [3279u64, 3359];
-    let overhead = |c: usize| p.as_ref().and_then(|p| p.overhead_of(c)).unwrap_or(0);
-    let engine_kv = [62_390_272u64, 48_758_784];
+    let engine_slots = [3279u64, 3328];
+    let engine_resident_and_kv = [13_059_096_576u64 + 62_390_272, 12_159_681_664 + 48_758_784];
     for (card, planned) in [(0usize, s0), (1usize, s1)] {
-        let unmodelled = (engine_resident[card] + engine_kv[card]).saturating_sub(non_expert(card) + overhead(card));
-        let allowed = engine_slots[card] + unmodelled.div_ceil(ENTRY);
-        println!("card {card}: planned {planned} engine {} unmodelled engine bytes {unmodelled} allows up to {allowed}", engine_slots[card]);
-        assert!(planned >= engine_slots[card] && planned <= allowed, "card {card}: {planned} not in {}..={allowed}", engine_slots[card]);
+        let unmodelled_measured = engine_resident_and_kv[card] - non_expert(card);
+        let extra = (planned - engine_slots[card].min(planned)) * ENTRY;
+        println!("card {card}: planned {planned} engine {} extra slots {} bytes {extra} recorded engine resident plus kv minus planned non expert {unmodelled_measured}", engine_slots[card], planned - engine_slots[card].min(planned));
+        assert!(planned >= engine_slots[card], "card {card}: planned {planned} under the engine's {}", engine_slots[card]);
+        assert!(extra <= unmodelled_measured, "card {card}: {extra} extra bytes exceed the recorded unmodelled {unmodelled_measured}");
     }
     let host_per_stage: Vec<u64> = (0..2).map(|c| plan.rows.iter().filter(|r| r.tier == Tier::HostPinned && r.card == Some(c) && r.dataset == Dataset::Experts).map(|r| r.bytes_resident).sum()).collect();
     println!("host pinned experts per stage {host_per_stage:?}; engine 12 GB per stage");

@@ -170,7 +170,7 @@ fn context_overhead(fixture: &Path, found: &mut MachineProfile) -> Result<()> {
     let activations = specrt::storage::prefill_activation_bytes(&spec, max_ctx);
     let overhead = rt.device_bytes.saturating_sub(rt.weight_bytes + kv + activations);
     println!("engine fixed overhead on card: device_bytes={} weights={} kv={kv} activations={activations} overhead={overhead}", rt.device_bytes, rt.weight_bytes);
-    found.context_overhead_bytes.insert(0, overhead);
+    found.tiny_fixture_overhead_bytes.insert(0, overhead);
     Ok(())
 }
 

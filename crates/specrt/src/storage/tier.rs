@@ -67,7 +67,8 @@ pub struct MachineProfile {
     pub network_gbs: Option<f64>,
     pub nvme_path: Option<String>,
     pub disks: Vec<DiskProfile>,
-    pub context_overhead_bytes: std::collections::BTreeMap<usize, u64>,
+    pub tiny_fixture_overhead_bytes: std::collections::BTreeMap<usize, u64>,
+    pub real_model_overhead_bytes: Option<std::collections::BTreeMap<usize, u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,8 +112,11 @@ impl MachineProfile {
         if newer.nvme_path.is_some() {
             self.nvme_path = newer.nvme_path.clone();
         }
-        for (card, bytes) in &newer.context_overhead_bytes {
-            self.context_overhead_bytes.insert(*card, *bytes);
+        if newer.real_model_overhead_bytes.is_some() {
+            self.real_model_overhead_bytes = newer.real_model_overhead_bytes.clone();
+        }
+        for (card, bytes) in &newer.tiny_fixture_overhead_bytes {
+            self.tiny_fixture_overhead_bytes.insert(*card, *bytes);
         }
         for d in &newer.disks {
             match self.disks.iter_mut().find(|o| o.name == d.name) {
@@ -123,7 +127,10 @@ impl MachineProfile {
     }
 
     pub fn overhead_of(&self, card: usize) -> Option<u64> {
-        self.context_overhead_bytes.get(&card).copied().or_else(|| self.context_overhead_bytes.values().copied().max())
+        if let Some(real) = &self.real_model_overhead_bytes {
+            return real.get(&card).copied();
+        }
+        self.tiny_fixture_overhead_bytes.get(&card).copied().or_else(|| self.tiny_fixture_overhead_bytes.values().copied().max())
     }
 
     pub fn nvme_free(&self) -> Option<u64> {
