@@ -30,6 +30,7 @@ fn inputs(r: &Recorded) -> SlotInputs {
 fn the_shared_rule_gives_each_recorded_run_the_slots_that_run_logged() {
     for r in &RECORDED {
         assert_eq!(expert_slots(&inputs(r)), r.slots, "{}", r.source);
+        assert!(r.baseline_free > r.free_at_cache_build, "{}", r.source);
     }
 }
 
