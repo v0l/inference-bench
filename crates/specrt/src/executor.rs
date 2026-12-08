@@ -31,7 +31,13 @@ pub fn run_plan<R, B: PlanBackend<R>>(be: &B, plan: &Plan, run: &R, after_layer:
     run_plan_ops(be, plan, run, after_layer, &mut |_, _, _| Ok(()))
 }
 
-pub fn run_plan_ops<R, B: PlanBackend<R>>(be: &B, plan: &Plan, run: &R, after_layer: &mut dyn FnMut(usize) -> Result<()>, after_op: &mut dyn FnMut(Option<usize>, usize, &Op) -> Result<()>) -> Result<()> {
+pub fn run_plan_ops<R, B: PlanBackend<R>>(
+    be: &B,
+    plan: &Plan,
+    run: &R,
+    after_layer: &mut dyn FnMut(usize) -> Result<()>,
+    after_op: &mut dyn FnMut(Option<usize>, usize, &Op) -> Result<()>,
+) -> Result<()> {
     let each = |ops: &[Op], layer: Option<usize>, after_op: &mut dyn FnMut(Option<usize>, usize, &Op) -> Result<()>| -> Result<()> {
         for (i, op) in ops.iter().enumerate() {
             be.run_op(op, layer, run)?;
