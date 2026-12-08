@@ -13,6 +13,7 @@ pub struct Script {
     pub usage: Option<(u64, u64)>,
     pub fail_status: Option<(u16, String)>,
     pub offload: Option<(specrt::offload::OffloadPlan, specrt::offload::OffloadStats)>,
+    pub storage: Option<specrt::storage::PlanReport>,
     pub vision: bool,
     pub files: Arc<Mutex<Vec<FakeFile>>>,
     pub sessions: Arc<Mutex<Option<Arc<specrt::sessions::Shared>>>>,
@@ -385,6 +386,7 @@ impl crate::target::Target for ScriptedServing {
             s.offload_plan = Some(plan.clone());
             s.offload = Some(*stats);
         }
+        s.storage_plan = self.script.storage.clone();
         Some(s)
     }
 

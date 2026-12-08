@@ -187,6 +187,7 @@ mod tests {
             usage: Some((40, 6)),
             fail_status: None,
             offload: None,
+            storage: None,
             vision: false,
             files: Default::default(),
             sessions: Default::default(),

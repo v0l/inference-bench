@@ -1024,6 +1024,7 @@ mod tests {
             usage: Some((7, 3)),
             fail_status: None,
             offload: None,
+            storage: None,
             vision: false,
             files: Default::default(),
             sessions: Default::default(),

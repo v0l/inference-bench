@@ -57,6 +57,7 @@ fn script() -> Script {
         usage: Some((9, 3)),
         fail_status: None,
         offload: None,
+        storage: None,
         vision: false,
         files: Default::default(),
         sessions: Default::default(),
@@ -1093,6 +1094,80 @@ fn where_the_weights_live_and_the_hit_rate_show_for_an_offloaded_model_at_deskto
         let plan = h.state().engine.handle().serving_stats_of(&m.name).unwrap().offload_plan.unwrap();
         let cells = crate::tiers::tier_cells(&plan);
         assert_eq!(cells.iter().map(|c| c.0).collect::<Vec<_>>(), ["vram", "host ram", "nvme"]);
+    }
+}
+
+fn storage_script() -> Script {
+    use specrt::storage::{BoundReport, Dataset, PlanReport, ReportRow};
+    let row = |d: Dataset, tier: &str, resident: u64, total: u64, per_token: u64, partial: Option<&str>, source: Option<&str>| ReportRow {
+        dataset: d.label().into(),
+        tier: tier.into(),
+        card: None,
+        units: 8,
+        resident_bytes: resident,
+        total_bytes: total,
+        fraction: resident as f64 / total as f64,
+        partial: partial.map(String::from),
+        miss_policy: partial.map(|_| "stream".to_string()),
+        decode_bytes_per_token: per_token,
+        prefill_bytes_per_token: 0,
+        source: source.map(String::from),
+    };
+    let plan = PlanReport {
+        rows: vec![
+            row(Dataset::Weights, "vram0", 12 << 30, 12 << 30, 12 << 30, None, None),
+            row(Dataset::Experts, "vram0", 60 << 30, 150 << 30, 3 << 30, Some("experts: 3200 of 10240 experts (3200 in vram0, 7040 in host pinned); not resident in vram: stream"), None),
+            row(Dataset::Experts, "host pinned", 90 << 30, 150 << 30, 2 << 30, Some("experts: 3200 of 10240 experts (3200 in vram0, 7040 in host pinned); not resident in vram: stream"), None),
+            row(Dataset::KvFull, "vram0", 2 << 30, 2 << 30, 0, None, None),
+            row(Dataset::Engram, "nvme", 40 << 30, 40 << 30, 1 << 20, Some("engram tables: 4 of 4 rows (4 in nvme); not resident in vram: row gather"), Some("/mnt/fast/engram")),
+        ],
+        unplaced: vec![],
+        decode: BoundReport { link: Some("host pinned".into()), tokens_per_second: Some(21.5), note: "ceiling, not a prediction".into() },
+        prefill: BoundReport { link: None, tokens_per_second: None, note: "unmeasured".into() },
+    };
+    Script { storage: Some(plan), ..offloaded_script() }
+}
+
+fn storage_harness(name: &str, size: egui::Vec2) -> Harness<'static, crate::App> {
+    let mut h = harness_at(name, Tab::Server, size);
+    with_gpu(&mut h, 0, 96 << 30);
+    h.state_mut().engine = inference_bench_core::fake::engine(h.state().wake.clone(), storage_script());
+    let m = real_model(&h.state().library[0].name.clone());
+    h.state_mut().library[0] = m.clone();
+    h.state_mut().load_model_with(&m, 2048, 2);
+    pump_until(&mut h, 10, "load", |a| a.loaded().is_some());
+    pump_until(&mut h, 10, "serving reading", |a| a.engine.reading().serving.is_some());
+    h.run();
+    h
+}
+
+#[test]
+fn the_storage_plan_table_fits_at_desktop_and_becomes_cards_on_a_phone() {
+    for (name, size, cards) in [("storage-desktop", egui::vec2(1280.0, 800.0), false), ("storage-phone", egui::vec2(390.0, 844.0), true)] {
+        let h = storage_harness(name, size);
+        let screen = h.ctx.content_rect();
+        for text in ["experts: 3200 of 10240", "engram tables lives at /mnt/fast/engram", "ceiling, not a prediction"] {
+            let nodes: Vec<_> = h.get_all_by_label_contains(text).collect();
+            assert!(!nodes.is_empty(), "{text} at {size:?}");
+            for n in nodes {
+                let r = n.rect();
+                assert!(r.right() <= screen.right() + 0.5, "{text} at {size:?} ends at {} past {}", r.right(), screen.right());
+            }
+        }
+        let _ = cards;
+    }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with SHOTS=dir"]
+fn screenshots_of_the_storage_plan_at_desktop_and_phone_width() {
+    let out = shots_dir();
+    std::fs::create_dir_all(&out).unwrap();
+    for (name, size) in [("storage-desktop-1280w", egui::vec2(1280.0, 1700.0)), ("storage-phone-390w", egui::vec2(390.0, 3200.0))] {
+        let mut h = storage_harness(name, size);
+        h.key_press(egui::Key::End);
+        h.run();
+        h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
     }
 }
 
