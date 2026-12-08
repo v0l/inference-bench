@@ -1,6 +1,6 @@
 # Storage plan
 
-Every memory consumer of a model is a `Dataset`, every place bytes can live is a `Tier`, and `specrt::storage::plan` is a pure function that places each dataset across the tiers of one machine. Slices 1 to 3 of #2111 are built: the dataset list, the tiers with the stored machine profile, and the plan with partial loads and ceilings. The engine does not read the plan yet.
+Every memory consumer of a model is a `Dataset`, every place bytes can live is a `Tier`, and `specrt::storage::plan` is a pure function that places each dataset across the tiers of one machine. Slices 1 to 3 of #2111 are built: the dataset list, the tiers with the stored machine profile, and the plan with partial loads and ceilings. The engine reads the plan for the layer split, the four sizing rules, and shows it (see Visible plan).
 
 ## Datasets
 
@@ -82,6 +82,21 @@ Stage 1 slots: the #1858 replay in `stage_budget.rs` records resident 12,159,681
 ## Engine reads the shared sizing rule
 
 `storage::expert_slots` (`crates/specrt/src/storage/sizing.rs`) is the one function that sizes the expert cache: `offload::expert_cache_slots` calls it, and the planner places the same count when given the same inputs. `crates/specrt/tests/cpu/storage_sizing.rs` pins six recorded inputs (the #1858 replay, the #1865 run and the #1954 run) to the slots each logged.
+
+## Visible plan (#2137)
+
+`storage::PlanReport` (`crates/specrt/src/storage/report.rs`) is the serialisable table: per dataset and tier the resident and total bytes, the partial plan with its miss policy, decode bytes per token, and the decode and prefill bound (`ceiling, not a prediction`, or `unmeasured` when the profile lacks a link).
+
+| Where | What |
+|---|---|
+| `inference-bench launch <model> --plan` | prints the table after the load numbers; `--json` or `--output json` prints the same data as `storage`. Works with no GPU: the machine is built from `--assume-free-mib` or `nvidia-smi`, and a box with no card plans in host RAM |
+| `GET /v1/models` | `storage_plan` on each loaded model (absent when the engine has none) |
+| `GET /metrics` | `inference_storage_planned_resident_bytes`, `_measured_resident_bytes`, `_hit_ratio`, `_moved_bytes_total` and `_plan_delta_bytes`, labelled `dataset` and `tier`. Measured values exist for the expert cache, the KV pool and the Engram row cache only |
+| app tier panel | `crates/ui/src/tiers.rs`: a table at 560 px and wider, one card per dataset below that |
+
+`storage::plan_vs_measured` diffs planned and measured resident bytes. The Engram row carries its source: `runtime.offload.table_dir` when set (still a path override), otherwise the checkpoint folder.
+
+The layer split in `OffloadPlan` (`assign_layers`) takes how many layers go to VRAM and host from the plan rows. `crates/specrt/tests/cpu/storage_offload_plan.rs` pins that tiny fixture and V4.1 stage layers place exactly as before, that uneven layers differ from the old greedy fit by at most two large layers (the plan uses the mean layer size), and that for V4.1 the plan gives 3,468 and 3,502 expert slots (3,466 and 3,500 with the profile's fixture overhead) against the engine's 3,279 and 3,328 from the same recorded inputs. The gap is the CUDA context, kernel modules and buffers the engine measures from free memory and the plan does not model; the plan is not tuned to match.
 
 ## Residency selects the kernel (#2138)
 

@@ -6,6 +6,12 @@ All notable changes to Inference Bench are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The storage plan is visible: `inference-bench launch <model> --plan` prints the dataset table (tier, resident of total, partial plan and miss policy, bytes per token, ceiling or unmeasured) and `--json` prints the same data. `/v1/models` carries `storage_plan` per loaded model, `/metrics` exports `inference_storage_*` per dataset and tier, and the app tier panel shows the table (cards on a phone). The Engram row says where the table lives.
+
+### Changed
+- `OffloadPlan` splits layers by the storage plan rows.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
