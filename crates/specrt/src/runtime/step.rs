@@ -1,4 +1,4 @@
-use super::{BatchBuffers, Runtime, Sampling, cfg};
+use super::{BatchBuffers, OpSnapshot, Planes, Runtime, Sampling, cfg};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
 use cudarc::driver::{CudaGraph, CudaSlice};
@@ -268,6 +268,58 @@ impl Runtime {
         let vocab = self.spec.dims.vocab;
         self.stream.memcpy_dtod(&self.buf.logits.slice(..vocab), &mut st.bb.logits.slice_mut(row * vocab..(row + 1) * vocab))?;
         Ok(())
+    }
+
+    pub fn snapshot_row0(&self) -> Result<Vec<(&'static str, Vec<f32>)>> {
+        let s = &self.spec;
+        let h = s.dims.hidden;
+        let mut out = vec![("x", self.stream.clone_dtoh(&self.pre.x.slice(..h))?)];
+        let planes = |name: &'static str, p: &Planes, w: usize| -> Result<(&'static str, Vec<f32>)> {
+            let hi = self.stream.clone_dtoh(&p.hi.slice(..w))?;
+            let lo = self.stream.clone_dtoh(&p.lo.slice(..w))?;
+            let v = |b: u16| f32::from_bits((b as u32) << 16);
+            Ok((name, hi.iter().zip(&lo).map(|(&a, &b)| v(a) + v(b)).collect()))
+        };
+        out.push(planes("xn_planes", &self.pre.xn_planes, h)?);
+        out.push(planes("attn_planes", &self.pre.attn_planes, s.o_dim())?);
+        out.push(planes("act_planes", &self.pre.act_planes, s.dims.intermediate)?);
+        out.push(("qkv", self.stream.clone_dtoh(&self.pre.qkv.slice(..s.qkv_rows()))?));
+        if let Some(g) = &self.gdn {
+            out.push(("pre_lin", self.stream.clone_dtoh(&g.pre_lin.slice(..g.la.in_proj_rows()))?));
+            out.push(("pre_ba", self.stream.clone_dtoh(&g.pre_ba.slice(..g.la.ba_rows()))?));
+            out.push(planes("gdn_planes", &g.planes, g.la.value_dim())?);
+        }
+        Ok(out)
+    }
+
+    pub fn trace_decode_ops(&mut self, st: &mut Stepper, row: DecodeRow, upto: usize) -> Result<Vec<OpSnapshot>> {
+        self.settle([row.slot])?;
+        self.stream.memcpy_htod(&[row.token as i32], &mut st.bb.tokens.slice_mut(..1))?;
+        self.stream.memcpy_htod(&[row.pos as i32], &mut st.bb.pos.slice_mut(..1))?;
+        self.stream.memcpy_htod(&[row.slot as i32], &mut st.bb.slots.slice_mut(..1))?;
+        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        let mut snaps = Vec::new();
+        crate::executor::run_plan_ops(self, &self.plans.decode, &run, &mut |_| Ok(()), &mut |layer, i, op| {
+            if layer.is_some_and(|l| l < upto) {
+                snaps.push(OpSnapshot { layer: layer.unwrap(), index: i, op: op.label(), buffers: self.snapshot_row0()? });
+            }
+            Ok(())
+        })?;
+        Ok(snaps)
+    }
+
+    pub fn trace_decode_row(&mut self, st: &mut Stepper, row: DecodeRow) -> Result<super::Trace> {
+        ensure!(self.use_mma, "serving needs the tensor core path");
+        self.settle([row.slot])?;
+        self.stream.memcpy_htod(&[row.token as i32], &mut st.bb.tokens.slice_mut(..1))?;
+        self.stream.memcpy_htod(&[row.pos as i32], &mut st.bb.pos.slice_mut(..1))?;
+        self.stream.memcpy_htod(&[row.slot as i32], &mut st.bb.slots.slice_mut(..1))?;
+        let h = self.spec.dims.hidden;
+        let layers = self.stream.alloc_zeros::<f32>(self.spec.layers.count * h)?;
+        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        crate::executor::run_plan(self, &self.plans.decode, &run, &mut |i| self.copy_rows(&self.pre.x.slice(..h), &layers.slice(i * h..(i + 1) * h), h))?;
+        let logits = self.stream.clone_dtoh(&st.bb.logits.slice(..self.spec.dims.vocab))?;
+        Ok(super::Trace { layers: self.stream.clone_dtoh(&layers)?, logits })
     }
 
     pub fn decode(&mut self, st: &mut Stepper, rows: &[DecodeRow]) -> Result<Vec<u32>> {

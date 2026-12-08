@@ -686,6 +686,14 @@ python = "python3"
     }
 
     #[test]
+    fn swap_rows_is_unset_unless_the_runtime_table_names_it() {
+        let unset = ServerConfig::parse("max_num_seqs = 4\n[runtime]\ngraphs = false\n[[models]]\nid='m'").unwrap();
+        assert_eq!(unset.serve_options(&unset.models[0]).unwrap().runtime.unwrap().swap_rows, None);
+        let forced = ServerConfig::parse("max_num_seqs = 4\n[runtime]\nswap_rows = true\n[[models]]\nid='m'").unwrap();
+        assert_eq!(forced.serve_options(&forced.models[0]).unwrap().runtime.unwrap().swap_rows, Some(true));
+    }
+
+    #[test]
     fn the_runtime_table_reaches_the_serving_options_with_defaults_for_missing_keys() {
         use inference_bench_core::specrt_serve::{RuntimeOptions, TileChoice};
         let c = ServerConfig::parse("max_num_seqs = 4\n[runtime]\ngraphs = false\npdl = true\ntile = \"narrow\"\ncache_dir = \"/tmp/ptx\"\n[[models]]\nid='m'").unwrap();

@@ -240,8 +240,8 @@ pub struct RuntimeOptions {
     pub gemm_fp32: bool,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub chunked_scan: bool,
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
-    pub swap_rows: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_rows: Option<bool>,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub fp4_tma: bool,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
@@ -562,7 +562,7 @@ impl Default for RuntimeOptions {
             split_activations: None,
             gemm_fp32: false,
             chunked_scan: true,
-            swap_rows: true,
+            swap_rows: None,
             wide_heads: true,
             fp4_tma: true,
             kv_dtype: KvDtype::F16,
@@ -1936,6 +1936,14 @@ impl Duplex {
 }
 
 impl Spec {
+    pub fn swap_rows(&self) -> bool {
+        self.runtime.swap_rows.unwrap_or_else(|| self.mtp.is_none())
+    }
+
+    pub fn swap_rows_breaks_drafting_identity(&self) -> bool {
+        self.runtime.swap_rows == Some(true) && self.mtp.is_some() && (self.act_quant != ActQuant::None || self.mlp.act_quant != ActQuant::None)
+    }
+
     pub fn refused_part(&self, part: &str) -> Option<&str> {
         self.refused.iter().find(|r| r.part == part).map(|r| r.message.as_str())
     }

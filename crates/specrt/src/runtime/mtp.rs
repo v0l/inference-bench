@@ -774,10 +774,51 @@ impl Runtime {
     }
 
     fn verify_rows(&self, nseq: usize, k: usize) -> Result<()> {
+        self.verify_rows_traced(nseq, k, &mut |_| Ok(()))
+    }
+
+    fn verify_rows_traced(&self, nseq: usize, k: usize, after_layer: &mut dyn FnMut(usize) -> Result<()>) -> Result<()> {
         let m = self.mtp();
         let n = nseq * (k + 1);
         let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, mtp: None };
-        crate::executor::run_plan(self, &self.plans.verify, &run, &mut |_| Ok(()))
+        crate::executor::run_plan(self, &self.plans.verify, &run, after_layer)
+    }
+
+    pub fn trace_verify_ops(&mut self, row: SpecRow, drafts: &[u32], upto: usize) -> Result<Vec<super::OpSnapshot>> {
+        let k = drafts.len();
+        self.check_round(&[row], k)?;
+        let mut all = drafts.to_vec();
+        all.resize(self.mtp().k, 0);
+        self.set_drafts(row.slot, &all)?;
+        self.stage_round(&[row], k, 1)?;
+        self.round_head(1, k)?;
+        let m = self.mtp();
+        let n = k + 1;
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, mtp: None };
+        let mut snaps = Vec::new();
+        crate::executor::run_plan_ops(self, &self.plans.verify, &run, &mut |_| Ok(()), &mut |layer, i, op| {
+            if layer.is_some_and(|l| l < upto) {
+                snaps.push(super::OpSnapshot { layer: layer.unwrap(), index: i, op: op.label(), buffers: self.snapshot_row0()? });
+            }
+            Ok(())
+        })?;
+        Ok(snaps)
+    }
+
+    pub fn trace_verify_window(&mut self, row: SpecRow, drafts: &[u32]) -> Result<super::Trace> {
+        let k = drafts.len();
+        self.check_round(&[row], k)?;
+        let mut all = drafts.to_vec();
+        all.resize(self.mtp().k, 0);
+        self.set_drafts(row.slot, &all)?;
+        self.stage_round(&[row], k, 1)?;
+        self.round_head(1, k)?;
+        let per = (k + 1) * self.spec.dims.hidden;
+        let layers = self.stream.alloc_zeros::<f32>(self.spec.layers.count * per)?;
+        self.verify_rows_traced(1, k, &mut |i| self.copy_rows(&self.pre.x.slice(..per), &layers.slice(i * per..(i + 1) * per), per))?;
+        let vocab = self.spec.dims.vocab;
+        let logits = self.stream.clone_dtoh(&self.mtp().vb.logits.slice(..(k + 1) * vocab))?;
+        Ok(super::Trace { layers: self.stream.clone_dtoh(&layers)?, logits })
     }
 
     fn commit(&self, nseq: usize, k: usize) -> Result<()> {

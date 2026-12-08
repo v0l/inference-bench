@@ -1007,6 +1007,13 @@ pub struct Trace {
     pub logits: Vec<f32>,
 }
 
+pub struct OpSnapshot {
+    pub layer: usize,
+    pub index: usize,
+    pub op: String,
+    pub buffers: Vec<(&'static str, Vec<f32>)>,
+}
+
 pub struct LinearStates {
     pub conv: Vec<f32>,
     pub state: Vec<f32>,
@@ -1444,6 +1451,9 @@ impl Runtime {
     fn load_inner(spec: &Spec, layout: Layout, range: StageRange, tp: Option<(usize, usize, &crate::allreduce::Fabric)>) -> Result<Self> {
         let Staged { full, spec: staged, role } = staged_spec(spec, range, tp.map(|(n, rank, _)| (n, rank)))?;
         let spec = &staged;
+        if spec.swap_rows_breaks_drafting_identity() {
+            tracing::warn!(spec = %spec.name, "runtime.swap_rows is forced on with speculation: greedy output then depends on whether drafting is on");
+        }
         ensure!(layout.slots >= 1, "need at least one slot");
         let layout = kernel_layout(spec, layout);
         let max_ctx = layout.max_ctx;

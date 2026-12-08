@@ -28,13 +28,30 @@ pub fn run_ops<R, B: PlanBackend<R>>(be: &B, ops: &[Op], layer: Option<usize>, r
 }
 
 pub fn run_plan<R, B: PlanBackend<R>>(be: &B, plan: &Plan, run: &R, after_layer: &mut dyn FnMut(usize) -> Result<()>) -> Result<()> {
-    run_ops(be, &plan.head, None, run)?;
+    run_plan_ops(be, plan, run, after_layer, &mut |_, _, _| Ok(()))
+}
+
+pub fn run_plan_ops<R, B: PlanBackend<R>>(
+    be: &B,
+    plan: &Plan,
+    run: &R,
+    after_layer: &mut dyn FnMut(usize) -> Result<()>,
+    after_op: &mut dyn FnMut(Option<usize>, usize, &Op) -> Result<()>,
+) -> Result<()> {
+    let each = |ops: &[Op], layer: Option<usize>, after_op: &mut dyn FnMut(Option<usize>, usize, &Op) -> Result<()>| -> Result<()> {
+        for (i, op) in ops.iter().enumerate() {
+            be.run_op(op, layer, run)?;
+            after_op(layer, i, op)?;
+        }
+        Ok(())
+    };
+    each(&plan.head, None, after_op)?;
     for i in 0..be.layers() {
         be.enter_layer(i)?;
-        run_ops(be, plan.layer_for(be.block(i), be.sparse(i), be.tail(i)), Some(i), run)?;
-        run_ops(be, &plan.per_layer, Some(i), run)?;
+        each(plan.layer_for(be.block(i), be.sparse(i), be.tail(i)), Some(i), after_op)?;
+        each(&plan.per_layer, Some(i), after_op)?;
         be.leave_layer(i)?;
         after_layer(i)?;
     }
-    run_ops(be, &plan.tail, None, run)
+    each(&plan.tail, None, after_op)
 }
