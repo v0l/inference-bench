@@ -1,7 +1,7 @@
 use specrt::anatomy::ModelAnatomy;
 use specrt::family::Registry as Families;
 use specrt::spec::Spec;
-use specrt::storage::{Card, Dataset, MachineCaps, MachineProfile, MachineTiers, PlanParams, Tier, demands, plan};
+use specrt::storage::{Card, Dataset, MachineCaps, MachineProfile, MachineTiers, PlanParams, Stage, Tier, demands, plan};
 use std::path::PathBuf;
 
 const GB: u64 = 1_000_000_000;
@@ -26,13 +26,28 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     let mut spec = Spec::from_hf_config_serving_in(Families::embedded(), &config).unwrap();
     let structure = specrt::structure::Structure::read_dir(&dir).unwrap();
     spec.apply_structure(&structure);
-    let a = ModelAnatomy::new(&spec, 0, Some(4096));
-    let x = specrt::storage::extras_with_checkpoint(&spec, &structure, 512);
-    let d = demands(&a, &x, &PlanParams { ctx: 4096, seqs: 1, prefill_chunk: 512 });
+    let a = ModelAnatomy::new(&spec, 0, Some(2048));
+    let x = specrt::storage::extras_with_checkpoint(&spec, &structure, 2048);
+    let mut params = PlanParams::new(2048, 1, 2048);
+    params.stages = vec![Stage { card: 0, start: 0, end: 20 }, Stage { card: 1, start: 20, end: 40 }];
+    let d = demands(&a, &x, &params);
+    for (i, st) in params.stages.iter().enumerate() {
+        let kv: u64 = d.iter().filter(|x| x.card == Some(st.card) && matches!(x.dataset, Dataset::KvFull | Dataset::KvWindow | Dataset::KvCompressed)).map(|x| x.bytes_total).sum();
+        println!("stage {i} kv planned at ctx 2048 {kv}; engine kv_reserve {}", [62_390_272u64, 48_758_784][i]);
+    }
 
     let experts = d.iter().find(|x| x.dataset == Dataset::Experts).unwrap();
     println!("expert entry bytes planned {} engine {ENTRY}, units {}", experts.unit_bytes, experts.units);
-    let caps = MachineCaps { cards: vec![Card { free_bytes: 78 * GB, bandwidth_gbs: Some(1792.0) }, Card { free_bytes: 78 * GB, bandwidth_gbs: Some(1792.0) }], unified: false, ram_available: 24 * GB, vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free: 600 * GB, network_free: 0 };
+    let baseline = [98_000_633_856u64, 101_890_000_000];
+    let caps = MachineCaps {
+        cards: baseline.iter().map(|&b| Card { free_bytes: b, bandwidth_gbs: Some(1792.0), budget: Some(78 * GB) }).collect(),
+        unified: false,
+        ram_available: 24 * GB,
+        vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM,
+        ram_reserve: 0,
+        nvme_free: 600 * GB,
+        network_free: 0,
+    };
     let p = profile();
     println!("profile present {}", p.is_some());
     let tiers = MachineTiers::build(&caps, p.as_ref());
@@ -45,10 +60,14 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     for pl in &plan.partial {
         println!("{}", pl.summary);
     }
-    let slots_vram = plan.units_on(Dataset::Experts, Tier::Vram(0)) + plan.units_on(Dataset::Experts, Tier::PeerVram(1));
-    println!("planned expert slots in vram {slots_vram}; engine 3279 (stage 0) + 3359 (stage 1) = 6638");
-    println!("planned vram bytes card0 {} card1 {}; engine GPU0 78.2 GB GPU1 75.0 GB", plan.rows.iter().filter(|r| r.tier == Tier::Vram(0)).map(|r| r.bytes_resident).sum::<u64>(), plan.rows.iter().filter(|r| r.tier == Tier::PeerVram(1)).map(|r| r.bytes_resident).sum::<u64>());
-    println!("decode bound {:?}", plan.decode_bound);
+    let slots_vram = plan.units_on_card(Dataset::Experts, 0) + plan.units_on_card(Dataset::Experts, 1);
+    println!("planned expert slots card0 {} card1 {}; engine 3279 (stage 0) and 3359 (stage 1)", plan.units_on(Dataset::Experts, Tier::Vram(0)), plan.units_on(Dataset::Experts, Tier::PeerVram(1)));
+    let _ = slots_vram;
+    println!("planned vram bytes card0 {} card1 {}; engine GPU0 78.2 GB GPU1 75.0 GB", plan.bytes_on_card(0), plan.bytes_on_card(1));    let non_expert = |c: usize| plan.bytes_on_card(c) - plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier.card() == Some(c)).map(|r| r.bytes_resident).sum::<u64>();
+    println!("planned non expert bytes on card0 {} card1 {}; engine resident at cache build 13059096576 and 12159682560", non_expert(0), non_expert(1));
+    let (s0, s1) = (plan.units_on(Dataset::Experts, Tier::Vram(0)), plan.units_on(Dataset::Experts, Tier::PeerVram(1)));
+    assert!(s0.abs_diff(3279) * 100 / 3279 <= 7 && s1.abs_diff(3359) * 100 / 3359 <= 7, "slots {s0} {s1}");
+    assert!(s0.abs_diff(s1) < 100, "cards are balanced: {s0} {s1}");
     assert!(plan.partial.iter().any(|x| x.dataset == Dataset::Engram), "engram is partial");
     let dust = plan.units_on(Dataset::Engram, Tier::Vram(0)) + plan.units_on(Dataset::Engram, Tier::PeerVram(1));
     let engram_vram: u64 = plan.rows.iter().filter(|r| r.dataset == Dataset::Engram && matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_))).map(|r| r.bytes_resident).sum();

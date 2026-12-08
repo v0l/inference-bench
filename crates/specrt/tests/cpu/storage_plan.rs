@@ -7,7 +7,7 @@ fn profile() -> MachineProfile {
 }
 
 fn caps(cards: &[u64], ram: u64, nvme: u64) -> MachineCaps {
-    MachineCaps { cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0) }).collect(), unified: false, ram_available: ram, vram_reserve: 2 * GB, ram_reserve: 4 * GB, nvme_free: nvme, network_free: 0 }
+    MachineCaps { cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0), budget: None }).collect(), unified: false, ram_available: ram, vram_reserve: 2 * GB, ram_reserve: 4 * GB, nvme_free: nvme, network_free: 0 }
 }
 
 fn machine(c: &MachineCaps) -> MachineTiers {
@@ -154,7 +154,7 @@ fn a_cpu_only_box_places_everything_in_pageable_ram_and_refuses_activations_on_n
 fn unified_memory_is_a_single_pool_and_spills_to_nvme() {
     let mut c = caps(&[0], 20 * GB, 500 * GB);
     c.unified = true;
-    c.cards = vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0) }];
+    c.cards = vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None }];
     c.ram_reserve = 4 * GB;
     let p = plan(&dense_8b(), &MachineTiers::build(&c, Some(&profile())));
     assert!(p.fits());
@@ -210,7 +210,7 @@ fn the_plan_is_deterministic() {
 fn demands_from_a_real_anatomy_place_every_byte_on_a_24gb_card() {
     let spec = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qwen3-0.6b.kir")).unwrap();
     let a = specrt::anatomy::ModelAnatomy::new(&spec, 0, None);
-    let d = specrt::storage::demands(&a, &specrt::storage::Extras::default(), &specrt::storage::PlanParams { ctx: 4096, seqs: 2, prefill_chunk: 512 });
+    let d = specrt::storage::demands(&a, &specrt::storage::Extras::default(), &specrt::storage::PlanParams::new(4096, 2, 512));
     assert!(d.iter().any(|x| x.dataset == Dataset::Weights) && d.iter().any(|x| x.dataset == Dataset::KvFull));
     let p = plan(&d, &machine(&caps(&[24 * GB], 62 * GB, 500 * GB)));
     assert!(p.fits() && p.partial.is_empty());

@@ -23,6 +23,13 @@ pub enum TierKind {
 }
 
 impl Tier {
+    pub fn card(self) -> Option<usize> {
+        match self {
+            Tier::Vram(c) | Tier::PeerVram(c) => Some(c),
+            _ => None,
+        }
+    }
+
     pub fn kind(self) -> TierKind {
         match self {
             Tier::Vram(_) => TierKind::Vram,
@@ -124,6 +131,7 @@ impl MachineProfile {
 pub struct Card {
     pub free_bytes: u64,
     pub bandwidth_gbs: Option<f64>,
+    pub budget: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,7 +148,7 @@ pub struct MachineCaps {
 impl MachineCaps {
     pub fn from_machine(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, nvme_free: u64) -> Self {
         MachineCaps {
-            cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs) }).collect(),
+            cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs), budget: None }).collect(),
             unified: m.gpus.first().is_some_and(|g| g.backend == crate::hardware::GpuBackend::Metal),
             ram_available: m.ram_available_bytes,
             vram_reserve,
@@ -156,6 +164,7 @@ pub struct TierSlot {
     pub tier: Tier,
     pub capacity: u64,
     pub gbs: Option<f64>,
+    pub budget: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,22 +180,22 @@ impl MachineTiers {
         let ram = caps.ram_available.saturating_sub(caps.ram_reserve);
         let mut slots = Vec::new();
         if caps.unified {
-            slots.push(TierSlot { tier: Tier::Vram(0), capacity: ram, gbs: caps.cards.first().and_then(|c| c.bandwidth_gbs).or(p.vram_gbs) });
+            slots.push(TierSlot { tier: Tier::Vram(0), capacity: ram, gbs: caps.cards.first().and_then(|c| c.bandwidth_gbs).or(p.vram_gbs), budget: None });
         } else if caps.cards.is_empty() {
-            slots.push(TierSlot { tier: Tier::HostPageable, capacity: ram, gbs: p.host_ram_gbs });
+            slots.push(TierSlot { tier: Tier::HostPageable, capacity: ram, gbs: p.host_ram_gbs, budget: None });
         } else {
             for (i, c) in caps.cards.iter().enumerate() {
                 let tier = if i == 0 { Tier::Vram(0) } else { Tier::PeerVram(i) };
                 let gbs = if i == 0 { c.bandwidth_gbs.or(p.vram_gbs) } else { p.peer_gbs };
-                slots.push(TierSlot { tier, capacity: c.free_bytes.saturating_sub(caps.vram_reserve), gbs });
+                slots.push(TierSlot { tier, capacity: c.free_bytes.saturating_sub(caps.vram_reserve), gbs, budget: c.budget.map(|b| b.saturating_sub(caps.vram_reserve)) });
             }
-            slots.push(TierSlot { tier: Tier::HostPinned, capacity: ram, gbs: p.gbs(Tier::HostPinned) });
+            slots.push(TierSlot { tier: Tier::HostPinned, capacity: ram, gbs: p.gbs(Tier::HostPinned), budget: None });
         }
         if caps.nvme_free > 0 {
-            slots.push(TierSlot { tier: Tier::Nvme, capacity: caps.nvme_free, gbs: p.nvme_read_gbs });
+            slots.push(TierSlot { tier: Tier::Nvme, capacity: caps.nvme_free, gbs: p.nvme_read_gbs, budget: None });
         }
         if caps.network_free > 0 {
-            slots.push(TierSlot { tier: Tier::Network, capacity: caps.network_free, gbs: p.network_gbs });
+            slots.push(TierSlot { tier: Tier::Network, capacity: caps.network_free, gbs: p.network_gbs, budget: None });
         }
         slots.sort_by_key(|s| s.tier);
         MachineTiers { slots, profile_present: profile.is_some() }
@@ -221,7 +230,7 @@ mod tests {
 
     #[test]
     fn unified_memory_is_one_pool_with_no_host_tier() {
-        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0) }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
+        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
         let m = MachineTiers::build(&caps, None);
         assert_eq!(m.slots.iter().map(|s| (s.tier, s.capacity)).collect::<Vec<_>>(), vec![(Tier::Vram(0), 16 << 30), (Tier::Nvme, 100 << 30)]);
     }

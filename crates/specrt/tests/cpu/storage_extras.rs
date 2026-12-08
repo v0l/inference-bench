@@ -13,7 +13,7 @@ fn weight_bytes(spec: &Spec) -> (ModelAnatomy, u64, u64, specrt::storage::Extras
     let mtp = spec.mtp.as_ref().map_or(0, |m| m.layers);
     let a = ModelAnatomy::new(spec, mtp, None);
     let x = extras_from_spec(spec, 512);
-    let d = demands(&a, &x, &PlanParams { ctx: 512, seqs: 1, prefill_chunk: 512 });
+    let d = demands(&a, &x, &PlanParams::new(512, 1, 512));
     let weight_sets = [Dataset::Weights, Dataset::Experts, Dataset::SharedExperts, Dataset::Embedding, Dataset::Head, Dataset::Engram, Dataset::PleTable, Dataset::HyperConnection, Dataset::Drafter];
     let planned: u64 = d.iter().filter(|x| weight_sets.contains(&x.dataset)).map(|x| x.bytes_total).sum();
     (a.clone(), planned, a.total_bytes, x)

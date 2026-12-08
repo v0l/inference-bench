@@ -1,4 +1,4 @@
-use super::plan::{BLOCK_BYTES, Extras, KvSplit};
+use super::plan::{BLOCK_BYTES, Extras, KvClass, KvLayer, KvSplit};
 use crate::anatomy::{gated_residual_bytes, prelude_host_weights};
 use crate::spec::{Block, Spec};
 
@@ -39,6 +39,7 @@ pub fn extras_with_checkpoint(spec: &Spec, structure: &crate::structure::Structu
 pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
     let mut x = Extras { window_tokens: spec.layers.window.filter(|_| spec.layers.pattern.iter().any(|b| b.windowed())), ..Default::default() };
     x.kv_per_token = Some(kv_split(spec));
+    x.kv_layers = kv_layers(spec);
     x.embedding_row_bytes = 2 * spec.dims.hidden as u64;
     x.expert_entry_bytes = spec.moe.as_ref().and_then(|m| m.expert_block.map(|b| block_entry_bytes(spec, m, b)));
     engram(spec, &mut x);
@@ -50,18 +51,46 @@ pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
         let per_snapshot = crate::state::sequence_bytes(spec) + pc.snapshot_interval as u64 * crate::state::kv_block_bytes(spec, 1) as u64 / crate::codegen::PAGE as u64;
         x.prompt_cache_bytes = pc.max_snapshots as u64 * per_snapshot;
     }
-    let hidden = spec.dims.hidden as u64;
-    let streams = spec.hyper.as_ref().map(|h| h.streams as u64).or(spec.gated_residual().map(|g| g.streams as u64)).unwrap_or(1);
-    let ffn = spec.moe.as_ref().map_or(spec.dims.intermediate as u64, |m| (m.expert_intermediate as u64 * m.active.unwrap_or(1) as u64).max(spec.dims.intermediate as u64));
-    x.activations_bytes = 2 * prefill_chunk as u64 * (streams * hidden + ffn);
+    x.activations_bytes = prefill_activation_bytes(spec, prefill_chunk);
     x.workspace_bytes = BLOCK_BYTES;
     x
+}
+
+pub fn prefill_activation_bytes(spec: &Spec, prefill_chunk: usize) -> u64 {
+    let chunk = (prefill_chunk + crate::runtime::step::row_capacity(1)) as u64;
+    let hidden = spec.dims.hidden as u64;
+    let streams = spec.hyper.as_ref().map_or(0, |h| h.streams as u64);
+    let mix = spec.hyper.as_ref().map_or(0, |h| (2 + h.streams as u64) * h.streams as u64 + if h.carry { h.streams as u64 } else { 0 });
+    let inter = spec.max_intermediate() as u64;
+    let gate_up = if spec.mlp.stored_gate_up { 2 * inter } else { 0 };
+    let planes = 2 * 2 * (hidden + spec.q_dim().max(spec.o_dim()) as u64 + inter);
+    let floats = 1 + hidden + streams * hidden + mix + spec.qkv_rows() as u64 + gate_up;
+    chunk * (4 * floats + planes)
 }
 
 fn block_entry_bytes(spec: &Spec, m: &crate::spec::Moe, b: crate::dequant::BlockFormat) -> u64 {
     let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
     let params = matrices * spec.dims.hidden as u64 * m.expert_intermediate as u64;
     params * b.elem.bits() as u64 / 8 + params / b.group.max(1) as u64
+}
+
+fn kv_layers(spec: &Spec) -> Vec<KvLayer> {
+    let mut out = Vec::new();
+    let mut attention_index = 0;
+    for layer in 0..spec.layers.count {
+        if !spec.owns_kv(layer) {
+            continue;
+        }
+        let bytes_per_token = crate::state::kv_bytes_per_token_at(spec, attention_index);
+        attention_index += 1;
+        let class = match spec.block(layer) {
+            Block::Sliding => KvClass::Window,
+            Block::Compressed | Block::Indexed => KvClass::Compressed,
+            _ => KvClass::Full,
+        };
+        out.push(KvLayer { layer, class, bytes_per_token });
+    }
+    out
 }
 
 fn kv_split(spec: &Spec) -> KvSplit {
@@ -94,10 +123,13 @@ fn engram(spec: &Spec, x: &mut Extras) {
             let row_bytes = bytes as f64 * row_elems as f64 / elems.max(1) as f64;
             x.engram_bytes += bytes;
             x.engram_in_anatomy += bytes;
+            x.engram_by_layer.push((layer, bytes));
+            x.engram_tables += 1;
             total_rows += elems / row_elems;
             touched += per_token as f64 * row_bytes;
         }
     }
+    x.engram_row_cache_bytes = x.engram_tables * (spec.runtime.offload.row_cache_mb << 20);
     if let Some(row) = x.engram_bytes.checked_div(total_rows) {
         x.engram_row_bytes = row.max(1);
         x.engram_rows_per_token = (touched / x.engram_row_bytes as f64).round() as u64;

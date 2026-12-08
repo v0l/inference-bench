@@ -5,5 +5,5 @@ pub mod tier;
 
 pub use dataset::{Access, Dataset, MissPolicy};
 pub use extras::{extras_from_spec, extras_with_checkpoint};
-pub use plan::{Bound, Ceiling, Demand, Extras, KvSplit, PartialLoad, PlanParams, PlanRow, StoragePlan, chunk_units, demands, plan, plan_capped, skew_from_hotlist};
+pub use plan::{Bound, Ceiling, Demand, Extras, KvClass, KvLayer, KvSplit, PartialLoad, PlanParams, PlanRow, Stage, StoragePlan, chunk_units, demands, plan, plan_capped, skew_from_hotlist};
 pub use tier::{Card, MachineCaps, MachineProfile, MachineTiers, Tier, TierKind, TierSlot};
