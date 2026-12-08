@@ -472,7 +472,13 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Json<Value> {
         .manager
         .status()
         .into_iter()
-        .map(|m| json!({"id": m.id, "object": "model", "created": 0, "owned_by": "inference-bench", "type": m.kind.label(), "loaded": m.loaded, "status": if m.loaded { "loaded" } else if m.loading.is_some() { "loading" } else { "unloaded" }}))
+        .map(|m| {
+            let mut v = json!({"id": m.id, "object": "model", "created": 0, "owned_by": "inference-bench", "type": m.kind.label(), "loaded": m.loaded, "status": if m.loaded { "loaded" } else if m.loading.is_some() { "loading" } else { "unloaded" }});
+            if let Some(plan) = state.manager.storage_plan_of(&m.id) {
+                v["storage_plan"] = serde_json::to_value(plan).unwrap_or(Value::Null);
+            }
+            v
+        })
         .collect();
     Json(json!({"object": "list", "data": data}))
 }

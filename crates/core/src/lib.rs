@@ -43,6 +43,7 @@ pub use specrt::sessions as specrt_sessions;
 pub use specrt::solve as specrt_solve;
 pub use specrt::spec as specrt_spec;
 pub use specrt::speech as specrt_speech;
+pub use specrt::storage as specrt_storage;
 pub mod specs;
 pub mod store;
 pub mod target;

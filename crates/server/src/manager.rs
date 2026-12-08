@@ -192,6 +192,10 @@ impl LoadedModel {
     pub fn failure(&self) -> Option<String> {
         self.stats.lock().unwrap().as_ref().and_then(|t| t.failure())
     }
+
+    pub fn storage_plan(&self) -> Option<inference_bench_core::specrt_storage::PlanReport> {
+        self.stats.lock().unwrap().as_ref().and_then(|t| t.stats()).and_then(|s| s.storage_plan)
+    }
 }
 
 pub struct Lease {
@@ -280,6 +284,10 @@ pub struct Manager {
 impl Manager {
     pub fn new(config: Arc<ServerConfig>, factory: Arc<dyn EngineFactory>, probe: GpuProbe, total: TotalProbe, metrics: Arc<Metrics>, source: Option<Arc<dyn ModelSource>>) -> Self {
         Self { config, factory, probe, total, metrics, loaded: Mutex::default(), loading: Default::default(), load_lock: Default::default(), source, failed: Default::default() }
+    }
+
+    pub fn storage_plan_of(&self, id: &str) -> Option<inference_bench_core::specrt_storage::PlanReport> {
+        self.loaded.lock().unwrap().get(id).and_then(|m| m.storage_plan())
     }
 
     pub fn failure_of(&self, id: &str) -> Option<String> {

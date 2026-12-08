@@ -22,6 +22,8 @@ pub struct Stats {
     pub refusal: Mutex<Option<String>>,
     pub consumed: AtomicUsize,
     pub sessions: Mutex<Option<Arc<inference_bench_core::specrt_sessions::Shared>>>,
+    pub plan: Mutex<Option<inference_bench_core::specrt_storage::PlanReport>>,
+    pub measured: Mutex<Vec<inference_bench_core::specrt_storage::Measured>>,
 }
 
 pub struct Fake {
@@ -75,6 +77,15 @@ impl Target for Fake {
 
     fn sessions(&self) -> Option<Arc<inference_bench_core::specrt_sessions::Shared>> {
         self.stats.sessions.lock().unwrap().clone()
+    }
+
+    fn stats(&self) -> Option<inference_bench_core::specrt_serve::Stats> {
+        let plan = self.stats.plan.lock().unwrap().clone()?;
+        Some(inference_bench_core::specrt_serve::Stats { storage_plan: Some(plan), storage_measured: self.stats.measured.lock().unwrap().clone(), ..Default::default() })
+    }
+
+    fn metrics(&self) -> Option<String> {
+        self.stats().map(|s| inference_bench_core::serving::render(&s))
     }
 
     fn media_refusal(&self) -> Option<String> {

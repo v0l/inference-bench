@@ -1236,6 +1236,7 @@ pub struct Runtime {
     streamer: Option<stream::Streamer>,
     expert_cache: Option<moe::experts::ExpertCache>,
     offload_plan: Option<crate::offload::OffloadPlan>,
+    storage_plan: Option<crate::storage::PlanReport>,
     mm_meta: CudaSlice<i32>,
     mm_table: CudaSlice<i32>,
     mm_bidi: CudaSlice<i32>,
@@ -1775,7 +1776,7 @@ impl Runtime {
             streamer,
             expert_cache: None,
             offload_plan,
-            mm_meta,
+            storage_plan: None,            mm_meta,
             mm_table,
             mm_bidi,
             media: (0..=layout.slots).map(|_| None).collect(),
@@ -1853,6 +1854,20 @@ impl Runtime {
         }
         rt.stream.synchronize()?;
         crate::progress::report(crate::progress::Stage::KvCache, 1, 1);
+        if role.whole() && tp.is_none() {
+            let structure = if checkpoint.is_safetensors() { crate::structure::Structure::read(&checkpoint.files).ok() } else { None };
+            rt.storage_plan = Some(crate::storage::plan_report(&crate::storage::EnginePlanInput {
+                spec,
+                structure: structure.as_ref(),
+                ctx: max_ctx,
+                seqs: layout.slots,
+                prefill_chunk: layout.prefill_chunk,
+                vram_free: free_before as u64,
+                vram_budget: spec.runtime.offload.vram_budget,
+                host_budget: spec.runtime.offload.host_budget,
+                table_dir: spec.runtime.offload.table_dir.as_deref(),
+            }));
+        }
         let free_after = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
         rt.device_bytes = free_before.saturating_sub(free_after) as u64;
         rt.load_secs = load_started.elapsed().as_secs_f64();
@@ -2088,6 +2103,31 @@ impl Runtime {
 
     pub fn offload_plan(&self) -> Option<&crate::offload::OffloadPlan> {
         self.offload_plan.as_ref()
+    }
+
+    pub fn storage_plan(&self) -> Option<&crate::storage::PlanReport> {
+        self.storage_plan.as_ref()
+    }
+
+    pub fn storage_measured(&self) -> Vec<crate::storage::Measured> {
+        use crate::storage::{Dataset, Measured, Tier};
+        let mut out = Vec::new();
+        if let Some(c) = &self.expert_cache {
+            let entry = self.expert_entry_bytes();
+            let s = c.stats();
+            out.push(Measured { dataset: Dataset::Experts, tier: Tier::Vram(0), resident_bytes: c.slots as u64 * entry, hit_ratio: Some(s.hit_ratio()), moved_bytes: Some(s.host_to_vram_bytes + s.nvme_read_bytes) });
+        }
+        let kv = self.kv_blocks as u64 * kv_block_bytes(&self.spec, self.kv_planes) as u64;
+        if kv > 0 {
+            out.push(Measured { dataset: Dataset::KvFull, tier: Tier::Vram(0), resident_bytes: kv, hit_ratio: None, moved_bytes: None });
+        }
+        let tables: Vec<&HostRuntime> = self.layers.iter().flat_map(|l| l.prelude_host.iter()).collect();
+        if !tables.is_empty() {
+            let resident: u64 = tables.iter().map(|h| h.rows.capacity_rows() as u64 * h.table.row_bytes as u64).sum();
+            let stats = tables.iter().map(|h| h.rows.stats()).reduce(|a, b| a.plus(&b)).unwrap_or_default();
+            out.push(Measured { dataset: Dataset::Engram, tier: Tier::HostPinned, resident_bytes: resident, hit_ratio: Some(stats.ratio()), moved_bytes: Some(stats.read_bytes) });
+        }
+        out
     }
 
     pub fn streamed_layers(&self) -> usize {

@@ -348,7 +348,7 @@ pub fn label_vllm(text: &str, model: &str) -> String {
     let labels = format!("engine=\"0\",model_name=\"{model}\"");
     let mut out = String::with_capacity(text.len() + 64);
     for line in text.lines() {
-        if !line.starts_with("vllm:") {
+        if !(line.starts_with("vllm:") || line.starts_with("inference_storage_")) {
             out.push_str(line);
         } else if let Some(open) = line.find('{') {
             out.push_str(&line[..=open]);

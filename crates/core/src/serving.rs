@@ -286,6 +286,30 @@ fn sessions(o: &mut String, s: &Stats) {
     );
 }
 
+pub fn storage_series(o: &mut String, s: &Stats) {
+    let Some(plan) = &s.storage_plan else { return };
+    let _ = writeln!(o, "# HELP inference_storage_planned_resident_bytes Bytes the storage plan keeps resident per dataset and tier.\n# TYPE inference_storage_planned_resident_bytes gauge");
+    for r in &plan.rows {
+        let _ = writeln!(o, "inference_storage_planned_resident_bytes{{dataset=\"{}\",tier=\"{}\"}} {}", r.dataset, r.tier, r.resident_bytes);
+    }
+    let _ = writeln!(o, "# HELP inference_storage_measured_resident_bytes Bytes the engine holds resident per dataset and tier, where it knows them.\n# TYPE inference_storage_measured_resident_bytes gauge");
+    for m in &s.storage_measured {
+        let _ = writeln!(o, "inference_storage_measured_resident_bytes{{dataset=\"{}\",tier=\"{}\"}} {}", m.dataset.label(), m.tier.label(), m.resident_bytes);
+    }
+    let _ = writeln!(o, "# HELP inference_storage_hit_ratio Share of reads served from the resident part, per dataset and tier.\n# TYPE inference_storage_hit_ratio gauge");
+    for m in s.storage_measured.iter().filter(|m| m.hit_ratio.is_some()) {
+        let _ = writeln!(o, "inference_storage_hit_ratio{{dataset=\"{}\",tier=\"{}\"}} {}", m.dataset.label(), m.tier.label(), m.hit_ratio.unwrap_or(0.0));
+    }
+    let _ = writeln!(o, "# HELP inference_storage_moved_bytes_total Bytes moved into the resident part, per dataset and tier.\n# TYPE inference_storage_moved_bytes_total counter");
+    for m in s.storage_measured.iter().filter(|m| m.moved_bytes.is_some()) {
+        let _ = writeln!(o, "inference_storage_moved_bytes_total{{dataset=\"{}\",tier=\"{}\"}} {}", m.dataset.label(), m.tier.label(), m.moved_bytes.unwrap_or(0));
+    }
+    let _ = writeln!(o, "# HELP inference_storage_plan_delta_bytes Measured minus planned resident bytes.\n# TYPE inference_storage_plan_delta_bytes gauge");
+    for d in specrt::storage::plan_vs_measured(plan, &s.storage_measured) {
+        let _ = writeln!(o, "inference_storage_plan_delta_bytes{{dataset=\"{}\",tier=\"{}\"}} {}", d.dataset, d.tier, d.delta_bytes);
+    }
+}
+
 pub fn render(s: &Stats) -> String {
     let mut o = String::new();
     let gauge = |o: &mut String, name: &str, help: &str, v: f64| {
@@ -334,6 +358,7 @@ pub fn render(s: &Stats) -> String {
         );
     }
     pipeline_series(&mut o, s);
+    storage_series(&mut o, s);
     gauge(&mut o, "inference_prefix_cache_snapshot_bytes", "Host bytes of the recurrent state snapshots.", s.prefix_snapshot_bytes as f64);
     let _ = writeln!(
         o,

@@ -152,6 +152,12 @@ pub trait Executor {
     fn offload_plan(&self) -> Option<crate::offload::OffloadPlan> {
         None
     }
+    fn storage_plan(&self) -> Option<crate::storage::PlanReport> {
+        None
+    }
+    fn storage_measured(&self) -> Vec<crate::storage::Measured> {
+        Vec::new()
+    }
     fn max_ctx(&self) -> usize;
     fn slots(&self) -> usize;
     fn kv_blocks(&self) -> usize;
@@ -277,6 +283,14 @@ impl Executor for GpuExecutor {
 
     fn offload_plan(&self) -> Option<crate::offload::OffloadPlan> {
         self.rt.offload_plan().cloned()
+    }
+
+    fn storage_plan(&self) -> Option<crate::storage::PlanReport> {
+        self.rt.storage_plan().cloned()
+    }
+
+    fn storage_measured(&self) -> Vec<crate::storage::Measured> {
+        self.rt.storage_measured()
     }
 
     fn max_ctx(&self) -> usize {
@@ -1084,6 +1098,14 @@ impl<E: Executor> Scheduler<E> {
 
     pub fn offload_plan(&self) -> Option<crate::offload::OffloadPlan> {
         self.exec.offload_plan()
+    }
+
+    pub fn storage_plan(&self) -> Option<crate::storage::PlanReport> {
+        self.exec.storage_plan()
+    }
+
+    pub fn storage_measured(&self) -> Vec<crate::storage::Measured> {
+        self.exec.storage_measured()
     }
 
     pub fn state_refusals(&self) -> u64 {

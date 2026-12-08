@@ -317,6 +317,10 @@ pub struct Stats {
     pub offload: Option<crate::offload::OffloadStats>,
     pub offload_plan: Option<crate::offload::OffloadPlan>,
     #[serde(default)]
+    pub storage_plan: Option<crate::storage::PlanReport>,
+    #[serde(default)]
+    pub storage_measured: Vec<crate::storage::Measured>,
+    #[serde(default)]
     pub pipeline: Option<crate::pipeline::PipelineReport>,
     #[serde(default)]
     pub step_secs_fine: Histogram,
@@ -365,6 +369,8 @@ impl Default for Stats {
             sessions: None,
             offload: None,
             offload_plan: None,
+            storage_plan: None,
+            storage_measured: Vec::new(),
             pipeline: None,
             step_secs_fine: Histogram::new(&fine_latency_buckets()),
             inter_token_secs_fine: Histogram::new(&fine_latency_buckets()),
@@ -1113,6 +1119,8 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
         s.chain = sched.chain_metrics();
         s.offload = sched.offload_stats();
         s.offload_plan = sched.offload_plan();
+        s.storage_plan = sched.storage_plan();
+        s.storage_measured = sched.storage_measured();
         s.pipeline = sched.pipeline_report();
         if let Some(r) = &s.pipeline
             && finished_now

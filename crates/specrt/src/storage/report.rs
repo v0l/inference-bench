@@ -1,5 +1,6 @@
 use super::dataset::Dataset;
 use super::plan::{Bound, StoragePlan};
+use super::tier::Tier;
 use serde::{Deserialize, Serialize};
 
 pub const UNMEASURED: &str = "unmeasured";
@@ -109,4 +110,66 @@ pub fn human(bytes: u64) -> String {
         i += 1;
     }
     if i == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub dataset: Dataset,
+    pub tier: Tier,
+    pub resident_bytes: u64,
+    pub hit_ratio: Option<f64>,
+    pub moved_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanDiff {
+    pub dataset: String,
+    pub tier: String,
+    pub planned_bytes: u64,
+    pub measured_bytes: u64,
+    pub delta_bytes: i64,
+}
+
+fn same_group(measured: Dataset, planned: &str) -> bool {
+    match measured {
+        Dataset::KvFull => [Dataset::KvFull, Dataset::KvWindow, Dataset::KvCompressed].iter().any(|d| d.label() == planned),
+        d => d.label() == planned,
+    }
+}
+
+pub fn plan_vs_measured(plan: &PlanReport, measured: &[Measured]) -> Vec<PlanDiff> {
+    measured
+        .iter()
+        .map(|m| {
+            let tier = m.tier.label();
+            let planned: u64 = plan.rows.iter().filter(|r| r.tier == tier && same_group(m.dataset, &r.dataset)).map(|r| r.resident_bytes).sum();
+            PlanDiff { dataset: m.dataset.label().into(), tier, planned_bytes: planned, measured_bytes: m.resident_bytes, delta_bytes: m.resident_bytes as i64 - planned as i64 }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(dataset: Dataset, tier: Tier, bytes: u64) -> ReportRow {
+        ReportRow { dataset: dataset.label().into(), tier: tier.label(), card: None, units: 1, resident_bytes: bytes, total_bytes: bytes, fraction: 1.0, partial: None, miss_policy: None, decode_bytes_per_token: 0, prefill_bytes_per_token: 0, source: None }
+    }
+
+    #[test]
+    fn plan_vs_measured_diffs_fake_numbers() {
+        let plan = PlanReport {
+            rows: vec![row(Dataset::Experts, Tier::Vram(0), 1000), row(Dataset::KvFull, Tier::Vram(0), 300), row(Dataset::KvWindow, Tier::Vram(0), 100)],
+            unplaced: vec![],
+            decode: BoundReport { link: None, tokens_per_second: None, note: String::new() },
+            prefill: BoundReport { link: None, tokens_per_second: None, note: String::new() },
+        };
+        let measured = [
+            Measured { dataset: Dataset::Experts, tier: Tier::Vram(0), resident_bytes: 900, hit_ratio: Some(0.5), moved_bytes: Some(7) },
+            Measured { dataset: Dataset::KvFull, tier: Tier::Vram(0), resident_bytes: 450, hit_ratio: None, moved_bytes: None },
+        ];
+        let d = plan_vs_measured(&plan, &measured);
+        assert_eq!((d[0].planned_bytes, d[0].measured_bytes, d[0].delta_bytes), (1000, 900, -100));
+        assert_eq!((d[1].planned_bytes, d[1].measured_bytes, d[1].delta_bytes), (400, 450, 50));
+    }
 }
