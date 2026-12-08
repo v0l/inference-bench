@@ -117,9 +117,7 @@ pub struct PrefillStats {
 pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
     let mut staged = spec.clone();
     let off = &mut staged.runtime.offload;
-    if off.host_budget > 0 && stages > 1 {
-        off.host_budget /= stages as u64;
-    }
+    off.host_budget = crate::storage::stage_host_budget(off.host_budget, stages);
     staged
 }
 

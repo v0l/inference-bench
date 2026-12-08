@@ -129,7 +129,7 @@ fn engram(spec: &Spec, x: &mut Extras) {
             touched += per_token as f64 * row_bytes;
         }
     }
-    x.engram_row_cache_bytes = x.engram_tables * (spec.runtime.offload.row_cache_mb << 20);
+    x.engram_row_cache_bytes = super::row_cache_bytes(spec.runtime.offload.row_cache_mb, x.engram_tables);
     if let Some(row) = x.engram_bytes.checked_div(total_rows) {
         x.engram_row_bytes = row.max(1);
         x.engram_rows_per_token = (touched / x.engram_row_bytes as f64).round() as u64;

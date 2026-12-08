@@ -13,6 +13,19 @@ pub struct SlotInputs {
     pub headroom: u64,
 }
 
+pub fn kv_spare(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
+    let spare = free.saturating_sub(headroom);
+    if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
+}
+
+pub fn stage_host_budget(host_budget: u64, stages: usize) -> u64 {
+    if host_budget > 0 && stages > 1 { host_budget / stages as u64 } else { host_budget }
+}
+
+pub fn row_cache_bytes(row_cache_mb: u64, tables: u64) -> u64 {
+    (row_cache_mb << 20) * tables
+}
+
 pub fn expert_slots(z: &SlotInputs) -> usize {
     let wanted = if z.explicit > 0 {
         z.explicit

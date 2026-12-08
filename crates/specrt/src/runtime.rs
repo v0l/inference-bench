@@ -43,8 +43,7 @@ pub fn planned_weight_names(ck: &Checkpoint, spec: &Spec) -> Vec<String> {
 }
 
 pub fn kv_spare_bytes(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
-    let spare = free.saturating_sub(headroom);
-    if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
+    crate::storage::kv_spare(free, headroom, vram_budget, used)
 }
 
 fn weight_plan(ck: &Checkpoint, spec: &Spec, range: StageRange, role: StageRole) -> Plan {
@@ -142,7 +141,7 @@ fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable)
 }
 
 fn host_tables(ck: &Checkpoint, spec: &Spec, i: usize, global: usize) -> Result<Vec<HostRuntime>> {
-    let cache_bytes = spec.runtime.offload.row_cache_mb << 20;
+    let cache_bytes = crate::storage::row_cache_bytes(spec.runtime.offload.row_cache_mb, 1);
     ck.host_prelude_tables(spec, i, global)?
         .into_iter()
         .map(|table| {
