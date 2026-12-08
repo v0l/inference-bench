@@ -39,6 +39,27 @@ Nothing beats the spread. The harness panics for keys 32 with 3 stages and keys 
 
 fp8 reads half the bytes and takes the same time, so the fp8 path is not DRAM bound: it runs at about 0.72 TB/s of fp8 bytes. It converts e4m3 to f16 per fragment and reads V through scalar `byte_at` loads in `DEC_V_FRAG` (`crates/kir/src/cuda/attention/decode.rs`). That is the only lever the data shows: a DRAM bound fp8 kernel would take about 150 us per call, 2.7 ms less per round.
 
+## fp8 KV on the standalone harness (issue 2108)
+
+`SPECRT_DECODE_KV=fp8` in `decode_attention.rs` runs the same launch with `kv_dtype = fp8`, `kv_f16_layers = 0` (1 byte per element plus a 4 byte scale per row; the speed test fills the pool in that layout and prints an output digest). `ncu --set full --clock-control none`, 8 sequences of 13000 keys, qlen 3, GPU1.
+
+| Metric | f16 | fp8 |
+|---|---|---|
+| Duration (ncu) | 292.7 us | 227.7 us |
+| Harness min (3 runs) | 0.312, 0.313, 0.312 ms | 0.253, 0.251, 0.253 ms |
+| DRAM throughput, % of peak | 89.8 | 60.0 |
+| Issue slots busy | 32.4 % | 50.3 % (47.8 % active) |
+| Instructions executed | 126.6 M | 155.4 M |
+| Registers, occupancy | 127, 2 blocks per SM, 32 % | same |
+| Top stalls per issued instruction | long scoreboard 4.5 | wait 1.7, mio throttle 1.2, not selected 0.95, math pipe throttle 0.74 |
+| Shared load bank conflicts | n/a | 66 k of 18.4 M wavefronts (0.4 %) |
+
+Reading: on the harness fp8 is already 19 percent faster than f16, but at 60 percent of DRAM peak. It is issue bound, not memory bound: 23 percent more instructions than f16 and 1.5 times the issue slot use, stalls spread over fixed latency, shared memory pipe and convert pipe throttle. Bank conflicts are not the problem.
+
+One change tried: V fragment as four 16 bit pair loads and `__byte_perm` instead of eight byte loads (the packed cvt was already used). A/A control 0.253, 0.251, 0.253 ms; with the change 0.255, 0.253, 0.253 ms; same digest. No gain, reverted. Keys per tile 16 / 32 and stages 2 to 4 on fp8: 0.245 to 0.294 ms, 16 keys with 2 stages (the default) is best.
+
+Not done: a change that cuts the instruction count (cp.async V into a transposed ldmatrix layout) or the 127 register limit that holds occupancy at 2 blocks. The server nsys gap (296 us fp8 against 284 us f16) is not reproduced on the harness, where fp8 wins; the extra time there is outside this launch shape (page table walks with a real, scattered pool, scale loads) and needs an nsys of the server to place.
+
 ## The issue's vLLM comparison
 
 `vllm1673-long.sh` runs vLLM with `--kv-cache-dtype fp8`, MTP k=2 (3 rows), 8 sequences, 13000 token prompts, so its `kernel_mha` reads fp8 KV: 8 x 13000 x 4 x 256 x 2 bytes = 213 MB per call. 16 calls in 0.95 ms is 59 us per call, 3.6 TB/s, over twice this card's 1.7 TB/s peak. That cannot be a full pass over 13k keys. Either the profiled steps had shorter sequences (the profile window starts after a warm run and the 40 token outputs end quickly) or `kernel_mha` is only part of vLLM's attention. The trace is not kept in the repo or in /tmp, so this is not resolved here. The fair comparison per byte is our fp8 path (296 us for 213 MB, 0.72 TB/s) against a DRAM bound floor of about 140 us per call, not against 59 us. The f16 path is already at 90 percent of DRAM peak.

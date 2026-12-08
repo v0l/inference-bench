@@ -102,7 +102,11 @@ struct Batch {
 }
 
 impl Harness {
-    fn new(spec: Spec, max_ctx: usize) -> Harness {
+    fn new(mut spec: Spec, max_ctx: usize) -> Harness {
+        if std::env::var("SPECRT_DECODE_KV").is_ok_and(|v| v == "fp8") {
+            spec.runtime.kv_dtype = specrt::spec::KvDtype::Fp8;
+            spec.runtime.kv_f16_layers = Some(0);
+        }
         let ctx = CudaContext::new(0).unwrap();
         let jit = Jit::new(ctx.clone(), std::env::temp_dir().join(format!("specrt-decode-attn-{}", std::process::id()))).unwrap();
         let stream = ctx.default_stream();
@@ -119,7 +123,9 @@ impl Harness {
             }
         }
         if let (Ok(bk), Ok(st)) = (std::env::var("SPECRT_DECODE_BK"), std::env::var("SPECRT_DECODE_STAGES")) {
-            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * spec.attention.head_dim * 2) as u32
+            let q = spec.runtime.kv_dtype.is_fp8();
+            let per_key = if q { spec.attention.head_dim + 4 } else { spec.attention.head_dim * 2 };
+            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * per_key) as u32
                 + specrt::codegen::attention_shape(&spec, 1, max_ctx).decode_reduce_smem() as u32;
         }
         let loaded = jit.load(&module).unwrap();
@@ -386,12 +392,23 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
             let needed = seqs * ctx_len.div_ceil(page);
             let pool = needed.min(pool_cap);
             let mut rng = Rng(7);
-            let tile: Vec<u16> = (0..h.block_elems() * 61).map(|_| rng.half()).collect();
+            let fp8 = h.spec.runtime.kv_dtype.is_fp8();
+            let block_u16 = if fp8 { specrt::runtime::kv_block_bytes(&h.spec, 1) / 2 / 2 } else { h.block_elems() };
+            let tile: Vec<u16> = if fp8 {
+                let rows = a.kv_heads * page;
+                (0..61).flat_map(|_| {
+                    let data = (0..rows * a.head_dim / 2).map(|_| { let r = rng.next(); ((r & 0x7f7f) | ((r >> 4) & 0x8080)) as u16 & 0xf7f7 });
+                    let scales = (0..rows).flat_map(|_| { let s = 0.02f32.to_bits(); [s as u16, (s >> 16) as u16] });
+                    data.chain(scales).collect::<Vec<_>>()
+                }).collect()
+            } else {
+                (0..block_u16 * 61).map(|_| rng.half()).collect()
+            };
             let fill = || -> CudaSlice<u16> {
-                let mut dev = h.stream.alloc_zeros::<u16>(pool * h.block_elems()).unwrap();
+                let mut dev = h.stream.alloc_zeros::<u16>(pool * block_u16).unwrap();
                 for chunk in (0..pool).collect::<Vec<_>>().chunks(61) {
-                    let at = chunk[0] * h.block_elems();
-                    let n = chunk.len() * h.block_elems();
+                    let at = chunk[0] * block_u16;
+                    let n = chunk.len() * block_u16;
                     h.stream.memcpy_htod(&tile[..n], &mut dev.slice_mut(at..at + n)).unwrap();
                 }
                 dev
@@ -410,6 +427,8 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
                 let qkv: Vec<f32> = (0..pos.len() * spec.qkv_rows()).map(|_| rng.unit() * 0.2).collect();
                 let b = h.batch_on(&qkv, &pos, &slots, qlen, &table, k, v);
                 let (min, median) = h.time(&b);
+                let digest = h.output(&b).iter().fold(0u64, |acc, v| acc.rotate_left(5) ^ v.to_bits() as u64);
+                eprintln!("output digest {digest:016x}");
                 let bytes = (seqs * ctx_len * a.kv_heads * a.head_dim * 2 * 2) as f64;
                 eprintln!(
                     "decode seqs={seqs} ctx={ctx_len} qlen={qlen}{}: min {min:.3} ms median {median:.3} ms, {:.0} GB/s of unique KV at min",
