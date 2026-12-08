@@ -1007,6 +1007,13 @@ pub struct Trace {
     pub logits: Vec<f32>,
 }
 
+pub struct OpSnapshot {
+    pub layer: usize,
+    pub index: usize,
+    pub op: String,
+    pub buffers: Vec<(&'static str, Vec<f32>)>,
+}
+
 pub struct LinearStates {
     pub conv: Vec<f32>,
     pub state: Vec<f32>,

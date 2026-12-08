@@ -105,6 +105,22 @@ fn single_row_decode_stays_weight_only_on_act_quant_specs() {
 }
 
 #[test]
+fn quasar_verify_windows_pick_the_single_row_numerics_at_every_window_width() {
+    let t = kir::Target::sm_120();
+    let spec = fixture("qwen3.8-27b-quasar-nvfp4");
+    for linear in LINEARS {
+        for kind in kinds(&spec, linear) {
+            let one = specrt::gemm::select(&spec, &t, linear, 1, kind).unwrap();
+            for rows in 2..=4 {
+                let c = specrt::gemm::select(&spec, &t, linear, rows, kind).unwrap();
+                assert!(c.quant.is_none() && !c.path.swapped(), "{linear} {rows} rows took {}", c.name);
+                assert_eq!((c.path, c.tile), (one.path, one.tile), "{linear} {rows} rows took {} against {} for one row", c.name, one.name);
+            }
+        }
+    }
+}
+
+#[test]
 fn swap_rows_off_keeps_the_previous_candidates_and_the_nine_row_act_threshold() {
     let t = kir::Target::sm_120();
     let mut spec = fixture("qwen3.8-27b-nvfp4");
