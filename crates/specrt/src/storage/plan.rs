@@ -319,6 +319,18 @@ impl StoragePlan {
         self.rows.iter().filter(|r| r.dataset == dataset && r.tier.card() == Some(card)).map(|r| r.units).sum()
     }
 
+    pub fn residency_of(&self, dataset: Dataset) -> Option<kir::residency::Residency> {
+        let mut by: Vec<(kir::residency::Residency, u64)> = Vec::new();
+        for r in self.rows.iter().filter(|r| r.dataset == dataset && r.units > 0) {
+            let Some(res) = r.tier.residency() else { continue };
+            match by.iter_mut().find(|(k, _)| *k == res) {
+                Some((_, b)) => *b += r.bytes_resident,
+                None => by.push((res, r.bytes_resident)),
+            }
+        }
+        by.into_iter().max_by_key(|(res, b)| (*b, std::cmp::Reverse(*res))).map(|(res, _)| res)
+    }
+
     pub fn bytes_on_card(&self, card: usize) -> u64 {
         self.rows.iter().filter(|r| r.tier.card() == Some(card)).map(|r| r.bytes_resident).sum()
     }

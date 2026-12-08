@@ -141,7 +141,7 @@ fn policy(fp8: bool, fp4: bool) -> Policy {
 }
 
 fn req(linear: &str, shape: GemmShape, tokens: usize, weight: WeightFormat) -> Request<'_> {
-    Request { linear, shape, tokens, weight, split: true }
+    Request { linear, shape, tokens, weight, split: true, residency: Default::default() }
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn a_vocabulary_wide_bf16_head_takes_the_wide_tile_and_keeps_the_32_column_fold(
     let src = kir::cuda::emit_gemm(&k).unwrap();
     assert!(src.contains("DecBf16, true, false, 32>"), "{src}");
     let p = Policy::default();
-    let req = |tokens| Request { linear: "lm_head", shape: head, tokens, weight: WeightFormat::Bf16, split: true };
+    let req = |tokens| Request { linear: "lm_head", shape: head, tokens, weight: WeightFormat::Bf16, split: true, residency: Default::default() };
     for tokens in [17, 24, 60, 64, 96, 128] {
         let c = select(&t, &p, &req(tokens)).unwrap();
         assert_eq!((c.name.as_str(), c.tile), ("lm_head_mma_narrow", Tile::NARROW_WIDE), "{tokens} rows");
@@ -329,12 +329,12 @@ fn a_vocabulary_wide_fp4_head_prefetches_two_chunks_ahead_up_to_16_rows_and_the_
     assert_eq!(on.batch_ahead(&t, WeightFormat::Fp8, 248320, 8), 0);
     let head = GemmShape::new(248320, 5120, Epilogue::Store, false);
     for (split, tokens, ahead) in [(true, 3, 2), (false, 8, 2), (false, 12, 2), (false, 20, 0)] {
-        let r = Request { linear: "mtp_head", shape: head, tokens, weight: WeightFormat::Fp4, split };
+        let r = Request { linear: "mtp_head", shape: head, tokens, weight: WeightFormat::Fp4, split, residency: Default::default() };
         let c = select(&t, &Policy::default(), &r).unwrap();
         let src = kir::cuda::emit_gemm(c.kernel.as_ref().unwrap()).unwrap();
         assert!(src.contains(&format!(", {split}, {ahead}>(w, s, xh, xl")), "{tokens} rows: {src}");
     }
-    let gu = Request { linear: "gate_up", shape: gate_up(), tokens: 8, weight: WeightFormat::Fp4, split: false };
+    let gu = Request { linear: "gate_up", shape: gate_up(), tokens: 8, weight: WeightFormat::Fp4, split: false, residency: Default::default() };
     let src = kir::cuda::emit_gemm(select(&t, &Policy::default(), &gu).unwrap().kernel.as_ref().unwrap()).unwrap();
     assert!(src.contains(", false, 0>(w, s, xh, xl"), "{src}");
 }

@@ -38,6 +38,7 @@ pub mod msl_ops;
 pub mod ops;
 pub mod prims;
 pub mod recur;
+pub mod residency;
 pub mod rope;
 pub mod rows;
 pub mod scan;

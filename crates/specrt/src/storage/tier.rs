@@ -23,6 +23,16 @@ pub enum TierKind {
 }
 
 impl Tier {
+    pub fn residency(self) -> Option<kir::residency::Residency> {
+        use kir::residency::Residency;
+        match self {
+            Tier::Vram(_) => Some(Residency::Vram),
+            Tier::PeerVram(_) => Some(Residency::PeerVram),
+            Tier::HostPinned => Some(Residency::HostPinned),
+            Tier::Nvme => Some(Residency::Nvme),
+            Tier::HostPageable | Tier::Network => None,
+        }
+    }
     pub fn card(self) -> Option<usize> {
         match self {
             Tier::Vram(c) | Tier::PeerVram(c) => Some(c),

@@ -66,6 +66,18 @@ fn dense_8b_fits_one_24gb_card_entirely_in_vram() {
 }
 
 #[test]
+fn plan_rows_name_the_residency_each_dataset_selects_kernels_for() {
+    use kir::residency::Residency;
+    let fits = plan(&dense_8b(), &machine(&caps(&[24 * GB], 62 * GB, 500 * GB)));
+    assert_eq!(fits.residency_of(Dataset::Weights), Some(Residency::Vram));
+    assert_eq!(fits.residency_of(Dataset::Experts), None);
+    let small = plan(&dense_8b(), &machine(&caps(&[6 * GB], 62 * GB, 500 * GB)));
+    assert_eq!(small.residency_of(Dataset::Weights), Some(Residency::HostPinned));
+    assert_eq!(Tier::PeerVram(1).residency(), Some(Residency::PeerVram));
+    assert_eq!(Tier::HostPageable.residency(), None);
+}
+
+#[test]
 fn dense_8b_on_a_6gb_card_streams_the_layers_that_do_not_fit_from_pinned_ram() {
     let p = plan(&dense_8b(), &machine(&caps(&[6 * GB], 62 * GB, 500 * GB)));
     assert!(p.fits());

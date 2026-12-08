@@ -1074,6 +1074,7 @@ pub struct Request<'a> {
     pub tokens: usize,
     pub weight: WeightFormat,
     pub split: bool,
+    pub residency: crate::residency::Residency,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1344,7 +1345,7 @@ pub fn pick_key(t: &Target, policy: &Policy, r: &Request, bucket: usize, candida
     let p = policy;
     let kernels: Vec<KernelInstance> = candidates.iter().filter_map(|c| c.kernel.clone()).collect();
     format!(
-        "{} | {:?} fp8_weights={:?} fp8_act={} fp4_act={} swap={} | {:?} {:?} split={} rows={bucket} | {} | {TUNE_KEY_VERSION}",
+        "{} | {:?} fp8_weights={:?} fp8_act={} fp4_act={} swap={} | {:?} {:?} split={} rows={bucket} | {} | {TUNE_KEY_VERSION}{}",
         t.describe(),
         p.tuning,
         p.fp8_weights,
@@ -1354,8 +1355,8 @@ pub fn pick_key(t: &Target, policy: &Policy, r: &Request, bucket: usize, candida
         r.shape,
         r.weight,
         r.split,
-        instances_hash(&kernels)
-    )
+        instances_hash(&kernels),
+        if r.residency == crate::residency::Residency::Vram { String::new() } else { format!(" | {}", r.residency.label()) }    )
 }
 
 pub fn record_pick(key: String, suffix: String) {
@@ -1372,7 +1373,7 @@ fn memo_key(t: &Target, policy: &Policy, r: &Request) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (t.language as u8, t.compute_capability, t.arch_specific, t.sm_count, t.smem_limit, t.features, t.max_threads).hash(&mut h);
-    (policy, r.linear, r.shape, r.tokens, r.weight, r.split).hash(&mut h);
+    (policy, r.linear, r.shape, r.tokens, r.weight, r.split, r.residency).hash(&mut h);
     h.finish()
 }
 
@@ -1389,6 +1390,9 @@ pub fn tuned_request<'a>(r: &Request<'a>, bucket: usize) -> Request<'a> {
 }
 
 pub fn select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, GemmError> {
+    if r.residency != crate::residency::Residency::Vram {
+        return Err(GemmError::Unsupported { kernel: r.linear.to_string(), block: "residency", reason: format!("no {} kernel family is built", r.residency.label()) });
+    }
     if policy.select != Select::Fixed
         && let Some(bucket) = tune_bucket(r.tokens)
         && tunable(t, policy, r)

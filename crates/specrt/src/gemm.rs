@@ -190,11 +190,16 @@ pub type KernelChoice = kg::Choice;
 
 pub fn request<'a>(spec: &Spec, linear: &'a str, tokens: usize, weight: WeightKind) -> Request<'a> {
     let wf = weight.format();
-    Request { linear, shape: linear_shape(spec, linear), tokens, weight: wf, split: split(spec, linear, wf) }
+    Request { linear, shape: linear_shape(spec, linear), tokens, weight: wf, split: split(spec, linear, wf), residency: Default::default() }
 }
 
 pub fn select(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind) -> Result<KernelChoice> {
     select_act(spec, target, linear, tokens, weight, true)
+}
+
+pub fn select_resident(spec: &Spec, target: &kir::Target, linear: &str, tokens: usize, weight: WeightKind, residency: kir::residency::Residency) -> Result<KernelChoice> {
+    let r = Request { residency, ..request(spec, linear, tokens, weight) };
+    kg::select(target, &policy_on(spec, target, true), &r).map_err(anyhow::Error::msg)
 }
 
 pub const GEMV_BLOCKS_PER_SM: u32 = kir::gemv::GEMV_BLOCKS_PER_SM;

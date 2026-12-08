@@ -208,3 +208,32 @@ fn the_formula_cold_default_is_no_worse_than_the_old_thresholds_on_the_sweep() {
     eprintln!("mean time over the fastest eligible kernel, {cells} cells: formula {formula:.4}, fixed thresholds {fixed:.4}");
     assert!(formula <= fixed, "formula {formula} against fixed {fixed}");
 }
+
+#[test]
+fn vram_residency_selects_the_same_kernel_source_and_others_are_refused_until_built() {
+    use kir::residency::Residency;
+    let t = kir::Target::sm_120();
+    for (_, _, spec) in specs() {
+        let la = spec.linear_attention.is_some();
+        for linear in LINEARS.into_iter().filter(|l| la || !l.starts_with("lin_")) {
+            for kind in kinds(&spec, linear) {
+                for &n in &TOKENS {
+                    let plain = specrt::gemm::select(&spec, &t, linear, n, kind);
+                    let vram = specrt::gemm::select_resident(&spec, &t, linear, n, kind, Residency::Vram);
+                    match (plain, vram) {
+                        (Ok(a), Ok(b)) => {
+                            assert_eq!(a, b);
+                            if let (Some(ka), Some(kb)) = (&a.kernel, &b.kernel) {
+                                assert_eq!(kir::cuda::emit_gemm(ka).ok(), kir::cuda::emit_gemm(kb).ok());
+                            }
+                        }
+                        (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+                        (a, b) => panic!("{linear} {n}: {a:?} vs {b:?}"),
+                    }
+                    let other = specrt::gemm::select_resident(&spec, &t, linear, n, kind, Residency::Nvme).unwrap_err().to_string();
+                    assert!(other.contains("residency"), "{other}");
+                }
+            }
+        }
+    }
+}
