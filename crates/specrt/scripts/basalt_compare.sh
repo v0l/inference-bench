@@ -48,7 +48,6 @@ draft_tokens = 2
 [runtime]
 prefill_chunk = 4096
 kv_dtype = "f16"
-swap_rows = false
 
 [runtime.prefix_cache]
 enabled = true

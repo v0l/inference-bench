@@ -53,7 +53,6 @@ speculate = true
 
 [runtime]
 prefill_chunk = 4096
-swap_rows = false
 
 [runtime.requant]
 lin_in = "nvfp4_g16"

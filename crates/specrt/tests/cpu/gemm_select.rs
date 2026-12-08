@@ -22,13 +22,17 @@ fn four_b(act: bool) -> Spec {
 }
 
 fn specs() -> Vec<(&'static str, &'static str, Spec)> {
-    vec![
+    let mut all = vec![
         ("27b", "act", fixture("qwen3.8-27b-nvfp4")),
         ("27b", "exact", fixture("qwen3.8-27b-nvfp4-exact")),
         ("4b", "act", four_b(true)),
         ("4b", "exact", four_b(false)),
         ("0.6b", "exact", Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()),
-    ]
+    ];
+    for (_, _, spec) in &mut all {
+        spec.runtime.swap_rows = Some(true);
+    }
+    all
 }
 
 fn kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
@@ -104,6 +108,27 @@ fn single_row_decode_stays_weight_only_on_act_quant_specs() {
     }
 }
 
+fn served(spec: &Spec, runtime: specrt::spec::RuntimeOptions, enabled: Option<bool>) -> Spec {
+    let mut resolved = spec.clone();
+    resolved.runtime = runtime;
+    specrt::serve::SpeculativeOptions { enabled, ..Default::default() }.apply(&mut resolved).unwrap();
+    resolved
+}
+
+#[test]
+fn speculation_turns_swap_rows_off_unless_the_config_forces_it_on() {
+    let base = fixture("qwen3.8-27b-quasar-nvfp4");
+    let unset = specrt::spec::RuntimeOptions::default();
+    let on = served(&base, unset.clone(), Some(true));
+    assert!(!on.swap_rows() && !on.swap_rows_breaks_drafting_identity());
+    let off = served(&base, unset.clone(), Some(false));
+    assert!(off.swap_rows() && !off.swap_rows_breaks_drafting_identity());
+    let forced = served(&base, specrt::spec::RuntimeOptions { swap_rows: Some(true), ..unset.clone() }, Some(true));
+    assert!(forced.swap_rows() && forced.swap_rows_breaks_drafting_identity());
+    let forced_off = served(&base, specrt::spec::RuntimeOptions { swap_rows: Some(false), ..unset }, Some(false));
+    assert!(!forced_off.swap_rows());
+}
+
 #[test]
 fn quasar_verify_windows_pick_the_single_row_numerics_at_every_window_width() {
     let t = kir::Target::sm_120();
@@ -124,7 +149,7 @@ fn quasar_verify_windows_pick_the_single_row_numerics_at_every_window_width() {
 fn swap_rows_off_keeps_the_previous_candidates_and_the_nine_row_act_threshold() {
     let t = kir::Target::sm_120();
     let mut spec = fixture("qwen3.8-27b-nvfp4");
-    spec.runtime.swap_rows = false;
+    spec.runtime.swap_rows = Some(false);
     for linear in LINEARS {
         for kind in kinds(&spec, linear) {
             for n in TOKENS {

@@ -24,7 +24,8 @@ fn linear_related(b: &str) -> bool {
 
 #[test]
 fn kir_linear_kernels_equal_the_pre_kir_template_text_for_the_27b_fixture() {
-    let spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
+    spec.runtime.swap_rows = Some(true);
     let module = Module::generate_kv(&spec, 4096, 1, &kir::Target::sm_120()).unwrap();
     let got: BTreeSet<String> = blocks(&module.source).into_iter().filter(|b| linear_related(b)).collect();
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/master_linear_27b.txt");
