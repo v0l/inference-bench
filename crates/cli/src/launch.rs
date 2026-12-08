@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn the_plan_table_lists_every_dataset_and_works_without_a_gpu() {
-        let mut a = args(fixture("tiny-qwen3.5").to_str().unwrap());
+        let mut a = args(fixture("tiny-chunked").to_str().unwrap());
         a.assume_free_mib = Some(0);
         let settings = Settings::default();
         let data = std::env::temp_dir();
