@@ -79,3 +79,33 @@ The harness now fails on an all zero or non finite output. The 8 key, 4 stage ti
 ## The issue's vLLM comparison
 
 `vllm1673-long.sh` runs vLLM with `--kv-cache-dtype fp8`, MTP k=2 (3 rows), 8 sequences, 13000 token prompts, so its `kernel_mha` reads fp8 KV: 8 x 13000 x 4 x 256 x 2 bytes = 213 MB per call. 16 calls in 0.95 ms is 59 us per call, 3.6 TB/s, over twice this card's 1.7 TB/s peak. That cannot be a full pass over 13k keys. Either the profiled steps had shorter sequences (the profile window starts after a warm run and the 40 token outputs end quickly) or `kernel_mha` is only part of vLLM's attention. The trace is not kept in the repo or in /tmp, so this is not resolved here. The fair comparison per byte is our fp8 path (296 us for 213 MB, 0.72 TB/s) against a DRAM bound floor of about 140 us per call, not against 59 us. The f16 path is already at 90 percent of DRAM peak.
+
+## Why fp8 is slower in the server than on the harness (issue 2129)
+
+Same 27B config, `kv_dtype = "fp8"`, `kv_f16_layers = 0`, `nsys1673.sh` plus `ncu --clock-control none --set full -k regex:batch_decode_attention --launch-skip 1500 --launch-count 1` on one full 8 sequence launch, GPU1, clocks sampled with `nvidia-smi -lms 200`.
+
+| | harness fp8 | server fp8 | server f16 |
+|---|---|---|---|
+| Grid, block, registers, shared per block | (4,8,64) x 256, 127, 24.8 KB | identical | 128 regs, same grid |
+| Achieved occupancy | 32 % | 31.9 % | 32.0 % |
+| ncu duration | 227.7 us | 246.6 us | 243.2 us |
+| SM clock during the ncu launch | n/a | 1.93 GHz | 1.78 GHz |
+| DRAM throughput | 60.0 % | 47.4 % | 84.7 % |
+| Issue slots busy | 50.3 % | 46.8 % | 41.6 % |
+| Executed instructions | 155.4 M | 167.4 M | 135.8 M |
+| nsys median per call (1581 launches) | 248 us (min) | 294.4 us (p25 to p75 293.2 to 295.6) | 320.0 us (317.2 to 323.0) |
+| SM clock, busy samples: median, min, max | 2272 flat, 79 W | 1627, 1432, 2355 MHz, 300 W | 1545, 1447, 2355 MHz |
+
+Cause: the SM clock. The harness holds 2272 MHz at about 79 W. During the server run the card sits at its 300 W power limit and the SM clock is 1.4 to 1.7 GHz for most samples. The kernel is the same in both (grid, registers, shared memory, occupancy, no spills); ncu duration of the server launch is 246.6 us at 1.93 GHz against 227.7 us at 2.27 GHz on the harness. The 7 percent more instructions in the server launch come from its real length mix.
+
+Harness with the SM clock locked (`nvidia-smi -lgc`), 8 x 13000, qlen 3:
+
+| SM clock MHz | fp8 ms | f16 ms |
+|---|---|---|
+| 1600 | 0.312 | 0.377 |
+| 1900 | 0.262 | 0.341 |
+| 2272 | 0.252 | 0.312 |
+
+fp8 at 1.6 to 1.9 GHz gives 0.26 to 0.31 ms, which brackets the server 0.294 ms. fp8 is issue bound so it follows the clock; f16 loses about as much in relative terms. Locking the clock at 2272 MHz for a whole server run did not help (the busy samples still read 1.4 to 1.6 GHz, the power limit wins) and the locked run was slower (fp8 310.8 us, f16 345.0 us), so a lock is not a fix.
+
+Conclusion: no kernel or launch difference exists; the gap is the measurement setup, an idle card clock on the harness against a power limited clock in the server. Compare fp8 with f16 inside the server only: 294.4 against 320.0 us, 8 percent faster, server A/A spread 3.6 percent. The 1.1 ms per round at harness speed is not available. No code change.
