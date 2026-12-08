@@ -67,6 +67,7 @@ pub struct MachineProfile {
     pub network_gbs: Option<f64>,
     pub nvme_path: Option<String>,
     pub disks: Vec<DiskProfile>,
+    pub context_overhead_bytes: std::collections::BTreeMap<usize, u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -110,12 +111,19 @@ impl MachineProfile {
         if newer.nvme_path.is_some() {
             self.nvme_path = newer.nvme_path.clone();
         }
+        for (card, bytes) in &newer.context_overhead_bytes {
+            self.context_overhead_bytes.insert(*card, *bytes);
+        }
         for d in &newer.disks {
             match self.disks.iter_mut().find(|o| o.name == d.name) {
                 Some(o) => *o = d.clone(),
                 None => self.disks.push(d.clone()),
             }
         }
+    }
+
+    pub fn overhead_of(&self, card: usize) -> Option<u64> {
+        self.context_overhead_bytes.get(&card).copied().or_else(|| self.context_overhead_bytes.values().copied().max())
     }
 
     pub fn nvme_free(&self) -> Option<u64> {
@@ -146,6 +154,7 @@ pub struct Card {
     pub free_bytes: u64,
     pub bandwidth_gbs: Option<f64>,
     pub budget: Option<u64>,
+    pub context_overhead: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,12 +171,16 @@ pub struct MachineCaps {
 impl MachineCaps {
     pub fn from_machine_and_profile(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, profile: Option<&MachineProfile>, free: &dyn Fn(&Path) -> u64) -> Self {
         let nvme_free = profile.and_then(|p| p.nvme_path.as_ref()).map_or(0, |path| free(Path::new(path)));
-        Self::from_machine(m, vram_reserve, ram_reserve, nvme_free)
+        let mut caps = Self::from_machine(m, vram_reserve, ram_reserve, nvme_free);
+        for (i, c) in caps.cards.iter_mut().enumerate() {
+            c.context_overhead = profile.and_then(|p| p.overhead_of(i)).unwrap_or(0);
+        }
+        caps
     }
 
     pub fn from_machine(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, nvme_free: u64) -> Self {
         MachineCaps {
-            cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs), budget: None }).collect(),
+            cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs), budget: None, context_overhead: 0 }).collect(),
             unified: m.gpus.first().is_some_and(|g| g.backend == crate::hardware::GpuBackend::Metal),
             ram_available: m.ram_available_bytes,
             vram_reserve,
@@ -206,7 +219,12 @@ impl MachineTiers {
             for (i, c) in caps.cards.iter().enumerate() {
                 let tier = if i == 0 { Tier::Vram(0) } else { Tier::PeerVram(i) };
                 let gbs = if i == 0 { c.bandwidth_gbs.or(p.vram_gbs) } else { p.peer_gbs };
-                slots.push(TierSlot { tier, capacity: c.free_bytes.saturating_sub(caps.vram_reserve), gbs, budget: c.budget.map(|b| b.saturating_sub(caps.vram_reserve)) });
+                slots.push(TierSlot {
+                    tier,
+                    capacity: c.free_bytes.saturating_sub(caps.vram_reserve + c.context_overhead),
+                    gbs,
+                    budget: c.budget.map(|b| b.saturating_sub(caps.vram_reserve + c.context_overhead)),
+                });
             }
             slots.push(TierSlot { tier: Tier::HostPinned, capacity: ram, gbs: p.gbs(Tier::HostPinned), budget: None });
         }
@@ -249,7 +267,7 @@ mod tests {
 
     #[test]
     fn unified_memory_is_one_pool_with_no_host_tier() {
-        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
+        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None, context_overhead: 0 }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
         let m = MachineTiers::build(&caps, None);
         assert_eq!(m.slots.iter().map(|s| (s.tier, s.capacity)).collect::<Vec<_>>(), vec![(Tier::Vram(0), 16 << 30), (Tier::Nvme, 100 << 30)]);
     }

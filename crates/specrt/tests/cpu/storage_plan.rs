@@ -7,7 +7,7 @@ fn profile() -> MachineProfile {
 }
 
 fn caps(cards: &[u64], ram: u64, nvme: u64) -> MachineCaps {
-    MachineCaps { cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0), budget: None }).collect(), unified: false, ram_available: ram, vram_reserve: 2 * GB, ram_reserve: 4 * GB, nvme_free: nvme, network_free: 0 }
+    MachineCaps { cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0), budget: None, context_overhead: 0 }).collect(), unified: false, ram_available: ram, vram_reserve: 2 * GB, ram_reserve: 4 * GB, nvme_free: nvme, network_free: 0 }
 }
 
 fn machine(c: &MachineCaps) -> MachineTiers {
@@ -154,7 +154,7 @@ fn a_cpu_only_box_places_everything_in_pageable_ram_and_refuses_activations_on_n
 fn unified_memory_is_a_single_pool_and_spills_to_nvme() {
     let mut c = caps(&[0], 20 * GB, 500 * GB);
     c.unified = true;
-    c.cards = vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None }];
+    c.cards = vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None, context_overhead: 0 }];
     c.ram_reserve = 4 * GB;
     let p = plan(&dense_8b(), &MachineTiers::build(&c, Some(&profile())));
     assert!(p.fits());

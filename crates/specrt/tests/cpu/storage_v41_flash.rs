@@ -40,7 +40,7 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     println!("expert entry bytes planned {} engine {ENTRY}, units {}", experts.unit_bytes, experts.units);
     let baseline = [98_000_633_856u64, 101_890_000_000];
     let caps = MachineCaps {
-        cards: baseline.iter().map(|&b| Card { free_bytes: b, bandwidth_gbs: Some(1792.0), budget: Some(78 * GB) }).collect(),
+        cards: baseline.iter().map(|&b| Card { free_bytes: b, bandwidth_gbs: Some(1792.0), budget: Some(78 * GB), context_overhead: 0 }).collect(),
         unified: false,
         ram_available: 24 * GB,
         vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM,
@@ -50,6 +50,10 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     };
     let p = profile();
     let caps = MachineCaps { nvme_free: p.as_ref().map_or(0, |p| p.nvme_path.as_ref().map_or(0, |d| specrt::sessions::available_bytes(std::path::Path::new(d)))), ..caps };
+    let mut caps = caps;
+    for (i, c) in caps.cards.iter_mut().enumerate() {
+        c.context_overhead = p.as_ref().and_then(|p| p.overhead_of(i)).unwrap_or(0);
+    }
     println!("profile present {}", p.is_some());
     let tiers = MachineTiers::build(&caps, p.as_ref());
     let plan = plan(&d, &tiers);
@@ -64,10 +68,23 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     let slots_vram = plan.units_on_card(Dataset::Experts, 0) + plan.units_on_card(Dataset::Experts, 1);
     println!("planned expert slots card0 {} card1 {}; engine 3279 (stage 0) and 3359 (stage 1)", plan.units_on(Dataset::Experts, Tier::Vram(0)), plan.units_on(Dataset::Experts, Tier::PeerVram(1)));
     let _ = slots_vram;
-    println!("planned vram bytes card0 {} card1 {}; engine GPU0 78.2 GB GPU1 75.0 GB", plan.bytes_on_card(0), plan.bytes_on_card(1));    let non_expert = |c: usize| plan.bytes_on_card(c) - plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier.card() == Some(c)).map(|r| r.bytes_resident).sum::<u64>();
+    println!("planned vram bytes card0 {} card1 {}; engine GPU0 78.2 GB GPU1 75.0 GB", plan.bytes_on_card(0), plan.bytes_on_card(1));
+    let non_expert = |c: usize| plan.bytes_on_card(c) - plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier.card() == Some(c)).map(|r| r.bytes_resident).sum::<u64>();
     println!("planned non expert bytes on card0 {} card1 {}; engine resident at cache build 13059096576 and 12159682560", non_expert(0), non_expert(1));
     let (s0, s1) = (plan.units_on(Dataset::Experts, Tier::Vram(0)), plan.units_on(Dataset::Experts, Tier::PeerVram(1)));
-    assert!(s0.abs_diff(3279) * 100 / 3279 <= 7 && s1.abs_diff(3359) * 100 / 3359 <= 7, "slots {s0} {s1}");
+    let engine_resident = [13_059_096_576u64, 12_159_682_560];
+    let engine_slots = [3279u64, 3359];
+    let overhead = |c: usize| p.as_ref().and_then(|p| p.overhead_of(c)).unwrap_or(0);
+    let engine_kv = [62_390_272u64, 48_758_784];
+    for (card, planned) in [(0usize, s0), (1usize, s1)] {
+        let unmodelled = (engine_resident[card] + engine_kv[card]).saturating_sub(non_expert(card) + overhead(card));
+        let allowed = engine_slots[card] + unmodelled.div_ceil(ENTRY);
+        println!("card {card}: planned {planned} engine {} unmodelled engine bytes {unmodelled} allows up to {allowed}", engine_slots[card]);
+        assert!(planned >= engine_slots[card] && planned <= allowed, "card {card}: {planned} not in {}..={allowed}", engine_slots[card]);
+    }
+    let host_per_stage: Vec<u64> = (0..2).map(|c| plan.rows.iter().filter(|r| r.tier == Tier::HostPinned && r.card == Some(c) && r.dataset == Dataset::Experts).map(|r| r.bytes_resident).sum()).collect();
+    println!("host pinned experts per stage {host_per_stage:?}; engine 12 GB per stage");
+    assert!(host_per_stage.iter().all(|b| *b <= 12 * GB));
     assert!(s0.abs_diff(s1) < 100, "cards are balanced: {s0} {s1}");
     assert!(plan.partial.iter().any(|x| x.dataset == Dataset::Engram), "engram is partial");
     let dust = plan.units_on(Dataset::Engram, Tier::Vram(0)) + plan.units_on(Dataset::Engram, Tier::PeerVram(1));

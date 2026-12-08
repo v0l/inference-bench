@@ -398,11 +398,20 @@ pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> Stor
             .then(a.index.cmp(&b.index))
     });
     let reserved_host: u64 = demands.iter().map(|d| d.host_cache).sum();
+    let stage_cards: Vec<usize> = {
+        let mut c: Vec<usize> = demands.iter().filter_map(|d| d.card).collect();
+        c.sort();
+        c.dedup();
+        c
+    };
+    let host_index = tiers.slots.iter().position(|s| s.tier == Tier::HostPinned);
+    let host_pool = host_index.map_or(0, |i| tiers.slots[i].capacity.saturating_sub(reserved_host).min(tiers.slots[i].budget.unwrap_or(u64::MAX)));
+    let mut host_by_card: BTreeMap<usize, u64> = stage_cards.iter().map(|c| (*c, host_pool / stage_cards.len().max(1) as u64)).collect();
     let mut free: Vec<u64> = tiers
         .slots
         .iter()
         .map(|s| {
-            let cap = if s.tier == Tier::HostPinned { s.capacity.saturating_sub(reserved_host) } else { s.capacity };
+            let cap = if s.tier == Tier::HostPinned { host_pool } else { s.capacity };
             cap.min(s.budget.unwrap_or(u64::MAX))
         })
         .collect();
@@ -419,13 +428,23 @@ pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> Stor
             if !tier_allows(d, slot.tier) {
                 continue;
             }
-            let fit = free[t].checked_div(d.unit_bytes).unwrap_or(todo);
+            let host_share = |by: &BTreeMap<usize, u64>| match d.card {
+                Some(c) if slot.tier == Tier::HostPinned && by.contains_key(&c) => Some(by[&c]),
+                _ => None,
+            };
+            let room = host_share(&host_by_card).map_or(free[t], |share| share.min(free[t]));
+            let fit = room.checked_div(d.unit_bytes).unwrap_or(todo);
             let k = todo.min(fit);
             if k == 0 {
                 continue;
             }
             let bytes = (k * d.unit_bytes).min(left[c.dataset]);
             free[t] -= bytes.min(free[t]);
+            if let (Some(card), Tier::HostPinned) = (d.card, slot.tier)
+                && let Some(share) = host_by_card.get_mut(&card)
+            {
+                *share -= bytes.min(*share);
+            }
             left[c.dataset] -= bytes;
             let frac = k as f64 / c.units as f64;
             let cell = cells.entry((c.dataset, slot.tier)).or_default();

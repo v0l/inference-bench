@@ -158,6 +158,22 @@ fn probe_dir(dir: &Path, mb: usize) -> Result<DiskReading> {
     Ok(DiskReading { file, gbs: best.0, latency_ms: best.1 })
 }
 
+fn context_overhead(fixture: &Path, found: &mut MachineProfile) -> Result<()> {
+    let json = std::fs::read_to_string(fixture.join("config.json")).with_context(|| fixture.display().to_string())?;
+    let mut spec = specrt::spec::Spec::from_hf_config(&json)?;
+    spec.name = "hostbench-overhead".into();
+    spec.repo = fixture.display().to_string();
+    let max_ctx = 64;
+    let rt = specrt::runtime::Runtime::load(&spec, max_ctx)?;
+    let pages = max_ctx.div_ceil(specrt::codegen::PAGE);
+    let kv = ((pages + 1) * specrt::runtime::kv_block_bytes(&spec, 2) / 2) as u64;
+    let activations = specrt::storage::prefill_activation_bytes(&spec, max_ctx);
+    let overhead = rt.device_bytes.saturating_sub(rt.weight_bytes + kv + activations);
+    println!("engine fixed overhead on card: device_bytes={} weights={} kv={kv} activations={activations} overhead={overhead}", rt.device_bytes, rt.weight_bytes);
+    found.context_overhead_bytes.insert(0, overhead);
+    Ok(())
+}
+
 fn run_gpu_phase(ordinal: usize, runs: usize, profile: &Path) -> Result<()> {
     let visible = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_default();
     anyhow::ensure!(visible == ordinal.to_string(), "the GPU phase runs under gpu-run {ordinal} only, CUDA_VISIBLE_DEVICES is {visible:?}");
@@ -165,6 +181,9 @@ fn run_gpu_phase(ordinal: usize, runs: usize, profile: &Path) -> Result<()> {
     let mut found = MachineProfile::default();
     copies(ordinal, &COPY_SIZES, runs, &mut found)?;
     device_copy(ordinal, runs, &mut found)?;
+    if let Some(f) = arg("--fixture") {
+        context_overhead(Path::new(&f), &mut found)?;
+    }
     let mut stored = MachineProfile::load(profile)?.unwrap_or_default();
     stored.merge(&found);
     stored.save(profile)
@@ -178,6 +197,7 @@ fn locked_gpu_phase(ordinal: usize, runs: usize, profile: &Path) -> Result<()> {
         .arg(me)
         .args(["--gpu-phase", &ordinal.to_string(), "--runs", &runs.to_string(), "--profile-path"])
         .arg(profile)
+        .args(arg("--fixture").map(|f| vec!["--fixture".to_string(), f]).unwrap_or_default())
         .status()
         .context("starting gpu-run")?;
     anyhow::ensure!(status.success(), "the GPU phase failed: {status}");
