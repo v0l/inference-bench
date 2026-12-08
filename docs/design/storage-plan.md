@@ -33,7 +33,15 @@ Each dataset is cut into chunks at its access unit (see Chunking). Chunks are so
 
 ## Machine profile on this desktop
 
-`~/.local/share/inference-bench/hostbench.json`, written by `hostbench --profile`: pinned host to device 57.8 GB/s and pageable 25.8 GB/s (GPU1, 1, 18.9 and 64 MB copies), NVMe O_DIRECT 18.9 MB reads at `~/models-nvme` 12.1 GB/s at queue depth 4 (p50 5.9 ms), `/mnt/data` 6.9 GB/s, `/core` 0.39 GB/s (p50 143 ms). Only the `nvme_path` disk is the NVMe tier; `disks` lists every path measured, and `--not-nvme-tier` keeps a disk such as `/core` out of the tier. VRAM and peer bandwidth are not measured by hostbench, so a plan that moves bytes over those links reports `Unmeasured`.
+`~/.local/share/inference-bench/hostbench.json`, written in one invocation (refresh it the same way):
+
+```bash
+hostbench --profile --path nvme=$HOME/models-nvme/deepseek-v4.1-flash-engram --nvme-tier nvme --path data=/mnt/data/lg-tv4 --path core=<hub snapshots dir> --gpu 1
+```
+
+`--path name=dir` is repeatable and reads the largest file under the directory with O_DIRECT 18.9 MB reads at queue depth 1, 4 and 16, and records the free space of that directory (`statvfs`, refreshed per run). `--nvme-tier name` marks which of those paths is the NVMe tier, so a slow disk such as `/core` is measured and listed but never planned as NVMe. `--gpu 1` runs the GPU phase through `~/.agents/bin/gpu-run 1` (GPU 0 is refused): pinned and pageable host to device copies and an on card device to device copy, the last giving `vram_gbs`. Peer to peer bandwidth is not measured (it would need both cards), so `peer_gbs` stays unmeasured and a plan that moves bytes over the peer link reports `Unmeasured`.
+
+Current numbers on this desktop: pinned host to device 57.8 GB/s, pageable 26.7 GB/s, on card copy 1,469 GB/s (read plus write), NVMe `~/models-nvme` 12.2 GB/s at queue depth 4 (p50 5.9 ms, 740 GB free), `/mnt/data` 6.8 GB/s (635 GB free), `/core` 0.45 GB/s (p50 158 ms, 2.5 TB free).
 
 ## Chunking
 

@@ -45,10 +45,11 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
         ram_available: 24 * GB,
         vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM,
         ram_reserve: 0,
-        nvme_free: 600 * GB,
+        nvme_free: 0,
         network_free: 0,
     };
     let p = profile();
+    let caps = MachineCaps { nvme_free: p.as_ref().map_or(0, |p| p.nvme_path.as_ref().map_or(0, |d| specrt::sessions::available_bytes(std::path::Path::new(d)))), ..caps };
     println!("profile present {}", p.is_some());
     let tiers = MachineTiers::build(&caps, p.as_ref());
     let plan = plan(&d, &tiers);

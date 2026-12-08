@@ -71,9 +71,12 @@ pub struct MachineProfile {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskProfile {
+    pub name: String,
     pub path: String,
+    pub file: String,
     pub read_gbs: f64,
     pub latency_ms: f64,
+    pub free_bytes: u64,
 }
 
 impl MachineProfile {
@@ -108,10 +111,21 @@ impl MachineProfile {
             self.nvme_path = newer.nvme_path.clone();
         }
         for d in &newer.disks {
-            match self.disks.iter_mut().find(|o| o.path == d.path) {
+            match self.disks.iter_mut().find(|o| o.name == d.name) {
                 Some(o) => *o = d.clone(),
                 None => self.disks.push(d.clone()),
             }
+        }
+    }
+
+    pub fn nvme_free(&self) -> Option<u64> {
+        let path = self.nvme_path.as_ref()?;
+        self.disks.iter().find(|d| &d.path == path).map(|d| d.free_bytes)
+    }
+
+    pub fn refresh_free(&mut self, free: &dyn Fn(&Path) -> u64) {
+        for d in &mut self.disks {
+            d.free_bytes = free(Path::new(&d.path));
         }
     }
 
@@ -146,6 +160,11 @@ pub struct MachineCaps {
 }
 
 impl MachineCaps {
+    pub fn from_machine_and_profile(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, profile: Option<&MachineProfile>, free: &dyn Fn(&Path) -> u64) -> Self {
+        let nvme_free = profile.and_then(|p| p.nvme_path.as_ref()).map_or(0, |path| free(Path::new(path)));
+        Self::from_machine(m, vram_reserve, ram_reserve, nvme_free)
+    }
+
     pub fn from_machine(m: &crate::hardware::Machine, vram_reserve: u64, ram_reserve: u64, nvme_free: u64) -> Self {
         MachineCaps {
             cards: m.gpus.iter().map(|g| Card { free_bytes: g.free_bytes, bandwidth_gbs: Some(g.bandwidth_gbs), budget: None }).collect(),
