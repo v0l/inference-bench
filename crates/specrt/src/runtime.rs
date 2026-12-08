@@ -1866,6 +1866,7 @@ impl Runtime {
                 vram_budget: spec.runtime.offload.vram_budget,
                 host_budget: spec.runtime.offload.host_budget,
                 table_dir: spec.runtime.offload.table_dir.as_deref(),
+                checkpoint_dir: checkpoint.files.first().and_then(|f| f.parent()).and_then(|p| p.to_str()),
             }));
         }
         let free_after = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);

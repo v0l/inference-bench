@@ -194,7 +194,11 @@ pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPl
     };
     let params = PlanParams::new(lp.ctx, lp.seqs, lp.ctx);
     let plan = specrt::storage::plan(&specrt::storage::demands(&described.anatomy, &extras, &params), &tiers);
-    PlanReport::new(&plan, &[])
+    let mut report = PlanReport::new(&plan, &[]);
+    if let Some(loc) = specrt::storage::table_location(described.spec.runtime.offload.table_dir.as_deref(), None) {
+        specrt::storage::mark_table_source(&mut report, &loc);
+    }
+    report
 }
 
 fn free_gpu(args: &LaunchArgs) -> Option<u64> {

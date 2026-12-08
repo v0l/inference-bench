@@ -16,6 +16,15 @@ pub struct EnginePlanInput<'a> {
     pub vram_budget: u64,
     pub host_budget: u64,
     pub table_dir: Option<&'a str>,
+    pub checkpoint_dir: Option<&'a str>,
+}
+
+pub fn table_location(table_dir: Option<&str>, checkpoint_dir: Option<&str>) -> Option<String> {
+    match (table_dir, checkpoint_dir) {
+        (Some(d), _) => Some(format!("{d} (runtime.offload.table_dir)")),
+        (None, Some(c)) => Some(format!("{c} (checkpoint shards)")),
+        _ => None,
+    }
 }
 
 pub fn plan_report(i: &EnginePlanInput) -> PlanReport {
@@ -35,15 +44,38 @@ pub fn plan_report(i: &EnginePlanInput) -> PlanReport {
     let caps = MachineCaps { cards: vec![card], unified: false, ram_available: ram, vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free, network_free: 0 };
     let tiers = MachineTiers::build(&caps, profile.as_ref());
     let mut report = PlanReport::new(&plan(&demands, &tiers), &[]);
-    if let Some(dir) = i.table_dir {
-        mark_table_source(&mut report, dir);
+    if let Some(loc) = table_location(i.table_dir, i.checkpoint_dir) {
+        mark_table_source(&mut report, &loc);
     }
     report
 }
 
-pub fn mark_table_source(report: &mut PlanReport, dir: &str) {
+pub fn mark_table_source(report: &mut PlanReport, location: &str) {
     let engram = super::Dataset::Engram.label();
     for r in report.rows.iter_mut().filter(|r: &&mut ReportRow| r.dataset == engram) {
-        r.source = Some(dir.to_string());
+        r.source = Some(location.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{BoundReport, Dataset, Tier};
+
+    fn report() -> PlanReport {
+        let row = |d: Dataset| ReportRow { dataset: d.label().into(), tier: Tier::Nvme.label(), card: None, units: 1, resident_bytes: 1, total_bytes: 1, fraction: 1.0, partial: None, miss_policy: None, decode_bytes_per_token: 0, prefill_bytes_per_token: 0, source: None };
+        let b = || BoundReport { link: None, tokens_per_second: None, note: String::new() };
+        PlanReport { rows: vec![row(Dataset::Weights), row(Dataset::Engram)], unplaced: vec![], decode: b(), prefill: b() }
+    }
+
+    #[test]
+    fn the_engram_row_says_where_the_table_lives() {
+        assert_eq!(table_location(Some("/fast"), Some("/hub/snap")).unwrap(), "/fast (runtime.offload.table_dir)");
+        assert_eq!(table_location(None, Some("/hub/snap")).unwrap(), "/hub/snap (checkpoint shards)");
+        assert!(table_location(None, None).is_none());
+        let mut r = report();
+        mark_table_source(&mut r, "/fast (runtime.offload.table_dir)");
+        assert_eq!(r.rows[1].source.as_deref(), Some("/fast (runtime.offload.table_dir)"));
+        assert!(r.rows[0].source.is_none());
     }
 }
