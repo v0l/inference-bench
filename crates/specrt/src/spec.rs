@@ -1937,11 +1937,11 @@ impl Duplex {
 
 impl Spec {
     pub fn swap_rows(&self) -> bool {
-        self.runtime.swap_rows.unwrap_or_else(|| self.speculative().is_none())
+        self.runtime.swap_rows.unwrap_or_else(|| self.mtp.is_none())
     }
 
     pub fn swap_rows_breaks_drafting_identity(&self) -> bool {
-        self.runtime.swap_rows == Some(true) && self.speculative().is_some() && (self.act_quant != ActQuant::None || self.mlp.act_quant != ActQuant::None)
+        self.runtime.swap_rows == Some(true) && self.mtp.is_some() && (self.act_quant != ActQuant::None || self.mlp.act_quant != ActQuant::None)
     }
 
     pub fn refused_part(&self, part: &str) -> Option<&str> {

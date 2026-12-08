@@ -122,10 +122,13 @@ fn speculation_turns_swap_rows_off_unless_the_config_forces_it_on() {
     let on = served(&base, unset.clone(), Some(true));
     assert!(!on.swap_rows() && !on.swap_rows_breaks_drafting_identity());
     let off = served(&base, unset.clone(), Some(false));
-    assert!(off.swap_rows() && !off.swap_rows_breaks_drafting_identity());
+    assert!(!off.swap_rows() && !off.swap_rows_breaks_drafting_identity());
+    let mut no_mtp = base.clone();
+    no_mtp.mtp = None;
+    assert!(served(&no_mtp, unset.clone(), None).swap_rows());
     let forced = served(&base, specrt::spec::RuntimeOptions { swap_rows: Some(true), ..unset.clone() }, Some(true));
     assert!(forced.swap_rows() && forced.swap_rows_breaks_drafting_identity());
-    let forced_off = served(&base, specrt::spec::RuntimeOptions { swap_rows: Some(false), ..unset }, Some(false));
+    let forced_off = served(&base, specrt::spec::RuntimeOptions { swap_rows: Some(false), ..unset }, Some(true));
     assert!(!forced_off.swap_rows());
 }
 

@@ -657,7 +657,7 @@ const META: &[Meta] = &[
         key: "runtime.swap_rows",
         label: "swapped act quant rows",
         group: Group::Runtime,
-        help: "On specs that quantise activations, let 2 to 64 row matrix multiplies (batched decode and speculative verify) use the native fp4 or fp8 kernel with the weights as the wide operand, and quantise activations from 2 rows instead of 9. Off keeps the previous kernels. Unset, it is on without speculation and off with it, so a verify window and a single row quantise activations the same way.",
+        help: "On specs that quantise activations, let 2 to 64 row matrix multiplies (batched decode and speculative verify) use the native fp4 or fp8 kernel with the weights as the wide operand, and quantise activations from 2 rows instead of 9. Off keeps the previous kernels. Unset, it is on for specs without an MTP layer and off for specs with one, so a verify window and a single row quantise activations the same way.",
         choices: &[],
         range: (0, 0),
     },
