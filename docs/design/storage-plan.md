@@ -83,4 +83,14 @@ Stage 1 slots: the #1858 replay in `stage_budget.rs` records resident 12,159,681
 
 `storage::expert_slots` (`crates/specrt/src/storage/sizing.rs`) is the one function that sizes the expert cache: `offload::expert_cache_slots` calls it, and the planner places the same count when given the same inputs. `crates/specrt/tests/cpu/storage_sizing.rs` pins six recorded inputs (the #1858 replay, the #1865 run and the #1954 run) to the slots each logged.
 
+## Residency selects the kernel (#2138)
+
+`kir::residency::Residency` (`Vram`, `PeerVram`, `HostPinned`, `Nvme`, `Streamed`) is a field of `kir::gemm::Request` and part of the selection key: the memo key and the measured pick key include it, and the pick key text is unchanged for `Vram`. `Residency::load_path(sequential)` gives the load shape: `Direct` (pointer plus cp.async as today), `StagingRing` (sequential host or streamed reads), `ZeroCopy` (random host reads) or `RowGather` (nvme, through the row cache).
+
+Plumbing: `Tier::residency()` maps a plan tier to a residency (pageable RAM and network have none), `StoragePlan::residency_of(dataset)` gives the residency holding most of a dataset's resident bytes, and `specrt::gemm::select_resident` passes it to `kir::gemm::select`.
+
+Only `Vram` has kernels. `kir::gemm::select` refuses any other residency with an `Unsupported` error naming the residency, so a plan row cannot silently run the VRAM kernel against host memory. `vram_residency_selects_the_same_kernel_source_and_others_are_refused_until_built` (`crates/specrt/tests/cpu/gemm_select.rs`) checks for every linear, token count and weight kind of the 27B, 4B and 0.6B specs that `Vram` returns an equal choice and equal emitted source to `select`. The golden `gemm-select-sm120.txt`, `linear_unchanged` and `no_arch_names` stay green.
+
+Not built yet: the HostPinned GEMV family and its paired A/B against the staging path (#2138 slice b). It needs GPU1, and the worker node that did slice a has no GPU. The KV split pass and the expert pointer table (slice c) wait on b clearing the bar.
+
 Tests: `crates/specrt/tests/cpu/storage_plan.rs` (fake machines and models) and the unit tests in `crates/specrt/src/storage/`.
