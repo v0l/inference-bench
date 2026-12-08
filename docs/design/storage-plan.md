@@ -91,6 +91,6 @@ Plumbing: `Tier::residency()` maps a plan tier to a residency (pageable RAM and 
 
 Only `Vram` has kernels. `kir::gemm::select` refuses any other residency with an `Unsupported` error naming the residency, so a plan row cannot silently run the VRAM kernel against host memory. `vram_residency_selects_the_same_kernel_source_and_others_are_refused_until_built` (`crates/specrt/tests/cpu/gemm_select.rs`) checks for every linear, token count and weight kind of the 27B, 4B and 0.6B specs that `Vram` returns an equal choice and equal emitted source to `select`. The golden `gemm-select-sm120.txt`, `linear_unchanged` and `no_arch_names` stay green.
 
-Not built yet: the HostPinned GEMV family and its paired A/B against the staging path (#2138 slice b). It needs GPU1, and the worker node that did slice a has no GPU. The KV split pass and the expert pointer table (slice c) wait on b clearing the bar.
+HostPinned was measured and stays refused (#2138 slice b): the same GEMV kernel reading mapped pinned host memory is 9 to 12 percent slower than the double buffered staging ring on GPU1, outputs bit identical, A/A spread under 0.8 percent ([../perf/host-pinned-gemv.md](../perf/host-pinned-gemv.md), `crates/specrt/tests/host_pinned_gemv.rs`). Host resident weights keep the staging ring. The KV split pass and the expert pointer table (slice c) wait on a second residency that clears the bar.
 
 Tests: `crates/specrt/tests/cpu/storage_plan.rs` (fake machines and models) and the unit tests in `crates/specrt/src/storage/`.
