@@ -62,9 +62,7 @@ fn probe(k: usize, window_tokens: Option<Vec<u32>>) -> Probe {
     tokens.truncate(k + 1);
     let row = SpecRow { slot: 0, token: t0, pos: p.len(), sampling: Sampling::GREEDY, step: 0, max_accept: 0 };
     let window = rt.trace_verify_window(row, &tokens[1..]).unwrap();
-    let single = (0..=k)
-        .map(|j| rt.trace_decode_row(&mut st, DecodeRow { slot: 0, token: tokens[j], pos: p.len() + j, sampling: Sampling::GREEDY, step: j as u32 }).unwrap())
-        .collect();
+    let single = (0..=k).map(|j| rt.trace_decode_row(&mut st, DecodeRow { slot: 0, token: tokens[j], pos: p.len() + j, sampling: Sampling::GREEDY, step: j as u32 }).unwrap()).collect();
     Probe { window, single, tokens, vocab, hidden, layers }
 }
 
