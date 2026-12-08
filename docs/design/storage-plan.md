@@ -67,14 +67,18 @@ A dataset is cut at its access unit (an expert, a layer, a row, a token cell). T
 | | Engine runs | Plan |
 |---|---|---|
 | expert entry | 18,800,640 B | 18,800,640 B |
-| expert slots in VRAM, stage 0 | 3,279 | 3,468 (+189, 5.8 percent) |
-| expert slots in VRAM, stage 1 | 3,359 | 3,502 (+143, 4.3 percent) |
+| expert slots in VRAM, stage 0 | 3,279 | 3,466 (+187, 5.7 percent) |
+| expert slots in VRAM, stage 1 | 3,359 | 3,500 (+141, 4.2 percent) |
 | VRAM used per card | GPU0 78.2 GB, GPU1 75.0 GB | 74.8 GB each (78 GB budget minus 3 GiB) |
 | non expert bytes on the card | 13.06 GB and 12.16 GB (`device_in_use` at cache build) | 9.58 GB and 8.94 GB |
 | KV reserve | 62.4 MB and 48.8 MB | 58.5 MB and 48.8 MB |
 | Engram tables | NVMe, 512 MB row cache per table | NVMe, 2 tables x 512 MB row cache reserved in host pinned |
 | host pinned for experts | 12 GB per stage | 24 GB less the row caches, shared by both stages |
 
-The plan is not within rounding of the engine and is not made to match. The whole gap is the non expert bytes: 13.06 GB against 9.58 GB is 3.48 GB, which is 185 slots of 18.8 MB, and 12.16 against 8.94 is 3.22 GB, 171 slots. The engine measures `device_in_use` from the card's free memory (`baseline_free - free`, `crates/specrt/src/runtime.rs`), so it also counts the CUDA context, the loaded kernel modules, the decode buffers and the other allocations the plan does not model. The plan counts weights, shared experts, embedding or head, scratch and activations only. Two further differences are not modelled: the engine splits the 24 GB host budget per stage while the plan pools it, and the stage cut and context come from the run configuration, which the plan takes as given.
+The plan is not made to match. The engine measures `device_in_use` from the card's free memory (`baseline_free - free`, `crates/specrt/src/runtime.rs`), so it also counts the CUDA context, loaded kernel modules and decode buffers. The profile records a measured per card `context_overhead_bytes` (`hostbench --profile --fixture <dir>` loads a tiny fixture through the engine and subtracts weights, KV and prefill activations from `device_bytes`: 37.8 MB on this desktop) and the plan subtracts it. That is far under the gap, so the remainder (3.5 GB on stage 0, 2.6 GB on stage 1 of unmodelled engine bytes) is a property of the real model that a tiny fixture cannot show: kernel modules and buffers sized by the real hidden and vocabulary widths, and the non expert bytes the anatomy does not count. The test `v41_flash_two_card_plan_against_the_1858_and_1864_runs` asserts the planned slots are at least the engine's and at most the engine's plus those unmodelled bytes divided by the entry size, with no percentage. The host pinned pool is split per stage like `with_stage_host_budget`.
+
+## Engine reads the shared sizing rule
+
+`storage::expert_slots` (`crates/specrt/src/storage/sizing.rs`) is the one function that sizes the expert cache: `offload::expert_cache_slots` calls it, and the planner places the same count when given the same inputs. `crates/specrt/tests/cpu/storage_sizing.rs` pins the #1858 and #1864 inputs to 3,279 and 3,359 slots.
 
 Tests: `crates/specrt/tests/cpu/storage_plan.rs` (fake machines and models) and the unit tests in `crates/specrt/src/storage/`.

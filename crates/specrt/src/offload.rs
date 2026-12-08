@@ -671,14 +671,19 @@ pub fn log_alloc_failure(kind: AllocKind, bytes: u64, pinned_held: u64) {
 }
 
 pub fn expert_cache_slots(z: &SlotSizing) -> usize {
-    let wanted = if z.explicit > 0 {
-        z.explicit
-    } else {
-        let room = z.vram_budget.saturating_sub(z.resident + z.staging + z.kv_reserve + EXPERT_CACHE_HEADROOM);
-        let fits = z.device_free.saturating_sub(EXPERT_CACHE_HEADROOM + z.kv_reserve);
-        (room.min(fits) / z.entry.max(1)).min(usize::MAX as u64 / 2) as usize
-    };
-    wanted.clamp(z.top_k.min(z.local), z.local * z.cached_layers.max(1))
+    crate::storage::expert_slots(&crate::storage::SlotInputs {
+        explicit: z.explicit,
+        vram_budget: z.vram_budget,
+        resident: z.resident,
+        staging: z.staging,
+        kv_reserve: z.kv_reserve,
+        entry: z.entry,
+        local: z.local,
+        cached_layers: z.cached_layers,
+        top_k: z.top_k,
+        device_free: z.device_free,
+        headroom: EXPERT_CACHE_HEADROOM,
+    })
 }
 
 pub fn scratch_slots(slots: usize, top_k: usize) -> usize {
