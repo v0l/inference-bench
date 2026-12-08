@@ -39,7 +39,9 @@ pub struct PlanReport {
 fn bound_report(b: &Bound) -> BoundReport {
     match b {
         Bound::Ceiling(c) => BoundReport { link: Some(c.link.label()), tokens_per_second: Some(c.tokens_per_second), note: c.note.clone() },
-        Bound::Unmeasured(links) => BoundReport { link: None, tokens_per_second: None, note: format!("{UNMEASURED}: no bandwidth for {}", links.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ")) },
+        Bound::Unmeasured(links) => {
+            BoundReport { link: None, tokens_per_second: None, note: format!("{UNMEASURED}: no bandwidth for {}", links.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ")) }
+        }
         Bound::NoTraffic => BoundReport { link: None, tokens_per_second: None, note: "no traffic".into() },
     }
 }
@@ -67,12 +69,7 @@ impl PlanReport {
                 }
             })
             .collect();
-        PlanReport {
-            rows,
-            unplaced: plan.unplaced.iter().map(|(d, b)| (d.label().into(), *b)).collect(),
-            decode: bound_report(&plan.decode_bound),
-            prefill: bound_report(&plan.prefill_bound),
-        }
+        PlanReport { rows, unplaced: plan.unplaced.iter().map(|(d, b)| (d.label().into(), *b)).collect(), decode: bound_report(&plan.decode_bound), prefill: bound_report(&plan.prefill_bound) }
     }
 
     pub fn text(&self) -> String {
@@ -83,7 +80,15 @@ impl PlanReport {
                 _ => "whole".into(),
             };
             let source = r.source.as_ref().map_or(String::new(), |s| format!(" (from {s})"));
-            o.push_str(&format!("{:<20}{:<14}{:>12}{:>12}{:>6.0}%{:>14}  {plan}{source}\n", r.dataset, r.tier, human(r.resident_bytes), human(r.total_bytes), r.fraction * 100.0, human(r.decode_bytes_per_token)));
+            o.push_str(&format!(
+                "{:<20}{:<14}{:>12}{:>12}{:>6.0}%{:>14}  {plan}{source}\n",
+                r.dataset,
+                r.tier,
+                human(r.resident_bytes),
+                human(r.total_bytes),
+                r.fraction * 100.0,
+                human(r.decode_bytes_per_token)
+            ));
         }
         for (d, b) in &self.unplaced {
             o.push_str(&format!("unplaced: {d} {}\n", human(*b)));
@@ -153,7 +158,20 @@ mod tests {
     use super::*;
 
     fn row(dataset: Dataset, tier: Tier, bytes: u64) -> ReportRow {
-        ReportRow { dataset: dataset.label().into(), tier: tier.label(), card: None, units: 1, resident_bytes: bytes, total_bytes: bytes, fraction: 1.0, partial: None, miss_policy: None, decode_bytes_per_token: 0, prefill_bytes_per_token: 0, source: None }
+        ReportRow {
+            dataset: dataset.label().into(),
+            tier: tier.label(),
+            card: None,
+            units: 1,
+            resident_bytes: bytes,
+            total_bytes: bytes,
+            fraction: 1.0,
+            partial: None,
+            miss_policy: None,
+            decode_bytes_per_token: 0,
+            prefill_bytes_per_token: 0,
+            source: None,
+        }
     }
 
     #[test]

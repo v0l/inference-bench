@@ -63,7 +63,20 @@ mod tests {
     use crate::storage::{BoundReport, Dataset, Tier};
 
     fn report() -> PlanReport {
-        let row = |d: Dataset| ReportRow { dataset: d.label().into(), tier: Tier::Nvme.label(), card: None, units: 1, resident_bytes: 1, total_bytes: 1, fraction: 1.0, partial: None, miss_policy: None, decode_bytes_per_token: 0, prefill_bytes_per_token: 0, source: None };
+        let row = |d: Dataset| ReportRow {
+            dataset: d.label().into(),
+            tier: Tier::Nvme.label(),
+            card: None,
+            units: 1,
+            resident_bytes: 1,
+            total_bytes: 1,
+            fraction: 1.0,
+            partial: None,
+            miss_policy: None,
+            decode_bytes_per_token: 0,
+            prefill_bytes_per_token: 0,
+            source: None,
+        };
         let b = || BoundReport { link: None, tokens_per_second: None, note: String::new() };
         PlanReport { rows: vec![row(Dataset::Weights), row(Dataset::Engram)], unplaced: vec![], decode: b(), prefill: b() }
     }

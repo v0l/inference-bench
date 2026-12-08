@@ -42,7 +42,11 @@ fn a_loaded_model_carries_its_plan_in_models_and_metrics() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["data"][0]["storage_plan"]["rows"][0]["dataset"], "experts", "{body}");
     let m = rig.metrics();
-    assert!(m.contains("inference_storage_planned_resident_bytes{model_name=\"a\"") || m.contains("inference_storage_planned_resident_bytes{engine=\"0\",model_name=\"a\",dataset=\"experts\",tier=\"vram0\"} 1000"), "{m}");
+    assert!(
+        m.contains("inference_storage_planned_resident_bytes{model_name=\"a\"")
+            || m.contains("inference_storage_planned_resident_bytes{engine=\"0\",model_name=\"a\",dataset=\"experts\",tier=\"vram0\"} 1000"),
+        "{m}"
+    );
     assert!(m.contains("inference_storage_measured_resident_bytes{engine=\"0\",model_name=\"a\",dataset=\"experts\",tier=\"vram0\"} 900"), "{m}");
     assert!(m.contains("inference_storage_hit_ratio{engine=\"0\",model_name=\"a\",dataset=\"experts\",tier=\"vram0\"} 0.5"), "{m}");
     assert!(m.contains("inference_storage_moved_bytes_total{engine=\"0\",model_name=\"a\",dataset=\"experts\",tier=\"vram0\"} 7"), "{m}");

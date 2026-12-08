@@ -24,6 +24,7 @@ fn server(models: &[&str]) -> FakeServer {
         usage: Some((12, 3)),
         fail_status: None,
         offload: None,
+        storage: None,
         vision: false,
         files: Default::default(),
         sessions: Default::default(),
