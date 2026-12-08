@@ -41,6 +41,8 @@ pub struct LaunchArgs {
     pub detach: bool,
     #[arg(long, value_enum, default_value = "text")]
     pub output: Output,
+    #[arg(long, help = "Same as --output json")]
+    pub json: bool,
     #[arg(long, value_enum, default_value = "local", help = "local listens on 127.0.0.1; lan listens on every interface and generates an API key")]
     pub access: Access,
     #[arg(long, default_value_t = 8080)]
@@ -150,6 +152,7 @@ pub struct Plan {
     pub verdict: String,
     pub access: String,
     pub bind: String,
+    pub storage: specrt::storage::PlanReport,
 }
 
 pub fn plan_text(p: &Plan) -> String {
@@ -169,7 +172,29 @@ pub fn plan_text(p: &Plan) -> String {
     line(&mut o, "free gpu", p.free_gpu_bytes.map(human_size).unwrap_or_else(|| "unknown, no GPU reading".into()));
     line(&mut o, "fit", p.verdict.clone());
     line(&mut o, "listen", format!("{} ({})", p.bind, p.access));
+    o.push('\n');
+    o.push_str(&p.storage.text());
     o
+}
+
+pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPlan) -> specrt::storage::PlanReport {
+    use specrt::storage::{Card, MachineCaps, MachineProfile, MachineTiers, PlanParams, PlanReport};
+    let cards: Vec<Card> = match args.assume_free_mib {
+        Some(m) => vec![Card { free_bytes: m << 20, bandwidth_gbs: None, budget: None, context_overhead: 0 }],
+        None => inference_bench_core::gpu::sample().iter().map(|g| Card { free_bytes: g.total_bytes.saturating_sub(g.used_bytes), bandwidth_gbs: None, budget: None, context_overhead: 0 }).collect(),
+    };
+    let profile = MachineProfile::load(&MachineProfile::default_path()).ok().flatten();
+    let ram = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| specrt::hardware::parse_meminfo(&t).1);
+    let nvme_free = profile.as_ref().and_then(|p| p.nvme_path.as_ref()).map_or(0, |d| specrt::sessions::available_bytes(Path::new(d)));
+    let caps = MachineCaps { cards, unified: false, ram_available: ram, vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free, network_free: 0 };
+    let tiers = MachineTiers::build(&caps, profile.as_ref());
+    let extras = match &described.structure {
+        Some(st) => specrt::storage::extras_with_checkpoint(&described.spec, st, lp.ctx),
+        None => specrt::storage::extras_from_spec(&described.spec, lp.ctx),
+    };
+    let params = PlanParams::new(lp.ctx, lp.seqs, lp.ctx);
+    let plan = specrt::storage::plan(&specrt::storage::demands(&described.anatomy, &extras, &params), &tiers);
+    PlanReport::new(&plan, &[])
 }
 
 fn free_gpu(args: &LaunchArgs) -> Option<u64> {
@@ -279,6 +304,7 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
             Access::Lan => "LAN, API key required".into(),
         },
         bind,
+        storage: storage_report(args, &described, &lp),
     };
     let _ = data;
     Ok((plan, download))
@@ -502,6 +528,11 @@ fn detach(args: &LaunchArgs, data: &Path) -> Result<()> {
 }
 
 pub fn run(args: &LaunchArgs, data: &Path) -> Result<()> {
+    let mut args = args.clone();
+    if args.json {
+        args.output = Output::Json;
+    }
+    let args = &args;
     if args.status {
         return status(data, args.output);
     }
@@ -593,6 +624,7 @@ mod tests {
             stop: false,
             detach: false,
             output: Output::Json,
+            json: false,
             access: Access::Local,
             port: 8080,
             api_key: None,
@@ -625,6 +657,23 @@ mod tests {
         assert_eq!(plan.total_bytes, lp.estimate.total());
         assert_eq!(plan.kv_cache_bytes, lp.kv_bytes);
         assert!(plan_text(&plan).contains("nothing, the weights are on disk"));
+    }
+
+    #[test]
+    fn the_plan_table_lists_every_dataset_and_works_without_a_gpu() {
+        let mut a = args(fixture("tiny-qwen3.5").to_str().unwrap());
+        a.assume_free_mib = Some(0);
+        let settings = Settings::default();
+        let data = std::env::temp_dir();
+        let src = resolve(&a, &data, &settings).unwrap();
+        let (plan, _) = build_plan(&a, &data, &settings, &src).unwrap();
+        let text = plan_text(&plan);
+        assert!(text.contains("dataset") && text.contains("weights") && text.contains("decode bound"), "{text}");
+        assert!(plan.storage.rows.iter().any(|r| r.dataset == "weights"));
+        let json = serde_json::to_value(&plan).unwrap();
+        assert!(json["storage"]["rows"].as_array().is_some_and(|r| !r.is_empty()));
+        let back: specrt::storage::PlanReport = serde_json::from_value(json["storage"].clone()).unwrap();
+        assert_eq!(back, plan.storage);
     }
 
     #[test]
