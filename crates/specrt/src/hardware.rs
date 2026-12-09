@@ -269,6 +269,15 @@ pub fn cuda_context(device: usize) -> Result<std::sync::Arc<cudarc::driver::Cuda
     cudarc::driver::CudaContext::new(device).map_err(|e| anyhow!("CUDA device {device}: {e:?}"))
 }
 
+pub fn set_wait(ctx: &cudarc::driver::CudaContext, wait: crate::spec::WaitMode) -> Result<()> {
+    use cudarc::driver::sys::CUctx_flags as F;
+    let flags = match wait {
+        crate::spec::WaitMode::Spin => F::CU_CTX_SCHED_SPIN,
+        crate::spec::WaitMode::Block => F::CU_CTX_SCHED_BLOCKING_SYNC,
+    };
+    ctx.set_flags(flags).map_err(|e| anyhow!("CUDA wait mode: {e:?}"))
+}
+
 pub fn nvrtc_present() -> bool {
     unsafe { cudarc::nvrtc::sys::is_culib_present() }
 }

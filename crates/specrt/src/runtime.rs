@@ -1461,6 +1461,7 @@ impl Runtime {
         let batch = 1;
         let load_started = Instant::now();
         let ctx = crate::hardware::cuda_context(range.device).context("cuda init")?;
+        crate::hardware::set_wait(&ctx, spec.runtime.wait)?;
         let free_before = ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0);
         unsafe { ctx.disable_event_tracking() };
         let stream = ctx.new_stream()?;

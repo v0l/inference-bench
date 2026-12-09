@@ -686,6 +686,14 @@ const META: &[Meta] = &[
         range: (0, 0),
     },
     Meta {
+        key: "runtime.wait",
+        label: "gpu wait",
+        group: Group::Runtime,
+        help: "How the engine thread waits for the GPU. block sleeps until the GPU signals, so the thread uses almost no CPU. spin polls in a tight loop and holds one core at 100 percent.",
+        choices: &["spin", "block"],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.vision.precision",
         label: "vision precision",
         group: Group::Runtime,
@@ -1103,6 +1111,7 @@ fn populated_runtime() -> RuntimeOptions {
         unsplit: vec!["x".into()],
         split_activations: Some(false),
         gemm_fp32: true,
+        wait: crate::spec::WaitMode::Spin,
         chunked_scan: false,
         swap_rows: Some(false),
         fp4_tma: false,

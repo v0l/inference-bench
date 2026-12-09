@@ -143,6 +143,10 @@ For running beside vLLM or other GPU jobs, in the server config:
 | `min_free_vram_mib` | Refuse a load with 503 and `Retry-After` (`retry_after_secs`) while the GPU has less free than this. A loaded model keeps serving |
 | `before_load` | Shell command run before every load (`INFERENCE_BENCH_MODEL` is set); a non-zero exit refuses the load with 503. Use it to stop or wait for another job |
 
+### Waiting for the GPU
+
+The engine thread sleeps while the GPU works. `runtime.wait` (spec `[runtime] wait`, or `[engine]` in the server config) is `block` by default: the CUDA context is created with `CU_CTX_SCHED_BLOCKING_SYNC`, so every stream synchronise sleeps on a driver interrupt and the thread uses almost no CPU. `spin` keeps the old behaviour, where the driver polls a timestamp in a tight loop and holds one core at 100 percent. The test `crates/specrt/tests/gpu_wait.rs` measures both against a 400 ms kernel.
+
 `/health` has `status: "ok" | "loading" | "unloaded"` and `unloaded_models`; `/v1/models` entries carry `status: "loaded" | "loading" | "unloaded"`.
 
 ## Launch and connect
