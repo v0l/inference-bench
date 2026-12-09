@@ -3078,7 +3078,7 @@ impl Runtime {
     }
 
     pub fn trim_device_pool(&mut self) -> bool {
-        let _ = self.stream.synchronize();
+        let _ = self.ctx.synchronize();
         unsafe {
             let Ok(pool) = cudarc::driver::result::device::get_default_mem_pool(self.ctx.cu_device()) else { return false };
             cudarc::driver::result::mem_pool::trim_to(pool, 0).is_ok()

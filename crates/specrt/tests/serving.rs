@@ -788,3 +788,32 @@ fn repeated_parking_leaves_no_pinned_memory_behind() {
     drop(held);
     assert_eq!(rt.host_pool().used(), 0);
 }
+
+#[test]
+#[ignore = "needs a CUDA GPU, takes nearly all its free memory for a moment"]
+fn a_freed_vision_sized_workspace_leaves_the_state_acquire_refused_until_the_pool_is_trimmed() {
+    use cudarc::driver::CudaContext;
+    let s = spec_for("tiny-qwen3.5");
+    let slots = 2;
+    let pages = 512usize.div_ceil(specrt::codegen::PAGE);
+    let layout = Layout { max_ctx: 512, slots, kv_blocks: slots * pages, prefill_chunk: 192, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
+    let mut rt = Runtime::load_layout(&s, layout).unwrap();
+    let ctx = CudaContext::new(0).unwrap();
+    let stream = ctx.default_stream();
+    let free_before = ctx.mem_get_info().unwrap().0;
+    let workspace = free_before - (200usize << 20);
+    let big = unsafe { stream.alloc::<u8>(workspace) }.unwrap();
+    let during = ctx.mem_get_info().unwrap().0;
+    drop(big);
+    let after_free = ctx.mem_get_info().unwrap().0;
+    println!("free MiB: before {} during {} after the workspace is freed {}", free_before >> 20, during >> 20, after_free >> 20);
+    let refused = rt.acquire_state(0);
+    println!("acquire_state after the free: {:?}", refused.as_ref().map(|_| "accepted").map_err(|e| e.to_string()));
+    let trimmed = rt.trim_device_pool();
+    let after_trim = ctx.mem_get_info().unwrap().0;
+    println!("trim_device_pool {trimmed}, free MiB after trim {}", after_trim >> 20);
+    let accepted = rt.acquire_state(0);
+    println!("acquire_state after the trim: {:?}", accepted.as_ref().map(|_| "accepted").map_err(|e| e.to_string()));
+    assert!(refused.is_err(), "the freed workspace did not stay cached in the pool");
+    assert!(accepted.is_ok());
+}
