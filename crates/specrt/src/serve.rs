@@ -1869,9 +1869,8 @@ mod watchdog_tests {
         let (stuck, stuck_rx) = job();
         tx.send(stuck).unwrap();
         let failure = loop {
-            match stuck_rx.recv_timeout(Duration::from_secs(5)).expect("the stalled request must be failed, not left waiting") {
-                SeqEvent::Failed(e) => break e,
-                _ => {}
+            if let SeqEvent::Failed(e) = stuck_rx.recv_timeout(Duration::from_secs(5)).expect("the stalled request must be failed, not left waiting") {
+                break e;
             }
         };
         assert!(failure.contains(STALLED_MARKER), "{failure}");
