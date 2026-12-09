@@ -292,7 +292,10 @@ pub fn storage_series(o: &mut String, s: &Stats) {
     for r in &plan.rows {
         let _ = writeln!(o, "inference_storage_planned_resident_bytes{{dataset=\"{}\",tier=\"{}\"}} {}", r.dataset, r.tier, r.resident_bytes);
     }
-    let _ = writeln!(o, "# HELP inference_storage_measured_resident_bytes Bytes the engine holds resident per dataset and tier, where it knows them.\n# TYPE inference_storage_measured_resident_bytes gauge");
+    let _ = writeln!(
+        o,
+        "# HELP inference_storage_measured_resident_bytes Bytes the engine holds resident per dataset and tier, where it knows them.\n# TYPE inference_storage_measured_resident_bytes gauge"
+    );
     for m in &s.storage_measured {
         let _ = writeln!(o, "inference_storage_measured_resident_bytes{{dataset=\"{}\",tier=\"{}\"}} {}", m.dataset.label(), m.tier.label(), m.resident_bytes);
     }
