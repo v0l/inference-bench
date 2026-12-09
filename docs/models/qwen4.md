@@ -37,6 +37,10 @@ Nothing needs a new kir primitive or pipeline feature, so the engine pieces step
 ~/.agents/bin/gpu-run 1 --min-free 2000 -- cargo test -p inference-bench-specrt --test qwen4 -- --ignored
 ```
 
+## RadixArk NVFP4 checkpoint (modelopt 0.48.0)
+
+`RadixArk/Qwen4-35B-A3B-NVFP4` writes `hf_quant_config.json` with `producer.name = modelopt` and no `quant_method`, and its `quantized_layers` entries carry no `weight_scale_encoding`. The loader reads the producer name as the method (a rule's `defaults` already fill a missing `weight_scale_encoding`, the missing `quant_method` was what stopped the match), so the entries map to the plain `nvfp4` rule. 40 expert entries are NVFP4 (`mlp.experts`, stored per expert as `gate_proj`, `up_proj`, `down_proj` with `weight`, `weight_scale`, `weight_scale_2`, `input_scale`), one is FP8 (`layers.1.ple.ple_embedding.ngram_embedding`, 128 `shard_N.weight` tensors with one `weight_scale` for the joined table). Everything else is bf16: attention (`self_attn` with the indexer on the 10 full layers, `linear_attn` on the 30 others), the router `mlp.gate`, `shared_expert`, `shared_expert_gate`, the hyper connection mixers, norms, `lm_head`, and the `mtp.*` layer. The vision tower is 333 bf16 `model.visual.*` tensors, ignored. No new kir primitive is needed. Loaded on one 96 GB card (45.6 GB of weights, `max_num_seqs = 2`, 2048 context), greedy `The capital of France is` continues ` Paris. The capital of France is Paris.` and a chat turn answers `Paris`. The single stream engine (`max_num_seqs` unset) refuses this family: it needs the batched path.
+
 ## Real load plan
 
 The planner counts 111.0 GB for the text and MTP weights (hub 113.6 GB with the vision tower), so one 96 GB card does not hold it. Two cards (192 GB) hold it with about 80 GB left for KV and activations, so the plan is a two stage split across both cards with no host or NVMe tier; one card plus host RAM also works but is slower. The n-gram table (128 shards joined into one `ple_table`, bf16) sits on the first stage. 
