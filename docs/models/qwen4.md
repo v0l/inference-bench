@@ -43,7 +43,14 @@ Nothing needs a new kir primitive or pipeline feature, so the engine pieces step
 
 ## Reference check
 
-No reference could be produced on this host: vLLM 0.34.0 in `~/.venv-vllm` has no Qwen4 Moe model (only `Qwen4Exp*`), transformers 5.24.1 there has no `qwen4_moe`, and the model card prints no expected output (it points to SGLang). The gate is `the_real_nvfp4_checkpoint_matches_the_reference_logits_and_the_first_64_greedy_tokens` in `crates/specrt/tests/qwen4.rs`, run by `crates/specrt/scripts/qwen4_real_gate.sh` under `gpu-run 1`. It needs `QWEN4_REAL_REF_DIR` with `real.ref.json` (`tokens`, `greedy` with 64 ids) and `real.logits.bin` (f32 last prompt row) from SGLang or transformers 5.27 on the bf16 `Qwen/Qwen4-35B-A3B`, and reports the max abs logit difference and the first divergent greedy token.
+No external logit comparison has run yet, so no tolerance is set: the comparison test only asserts what it can justify and prints the measured numbers. A transformers 5.27 reference exists: `crates/specrt/scripts/qwen4_real_reference.py` runs `Qwen/Qwen4-35B-A3B` in bf16 (venv `/mnt/data/supw/ref-venv`, transformers 5.27.0, torch 2.15, `device_map=auto` on GPU1 with `max_memory` 88 GiB) for the prompt `The capital of France is` and 64 greedy tokens, and writes `real.ref.json`, `real.logits.bin` (64 rows of f32 logits) and `real.final.bin` (the last layer stream of the last prompt token). vLLM 0.34.0 in `~/.venv-vllm` has no Qwen4 Moe model and the model card prints no expected output. Both real gates run through `crates/specrt/scripts/qwen4_real_gate.sh <test name>` under `gpu-run 1` after waiting for 47 GB of MemAvailable.
+
+Gates in `crates/specrt/tests/qwen4.rs`:
+
+- `the_real_nvfp4_checkpoint_decodes_deterministically_and_one_slot_agrees_with_two`: structural only. Logits finite, 64 greedy tokens equal across two runs on one slot, and equal between a one slot and a two slot runtime (the request on slot 1), with the max abs logit difference printed for both.
+- `the_real_nvfp4_checkpoint_agrees_with_the_transformers_bf16_reference` (needs `QWEN4_REAL_REF_DIR`): prints the cosine of the final stream, the prefill and decode max abs logit differences, teacher forced top 1 agreement and the first divergent free running greedy token. It asserts the prefill top token and teacher forced top 1 at 90 percent or more of 63 positions, the same rule as `real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs` in `real27b.rs` (`top1 * 10 >= total * 9`). Max abs logit difference has no bound: the NVFP4 quantisation error of a 35B MoE is not known until measured, and the `ERROR_BOUND` of 1e-4 in `fp4_batch.rs` compares a kernel with its own reference, which does not apply to bf16 against NVFP4.
+
+The tiny fixture tolerance is 1e-3 (the reference decode against its own recompute measured 2.1e-5).
 
 ## Real load plan
 
