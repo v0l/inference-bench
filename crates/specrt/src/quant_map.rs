@@ -66,7 +66,13 @@ impl QuantMap {
             }
             match crate::family::first_match(&rule.tensor_rules, &entry) {
                 Some(f) => out.insert(module.clone(), f),
-                None => bail!("{module}: the quantisation entry {} matches none of the {} known layouts (it was read with {} {}); the weights cannot be loaded as written", layers[module], rule.tensor_rules.len(), rule.method_key, entry.get(rule.method_key.as_str()).and_then(|m| m.as_str()).unwrap_or("unstated")),
+                None => bail!(
+                    "{module}: the quantisation entry {} matches none of the {} known layouts (it was read with {} {}); the weights cannot be loaded as written",
+                    layers[module],
+                    rule.tensor_rules.len(),
+                    rule.method_key,
+                    entry.get(rule.method_key.as_str()).and_then(|m| m.as_str()).unwrap_or("unstated")
+                ),
             };
         }
         Ok(QuantMap(out))

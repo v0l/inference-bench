@@ -237,5 +237,12 @@ fn an_unmatched_entry_is_explained_in_words() {
     let ck = Checkpoint::open(&dir).unwrap();
     let err = ck.quant_map().expect_err("must refuse").to_string();
     std::fs::remove_dir_all(&dir).ok();
-    assert!(err.contains("model.language_model.layers.0.mlp.experts") && err.contains("\"quant_algo\":\"NVFP4\"") && err.contains("\"group_size\":32") && err.contains("none of the") && err.contains("modelopt"), "{err}");
+    assert!(
+        err.contains("model.language_model.layers.0.mlp.experts")
+            && err.contains("\"quant_algo\":\"NVFP4\"")
+            && err.contains("\"group_size\":32")
+            && err.contains("none of the")
+            && err.contains("modelopt"),
+        "{err}"
+    );
 }
