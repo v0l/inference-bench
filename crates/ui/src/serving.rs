@@ -82,9 +82,14 @@ pub fn readings(r: &Reading, per_minute: f64) -> Vec<(&'static str, String, egui
             out.push(("draft accepted", percent(s.spec_accepted, s.spec_drafted).unwrap_or_default(), TRACE));
         }
         out.push(("preemptions", s.preemptions.to_string(), TRACE));
+        if let Some(secs) = s.scheduler.stalled_secs {
+            out.push(("stalled", format!("stalled for {secs:.0} s"), STALLED));
+        }
     }
     out
 }
+
+const STALLED: egui::Color32 = egui::Color32::from_rgb(220, 60, 60);
 
 pub fn offload_readings(r: &Reading, stream_bytes_s: f64) -> Vec<(&'static str, String, egui::Color32)> {
     let Some(o) = r.serving.as_ref().and_then(|s| s.offload) else { return Vec::new() };

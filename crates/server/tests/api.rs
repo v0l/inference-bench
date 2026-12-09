@@ -220,6 +220,8 @@ fn missing_or_wrong_key_is_401_and_health_stays_open() {
     assert_eq!(rig.get("/health", None).0, 200);
     assert_eq!(rig.get("/v1/models", None).0, 401);
     assert_eq!(rig.get("/admin/models", None).0, 401);
+    assert_eq!(rig.get("/v1/debug/scheduler", None).0, 401);
+    assert_eq!(rig.get("/v1/debug/scheduler", Some("sk-secret-one")).0, 200);
     rig.stop();
 }
 
@@ -634,6 +636,7 @@ const ROUTES: &[&str] = &[
     "/admin/models/{id}/load",
     "/admin/models/{id}/unload",
     "/admin/specs",
+    "/v1/debug/scheduler",
 ];
 
 #[test]
