@@ -185,6 +185,16 @@ fn the_real_glm5_3_checkpoint_layout_is_understood() {
 }
 
 #[test]
+#[ignore = "needs the RadixArk Qwen4 NVFP4 checkpoint on disk; reads only the shard headers"]
+fn the_real_qwen4_nvfp4_checkpoint_layout_is_understood() {
+    let ck = Checkpoint::for_repo("RadixArk/Qwen4-35B-A3B-NVFP4").unwrap();
+    let map = ck.quant_map().unwrap();
+    assert_eq!(map.0.len(), 41);
+    assert_eq!(map.counts().get(&TensorQuant::Nvfp4), Some(&40));
+    ck.check_quant_layout(&map).unwrap();
+}
+
+#[test]
 fn a_checkpoint_without_quantized_layers_has_an_empty_map() {
     let dir = write("none", &[t("model.embed_tokens.weight", Dtype::BF16, &[16, 64])], &serde_json::json!({ "quant_method": "fp8" }));
     let ck = Checkpoint::open(&dir).unwrap();
@@ -193,4 +203,39 @@ fn a_checkpoint_without_quantized_layers_has_an_empty_map() {
     ck.check_quant_layout(&map).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     let _: QuantMap = Default::default();
+}
+
+fn modelopt_048_config() -> serde_json::Value {
+    serde_json::json!({
+        "producer": { "name": "modelopt", "version": "0.48.0" },
+        "quantization": {
+            "quant_algo": "MIXED_PRECISION",
+            "kv_cache_quant_algo": null,
+            "quantized_layers": {
+                "model.language_model.layers.0.mlp.experts": { "quant_algo": "NVFP4", "group_size": 16 },
+                "model.language_model.layers.1.ple.ple_embedding.ngram_embedding": { "quant_algo": "FP8" }
+            }
+        }
+    })
+}
+
+#[test]
+fn a_modelopt_file_that_names_only_its_producer_maps_as_plain_nvfp4() {
+    let dir = write("plain", &[t("model.embed_tokens.weight", Dtype::BF16, &[16, 64])], &modelopt_048_config());
+    let ck = Checkpoint::open(&dir).unwrap();
+    let map = ck.quant_map().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(map.tensor("model.language_model.layers.0.mlp.experts.gate_up_proj"), Some(TensorQuant::Nvfp4));
+    assert_eq!(map.tensor("model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"), Some(TensorQuant::Fp8));
+}
+
+#[test]
+fn an_unmatched_entry_is_explained_in_words() {
+    let mut config = modelopt_048_config();
+    config["quantization"]["quantized_layers"]["model.language_model.layers.0.mlp.experts"] = serde_json::json!({ "quant_algo": "NVFP4", "group_size": 32 });
+    let dir = write("words", &[t("model.embed_tokens.weight", Dtype::BF16, &[16, 64])], &config);
+    let ck = Checkpoint::open(&dir).unwrap();
+    let err = ck.quant_map().expect_err("must refuse").to_string();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(err.contains("model.language_model.layers.0.mlp.experts") && err.contains("\"quant_algo\":\"NVFP4\"") && err.contains("\"group_size\":32") && err.contains("none of the") && err.contains("modelopt"), "{err}");
 }

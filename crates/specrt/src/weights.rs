@@ -603,7 +603,12 @@ impl Checkpoint {
             Ok(Some(serde_json::from_str(&text).with_context(|| path.display().to_string())?))
         };
         if let Some(q) = read("hf_quant_config.json")? {
-            return Ok(Some(q.get("quantization").filter(|v| v.is_object()).cloned().unwrap_or(q)));
+            let producer = q.get("producer").and_then(|p| p.get("name")).cloned();
+            let mut inner = q.get("quantization").filter(|v| v.is_object()).cloned().unwrap_or(q);
+            if let (Some(name), Some(map)) = (producer, inner.as_object_mut()) {
+                map.entry("quant_method").or_insert(name);
+            }
+            return Ok(Some(inner));
         }
         Ok(read("config.json")?.and_then(|c| c.get("quantization_config").or_else(|| c.get("text_config")?.get("quantization_config")).cloned()))
     }

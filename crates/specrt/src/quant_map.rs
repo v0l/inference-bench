@@ -66,7 +66,7 @@ impl QuantMap {
             }
             match crate::family::first_match(&rule.tensor_rules, &entry) {
                 Some(f) => out.insert(module.clone(), f),
-                None => bail!("{module}: quantisation {} is not supported", layers[module]),
+                None => bail!("{module}: the quantisation entry {} matches none of the {} known layouts (it was read with {} {}); the weights cannot be loaded as written", layers[module], rule.tensor_rules.len(), rule.method_key, entry.get(rule.method_key.as_str()).and_then(|m| m.as_str()).unwrap_or("unstated")),
             };
         }
         Ok(QuantMap(out))
@@ -143,7 +143,7 @@ impl QuantMap {
         for (name, t) in tensors {
             let Some(module) = name.strip_suffix(".weight") else { continue };
             match self.owner(name) {
-                Some((_, f)) => check_weight(module, t, f, tensors)?,
+                Some((owner, f)) => check_weight(module, owner, t, f, tensors)?,
                 None => ensure!(!matches!(t.dtype, Dtype::F8_E4M3 | Dtype::U8), "{name} is {:?} but no quantized_layers entry covers it", t.dtype),
             }
         }
@@ -166,9 +166,10 @@ fn scalar(tensors: &BTreeMap<String, Tensor>, name: &str, format: TensorQuant) -
     Ok(())
 }
 
-fn check_weight(module: &str, w: &Tensor, format: TensorQuant, tensors: &BTreeMap<String, Tensor>) -> Result<()> {
+fn check_weight(module: &str, owner: &str, w: &Tensor, format: TensorQuant, tensors: &BTreeMap<String, Tensor>) -> Result<()> {
     let weight = format!("{module}.weight");
-    let scale = format!("{module}.weight_scale");
+    let scale_owner = if tensors.contains_key(&format!("{module}.weight_scale")) || tensors.contains_key(&format!("{module}.weight_scale_2")) { module } else { owner };
+    let scale = format!("{scale_owner}.weight_scale");
     ensure!(w.shape.len() == 2, "{weight} has shape {:?}, expected a matrix", w.shape);
     let (rows, stored) = (w.shape[0], w.shape[1]);
     let csf = CSF_PARTS.map(|p| format!("{scale}.csf32_{p}"));
