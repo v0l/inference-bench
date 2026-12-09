@@ -3077,6 +3077,14 @@ impl Runtime {
         self.gdn.as_ref().map_or(0, |gb| gb.conv_pool.stride_bytes() + gb.ssm_pool.stride_bytes())
     }
 
+    pub fn trim_device_pool(&mut self) -> bool {
+        let _ = self.stream.synchronize();
+        unsafe {
+            let Ok(pool) = cudarc::driver::result::device::get_default_mem_pool(self.ctx.cu_device()) else { return false };
+            cudarc::driver::result::mem_pool::trim_to(pool, 0).is_ok()
+        }
+    }
+
     pub fn state_mapped_bytes(&self) -> usize {
         if let Some(mb) = &self.mixer {
             return mb.states.iter().map(|s| s.pool.mapped_bytes()).sum();

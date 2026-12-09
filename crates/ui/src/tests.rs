@@ -1344,6 +1344,29 @@ fn the_server_tab_kv_total_is_the_shared_pool_chosen_in_the_dialog() {
 }
 
 #[test]
+fn a_stalled_scheduler_shows_a_red_chip_and_a_healthy_one_shows_none() {
+    let mut s = specrt::serve::Stats::default();
+    let mut r = inference_bench_core::live::Reading {
+        generated: 0,
+        prefilled: 0,
+        requests: 0,
+        running: 0,
+        waiting: 3,
+        max_seqs: 20,
+        ttft: specrt::serve::Histogram::new(&[1.0]),
+        itl: specrt::serve::Histogram::new(&[1.0]),
+        serving: Some(s.clone()),
+    };
+    assert!(crate::serving::readings(&r, 0.0).iter().all(|(l, _, _)| *l != "stalled"));
+    s.scheduler.stalled_secs = Some(120.4);
+    r.serving = Some(s);
+    let shown = crate::serving::readings(&r, 0.0);
+    let chip = shown.iter().find(|(l, _, _)| *l == "stalled").unwrap();
+    assert_eq!(chip.1, "stalled for 120 s");
+    assert_eq!(chip.2, eframe::egui::Color32::from_rgb(220, 60, 60));
+}
+
+#[test]
 fn served_names_from_the_load_dialog_reach_the_engine_and_are_remembered() {
     let mut h = harness("served-names", Tab::Models);
     with_gpu(&mut h, 0, 96 << 30);

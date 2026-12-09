@@ -326,6 +326,79 @@ pub struct Stats {
     pub step_secs_fine: Histogram,
     #[serde(default)]
     pub inter_token_secs_fine: Histogram,
+    #[serde(default)]
+    pub scheduler: SchedulerState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SchedulerState {
+    pub waiting_ids: Vec<u64>,
+    pub running_ids: Vec<u64>,
+    pub encoding: usize,
+    pub free_blocks: usize,
+    pub free_slots: usize,
+    pub blocked_on: String,
+    pub last_step_kind: String,
+    pub last_step_secs_ago: Option<f64>,
+    pub stalled_secs: Option<f64>,
+    pub stall_threshold_secs: Option<f64>,
+    pub stall_trips: u64,
+}
+
+const SLOWEST_WINDOW: Duration = Duration::from_secs(600);
+
+pub const STALLED_MARKER: &str = "the engine stalled";
+
+#[derive(Default)]
+struct StallWatch {
+    finished: std::collections::VecDeque<(Instant, Duration)>,
+    since: Option<Instant>,
+    flagged: Option<Duration>,
+    trips: u64,
+}
+
+impl StallWatch {
+    fn finished(&mut self, now: Instant, took: Duration) {
+        self.finished.push_back((now, took));
+    }
+
+    fn threshold(&mut self, now: Instant) -> Option<Duration> {
+        while self.finished.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) > SLOWEST_WINDOW) {
+            self.finished.pop_front();
+        }
+        self.finished.iter().map(|(_, d)| *d).max()
+    }
+
+    fn observe(&mut self, now: Instant, waiting: usize, running: usize) -> Option<(Duration, Duration)> {
+        if running > 0 || waiting == 0 {
+            self.since = None;
+            if running > 0 {
+                self.flagged = None;
+            }
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        let threshold = self.threshold(now)?;
+        let stalled = now.saturating_duration_since(since);
+        if stalled < threshold {
+            return None;
+        }
+        self.trips += 1;
+        self.since = None;
+        self.flagged = Some(stalled);
+        Some((stalled, threshold))
+    }
+}
+
+fn step_kind(report: Option<&sched::StepReport>) -> &'static str {
+    match report {
+        None => "idle",
+        Some(r) if r.fused => "fused",
+        Some(r) if r.speculated => "speculate",
+        Some(r) if r.decode_rows > 0 => "decode",
+        Some(r) if r.prefill_tokens > 0 => "prefill",
+        Some(_) => "none",
+    }
 }
 
 impl Default for Stats {
@@ -374,6 +447,7 @@ impl Default for Stats {
             pipeline: None,
             step_secs_fine: Histogram::new(&fine_latency_buckets()),
             inter_token_secs_fine: Histogram::new(&fine_latency_buckets()),
+            scheduler: SchedulerState::default(),
         }
     }
 }
@@ -409,6 +483,7 @@ struct Live {
     events: Sender<SeqEvent>,
     cancel: Arc<AtomicBool>,
     last_token: Option<Instant>,
+    started: Instant,
 }
 
 pub struct Pulse {
@@ -934,6 +1009,8 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
     };
     crate::affinity::pin_decode_thread(cpu);
     let encoding = |lane: &Option<EncodeLane>| lane.as_ref().map_or(0, |l| l.pending);
+    let mut watch = StallWatch::default();
+    let mut last_step: (&'static str, Option<Instant>);
     while open || !live.is_empty() || encoding(&lane) > 0 {
         let mut ready: Vec<Encoded> = Vec::new();
         if let Some(l) = lane.as_mut() {
@@ -981,7 +1058,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             pulse.leave();
             match submitted {
                 Ok(id) => {
-                    live.insert(id, Live { events: job.events, cancel: job.cancel, last_token: None });
+                    live.insert(id, Live { events: job.events, cancel: job.cancel, last_token: None, started: Instant::now() });
                 }
                 Err(e) => {
                     let _ = job.events.send(SeqEvent::Failed(format!("{e:#}")));
@@ -996,7 +1073,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             let submitted = plan.and_then(|p| sched.submit_planned(job.request, Some(p)));
             match submitted {
                 Ok(id) => {
-                    live.insert(id, Live { events: job.events, cancel: job.cancel, last_token: None });
+                    live.insert(id, Live { events: job.events, cancel: job.cancel, last_token: None, started: Instant::now() });
                 }
                 Err(e) => {
                     let _ = job.events.send(SeqEvent::Failed(format!("{e:#}")));
@@ -1046,6 +1123,7 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
             }
         };
         let now = Instant::now();
+        last_step = (step_kind(report.as_ref()), report.as_ref().map(|_| now));
         let mut s = stats.lock().unwrap();
         let mut finished_now = false;
         if let Some(r) = report {
@@ -1089,6 +1167,11 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
                 Event::Logprob { id, logprob } => (id, SeqEvent::Logprob(logprob)),
                 Event::Finished { id, finish, prompt_tokens, completion_tokens, cached_tokens } => {
                     finished_now = true;
+                    if finish != Finish::Cancelled
+                        && let Some(l) = live.get(&id)
+                    {
+                        watch.finished(now, now.saturating_duration_since(l.started));
+                    }
                     if finish != Finish::Cancelled || completion_tokens > 0 {
                         s.prompt_tokens.observe(prompt_tokens as f64);
                         s.cached_prompt_tokens.observe(cached_tokens as f64);
@@ -1133,6 +1216,53 @@ fn run_on<E: Executor>(cpu: Option<usize>, sched: &mut Scheduler<E>, inbox: Rece
         s.prefix_blocks = p.blocks;
         s.prefix_snapshots = p.snapshots;
         s.prefix_snapshot_bytes = p.snapshot_bytes;
+        let tripped = watch.observe(now, sched.waiting(), sched.running());
+        let state = SchedulerState {
+            waiting_ids: sched.waiting_ids(),
+            running_ids: sched.running_ids(),
+            encoding: encoding(&lane),
+            free_blocks: sched.free_blocks(),
+            free_slots: sched.slots_free(),
+            blocked_on: sched::Blocked::label_of(sched.blocked_now()).to_string(),
+            last_step_kind: last_step.0.to_string(),
+            last_step_secs_ago: last_step.1.map(|t| now.saturating_duration_since(t).as_secs_f64()),
+            stalled_secs: watch.flagged.map(|d| d.as_secs_f64()),
+            stall_threshold_secs: watch.threshold(now).map(|d| d.as_secs_f64()),
+            stall_trips: watch.trips,
+        };
+        if let Some((stalled, threshold)) = tripped {
+            tracing::error!(
+                waiting = ?state.waiting_ids,
+                running = ?state.running_ids,
+                encoding = state.encoding,
+                free_blocks = state.free_blocks,
+                free_slots = state.free_slots,
+                blocked_on = %state.blocked_on,
+                last_step = %state.last_step_kind,
+                last_step_secs_ago = ?state.last_step_secs_ago,
+                stalled_secs = stalled.as_secs_f64(),
+                threshold_secs = threshold.as_secs_f64(),
+                "scheduler stalled, failing the waiting requests"
+            );
+            let reason = format!(
+                "{STALLED_MARKER}: {} requests waited {:.1} s with nothing running (blocked on {}), longer than the slowest recent request ({:.1} s)",
+                state.waiting_ids.len(),
+                stalled.as_secs_f64(),
+                state.blocked_on,
+                threshold.as_secs_f64()
+            );
+            let mut drop_events = Vec::new();
+            for id in &state.waiting_ids {
+                sched.cancel(*id, &mut drop_events);
+                if let Some(l) = live.remove(id) {
+                    let _ = l.events.send(SeqEvent::Failed(reason.clone()));
+                }
+            }
+        }
+        s.scheduler = state;
+        if sched.running() == 0 && sched.waiting() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -1679,6 +1809,77 @@ mod watchdog_tests {
                 _ => {}
             }
         }
+        drop(tx);
+        engine.join().unwrap();
+    }
+
+    struct RefusingExec {
+        refuse: Arc<AtomicBool>,
+    }
+
+    impl Executor for RefusingExec {
+        fn max_ctx(&self) -> usize {
+            4096
+        }
+        fn slots(&self) -> usize {
+            2
+        }
+        fn kv_blocks(&self) -> usize {
+            64
+        }
+        fn chunk_limit(&self) -> usize {
+            64
+        }
+        fn set_table(&mut self, _slot: usize, _blocks: &[u32]) -> Result<()> {
+            Ok(())
+        }
+        fn acquire_state(&mut self, _slot: usize) -> Result<()> {
+            if self.refuse.load(Ordering::SeqCst) {
+                anyhow::bail!("no device memory for a recurrent state");
+            }
+            Ok(())
+        }
+        fn prefill(&mut self, _slot: usize, _tokens: &[u32], _start: usize, _sample: Option<(crate::runtime::Sampling, u32)>) -> Result<Option<u32>> {
+            std::thread::sleep(Duration::from_millis(40));
+            Ok(Some(1))
+        }
+        fn decode(&mut self, rows: &[crate::runtime::DecodeRow]) -> Result<Vec<u32>> {
+            Ok(vec![1; rows.len()])
+        }
+    }
+
+    #[test]
+    fn requests_waiting_with_nothing_running_past_the_slowest_recent_request_are_failed_with_the_state() {
+        let refuse = Arc::new(AtomicBool::new(false));
+        let mut sched = Scheduler::new(RefusingExec { refuse: refuse.clone() }, Config::default());
+        let (tx, inbox) = channel::<Job>();
+        let stats = Arc::new(Mutex::new(Stats::default()));
+        let shared = stats.clone();
+        let engine = std::thread::spawn(move || run(&mut sched, inbox, shared, Arc::new(Pulse::new())));
+        let (first, first_rx) = job();
+        tx.send(first).unwrap();
+        loop {
+            match first_rx.recv_timeout(Duration::from_secs(5)).expect("the first request finishes") {
+                SeqEvent::Finished { .. } => break,
+                SeqEvent::Failed(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        refuse.store(true, Ordering::SeqCst);
+        let (stuck, stuck_rx) = job();
+        tx.send(stuck).unwrap();
+        let failure = loop {
+            match stuck_rx.recv_timeout(Duration::from_secs(5)).expect("the stalled request must be failed, not left waiting") {
+                SeqEvent::Failed(e) => break e,
+                _ => {}
+            }
+        };
+        assert!(failure.contains(STALLED_MARKER), "{failure}");
+        assert!(failure.contains("state"), "{failure}");
+        let s = stats.lock().unwrap().scheduler.clone();
+        assert_eq!(s.stall_trips, 1);
+        assert_eq!(s.blocked_on, "state");
+        assert!(s.stall_threshold_secs.unwrap() >= 0.04, "{s:?}");
         drop(tx);
         engine.join().unwrap();
     }

@@ -167,6 +167,9 @@ pub trait Executor {
         Ok(())
     }
     fn release_state(&mut self, _slot: usize) {}
+    fn reclaim_memory(&mut self) -> bool {
+        false
+    }
     fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>>;
     fn decode(&mut self, rows: &[DecodeRow]) -> Result<Vec<u32>>;
     fn fused(&mut self, rows: &[DecodeRow], slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<(Vec<u32>, Option<u32>)> {
@@ -319,6 +322,10 @@ impl Executor for GpuExecutor {
 
     fn release_state(&mut self, slot: usize) {
         self.rt.release_state(slot)
+    }
+
+    fn reclaim_memory(&mut self) -> bool {
+        self.rt.trim_device_pool()
     }
 
     fn prefill(&mut self, slot: usize, tokens: &[u32], start: usize, sample: Option<(Sampling, u32)>) -> Result<Option<u32>> {
@@ -1108,6 +1115,10 @@ impl<E: Executor> Scheduler<E> {
         self.exec.storage_measured()
     }
 
+    pub fn slots_free(&self) -> usize {
+        self.free_slots.len()
+    }
+
     pub fn state_refusals(&self) -> u64 {
         self.state_refusals
     }
@@ -1451,7 +1462,7 @@ impl<E: Executor> Scheduler<E> {
             return Ok(Err(Blocked::Kv));
         }
         let slot = *self.free_slots.last().expect("a free slot");
-        if self.exec.acquire_state(slot).is_err() {
+        if !self.acquire_state_reclaiming(slot) {
             self.state_refusals += 1;
             self.give_back(hit);
             return Ok(Err(Blocked::State));
@@ -1516,7 +1527,7 @@ impl<E: Executor> Scheduler<E> {
             return Ok(Err(Blocked::Resume));
         }
         let slot = *self.free_slots.last().expect("a free slot");
-        if self.exec.acquire_state(slot).is_err() {
+        if !self.acquire_state_reclaiming(slot) {
             self.state_refusals += 1;
             return Ok(Err(Blocked::State));
         }
@@ -1547,6 +1558,29 @@ impl<E: Executor> Scheduler<E> {
         s.mark_admitted();
         self.running.push(s);
         Ok(Ok(0))
+    }
+
+    fn acquire_state_reclaiming(&mut self, slot: usize) -> bool {
+        if self.exec.acquire_state(slot).is_ok() {
+            return true;
+        }
+        self.exec.reclaim_memory() && self.exec.acquire_state(slot).is_ok()
+    }
+
+    pub fn waiting_ids(&self) -> Vec<SeqId> {
+        self.waiting.iter().map(|s| s.id).collect()
+    }
+
+    pub fn running_ids(&self) -> Vec<SeqId> {
+        self.running.iter().map(|s| s.id).collect()
+    }
+
+    pub fn blocked_now(&self) -> Option<Blocked> {
+        self.blocked.map(|(b, _)| b)
+    }
+
+    pub fn free_blocks(&self) -> usize {
+        self.pool.free_count()
     }
 
     fn give_back(&mut self, hit: prefix::Hit) {
@@ -1970,6 +2004,8 @@ mod tests {
         pub decode_calls: Vec<usize>,
         pub prefill_calls: Vec<usize>,
         pub state_budget: usize,
+        pub cached_pool: bool,
+        pub reclaims: usize,
         pub states_live: std::collections::HashSet<usize>,
         pub hybrid: bool,
         pub light: bool,
@@ -2019,6 +2055,8 @@ mod tests {
                 decode_calls: Vec::new(),
                 prefill_calls: Vec::new(),
                 state_budget: usize::MAX,
+                cached_pool: false,
+                reclaims: 0,
                 states_live: Default::default(),
                 hybrid: true,
                 light: false,
@@ -2114,11 +2152,15 @@ mod tests {
             Ok(())
         }
         fn acquire_state(&mut self, slot: usize) -> Result<()> {
-            if self.states_live.len() >= self.state_budget {
+            if self.states_live.len() >= self.state_budget || self.cached_pool {
                 bail!("no device memory for a recurrent state");
             }
             assert!(self.states_live.insert(slot), "slot {slot} acquired twice");
             Ok(())
+        }
+        fn reclaim_memory(&mut self) -> bool {
+            self.reclaims += 1;
+            std::mem::take(&mut self.cached_pool)
         }
         fn release_state(&mut self, slot: usize) {
             assert!(self.states_live.remove(&slot), "slot {slot} released without state");
@@ -3251,6 +3293,22 @@ mod tests {
         assert_eq!(s.waiting.front().unwrap().held_by(), Some(Blocked::Kv));
         let reasons = reasons_at_start(&mut s);
         assert_eq!(reasons[&ids[1]], Some(Blocked::Kv));
+    }
+
+    #[test]
+    fn a_state_refused_only_because_the_device_pool_holds_freed_memory_is_admitted_after_a_trim() {
+        let mut fake = Fake::new(1024, 4, 200, 256);
+        fake.cached_pool = true;
+        let mut s = Scheduler::new(fake, Config::default());
+        for q in 0..3 {
+            s.submit(request(40, 6, q)).unwrap();
+        }
+        let mut events = Vec::new();
+        s.step(&mut events).unwrap();
+        assert_eq!((s.running(), s.waiting()), (3, 0));
+        assert_eq!(s.exec.reclaims, 1);
+        let (out, _, _) = drain(&mut s);
+        assert_eq!(out.len(), 3);
     }
 
     #[test]

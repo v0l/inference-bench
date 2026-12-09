@@ -35,6 +35,7 @@ INFERENCE_BENCH_API_KEYS=sk-local ./target/release/inference-bench-server \
 | `POST /load`, `POST /unload` | Load the default model (or `?model=ID`); unload it to give the GPU back. Unload is 409 while a request is running, `?wait=1` waits for them to finish |
 | `GET /admin/models`, `POST /admin/models/{id}/load`, `POST /admin/models/{id}/unload` | Model management (needs the API key when auth is on) |
 | `GET /admin/specs` | Spec sources, the last update check and where each spec came from. See `docs/guides/specs-update.md` |
+| `GET /v1/debug/scheduler` | Per loaded model: waiting and running sequence ids, free KV blocks and slots, what admission is blocked on, the last step kind and age, the stall watchdog threshold and trips. No prompts. Needs the API key when auth is on |
 
 Chat requests apply the model's chat template and stop at the end-of-turn ids from generation_config. Replies stream in chunks of up to 16 decode steps. The engine runs on its own thread: a CUDA error or out of memory fails that request, and a panic unloads the model and fails the request, so the server keeps running.
 

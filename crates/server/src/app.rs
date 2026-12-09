@@ -204,6 +204,7 @@ fn api_routes() -> Vec<(ApiRoute, MethodRouter<Arc<AppState>>)> {
         (r("POST", "/admin/sessions/{id}/restore", "Verify a snapshot, it is restored by the next request that continues it"), post(admin_session_restore)),
         (r("POST", "/admin/sessions/{id}/strip", "Keep the tokens, drop the KV payload"), post(admin_session_strip)),
         (r("GET", "/admin/specs", "Model spec layers and update state"), get(admin_specs)),
+        (r("GET", "/v1/debug/scheduler", "Scheduler state per loaded model: waiting and running ids, free blocks and slots, last step, stall watchdog (no prompts)"), get(debug_scheduler)),
     ]
 }
 
@@ -553,6 +554,26 @@ async fn admin_specs(State(state): State<Arc<AppState>>) -> Json<Value> {
     .await
     .unwrap_or_default();
     Json(body)
+}
+
+async fn debug_scheduler(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let models: Vec<Value> = state
+        .manager
+        .loaded_snapshot()
+        .into_iter()
+        .filter_map(|(id, _)| {
+            let s = state.manager.serving_stats(&id)?;
+            Some(json!({
+                "model": id,
+                "running": s.running,
+                "waiting": s.waiting,
+                "kv_blocks_used": s.kv_blocks_used,
+                "kv_blocks_total": s.kv_blocks_total,
+                "scheduler": s.scheduler,
+            }))
+        })
+        .collect();
+    Json(json!({"models": models}))
 }
 
 async fn admin_models(State(state): State<Arc<AppState>>) -> Json<Value> {
