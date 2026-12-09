@@ -628,7 +628,8 @@ fn open(
         });
     }
     let mut note = None;
-    let placed = seqs <= 1 && serving(serve_options(max_ctx, 1, kv_cache_bytes, engine)?).is_some_and(|t| t.requires_serving());
+    let batched_only = specrt::engine::resolve_spec(model_id).is_ok_and(|s| s.batched_only());
+    let placed = seqs <= 1 && (batched_only || serving(serve_options(max_ctx, 1, kv_cache_bytes, engine)?).is_some_and(|t| t.requires_serving()));
     let attempts = if seqs > 1 {
         vec![seqs, 1]
     } else if placed {
@@ -658,7 +659,7 @@ fn open(
             }
             Err(e) => {
                 tracing::warn!(model = model_id, seqs = attempt, error = %e, "the serving engine could not load");
-                if target.requires_serving() {
+                if target.requires_serving() || batched_only {
                     return Err(e);
                 }
                 if n == 0 {
@@ -1252,6 +1253,27 @@ mod tests {
         wait_event(&e);
         assert!(matches!(wait_event(&e), EngineEvent::Loaded(_)));
         e
+    }
+
+    #[test]
+    fn a_batched_only_family_loads_through_the_serving_engine_when_parallel_requests_are_unset() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-qwen4").display().to_string();
+        assert!(specrt::engine::resolve_spec(&dir).unwrap().batched_only());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let script = Script { models: vec![dir.clone()], ..slow_script() };
+        let inner = crate::fake::ScriptedServing::factory(script.clone());
+        let serving: ServingFactory = Arc::new(move |opts| {
+            log.lock().unwrap().push(opts.max_num_seqs);
+            inner(opts)
+        });
+        let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(script), serving);
+        e.send(load(&dir, "tiny-qwen4"));
+        wait_event(&e);
+        let EngineEvent::Loaded(l) = wait_event(&e) else { panic!("not loaded") };
+        assert_eq!(l.max_num_seqs, 1);
+        assert!(e.handle().serving_stats().is_some());
+        assert!(seen.lock().unwrap().contains(&1));
     }
 
     #[test]

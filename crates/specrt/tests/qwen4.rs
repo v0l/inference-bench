@@ -312,3 +312,102 @@ fn two_served_slots_decode_side_by_side_and_match_greedy() {
     assert_eq!(both[0], greedy);
     assert_eq!(both[1], alone);
 }
+
+const REAL_NVFP4: &str = "RadixArk/Qwen4-35B-A3B-NVFP4";
+const GREEDY_TOKENS: usize = 64;
+const PROMPT: &str = "The capital of France is";
+
+fn real_runtime(slots: usize) -> (Spec, specrt::runtime::Runtime) {
+    let mut s = specrt::engine::resolve_spec(REAL_NVFP4).unwrap();
+    assert!(s.batched_only());
+    s.runtime.split_activations = Some(true);
+    let rt = specrt::runtime::Runtime::load_batched(&s, 512, slots).unwrap_or_else(|e| panic!("{e:#}"));
+    (s, rt)
+}
+
+fn real_prompt() -> Vec<u32> {
+    let tok = tokenizers::Tokenizer::from_file(specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer.json").unwrap_or_else(|_| specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer-compat/tokenizer.json").unwrap())).unwrap();
+    tok.encode(PROMPT, false).unwrap().get_ids().to_vec()
+}
+
+fn greedy_run(rt: &mut specrt::runtime::Runtime, tokens: &[u32], slot: usize, forced: Option<&[u32]>) -> (Vec<u32>, Vec<f32>) {
+    use specrt::runtime::{DecodeRow, Sampling};
+    let vocab = rt.spec().dims.vocab;
+    let mut st = rt.stepper().unwrap();
+    let first = rt.prefill_slot(&mut st, slot, tokens, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap();
+    let mut out = vec![first];
+    let mut logits = Vec::new();
+    for step in 0..GREEDY_TOKENS - 1 {
+        let token = forced.map_or(*out.last().unwrap(), |f| f[step]);
+        let row = DecodeRow { slot, token, pos: tokens.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
+        out.push(rt.decode(&mut st, &[row]).unwrap()[0]);
+        logits.extend(rt.step_logits(&st, 0, 1).unwrap());
+    }
+    assert_eq!(logits.len(), (GREEDY_TOKENS - 1) * vocab);
+    (out, logits)
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 50 GB free, run by scripts/qwen4_real_gate.sh"]
+fn the_real_nvfp4_checkpoint_decodes_deterministically_and_one_slot_agrees_with_two() {
+    let tokens = real_prompt();
+    let (_, mut one) = real_runtime(1);
+    let (a, la) = greedy_run(&mut one, &tokens, 0, None);
+    let (b, lb) = greedy_run(&mut one, &tokens, 0, None);
+    eprintln!("prompt {tokens:?} greedy {a:?}");
+    assert!(la.iter().all(|v| v.is_finite()), "logits are not finite");
+    assert_eq!(a, b, "two runs on one slot differ");
+    let rerun = max_diff(&la, &lb);
+    eprintln!("two runs on one slot: max abs logit difference {rerun:e}");
+    drop(one);
+    let (_, mut two) = real_runtime(2);
+    let (c, lc) = greedy_run(&mut two, &tokens, 1, None);
+    let across = max_diff(&la, &lc);
+    let first_split = a.iter().zip(&c).position(|(x, y)| x != y);
+    eprintln!("one slot against two slots (slot 1): max abs logit difference {across:e}, first divergent greedy token {first_split:?}");
+    assert_eq!(a[0], c[0], "top token differs between one slot and two slots");
+    assert_eq!(first_split, None, "greedy tokens differ between one slot and two slots");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 50 GB free and QWEN4_REAL_REF_DIR from scripts/qwen4_real_reference.py"]
+fn the_real_nvfp4_checkpoint_agrees_with_the_transformers_bf16_reference() {
+    let dir = PathBuf::from(std::env::var("QWEN4_REAL_REF_DIR").expect("QWEN4_REAL_REF_DIR"));
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("real.ref.json")).unwrap()).unwrap();
+    let ids = |k: &str| -> Vec<u32> { m[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
+    let (tokens, greedy) = (ids("tokens"), ids("greedy"));
+    assert_eq!(tokens, real_prompt());
+    assert_eq!(greedy.len(), GREEDY_TOKENS);
+    let read = |f: &str| -> Vec<f32> { std::fs::read(dir.join(f)).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
+    let (want, want_final) = (read("real.logits.bin"), read("real.final.bin"));
+    let (s, mut rt) = real_runtime(1);
+    let vocab = s.dims.vocab;
+    let width = 4 * s.dims.hidden;
+    let trace = rt.trace_streams(&tokens, &Default::default()).unwrap();
+    let n = tokens.len();
+    let layers = s.layers.count;
+    let final_stream = &trace.layers[(layers - 1) * n * width + (n - 1) * width..(layers - 1) * n * width + n * width];
+    let dot: f64 = final_stream.iter().zip(&want_final).map(|(a, b)| *a as f64 * *b as f64).sum();
+    let norm = |v: &[f32]| v.iter().map(|a| (*a as f64).powi(2)).sum::<f64>().sqrt();
+    let cosine = dot / (norm(final_stream) * norm(&want_final));
+    let prefill = max_diff(&trace.logits[(n - 1) * vocab..n * vocab], &want[..vocab]);
+    let (ours, logits) = greedy_run(&mut rt, &tokens, 0, Some(&greedy));
+    let rows = |v: &[f32], i: usize| v[i * vocab..(i + 1) * vocab].to_vec();
+    let teacher_top1 = (0..GREEDY_TOKENS - 1).filter(|&i| top(&rows(&logits, i)) == greedy[i + 1]).count();
+    let decode = (0..GREEDY_TOKENS - 1).map(|i| max_diff(&rows(&logits, i), &rows(&want, i + 1))).fold(0.0f32, f32::max);
+    let free = run_free(&mut rt, &tokens);
+    let diverged = free.iter().zip(&greedy).position(|(a, b)| a != b);
+    let scale = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    eprintln!("final stream cosine {cosine}");
+    eprintln!("prefill last row max abs logit difference {prefill:e} of max abs logit {scale}");
+    eprintln!("decode max abs logit difference {decode:e}");
+    eprintln!("teacher forced top 1 {teacher_top1} of {}", GREEDY_TOKENS - 1);
+    eprintln!("first divergent greedy token {diverged:?}");
+    let _ = ours;
+    assert!(teacher_top1 * 10 >= (GREEDY_TOKENS - 1) * 9, "teacher forced top 1 {teacher_top1}");
+    assert_eq!(top(&trace.logits[(n - 1) * vocab..n * vocab]), greedy[0]);
+}
+
+fn run_free(rt: &mut specrt::runtime::Runtime, tokens: &[u32]) -> Vec<u32> {
+    greedy_run(rt, tokens, 0, None).0
+}

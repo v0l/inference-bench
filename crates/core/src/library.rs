@@ -1169,6 +1169,13 @@ mod tests {
     }
 
     #[test]
+    fn the_radixark_qwen4_nvfp4_config_is_listed_as_running_here() {
+        let config: Value = serde_json::from_str(&fixture("popular/RadixArk__Qwen4-35B-A3B-NVFP4/config.json")).unwrap();
+        let s = specrt_support(&config);
+        assert!(s.supported, "{}", s.reason);
+    }
+
+    #[test]
     fn an_unsupported_quant_scheme_is_refused_with_the_spec_error() {
         let mut config: Value = serde_json::from_str(&fixture("qwen3.8-27b.config.json")).unwrap();
         config["quantization_config"] = serde_json::json!({"quant_method": "gptq", "bits": 4});
