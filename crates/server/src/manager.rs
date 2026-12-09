@@ -733,7 +733,7 @@ impl Manager {
         } else {
             self.config.serve_options(cfg).or_else(|| {
                 inference_bench_core::specrt_engine::resolve_spec(&upstream).ok().filter(|s| s.batched_only()).and_then(|_| {
-                    let mut one = self.config.clone();
+                    let mut one = (*self.config).clone();
                     one.max_num_seqs = Some(1);
                     one.serve_options(cfg)
                 })
