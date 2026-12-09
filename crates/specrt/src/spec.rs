@@ -196,6 +196,20 @@ impl GemmSelect {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum WaitMode {
+    Spin,
+    #[default]
+    Block,
+}
+
+impl WaitMode {
+    fn is_default(&self) -> bool {
+        *self == WaitMode::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BackendChoice {
     #[default]
     Auto,
@@ -238,6 +252,8 @@ pub struct RuntimeOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_activations: Option<bool>,
     pub gemm_fp32: bool,
+    #[serde(skip_serializing_if = "WaitMode::is_default")]
+    pub wait: WaitMode,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub chunked_scan: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -561,6 +577,7 @@ impl Default for RuntimeOptions {
             unsplit: Vec::new(),
             split_activations: None,
             gemm_fp32: false,
+            wait: WaitMode::Block,
             chunked_scan: true,
             swap_rows: None,
             wide_heads: true,

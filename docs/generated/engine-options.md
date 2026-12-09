@@ -82,6 +82,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | `runtime.fp4_tma` |  | bool | On cards with TMA, run NVFP4 prefill matrix multiplies above 96 rows with one producer warpgroup loading tiles by TMA and two mma warpgroups, persistent over the tiles. Off keeps the cp.async kernels. |
 | `runtime.wide_heads` |  | bool | Give vocabulary wide bf16 matrices (the output head) a wider tile with deeper loads, same results bit for bit. Off keeps the previous tile. |
 | `runtime.gemm_fp32` | `false` | bool | Accumulate matrix multiplies in fp32 on the plain path. Slower, for debugging. |
+| `runtime.wait` |  | spin, block | How the engine thread waits for the GPU. block sleeps until the GPU signals, so the thread uses almost no CPU. spin polls in a tight loop and holds one core at 100 percent. |
 | `runtime.vision.precision` |  | fast, exact | Arithmetic of the image encoder. fast runs f16 tensor cores; exact splits every value into two halves and matches transformers in f32 at about twice the time. |
 | `runtime.vision.cache_mb` |  | int, 0 to 1048576 | Host memory for encoded images, keyed by the image bytes, so a repeated image is not encoded again. 0 turns it off. |
 | `runtime.vision.max_batch` |  | int, 1 to 64 | Images encoded together in one pass of the image encoder. |
