@@ -22,10 +22,10 @@ round() {
     clients=$2
     tag=$3
     spec=$out/$wait_mode.toml
-    sed "s#@CHECKPOINT@#$model#" "$here/qwen3.5-4b-nvfp4.toml.in" | sed "s/^prefill_chunk = 4096/prefill_chunk = 4096\nwait = \"$wait_mode\"/" >"$spec"
-    "$bin" serve --bind 127.0.0.1:$port --model "$spec" --max-num-seqs 16 --max-model-len 4096 --kv-cache-gb 2 >"$out/$tag.server.log" 2>&1 &
+    sed "s#@CHECKPOINT@#$model#" "${SPEC_IN:-$here/qwen3.5-4b-nvfp4.toml.in}" | sed "s/^prefill_chunk = 4096/prefill_chunk = 4096\nwait = \"$wait_mode\"/" >"$spec"
+    "$bin" serve --bind 127.0.0.1:$port --model "$spec" --max-num-seqs ${SEQS:-16} --max-model-len 4096 --kv-cache-gb ${KV_GB:-2} >"$out/$tag.server.log" 2>&1 &
     server=$!
-    for _ in $(seq 240); do
+    for _ in $(seq ${WAIT_S:-240}); do
         curl -sf "localhost:$port/v1/models" >/dev/null && break
         kill -0 $server 2>/dev/null || { tail -5 "$out/$tag.server.log"; return 1; }
         sleep 1
