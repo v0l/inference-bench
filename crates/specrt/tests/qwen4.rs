@@ -312,3 +312,43 @@ fn two_served_slots_decode_side_by_side_and_match_greedy() {
     assert_eq!(both[0], greedy);
     assert_eq!(both[1], alone);
 }
+
+const REAL_NVFP4: &str = "RadixArk/Qwen4-35B-A3B-NVFP4";
+const GREEDY_TOKENS: usize = 64;
+const REAL_LOGIT_TOLERANCE: f32 = 0.5;
+
+fn real_reference_dir() -> PathBuf {
+    PathBuf::from(std::env::var("QWEN4_REAL_REF_DIR").expect("QWEN4_REAL_REF_DIR names a folder with real.ref.json and real.logits.bin from a reference run"))
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 50 GB free and a reference run, see docs/models/qwen4.md"]
+fn the_real_nvfp4_checkpoint_matches_the_reference_logits_and_the_first_64_greedy_tokens() {
+    use specrt::runtime::{DecodeRow, Runtime, Sampling};
+    let dir = real_reference_dir();
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("real.ref.json")).unwrap()).unwrap();
+    let ids = |k: &str| -> Vec<u32> { m[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
+    let (tokens, greedy) = (ids("tokens"), ids("greedy"));
+    assert!(greedy.len() >= GREEDY_TOKENS);
+    let bytes = std::fs::read(dir.join("real.logits.bin")).unwrap();
+    let want: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    let mut s = specrt::engine::resolve_spec(REAL_NVFP4).unwrap();
+    assert!(s.batched_only());
+    s.runtime.split_activations = Some(true);
+    let mut rt = Runtime::load_batched(&s, 512, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    let trace = rt.trace_streams(&tokens, &Default::default()).unwrap();
+    let vocab = s.dims.vocab;
+    let last = &trace.logits[(tokens.len() - 1) * vocab..tokens.len() * vocab];
+    let d = max_diff(last, &want[..vocab]);
+    eprintln!("prefill last row logits max abs {d:e}");
+    assert!(d <= REAL_LOGIT_TOLERANCE, "prefill logits max abs {d}");
+    let mut st = rt.stepper().unwrap();
+    let mut out = vec![rt.prefill_slot(&mut st, 0, &tokens, 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()];
+    for step in 0..GREEDY_TOKENS - 1 {
+        let row = DecodeRow { slot: 0, token: *out.last().unwrap(), pos: tokens.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
+        out.push(rt.decode(&mut st, &[row]).unwrap()[0]);
+    }
+    let diverged = out.iter().zip(&greedy).position(|(a, b)| a != b);
+    eprintln!("first divergent greedy token {diverged:?}");
+    assert_eq!(diverged, None, "greedy tokens diverge from the reference");
+}
