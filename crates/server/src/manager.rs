@@ -728,7 +728,17 @@ impl Manager {
         let is_duplex = inference_bench_core::specrt_duplex::service::resolve_dir(&upstream).is_some()
             || inference_bench_core::specrt_speech::service::resolve_dir(&upstream).is_some()
             || inference_bench_core::specrt_speech::tts::service::resolve_dir(&upstream).is_some();
-        let serving = if is_duplex { None } else { self.config.serve_options(cfg) };
+        let serving = if is_duplex {
+            None
+        } else {
+            self.config.serve_options(cfg).or_else(|| {
+                inference_bench_core::specrt_engine::resolve_spec(&upstream).ok().filter(|s| s.batched_only()).and_then(|_| {
+                    let mut one = self.config.clone();
+                    one.max_num_seqs = Some(1);
+                    one.serve_options(cfg)
+                })
+            })
+        };
         let duplex_options = self.config.duplex.service_options();
         let runtime = self.config.runtime.clone();
         let name = match &self.source {

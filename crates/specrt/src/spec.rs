@@ -3578,6 +3578,10 @@ impl Spec {
         self.norm.sandwich || self.norm.residual_scale.is_some()
     }
 
+    pub fn batched_only(&self) -> bool {
+        self.mixer.is_some() || self.hyper.is_some() || self.gated_residual().is_some() || self.layers.split || self.mlp.mapped.is_some()
+    }
+
     pub fn gated_residual(&self) -> Option<&GatedResidual> {
         self.gated_residual.as_ref()
     }
