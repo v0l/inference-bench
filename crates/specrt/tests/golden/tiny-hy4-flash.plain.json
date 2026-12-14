@@ -251,7 +251,8 @@
         "kernel": "hy4_ik_value",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((index_head_dim + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -274,7 +275,8 @@
         "kernel": "hy4_ik_gate",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((index_head_dim + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -345,7 +347,8 @@
         "kernel": "hy4_iq",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((iq_w + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -714,7 +717,8 @@
         "kernel": "ihc_mix",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hc_mixes + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -872,7 +876,8 @@
         "kernel": "ihc_head_mix",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hc_streams + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -1116,7 +1121,8 @@
         "kernel": "engram_value_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

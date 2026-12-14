@@ -64,7 +64,7 @@ family deepseek_v41 {
             { bind = { dst = { state = "kv" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v4_kv_write", op = "kernel" },
             { bind = { dst = { state = "raw" }, slot = "raw@", src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "v41_raw_write", on = "own_kv", op = "kernel" },
             { bind = { dst = { state = "comp" }, latent = { buffer = "latent" }, norm = { len = "head_dim", weight = "compressor.kv_norm.weight" }, overlap = 0, ratio = "ratio", raw = { state = "raw" }, slot = "comp@" }, grid = ["1", "rows"], kernel = "v41_pool", on = "own_kv", op = "kernel" },
-            { bind = { w = { len = "index_head_dim * head_dim", weight = "indexer.k_proj.weight" }, x = { buffer = "latent" }, y = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_proj", on = "own_kv", op = "kernel" },
+            { bind = { w = { len = "index_head_dim * head_dim", weight = "indexer.k_proj.weight" }, x = { buffer = "latent" }, y = { buffer = "ikey" } }, grid = ["1", "rows", "floor((index_head_dim + warps - 1) / warps)"], kernel = "v41_ik_proj", on = "own_kv", op = "kernel" },
             { bind = { w = { len = "index_head_dim", weight = "indexer.k_norm.weight" }, x = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_norm", on = "own_kv", op = "kernel" },
             { bind = { ratio = "ratio", x = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_rope", on = "own_kv", op = "kernel" },
             { bind = { dst = { state = "comp_i" }, ratio = "ratio", slot = "comp_i@", src = { buffer = "ikey" } }, grid = ["1", "rows"], kernel = "v41_ik_write", on = "own_kv", op = "kernel" },

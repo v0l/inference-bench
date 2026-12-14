@@ -424,7 +424,8 @@
         "kernel": "ple_key_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((streams * hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -444,7 +445,8 @@
         "kernel": "ple_value_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

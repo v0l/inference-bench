@@ -184,7 +184,8 @@
         "kernel": "v41_ik_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((index_head_dim + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

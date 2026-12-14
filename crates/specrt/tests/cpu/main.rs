@@ -5,6 +5,7 @@ mod affine_select;
 mod baseline_report;
 mod capture_plan;
 mod chat;
+mod matvec_grid;
 mod codegen;
 mod compile_plan;
 mod denoiser;

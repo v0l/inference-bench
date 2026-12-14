@@ -28,22 +28,22 @@ family gemma3n {
         }
         module = ".";
         node = [
-            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.0.weight" }, x = { buffer = "x" }, y = { buffer = "a1" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
-            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.1.weight" }, x = { buffer = "x" }, y = { buffer = "a2" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
-            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.2.weight" }, x = { buffer = "x" }, y = { buffer = "a3" } }, grid = ["1", "rows"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.0.weight" }, x = { buffer = "x" }, y = { buffer = "a1" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.1.weight" }, x = { buffer = "x" }, y = { buffer = "a2" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_alt_proj", op = "expand" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_projections.2.weight" }, x = { buffer = "x" }, y = { buffer = "a3" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_alt_proj", op = "expand" },
             { bind = { a1 = { buffer = "a1" }, a2 = { buffer = "a2" }, a3 = { buffer = "a3" }, streams = { buffer = "streams" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_expand", op = "expand" },
             { bind = { m = { buffer = "mod" }, n = { len = "hidden", weight = "altup.router_norm.weight" }, w = { len = "hc_streams * hidden", weight = "altup.modality_router.weight" }, x = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "g3n_router_s", op = "predict" },
             { bind = { m = { buffer = "mod" }, p = { len = "hc_streams * hc_streams * hc_streams", weight = "altup.prediction_coefs.weight" }, pred = { buffer = "pred" }, s = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "g3n_predict", op = "predict" },
             { bind = { pred = { buffer = "pred" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_take", op = "predict" },
             { bind = { low = { buffer = "laurel_lo" }, n = { len = "hidden", weight = "input_layernorm.weight" }, w = { len = "laurel_rank * hidden", weight = "laurel.linear_left.weight" }, x = { buffer = "x" } }, grid = ["laurel_rank", "rows"], kernel = "g3n_laurel_left", op = "laurel" },
-            { bind = { w = { len = "hidden * laurel_rank", weight = "laurel.linear_right.weight" }, x = { buffer = "laurel_lo" }, y = { buffer = "laurel_hi" } }, grid = ["1", "rows"], kernel = "g3n_laurel_right", op = "laurel" },
+            { bind = { w = { len = "hidden * laurel_rank", weight = "laurel.linear_right.weight" }, x = { buffer = "laurel_lo" }, y = { buffer = "laurel_hi" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_laurel_right", op = "laurel" },
             { bind = { lr = { buffer = "laurel_hi" }, n = { len = "hidden", weight = "input_layernorm.weight" }, pn = { len = "hidden", weight = "laurel.post_laurel_norm.weight" }, pred = { buffer = "pred" }, x = { buffer = "x" }, xin = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_laurel_add", op = "laurel_add" },
             { bind = { cut = "sparse_cut", gate = { buffer = "gate_up" }, on = "sparse_on", out_hi = { buffer = "act_hi" }, out_lo = { buffer = "act_lo" } }, grid = ["1", "rows"], kernel = "g3n_act", op = "act" },
             { bind = { m = { buffer = "mod" }, n = { len = "hidden", weight = "altup.router_norm.weight" }, w = { len = "hc_streams * hidden", weight = "altup.modality_router.weight" }, x = { buffer = "x" } }, grid = ["hc_streams", "rows"], kernel = "g3n_router_x", op = "correct" },
             { bind = { c = { len = "hc_streams * hc_streams", weight = "altup.correction_coefs.weight" }, m = { buffer = "mod" }, pred = { buffer = "pred" }, streams = { buffer = "streams" }, x = { buffer = "x" } }, grid = ["hc_streams", "rows"], kernel = "g3n_correct", op = "correct" },
-            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.0.weight" }, x = { buffer = "streams" }, y = { buffer = "a1" } }, grid = ["1", "rows"], kernel = "g3n_unembed_1", op = "collapse" },
-            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.1.weight" }, x = { buffer = "streams" }, y = { buffer = "a2" } }, grid = ["1", "rows"], kernel = "g3n_unembed_2", op = "collapse" },
-            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.2.weight" }, x = { buffer = "streams" }, y = { buffer = "a3" } }, grid = ["1", "rows"], kernel = "g3n_unembed_3", op = "collapse" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.0.weight" }, x = { buffer = "streams" }, y = { buffer = "a1" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_unembed_1", op = "collapse" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.1.weight" }, x = { buffer = "streams" }, y = { buffer = "a2" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_unembed_2", op = "collapse" },
+            { bind = { w = { len = "hidden * hidden", weight = "altup_unembed_projections.2.weight" }, x = { buffer = "streams" }, y = { buffer = "a3" } }, grid = ["1", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "g3n_unembed_3", op = "collapse" },
             { bind = { streams = { buffer = "streams" }, u1 = { buffer = "a1" }, u2 = { buffer = "a2" }, u3 = { buffer = "a3" }, x = { buffer = "x" } }, grid = ["1", "rows"], kernel = "g3n_collapse", op = "collapse" },
         ];
         params {

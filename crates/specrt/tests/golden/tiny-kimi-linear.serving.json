@@ -300,7 +300,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((kda_qkv + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -321,7 +321,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((kda_qkv + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

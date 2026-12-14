@@ -487,7 +487,8 @@
         "kernel": "g3n_alt_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -507,7 +508,8 @@
         "kernel": "g3n_alt_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -527,7 +529,8 @@
         "kernel": "g3n_alt_proj",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -659,7 +662,8 @@
         "kernel": "g3n_laurel_right",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -780,7 +784,8 @@
         "kernel": "g3n_unembed_1",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -800,7 +805,8 @@
         "kernel": "g3n_unembed_2",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -820,7 +826,8 @@
         "kernel": "g3n_unembed_3",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

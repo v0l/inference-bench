@@ -3623,7 +3623,7 @@ impl Spec {
             ensure!(n.op == "input" && n.kernel.is_some(), "[[inputs.node]] {i} must be an input node with `kernel`");
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[inputs.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| *g != "rows") {
-                crate::state::dim(self, g).with_context(|| format!("[[inputs.node]] {i} grid symbol {g:?}"))?;
+                crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[inputs.node]] {i} grid symbol {g:?}"))?;
             }
             for b in n.bind.values() {
                 match b {
@@ -3660,7 +3660,7 @@ impl Spec {
             ensure!(matches!(n.op.as_str(), "head" | "layer") && n.kernel.is_some(), "[[per_layer.node]] {i} must be a head or layer node with `kernel`");
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[per_layer.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| *g != "rows") {
-                crate::state::dim(self, g).with_context(|| format!("[[per_layer.node]] {i} grid symbol {g:?}"))?;
+                crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[per_layer.node]] {i} grid symbol {g:?}"))?;
             }
             for b in n.bind.values() {
                 match b {
@@ -3780,7 +3780,7 @@ impl Spec {
             }
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[prelude.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "rows" | "seqs")) {
-                crate::state::dim(self, g).with_context(|| format!("[[prelude.node]] {i} grid symbol {g:?}"))?;
+                crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[prelude.node]] {i} grid symbol {g:?}"))?;
             }
             for b in n.bind.values() {
                 match b {
@@ -3859,11 +3859,8 @@ impl Spec {
         for (i, n) in m.node.iter().enumerate() {
             ensure!(n.op == "kernel" && n.kernel.is_some(), "[[mixer.node]] {i} must be a kernel node with `kernel`");
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[mixer.node]] {i} needs a grid of one to three symbols");
-            for g in &n.grid {
-                ensure!(
-                    matches!(g.as_str(), "rows" | "seqs") || g.parse::<u32>().is_ok() || m.params.contains_key(g),
-                    "[[mixer.node]] {i} grid symbol {g:?} is not rows, seqs, a number or a [mixer.params] entry"
-                );
+            for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "rows" | "seqs")) {
+                crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[mixer.node]] {i} grid symbol {g:?}"))?;
             }
             for b in n.bind.values() {
                 match b {
@@ -3937,11 +3934,8 @@ impl Spec {
                     }
                     ensure!(n.kernel.is_some(), "[[attention.node]] {i} is a kernel node without `kernel`");
                     ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[attention.node]] {i} needs a grid of one to three symbols");
-                    for g in &n.grid {
-                        ensure!(
-                            matches!(g.as_str(), "heads" | "kv_heads" | "rows") || g.parse::<u32>().is_ok() || self.attention.params.contains_key(g),
-                            "[[attention.node]] {i} grid symbol {g:?} is not heads, kv_heads, rows, a number or an [attention.params] entry"
-                        );
+                    for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "heads" | "kv_heads" | "rows")) {
+                        crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[attention.node]] {i} grid symbol {g:?}"))?;
                     }
                     for b in n.bind.values() {
                         match b {

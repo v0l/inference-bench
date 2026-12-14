@@ -73,7 +73,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((heads * (qk_nope_head_dim + qk_rope_head_dim) + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -130,7 +130,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((index_q_row + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -471,7 +471,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((kda_qkv + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -492,7 +492,7 @@
         "grid": [
           "1",
           "rows",
-          "256"
+          "floor((kda_qkv + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
