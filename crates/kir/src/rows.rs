@@ -736,13 +736,15 @@ impl RowBody {
         if (lane == 0) raw[m] = acc * inv;
     }}
     __syncthreads();
-    if (threadIdx.x == 0) {{
-        for (int k = 0; k < N; k++) {{
+    if (warp == 0) {{
+        if (lane < N) {{
+            const int k = lane;
             coef[k] = 1.0f / (1.0f + expf(-(raw[k] * scale[0] + base[k]))) + {eps}f;
             coef[N + k] = 2.0f / (1.0f + expf(-(raw[N + k] * scale[1] + base[N + k])));
         }}
         float* c = coef + 2 * N;
-        for (int i = 0; i < N; i++) {{
+        if (lane < N) {{
+            const int i = lane;
             float top = -3.0e30f;
             for (int j = 0; j < N; j++) {{
                 c[i * N + j] = raw[2 * N + i * N + j] * scale[2] + base[2 * N + i * N + j];
@@ -755,19 +757,24 @@ impl RowBody {
             }}
             for (int j = 0; j < N; j++) c[i * N + j] = c[i * N + j] / sum + {eps}f;
         }}
+        __syncwarp();
         for (int it = 0; it < {iters}; it++) {{
             if (it > 0) {{
-                for (int i = 0; i < N; i++) {{
+                if (lane < N) {{
+                    const int i = lane;
                     float sum = {eps}f;
                     for (int j = 0; j < N; j++) sum += c[i * N + j];
                     for (int j = 0; j < N; j++) c[i * N + j] /= sum;
                 }}
+                __syncwarp();
             }}
-            for (int j = 0; j < N; j++) {{
+            if (lane < N) {{
+                const int j = lane;
                 float sum = {eps}f;
                 for (int i = 0; i < N; i++) sum += c[i * N + j];
                 for (int i = 0; i < N; i++) c[i * N + j] /= sum;
             }}
+            __syncwarp();
         }}
     }}
     __syncthreads();
