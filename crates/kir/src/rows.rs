@@ -1010,10 +1010,11 @@ impl RowBody {
     const int warp = threadIdx.x >> 5;
     const int warps = (blockDim.x + 31) >> 5;
     int* out = idx + (size_t)row * {out_row};
-    for (int r = 0; r < PICK; r++) {{
+    const int live_picks = min(PICK, pools);
+    for (int r = 0; r < live_picks; r++) {{
         float bv = -3.0e30f;
         int bi = MAX_POOLS;
-        for (int t = threadIdx.x; t < MAX_POOLS; t += blockDim.x) {{
+        for (int t = threadIdx.x; t < pools; t += blockDim.x) {{
             if (score[t] > bv) {{ bv = score[t]; bi = t; }}
         }}
         for (int o = 16; o > 0; o >>= 1) {{
@@ -1029,12 +1030,13 @@ impl RowBody {
             for (int i = 1; i < warps; i++) {{
                 if (best_v[i] > v || (best_v[i] == v && best_i[i] < at)) {{ v = best_v[i]; at = best_i[i]; }}
             }}
-            const bool live = r < pools && at < MAX_POOLS;
+            const bool live = at < MAX_POOLS;
             for (int k = 0; k < POOL; k++) out[r * POOL + k] = live ? at * POOL + k : -1;
             if (live) score[at] = -3.0e30f;
         }}
         __syncthreads();
     }}
+    for (int k = live_picks * POOL + threadIdx.x; k < PICK * POOL; k += blockDim.x) out[k] = -1;
     for (int k = threadIdx.x; k < {out_row} - PICK * POOL; k += blockDim.x) {{
         const int tok = pools * POOL + k;
         out[PICK * POOL + k] = TAIL && k < POOL - 1 && tok < seen ? tok : -1;
