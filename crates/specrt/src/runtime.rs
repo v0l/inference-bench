@@ -2722,8 +2722,8 @@ impl Runtime {
         match op {
             Op::GdnConv => {
                 let mut b = self.launcher(self.kernel("gdn_conv_prefill"));
-                b.arg(&lin).arg(&g.conv).arg(&*gb.conv_state).arg(&mix).arg(&slot);
-                unsafe { b.launch(launch((grid(la.conv_dim(), 256), n as u32, 1), 256)) }?;
+                b.arg(&lin).arg(&g.conv).arg(&*gb.conv_state).arg(&mix).arg(&slot).arg(&ntok);
+                unsafe { b.launch(launch((grid(la.conv_dim(), 256), n.div_ceil(8) as u32, 1), 256)) }?;
                 let mut b = self.launcher(self.kernel("gdn_conv_keep"));
                 b.arg(&lin).arg(&*gb.conv_state).arg(&slot).arg(&ntok);
                 unsafe { b.launch(cfg(grid(la.conv_dim(), 256), 256)) }?;

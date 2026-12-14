@@ -260,6 +260,7 @@ pub(crate) fn constants(s: &LinearShape, u: &LinearTuning) -> String {
     let _ = writeln!(o, "constexpr int LA_VH = {};", s.value_heads);
     let _ = writeln!(o, "constexpr int LA_D = {};", s.head_dim);
     let _ = writeln!(o, "constexpr int LA_K = {};", s.conv_kernel);
+    let _ = writeln!(o, "constexpr int LA_CONV_TOKENS = 8;");
     for l in [
         "constexpr int LA_KEY_DIM = LA_KH * LA_D;",
         "constexpr int LA_VALUE_DIM = LA_VH * LA_D;",
