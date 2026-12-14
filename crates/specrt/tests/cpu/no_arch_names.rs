@@ -16,58 +16,17 @@ struct Entry {
 }
 
 const ALLOWED: &[Entry] = &[
-    Entry { path: "cli/src/hostcmd.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "cli/src/launch.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "cli/src/main.rs", lines: 1, kind: Kind::Permanent, note: "help text names other engines" },
-    Entry { path: "core/src/cluster.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/inventory.rs", lines: 1, kind: Kind::Permanent, note: "tests only: a real config fixture" },
-    Entry { path: "core/src/discover.rs", lines: 29, kind: Kind::Permanent, note: "discovery of model repos; tests name real repos" },
-    Entry { path: "core/src/hf.rs", lines: 11, kind: Kind::Permanent, note: "Hugging Face client tests use real repo names" },
     Entry {
         path: "core/src/library.rs",
-        lines: 106,
+        lines: 45,
         kind: Kind::Permanent,
-        note: "production lines are the supported architecture lists and backend names; the last 3 added are tests using the qwen3-0.6b config fixture and a GLM-5.3-Flash nested checkout folder",
+        note: "the llama.cpp and vLLM backend names and their published architecture registries, used to report whether those other backends could run a model; no branching on a model name for specrt",
     },
-    Entry { path: "core/src/matrix.rs", lines: 5, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/openai.rs", lines: 15, kind: Kind::Permanent, note: "OpenAI client tests use model ids" },
-    Entry { path: "core/src/report.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/result.rs", lines: 1, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/settings.rs", lines: 3, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "core/src/specs/tests.rs", lines: 20, kind: Kind::Permanent, note: "spec catalogue tests" },
-    Entry { path: "core/src/store.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
     Entry { path: "server/src/app.rs", lines: 2, kind: Kind::Permanent, note: "route docs name the llama.cpp dialect" },
-    Entry { path: "server/src/config.rs", lines: 12, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "server/src/connect.rs", lines: 4, kind: Kind::Permanent, note: "tests use model ids" },
-    Entry { path: "server/src/metrics.rs", lines: 10, kind: Kind::Permanent, note: "tests use model ids" },
-    Entry { path: "server/src/serve.rs", lines: 2, kind: Kind::Permanent, note: "tests use model ids" },
-    Entry { path: "server/src/tools_tests.rs", lines: 1, kind: Kind::Permanent, note: "tests use model ids" },
-    Entry { path: "specrt/src/anatomy.rs", lines: 23, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/cluster.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/engine.rs", lines: 5, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/gguf.rs", lines: 15, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/placement.rs", lines: 29, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/plan.rs", lines: 11, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/sched.rs", lines: 1, kind: Kind::Permanent, note: "tests only: loads the tests/fixtures/tiny-qwen3.5 fixture" },
-    Entry { path: "specrt/src/linkcheck.rs", lines: 1, kind: Kind::Permanent, note: "tests only: Fixture::load of tests/fixtures/tiny-qwen3.5" },
-    Entry { path: "specrt/src/serve.rs", lines: 2, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/solve.rs", lines: 2, kind: Kind::Permanent, note: "tests only: Spec::load of the qwen3.8-27b-nvfp4.toml fixture and Fixture dir tiny-qwen3.5" },
-    Entry { path: "specrt/src/structure.rs", lines: 7, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/tp.rs", lines: 15, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "specrt/src/weights.rs", lines: 12, kind: Kind::Permanent, note: "tests only: fixtures and real model names" },
-    Entry { path: "ui/src/block.rs", lines: 11, kind: Kind::Permanent, note: "rope scaling label and tests over real model fixtures" },
-    Entry { path: "ui/src/detail.rs", lines: 12, kind: Kind::Permanent, note: "UI tests over real model fixtures" },
-    Entry { path: "ui/src/engine.rs", lines: 6, kind: Kind::Permanent, note: "UI tests over real model fixtures" },
+    Entry { path: "server/src/config.rs", lines: 1, kind: Kind::Permanent, note: "the qwen3_xml tool parser id, a wire format name chosen in config" },
     Entry { path: "ui/src/load.rs", lines: 1, kind: Kind::Permanent, note: "example served name shown as a hint" },
-    Entry { path: "ui/src/models.rs", lines: 1, kind: Kind::Permanent, note: "example model name shown as a hint" },
-    Entry { path: "core/src/fit.rs", lines: 1, kind: Kind::Permanent, note: "fit tests over a real model fixture" },
-    Entry { path: "ui/src/table.rs", lines: 3, kind: Kind::Permanent, note: "UI tests over real model fixtures" },
-    Entry {
-        path: "ui/src/tests.rs",
-        lines: 157,
-        kind: Kind::Permanent,
-        note: "UI tests over real model fixtures; the last 5 added are the GLM-Odd folder and GLM hidden-models query tests and the Qwen3-0.6B real_model tests",
-    },
+    Entry { path: "ui/src/models.rs", lines: 1, kind: Kind::Permanent, note: "example search text shown as a hint" },
 ];
 
 fn allowed(rel: &str) -> usize {
@@ -85,19 +44,58 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn arch_hits(path: &Path) -> Vec<(usize, &'static str)> {
+fn is_test_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap().to_string_lossy();
+    name == "tests.rs" || name.ends_with("_tests.rs") || path.components().any(|c| c.as_os_str() == "tests")
+}
+
+fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
+}
+
+fn collect_test_ranges(items: &[syn::Item], out: &mut Vec<(usize, usize)>) {
+    use syn::spanned::Spanned;
+    for item in items {
+        let attrs: &[syn::Attribute] = match item {
+            syn::Item::Mod(m) => &m.attrs,
+            syn::Item::Fn(f) => &f.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Use(u) => &u.attrs,
+            syn::Item::Const(c) => &c.attrs,
+            syn::Item::Static(s) => &s.attrs,
+            syn::Item::Struct(s) => &s.attrs,
+            syn::Item::Enum(e) => &e.attrs,
+            syn::Item::Type(t) => &t.attrs,
+            syn::Item::Trait(t) => &t.attrs,
+            _ => &[],
+        };
+        if is_cfg_test(attrs) {
+            let span = item.span();
+            out.push((span.start().line, span.end().line));
+        } else if let syn::Item::Mod(m) = item
+            && let Some((_, inner)) = &m.content
+        {
+            collect_test_ranges(inner, out);
+        }
+    }
+}
+
+fn non_test_hits(path: &Path) -> Vec<(usize, &'static str)> {
     let text = std::fs::read_to_string(path).unwrap();
+    if is_test_file(path) {
+        return Vec::new();
+    }
+    let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut skip = Vec::new();
+    collect_test_ranges(&file.items, &mut skip);
     text.lines()
         .enumerate()
+        .filter(|(n, _)| !skip.iter().any(|(a, b)| (*a..=*b).contains(&(n + 1))))
         .filter_map(|(n, line)| {
             let lower = line.to_lowercase();
             NAMES.iter().find(|name| lower.contains(*name)).map(|name| (n + 1, *name))
         })
         .collect()
-}
-
-fn arch_lines(path: &Path) -> usize {
-    arch_hits(path).len()
 }
 
 #[test]
@@ -113,7 +111,7 @@ fn architecture_names_stay_inside_the_allowlist() {
     let mut failures = Vec::new();
     for file in &files {
         let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
-        let hits = arch_hits(file);
+        let hits = non_test_hits(file);
         let found = hits.len();
         let limit = allowed(&rel);
         if found > limit {
@@ -159,27 +157,20 @@ fn the_pass_guard_sees_a_planted_name() {
 #[test]
 fn allowlist_has_no_stale_entries() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut failures = Vec::new();
     for entry in ALLOWED {
-        let found = arch_lines(&crates.join(entry.path));
-        assert!(found >= entry.lines, "{}: allowlist {} but only {found} lines, lower it", entry.path, entry.lines);
+        let hits = non_test_hits(&crates.join(entry.path));
+        if hits.len() < entry.lines {
+            let lines: Vec<String> = hits.iter().map(|(n, name)| format!("{n} {name}")).collect();
+            failures.push(format!("{}: allowlist {} but only {} lines ({}), lower it", entry.path, entry.lines, hits.len(), lines.join(", ")));
+        }
         assert!(!entry.note.is_empty(), "{} needs a reason", entry.path);
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 fn runtime_lines(path: &Path) -> usize {
-    let text = std::fs::read_to_string(path).unwrap();
-    let name = path.file_name().unwrap().to_string_lossy();
-    if name == "tests.rs" || name.ends_with("_tests.rs") {
-        return 0;
-    }
-    let runtime: Vec<&str> = text.lines().take_while(|l| !l.starts_with("#[cfg(test)]") && !l.starts_with("mod tests")).collect();
-    runtime
-        .iter()
-        .filter(|line| {
-            let lower = line.to_lowercase();
-            NAMES.iter().any(|name| lower.contains(name))
-        })
-        .count()
+    non_test_hits(path).len()
 }
 
 fn has_issue_number(note: &str) -> bool {

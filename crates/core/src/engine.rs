@@ -1257,14 +1257,8 @@ mod tests {
 
     #[test]
     fn a_batched_only_family_loads_through_the_serving_engine_when_parallel_requests_are_unset() {
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures");
-        let dir = std::fs::read_dir(fixtures)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("tiny-") && p.join("config.json").exists())
-            .map(|p| p.display().to_string())
-            .find(|d| specrt::engine::resolve_spec(d).is_ok_and(|s| s.batched_only()))
-            .expect("a tiny fixture of a batched only family");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-qwen4").display().to_string();
+        assert!(specrt::engine::resolve_spec(&dir).unwrap().batched_only());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let script = Script { models: vec![dir.clone()], ..slow_script() };
@@ -1274,7 +1268,7 @@ mod tests {
             inner(opts)
         });
         let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(script), serving);
-        e.send(load(&dir, "tiny-batched"));
+        e.send(load(&dir, "tiny-qwen4"));
         wait_event(&e);
         let EngineEvent::Loaded(l) = wait_event(&e) else { panic!("not loaded") };
         assert_eq!(l.max_num_seqs, 1);
