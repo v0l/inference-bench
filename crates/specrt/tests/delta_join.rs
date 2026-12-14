@@ -56,7 +56,8 @@ fn joined_delta_kernels_are_bit_identical_to_the_kernels_they_replace() {
         (stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap(), stream.alloc_zeros::<f32>(n * kd).unwrap());
     let k = f("gdn_conv_prefill");
     let mut b = stream.launch_builder(&k);
-    b.arg(&lin).arg(&w).arg(&state).arg(&mix_a).arg(&slot).arg(&(n as i32));
+    let ntok = n as i32;
+    b.arg(&lin).arg(&w).arg(&state).arg(&mix_a).arg(&slot).arg(&ntok);
     unsafe { b.launch(cfg((conv.div_ceil(256) as u32, n.div_ceil(8) as u32), 256)) }.unwrap();
     let k = f("delta_qk_norm");
     let mut b = stream.launch_builder(&k);
