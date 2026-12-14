@@ -345,7 +345,8 @@
         "kernel": "kda_forget_up",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {
@@ -365,7 +366,8 @@
         "kernel": "kda_out_gate_up",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {

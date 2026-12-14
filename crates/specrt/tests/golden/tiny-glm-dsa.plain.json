@@ -71,7 +71,8 @@
         "kernel": "dsa_q_b",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {
@@ -153,7 +154,8 @@
         "kernel": "dsa_index_q",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "256"
         ],
         "bind": {
           "w": {

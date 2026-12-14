@@ -6,10 +6,10 @@ family glm5_next {
         node = [
             { bind = { out = { buffer = "qkv" }, weight = { len = "q_lora_rank", weight = "q_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_q_lora_norm", op = "kernel" },
             { bind = { out = { buffer = "qkv" }, weight = { len = "kv_lora_rank", weight = "kv_a_layernorm.weight" }, x = { buffer = "qkv" } }, grid = ["rows"], kernel = "mla_kv_lora_norm", op = "kernel" },
-            { bind = { w = { len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["1", "rows"], kernel = "dsa_q_b", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * heads * (qk_nope_head_dim + qk_rope_head_dim)", weight = "q_b_proj.weight" }, x = { buffer = "qkv" }, y = { buffer = "qr" } }, grid = ["1", "rows", "256"], kernel = "dsa_q_b", op = "kernel" },
             { bind = { dst = { state = "latent" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_latent_write", op = "kernel" },
             { bind = { w = { len = "heads * (qk_nope_head_dim + v_head_dim) * kv_lora_rank", weight = "kv_b_proj.weight" }, x = { buffer = "qr" }, y = { buffer = "q_latent" } }, grid = ["heads", "rows"], kernel = "dsa_absorb_q", op = "kernel" },
-            { bind = { w = { len = "q_lora_rank * index_q_row", weight = "indexer.wq_b.weight" }, x = { buffer = "qkv" }, y = { buffer = "index_q" } }, grid = ["1", "rows"], kernel = "dsa_index_q", op = "kernel" },
+            { bind = { w = { len = "q_lora_rank * index_q_row", weight = "indexer.wq_b.weight" }, x = { buffer = "qkv" }, y = { buffer = "index_q" } }, grid = ["1", "rows", "256"], kernel = "dsa_index_q", op = "kernel" },
             { bind = { b = { len = "index_head_dim", weight = "indexer.k_norm.bias" }, w = { len = "index_head_dim", weight = "indexer.k_norm.weight" }, x = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "dsa_index_k_norm", op = "kernel" },
             { bind = { dst = { state = "index_key" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "pool_index_write", op = "kernel" },
             { bind = { ape = { len = "index_kpool * index_head_dim", weight = "indexer.index_kpool_compress_ape" }, idx = { buffer = "index_buf" }, keys = { state = "index_key" }, q = { buffer = "index_q" }, scale = "index_scale", w = { buffer = "qkv" }, w_scale = "index_w_scale" }, grid = ["1", "rows"], kernel = "pool_index_topk", op = "kernel" },
@@ -104,8 +104,8 @@ family glm5_next {
             { bind = { state = { state = "conv_q" }, w = { len = "kda_qkv * kda_taps", weight = "q_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_q", op = "kernel" },
             { bind = { state = { state = "conv_k" }, w = { len = "kda_qkv * kda_taps", weight = "k_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_k", op = "kernel" },
             { bind = { state = { state = "conv_v" }, w = { len = "kda_qkv * kda_taps", weight = "v_conv1d.weight" }, x = { buffer = "mix" }, y = { buffer = "conv" } }, grid = ["kda_conv_blocks", "seqs"], kernel = "kda_conv_v", op = "kernel" },
-            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "f_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "gate" } }, grid = ["1", "rows"], kernel = "kda_forget_up", op = "kernel" },
-            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "g_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "ogate" } }, grid = ["1", "rows"], kernel = "kda_out_gate_up", op = "kernel" },
+            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "f_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "gate" } }, grid = ["1", "rows", "256"], kernel = "kda_forget_up", op = "kernel" },
+            { bind = { w = { len = "kda_qkv * kda_head_dim", weight = "g_b_proj.weight" }, x = { buffer = "mix" }, y = { buffer = "ogate" } }, grid = ["1", "rows", "256"], kernel = "kda_out_gate_up", op = "kernel" },
             { bind = { a_log = { len = "kda_heads", weight = "A_log" }, betas = { buffer = "mix" }, dt_bias = { len = "kda_qkv", weight = "dt_bias" }, gates = { buffer = "gate" }, kda = { state = "kda" }, mix = { buffer = "conv" }, y = { buffer = "core" } }, grid = ["kda_heads", "seqs"], kernel = "kda_recurrence", op = "kernel" },
             { bind = { g = { buffer = "ogate" }, w = { len = "kda_head_dim", weight = "o_norm.weight" }, x = { buffer = "core" } }, grid = ["kda_heads", "rows"], kernel = "kda_gated_norm", op = "kernel" },
         ];

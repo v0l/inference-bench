@@ -42,7 +42,18 @@ Real checkpoint on both desktop cards, the user's app stopped, a two stage pipel
 | 463 | 2.66 s | 174 | 4.35 |
 | 3,101 | 20.0 s | 155 | 3.96 |
 
-Decode is about 20x off the planned 11.3 ms a step, the same two stage pipeline gap as Qwen4Exp (#1389). Greedy text is coherent on the four probe prompts. Not compared against vLLM yet: with vLLM up, capture the same prompts with `logprobs: 20` and compare top-1 and the first divergence.
+Decode on the Piecrust FP4 checkpoint, two stage pipeline on both desktop cards (gpu0 layers 0..23, gpu1 23..45), 27 token prompt, median of 3 runs of 64 tokens:
+
+| Build | Decode step | Stage compute gpu0 / gpu1 | Stage hop | Decode tok/s |
+|---|---|---|---|---|
+| single block matvecs (before) | 409 to 414 ms | 208 / 201 ms | 0.1 ms | 2.4 |
+| matvec spread over 256 blocks (now) | 41.8 ms | 20.8 / 20.9 ms | 0.06 ms | 23.9 |
+
+The earlier 4.4 tok/s (227 ms a step) was measured at an older engine commit; this checkout steps at 410 ms before the change with the same checkpoint and split, so the difference is engine commits between them, not the checkpoint (not bisected). Nearly all of the 410 ms was four projections launched as one block per row (`dsa_q_b` 10.8 ms, `kda_forget_up` and `kda_out_gate_up` 3.2 ms each, `dsa_index_q` 2.7 ms per launch), which read their weights at under 1 percent of the card's 1680 GB/s read wall (the probe figure in `docs/generated/perf/scoreboard.md`). Their grids now carry a third axis of 256 blocks and each output keeps its sum order, so results are bit identical; a 12 layer slice on one card went from 104.9 ms to 11.25 ms a step.
+
+Largest remaining kernels per launch after that: `hyper_pre` 160 us (one block per row runs a 24 by 16384 matvec, about 10 GB/s), `pool_index_topk` 0.51 ms, `lm_head_mma_tiny` 0.77 ms, `moe_group_up_fp4` 1.9 ms.
+
+Decode is still about 3.7x off the planned 11.3 ms a step. Greedy text is coherent on the four probe prompts. Not compared against vLLM yet: with vLLM up, capture the same prompts with `logprobs: 20` and compare top-1 and the first divergence.
 
 ## Tests
 
