@@ -124,7 +124,7 @@ fn the_join_pass_builds_gated_norm_and_token_quant_as_one_kernel() {
     if std::env::var_os("JOIN_PRINT").is_some() {
         println!("{src}");
     }
-    assert!(src.contains("__launch_bounds__(512) delta_gated_norm_quant("), "{src}");
+    assert!(src.contains("__launch_bounds__(1024) delta_gated_norm_quant("), "{src}");
     assert!(src.contains("kir_block_max("), "{src}");
     assert!(src.contains("f32x2_to_e4m3x2("), "{src}");
 }

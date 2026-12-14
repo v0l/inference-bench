@@ -98,6 +98,7 @@ const GROUP_SUM: &str = "__device__ float kir_group_sum(float v, float* scratch,
     int warps = width >> 5;
     int first = warp / warps * warps;
     v = kir_warp_sum(v);
+    __syncthreads();
     if (lane == 0) scratch[warp] = v;
     __syncthreads();
     float r = 0.0f;

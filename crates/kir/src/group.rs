@@ -23,14 +23,13 @@ struct Frame<'a> {
     flat: bool,
     header: bool,
     group_sum: Option<u32>,
-    sbase: &'a str,
     through: &'a [String],
     reps: u32,
 }
 
 impl Frame<'_> {
     fn plain(flat: bool) -> Frame<'static> {
-        Frame { flat, header: flat, group_sum: None, sbase: "0", through: &[], reps: 0 }
+        Frame { flat, header: flat, group_sum: None, through: &[], reps: 0 }
     }
 }
 
@@ -45,8 +44,6 @@ pub struct GroupMap {
 }
 
 const RESERVED: [&str; 8] = ["i", "row", "grp", "scratch", "WIDTH", "width", "hi", "lo"];
-
-const ROWS_JOIN_THREADS: u32 = 512;
 
 const PLANES: [&str; 2] = ["out_hi", "out_lo"];
 
@@ -173,8 +170,8 @@ impl GroupMap {
         if frame.header {
             out.push_str("    const int i = threadIdx.x;\n    const bool live = i < WIDTH;\n");
         }
-        let sum_of = |text: String, n: usize| match frame.group_sum {
-            Some(w) => format!("kir_group_sum({text}, scratch + ({} + {n}) * 32, {w})", frame.sbase),
+        let sum_of = |text: String| match frame.group_sum {
+            Some(w) => format!("kir_group_sum({text}, scratch, {w})"),
             None => format!("kir_block_sum({text}, scratch)"),
         };
         let through = |p: &Param| frame.through.iter().any(|t| t == p.name);
@@ -278,8 +275,7 @@ impl GroupMap {
                         return Err(format!("group_map name {dst:?} is not usable or is defined twice"));
                     }
                     let text = element(expr, &elements, &scalars)?;
-                    let n = self.stages[..k].iter().filter(|s| matches!(s, GroupStage::Sum { .. })).count();
-                    out.push_str(&format!("    const float {dst} = {};\n", sum_of(format!("live ? {text} : 0.0f"), n)));
+                    out.push_str(&format!("    const float {dst} = {};\n", sum_of(format!("live ? {text} : 0.0f"))));
                     scalars.push(dst.clone());
                     defined.push(dst.clone());
                 }
@@ -585,7 +581,7 @@ pub fn join_rows(t: &Target, name: &'static str, producer: &Kernel, consumer: &K
         }
     }
     let mut threads = pm.width;
-    while threads * 2 <= t.max_threads.min(ROWS_JOIN_THREADS) && row_elems.is_multiple_of(threads * 2) {
+    while threads * 2 <= t.max_threads && row_elems.is_multiple_of(threads * 2) {
         threads *= 2;
     }
     if !row_elems.is_multiple_of(threads) {
@@ -666,27 +662,21 @@ impl GroupJoin {
 
     fn text(&self, params: &[Param], threads: u32) -> Result<String, String> {
         let p = &self.producer;
-        let sums = |m: &GroupMap| m.stages.iter().filter(|s| matches!(s, GroupStage::Sum { .. })).count();
-        let slots = match &self.shape {
-            JoinShape::Rows { passes, .. } => *passes as usize * sums(p),
-            JoinShape::Groups { chains } => chains.iter().map(|c| sums(&c.map)).max().unwrap_or(0),
-        };
-        let mut out = format!("    __shared__ float scratch[{}];\n    const int row = blockIdx.y;\n", slots.max(1) * 32);
+        let mut out = String::from("    __shared__ float scratch[32];\n    const int row = blockIdx.y;\n");
         match &self.shape {
             JoinShape::Rows { passes, per_pass, consumer } => {
-                let sbase = format!("pass * {}", sums(p));
-                let body = p.framed(params, Frame { flat: true, header: false, group_sum: Some(p.width), sbase: &sbase, through: &[], reps: 0 })?;
+                let body = p.framed(params, Frame { flat: true, header: false, group_sum: Some(p.width), through: &[], reps: 0 })?;
                 out.push_str(&format!("#pragma unroll\n    for (int pass = 0; pass < {passes}; pass++) {{\n        constexpr int WIDTH = {};\n        const int grp = pass * {per_pass} + (int)threadIdx.x / WIDTH;\n        const int i = (int)threadIdx.x % WIDTH;\n        const bool live = true;\n{}    }}\n    __syncthreads();\n", p.width, indent(&body)));
                 let flat = threads >= consumer.width;
                 let reps = if !flat && consumer.width.is_multiple_of(threads) && consumer.width / threads <= 8 { consumer.width / threads } else { 0 };
-                let body = consumer.framed(params, Frame { flat, header: flat, group_sum: None, sbase: "0", through: &self.through, reps })?;
+                let body = consumer.framed(params, Frame { flat, header: flat, group_sum: None, through: &self.through, reps })?;
                 out.push_str(&format!("    {{\n        constexpr int WIDTH = {};\n        const int grp = 0;\n{}    }}\n", consumer.width, indent(&body)));
             }
             JoinShape::Groups { chains } => {
                 let body = p.framed(params, Frame::plain(true))?;
                 out.push_str(&format!("    {{\n        constexpr int WIDTH = {};\n        const int grp = blockIdx.x;\n{}    }}\n    __syncthreads();\n", p.width, indent(&body)));
                 for c in chains {
-                    let body = c.map.framed(params, Frame { flat: true, header: false, group_sum: Some(c.map.width), sbase: "0", through: &self.through, reps: 0 })?;
+                    let body = c.map.framed(params, Frame { flat: true, header: false, group_sum: Some(c.map.width), through: &self.through, reps: 0 })?;
                     out.push_str(&format!(
                         "    if (blockIdx.x >= {} && blockIdx.x < {}) {{\n        constexpr int WIDTH = {};\n        const int grp = ((int)blockIdx.x - {}) * {} + (int)threadIdx.x / WIDTH;\n        const int i = (int)threadIdx.x % WIDTH;\n        const bool live = true;\n{}    }}\n",
                         c.first,
