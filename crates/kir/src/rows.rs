@@ -777,14 +777,15 @@ impl RowBody {
                     eps = crate::lit(*eps),
                 )
             }
-            RowBody::HyperPre { streams, hidden, iters, norm_eps, eps } => format!(
-                "{dot}    for (int m = threadIdx.x; m < M; m += blockDim.x) raw[m] *= inv;
+            RowBody::HyperPre { streams, hidden, iters, norm_eps, eps } => {
+                format!(
+                    "{dot}    for (int m = threadIdx.x; m < M; m += blockDim.x) raw[m] *= inv;
     __shared__ float coef[M];
     __syncthreads();
     if (warp == 0) {{",
-                dot = hyper_split_dot(*streams, *hidden, "(2 + N) * N", *norm_eps),
-            ) + &format!(
-                "
+                    dot = hyper_split_dot(*streams, *hidden, "(2 + N) * N", *norm_eps),
+                ) + &format!(
+                    "
         if (lane < N) {{
             const int k = lane;
             coef[k] = 1.0f / (1.0f + expf(-(raw[k] * scale[0] + base[k]))) + {eps}f;
@@ -833,13 +834,14 @@ impl RowBody {
         x[(size_t)row * H + d] = acc;
     }}
 ",
-                eps = crate::lit(*eps),
-                swap = if Self::has(&k.params, "carry") {
-                    "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
-                } else {
-                    ""
-                },
-            ),
+                    eps = crate::lit(*eps),
+                    swap = if Self::has(&k.params, "carry") {
+                        "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
+                    } else {
+                        ""
+                    },
+                )
+            }
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "{dot}    if (threadIdx.x < N) coef[threadIdx.x] = 1.0f / (1.0f + expf(-(raw[threadIdx.x] * inv * scale[0] + base[threadIdx.x]))) + {eps}f;
     __syncthreads();
