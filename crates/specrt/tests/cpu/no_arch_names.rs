@@ -85,14 +85,19 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn arch_lines(path: &Path) -> usize {
+fn arch_hits(path: &Path) -> Vec<(usize, &'static str)> {
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
-        .filter(|line| {
+        .enumerate()
+        .filter_map(|(n, line)| {
             let lower = line.to_lowercase();
-            NAMES.iter().any(|name| lower.contains(name))
+            NAMES.iter().find(|name| lower.contains(*name)).map(|name| (n + 1, *name))
         })
-        .count()
+        .collect()
+}
+
+fn arch_lines(path: &Path) -> usize {
+    arch_hits(path).len()
 }
 
 #[test]
@@ -108,10 +113,12 @@ fn architecture_names_stay_inside_the_allowlist() {
     let mut failures = Vec::new();
     for file in &files {
         let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
-        let found = arch_lines(file);
+        let hits = arch_hits(file);
+        let found = hits.len();
         let limit = allowed(&rel);
         if found > limit {
-            failures.push(format!("{rel}: {found} lines name an architecture, {limit} allowed"));
+            let lines: Vec<String> = hits.iter().map(|(n, name)| format!("{rel}:{n} {name}")).collect();
+            failures.push(format!("{rel}: {found} lines name an architecture, {limit} allowed; lines: {}", lines.join(", ")));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

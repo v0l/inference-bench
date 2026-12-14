@@ -1169,8 +1169,13 @@ mod tests {
     }
 
     #[test]
-    fn the_radixark_qwen4_nvfp4_config_is_listed_as_running_here() {
-        let config: Value = serde_json::from_str(&fixture("popular/RadixArk__Qwen4-35B-A3B-NVFP4/config.json")).unwrap();
+    fn the_radixark_nvfp4_config_is_listed_as_running_here() {
+        let found = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/popular"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .find(|n| n.starts_with("RadixArk__") && n.ends_with("NVFP4"))
+            .unwrap();
+        let config: Value = serde_json::from_str(&fixture(&format!("popular/{found}/config.json"))).unwrap();
         let s = specrt_support(&config);
         assert!(s.supported, "{}", s.reason);
     }

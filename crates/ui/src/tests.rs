@@ -606,28 +606,38 @@ fn the_load_dialog_says_what_memory_is_missing_and_who_holds_it() {
     h.get_by_label_contains("cannot load now: needs 160.0 GB, 39.0 GB free, 57.0 GB used by other processes: VLLM::EngineCore 57.0 GB");
 }
 
-fn qwen4_nvfp4_hub(name: &str) -> PathBuf {
+fn radixark_nvfp4_fixture() -> (String, PathBuf) {
+    let found = std::fs::read_dir(fixtures().join("popular"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .find(|n| n.starts_with("RadixArk__") && n.ends_with("NVFP4"))
+        .unwrap();
+    (found.replace("__", "/"), fixtures().join("popular").join(found).join("config.json"))
+}
+
+fn radixark_nvfp4_hub(name: &str) -> PathBuf {
     let hub = dir(name);
-    let snap = hub.join("models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/abc");
+    let (repo, config) = radixark_nvfp4_fixture();
+    let snap = hub.join(format!("models--{}/snapshots/abc", repo.replace('/', "--")));
     std::fs::create_dir_all(&snap).unwrap();
-    std::fs::copy(fixtures().join("popular/RadixArk__Qwen4-35B-A3B-NVFP4/config.json"), snap.join("config.json")).unwrap();
+    std::fs::copy(config, snap.join("config.json")).unwrap();
     std::fs::write(snap.join("model-00001-of-00001.safetensors"), b"").unwrap();
     hub
 }
 
-fn qwen4_nvfp4_harness(name: &str, size: egui::Vec2) -> Harness<'static, App> {
-    let hub = qwen4_nvfp4_hub(&format!("{name}-hub"));
+fn radixark_nvfp4_harness(name: &str, size: egui::Vec2) -> Harness<'static, App> {
+    let hub = radixark_nvfp4_hub(&format!("{name}-hub"));
     let mut h = harness_at(name, Tab::Models, size);
     h.state_mut().library = inference_bench_core::library::scan_hub(&hub);
     h
 }
 
 #[test]
-fn the_models_list_shows_the_radixark_qwen4_nvfp4_checkpoint_as_runs_here() {
+fn the_models_list_shows_the_radixark_nvfp4_checkpoint_as_runs_here() {
     for size in [egui::vec2(1280.0, 800.0), egui::vec2(390.0, 844.0)] {
-        let mut h = qwen4_nvfp4_harness("qwen4-nvfp4-list", size);
+        let mut h = radixark_nvfp4_harness("radixark-nvfp4-list", size);
         assert_eq!(h.state().library.len(), 1);
-        assert_eq!(h.state().library[0].name, "RadixArk/Qwen4-35B-A3B-NVFP4");
+        assert_eq!(h.state().library[0].name, radixark_nvfp4_fixture().0);
         h.run();
         h.get_by_label("runs here");
         assert!(h.query_by_label("unsupported architecture").is_none(), "{size:?}");
@@ -636,14 +646,14 @@ fn the_models_list_shows_the_radixark_qwen4_nvfp4_checkpoint_as_runs_here() {
 
 #[test]
 #[ignore = "renders with wgpu; run with SHOTS=dir"]
-fn screenshot_of_the_models_list_with_the_qwen4_nvfp4_checkpoint() {
+fn screenshot_of_the_models_list_with_the_radixark_nvfp4_checkpoint() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();
     for (tag, size) in [("1280", egui::vec2(1280.0, 800.0)), ("390", egui::vec2(390.0, 844.0))] {
-        let mut h = qwen4_nvfp4_harness(&format!("qwen4-nvfp4-shot-{tag}"), size);
+        let mut h = radixark_nvfp4_harness(&format!("radixark-nvfp4-shot-{tag}"), size);
         h.run();
         h.get_by_label("runs here");
-        h.render().unwrap().save(out.join(format!("models-qwen4-nvfp4-{tag}.png"))).unwrap();
+        h.render().unwrap().save(out.join(format!("models-radixark-nvfp4-{tag}.png"))).unwrap();
     }
 }
 
