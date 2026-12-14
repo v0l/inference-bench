@@ -235,7 +235,7 @@
         "grid": [
           "1",
           "rows",
-          "floor((hc_lowrank + 3) / 4)"
+          "floor((hc_lowrank + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -272,7 +272,7 @@
         "grid": [
           "hc_streams",
           "rows",
-          "floor((hidden + 3) / 4)"
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -293,7 +293,7 @@
         "grid": [
           "1",
           "rows",
-          "hc_streams"
+          "floor((hc_streams + warps - 1) / warps)"
         ],
         "bind": {
           "w": {

@@ -118,16 +118,20 @@ fn symbol(spec: &Spec, name: &str) -> Option<usize> {
 }
 
 pub fn dim(spec: &Spec, text: &str) -> Result<usize> {
-    sized(spec, text, None)
+    sized(spec, text, None, &[])
+}
+
+pub fn dim_with(spec: &Spec, text: &str, extra: &[(&str, usize)]) -> Result<usize> {
+    sized(spec, text, None, extra)
 }
 
 pub fn dim_at(spec: &Spec, text: &str, max_context: usize) -> Result<usize> {
-    sized(spec, text, Some(max_context))
+    sized(spec, text, Some(max_context), &[])
 }
 
-fn sized(spec: &Spec, text: &str, max_context: Option<usize>) -> Result<usize> {
+fn sized(spec: &Spec, text: &str, max_context: Option<usize>, extra: &[(&str, usize)]) -> Result<usize> {
     let e = kir::expr::Expr::parse(text).map_err(anyhow::Error::msg).with_context(|| format!("size {text:?}"))?;
-    let lookup = |n: &str| if n == "max_context" { max_context } else { symbol(spec, n) };
+    let lookup = |n: &str| if n == "max_context" { max_context } else { extra.iter().find(|(k, _)| *k == n).map(|(_, v)| *v).or_else(|| symbol(spec, n)) };
     let env = |n: &str| lookup(n).map(|v| v as f64);
     match e.eval(&env) {
         Some(v) if v >= 0.0 && v.fract() == 0.0 => Ok(v as usize),

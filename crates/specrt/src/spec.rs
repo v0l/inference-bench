@@ -3720,7 +3720,7 @@ impl Spec {
             ensure!(n.when.as_deref().is_none_or(|w| w == "site"), "[[gated_residual.node]] {i} when {:?} is not site", n.when);
             ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[gated_residual.node]] {i} needs a grid of one to three symbols");
             for g in n.grid.iter().filter(|g| *g != "rows") {
-                crate::state::dim(self, g).with_context(|| format!("[[gated_residual.node]] {i} grid symbol {g:?}"))?;
+                crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[gated_residual.node]] {i} grid symbol {g:?}"))?;
             }
             for b in n.bind.values() {
                 match b {

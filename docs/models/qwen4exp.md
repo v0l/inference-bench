@@ -45,7 +45,7 @@ NVFP4 copy (`RadixArk/Qwen3.8-Flash-Next-NVFP4`) across both desktop cards, a tw
 | 200 | 0.60 s | 330 | 3.7 |
 | 2,000 | 4.24 s | 470 | 3.5 |
 
-Decode was 270 ms a step; the hyper connection matvecs (hc_down, hc_up, hc_inject) ran one block per row and took 85 percent of it. They now split their outputs over grid z (#1389): 64 tokens in 1.88 s against 12.5 s, 14.8 ms (stage 0) and 14.3 ms (stage 1) a step. Greedy text is coherent ("The capital of France is Paris. Paris is the capital of France. ..."). The FP8 copy gave the same speeds with the split pinned at layer 14. Not compared against vLLM yet.
+Decode was 270 ms a step; the hyper connection matvecs (hc_down, hc_up, hc_inject) ran one block per row and took 85 percent of it. They now split their outputs over grid z, one warp per output row: 64 tokens in 1.88 s against 12.5 s, 14.8 ms (stage 0) and 14.3 ms (stage 1) a step. Greedy text is coherent ("The capital of France is Paris. Paris is the capital of France. ..."). The FP8 copy gave the same speeds with the split pinned at layer 14. Not compared against vLLM yet.
 
 ## Tests
 
