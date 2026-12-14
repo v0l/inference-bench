@@ -17,6 +17,7 @@ constexpr int LA_KH = 16;
 constexpr int LA_VH = 48;
 constexpr int LA_D = 128;
 constexpr int LA_K = 4;
+constexpr int LA_CONV_TOKENS = 8;
 constexpr int LA_KEY_DIM = LA_KH * LA_D;
 constexpr int LA_VALUE_DIM = LA_VH * LA_D;
 constexpr int LA_CONV_DIM = 2 * LA_KEY_DIM + LA_VALUE_DIM;
@@ -104,18 +105,25 @@ extern "C" __global__ void gdn_conv_step(const float* lin, const float* w, float
     mix[c] = conv_tap(w + (size_t)c * LA_K, window);
 }
 
-extern "C" __global__ void gdn_conv_prefill(const float* lin, const float* w, const float* state, float* mix, int slot) {
+extern "C" __global__ void gdn_conv_prefill(const float* lin, const float* w, const float* state, float* mix, int slot, int tokens) {
+    constexpr int T = LA_CONV_TOKENS;
     int c = blockIdx.x * blockDim.x + threadIdx.x;
-    int t = blockIdx.y;
-    if (c >= LA_CONV_DIM) return;
+    int t0 = blockIdx.y * T;
+    if (c >= LA_CONV_DIM || t0 >= tokens) return;
     const float* s = conv_state_row((float*)state, slot, c);
-    float window[LA_K];
+    float window[LA_K - 1 + T];
+    float taps[LA_K];
 #pragma unroll
-    for (int j = 0; j < LA_K; j++) {
-        int src = t - (LA_K - 1) + j;
-        window[j] = src >= 0 ? lin[(size_t)src * LA_IN_ROWS + c] : s[LA_K - 1 + src];
+    for (int j = 0; j < LA_K; j++) taps[j] = w[(size_t)c * LA_K + j];
+#pragma unroll
+    for (int j = 0; j < LA_K - 1 + T; j++) {
+        int src = t0 - (LA_K - 1) + j;
+        window[j] = src < 0 ? s[LA_K - 1 + src] : (src < tokens ? lin[(size_t)src * LA_IN_ROWS + c] : 0.0f);
     }
-    mix[(size_t)t * LA_CONV_DIM + c] = conv_tap(w + (size_t)c * LA_K, window);
+#pragma unroll
+    for (int i = 0; i < T; i++) {
+        if (t0 + i < tokens) mix[(size_t)(t0 + i) * LA_CONV_DIM + c] = conv_tap(taps, window + i);
+    }
 }
 
 extern "C" __global__ void gdn_conv_keep(const float* lin, float* state, int slot, int tokens) {

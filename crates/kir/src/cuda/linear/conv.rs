@@ -23,18 +23,29 @@ float window[LA_K];
     o.push_str(&at(4, "mix[c] = conv_tap(w + (size_t)c * LA_K, window);\n"));
     o.push_str("}\n\n");
 
-    o.push_str("extern \"C\" __global__ void gdn_conv_prefill(const float* lin, const float* w, const float* state, float* mix, int slot) {\n");
+    o.push_str("extern \"C\" __global__ void gdn_conv_prefill(const float* lin, const float* w, const float* state, float* mix, int slot, int tokens) {\n");
     o.push_str(&at(
         4,
-        "int c = blockIdx.x * blockDim.x + threadIdx.x;
-int t = blockIdx.y;
-if (c >= LA_CONV_DIM) return;
+        "constexpr int T = LA_CONV_TOKENS;
+int c = blockIdx.x * blockDim.x + threadIdx.x;
+int t0 = blockIdx.y * T;
+if (c >= LA_CONV_DIM || t0 >= tokens) return;
 const float* s = conv_state_row((float*)state, slot, c);
-float window[LA_K];
+float window[LA_K - 1 + T];
+float taps[LA_K];
+#pragma unroll
+for (int j = 0; j < LA_K; j++) taps[j] = w[(size_t)c * LA_K + j];
+#pragma unroll
+for (int j = 0; j < LA_K - 1 + T; j++) {
+    int src = t0 - (LA_K - 1) + j;
+    window[j] = src < 0 ? s[LA_K - 1 + src] : (src < tokens ? lin[(size_t)src * LA_IN_ROWS + c] : 0.0f);
+}
+#pragma unroll
+for (int i = 0; i < T; i++) {
+    if (t0 + i < tokens) mix[(size_t)(t0 + i) * LA_CONV_DIM + c] = conv_tap(taps, window + i);
+}
 ",
     ));
-    o.push_str(&history_gather(4, "window", "LA_K", "t"));
-    o.push_str(&at(4, "mix[(size_t)t * LA_CONV_DIM + c] = conv_tap(w + (size_t)c * LA_K, window);\n"));
     o.push_str("}\n\n");
 
     o.push_str("extern \"C\" __global__ void gdn_conv_keep(const float* lin, float* state, int slot, int tokens) {\n");

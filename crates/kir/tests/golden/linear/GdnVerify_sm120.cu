@@ -5,6 +5,7 @@ constexpr int LA_KH = 16;
 constexpr int LA_VH = 48;
 constexpr int LA_D = 128;
 constexpr int LA_K = 4;
+constexpr int LA_CONV_TOKENS = 8;
 constexpr int LA_KEY_DIM = LA_KH * LA_D;
 constexpr int LA_VALUE_DIM = LA_VH * LA_D;
 constexpr int LA_CONV_DIM = 2 * LA_KEY_DIM + LA_VALUE_DIM;
