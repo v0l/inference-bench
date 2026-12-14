@@ -54,6 +54,72 @@ impl ResMode {
 
 const MAX_STREAMS: u32 = 8;
 
+const HYPER_CHUNK: u32 = 512;
+
+pub fn hyper_splits(t: &Target, width: u32) -> u32 {
+    width.div_ceil(HYPER_CHUNK).clamp(1, t.sm_count.max(1))
+}
+
+pub fn hyper_part_len(t: &Target, streams: u32, hidden: u32) -> usize {
+    hyper_splits(t, streams * hidden) as usize * ((2 + streams) * streams + 1) as usize
+}
+
+fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> String {
+    format!(
+        "    constexpr int N = {streams};
+    constexpr int H = {hidden};
+    constexpr int W = N * H;
+    constexpr int M = {outputs};
+    const int SPLIT = gridDim.x;
+    const int CHUNK = (W + SPLIT - 1) / SPLIT;
+    __shared__ float red[32];
+    __shared__ float raw[M + 1];
+    __shared__ bool last;
+    const int row = blockIdx.y;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int warps = (blockDim.x + 31) >> 5;
+    const float* s = streams + (size_t)row * W;
+    const int lo = blockIdx.x * CHUNK;
+    const int hi = min(W, lo + CHUNK);
+    float* mine = part + ((size_t)row * SPLIT + blockIdx.x) * (M + 1);
+    float ss = 0.0f;
+    for (int i = lo + threadIdx.x; i < hi; i += blockDim.x) ss += s[i] * s[i];
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if (lane == 0) red[warp] = ss;
+    for (int m = warp; m < M; m += warps) {{
+        const float* f = proj + (size_t)m * W;
+        float acc = 0.0f;
+        for (int i = lo + lane; i < hi; i += 32) acc += f[i] * s[i];
+        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        if (lane == 0) mine[m] = acc;
+    }}
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {{
+        float total = 0.0f;
+        for (int i = 0; i < warps; i++) total += red[i];
+        mine[M] = total;
+        __threadfence();
+        last = atomicAdd(count + row, 1) == SPLIT - 1;
+    }}
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const float* all = part + (size_t)row * SPLIT * (M + 1);
+    for (int m = threadIdx.x; m <= M; m += blockDim.x) {{
+        float acc = 0.0f;
+        for (int b = 0; b < SPLIT; b++) acc += __ldcg(all + (size_t)b * (M + 1) + m);
+        raw[m] = acc;
+    }}
+    if (threadIdx.x == 0) count[row] = 0;
+    __syncthreads();
+    const float inv = rsqrtf(raw[M] / W + {norm_eps}f);
+",
+        norm_eps = crate::lit(norm_eps),
+    )
+}
+
 const GROUP_TOPK_SHARED: u32 = 12288;
 
 const POSITION: [(&str, Scalar, Role, Access); 4] = [
@@ -208,6 +274,8 @@ impl RowBody {
                 if Self::has(params, "carry") {
                     out.push(("carry", Scalar::F32, Role::Activation, Access::Write));
                 }
+                out.push(("part", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("count", Scalar::I32, Role::Activation, Access::Write));
             }
             RowBody::HyperHead { .. } => {
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
@@ -215,6 +283,8 @@ impl RowBody {
                 out.push(("base", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("scale", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("x", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("part", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("count", Scalar::I32, Role::Activation, Access::Write));
             }
             RowBody::HyperPost { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Read));
@@ -708,35 +778,13 @@ impl RowBody {
                 )
             }
             RowBody::HyperPre { streams, hidden, iters, norm_eps, eps } => format!(
-                "    constexpr int N = {streams};
-    constexpr int H = {hidden};
-    constexpr int W = N * H;
-    constexpr int M = (2 + N) * N;
-    __shared__ float red[32];
-    __shared__ float raw[M];
+                "{dot}    for (int m = threadIdx.x; m < M; m += blockDim.x) raw[m] *= inv;
     __shared__ float coef[M];
-    const int row = blockIdx.y;
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
-    const int warps = (blockDim.x + 31) >> 5;
-    const float* s = streams + (size_t)row * W;
-    float ss = 0.0f;
-    for (int i = threadIdx.x; i < W; i += blockDim.x) ss += s[i] * s[i];
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
-    if (lane == 0) red[warp] = ss;
     __syncthreads();
-    float total = 0.0f;
-    for (int i = 0; i < warps; i++) total += red[i];
-    const float inv = rsqrtf(total / W + {norm_eps}f);
-    for (int m = warp; m < M; m += warps) {{
-        const float* f = proj + (size_t)m * W;
-        float acc = 0.0f;
-        for (int i = lane; i < W; i += 32) acc += f[i] * s[i];
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
-        if (lane == 0) raw[m] = acc * inv;
-    }}
-    __syncthreads();
-    if (warp == 0) {{
+    if (warp == 0) {{",
+                dot = hyper_split_dot(*streams, *hidden, "(2 + N) * N", *norm_eps),
+            ) + &format!(
+                "
         if (lane < N) {{
             const int k = lane;
             coef[k] = 1.0f / (1.0f + expf(-(raw[k] * scale[0] + base[k]))) + {eps}f;
@@ -785,7 +833,6 @@ impl RowBody {
         x[(size_t)row * H + d] = acc;
     }}
 ",
-                norm_eps = crate::lit(*norm_eps),
                 eps = crate::lit(*eps),
                 swap = if Self::has(&k.params, "carry") {
                     "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
@@ -794,31 +841,7 @@ impl RowBody {
                 },
             ),
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
-                "    constexpr int N = {streams};
-    constexpr int H = {hidden};
-    constexpr int W = N * H;
-    __shared__ float red[32];
-    __shared__ float coef[N];
-    const int row = blockIdx.y;
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
-    const int warps = (blockDim.x + 31) >> 5;
-    const float* s = streams + (size_t)row * W;
-    float ss = 0.0f;
-    for (int i = threadIdx.x; i < W; i += blockDim.x) ss += s[i] * s[i];
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
-    if (lane == 0) red[warp] = ss;
-    __syncthreads();
-    float total = 0.0f;
-    for (int i = 0; i < warps; i++) total += red[i];
-    const float inv = rsqrtf(total / W + {norm_eps}f);
-    for (int m = warp; m < N; m += warps) {{
-        const float* f = proj + (size_t)m * W;
-        float acc = 0.0f;
-        for (int i = lane; i < W; i += 32) acc += f[i] * s[i];
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
-        if (lane == 0) coef[m] = 1.0f / (1.0f + expf(-(acc * inv * scale[0] + base[m]))) + {eps}f;
-    }}
+                "{dot}    if (threadIdx.x < N) coef[threadIdx.x] = 1.0f / (1.0f + expf(-(raw[threadIdx.x] * inv * scale[0] + base[threadIdx.x]))) + {eps}f;
     __syncthreads();
     for (int d = threadIdx.x; d < H; d += blockDim.x) {{
         float acc = 0.0f;
@@ -826,7 +849,7 @@ impl RowBody {
         x[(size_t)row * H + d] = acc;
     }}
 ",
-                norm_eps = crate::lit(*norm_eps),
+                dot = hyper_split_dot(*streams, *hidden, "N", *norm_eps) + "    __shared__ float coef[N];\n",
                 eps = crate::lit(*eps),
             ),
             RowBody::HyperPost { streams, hidden } => format!(

@@ -15,6 +15,8 @@ kir-kernel hyper_carry_pre {
         { access = "write", name = "x", role = "activation" },
         { access = "write", name = "mix", role = "activation" },
         { access = "write", name = "carry", role = "activation" },
+        { access = "write", name = "part", role = "activation" },
+        { access = "write", name = "count", role = "activation", type = "i32" },
     ];
     threads = 256;
 }

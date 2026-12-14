@@ -299,7 +299,14 @@ impl Runtime {
         if carry && !matches!(op, Op::HyperPost | Op::HyperHead) {
             b.arg(&self.pre.hyper_carry);
         }
-        unsafe { b.launch(LaunchConfig { grid_dim: (1, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
+        let blocks = match *op {
+            Op::HyperPre { .. } | Op::HyperHead => {
+                b.arg(&self.pre.hyper_part).arg(&self.pre.hyper_count);
+                kir::rows::hyper_splits(&self.target, (self.spec.hyper.as_ref().map_or(1, |h| h.streams) * self.spec.dims.hidden) as u32)
+            }
+            _ => 1,
+        };
+        unsafe { b.launch(LaunchConfig { grid_dim: (blocks, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }
 

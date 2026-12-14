@@ -12,7 +12,7 @@ fn sm120() -> kir::Target {
     kir::Target::sm_120()
 }
 
-fn all_specs() -> Vec<(String, Spec)> {
+pub(crate) fn all_specs() -> Vec<(String, Spec)> {
     let mut out = Vec::new();
     let fixtures = root().join("tests/fixtures");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&fixtures).unwrap().flatten().map(|e| e.path()).collect();
