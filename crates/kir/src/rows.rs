@@ -54,7 +54,7 @@ impl ResMode {
 
 const MAX_STREAMS: u32 = 8;
 
-const HYPER_CHUNK: u32 = 512;
+const HYPER_CHUNK: u32 = 128;
 
 pub fn hyper_splits(t: &Target, width: u32) -> u32 {
     width.div_ceil(HYPER_CHUNK).clamp(1, t.sm_count.max(1))
