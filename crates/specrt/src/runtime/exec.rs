@@ -686,7 +686,7 @@ impl Runtime {
         let dim = |symbol: &String| -> Result<u32> {
             Ok(match symbol.as_str() {
                 "rows" => run.n as u32,
-                other => crate::state::dim(&self.spec, other)? as u32,
+                other => crate::state::dim_with(&self.spec, other, &[("warps", (launch.threads / 32).max(1) as usize)])? as u32,
             })
         };
         let dims = spec_node.grid.iter().map(dim).collect::<Result<Vec<_>>>()?;

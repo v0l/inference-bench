@@ -45,10 +45,10 @@ family qwen4_exp {
         node = [
             { bind = { a = { buffer = "x" }, x = { buffer = "streams" } }, grid = ["hc_blocks", "rows"], kernel = "hc_expand", op = "expand" },
             { bind = { g = { buffer = "streams" }, w = { len = "hc_width", weight = "hc_norm.weight" }, x = { buffer = "streams" }, y = { buffer = "hc_normed" } }, grid = ["hc_streams", "rows"], kernel = "hc_norm", op = "pre" },
-            { bind = { w = { len = "hc_lowrank * hc_width", weight = "input_mix_weight_down.weight" }, x = { buffer = "hc_normed" }, y = { buffer = "hc_low" } }, grid = ["1", "rows"], kernel = "hc_down", op = "pre" },
+            { bind = { w = { len = "hc_lowrank * hc_width", weight = "input_mix_weight_down.weight" }, x = { buffer = "hc_normed" }, y = { buffer = "hc_low" } }, grid = ["1", "rows", "floor((hc_lowrank + warps - 1) / warps)"], kernel = "hc_down", op = "pre" },
             { bind = { out = { buffer = "hc_low" }, x = { buffer = "hc_low" } }, grid = ["1", "rows"], kernel = "hc_act", op = "pre" },
-            { bind = { w = { len = "hc_width * hc_lowrank", weight = "input_mix_weight_up.weight" }, x = { buffer = "hc_low" }, y = { buffer = "hc_gate" } }, grid = ["hc_streams", "rows"], kernel = "hc_up", op = "pre" },
-            { bind = { w = { len = "hc_streams * hc_width", weight = "block_inject_weight.weight" }, x = { buffer = "hc_normed" }, y = { buffer = "hc_inject" } }, grid = ["1", "rows"], kernel = "hc_inject", op = "pre", when = "site" },
+            { bind = { w = { len = "hc_width * hc_lowrank", weight = "input_mix_weight_up.weight" }, x = { buffer = "hc_low" }, y = { buffer = "hc_gate" } }, grid = ["hc_streams", "rows", "floor((hidden + warps - 1) / warps)"], kernel = "hc_up", op = "pre" },
+            { bind = { w = { len = "hc_streams * hc_width", weight = "block_inject_weight.weight" }, x = { buffer = "hc_normed" }, y = { buffer = "hc_inject" } }, grid = ["1", "rows", "floor((hc_streams + warps - 1) / warps)"], kernel = "hc_inject", op = "pre", when = "site" },
             { bind = { a = { buffer = "hc_gate" }, b = { buffer = "hc_normed" }, y = { buffer = "x" } }, grid = ["hc_blocks", "rows"], kernel = "hc_mix", op = "pre" },
             { bind = { a = { buffer = "x" }, c = { buffer = "hc_inject" }, x = { buffer = "streams" } }, grid = ["hc_blocks", "rows"], kernel = "hc_inject_add", op = "post" },
         ];

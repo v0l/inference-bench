@@ -226,7 +226,8 @@
         "kernel": "hc_down",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hc_lowrank + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -262,7 +263,8 @@
         "kernel": "hc_up",
         "grid": [
           "hc_streams",
-          "rows"
+          "rows",
+          "floor((hidden + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
@@ -282,7 +284,8 @@
         "kernel": "hc_inject",
         "grid": [
           "1",
-          "rows"
+          "rows",
+          "floor((hc_streams + warps - 1) / warps)"
         ],
         "bind": {
           "w": {
