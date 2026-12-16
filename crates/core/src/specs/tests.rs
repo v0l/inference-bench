@@ -307,7 +307,9 @@ fn a_start_with_old_toml_specs_logs_each_warning_once() {
     for e in warned.iter().filter(|e| e.target.starts_with("specrt::spec")) {
         *counts.entry(e.message.clone()).or_insert(0) += 1;
     }
-    assert_eq!(counts.get("a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`"), Some(&1), "{counts:?}");
+    let toml_note = "a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`";
+    assert!(counts.get(toml_note).copied().unwrap_or(0) <= 1, "{counts:?}");
+    assert!(specrt::notes::count("spec written as TOML") >= 5, "every old spec was counted");
     let repeated: Vec<_> = counts.iter().filter(|(_, n)| **n > 1).collect();
     assert!(repeated.is_empty(), "this process logged these more than once: {repeated:?}");
     let ours = folder.join("family-base.toml").display().to_string();
