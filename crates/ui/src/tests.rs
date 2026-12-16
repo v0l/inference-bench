@@ -1680,10 +1680,10 @@ fn a_failed_load_shows_its_load_id_and_the_logs_pane_has_its_steps_and_one_error
     assert!(ours.iter().any(|e| e.message == "load started"));
     assert!(logs.snapshot(tracing::Level::ERROR, "the app showed a failure").iter().all(|e| !e.field("shown").unwrap_or_default().contains(&id)), "a load failure is logged once, by the load");
     h.state_mut().server.pane = crate::server::Pane::Logs;
-    h.state_mut().logs_ui.search = id.clone();
+    h.state_mut().logs_ui.search = format!("load_id={id} ");
     h.run();
-    assert!(h.query_by_label_contains("load failed").is_some());
-    assert!(h.query_by_label_contains("load started").is_some());
+    assert_eq!(h.query_all_by_label_contains("load failed").count(), 1);
+    assert_eq!(h.query_all_by_label_contains("load started").count(), 1);
 }
 
 #[test]
