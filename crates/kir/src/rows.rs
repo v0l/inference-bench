@@ -612,7 +612,8 @@ impl RowBody {
         let (walk, writer) = if *candidates > 0 {
             let block_cap = tiles.block_cap;
             let block_merge = merge("bv", "bi", block_cap, "bsize", "0x7fffffff");
-            let base_of = if split { "const int base = blockIdx.x * CHUNK + (int)threadIdx.x;" } else { "const int base = (int)threadIdx.x;" };
+            let base_of = if split { "const int base = blockIdx.x * CHUNK;" } else { "const int base = 0;" };
+            let hi_of = if split { "const int hi = min(n, base + CHUNK);" } else { "const int hi = n;" };
             (
                 format!(
                     "    if (cand_mode == 2) {{
@@ -627,19 +628,20 @@ impl RowBody {
 {push_key}{key_step}        }}
     }} else {{
         {base_of}
-        for (int t0 = base; t0 < n; t0 += CHUNK) {{
-            const int t = t0;
-            const bool live = t < n;
+        {hi_of}
+        for (int t0 = base; t0 < hi; t0 += CHUNK) {{
+            const int t = t0 + (int)threadIdx.x;
+            const bool live = t < hi;
             float s = -3.0e30f;
             if (live) {{
 {score}            }}
-            if (t < n) tile[t - base] = s;
+            if ((int)threadIdx.x < CHUNK) tile[threadIdx.x] = s;
 {push_key}{key_step}            if (cand_mode == 1) {{
                 for (int lb = threadIdx.x; lb < CHUNK / CB; lb += blockDim.x) {{
                     const int b = t0 / CB + lb;
                     if (b >= blocks) continue;
                     float m = -3.0e30f;
-                    for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[b * CB + j - base]);
+                    for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[b * CB + j - t0]);
                     if (b == blocks - 1) m = 3.0e38f;
                     if (m > bcut || (m == bcut && b < bcut_i)) {{
                         const int slot = atomicAdd(&bfill, 1);
@@ -674,13 +676,15 @@ impl RowBody {
                 },
             )
         } else {
-            let base_of = if split { "const int base = blockIdx.x * CHUNK + (int)threadIdx.x;" } else { "const int base = (int)threadIdx.x;" };
+            let base_of = if split { "const int base = blockIdx.x * CHUNK;" } else { "const int base = 0;" };
+            let hi_of = if split { "const int hi = min(n, base + CHUNK);" } else { "const int hi = n;" };
             (
                 format!(
                     "    {base_of}
-    for (int t0 = base; t0 < n; t0 += CHUNK) {{
-        const int t = t0;
-        const bool live = t < n;
+    {hi_of}
+    for (int t0 = base; t0 < hi; t0 += CHUNK) {{
+        const int t = t0 + (int)threadIdx.x;
+        const bool live = t < hi;
         float s = -3.0e30f;
         if (live) {{
 {score}        }}
@@ -722,16 +726,13 @@ impl RowBody {
     __shared__ float bcut;
     __shared__ int bcut_i;
     float* sk = scores + ((size_t)row * SPLITS + blockIdx.x) * PART;
-    int* si = sk + {key_cap};
+    int* si = (int*)(sk + {key_cap});
     int* sc = si + {key_cap};
-    if (blockIdx.x < SPLITS - 1 && cand_mode == 1) {{
-        const int lo = blockIdx.x * CHUNK;
-        const int hi = min(n, lo + CHUNK);
-        if (lo >= hi) {{ for (int c = threadIdx.x; c < CK; c += blockDim.x) sc[c] = -1; }}
-    }}
+    int* kcount = sc + {block_cap};
 ",
                 cap = tiles.block_cap,
-                part = (key_cap + tiles.block_cap) as usize * 2 + 2
+                part = (key_cap + tiles.block_cap) as usize * 2 + 2,
+                block_cap = tiles.block_cap
             )
         } else {
             block_decls.clone()
@@ -742,13 +743,13 @@ impl RowBody {
         __syncthreads();
         for (int r = threadIdx.x; r < ksize; r += blockDim.x) {{ sk[r] = kv[r]; si[r] = ki[r]; }}
         for (int c = threadIdx.x; c < CK; c += blockDim.x) sc[c] = c < bsize ? bi[c] : -1;
-        if (threadIdx.x == 0) si[{key_cap}] = ksize;
+        if (threadIdx.x == 0) {{ kcount[0] = ksize; kcount[1] = bsize; }}
     }}\n"
             )
         } else {
             String::new()
         };
-        let split_guard = if split { "    if (blockIdx.x < SPLITS - 1 && cand_mode == 1) return;\n".to_string() } else { String::new() };
+        let split_guard = String::new();
         Ok(format!(
             "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
@@ -783,53 +784,57 @@ impl RowBody {
             return Ok(String::new());
         }
         let key_cap = tiles.key_cap;
-        let part = (key_cap + 1) * 2 + 2;
+        let block_cap = tiles.block_cap;
+        let part = (key_cap + block_cap) as usize * 2 + 2;
         Ok(format!(
             "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
     constexpr int TOPK = {topk};
     constexpr int SPLITS = {splits};
     constexpr int PART = {part};
-    __shared__ float kv[{key_cap}];
-    __shared__ int ki[{key_cap}];
+    constexpr int CK = {candidates};
+    __shared__ float mv[SPLITS];
+    __shared__ int mi[SPLITS];
+    __shared__ int head[SPLITS];
+    __shared__ int left[SPLITS];
     const int row = blockIdx.y;
     const int n = min({count}, {max_keys});
     const float* qr = q + (size_t)row * {q_row} + {q_offset};
     const float* wr = w + (size_t)row * {w_row} + {w_offset};
     const int* table = seq_table(block_table, slots, row, pages);
-    for (int r = threadIdx.x; r < TOPK * SPLITS; r += blockDim.x) {{
-        const int s = r / TOPK;
-        const int j = r % TOPK;
-        const float* sk = scores + ((size_t)row * SPLITS + s) * PART;
-        const int got = sk[{key_cap} + {key_cap}];
-        kv[r] = j < got ? sk[j] : -3.0e30f;
-        ki[r] = sk[{key_cap} + j];
+    for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
+        const int* kcount = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap} + {key_cap} + {block_cap});
+        left[s] = kcount[0];
+        head[s] = 0;
     }}
     __syncthreads();
     for (int r = 0; r < TOPK; r++) {{
-        float bv = -3.0e30f;
-        int bi = {max_keys};
-        for (int t = threadIdx.x; t < TOPK * SPLITS; t += blockDim.x) {{
-            if (kv[t] > bv) {{ bv = kv[t]; bi = ki[t]; }}
+        for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
+            const int j = head[s];
+            if (j < left[s]) {{
+                const float* sk = scores + ((size_t)row * SPLITS + s) * PART;
+                const int* si = (const int*)(sk + {key_cap});
+                mv[s] = sk[j];
+                mi[s] = si[j];
+            }} else {{
+                mv[s] = -3.4e38f;
+                mi[s] = 0x7fffffff;
+            }}
         }}
-        for (int o = 16; o > 0; o >>= 1) {{
-            float ov = __shfl_xor_sync(0xffffffff, bv, o);
-            int oi = __shfl_xor_sync(0xffffffff, bi, o);
-            if (ov > bv || (ov == bv && oi < bi)) {{ bv = ov; bi = oi; }}
-        }}
-        if ((threadIdx.x & 31) == 0) {{ bv[(threadIdx.x >> 5)] = bv; bi[(threadIdx.x >> 5)] = bi; }}
         __syncthreads();
         if (threadIdx.x == 0) {{
-            float v = bv[0];
-            int at = bi[0];
-            for (int i = 1; i < ((int)blockDim.x + 31) >> 5; i++) {{
-                if (bv[i] > v || (bv[i] == v && bi[i] < at)) {{ v = bv[i]; at = bi[i]; }}
-            }}
-            bool live = r < n && at < {max_keys};
-            {emit}
+            float v = -3.4e38f;
+            int at = 0x7fffffff;
             for (int s = 0; s < SPLITS; s++) {{
-                const int j = s * TOPK + at;
-                if (kv[j] == v) kv[j] = -3.0e30f;
+                if (mv[s] > v || (mv[s] == v && mi[s] < at)) {{ v = mv[s]; at = mi[s]; }}
+            }}
+            if (v > -3.0e30f) {{
+                for (int s = 0; s < SPLITS; s++) {{
+                    const int* si = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap});
+                    if (head[s] < left[s] && si[head[s]] == at) head[s]++;
+                }}
+                bool live = at < n;
+                {emit}
             }}
         }}
         __syncthreads();
