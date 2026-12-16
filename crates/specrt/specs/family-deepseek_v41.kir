@@ -208,12 +208,8 @@ family deepseek_v41 {
             }
             engram_packed_format {
                 config = "engram_embed_format";
-            }
-            engram_table_bits {
-                expr = "select(engram_packed_format, 4, 8)";
-            }
-            engram_table_scale_cols {
-                expr = "engram_head_dim / engram_table_group";
+                alt = "quantization_config.engram_embed_format";
+                default = 0.0;
             }
             engram_pad {
                 config = "engram_pad_token_id";
@@ -221,8 +217,17 @@ family deepseek_v41 {
             engram_per {
                 config = "engram_n_heads";
             }
+            engram_table {
+                config = "engram_head_dim";
+            }
+            engram_table_bits {
+                expr = "select(engram_packed_format, 4, 8)";
+            }
             engram_table_group {
-                expr = "engram_head_dim";
+                config = "engram_head_dim";
+            }
+            engram_table_scale_cols {
+                expr = "engram_table / engram_table_group";
             }
             engram_vocab {
                 config = "engram_vocab_size";
@@ -246,9 +251,6 @@ family deepseek_v41 {
         stored {
             engram_table = "table.weight";
             engram_table_scale = "table.scale";
-        }
-        words {
-            engram_table_dtype = "f32";
         }
         token_map {
             normalizer = "{\"type\": \"Sequence\", \"normalizers\": [{\"type\": \"NFKC\"}, {\"type\": \"NFD\"}, {\"type\": \"StripAccents\"}, {\"type\": \"Lowercase\"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"[ \\\\t\\\\r\\\\n]+\"}, \"content\": \" \"}, {\"type\": \"Replace\", \"pattern\": {\"Regex\": \"^ $\"}, \"content\": \"\\ue000\"}, {\"type\": \"Strip\", \"strip_left\": true, \"strip_right\": true}, {\"type\": \"Replace\", \"pattern\": {\"String\": \"\\ue000\"}, \"content\": \" \"}]}";

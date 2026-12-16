@@ -37,6 +37,13 @@ pub enum ParamSource {
     Expr {
         expr: String,
     },
+    Word {
+        word: String,
+        #[serde(default)]
+        default: Option<f64>,
+        #[serde(default)]
+        alt: Option<String>,
+    },
     Int {
         int: String,
     },
@@ -69,6 +76,17 @@ pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, con
                     }
                     e.eval(&value).map_err(anyhow::Error::msg).with_context(|| format!("attention param {n}"))? as f64
                 }
+                ParamSource::Word { word, default, alt } => {
+                    let found = std::iter::once(word.as_str())
+                        .chain(alt.as_deref())
+                        .find_map(|key| dotted(config, key))
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .or_else(|| default.map(|_| String::new()));
+                    match found {
+                        Some(s) => s.parse().with_context(|| format!("prelude param {n} reads {word}, which is not a number"))?,
+                        None => bail!("prelude param {n} reads the config.json key {word}, which is missing"),
+                    }
+                }
                 other => other.read(n, config)?,
             };
             out.insert(n.clone(), v);
@@ -84,7 +102,7 @@ impl ParamSource {
     pub fn read(&self, name: &str, config: &serde_json::Value) -> Result<f64> {
         match self {
             ParamSource::Number(v) => Ok(*v),
-            ParamSource::Expr { .. } | ParamSource::Int { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config).map(|m| m[name]),
+            ParamSource::Expr { .. } | ParamSource::Int { .. } | ParamSource::Word { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config).map(|m| m[name]),
             ParamSource::Config { config: key, default, alt } => std::iter::once(key)
                 .chain(alt.as_ref())
                 .find_map(|key| {
@@ -1401,6 +1419,12 @@ impl Family {
                         for n in names {
                             push(&n, &mut out);
                         }
+                    }
+                }
+                ParamSource::Word { word, alt, .. } => {
+                    push(word, &mut out);
+                    if let Some(alt) = alt {
+                        push(alt, &mut out);
                     }
                 }
                 ParamSource::Number(_) => {}

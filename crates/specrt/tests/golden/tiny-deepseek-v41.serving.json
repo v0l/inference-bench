@@ -657,9 +657,14 @@
       "engram_head_dim": 16.0,
       "engram_heads": 6.0,
       "engram_ngram": 4.0,
+      "engram_packed": 0.0,
+      "engram_packed_format": 0.0,
       "engram_pad": 2.0,
       "engram_per": 2.0,
+      "engram_table": 16.0,
+      "engram_table_bits": 8.0,
       "engram_table_group": 16.0,
+      "engram_table_scale_cols": 1.0,
       "engram_vocab": 97.0,
       "engram_width": 96.0,
       "streams": 2.0,
@@ -681,12 +686,14 @@
     "host": {
       "table.scale": {
         "index": "engram_ids",
-        "row": "engram_head_dim / engram_table_group",
+        "row": "engram_table_scale_cols",
+        "scale": true,
         "min_bytes": 1073741824
       },
       "table.weight": {
         "index": "engram_ids",
         "row": "engram_head_dim",
+        "scale": false,
         "min_bytes": 1073741824
       }
     },
@@ -762,7 +769,33 @@
             "weight": "table.scale",
             "len": "engram_table_rows * engram_head_dim / engram_table_group"
           }
-        }
+        },
+        "when": "!engram_packed"
+      },
+      {
+        "op": "kernel",
+        "kernel": "v41_engram_gather_int4",
+        "grid": [
+          "engram_heads",
+          "rows"
+        ],
+        "bind": {
+          "emb": {
+            "buffer": "engram_emb"
+          },
+          "idx": {
+            "buffer": "engram_ids"
+          },
+          "table": {
+            "weight": "table.weight",
+            "len": "engram_table_rows * engram_head_dim / 2"
+          },
+          "table_scale": {
+            "weight": "table.scale",
+            "len": "engram_table_rows * engram_head_dim / engram_table_group"
+          }
+        },
+        "when": "engram_packed"
       },
       {
         "op": "kernel",
