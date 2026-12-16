@@ -138,3 +138,54 @@ fn exl3_bits_that_differ_per_layer_or_a_whole_trellis_model_name_what_is_missing
     let e = format!("{:#}", specrt::spec::Spec::from_hf_config_serving(&c.to_string()).unwrap_err());
     assert!(e.contains("trellis_linear") && e.contains("non_routed_quantization"), "{e}");
 }
+
+fn tier_bytes(config: &str) -> (u64, Vec<(String, u64)>) {
+    use specrt::storage::{Card, MachineCaps, MachineTiers, PlanParams, Stage, demands, plan};
+    const GB: u64 = 1_000_000_000;
+    let spec = specrt::spec::Spec::from_hf_config_serving(config).unwrap();
+    let a = specrt::anatomy::ModelAnatomy::new(&spec, 0, Some(65_536));
+    let x = specrt::storage::extras_from_spec(&spec, 2048);
+    let mut params = PlanParams::new(65_536, 1, 2048);
+    params.stages = vec![Stage { card: 1, start: 0, end: spec.layers.count }];
+    let d = demands(&a, &x, &params);
+    let caps = MachineCaps {
+        cards: vec![Card { free_bytes: 96 * GB, bandwidth_gbs: Some(1659.0), budget: Some(90 * GB), context_overhead: 0 }; 2],
+        unified: false,
+        ram_available: 40 * GB,
+        vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM,
+        ram_reserve: 0,
+        nvme_free: 580 * GB,
+        network_free: 0,
+    };
+    let p = plan(&d, &MachineTiers::build(&caps, None));
+    let mut by: std::collections::BTreeMap<String, u64> = Default::default();
+    for r in &p.rows {
+        *by.entry(format!("{} on {}", r.dataset.label(), r.tier.label())).or_default() += r.bytes_resident;
+    }
+    (d.iter().map(|x| x.bytes_total).sum(), by.into_iter().collect())
+}
+
+#[test]
+fn the_exl3_pack_plans_its_experts_at_the_stored_three_bit_bytes() {
+    let exl3 = real_config();
+    let mut mxfp4: serde_json::Value = serde_json::from_str(&exl3).unwrap();
+    let non_routed = mxfp4["quantization_config"]["non_routed_quantization"].clone();
+    mxfp4["quantization_config"] = non_routed;
+    mxfp4["quantization_config"]["quant_method"] = "fp8".into();
+    let (before, before_rows) = tier_bytes(&mxfp4.to_string());
+    let (after, after_rows) = tier_bytes(&exl3);
+    println!("before (same config, MXFP4 experts): {before} bytes planned");
+    for (k, v) in &before_rows {
+        println!("  {k}: {v}");
+    }
+    println!("after (EXL3 3 bit experts): {after} bytes planned");
+    for (k, v) in &after_rows {
+        println!("  {k}: {v}");
+    }
+    let experts = |rows: &[(String, u64)]| rows.iter().filter(|(k, _)| k.starts_with("experts")).map(|(_, v)| v).sum::<u64>();
+    let spec = specrt::spec::Spec::from_hf_config_serving(&exl3).unwrap();
+    let entry = specrt::anatomy::expert_entry_bytes(&spec, spec.moe.as_ref().unwrap()).unwrap();
+    let moe_layers = (0..spec.layers.count).filter(|&l| spec.moe.as_ref().unwrap().is_sparse(l)).count() as u64;
+    assert_eq!(experts(&after_rows), entry * 384 * moe_layers, "every expert byte is placed at the stored size");
+    assert!(experts(&after_rows) < experts(&before_rows));
+}
