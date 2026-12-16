@@ -55,7 +55,6 @@ allow = [
   { file = "specrt/src/runtime/moe/experts.rs", value = "2000", count = 1, kind = "d", source = "spins before an expert stream wait yields the thread" },
   { file = "specrt/src/sessions.rs", value = "100", count = 1, kind = "e", source = "percent of free bytes, 100 is the whole" },
   { file = "specrt/src/sessions.rs", value = "256", count = 2, kind = "e", source = "CRC32 lookup table has 256 entries" },
-  { file = "specrt/src/spec.rs", value = "128", count = 1, kind = "c", source = "linear attention head_dim of the register tile; derive from Target, #2717" },
   { file = "specrt/src/spec.rs", value = "256", count = 2, kind = "e", source = "node indices are u8 in the plan, so at most 256 nodes" },
   { file = "specrt/src/speech/tts/text/rewrite/numbers.rs", value = "1000", count = 1, kind = "e", source = "number words: thousands" },
   { file = "specrt/src/speech/tts/text/rewrite/numbers.rs", value = "1000000000000", count = 1, kind = "e", source = "number words: trillions" },

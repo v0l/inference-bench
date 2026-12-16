@@ -3340,9 +3340,10 @@ impl Spec {
             (None, false) => {}
             (Some(la), true) => {
                 ensure!(la.key_heads > 0 && la.value_heads.is_multiple_of(la.key_heads), "linear value_heads must be a multiple of key_heads");
+                let cap = kir::Target::sm_120().max_head_dim() as usize;
                 ensure!(
-                    la.key_head_dim == la.value_head_dim && la.key_head_dim.is_multiple_of(32) && la.key_head_dim <= 128,
-                    "linear key and value head dims must be equal, a multiple of 32 and at most 128"
+                    la.key_head_dim == la.value_head_dim && la.key_head_dim.is_multiple_of(32) && la.key_head_dim <= cap,
+                    "linear key and value head dims must be equal, a multiple of 32 and at most {cap}"
                 );
                 ensure!((2..=8).contains(&la.conv_kernel), "conv_kernel must be 2 to 8");
                 ensure!(!self.layers.pattern.contains(&Block::Dense), "use full, not dense, beside linear layers");
