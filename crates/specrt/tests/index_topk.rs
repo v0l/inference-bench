@@ -164,9 +164,7 @@ fn topk_module(t: &kir::Target, s: &Topk, max_keys: usize) -> kir::KirSource {
 }
 
 fn reference_scores(s: &Topk, q: &[f32], w: &[f32], keys: &[f32], n: usize) -> Vec<f32> {
-    (0..n)
-        .map(|t| (0..s.heads).fold(0.0f32, |acc, h| w[h].mul_add((0..s.dim).fold(0.0f32, |d, j| q[h * s.dim + j].mul_add(keys[t * s.dim + j], d)).max(0.0), acc)))
-        .collect()
+    (0..n).map(|t| (0..s.heads).fold(0.0f32, |acc, h| w[h].mul_add((0..s.dim).fold(0.0f32, |d, j| q[h * s.dim + j].mul_add(keys[t * s.dim + j], d)).max(0.0), acc))).collect()
 }
 
 fn ranked(scores: &[(f32, usize)], k: usize) -> Vec<usize> {
@@ -178,7 +176,8 @@ fn ranked(scores: &[(f32, usize)], k: usize) -> Vec<usize> {
 fn reference_writer(s: &Topk, scores: &[f32]) -> (Vec<i32>, Vec<i32>) {
     let n = scores.len();
     let blocks = n.div_ceil(s.block);
-    let bscore: Vec<(f32, usize)> = (0..blocks).map(|b| (if b == blocks - 1 { 3.0e38 } else { scores[b * s.block..((b + 1) * s.block).min(n)].iter().copied().fold(-3.0e30f32, f32::max) }, b)).collect();
+    let bscore: Vec<(f32, usize)> =
+        (0..blocks).map(|b| (if b == blocks - 1 { 3.0e38 } else { scores[b * s.block..((b + 1) * s.block).min(n)].iter().copied().fold(-3.0e30f32, f32::max) }, b)).collect();
     let cand: Vec<i32> = if blocks > s.cand { ranked(&bscore, s.cand).into_iter().map(|b| b as i32).collect() } else { (0..s.cand).map(|c| if c < blocks { c as i32 } else { -1 }).collect() };
     let mut idx: Vec<i32> = ranked(&scores.iter().copied().zip(0..n).collect::<Vec<_>>(), s.topk).into_iter().map(|i| i as i32).collect();
     idx.resize(s.topk, -1);
@@ -199,7 +198,15 @@ struct TopkRun {
     ms: f64,
 }
 
-fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, q: &[f32], w: &[f32], bits: &[u16], n: usize, mode: i32, cand_in: &[i32], reps: usize) -> TopkRun {
+struct Keys<'a> {
+    q: &'a [f32],
+    w: &'a [f32],
+    bits: &'a [u16],
+    n: usize,
+}
+
+fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k: &Keys, mode: i32, cand_in: &[i32], reps: usize) -> TopkRun {
+    let Keys { q, w, bits, n } = *k;
     let module = specrt::jit::load_uncached(ctx, src).unwrap();
     let f = module.load_function("topk_alone").unwrap();
     let stream = ctx.default_stream();
@@ -259,12 +266,12 @@ fn the_streamed_index_topk_matches_the_shared_path_and_the_reference_bit_for_bit
         assert_eq!(kir::rows::index_topk_streams(&tight, n as u32, s.cand as u32, s.block as u32), n >= 2000, "{n}: the tight target streams");
         assert!(!kir::rows::index_topk_streams(&target, n as u32, s.cand as u32, s.block as u32), "{n}: the device keeps it in shared memory");
         for (name, src) in [("shared", &shared), ("streamed", &streamed)] {
-            let w1 = run_topk(&ctx, src, &s, &q, &w, &bits, n, 1, &[], 0);
+            let w1 = run_topk(&ctx, src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], 0);
             assert_eq!(w1.idx, want_idx, "{name} {n}: writer indices");
             assert_eq!(w1.cand, want_cand, "{name} {n}: candidate blocks");
-            let r = run_topk(&ctx, src, &s, &q, &w, &bits, n, 2, &want_cand, 0);
+            let r = run_topk(&ctx, src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 2, &want_cand, 0);
             assert_eq!(r.idx, reference_reader(&s, &scores, &want_cand), "{name} {n}: reader indices");
-            let plain = run_topk(&ctx, src, &s, &q, &w, &bits, n, 0, &[], 0);
+            let plain = run_topk(&ctx, src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 0, &[], 0);
             assert_eq!(plain.idx, want_idx, "{name} {n}: no candidates");
         }
     }
@@ -285,8 +292,8 @@ fn v41_index_topk_alone_at_16k_128k_and_1m_keys() {
         let src = topk_module(&target, &s, n + 1);
         let streams = kir::rows::index_topk_streams(&target, n as u32 + 1, s.cand as u32, s.block as u32);
         let reps = if n > 200_000 { 3 } else { 10 };
-        let w1 = run_topk(&ctx, &src, &s, &q, &w, &bits, n, 1, &[], reps);
-        let r = run_topk(&ctx, &src, &s, &q, &w, &bits, n, 2, &want_cand, reps);
+        let w1 = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], reps);
+        let r = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 2, &want_cand, reps);
         let gs = |a: &[i32], b: &[i32]| a.iter().zip(b).filter(|(x, y)| x == y).count();
         eprintln!(
             "keys {n}: streamed {streams}; writer {:.3} ms/call, {}/{} indices and {}/{} blocks equal; reader {:.3} ms/call",

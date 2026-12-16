@@ -785,12 +785,11 @@ impl Compose {
                             half = t / 2
                         ),
                     ),
-                    BlockSum::Subgroup => {
-                        (
-                            "@builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32".to_string(),
-                            format!("var<workgroup> red: array<f32, {t}>;\n"),
-                            format!(
-                                "    let part = subgroupAdd(ss);
+                    BlockSum::Subgroup => (
+                        "@builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32".to_string(),
+                        format!("var<workgroup> red: array<f32, {t}>;\n"),
+                        format!(
+                            "    let part = subgroupAdd(ss);
     if (lane == 0u) {{
         red[sg] = part;
     }}
@@ -800,9 +799,8 @@ impl Compose {
         {total} += red[i];
     }}
 "
-                            ),
-                        )
-                    }
+                        ),
+                    ),
                     BlockSum::WarpShuffle => return Err(format!("{}: block sum {sum:?} has no WGSL snippet", k.name)),
                 };
                 s.push_str(&format!(

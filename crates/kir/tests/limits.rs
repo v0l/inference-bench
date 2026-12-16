@@ -125,7 +125,9 @@ fn bounded_call(before: &str) -> bool {
 fn sized_array(line: &str, s: usize, e: usize) -> bool {
     let before = line[..s].trim_end();
     let after = line[e..].trim_start();
-    (before.ends_with(';') && after.starts_with(']')) || (before.ends_with('[') && after.starts_with(']') && line.contains("__shared__")) || (before.ends_with(',') && after.starts_with('>') && before.contains("array<"))
+    (before.ends_with(';') && after.starts_with(']'))
+        || (before.ends_with('[') && after.starts_with(']') && line.contains("__shared__"))
+        || (before.ends_with(',') && after.starts_with('>') && before.contains("array<"))
 }
 
 fn hits(text: &str) -> Vec<(usize, String)> {
@@ -170,7 +172,11 @@ fn every_literal_limit_is_derived_or_listed_with_its_source() {
     for ((file, value), lines) in &found {
         let room = list.allow.iter().find(|e| &e.file == file && &e.value == value).map_or(0, |e| e.count);
         if lines.len() > room {
-            failures.push(format!("{file}:{} literal limit {value} ({} found, {room} listed): derive it from the target or the spec, or list it in crates/kir/limits_allowed.toml with its kind and source", lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(","), lines.len()));
+            failures.push(format!(
+                "{file}:{} literal limit {value} ({} found, {room} listed): derive it from the target or the spec, or list it in crates/kir/limits_allowed.toml with its kind and source",
+                lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(","),
+                lines.len()
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -200,7 +206,8 @@ fn the_limit_allowlist_only_shrinks() {
 
 #[test]
 fn the_limit_guard_sees_planted_limits() {
-    let planted = "fn f(n: u32) -> bool {\n    const MAX_KEYS: u32 = 12288;\n    let a = [0u8; 4096];\n    n.min(8192) > 12288\n}\n#[cfg(test)]\nmod tests {\n    fn g(n: u32) -> bool { n > 99999 }\n}\n";
+    let planted =
+        "fn f(n: u32) -> bool {\n    const MAX_KEYS: u32 = 12288;\n    let a = [0u8; 4096];\n    n.min(8192) > 12288\n}\n#[cfg(test)]\nmod tests {\n    fn g(n: u32) -> bool { n > 99999 }\n}\n";
     let got: Vec<String> = hits(planted).into_iter().map(|h| h.1).collect();
     assert_eq!(got, ["12288", "4096", "8192", "12288"]);
     assert!(hits("    if (threadIdx.x < 256) {}\n    __shared__ float s[1024];\n").len() == 2);

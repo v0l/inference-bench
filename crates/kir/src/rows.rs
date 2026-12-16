@@ -454,13 +454,17 @@ impl RowBody {
             RowBody::BlockPool { dim, rot, layers, eps, .. } if *dim == 0 || *layers == 0 || *rot == 0 || !rot.is_multiple_of(2) || rot > dim || !eps.is_finite() || *eps < 0.0 => {
                 Err("block_pool needs a positive dim and layers, an even rot no wider than dim and a finite eps".into())
             }
-            RowBody::BlockPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("block_pool keeps a {dim} wide row in shared memory and"))),
+            RowBody::BlockPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => {
+                Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("block_pool keeps a {dim} wide row in shared memory and")))
+            }
             RowBody::GroupPool { dim, rot, layers, ratio, eps, .. } | RowBody::GroupTopk { dim, rot, layers, ratio, eps, .. }
                 if *dim == 0 || *layers == 0 || *ratio == 0 || *rot == 0 || !rot.is_multiple_of(2) || rot > dim || !eps.is_finite() || *eps < 0.0 =>
             {
                 Err(format!("{} needs a positive dim, layers and ratio, an even rot no wider than dim and a finite eps", self.family()))
             }
-            RowBody::GroupPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("group_pool keeps a {dim} wide row in shared memory and"))),
+            RowBody::GroupPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => {
+                Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("group_pool keeps a {dim} wide row in shared memory and")))
+            }
             RowBody::GroupTopk { heads, topk, max_groups, .. } if *heads == 0 || *topk == 0 || *max_groups == 0 => Err("group_topk needs positive heads, topk and max_groups".into()),
             RowBody::GroupTopk { topk, max_groups, .. } if topk > max_groups => Err("group_topk cannot select more groups than it scores".into()),
             RowBody::GroupTopk { heads, dim, .. } if Self::group_bytes(t, *heads, *dim, 0) > t.smem_static => {
@@ -479,7 +483,9 @@ impl RowBody {
             RowBody::IndexTopk { candidates, block, topk, .. } if *candidates > 0 && candidates * block < *topk => Err("index_topk candidate blocks must hold at least topk keys".into()),
             RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
             RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0) => Err("index_topk candidates need a positive block and no expand".into()),
-            RowBody::IndexTopk { max_keys, topk, candidates, block, .. } if index_topk_streams(t, *max_keys, *candidates, *block) && index_topk_stream(t, threads, *topk, *candidates, *block).is_none() => {
+            RowBody::IndexTopk { max_keys, topk, candidates, block, .. }
+                if index_topk_streams(t, *max_keys, *candidates, *block) && index_topk_stream(t, threads, *topk, *candidates, *block).is_none() =>
+            {
                 Err(format!(
                     "{}, and the streamed path for top {topk} with {candidates} candidate blocks on {threads} threads needs more",
                     shared_fact(t, index_topk_shared_bytes(t, *max_keys, *candidates, *block), &format!("index_topk with {max_keys} key scores in shared memory"))
@@ -811,7 +817,8 @@ impl RowBody {
                 };
                 let streamed = index_topk_streams(&k.target, *max_keys, *candidates, *block);
                 if streamed {
-                    let tiles = index_topk_stream(&k.target, k.threads, *topk, *candidates, *block).ok_or_else(|| format!("{}: the streamed index_topk does not fit {}", k.name, k.target.smem_fact()))?;
+                    let tiles =
+                        index_topk_stream(&k.target, k.threads, *topk, *candidates, *block).ok_or_else(|| format!("{}: the streamed index_topk does not fit {}", k.name, k.target.smem_fact()))?;
                     return Ok(format!("{head}{}{tail}}}\n\n", self.index_topk_streamed(k, tiles, count, entry, key_layer, &emit)));
                 }
                 let filter = if *candidates > 0 {

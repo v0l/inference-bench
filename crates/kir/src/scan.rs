@@ -332,7 +332,12 @@ impl Scan {
             let warps = threads / WARP;
             let need = (g.k_width + warps * g.v_width + 2 * warps) * 4;
             if need > t.smem_static {
-                return Err(format!("a scan with a {} wide key and {} wide value on {threads} threads needs {need} bytes of shared memory per block; the target has {}", g.k_width, g.v_width, t.smem_fact()));
+                return Err(format!(
+                    "a scan with a {} wide key and {} wide value on {threads} threads needs {need} bytes of shared memory per block; the target has {}",
+                    g.k_width,
+                    g.v_width,
+                    t.smem_fact()
+                ));
             }
         }
         if let Some(g) = &self.geometry
