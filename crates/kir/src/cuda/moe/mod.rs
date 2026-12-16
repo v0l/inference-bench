@@ -32,6 +32,7 @@ pub fn emit_moe(kernels: &[MoeKernel]) -> Result<crate::KirSource, String> {
                 out.push_str(&gemv::table_entries());
             }
             Family::ExpertsGgml => out.push_str(&gemv::ggml_experts()),
+            Family::ExpertsTrellis => out.push_str(&super::trellis::moe_kernels(crate::moe::EXPERT_THREADS)),
             Family::GroupedMma => {
                 out.push('\n');
                 out.push_str(&mma::grouped(false));

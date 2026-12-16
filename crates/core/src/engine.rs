@@ -658,10 +658,10 @@ fn open(
                 });
             }
             Err(e) => {
-                tracing::warn!(model = model_id, seqs = attempt, error = %e, "the serving engine could not load");
                 if target.requires_serving() || batched_only {
                     return Err(e);
                 }
+                tracing::warn!(model = model_id, seqs = attempt, error = %e, "the serving engine could not load, trying the next way");
                 if n == 0 {
                     note = Some(format!("parallel requests off: {}", e.message));
                 }
@@ -698,6 +698,14 @@ fn drop_stats(shared: &Shared, model_id: &str) {
     shared.duplexes.lock().unwrap().retain(|(id, _)| id != model_id);
     shared.transcribers.lock().unwrap().retain(|(id, _)| id != model_id);
     shared.speakers.lock().unwrap().retain(|(id, _)| id != model_id);
+}
+
+fn logged(what: &str, model: Option<&str>, e: BackendError) -> BackendError {
+    match e.kind {
+        ErrorKind::Cancelled => tracing::info!(model = model.unwrap_or(""), "{what} cancelled"),
+        _ => tracing::error!(model = model.unwrap_or(""), kind = e.kind.label(), error = %e.message, "{what} failed"),
+    }
+    e
 }
 
 fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wake: Wake, factory: Factory, serving: ServingFactory, gpu: GpuSampler) {
@@ -797,6 +805,14 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     }
                     emit(EngineEvent::LoadFailed(e));
                 };
+                let options = format!(
+                    "ctx {max_ctx:?} seqs {max_num_seqs:?} kv_cache_bytes {kv_cache_bytes:?} profile {:?} overrides {:?} solved {}",
+                    engine.profile,
+                    engine.overrides,
+                    engine.solved.as_ref().map(|s| s.log_line()).unwrap_or_else(|| "none".into())
+                );
+                let load = crate::loadlog::LoadLog::start(&model_id, &display, &options);
+                let _entered = load.span.clone().entered();
                 if alongside {
                     if let Some(i) = slots.iter().position(|s| s.info.model_id == model_id) {
                         let s = slots.remove(i);
@@ -808,7 +824,10 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     if slots.len() >= limit {
                         publish(&shared, &slots, &parked);
                         reply_failure(
-                            BackendError::new(ErrorKind::Unavailable, format!("{display} was not loaded: {} model(s) are loaded and the limit is {limit}. Unload one first", slots.len())),
+                            load.failed(&BackendError::new(
+                                ErrorKind::Unavailable,
+                                format!("{display} was not loaded: {} model(s) are loaded and the limit is {limit}. Unload one first", slots.len()),
+                            )),
                             &mut resume_reply,
                         );
                         continue;
@@ -828,10 +847,10 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                 let seqs = max_num_seqs.unwrap_or(1).max(1);
                 let sink = {
                     let (events, wake) = (events.clone(), wake.clone());
-                    specrt::progress::Sink::new(move |p| {
+                    load.sink(Some(specrt::progress::Sink::new(move |p| {
                         let _ = events.send(EngineEvent::LoadProgress { stage: p.stage.label().to_string(), done: p.done, total: p.total });
                         wake();
-                    })
+                    })))
                 };
                 let mut duplex_options = shared.duplex_options.lock().unwrap().clone();
                 if let Some(n) = max_num_seqs {
@@ -891,9 +910,10 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                         if let Some(done) = resume_reply.take() {
                             let _ = done.send(Ok(()));
                         }
+                        load.ready();
                         emit(EngineEvent::Loaded(info));
                     }
-                    Err(e) => reply_failure(e, &mut resume_reply),
+                    Err(e) => reply_failure(load.failed(&e), &mut resume_reply),
                 }
             }
             Command::Media { model, job, events: out, cancel } => {
@@ -906,7 +926,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                         Some(name) => format!("model {name} is not loaded"),
                         None => "no model is loaded".to_string(),
                     };
-                    send(&out, MediaUpdate::Failed(BackendError::new(ErrorKind::ModelNotFound, message)));
+                    send(&out, MediaUpdate::Failed(logged("media generation", model.as_deref(), BackendError::new(ErrorKind::ModelNotFound, message))));
                     continue;
                 };
                 let result = match &mut slots[at].backend {
@@ -923,7 +943,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     &out,
                     match result {
                         Ok(o) => MediaUpdate::Done(o),
-                        Err(e) => MediaUpdate::Failed(e),
+                        Err(e) => MediaUpdate::Failed(logged("media generation", model.as_deref(), e)),
                     },
                 );
             }
@@ -941,9 +961,10 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                         Some(name) => format!("model {name} is not loaded"),
                         None => "no model is loaded".to_string(),
                     };
-                    send(&out, ChatEvent::Failed(BackendError::failed(message)));
+                    send(&out, ChatEvent::Failed(logged("generation", model.as_deref(), BackendError::failed(message))));
                     continue;
                 };
+                let model_id = slots[at].info.model_id.clone();
                 match &mut slots[at].backend {
                     Backend::Single(b) => {
                         let mut tracked = meter.begin(queued);
@@ -958,26 +979,34 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                                     tracked.finish(&g);
                                     ChatEvent::Done(g)
                                 }
-                                Err(e) => ChatEvent::Failed(e),
+                                Err(e) => ChatEvent::Failed(logged("generation", Some(&model_id), e)),
                             },
                         );
                     }
                     Backend::Batched { target, running } => {
                         if let Some(reason) = target.failure() {
                             meter.withdrawn();
-                            send(&out, ChatEvent::Failed(BackendError::new(ErrorKind::Unavailable, format!("the model failed: {reason}. Load it again from the model bar"))));
+                            send(
+                                &out,
+                                ChatEvent::Failed(logged(
+                                    "generation",
+                                    Some(&model_id),
+                                    BackendError::new(ErrorKind::Unavailable, format!("the model failed: {reason}. Load it again from the model bar")),
+                                )),
+                            );
                             continue;
                         }
                         running.retain(|r| !r.thread.is_finished());
                         let Some(mut shared_target) = target.share() else {
                             meter.withdrawn();
-                            send(&out, ChatEvent::Failed(BackendError::failed("the batched engine has stopped")));
+                            send(&out, ChatEvent::Failed(logged("generation", Some(&model_id), BackendError::failed("the batched engine has stopped"))));
                             continue;
                         };
                         let cancel = request.cancel.clone().unwrap_or_default();
                         request.cancel = Some(cancel.clone());
                         let mut tracked = meter.begin(queued);
                         let send = send.clone();
+                        let model_id = model_id.clone();
                         let thread = std::thread::spawn(move || {
                             let result = shared_target.chat(&request, &mut |t| {
                                 tracked.piece();
@@ -990,7 +1019,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                                         tracked.finish(&g);
                                         ChatEvent::Done(g)
                                     }
-                                    Err(e) => ChatEvent::Failed(e),
+                                    Err(e) => ChatEvent::Failed(logged("generation", Some(&model_id), e)),
                                 },
                             );
                         });
@@ -1408,6 +1437,85 @@ mod tests {
         assert!(l.parallel_note.unwrap().starts_with("parallel requests off: the GPU ran out of memory"));
         assert_eq!(*seen.lock().unwrap(), vec![(4, Some(1 << 30)), (1, None)]);
         assert!(e.handle().serving_stats().is_some());
+    }
+
+    struct RowLimit {
+        sink: Option<specrt::progress::Sink>,
+    }
+
+    impl Target for RowLimit {
+        fn name(&self) -> &str {
+            "row-limit"
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        fn requires_serving(&self) -> bool {
+            true
+        }
+
+        fn load(&mut self, _: &str) -> Result<(), BackendError> {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-deepseek-v41");
+            let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+            let spec = specrt::spec::Spec::from_hf_config_serving_in(specrt::family::Registry::embedded(), &config).unwrap();
+            let real = specrt::kir_kernel::Registry::active().get("v41_topk").unwrap().clone();
+            let mut fake = real.clone();
+            fake.args.insert("max_keys".into(), toml::Value::String("index_topk - 1".into()));
+            specrt::progress::with_sink(self.sink.clone(), || {
+                specrt::progress::report(specrt::progress::Stage::Kernels, 0, 1);
+                let symbols = specrt::codegen::described_symbols(&spec, 1, 20_000);
+                specrt::codegen::build_described(&fake, &specrt::codegen::default_target(), &symbols).map(|_| ()).map_err(|e| crate::native::engine_error(&e))
+            })
+        }
+
+        fn set_progress(&mut self, sink: Option<specrt::progress::Sink>) {
+            self.sink = sink;
+        }
+
+        fn generate(&mut self, _: &Request, _: &mut dyn FnMut(&str)) -> Result<Generation, BackendError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_load_that_fails_a_kernel_row_limit_logs_one_error_with_the_cause_the_step_and_the_load_id() {
+        let logs = crate::logging::test_logs();
+        let serving: ServingFactory = Arc::new(|_| Some(Box::new(RowLimit { sink: None }) as Box<dyn Target>));
+        let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(slow_script()), serving);
+        e.send(Command::Load {
+            model_id: "tiny-deepseek-v41".into(),
+            display: "V41".into(),
+            max_ctx: Some(20_000),
+            max_num_seqs: Some(1),
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
+        let shown = loop {
+            match wait_event(&e) {
+                EngineEvent::LoadFailed(err) => break err,
+                EngineEvent::Loaded(_) => panic!("loaded past the row limit"),
+                _ => {}
+            }
+        };
+        let load_id = shown.message.split("(load-").nth(1).map(|r| format!("load-{}", r.split([',', ')']).next().unwrap_or_default())).expect("the UI line names the load id");
+        let ours: Vec<_> = logs.snapshot(tracing::Level::TRACE, "").into_iter().filter(|l| l.field("load_id") == Some(load_id.as_str())).collect();
+        let errors: Vec<_> = ours.iter().filter(|l| l.level == tracing::Level::ERROR).collect();
+        assert_eq!(errors.len(), 1, "{ours:?}");
+        let error = errors[0];
+        let cause = error.field("error").unwrap();
+        assert!(cause.contains("index_topk cannot select more keys than it scores"), "{cause}");
+        assert!(cause.contains("(kernel v41_topk with") && cause.contains("max_keys=5") && cause.contains("topk=6"), "the kernel and its key sizes: {cause}");
+        assert_eq!(error.field("step"), Some("compiling kernels"));
+        assert_eq!(error.field("model"), Some("tiny-deepseek-v41"));
+        let messages: Vec<&str> = ours.iter().filter(|l| l.level <= tracing::Level::INFO).map(|l| l.message.as_str()).collect();
+        assert_eq!(messages, ["load started", "load step started", "load step finished", "load step started", "load failed"], "{messages:?}");
+        assert!(ours[0].field("options").is_some_and(|o| o.contains("ctx Some(20000)")), "{:?}", ours[0]);
+        println!("UI line: {shown}");
+        println!("LOG:\n{}", ours.iter().filter(|l| l.level <= tracing::Level::INFO).map(|l| l.line()).collect::<Vec<_>>().join("\n"));
     }
 
     struct StageOom;

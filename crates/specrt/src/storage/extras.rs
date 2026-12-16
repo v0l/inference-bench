@@ -41,7 +41,7 @@ pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
     x.kv_per_token = Some(kv_split(spec));
     x.kv_layers = kv_layers(spec);
     x.embedding_row_bytes = 2 * spec.dims.hidden as u64;
-    x.expert_entry_bytes = spec.moe.as_ref().and_then(|m| m.expert_block.map(|b| block_entry_bytes(spec, m, b)));
+    x.expert_entry_bytes = spec.moe.as_ref().and_then(|m| crate::anatomy::expert_entry_bytes(spec, m));
     engram(spec, &mut x);
     ple(spec, &mut x);
     x.hyper_bytes = gated_residual_bytes(spec);
@@ -66,12 +66,6 @@ pub fn prefill_activation_bytes(spec: &Spec, prefill_chunk: usize) -> u64 {
     let planes = 2 * 2 * (hidden + spec.q_dim().max(spec.o_dim()) as u64 + inter);
     let floats = 1 + hidden + streams * hidden + mix + spec.qkv_rows() as u64 + gate_up;
     chunk * (4 * floats + planes)
-}
-
-fn block_entry_bytes(spec: &Spec, m: &crate::spec::Moe, b: crate::dequant::BlockFormat) -> u64 {
-    let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
-    let params = matrices * spec.dims.hidden as u64 * m.expert_intermediate as u64;
-    params * b.elem.bits() as u64 / 8 + params / b.group.max(1) as u64
 }
 
 fn kv_layers(spec: &Spec) -> Vec<KvLayer> {

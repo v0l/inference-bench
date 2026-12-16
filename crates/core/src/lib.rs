@@ -16,6 +16,7 @@ pub mod hf;
 pub mod inventory;
 pub mod library;
 pub mod live;
+pub mod loadlog;
 pub mod loadtest;
 pub mod logging;
 pub mod logitdiff;

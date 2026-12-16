@@ -64,6 +64,35 @@ generation, GPU poll) runs off the UI thread. The design is in
   app logs. Multi-host placement from `server.toml` in the data folder is shown read only.
 - Settings: model folders, Hugging Face token and spec updates (`settings.json`, mode 0600).
 
+## Logs
+
+The app and `serve --log-file` write JSON lines to `~/.local/state/inference-bench/logs/inference-bench_rCURRENT.log`
+(`INFERENCE_BENCH_LOG_DIR` moves it) and plain text to stderr. Each start writes one `started` line with the version,
+git revision, GPUs, driver, host RAM, paths and the environment that changes behaviour. A model load is one
+`load` span with a `load_id`: a line per step (planning, kernels, weights with bytes, KV cache) with its seconds,
+then `load ready`, or one `load failed` ERROR with the step and the full cause. The failure the app shows ends with
+that load id and the log path. Prompts, completions and API keys never appear above DEBUG.
+
+```bash
+inference-bench log path              # the log directory and files
+inference-bench log tail -n 100 --level warn
+inference-bench log export logs.txt   # every file, oldest first
+inference-bench log level debug       # saved in level.toml; a running app or server picks it up
+```
+
+`--log-level`, then `INFERENCE_BENCH_LOG`, then `RUST_LOG`, then the saved level set the filter (default `info`).
+The saved level is `level.toml` in the log directory, flexi_logger's own spec file format: `log level` writes it and a
+running app or server picks it up through flexi_logger's file watcher (an inotify watch, no polling). A file and
+not a command to the running process because the app and `serve` have no control channel of their own, and one
+file also covers the next start. When `--log-level` or either variable is set, the file is not watched.
+The file part is `flexi_logger` under `tracing` (MIT or Apache 2.0, Linux, macOS and Windows), chosen over the
+`tracing-appender` it replaces because it rotates by size and keeps a set number of files, buffers writes off the
+caller, and watches a level file for run time changes. Sizes come from the measured log of the app serving all
+day (30 Nov to 16 Dec 2026, recorded in `crates/core/log-volume.toml`): the peak day was 16.1 MB and the worst
+minute 150 KB, so a file holds 16 MiB (a peak day) and the write buffer 4 KiB (a second of the worst minute).
+`log_keep_days` in `settings.json` sets how many rotated files are kept; its default, 16, is the history that log
+covered.
+
 ## Spec updates
 
 Model specs (`crates/specrt/specs/*.toml`) update themselves from this repository on GitHub, so a

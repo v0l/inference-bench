@@ -32,6 +32,7 @@ pub struct LayerInfo {
     pub moe: bool,
     pub router_params: u64,
     pub routed_params: u64,
+    pub routed_stored: Option<u64>,
     pub shared_params: u64,
     pub active_params: u64,
     pub active_bytes: u64,
@@ -46,7 +47,7 @@ impl LayerInfo {
     }
 
     pub fn routed_bytes(&self) -> u64 {
-        quant_bytes(self.routed_params, self.mlp_quant)
+        self.routed_stored.unwrap_or_else(|| quant_bytes(self.routed_params, self.mlp_quant))
     }
 
     pub fn shared_bytes(&self) -> u64 {
@@ -197,6 +198,7 @@ struct MlpParts {
     shared: u64,
     router: u64,
     active_routed: u64,
+    stored: Option<(u64, u64)>,
 }
 
 impl MlpParts {
@@ -204,8 +206,16 @@ impl MlpParts {
         self.dense + self.routed + self.shared + self.router
     }
 
+    fn routed_bytes(&self, experts: Quant) -> u64 {
+        self.stored.map_or_else(|| quant_bytes(self.routed, experts), |s| s.0)
+    }
+
+    fn active_routed_bytes(&self, experts: Quant) -> u64 {
+        self.stored.map_or_else(|| quant_bytes(self.active_routed, experts), |s| s.1)
+    }
+
     fn bytes(&self, q: Quant, experts: Quant) -> u64 {
-        quant_bytes(self.dense, q) + quant_bytes(self.routed, experts) + quant_bytes(self.shared, experts) + 2 * self.router
+        quant_bytes(self.dense, q) + self.routed_bytes(experts) + quant_bytes(self.shared, experts) + 2 * self.router
     }
 
     fn active(&self) -> u64 {
@@ -213,8 +223,20 @@ impl MlpParts {
     }
 
     fn active_bytes(&self, q: Quant, experts: Quant) -> u64 {
-        quant_bytes(self.dense, q) + quant_bytes(self.active_routed, experts) + quant_bytes(self.shared, experts) + 2 * self.router
+        quant_bytes(self.dense, q) + self.active_routed_bytes(experts) + quant_bytes(self.shared, experts) + 2 * self.router
     }
+}
+
+pub fn expert_entry_bytes(spec: &Spec, m: &crate::spec::Moe) -> Option<u64> {
+    let up = if spec.mlp.mapped.is_some() { 1 } else { 2 };
+    if let Some(t) = m.expert_trellis {
+        let (h, i) = (m.width(spec.dims.hidden), m.expert_intermediate);
+        return Some(up * t.linear_bytes(h, i) + t.linear_bytes(i, h));
+    }
+    m.expert_block.map(|b| {
+        let params = (up + 1) * spec.dims.hidden as u64 * m.expert_intermediate as u64;
+        params * b.elem.bits() as u64 / 8 + params / b.group.max(1) as u64
+    })
 }
 
 pub fn expert_quant(spec: &Spec, q: Quant) -> Quant {
@@ -231,15 +253,17 @@ fn mlp_parts(spec: &Spec, index: usize, force_moe: bool) -> MlpParts {
             let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
             let routed = matrices * h * m.expert_intermediate as u64 * m.experts as u64;
             let per_token = m.active.unwrap_or(m.experts).min(m.experts) as u64;
+            let stored = m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * m.experts as u64, e * per_token));
             MlpParts {
                 dense: if m.parallel_dense { (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h } else { 0 },
                 routed,
                 shared: matrices * h * m.shared_intermediate as u64,
                 router: h * m.experts as u64 + if m.shared_intermediate > 0 && m.shared_gate { h } else { 0 },
                 active_routed: routed / m.experts.max(1) as u64 * per_token,
+                stored,
             }
         }
-        _ => MlpParts { dense: (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h, routed: 0, shared: 0, router: 0, active_routed: 0 },
+        _ => MlpParts { dense: (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h, routed: 0, shared: 0, router: 0, active_routed: 0, stored: None },
     }
 }
 
@@ -269,7 +293,7 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         Some(m) if m.is_sparse(index) => spec.expert_quant(index),
         _ => spec.served_mlp_quant(index),
     };
-    let parts = if spec.has_mlp(index) { mlp_parts(spec, index, false) } else { MlpParts { dense: 0, routed: 0, shared: 0, router: 0, active_routed: 0 } };
+    let parts = if spec.has_mlp(index) { mlp_parts(spec, index, false) } else { MlpParts { dense: 0, routed: 0, shared: 0, router: 0, active_routed: 0, stored: None } };
     let mlp = parts.total();
     let norm_params = if spec.layers.split { 1 } else { 2 } * spec.dims.hidden as u64;
     let mixer_params = mixer.quantised + mixer.plain;
@@ -285,6 +309,7 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         moe: parts.routed > 0,
         router_params: parts.router,
         routed_params: parts.routed,
+        routed_stored: parts.stored.map(|s| s.0),
         shared_params: parts.shared,
         active_params: mixer_params + parts.active() + norm_params + residual_params,
         active_bytes: fixed + parts.active_bytes(mlp_quant, expert_quant(spec, mlp_quant)),

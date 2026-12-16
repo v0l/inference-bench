@@ -16,20 +16,22 @@ fn request_id_is_returned_and_present_on_every_line_for_the_request() {
     assert!(lines.len() >= 3, "{lines:?}");
     let messages: Vec<&str> = lines.iter().map(|l| l["fields"]["message"].as_str().unwrap_or("")).collect();
     assert!(messages.contains(&"model loaded"), "{messages:?}");
-    assert!(messages.contains(&"generation finished"), "{messages:?}");
-    assert!(messages.contains(&"request finished"), "{messages:?}");
+    assert_eq!(messages.iter().filter(|m| **m == "request finished").count(), 1, "{messages:?}");
+    assert!(!messages.contains(&"generation finished"), "one line per request: {messages:?}");
 
-    let finished = lines.iter().find(|l| l["fields"]["message"] == "generation finished").unwrap();
-    let f = &finished["fields"];
-    assert_eq!(f["prompt_tokens"], 5);
-    assert_eq!(f["completion_tokens"], 3);
-    assert_eq!(f["finish_reason"], "length");
-    assert!(f["ttft_ms"].is_number() && f["decode_tok_s"].is_number());
-    assert!(f["queue_ms"].is_number() && f["admission_ms"].is_number());
+    let finished = lines.iter().find(|l| l["fields"]["message"] == "request finished").unwrap();
     let span = finished["spans"].as_array().unwrap().iter().find(|s| s["name"] == "request").unwrap();
+    assert_eq!(span["prompt_tokens"], 5);
+    assert_eq!(span["completion_tokens"], 3);
+    assert_eq!(span["finish_reason"], "length");
+    assert_eq!(span["status"], 200);
+    assert!(finished["fields"]["elapsed_ms"].is_number());
+    assert!(span["ttft_ms"].is_number() && span["decode_tok_s"].is_number());
+    assert!(span["queue_ms"].is_number() && span["admission_ms"].is_number());
     assert_eq!(span["model"], "m");
     assert_eq!(span["backend"], "fake");
     assert_eq!(span["path"], "/v1/chat/completions");
+    assert_eq!(span["request_id"], id.as_str());
 
     let loaded = lines.iter().find(|l| l["fields"]["message"] == "model loaded").unwrap();
     assert!(loaded["fields"]["spec_hash"].is_string());
@@ -39,6 +41,49 @@ fn request_id_is_returned_and_present_on_every_line_for_the_request() {
     let (_, _, h2) = rig.post("/v1/chat/completions", Some("sk-very-secret-key"), body);
     assert_ne!(header(&h2, "x-request-id").unwrap(), id);
     rig.stop();
+}
+
+#[test]
+fn a_secret_and_a_sentinel_prompt_sent_to_every_route_never_reach_the_logs_above_debug() {
+    let secret = "sk-canary-0f3b9c2e7d";
+    let sentinel = "canary-prompt-5e1d7a";
+    let rig = start(config(&format!("api_keys = ['{secret}']\n[[models]]\nid='m'")), Shape::default());
+    let resp = agent().get(format!("{}/", rig.url)).header("Accept", "application/json").header("Authorization", &format!("Bearer {secret}")).call().unwrap().into_body().read_to_string().unwrap();
+    let routes: Vec<(String, String)> =
+        serde_json::from_str::<Value>(&resp).unwrap()["routes"].as_array().unwrap().iter().map(|r| (r["method"].as_str().unwrap().to_string(), r["path"].as_str().unwrap().to_string())).collect();
+    assert!(routes.len() >= 30, "{routes:?}");
+    let body = json!({
+        "model": "m",
+        "prompt": sentinel,
+        "input": sentinel,
+        "text": sentinel,
+        "system": sentinel,
+        "instructions": sentinel,
+        "messages": [{"role": "user", "content": sentinel}],
+        "max_tokens": 2,
+        "voice": sentinel,
+        "api_key": secret,
+    });
+    for (method, path) in &routes {
+        let path = path.replace("{id}", "canary-id").replace("{name}", "canary-name");
+        let url = format!("{}{path}?token={secret}", rig.url);
+        let auth = format!("Bearer {secret}");
+        let _ = match method.as_str() {
+            "GET" => agent().get(&url).header("Authorization", &auth).header("x-api-key", secret).call(),
+            "DELETE" => agent().delete(&url).header("Authorization", &auth).call(),
+            _ => agent().post(&url).header("Authorization", &auth).header("x-api-key", secret).send_json(&body),
+        };
+    }
+    rig.post("/v1/chat/completions", Some("sk-wrong-canary-guess-1"), body.clone());
+    rig.stop();
+    let loud: Vec<Value> = log_lines().into_iter().filter(|l| matches!(l["level"].as_str(), Some("INFO" | "WARN" | "ERROR"))).collect();
+    let text = serde_json::to_string(&loud).unwrap();
+    assert!(!text.contains(secret), "the API key reached the log");
+    assert!(!text.contains("sk-wrong-canary-guess-1"), "a presented key reached the log");
+    let leaks: Vec<&Value> = loud.iter().filter(|l| l.to_string().contains(sentinel)).collect();
+    assert!(leaks.is_empty(), "the prompt reached the log above debug: {leaks:?}");
+    let finished: Vec<&Value> = loud.iter().filter(|l| l["fields"]["message"] == "request finished").collect();
+    assert!(finished.len() >= routes.len(), "one line per request: {} for {} routes", finished.len(), routes.len());
 }
 
 #[test]
