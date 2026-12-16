@@ -693,6 +693,26 @@ mod tests {
     }
 
     #[test]
+    fn launch_plan_prints_the_rows_the_solver_gives_the_load_page() {
+        let a = args(fixture("tiny-qwen3.5").to_str().unwrap());
+        let settings = Settings::default();
+        let data = std::env::temp_dir();
+        let Source::Local(m) = resolve(&a, &data, &settings).unwrap() else { panic!("a folder is local") };
+        let (plan, _) = build_plan(&a, &data, &settings, &Source::Local(m.clone())).unwrap();
+        let d = fit::describe(&m).unwrap();
+        let source = specrt::storage::TierSource::local(d.structure.clone());
+        let devices = launch_devices(&a);
+        let target = specrt::solve::Target { context: Some(plan.context), memory: None, slots: Some(plan.parallel_requests) };
+        let request = specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target, pins: Default::default(), devices: &devices, spec: &d.spec, tiers: Some(&source) };
+        let solved = specrt::solve::solve(&request).unwrap();
+        let mut shown = solved.storage.unwrap();
+        let mut printed = plan.storage.clone();
+        shown.rows.iter_mut().for_each(|r| r.source = None);
+        printed.rows.iter_mut().for_each(|r| r.source = None);
+        assert_eq!(printed, shown);
+    }
+
+    #[test]
     fn the_plan_table_lists_every_dataset_and_works_without_a_gpu() {
         let mut a = args(fixture("tiny-chunked").to_str().unwrap());
         a.assume_free_mib = Some(0);

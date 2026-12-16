@@ -57,9 +57,12 @@ impl MachinePlan {
         }
         let mut parts: Vec<String> = self.plan.unplaced.iter().map(|(d, b)| format!("{} of {}", super::report::human(*b), d.label())).collect();
         parts.sort();
-        let tier = match self.tiers.slots.iter().find(|s| s.tier == Tier::Nvme) {
-            Some(s) => format!("the NVMe tier is full ({} free)", super::report::human(s.capacity)),
-            None => "there is no NVMe tier (no NVMe folder in the machine profile: run hostbench --profile --nvme-tier)".to_string(),
+        let ram = self.tiers.slots.iter().find(|s| s.tier == Tier::HostPinned).map_or(0, |s| s.capacity);
+        let needs_ram = self.plan.unplaced.iter().any(|(d, _)| !d.legal_on(super::tier::TierKind::Nvme));
+        let tier = match (self.tiers.slots.iter().find(|s| s.tier == Tier::Nvme), needs_ram) {
+            (_, true) => format!("these cannot live on NVMe and host RAM ({} usable) and VRAM are full", super::report::human(ram)),
+            (Some(s), false) => format!("the NVMe tier is full ({} free)", super::report::human(s.capacity)),
+            (None, false) => "there is no NVMe tier (no NVMe folder in the machine profile: run hostbench --profile --nvme-tier)".to_string(),
         };
         Some(format!("{} fit on no tier: {tier}", parts.join(", ")))
     }
@@ -83,7 +86,15 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
             c.context_overhead = profile.and_then(|p| p.overhead_of(k)).unwrap_or(0);
         }
     }
-    let caps = MachineCaps { cards, unified: false, ram_available: i.source.ram_available, vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free: i.source.nvme_free, network_free: 0 };
+    let caps = MachineCaps {
+        cards,
+        unified: false,
+        ram_available: i.source.ram_available,
+        vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM,
+        ram_reserve: 0,
+        nvme_free: i.source.nvme_free,
+        network_free: 0,
+    };
     let mut tiers = MachineTiers::build(&caps, profile);
     let local = tiers.slots.iter().find(|s| s.tier == Tier::Vram(0)).and_then(|s| s.gbs);
     if !i.stages.is_empty() {

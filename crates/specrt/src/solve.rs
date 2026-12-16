@@ -531,10 +531,7 @@ pub fn solve(req: &PlacementRequest) -> Result<Solved> {
     let search = Search::new(req)?;
     let cards = solve_cards(&search, req);
     let Some(source) = req.tiers else { return cards };
-    let wants_tiers = match &cards {
-        Err(_) => true,
-        Ok(s) => s.shortfall.is_some() && req.spec.moe.is_some(),
-    };
+    let wants_tiers = req.spec.moe.is_some() && cards.as_ref().map_or(true, |s| s.shortfall.is_some());
     if wants_tiers {
         match search.tiered(source) {
             Ok(s) => return Ok(s),

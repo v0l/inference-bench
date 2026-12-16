@@ -144,8 +144,19 @@ fn the_solver_and_the_storage_plan_print_the_same_rows_for_one_machine() {
     let report = a.storage.unwrap();
     let source = TierSource { ram_available: m.ram, nvme_free: m.nvme_free, nvme_path: None, profile: Some(profile(m.nvme_gbs)), structure: Some(structure.clone()) };
     let cards = vec![specrt::storage::Card { free_bytes: (m.cards[0].memory_gib * GIB as f64) as u64, bandwidth_gbs: None, budget: None, context_overhead: 0 }];
-    let direct = specrt::storage::machine_plan(&specrt::storage::MachineInput { spec: &spec, source: &source, cards, stages: vec![specrt::storage::Stage { card: 0, start: 0, end: spec.layers.count }], ctx: 8192, seqs: 1, mtp: false });
-    assert_eq!(report.rows.iter().map(|r| (r.dataset.clone(), r.tier.clone(), r.units)).collect::<Vec<_>>(), direct.report.rows.iter().map(|r| (r.dataset.clone(), r.tier.clone(), r.units)).collect::<Vec<_>>());
+    let direct = specrt::storage::machine_plan(&specrt::storage::MachineInput {
+        spec: &spec,
+        source: &source,
+        cards,
+        stages: vec![specrt::storage::Stage { card: 0, start: 0, end: spec.layers.count }],
+        ctx: 8192,
+        seqs: 1,
+        mtp: false,
+    });
+    assert_eq!(
+        report.rows.iter().map(|r| (r.dataset.clone(), r.tier.clone(), r.units)).collect::<Vec<_>>(),
+        direct.report.rows.iter().map(|r| (r.dataset.clone(), r.tier.clone(), r.units)).collect::<Vec<_>>()
+    );
 }
 
 #[test]
