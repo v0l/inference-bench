@@ -228,13 +228,13 @@ fn run_topk_with(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &To
         if let Some(sc) = scores { b.arg(sc); }
         unsafe { b.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     };
-    launch(&mut idx, &mut cand, scratch.as_ref());
+    launch(&mut idx, &mut cand, scratch);
     stream.synchronize().unwrap();
     let (got, got_cand) = (stream.clone_dtoh(&idx).unwrap(), stream.clone_dtoh(&cand).unwrap());
     let started = std::time::Instant::now();
     for _ in 0..reps {
         let mut c = stream.clone_htod(&got_cand).unwrap();
-        launch(&mut idx, &mut c, scratch.as_ref());
+        launch(&mut idx, &mut c, scratch);
     }
     stream.synchronize().unwrap();
     TopkRun { idx: got, cand: got_cand, ms: started.elapsed().as_secs_f64() * 1e3 / reps.max(1) as f64 }
