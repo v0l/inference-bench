@@ -1696,7 +1696,7 @@ fn screenshots_of_the_logs_pane_after_a_failed_load_at_desktop_and_phone_width()
         let mut h = harness_at(name, Tab::Server, size);
         h.state_mut().logs = logs.clone();
         h.state_mut().engine.send(inference_bench_core::engine::Command::Load {
-            model_id: "no-such-model-2701".into(),
+            model_id: format!("no-such-model-2701-{name}"),
             display: "No Such 2701".into(),
             max_ctx: Some(4096),
             max_num_seqs: None,
@@ -1712,6 +1712,22 @@ fn screenshots_of_the_logs_pane_after_a_failed_load_at_desktop_and_phone_width()
         h.key_press(egui::Key::End);
         h.run();
         h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn the_logs_pane_controls_stay_inside_a_390_wide_screen() {
+    let _guard = PAINTED_TEXT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness_at("logs-narrow", Tab::Server, egui::vec2(390.0, 2400.0));
+    capture_painted_text(&h.ctx);
+    h.state_mut().server.pane = crate::server::Pane::Logs;
+    h.run();
+    h.step();
+    let found = PAINTED_TEXT.lock().unwrap().clone();
+    for label in ["TRACE", "COPY", "SAVE", "CLEAR"] {
+        let (_, r) = found.iter().find(|(t, _)| t.eq_ignore_ascii_case(label)).unwrap_or_else(|| panic!("{label} not painted: {found:?}"));
+        assert!(r.max.x <= 390.5, "{label} ends at {} past the screen", r.max.x);
+        assert!(r.height() < 30.0, "{label} wraps onto several lines: {r:?}");
     }
 }
 
