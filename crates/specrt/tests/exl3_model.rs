@@ -121,6 +121,30 @@ fn logits(b: &Built, tokens: &[u32]) -> Vec<f32> {
     rt.prompt_logits(tokens).unwrap()
 }
 
+fn offloaded_logits(b: &Built, tokens: &[u32], nvme: bool) -> Vec<f32> {
+    let mut s = spec(b);
+    let m = s.moe.as_mut().unwrap();
+    let budget = s.moe.as_ref().map(|m| specrt::anatomy::expert_entry_bytes(&s, m).unwrap() * m.experts as u64 / 2).unwrap();
+    let off = &mut s.runtime.offload;
+    off.vram_budget = budget;
+    off.host_budget = 0;
+    off.nvme_path = nvme.then(|| b.dir.join("offload-nvme").display().to_string());
+    let mut rt = Runtime::load_batched(&s, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    rt.prompt_logits(tokens).unwrap()
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn the_tiny_exl3_model_runs_with_its_experts_offloaded_to_host_ram_and_nvme() {
+    let tokens: Vec<u32> = (0..24u32).map(|i| (i * 37 + 5) % 500).collect();
+    let b = build("offload", true);
+    let want = logits(&b, &tokens);
+    let got = offloaded_logits(&b, &tokens, false);
+    assert_eq!(got, want, "host RAM offload changes the logits");
+    let got = offloaded_logits(&b, &tokens, true);
+    assert_eq!(got, want, "NVMe offload changes the logits");
+}
+
 #[test]
 #[ignore = "needs a CUDA GPU"]
 fn tiny_exl3_logits_match_the_same_model_with_cpu_decoded_bf16_experts() {
