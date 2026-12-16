@@ -120,7 +120,54 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     )
 }
 
-const GROUP_TOPK_SHARED: u32 = 12288;
+const SCORE_BYTES: u32 = 4;
+const INDEX_BYTES: u32 = 4;
+const ENTRY_BYTES: u32 = SCORE_BYTES + INDEX_BYTES;
+
+pub fn warp_slots(t: &Target) -> u32 {
+    t.max_threads.div_ceil(t.warp_size.max(1))
+}
+
+fn best_bytes(t: &Target) -> u32 {
+    warp_slots(t) * ENTRY_BYTES
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamTiles {
+    pub key_cap: u32,
+    pub block_cap: u32,
+    pub bytes: u32,
+}
+
+const STREAM_COUNTERS: u32 = 4;
+
+pub fn index_topk_shared_bytes(t: &Target, max_keys: u32, candidates: u32, block: u32) -> u32 {
+    let cand = if candidates > 0 { max_keys.div_ceil(block.max(1)) * (SCORE_BYTES + 1) } else { 0 };
+    max_keys * SCORE_BYTES + cand.next_multiple_of(INDEX_BYTES) + best_bytes(t)
+}
+
+pub fn index_topk_streams(t: &Target, max_keys: u32, candidates: u32, block: u32) -> bool {
+    index_topk_shared_bytes(t, max_keys, candidates, block) > t.smem_static
+}
+
+pub fn index_topk_stream_chunk(threads: u32, candidates: u32, block: u32) -> u32 {
+    if candidates > 0 && block > 0 { block * (threads / block).max(1) } else { threads.max(1) }
+}
+
+pub fn index_topk_stream(t: &Target, threads: u32, topk: u32, candidates: u32, block: u32) -> Option<StreamTiles> {
+    if candidates > 0 && block > threads {
+        return None;
+    }
+    let chunk = index_topk_stream_chunk(threads, candidates, block);
+    let key_cap = (topk + chunk).next_power_of_two();
+    let (block_cap, tile) = if candidates > 0 { ((candidates + chunk / block.max(1)).next_power_of_two(), chunk * SCORE_BYTES) } else { (0, 0) };
+    let bytes = (key_cap + block_cap) * ENTRY_BYTES + tile + STREAM_COUNTERS * INDEX_BYTES;
+    (bytes <= t.smem_static).then_some(StreamTiles { key_cap, block_cap, bytes })
+}
+
+fn shared_fact(t: &Target, need: u32, what: &str) -> String {
+    format!("{what} needs {need} bytes of shared memory per block; the target has {}", t.smem_fact())
+}
 
 const POSITION: [(&str, Scalar, Role, Access); 4] = [
     ("pos", Scalar::I32, Role::Activation, Access::Read),
@@ -162,8 +209,12 @@ impl RowBody {
         format!("{self:?}")
     }
 
-    fn shared_scores(heads: u32, dim: u32, max_groups: u32) -> bool {
-        heads * dim + max_groups <= GROUP_TOPK_SHARED
+    fn group_bytes(t: &Target, heads: u32, dim: u32, max_groups: u32) -> u32 {
+        (heads * dim + max_groups) * SCORE_BYTES + best_bytes(t)
+    }
+
+    fn shared_scores(t: &Target, heads: u32, dim: u32, max_groups: u32) -> bool {
+        Self::group_bytes(t, heads, dim, max_groups) <= t.smem_static
     }
 
     fn planes(params: &[Param]) -> bool {
@@ -376,7 +427,7 @@ impl RowBody {
         out
     }
 
-    pub fn check(&self, t: &Target, params: &[Param]) -> Result<(), String> {
+    pub fn check(&self, t: &Target, threads: u32, params: &[Param]) -> Result<(), String> {
         if t.language != Language::Cuda {
             return Err(format!("a {} body has only a CUDA lowering", self.family()));
         }
@@ -403,34 +454,44 @@ impl RowBody {
             RowBody::BlockPool { dim, rot, layers, eps, .. } if *dim == 0 || *layers == 0 || *rot == 0 || !rot.is_multiple_of(2) || rot > dim || !eps.is_finite() || *eps < 0.0 => {
                 Err("block_pool needs a positive dim and layers, an even rot no wider than dim and a finite eps".into())
             }
-            RowBody::BlockPool { dim, .. } if *dim > 1024 => Err("block_pool rows live in shared memory, at most 1024 wide".into()),
+            RowBody::BlockPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => {
+                Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("block_pool keeps a {dim} wide row in shared memory and")))
+            }
             RowBody::GroupPool { dim, rot, layers, ratio, eps, .. } | RowBody::GroupTopk { dim, rot, layers, ratio, eps, .. }
                 if *dim == 0 || *layers == 0 || *ratio == 0 || *rot == 0 || !rot.is_multiple_of(2) || rot > dim || !eps.is_finite() || *eps < 0.0 =>
             {
                 Err(format!("{} needs a positive dim, layers and ratio, an even rot no wider than dim and a finite eps", self.family()))
             }
-            RowBody::GroupPool { dim, .. } if *dim > 1024 => Err("group_pool rows live in shared memory, at most 1024 wide".into()),
+            RowBody::GroupPool { dim, .. } if dim * SCORE_BYTES + best_bytes(t) > t.smem_static => {
+                Err(shared_fact(t, dim * SCORE_BYTES + best_bytes(t), &format!("group_pool keeps a {dim} wide row in shared memory and")))
+            }
             RowBody::GroupTopk { heads, topk, max_groups, .. } if *heads == 0 || *topk == 0 || *max_groups == 0 => Err("group_topk needs positive heads, topk and max_groups".into()),
             RowBody::GroupTopk { topk, max_groups, .. } if topk > max_groups => Err("group_topk cannot select more groups than it scores".into()),
-            RowBody::GroupTopk { heads, dim, .. } if heads * dim > GROUP_TOPK_SHARED => Err(format!("group_topk keeps the query in shared memory, at most {GROUP_TOPK_SHARED} values")),
-            RowBody::GroupTopk { heads, dim, max_groups, .. } if !Self::shared_scores(*heads, *dim, *max_groups) && !params.iter().any(|p| p.name == "scores") => {
-                Err(format!("group_topk keeps the query and the group scores in shared memory, at most {GROUP_TOPK_SHARED} values; bind a scores scratch of max_groups floats per row for more"))
+            RowBody::GroupTopk { heads, dim, .. } if Self::group_bytes(t, *heads, *dim, 0) > t.smem_static => {
+                Err(shared_fact(t, Self::group_bytes(t, *heads, *dim, 0), &format!("group_topk keeps the {heads} x {dim} query in shared memory and")))
             }
+            RowBody::GroupTopk { heads, dim, max_groups, .. } if !Self::shared_scores(t, *heads, *dim, *max_groups) && !params.iter().any(|p| p.name == "scores") => Err(format!(
+                "{}; bind a scores scratch of max_groups floats per row for more",
+                shared_fact(t, Self::group_bytes(t, *heads, *dim, *max_groups), &format!("group_topk with the query and {max_groups} group scores in shared memory"))
+            )),
             RowBody::IndexTopk { expand, out_row, topk, .. } if *expand > 0 && *out_row < (topk + 1) * expand => {
                 Err("index_topk expand writes topk + 1 groups of expand tokens; out_row is too small".into())
             }
             RowBody::IndexTopk { expand, .. } if *expand > 0 && !params.iter().any(|p| p.name == "ratio") => Err("index_topk expand needs the ratio param".into()),
             RowBody::IndexTopk { heads, dim, topk, max_keys, .. } if *heads == 0 || *dim == 0 || *topk == 0 || *max_keys == 0 => Err("index_topk needs positive heads, dim, topk and max_keys".into()),
             RowBody::IndexTopk { topk, max_keys, .. } if topk > max_keys => Err("index_topk cannot select more keys than it scores".into()),
-            RowBody::IndexTopk { max_keys, .. } if *max_keys > 12288 => Err("index_topk scores live in shared memory, at most 12288 keys".into()),
             RowBody::IndexTopk { candidates, block, topk, .. } if *candidates > 0 && candidates * block < *topk => Err("index_topk candidate blocks must hold at least topk keys".into()),
             RowBody::IndexTopk { candidates, .. } if *candidates > 0 && !params.iter().any(|p| p.name == "cand") => Err("index_topk candidates need the cand and cand_mode params".into()),
-            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0 || *candidates > 8192) => {
-                Err("index_topk candidates need a positive block, at most 8192 candidate blocks and no expand".into())
+            RowBody::IndexTopk { candidates, block, expand, .. } if *candidates > 0 && (*block == 0 || *expand > 0) => Err("index_topk candidates need a positive block and no expand".into()),
+            RowBody::IndexTopk { max_keys, topk, candidates, block, .. }
+                if index_topk_streams(t, *max_keys, *candidates, *block) && index_topk_stream(t, threads, *topk, *candidates, *block).is_none() =>
+            {
+                Err(format!(
+                    "{}, and the streamed path for top {topk} with {candidates} candidate blocks on {threads} threads needs more",
+                    shared_fact(t, index_topk_shared_bytes(t, *max_keys, *candidates, *block), &format!("index_topk with {max_keys} key scores in shared memory"))
+                ))
             }
-            RowBody::IndexTopk { candidates, block, max_keys, .. } if *candidates > 0 && max_keys + 2 * max_keys.div_ceil(*block) > 12288 => {
-                Err("index_topk candidate block scores share the key scores' shared memory; max_keys is too large".into())
-            }
+            RowBody::IndexTopk { max_keys, .. } if *max_keys > i32::MAX as u32 => Err(format!("index_topk addresses keys with 32 bit ints, so {max_keys} keys is too many")),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
             RowBody::HyperPre { streams, hidden, .. }
@@ -453,13 +514,195 @@ impl RowBody {
             RowBody::PoolTopk { heads, dim, pool, pick, max_pools, .. } if *heads == 0 || *heads > 64 || *dim == 0 || *pool == 0 || *pick == 0 || *max_pools == 0 => {
                 Err("pool_topk needs 1 to 64 heads and positive dim, pool, pick and max_pools".into())
             }
-            RowBody::PoolTopk { max_pools, .. } if *max_pools > 12288 => Err("pool_topk scores live in shared memory, at most 12288 pools".into()),
+            RowBody::PoolTopk { max_pools, .. } if max_pools * SCORE_BYTES + best_bytes(t) > t.smem_static => {
+                Err(shared_fact(t, max_pools * SCORE_BYTES + best_bytes(t), &format!("pool_topk with {max_pools} pool scores in shared memory")))
+            }
             RowBody::PoolTopk { pick, pool, out_row, .. } if *out_row < pick * pool + pool - 1 => Err("pool_topk out_row must hold the picked pools and the open tail".into()),
             RowBody::BlockRes { hidden, blocks, eps, .. } if *hidden == 0 || *blocks == 0 || *blocks > 64 || !eps.is_finite() || *eps < 0.0 => {
                 Err("block_res needs a positive hidden size, 1 to 64 blocks and a finite eps".into())
             }
             _ => Ok(()),
         }
+    }
+
+    fn index_topk_streamed(&self, k: &Kernel, tiles: StreamTiles, count: &str, entry: &str, key_layer: &str, emit: &str) -> String {
+        let RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, layers, candidates, block, .. } = self else { return String::new() };
+        let chunk = index_topk_stream_chunk(k.threads, *candidates, *block);
+        let key_cap = tiles.key_cap;
+        let merge = |v: &str, i: &str, cap: u32, size: &str, worse: &str| {
+            format!(
+                "        for (int j = {size} + threadIdx.x; j < {cap}; j += blockDim.x) {{ {v}[j] = -3.4e38f; {i}[j] = {worse}; }}
+        __syncthreads();
+        for (int span = 2; span <= {cap}; span <<= 1) {{
+            for (int gap = span >> 1; gap > 0; gap >>= 1) {{
+                for (int a = threadIdx.x; a < {cap}; a += blockDim.x) {{
+                    const int b = a ^ gap;
+                    if (b > a) {{
+                        const bool down = (a & span) == 0;
+                        const bool after = {v}[a] < {v}[b] || ({v}[a] == {v}[b] && {i}[a] > {i}[b]);
+                        if (after == down) {{ float tv = {v}[a]; {v}[a] = {v}[b]; {v}[b] = tv; int ti = {i}[a]; {i}[a] = {i}[b]; {i}[b] = ti; }}
+                    }}
+                }}
+                __syncthreads();
+            }}
+        }}
+"
+            )
+        };
+        let key_merge = merge("kv", "ki", key_cap, "ksize", "0x7fffffff");
+        let score = format!(
+            "            const int tp = {entry};
+            size_t at = (((size_t)table[tp / PAGE] * {layers} + {key_layer})) * PAGE + tp % PAGE;
+            const bf16_t* kr = keys + at * DIM * KV_PLANES;
+            s = 0.0f;
+            for (int h = 0; h < HEADS; h++) {{
+                float d = 0.0f;
+                for (int j = 0; j < DIM; j++) d += qr[h * DIM + j] * (attn_float(kr[j]) + (KV_PLANES == 2 ? attn_float(kr[DIM + j]) : 0.0f));
+                s += wr[h] * w_scale * fmaxf(d * scale, 0.0f);
+            }}
+"
+        );
+        let push_key = "            if (live && (s > kcut || (s == kcut && t < kcut_i))) {
+                const int slot = atomicAdd(&kfill, 1);
+                kv[ksize + slot] = s;
+                ki[ksize + slot] = t;
+            }
+";
+        let key_step = format!(
+            "        __syncthreads();
+        const int kgot = kfill;
+        __syncthreads();
+        if (kgot > 0) {{
+            const int before = ksize + kgot;
+            __syncthreads();
+            if (threadIdx.x == 0) ksize = before;
+            __syncthreads();
+{key_merge}            if (threadIdx.x == 0) {{
+                ksize = min(ksize, TOPK);
+                kfill = 0;
+                if (ksize == TOPK) {{ kcut = kv[TOPK - 1]; kcut_i = ki[TOPK - 1]; }}
+            }}
+            __syncthreads();
+        }}
+"
+        );
+        let (walk, writer) = if *candidates > 0 {
+            let block_cap = tiles.block_cap;
+            let block_merge = merge("bv", "bi", block_cap, "bsize", "0x7fffffff");
+            (
+                format!(
+                    "    if (cand_mode == 2) {{
+        for (int c0 = 0; c0 < CK; c0 += CHUNK / CB) {{
+            const int c = c0 + (int)threadIdx.x / CB;
+            const int b = threadIdx.x < CHUNK && c < CK ? cr[c] : -1;
+            const int t = b * CB + (int)threadIdx.x % CB;
+            const bool live = b >= 0 && b < blocks && t < n;
+            float s = -3.0e30f;
+            if (live) {{
+{score}            }}
+{push_key}{key_step}        }}
+    }} else {{
+        for (int base = 0; base < n; base += CHUNK) {{
+            const int t = base + (int)threadIdx.x;
+            const bool live = threadIdx.x < CHUNK && t < n;
+            float s = -3.0e30f;
+            if (live) {{
+{score}            }}
+            if (threadIdx.x < CHUNK) tile[threadIdx.x] = s;
+{push_key}{key_step}            if (cand_mode == 1) {{
+                for (int lb = threadIdx.x; lb < CHUNK / CB; lb += blockDim.x) {{
+                    const int b = base / CB + lb;
+                    if (b >= blocks) continue;
+                    float m = -3.0e30f;
+                    for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[lb * CB + j]);
+                    if (b == blocks - 1) m = 3.0e38f;
+                    if (m > bcut || (m == bcut && b < bcut_i)) {{
+                        const int slot = atomicAdd(&bfill, 1);
+                        bv[bsize + slot] = m;
+                        bi[bsize + slot] = b;
+                    }}
+                }}
+                __syncthreads();
+                const int bgot = bfill;
+                __syncthreads();
+                if (bgot > 0) {{
+                    const int before = bsize + bgot;
+                    __syncthreads();
+                    if (threadIdx.x == 0) bsize = before;
+                    __syncthreads();
+{block_merge}                    if (threadIdx.x == 0) {{
+                        bsize = min(bsize, CK);
+                        bfill = 0;
+                        if (bsize == CK) {{ bcut = bv[CK - 1]; bcut_i = bi[CK - 1]; }}
+                    }}
+                }}
+            }}
+            __syncthreads();
+        }}
+    }}
+"
+                ),
+                "    if (cand_mode == 1) for (int c = threadIdx.x; c < CK; c += blockDim.x) cr[c] = blocks > CK ? bi[c] : (c < blocks ? c : -1);\n".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "    for (int base = 0; base < n; base += CHUNK) {{
+        const int t = base + (int)threadIdx.x;
+        const bool live = threadIdx.x < CHUNK && t < n;
+        float s = -3.0e30f;
+        if (live) {{
+{score}        }}
+{push_key}{key_step}    }}
+"
+                ),
+                String::new(),
+            )
+        };
+        let block_decls = if *candidates > 0 {
+            format!(
+                "    constexpr int CB = {block};
+    constexpr int CK = {candidates};
+    __shared__ float bv[{cap}];
+    __shared__ int bi[{cap}];
+    __shared__ float tile[CHUNK];
+    __shared__ int bsize, bfill;
+    __shared__ float bcut;
+    __shared__ int bcut_i;
+    int* cr = cand + (size_t)row * CK;
+    const int blocks = (n + CB - 1) / CB;
+    if (threadIdx.x == 0) {{ bsize = 0; bfill = 0; bcut = -3.4e38f; bcut_i = 0x7fffffff; }}
+",
+                cap = tiles.block_cap
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "    constexpr int HEADS = {heads};
+    constexpr int DIM = {dim};
+    constexpr int TOPK = {topk};
+    constexpr int CHUNK = {chunk};
+    __shared__ float kv[{key_cap}];
+    __shared__ int ki[{key_cap}];
+    __shared__ int ksize, kfill;
+    __shared__ float kcut;
+    __shared__ int kcut_i;
+    const int row = blockIdx.y;
+    const int n = min({count}, {max_keys});
+    const float* qr = q + (size_t)row * {q_row} + {q_offset};
+    const float* wr = w + (size_t)row * {w_row} + {w_offset};
+    const int* table = seq_table(block_table, slots, row, pages);
+    if (threadIdx.x == 0) {{ ksize = 0; kfill = 0; kcut = -3.4e38f; kcut_i = 0x7fffffff; }}
+{block_decls}    __syncthreads();
+{walk}    __syncthreads();
+{writer}    for (int r = threadIdx.x; r < TOPK; r += blockDim.x) {{
+        const int at = ki[r];
+        const bool live = r < ksize && kv[r] > -1.0e30f;
+        {emit}
+    }}
+"
+        )
     }
 
     pub fn emit_cuda(&self, k: &Kernel) -> Result<String, String> {
@@ -572,6 +815,12 @@ impl RowBody {
                 } else {
                     (format!("idx[(size_t)row * {out_row} + r] = live ? at : -1;"), String::new())
                 };
+                let streamed = index_topk_streams(&k.target, *max_keys, *candidates, *block);
+                if streamed {
+                    let tiles =
+                        index_topk_stream(&k.target, k.threads, *topk, *candidates, *block).ok_or_else(|| format!("{}: the streamed index_topk does not fit {}", k.name, k.target.smem_fact()))?;
+                    return Ok(format!("{head}{}{tail}}}\n\n", self.index_topk_streamed(k, tiles, count, entry, key_layer, &emit)));
+                }
                 let filter = if *candidates > 0 {
                     format!(
                         "    if (cand_mode != 0) {{
@@ -1183,8 +1432,8 @@ impl RowBody {
 ",
                 eps = crate::lit(*eps),
                 weight = if *unit { "(1.0f + norm[d])" } else { "norm[d]" },
-                score_decl = if Self::shared_scores(*heads, *dim, *max_groups) { "    __shared__ float score[MAX_GROUPS];\n" } else { "" },
-                score_row = if Self::shared_scores(*heads, *dim, *max_groups) { "" } else { "    float* score = scores + (size_t)row * MAX_GROUPS;\n" },
+                score_decl = if Self::shared_scores(&k.target, *heads, *dim, *max_groups) { "    __shared__ float score[MAX_GROUPS];\n" } else { "" },
+                score_row = if Self::shared_scores(&k.target, *heads, *dim, *max_groups) { "" } else { "    float* score = scores + (size_t)row * MAX_GROUPS;\n" },
             ),
             RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset, accumulate } => {
                 let store = if Self::planes(&k.params) {

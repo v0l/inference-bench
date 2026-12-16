@@ -34,8 +34,8 @@ pub fn body() -> String {
 }
 
 extern "C" __global__ void mtp_draft(const float* logits, int* drafts, int col, int k, int* ctok, const int* dslots) {
-    __shared__ float best_v[1024];
-    __shared__ int best_i[1024];
+    __shared__ float best_v[TREE_SLOTS];
+    __shared__ int best_i[TREE_SLOTS];
     int s = blockIdx.x;
     const float* row = logits + (size_t)s * VOCAB;
     float bv = NEG_INF;
@@ -58,8 +58,8 @@ extern "C" __global__ void mtp_draft(const float* logits, int* drafts, int col, 
 
 extern "C" __global__ void spec_accept(const float* logits, const int* vtok, const int* params, const int* max_accept,
                                        int k, int* out, int* accepted) {
-    __shared__ float best_v[1024];
-    __shared__ int best_i[1024];
+    __shared__ float best_v[TREE_SLOTS];
+    __shared__ int best_i[TREE_SLOTS];
     int s = blockIdx.x;
     const int* p = params + 6 * s;
     float inv_temp = __int_as_float(p[0]);
@@ -115,7 +115,7 @@ extern "C" __global__ void spec_accept(const float* logits, const int* vtok, con
 "##,
     );
     o.push_str(&small_kernels());
-    o
+    crate::prims::with_tree_slots(&o)
 }
 
 fn small_kernels() -> String {

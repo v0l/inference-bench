@@ -161,7 +161,6 @@ pub fn decode_step_splits(max_ctx: usize) -> usize {
 }
 
 pub const DECODE_CHUNK_MIN: usize = DECODE_STAGES * DECODE_KEYS;
-const REGISTER_FILE: usize = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeGrid {
@@ -185,8 +184,9 @@ impl AttentionShape {
     pub fn decode_blocks_per_sm(&self, t: &Target) -> usize {
         let by_smem = t.smem_per_sm() as usize / (self.decode_smem() + t.smem_reserved_per_block() as usize);
         let bound = 32 * self.decode_max_warps() * self.decode_dim_split();
-        let regs = (REGISTER_FILE / bound).min(t.max_regs.min(255) as usize);
-        let by_regs = REGISTER_FILE / (regs * self.decode_threads(1));
+        let file = t.regs_per_sm as usize;
+        let regs = (file / bound).min(t.max_regs as usize);
+        let by_regs = file / (regs * self.decode_threads(1));
         by_smem.min(by_regs).max(1)
     }
 

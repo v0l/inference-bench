@@ -2945,7 +2945,7 @@ impl Runtime {
         let inv_temp = sampling.inverse_temperature();
         let top_k = sampling.top_k as i32;
         b.arg(&inv_temp).arg(&sampling.seed).arg(&top_k).arg(&sampling.top_p).arg(&sampling.min_p);
-        unsafe { b.launch(cfg(1, 1024)) }?;
+        unsafe { b.launch(cfg(1, kir::prims::ARGMAX_THREADS)) }?;
         Ok(())
     }
 
@@ -3048,7 +3048,7 @@ impl Runtime {
         let tokens = bb.tokens.slice(seq..seq + 1);
         let history = bb.history.slice(seq * self.max_ctx..);
         b.arg(&self.buf.logits).arg(&tokens).arg(&history).arg(&self.buf.count).arg(&stride);
-        unsafe { b.launch(cfg(1, 1024)) }?;
+        unsafe { b.launch(cfg(1, kir::prims::ARGMAX_THREADS)) }?;
         Ok(())
     }
 
@@ -3498,7 +3498,7 @@ impl Runtime {
         let stride = self.max_ctx as i32;
         let mut b = self.launcher(self.kernel("argmax_rows"));
         b.arg(&bb.logits).arg(&bb.tokens).arg(&bb.history).arg(&self.buf.count).arg(&stride);
-        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         let mut b = self.launcher(self.kernel("bump"));
         b.arg(&bb.pos).arg(&self.buf.count);
         unsafe { b.launch(cfg(1, n as u32)) }?;

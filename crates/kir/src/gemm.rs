@@ -20,7 +20,6 @@ pub const F4A_TMA_MAX_BOX: usize = 256;
 pub const F4A_TMA_SCALE_BOX: usize = 32;
 const F4A_TMA_K_STEP: usize = 256;
 const F4A_BIG_FILL: (usize, usize) = (4, 5);
-const REGS_PER_SM: u32 = 65536;
 pub const FP8_ACT_STAGES: usize = 2;
 pub const BATCH_KC: usize = 128;
 pub const BATCH_VARIANTS: [usize; 4] = [8, 16, 32, 64];
@@ -354,13 +353,14 @@ pub fn f4a_tma_stages(t: &Target, tile: Tile, cap: Option<usize>) -> usize {
     rule::geometry(&r, &t).map(|g| if g.depth > 1 { g.depth as usize } else { (f4a_tma_smem(tile, 1) <= t.smem_limit) as usize }).unwrap_or(0)
 }
 
-pub fn f4a_mma_regs(threads: u32) -> u32 {
-    let launch = (REGS_PER_SM / threads / 8 * 8).min(CUDA_REG_CAP);
+pub fn f4a_mma_regs(t: &Target, threads: u32) -> u32 {
+    let cap = t.max_regs / SETMAXNREG_STEP * SETMAXNREG_STEP;
+    let launch = (t.regs_per_sm / threads / SETMAXNREG_STEP * SETMAXNREG_STEP).min(cap);
     let mma = threads - F4A_PRODUCER_THREADS;
-    ((launch * threads - F4A_PRODUCER_REGS * F4A_PRODUCER_THREADS) / mma / 8 * 8).min(CUDA_REG_CAP)
+    ((launch * threads - F4A_PRODUCER_REGS * F4A_PRODUCER_THREADS) / mma / SETMAXNREG_STEP * SETMAXNREG_STEP).min(cap)
 }
 
-const CUDA_REG_CAP: u32 = 248;
+const SETMAXNREG_STEP: u32 = 8;
 
 impl Tuning {
     pub fn tile(&self, v: Variant) -> Tile {

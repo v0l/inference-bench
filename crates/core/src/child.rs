@@ -277,15 +277,15 @@ fn stall_forever() -> ! {
 }
 
 fn launch_stuck_kernel() -> anyhow::Result<()> {
-    use cudarc::driver::sys::CUdevice_attribute as A;
     use cudarc::driver::{LaunchConfig, PushKernelArg};
-    let spin = kir::debug::SpinForever { threads: 1024 };
-    let source = kir::cuda::emit_spin_forever(&spin).map_err(anyhow::Error::msg)?;
     let ctx = specrt::hardware::cuda_context(0)?;
+    let target = specrt::codegen::cuda_target(&ctx)?;
+    let spin = kir::debug::SpinForever::for_target(&target);
+    let source = kir::cuda::emit_spin_forever(&spin, &target).map_err(anyhow::Error::msg)?;
     let f = specrt::jit::load_uncached(&ctx, &source)?.load_function(kir::debug::SPIN_FOREVER)?;
-    let shared = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)? as u32;
+    let shared = target.smem_limit;
     f.set_attribute(cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared as i32)?;
-    let sms = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as u32;
+    let sms = target.sm_count;
     let stream = ctx.new_stream()?;
     let flag = stream.alloc_zeros::<i32>(1)?;
     let cfg = LaunchConfig { grid_dim: (sms * 4, 1, 1), block_dim: (spin.threads, 1, 1), shared_mem_bytes: shared };

@@ -366,7 +366,7 @@ fn the_tma_fp4_mainloop_takes_its_stages_from_shared_memory_and_needs_tma() {
     assert!(big.smem_bytes <= t.smem_limit && kir::gemm::f4a_tma_smem(Tile::FP4_TMA_BIG, 4) > t.smem_limit);
     assert_eq!(big.smem_bytes, kir::gemm::f4a_tma_smem(Tile::FP4_TMA_BIG, 3));
     assert_eq!((kir::gemm::f4a_tma_scale_slots(3), kir::gemm::f4a_tma_scale_slots(5), kir::gemm::f4a_tma_scale_slots(6)), (2, 2, 3));
-    assert_eq!(kir::gemm::f4a_mma_regs(384), 232);
+    assert_eq!(kir::gemm::f4a_mma_regs(&Target::sm_120(), 384), 232);
     let capped = Tuning { fp4_stages: Some(2), ..Tuning::default() };
     assert_eq!(stages(&KernelInstance::fp4_act_tma(&t, "g", gate_up(), Tile::FP4_TMA_BIG, &capped).unwrap()), 2);
     assert_eq!(big.grid(34816, 4096), (188, 1, 1));

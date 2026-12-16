@@ -471,8 +471,8 @@ impl Recurrence {
         if t.language != Language::Cuda {
             return Err("a recurrence body has only a CUDA lowering".into());
         }
-        if self.keys == 0 || self.values == 0 || self.layers == 0 || self.keys > 1024 {
-            return Err("a recurrence needs positive keys (at most 1024), values and layers".into());
+        if self.keys == 0 || self.values == 0 || self.layers == 0 {
+            return Err("a recurrence needs positive keys, values and layers".into());
         }
         if !self.ksplit.is_power_of_two() || self.ksplit > 32 || !self.keys.is_multiple_of(self.ksplit) {
             return Err(format!("ksplit {} must be a power of two up to 32 that divides keys {}", self.ksplit, self.keys));
@@ -520,8 +520,8 @@ impl Recurrence {
             return Err("a recurrence needs a store stage".into());
         }
         let smem = 4 * (self.keys * self.key_arrays().len() as u32 + self.sums().max(1));
-        if smem > t.smem_limit.min(48 * 1024) {
-            return Err(format!("recurrence key arrays need {smem} bytes of shared memory"));
+        if smem > t.smem_static {
+            return Err(format!("recurrence key arrays need {smem} bytes of shared memory per block; the target has {}", t.smem_fact()));
         }
         self.body(params)?;
         Ok(())

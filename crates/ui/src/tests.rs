@@ -4074,6 +4074,29 @@ fn the_load_page_names_the_vram_ram_and_nvme_tiers_for_a_model_bigger_than_the_c
 }
 
 #[test]
+fn the_load_page_caps_the_context_at_the_kernel_bound_and_says_so() {
+    for (name, size) in [("kernel-bound-desktop", egui::vec2(1280.0, 800.0)), ("kernel-bound-phone", egui::vec2(390.0, 844.0))] {
+        let mut h = two_gpu_27b_dialog(name);
+        h.set_size(size);
+        {
+            let d = h.state_mut().load.as_mut().unwrap();
+            let b = specrt::solve::KernelBound { max: 16_384, limit: Some("limited by the v41_topk kernel: at most 16384 tokens (test bound)".into()) };
+            d.ctx = 200_000;
+            d.kernel = Some(b);
+            d.sync();
+            assert_eq!(d.ctx, 16_384, "the slider top is the kernel bound");
+            assert_eq!(d.context_cap(), 16_384);
+            assert!(d.max_that_fits(Some(400 << 30)).is_some_and(|n| n <= 16_384));
+        }
+        h.run();
+        h.get_by_label_contains("limited by the v41_topk kernel: at most 16384 tokens");
+        let out = shots_dir();
+        std::fs::create_dir_all(&out).unwrap();
+        h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
 fn the_user_settings_on_two_96gb_gpus_plan_across_both() {
     let mut h = two_gpu_27b_dialog("two96");
     {
