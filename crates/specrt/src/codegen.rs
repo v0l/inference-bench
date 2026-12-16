@@ -892,9 +892,18 @@ pub fn kir_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>
 pub fn cuda_target(ctx: &cudarc::driver::CudaContext) -> Result<kir::Target> {
     use cudarc::driver::sys::CUdevice_attribute as A;
     let (major, minor) = ctx.compute_capability()?;
-    let sms = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as u32;
-    let smem = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)? as u32;
-    Ok(kir::Target::cuda(major as u32, minor as u32, sms, smem))
+    let at = |a| -> Result<u32> { Ok(ctx.attribute(a)? as u32) };
+    let caps = kir::DeviceCaps {
+        sm_count: at(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?,
+        max_threads: at(A::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK)?,
+        warp_size: at(A::CU_DEVICE_ATTRIBUTE_WARP_SIZE)?,
+        smem_optin: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)?,
+        smem_static: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)?,
+        smem_reserved: at(A::CU_DEVICE_ATTRIBUTE_RESERVED_SHARED_MEMORY_PER_BLOCK)?,
+        regs_per_sm: at(A::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR)?,
+        regs_per_thread: kir::Target::cuda(major as u32, minor as u32, 0, 0).max_regs,
+    };
+    Ok(kir::Target::cuda(major as u32, minor as u32, caps.sm_count, caps.smem_optin).with_caps(caps))
 }
 
 pub fn default_target() -> kir::Target {

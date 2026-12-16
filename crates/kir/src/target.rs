@@ -37,6 +37,10 @@ const FEATURES: [Feature; 11] = [
 
 const SMEM_RESERVED_PER_BLOCK: u32 = 1024;
 const CUDA_MAX_REGS: u32 = 255;
+const CUDA_STATIC_SMEM_PER_BLOCK: u32 = 48 * 1024;
+const CUDA_REGS_PER_SM: u32 = 64 * 1024;
+pub const FAKE_DEVICE: &str = "the named test target, not a device query";
+pub const QUERIED_DEVICE: &str = "read from the CUDA device attributes";
 pub const NEURAL_ACCEL_FAMILY: u32 = 10;
 pub const MSL_SIMD_WIDTH: u32 = 32;
 pub const MSL_MAX_THREADS: u32 = 1024;
@@ -55,6 +59,22 @@ pub struct Target {
     pub graphs: bool,
     pub pdl: bool,
     pub max_regs: u32,
+    pub smem_static: u32,
+    pub smem_reserved: u32,
+    pub regs_per_sm: u32,
+    pub source: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceCaps {
+    pub sm_count: u32,
+    pub max_threads: u32,
+    pub warp_size: u32,
+    pub smem_optin: u32,
+    pub smem_static: u32,
+    pub smem_reserved: u32,
+    pub regs_per_sm: u32,
+    pub regs_per_thread: u32,
 }
 
 fn bit(f: Feature) -> u32 {
@@ -89,7 +109,34 @@ impl Target {
             graphs: true,
             pdl: cc >= 90,
             max_regs: CUDA_MAX_REGS,
+            smem_static: CUDA_STATIC_SMEM_PER_BLOCK.min(smem_limit),
+            smem_reserved: SMEM_RESERVED_PER_BLOCK,
+            regs_per_sm: CUDA_REGS_PER_SM,
+            source: FAKE_DEVICE,
         }
+    }
+
+    pub fn with_caps(self, c: DeviceCaps) -> Target {
+        Target {
+            sm_count: c.sm_count,
+            max_threads: c.max_threads,
+            warp_size: c.warp_size,
+            smem_limit: c.smem_optin,
+            smem_static: c.smem_static,
+            smem_reserved: c.smem_reserved,
+            regs_per_sm: c.regs_per_sm,
+            max_regs: c.regs_per_thread,
+            source: QUERIED_DEVICE,
+            ..self
+        }
+    }
+
+    pub fn static_smem_budget(&self, used: u32) -> u32 {
+        self.smem_static.saturating_sub(used)
+    }
+
+    pub fn smem_fact(&self) -> String {
+        format!("{} bytes of static shared memory per block, {}", self.smem_static, self.source)
     }
 
     pub fn sm_120() -> Target {
@@ -113,6 +160,10 @@ impl Target {
             graphs: false,
             pdl: false,
             max_regs: u32::MAX,
+            smem_static: smem_limit,
+            smem_reserved: 0,
+            regs_per_sm: u32::MAX,
+            source: FAKE_DEVICE,
         }
     }
 
@@ -133,6 +184,10 @@ impl Target {
             graphs: false,
             pdl: false,
             max_regs: u32::MAX,
+            smem_static: smem_limit,
+            smem_reserved: 0,
+            regs_per_sm: u32::MAX,
+            source: FAKE_DEVICE,
         }
     }
 
@@ -153,6 +208,10 @@ impl Target {
             graphs: false,
             pdl: false,
             max_regs: u32::MAX,
+            smem_static: smem_limit,
+            smem_reserved: 0,
+            regs_per_sm: u32::MAX,
+            source: FAKE_DEVICE,
         }
     }
 
@@ -199,11 +258,11 @@ impl Target {
     }
 
     pub fn smem_per_sm(&self) -> u32 {
-        self.smem_limit + SMEM_RESERVED_PER_BLOCK
+        self.smem_limit + self.smem_reserved
     }
 
     pub fn smem_reserved_per_block(&self) -> u32 {
-        SMEM_RESERVED_PER_BLOCK
+        self.smem_reserved
     }
 
     pub fn validate(&self) -> Result<(), String> {

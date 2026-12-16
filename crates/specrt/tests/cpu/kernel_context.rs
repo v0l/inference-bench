@@ -10,23 +10,34 @@ fn v41() -> Spec {
     s
 }
 
-fn builds(spec: &Spec, ctx: usize) -> Result<(), String> {
-    specrt::codegen::described_kernels(spec, 1, ctx, &kir::Target::sm_120()).map(|_| ()).map_err(|e| format!("{e:#}"))
+fn topk_source(spec: &Spec, ctx: usize, target: &kir::Target) -> Result<String, String> {
+    let k = specrt::codegen::described_kernels(spec, 1, ctx, target).map_err(|e| format!("{e:#}"))?.into_iter().flatten().find(|k| k.name == "v41_topk").unwrap();
+    kir::cuda::emit_module(&[k]).map(kir::KirSource::into_string)
 }
 
 #[test]
-fn v41_topk_at_the_trained_context_fails_today() {
+fn v41_topk_builds_at_the_trained_context_with_scores_streamed() {
     let s = v41();
     assert_eq!(specrt::engine::native_max_context(&s), Some(1_048_576));
-    let e = builds(&s, 1_048_576).unwrap_err();
-    assert!(e.contains("v41_topk") || e.contains("index_topk"), "{e}");
-    eprintln!("1M: {e}");
-    builds(&s, 8192).unwrap();
-    eprintln!("12000: {:?}", builds(&s, 12_000));
-    let (mut lo, mut hi) = (8192usize, 1_048_576usize);
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2;
-        if builds(&s, mid).is_ok() { lo = mid } else { hi = mid }
+    let t = kir::Target::sm_120();
+    for ctx in [8192, 9829, 12_000, 131_072, 1_048_576] {
+        let src = topk_source(&s, ctx, &t).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+        let streamed = src.contains("__shared__ float kv[");
+        assert_eq!(streamed, kir::rows::index_topk_streams(&t, ctx as u32 + 1, 2048, 8), "{ctx}");
+        assert!(!streamed || !src.contains("__shared__ float score[MAX_KEYS]"), "{ctx}");
     }
-    eprintln!("largest context that builds: {lo}");
+    assert!(topk_source(&s, 4096, &t).unwrap().contains("__shared__ float score[MAX_KEYS]"), "short contexts keep every score in shared memory");
+    for ctx in [16_384, 131_072, 1_048_576] {
+        let m = specrt::codegen::Module::generate_kv(&s, ctx, 1, &t).unwrap_or_else(|e| panic!("{ctx}: {e:#}"));
+        assert!(m.kernels.contains(&"v41_topk"), "{ctx}");
+    }
+}
+
+#[test]
+fn index_topk_shared_memory_errors_name_the_derived_bytes_and_their_source() {
+    let s = v41();
+    let tiny = kir::Target { smem_static: 4096, ..kir::Target::sm_120() };
+    let e = topk_source(&s, 1_048_576, &tiny).unwrap_err();
+    assert!(e.contains("4194312 bytes") || e.contains("bytes of shared memory per block"), "{e}");
+    assert!(e.contains("4096 bytes of static shared memory per block") && e.contains(kir::target::FAKE_DEVICE), "{e}");
 }

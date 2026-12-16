@@ -51,7 +51,7 @@ pub mod wgsl;
 
 pub use layout::{Dialect, Layout};
 pub use source::KirSource;
-pub use target::{BlockSum, Feature, Language, MSL_SIMD_WIDTH, Target};
+pub use target::{BlockSum, DeviceCaps, Feature, Language, MSL_SIMD_WIDTH, Target};
 
 mod source;
 
@@ -415,7 +415,7 @@ impl Kernel {
                 &roles
             }
             Body::Rows(c) => {
-                c.check(t, &self.params)?;
+                c.check(t, self.threads, &self.params)?;
                 &roles
             }
             Body::Recurrence(c) => {

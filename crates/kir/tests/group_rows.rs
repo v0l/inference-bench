@@ -197,8 +197,11 @@ fn the_group_topk_scores_in_a_per_row_global_scratch_past_the_shared_budget() {
 #[test]
 fn the_group_rows_refuse_bad_shapes() {
     assert!(pool("dim", "15", true).unwrap_err().contains("even rot"));
-    assert!(pool("2048", "rot", true).unwrap_err().contains("1024"));
-    assert!(topk("4", "16384").unwrap_err().contains("12288"));
+    pool("2048", "rot", true).unwrap();
+    let wide = pool("16384", "rot", true).unwrap_err();
+    assert!(wide.contains("65792 bytes") && wide.contains("49152 bytes of static shared memory per block") && wide.contains(kir::target::FAKE_DEVICE), "{wide}");
+    let e = topk("4", "16384").unwrap_err();
+    assert!(e.contains("49152 bytes of static shared memory per block") && e.contains("16384 group scores"), "{e}");
     assert!(topk("0", "64").unwrap_err().contains("positive"));
     assert!(topk("80", "64").unwrap_err().contains("more groups than it scores"));
 }
