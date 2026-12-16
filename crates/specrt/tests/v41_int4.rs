@@ -109,8 +109,7 @@ fn the_planner_keeps_the_int4_table_at_its_stored_bytes() {
         .map(|t| t.rows as u64 * t.row_bytes as u64)
         .sum();
     let rows: u64 = s.prelude.as_ref().unwrap().lists["engram_table_rows"][0][0] as u64;
-    let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as usize;
-    assert_eq!(hosted, rows * (rows / 2 + rows * 2 / scale_cols as u64), "the pack holds codes at four bits and f16 scales per group");
+    assert_eq!(hosted, rows * (rows / 2 + rows * 2), "the pack holds codes at four bits and one f16 scale per group");
     assert_eq!(s.prelude.as_ref().unwrap().host["table.scale"].row, "engram_table_scale_cols", "the hosted scale row follows the scale tensor");
 }
 

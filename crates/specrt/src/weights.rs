@@ -1943,11 +1943,6 @@ impl Checkpoint {
             let name = format!("{p}.{w}");
             ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
             let (row, all) = match dtype {
-                "f16" => {
-                    let shape = self.shape_of(&name)?;
-                    let rows = spec.prelude_weight_len(&h.row, i)? * 2;
-                    (rows, shape[0] * rows)
-                }
                 "int4s16" => {
                     let shape = self.shape_of(&name)?;
                     let cols = shape.iter().product::<usize>();
@@ -1957,7 +1952,12 @@ impl Checkpoint {
                         Err(_) => (0, 0),
                     };
                     ensure!(scale_cols > 0 && cols.is_multiple_of(scale_cols) && shape[0] > 0, "{name} {shape:?} does not hold one scale per group beside {scales}");
-                    let rows = spec.prelude_weight_len(&h.row, i)? / scale_cols * scale_bytes;
+                    let rows = cols / scale_cols * scale_bytes;
+                    (rows, shape[0] * rows)
+                }
+                "f16" => {
+                    let shape = self.shape_of(&name)?;
+                    let rows = spec.prelude_weight_len(&h.row, i)? * 2;
                     (rows, shape[0] * rows)
                 }
                 "bf16" => (spec.prelude_weight_len(&h.row, i)? * 2, self.shape_of(&name)?.iter().product::<usize>() * 2),
@@ -2078,8 +2078,7 @@ impl Checkpoint {
             }
             if !self.has(&name) {
                 if name.ends_with(".scale") {
-                    let grouped = self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) && self.has(&format!("{}.weight", name.strip_suffix(".scale").unwrap()));
-                    words.insert(format!("{prefix}_dtype"), if grouped { "f16" } else { "absent" }.into());
+                    words.insert(format!("{prefix}_dtype"), if self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) { "f16" } else { "absent" }.into());
                 }
                 continue;
             }
@@ -2087,11 +2086,10 @@ impl Checkpoint {
                 .strip_suffix(".weight")
                 .map(|m| format!("{m}.scale"))
                 .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
-            let pair = name
-                .strip_suffix(".weight")
-                .map(|m| format!("{m}.scale"))
-                .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
-            let f16s = pair.clone();
+            let pair = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s));
+            let f16s = pair
+                .clone()
+                .filter(|s| self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
                 Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
@@ -2103,19 +2101,15 @@ impl Checkpoint {
             words.insert(format!("{prefix}_dtype"), dtype.into());
             params.remove(&format!("{prefix}_scale"));
             if let Some(scale) = &pair {
-                let scale_cols = self.view(scale).map(|v| v.shape[v.shape.len() - 1]).unwrap_or(0);
+                let (scale_cols, scale_bytes) = self
+                    .view(scale)
+                    .map(|v| (v.shape[v.shape.len() - 1], v.dtype.bitsize() / 8))
+                    .unwrap_or((0, 0));
                 if scale_cols > 0 {
-                    let head = head_bytes.get(weight.as_str()).copied().unwrap_or(0);
-                    params.insert(format!("{prefix}_scale_cols"), (head / scale_cols) as f64);
-                    if dtype == "int4s16" {
-                        params.insert(format!("{prefix}_group"), (head * 2 / scale_cols) as f64);
-                    }
+                    let rows = self.shape_of(&name)?.iter().product::<usize>() / scale_cols;
+                    params.insert(format!("{prefix}_group"), (rows * 8 / scale_bytes) as f64);
+                    params.insert(format!("{prefix}_scale_cols"), (rows / 8) as f64);
                 }
-            }
-            if let ("int4s16", Some(scale)) = (dtype, &f16s) {
-                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
-                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
-                params.insert(format!("{prefix}_group"), (w[1] * 2 / s[1]) as f64);
             }
             if let ("fp8g", Some(scale)) = (dtype, &grouped) {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
@@ -2125,6 +2119,7 @@ impl Checkpoint {
             if let ("int4s16", Some(scale)) = (dtype, &f16s) {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
                 ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
+                words.insert(format!("{prefix}_scale_dtype"), "f16".into());
             }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
