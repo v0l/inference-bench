@@ -14,6 +14,7 @@ enum Kind {
     Fp8,
     Block,
     Ggml,
+    Trellis,
 }
 
 struct Part {
@@ -61,31 +62,33 @@ fn as_bytes<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
-fn comps(s: &Stacked) -> (Kind, Vec<&[u8]>) {
+fn comps(s: &Stacked) -> (Kind, Vec<(bool, &[u8])>) {
     match s {
-        Stacked::Bf16(w) => (Kind::Bf16, vec![as_bytes(w)]),
-        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![packed, scales, as_bytes(inv_global)]),
-        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![values, as_bytes(grid)]),
-        Stacked::Block { packed, scales } => (Kind::Block, vec![packed, scales]),
-        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![data, as_bytes(tables)]),
-        Stacked::Trellis { .. } => unreachable!("trellis experts are refused before the host expert cache packs them"),
+        Stacked::Bf16(w) => (Kind::Bf16, vec![(true, as_bytes(w))]),
+        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![(true, packed), (true, scales), (true, as_bytes(inv_global))]),
+        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![(true, values), (true, as_bytes(grid))]),
+        Stacked::Block { packed, scales } => (Kind::Block, vec![(true, packed), (true, scales)]),
+        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![(true, data), (true, as_bytes(tables))]),
+        Stacked::Trellis { tiles, slots, shared } => (Kind::Trellis, vec![(true, tiles), (true, as_bytes(slots)), (false, as_bytes(shared))]),
     }
 }
 
 impl HostExperts {
-    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, entries: usize) -> Result<Self> {
-        let all: Vec<(Kind, Vec<&[u8]>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
-        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|c| c.len()).sum();
+    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, entries: usize, shared_inter: usize) -> Result<Self> {
+        let all: Vec<(Kind, Vec<(bool, &[u8])>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
+        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(_, c)| c.len()).sum();
         let mut parts = Vec::new();
         let mut at = 0;
-        for (_, cs) in &all {
-            for c in cs {
-                ensure!(entries > 0 && c.len() % entries == 0, "expert tensor of {} bytes does not split into {entries} experts", c.len());
-                parts.push(Part { offset: at, per: c.len() / entries });
+        for (kind, cs) in &all {
+            for (routed, c) in cs {
+                let shared_row = *kind == Kind::Trellis && !routed;
+                let (split, by) = if shared_row { (shared_inter.max(1), shared_inter.max(1)) } else { (entries, entries.max(1)) };
+                ensure!(c.len() % by == 0, "expert tensor of {} bytes does not split into {split} experts", c.len());
+                parts.push(Part { offset: at, per: c.len() / split });
                 at += c.len();
             }
         }
-        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().copied());
+        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|c| c.1));
         let buf = match store.pool.alloc(total) {
             Ok(mut b) => {
                 let dst = b.as_mut_slice()?;
@@ -140,6 +143,11 @@ impl HostExperts {
                 Kind::Fp8 => StackWeights::Fp8 { values: stream.alloc_zeros(cap * per.next().unwrap())?, grid: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
                 Kind::Block => StackWeights::Block { packed: stream.alloc_zeros(cap * per.next().unwrap())?, scales: stream.alloc_zeros(cap * per.next().unwrap())? },
                 Kind::Ggml => StackWeights::Ggml { data: stream.alloc_zeros(cap * per.next().unwrap())?, tables: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
+                Kind::Trellis => StackWeights::Trellis {
+                    tiles: stream.alloc_zeros(cap * per.next().unwrap())?,
+                    slots: stream.alloc_zeros(cap * per.next().unwrap())?,
+                    shared: stream.alloc_zeros(cap * per.next().unwrap())?,
+                },
                 Kind::Fp4 => StackWeights::Fp4 {
                     input_global: 1.0,
                     packed: stream.alloc_zeros(cap * per.next().unwrap())?,
@@ -205,7 +213,9 @@ impl CopyEngine for Promotions<'_> {
             unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, promo.cu_stream()) }?;
             self.stats.host_to_vram_bytes += p.per as u64;
         }
-        self.cache.copy_bias(promo, bias, e, slot)?;
+        if !matches!(host.kinds, [Kind::Trellis, Kind::Trellis, Kind::Trellis]) {
+            self.cache.copy_bias(promo, bias, e, slot)?;
+        }
         let ev = promo.context().new_event(Some(CUevent_flags::CU_EVENT_DISABLE_TIMING))?;
         ev.record(promo)?;
         Ok(Some(ev))

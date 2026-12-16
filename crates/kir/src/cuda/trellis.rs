@@ -242,9 +242,8 @@ fn by_id(body: String, table: bool) -> String {
     }
 }
 
-fn up_impl(name: &str, table: bool, gather: bool) -> String {
+fn up_impl(name: &str, table: bool) -> String {
     let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { ("", "") };
-    let head = if gather { "    int expert = MOE_LOCAL + tbl[MOE_LOCAL];\n" } else { "    int expert = idx[pair];\n" };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,
@@ -253,7 +252,8 @@ fn up_impl(name: &str, table: bool, gather: bool) -> String {
                 r#"    extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
-{head}    if (expert < 0) return;
+    int expert = idx[pair];
+    if (expert < 0) return;
 {resolve}    int t = MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS;
     const float* x = xn + (size_t)t * MOE_WIDTH;
     float* xs = sm;
@@ -279,7 +279,6 @@ fn up_impl(name: &str, table: bool, gather: bool) -> String {
         act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
     }}
 "#,
-                head = head,
                 resolve = resolve,
                 block = HADAMARD_BLOCK,
                 header = HEADER_HALVES
@@ -289,9 +288,8 @@ fn up_impl(name: &str, table: bool, gather: bool) -> String {
     )
 }
 
-fn down_impl(name: &str, table: bool, gather: bool) -> String {
+fn down_impl(name: &str, table: bool) -> String {
     let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { ("", "") };
-    let head = if gather { "    int expert = MOE_LOCAL + tbl[MOE_LOCAL];\n" } else { "    int expert = idx[pair];\n" };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* sh, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,
@@ -300,7 +298,8 @@ fn down_impl(name: &str, table: bool, gather: bool) -> String {
                 r#"    extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
-{head}    if (expert < 0) return;
+    int expert = idx[pair];
+    if (expert < 0) return;
 {resolve}    const float* x = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;
@@ -318,7 +317,6 @@ fn down_impl(name: &str, table: bool, gather: bool) -> String {
         out[(size_t)pair * MOE_WIDTH + row] = v;
     }}
 "#,
-                head = head,
                 resolve = resolve,
                 block = HADAMARD_BLOCK,
                 header = HEADER_HALVES
@@ -328,7 +326,7 @@ fn down_impl(name: &str, table: bool, gather: bool) -> String {
     )
 }
 
-pub fn moe_trellis_kernels(table: bool, gather: bool) -> String {
+pub fn moe_trellis_kernels(table: bool) -> String {
     let mut out = prims();
     out.push_str(&shared_rows());
     out.push_str(&format!(
@@ -342,8 +340,8 @@ pub fn moe_trellis_kernels(table: bool, gather: bool) -> String {
     ));
     let up_name = if table { "moe_up_t_tr" } else { "moe_up_tr" };
     let down_name = if table { "moe_down_t_tr" } else { "moe_down_tr" };
-    out.push_str(&up_impl(up_name, table, gather));
-    out.push_str(&down_impl(down_name, table, gather));
+    out.push_str(&up_impl(up_name, table));
+    out.push_str(&down_impl(down_name, table));
     out
 }
 
