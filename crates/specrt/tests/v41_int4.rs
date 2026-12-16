@@ -56,7 +56,6 @@ fn the_pack_format_marks_the_table_int4_with_f16_scales_and_the_group_is_read_fr
     ck.complete_prelude(&mut s, 0).unwrap();
     let p = s.prelude.as_ref().unwrap();
     assert_eq!(p.words["engram_table_dtype"], "int4s16");
-    eprintln!("{:?} {:?}", p.words, p.params);
     assert_eq!(p.words["engram_table_scale_dtype"], "f16");
     let head_dim = p.params["engram_head_dim"] as usize;
     let scale_cols = p.params["engram_table_scale_cols"] as usize;
@@ -110,15 +109,15 @@ fn the_planner_keeps_the_int4_table_at_its_stored_bytes() {
         .map(|t| t.rows as u64 * t.row_bytes as u64)
         .sum();
     let rows: u64 = s.prelude.as_ref().unwrap().lists["engram_table_rows"][0][0] as u64;
-    let head_dim = s.prelude.as_ref().unwrap().params["engram_head_dim"] as u64;
-    let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as u64;
-    assert_eq!(hosted, rows * (head_dim / 2 + head_dim * 2 / scale_cols), "the pack holds codes at four bits and f16 scales per group");
+    let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as usize;
+    assert_eq!(hosted, rows * (rows / 2 + rows * 2 / scale_cols as u64), "the pack holds codes at four bits and f16 scales per group");
+    assert_eq!(s.prelude.as_ref().unwrap().host["table.scale"].row, "engram_table_scale_cols", "the hosted scale row follows the scale tensor");
 }
 
 #[test]
 #[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py int4 output in SPECRT_REF_DIR"]
 fn the_int4_table_gives_the_same_logits_as_the_format_it_stands_in_for() {
-    let mut s = spec_of(INT4);
+    let s = spec_of(INT4);
     let (max_abs, greedy) = run(INT4, &s);
     eprintln!("{INT4} prefill max_abs {max_abs}");
     assert!(max_abs < 5e-2, "max abs diff {max_abs}");

@@ -2061,15 +2061,15 @@ impl Checkpoint {
         }
         let Some(&local) = pre.layers.first() else { return Ok(()) };
         let layer = first_layer + local;
-        let rows_of: std::collections::BTreeMap<String, String> = pre.host.iter().map(|(w, h)| (w.clone(), h.row.clone())).collect();
         let mut words: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         let mut params: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
         let module = pre.module.clone();
         let mut head_bytes: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        for (w, h) in &pre.host {
-            head_bytes.insert(w.clone(), spec.prelude_weight_len(&h.row, local).unwrap_or(0));
+        if let Some(p) = spec.prelude.as_ref() {
+            for (w, h) in &p.host {
+                head_bytes.insert(w.clone(), spec.prelude_weight_len(&h.row, local).unwrap_or(0));
+            }
         }
-        drop(pre);
         let pre = spec.prelude.as_mut().expect("a prelude");
         for (prefix, weight) in pre.stored.clone() {
             let name = format!("{root}.layers.{layer}.{module}.{weight}");
@@ -2083,9 +2083,15 @@ impl Checkpoint {
                 }
                 continue;
             }
-            let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
-            let pair = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s));
-            let f16s = pair.clone().filter(|s| self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
+            let grouped = name
+                .strip_suffix(".weight")
+                .map(|m| format!("{m}.scale"))
+                .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
+            let pair = name
+                .strip_suffix(".weight")
+                .map(|m| format!("{m}.scale"))
+                .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
+            let f16s = pair.clone();
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
                 Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
@@ -2098,12 +2104,18 @@ impl Checkpoint {
             params.remove(&format!("{prefix}_scale"));
             if let Some(scale) = &pair {
                 let scale_cols = self.view(scale).map(|v| v.shape[v.shape.len() - 1]).unwrap_or(0);
-                let bytes = self.view(scale).map(|v| v.dtype.bitsize() / 8).unwrap_or(0);
                 if scale_cols > 0 {
                     let head = head_bytes.get(weight.as_str()).copied().unwrap_or(0);
                     params.insert(format!("{prefix}_scale_cols"), (head / scale_cols) as f64);
-                    params.insert(format!("{prefix}_group"), (head * 8 / bytes) as f64);
+                    if dtype == "int4s16" {
+                        params.insert(format!("{prefix}_group"), (head * 2 / scale_cols) as f64);
+                    }
                 }
+            }
+            if let ("int4s16", Some(scale)) = (dtype, &f16s) {
+                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
+                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
+                params.insert(format!("{prefix}_group"), (w[1] * 2 / s[1]) as f64);
             }
             if let ("fp8g", Some(scale)) = (dtype, &grouped) {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
@@ -2113,7 +2125,6 @@ impl Checkpoint {
             if let ("int4s16", Some(scale)) = (dtype, &f16s) {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
                 ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
-                params.insert(format!("{prefix}_group"), (w[1] * 2 / s[1]) as f64);
             }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
