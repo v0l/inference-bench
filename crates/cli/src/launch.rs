@@ -306,7 +306,12 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
         }
     };
     let input = PlanInput { ctx: args.ctx, default_ctx: settings.default_ctx, seqs: args.seqs, default_seqs: settings.default_seqs, kv_gb: args.kv_gb };
-    let lp: LoadPlan = fit::plan_for(&described.anatomy, &input, free);
+    let kernel = specrt::solve::kernel_bound(&described.spec, &specrt::solve::kernel_targets(&launch_devices(args)), described.anatomy.max_context.max(args.ctx.unwrap_or(0)));
+    let mut anatomy = described.anatomy.clone();
+    if kernel.limit.is_some() {
+        anatomy.max_context = anatomy.max_context.min(kernel.max.max(1));
+    }
+    let lp: LoadPlan = fit::plan_for(&anatomy, &input, free);
     let fits = lp.fits();
     let verdict = match (lp.holds_one_request, fits) {
         (false, _) => "the KV cache cannot hold one request of this length: raise --kv-gb or lower --ctx".to_string(),
@@ -319,6 +324,7 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
         Some(r) => format!("{verdict}; planner: {r}"),
         None => verdict,
     };
+    let verdict = kernel_verdict(&kernel, args.ctx, lp.ctx, verdict);
     let bind = bind_addr(args);
     let plan = Plan {
         model: name,
@@ -352,6 +358,14 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
     };
     let _ = data;
     Ok((plan, download))
+}
+
+fn kernel_verdict(kernel: &specrt::solve::KernelBound, asked: Option<usize>, planned: usize, verdict: String) -> String {
+    match (&kernel.limit, asked.filter(|c| kernel.binds(*c))) {
+        (Some(why), Some(c)) => format!("refused: context {c} is past the kernels, {why}; planned at {planned} instead; {verdict}"),
+        (Some(why), None) if planned >= kernel.max => format!("{verdict}; context {why}"),
+        _ => verdict,
+    }
 }
 
 fn bind_addr(args: &LaunchArgs) -> String {
@@ -682,6 +696,19 @@ mod tests {
             assume_free_mib: Some(24 * 1024),
             wait_secs: 10,
         }
+    }
+
+    #[test]
+    fn launch_plan_refuses_a_context_past_the_kernel_bound_and_says_which_bound_binds() {
+        let bound = specrt::solve::KernelBound { max: 9829, limit: Some("limited by the v41_topk kernel: at most 9829 tokens (shared memory)".into()) };
+        let refused = kernel_verdict(&bound, Some(1_048_576), 9829, "fits in free memory".into());
+        assert!(refused.starts_with("refused: context 1048576 is past the kernels, limited by the v41_topk kernel: at most 9829 tokens"), "{refused}");
+        assert!(refused.contains("planned at 9829 instead"), "{refused}");
+        let at = kernel_verdict(&bound, None, 9829, "fits in free memory".into());
+        assert_eq!(at, "fits in free memory; context limited by the v41_topk kernel: at most 9829 tokens (shared memory)");
+        assert_eq!(kernel_verdict(&bound, Some(4096), 4096, "fits".into()), "fits");
+        let none = specrt::solve::KernelBound { max: 262_144, limit: None };
+        assert_eq!(kernel_verdict(&none, Some(1_048_576), 262_144, "fits".into()), "fits");
     }
 
     #[test]

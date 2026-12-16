@@ -41,3 +41,78 @@ fn index_topk_shared_memory_errors_name_the_derived_bytes_and_their_source() {
     assert!(e.contains("4194312 bytes") || e.contains("bytes of shared memory per block"), "{e}");
     assert!(e.contains("4096 bytes of static shared memory per block") && e.contains(kir::target::FAKE_DEVICE), "{e}");
 }
+
+fn card() -> specrt::placement::DeviceConfig {
+    specrt::placement::DeviceConfig {
+        name: "box/gpu1".into(),
+        memory_gib: 95.0,
+        bandwidth_gbs: 1792.0,
+        tflops: 500.0,
+        ordinal: None,
+        address: None,
+        reserve_gib: None,
+        link: Default::default(),
+        offload: None,
+        host: Some("box".into()),
+        peer: None,
+        wgpu: false,
+    }
+}
+
+fn plan(spec: &Spec, ctx: usize, t: &kir::Target) -> anyhow::Result<specrt::solve::Solved> {
+    let devices = [card(), card()];
+    let source = specrt::storage::TierSource { ram_available: 256 << 30, nvme_free: 1500 << 30, nvme_path: Some("/nvme/experts".into()), ..Default::default() };
+    let req = specrt::solve::PlacementRequest {
+        mode: specrt::options::Profile::MaxPerformance,
+        target: specrt::solve::Target { context: Some(ctx), memory: None, slots: Some(1) },
+        pins: Default::default(),
+        devices: &devices,
+        spec,
+        tiers: Some(&source),
+    };
+    specrt::solve::solve_on(&req, std::slice::from_ref(t))
+}
+
+fn no_stream() -> kir::Target {
+    let t = kir::Target::sm_120();
+    let need = kir::rows::index_topk_stream(&t, 256, 512, 2048, 8).unwrap().bytes;
+    kir::Target { smem_static: need - 1, ..t }
+}
+
+#[test]
+fn the_plan_refuses_a_context_the_index_topk_kernel_cannot_build_and_names_it() {
+    let s = v41();
+    let small = no_stream();
+    let bound = specrt::solve::kernel_bound(&s, std::slice::from_ref(&small), 1_048_576);
+    let why = bound.limit.clone().expect("a device too small for the streamed path binds the context");
+    assert!(why.starts_with(&format!("limited by the v41_topk kernel: at most {} tokens", bound.max)), "{why}");
+    assert!(why.contains(&format!("{} bytes of static shared memory per block", small.smem_static)), "{why}");
+    let e = format!("{:#}", plan(&s, 1_048_576, &small).unwrap_err());
+    assert!(e.contains("context 1048576 is refused") && e.contains("v41_topk"), "{e}");
+    let fitted = plan(&s, bound.max, &small).unwrap_or_else(|e| panic!("the bound itself plans: {e:#}"));
+    assert_eq!(fitted.context, bound.max);
+}
+
+#[test]
+fn the_real_device_figures_plan_v41_at_its_trained_context() {
+    let s = v41();
+    let t = kir::Target::sm_120();
+    let bound = specrt::solve::kernel_bound(&s, std::slice::from_ref(&t), 1_048_576);
+    assert_eq!(bound, specrt::solve::KernelBound { max: 1_048_576, limit: None });
+    let p = plan(&s, 1_048_576, &t).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(p.context, 1_048_576);
+    assert!(!p.reasons.iter().any(|r| r.contains("kernel")), "{:?}", p.reasons);
+}
+
+#[test]
+fn a_model_without_kernel_row_limits_keeps_its_memory_plan() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-qwen3.5");
+    let mut s = Spec::from_hf_config(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    s.repo = dir.display().to_string();
+    let native = specrt::engine::model_max_context(&s).unwrap();
+    let small = no_stream();
+    assert_eq!(specrt::solve::kernel_bound(&s, std::slice::from_ref(&small), native), specrt::solve::KernelBound { max: native, limit: None });
+    let a = plan(&s, native, &small).unwrap();
+    let b = plan(&s, native, &kir::Target::sm_120()).unwrap();
+    assert_eq!((a.context, a.slots, a.kv_pool_bytes, a.reasons), (b.context, b.slots, b.kv_pool_bytes, b.reasons));
+}
