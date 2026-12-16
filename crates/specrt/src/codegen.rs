@@ -92,6 +92,9 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
     }
     if m.expert_trellis.is_some() {
         out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertsTrellis, shape.clone()).map_err(anyhow::Error::msg)?);
+        if (spec.runtime.offload.pointer_table || spec.runtime.offload.async_gather) && spec.runtime.offload.enabled() {
+            out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertTrellisTable, shape).map_err(anyhow::Error::msg)?);
+        }
     }
     if moe_mma_enabled(spec, target) {
         let family = if m.expert_block.is_some() { kir::moe::Family::GroupedMx } else { kir::moe::Family::GroupedMma };
