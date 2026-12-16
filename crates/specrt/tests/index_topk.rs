@@ -283,6 +283,8 @@ fn v41_index_topk_alone_at_16k_128k_and_1m_keys() {
     let ctx = CudaContext::new(0).unwrap();
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     eprintln!("{}", target.describe());
+    eprintln!("smem_static {} smem_optin {} reserved {} regs/sm {} source {}", target.smem_static, target.smem_limit, target.smem_reserved, target.regs_per_sm, target.source);
+    assert_eq!(specrt::codegen::device_target(0).unwrap(), target, "the planner's device query and the engine's context query agree");
     let s = Topk { heads: 32, dim: 128, topk: 512, cand: 2048, block: 8 };
     let mut rng = Lcg(1017);
     for n in [8192usize, 16_384, 131_072, 1_048_576] {
