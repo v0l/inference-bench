@@ -8,7 +8,7 @@ fn f16(v: f32) -> f32 {
     if exp <= 0 {
         return f32::from_bits(u32::from(sign) << 16);
     }
-    f32::from_bits((u32::from(sign) << 16) | ((exp as u32) << 26) | (u32::from(man) << 13))
+    f32::from_bits((u32::from(sign) << 16) | ((exp as u32) << 26) | (man << 13))
 }
 
 fn quantise_int4_fp16s32(row: &[f32], group: usize) -> (Vec<u8>, Vec<u16>) {
