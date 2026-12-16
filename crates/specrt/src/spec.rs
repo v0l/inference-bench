@@ -3014,7 +3014,7 @@ impl Spec {
                     expert_scale: family.moe.expert_scale.clone(),
                     latent: family.moe.latent.as_ref().and_then(|l| l.read(&value)),
                     gated: match &family.moe.gated {
-                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                         _ => None,
                     },
                     local: None,
@@ -3085,8 +3085,8 @@ impl Spec {
                 qk_norm_full: qk_norm && family.attention.qk_norm_full,
                 fused_qkv: family.attention.fused_qkv,
                 node: family.attention.node.clone(),
-                params: crate::family::read_params(&family.attention.params, &value)?,
-                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value)?, &value)?,
+                params: crate::family::read_params(&family.attention.params, &value, &Default::default())?,
+                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value, &Default::default())?, &value)?,
                 layer_base: 0,
                 reads: family.attention.reads.clone(),
                 projection: family.attention.projection.clone(),
@@ -3115,11 +3115,11 @@ impl Spec {
                 down_act_planes: if block_act { family.moe.act_planes.unwrap_or(1) } else { 1 },
                 fused_gate_up: family.mlp.fused_gate_up,
                 gated: match &family.mlp.gated {
-                    Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                    Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                     _ => None,
                 },
                 mapped: match &family.mlp.mapped {
-                    Some(g) if activation == Activation::Mapped => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                    Some(g) if activation == Activation::Mapped => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                     _ => None,
                 },
                 wide_shared_tail: family.mlp.shared_tail_wide_key.as_deref().and_then(|k| value.get(k)?.as_bool()).unwrap_or(false),

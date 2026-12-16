@@ -113,7 +113,7 @@ impl Rules {
             merged.insert(k.clone(), v.clone());
         }
         let merged = serde_json::Value::Object(merged);
-        let p = read_params(&decode.params, &merged).context("[speech.decode.params]")?;
+        let p = read_params(&decode.params, &merged, &Default::default()).context("[speech.decode.params]")?;
         let get = |k: &str| p.get(k).copied().with_context(|| format!("[speech.decode.params] has no {k}"));
         let whole = |k: &str| -> Result<Option<u32>> {
             let v = get(k)?;

@@ -58,7 +58,7 @@ fn text_config() -> serde_json::Value {
 
 fn params(config: &serde_json::Value, ple_layer: usize) -> BTreeMap<String, f64> {
     let sources: BTreeMap<String, ParamSource> = toml::from_str(PARAMS).unwrap();
-    let mut p = specrt::family::read_params(&sources, config).unwrap();
+    let mut p = specrt::family::read_params(&sources, config, &Default::default()).unwrap();
     let ids: Vec<u64> = config["ple_layer_ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
     p.insert("ple_index".into(), ids.iter().position(|&l| l as usize == ple_layer + 1).unwrap() as f64);
     p.insert("ple_layers".into(), 1.0);

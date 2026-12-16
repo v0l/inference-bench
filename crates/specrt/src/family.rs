@@ -49,7 +49,7 @@ pub enum ParamSource {
     },
 }
 
-pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, config: &serde_json::Value) -> Result<std::collections::BTreeMap<String, f64>> {
+pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, config: &serde_json::Value, lists: &std::collections::BTreeMap<String, Vec<Vec<f64>>>) -> Result<std::collections::BTreeMap<String, f64>> {
     let mut out = std::collections::BTreeMap::new();
     for _ in 0..=params.len() {
         for (n, p) in params {
@@ -59,7 +59,7 @@ pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, con
             let v = match p {
                 ParamSource::Expr { expr } => {
                     let e = kir::expr::Expr::parse(expr).map_err(anyhow::Error::msg).with_context(|| format!("attention param {n}"))?;
-                    let env = |k: &str| out.get(k).copied().or_else(|| config.get(k).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from))));
+                    let env = |k: &str| out.get(k).copied().or_else(|| lists.get(k).and_then(|rows| rows.first().and_then(|row| row.first().copied()))).or_else(|| config.get(k).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from))));
                     match e.eval(&env) {
                         Some(v) => v,
                         None => continue,
@@ -102,7 +102,7 @@ impl ParamSource {
     pub fn read(&self, name: &str, config: &serde_json::Value) -> Result<f64> {
         match self {
             ParamSource::Number(v) => Ok(*v),
-            ParamSource::Expr { .. } | ParamSource::Int { .. } | ParamSource::Word { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config).map(|m| m[name]),
+            ParamSource::Expr { .. } | ParamSource::Int { .. } | ParamSource::Word { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config, &Default::default()).map(|m| m[name]),
             ParamSource::Config { config: key, default, alt } => std::iter::once(key)
                 .chain(alt.as_ref())
                 .find_map(|key| {
@@ -432,7 +432,7 @@ impl FamilyGatedResidual {
             streams,
             module: self.module.clone(),
             sites: self.sites.clone(),
-            params: read_params(&self.params, config)?,
+            params: read_params(&self.params, config, &Default::default())?,
             layer_params,
             scratch: self.scratch.clone(),
             final_norm: self.final_norm,
@@ -519,7 +519,7 @@ impl FamilyPrelude {
             layers,
             index: self.index.clone(),
             count: self.count.clone(),
-            params: read_params(&self.params, config)?,
+            params: read_params(&self.params, config, &lists)?,
             scratch: self.scratch.clone(),
             int_scratch: self.int_scratch.clone(),
             stored: self.stored.clone(),
@@ -552,7 +552,7 @@ pub struct FamilyPerLayer {
 impl FamilyPerLayer {
     pub fn read(&self, config: &serde_json::Value) -> Result<Option<crate::spec::PerLayer>> {
         let Some(dim) = self.dim.as_deref().and_then(|k| dotted(config, k)).and_then(|v| v.as_u64()).filter(|d| *d > 0) else { return Ok(None) };
-        Ok(Some(crate::spec::PerLayer { dim: dim as usize, params: read_params(&self.params, config)?, scratch: self.scratch.clone(), node: self.node.clone() }))
+        Ok(Some(crate::spec::PerLayer { dim: dim as usize, params: read_params(&self.params, config, &Default::default())?, scratch: self.scratch.clone(), node: self.node.clone() }))
     }
 }
 
@@ -653,13 +653,13 @@ impl FamilyTts {
             frame_budget: self.frame_budget.clone(),
             language: self.language.clone(),
             voices: self.voices.clone(),
-            params: read_params(&self.params, config).context("[tts.params]")?,
-            tokens: read_params(&self.tokens, config).context("[tts.tokens]")?,
+            params: read_params(&self.params, config, &Default::default()).context("[tts.params]")?,
+            tokens: read_params(&self.tokens, config, &Default::default()).context("[tts.tokens]")?,
             condition: crate::spec::TtsCondition {
                 lut: self.condition.lut.clone(),
                 lut_proj: self.condition.lut_proj.clone(),
                 sine_proj: self.condition.sine_proj.clone(),
-                params: read_params(&self.condition.params, config).context("[tts.condition.params]")?,
+                params: read_params(&self.condition.params, config, &Default::default()).context("[tts.condition.params]")?,
             },
         }))
     }
@@ -735,7 +735,7 @@ impl FamilyInputs {
                 Ok(crate::spec::InputStream { name: s.name.clone(), width, mask: s.mask.clone() })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Some(crate::spec::Inputs { streams, params: read_params(&self.params, config)?, scratch: self.scratch.clone(), node: self.node.clone() }))
+        Ok(Some(crate::spec::Inputs { streams, params: read_params(&self.params, config, &Default::default())?, scratch: self.scratch.clone(), node: self.node.clone() }))
     }
 }
 
@@ -967,7 +967,7 @@ impl FamilyMixer {
             projection: self.projection.clone(),
             out_tensor: self.out_tensor.clone(),
             out_cols: self.out_cols.clone(),
-            params: read_params(&self.params, config)?,
+            params: read_params(&self.params, config, &Default::default())?,
             scratch: self.scratch.clone(),
             node: self.node.clone(),
         }))
@@ -1203,8 +1203,8 @@ impl FamilyDuplex {
         if !self.is_set() {
             return Ok(None);
         }
-        let p = read_params(&self.params, config).context("[duplex.params]")?;
-        let tokens: std::collections::BTreeMap<String, u32> = read_params(&self.tokens, config).context("[duplex.tokens]")?.into_iter().map(|(k, v)| (k, v as u32)).collect();
+        let p = read_params(&self.params, config, &Default::default()).context("[duplex.params]")?;
+        let tokens: std::collections::BTreeMap<String, u32> = read_params(&self.tokens, config, &Default::default()).context("[duplex.tokens]")?.into_iter().map(|(k, v)| (k, v as u32)).collect();
         let ids = |names: &[String], what: &str| -> Result<Vec<u32>> {
             names.iter().map(|n| tokens.get(n).copied().with_context(|| format!("[duplex.sampling] {what} names token {n:?}, which [duplex.tokens] does not declare"))).collect()
         };
@@ -1261,7 +1261,7 @@ impl FamilyHead {
     }
 
     pub fn read(&self, config: &serde_json::Value) -> Result<std::collections::BTreeMap<String, f64>> {
-        read_params(&self.params, config).with_context(|| format!("[head] of graph {}", self.graph))
+        read_params(&self.params, config, &Default::default()).with_context(|| format!("[head] of graph {}", self.graph))
     }
 }
 
