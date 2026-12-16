@@ -137,7 +137,7 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             wm = tile.wm,
             wn = tile.wn,
             epi = shape.epi.cuda(),
-            mma_regs = f4a_mma_regs(threads),
+            mma_regs = f4a_mma_regs(&k.target, threads),
             slots = f4a_tma_scale_slots(stages),
         ),
         Kind::Fp4Act { shape, tile, stages, .. } => format!(

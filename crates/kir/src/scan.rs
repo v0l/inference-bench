@@ -329,8 +329,10 @@ impl Scan {
             if g.v_offset + g.v_width > g.v_stride || g.k_width == 0 || g.v_width == 0 || g.layers == 0 || g.kv_rows == 0 {
                 return Err("the value span must sit inside its state row".into());
             }
-            if g.k_width.max(g.v_width) > 1024 {
-                return Err("scan head widths are at most 1024".into());
+            let warps = threads / WARP;
+            let need = (g.k_width + warps * g.v_width + 2 * warps) * 4;
+            if need > t.smem_static {
+                return Err(format!("a scan with a {} wide key and {} wide value on {threads} threads needs {need} bytes of shared memory per block; the target has {}", g.k_width, g.v_width, t.smem_fact()));
             }
         }
         if let Some(g) = &self.geometry

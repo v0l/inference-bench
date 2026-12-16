@@ -159,7 +159,7 @@ impl Runtime {
         self.apply_masks(st, 1, 0, MaskTarget::Prefill)?;
         let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&self.buf.logits).arg(&st.bb.tokens).arg(&st.params);
-        unsafe { b.launch(cfg(1, 1024)) }?;
+        unsafe { b.launch(cfg(1, kir::prims::ARGMAX_THREADS)) }?;
         let token = self.stream.clone_dtoh(&st.bb.tokens.slice(..1))?;
         Ok(Some(token[0] as u32))
     }
@@ -198,7 +198,7 @@ impl Runtime {
         self.decode_rows(&st.bb, n)?;
         let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
-        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         Ok(())
     }
 
@@ -260,7 +260,7 @@ impl Runtime {
     pub fn sample_staged(&self, st: &Stepper, n: usize) -> Result<()> {
         let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
-        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         Ok(())
     }
 
@@ -344,7 +344,7 @@ impl Runtime {
             self.apply_masks(st, n, 0, MaskTarget::Decode)?;
             let mut b = self.launcher(self.kernel("sample_rows"));
             b.arg(&st.bb.logits).arg(&st.bb.tokens).arg(&st.params);
-            unsafe { b.launch(cfg(n as u32, 1024)) }?;
+            unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         } else if st.use_graphs {
             if !st.graphs.contains_key(&n) {
                 let started = std::time::Instant::now();

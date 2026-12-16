@@ -6,7 +6,7 @@ struct P { a: vec4<u32>, b: vec4<u32> };
 
 const WIDTH: u32 = 1024u;
 const EPS: f32 = 1e-6;
-var<workgroup> red: array<f32, 128>;
+var<workgroup> red: array<f32, 256>;
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32) {

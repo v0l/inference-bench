@@ -288,7 +288,15 @@ fn cuda_scan(vocab: usize, sample: Option<&str>) -> String {
     )
 }
 
-const CUDA_TREE_SMEM: &str = "    __shared__ float best_v[1024];\n    __shared__ int best_i[1024];\n";
+const CUDA_TREE_SLOTS: &str = "TREE_SLOTS";
+
+pub fn cuda_tree_smem() -> String {
+    format!("    __shared__ float best_v[{ARGMAX_THREADS}];\n    __shared__ int best_i[{ARGMAX_THREADS}];\n")
+}
+
+pub fn with_tree_slots(src: &str) -> String {
+    src.replace(CUDA_TREE_SLOTS, &ARGMAX_THREADS.to_string())
+}
 
 fn cuda_threshold(args: &str) -> String {
     format!(
@@ -304,7 +312,7 @@ fn cuda_threshold(args: &str) -> String {
 fn cuda_argmax_rows(name: &str, vocab: usize) -> String {
     format!(
         "extern \"C\" __global__ void {name}(const float* logits, int* tokens, int* history, const int* count, int stride) {{
-{CUDA_TREE_SMEM}    logits += (size_t)blockIdx.x * {vocab};
+{tree_smem}    logits += (size_t)blockIdx.x * {vocab};
 {scan}{tree}    if (threadIdx.x == 0) {{
         tokens[blockIdx.x] = best_i[0];
         history[(size_t)blockIdx.x * stride + count[0]] = best_i[0];
@@ -314,13 +322,14 @@ fn cuda_argmax_rows(name: &str, vocab: usize) -> String {
 ",
         scan = cuda_scan(vocab, None),
         tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
+        tree_smem = cuda_tree_smem(),
     )
 }
 
 fn cuda_sample_rows(name: &str, vocab: usize) -> String {
     format!(
         "extern \"C\" __global__ void {name}(const float* logits, int* tokens, const int* params) {{
-{CUDA_TREE_SMEM}    logits += (size_t)blockIdx.x * {vocab};
+{tree_smem}    logits += (size_t)blockIdx.x * {vocab};
     const int* p = params + {SAMPLE_PARAMS} * blockIdx.x;
     float inv_temp = __int_as_float(p[0]);
     unsigned seed = (unsigned)p[1];
@@ -332,13 +341,14 @@ fn cuda_sample_rows(name: &str, vocab: usize) -> String {
         thr = cuda_threshold("logits, inv_temp, p[3], __int_as_float(p[4]), __int_as_float(p[5])"),
         scan = cuda_scan(vocab, Some("step")),
         tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
+        tree_smem = cuda_tree_smem(),
     )
 }
 
 fn cuda_argmax_advance(name: &str, vocab: usize) -> String {
     format!(
         "extern \"C\" __global__ void {name}(const float* logits, int* token, int* pos, int* history, int* count, float inv_temp, unsigned seed, int top_k, float top_p, float min_p) {{
-{CUDA_TREE_SMEM}{thr}{scan}{tree}    if (threadIdx.x == 0) {{
+{tree_smem}{thr}{scan}{tree}    if (threadIdx.x == 0) {{
         token[0] = best_i[0];
         history[count[0]] = best_i[0];
         count[0] += 1;
@@ -350,6 +360,7 @@ fn cuda_argmax_advance(name: &str, vocab: usize) -> String {
         thr = cuda_threshold("logits, inv_temp, top_k, top_p, min_p"),
         scan = cuda_scan(vocab, Some("(unsigned)count[0]")),
         tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
+        tree_smem = cuda_tree_smem(),
     )
 }
 

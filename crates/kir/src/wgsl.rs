@@ -50,7 +50,7 @@ fn rmsnorm(k: &Kernel, width: u32, eps: f32, sum: BlockSum, offset: f32) -> Stri
         BlockSum::Subgroup => (
             "",
             "@builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32".to_string(),
-            "var<workgroup> red: array<f32, 128>;\n".to_string(),
+            format!("var<workgroup> red: array<f32, {t}>;\n"),
             "    let part = subgroupAdd(ss);
     if (lane == 0u) {
         red[sg] = part;
@@ -106,9 +106,6 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::RmsNorm { width, eps, sum, offset } => {
             if *sum == BlockSum::WarpShuffle {
                 return Err(format!("{}: block sum {sum:?} has no WGSL snippet", k.name));
-            }
-            if *sum == BlockSum::Subgroup && k.threads > 128 * k.target.warp_size.max(1) {
-                return Err(format!("{}: too many subgroups for the scratch array", k.name));
             }
             rmsnorm(k, *width, *eps, *sum, *offset)
         }
