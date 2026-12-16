@@ -36,6 +36,36 @@ fn stdout(o: &Output) -> String {
 }
 
 #[test]
+fn log_path_tail_export_and_level_work_on_a_log_dir_without_starting_an_engine() {
+    let dir = tmp("logcmd");
+    let current = dir.join("inference-bench_rCURRENT.log");
+    let lines = [
+        r#"{"timestamp":"2026-12-16T10:00:00.000000Z","level":"INFO","fields":{"message":"started","version":"0.3.0"},"target":"inference_bench_core::logging"}"#,
+        r#"{"timestamp":"2026-12-16T10:00:01.000000Z","level":"ERROR","fields":{"message":"load failed","step":"compiling kernels"},"target":"inference_bench_core::loadlog","spans":[{"load_id":"load-7-1","name":"load"}]}"#,
+    ];
+    std::fs::write(&current, lines.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join("inference-bench_r2026-12-15_10-00-00.log"), format!("{}\n", lines[0])).unwrap();
+    let run = |args: &[&str]| bin().env("INFERENCE_BENCH_LOG_DIR", &dir).env_remove("INFERENCE_BENCH_LOG").env_remove("RUST_LOG").args(["log"]).args(args).output().unwrap();
+    let path = run(&["path"]);
+    assert!(path.status.success() && stdout(&path).contains(&current.display().to_string()), "{}", stdout(&path));
+    assert!(path.stderr.is_empty(), "no logging init, no engine: {}", String::from_utf8_lossy(&path.stderr));
+    let tail = run(&["tail", "-n", "5", "--level", "error"]);
+    let text = stdout(&tail);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("ERROR inference_bench_core::loadlog: load failed") && text.contains("load_id=load-7-1") && text.contains("step=compiling kernels"), "{text}");
+    let out = dir.join("export.txt");
+    let export = run(&["export", out.to_str().unwrap()]);
+    assert!(export.status.success(), "{}", String::from_utf8_lossy(&export.stderr));
+    assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 3);
+    let set = run(&["level", "debug"]);
+    assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+    assert!(stdout(&run(&["level"])).contains("saved   debug"));
+    assert!(!run(&["level", "info,=["]).status.success());
+    let bad = run(&["tail", "--level", "loud"]);
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("unknown level loud"));
+}
+
+#[test]
 fn bench_streams_prints_and_saves_one_result() {
     let out = tmp("run");
     let prompt = out.join("p.txt");

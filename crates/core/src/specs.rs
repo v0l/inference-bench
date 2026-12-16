@@ -239,6 +239,7 @@ pub fn list(layers: &[SpecDir]) -> Vec<Listed> {
     let ready: HashSet<String> = all.iter().filter(|l| l.loadable()).map(|l| l.name.clone()).collect();
     let mut seen = HashSet::new();
     all.retain(|l| (l.loadable() || !ready.contains(&l.name)) && seen.insert(l.name.clone()));
+    specrt::notes::summarise();
     all
 }
 
@@ -279,42 +280,68 @@ pub fn standard_layers(data: &Path, folders: &[PathBuf]) -> Vec<SpecDir> {
     out
 }
 
-fn family_texts(layers: &[SpecDir]) -> Vec<(String, SpecOrigin)> {
+fn family_files(layers: &[SpecDir]) -> Vec<(PathBuf, String, SpecOrigin)> {
     let mut out = Vec::new();
     for layer in layers {
         for path in toml_files(&layer.path) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             if table_of(&text).is_some_and(|t| specrt::family::is_family(&t)) {
-                out.push((text, layer.origin.clone()));
+                out.push((path, text, layer.origin.clone()));
             }
         }
     }
     out
 }
 
-fn kernel_texts(layers: &[SpecDir]) -> Vec<String> {
+fn family_texts(layers: &[SpecDir]) -> Vec<(String, SpecOrigin)> {
+    family_files(layers).into_iter().map(|(_, t, o)| (t, o)).collect()
+}
+
+fn kernel_files(layers: &[SpecDir]) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for layer in layers {
         for path in toml_files(&layer.path) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             if table_of(&text).is_some_and(|t| specrt::family::is_kernel(&t)) {
-                out.push(text);
+                out.push((path, text));
             }
         }
     }
     out
 }
 
+pub fn blame(files: &[(PathBuf, String)], parse: impl Fn(&[&str]) -> Result<()>) -> String {
+    let all: Vec<&str> = files.iter().map(|(_, t)| t.as_str()).collect();
+    let Err(whole) = parse(&all).map_err(|e| format!("{e:#}")) else { return "no single file".into() };
+    let without = |skip: usize| parse(&all.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, t)| *t).collect::<Vec<_>>()).map_err(|e| format!("{e:#}"));
+    let culprit = (0..files.len()).find(|&i| without(i).is_ok()).or_else(|| (0..files.len()).find(|&i| without(i).err().is_some_and(|e| e != whole)));
+    let Some(i) = culprit else { return "no single file".into() };
+    let (path, text) = &files[i];
+    let key = whole.rsplit('`').nth(1).and_then(|k| k.rsplit('.').next()).unwrap_or_default();
+    let line = (!key.is_empty()).then(|| text.lines().position(|l| l.trim_start().starts_with(key))).flatten().map(|n| n + 1);
+    format!("{}{}", path.display(), line.map(|n| format!(":{n}")).unwrap_or_default())
+}
+
 pub fn install_families(layers: &[SpecDir]) {
-    let texts = family_texts(layers);
-    match specrt::family::Registry::from_texts(texts.iter().map(|(t, _)| t.as_str())) {
+    let families: Vec<(PathBuf, String)> = family_files(layers).into_iter().map(|(p, t, _)| (p, t)).collect();
+    match specrt::family::Registry::from_texts(families.iter().map(|(_, t)| t.as_str())) {
         Ok(registry) => specrt::family::install(registry),
-        Err(e) => tracing::warn!(error = %e, "family specs do not parse, using the embedded families"),
+        Err(e) => {
+            let file = blame(&families, |t| specrt::family::Registry::from_texts(t.iter().copied()).map(|_| ()));
+            if specrt::notes::first(&format!("family specs do not parse {file}"), &file) {
+                tracing::warn!(%file, error = %format!("{e:#}"), "family specs do not parse, using the embedded families")
+            }
+        }
     }
-    let kernels = kernel_texts(layers);
-    match specrt::kir_kernel::Registry::from_texts(kernels.iter().map(String::as_str)) {
+    let kernels = kernel_files(layers);
+    match specrt::kir_kernel::Registry::from_texts(kernels.iter().map(|(_, t)| t.as_str())) {
         Ok(registry) => specrt::kir_kernel::Registry::install(registry),
-        Err(e) => tracing::warn!(error = %e, "kernel descriptions do not parse, using the embedded ones"),
+        Err(e) => {
+            let file = blame(&kernels, |t| specrt::kir_kernel::Registry::from_texts(t.iter().copied()).map(|_| ()));
+            if specrt::notes::first(&format!("kernel descriptions do not parse {file}"), &file) {
+                tracing::warn!(%file, error = %format!("{e:#}"), "kernel descriptions do not parse, using the embedded ones")
+            }
+        }
     }
 }
 
@@ -400,7 +427,6 @@ fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extr
         let name = entry.get("name").and_then(|n| n.as_str()).unwrap_or_default();
         let is_file = entry.get("type").and_then(|t| t.as_str()) == Some("file");
         if !is_file || !plain_toml(name) {
-            tracing::warn!(entry = %name, "ignoring a listing entry that is not a plain .toml spec");
             out.ignored.push(name.to_string());
             continue;
         }
@@ -412,6 +438,9 @@ fn download(cfg: &SpecsConfig, agent: &ureq::Agent, commit: &str) -> Result<Extr
         }
         total += size;
         wanted.push(name.to_string());
+    }
+    if let Some(first) = out.ignored.first() {
+        tracing::info!(count = out.ignored.len(), first = %first, "ignoring listing entries that are not plain .toml specs");
     }
     if total > cfg.max_download {
         bail!("the specs add up to {total} bytes, over the {} byte limit", cfg.max_download);

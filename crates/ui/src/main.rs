@@ -79,6 +79,7 @@ pub struct App {
     pub hardware: hardware::HardwareState,
     pub logs: inference_bench_core::logging::LogBuffer,
     pub logs_ui: logs::LogsState,
+    pub logged_failures: std::collections::HashSet<String>,
     pub settings_ui: settings::SettingsState,
     pub specs: specs::SpecsUpdater,
     pub load: Option<load::LoadDialog>,
@@ -120,6 +121,7 @@ impl App {
             hardware: hardware::HardwareState::with_slot(hardware_slot.clone()),
             logs: inference_bench_core::logging::LogBuffer::new(5000),
             logs_ui: logs::LogsState::default(),
+            logged_failures: Default::default(),
             settings_ui: settings::SettingsState::default(),
             specs: {
                 let mut s = specs::SpecsUpdater::default();
@@ -305,6 +307,7 @@ impl App {
         if let Some(g) = self.gpu_poll.poll() {
             self.gpu = g;
         }
+        self.log_new_failure();
         let due = self.gpu_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         if due && !self.gpu_poll.busy() {
             self.gpu_at = Some(Instant::now());
@@ -314,6 +317,21 @@ impl App {
         self.models.pump(&self.wake, &self.settings.hf_token, &mut self.notice);
         if self.specs.pump(&self.wake, &self.dir, &self.settings, &mut self.notice) {
             self.rescan();
+        }
+    }
+
+    fn log_new_failure(&mut self) {
+        let shown = [self.notice.as_ref(), self.hardware.pair_notice.as_ref(), self.models.message.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|(ok, _)| !ok)
+            .map(|(_, t)| t.clone())
+            .chain(self.chat.load_error.clone())
+            .collect::<Vec<_>>();
+        for text in shown.into_iter().filter(|t| !t.contains("(load-")) {
+            if self.logged_failures.insert(text.clone()) {
+                tracing::error!(shown = %text, "the app showed a failure");
+            }
         }
     }
 
@@ -361,12 +379,20 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args.first().map(PathBuf::from).unwrap_or_else(store::data_dir);
     let buffer = inference_bench_core::logging::LogBuffer::new(5000);
+    let settings = inference_bench_core::settings::Settings::load(&dir);
     let log = inference_bench_core::logging::LogConfig {
         buffer: Some(buffer.clone()),
-        file: Some(inference_bench_core::logging::FileLog::in_dir(inference_bench_core::logging::default_log_dir())),
+        file: Some(inference_bench_core::logging::FileLog::in_dir(inference_bench_core::logging::default_log_dir()).keep_days(settings.log_keep_days)),
         ..Default::default()
     };
-    let _log_guard = inference_bench_core::logging::init(&log).ok();
+    let _log_guard = match inference_bench_core::logging::init(&log) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            eprintln!("logging: {e:#}");
+            None
+        }
+    };
+    inference_bench_core::logging::log_start("inference-bench-ui", Some(&dir), Some(&inference_bench_core::settings::Settings::path(&dir)));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])

@@ -375,6 +375,87 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KirlangCmd,
     },
+    #[command(about = "The app and server log: path, tail, export, level. Starts no engine and no window")]
+    Log {
+        #[command(subcommand)]
+        cmd: LogCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum LogCmd {
+    #[command(about = "Print the log directory and the current log file")]
+    Path,
+    #[command(about = "Print the last lines of the current log, as text (or the raw JSON with --json)")]
+    Tail {
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+        #[arg(long, help = "Only lines at this level or more severe: error, warn, info, debug, trace")]
+        level: Option<String>,
+        #[arg(long, help = "Print the raw JSON lines")]
+        json: bool,
+    },
+    #[command(about = "Copy every log file, oldest first, into one file")]
+    Export {
+        #[arg(help = "Where to write it")]
+        out: PathBuf,
+    },
+    #[command(about = "Print the saved level, or set it (a filter like info or specrt=debug,info); `default` clears it. INFERENCE_BENCH_LOG and RUST_LOG override it")]
+    Level { level: Option<String> },
+}
+
+fn log_command(cmd: &LogCmd) -> Result<()> {
+    let dir = logging::default_log_dir();
+    match cmd {
+        LogCmd::Path => {
+            println!("dir     {}", dir.display());
+            println!("current {}", logging::current_log_path(&dir).display());
+            for f in logging::log_files(&dir) {
+                println!("file    {} ({} bytes)", f.display(), f.metadata().map(|m| m.len()).unwrap_or(0));
+            }
+        }
+        LogCmd::Tail { lines, level, json } => {
+            let path = Some(logging::current_log_path(&dir)).filter(|p| p.exists()).or_else(|| logging::log_files(&dir).pop()).with_context(|| format!("no log files in {}", dir.display()))?;
+            let max = match level {
+                Some(l) => l.parse::<tracing::Level>().map_err(|_| anyhow::anyhow!("unknown level {l}, use error, warn, info, debug or trace"))?,
+                None => tracing::Level::TRACE,
+            };
+            let keep = |l: &str| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| v["level"].as_str()?.parse::<tracing::Level>().ok()).is_none_or(|lv| lv <= max);
+            let text = std::fs::read_to_string(&path).with_context(|| format!("{}: no log yet", path.display()))?;
+            let picked: Vec<&str> = text.lines().filter(|l| keep(l)).collect();
+            for l in &picked[picked.len().saturating_sub(*lines)..] {
+                println!("{}", if *json { l.to_string() } else { logging::human_line(l) });
+            }
+        }
+        LogCmd::Export { out } => {
+            let files = logging::log_files(&dir);
+            ensure!(!files.is_empty(), "no log files in {}", dir.display());
+            let mut w = std::fs::File::create(out).with_context(|| out.display().to_string())?;
+            let mut total = 0u64;
+            for f in &files {
+                total += std::io::copy(&mut std::fs::File::open(f).with_context(|| f.display().to_string())?, &mut w)?;
+            }
+            println!("wrote {} ({} files, {total} bytes)", out.display(), files.len());
+        }
+        LogCmd::Level { level: None } => {
+            println!("saved   {}", logging::saved_level(&dir).unwrap_or_else(|| "none (info)".into()));
+            for k in [logging::LEVEL_ENV, "RUST_LOG"] {
+                if let Ok(v) = std::env::var(k) {
+                    println!("{k:<7} {v} (overrides the saved level)");
+                }
+            }
+            println!("in use  {}", logging::filter_spec(None));
+        }
+        LogCmd::Level { level: Some(l) } if l == "default" => {
+            logging::clear_level(&dir)?;
+            println!("saved level reset to info");
+        }
+        LogCmd::Level { level: Some(l) } => {
+            logging::save_level(&dir, l)?;
+            println!("saved {l}; a running app or server with a log file picks it up within a second");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -904,13 +985,17 @@ fn run_one(data: &Path, config: TargetConfig, label: String, p: &PromptArgs) -> 
 fn main() -> Result<()> {
     inference_bench_core::child::run_if_engine_child();
     let cli = Cli::parse();
+    if let Cmd::Log { cmd } = &cli.cmd {
+        return log_command(cmd);
+    }
     let data = dir(&cli);
     let _log = logging::init(&cli.log.config())?;
+    logging::log_start("inference-bench", Some(&data), None);
     if let Cmd::Serve(args) = &cli.cmd {
         return args.run_initialised(&cli.log);
     }
     match &cli.cmd {
-        Cmd::Serve(_) => unreachable!(),
+        Cmd::Serve(_) | Cmd::Log { .. } => unreachable!(),
         Cmd::Launch(args) => launch::run(args, &data)?,
         #[cfg(unix)]
         Cmd::Duplex(args) => duplex::run(args)?,

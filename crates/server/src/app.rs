@@ -377,7 +377,7 @@ async fn landing(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     let info = json!({
         "name": "inference-bench",
         "version": env!("CARGO_PKG_VERSION"),
-        "git_hash": env!("INFERENCE_BENCH_GIT_HASH"),
+        "git_hash": inference_bench_core::logging::GIT_HASH,
         "uptime_secs": state.started.elapsed().as_secs(),
         "base_url": format!("http://{host}/v1"),
         "auth_required": state.auth_required(),

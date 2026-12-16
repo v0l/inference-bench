@@ -42,6 +42,49 @@ fn request_id_is_returned_and_present_on_every_line_for_the_request() {
 }
 
 #[test]
+fn a_secret_and_a_sentinel_prompt_sent_to_every_route_never_reach_the_logs_above_debug() {
+    let secret = "sk-canary-0f3b9c2e7d";
+    let sentinel = "canary-prompt-5e1d7a";
+    let rig = start(config(&format!("api_keys = ['{secret}']\n[[models]]\nid='m'")), Shape::default());
+    let resp = agent().get(format!("{}/", rig.url)).header("Accept", "application/json").header("Authorization", &format!("Bearer {secret}")).call().unwrap().into_body().read_to_string().unwrap();
+    let routes: Vec<(String, String)> =
+        serde_json::from_str::<Value>(&resp).unwrap()["routes"].as_array().unwrap().iter().map(|r| (r["method"].as_str().unwrap().to_string(), r["path"].as_str().unwrap().to_string())).collect();
+    assert!(routes.len() >= 30, "{routes:?}");
+    let body = json!({
+        "model": "m",
+        "prompt": sentinel,
+        "input": sentinel,
+        "text": sentinel,
+        "system": sentinel,
+        "instructions": sentinel,
+        "messages": [{"role": "user", "content": sentinel}],
+        "max_tokens": 2,
+        "voice": sentinel,
+        "api_key": secret,
+    });
+    for (method, path) in &routes {
+        let path = path.replace("{id}", "canary-id").replace("{name}", "canary-name");
+        let url = format!("{}{path}?token={secret}", rig.url);
+        let auth = format!("Bearer {secret}");
+        let _ = match method.as_str() {
+            "GET" => agent().get(&url).header("Authorization", &auth).header("x-api-key", secret).call(),
+            "DELETE" => agent().delete(&url).header("Authorization", &auth).call(),
+            _ => agent().post(&url).header("Authorization", &auth).header("x-api-key", secret).send_json(&body),
+        };
+    }
+    rig.post("/v1/chat/completions", Some("sk-wrong-canary-guess-1"), body.clone());
+    rig.stop();
+    let loud: Vec<Value> = log_lines().into_iter().filter(|l| matches!(l["level"].as_str(), Some("INFO" | "WARN" | "ERROR"))).collect();
+    let text = serde_json::to_string(&loud).unwrap();
+    assert!(!text.contains(secret), "the API key reached the log");
+    assert!(!text.contains("sk-wrong-canary-guess-1"), "a presented key reached the log");
+    let leaks: Vec<&Value> = loud.iter().filter(|l| l.to_string().contains(sentinel)).collect();
+    assert!(leaks.is_empty(), "the prompt reached the log above debug: {leaks:?}");
+    let finished: Vec<&Value> = loud.iter().filter(|l| l["fields"]["message"] == "request finished").collect();
+    assert!(finished.len() >= routes.len(), "one line per request: {} for {} routes", finished.len(), routes.len());
+}
+
+#[test]
 fn a_client_supplied_request_id_is_kept() {
     let rig = start(config("[[models]]\nid='m'"), Shape::default());
     let resp = agent().get(format!("{}/v1/models", rig.url)).header("x-request-id", "trace-abc-123").call().unwrap();

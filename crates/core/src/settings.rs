@@ -69,6 +69,12 @@ pub struct Settings {
     pub library_kinds: std::collections::BTreeSet<specrt::media::ModelKind>,
     #[serde(default)]
     pub discover_kinds: std::collections::BTreeSet<specrt::media::ModelKind>,
+    #[serde(default = "default_log_keep_days")]
+    pub log_keep_days: usize,
+}
+
+fn default_log_keep_days() -> usize {
+    crate::logging::KEEP_DAYS_DEFAULT
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +193,7 @@ impl Default for Settings {
             model_image: BTreeMap::new(),
             library_kinds: Default::default(),
             discover_kinds: Default::default(),
+            log_keep_days: default_log_keep_days(),
         }
     }
 }

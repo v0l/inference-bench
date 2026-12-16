@@ -65,6 +65,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         note(ui, format!("{} lines shown of {} kept", entries.len(), app.logs.len()), LEGEND);
+        if let Some(path) = inference_bench_core::logging::log_path() {
+            Line::new().legend("log file").gap(8.0).value(path.display().to_string()).elided(ui);
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(app.logs_ui.follow).show_rows(ui, 16.0, entries.len(), |ui, range| {
             for e in &entries[range] {
                 ui.add(egui::Label::new(egui::RichText::new(e.line()).monospace().size(11.5).color(tint(e.level))).truncate());
