@@ -188,7 +188,7 @@ impl Target {
             warp_size: 1,
             max_threads,
             smem_limit,
-            max_grid_dim: max_grid_dim,
+            max_grid_dim,
             workgroup_bytes: smem_limit,
             features: 0,
             graphs: false,
