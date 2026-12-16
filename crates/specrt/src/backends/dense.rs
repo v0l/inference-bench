@@ -315,7 +315,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention => {
                 let l = l.expect("attention needs a layer");
-                if rows > 1 && be.limits().coop_matrix && spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
+                if rows > 1 && be.limits().coop_matrix && spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
                     return be.dispatch(
                         "flash_coop",
                         &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
@@ -331,7 +331,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                         [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_TOKENS), 1],
                     );
                 }
-                if rows == 1 && be.limits().subgroup_size == 32 && spec.attention.head_dim.is_multiple_of(16) && spec.attention.head_dim <= 256 {
+                if rows == 1 && be.limits().subgroup_size == 32 && spec.attention.head_dim.is_multiple_of(16) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
                     return be.dispatch(
                         "flash_decode",
                         &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],

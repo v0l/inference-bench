@@ -73,6 +73,7 @@ pub struct Target {
 pub struct DeviceCaps {
     pub sm_count: u32,
     pub max_threads: u32,
+    pub max_grid_dim: u32,
     pub warp_size: u32,
     pub smem_optin: u32,
     pub smem_static: u32,
@@ -126,6 +127,7 @@ impl Target {
         Target {
             sm_count: c.sm_count,
             max_threads: c.max_threads,
+            max_grid_dim: c.max_grid_dim,
             warp_size: c.warp_size,
             smem_limit: c.smem_optin,
             smem_static: c.smem_static,

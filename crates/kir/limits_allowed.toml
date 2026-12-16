@@ -40,7 +40,6 @@ allow = [
   { file = "kir/src/target.rs", value = "255", count = 1, kind = "e", source = "CUDA_MAX_REGS: PTX allows at most 255 registers per thread, no device attribute reports it" },
   { file = "kir/src/vision.rs", value = "128", count = 2, kind = "d", source = "vision GEMM and flash tile sizes, tuned by the vision bench" },
   { file = "specrt/src/anatomy.rs", value = "262144", count = 1, kind = "b", source = "DEFAULT_MAX_CONTEXT when a config has no max_position_embeddings, #2717" },
-  { file = "specrt/src/backends/dense.rs", value = "256", count = 2, kind = "c", source = "wgpu attention head_dim cap of the coop and subgroup tiles; derive from adapter limits, #2717" },
   { file = "specrt/src/bin/tpbench.rs", value = "4096", count = 1, kind = "d", source = "bench prefill chunk of the tp bench binary, dev tool" },
   { file = "specrt/src/duplex/engine.rs", value = "1024", count = 1, kind = "d", source = "grid clamp of the duplex mel kernel, a launch shape" },
   { file = "specrt/src/grammar.rs", value = "128", count = 1, kind = "d", source = "MAX_DEPTH: grammar nesting depth for structured output" },
@@ -69,6 +68,5 @@ allow = [
   { file = "specrt/src/weights.rs", value = "126", count = 1, kind = "e", source = "e8m0 exponent range -126 (OCP MX spec)" },
   { file = "specrt/src/weights.rs", value = "127", count = 3, kind = "e", source = "e8m0 exponent max and int8 range (OCP MX spec, int8)" },
   { file = "specrt/src/weights.rs", value = "448", count = 1, kind = "e", source = "largest finite e4m3 value (OCP FP8 spec)" },
-  { file = "specrt/src/wgsl.rs", value = "256", count = 2, kind = "c", source = "wgpu attention head_dim cap; derive from adapter limits, #2717" },
   { file = "specrt/src/wire.rs", value = "256", count = 1, kind = "d", source = "MAX_FRAME_BYTES: 256 MiB per engine wire frame" },
 ]

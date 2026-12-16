@@ -146,8 +146,8 @@ pub fn unsupported(spec: &Spec) -> Option<String> {
     if spec.rope_constants().kind == 4 {
         return Some("longrope scaling is not yet on wgpu".into());
     }
-    if spec.attention.head_dim > 256 {
-        return Some("head_dim above 256 is not yet on wgpu".into());
+    if spec.attention.head_dim as u32 > kir::ops::WGPU_MAX_HEAD_DIM {
+        return Some(format!("head_dim above {} is not yet on wgpu", kir::ops::WGPU_MAX_HEAD_DIM));
     }
     if spec.rotary_dim() > spec.attention.head_dim || !spec.rotary_dim().is_multiple_of(2) {
         return Some("rotary_dim must be even and at most head_dim".into());
@@ -361,7 +361,7 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
         }
     }
     if target.has(kir::Feature::CoopMatrix) {
-        if spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
+        if spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
             out.push(WgslKernel {
                 name: "flash_coop",
                 source: kir::wgsl::emit_flash_coop_op(&shape),

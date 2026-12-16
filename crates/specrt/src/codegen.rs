@@ -920,6 +920,7 @@ fn target_from(major: u32, minor: u32, at: impl Fn(cudarc::driver::sys::CUdevice
     let caps = kir::DeviceCaps {
         sm_count: at(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?,
         max_threads: at(A::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK)?,
+        max_grid_dim: at(A::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X)?,
         warp_size: at(A::CU_DEVICE_ATTRIBUTE_WARP_SIZE)?,
         smem_optin: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)?,
         smem_static: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)?,
