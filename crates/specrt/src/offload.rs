@@ -956,8 +956,8 @@ fn assign_layers(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSe
     let staging = layer_bytes.iter().copied().max().unwrap_or(0) * (settings.prefetch_depth.max(1) as u64 + 1);
     let fixed = always_resident + staging;
     ensure!(settings.vram_budget >= fixed, "vram_budget {} cannot hold resident tensors and {} staging bytes", settings.vram_budget, fixed);
-    let mut vram_left = settings.vram_budget - fixed;
-    let mut host_left = settings.host_budget.saturating_sub(host_staging);
+    let vram_left = settings.vram_budget - fixed;
+    let host_left = settings.host_budget.saturating_sub(host_staging);
     let (planned_vram, planned_host) = crate::storage::layer_split(layer_bytes, vram_left, host_left);
     let mut order: Vec<usize> = (0..n).collect();
     if n > 1 {
@@ -965,21 +965,13 @@ fn assign_layers(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSe
     }
     let mut tiers = vec![Tier::Nvme; n];
     for (k, &l) in order.iter().enumerate() {
-        let b = layer_bytes[l];
-        let wanted = if k < planned_vram {
+        tiers[l] = if k < planned_vram {
             Tier::Vram
         } else if k < planned_vram + planned_host {
             Tier::Host
         } else {
             Tier::Nvme
         };
-        if wanted == Tier::Vram && b <= vram_left {
-            vram_left -= b;
-            tiers[l] = Tier::Vram;
-        } else if wanted != Tier::Nvme && b <= host_left {
-            host_left -= b;
-            tiers[l] = Tier::Host;
-        }
     }
     let layers: Vec<LayerResidency> = (0..n).map(|l| LayerResidency { layer: l, bytes: layer_bytes[l], tier: tiers[l], pinned: tiers[l] == Tier::Vram }).collect();
     let sum = |t: Tier| layers.iter().filter(|l| l.tier == t).map(|l| l.bytes).sum::<u64>();

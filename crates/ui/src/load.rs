@@ -43,6 +43,7 @@ pub struct LoadDialog {
     pub solved: Option<Result<Solved, String>>,
     solve_key: String,
     native_max: usize,
+    tiers: specrt::storage::TierSource,
 }
 
 pub const MAX_EXTENSION: usize = 16;
@@ -195,7 +196,9 @@ impl LoadDialog {
             solved: None,
             solve_key: String::new(),
             native_max: max,
+            tiers: specrt::storage::TierSource::default(),
         };
+        dialog.tiers = specrt::storage::TierSource::local(dialog.view.as_ref().ok().and_then(|v| v.structure.clone()));
         dialog.sync();
         dialog.resolve(&crate::hardware::load_devices(app));
         dialog
@@ -261,7 +264,7 @@ impl LoadDialog {
         let mut pins = self.choice.overrides.clone();
         pins.extend(extra);
         let target = Target { context: Some(self.ctx), memory: None, slots: None };
-        let request = PlacementRequest { mode: self.choice.profile, target, pins, devices, spec: &spec };
+        let request = PlacementRequest { mode: self.choice.profile, target, pins, devices, spec: &spec, tiers: Some(&self.tiers) };
         Some(specrt::solve::solve(&request).map_err(|e| inference_bench_core::cluster::friendly(&format!("{e:#}"))))
     }
 
@@ -475,6 +478,18 @@ fn gpu_rows(app: &mut App, ui: &mut egui::Ui, inv: &inference_bench_core::invent
     if inv.selected().next().is_none() {
         status(ui, false, "no GPU is ticked: tick one to load the model");
     }
+}
+
+fn tier_rows(ui: &mut egui::Ui, report: &specrt::storage::PlanReport) {
+    for r in report.rows.iter().filter(|r| r.partial.is_some() && r.units > 0 && r.dataset == specrt::storage::Dataset::Experts.label()) {
+        let text = format!("{} {}  {} experts, {} of {}", r.dataset, r.tier, r.units, human_size(r.resident_bytes), human_size(r.total_bytes));
+        Line::new().legend("tier").column(ui, 120.0).value(text).size(11.0).show(ui);
+    }
+    let bound = match (&report.decode.link, report.decode.tokens_per_second) {
+        (Some(link), Some(tps)) => format!("{tps:.1} tok/s over {link} ({})", report.decode.note),
+        _ => report.decode.note.clone(),
+    };
+    Line::new().legend("decode bound").column(ui, 120.0).note(bound).wrapped(ui);
 }
 
 fn placement_bars(ui: &mut egui::Ui, inv: &inference_bench_core::inventory::Inventory, solved: &Solved) {
@@ -1065,6 +1080,9 @@ fn result_card(ui: &mut egui::Ui, d: &LoadDialog, env: &Env, spread: &Option<Res
                     }
                     if let Some(short) = &s.shortfall {
                         status(ui, false, short);
+                    }
+                    if let Some(report) = &s.storage {
+                        tier_rows(ui, report);
                     }
                     placement_bars(ui, &env.inv, s);
                 }

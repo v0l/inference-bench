@@ -44,6 +44,7 @@ mod storage_migrated;
 mod storage_offload_plan;
 mod storage_plan;
 mod storage_sizing;
+mod storage_solver;
 mod storage_v41_flash;
 mod unipc;
 mod vae;

@@ -242,8 +242,6 @@ pub struct Device {
     pub flops: f64,
     pub link_latency: f64,
     pub link_bandwidth: f64,
-    pub offload_bytes: u64,
-    pub offload_bandwidth: f64,
     pub host: Option<String>,
     pub peer_latency: f64,
     pub peer_bandwidth: f64,
@@ -272,8 +270,6 @@ impl Device {
             flops: members.iter().map(|m| m.1.flops).fold(f64::INFINITY, f64::min),
             link_latency: first.link_latency,
             link_bandwidth: first.link_bandwidth,
-            offload_bytes: members.iter().map(|m| m.1.offload_bytes).min().unwrap_or(0),
-            offload_bandwidth: members.iter().map(|m| m.1.offload_bandwidth).fold(f64::INFINITY, f64::min),
             host: first.host.clone(),
             peer_latency: first.peer_latency,
             peer_bandwidth: first.peer_bandwidth,
@@ -286,7 +282,6 @@ impl Device {
     }
 
     pub fn from_config(c: &DeviceConfig) -> Device {
-        let offload = c.offload.unwrap_or(OffloadConfig { host_gib: 0.0, bandwidth_gbs: 1.0 });
         Device {
             name: c.name.clone(),
             ordinal: c.ordinal,
@@ -296,8 +291,6 @@ impl Device {
             flops: c.tflops * 1e12,
             link_latency: c.link.latency_ms * 1e-3,
             link_bandwidth: c.link.bandwidth_gbs * 1e9,
-            offload_bytes: (offload.host_gib * GIB) as u64,
-            offload_bandwidth: offload.bandwidth_gbs * 1e9,
             host: c.host.clone(),
             peer_latency: c.peer.map_or(c.link.latency_ms, |p| p.latency_ms) * 1e-3,
             peer_bandwidth: c.peer.map_or(c.link.bandwidth_gbs, |p| p.bandwidth_gbs) * 1e9,
@@ -354,8 +347,6 @@ impl CostModel {
             flops: 1e15,
             link_latency: 0.0,
             link_bandwidth: 1e12,
-            offload_bytes: 0,
-            offload_bandwidth: 1e9,
             host: None,
             peer_latency: 0.0,
             peer_bandwidth: 1e12,
@@ -365,7 +356,7 @@ impl CostModel {
             allreduce_bandwidth: 1e12,
             wgpu: false,
         };
-        fit_stage(self, 0, &device, start, end).err()
+        fit_stage(self, 0, &device, start, end, None).err()
     }
 
     pub fn new(spec: &Spec, context: usize, slots: usize) -> CostModel {
@@ -518,7 +509,9 @@ pub struct Stage {
     pub state_bytes: u64,
     pub reserve_bytes: u64,
     pub memory_bytes: u64,
+    #[serde(default)]
     pub offloaded_from: Option<usize>,
+    #[serde(default)]
     pub offloaded_bytes: u64,
     pub compute_secs: f64,
     pub hop_secs: f64,
@@ -623,8 +616,8 @@ impl Placement {
                 s.hop_secs * 1e3,
                 s.bottleneck()
             ));
-            if let Some(from) = s.offloaded_from {
-                out.push_str(&format!("  offload layers {from}..{} ({:.2} GiB to host)", s.end, gib(s.offloaded_bytes)));
+            if s.offloaded_bytes > 0 {
+                out.push_str(&format!("  {:.2} GiB off the card in host RAM and NVMe", gib(s.offloaded_bytes)));
             }
             out.push('\n');
         }
@@ -650,7 +643,13 @@ fn hop_between(devices: &[Device], from: usize, to: usize, bytes: f64) -> f64 {
     latency + bytes / bandwidth
 }
 
-fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usize, end: usize) -> Result<StageFit, String> {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spill {
+    pub offloaded_bytes: u64,
+    pub streamed_secs: f64,
+}
+
+fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usize, end: usize, spill: Option<&Spill>) -> Result<StageFit, String> {
     let n = model.layers.len();
     let tp = device.tp.max(1);
     let share = |bytes: u64| bytes.div_ceil(tp as u64);
@@ -678,42 +677,31 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
     let state: u64 = share(slice.iter().map(|l| l.state_bytes).sum::<u64>() * model.slots as u64);
     let available = device.memory_bytes.saturating_sub(device.reserve_bytes);
     let needed = weights + kv + state;
-    let (mut offloaded_from, mut offloaded_bytes) = (None, 0u64);
-    if needed > available {
-        let excess = needed - available;
-        let mut moved = 0u64;
-        let mut from = end;
-        while moved < excess && from > start {
-            from -= 1;
-            moved += share(model.layers[from].weight_bytes);
-        }
-        if moved < excess || moved > device.offload_bytes {
-            return Err(format!(
-                "stage {start}..{end} on {} needs {:.2} GiB ({:.2} GiB weights, {:.2} GiB kv, {:.2} GiB state){} and {} has {:.2} GiB after its reserve{}",
-                device.name,
-                needed as f64 / GIB,
-                weights as f64 / GIB,
-                kv as f64 / GIB,
-                state as f64 / GIB,
-                if tp > 1 { " per rank" } else { "" },
-                device.name,
-                available as f64 / GIB,
-                if device.offload_bytes == 0 { String::new() } else { format!(" and {:.2} GiB of host offload", device.offload_bytes as f64 / GIB) }
-            ));
-        }
-        offloaded_from = Some(from);
-        offloaded_bytes = moved;
+    let (offloaded_from, offloaded_bytes, streamed_secs) = match spill {
+        Some(s) => (None, s.offloaded_bytes, s.streamed_secs),
+        None => (None, 0, 0.0),
+    };
+    if spill.is_none() && needed > available {
+        return Err(format!(
+            "stage {start}..{end} on {} needs {:.2} GiB ({:.2} GiB weights, {:.2} GiB kv, {:.2} GiB state){} and {} has {:.2} GiB after its reserve",
+            device.name,
+            needed as f64 / GIB,
+            weights as f64 / GIB,
+            kv as f64 / GIB,
+            state as f64 / GIB,
+            if tp > 1 { " per rank" } else { "" },
+            device.name,
+            available as f64 / GIB,
+        ));
     }
     let ranks = tp as f64;
-    let (mut memory_bound, mut flop_bound) = (0.0, 0.0);
+    let (mut memory_bound, mut flop_bound) = (streamed_secs, 0.0);
     let mut add = |reads: f64, flops: f64, bandwidth: f64| {
         let (r, f) = (reads / ranks / bandwidth, flops / ranks / device.flops);
         if r >= f { memory_bound += r } else { flop_bound += f }
     };
-    for (i, l) in slice.iter().enumerate() {
-        let layer = start + i;
-        let hosted = offloaded_from.is_some_and(|f| layer >= f);
-        add(l.read_bytes, l.flops, if hosted { device.offload_bandwidth } else { device.bandwidth });
+    for l in slice {
+        add(l.read_bytes, l.flops, device.bandwidth);
     }
     if end == n {
         add(model.head_bytes as f64, model.head_flops, device.bandwidth);
@@ -770,6 +758,10 @@ pub fn evaluate(model: &CostModel, devices: &[Device], ranges: &[(usize, usize, 
 }
 
 pub fn evaluate_groups(model: &CostModel, devices: &[Device], groups: &[(usize, usize, usize, usize)], objective: Objective) -> Result<Placement> {
+    evaluate_spilled(model, devices, groups, &[], objective)
+}
+
+pub fn evaluate_spilled(model: &CostModel, devices: &[Device], groups: &[(usize, usize, usize, usize)], spills: &[Spill], objective: Objective) -> Result<Placement> {
     ensure!(!groups.is_empty(), "no stages");
     let mut next = 0;
     let mut last_device: Option<usize> = None;
@@ -780,7 +772,7 @@ pub fn evaluate_groups(model: &CostModel, devices: &[Device], groups: &[(usize, 
         ensure!(last_device.is_none_or(|d| first > d), "stages must follow the device order, each device at most once");
         ensure!(start == next && end > start, "stages must be non-empty and contiguous: expected a stage starting at layer {next}, got {start}..{end}");
         let device = group_device(model, devices, first, last).map_err(anyhow::Error::msg)?;
-        match fit_stage(model, first, &device, start, end) {
+        match fit_stage(model, first, &device, start, end, spills.get(stages.len())) {
             Ok(fit) => stages.push(fit.stage),
             Err(why) => bail!(why),
         }
@@ -868,7 +860,7 @@ pub fn plan(model: &CostModel, devices: &[Device], objective: Objective) -> Resu
         for end in 1..=n {
             let mut best: Option<Link> = table[last][end];
             for start in 0..end {
-                let fit = match fit_stage(model, first, &device, start, end) {
+                let fit = match fit_stage(model, first, &device, start, end, None) {
                     Ok(f) => f,
                     Err(why) => {
                         if reasons.len() < 64 && start == 0 {
@@ -916,7 +908,7 @@ pub fn plan(model: &CostModel, devices: &[Device], objective: Objective) -> Resu
         let total: u64 = model.layers.iter().map(|l| l.weight_bytes).sum::<u64>() + model.embedding_bytes + model.head_bytes + model.norm_bytes;
         let kv: u64 = model.layers.iter().map(|l| l.kv_bytes).sum::<u64>() * model.slots as u64;
         let state: u64 = model.layers.iter().map(|l| l.state_bytes).sum::<u64>() * model.slots as u64;
-        let capacity: u64 = devices.iter().map(|x| x.memory_bytes.saturating_sub(x.reserve_bytes) + x.offload_bytes).sum();
+        let capacity: u64 = devices.iter().map(|x| x.memory_bytes.saturating_sub(x.reserve_bytes)).sum();
         bail!(
             "{} does not fit: it needs {:.2} GiB ({:.2} GiB weights, {:.2} GiB kv for {} tokens x {} slots, {:.2} GiB recurrent state) and the {} device{} offer {:.2} GiB after their reserves{}",
             model.name,
@@ -1140,16 +1132,15 @@ mod tests {
     }
 
     #[test]
-    fn overflowing_layers_are_marked_for_host_offload() {
+    fn a_spilled_stage_is_fitted_by_the_storage_plan_numbers_not_by_a_second_rule() {
         let m = CostModel::new(&qwen27(), 4096, 1);
-        let mut d = device("small", 20.0, 1800.0);
-        d.offload_bytes = (64.0 * GIB) as u64;
-        d.offload_bandwidth = 50e9;
-        let p = plan(&m, &[d], Objective::Latency).unwrap();
+        let d = device("small", 20.0, 1800.0);
+        assert!(plan(&m, std::slice::from_ref(&d), Objective::Latency).is_err());
+        let spill = Spill { offloaded_bytes: (40.0 * GIB) as u64, streamed_secs: 0.5 };
+        let p = evaluate_spilled(&m, &[d], &[(0, 0, 0, m.layer_count())], &[spill], Objective::Latency).unwrap();
         let s = &p.stages[0];
-        assert!(s.offloaded_from.is_some() && s.offloaded_bytes > 0);
-        assert!(s.used_bytes() <= s.memory_bytes);
-        assert!(s.compute_secs > 0.01);
+        assert_eq!(s.offloaded_bytes, spill.offloaded_bytes);
+        assert!(s.compute_secs >= 0.5);
     }
 
     #[test]

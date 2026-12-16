@@ -28,7 +28,7 @@ fn the_engine_runs_exactly_the_solved_plan() {
     }
     assert!(devices.len() >= 2, "{} GPUs", devices.len());
     let target = Target { context: Some(context), memory, slots: None };
-    let solved = solve(&PlacementRequest { mode, target, pins: Default::default(), devices: &devices, spec: &spec }).unwrap();
+    let solved = solve(&PlacementRequest { mode, target, pins: Default::default(), devices: &devices, spec: &spec, tiers: None }).unwrap();
     println!("SOLVED {}", solved.log_line());
     println!("STAGES {}", solved.placement.stages.iter().map(|s| format!("{}..{} tp{} gpus{:?}", s.start, s.end, s.tp, s.ordinals)).collect::<Vec<_>>().join(" | "));
     if low {

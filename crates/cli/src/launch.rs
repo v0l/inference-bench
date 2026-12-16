@@ -177,28 +177,52 @@ pub fn plan_text(p: &Plan) -> String {
     o
 }
 
-pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPlan) -> specrt::storage::PlanReport {
-    use specrt::storage::{Card, MachineCaps, MachineProfile, MachineTiers, PlanParams, PlanReport};
-    let cards: Vec<Card> = match args.assume_free_mib {
-        Some(m) => vec![Card { free_bytes: m << 20, bandwidth_gbs: None, budget: None, context_overhead: 0 }],
-        None => inference_bench_core::gpu::sample().iter().map(|g| Card { free_bytes: g.total_bytes.saturating_sub(g.used_bytes), bandwidth_gbs: None, budget: None, context_overhead: 0 }).collect(),
+pub fn launch_devices(args: &LaunchArgs) -> Vec<specrt::placement::DeviceConfig> {
+    let profile = specrt::storage::MachineProfile::load(&specrt::storage::MachineProfile::default_path()).ok().flatten();
+    let bandwidth = profile.as_ref().and_then(|p| p.vram_gbs).unwrap_or(1000.0);
+    let device = |i: usize, free: u64| specrt::placement::DeviceConfig {
+        name: format!("launch/gpu{i}"),
+        memory_gib: free as f64 / (1u64 << 30) as f64,
+        bandwidth_gbs: bandwidth,
+        tflops: 500.0,
+        ordinal: Some(i),
+        address: None,
+        reserve_gib: None,
+        link: Default::default(),
+        offload: None,
+        host: None,
+        peer: None,
+        wgpu: false,
     };
-    let profile = MachineProfile::load(&MachineProfile::default_path()).ok().flatten();
-    let ram = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| specrt::hardware::parse_meminfo(&t).1);
-    let nvme_free = profile.as_ref().and_then(|p| p.nvme_path.as_ref()).map_or(0, |d| specrt::sessions::available_bytes(Path::new(d)));
-    let caps = MachineCaps { cards, unified: false, ram_available: ram, vram_reserve: specrt::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free, network_free: 0 };
-    let tiers = MachineTiers::build(&caps, profile.as_ref());
-    let extras = match &described.structure {
-        Some(st) => specrt::storage::extras_with_checkpoint(&described.spec, st, lp.ctx),
-        None => specrt::storage::extras_from_spec(&described.spec, lp.ctx),
+    match args.assume_free_mib {
+        Some(0) => Vec::new(),
+        Some(m) => vec![device(0, m << 20)],
+        None => inference_bench_core::gpu::sample().iter().enumerate().map(|(i, g)| device(g.index.map_or(i, |x| x as usize), g.total_bytes.saturating_sub(g.used_bytes))).collect(),
+    }
+}
+
+pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPlan) -> (specrt::storage::PlanReport, Option<String>) {
+    use specrt::storage::{Card, MachineInput, TierSource, machine_plan};
+    let source = TierSource::local(described.structure.clone());
+    let devices = launch_devices(args);
+    let target = specrt::solve::Target { context: Some(lp.ctx), memory: None, slots: Some(lp.seqs) };
+    let solved = if devices.is_empty() { None } else { Some(specrt::solve::solve(&specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target, pins: Default::default(), devices: &devices, spec: &described.spec, tiers: Some(&source) })) };
+    let (mut report, refusal) = match solved {
+        Some(Ok(s)) if s.storage.is_some() => (s.storage.unwrap(), s.shortfall),
+        other => {
+            let refusal = match other {
+                Some(Err(e)) => Some(format!("{e:#}")),
+                _ => None,
+            };
+            let cards = devices.iter().map(|d| Card { free_bytes: (d.memory_gib * (1u64 << 30) as f64) as u64, bandwidth_gbs: Some(d.bandwidth_gbs), budget: None, context_overhead: 0 }).collect();
+            let stages = if devices.is_empty() { Vec::new() } else { vec![specrt::storage::Stage { card: 0, start: 0, end: described.anatomy.layers.len() }] };
+            (machine_plan(&MachineInput { spec: &described.spec, source: &source, cards, stages, ctx: lp.ctx, seqs: lp.seqs, mtp: false }).report, refusal)
+        }
     };
-    let params = PlanParams::new(lp.ctx, lp.seqs, lp.ctx);
-    let plan = specrt::storage::plan(&specrt::storage::demands(&described.anatomy, &extras, &params), &tiers);
-    let mut report = PlanReport::new(&plan, &[]);
     if let Some(loc) = specrt::storage::table_location(described.spec.runtime.offload.table_dir.as_deref(), None) {
         specrt::storage::mark_table_source(&mut report, &loc);
     }
-    report
+    (report, refusal)
 }
 
 fn free_gpu(args: &LaunchArgs) -> Option<u64> {
@@ -279,6 +303,11 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
         (true, Some(false)) => format!("does not fit in free memory, {} over", human_size(lp.estimate.total().saturating_sub(free.unwrap_or(0)))),
         (true, None) => "no GPU reading, so the estimate cannot be checked".to_string(),
     };
+    let (storage, refusal) = storage_report(args, &described, &lp);
+    let verdict = match refusal {
+        Some(r) => format!("{verdict}; planner: {r}"),
+        None => verdict,
+    };
     let bind = bind_addr(args);
     let plan = Plan {
         model: name,
@@ -308,7 +337,7 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
             Access::Lan => "LAN, API key required".into(),
         },
         bind,
-        storage: storage_report(args, &described, &lp),
+        storage,
     };
     let _ = data;
     Ok((plan, download))

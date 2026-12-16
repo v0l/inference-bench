@@ -1986,7 +1986,7 @@ mod placement_tests {
 
     fn solved(mode: Profile, devices: &[DeviceConfig]) -> crate::solve::Solved {
         let spec = spec();
-        solve(&PlacementRequest { mode, target: Target::default(), pins: Default::default(), devices, spec: &spec }).unwrap()
+        solve(&PlacementRequest { mode, target: Target::default(), pins: Default::default(), devices, spec: &spec, tiers: None }).unwrap()
     }
 
     #[test]
@@ -2007,7 +2007,7 @@ mod placement_tests {
         let mut s = spec();
         s.attention.kv_heads = 3;
         let devices = [device(0, 12.0), device(1, 12.0)];
-        let plan = solve(&PlacementRequest { mode: Profile::MaxPerformance, target: Target::default(), pins: Default::default(), devices: &devices, spec: &s }).unwrap();
+        let plan = solve(&PlacementRequest { mode: Profile::MaxPerformance, target: Target::default(), pins: Default::default(), devices: &devices, spec: &s, tiers: None }).unwrap();
         assert_eq!(plan.placement.stages.len(), 2);
         let opts = ServeOptions::from_solved(&plan, ServeOptions::default()).unwrap();
         let mut resolved = s.clone();

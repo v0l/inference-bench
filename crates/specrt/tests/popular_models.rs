@@ -135,8 +135,8 @@ impl Offload {
 
     fn placement_text(&self) -> &'static str {
         match self.placement {
-            Some(true) => "planner accepts today",
-            Some(false) if self.nvme_gb > 0.0 => "planner models cards and host only, the NVMe tier is the expert cache and layer spill path",
+            Some(true) => "the planner places it across VRAM, host RAM and NVMe (experts per tier on the load page)",
+            Some(false) if self.nvme_gb > 0.0 => "the tiered planner could not place it on this machine's tiers",
             Some(false) => "planner rejects today",
             None => "planner not run until the family exists",
         }
@@ -464,9 +464,10 @@ fn offload_need(gb: f64, m: &Machine, spec: Option<&Spec>) -> Offload {
 }
 
 fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine, host_budget_gb: f64) -> bool {
-    use specrt::placement::{DeviceConfig, LinkConfig, OffloadConfig, PlacementConfig};
+    use specrt::placement::{DeviceConfig, LinkConfig};
+    use specrt::storage::{MachineProfile, TierSource};
     let gib = (1u64 << 30) as f64;
-    let devices = (0..m.cards as usize)
+    let devices: Vec<DeviceConfig> = (0..m.cards as usize)
         .map(|i| DeviceConfig {
             name: format!("desktop/gpu{i}"),
             memory_gib: m.card_gb * 1e9 / gib,
@@ -476,14 +477,18 @@ fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine, host_budget_gb: f64) -> b
             address: None,
             reserve_gib: None,
             link: LinkConfig::default(),
-            offload: Some(OffloadConfig { host_gib: host_budget_gb * 1e9 / gib / m.cards as f64, bandwidth_gbs: m.host_bandwidth_gbs }),
+            offload: None,
             host: Some("desktop".into()),
             peer: Some(LinkConfig::default()),
             wgpu: false,
         })
         .collect();
-    let config = PlacementConfig { devices, weight_bytes: Some((gb * 1e9) as u64), ..PlacementConfig::default() };
-    config.place(spec).is_ok()
+    let profile = MachineProfile { vram_gbs: Some(1469.0), pinned_h2d_gbs: Some(m.host_bandwidth_gbs), nvme_read_gbs: None, ..Default::default() };
+    let source = TierSource { ram_available: (host_budget_gb * 1e9) as u64, nvme_free: (m.nvme_free_gb * 1e9) as u64, nvme_path: Some("nvme".into()), profile: Some(profile), structure: None };
+    let mut spec = spec.clone();
+    spec.name = format!("{} ({gb} GB)", spec.name);
+    let request = specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target: Default::default(), pins: Default::default(), devices: &devices, spec: &spec, tiers: Some(&source) };
+    specrt::solve::solve(&request).is_ok_and(|s| s.shortfall.is_none())
 }
 
 fn sized(v: Verdict, row: &Row, m: &Machine, config: Option<&str>) -> Verdict {
@@ -983,7 +988,7 @@ fn report() -> Report {
     writeln!(doc, "## Classes\n").unwrap();
     writeln!(doc, "- LOADS: the serving check passes and every input tower the config declares is read.").unwrap();
     writeln!(doc, "- LOADS-TEXT-ONLY: the text model passes; a vision or audio tower in the config is refused or not read, so only text input works.").unwrap();
-    writeln!(doc, "- SUPPORTED-WITH-OFFLOAD: the architecture passes and the weights are more than one {} GB card holds after its {:.1} GB reserve. This is not a refusal: placement spreads layers over the cards, then host RAM, then NVMe. The why column gives the cards, host RAM and NVMe the tiers need on this machine (read from the manifest's `machine` block) and whether `PlacementConfig::place` accepts it today with the desktop's device list.", mach.card_gb, RESERVE_GB).unwrap();
+    writeln!(doc, "- SUPPORTED-WITH-OFFLOAD: the architecture passes and the weights are more than one {} GB card holds after its {:.1} GB reserve. This is not a refusal: placement spreads layers over the cards, then host RAM, then NVMe. The why column gives the cards, host RAM and NVMe the tiers need on this machine (read from the manifest's `machine` block) and whether the tiered solver (`specrt::solve::solve` over `storage::plan`) places it on the desktop's cards, host RAM and NVMe.", mach.card_gb, RESERVE_GB).unwrap();
     writeln!(doc, "- DOES-NOT-FIT: the architecture passes but the weights exceed every tier together on this machine; the why column says by how much.").unwrap();
     writeln!(doc, "- UNKNOWN-QUANT: the architecture passes without the quantisation, the quantisation format is refused.").unwrap();
     writeln!(doc, "- REFUSED: the architecture itself is missing or refused; the why column is the exact refusal text. A refused model that is also over one card reads `needs family #N, then offload: ...` in the Main labs tables. Size never refuses a model.").unwrap();

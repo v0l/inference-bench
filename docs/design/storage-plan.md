@@ -98,6 +98,16 @@ Stage 1 slots: the #1858 replay in `stage_budget.rs` records resident 12,159,681
 
 The layer split in `OffloadPlan` (`assign_layers`) takes how many layers go to VRAM and host from the plan rows. `crates/specrt/tests/cpu/storage_offload_plan.rs` pins that tiny fixture and V4.1 stage layers place exactly as before, that uneven layers differ from the old greedy fit by at most two large layers (the plan uses the mean layer size), and that for V4.1 the plan gives 3,468 and 3,502 expert slots (3,466 and 3,500 with the profile's fixture overhead) against the engine's 3,279 and 3,328 from the same recorded inputs. The gap is the CUDA context, kernel modules and buffers the engine measures from free memory and the plan does not model; the plan is not tuned to match.
 
+## One planner (#2687)
+
+`storage::plan` is the only rule that decides which tier holds which bytes. `storage::machine_plan` (`crates/specrt/src/storage/machine.rs`) turns a spec, the checkpoint structure, the cards, the stage ranges and a `TierSource` (available RAM, NVMe folder and free space, the stored profile) into the demands, the tiers and the plan, and derives `[runtime.offload] vram_budget, host_budget, nvme_path` from the rows.
+
+`specrt::solve::solve` keeps only the search over stages, tensor parallel, slots and context. Given `PlacementRequest.tiers` it first tries the cards alone; when an MoE does not fit (or the cards give a shortfall) it asks `machine_plan` for each single card and pipeline candidate (`crates/specrt/src/solve/tiered.rs`), feeds the plan's off card bytes and streamed seconds to `placement::evaluate_spilled`, and keeps the candidate with the fewest bytes off the cards. `Solved.storage` is the plan report, `Solved.options` carries the derived offload options, `Solved.reasons` says how many experts sit in VRAM, host RAM and NVMe. If a dataset fits on no tier the error names the bytes and the tier (the NVMe tier is full, or no NVMe folder is in the profile). With no measured NVMe bandwidth the decode bound is `unmeasured`.
+
+The load page (`ui/src/load.rs`), `launch --plan` (`cli/src/launch.rs`), `inference-bench plan` and the server's `for_options` all call `solve`, so they print the same rows. `offload::assign_layers` takes its per tier layer counts from `layer_split` (a `storage::plan` call) and no longer re fits each layer; `placement::fit_stage` no longer has its own host offload branch. `storage_solver.rs` pins the four machines for V4.1 Flash 1017 and fails when `offload_bytes`, `needed > available` style fits or per layer `vram_left -=` loops reappear outside the plan.
+
+Still separate and not tiered: the VRAM only screening in `placement::fit_stage` (the inner loop of the stage search), the memory target in `solve::within`, the remote stage reserve in `stage.rs`, and the download size estimate in `core/fit.rs`.
+
 ## Residency selects the kernel (#2138)
 
 `kir::residency::Residency` (`Vram`, `PeerVram`, `HostPinned`, `Nvme`, `Streamed`) is a field of `kir::gemm::Request` and part of the selection key: the memo key and the measured pick key include it, and the pick key text is unchanged for `Vram`. `Residency::load_path(sequential)` gives the load shape: `Direct` (pointer plus cp.async as today), `StagingRing` (sequential host or streamed reads), `ZeroCopy` (random host reads) or `RowGather` (nvme, through the row cache).

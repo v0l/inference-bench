@@ -1,6 +1,9 @@
 use crate::anatomy::ModelAnatomy;
 use crate::options::Profile;
 use crate::placement::{CostModel, Device, DeviceConfig, Objective, Placement, evaluate, evaluate_groups, plan};
+use crate::storage::{PlanReport, TierSource};
+
+mod tiered;
 use crate::spec::{KvDtype, Spec};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -34,6 +37,7 @@ pub struct PlacementRequest<'a> {
     pub pins: BTreeMap<String, Value>,
     pub devices: &'a [DeviceConfig],
     pub spec: &'a Spec,
+    pub tiers: Option<&'a TierSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +55,8 @@ pub struct Solved {
     pub strategy: String,
     pub reasons: Vec<String>,
     pub shortfall: Option<String>,
+    #[serde(default)]
+    pub storage: Option<PlanReport>,
 }
 
 impl Solved {
@@ -403,6 +409,7 @@ impl<'a> Search<'a> {
             strategy,
             reasons,
             shortfall: None,
+            storage: None,
             placement,
         }
     }
@@ -490,6 +497,7 @@ pub fn for_options(spec: &Spec, opts: &crate::serve::ServeOptions) -> Result<Opt
         strategy: format!("pinned stages: {} stage(s)", placement.stages.len()),
         reasons: vec!["stages pinned by [[placement.stages]]".into()],
         shortfall: None,
+        storage: None,
         placement,
     }))
 }
@@ -515,11 +523,31 @@ fn for_devices(spec: &Spec, opts: &crate::serve::ServeOptions, tp: usize, device
     if let Some(r) = &opts.runtime {
         extended.runtime.rope_extension = r.rope_extension;
     }
-    solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices, spec: &extended })
+    let source = TierSource::local(None);
+    solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices, spec: &extended, tiers: Some(&source) })
 }
 
 pub fn solve(req: &PlacementRequest) -> Result<Solved> {
     let search = Search::new(req)?;
+    let cards = solve_cards(&search, req);
+    let Some(source) = req.tiers else { return cards };
+    let wants_tiers = match &cards {
+        Err(_) => true,
+        Ok(s) => s.shortfall.is_some() && req.spec.moe.is_some(),
+    };
+    if wants_tiers {
+        match search.tiered(source) {
+            Ok(s) => return Ok(s),
+            Err(why) if cards.is_err() => bail!("{} does not fit on these devices and tiers: {why}", req.spec.name),
+            Err(_) => {}
+        }
+    }
+    let mut s = cards?;
+    search.attach(&mut s, source);
+    Ok(s)
+}
+
+fn solve_cards(search: &Search, req: &PlacementRequest) -> Result<Solved> {
     let context = search.requested_context();
     let memory = req.target.memory;
     let first = search.attempt(context, memory, false);
@@ -574,7 +602,7 @@ mod tests {
 
     fn run(mode: Profile, target: Target, pins: &[(&str, Value)], devices: &[DeviceConfig], spec: &Spec) -> Solved {
         let pins = pins.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        solve(&PlacementRequest { mode, target, pins, devices, spec }).unwrap()
+        solve(&PlacementRequest { mode, target, pins, devices, spec, tiers: None }).unwrap()
     }
 
     #[test]
@@ -740,7 +768,7 @@ mod tests {
     #[test]
     fn two_equal_cards_with_unequal_free_memory_still_pair_for_tp() {
         let busy = [gpu(0, 42.8, 1792.0), gpu(1, 76.3, 1792.0)];
-        let pinned = PlacementRequest { mode: Profile::MaxPerformance, target: Target::default(), pins: [(PIN_TP.to_string(), json!(2))].into(), devices: &busy, spec: &spec() };
+        let pinned = PlacementRequest { mode: Profile::MaxPerformance, target: Target::default(), pins: [(PIN_TP.to_string(), json!(2))].into(), devices: &busy, spec: &spec(), tiers: None };
         let s = solve(&pinned).unwrap();
         assert_eq!((s.tp, s.ordinals()), (2, vec![0, 1]), "{}", s.strategy);
         assert!(s.strategy.starts_with("TP 2 across"), "{}", s.strategy);

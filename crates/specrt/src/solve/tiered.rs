@@ -1,0 +1,108 @@
+use super::{Kind, Search, Solved, TYPICAL_REQUEST};
+use crate::anatomy::ModelAnatomy;
+use crate::options::Profile;
+use crate::placement::{Objective, Placement, Spill, evaluate_spilled};
+use crate::storage::{Card, Dataset, MachineInput, MachinePlan, PlanRow, Stage as PlanStage, Tier, TierSource, expert_split, machine_plan};
+
+fn layer_count(search: &Search) -> usize {
+    ModelAnatomy::new(search.req.spec, 0, None).layers.len()
+}
+
+fn tier_summary(mp: &MachinePlan) -> String {
+    let (vram, host, nvme) = expert_split(&mp.plan);
+    format!("experts {vram} in VRAM, {host} in host RAM, {nvme} on NVMe")
+}
+
+impl Search<'_> {
+    fn cards(&self, source: &TierSource) -> Vec<Card> {
+        let measured = source.profile.as_ref().is_some_and(|p| p.vram_gbs.is_some());
+        self.devices.iter().map(|d| Card { free_bytes: d.memory_bytes, bandwidth_gbs: (!measured).then_some(d.bandwidth / 1e9), budget: None, context_overhead: 0 }).collect()
+    }
+
+    fn pipeline_stages(&self) -> Vec<PlanStage> {
+        let n = layer_count(self);
+        let total: u128 = self.devices.iter().map(|d| d.memory_bytes as u128).sum::<u128>().max(1);
+        let mut out = Vec::new();
+        let (mut start, mut acc) = (0usize, 0u128);
+        for (i, d) in self.devices.iter().enumerate() {
+            acc += d.memory_bytes as u128;
+            let rest = self.devices.len() - 1 - i;
+            let end = if rest == 0 { n } else { ((n as u128 * acc / total) as usize).clamp(start + 1, n - rest) };
+            out.push(PlanStage { card: i, start, end });
+            start = end;
+        }
+        out
+    }
+
+    fn tier_stages(&self, kind: Kind) -> Option<Vec<PlanStage>> {
+        match kind {
+            Kind::Single(i) => Some(vec![PlanStage { card: i, start: 0, end: layer_count(self) }]),
+            Kind::Pipeline if self.devices.len() <= layer_count(self) => Some(self.pipeline_stages()),
+            _ => None,
+        }
+    }
+
+    fn spills(&self, mp: &MachinePlan, stages: &[PlanStage]) -> Vec<Spill> {
+        stages
+            .iter()
+            .map(|s| {
+                let off: Vec<&PlanRow> = mp.plan.rows.iter().filter(|r| r.card == Some(s.card) && !matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_))).collect();
+                let moved = |r: &&&PlanRow| matches!(r.dataset, Dataset::Weights | Dataset::Experts | Dataset::SharedExperts | Dataset::HyperConnection);
+                Spill {
+                    offloaded_bytes: off.iter().filter(moved).map(|r| r.bytes_resident).sum(),
+                    streamed_secs: off.iter().map(|r| mp.tiers.gbs(r.tier).map_or(0.0, |g| r.decode_bytes_per_token as f64 / (g * 1e9))).sum(),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn tiered(&self, source: &TierSource) -> Result<Solved, String> {
+        let context = self.requested_context();
+        let o = self.options(true).into_iter().next().ok_or("no options to plan with")?;
+        let bpt = self.kv_bytes_per_token(o.dtype, context).max(1);
+        let need = self.pinned_pool().map(|b| (b / bpt) as usize).unwrap_or(context + (o.slots - 1) * TYPICAL_REQUEST);
+        let spec = self.kv_spec(o.dtype, context);
+        let model = self.model(&o, need, context);
+        let mut last = String::from("no placement fits");
+        let mut best: Option<(u64, Kind, Placement, MachinePlan)> = None;
+        for &kind in self.kinds.iter().filter(|k| matches!(k, Kind::Single(_) | Kind::Pipeline)) {
+            let Some(stages) = self.tier_stages(kind) else { continue };
+            let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages: stages.clone(), ctx: context, seqs: o.slots, mtp: o.mtp });
+            if let Some(why) = mp.shortfall() {
+                last = why;
+                continue;
+            }
+            let groups: Vec<(usize, usize, usize, usize)> = stages.iter().map(|s| (s.card, s.card, s.start, s.end)).collect();
+            let placement = match evaluate_spilled(&model, &self.devices, &groups, &self.spills(&mp, &stages), Objective::Throughput) {
+                Ok(p) => p,
+                Err(e) => {
+                    last = format!("{e:#}");
+                    continue;
+                }
+            };
+            let off: u64 = placement.stages.iter().map(|s| s.offloaded_bytes).sum();
+            if best.as_ref().is_none_or(|b| off < b.0) {
+                best = Some((off, kind, placement, mp));
+            }
+            if self.req.mode == Profile::LowMemory {
+                break;
+            }
+        }
+        let (_, kind, placement, mp) = best.ok_or(last)?;
+        let mut s = self.assemble(&o, kind, placement, need, context, bpt, true);
+        s.options.extend(mp.offload.clone());
+        s.reasons.push(format!("tiered: {}", tier_summary(&mp)));
+        s.storage = Some(mp.report);
+        Ok(s)
+    }
+
+    pub(super) fn attach(&self, s: &mut Solved, source: &TierSource) {
+        if s.placement.stages.iter().any(|x| x.tp > 1) {
+            return;
+        }
+        let stages: Vec<PlanStage> = s.placement.stages.iter().map(|x| PlanStage { card: x.device, start: x.start, end: x.end }).collect();
+        let spec = self.kv_spec(s.kv_dtype, s.context);
+        let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages, ctx: s.context, seqs: s.slots, mtp: s.mtp });
+        s.storage = Some(mp.report);
+    }
+}
