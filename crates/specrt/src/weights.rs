@@ -2022,7 +2022,7 @@ impl Checkpoint {
                 .collect::<Result<_>>()?;
             let bytes: usize = parts.iter().map(|b| b.len()).sum();
             let elem = want.bitsize() / 8;
-            let expect = spec.prelude_weight_len(&len, i)?;
+            let expect = if dtype == "f16" { spec.prelude_weight_len(&len, i)? / 2 } else { spec.prelude_weight_len(&len, i)? };
             ensure!(bytes == expect * elem, "{name} holds {} values, expected {expect}", bytes / elem);
             out.push((w, StoredParts { elem, parts }));
         }

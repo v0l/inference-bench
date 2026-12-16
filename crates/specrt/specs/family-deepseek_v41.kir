@@ -175,7 +175,7 @@ family deepseek_v41 {
         node = [
             { bind = { idx = { buffer = "engram_ids" }, map = { len = "token_map_len", weight = "token_map" }, owned = { buffer = "engram_owned" }, state = { state = "engram_history" }, tokens = { buffer = "tokens" } }, grid = ["seqs"], kernel = "v41_engram_hash", op = "kernel" },
             { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, table = { len = "engram_table_rows * engram_head_dim", weight = "table.weight" }, table_scale = { len = "engram_table_rows * engram_head_dim / engram_table_group", weight = "table.scale" } }, grid = ["engram_heads", "rows"], kernel = "v41_engram_gather", op = "kernel", when = "!engram_packed" },
-            { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, table = { len = "engram_table_rows * engram_head_dim / 2", weight = "table.weight" }, table_scale = { len = "engram_table_rows * engram_head_dim / engram_table_group", weight = "table.scale" } }, grid = ["engram_heads", "rows"], kernel = "v41_engram_gather_int4", op = "kernel", when = "engram_packed" },
+            { bind = { emb = { buffer = "engram_emb" }, idx = { buffer = "engram_ids" }, table = { len = "engram_table_rows * engram_head_dim / 2", weight = "table.weight" }, table_scale = { len = "engram_table_scale_len", weight = "table.scale" } }, grid = ["engram_heads", "rows"], kernel = "v41_engram_gather_int4", op = "kernel", when = "engram_packed" },
             { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_key" } }, grid = ["streams", "rows", "256"], kernel = "v41_engram_key", op = "kernel" },
             { bind = { w = { len = "(streams + 1) * hidden * engram_width", weight = "kv_proj.weight" }, x = { buffer = "engram_emb" }, y = { buffer = "engram_value" } }, grid = ["1", "rows", "256"], kernel = "v41_engram_value", op = "kernel" },
             { bind = { k_weight = { len = "streams * hidden", weight = "k_weight" }, key = { buffer = "engram_key" }, out = { buffer = "streams" }, owned = { buffer = "engram_owned" }, q_weight = { len = "streams * hidden", weight = "q_weight" }, streams = { buffer = "streams" }, value = { buffer = "engram_value" } }, grid = ["streams", "rows"], kernel = "v41_engram_gate", op = "kernel" },
@@ -228,6 +228,12 @@ family deepseek_v41 {
             }
             engram_table_scale_cols {
                 expr = "engram_table / engram_table_group";
+            }
+            engram_table_scale_group {
+                expr = "select(engram_packed, engram_table_bits, engram_table_group)";
+            }
+            engram_table_scale_len {
+                expr = "engram_table_rows * engram_head_dim / engram_table_scale_group";
             }
             engram_vocab {
                 config = "engram_vocab_size";
