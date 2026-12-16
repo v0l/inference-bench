@@ -577,7 +577,12 @@ impl VisionEncoder {
         ensure!(cfg.hidden_size.is_multiple_of(cfg.num_heads), "vision hidden_size must divide by num_heads");
         let head_dim = cfg.hidden_size / cfg.num_heads;
         let target = crate::codegen::cuda_target(ctx)?;
-        ensure!(head_dim.is_multiple_of(8) && head_dim as u32 <= target.vision_head_dim(), "vision head_dim {head_dim} is not supported, at most {} on {}", target.vision_head_dim(), target.smem_fact());
+        ensure!(
+            head_dim.is_multiple_of(8) && head_dim as u32 <= target.vision_head_dim(),
+            "vision head_dim {head_dim} is not supported, at most {} on {}",
+            target.vision_head_dim(),
+            target.smem_fact()
+        );
         let act = Act::from_config(cfg.hidden_act.as_deref())?;
         let loaded = jit.load(&encoder_module(cfg, precision, &target)?)?;
         let mut tiled = None;

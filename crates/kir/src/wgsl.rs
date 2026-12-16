@@ -358,7 +358,8 @@ pub fn emit_op(kind: OpKind, s: &crate::ops::WgslShape) -> String {
     out
 }
 
-pub fn emit_linear_op(s: &crate::ops::WgslShape, tokens: usize, workgroup: usize) -> String {    let mut out = ops_header(s);
+pub fn emit_linear_op(s: &crate::ops::WgslShape, tokens: usize, workgroup: usize) -> String {
+    let mut out = ops_header(s);
     out.push_str(&linear_rows(tokens, workgroup, s));
     out.push_str(&ggml_decode());
     out
