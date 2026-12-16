@@ -2082,14 +2082,9 @@ impl Checkpoint {
                 }
                 continue;
             }
-            let grouped = name
-                .strip_suffix(".weight")
-                .map(|m| format!("{m}.scale"))
-                .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
+            let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
             let pair = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s));
-            let f16s = pair
-                .clone()
-                .filter(|s| self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
+            let f16s = pair.clone().filter(|s| self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
                 Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
@@ -2101,10 +2096,7 @@ impl Checkpoint {
             words.insert(format!("{prefix}_dtype"), dtype.into());
             params.remove(&format!("{prefix}_scale"));
             if let Some(scale) = &pair {
-                let (scale_cols, scale_bytes) = self
-                    .view(scale)
-                    .map(|v| (v.shape[v.shape.len() - 1], v.dtype.bitsize() / 8))
-                    .unwrap_or((0, 0));
+                let (scale_cols, scale_bytes) = self.view(scale).map(|v| (v.shape[v.shape.len() - 1], v.dtype.bitsize() / 8)).unwrap_or((0, 0));
                 if scale_cols > 0 {
                     let rows = self.shape_of(&name)?.iter().product::<usize>() / scale_cols;
                     params.insert(format!("{prefix}_group"), (rows * 8 / scale_bytes) as f64);

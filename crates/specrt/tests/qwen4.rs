@@ -326,7 +326,10 @@ fn real_runtime(slots: usize) -> (Spec, specrt::runtime::Runtime) {
 }
 
 fn real_prompt() -> Vec<u32> {
-    let tok = tokenizers::Tokenizer::from_file(specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer.json").unwrap_or_else(|_| specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer-compat/tokenizer.json").unwrap())).unwrap();
+    let tok = tokenizers::Tokenizer::from_file(
+        specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer.json").unwrap_or_else(|_| specrt::weights::find_in_snapshot(REAL_NVFP4, "tokenizer-compat/tokenizer.json").unwrap()),
+    )
+    .unwrap();
     tok.encode(PROMPT, false).unwrap().get_ids().to_vec()
 }
 

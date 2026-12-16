@@ -77,14 +77,11 @@ pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, con
                     e.eval(&value).map_err(anyhow::Error::msg).with_context(|| format!("attention param {n}"))? as f64
                 }
                 ParamSource::Word { word, alt, .. } => {
-                    let found = std::iter::once(word.as_str())
-                        .chain(alt.as_deref())
-                        .find_map(|key| dotted(config, key).filter(|v| !v.is_null()))
-                        .and_then(|v| match v {
-                            serde_json::Value::String(s) => Some(s.clone()),
-                            serde_json::Value::Null => None,
-                            other => Some(other.to_string()),
-                        });
+                    let found = std::iter::once(word.as_str()).chain(alt.as_deref()).find_map(|key| dotted(config, key).filter(|v| !v.is_null())).and_then(|v| match v {
+                        serde_json::Value::String(s) => Some(s.clone()),
+                        serde_json::Value::Null => None,
+                        other => Some(other.to_string()),
+                    });
                     match found {
                         Some(s) => s.parse().with_context(|| format!("prelude param {n} reads {word}, which is not a number"))?,
                         None => bail!("prelude param {n} reads the config.json key {word}, which is missing"),

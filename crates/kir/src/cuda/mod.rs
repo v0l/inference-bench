@@ -209,7 +209,10 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     {
         out.push_str(STORED);
     }
-    if kernels.iter().any(|k| k.params.iter().any(|p| p.ty == crate::Scalar::F16) || matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.scale_kind.iter().any(|(_, kind)| *kind == crate::group::GroupScale::F16))) {
+    if kernels.iter().any(|k| {
+        k.params.iter().any(|p| p.ty == crate::Scalar::F16)
+            || matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.scale_kind.iter().any(|(_, kind)| *kind == crate::group::GroupScale::F16))
+    }) {
         out.push_str(F16_STORED);
     }
     for k in kernels {
