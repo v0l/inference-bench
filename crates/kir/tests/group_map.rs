@@ -142,6 +142,24 @@ fn a_group_scaled_fp8_table_gathers_with_its_e8m0_scale_row() {
 }
 
 #[test]
+fn an_int4_table_with_fp16_group_scales_gathers_low_nibble_first() {
+    let mut text = format!(
+        "{HEAD}{}{}{}{}",
+        param("idx", "i32", "activation", "read"),
+        param("table", "f32", "weight", "read").replace("role = \"weight\"", "role = \"weight\"\nstored = \"t\""),
+        param("table_scale", "f32", "weight", "read").replace("access = \"read\"", "access = \"read\"\nscale_of = \"table\""),
+        param("emb", "f32", "activation", "write")
+    );
+    text.push_str("\n[[stage]]\nop = \"gather\"\nname = \"e\"\nsrc = \"table\"\nindex = \"idx\"\nrow = 1\nhead = 8\n\n[[stage]]\nop = \"store\"\ndst = \"emb\"\nvalue = \"e\"\nrow = 8\n");
+    let shape = Shape::new().word("t_dtype", "int4s16").num("t_group", 32.0);
+    let src = build(&text, &shape).unwrap_or_else(|e| panic!("{e}"));
+    assert!(src.contains("((table[(size_t)idx[(size_t)row * 1 + grp] * 8 + 0 + i]) & 0xfu) - 8.0f"), "{src}");
+    assert!(src.contains("kir_f16(table_scale["), "{src}");
+    assert!(src.contains("const unsigned char* table_scale"), "{src}");
+    assert!(build(&text, &Shape::new().word("t_dtype", "int4s16")).unwrap_err().contains("t_group"));
+}
+
+#[test]
 fn probit_matches_the_normal_quantiles() {
     let p = |x: f64| kir::expr::Expr::parse(&format!("probit({x})")).unwrap().eval(&|_| None).unwrap();
     for (x, want) in [(0.5, 0.0), (0.95, 1.6448536269514722), (0.975, 1.959963984540054), (0.01, -2.3263478740408408), (0.999, 3.090232306167813)] {

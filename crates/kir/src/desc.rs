@@ -492,7 +492,7 @@ pub fn intern_public(name: &str) -> &'static str {
     intern(name)
 }
 
-type StoredScales = (Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32, crate::group::GroupScale)>);
+type StoredScales = (Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32)>, Vec<(String, crate::group::GroupScale)>);
 
 pub(crate) fn intern(name: &str) -> &'static str {
     static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -657,7 +657,8 @@ impl Description {
         let mut scales = Vec::new();
         let mut scale_params = Vec::new();
         let mut groups = Vec::new();
-        for (p, q) in self.param.iter().zip(params.iter_mut()) {
+        let mut kinds = Vec::new();
+        for p in self.param.iter() {
             if p.scale_of.is_some() {
                 scale_params.push(p.name.clone());
             }
@@ -690,7 +691,8 @@ impl Description {
                 q.ty = Scalar::U8;
                 let group = group("int4s16")?;
                 let scale = scale_of("int4s16")?;
-                groups.push((p.name.clone(), scale, group, crate::group::GroupScale::F16));
+                groups.push((p.name.clone(), scale, group));
+                kinds.push((p.name.clone(), crate::group::GroupScale::F16));
                 scales.push((p.name.clone(), 1.0));
                 continue;
             }
@@ -704,7 +706,7 @@ impl Description {
             if dtype == "fp8g" {
                 let group = group("fp8g")?;
                 let scale = scale_of("fp8g")?;
-                groups.push((p.name.clone(), scale, group, crate::group::GroupScale::E4m3));
+                groups.push((p.name.clone(), scale, group));
                 scales.push((p.name.clone(), 1.0));
                 continue;
             }
@@ -719,7 +721,12 @@ impl Description {
             }
             scales.push((p.name.clone(), scale));
         }
-        Ok((scales, scale_params, groups))
+        for (p, q) in self.param.iter().zip(params.iter_mut()) {
+            if p.scale_of.is_some() {
+                q.ty = Scalar::U8;
+            }
+        }
+        Ok((scales, scale_params, groups, kinds))
     }
 
     fn scalar(&self, p: &ParamDesc) -> Result<Scalar, String> {
@@ -995,7 +1002,7 @@ impl Description {
 
     fn group_map(&self, shape: &Shape, words: &[(String, String)], params: &mut [Param]) -> Result<crate::group::GroupMap, String> {
         use crate::group::GroupStage;
-        let (scales, scale_params, group_scales) = self.stored(shape, params)?;
+        let (scales, scale_params, group_scales, scale_kind) = self.stored(shape, params)?;
         let n = self.sizes(shape, &self.args, &["width"], "[args]")?;
         let mut consts = Vec::new();
         for c in &self.consts {
@@ -1083,7 +1090,7 @@ impl Description {
                 o => return Err(format!("{}: group_map stage op {o:?} is not load, gather, gather_row, pick, value, sum, max, scalar, store, put, planes, planes_load, conv or e4m3", self.name)),
             });
         }
-        Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales, scale_params, group_scales })
+        Ok(crate::group::GroupMap { width: n["width"], consts, stages, scales, scale_params, group_scales, scale_kind })
     }
 
     fn seq_kernel(&self, t: &Target, shape: &Shape) -> Result<Kernel, String> {
