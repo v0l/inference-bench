@@ -543,7 +543,8 @@ impl ImageModel {
     }
 
     pub fn run(&mut self, job: &MediaJob, on_event: &mut dyn FnMut(MediaEvent) -> bool) -> Result<MediaOutput> {
-        self.info.check(job, &kir::Target::sm_120())?;;
+        let target = crate::codegen::cuda_target(self.generator.context())?;
+        self.info.check(job, &target)?;
         let started = std::time::Instant::now();
         let default_offload = Pipeline::from_dir(&self.dir)?.options.offload_text_encoder;
         self.set_offload_text_encoder(job.offload_text_encoder.unwrap_or(default_offload));

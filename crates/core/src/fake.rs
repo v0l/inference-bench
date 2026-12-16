@@ -500,7 +500,7 @@ impl crate::native::Model for FakeImage {
     }
 
     fn generate_media(&mut self, job: &specrt::media::MediaJob, on_event: &mut dyn FnMut(specrt::media::MediaEvent) -> bool) -> anyhow::Result<specrt::media::MediaOutput> {
-        self.info.check(job)?;
+        self.info.check(job, &specrt::codegen::default_target())?;
         self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let started = std::time::Instant::now();
         let steps = job.steps.unwrap_or(self.info.default_steps);
