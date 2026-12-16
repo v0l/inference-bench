@@ -123,8 +123,10 @@ fn logits(b: &Built, tokens: &[u32]) -> Vec<f32> {
 
 fn offloaded_logits(b: &Built, tokens: &[u32], nvme: bool) -> Vec<f32> {
     let mut s = spec(b);
-    let m = s.moe.as_mut().unwrap();
-    let budget = s.moe.as_ref().map(|m| specrt::anatomy::expert_entry_bytes(&s, m).unwrap() * m.experts as u64 / 2).unwrap();
+    let anatomy = specrt::anatomy::ModelAnatomy::new(&s, 0, None);
+    let experts = anatomy.moe.as_ref().map(|m| m.routed_bytes).unwrap_or(0);
+    let resident = anatomy.total_bytes.saturating_sub(experts);
+    let budget = resident.max(experts / 2);
     let off = &mut s.runtime.offload;
     off.vram_budget = budget;
     off.host_budget = 0;

@@ -109,7 +109,7 @@ impl StackWeights {
 impl DeviceMoe {
     pub(super) fn upload(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, cached: Option<(&experts::ExpertStore, usize, usize)>) -> Result<Self> {
         let (stacks, host) = match cached {
-            Some((pool, entries, shared)) => (None, Some(experts::HostExperts::pack(pool, m, entries, shared)?)),
+            Some((pool, local, shared)) => (None, Some(experts::HostExperts::pack(pool, m, local, shared)?)),
             None => (Some(Stacks { gate: StackWeights::upload(stream, &m.gate)?, up: StackWeights::upload(stream, &m.up)?, down: StackWeights::upload(stream, &m.down)? }), None),
         };
         Ok(DeviceMoe {

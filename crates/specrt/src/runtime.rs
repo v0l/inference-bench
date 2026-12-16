@@ -205,7 +205,7 @@ fn expert_cache_mode(spec: &Spec) -> bool {
 fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &moe::experts::ExpertStore, i: usize, global: usize) -> Result<DeviceLayer> {
     let l = ck.layer_at(spec, i, global).with_context(|| format!("layer {global}"))?;
     let cached = match &spec.moe {
-        Some(m) if expert_cache_mode(spec) && l.moe.is_some() => Some((store, m.local_experts() + m.shared_slots(), m.expert_intermediate)),
+        Some(m) if expert_cache_mode(spec) && l.moe.is_some() => Some((store, m.local_experts(), m.shared_slots())),
         _ => None,
     };
     let up_m = |m: &Matrix| DeviceMatrix::upload(stream, m);

@@ -62,33 +62,37 @@ fn as_bytes<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
-fn comps(s: &Stacked) -> (Kind, Vec<(bool, &[u8])>) {
+fn comps(s: &Stacked) -> (Kind, Vec<(&[u8], usize)>) {
     match s {
-        Stacked::Bf16(w) => (Kind::Bf16, vec![(true, as_bytes(w))]),
-        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![(true, packed), (true, scales), (true, as_bytes(inv_global))]),
-        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![(true, values), (true, as_bytes(grid))]),
-        Stacked::Block { packed, scales } => (Kind::Block, vec![(true, packed), (true, scales)]),
-        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![(true, data), (true, as_bytes(tables))]),
-        Stacked::Trellis { tiles, slots, shared } => (Kind::Trellis, vec![(true, tiles), (true, as_bytes(slots)), (false, as_bytes(shared))]),
+        Stacked::Bf16(w) => (Kind::Bf16, vec![(as_bytes(w), usize::MAX)]),
+        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![(packed, usize::MAX), (scales, usize::MAX), (as_bytes(inv_global), usize::MAX)]),
+        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![(values, usize::MAX), (as_bytes(grid), usize::MAX)]),
+        Stacked::Block { packed, scales } => (Kind::Block, vec![(packed, usize::MAX), (scales, usize::MAX)]),
+        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![(data, usize::MAX), (as_bytes(tables), usize::MAX)]),
+        Stacked::Trellis { tiles, slots, shared } => (Kind::Trellis, vec![(tiles, 0), (as_bytes(slots), 0), (as_bytes(shared), 1)]),
     }
 }
 
 impl HostExperts {
-    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, entries: usize, shared_inter: usize) -> Result<Self> {
-        let all: Vec<(Kind, Vec<(bool, &[u8])>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
-        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(_, c)| c.len()).sum();
+    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, local: usize, shared: usize) -> Result<Self> {
+        let entries = local + shared;
+        let all: Vec<(Kind, Vec<(&[u8], usize)>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
+        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(c, _)| c.len()).sum();
         let mut parts = Vec::new();
         let mut at = 0;
-        for (kind, cs) in &all {
-            for (routed, c) in cs {
-                let shared_row = *kind == Kind::Trellis && !routed;
-                let (split, by) = if shared_row { (shared_inter.max(1), shared_inter.max(1)) } else { (entries, entries.max(1)) };
+        for (_, cs) in &all {
+            for (c, row) in cs {
+                let (split, by) = match row {
+                    0 => (local, local.max(1)),
+                    1 => (shared.max(1), shared.max(1)),
+                    _ => (entries, entries.max(1)),
+                };
                 ensure!(c.len() % by == 0, "expert tensor of {} bytes does not split into {split} experts", c.len());
                 parts.push(Part { offset: at, per: c.len() / split });
                 at += c.len();
             }
         }
-        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|c| c.1));
+        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|(c, _)| *c));
         let buf = match store.pool.alloc(total) {
             Ok(mut b) => {
                 let dst = b.as_mut_slice()?;
