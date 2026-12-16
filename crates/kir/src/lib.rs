@@ -44,6 +44,7 @@ pub mod rows;
 pub mod scan;
 pub mod stmt;
 pub mod target;
+pub mod trellis;
 pub mod vision;
 pub mod weight_quant;
 #[cfg(feature = "wgsl")]
