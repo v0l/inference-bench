@@ -2502,6 +2502,19 @@ fn moe_act(rule: &crate::family::FamilyQuant, q: Option<&serde_json::Value>) -> 
     compressed_act(rule, &g)
 }
 
+fn merge_quant(quant: Option<&serde_json::Value>, value: &serde_json::Value) -> serde_json::Value {
+    let mut out = value.clone();
+    if let Some(q) = quant.filter(|q| q.is_object()) {
+        let slot = out.as_object_mut().expect("a config object").entry("quantization_config").or_insert_with(|| serde_json::json!({}));
+        if let (Some(q), Some(slot)) = (q.as_object(), slot.as_object_mut()) {
+            for (k, v) in q {
+                slot.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    out
+}
+
 fn parse_quantization(rule: &crate::family::FamilyQuant, value: Option<&serde_json::Value>, layers: usize) -> Result<Quantization> {
     let Some(q) = value.filter(|v| !v.is_null()) else {
         return Ok(Quantization::weights(Quant::Bf16));
@@ -2804,6 +2817,7 @@ impl Spec {
             }
         })?;
         let quantization = parse_quantization(&family.quantization, quant_config.as_ref(), hf.num_hidden_layers);
+        let merged = merge_quant(quant_config.as_ref(), &value);
         let quant_map = match (quant_config.as_ref().map(|q| crate::quant_map::QuantMap::from_config(&family.quantization, q)), strict) {
             (None, _) => Default::default(),
             (Some(Ok(m)), _) => m,
@@ -3123,7 +3137,7 @@ impl Spec {
             mixer,
             hyper: family.hyper.read(&value),
             gated_residual: family.gated_residual.read(&value)?,
-            prelude: family.prelude.read(&value)?,
+            prelude: family.prelude.read(&merged)?,
             per_layer: family.per_layer.read(&value)?,
             block_residual: family.block_residual.read(&value),
             inputs: family.inputs.read(&outer)?,
