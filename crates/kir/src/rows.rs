@@ -150,6 +150,11 @@ pub fn index_topk_streams(t: &Target, max_keys: u32, candidates: u32, block: u32
     index_topk_shared_bytes(t, max_keys, candidates, block) > t.smem_static
 }
 
+pub fn index_topk_split(t: &Target, max_keys: u32, threads: u32, candidates: u32, block: u32, streamed: bool) -> u32 {
+    let _ = (threads, candidates, block, streamed);
+    1
+}
+
 pub fn index_topk_stream_chunk(threads: u32, candidates: u32, block: u32) -> u32 {
     if candidates > 0 && block > 0 { block * (threads / block).max(1) } else { threads.max(1) }
 }
