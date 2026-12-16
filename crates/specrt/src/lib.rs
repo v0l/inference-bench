@@ -52,6 +52,7 @@ pub mod media_encode;
 pub mod mp4;
 pub mod draft_block;
 pub mod mtp;
+pub mod notes;
 pub mod nvfp4;
 pub mod nvrtc;
 pub mod offload;

@@ -263,6 +263,8 @@ async fn request_scope(State(state): State<Arc<AppState>>, mut req: Request<Body
         prompt_tokens = tracing::field::Empty,
         completion_tokens = tracing::field::Empty,
         ttft_ms = tracing::field::Empty,
+        queue_ms = tracing::field::Empty,
+        admission_ms = tracing::field::Empty,
         decode_tok_s = tracing::field::Empty,
         finish_reason = tracing::field::Empty,
         status = tracing::field::Empty,
@@ -377,7 +379,7 @@ async fn landing(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     let info = json!({
         "name": "inference-bench",
         "version": env!("CARGO_PKG_VERSION"),
-        "git_hash": env!("INFERENCE_BENCH_GIT_HASH"),
+        "git_hash": inference_bench_core::logging::GIT_HASH,
         "uptime_secs": state.started.elapsed().as_secs(),
         "base_url": format!("http://{host}/v1"),
         "auth_required": state.auth_required(),
@@ -1127,20 +1129,12 @@ fn record_generation(state: &AppState, model: &str, g: &Generation, max_tokens: 
     span.record("prompt_tokens", g.prompt_tokens);
     span.record("completion_tokens", g.completion_tokens);
     span.record("ttft_ms", g.ttft_secs * 1000.0);
+    span.record("queue_ms", g.queue_secs * 1000.0);
+    span.record("admission_ms", g.admission_secs * 1000.0);
     span.record("decode_tok_s", decode_rate(g));
     span.record("finish_reason", reason);
     state.metrics.finished(model, reason);
     state.metrics.generation(model, g.prompt_tokens, g.completion_tokens, g.ttft_secs, g.completion_tokens.saturating_sub(1), g.decode_secs);
-    tracing::info!(
-        prompt_tokens = g.prompt_tokens,
-        completion_tokens = g.completion_tokens,
-        ttft_ms = g.ttft_secs * 1000.0,
-        queue_ms = g.queue_secs * 1000.0,
-        admission_ms = g.admission_secs * 1000.0,
-        decode_tok_s = decode_rate(g),
-        finish_reason = reason,
-        "generation finished"
-    );
 }
 
 pub(crate) fn now() -> i64 {

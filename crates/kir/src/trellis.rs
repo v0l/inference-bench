@@ -130,7 +130,8 @@ pub fn f64_to_f16(v: f64) -> u16 {
         Some(std::cmp::Ordering::Equal) if r % 2.0 == 1.0 => r + 1.0,
         _ => r,
     } * ulp;
-    if rounded >= 65520.0 {
+    let overflow = (2.0 - (-11f64).exp2()) * 15f64.exp2();
+    if rounded >= overflow {
         return sign | 0x7c00;
     }
     if rounded < min_normal {

@@ -531,19 +531,17 @@ impl Runtime {
         let pairs = (n * m.pairs()) as u32;
         let (h, inter) = (self.width(), m.expert_intermediate);
         let threads = kir::moe::EXPERT_THREADS;
-        let warps = (threads / self.target.warp_size) as usize;
         let block = kir::trellis::HADAMARD_BLOCK;
-        let smem = |k: usize, outputs: usize| (kir::trellis::smem_floats(k, warps, outputs) * std::mem::size_of::<f32>()) as u32;
         let mut b = self.launcher(self.kernel("moe_up_tr"));
         self.stack_args(&mut b, &st.gate);
         self.stack_args(&mut b, &st.up);
         b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
-        let config = LaunchConfig { grid_dim: (pairs, (inter / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: smem(h, 2) };
+        let config = LaunchConfig { grid_dim: (pairs, (inter / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_up_tr"] };
         unsafe { b.launch(config) }?;
         let mut b = self.launcher(self.kernel("moe_down_tr"));
         self.stack_args(&mut b, &st.down);
         b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
-        let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: smem(inter, 1) };
+        let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_down_tr"] };
         unsafe { b.launch(config) }?;
         Ok(())
     }

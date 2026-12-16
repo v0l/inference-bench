@@ -38,7 +38,9 @@ fn rename_old_ids(value: &toml::Table) -> Option<toml::Table> {
     let aliases: toml::Table = toml::from_str(include_str!("../spec-aliases.toml")).expect("spec-aliases.toml is valid");
     let old = value.get("rope")?.get("scaling")?.get("kind")?.as_str()?;
     let new = aliases.get("rope_scaling_kind")?.get(old)?.as_str()?;
-    tracing::warn!(old, new, "this rope scaling kind is renamed, update the spec");
+    if crate::notes::first("spec rope scaling kind renamed", &format!("{old} to {new}")) {
+        tracing::warn!(old, new, "this rope scaling kind is renamed, update the spec");
+    }
     let mut table = value.clone();
     *table.get_mut("rope")?.get_mut("scaling")?.get_mut("kind")? = toml::Value::String(new.to_string());
     Some(table)
@@ -49,7 +51,9 @@ pub fn check(text: &str) -> Result<Checked> {
         if !TOML_SPECS_ACCEPTED {
             bail!("TOML specs are no longer read: convert this file with `inference-bench kirlang convert --write FILE.toml` and use the .kir file");
         }
-        tracing::warn!("a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`");
+        if crate::notes::first("spec written as TOML", text.lines().find(|l| l.trim_start().starts_with("name")).unwrap_or_default().trim()) {
+            tracing::warn!("a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`");
+        }
     }
     let text = normalize(text)?;
     let text = text.as_ref();

@@ -122,7 +122,7 @@ fn kir_trellis_linear_timings_against_the_measured_bandwidth() {
         let t = Trellis { bits: 3, codebook: Codebook::Mul1 };
         let l = Linear::random(k, n, t, 7);
         let (tiles, slot) = l.upload(&stream);
-        for rows in [1usize, 4, 16] {
+        for rows in [1usize, 4, 16, 128, 512] {
             let dx = stream.clone_htod(&vec![0.5f32; rows * k]).unwrap();
             let mut dy = stream.alloc_zeros::<f32>(rows * n).unwrap();
             d.apply(&tiles, &slot, &dx, &mut dy, rows, l.shape).unwrap();

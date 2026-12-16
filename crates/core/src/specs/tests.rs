@@ -276,7 +276,7 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
     let all = list(&layers(&store, &[], &[]));
     assert!(all.iter().any(|l| l.name == "my_split" && l.loadable()), "kernel description listed: {:?}", all.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
-    let texts: Vec<String> = kernel_texts(&layers(&store, &[], &[]));
+    let texts: Vec<String> = kernel_files(&layers(&store, &[], &[])).into_iter().map(|(_, t)| t).collect();
     assert!(texts.iter().any(|t| t.contains("my_split")));
     let registry = specrt::kir_kernel::Registry::from_texts(texts.iter().map(String::as_str)).unwrap();
     assert!(registry.get("my_split").is_some());
@@ -284,6 +284,57 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
     assert!(registry.descriptions().count() >= 9);
     install_families(&layers(&store, &[], &[]));
     assert!(specrt::kir_kernel::Registry::active().get("my_split").is_some());
+}
+
+#[test]
+fn a_start_with_old_toml_specs_logs_each_warning_once() {
+    let logs = crate::logging::test_logs();
+    let data = temp("start-once");
+    let folder = data.join("user-specs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/specs-llama3-rope");
+    for f in std::fs::read_dir(&fixtures).unwrap().flatten() {
+        std::fs::copy(f.path(), folder.join(f.file_name())).unwrap();
+    }
+    for n in 0..4 {
+        std::fs::copy(fixtures.join("llama-3.2-1b.toml"), folder.join(format!("copy-{n}.toml"))).unwrap();
+    }
+    let layers = standard_layers(&data, std::slice::from_ref(&folder));
+    list(&layers);
+    list(&layers);
+    let warned = logs.snapshot(tracing::Level::WARN, "");
+    let mut counts = std::collections::BTreeMap::new();
+    for e in warned.iter().filter(|e| e.target.starts_with("specrt::spec")) {
+        *counts.entry(e.message.clone()).or_insert(0) += 1;
+    }
+    let toml_note = "a spec written as TOML loads in this release only; convert it with `inference-bench kirlang convert`";
+    assert!(counts.get(toml_note).copied().unwrap_or(0) <= 1, "{counts:?}");
+    assert!(specrt::notes::count("spec written as TOML") >= 5, "every old spec was counted");
+    let repeated: Vec<_> = counts.iter().filter(|(_, n)| **n > 1).collect();
+    assert!(repeated.is_empty(), "this process logged these more than once: {repeated:?}");
+    let ours = folder.join("family-base.toml").display().to_string();
+    let family: Vec<_> = warned.iter().filter(|e| e.message.starts_with("family specs do not parse") && e.field("file").is_some_and(|f| f.starts_with(&ours))).collect();
+    assert_eq!(family.len(), 1, "the broken family-base is reported once with its file");
+    assert_eq!(family[0].field("file"), Some(format!("{ours}:27").as_str()));
+    let summary = logs.snapshot(tracing::Level::INFO, "repeated note");
+    assert!(summary.iter().any(|e| e.field("note") == Some("spec written as TOML") && e.field("count").is_some_and(|c| c.parse::<usize>().unwrap() >= 5)), "{summary:?}");
+}
+
+#[test]
+fn a_family_spec_that_does_not_parse_is_named_with_its_file_and_line() {
+    let dir = temp("blame");
+    let broken = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/specs-llama3-rope/family-base.toml");
+    std::fs::copy(&broken, dir.join("family-base.toml")).unwrap();
+    for (name, text) in specrt::spec::EMBEDDED.iter().filter(|(n, t)| !n.starts_with("family-base") && table_of(t).is_some_and(|t| specrt::family::is_family(&t))) {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let layers = vec![SpecDir { path: dir.clone(), origin: SpecOrigin::Folder }];
+    let files: Vec<(PathBuf, String)> = family_files(&layers).into_iter().map(|(p, t, _)| (p, t)).collect();
+    assert!(specrt::family::Registry::from_texts(files.iter().map(|(_, t)| t.as_str())).is_err(), "the user's family-base.toml still has the old llama3 rope type");
+    let named = blame(&files, |t| specrt::family::Registry::from_texts(t.iter().copied()).map(|_| ()));
+    let text = std::fs::read_to_string(&broken).unwrap();
+    let line = text.lines().position(|l| l.trim_start().starts_with("llama3 = \"llama3\"")).unwrap() + 1;
+    assert_eq!(named, format!("{}:{line}", dir.join("family-base.toml").display()));
 }
 
 #[test]
