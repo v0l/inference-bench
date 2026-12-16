@@ -1,4 +1,4 @@
-// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
+// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 grid=65535 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
 // vision head_dim=128 hdp=128 precise=false gemm_smem=73728 flash_smem=69632
 typedef unsigned short bf16_t;
 

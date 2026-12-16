@@ -43,7 +43,7 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
         out.push_str(s);
     };
     if kernels.iter().any(|k| k.family.uses_shape()) {
-        push(&constants(&first.shape, &first.tuning));
+        push(&constants(&first.shape, &first.tuning, &first.target));
         push(&common());
     }
     let gate = if first.shape.gate_sigmoid { "la_sigmoid" } else { "silu" };

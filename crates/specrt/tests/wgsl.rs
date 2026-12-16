@@ -102,7 +102,18 @@ fn dequant_on_gpu(w: &mut Wgpu, rows: &DeviceRows) -> Vec<f32> {
     let out = w.alloc((nrows * rows.cols * 4) as u64).unwrap();
     let items = nrows * rows.cols;
     let groups = items.div_ceil(256) as u32;
-    let grid = [groups.min(wgsl::ROW_SPAN), groups.div_ceil(wgsl::ROW_SPAN), 1];
+    let t = specrt::backends::DeviceLimits {
+        max_buffer_bytes: 0,
+        max_binding_bytes: 0,
+        max_storage_buffers: 0,
+        max_workgroup_invocations: 256,
+        max_workgroup_storage: 16 * 1024,
+        max_workgroups_per_dimension: kir::CUDA_GRID_DIM,
+        subgroup_size: 0,
+        shader_f16: false,
+        coop_matrix: false,
+    };
+    let grid = wgsl::grid_for(groups, t.max_workgroup_invocations, t.max_workgroups_per_dimension);
     let params = [nrows as u32, rows.cols as u32, 0, 0, 0, 0, 0, 0];
     go(w, "dequant", &[&data, &table, &out], params, grid);
     read_f32(w, &out, items)

@@ -77,6 +77,8 @@ pub(crate) fn f32_literal(v: f64) -> String {
     format!("{v:e}f")
 }
 
+pub const WGPU_MAX_HEAD_DIM: u32 = 0x100;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WgslShape {
     pub hidden: usize,
@@ -85,6 +87,7 @@ pub struct WgslShape {
     pub heads: usize,
     pub kv_heads: usize,
     pub head_dim: usize,
+    pub max_grid_span: u32,
     pub qk_norm: bool,
     pub eps: f64,
     pub theta: f64,

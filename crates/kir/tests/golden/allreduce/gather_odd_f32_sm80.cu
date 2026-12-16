@@ -1,4 +1,4 @@
-// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
+// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 grid=65535 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
 // allreduce gather ranks=3 dtype=f32 threads=512 blocks=16 width=1001 each=334
 constexpr int AR_RANKS = 3;
 typedef unsigned short bf16_t;

@@ -1,4 +1,4 @@
-// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
+// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 grid=65535 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
 // linear GdnConv threads=256 smem=0 chunk=64 ksplit=4 cols=32
 //   LinearShape { key_heads: 16, value_heads: 48, head_dim: 128, conv_kernel: 4, tiled_value_heads: false }
 constexpr int LA_KH = 16;
@@ -40,7 +40,7 @@ constexpr int LA_FS_Q = LA_LO_QS ? 2 : 1;
 constexpr int LA_FS_A = LA_LO_AV ? 2 : 1;
 constexpr int LA_FS_K = LA_LO_KV ? 2 : 1;
 constexpr float LA_L2_EPS = 1e-6f;
-static_assert(LA_D % LA_COLS == 0 && LA_D <= 128, "linear head dim");
+static_assert(LA_D % LA_COLS == 0 && LA_D <= 256, "linear head dim");
 static_assert(LA_VH % LA_KH == 0, "linear head groups");
 
 __device__ __forceinline__ float silu(float x) {

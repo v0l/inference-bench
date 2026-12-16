@@ -1,7 +1,7 @@
 use crate::BlockSum;
 use crate::layout::Dialect;
 use crate::ops::WgslShape;
-use crate::prims::{Prim, PrimKernel, RowSource, WGSL_ELEMENT_SPAN, gumbel};
+use crate::prims::{Prim, PrimKernel, RowSource, gumbel};
 use std::fmt::Write as _;
 
 pub const MSL_ROPE_THREADS: u32 = 128;
@@ -36,10 +36,10 @@ fn float_lit(v: f64) -> String {
 
 pub fn prim(k: &PrimKernel) -> Result<String, String> {
     let body = match k.prim {
-        Prim::AddBias => bias(k.name),
+        Prim::AddBias => bias(k.name, k.target.element_span()),
         Prim::Embed { width, scale, source } => embed(k.name, width, scale, source),
         Prim::Sample { vocab } => sample(k.name, vocab, k.threads),
-        Prim::DequantRows => dequant_rows(k.name),
+        Prim::DequantRows => dequant_rows(k.name, k.target.element_span()),
         p => return Err(format!("{}: no Msl lowering for {p:?}", k.name)),
     };
     Ok(body)
@@ -63,17 +63,18 @@ pub fn prim_module(k: &PrimKernel) -> Result<String, String> {
     Ok(s)
 }
 
-fn bias(name: &str) -> String {
+fn bias(name: &str, span: u32) -> String {
     let mut s = header(name, &[("y", "device float*"), ("bias", "device const float*")]);
     let _ = write!(
         s,
-        "    uint idx = gid.x + gid.y * {WGSL_ELEMENT_SPAN}u;
+        "    uint idx = gid.x + gid.y * {span}u;
     if (idx >= p.a[0] * p.a[1]) {{
         return;
     }}
     y[idx] = y[idx] + bias[idx % p.a[1]];
 }}
-"
+",
+        span = span,
     );
     s
 }
@@ -114,11 +115,11 @@ fn embed(name: &str, width: usize, scale: f64, source: RowSource) -> String {
     }
 }
 
-fn dequant_rows(name: &str) -> String {
+fn dequant_rows(name: &str, span: u32) -> String {
     let mut s = header(name, &[("wdata", "device const uchar*"), ("rows", "device const uint*"), ("out", "device float*")]);
     let _ = write!(
         s,
-        "    uint idx = gid.x + gid.y * {WGSL_ELEMENT_SPAN}u;
+        "    uint idx = gid.x + gid.y * {span}u;
     uint nrows = p.a[0];
     uint cols = p.a[1];
     if (idx >= nrows * cols) {{
@@ -129,7 +130,8 @@ fn dequant_rows(name: &str) -> String {
     uint entry = rows[r];
     out[idx] = dequant_at(wdata, (ulong)(entry >> 3u) * 16ul, entry & 7u, c);
 }}
-"
+",
+        span = span,
     );
     s
 }

@@ -11,7 +11,7 @@ kernel void bias(
     uint3 wid [[threadgroup_position_in_grid]],
     uint3 lid [[thread_position_in_threadgroup]],
     uint3 gid [[thread_position_in_grid]]) {
-    uint idx = gid.x + gid.y * 8388608u;
+    uint idx = gid.x + gid.y * 4294967295u;
     if (idx >= p.a[0] * p.a[1]) {
         return;
     }

@@ -69,7 +69,9 @@ fn grid(n: usize, per: usize) -> u32 {
     n.div_ceil(per).max(1) as u32
 }
 
-pub const MAX_ROWS: usize = 65535;
+pub fn max_rows(t: &kir::Target) -> usize {
+    t.max_grid_dim as usize
+}
 
 fn rows_of(rows: &str, sh: &Shapes, seqs: usize) -> usize {
     match rows {

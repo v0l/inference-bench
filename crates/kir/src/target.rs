@@ -35,10 +35,12 @@ const FEATURES: [Feature; 11] = [
     Feature::NeuralAccel,
 ];
 
-const SMEM_RESERVED_PER_BLOCK: u32 = 1024;
 const CUDA_MAX_REGS: u32 = 255;
+pub const CUDA_MAX_HEAD_DIM: u32 = 0x100;
 const CUDA_STATIC_SMEM_PER_BLOCK: u32 = 48 * 1024;
 const CUDA_REGS_PER_SM: u32 = 64 * 1024;
+pub const CUDA_GRID_DIM: u32 = 0xffff;
+pub const SMEM_RESERVED_PER_BLOCK: u32 = 1024;
 pub const FAKE_DEVICE: &str = "the named test target, not a device query";
 pub const QUERIED_DEVICE: &str = "read from the CUDA device attributes";
 pub const NEURAL_ACCEL_FAMILY: u32 = 10;
@@ -55,6 +57,8 @@ pub struct Target {
     pub warp_size: u32,
     pub max_threads: u32,
     pub smem_limit: u32,
+    pub max_grid_dim: u32,
+    pub workgroup_bytes: u32,
     pub features: u32,
     pub graphs: bool,
     pub pdl: bool,
@@ -105,6 +109,8 @@ impl Target {
             warp_size: 32,
             max_threads: 1024,
             smem_limit,
+            max_grid_dim: CUDA_GRID_DIM,
+            workgroup_bytes: smem_limit,
             features,
             graphs: true,
             pdl: cc >= 90,
@@ -147,7 +153,34 @@ impl Target {
         Target::cuda(8, 0, 108, 163 * 1024)
     }
 
+    pub fn max_grid_span(&self) -> u32 {
+        self.max_grid_dim.saturating_mul(self.max_threads)
+    }
+
+    pub fn flash_coop_sbuf_bytes(&self, head_dim: u32) -> Option<u32> {
+        if !self.has(Feature::CoopMatrix) {
+            return None;
+        }
+        let lanes = self.max_threads;
+        let rows = crate::wgsl::FLASH_COOP_QUERIES / 8;
+        let score = rows.saturating_mul(lanes);
+        let partial = 4 * rows.saturating_mul(head_dim.div_ceil(8)).saturating_mul(8);
+        let need = score.max(partial).saturating_mul(4);
+        (need <= self.workgroup_bytes && head_dim <= self.max_head_dim()).then_some(need)
+    }
+
+    pub fn element_span(&self) -> u32 {
+        match self.language {
+            Language::Wgsl => self.max_grid_span(),
+            _ => u32::MAX,
+        }
+    }
+
     pub fn wgpu(max_threads: u32, smem_limit: u32) -> Target {
+        Target::wgpu_grid(max_threads, smem_limit, CUDA_GRID_DIM)
+    }
+
+    pub fn wgpu_grid(max_threads: u32, smem_limit: u32, max_grid_dim: u32) -> Target {
         Target {
             language: Language::Wgsl,
             compute_capability: (0, 0),
@@ -156,6 +189,8 @@ impl Target {
             warp_size: 1,
             max_threads,
             smem_limit,
+            max_grid_dim: max_grid_dim,
+            workgroup_bytes: smem_limit,
             features: 0,
             graphs: false,
             pdl: false,
@@ -168,7 +203,7 @@ impl Target {
     }
 
     pub fn wgpu_baseline() -> Target {
-        Target::wgpu(256, 16 * 1024)
+        Target::wgpu_grid(256, 16 * 1024, CUDA_GRID_DIM)
     }
 
     pub fn hip(gfx_major: u32, gfx_minor: u32, compute_units: u32, smem_limit: u32) -> Target {
@@ -180,6 +215,8 @@ impl Target {
             warp_size: 32,
             max_threads: 1024,
             smem_limit,
+            max_grid_dim: CUDA_GRID_DIM,
+            workgroup_bytes: smem_limit,
             features: bit(Feature::WarpShuffle) | bit(Feature::ShaderF16),
             graphs: false,
             pdl: false,
@@ -204,6 +241,8 @@ impl Target {
             warp_size: MSL_SIMD_WIDTH,
             max_threads: MSL_MAX_THREADS,
             smem_limit,
+            max_grid_dim: CUDA_GRID_DIM,
+            workgroup_bytes: smem_limit,
             features,
             graphs: false,
             pdl: false,
@@ -310,10 +349,41 @@ impl Target {
         Ok(())
     }
 
+    pub fn max_head_dim(&self) -> u32 {
+        match self.language {
+            Language::Wgsl => crate::ops::WGPU_MAX_HEAD_DIM,
+            Language::Cuda | Language::Hip => CUDA_MAX_HEAD_DIM,
+            Language::Msl => self.smem_limit.saturating_sub(self.smem_reserved_per_block()) / (crate::msl_flash::SIMD_WIDTH as u32),
+        }
+    }
+
+    pub fn flash_head_dim(&self, head_dim: u32) -> bool {
+        self.flash_smem_bytes(head_dim) <= self.workgroup_bytes && head_dim <= self.max_head_dim()
+    }
+
+    pub fn vision_head_dim(&self) -> u32 {
+        crate::vision::FLASH_BQ.max(1)
+    }
+
+    pub fn flash_smem_bytes(&self, head_dim: u32) -> u32 {
+        let (q, k) = (crate::msl_flash::QUERIES as u32, crate::msl_flash::KEYS as u32);
+        let tile = q.max(k).saturating_mul(head_dim);
+        let probs = crate::msl_flash::SIMDGROUPS as u32 * 8 * k;
+        let rows = crate::msl_flash::SIMDGROUPS as u32 * 8;
+        (tile + probs + rows) * 4
+    }
+
+    pub fn linear_head_dim(&self, head_dim: u32) -> bool {
+        match self.language {
+            Language::Cuda => head_dim != 0 && head_dim <= self.max_head_dim(),
+            _ => false,
+        }
+    }
+
     pub fn describe(&self) -> String {
         let features: Vec<String> = FEATURES.into_iter().filter(|f| self.has(*f)).map(|f| format!("{f:?}")).collect();
         format!(
-            "target {:?} cc={}.{}{} sms={} warp={} threads={} smem={} graphs={} pdl={} features=[{}]",
+            "target {:?} cc={}.{}{} sms={} warp={} threads={} smem={} grid={} graphs={} pdl={} features=[{}]",
             self.language,
             self.compute_capability.0,
             self.compute_capability.1,
@@ -322,6 +392,7 @@ impl Target {
             self.warp_size,
             self.max_threads,
             self.smem_limit,
+            self.max_grid_dim,
             self.graphs,
             self.pdl,
             features.join(",")

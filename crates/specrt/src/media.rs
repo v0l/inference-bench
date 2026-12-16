@@ -228,11 +228,11 @@ impl MediaInfo {
         }
     }
 
-    pub fn fits(&self, size: &str) -> bool {
-        parse_size(size).is_some_and(|(w, h)| self.tokens(w, h) <= crate::denoiser_cuda::MAX_ROWS)
+    pub fn fits(&self, size: &str, target: &kir::Target) -> bool {
+        parse_size(size).is_some_and(|(w, h)| self.tokens(w, h) <= crate::denoiser_cuda::max_rows(target))
     }
 
-    pub fn check(&self, job: &MediaJob) -> Result<()> {
+    pub fn check(&self, job: &MediaJob, target: &kir::Target) -> Result<()> {
         if job.kind != self.kind {
             return Err(invalid(format!("this is a {} model; a {} job does not run on it", self.kind.label(), job.kind.label())));
         }
@@ -250,13 +250,13 @@ impl MediaInfo {
             return Err(invalid(format!("size {}x{} is over 4096 on a side", job.width, job.height)));
         }
         let tokens = self.tokens(job.width, job.height) * self.latent_frames(job.frames);
-        if tokens > crate::denoiser_cuda::MAX_ROWS {
+        let max_rows = crate::denoiser_cuda::max_rows(target);
+        if tokens > max_rows {
             return Err(invalid(format!(
-                "size {}x{}{} is {tokens} latent tokens, over the {} one denoiser launch takes; pick a smaller size or fewer frames",
+                "size {}x{}{} is {tokens} latent tokens, over the {max_rows} one denoiser launch takes; pick a smaller size or fewer frames",
                 job.width,
                 job.height,
-                job.frames.map_or(String::new(), |f| format!(" at {f} frames")),
-                crate::denoiser_cuda::MAX_ROWS
+                job.frames.map_or(String::new(), |f| format!(" at {f} frames"))
             )));
         }
         if let Some(steps) = job.steps
@@ -349,7 +349,7 @@ pub fn info(dir: &Path) -> Result<MediaInfo> {
         fps: if video { fp.fps.max(1) } else { 0 },
         frame_step: if video { pipeline.values.get("temporal_scale").copied().unwrap_or(1.0) as usize } else { 0 },
     };
-    let sizes: Vec<String> = i.sizes.iter().filter(|s| i.fits(s)).cloned().collect();
+    let sizes: Vec<String> = i.sizes.iter().filter(|s| i.fits(s, &kir::Target::sm_120())).cloned().collect();
     ensure!(!sizes.is_empty(), "family {} offers no size this engine runs at pixel step {}", family.name, i.pixel_step);
     if !sizes.contains(&i.default_size) {
         i.default_size = sizes.iter().max_by_key(|s| parse_size(s).map_or(0, |(w, h)| w * h)).cloned().unwrap_or_default();
@@ -543,7 +543,7 @@ impl ImageModel {
     }
 
     pub fn run(&mut self, job: &MediaJob, on_event: &mut dyn FnMut(MediaEvent) -> bool) -> Result<MediaOutput> {
-        self.info.check(job)?;
+        self.info.check(job, &kir::Target::sm_120())?;;
         let started = std::time::Instant::now();
         let default_offload = Pipeline::from_dir(&self.dir)?.options.offload_text_encoder;
         self.set_offload_text_encoder(job.offload_text_encoder.unwrap_or(default_offload));
@@ -644,17 +644,17 @@ mod tests {
     fn a_job_is_checked_before_any_launch() {
         let i = info(&tiny()).unwrap();
         let ok = MediaJob::image("a fox", 32, 32, 1);
-        i.check(&ok).unwrap();
-        let bad = i.check(&MediaJob { width: 30, ..ok.clone() }).unwrap_err().to_string();
+        i.check(&ok, &kir::Target::sm_120()).unwrap();
+        let bad = i.check(&MediaJob { width: 30, ..ok.clone() }, &kir::Target::sm_120()).unwrap_err().to_string();
         assert!(bad.contains("not a multiple of 4") && bad.contains("nearest valid size is 32x32"), "{bad}");
-        let big = i.check(&MediaJob { width: 1024, height: 1024, ..ok.clone() }).unwrap_err().to_string();
+        let big = i.check(&MediaJob { width: 1024, height: 1024, ..ok.clone() }, &kir::Target::sm_120()).unwrap_err().to_string();
         assert!(big.contains("65536 latent tokens"), "{big}");
-        assert!(!i.sizes.contains(&"1024x1024".to_string()) && i.fits(&i.default_size), "{:?} {}", i.sizes, i.default_size);
-        assert!(i.check(&MediaJob { n: 9, ..ok.clone() }).is_err());
-        assert!(i.check(&MediaJob { prompt: " ".into(), ..ok.clone() }).is_err());
-        assert!(i.check(&MediaJob { sampler: Some("ddim".into()), ..ok.clone() }).unwrap_err().to_string().contains("euler"));
-        assert!(i.check(&MediaJob { kind: ModelKind::Video, ..ok.clone() }).is_err());
-        assert!(i.check(&MediaJob { frames: Some(5), ..ok }).is_err());
+        assert!(!i.sizes.contains(&"1024x1024".to_string()) && i.fits(&i.default_size, &kir::Target::sm_120()), "{:?} {}", i.sizes, i.default_size);
+        assert!(i.check(&MediaJob { n: 9, ..ok.clone() }, &kir::Target::sm_120()).is_err());
+        assert!(i.check(&MediaJob { prompt: " ".into(), ..ok.clone() }, &kir::Target::sm_120()).is_err());
+        assert!(i.check(&MediaJob { sampler: Some("ddim".into()), ..ok.clone() }, &kir::Target::sm_120()).unwrap_err().to_string().contains("euler"));
+        assert!(i.check(&MediaJob { kind: ModelKind::Video, ..ok.clone() }, &kir::Target::sm_120()).is_err());
+        assert!(i.check(&MediaJob { frames: Some(5), ..ok }, &kir::Target::sm_120()).is_err());
     }
 
     #[test]

@@ -7,7 +7,6 @@ pub const GEMM_THREADS: u32 = 256;
 pub const GEMM_SMEM: u32 = 3 * (128 * 32 * 2 * 2 + 128 * 32 * 2);
 pub const FLASH_BQ: u32 = 128;
 pub const FLASH_THREADS: u32 = 256;
-pub const MAX_HEAD_DIM: usize = 128;
 
 pub const KERNELS: &[&str] = &["vis_mma", "vis_split", "vis_layernorm", "vis_pos", "vis_rope_pack", "vis_flash", "vis_to_f16", "vis_pool"];
 pub const TILED_KERNELS: &[&str] = &["vis_assemble", "vis_rope_pairs", "vis_layernorm_f32", "vis_shuffle_norm"];
@@ -90,8 +89,8 @@ impl VisionKernel {
                 return bad(format!("needs {f:?}, which the target lacks"));
             }
         }
-        if self.head_dim == 0 || !self.head_dim.is_multiple_of(8) || self.head_dim > MAX_HEAD_DIM {
-            return bad(format!("head_dim {} must be a multiple of 8 and at most {MAX_HEAD_DIM}", self.head_dim));
+        if self.head_dim == 0 || !self.head_dim.is_multiple_of(8) || self.head_dim as u32 > t.vision_head_dim() {
+            return bad(format!("head_dim {} must be a multiple of 8 and at most {}, the tile footprint of {}", self.head_dim, t.vision_head_dim(), t.smem_fact()));
         }
         if GEMM_THREADS > t.max_threads || FLASH_THREADS > t.max_threads {
             return bad("the target has too few threads per block".into());

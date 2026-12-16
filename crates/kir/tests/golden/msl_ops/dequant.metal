@@ -125,7 +125,7 @@ kernel void dequant(
     uint3 wid [[threadgroup_position_in_grid]],
     uint3 lid [[thread_position_in_threadgroup]],
     uint3 gid [[thread_position_in_grid]]) {
-    uint idx = gid.x + gid.y * 8388608u;
+    uint idx = gid.x + gid.y * 4294967295u;
     uint nrows = p.a[0];
     uint cols = p.a[1];
     if (idx >= nrows * cols) {
