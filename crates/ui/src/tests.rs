@@ -3951,6 +3951,46 @@ fn two_gpu_27b_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> 
 }
 
 #[test]
+fn the_load_page_names_the_vram_ram_and_nvme_tiers_for_a_model_bigger_than_the_cards() {
+    let hub = PathBuf::from("/core/Backup/models/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots");
+    let Some(snap) = std::fs::read_dir(hub).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.join("config.json").exists())) else { return };
+    for (name, size) in [("tiers-desktop", egui::vec2(1280.0, 800.0)), ("tiers-phone", egui::vec2(390.0, 844.0))] {
+        let mut h = harness_at(name, Tab::Models, size);
+        let gpu = |total: u64| inference_bench_core::gpu::GpuStats {
+            name: "card".into(),
+            used_bytes: 0,
+            total_bytes: total << 30,
+            util_percent: None,
+            uuid: String::new(),
+            own_bytes: 0,
+            display: false,
+            index: None,
+            others: Vec::new(),
+        };
+        {
+            let app = h.state_mut();
+            app.gpu = vec![gpu(24)];
+            app.gpu_at = Some(Instant::now() + Duration::from_secs(600));
+            app.gpu_poll = Default::default();
+            let mut m = specrt::hardware::fake_gpus("box", 1, true);
+            m.gpus[0].free_bytes = 24 << 30;
+            app.hardware.machine = Some(m);
+        }
+        let Some(m) = inference_bench_core::library::local_model_at(&snap) else { return };
+        h.state_mut().library[0] = m.clone();
+        h.state_mut().open_load_dialog(&m);
+        h.state_mut().load.as_mut().unwrap().details = true;
+        h.run();
+        let solved = h.state().load.as_ref().unwrap().solved.clone();
+        let Some(Ok(s)) = solved else { panic!("no plan: {solved:?}") };
+        assert!(s.storage.is_some() && s.options.contains_key("runtime.offload.vram_budget"));
+        let out = shots_dir();
+        std::fs::create_dir_all(&out).unwrap();
+        h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
 fn the_user_settings_on_two_96gb_gpus_plan_across_both() {
     let mut h = two_gpu_27b_dialog("two96");
     {

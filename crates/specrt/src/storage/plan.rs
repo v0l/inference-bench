@@ -156,7 +156,8 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     let chunk = p.prefill_chunk.max(1) as u64;
     let seqs = p.seqs.max(1) as u64;
     let total_layers = a.layers.len();
-    let stages: Vec<(Option<usize>, usize, usize)> = if p.stages.is_empty() { vec![(None, 0, total_layers)] } else { p.stages.iter().map(|s| (Some(s.card), s.start, s.end.min(total_layers))).collect() };
+    let stages: Vec<(Option<usize>, usize, usize)> =
+        if p.stages.is_empty() { vec![(None, 0, total_layers)] } else { p.stages.iter().map(|s| (Some(s.card), s.start, s.end.min(total_layers))).collect() };
     let first_card = stages.first().and_then(|s| s.0);
     let last_card = stages.last().and_then(|s| s.0);
     let moe_before = |layer: usize| a.layers[..layer].iter().filter(|l| l.moe).count();
@@ -229,7 +230,7 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     out.push(Demand::uniform(Dataset::Embedding, embedding, (embedding / row.max(1)).max(1), embed_touched, row).on_card(first_card).resident_first());
     let head = crate::anatomy::quant_bytes(a.head_params, a.head_quant);
     if head > 0 {
-        out.push(Demand::uniform(Dataset::Head, head, 1, head, head / chunk).on_card(last_card));
+        out.push(Demand::uniform(Dataset::Head, head, 1, head, head / chunk).on_card(last_card).resident_first());
     }
     if x.engram_bytes > 0 {
         let rows = (x.engram_bytes / x.engram_row_bytes.max(1)).max(1);
@@ -313,6 +314,10 @@ impl StoragePlan {
 
     pub fn units_on(&self, dataset: Dataset, tier: Tier) -> u64 {
         self.rows.iter().filter(|r| r.dataset == dataset && r.tier == tier).map(|r| r.units).sum()
+    }
+
+    pub fn units_of_card(&self, dataset: Dataset, card: Option<usize>) -> u64 {
+        self.rows.iter().filter(|r| r.dataset == dataset && r.card == card).map(|r| r.units).sum()
     }
 
     pub fn units_on_card(&self, dataset: Dataset, card: usize) -> u64 {

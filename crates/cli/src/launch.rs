@@ -206,7 +206,18 @@ pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPl
     let source = TierSource::local(described.structure.clone());
     let devices = launch_devices(args);
     let target = specrt::solve::Target { context: Some(lp.ctx), memory: None, slots: Some(lp.seqs) };
-    let solved = if devices.is_empty() { None } else { Some(specrt::solve::solve(&specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target, pins: Default::default(), devices: &devices, spec: &described.spec, tiers: Some(&source) })) };
+    let solved = if devices.is_empty() {
+        None
+    } else {
+        Some(specrt::solve::solve(&specrt::solve::PlacementRequest {
+            mode: specrt::options::Profile::MaxPerformance,
+            target,
+            pins: Default::default(),
+            devices: &devices,
+            spec: &described.spec,
+            tiers: Some(&source),
+        }))
+    };
     let (mut report, refusal) = match solved {
         Some(Ok(s)) if s.storage.is_some() => (s.storage.unwrap(), s.shortfall),
         other => {

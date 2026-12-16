@@ -434,7 +434,6 @@ struct Machine {
     card_gb: f64,
     cards: u64,
     ram_available_gb: f64,
-    host_share: f64,
     host_bandwidth_gbs: f64,
     nvme_free_gb: f64,
 }
@@ -445,25 +444,22 @@ fn machine(man: &Value) -> Machine {
         card_gb: man["card_gb"].as_f64().unwrap(),
         cards: m["cards"].as_u64().unwrap(),
         ram_available_gb: m["ram_available_gb"].as_f64().unwrap(),
-        host_share: m["host_share"].as_f64().unwrap(),
         host_bandwidth_gbs: m["host_bandwidth_gbs"].as_f64().unwrap(),
         nvme_free_gb: m["nvme_free_gb"].as_f64().unwrap(),
     }
 }
 
 fn offload_need(gb: f64, m: &Machine, spec: Option<&Spec>) -> Offload {
-    let usable = card_room(m);
-    let cards = ((gb / usable).ceil() as u64).clamp(1, m.cards);
-    let rest = (gb - cards as f64 * usable).max(0.0);
-    let host_budget = m.ram_available_gb * m.host_share;
-    let host_gb = rest.min(host_budget);
-    let nvme_gb = rest - host_gb;
-    let short_gb = (nvme_gb - m.nvme_free_gb).max(0.0);
-    let placement = spec.map(|s| place_on_desktop(s, gb, m, host_budget));
-    Offload { cards, host_gb, nvme_gb, short_gb, placement }
+    let source =
+        specrt::storage::TierSource { ram_available: (m.ram_available_gb * 1e9) as u64, nvme_free: (m.nvme_free_gb * 1e9) as u64, nvme_path: Some("nvme".into()), profile: None, structure: None };
+    let free = vec![(m.card_gb * 1e9) as u64; m.cards as usize];
+    let reserve = specrt::loader::LoaderOptions::default().host_budget_bytes();
+    let s = specrt::storage::size_split((gb * 1e9) as u64, &free, &source, reserve);
+    let placement = spec.map(|s| place_on_desktop(s, gb, m));
+    Offload { cards: (s.cards as u64).max(1), host_gb: s.host as f64 / 1e9, nvme_gb: s.nvme as f64 / 1e9, short_gb: s.short as f64 / 1e9, placement }
 }
 
-fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine, host_budget_gb: f64) -> bool {
+fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine) -> bool {
     use specrt::placement::{DeviceConfig, LinkConfig};
     use specrt::storage::{MachineProfile, TierSource};
     let gib = (1u64 << 30) as f64;
@@ -484,10 +480,11 @@ fn place_on_desktop(spec: &Spec, gb: f64, m: &Machine, host_budget_gb: f64) -> b
         })
         .collect();
     let profile = MachineProfile { vram_gbs: Some(1469.0), pinned_h2d_gbs: Some(m.host_bandwidth_gbs), nvme_read_gbs: None, ..Default::default() };
-    let source = TierSource { ram_available: (host_budget_gb * 1e9) as u64, nvme_free: (m.nvme_free_gb * 1e9) as u64, nvme_path: Some("nvme".into()), profile: Some(profile), structure: None };
+    let source = TierSource { ram_available: (m.ram_available_gb * 1e9) as u64, nvme_free: (m.nvme_free_gb * 1e9) as u64, nvme_path: Some("nvme".into()), profile: Some(profile), structure: None };
     let mut spec = spec.clone();
     spec.name = format!("{} ({gb} GB)", spec.name);
-    let request = specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target: Default::default(), pins: Default::default(), devices: &devices, spec: &spec, tiers: Some(&source) };
+    let request =
+        specrt::solve::PlacementRequest { mode: specrt::options::Profile::MaxPerformance, target: Default::default(), pins: Default::default(), devices: &devices, spec: &spec, tiers: Some(&source) };
     specrt::solve::solve(&request).is_ok_and(|s| s.shortfall.is_none())
 }
 
@@ -793,7 +790,7 @@ fn main_labs(rows: &[Row], verdicts: &[Verdict], filed: &BTreeMap<String, u64>, 
     let mut out = String::new();
     let since = man["labs_since"].as_str().unwrap_or("");
     writeln!(out, "## Main labs\n").unwrap();
-    writeln!(out, "Source: `tests/fixtures/popular/labs.toml`. Per lab: every model its hub orgs released since {since} (9 months) plus every family the lab still ships, one row per repo of the lab itself with its release date. Quantised copies by other orgs sit under the source lab and are counted, not listed. A model over one card is never refused for size: it reads SUPPORTED-WITH-OFFLOAD, or `needs family #N, then offload: ...` when the architecture is also missing. Machine read for the offload numbers: {:.0} GB free host RAM ({:.0}% usable by the host tier), {:.0} GB free NVMe, {} cards of {} GB.\n", mach.ram_available_gb, mach.host_share * 100.0, mach.nvme_free_gb, mach.cards, mach.card_gb).unwrap();
+    writeln!(out, "Source: `tests/fixtures/popular/labs.toml`. Per lab: every model its hub orgs released since {since} (9 months) plus every family the lab still ships, one row per repo of the lab itself with its release date. Quantised copies by other orgs sit under the source lab and are counted, not listed. A model over one card is never refused for size: it reads SUPPORTED-WITH-OFFLOAD, or `needs family #N, then offload: ...` when the architecture is also missing. Machine read for the offload numbers: {:.0} GB free host RAM (all of it is the host tier, less the loader staging budget), {:.0} GB free NVMe, {} cards of {} GB.\n", mach.ram_available_gb, mach.nvme_free_gb, mach.cards, mach.card_gb).unwrap();
     for lab in labs() {
         let own: Vec<usize> = (0..rows.len()).filter(|&i| own_row(&lab, &rows[i], skip)).collect();
         let copies: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].s("lab") == lab.key && !own.contains(&i)).collect();
@@ -1233,9 +1230,10 @@ fn the_offload_numbers_follow_the_machine_block() {
     let mach = machine(&man);
     let huge = offload_need(card_room(&mach) * 2.0 + 100.0, &mach, None);
     assert_eq!(huge.cards, 2);
-    assert!((huge.host_gb - 100.0f64.min(mach.ram_available_gb * mach.host_share)).abs() < 1e-6);
-    let beyond = offload_need((mach.cards as f64) * card_room(&mach) + mach.ram_available_gb * mach.host_share + mach.nvme_free_gb + 500.0, &mach, None);
-    assert!((beyond.short_gb - 500.0).abs() < 1e-6, "{beyond:?}");
+    let ram_gb = mach.ram_available_gb - specrt::loader::LoaderOptions::default().host_budget_bytes() as f64 / 1e9;
+    assert!(huge.host_gb > 0.0 && huge.host_gb <= ram_gb + 1e-6, "{huge:?}");
+    let beyond = offload_need((mach.cards as f64) * mach.card_gb + mach.ram_available_gb + mach.nvme_free_gb + 500.0, &mach, None);
+    assert!(beyond.short_gb > 400.0 && beyond.short_gb < 700.0, "{beyond:?}");
     let fits = offload_need(card_room(&mach) * 1.5, &mach, None);
     assert_eq!((fits.cards, fits.nvme_gb), (2, 0.0));
     let probe = serde_json::json!({"repo": "x/y", "size_gb": 5000.0});

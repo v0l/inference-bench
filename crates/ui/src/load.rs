@@ -497,7 +497,12 @@ fn placement_bars(ui: &mut egui::Ui, inv: &inference_bench_core::inventory::Inve
     let head = Line::new().legend("load plan").size(10.5).show(ui);
     head.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "load plan"));
     for s in &solved.placement.stages {
-        let bytes = s.weight_bytes + s.kv_bytes + s.state_bytes;
+        let planned = solved
+            .storage
+            .as_ref()
+            .filter(|_| solved.options.contains_key(specrt::storage::OPT_VRAM_BUDGET))
+            .map(|r| r.rows.iter().filter(|x| x.card == Some(s.device) && (x.tier.starts_with("vram") || x.tier.starts_with("peer vram"))).map(|x| x.resident_bytes).sum::<u64>());
+        let bytes = planned.unwrap_or_else(|| (s.weight_bytes + s.kv_bytes + s.state_bytes).saturating_sub(s.offloaded_bytes));
         for name in s.device_name.split('+') {
             let card = inv.card(name);
             let label = card.map_or_else(|| specrt::hardware::display_name(name), |c| if c.local { c.short() } else { specrt::hardware::display_name(&c.name) });
@@ -941,7 +946,28 @@ pub fn concurrency_text(full: f64, ctx: usize) -> String {
     }
 }
 
+fn tiered(d: &LoadDialog) -> Option<&Solved> {
+    match &d.solved {
+        Some(Ok(s)) if s.shortfall.is_none() && s.options.contains_key(specrt::storage::OPT_VRAM_BUDGET) && s.storage.is_some() => Some(s),
+        _ => None,
+    }
+}
+
+fn tier_vram_bytes(s: &Solved) -> u64 {
+    s.storage.as_ref().map_or(0, |r| r.rows.iter().filter(|x| x.tier.starts_with("vram") || x.tier.starts_with("peer vram")).map(|x| x.resident_bytes).sum())
+}
+
 fn fit_line(d: &LoadDialog, env: &Env, e: &Estimate, spread: &Option<Result<Planned, String>>) -> Option<(bool, String)> {
+    if let Some(s) = tiered(d) {
+        let (vram, host, nvme) = s.storage.as_ref().map_or((0, 0, 0), |r| {
+            let on = |p: &str| r.rows.iter().filter(|x| x.dataset == specrt::storage::Dataset::Experts.label() && x.tier.starts_with(p)).map(|x| x.units).sum::<u64>();
+            (on("vram") + on("peer vram"), on("host"), on("nvme"))
+        });
+        return Some((
+            true,
+            format!("{} is more than the free gpu memory, so it is placed across VRAM, host RAM and NVMe: {vram} experts in VRAM, {host} in host RAM, {nvme} on NVMe", human_size(e.total())),
+        ));
+    }
     match e.free {
         Some(_) if env.gpus.len() > 1 => match spread {
             Some(Ok(p)) => {
@@ -1003,11 +1029,13 @@ fn result_card(ui: &mut egui::Ui, d: &LoadDialog, env: &Env, spread: &Option<Res
             };
             let a = d.anatomy().unwrap();
             let fits = d.max_that_fits(env.free);
-            let offload = d.choice.value("runtime.offload.vram_budget").as_u64().unwrap_or(0);
-            let total_tint = if e.fits() == Some(false) { FAULT } else { VALUE };
+            let offload =
+                tiered(d).and_then(|s| s.options.get(specrt::storage::OPT_VRAM_BUDGET)).and_then(Value::as_u64).unwrap_or_else(|| d.choice.value("runtime.offload.vram_budget").as_u64().unwrap_or(0));
+            let total_tint = if tiered(d).is_none() && e.fits() == Some(false) { FAULT } else { VALUE };
             let kv_tint = VALUE;
+            let gpu_memory = tiered(d).map_or(e.total(), tier_vram_bytes);
             let tiles = [
-                ("gpu memory", human_size(e.total()), total_tint),
+                ("gpu memory", human_size(gpu_memory), total_tint),
                 ("context", format!("{} tokens", tokens(d.ctx)), VALUE),
                 ("max that fits", fits.map_or("-".to_string(), |n| format!("{} tokens", tokens(n))), VALUE),
                 ("kv cache", human_size(e.kv), kv_tint),
@@ -1049,7 +1077,7 @@ fn result_card(ui: &mut egui::Ui, d: &LoadDialog, env: &Env, spread: &Option<Res
             let r = Line::new().legend("weights").column(ui, 120.0).value(human_size(e.weights)).show(ui);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("weights {}", human_size(e.weights))));
             Line::new().legend("kv cache").column(ui, 120.0).note(kv_text).show(ui);
-            Line::new().legend("offload").column(ui, 120.0).value(if offload > 0 { human_size(a.total_bytes.saturating_sub(offload)) } else { "none".to_string() }).show(ui);
+            Line::new().legend("offload").column(ui, 120.0).value(if offload > 0 { format!("{} stays on the gpu", human_size(offload)) } else { "none".to_string() }).show(ui);
             let full = concurrency(a, e.kv, d.ctx);
             let typical = concurrency(a, e.kv, TYPICAL_REQUEST.min(d.ctx));
             let words = if d.ctx > TYPICAL_REQUEST && typical >= 1.0 {
@@ -1131,8 +1159,11 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     let loaded_now = app.loaded_all();
     let alongside_block = (!loaded_now.is_empty())
         .then(|| {
-            app.alongside_blocked()
-                .or_else(|| est.as_ref().filter(|e| e.fits() == Some(false)).map(|e| format!("{} more than the free memory: unload a model first", human_size(e.total() - e.free.unwrap_or(0)))))
+            app.alongside_blocked().or_else(|| {
+                est.as_ref()
+                    .filter(|e| e.fits() == Some(false) && tiered(&d).is_none())
+                    .map(|e| format!("{} more than the free memory: unload a model first", human_size(e.total() - e.free.unwrap_or(0))))
+            })
         })
         .flatten();
     let (mut go, mut back, mut alongside) = (false, false, false);
@@ -1152,7 +1183,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         if let Some(why) = &alongside_block {
             status(ui, false, &format!("cannot load alongside: {why}"));
         }
-        if let Some(line) = crate::models::memory_shortfall(&d.model, &app.gpu) {
+        if let Some(line) = crate::models::memory_shortfall(&d.model, &app.gpu).filter(|_| tiered(&d).is_none()) {
             status(ui, false, &line);
         }
         footer(ui, |ui| {

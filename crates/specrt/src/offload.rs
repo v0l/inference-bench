@@ -942,18 +942,20 @@ pub fn plan_layers(layer_bytes: &[u64], always_resident: u64, settings: &Offload
 }
 
 fn plan_layers_inner(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSettings, swap_staging: u64) -> Result<OffloadPlan> {
-    let plan = assign_layers(layer_bytes, always_resident, settings, swap_staging)?;
-    if plan.nvme_bytes == 0 {
-        return Ok(plan);
+    if settings.nvme_path.is_none() {
+        let plan = assign_layers(layer_bytes, always_resident, settings, swap_staging)?;
+        if plan.nvme_bytes == 0 {
+            return Ok(plan);
+        }
     }
-    let slot = layer_bytes.iter().copied().max().unwrap_or(0).div_ceil(4096) * 4096;
-    let staging = slot * (settings.prefetch_depth.max(1) as u64 + 1);
+    let slot = layer_bytes.iter().copied().max().unwrap_or(0);
+    let staging = crate::storage::host_layer_staging(slot, settings.prefetch_depth);
     assign_layers(layer_bytes, always_resident, settings, staging + swap_staging)
 }
 
 fn assign_layers(layer_bytes: &[u64], always_resident: u64, settings: &OffloadSettings, host_staging: u64) -> Result<OffloadPlan> {
     let n = layer_bytes.len();
-    let staging = layer_bytes.iter().copied().max().unwrap_or(0) * (settings.prefetch_depth.max(1) as u64 + 1);
+    let staging = crate::storage::layer_staging(layer_bytes.iter().copied().max().unwrap_or(0), settings.prefetch_depth);
     let fixed = always_resident + staging;
     ensure!(settings.vram_budget >= fixed, "vram_budget {} cannot hold resident tensors and {} staging bytes", settings.vram_budget, fixed);
     let vram_left = settings.vram_budget - fixed;

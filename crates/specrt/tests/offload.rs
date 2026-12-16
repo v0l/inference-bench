@@ -108,6 +108,68 @@ fn layers_on_nvme_stream_bit_identically() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn the_planner_derived_offload_options_stream_bit_identically() {
+    use specrt::storage::{Card, Dataset, MachineInput, MachineProfile, Stage, TierSource, machine_plan};
+    let dir = "tiny-qwen3.5";
+    let base = spec_for(dir, 0);
+    let layers = specrt::anatomy::ModelAnatomy::new(&base, 0, Some(256)).layers.len();
+    let profile = MachineProfile { vram_gbs: Some(1469.0), pinned_h2d_gbs: Some(57.8), nvme_read_gbs: Some(12.0), ..Default::default() };
+    let nvme = std::env::temp_dir().join(format!("specrt-derived-nvme-{}", std::process::id()));
+    let source = TierSource { ram_available: 1 << 40, nvme_free: 1 << 40, nvme_path: Some(nvme.to_string_lossy().into_owned()), profile: Some(profile), structure: None };
+    let run = |free: u64| {
+        let cards = vec![Card { free_bytes: free, bandwidth_gbs: Some(1000.0), budget: None, context_overhead: 0 }];
+        machine_plan(&MachineInput { spec: &base, source: &source, cards, stages: vec![Stage { card: 0, start: 0, end: layers }], ctx: 256, seqs: 1, mtp: false })
+    };
+    let roomy = run(1 << 40);
+    let weights = roomy.plan.resident(Dataset::Weights, specrt::storage::Tier::Vram(0));
+    let fixed = roomy.plan.bytes_on_card(0) - weights - roomy.plan.resident(Dataset::Head, specrt::storage::Tier::Vram(0));
+    let mp = run(specrt::offload::EXPERT_CACHE_HEADROOM + fixed + weights / 2);
+    let get = |k: &str| mp.offload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    assert!(get(specrt::storage::OPT_VRAM_BUDGET) > 0, "{:?}", mp.offload);
+    let mut full = Runtime::load(&spec_for(dir, 0), 256).unwrap();
+    let p = prompt(40);
+    let want_prefill = full.trace_prefill(&p).unwrap();
+    let want_tokens = full.generate(&p, 16, Sampling::GREEDY).unwrap().tokens;
+    drop(full);
+    let mut spec = spec_for(dir, 0);
+    spec.runtime.offload.vram_budget = get(specrt::storage::OPT_VRAM_BUDGET);
+    spec.runtime.offload.host_budget = get(specrt::storage::OPT_HOST_BUDGET);
+    spec.runtime.offload.nvme_path = mp.offload.get(specrt::storage::OPT_NVME_PATH).and_then(|v| v.as_str()).map(String::from);
+    let mut off = Runtime::load(&spec, 256).unwrap();
+    let plan = off.offload_plan().unwrap().clone();
+    let sizes: Vec<u64> = plan.layers.iter().map(|l| l.bytes).collect();
+    println!(
+        "engine layer sizes {sizes:?} vram_bytes {} staging {} budget {}; plan embedding {} head {} layers {}",
+        plan.vram_bytes,
+        plan.staging_bytes,
+        spec.runtime.offload.vram_budget,
+        mp.plan.resident(Dataset::Embedding, specrt::storage::Tier::Vram(0)),
+        mp.plan.resident(Dataset::Head, specrt::storage::Tier::Vram(0)),
+        mp.plan.resident(Dataset::Weights, specrt::storage::Tier::Vram(0))
+    );
+    let count = |t: Tier| plan.layers.iter().filter(|l| l.tier == t).count() as u64;
+    let rows = |f: &dyn Fn(specrt::storage::Tier) -> bool| mp.plan.rows.iter().filter(|r| r.dataset == Dataset::Weights && f(r.tier)).map(|r| r.units).sum::<u64>();
+    println!(
+        "plan vram {} host {} nvme {}; engine vram {} host {} nvme {}",
+        rows(&|t| t.card().is_some()),
+        rows(&|t| t == specrt::storage::Tier::HostPinned),
+        rows(&|t| t == specrt::storage::Tier::Nvme),
+        count(Tier::Vram),
+        count(Tier::Host),
+        count(Tier::Nvme)
+    );
+    assert_eq!(count(Tier::Vram), rows(&|t| t.card().is_some()));
+    assert_eq!(count(Tier::Nvme), rows(&|t| t == specrt::storage::Tier::Nvme));
+    let got_prefill = off.trace_prefill(&p).unwrap();
+    assert_eq!(got_prefill.logits, want_prefill.logits, "prefill logits");
+    assert_eq!(off.generate(&p, 16, Sampling::GREEDY).unwrap().tokens, want_tokens);
+    println!("logits identical over {} values, {} greedy tokens identical; stats {:?}", got_prefill.logits.len(), want_tokens.len(), off.offload_stats());
+    drop(off);
+    let _ = std::fs::remove_dir_all(&nvme);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn a_budget_that_holds_everything_streams_nothing() {
     let rt = Runtime::load(&spec_for("tiny-qwen3.5", u64::MAX / 4), 256).unwrap();
     assert_eq!(rt.streamed_layers(), 0);

@@ -106,6 +106,25 @@ The layer split in `OffloadPlan` (`assign_layers`) takes how many layers go to V
 
 The load page (`ui/src/load.rs`), `launch --plan` (`cli/src/launch.rs`), `inference-bench plan` and the server's `for_options` all call `solve`, so they print the same rows. `offload::assign_layers` takes its per tier layer counts from `layer_split` (a `storage::plan` call) and no longer re fits each layer; `placement::fit_stage` no longer has its own host offload branch. `storage_solver.rs` pins the four machines for V4.1 Flash 1017 and fails when `offload_bytes`, `needed > available` style fits or per layer `vram_left -=` loops reappear outside the plan.
 
+Host RAM share: `TierSource::local` takes `MemAvailable` from `/proc/meminfo` as the host tier and `machine_plan` reserves the loader staging budget (`[runtime.loader] host_budget_mb`) from it, so there is no separate share constant. `popular_models.rs` sizes its offload text through `storage::size_split` (the same `plan`), not its own rule.
+
+The engine takes its numbers from the derived options: `OPT_VRAM_BUDGET` is the plan's weights, shared experts, embedding, head and expert KV on the card plus the layer staging ring and the expert cache headroom; `OPT_HOST_BUDGET` is the plan's pinned bytes plus the host staging ring. `storage_engine_split.rs` feeds those options to `plan_layers` and `expert_cache_slots` and checks the layer counts and slots equal the plan rows; `offload.rs::the_planner_derived_offload_options_stream_bit_identically` loads the tiny fixture on GPU1 with them and compares logits with the resident run.
+
+Every remaining comparison against card or budget bytes (grep of `free_bytes`, `memory_bytes`, `vram_budget`, `host_budget` in `solve.rs`, `solve/tiered.rs`, `placement.rs`, `offload.rs`):
+
+| Where | What it does | Why it stays |
+|---|---|---|
+| `placement.rs` `fit_stage` `needed > available` | VRAM only screen of a stage with no spill given | the stage search calls it thousands of times with no tiers; a spilled stage skips it and takes the plan's numbers |
+| `placement.rs` `plan` error text capacity sum | words in the refusal | message only |
+| `solve.rs` `within` | the user's `Target.memory` cap on the cards | a user limit, not a fit rule |
+| `solve.rs` device ordering by `memory_bytes` | picks the smallest card first for low memory | ordering, not a fit |
+| `solve/tiered.rs` `memory_bytes` | the cards' free bytes handed to `machine_plan`, and the proportional stage cut | inputs to the plan, not a decision |
+| `offload.rs` `assign_layers` `settings.vram_budget >= fixed` | refuses a budget below the resident tensors | a validity check on a typed budget; the split itself is `layer_split` |
+| `offload.rs` `check_swap_fits` | host budget against parked sessions | session parking, not weight placement |
+| `offload.rs` `Level::new(...)` | the capacity of the LRU page store | runtime cache size, not placement |
+| `stage.rs` `need + reserve <= free` | a remote stage's reserve | remote nodes have no tier profile yet |
+| `core/fit.rs` `total <= free` | the download estimate | runs before any machine profile is read |
+
 Still separate and not tiered: the VRAM only screening in `placement::fit_stage` (the inner loop of the stage search), the memory target in `solve::within`, the remote stage reserve in `stage.rs`, and the download size estimate in `core/fit.rs`.
 
 ## Residency selects the kernel (#2138)

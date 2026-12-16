@@ -7,7 +7,6 @@
  "machine": {
   "ram_total_gb": 66.7,
   "ram_available_gb": 10.9,
-  "host_share": 0.75,
   "host_bandwidth_gbs": 50.0,
   "nvme_free_gb": 976.2,
   "nvme_path": "~",

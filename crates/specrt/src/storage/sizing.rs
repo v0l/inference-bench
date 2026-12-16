@@ -18,6 +18,14 @@ pub fn kv_spare(free: usize, headroom: usize, vram_budget: u64, used: usize) -> 
     if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }
 }
 
+pub fn layer_staging(largest_layer: u64, prefetch_depth: usize) -> u64 {
+    largest_layer * (prefetch_depth.max(1) as u64 + 1)
+}
+
+pub fn host_layer_staging(largest_layer: u64, prefetch_depth: usize) -> u64 {
+    largest_layer.div_ceil(4096) * 4096 * (prefetch_depth.max(1) as u64 + 1)
+}
+
 pub fn stage_host_budget(host_budget: u64, stages: usize) -> u64 {
     if host_budget > 0 && stages > 1 { host_budget / stages as u64 } else { host_budget }
 }

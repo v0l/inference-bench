@@ -480,7 +480,6 @@ def machine_inputs():
     return {
         "ram_total_gb": round(meminfo["MemTotal"] / 1e9, 1),
         "ram_available_gb": round(meminfo["MemAvailable"] / 1e9, 1),
-        "host_share": cfg["host_share"],
         "host_bandwidth_gbs": cfg["host_bandwidth_gbs"],
         "nvme_free_gb": round(max(free.values()) / 1e9, 1),
         "nvme_path": max(free, key=free.get),
