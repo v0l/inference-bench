@@ -170,10 +170,7 @@ impl Target {
     }
 
     pub fn element_span(&self) -> u32 {
-        match self.language {
-            Language::Wgsl => self.max_grid_span(),
-            _ => u32::MAX,
-        }
+        self.max_grid_span()
     }
 
     pub fn wgpu(max_threads: u32, smem_limit: u32) -> Target {
