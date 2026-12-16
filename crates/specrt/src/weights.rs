@@ -2430,7 +2430,7 @@ impl Checkpoint {
             ensure!(trellis.dtype == Dtype::I16, "{m}.trellis is {:?}, not I16", trellis.dtype);
             let codebook = kir::trellis::MARKERS.iter().find(|(name, _)| self.has(&format!("{m}.{name}"))).map_or(kir::trellis::Codebook::ThreeInst, |(_, c)| *c);
             let (stored, shape) = kir::trellis::Trellis::from_shape(&trellis.shape, codebook).map_err(|e| anyhow::anyhow!("{m}: {e}"))?;
-            ensure!(stored == t, "{m} stores {stored:?} but the config says {t:?}");
+            ensure!(stored.bits == t.bits, "{m} stores {} bits per weight but the config says {}", stored.bits, t.bits);
             ensure!((shape.k(), shape.n()) == (k, n), "{m}.trellis covers {}x{}, expected {k}x{n}", shape.k(), shape.n());
             let half = |name: &str, len: usize| -> Result<Vec<u16>> {
                 let v = self.shaped(&format!("{m}.{name}"), &[len])?;
@@ -2438,7 +2438,7 @@ impl Checkpoint {
                 Ok(v.data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
             };
             tiles.extend_from_slice(trellis.data);
-            slots.extend(t.scale_slot(&half("suh", k)?, &half("svh", n)?).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+            slots.extend(stored.scale_slot(&half("suh", k)?, &half("svh", n)?).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
         }
         for s in 0..shared {
             shared_rows.extend_from_slice(&self.bf16(&format!("{}.weight", module(local + s, which)), &[rows, cols])?);
