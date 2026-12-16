@@ -1,9 +1,9 @@
 spec qwen3-0.6b
-target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 graphs=false pdl=false features=[]
-module hash 288df7d3e3e0624e
+target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[]
+module hash 91ea46501e9ca8e4
 
-== rmsnorm (dfc9813380035323)
-target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 graphs=false pdl=false features=[]
+== rmsnorm (a6dcc9514d19e5c8)
+target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[]
 kernel rmsnorm threads=256 smem=1024
   param x F32 Activation Read
   param weight F32 Weight Read
@@ -45,8 +45,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     }
 }
 
-== swiglu (c2b23dd811a1d0b0)
-target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 graphs=false pdl=false features=[]
+== swiglu (f5f65f616acee301)
+target Wgsl cc=0.0 sms=0 warp=1 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[]
 kernel swiglu threads=256 smem=0
   param gate_up F32 Activation Read
   param out F32 Activation Write

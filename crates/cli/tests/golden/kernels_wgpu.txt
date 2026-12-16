@@ -1,9 +1,9 @@
 spec qwen3-0.6b
-target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 graphs=false pdl=false features=[Subgroups,ShaderF16]
-module hash 889f05fb0942b06f
+target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[Subgroups,ShaderF16]
+module hash 3b1ed7338e01d0c8
 
-== rmsnorm (b8097bc7b58f6573)
-target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 graphs=false pdl=false features=[Subgroups,ShaderF16]
+== rmsnorm (aa833147e96d99d6)
+target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[Subgroups,ShaderF16]
 kernel rmsnorm threads=256 smem=1024
   param x F32 Activation Read
   param weight F32 Weight Read
@@ -45,8 +45,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     }
 }
 
-== swiglu (120b723c60c7da28)
-target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 graphs=false pdl=false features=[Subgroups,ShaderF16]
+== swiglu (c798fdca01b9a9b3)
+target Wgsl cc=0.0 sms=0 warp=32 threads=256 smem=16384 grid=65535 graphs=false pdl=false features=[Subgroups,ShaderF16]
 kernel swiglu threads=256 smem=0
   param gate_up F32 Activation Read
   param out F32 Activation Write
@@ -73,11 +73,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 == family DequantF16 (5 kernels)
-qkv_mma (26e3583c62dab1ca) threads=256 smem=2048 Tile { shape: GemmShape { n: 4096, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
-o_mma (573c7e7032e2c35c) threads=256 smem=2048 Tile { shape: GemmShape { n: 1024, k: 2048, epi: Residual, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
-gate_up_mma (4c7773ff69615ab6) threads=256 smem=2048 Tile { shape: GemmShape { n: 6144, k: 1024, epi: Act, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
-down_mma (f7c71d90f2326bd7) threads=256 smem=2048 Tile { shape: GemmShape { n: 1024, k: 3072, epi: Residual, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
-lm_head_mma (9919c0589295e8b0) threads=256 smem=2048 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
+qkv_mma (d6d1a525a08d5f3b) threads=256 smem=2048 Tile { shape: GemmShape { n: 4096, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
+o_mma (d4c368cebe6dab77) threads=256 smem=2048 Tile { shape: GemmShape { n: 1024, k: 2048, epi: Residual, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
+gate_up_mma (59195ac4ee8d64ef) threads=256 smem=2048 Tile { shape: GemmShape { n: 6144, k: 1024, epi: Act, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
+down_mma (931fa6b114334de6) threads=256 smem=2048 Tile { shape: GemmShape { n: 1024, k: 3072, epi: Residual, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
+lm_head_mma (defe9d6fcbb908d9) threads=256 smem=2048 Tile { shape: GemmShape { n: 151936, k: 1024, epi: Store, bias: false, act: Silu }, wf: Bf16, main: DequantF16 { tile: 16 }, token_major: false }
 enable f16;
 @group(0) @binding(0) var<storage, read> w: array<u32>;
 @group(0) @binding(1) var<storage, read> s: array<u32>;
