@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum Elem {
     E2m1,
     E4m3,
+    Int4,
     Int8,
 }
 
@@ -14,6 +15,7 @@ pub enum Elem {
 pub enum ScaleKind {
     E8m0,
     E4m3,
+    F16,
     F32,
 }
 
@@ -35,7 +37,9 @@ impl Elem {
     pub fn bits(self) -> usize {
         match self {
             Elem::E2m1 => 4,
-            Elem::E4m3 | Elem::Int8 => 8,
+            Elem::E4m3 => 8,
+            Elem::Int4 => 4,
+            Elem::Int8 => 8,
         }
     }
 
@@ -43,19 +47,29 @@ impl Elem {
         match self {
             Elem::E2m1 => crate::nvfp4::e2m1_to_f32(code),
             Elem::E4m3 => crate::weights::e4m3_to_f32(code),
+            Elem::Int4 => f32::from(code as i8 - 8),
             Elem::Int8 => f32::from(code as i8),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Elem::E2m1 => "e2m1",
+            Elem::E4m3 => "e4m3",
+            Elem::Int4 => "int4",
+            Elem::Int8 => "int8",
         }
     }
 }
 
 impl ScaleKind {
-    fn value(self, code: u8) -> f32 {
+    fn value(self, code: &[u8]) -> f32 {
         match self {
-            ScaleKind::E8m0 if code == 0 => f32::from_bits(0x0040_0000),
-            ScaleKind::E8m0 if code == 0xff => f32::NAN,
-            ScaleKind::E8m0 => f32::from_bits(u32::from(code) << 23),
-            ScaleKind::E4m3 => crate::weights::e4m3_to_f32(code),
-            ScaleKind::F32 => f32::from(code),
+            ScaleKind::E8m0 if code[0] == 0 => f32::from_bits(0x0040_0000),
+            ScaleKind::E8m0 if code[0] == 0xff => f32::NAN,
+            ScaleKind::E8m0 => f32::from_bits(u32::from(code[0]) << 23),
+            ScaleKind::E4m3 => crate::weights::e4m3_to_f32(code[0]),
+            ScaleKind::F16 => crate::weights::f16_to_f32(u16::from(code[0]) | (u16::from(code[1]) << 8)),
+            ScaleKind::F32 => f32::from_le_bytes(code.try_into().unwrap()),
         }
     }
 }
@@ -99,8 +113,12 @@ impl BlockFormat {
     pub fn decode(&self, packed: &[u8], scales: &[u8], out: &mut Vec<f32>) -> Result<()> {
         self.check()?;
         let per_group = self.group * self.elem.bits() / 8;
-        ensure!(packed.len() == scales.len() * per_group, "{} packed bytes do not match {} scales of {} values", packed.len(), scales.len(), self.group);
-        for (block, &s) in packed.chunks(per_group).zip(scales) {
+        let bytes = match self.scale {
+            ScaleKind::F16 => 2,
+            _ => 1,
+        };
+        ensure!(packed.len() == scales.len() / bytes * per_group, "{} packed bytes do not match {} scales of {} values", packed.len(), scales.len() / bytes, self.group);
+        for (block, s) in packed.chunks(per_group).zip(scales.chunks(bytes)) {
             let scale = self.scale.value(s);
             match self.elem.bits() {
                 4 => block.iter().for_each(|&b| {
@@ -123,12 +141,12 @@ impl BlockFormat {
         let elem = match self.elem {
             Elem::E2m1 => kir::dequant::Elem::E2m1,
             Elem::E4m3 => kir::dequant::Elem::E4m3,
-            Elem::Int8 => bail!("int8 blocks have no device dequant"),
+            Elem::Int4 | Elem::Int8 => bail!("{} blocks have no device dequant", self.elem.label()),
         };
         let scale = match self.scale {
             ScaleKind::E8m0 => kir::dequant::Scale::E8m0,
             ScaleKind::E4m3 => kir::dequant::Scale::E4m3,
-            ScaleKind::F32 => bail!("a one byte scale cannot be f32"),
+            ScaleKind::F32 | ScaleKind::F16 => bail!("a sub byte scale has no device dequant"),
         };
         kir::dequant::BlockDequant::new(target, elem, scale, self.group as u32).map_err(anyhow::Error::msg)
     }
