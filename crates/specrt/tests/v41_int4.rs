@@ -123,3 +123,17 @@ fn the_int4_table_gives_the_same_logits_as_the_format_it_stands_in_for() {
     let (_, fp8) = run(REAL, &spec_of(REAL));
     assert_eq!(greedy, fp8, "decode greedy");
 }
+
+#[test]
+#[ignore = "needs a CUDA GPU and scripts/tiny_deepseek_v41.py int4 output in SPECRT_REF_DIR"]
+fn a_hosted_int4_table_gives_the_same_logits() {
+    let mut s = spec_of(INT4);
+    for h in s.prelude.as_mut().unwrap().host.values_mut() {
+        h.min_bytes = 0;
+    }
+    s.runtime.offload.vram_budget = u64::MAX / 4;
+    let (max_abs, greedy) = run(INT4, &s);
+    eprintln!("{INT4} hosted prefill max_abs {max_abs}");
+    assert!(max_abs < 5e-2, "max abs diff {max_abs}");
+    assert_eq!(greedy, reference(INT4).1, "decode greedy");
+}
