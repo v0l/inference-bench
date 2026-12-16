@@ -492,7 +492,7 @@ pub fn intern_public(name: &str) -> &'static str {
     intern(name)
 }
 
-type StoredScales = (Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32)>);
+type StoredScales = (Vec<(String, f32)>, Vec<String>, Vec<(String, String, u32, crate::group::GroupScale)>);
 
 pub(crate) fn intern(name: &str) -> &'static str {
     static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -659,7 +659,6 @@ impl Description {
         let mut groups = Vec::new();
         for (p, q) in self.param.iter().zip(params.iter_mut()) {
             if p.scale_of.is_some() {
-                q.ty = Scalar::U8;
                 scale_params.push(p.name.clone());
             }
         }
@@ -673,25 +672,39 @@ impl Description {
                 Some(Value::String(s)) => s.clone(),
                 Some(v) => return Err(format!("{}: {prefix}_dtype is {v}, not a dtype word", self.name)),
             };
+            let group = |dtype: &str| -> Result<u32, String> {
+                match shape.get(&format!("{prefix}_group")) {
+                    Some(Value::Integer(i)) if *i > 0 => Ok(*i as u32),
+                    Some(Value::Float(f)) if *f > 0.0 && f.fract() == 0.0 => Ok(*f as u32),
+                    _ => Err(format!("{}: {prefix}_dtype {dtype} needs a positive {prefix}_group", self.name)),
+                }
+            };
+            let scale_of = |dtype: &str| -> Result<String, String> {
+                self.param
+                    .iter()
+                    .find(|s| s.scale_of.as_deref() == Some(p.name.as_str()))
+                    .map(|s| s.name.clone())
+                    .ok_or_else(|| format!("{}: {prefix}_dtype {dtype} needs a param with scale_of = {:?}", self.name, p.name))
+            };
+            if dtype == "int4s16" {
+                q.ty = Scalar::U8;
+                let group = group("int4s16")?;
+                let scale = scale_of("int4s16")?;
+                groups.push((p.name.clone(), scale, group, crate::group::GroupScale::F16));
+                scales.push((p.name.clone(), 1.0));
+                continue;
+            }
             q.ty = match dtype.as_str() {
                 "f32" => Scalar::F32,
                 "bf16" => Scalar::Bf16,
                 "fp8" | "fp8g" => Scalar::U8,
                 "f16" => Scalar::F16,
-                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, f16, fp8 or fp8g", self.name)),
+                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, f16, fp8, fp8g or int4s16", self.name)),
             };
             if dtype == "fp8g" {
-                let group = match shape.get(&format!("{prefix}_group")) {
-                    Some(Value::Integer(i)) if *i > 0 => *i as u32,
-                    Some(Value::Float(f)) if *f > 0.0 && f.fract() == 0.0 => *f as u32,
-                    _ => return Err(format!("{}: {prefix}_dtype fp8g needs a positive {prefix}_group", self.name)),
-                };
-                let scale = self
-                    .param
-                    .iter()
-                    .find(|s| s.scale_of.as_deref() == Some(p.name.as_str()))
-                    .ok_or_else(|| format!("{}: {prefix}_dtype fp8g needs a param with scale_of = {:?}", self.name, p.name))?;
-                groups.push((p.name.clone(), scale.name.clone(), group));
+                let group = group("fp8g")?;
+                let scale = scale_of("fp8g")?;
+                groups.push((p.name.clone(), scale, group, crate::group::GroupScale::E4m3));
                 scales.push((p.name.clone(), 1.0));
                 continue;
             }

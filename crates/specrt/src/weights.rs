@@ -1946,7 +1946,7 @@ impl Checkpoint {
                 "bf16" => 2,
                 _ => 1,
             };
-            let row = spec.prelude_weight_len(&h.row, i)? * elem;
+            let row = spec.prelude_weight_len(&h.row, i)? * elem / if h.scale && dtype == "int4s16" { 2 } else { 1 };
             let all = self.shape_of(&name)?.iter().product::<usize>() * self.dtype_of(&name)?.bitsize() / 8;
             ensure!(row > 0 && all.is_multiple_of(row), "{name} holds {all} bytes, not whole rows of {row}");
             if (all as u64) < h.min_bytes {
@@ -2053,11 +2053,16 @@ impl Checkpoint {
                 continue;
             }
             let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
+            let f16s = name
+                .strip_suffix(".weight")
+                .map(|m| format!("{m}.scale"))
+                .filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
                 Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
                 Dtype::F8_E4M3 => "fp8",
                 Dtype::F8_E8M0 => "e8m0",
+                Dtype::U8 if f16s.is_some() => "int4s16",
                 _ => "f32",
             };
             pre.words.insert(format!("{prefix}_dtype"), dtype.into());
@@ -2066,6 +2071,11 @@ impl Checkpoint {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
                 ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one e8m0 scale per group of {name} {w:?}");
                 pre.params.insert(format!("{prefix}_group"), (w[1] / s[1]) as f64);
+            }
+            if let ("int4s16", Some(scale)) = (dtype, &f16s) {
+                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
+                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
+                pre.params.insert(format!("{prefix}_group"), (w[1] / s[1] * 2) as f64);
             }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
