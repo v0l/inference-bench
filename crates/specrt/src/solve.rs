@@ -104,6 +104,7 @@ struct Search<'a> {
     devices: Vec<Device>,
     native: usize,
     kinds: Vec<Kind>,
+    kernel: Option<String>,
 }
 
 fn matched(a: &Device, b: &Device) -> bool {
@@ -158,7 +159,7 @@ impl<'a> Search<'a> {
                 kinds.extend(tp_kinds(req.spec, &devices));
             }
         }
-        let mut search = Search { req, devices, native, kinds };
+        let mut search = Search { req, devices, native, kinds, kernel: None };
         match search.pinned_tp() {
             Some(1) => search.kinds.retain(|k| !matches!(k, Kind::Tp(..))),
             Some(n) if n > 1 => {
@@ -376,6 +377,9 @@ impl<'a> Search<'a> {
         if context < self.req.target.context.unwrap_or(context) {
             reasons.push(format!("context limited to the model's {context}"));
         }
+        if let Some(why) = self.kernel.as_ref().filter(|_| context == self.native) {
+            reasons.push(format!("context {why}"));
+        }
         let strategy = self.strategy_line(kind, &placement, o, tokens, context);
         let mut options = self.req.mode.values();
         options.insert(PIN_KV_DTYPE.into(), json!(if o.dtype.is_fp8() { "fp8" } else { "f16" }));
@@ -528,7 +532,103 @@ fn for_devices(spec: &Spec, opts: &crate::serve::ServeOptions, tp: usize, device
 }
 
 pub fn solve(req: &PlacementRequest) -> Result<Solved> {
-    let search = Search::new(req)?;
+    let targets = kernel_targets(req.devices);
+    solve_on(req, &targets)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelBound {
+    pub max: usize,
+    pub limit: Option<String>,
+}
+
+impl KernelBound {
+    pub fn binds(&self, context: usize) -> bool {
+        self.limit.is_some() && context > self.max
+    }
+}
+
+pub fn kernel_targets(devices: &[DeviceConfig]) -> Vec<kir::Target> {
+    let mut out: Vec<kir::Target> = Vec::new();
+    for d in devices.iter().filter(|d| !d.wgpu && d.address.is_none()) {
+        if let Some(t) = d.ordinal.and_then(|o| crate::codegen::device_target(o).ok())
+            && !out.contains(&t)
+        {
+            out.push(t);
+        }
+    }
+    if out.is_empty() {
+        out.push(crate::codegen::default_target());
+    }
+    out
+}
+
+fn kernel_planes(spec: &Spec) -> usize {
+    if spec.runtime.kv_dtype.is_fp8() { 1 } else { 2 }
+}
+
+fn builds_at(spec: &Spec, target: &kir::Target, context: usize) -> Result<(), String> {
+    crate::codegen::context_kernels(spec, kernel_planes(spec), context, target).map_err(|e| format!("{e:#}"))
+}
+
+fn limit_text(max: usize, err: &str) -> String {
+    let (kernel, why) = err.split_once(": ").filter(|(k, _)| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).unwrap_or(("", err));
+    if kernel.is_empty() { format!("limited by the kernels: at most {max} tokens ({why})") } else { format!("limited by the {kernel} kernel: at most {max} tokens ({why})") }
+}
+
+pub fn kernel_bound(spec: &Spec, targets: &[kir::Target], ceiling: usize) -> KernelBound {
+    type Key = (String, usize, String);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Key, KernelBound>>> = std::sync::OnceLock::new();
+    let id = serde_json::to_string(spec).map(|s| kir::fnv_hash(&s)).unwrap_or_default();
+    let mut best = KernelBound { max: ceiling, limit: None };
+    for t in targets {
+        let key = (id.clone(), ceiling, t.describe());
+        let cache = CACHE.get_or_init(Default::default);
+        let found = cache.lock().ok().and_then(|c| c.get(&key).cloned());
+        let b = found.unwrap_or_else(|| {
+            let b = search_bound(spec, t, ceiling);
+            if let Ok(mut c) = cache.lock() {
+                c.insert(key, b.clone());
+            }
+            b
+        });
+        if b.max < best.max || (b.limit.is_some() && best.limit.is_none() && b.max == best.max) {
+            best = b;
+        }
+    }
+    best
+}
+
+fn search_bound(spec: &Spec, target: &kir::Target, ceiling: usize) -> KernelBound {
+    let ceiling = ceiling.max(1);
+    let Err(top) = builds_at(spec, target, ceiling) else { return KernelBound { max: ceiling, limit: None } };
+    let (mut lo, mut hi, mut err) = (0usize, ceiling, top);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        match builds_at(spec, target, mid) {
+            Ok(()) => lo = mid,
+            Err(e) => {
+                hi = mid;
+                err = e;
+            }
+        }
+    }
+    KernelBound { max: lo, limit: Some(limit_text(lo, &err)) }
+}
+
+pub fn solve_on(req: &PlacementRequest, targets: &[kir::Target]) -> Result<Solved> {
+    let ceiling = crate::engine::model_max_context(req.spec).unwrap_or(crate::anatomy::DEFAULT_MAX_CONTEXT).max(req.target.context.unwrap_or(0));
+    let bound = kernel_bound(req.spec, targets, ceiling);
+    if let (Some(c), Some(why)) = (req.target.context, &bound.limit)
+        && c > bound.max
+    {
+        bail!("context {c} is refused for {}: {why}", req.spec.name);
+    }
+    let mut search = Search::new(req)?;
+    if bound.limit.is_some() {
+        search.native = search.native.min(bound.max.max(1));
+        search.kernel = bound.limit.clone();
+    }
     let cards = solve_cards(&search, req);
     let Some(source) = req.tiers else { return cards };
     let wants_tiers = req.spec.moe.is_some() && cards.as_ref().map_or(true, |s| s.shortfall.is_some());

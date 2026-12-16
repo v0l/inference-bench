@@ -896,11 +896,43 @@ pub fn kir_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>
 }
 
 pub fn cuda_target(ctx: &cudarc::driver::CudaContext) -> Result<kir::Target> {
-    use cudarc::driver::sys::CUdevice_attribute as A;
     let (major, minor) = ctx.compute_capability()?;
-    let sms = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as u32;
-    let smem = ctx.attribute(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)? as u32;
-    Ok(kir::Target::cuda(major as u32, minor as u32, sms, smem))
+    target_from(major as u32, minor as u32, |a| Ok(ctx.attribute(a)? as u32))
+}
+
+fn target_from(major: u32, minor: u32, at: impl Fn(cudarc::driver::sys::CUdevice_attribute) -> Result<u32>) -> Result<kir::Target> {
+    use cudarc::driver::sys::CUdevice_attribute as A;
+    let caps = kir::DeviceCaps {
+        sm_count: at(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?,
+        max_threads: at(A::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK)?,
+        warp_size: at(A::CU_DEVICE_ATTRIBUTE_WARP_SIZE)?,
+        smem_optin: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)?,
+        smem_static: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)?,
+        smem_reserved: at(A::CU_DEVICE_ATTRIBUTE_RESERVED_SHARED_MEMORY_PER_BLOCK)?,
+        regs_per_sm: at(A::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR)?,
+        regs_per_thread: kir::Target::cuda(major, minor, 0, 0).max_regs,
+    };
+    Ok(kir::Target::cuda(major, minor, caps.sm_count, caps.smem_optin).with_caps(caps))
+}
+
+pub fn device_target(ordinal: usize) -> Result<kir::Target> {
+    use cudarc::driver::result;
+    use cudarc::driver::sys::CUdevice_attribute as A;
+    anyhow::ensure!(crate::hardware::cuda_present(), "no CUDA driver library on this machine");
+    result::init().map_err(|e| anyhow::anyhow!("no CUDA driver: {e:?}"))?;
+    let dev = result::device::get(ordinal as i32).map_err(|e| anyhow::anyhow!("CUDA device {ordinal}: {e:?}"))?;
+    let at = |a| -> Result<u32> { Ok(unsafe { result::device::get_attribute(dev, a) }.map_err(|e| anyhow::anyhow!("CUDA device {ordinal}: {e:?}"))? as u32) };
+    target_from(at(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)?, at(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR)?, at)
+}
+
+pub fn context_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<()> {
+    rope_kernels(spec, kv_planes, max_ctx, target)?;
+    described_kernels(spec, kv_planes, max_ctx, target)?;
+    mixer_kernels(spec, kv_planes, max_ctx, target)?;
+    block_draft_kernels(spec, kv_planes, max_ctx, target)?;
+    prelude_kernels(spec, max_ctx, target)?;
+    prelude_variants(spec, max_ctx, target)?;
+    Ok(())
 }
 
 pub fn default_target() -> kir::Target {

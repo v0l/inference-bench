@@ -175,8 +175,8 @@ struct Slots {
     passes: Vec<PassSlots>,
 }
 
-fn slot_fit(floats: u64, threads: u32) -> bool {
-    let regs = (65536 / threads.max(1) as u64).min(255);
+fn slot_fit(t: &Target, floats: u64, threads: u32) -> bool {
+    let regs = (t.regs_per_sm as u64 / threads.max(1) as u64).min(t.max_regs as u64);
     floats <= regs.saturating_sub(SLOT_RESERVED_REGS)
 }
 
@@ -327,7 +327,7 @@ impl Compose {
         if self.rows.address == Address::Base && row { format!("({p} + base)") } else { p.to_string() }
     }
 
-    fn slots(&self, v: &Vector, passes: &[Vec<String>], threads: u32) -> Option<Slots> {
+    fn slots(&self, t: &Target, v: &Vector, passes: &[Vec<String>], threads: u32) -> Option<Slots> {
         if self.rows.iter != Iter::Block || passes.len() < 2 || threads == 0 {
             return None;
         }
@@ -346,7 +346,7 @@ impl Compose {
                     break;
                 }
             }
-            if reuse.is_empty() || !slot_fit(floats + v.floats(l) * rounds, threads) {
+            if reuse.is_empty() || !slot_fit(t, floats + v.floats(l) * rounds, threads) {
                 continue;
             }
             floats += v.floats(l) * rounds;
@@ -666,7 +666,7 @@ impl Compose {
             Some(v) => Some((v, self.plan(Dialect::Cuda, &k.params, Some(v))?)),
             None => None,
         };
-        let slots = lanes.as_ref().and_then(|(v, vp)| self.slots(v, &vp.passes, k.threads));
+        let slots = lanes.as_ref().and_then(|(v, vp)| self.slots(&k.target, v, &vp.passes, k.threads));
         let sig: Vec<String> = k
             .params
             .iter()
@@ -785,15 +785,11 @@ impl Compose {
                             half = t / 2
                         ),
                     ),
-                    BlockSum::Subgroup => {
-                        if t > 128 * k.target.warp_size.max(1) {
-                            return Err(format!("{}: too many subgroups for the scratch array", k.name));
-                        }
-                        (
-                            "@builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32".to_string(),
-                            "var<workgroup> red: array<f32, 128>;\n".to_string(),
-                            format!(
-                                "    let part = subgroupAdd(ss);
+                    BlockSum::Subgroup => (
+                        "@builtin(local_invocation_index) li: u32, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(num_subgroups) sgs: u32".to_string(),
+                        format!("var<workgroup> red: array<f32, {t}>;\n"),
+                        format!(
+                            "    let part = subgroupAdd(ss);
     if (lane == 0u) {{
         red[sg] = part;
     }}
@@ -803,9 +799,8 @@ impl Compose {
         {total} += red[i];
     }}
 "
-                            ),
-                        )
-                    }
+                        ),
+                    ),
                     BlockSum::WarpShuffle => return Err(format!("{}: block sum {sum:?} has no WGSL snippet", k.name)),
                 };
                 s.push_str(&format!(

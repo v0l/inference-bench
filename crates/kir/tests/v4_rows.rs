@@ -118,7 +118,9 @@ fn the_pool_emits_a_softmax_gated_window_mean_then_norm_then_rope_at_the_window_
 #[test]
 fn the_pool_refuses_odd_rope_and_wide_rows() {
     assert!(build(&pool(64, 15)).unwrap_err().contains("even rot"));
-    assert!(build(&pool(2048, 16)).unwrap_err().contains("1024"));
+    build(&pool(2048, 16)).unwrap();
+    let e = build(&pool(16384, 16)).unwrap_err();
+    assert!(e.contains("65792 bytes") && e.contains("49152 bytes of static shared memory per block"), "{e}");
     assert!(build(&pool(8, 16)).unwrap_err().contains("no wider than dim"));
 }
 

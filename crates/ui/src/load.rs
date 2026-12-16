@@ -44,6 +44,8 @@ pub struct LoadDialog {
     solve_key: String,
     native_max: usize,
     tiers: specrt::storage::TierSource,
+    pub kernel: Option<specrt::solve::KernelBound>,
+    kernel_key: String,
 }
 
 pub const MAX_EXTENSION: usize = 16;
@@ -197,6 +199,8 @@ impl LoadDialog {
             solve_key: String::new(),
             native_max: max,
             tiers: specrt::storage::TierSource::default(),
+            kernel: None,
+            kernel_key: String::new(),
         };
         dialog.tiers = specrt::storage::TierSource::local(dialog.view.as_ref().ok().and_then(|v| v.structure.clone()));
         dialog.sync();
@@ -219,6 +223,7 @@ impl LoadDialog {
     }
 
     pub fn resolve(&mut self, devices: &[specrt::placement::DeviceConfig]) {
+        self.bound_kernels(devices);
         if self.key(devices) == self.solve_key {
             return;
         }
@@ -341,6 +346,22 @@ impl LoadDialog {
         }
     }
 
+    fn bound_kernels(&mut self, devices: &[specrt::placement::DeviceConfig]) {
+        let Some(spec) = self.raw_kv_spec() else { return };
+        let ceiling = self.native_max * if self.rope_on() { self.extension_factor().min(MAX_EXTENSION) } else { 1 };
+        let key = format!("{ceiling}|{:?}|{:?}", spec.runtime.kv_dtype, devices.iter().map(|d| (d.ordinal, d.wgpu)).collect::<Vec<_>>());
+        if key == self.kernel_key {
+            return;
+        }
+        self.kernel = Some(specrt::solve::kernel_bound(&spec, &specrt::solve::kernel_targets(devices), ceiling));
+        self.kernel_key = key;
+        self.sync();
+    }
+
+    pub fn kernel_limit(&self) -> Option<&str> {
+        self.kernel.as_ref().and_then(|k| k.limit.as_deref())
+    }
+
     pub fn max_that_fits(&self, free: Option<u64>) -> Option<usize> {
         let a = self.anatomy()?;
         if self.pin_kv {
@@ -384,6 +405,9 @@ impl LoadDialog {
         }
         let factor = if self.rope_on() { self.extension_factor().min(MAX_EXTENSION) } else { 1 };
         a.max_context = self.native_max * factor;
+        if let Some(k) = self.kernel.as_ref().filter(|k| k.limit.is_some()) {
+            a.max_context = a.max_context.min(k.max.max(1));
+        }
         self.max = max_context(&a);
         self.ctx = self.ctx.min(self.max);
         self.seqs = self.seqs.max(1);
@@ -672,7 +696,9 @@ fn context_row(ui: &mut egui::Ui, d: &mut LoadDialog, f: &Field, env: &Env) {
                         value = n.max(lo);
                     }
                 }
-                let note = if cap < d.max {
+                let note = if let Some(why) = d.kernel_limit().filter(|_| cap >= d.max) {
+                    why.to_string()
+                } else if cap < d.max {
                     format!("the pinned kv cache holds {} per request", tokens(cap))
                 } else if rope {
                     format!("trained {}, up to {} with YaRN", tokens(native), tokens(max))
@@ -1067,6 +1093,9 @@ fn result_card(ui: &mut egui::Ui, d: &LoadDialog, env: &Env, spread: &Option<Res
                     }
                 });
                 ui.add_space(4.0);
+            }
+            if let Some(why) = d.kernel_limit().filter(|_| fits.is_some_and(|n| n >= d.max)) {
+                hint(ui, &format!("max that fits is {why}"));
             }
             if let Some((ok, text)) = fit_line(d, env, e, spread) {
                 status(ui, ok, &text);

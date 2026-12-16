@@ -22,6 +22,7 @@ mod graph;
 mod haru;
 mod haru_head;
 mod host;
+mod kernel_context;
 mod kernel_desc;
 mod linear_unchanged;
 mod llama4_preprocess;

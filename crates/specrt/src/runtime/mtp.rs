@@ -584,7 +584,7 @@ impl Runtime {
                 let (col, k) = (a.col as i32, m.k as i32);
                 let mut b = self.launcher(self.kernel("mtp_draft"));
                 b.arg(&m.logits).arg(&m.drafts).arg(&col).arg(&k).arg(&m.ctok).arg(a.slots);
-                unsafe { b.launch(cfg(n as u32, 1024)) }?;
+                unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
                 Ok(())
             }
             _ => unreachable!("not an MTP op"),
@@ -869,7 +869,7 @@ impl Runtime {
         let params = rin.slice(4 * n..10 * n);
         let mut b = self.launcher(self.kernel("spec_accept"));
         b.arg(&m.vb.logits).arg(&m.vb.tokens).arg(&params).arg(&maxa).arg(&k_i).arg(&vout).arg(&accepted);
-        unsafe { b.launch(cfg(n as u32, 1024)) }?;
+        unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         self.commit(n, k)?;
         self.replay_prelude(n, k1, &accepted)?;
         let mut b = self.launcher(self.kernel("mtp_pick_rows"));
