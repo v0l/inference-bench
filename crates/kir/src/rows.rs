@@ -151,8 +151,21 @@ pub fn index_topk_streams(t: &Target, max_keys: u32, candidates: u32, block: u32
 }
 
 pub fn index_topk_split(t: &Target, max_keys: u32, threads: u32, candidates: u32, block: u32, streamed: bool) -> u32 {
-    let _ = (threads, candidates, block, streamed);
-    1
+    if !streamed {
+        return 1;
+    }
+    index_topk_stream(t, threads, 0, candidates, block).map_or(1, |_| {
+        let per_split = index_topk_stream_chunk(threads, candidates, block).max(1);
+        let splits = max_keys.div_ceil(per_split);
+        splits.clamp(1, t.sm_count.max(1))
+    })
+}
+
+pub fn index_topk_scratch_bytes(t: &Target, threads: u32, topk: u32, candidates: u32, block: u32) -> u32 {
+    match index_topk_stream(t, threads, topk, candidates, block) {
+        Some(tiles) => (tiles.key_cap + tiles.block_cap) * ENTRY_BYTES + STREAM_COUNTERS * INDEX_BYTES,
+        None => 0,
+    }
 }
 
 pub fn index_topk_stream_chunk(threads: u32, candidates: u32, block: u32) -> u32 {
@@ -272,6 +285,9 @@ impl RowBody {
                 if Self::has(params, "cand") {
                     out.push(("cand", Scalar::I32, Role::Activation, Access::Write));
                     out.push(("cand_mode", Scalar::I32, Role::Value, Access::Read));
+                }
+                if params.iter().any(|p| p.name == "scores") {
+                    out.push(("scores", Scalar::F32, Role::Activation, Access::Write));
                 }
             }
             RowBody::HeadRms { .. } => {
@@ -530,10 +546,12 @@ impl RowBody {
         }
     }
 
-    fn index_topk_streamed(&self, k: &Kernel, tiles: StreamTiles, count: &str, entry: &str, key_layer: &str, emit: &str) -> String {
-        let RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, layers, candidates, block, .. } = self else { return String::new() };
+    fn index_topk_streamed(&self, k: &Kernel, tiles: StreamTiles, count: &str, entry: &str, key_layer: &str, emit: &str) -> Result<String, String> {
+        let RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, layers, candidates, block, .. } = self else { return Ok(String::new()) };
         let chunk = index_topk_stream_chunk(k.threads, *candidates, *block);
         let key_cap = tiles.key_cap;
+        let splits = index_topk_split(&k.target, *max_keys, k.threads, *candidates, *block, true);
+        let split = splits > 1;
         let merge = |v: &str, i: &str, cap: u32, size: &str, worse: &str| {
             format!(
                 "        for (int j = {size} + threadIdx.x; j < {cap}; j += blockDim.x) {{ {v}[j] = -3.4e38f; {i}[j] = {worse}; }}
@@ -594,6 +612,7 @@ impl RowBody {
         let (walk, writer) = if *candidates > 0 {
             let block_cap = tiles.block_cap;
             let block_merge = merge("bv", "bi", block_cap, "bsize", "0x7fffffff");
+            let base_of = if split { "const int base = blockIdx.x * CHUNK + (int)threadIdx.x;" } else { "const int base = (int)threadIdx.x;" };
             (
                 format!(
                     "    if (cand_mode == 2) {{
@@ -607,19 +626,20 @@ impl RowBody {
 {score}            }}
 {push_key}{key_step}        }}
     }} else {{
-        for (int base = 0; base < n; base += CHUNK) {{
-            const int t = base + (int)threadIdx.x;
-            const bool live = threadIdx.x < CHUNK && t < n;
+        {base_of}
+        for (int t0 = base; t0 < n; t0 += CHUNK) {{
+            const int t = t0;
+            const bool live = t < n;
             float s = -3.0e30f;
             if (live) {{
 {score}            }}
-            if (threadIdx.x < CHUNK) tile[threadIdx.x] = s;
+            if (t < n) tile[t - base] = s;
 {push_key}{key_step}            if (cand_mode == 1) {{
                 for (int lb = threadIdx.x; lb < CHUNK / CB; lb += blockDim.x) {{
-                    const int b = base / CB + lb;
+                    const int b = t0 / CB + lb;
                     if (b >= blocks) continue;
                     float m = -3.0e30f;
-                    for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[lb * CB + j]);
+                    for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[b * CB + j - base]);
                     if (b == blocks - 1) m = 3.0e38f;
                     if (m > bcut || (m == bcut && b < bcut_i)) {{
                         const int slot = atomicAdd(&bfill, 1);
@@ -647,14 +667,20 @@ impl RowBody {
     }}
 "
                 ),
-                "    if (cand_mode == 1) for (int c = threadIdx.x; c < CK; c += blockDim.x) cr[c] = blocks > CK ? bi[c] : (c < blocks ? c : -1);\n".to_string(),
+                if split {
+                    String::new()
+                } else {
+                    "    if (cand_mode == 1) for (int c = threadIdx.x; c < CK; c += blockDim.x) cr[c] = blocks > CK ? bi[c] : (c < blocks ? c : -1);\n".to_string()
+                },
             )
         } else {
+            let base_of = if split { "const int base = blockIdx.x * CHUNK + (int)threadIdx.x;" } else { "const int base = (int)threadIdx.x;" };
             (
                 format!(
-                    "    for (int base = 0; base < n; base += CHUNK) {{
-        const int t = base + (int)threadIdx.x;
-        const bool live = threadIdx.x < CHUNK && t < n;
+                    "    {base_of}
+    for (int t0 = base; t0 < n; t0 += CHUNK) {{
+        const int t = t0;
+        const bool live = t < n;
         float s = -3.0e30f;
         if (live) {{
 {score}        }}
@@ -683,7 +709,47 @@ impl RowBody {
         } else {
             String::new()
         };
-        format!(
+        let split_decl = if split {
+            format!(
+                "    constexpr int SPLITS = {splits};
+    constexpr int PART = {part};
+    constexpr int CB = {block};
+    constexpr int CK = {candidates};
+    __shared__ float bv[{cap}];
+    __shared__ int bi[{cap}];
+    __shared__ float tile[CHUNK];
+    __shared__ int bsize, bfill;
+    __shared__ float bcut;
+    __shared__ int bcut_i;
+    float* sk = scores + ((size_t)row * SPLITS + blockIdx.x) * PART;
+    int* si = sk + {key_cap};
+    int* sc = si + {key_cap};
+    if (blockIdx.x < SPLITS - 1 && cand_mode == 1) {{
+        const int lo = blockIdx.x * CHUNK;
+        const int hi = min(n, lo + CHUNK);
+        if (lo >= hi) {{ for (int c = threadIdx.x; c < CK; c += blockDim.x) sc[c] = -1; }}
+    }}
+",
+                cap = tiles.block_cap,
+                part = (key_cap + tiles.block_cap) as usize * 2 + 2
+            )
+        } else {
+            block_decls.clone()
+        };
+        let split_store = if split {
+            format!(
+                "    if (cand_mode == 1) {{
+        __syncthreads();
+        for (int r = threadIdx.x; r < ksize; r += blockDim.x) {{ sk[r] = kv[r]; si[r] = ki[r]; }}
+        for (int c = threadIdx.x; c < CK; c += blockDim.x) sc[c] = c < bsize ? bi[c] : -1;
+        if (threadIdx.x == 0) si[{key_cap}] = ksize;
+    }}\n"
+            )
+        } else {
+            String::new()
+        };
+        let split_guard = if split { "    if (blockIdx.x < SPLITS - 1 && cand_mode == 1) return;\n".to_string() } else { String::new() };
+        Ok(format!(
             "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
     constexpr int TOPK = {topk};
@@ -699,15 +765,185 @@ impl RowBody {
     const float* wr = w + (size_t)row * {w_row} + {w_offset};
     const int* table = seq_table(block_table, slots, row, pages);
     if (threadIdx.x == 0) {{ ksize = 0; kfill = 0; kcut = -3.4e38f; kcut_i = 0x7fffffff; }}
-{block_decls}    __syncthreads();
+{split_guard}{split_decl}    __syncthreads();
 {walk}    __syncthreads();
-{writer}    for (int r = threadIdx.x; r < TOPK; r += blockDim.x) {{
+{split_store}{writer}    for (int r = threadIdx.x; r < TOPK; r += blockDim.x) {{
         const int at = ki[r];
         const bool live = r < ksize && kv[r] > -1.0e30f;
         {emit}
     }}
 "
-        )
+        ))
+    }
+
+    fn index_topk_split_merge(&self, k: &Kernel, tiles: StreamTiles, emit: &str, count: &str) -> Result<String, String> {
+        let RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, candidates, block, .. } = self else { return Ok(String::new()) };
+        let splits = index_topk_split(&k.target, *max_keys, k.threads, *candidates, *block, true);
+        if splits <= 1 {
+            return Ok(String::new());
+        }
+        let key_cap = tiles.key_cap;
+        let part = (key_cap + 1) * 2 + 2;
+        Ok(format!(
+            "    constexpr int HEADS = {heads};
+    constexpr int DIM = {dim};
+    constexpr int TOPK = {topk};
+    constexpr int SPLITS = {splits};
+    constexpr int PART = {part};
+    __shared__ float kv[{key_cap}];
+    __shared__ int ki[{key_cap}];
+    const int row = blockIdx.y;
+    const int n = min({count}, {max_keys});
+    const float* qr = q + (size_t)row * {q_row} + {q_offset};
+    const float* wr = w + (size_t)row * {w_row} + {w_offset};
+    const int* table = seq_table(block_table, slots, row, pages);
+    for (int r = threadIdx.x; r < TOPK * SPLITS; r += blockDim.x) {{
+        const int s = r / TOPK;
+        const int j = r % TOPK;
+        const float* sk = scores + ((size_t)row * SPLITS + s) * PART;
+        const int got = sk[{key_cap} + {key_cap}];
+        kv[r] = j < got ? sk[j] : -3.0e30f;
+        ki[r] = sk[{key_cap} + j];
+    }}
+    __syncthreads();
+    for (int r = 0; r < TOPK; r++) {{
+        float bv = -3.0e30f;
+        int bi = {max_keys};
+        for (int t = threadIdx.x; t < TOPK * SPLITS; t += blockDim.x) {{
+            if (kv[t] > bv) {{ bv = kv[t]; bi = ki[t]; }}
+        }}
+        for (int o = 16; o > 0; o >>= 1) {{
+            float ov = __shfl_xor_sync(0xffffffff, bv, o);
+            int oi = __shfl_xor_sync(0xffffffff, bi, o);
+            if (ov > bv || (ov == bv && oi < bi)) {{ bv = ov; bi = oi; }}
+        }}
+        if ((threadIdx.x & 31) == 0) {{ bv[(threadIdx.x >> 5)] = bv; bi[(threadIdx.x >> 5)] = bi; }}
+        __syncthreads();
+        if (threadIdx.x == 0) {{
+            float v = bv[0];
+            int at = bi[0];
+            for (int i = 1; i < ((int)blockDim.x + 31) >> 5; i++) {{
+                if (bv[i] > v || (bv[i] == v && bi[i] < at)) {{ v = bv[i]; at = bi[i]; }}
+            }}
+            bool live = r < n && at < {max_keys};
+            {emit}
+            for (int s = 0; s < SPLITS; s++) {{
+                const int j = s * TOPK + at;
+                if (kv[j] == v) kv[j] = -3.0e30f;
+            }}
+        }}
+        __syncthreads();
+    }}
+"
+        ))
+    }
+
+    fn index_topk_split_cand(&self, k: &Kernel, tiles: StreamTiles, count: &str, entry: &str, key_layer: &str, _emit: &str) -> Result<String, String> {
+        let RowBody::IndexTopk { heads, dim, topk, max_keys, q_row, q_offset, w_row, w_offset, layers, candidates, block, .. } = self else { return Ok(String::new()) };
+        let splits = index_topk_split(&k.target, *max_keys, k.threads, *candidates, *block, true);
+        if splits <= 1 {
+            return Ok(String::new());
+        }
+        let key_cap = tiles.key_cap;
+        let block_cap = tiles.block_cap;
+        let part = (key_cap + block_cap) as usize * 2 + 2;
+        let block_merge = (|v: &str, i: &str, cap: u32, size: &str| {
+            format!(
+                "        for (int j = {size} + threadIdx.x; j < {cap}; j += blockDim.x) {{ {v}[j] = -3.4e38f; {i}[j] = 0x7fffffff; }}
+        __syncthreads();
+        for (int span = 2; span <= {cap}; span <<= 1) {{
+            for (int gap = span >> 1; gap > 0; gap >>= 1) {{
+                for (int a = threadIdx.x; a < {cap}; a += blockDim.x) {{
+                    const int b = a ^ gap;
+                    if (b > a) {{
+                        const bool down = (a & span) == 0;
+                        const bool after = {v}[a] < {v}[b] || ({v}[a] == {v}[b] && {i}[a] > {i}[b]);
+                        if (after == down) {{ float tv = {v}[a]; {v}[a] = {v}[b]; {v}[b] = tv; int ti = {i}[a]; {i}[a] = {i}[b]; {i}[b] = ti; }}
+                    }}
+                }}
+                __syncthreads();
+            }}
+        }}
+"
+            )
+        })("bv", "bi", block_cap, "bsize");
+        let score = format!(
+            "            const int tp = {entry};
+            size_t at = (((size_t)table[tp / PAGE] * {layers} + {key_layer})) * PAGE + tp % PAGE;
+            const bf16_t* kr = keys + at * DIM * KV_PLANES;
+            s = 0.0f;
+            for (int h = 0; h < HEADS; h++) {{
+                float d = 0.0f;
+                for (int j = 0; j < DIM; j++) d += qr[h * DIM + j] * (attn_float(kr[j]) + (KV_PLANES == 2 ? attn_float(kr[DIM + j]) : 0.0f));
+                s += wr[h] * w_scale * fmaxf(d * scale, 0.0f);
+            }}
+"
+        );
+        Ok(format!(
+            "    constexpr int HEADS = {heads};
+    constexpr int DIM = {dim};
+    constexpr int TOPK = {topk};
+    constexpr int SPLITS = {splits};
+    constexpr int PART = {part};
+    constexpr int CB = {block};
+    constexpr int CK = {candidates};
+    __shared__ float bv[{block_cap}];
+    __shared__ int bi[{block_cap}];
+    __shared__ float tile[{block_cap} * CB];
+    __shared__ int bsize, bfill;
+    __shared__ float bcut;
+    __shared__ int bcut_i;
+    const int row = blockIdx.y;
+    const int n = min({count}, {max_keys});
+    const float* qr = q + (size_t)row * {q_row} + {q_offset};
+    const float* wr = w + (size_t)row * {w_row} + {w_offset};
+    const int* table = seq_table(block_table, slots, row, pages);
+    const int blocks = (n + CB - 1) / CB;
+    const int chunks = (n + PART - 1) / PART;
+    for (int chunk = blockIdx.x; chunk < chunks; chunk += gridDim.x) {{
+        const int base = chunk * PART;
+        if (threadIdx.x == 0) {{ bsize = 0; bfill = 0; bcut = -3.4e38f; bcut_i = 0x7fffffff; }}
+        for (int t0 = base; t0 < min(n, base + PART); t0 += {block_cap} * CB) {{
+            const int t = t0 + (int)threadIdx.x;
+            const bool live = t < n;
+            float s = -3.0e30f;
+            if (live) {{
+{score}            }}
+            if (t < n) tile[threadIdx.x] = s;
+            __syncthreads();
+            for (int lb = threadIdx.x; lb < {block_cap}; lb += blockDim.x) {{
+                const int b = t0 / CB + lb;
+                if (b >= blocks) continue;
+                float m = -3.0e30f;
+                for (int j = 0; j < CB && b * CB + j < n; j++) m = fmaxf(m, tile[b * CB + j - t0]);
+                if (b == blocks - 1) m = 3.0e38f;
+                if (m > bcut || (m == bcut && b < bcut_i)) {{
+                    const int slot = atomicAdd(&bfill, 1);
+                    bv[bsize + slot] = m;
+                    bi[bsize + slot] = b;
+                }}
+            }}
+            __syncthreads();
+            const int bgot = bfill;
+            __syncthreads();
+            if (bgot > 0) {{
+                const int before = bsize + bgot;
+                __syncthreads();
+                if (threadIdx.x == 0) bsize = before;
+                __syncthreads();
+{block_merge}                if (threadIdx.x == 0) {{
+                    bsize = min(bsize, CK);
+                    bfill = 0;
+                    if (bsize == CK) {{ bcut = bv[CK - 1]; bcut_i = bi[CK - 1]; }}
+                }}
+            }}
+            __syncthreads();
+        }}
+        float* sc = cand + (size_t)row * CK;
+        for (int c = threadIdx.x; c < CK; c += blockDim.x) sc[c] = c < bsize ? bi[c] : -1;
+    }}
+"
+        ))
     }
 
     pub fn emit_cuda(&self, k: &Kernel) -> Result<String, String> {
@@ -824,7 +1060,44 @@ impl RowBody {
                 if streamed {
                     let tiles =
                         index_topk_stream(&k.target, k.threads, *topk, *candidates, *block).ok_or_else(|| format!("{}: the streamed index_topk does not fit {}", k.name, k.target.smem_fact()))?;
-                    return Ok(format!("{head}{}{tail}}}\n\n", self.index_topk_streamed(k, tiles, count, entry, key_layer, &emit)));
+                    let splits = index_topk_split(&k.target, *max_keys, k.threads, *candidates, *block, true);
+                    let merge_name = format!("{}_split_merge", k.name);
+                    let cand_name = format!("{}_split_cand", k.name);
+                    let main = self.index_topk_streamed(k, tiles, count, entry, key_layer, &emit)?;
+                    let mut out = format!("{head}{main}{tail}}}\n\n");
+                    if splits > 1 {
+                        let merge_sig = k
+                            .params
+                            .iter()
+                            .map(|p| {
+                                let ty = match p.ty {
+                                    Scalar::F32 => "float",
+                                    Scalar::U32 => "unsigned",
+                                    Scalar::Bf16 => "bf16_t",
+                                    Scalar::I32 => "int",
+                                    Scalar::U8 => "unsigned char",
+                                    Scalar::F16 => "f16_t",
+                                };
+                                match (p.role, p.access) {
+                                    (Role::Value, _) => format!("{ty} {}", p.name),
+                                    (_, Access::Read) => format!("const {ty}* {}", p.name),
+                                    (_, Access::Write) => format!("{ty}* {}", p.name),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let merge_head = format!("extern \"C\" __global__ void __launch_bounds__({}) {merge_name}({merge_sig}) {{\n", k.threads);
+                        out.push_str(&merge_head);
+                        out.push_str(&self.index_topk_split_merge(k, tiles, &emit, count)?);
+                        out.push_str("}\n\n");
+                        if *candidates > 0 {
+                            let cand_head = format!("extern \"C\" __global__ void __launch_bounds__({}) {cand_name}({merge_sig}) {{\n", k.threads);
+                            out.push_str(&cand_head);
+                            out.push_str(&self.index_topk_split_cand(k, tiles, count, entry, key_layer, &emit)?);
+                            out.push_str("}\n\n");
+                        }
+                    }
+                    return Ok(out);
                 }
                 let filter = if *candidates > 0 {
                     format!(
