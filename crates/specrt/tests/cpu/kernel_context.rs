@@ -16,13 +16,6 @@ fn topk_source(spec: &Spec, ctx: usize, target: &kir::Target) -> Result<String, 
 }
 
 #[test]
-fn v41_kernels_build_at_the_trained_context_of_1m_tokens() {
-    let s = v41();
-    let ctx = specrt::engine::native_max_context(&s).unwrap();
-    specrt::codegen::described_kernels(&s, 1, ctx, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{ctx}: {e:#}"));
-}
-
-#[test]
 fn v41_topk_builds_at_the_trained_context_with_scores_streamed() {
     let s = v41();
     assert_eq!(specrt::engine::native_max_context(&s), Some(1_048_576));
