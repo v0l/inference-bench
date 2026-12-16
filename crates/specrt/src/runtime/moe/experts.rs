@@ -20,6 +20,7 @@ enum Kind {
 struct Part {
     offset: usize,
     per: usize,
+    shared: bool,
 }
 
 enum Backing {
@@ -56,6 +57,7 @@ pub(in crate::runtime) struct HostExperts {
     kinds: [Kind; 3],
     pub(in crate::runtime) input_globals: [f32; 3],
     parts: Vec<Part>,
+    local: usize,
 }
 
 fn as_bytes<T>(v: &[T]) -> &[u8] {
@@ -88,7 +90,7 @@ impl HostExperts {
                     _ => (entries, entries.max(1)),
                 };
                 ensure!(c.len() % by == 0, "expert tensor of {} bytes does not split into {split} experts", c.len());
-                parts.push(Part { offset: at, per: c.len() / split });
+                parts.push(Part { offset: at, per: c.len() / split, shared: *row == 1 });
                 at += c.len();
             }
         }
@@ -120,7 +122,7 @@ impl HostExperts {
             }
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
-        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts })
+        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts, local })
     }
 
     pub(in crate::runtime) fn entry_bytes(&self) -> usize {
@@ -544,7 +546,8 @@ impl ExpertCache {
             Backing::Pinned(b) => {
                 let src = b.as_slice()?;
                 for (p, base) in host.parts.iter().zip(&self.addrs) {
-                    let from = &src[p.offset + entry * p.per..p.offset + (entry + count) * p.per];
+                    let at = if p.shared { entry - host.local } else { entry };
+                    let from = &src[p.offset + at * p.per..p.offset + (at + count) * p.per];
                     unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, self.copy.cu_stream()) }?;
                     stats.host_to_vram_bytes += (p.per * count) as u64;
                 }
@@ -1005,7 +1008,8 @@ mod tests {
             buf: Backing::File { file, path: std::path::PathBuf::new() },
             kinds: [Kind::Block, Kind::Block, Kind::Block],
             input_globals: [1.0; 3],
-            parts: vec![Part { offset: 0, per: 10_000_000 }, Part { offset: 0, per: 8_800_000 }],
+            parts: vec![Part { offset: 0, per: 10_000_000, shared: false }, Part { offset: 0, per: 8_800_000, shared: false }],
+            local: 0,
         };
         assert_eq!(host.slot_bytes(), 18_800_000);
     }
