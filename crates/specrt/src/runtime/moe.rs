@@ -1,6 +1,6 @@
 use super::{DeviceLayer, Runtime, cfg};
 use crate::weights::{MoeWeights, Stacked};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use cudarc::driver::{CudaSlice, DevicePtr, LaunchConfig};
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ pub(super) enum StackWeights {
     Fp8 { values: CudaSlice<u8>, grid: CudaSlice<f32> },
     Block { packed: CudaSlice<u8>, scales: CudaSlice<u8> },
     Ggml { data: CudaSlice<u8>, tables: CudaSlice<u32> },
+    Trellis { tiles: CudaSlice<u8>, slots: CudaSlice<u16>, shared: CudaSlice<u16> },
 }
 
 pub(super) struct DeviceMoe {
@@ -69,6 +70,11 @@ impl StackWeights {
             Stacked::Fp8 { values, grid } => StackWeights::Fp8 { values: stream.clone_htod(values)?, grid: stream.clone_htod(grid)? },
             Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)? },
             Stacked::Ggml { data, tables } => StackWeights::Ggml { data: stream.clone_htod(data)?, tables: stream.clone_htod(tables)? },
+            Stacked::Trellis { tiles, slots, shared } => StackWeights::Trellis {
+                tiles: stream.clone_htod(tiles)?,
+                slots: stream.clone_htod(slots)?,
+                shared: stream.clone_htod(if shared.is_empty() { &[0u16][..] } else { shared })?,
+            },
             Stacked::Fp4 { packed, scales, inv_global, input_global } => {
                 StackWeights::Fp4 { input_global: *input_global, packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)?, inv_global: stream.clone_htod(inv_global)? }
             }
@@ -81,6 +87,7 @@ impl StackWeights {
             StackWeights::Fp8 { values, grid } => values.num_bytes() + grid.num_bytes(),
             StackWeights::Block { packed, scales } => packed.num_bytes() + scales.num_bytes(),
             StackWeights::Ggml { data, tables } => data.num_bytes() + tables.num_bytes(),
+            StackWeights::Trellis { tiles, slots, shared } => tiles.num_bytes() + slots.num_bytes() + shared.num_bytes(),
             StackWeights::Fp4 { packed, scales, inv_global, .. } => packed.num_bytes() + scales.num_bytes() + inv_global.num_bytes(),
         }) as u64
     }
@@ -96,6 +103,7 @@ impl StackWeights {
             StackWeights::Fp8 { .. } => "fp8",
             StackWeights::Block { .. } => "mx",
             StackWeights::Ggml { .. } => "gg",
+            StackWeights::Trellis { .. } => "tr",
         }
     }
 }
@@ -103,6 +111,9 @@ impl StackWeights {
 impl DeviceMoe {
     pub(super) fn upload(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, cached: Option<(&experts::ExpertStore, usize)>) -> Result<Self> {
         let (stacks, host) = match cached {
+            Some(_) if matches!(m.gate, Stacked::Trellis { .. }) => {
+                anyhow::bail!("EXL3 trellis experts cannot be offloaded yet: the host expert cache has no trellis slots ([runtime.offload] must be off, so every expert must fit in VRAM)")
+            }
             Some((pool, entries)) => (None, Some(experts::HostExperts::pack(pool, m, entries)?)),
             None => (Some(Stacks { gate: StackWeights::upload(stream, &m.gate)?, up: StackWeights::upload(stream, &m.up)?, down: StackWeights::upload(stream, &m.down)? }), None),
         };
@@ -323,6 +334,7 @@ impl Runtime {
             StackWeights::Fp4 { packed, scales, inv_global, .. } => b.arg(packed).arg(scales).arg(inv_global),
             StackWeights::Block { packed, scales } => b.arg(packed).arg(scales).arg(&self.buf.dummy),
             StackWeights::Ggml { data, tables } => b.arg(data).arg(tables).arg(&self.buf.dummy),
+            StackWeights::Trellis { tiles, slots, shared } => b.arg(tiles).arg(slots).arg(shared),
         };
     }
 
@@ -477,6 +489,10 @@ impl Runtime {
         let m = self.spec.moe.as_ref().expect("moe spec");
         let mb = self.moe.as_ref().expect("moe buffers");
         let pairs = (n * m.pairs()) as u32;
+        if matches!(st.gate, StackWeights::Trellis { .. }) {
+            ensure!(table.is_none(), "trellis experts have no pointer table kernels yet");
+            return self.moe_trellis(bias, st, mb, n);
+        }
         let flat = igs.is_some() && self.expert_cache.as_ref().is_some_and(|c| c.slots > m.local_experts());
         if !flat && mb.mma.is_some() && st.gate.mma_ready() && n >= MMA_MIN_TOKENS {
             return self.moe_grouped_mma(bias, st, igs, mb, n);
@@ -508,6 +524,28 @@ impl Runtime {
             b.arg(t);
         }
         let config = launch(kir::moe::expert_rows_launch(pairs, self.width()));
+        unsafe { b.launch(config) }?;
+        Ok(())
+    }
+
+    fn moe_trellis(&self, bias: Bias, st: &Stacks, mb: &MoeBuffers, n: usize) -> Result<()> {
+        let m = self.spec.moe.as_ref().expect("moe spec");
+        let pairs = (n * m.pairs()) as u32;
+        let (h, inter) = (self.width(), m.expert_intermediate);
+        let threads = kir::moe::EXPERT_THREADS;
+        let warps = (threads / self.target.warp_size) as usize;
+        let block = kir::trellis::HADAMARD_BLOCK;
+        let smem = |k: usize, outputs: usize| (kir::trellis::smem_floats(k, warps, outputs) * std::mem::size_of::<f32>()) as u32;
+        let mut b = self.launcher(self.kernel("moe_up_tr"));
+        self.stack_args(&mut b, &st.gate);
+        self.stack_args(&mut b, &st.up);
+        b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
+        let config = LaunchConfig { grid_dim: (pairs, (inter / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: smem(h, 2) };
+        unsafe { b.launch(config) }?;
+        let mut b = self.launcher(self.kernel("moe_down_tr"));
+        self.stack_args(&mut b, &st.down);
+        b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
+        let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: smem(inter, 1) };
         unsafe { b.launch(config) }?;
         Ok(())
     }

@@ -68,6 +68,7 @@ fn comps(s: &Stacked) -> (Kind, Vec<&[u8]>) {
         Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![values, as_bytes(grid)]),
         Stacked::Block { packed, scales } => (Kind::Block, vec![packed, scales]),
         Stacked::Ggml { data, tables } => (Kind::Ggml, vec![data, as_bytes(tables)]),
+        Stacked::Trellis { .. } => unreachable!("trellis experts are refused before the host expert cache packs them"),
     }
 }
 
@@ -164,6 +165,7 @@ fn pointers(stream: &Arc<CudaStream>, s: &Stacks) -> Vec<CUdeviceptr> {
             StackWeights::Fp8 { values, grid } => out.extend([address(stream, values), address(stream, grid)]),
             StackWeights::Block { packed, scales } => out.extend([address(stream, packed), address(stream, scales)]),
             StackWeights::Ggml { data, tables } => out.extend([address(stream, data), address(stream, tables)]),
+            StackWeights::Trellis { tiles, slots, shared } => out.extend([address(stream, tiles), address(stream, slots), address(stream, shared)]),
             StackWeights::Fp4 { packed, scales, inv_global, .. } => out.extend([address(stream, packed), address(stream, scales), address(stream, inv_global)]),
         }
     }

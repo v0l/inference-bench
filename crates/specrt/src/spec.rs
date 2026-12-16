@@ -1300,6 +1300,8 @@ pub struct Moe {
     pub image_bias: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expert_block: Option<crate::dequant::BlockFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_trellis: Option<kir::trellis::Trellis>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub gate_up_interleaved: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2486,6 +2488,18 @@ fn parse_compressed(rule: &crate::family::FamilyQuant, q: &serde_json::Value, la
     Ok(Quantization { quant, mlp, act, mlp_act, attention: None, linear: None })
 }
 
+fn expert_trellis(rule: &crate::family::FamilyQuant, q: &serde_json::Value) -> Result<Option<kir::trellis::Trellis>> {
+    let Some(codebook) = crate::family::first_match(&rule.expert_trellis_rules, q) else { return Ok(None) };
+    let bits = q.get(rule.trellis_bits_key.as_str()).and_then(|b| b.as_u64()).with_context(|| format!("a trellis quantisation needs {}", rule.trellis_bits_key))?;
+    if let Some(layers) = q.get(rule.trellis_layer_bits_key.as_str()).and_then(|l| l.as_object()) {
+        let other = layers.iter().find(|(_, b)| b.as_u64() != Some(bits));
+        ensure!(other.is_none(), "{} gives layer {} {} bits beside {bits}; mixed trellis bit widths per layer are not supported yet", rule.trellis_layer_bits_key, other.map_or("?", |o| o.0), other.map_or(serde_json::Value::Null, |o| o.1.clone()));
+    }
+    let t = kir::trellis::Trellis { bits: u8::try_from(bits).with_context(|| format!("{bits} trellis bits"))?, codebook };
+    t.validate().map_err(anyhow::Error::msg)?;
+    Ok(Some(t))
+}
+
 fn moe_act(rule: &crate::family::FamilyQuant, q: Option<&serde_json::Value>) -> ActQuant {
     let groups = q.and_then(|q| q["config_groups"].as_object());
     let Some(g) = groups.and_then(|g| g.values().next()) else { return ActQuant::None };
@@ -2754,7 +2768,7 @@ impl Spec {
     fn hf_config(registry: &crate::family::Registry, json: &str, strict: bool) -> Result<Self> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
         let outer = value.clone();
-        let quant_config = value.get("quantization_config").cloned();
+        let value_quant = value.get("quantization_config").cloned();
         let vision_present = value.get("vision_config").is_some_and(|v| v.is_object());
         let outer_type = value.get("model_type").cloned();
         let text_key = outer_type.as_ref().and_then(|t| t.as_str()).and_then(|t| registry.for_model_type(t)).and_then(|f| f.text_config.clone()).unwrap_or_else(|| "text_config".into());
@@ -2771,6 +2785,17 @@ impl Spec {
             }
         }
         let family = if strict { registry.strict_for(value.get("model_type").and_then(|t| t.as_str()).unwrap_or(""))? } else { registry.describing()? };
+        let trellis = value_quant.as_ref().map(|q| expert_trellis(&family.quantization, q)).transpose()?.flatten();
+        let quant_config = match (&trellis, value_quant) {
+            (Some(_), Some(q)) => match q.get(family.quantization.non_routed_key.as_str()) {
+                Some(n) => Some(n.clone()),
+                None => bail!(
+                    "this EXL3 checkpoint stores every linear as a trellis; specrt runs trellis linears in the routed experts only (kir trellis_linear is not wired into the dense and attention paths yet), and the config has no {} for the rest",
+                    family.quantization.non_routed_key
+                ),
+            },
+            (_, q) => q,
+        };
         let attn_flags = (family.attention.qkv_bias.read(&value), family.attention.o_bias.read(&value), family.attention.qk_norm.read(&value), family.attention.output_gate.read(&value));
         let k_bias = family.attention.k_bias.read(&value);
         family.normalise(&mut value);
@@ -2975,7 +3000,8 @@ impl Spec {
                     topk_group: if hf.n_group.is_some_and(|g| g > 1) { hf.topk_group.unwrap_or(1) } else { 0 },
                     score_bias: family.moe.score_bias,
                     image_bias: family.moe.image_bias && vision_present,
-                    expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))),
+                    expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))).filter(|_| trellis.is_none()),
+                    expert_trellis: trellis,
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,
                     expert_bias: family.moe.expert_bias,

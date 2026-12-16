@@ -6,14 +6,19 @@ pub const STATE_BITS: u32 = 16;
 pub const WORD_BITS: usize = 16;
 pub const HADAMARD_BLOCK: usize = 128;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Codebook {
+    #[serde(rename = "3inst")]
     ThreeInst,
     Mcg,
     Mul1,
 }
 
 pub const MARKERS: [(&str, Codebook); 2] = [("mcg", Codebook::Mcg), ("mul1", Codebook::Mul1)];
+pub const ALL: [Codebook; 3] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1];
+pub const HEADER_HALVES: usize = 1;
+const HEADER_CODEBOOK_SHIFT: u32 = 8;
 
 const THREE_INST_MUL: u32 = 89_226_354;
 const THREE_INST_ADD: u32 = 64_248_484;
@@ -24,6 +29,30 @@ const HALF_XOR: u32 = 0x3B60_3B60;
 const MUL1_BIAS_BITS: u16 = 0x6400;
 const MUL1_SCALE_BITS: u16 = 0x1EEE;
 const MUL1_OFFSET_BITS: u16 = 0xC931;
+
+pub struct CodebookConstants {
+    pub three_inst_mul: u32,
+    pub three_inst_add: u32,
+    pub mcg_mul: u32,
+    pub mul1_mul: u32,
+    pub half_mask: u32,
+    pub half_xor: u32,
+    pub mul1_bias: u16,
+    pub mul1_scale: u16,
+    pub mul1_offset: u16,
+}
+
+pub const CONSTANTS: CodebookConstants = CodebookConstants {
+    three_inst_mul: THREE_INST_MUL,
+    three_inst_add: THREE_INST_ADD,
+    mcg_mul: MCG_MUL,
+    mul1_mul: MUL1_MUL,
+    half_mask: HALF_MASK,
+    half_xor: HALF_XOR,
+    mul1_bias: MUL1_BIAS_BITS,
+    mul1_scale: MUL1_SCALE_BITS,
+    mul1_offset: MUL1_OFFSET_BITS,
+};
 
 impl Codebook {
     pub fn from_marker(name: &str) -> Option<Codebook> {
@@ -40,6 +69,14 @@ impl Codebook {
             Codebook::Mcg => "mcg",
             Codebook::Mul1 => "mul1",
         }
+    }
+
+    pub fn id(self) -> u16 {
+        ALL.iter().position(|c| *c == self).unwrap_or(0) as u16
+    }
+
+    pub fn from_id(id: u16) -> Option<Codebook> {
+        ALL.get(id as usize).copied()
     }
 
     pub fn value_bits(self, state: u16) -> u16 {
@@ -104,7 +141,8 @@ pub fn f64_to_f16(v: f64) -> u16 {
     sign | (((e + 15) as u16) << 10) | man as u16
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trellis {
     pub bits: u8,
     pub codebook: Codebook,
@@ -159,8 +197,30 @@ impl Trellis {
     }
 
     pub fn linear_bytes(&self, k: usize, n: usize) -> u64 {
+        self.tile_bytes(k, n) + scale_slot_bytes(k, n)
+    }
+
+    pub fn tile_bytes(&self, k: usize, n: usize) -> u64 {
         let tiles = (k / TILE) as u64 * (n / TILE) as u64;
-        tiles * (self.tile_words() * WORD_BITS / 8) as u64 + 2 * (k + n) as u64 + self.codebook.marker().map_or(0, |_| 4)
+        tiles * (self.tile_words() * WORD_BITS / 8) as u64
+    }
+
+    pub fn header(&self) -> u16 {
+        self.bits as u16 | self.codebook.id() << HEADER_CODEBOOK_SHIFT
+    }
+
+    pub fn from_header(h: u16) -> Option<Trellis> {
+        let t = Trellis { bits: (h & ((1 << HEADER_CODEBOOK_SHIFT) - 1)) as u8, codebook: Codebook::from_id(h >> HEADER_CODEBOOK_SHIFT)? };
+        t.validate().ok().map(|_| t)
+    }
+
+    pub fn scale_slot(&self, suh: &[u16], svh: &[u16]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(scale_slot_bytes(suh.len(), svh.len()) as usize);
+        out.extend_from_slice(&self.header().to_le_bytes());
+        for h in suh.iter().chain(svh) {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
+        out
     }
 
     pub fn state(&self, tile: &[u16], i: usize) -> u16 {
@@ -242,6 +302,67 @@ impl Trellis {
 
     pub fn describe(&self) -> String {
         format!("exl3 trellis bits={} codebook={} tile={TILE} state={STATE_BITS} hadamard={HADAMARD_BLOCK}", self.bits, self.codebook.label())
+    }
+
+    pub fn hash(&self) -> String {
+        fnv(self.describe().bytes())
+    }
+}
+
+pub fn scale_slot_bytes(k: usize, n: usize) -> u64 {
+    2 * (HEADER_HALVES + k + n) as u64
+}
+
+pub fn smem_floats(k: usize, warps: usize, outputs: usize) -> usize {
+    k + warps * HADAMARD_BLOCK + outputs * HADAMARD_BLOCK
+}
+
+pub const LINEAR_KERNEL: &str = "trellis_linear";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrellisLinear {
+    pub target: crate::Target,
+    pub threads: u32,
+}
+
+impl TrellisLinear {
+    pub fn new(target: &crate::Target, threads: u32) -> Result<TrellisLinear, String> {
+        let k = TrellisLinear { target: *target, threads };
+        k.validate()?;
+        Ok(k)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let t = &self.target;
+        if t.language != crate::Language::Cuda {
+            return Err(format!("the EXL3 trellis linear has no {:?} lowering", t.language));
+        }
+        if self.threads == 0 || self.threads > t.max_threads || !self.threads.is_multiple_of(t.warp_size) || (self.threads as usize) < HADAMARD_BLOCK / 2 {
+            return Err(format!("the EXL3 trellis linear: {} threads must be whole warps within the target's {} and cover {} butterflies", self.threads, t.max_threads, HADAMARD_BLOCK / 2));
+        }
+        Ok(())
+    }
+
+    pub fn warps(&self) -> usize {
+        (self.threads / self.target.warp_size) as usize
+    }
+
+    pub fn smem(&self, k: usize) -> u32 {
+        (smem_floats(k, self.warps(), 1) * 4) as u32
+    }
+
+    pub fn fits(&self, k: usize, n: usize) -> Result<(), String> {
+        if !k.is_multiple_of(HADAMARD_BLOCK) || !n.is_multiple_of(HADAMARD_BLOCK) {
+            return Err(format!("an EXL3 linear of {k}x{n} is not a whole number of {HADAMARD_BLOCK} wide Hadamard blocks"));
+        }
+        if self.smem(k) > self.target.smem_limit {
+            return Err(format!("the EXL3 linear over {k} inputs needs {} bytes of shared memory, the device allows {}", self.smem(k), self.target.smem_limit));
+        }
+        Ok(())
+    }
+
+    pub fn describe(&self) -> String {
+        format!("{}\ntrellis linear threads={} tile={TILE} state={STATE_BITS} hadamard={HADAMARD_BLOCK}", self.target.describe(), self.threads)
     }
 
     pub fn hash(&self) -> String {

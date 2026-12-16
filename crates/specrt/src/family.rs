@@ -998,7 +998,7 @@ impl FamilyRope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule<T> {
-    #[serde(alias = "quant", alias = "act", alias = "block")]
+    #[serde(alias = "quant", alias = "act", alias = "block", alias = "trellis")]
     pub gives: T,
     #[serde(default)]
     pub when: toml::Table,
@@ -1028,6 +1028,10 @@ pub struct FamilyQuant {
     pub group_rules: Vec<Rule<crate::spec::Quant>>,
     pub flat_rules: Vec<Rule<crate::spec::Quant>>,
     pub expert_block_rules: Vec<Rule<crate::dequant::BlockFormat>>,
+    pub expert_trellis_rules: Vec<Rule<kir::trellis::Codebook>>,
+    pub trellis_bits_key: String,
+    pub trellis_layer_bits_key: String,
+    pub non_routed_key: String,
     pub act_rules: Vec<Rule<crate::spec::ActQuant>>,
     pub tensor_rules: Vec<Rule<crate::quant_map::TensorQuant>>,
     pub per_tensor: bool,

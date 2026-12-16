@@ -17,6 +17,7 @@ pub use kir::moe::{
 pub fn moe_mma_enabled(spec: &Spec, target: &kir::Target) -> bool {
     let Some(m) = &spec.moe else { return false };
     let weights = match &m.expert_block {
+        _ if m.expert_trellis.is_some() => false,
         Some(block) => block.native_mma(),
         None => spec.mlp.quant == Some(Quant::Nvfp4G16),
     };
@@ -27,6 +28,7 @@ pub fn moe_mma_bf16_enabled(spec: &Spec, target: &kir::Target) -> bool {
     let Some(m) = &spec.moe else { return false };
     spec.mlp.quant.unwrap_or(spec.quant) == Quant::Bf16
         && m.expert_block.is_none()
+        && m.expert_trellis.is_none()
         && target.has(kir::Feature::Mma16816)
         && target.has(kir::Feature::CpAsync)
         && m.expert_intermediate.is_multiple_of(64)
@@ -39,6 +41,7 @@ pub fn moe_mma_fp8_enabled(spec: &Spec, target: &kir::Target) -> bool {
         && spec.mlp.act_quant == crate::spec::ActQuant::Fp8
         && target.compute_capability >= (8, 9)
         && m.expert_block.is_none()
+        && m.expert_trellis.is_none()
         && m.expert_intermediate.is_multiple_of(FP8_BLOCK)
         && spec.dims.hidden.is_multiple_of(FP8_BLOCK)
 }
@@ -86,6 +89,9 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
     }
     if moe_ggml_experts(spec) {
         out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertsGgml, shape.clone()).map_err(anyhow::Error::msg)?);
+    }
+    if m.expert_trellis.is_some() {
+        out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertsTrellis, shape.clone()).map_err(anyhow::Error::msg)?);
     }
     if moe_mma_enabled(spec, target) {
         let family = if m.expert_block.is_some() { kir::moe::Family::GroupedMx } else { kir::moe::Family::GroupedMma };

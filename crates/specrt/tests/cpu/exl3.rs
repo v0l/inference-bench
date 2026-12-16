@@ -94,8 +94,47 @@ fn exl3_linears_match_the_reference_product_within_f32_accumulation_of_f16_weigh
 fn exl3_shapes_carry_their_bits_and_refuse_partial_hadamard_blocks() {
     let (t, s) = Trellis::from_shape(&[320, 144, 48], Codebook::Mul1).unwrap();
     assert_eq!((t.bits, s.k(), s.n()), (3, 5120, 2304));
-    assert_eq!(t.linear_bytes(5120, 2304), 4_423_680 + 2 * (5120 + 2304) + 4);
+    assert_eq!(t.linear_bytes(5120, 2304), 4_423_680 + 2 * (1 + 5120 + 2304));
     assert!(Trellis::from_shape(&[4, 8, 48], Codebook::Mul1).unwrap_err().contains("Hadamard"));
     assert!(Trellis::from_shape(&[8, 8, 47], Codebook::Mul1).is_err());
     assert!(Trellis::from_shape(&[8, 8], Codebook::Mul1).is_err());
+    for c in kir::trellis::ALL {
+        for bits in 1..=8u8 {
+            let t = Trellis { bits, codebook: c };
+            assert_eq!(Trellis::from_header(t.header()), Some(t));
+        }
+    }
+}
+
+fn real_config() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exl3/deepseek-v41-flash-1214-exl3.config.json")).unwrap()
+}
+
+#[test]
+fn the_deepseek_exl3_pack_reads_as_mul1_three_bit_experts_beside_the_fp8_rest() {
+    let spec = specrt::spec::Spec::from_hf_config_serving(&real_config()).unwrap_or_else(|e| panic!("{e:#}"));
+    let m = spec.moe.as_ref().unwrap();
+    assert_eq!(m.expert_trellis, Some(Trellis { bits: 3, codebook: Codebook::Mul1 }));
+    assert_eq!(m.expert_block, None, "the non routed fp4 expert dtype is not the routed experts' format");
+    spec.runnable().unwrap_or_else(|e| panic!("{e:#}"));
+    let entry = specrt::anatomy::expert_entry_bytes(&spec, m).unwrap();
+    assert_eq!(entry, 3 * (4_423_680 + 2 * (1 + 5120 + 2304)), "w1, w3 and w2 at the stored sizes");
+    let a = specrt::anatomy::ModelAnatomy::new(&spec, 0, Some(4096));
+    let routed: u64 = a.layers.iter().map(|l| l.routed_bytes()).sum();
+    let moe_layers = a.layers.iter().filter(|l| l.moe).count() as u64;
+    assert_eq!(routed, entry * 384 * moe_layers);
+    let x = specrt::storage::extras_from_spec(&spec, 2048);
+    assert_eq!(x.expert_entry_bytes, Some(entry));
+}
+
+#[test]
+fn exl3_bits_that_differ_per_layer_or_a_whole_trellis_model_name_what_is_missing() {
+    let mut c: serde_json::Value = serde_json::from_str(&real_config()).unwrap();
+    c["quantization_config"]["layer_bits"]["7"] = 4.into();
+    let e = format!("{:#}", specrt::spec::Spec::from_hf_config_serving(&c.to_string()).unwrap_err());
+    assert!(e.contains("layer 7") && e.contains("mixed trellis bit widths"), "{e}");
+    let mut c: serde_json::Value = serde_json::from_str(&real_config()).unwrap();
+    c["quantization_config"].as_object_mut().unwrap().remove("non_routed_quantization");
+    let e = format!("{:#}", specrt::spec::Spec::from_hf_config_serving(&c.to_string()).unwrap_err());
+    assert!(e.contains("trellis_linear") && e.contains("non_routed_quantization"), "{e}");
 }
