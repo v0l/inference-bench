@@ -1460,9 +1460,13 @@ mod tests {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/tiny-deepseek-v41");
             let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
             let spec = specrt::spec::Spec::from_hf_config_serving_in(specrt::family::Registry::embedded(), &config).unwrap();
+            let real = specrt::kir_kernel::Registry::active().get("v41_topk").unwrap().clone();
+            let mut fake = real.clone();
+            fake.args.insert("max_keys".into(), toml::Value::String("index_topk - 1".into()));
             specrt::progress::with_sink(self.sink.clone(), || {
                 specrt::progress::report(specrt::progress::Stage::Kernels, 0, 1);
-                specrt::codegen::described_kernels(&spec, 1, 20_000, &specrt::codegen::default_target()).map(|_| ()).map_err(|e| crate::native::engine_error(&e))
+                let symbols = specrt::codegen::described_symbols(&spec, 1, 20_000);
+                specrt::codegen::build_described(&fake, &specrt::codegen::default_target(), &symbols).map(|_| ()).map_err(|e| crate::native::engine_error(&e))
             })
         }
 
@@ -1503,8 +1507,8 @@ mod tests {
         assert_eq!(errors.len(), 1, "{ours:?}");
         let error = errors[0];
         let cause = error.field("error").unwrap();
-        assert!(cause.contains("index_topk scores live in shared memory"), "{cause}");
-        assert!(cause.contains("kernel v41_topk with") && cause.contains("max_keys=20001"), "the kernel and its key sizes: {cause}");
+        assert!(cause.contains("index_topk cannot select more keys than it scores"), "{cause}");
+        assert!(cause.contains("kernel v41_topk with") && cause.contains("max_keys=5") && cause.contains("topk=6"), "the kernel and its key sizes: {cause}");
         assert_eq!(error.field("step"), Some("compiling kernels"));
         assert_eq!(error.field("model"), Some("tiny-deepseek-v41"));
         let messages: Vec<&str> = ours.iter().filter(|l| l.level <= tracing::Level::INFO).map(|l| l.message.as_str()).collect();

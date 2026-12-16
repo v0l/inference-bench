@@ -276,7 +276,7 @@ pub fn attention_available(kernel: &str, target: &kir::Target) -> bool {
     family.needs().iter().all(|&f| target.has(f))
 }
 
-pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
+pub fn described_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::desc::Shape {
     let mut symbols = attention_symbols(spec, kv_planes, max_ctx).num("o_dim", spec.o_dim() as f64);
     for (n, v) in &spec.attention.params {
         symbols = symbols.num(n, *v);
@@ -285,6 +285,11 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
     for s in crate::state::positional(spec) {
         symbols = symbols.num(&format!("{}_layers", s.name), s.layer_count(spec) as f64);
     }
+    symbols
+}
+
+pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
+    let symbols = described_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
     let mut built: BTreeMap<String, kir::Kernel> = BTreeMap::new();
     let mut out = Vec::new();
