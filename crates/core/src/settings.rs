@@ -74,7 +74,7 @@ pub struct Settings {
 }
 
 fn default_log_keep_days() -> usize {
-    crate::logging::KEEP_DAYS_DEFAULT
+    crate::logging::keep_days_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

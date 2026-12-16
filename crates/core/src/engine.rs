@@ -1508,7 +1508,7 @@ mod tests {
         let error = errors[0];
         let cause = error.field("error").unwrap();
         assert!(cause.contains("index_topk cannot select more keys than it scores"), "{cause}");
-        assert!(cause.contains("kernel v41_topk with") && cause.contains("max_keys=5") && cause.contains("topk=6"), "the kernel and its key sizes: {cause}");
+        assert!(cause.contains("(kernel v41_topk with") && cause.contains("max_keys=5") && cause.contains("topk=6"), "the kernel and its key sizes: {cause}");
         assert_eq!(error.field("step"), Some("compiling kernels"));
         assert_eq!(error.field("model"), Some("tiny-deepseek-v41"));
         let messages: Vec<&str> = ours.iter().filter(|l| l.level <= tracing::Level::INFO).map(|l| l.message.as_str()).collect();

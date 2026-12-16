@@ -18,10 +18,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, fmt, reload};
 pub const LEVEL_ENV: &str = "INFERENCE_BENCH_LOG";
 pub const FILE_PREFIX: &str = "inference-bench";
 pub const LEVEL_TOML: &str = "level.toml";
-pub const PEAK_DAY_BYTES: u64 = 16_104_712;
-pub const WORST_MINUTE_BYTES: u64 = 150_210;
-pub const HISTORY_DAYS_ON_DISK: usize = 16;
-pub const KEEP_DAYS_DEFAULT: usize = HISTORY_DAYS_ON_DISK;
+pub const VOLUME_TOML: &str = include_str!("../log-volume.toml");
 pub const BEHAVIOUR_ENV: &[&str] = &[
     LEVEL_ENV,
     "RUST_LOG",
@@ -85,6 +82,26 @@ impl LogArgs {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Volume {
+    pub measured: String,
+    pub history_days: usize,
+    pub peak_day_bytes: u64,
+    pub peak_minute_bytes: u64,
+    pub median_active_minute_bytes: u64,
+    pub mean_line_bytes: u64,
+}
+
+impl Volume {
+    pub fn measured() -> Volume {
+        toml::from_str(VOLUME_TOML).expect("log-volume.toml parses")
+    }
+}
+
+pub fn keep_days_default() -> usize {
+    Volume::measured().history_days
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rotation {
     pub file_bytes: u64,
@@ -94,9 +111,10 @@ pub struct Rotation {
 
 impl Rotation {
     pub fn derived(keep_days: usize) -> Self {
-        let file_bytes = PEAK_DAY_BYTES.next_power_of_two();
+        let v = Volume::measured();
+        let file_bytes = v.peak_day_bytes.next_power_of_two();
         let keep_files = keep_days.max(1);
-        let buffer_bytes = WORST_MINUTE_BYTES.div_ceil(60).next_power_of_two() as usize;
+        let buffer_bytes = v.peak_minute_bytes.div_ceil(60).next_power_of_two() as usize;
         Rotation { file_bytes, keep_files, buffer_bytes }
     }
 
@@ -114,7 +132,7 @@ pub struct FileLog {
 
 impl FileLog {
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir, prefix: FILE_PREFIX.into(), rotation: Rotation::derived(KEEP_DAYS_DEFAULT) }
+        Self { dir, prefix: FILE_PREFIX.into(), rotation: Rotation::derived(keep_days_default()) }
     }
 
     pub fn keep_days(mut self, days: usize) -> Self {
@@ -631,11 +649,12 @@ mod tests {
 
     #[test]
     fn rotation_is_derived_from_the_measured_volume() {
-        let r = Rotation::derived(KEEP_DAYS_DEFAULT);
-        assert!(r.file_bytes >= PEAK_DAY_BYTES, "a file holds the measured peak day");
+        let v = Volume::measured();
+        let r = Rotation::derived(v.history_days);
+        assert!(r.file_bytes >= v.peak_day_bytes, "a file holds the measured peak day");
         assert_eq!(r.file_bytes, 16 << 20);
-        assert_eq!(r.keep_files, KEEP_DAYS_DEFAULT);
-        assert!(r.buffer_bytes as u64 * 60 >= WORST_MINUTE_BYTES, "the buffer holds a second of the worst measured minute");
+        assert_eq!(r.keep_files, v.history_days);
+        assert!(r.buffer_bytes as u64 * 60 >= v.peak_minute_bytes, "the buffer holds a second of the worst measured minute");
         assert_eq!(Rotation::derived(0).keep_files, 1);
     }
 

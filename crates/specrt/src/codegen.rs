@@ -251,7 +251,7 @@ pub fn build_described(d: &kir::desc::Description, target: &kir::Target, symbols
             tracing::trace!(kernel = %d.name, args = %d.shown_args(symbols), "kernel described");
             Ok(k)
         }
-        Err(e) => Err(anyhow::anyhow!("{e}").context(format!("kernel {} with {}", d.name, d.shown_args(symbols)))),
+        Err(e) => Err(anyhow::anyhow!("{e} (kernel {} with {})", d.name, d.shown_args(symbols))),
     }
 }
 

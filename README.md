@@ -84,9 +84,10 @@ inference-bench log level debug       # saved in level.toml; a running app or se
 The file part is `flexi_logger` under `tracing` (MIT or Apache 2.0, Linux, macOS and Windows), chosen over the
 `tracing-appender` it replaces because it rotates by size and keeps a set number of files, buffers writes off the
 caller, and watches a level file for run time changes. Sizes come from the measured log of the app serving all
-day (30 Nov to 16 Dec 2026): the peak day was 16.1 MB and the worst minute 150 KB, so a file holds 16 MiB (a peak
-day) and the write buffer 4 KiB (a second of the worst minute). `log_keep_days` in `settings.json` sets how many
-rotated files are kept; its default, 16, is the history that log covered.
+day (30 Nov to 16 Dec 2026, recorded in `crates/core/log-volume.toml`): the peak day was 16.1 MB and the worst
+minute 150 KB, so a file holds 16 MiB (a peak day) and the write buffer 4 KiB (a second of the worst minute).
+`log_keep_days` in `settings.json` sets how many rotated files are kept; its default, 16, is the history that log
+covered.
 
 ## Spec updates
 
