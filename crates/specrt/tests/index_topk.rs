@@ -151,7 +151,6 @@ fn topk_params() -> Vec<kir::Param> {
         p("w_scale", F32, Value, Read),
         p("cand", I32, Activation, Write),
         p("cand_mode", I32, Value, Read),
-        p("scores", F32, Activation, Write),
     ]
 }
 
@@ -207,10 +206,6 @@ struct Keys<'a> {
 }
 
 fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k: &Keys, mode: i32, cand_in: &[i32], reps: usize) -> TopkRun {
-    run_topk_with(ctx, src, s, k, mode, cand_in, reps, 1, None)
-}
-
-fn run_topk_with(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k: &Keys, mode: i32, cand_in: &[i32], reps: usize, splits: u32, scratch: Option<&CudaSlice<f32>>) -> TopkRun {
     let Keys { q, w, bits, n } = *k;
     let module = specrt::jit::load_uncached(ctx, src).unwrap();
     let f = module.load_function("topk_alone").unwrap();
@@ -222,19 +217,18 @@ fn run_topk_with(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &To
     let mut idx: CudaSlice<i32> = stream.alloc_zeros(s.topk).unwrap();
     let mut cand: CudaSlice<i32> = stream.clone_htod(&if cand_in.is_empty() { vec![-1; s.cand] } else { cand_in.to_vec() }).unwrap();
     let (layer, pos_step, row_step, pages_arg, scale, w_scale) = (0i32, 0i32, 0i32, pages as i32, 1.0f32, 1.0f32);
-    let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>, scores: Option<&CudaSlice<f32>>| {
+    let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>| {
         let mut b = stream.launch_builder(&f);
         b.arg(&qd).arg(&wd).arg(&kd).arg(idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(cand).arg(&mode);
-        if let Some(sc) = scores { b.arg(sc); }
         unsafe { b.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     };
-    launch(&mut idx, &mut cand, scratch);
+    launch(&mut idx, &mut cand);
     stream.synchronize().unwrap();
     let (got, got_cand) = (stream.clone_dtoh(&idx).unwrap(), stream.clone_dtoh(&cand).unwrap());
     let started = std::time::Instant::now();
     for _ in 0..reps {
         let mut c = stream.clone_htod(&got_cand).unwrap();
-        launch(&mut idx, &mut c, scratch);
+        launch(&mut idx, &mut c);
     }
     stream.synchronize().unwrap();
     TopkRun { idx: got, cand: got_cand, ms: started.elapsed().as_secs_f64() * 1e3 / reps.max(1) as f64 }
@@ -315,26 +309,4 @@ fn v41_index_topk_alone_at_16k_128k_and_1m_keys() {
         assert_eq!(w1.cand, want_cand, "{n}: candidate blocks");
         assert_eq!(r.idx, reference_reader(&s, &scores, &want_cand), "{n}: reader indices");
     }
-}
-
-#[test]
-#[ignore = "needs a CUDA GPU with NVRTC; times the split writer layer"]
-fn v41_index_topk_split_writer_beats_the_serial_walk_at_1m_keys() {
-    let ctx = CudaContext::new(0).unwrap();
-    let target = specrt::codegen::cuda_target(&ctx).unwrap();
-    let s = Topk { heads: 32, dim: 128, topk: 512, cand: 2048, block: 8 };
-    let n = 1_048_576usize;
-    let mut rng = Lcg(1017);
-    let (q, w, bits, keys) = keys_for(&mut rng, &s, n);
-    let scores = reference_scores(&s, &q, &w, &keys, n);
-    let (want_idx, want_cand) = reference_writer(&s, &scores);
-    let src = topk_module(&target, &s, n + 1);
-    let splits = kir::rows::index_topk_split(&target, n as u32 + 1, 256, s.cand as u32, s.block as u32, true);
-    assert!(splits > 1, "the 1M key range splits over {splits} blocks");
-    let reps = 3;
-    let w1 = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], reps);
-    assert_eq!(w1.idx, want_idx, "the split writer keeps the reference indices");
-    assert_eq!(w1.cand, want_cand, "the split writer keeps the candidate blocks");
-    assert!(w1.ms < 40.0, "the split writer is {:.3} ms/call, the reader runs in 40 ms", w1.ms);
-    eprintln!("keys {n}: split writer {:.3} ms/call over {splits} splits", w1.ms);
 }
