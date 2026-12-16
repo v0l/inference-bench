@@ -16,20 +16,22 @@ fn request_id_is_returned_and_present_on_every_line_for_the_request() {
     assert!(lines.len() >= 3, "{lines:?}");
     let messages: Vec<&str> = lines.iter().map(|l| l["fields"]["message"].as_str().unwrap_or("")).collect();
     assert!(messages.contains(&"model loaded"), "{messages:?}");
-    assert!(messages.contains(&"generation finished"), "{messages:?}");
-    assert!(messages.contains(&"request finished"), "{messages:?}");
+    assert_eq!(messages.iter().filter(|m| **m == "request finished").count(), 1, "{messages:?}");
+    assert!(!messages.contains(&"generation finished"), "one line per request: {messages:?}");
 
-    let finished = lines.iter().find(|l| l["fields"]["message"] == "generation finished").unwrap();
-    let f = &finished["fields"];
-    assert_eq!(f["prompt_tokens"], 5);
-    assert_eq!(f["completion_tokens"], 3);
-    assert_eq!(f["finish_reason"], "length");
-    assert!(f["ttft_ms"].is_number() && f["decode_tok_s"].is_number());
-    assert!(f["queue_ms"].is_number() && f["admission_ms"].is_number());
+    let finished = lines.iter().find(|l| l["fields"]["message"] == "request finished").unwrap();
     let span = finished["spans"].as_array().unwrap().iter().find(|s| s["name"] == "request").unwrap();
+    assert_eq!(span["prompt_tokens"], 5);
+    assert_eq!(span["completion_tokens"], 3);
+    assert_eq!(span["finish_reason"], "length");
+    assert_eq!(span["status"], 200);
+    assert!(finished["fields"]["elapsed_ms"].is_number());
+    assert!(span["ttft_ms"].is_number() && span["decode_tok_s"].is_number());
+    assert!(span["queue_ms"].is_number() && span["admission_ms"].is_number());
     assert_eq!(span["model"], "m");
     assert_eq!(span["backend"], "fake");
     assert_eq!(span["path"], "/v1/chat/completions");
+    assert_eq!(span["request_id"], id.as_str());
 
     let loaded = lines.iter().find(|l| l["fields"]["message"] == "model loaded").unwrap();
     assert!(loaded["fields"]["spec_hash"].is_string());

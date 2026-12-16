@@ -23,16 +23,27 @@ struct Step {
 pub struct LoadLog {
     pub id: String,
     pub span: Span,
+    model: String,
+    quiet: bool,
     started: Instant,
     step: Mutex<Option<Step>>,
+}
+
+fn last_failures() -> &'static Mutex<std::collections::HashMap<String, (String, usize)>> {
+    static LAST: std::sync::OnceLock<Mutex<std::collections::HashMap<String, (String, usize)>>> = std::sync::OnceLock::new();
+    LAST.get_or_init(Default::default)
 }
 
 impl LoadLog {
     pub fn start(model: &str, shown: &str, options: &str) -> Arc<LoadLog> {
         let id = next_id();
         let span = tracing::info_span!("load", load_id = %id, model = %model);
-        span.in_scope(|| tracing::info!(shown = %shown, options = %options, "load started"));
-        let log = Arc::new(LoadLog { id, span, started: Instant::now(), step: Mutex::new(None) });
+        let quiet = last_failures().lock().unwrap().contains_key(model);
+        span.in_scope(|| match quiet {
+            true => tracing::debug!(shown = %shown, options = %options, "load started"),
+            false => tracing::info!(shown = %shown, options = %options, "load started"),
+        });
+        let log = Arc::new(LoadLog { id, span, model: model.to_string(), quiet, started: Instant::now(), step: Mutex::new(None) });
         log.begin(RESOLVE, 0, 0);
         log
     }
@@ -47,15 +58,20 @@ impl LoadLog {
         if let Some(prev) = step.take() {
             self.end(&prev);
         }
-        self.span.in_scope(|| tracing::info!(step = %name, "load step started"));
+        self.span.in_scope(|| match self.quiet {
+            true => tracing::debug!(step = %name, "load step started"),
+            false => tracing::info!(step = %name, "load step started"),
+        });
         *step = Some(Step { name: name.to_string(), at: Instant::now(), done, total });
     }
 
     fn end(&self, s: &Step) {
         let secs = s.at.elapsed().as_secs_f64();
-        self.span.in_scope(|| match s.total {
-            0 => tracing::info!(step = %s.name, secs, "load step finished"),
-            total => tracing::info!(step = %s.name, secs, done = s.done, total, gb_per_s = s.done as f64 / 1e9 / secs.max(1e-9), "load step finished"),
+        let gb_per_s = s.done as f64 / 1e9 / secs.max(1e-9);
+        self.span.in_scope(|| match (self.quiet, s.total) {
+            (true, _) => tracing::debug!(step = %s.name, secs, done = s.done, total = s.total, "load step finished"),
+            (false, 0) => tracing::info!(step = %s.name, secs, "load step finished"),
+            (false, total) => tracing::info!(step = %s.name, secs, done = s.done, total, gb_per_s, "load step finished"),
         });
     }
 
@@ -89,12 +105,27 @@ impl LoadLog {
         if let Some(s) = self.step.lock().unwrap().take() {
             self.end(&s);
         }
+        last_failures().lock().unwrap().remove(&self.model);
         self.span.in_scope(|| tracing::info!(secs = self.secs(), "load ready"));
     }
 
     pub fn failed(&self, e: &BackendError) -> BackendError {
         let step = self.step.lock().unwrap().take().map(|s| s.name).unwrap_or_else(|| RESOLVE.into());
-        self.span.in_scope(|| tracing::error!(step = %step, kind = e.kind.label(), error = %e.message, secs = self.secs(), "load failed"));
+        let cause = format!("{step}: {}", e.message);
+        let repeats = {
+            let mut last = last_failures().lock().unwrap();
+            let entry = last.entry(self.model.clone()).or_insert_with(|| (String::new(), 0));
+            if entry.0 == cause {
+                entry.1 += 1;
+            } else {
+                *entry = (cause, 0);
+            }
+            entry.1
+        };
+        self.span.in_scope(|| match repeats {
+            0 => tracing::error!(step = %step, kind = e.kind.label(), error = %e.message, secs = self.secs(), "load failed"),
+            n => tracing::warn!(step = %step, repeats = n, "load failed again with the same cause as the error above"),
+        });
         BackendError::new(e.kind, format!("{} ({})", e.message, self.reference()))
     }
 
@@ -139,5 +170,25 @@ mod tests {
         assert_eq!(errors[0].field("step"), Some("allocating KV cache"));
         assert_eq!(errors[0].field("error"), Some("kv: out of memory"));
         assert_eq!(errors[0].field("kind"), Some(ErrorKind::Failed.label()));
+    }
+
+    #[test]
+    fn the_same_failure_again_is_one_quiet_line_and_a_new_cause_is_an_error_again() {
+        let b = crate::logging::test_logs();
+        let fail = |why: &str| {
+            let log = LoadLog::start("repeat-model", "R", "");
+            let shown = log.failed(&BackendError::failed(why));
+            assert!(shown.message.contains(&log.id));
+            log.id.clone()
+        };
+        let ids: Vec<String> = ["no file", "no file", "no file", "bad header"].iter().map(|w| fail(w)).collect();
+        let loud = |id: &str| b.snapshot(Level::INFO, "").into_iter().filter(|e| e.field("load_id") == Some(id)).map(|e| (e.level, e.message)).collect::<Vec<_>>();
+        assert_eq!(loud(&ids[0]).iter().filter(|(l, _)| *l == Level::ERROR).count(), 1);
+        assert_eq!(loud(&ids[2]), [(Level::WARN, "load failed again with the same cause as the error above".to_string())]);
+        assert_eq!(loud(&ids[3]).iter().filter(|(l, _)| *l == Level::ERROR).count(), 1, "a new cause is logged in full");
+        let ok = LoadLog::start("repeat-model", "R", "");
+        ok.ready();
+        fail("bad header");
+        assert_eq!(b.snapshot(Level::ERROR, "").iter().filter(|e| e.field("model") == Some("repeat-model")).count(), 3, "after a good load the same cause is an error again");
     }
 }

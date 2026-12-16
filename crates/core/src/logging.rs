@@ -269,14 +269,14 @@ fn build(config: &LogConfig) -> Result<Built> {
     let tty = std::io::stderr().is_terminal();
     out.push(match config.format {
         LogFormat::Human => fmt::layer().with_writer(std::io::stderr).with_ansi(tty).boxed(),
-        LogFormat::Json => fmt::layer().json().with_writer(std::io::stderr).boxed(),
+        LogFormat::Json => fmt::layer().json().with_current_span(false).with_writer(std::io::stderr).boxed(),
     });
     let (mut guard, mut file_writer, mut path) = (LogGuard { _file: None }, None, None);
     if let Some(file) = &config.file {
         let (writer, h) = file.writer()?;
         path = h.existing_log_files(&LogfileSelector::default().with_r_current()).ok().and_then(|f| f.into_iter().find(|p| p.to_string_lossy().contains("rCURRENT"))).or_else(|| Some(file.current()));
         let w = writer.clone();
-        out.push(fmt::layer().json().with_ansi(false).with_writer(move || w.clone()).boxed());
+        out.push(fmt::layer().json().with_current_span(false).with_ansi(false).with_writer(move || w.clone()).boxed());
         file_writer = Some(writer);
         guard = LogGuard { _file: Some(h) };
     }
