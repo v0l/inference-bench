@@ -70,11 +70,9 @@ impl StackWeights {
             Stacked::Fp8 { values, grid } => StackWeights::Fp8 { values: stream.clone_htod(values)?, grid: stream.clone_htod(grid)? },
             Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)? },
             Stacked::Ggml { data, tables } => StackWeights::Ggml { data: stream.clone_htod(data)?, tables: stream.clone_htod(tables)? },
-            Stacked::Trellis { tiles, slots, shared } => StackWeights::Trellis {
-                tiles: stream.clone_htod(tiles)?,
-                slots: stream.clone_htod(slots)?,
-                shared: stream.clone_htod(if shared.is_empty() { &[0u16][..] } else { shared })?,
-            },
+            Stacked::Trellis { tiles, slots, shared } => {
+                StackWeights::Trellis { tiles: stream.clone_htod(tiles)?, slots: stream.clone_htod(slots)?, shared: stream.clone_htod(if shared.is_empty() { &[0u16][..] } else { shared })? }
+            }
             Stacked::Fp4 { packed, scales, inv_global, input_global } => {
                 StackWeights::Fp4 { input_global: *input_global, packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)?, inv_global: stream.clone_htod(inv_global)? }
             }

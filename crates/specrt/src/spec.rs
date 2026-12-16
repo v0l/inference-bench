@@ -2493,7 +2493,13 @@ fn expert_trellis(rule: &crate::family::FamilyQuant, q: &serde_json::Value) -> R
     let bits = q.get(rule.trellis_bits_key.as_str()).and_then(|b| b.as_u64()).with_context(|| format!("a trellis quantisation needs {}", rule.trellis_bits_key))?;
     if let Some(layers) = q.get(rule.trellis_layer_bits_key.as_str()).and_then(|l| l.as_object()) {
         let other = layers.iter().find(|(_, b)| b.as_u64() != Some(bits));
-        ensure!(other.is_none(), "{} gives layer {} {} bits beside {bits}; mixed trellis bit widths per layer are not supported yet", rule.trellis_layer_bits_key, other.map_or("?", |o| o.0), other.map_or(serde_json::Value::Null, |o| o.1.clone()));
+        ensure!(
+            other.is_none(),
+            "{} gives layer {} {} bits beside {bits}; mixed trellis bit widths per layer are not supported yet",
+            rule.trellis_layer_bits_key,
+            other.map_or("?", |o| o.0),
+            other.map_or(serde_json::Value::Null, |o| o.1.clone())
+        );
     }
     let t = kir::trellis::Trellis { bits: u8::try_from(bits).with_context(|| format!("{bits} trellis bits"))?, codebook };
     t.validate().map_err(anyhow::Error::msg)?;
@@ -3000,7 +3006,11 @@ impl Spec {
                     topk_group: if hf.n_group.is_some_and(|g| g > 1) { hf.topk_group.unwrap_or(1) } else { 0 },
                     score_bias: family.moe.score_bias,
                     image_bias: family.moe.image_bias && vision_present,
-                    expert_block: family.moe.expert_block.or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q))).filter(|_| trellis.is_none()),
+                    expert_block: family
+                        .moe
+                        .expert_block
+                        .or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q)))
+                        .filter(|_| trellis.is_none()),
                     expert_trellis: trellis,
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,
