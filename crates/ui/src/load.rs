@@ -480,16 +480,33 @@ fn gpu_rows(app: &mut App, ui: &mut egui::Ui, inv: &inference_bench_core::invent
     }
 }
 
+pub fn decode_bound_text(report: &specrt::storage::PlanReport) -> String {
+    match (&report.decode.link, report.decode.tokens_per_second) {
+        (Some(link), Some(tps)) => format!("{tps:.1} tok/s over {link} ({})", report.decode.note),
+        _ => report.decode.note.clone(),
+    }
+}
+
 fn tier_rows(ui: &mut egui::Ui, report: &specrt::storage::PlanReport) {
     for r in report.rows.iter().filter(|r| r.partial.is_some() && r.units > 0 && r.dataset == specrt::storage::Dataset::Experts.label()) {
         let text = format!("{} {}  {} experts, {} of {}", r.dataset, r.tier, r.units, human_size(r.resident_bytes), human_size(r.total_bytes));
-        Line::new().legend("tier").column(ui, 120.0).value(text).size(11.0).show(ui);
+        Line::new().legend("tier").column(ui, 120.0).value(text).size(11.0).wrapped(ui);
     }
-    let bound = match (&report.decode.link, report.decode.tokens_per_second) {
-        (Some(link), Some(tps)) => format!("{tps:.1} tok/s over {link} ({})", report.decode.note),
-        _ => report.decode.note.clone(),
-    };
-    Line::new().legend("decode bound").column(ui, 120.0).note(bound).wrapped(ui);
+    let r = Line::new().legend("decode bound").column(ui, 120.0).note(decode_bound_text(report)).wrapped(ui);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("decode bound {}", decode_bound_text(report))));
+}
+
+pub fn stage_vram_bytes(solved: &Solved, stage: &specrt::placement::Stage) -> u64 {
+    let planned = solved
+        .storage
+        .as_ref()
+        .filter(|_| solved.options.contains_key(specrt::storage::OPT_VRAM_BUDGET))
+        .map(|r| r.rows.iter().filter(|x| x.card == Some(stage.device) && (x.tier.starts_with("vram") || x.tier.starts_with("peer vram"))).map(|x| x.resident_bytes).sum::<u64>());
+    planned.unwrap_or_else(|| (stage.weight_bytes + stage.kv_bytes + stage.state_bytes).saturating_sub(stage.offloaded_bytes))
+}
+
+pub fn stage_load_text(solved: &Solved, stage: &specrt::placement::Stage, free: u64) -> String {
+    format!("layers {}-{}  {} of {} free", stage.start, stage.end.saturating_sub(1), human_size(stage_vram_bytes(solved, stage)), human_size(free))
 }
 
 fn placement_bars(ui: &mut egui::Ui, inv: &inference_bench_core::inventory::Inventory, solved: &Solved) {
@@ -497,17 +514,12 @@ fn placement_bars(ui: &mut egui::Ui, inv: &inference_bench_core::inventory::Inve
     let head = Line::new().legend("load plan").size(10.5).show(ui);
     head.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "load plan"));
     for s in &solved.placement.stages {
-        let planned = solved
-            .storage
-            .as_ref()
-            .filter(|_| solved.options.contains_key(specrt::storage::OPT_VRAM_BUDGET))
-            .map(|r| r.rows.iter().filter(|x| x.card == Some(s.device) && (x.tier.starts_with("vram") || x.tier.starts_with("peer vram"))).map(|x| x.resident_bytes).sum::<u64>());
-        let bytes = planned.unwrap_or_else(|| (s.weight_bytes + s.kv_bytes + s.state_bytes).saturating_sub(s.offloaded_bytes));
+        let bytes = stage_vram_bytes(solved, s);
         for name in s.device_name.split('+') {
             let card = inv.card(name);
             let label = card.map_or_else(|| specrt::hardware::display_name(name), |c| if c.local { c.short() } else { specrt::hardware::display_name(&c.name) });
             let free = card.map_or(0, |c| c.free_bytes);
-            let text = format!("layers {}-{}  {} of {} free", s.start, s.end.saturating_sub(1), human_size(bytes), human_size(free));
+            let text = stage_load_text(solved, s, free);
             let r = Line::new().legend(&label).column(ui, 120.0).value(text.clone()).size(11.0).show(ui);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {text}")));
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
@@ -965,7 +977,11 @@ fn fit_line(d: &LoadDialog, env: &Env, e: &Estimate, spread: &Option<Result<Plan
         });
         return Some((
             true,
-            format!("{} is more than the free gpu memory, so it is placed across VRAM, host RAM and NVMe: {vram} experts in VRAM, {host} in host RAM, {nvme} on NVMe", human_size(e.total())),
+            format!(
+                "{} is more than the free gpu memory, so it is placed across VRAM, host RAM and NVMe: {vram} experts in VRAM, {host} in host RAM, {nvme} on NVMe. Decode {}",
+                human_size(e.total()),
+                s.storage.as_ref().map_or_else(String::new, decode_bound_text)
+            ),
         ));
     }
     match e.free {

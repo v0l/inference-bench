@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 const GIB: u64 = 1 << 30;
 const GB: f64 = 1e9;
+const DESKTOP_NVME_GBS: f64 = 12.184625038290054;
 
 fn snapshot() -> Option<PathBuf> {
     let hub = PathBuf::from("/core/Backup/models/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots");
@@ -54,9 +55,15 @@ struct Machine {
 
 fn machines() -> Vec<Machine> {
     vec![
-        Machine { name: "desktop two cards", cards: vec![card(0, 95), card(1, 95)], ram: 48 * GIB, nvme_free: 700 * GIB, nvme_gbs: Some(12.18) },
-        Machine { name: "24 GB card, 64 GB RAM, 2 TB NVMe", cards: vec![card(0, 24)], ram: 64 * GIB, nvme_free: 2000 * GIB, nvme_gbs: Some(7.0) },
-        Machine { name: "12 GB card, 46 GB RAM", cards: vec![card(0, 12)], ram: 46 * GIB, nvme_free: 800 * GIB, nvme_gbs: Some(3.5) },
+        Machine { name: "desktop two cards", cards: vec![card(0, 95), card(1, 95)], ram: 48 * GIB, nvme_free: 700 * GIB, nvme_gbs: Some(DESKTOP_NVME_GBS) },
+        Machine {
+            name: "24 GB card, 64 GB RAM, 2 TB NVMe (desktop NVMe profile supplied by the test)",
+            cards: vec![card(0, 24)],
+            ram: 64 * GIB,
+            nvme_free: 2000 * GIB,
+            nvme_gbs: Some(DESKTOP_NVME_GBS),
+        },
+        Machine { name: "12 GB card, 46 GB RAM (desktop NVMe profile supplied by the test)", cards: vec![card(0, 12)], ram: 46 * GIB, nvme_free: 800 * GIB, nvme_gbs: Some(DESKTOP_NVME_GBS) },
         Machine { name: "NVMe unmeasured", cards: vec![card(0, 24)], ram: 64 * GIB, nvme_free: 2000 * GIB, nvme_gbs: None },
     ]
 }

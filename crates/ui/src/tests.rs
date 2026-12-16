@@ -3984,6 +3984,15 @@ fn the_load_page_names_the_vram_ram_and_nvme_tiers_for_a_model_bigger_than_the_c
         let solved = h.state().load.as_ref().unwrap().solved.clone();
         let Some(Ok(s)) = solved else { panic!("no plan: {solved:?}") };
         assert!(s.storage.is_some() && s.options.contains_key("runtime.offload.vram_budget"));
+        let stage = &s.placement.stages[0];
+        let planned = crate::load::stage_vram_bytes(&s, stage);
+        assert!(planned < 24 << 30, "the card holds {planned} planned bytes, not the whole model");
+        assert!(planned < s.placement.stages.iter().map(|x| x.weight_bytes).sum::<u64>() / 10);
+        let bar = crate::load::stage_load_text(&s, stage, 24 << 30);
+        h.get_by_label_contains(&bar);
+        assert!(h.query_all_by_label_contains("1129.6").next().is_none(), "the old whole-model load plan figure is still shown");
+        h.get_by_label_contains(&format!("decode bound {}", crate::load::decode_bound_text(s.storage.as_ref().unwrap())));
+        h.get_by_label_contains("experts in VRAM");
         let out = shots_dir();
         std::fs::create_dir_all(&out).unwrap();
         h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
