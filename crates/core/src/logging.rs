@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use flexi_logger::writers::{ArcFileLogWriter, FileLogWriter, FileLogWriterHandle};
-use flexi_logger::{Cleanup, Criterion, FileSpec, LogfileSelector, Naming, WriteMode};
+use flexi_logger::{Cleanup, Criterion, FileSpec, Naming, WriteMode};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
@@ -18,6 +18,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, fmt, reload};
 pub const LEVEL_ENV: &str = "INFERENCE_BENCH_LOG";
 pub const FILE_PREFIX: &str = "inference-bench";
 pub const LEVEL_TOML: &str = "level.toml";
+pub const CURRENT_INFIX: &str = "rCURRENT";
 pub const VOLUME_TOML: &str = include_str!("../log-volume.toml");
 pub const BEHAVIOUR_ENV: &[&str] = &[
     LEVEL_ENV,
@@ -117,10 +118,6 @@ impl Rotation {
         let buffer_bytes = v.peak_minute_bytes.div_ceil(60).next_power_of_two() as usize;
         Rotation { file_bytes, keep_files, buffer_bytes }
     }
-
-    pub fn disk_bytes(&self) -> u64 {
-        self.file_bytes * (self.keep_files as u64 + 1)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,13 +137,16 @@ impl FileLog {
         self
     }
 
+    fn spec(&self) -> FileSpec {
+        FileSpec::default().directory(&self.dir).basename(&self.prefix).suppress_timestamp().suffix("log")
+    }
+
     pub fn current(&self) -> PathBuf {
-        self.dir.join(format!("{}_rCURRENT.log", self.prefix))
+        self.spec().as_pathbuf(Some(CURRENT_INFIX))
     }
 
     fn writer(&self) -> Result<(ArcFileLogWriter, FileLogWriterHandle)> {
-        let spec = FileSpec::default().directory(&self.dir).basename(&self.prefix).suppress_timestamp().suffix("log");
-        FileLogWriter::builder(spec)
+        FileLogWriter::builder(self.spec())
             .rotate(Criterion::Size(self.rotation.file_bytes), Naming::Timestamps, Cleanup::KeepLogFiles(self.rotation.keep_files))
             .append()
             .write_mode(WriteMode::BufferAndFlushWith(self.rotation.buffer_bytes, Duration::from_secs(1)))
@@ -292,7 +292,7 @@ fn build(config: &LogConfig) -> Result<Built> {
     let (mut guard, mut file_writer, mut path) = (LogGuard { _file: None }, None, None);
     if let Some(file) = &config.file {
         let (writer, h) = file.writer()?;
-        path = h.existing_log_files(&LogfileSelector::default().with_r_current()).ok().and_then(|f| f.into_iter().find(|p| p.to_string_lossy().contains("rCURRENT"))).or_else(|| Some(file.current()));
+        path = Some(file.current());
         let w = writer.clone();
         out.push(fmt::layer().json().with_current_span(false).with_ansi(false).with_writer(move || w.clone()).boxed());
         file_writer = Some(writer);
@@ -302,11 +302,6 @@ fn build(config: &LogConfig) -> Result<Built> {
         out.push(buffer.clone().boxed());
     }
     Ok(Built { layers: vec![out.with_filter(filter).boxed()], guard, file: file_writer, path, filter: handle, spec })
-}
-
-pub fn layers(config: &LogConfig) -> Result<(Vec<BoxedLayer>, LogGuard)> {
-    let b = build(config)?;
-    Ok((b.layers, b.guard))
 }
 
 pub fn init(config: &LogConfig) -> Result<LogGuard> {
@@ -428,10 +423,6 @@ pub fn log_start(app: &str, data_dir: Option<&Path>, settings: Option<&Path>) {
     log_facts(&facts(app, data_dir, settings));
 }
 
-pub fn chain(e: &anyhow::Error) -> String {
-    format!("{e:#}")
-}
-
 pub fn redact_key(key: &str) -> String {
     match key.len() {
         0 => String::new(),
@@ -449,12 +440,6 @@ pub fn preview(text: &str, max: usize) -> String {
         true => format!("{}... ({} bytes)", &text[..cut], text.len()),
         false => text.to_string(),
     }
-}
-
-pub fn tail(path: &Path, lines: usize) -> Result<Vec<String>> {
-    let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-    let all: Vec<&str> = text.lines().collect();
-    Ok(all[all.len().saturating_sub(lines)..].iter().map(|s| s.to_string()).collect())
 }
 
 pub fn human_line(json: &str) -> String {

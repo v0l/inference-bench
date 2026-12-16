@@ -423,8 +423,13 @@ fn log_command(cmd: &LogCmd) -> Result<()> {
             let keep = |l: &str| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| v["level"].as_str()?.parse::<tracing::Level>().ok()).is_none_or(|lv| lv <= max);
             let text = std::fs::read_to_string(&path).with_context(|| format!("{}: no log yet", path.display()))?;
             let picked: Vec<&str> = text.lines().filter(|l| keep(l)).collect();
+            let mut out = std::io::stdout().lock();
             for l in &picked[picked.len().saturating_sub(*lines)..] {
-                println!("{}", if *json { l.to_string() } else { logging::human_line(l) });
+                let line = if *json { l.to_string() } else { logging::human_line(l) };
+                match writeln!(out, "{line}") {
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+                    r => r?,
+                }
             }
         }
         LogCmd::Export { out } => {

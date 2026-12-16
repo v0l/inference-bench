@@ -63,6 +63,10 @@ fn log_path_tail_export_and_level_work_on_a_log_dir_without_starting_an_engine()
     assert!(!run(&["level", "info,=["]).status.success());
     let bad = run(&["tail", "--level", "loud"]);
     assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("unknown level loud"));
+    let mut child = bin().env("INFERENCE_BENCH_LOG_DIR", &dir).args(["log", "tail"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let closed = child.wait_with_output().unwrap();
+    assert!(!String::from_utf8_lossy(&closed.stderr).contains("panicked"), "a closed pipe is not a panic: {}", String::from_utf8_lossy(&closed.stderr));
 }
 
 #[test]

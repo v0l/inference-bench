@@ -81,6 +81,10 @@ inference-bench log level debug       # saved in level.toml; a running app or se
 ```
 
 `--log-level`, then `INFERENCE_BENCH_LOG`, then `RUST_LOG`, then the saved level set the filter (default `info`).
+The saved level is `level.toml` in the log directory, flexi_logger's own spec file format: `log level` writes it and a
+running app or server picks it up through flexi_logger's file watcher (an inotify watch, no polling). A file and
+not a command to the running process because the app and `serve` have no control channel of their own, and one
+file also covers the next start. When `--log-level` or either variable is set, the file is not watched.
 The file part is `flexi_logger` under `tracing` (MIT or Apache 2.0, Linux, macOS and Windows), chosen over the
 `tracing-appender` it replaces because it rotates by size and keeps a set number of files, buffers writes off the
 caller, and watches a level file for run time changes. Sizes come from the measured log of the app serving all
