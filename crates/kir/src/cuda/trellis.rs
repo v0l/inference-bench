@@ -232,7 +232,8 @@ fn shared_rows() -> String {
     )
 }
 
-const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];\n    if (expert == 0) return;\n    expert -= 1;\n";
+const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];\n    if (expert == 0) return;\n    expert -= 1;\n    bool sh = eid >= MOE_LOCAL;\n    size_t shi = expert;\n";
+const TR_PLAIN_RESOLVE: &str = "    bool sh = expert >= sfrom;\n    size_t shi = expert - soff;\n";
 
 fn by_id(body: String, table: bool) -> String {
     if table {
@@ -243,7 +244,7 @@ fn by_id(body: String, table: bool) -> String {
 }
 
 fn up_impl(name: &str, table: bool) -> String {
-    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { ("", "") };
+    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,
@@ -260,8 +261,8 @@ fn up_impl(name: &str, table: bool) -> String {
     float* part = xs + MOE_WIDTH;
     float* og = part + (blockDim.x >> 5) * {block};
     float* ou = og + {block};
-    if (expert >= MOE_LOCAL) {{
-        size_t at = (size_t)(expert - MOE_LOCAL) * MOE_INTER * MOE_WIDTH;
+    if (sh) {{
+        size_t at = shi * MOE_INTER * MOE_WIDTH;
         if (!MOE_MAPPED) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
         tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     }} else {{
@@ -276,7 +277,7 @@ fn up_impl(name: &str, table: bool) -> String {
             g += eb[(size_t)expert * 2 * MOE_INTER + row];
             u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
         }}
-        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
+        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
     }}
 "#,
                 resolve = resolve,
@@ -289,9 +290,9 @@ fn up_impl(name: &str, table: bool) -> String {
 }
 
 fn down_impl(name: &str, table: bool) -> String {
-    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { ("", "") };
+    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
-        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* sh, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
+        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,
         body = by_id(
             format!(
@@ -304,8 +305,8 @@ fn down_impl(name: &str, table: bool) -> String {
     float* xs = sm;
     float* part = xs + MOE_INTER;
     float* ob = part + (blockDim.x >> 5) * {block};
-    if (expert >= MOE_LOCAL) {{
-        tr_shared_block(sh + (size_t)(expert - MOE_LOCAL) * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
+    if (sh) {{
+        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_INTER + MOE_WIDTH);
         tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);

@@ -529,12 +529,18 @@ impl Runtime {
         let threads = kir::moe::EXPERT_THREADS;
         let block = kir::trellis::HADAMARD_BLOCK;
         let (up, down) = if table.is_some() { ("moe_up_t_tr", "moe_down_t_tr") } else { ("moe_up_tr", "moe_down_tr") };
+        let (sfrom, soff) = match self.expert_cache.as_ref() {
+            Some(c) if !matches!(st.gate, StackWeights::Trellis { .. }) || std::ptr::eq(st, &c.stacks) => (c.slots as i32, 0i32),
+            _ => (m.local_experts() as i32, m.local_experts() as i32),
+        };
         let mut b = self.launcher(self.kernel(up));
         self.stack_args(&mut b, &st.gate);
         self.stack_args(&mut b, &st.up);
         b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
         if let Some(t) = table {
             b.arg(t);
+        } else {
+            b.arg(&sfrom).arg(&soff);
         }
         let config = LaunchConfig { grid_dim: (pairs, (inter / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_up_tr"] };
         unsafe { b.launch(config) }?;
@@ -543,6 +549,8 @@ impl Runtime {
         b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
         if let Some(t) = table {
             b.arg(t);
+        } else {
+            b.arg(&sfrom).arg(&soff);
         }
         let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_down_tr"] };
         unsafe { b.launch(config) }?;

@@ -215,6 +215,9 @@ impl CopyEngine for Promotions<'_> {
         self.cache.stall_promotion(promo)?;
         let src = b.as_slice()?;
         for (p, base) in host.parts.iter().zip(&self.cache.addrs) {
+            if p.shared {
+                continue;
+            }
             let from = &src[p.offset + e * p.per..p.offset + (e + 1) * p.per];
             unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, promo.cu_stream()) }?;
             self.stats.host_to_vram_bytes += p.per as u64;
