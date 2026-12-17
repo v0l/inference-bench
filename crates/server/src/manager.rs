@@ -748,13 +748,20 @@ impl Manager {
         let spec_hash = crate::config::spec_hash_of(&name);
         let vram_before = (self.probe)();
         let started = Instant::now();
-        tracing::info!(model = %cfg.id, upstream = %name, ?max_ctx, ?serving, %spec_hash, vram_before_bytes = ?vram_before, "loading model");
+        let load = inference_bench_core::loadlog::LoadLog::start(
+            &cfg.id,
+            &name,
+            &format!(
+                "max_ctx {max_ctx:?} serving {} spec_hash {spec_hash} vram_before_bytes {vram_before:?}",
+                serving.as_ref().map(|o| format!("seqs {} kv_cache_bytes {:?}", o.max_num_seqs, o.kv_cache_bytes)).unwrap_or_else(|| "off".into())
+            ),
+        );
         let factory = self.factory.clone();
         let serving_in = serving.clone();
         let state = self.loading.clone();
         let id = cfg.id.clone();
         state.lock().unwrap().insert(id.clone(), LoadState { stage: "starting".into(), done: 0, total: 0, started: Instant::now(), weights_started: None });
-        let sink = {
+        let sink = load.sink(Some({
             let (state, id) = (state.clone(), id.clone());
             inference_bench_core::specrt_progress::Sink::new(move |p| {
                 if let Some(s) = state.lock().unwrap().get_mut(&id) {
@@ -767,8 +774,8 @@ impl Manager {
                     s.total = p.total;
                 }
             })
-        };
-        let span = tracing::Span::current();
+        }));
+        let span = load.span.clone();
         let built = tokio::task::spawn_blocking(move || {
             span.in_scope(|| {
                 let mut b = match serving_in.clone() {
@@ -800,10 +807,10 @@ impl Manager {
             Ok(b) => b,
             Err(e) => {
                 self.metrics.model_load_failed();
-                tracing::error!(model = %cfg.id, error = %e, load_secs = started.elapsed().as_secs_f64(), "model load failed");
-                return Err(e.into());
+                return Err(load.failed(&e).into());
             }
         };
+        load.ready();
         let vram_after = (self.probe)();
         let measured = match (vram_before, vram_after) {
             (Some(b), Some(a)) if a > b => a - b,

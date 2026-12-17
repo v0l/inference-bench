@@ -139,7 +139,7 @@ impl<'a> Search<'a> {
     fn new(req: &'a PlacementRequest<'a>) -> Result<Self> {
         ensure!(!req.devices.is_empty(), "no devices to place the model on");
         let devices: Vec<Device> = req.devices.iter().map(Device::from_config).collect();
-        let native = crate::engine::model_max_context(req.spec).unwrap_or(crate::anatomy::DEFAULT_MAX_CONTEXT);
+        let native = crate::anatomy::default_max_context(req.spec);
         let mut order: Vec<usize> = (0..devices.len()).collect();
         let mut kinds = Vec::new();
         match req.mode {
@@ -617,7 +617,7 @@ fn search_bound(spec: &Spec, target: &kir::Target, ceiling: usize) -> KernelBoun
 }
 
 pub fn solve_on(req: &PlacementRequest, targets: &[kir::Target]) -> Result<Solved> {
-    let ceiling = crate::engine::model_max_context(req.spec).unwrap_or(crate::anatomy::DEFAULT_MAX_CONTEXT).max(req.target.context.unwrap_or(0));
+    let ceiling = crate::anatomy::default_max_context(req.spec).max(req.target.context.unwrap_or(0));
     let bound = kernel_bound(req.spec, targets, ceiling);
     if let (Some(c), Some(why)) = (req.target.context, &bound.limit)
         && c > bound.max

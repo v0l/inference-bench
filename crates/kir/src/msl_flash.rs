@@ -4,7 +4,7 @@ use crate::{Language, MSL_SIMD_WIDTH};
 pub const QUERIES: usize = 32;
 pub const SIMDGROUPS: usize = QUERIES / 8;
 pub const KEYS: usize = 32;
-pub const MAX_HEAD_DIM: usize = 128;
+pub const SIMD_WIDTH: usize = 32;
 const NEG_INF: &str = "-3.0e38f";
 
 pub fn geometry(head_dim: usize) -> (u32, u32) {

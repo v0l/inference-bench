@@ -77,6 +77,7 @@ pub enum Stacked {
     Fp8 { values: Vec<u8>, grid: Vec<f32> },
     Block { packed: Vec<u8>, scales: Vec<u8> },
     Ggml { data: Vec<u8>, tables: Vec<u32> },
+    Trellis { tiles: Vec<u8>, slots: Vec<u16>, shared: Vec<u16> },
 }
 
 fn expert_rows(kind: crate::gguf::GgmlType, data: &[u8], rows: usize, cols: usize) -> Result<crate::gguf::DeviceRows<'static>> {
@@ -2303,6 +2304,15 @@ impl Checkpoint {
         };
         let shared_gate = if m.shared_gate { Some(self.floats(&format!("{shared_module}_gate.weight"), &[1, router_cols])?) } else { None };
         let (gate, up, down) = match &m.expert_block {
+            _ if m.expert_trellis.is_some() => {
+                let t = m.expert_trellis.unwrap();
+                ensure!(local == e, "trellis experts do not support an expert split yet");
+                let [gate, up, down] = ["gate", "up", "down"].map(|which| {
+                    let (rows, cols) = if which == "down" { (h, inter) } else { (inter, h) };
+                    self.trellis_stack(t, &module, local, shared_slots, which, rows, cols)
+                });
+                (gate?, up?, down?)
+            }
             Some(format) => {
                 let per_expert = self.has(&format!("{p}.mlp.experts.0.gate_proj.weight"));
                 ensure!(local == e && (shared_slots == 0 || (per_expert && shared_slots == 1)), "block quantised experts support neither wide shared experts nor an expert split yet");
@@ -2459,6 +2469,31 @@ impl Checkpoint {
             scales.extend(format.pad_rows(&s, cols / format.group, padded / format.group));
         }
         Ok(Stacked::Block { packed, scales })
+    }
+
+    fn trellis_stack(&self, t: kir::trellis::Trellis, module: &dyn Fn(usize, &str) -> String, local: usize, shared: usize, which: &str, rows: usize, cols: usize) -> Result<Stacked> {
+        let (k, n) = (cols, rows);
+        let (mut tiles, mut slots, mut shared_rows) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..local {
+            let m = module(i, which);
+            let trellis = self.view(&format!("{m}.trellis"))?;
+            ensure!(trellis.dtype == Dtype::I16, "{m}.trellis is {:?}, not I16", trellis.dtype);
+            let codebook = kir::trellis::MARKERS.iter().find(|(name, _)| self.has(&format!("{m}.{name}"))).map_or(kir::trellis::Codebook::ThreeInst, |(_, c)| *c);
+            let (stored, shape) = kir::trellis::Trellis::from_shape(&trellis.shape, codebook).map_err(|e| anyhow::anyhow!("{m}: {e}"))?;
+            ensure!(stored.bits == t.bits, "{m} stores {} bits per weight but the config says {}", stored.bits, t.bits);
+            ensure!((shape.k(), shape.n()) == (k, n), "{m}.trellis covers {}x{}, expected {k}x{n}", shape.k(), shape.n());
+            let half = |name: &str, len: usize| -> Result<Vec<u16>> {
+                let v = self.shaped(&format!("{m}.{name}"), &[len])?;
+                ensure!(v.dtype == Dtype::F16, "{m}.{name} is {:?}, not F16", v.dtype);
+                Ok(v.data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
+            };
+            tiles.extend_from_slice(trellis.data);
+            slots.extend(stored.scale_slot(&half("suh", k)?, &half("svh", n)?).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+        }
+        for s in 0..shared {
+            shared_rows.extend_from_slice(&self.bf16(&format!("{}.weight", module(local + s, which)), &[rows, cols])?);
+        }
+        Ok(Stacked::Trellis { tiles, slots, shared: shared_rows })
     }
 
     fn block_stack(&self, format: &crate::dequant::BlockFormat, name: &str, experts: usize, rows: usize, cols: usize) -> Result<Stacked> {

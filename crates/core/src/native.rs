@@ -523,9 +523,10 @@ impl Target for Native {
         let (loaded_tx, loaded_rx) = channel();
         let panic = Arc::new(Mutex::new(None));
         let (name, max_ctx, factory, shared, progress, device) = (model.to_string(), self.max_ctx, self.factory.clone(), panic.clone(), self.progress.clone(), self.device);
+        let span = tracing::Span::current();
         let thread = std::thread::Builder::new()
             .name("native-engine".into())
-            .spawn(move || run_engine(name, max_ctx, factory, progress, device, loaded_tx, inbox, shared))
+            .spawn(move || span.in_scope(|| run_engine(name, max_ctx, factory, progress, device, loaded_tx, inbox, shared)))
             .map_err(|e| BackendError::failed(format!("cannot start the engine thread: {e}")))?;
         let worker = Worker { jobs: Some(jobs), thread: Some(thread), panic };
         let outcome = loaded_rx.recv().unwrap_or_else(|_| Err(BackendError::failed("the native engine stopped while loading")));
@@ -538,10 +539,7 @@ impl Target for Native {
                 self.media = media;
                 Ok(())
             }
-            Err(e) => {
-                tracing::error!(model, error = %e, "native engine failed to load the model");
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 

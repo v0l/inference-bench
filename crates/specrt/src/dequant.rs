@@ -185,6 +185,61 @@ impl BlockFormat {
     }
 }
 
+pub struct TrellisDevice {
+    stream: std::sync::Arc<cudarc::driver::CudaStream>,
+    kernel: kir::trellis::TrellisLinear,
+    linear: cudarc::driver::CudaFunction,
+    inner: cudarc::driver::CudaFunction,
+}
+
+impl TrellisDevice {
+    pub fn new(stream: &std::sync::Arc<cudarc::driver::CudaStream>, cache_dir: &std::path::Path, threads: u32) -> Result<TrellisDevice> {
+        let target = crate::codegen::cuda_target(stream.context())?;
+        let kernel = kir::trellis::TrellisLinear::new(&target, threads).map_err(anyhow::Error::msg)?;
+        let module = crate::codegen::Module {
+            source: kir::cuda::emit_trellis_linear(&kernel).map_err(anyhow::Error::msg)?,
+            kernels: vec![kir::trellis::LINEAR_KERNEL, kir::cuda::TRELLIS_INNER_KERNEL],
+            smem: std::collections::BTreeMap::new(),
+            arch_features: false,
+            kir_hash: kernel.hash(),
+        };
+        let loaded = crate::jit::Jit::new(stream.context().clone(), cache_dir.to_path_buf())?.load(&module)?;
+        Ok(TrellisDevice { stream: stream.clone(), kernel, linear: loaded.function(kir::trellis::LINEAR_KERNEL)?, inner: loaded.function(kir::cuda::TRELLIS_INNER_KERNEL)? })
+    }
+
+    pub fn kernel(&self) -> &kir::trellis::TrellisLinear {
+        &self.kernel
+    }
+
+    pub fn inner(&self, tiles: &cudarc::driver::CudaSlice<u8>, slot: &cudarc::driver::CudaSlice<u16>, shape: kir::trellis::TrellisShape) -> Result<Vec<u16>> {
+        use cudarc::driver::{LaunchConfig, PushKernelArg};
+        let mut out = self.stream.alloc_zeros::<u16>(shape.k() * shape.n())?;
+        let n = shape.n() as i32;
+        let cfg = LaunchConfig { grid_dim: (shape.tiles_n as u32, shape.tiles_k as u32, 1), block_dim: (self.kernel.threads, 1, 1), shared_mem_bytes: 0 };
+        unsafe { self.stream.launch_builder(&self.inner).arg(tiles).arg(slot).arg(&mut out).arg(&n).launch(cfg) }?;
+        Ok(self.stream.clone_dtoh(&out)?)
+    }
+
+    pub fn apply(
+        &self,
+        tiles: &cudarc::driver::CudaSlice<u8>,
+        slot: &cudarc::driver::CudaSlice<u16>,
+        x: &cudarc::driver::CudaSlice<f32>,
+        y: &mut cudarc::driver::CudaSlice<f32>,
+        rows: usize,
+        shape: kir::trellis::TrellisShape,
+    ) -> Result<()> {
+        use cudarc::driver::{LaunchConfig, PushKernelArg};
+        let (k, n) = (shape.k(), shape.n());
+        self.kernel.fits(k, n).map_err(anyhow::Error::msg)?;
+        crate::jit::set_smem(&self.linear, self.kernel.smem(k))?;
+        let (ki, ni) = (k as i32, n as i32);
+        let cfg = LaunchConfig { grid_dim: ((n / kir::trellis::HADAMARD_BLOCK) as u32, rows as u32, 1), block_dim: (self.kernel.threads, 1, 1), shared_mem_bytes: self.kernel.smem(k) };
+        unsafe { self.stream.launch_builder(&self.linear).arg(tiles).arg(slot).arg(x).arg(y).arg(&ki).arg(&ni).launch(cfg) }?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

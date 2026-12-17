@@ -12,6 +12,7 @@ mod engram_int4;
 mod diffusion;
 mod direct_fallback;
 mod draft_block;
+mod exl3;
 mod family;
 mod fusion_exhaustive;
 mod fusion_plan;

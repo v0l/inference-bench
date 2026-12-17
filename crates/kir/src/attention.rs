@@ -303,11 +303,11 @@ impl AttentionKernel {
             return bad("heads must be a multiple of kv_heads".into());
         }
         if self.family == Family::FlashSimdgroup {
-            if !s.head_dim.is_multiple_of(8) || s.head_dim > crate::msl_flash::MAX_HEAD_DIM || s.head_dim == 0 {
-                return bad(format!("head_dim {} must be a multiple of 8 and at most {}", s.head_dim, crate::msl_flash::MAX_HEAD_DIM));
+            if !s.head_dim.is_multiple_of(8) || !t.flash_head_dim(s.head_dim as u32) {
+                return bad(format!("head_dim {} must be a multiple of 8 and at most {}, the simdgroup tile footprint of {}", s.head_dim, t.max_head_dim(), t.smem_fact()));
             }
-        } else if !s.head_dim.is_multiple_of(16) || s.head_dim > 256 {
-            return bad(format!("head_dim {} must be a multiple of 16 and at most 256", s.head_dim));
+        } else if !s.head_dim.is_multiple_of(16) || s.head_dim as u32 > t.max_head_dim() {
+            return bad(format!("head_dim {} must be a multiple of 16 and at most {}, the register tile footprint of {}", s.head_dim, t.max_head_dim(), t.describe()));
         }
         if s.kv_planes != 1 && s.kv_planes != 2 {
             return bad("kv planes must be 1 or 2".into());

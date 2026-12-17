@@ -28,7 +28,7 @@ struct P { a: vec4<u32>, b: vec4<u32> };
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x + gid.y * 8388608u;
+    let idx = gid.x + gid.y * 16776960u;
     let nrows = p.a.x;
     let cols = p.a.y;
     if (idx >= nrows * cols) {

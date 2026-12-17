@@ -830,13 +830,14 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, {builtins}) {{
                     "
 @compute @workgroup_size({t})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x + gid.y * 8388608u;
+    let idx = gid.x + gid.y * {span}u;
     if (idx >= p.a.x * WIDTH) {{
         return;
     }}
     let t = idx / WIDTH;
     let i = idx % WIDTH;
-"
+",
+                    span = k.target.max_grid_dim.saturating_mul(t)
                 ));
                 for l in plan.final_pass() {
                     s.push_str(&format!("    {l}\n"));

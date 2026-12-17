@@ -15,6 +15,7 @@ mod moe;
 mod ops;
 mod quant;
 pub(crate) mod topk;
+mod trellis;
 mod vision;
 mod weight_quant;
 
@@ -35,6 +36,7 @@ pub use linear::emit_linear;
 pub use mel::emit_mel;
 pub use moe::emit_moe;
 pub use ops::{emit_ops, emit_silu_sweep};
+pub use trellis::{INNER_KERNEL as TRELLIS_INNER_KERNEL, emit_trellis_linear};
 pub use vision::{emit_vision, emit_vision_step};
 
 use crate::layout::{Dialect, Layout};

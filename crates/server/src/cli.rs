@@ -130,6 +130,7 @@ impl ServeArgs {
             return Ok(());
         }
         let _guard = init(&log.config())?;
+        inference_bench_core::logging::log_start("inference-bench serve", None, self.config.as_deref());
         self.run_initialised(log)
     }
 
