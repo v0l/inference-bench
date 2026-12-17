@@ -207,8 +207,8 @@ family deepseek_v41 {
                 expr = "engram_table_bits < 8";
             }
             engram_packed_format {
-                config = "engram_embed_format";
                 alt = "quantization_config.engram_embed_format";
+                config = "engram_embed_format";
                 default = 0.0;
             }
             engram_pad {
