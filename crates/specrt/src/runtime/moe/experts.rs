@@ -499,12 +499,16 @@ impl ExpertCache {
         }
         let mut jobs: Vec<(usize, usize, usize, usize)> = Vec::new();
         for &(entry, slot, count) in runs {
+            let shared = entry >= host.local;
             for (pi, p) in host.parts.iter().enumerate() {
+                if p.shared != shared {
+                    continue;
+                }
                 let step = (cap / p.per).max(1);
                 let mut done = 0;
                 while done < count {
                     let take = step.min(count - done);
-                    jobs.push((pi, entry + done, slot + done, take));
+                    jobs.push((pi, if p.shared { entry - host.local } else { entry } + done, slot + done, take));
                     done += take;
                 }
             }
@@ -545,7 +549,11 @@ impl ExpertCache {
         match &host.buf {
             Backing::Pinned(b) => {
                 let src = b.as_slice()?;
+                let shared = entry >= host.local;
                 for (p, base) in host.parts.iter().zip(&self.addrs) {
+                    if p.shared != shared {
+                        continue;
+                    }
                     let at = if p.shared { entry - host.local } else { entry };
                     let from = &src[p.offset + at * p.per..p.offset + (at + count) * p.per];
                     unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, self.copy.cu_stream()) }?;
