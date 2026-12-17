@@ -59,7 +59,7 @@ fn the_pack_format_marks_the_table_int4_with_f16_scales_and_the_group_is_read_fr
     assert_eq!(p.words["engram_table_scale_dtype"], "f16");
     let head_dim = p.params["engram_head_dim"] as usize;
     let scale_cols = p.params["engram_table_scale_cols"] as usize;
-    assert_eq!(p.params["engram_table_group"], (head_dim * 2) as f64, "one f16 scale per group of int4 values");
+    assert_eq!(p.params["engram_table_group"], (head_dim / scale_cols) as f64, "one f16 scale per group of int4 values");
     assert!(ck.host_prelude_tables(&s, 2, 2).is_ok(), "the hosted row sizes follow the stored bytes");
     assert_eq!(p.params["engram_packed"], 1.0, "the gather runs the int4 prim");
     assert_eq!(head_dim / scale_cols, 2, "the pack holds one scale per group");
@@ -78,14 +78,14 @@ fn a_hosted_int4_table_reads_one_packed_row_and_its_f16_scales() {
     let weight = tables.iter().find(|t| t.weight == "table.weight").unwrap();
     let scale = tables.iter().find(|t| t.weight == "table.scale").unwrap();
     let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as usize;
-    assert_eq!(scale.row_bytes, head_dim * 2 / scale_cols, "a packed row carries one f16 scale per group");
+    assert_eq!(scale.row_bytes, head_dim / scale_cols * 2, "a packed row carries one f16 scale per group");
     assert_eq!(weight.row_bytes, head_dim / 2, "a row holds {head_dim} int4 values in {} bytes", head_dim / 2);
     let whole = ck.view(&weight.name).unwrap().data.to_vec();
     let scales_all = ck.view(&scale.name).unwrap().data.to_vec();
     let mut got = Vec::new();
     ck.host_rows(weight, &[5, 0], &mut got).unwrap();
     assert_eq!(&got[..weight.row_bytes], &whole[5 * weight.row_bytes..6 * weight.row_bytes]);
-    let format = specrt::dequant::BlockFormat { elem: specrt::dequant::Elem::Int4, scale: specrt::dequant::ScaleKind::F16, group: head_dim * 2 };
+    let format = specrt::dequant::BlockFormat { elem: specrt::dequant::Elem::Int4, scale: specrt::dequant::ScaleKind::F16, group: head_dim / scale_cols * 32 };
     let mut out = Vec::new();
     format.decode(&whole[5 * weight.row_bytes..6 * weight.row_bytes], &scales_all[5 * scale.row_bytes..6 * scale.row_bytes], &mut out).unwrap();
     assert_eq!(out.len(), head_dim);
@@ -104,7 +104,11 @@ fn the_planner_keeps_the_int4_table_at_its_stored_bytes() {
     }
     let hosted: u64 = ck.host_prelude_tables(&s, 2, 2).unwrap_or_else(|e| panic!("{e:#}")).into_iter().map(|t| t.rows as u64 * t.row_bytes as u64).sum();
     let rows: u64 = s.prelude.as_ref().unwrap().lists["engram_table_rows"][0][0] as u64;
-    assert_eq!(hosted, rows * (rows / 2 + rows * 2), "the pack holds codes at four bits and one f16 scale per group");
+    let head_dim = s.prelude.as_ref().unwrap().params["engram_head_dim"] as u64;
+    let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as u64;
+    let group = s.prelude.as_ref().unwrap().params["engram_table_group"] as u64;
+    assert_eq!(group, head_dim / scale_cols, "one f16 scale per group of int4 values");
+    assert_eq!(hosted, rows * (head_dim / 2 + head_dim / scale_cols * 2), "the pack holds codes at four bits and one f16 scale per group");
     assert_eq!(s.prelude.as_ref().unwrap().host["table.scale"].row, "engram_table_scale_cols", "the hosted scale row follows the scale tensor");
 }
 

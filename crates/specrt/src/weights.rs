@@ -2078,7 +2078,8 @@ impl Checkpoint {
             }
             if !self.has(&name) {
                 if name.ends_with(".scale") {
-                    words.insert(format!("{prefix}_dtype"), if self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) { "f16" } else { "absent" }.into());
+                    let group = self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) && self.has(&format!("{}.weight", name.strip_suffix(".scale").unwrap()));
+                    words.insert(format!("{prefix}_dtype"), if group { "int4s16" } else { "absent" }.into());
                 }
                 continue;
             }
@@ -2100,7 +2101,6 @@ impl Checkpoint {
                 let rows = (scale_cols > 0).then(|| self.shape_of(&name).ok().map(|s| s.iter().product::<usize>() / scale_cols)).flatten();
                 if let Some(rows) = rows {
                     params.insert(format!("{prefix}_group"), (rows * 8 / scale_bytes) as f64);
-                    params.insert(format!("{prefix}_scale_cols"), (rows / 8) as f64);
                 }
             }
             if let ("fp8g", Some(scale)) = (dtype, &grouped) {
