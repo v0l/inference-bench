@@ -244,7 +244,7 @@ pub(crate) async fn start_job(
                         None => {}
                     }
                 }
-                i.check(&job).map_err(|e| ApiError::bad_request(e.to_string()))
+                i.check(&job, &inference_bench_core::specrt_codegen::default_target()).map_err(|e| ApiError::bad_request(e.to_string()))
             }
         };
         if let Err(e) = checked {

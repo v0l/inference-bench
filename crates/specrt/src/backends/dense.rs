@@ -5,7 +5,7 @@ use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::runtime::{Generation, Sampling};
 use crate::spec::{Block, Spec};
 use crate::weights::{Checkpoint, Matrix, Mixer};
-use crate::wgsl::{self, LINEAR_TOKENS, ROW_SPAN, WgslKernel};
+use crate::wgsl::{self, LINEAR_TOKENS, WgslKernel};
 use anyhow::{Context, Result, bail, ensure};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -272,13 +272,14 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 } else {
                     kernels[0]
                 };
+                let t = be.target();
                 let grid = if sg {
                     let groups = w.nrows.div_ceil(wgsl::SG_ROWS);
-                    [groups.min(ROW_SPAN), groups.div_ceil(ROW_SPAN), 1]
+                    [groups.min(t.max_grid_dim), groups.div_ceil(t.max_grid_dim), 1]
                 } else if kernels[0] == "linear_tile" {
                     [w.nrows.div_ceil(wgsl::TILE_ROWS as u32), 1, rows.div_ceil(wgsl::TILE_TOKENS) as u32]
                 } else {
-                    [w.nrows.min(ROW_SPAN), w.nrows.div_ceil(ROW_SPAN), rows.div_ceil(if rows == 1 { 1 } else { LINEAR_TOKENS }) as u32]
+                    [w.nrows.min(t.max_grid_dim), w.nrows.div_ceil(t.max_grid_dim), rows.div_ceil(if rows == 1 { 1 } else { LINEAR_TOKENS }) as u32]
                 };
                 let accumulate = output == Buf::X;
                 let glue = sg && weight == Weight::GateUp;
@@ -286,7 +287,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 be.dispatch(kernel, &[self.buf(input), self.buf(target), &w.data, &w.rows], [w.nrows, w.cols, r, 0, 0, accumulate as u32, glue as u32, 0], grid)?;
                 if let (Weight::Qkv, Some(b)) = (weight, l.and_then(|l| l.bias.as_ref())) {
                     let width = spec.qkv_rows();
-                    be.dispatch(kernels[1], &[self.buf(output), b], [r, width as u32, 0, 0, 0, 0, 0, 0], grid_1d(rows * width))?;
+                    be.dispatch(kernels[1], &[self.buf(output), b], [r, width as u32, 0, 0, 0, 0, 0, 0], grid_1d(be, rows * width))?;
                 }
                 Ok(())
             }
@@ -314,7 +315,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
             }
             Op::Flash | Op::FlashLegacy | Op::DecodeAttention => {
                 let l = l.expect("attention needs a layer");
-                if rows > 1 && be.limits().coop_matrix && spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
+                if rows > 1 && be.limits().coop_matrix && spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
                     return be.dispatch(
                         "flash_coop",
                         &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
@@ -330,7 +331,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                         [spec.attention.heads as u32, r.div_ceil(wgsl::FLASH_TOKENS), 1],
                     );
                 }
-                if rows == 1 && be.limits().subgroup_size == 32 && spec.attention.head_dim.is_multiple_of(16) && spec.attention.head_dim <= 256 {
+                if rows == 1 && be.limits().subgroup_size == 32 && spec.attention.head_dim.is_multiple_of(16) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
                     return be.dispatch(
                         "flash_decode",
                         &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn],
@@ -341,7 +342,7 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 be.dispatch(kernels[0], &[&m.scratch.qkv, &l.k_cache[run.slot], &l.v_cache[run.slot], &m.scratch.attn], [run.pos0 as u32, 0, 0, 0, 0, 0, 0, 0], [spec.attention.heads as u32, r, 1])
             }
             Op::Swiglu if rows == 1 && be.limits().subgroup_size == 32 && !m.msl => Ok(()),
-            Op::Swiglu => be.dispatch(kernels[0], &[&m.scratch.gate_up, &m.scratch.act], [r, 0, 0, 0, 0, 0, 0, 0], grid_1d(rows * spec.dims.intermediate)),
+            Op::Swiglu => be.dispatch(kernels[0], &[&m.scratch.gate_up, &m.scratch.act], [r, 0, 0, 0, 0, 0, 0, 0], grid_1d(be, rows * spec.dims.intermediate)),
             Op::Kernel { .. } | Op::MixKernel { .. } | Op::DecodeRope | Op::PerLayer { .. } | Op::Gated { .. } => bail!("described kernels are not yet on wgpu"),
             Op::NormAdd { .. } | Op::Clear { .. } | Op::Split { .. } | Op::QkNorm | Op::ScaledAdd { .. } | Op::LogitScale | Op::LogitSoftcap => bail!("{} is not yet on wgpu", op.label()),
             Op::Splice | Op::Input { .. } => bail!("vision and input streams are not yet on wgpu"),
@@ -362,9 +363,11 @@ fn op_is_head(op: &Op) -> bool {
     matches!(op, Op::Norm { which: NormKind::Final, .. } | Op::Linear { weight: Weight::LmHead, .. })
 }
 
-fn grid_1d(items: usize) -> [u32; 3] {
+fn grid_1d<B: Backend>(be: &B, items: usize) -> [u32; 3] {
+    let t = be.target();
     let groups = items.div_ceil(256) as u32;
-    [groups.min(ROW_SPAN), groups.div_ceil(ROW_SPAN), 1]
+    let span = t.max_grid_dim.max(1);
+    [groups.min(span), groups.div_ceil(span), 1]
 }
 
 fn mat<B: Backend>(be: &B, m: &Matrix, nrows: usize, cols: usize, what: &str, gemv: Option<GemvWanted>) -> Result<WMat<B>> {

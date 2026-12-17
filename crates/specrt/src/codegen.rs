@@ -17,6 +17,7 @@ pub use kir::moe::{
 pub fn moe_mma_enabled(spec: &Spec, target: &kir::Target) -> bool {
     let Some(m) = &spec.moe else { return false };
     let weights = match &m.expert_block {
+        _ if m.expert_trellis.is_some() => false,
         Some(block) => block.native_mma(),
         None => spec.mlp.quant == Some(Quant::Nvfp4G16),
     };
@@ -27,6 +28,7 @@ pub fn moe_mma_bf16_enabled(spec: &Spec, target: &kir::Target) -> bool {
     let Some(m) = &spec.moe else { return false };
     spec.mlp.quant.unwrap_or(spec.quant) == Quant::Bf16
         && m.expert_block.is_none()
+        && m.expert_trellis.is_none()
         && target.has(kir::Feature::Mma16816)
         && target.has(kir::Feature::CpAsync)
         && m.expert_intermediate.is_multiple_of(64)
@@ -39,6 +41,7 @@ pub fn moe_mma_fp8_enabled(spec: &Spec, target: &kir::Target) -> bool {
         && spec.mlp.act_quant == crate::spec::ActQuant::Fp8
         && target.compute_capability >= (8, 9)
         && m.expert_block.is_none()
+        && m.expert_trellis.is_none()
         && m.expert_intermediate.is_multiple_of(FP8_BLOCK)
         && spec.dims.hidden.is_multiple_of(FP8_BLOCK)
 }
@@ -86,6 +89,9 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
     }
     if moe_ggml_experts(spec) {
         out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertsGgml, shape.clone()).map_err(anyhow::Error::msg)?);
+    }
+    if m.expert_trellis.is_some() {
+        out.push(kir::moe::MoeKernel::new(target, kir::moe::Family::ExpertsTrellis, shape.clone()).map_err(anyhow::Error::msg)?);
     }
     if moe_mma_enabled(spec, target) {
         let family = if m.expert_block.is_some() { kir::moe::Family::GroupedMx } else { kir::moe::Family::GroupedMma };
@@ -245,6 +251,16 @@ pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
 
 pub const ROPE_KERNELS: [&str; 2] = ["qk_norm_rope", "kv_norm_rope"];
 
+pub fn build_described(d: &kir::desc::Description, target: &kir::Target, symbols: &kir::desc::Shape) -> Result<kir::Kernel> {
+    match d.build(target, symbols) {
+        Ok(k) => {
+            tracing::trace!(kernel = %d.name, args = %d.shown_args(symbols), "kernel described");
+            Ok(k)
+        }
+        Err(e) => Err(anyhow::anyhow!("{e} (kernel {} with {})", d.name, d.shown_args(symbols))),
+    }
+}
+
 pub fn rope_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
@@ -252,7 +268,7 @@ pub fn rope_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir:
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            d.build(target, &symbols).map_err(anyhow::Error::msg)
+            build_described(d, target, &symbols)
         })
         .collect()
 }
@@ -266,7 +282,7 @@ pub fn attention_available(kernel: &str, target: &kir::Target) -> bool {
     family.needs().iter().all(|&f| target.has(f))
 }
 
-pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
+pub fn described_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::desc::Shape {
     let mut symbols = attention_symbols(spec, kv_planes, max_ctx).num("o_dim", spec.o_dim() as f64);
     for (n, v) in &spec.attention.params {
         symbols = symbols.num(n, *v);
@@ -275,6 +291,11 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
     for s in crate::state::positional(spec) {
         symbols = symbols.num(&format!("{}_layers", s.name), s.layer_count(spec) as f64);
     }
+    symbols
+}
+
+pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
+    let symbols = described_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
     let mut built: BTreeMap<String, kir::Kernel> = BTreeMap::new();
     let mut out = Vec::new();
@@ -285,7 +306,7 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
         };
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[attention.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(anyhow::Error::msg)?);
+            built.insert(name.to_string(), build_described(d, target, &symbols)?);
         }
         let kernel = &built[name];
         for p in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name)) {
@@ -347,7 +368,7 @@ pub fn mixer_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir
         let name = node.kernel.as_deref().ok_or_else(|| anyhow::anyhow!("[[mixer.node]] {i} names no kernel"))?;
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[mixer.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(|e| anyhow::anyhow!("[[mixer.node]] {i}: {e}"))?);
+            built.insert(name.to_string(), build_described(d, target, &symbols).map_err(|e| e.context(format!("[[mixer.node]] {i}")))?);
         }
         let kernel = &built[name];
         for p in kernel.params.iter().filter(|p| !kir::recur::LAUNCH.contains(&p.name) && !matches!(p.name, "out_hi" | "out_lo")) {
@@ -389,7 +410,7 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            d.build(target, &symbols).map_err(anyhow::Error::msg)
+            build_described(d, target, &symbols)
         })
         .collect()
 }
@@ -435,7 +456,7 @@ pub fn block_draft_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            d.build(target, &symbols).map_err(anyhow::Error::msg)
+            build_described(d, target, &symbols)
         })
         .collect()
 }
@@ -471,7 +492,7 @@ pub fn delta_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            d.build(target, &symbols).map_err(anyhow::Error::msg)
+            build_described(d, target, &symbols)
         })
         .collect()
 }
@@ -481,7 +502,7 @@ pub const DELTA_GATED_NORM_QUANT: &str = "delta_gated_norm_quant";
 
 fn delta_described(spec: &Spec, target: &kir::Target, name: &str) -> Result<kir::Kernel> {
     let d = crate::kir_kernel::Registry::active().get(name).cloned().ok_or_else(|| anyhow::anyhow!("no kernel description provides {name}"))?;
-    d.build(target, &delta_symbols(spec)).map_err(anyhow::Error::msg)
+    build_described(&d, target, &delta_symbols(spec))
 }
 
 pub fn delta_quant_joins(spec: &Spec) -> bool {
@@ -546,7 +567,7 @@ pub fn residual_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Ke
         .into_iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            d.build(target, &symbols).map_err(anyhow::Error::msg)
+            build_described(d, target, &symbols)
         })
         .collect()
 }
@@ -581,7 +602,7 @@ pub fn gated_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         let name = node.kernel.as_deref().ok_or_else(|| anyhow::anyhow!("[[gated_residual.node]] {i} names no kernel"))?;
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[gated_residual.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(|e| anyhow::anyhow!("[[gated_residual.node]] {i}: {e}"))?);
+            built.insert(name.to_string(), build_described(d, target, &symbols).map_err(|e| e.context(format!("[[gated_residual.node]] {i}")))?);
         }
         let kernel = &built[name];
         for p in &kernel.params {
@@ -634,7 +655,7 @@ pub fn input_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         let name = node.kernel.as_deref().ok_or_else(|| anyhow::anyhow!("[[inputs.node]] {i} names no kernel"))?;
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[inputs.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(|e| anyhow::anyhow!("[[inputs.node]] {i}: {e}"))?);
+            built.insert(name.to_string(), build_described(d, target, &symbols).map_err(|e| e.context(format!("[[inputs.node]] {i}")))?);
         }
         let kernel = &built[name];
         for param in &kernel.params {
@@ -666,7 +687,7 @@ pub fn per_layer_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::K
         let name = node.kernel.as_deref().ok_or_else(|| anyhow::anyhow!("[[per_layer.node]] {i} names no kernel"))?;
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[per_layer.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(|e| anyhow::anyhow!("[[per_layer.node]] {i}: {e}"))?);
+            built.insert(name.to_string(), build_described(d, target, &symbols).map_err(|e| e.context(format!("[[per_layer.node]] {i}")))?);
         }
         let kernel = &built[name];
         for param in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name)) {
@@ -742,7 +763,7 @@ fn prelude_kernels_at(spec: &Spec, max_ctx: usize, target: &kir::Target, slot: u
         let name = node.kernel.as_deref().ok_or_else(|| anyhow::anyhow!("[[prelude.node]] {i} names no kernel"))?;
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[prelude.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), d.build(target, &symbols).map_err(|e| anyhow::anyhow!("[[prelude.node]] {i}: {e}"))?);
+            built.insert(name.to_string(), build_described(d, target, &symbols).map_err(|e| e.context(format!("[[prelude.node]] {i}")))?);
         }
         let kernel = &built[name];
         for q in kernel.params.iter().filter(|q| !kir::recur::LAUNCH.contains(&q.name)) {
@@ -899,6 +920,7 @@ fn target_from(major: u32, minor: u32, at: impl Fn(cudarc::driver::sys::CUdevice
     let caps = kir::DeviceCaps {
         sm_count: at(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?,
         max_threads: at(A::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK)?,
+        max_grid_dim: at(A::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X)?,
         warp_size: at(A::CU_DEVICE_ATTRIBUTE_WARP_SIZE)?,
         smem_optin: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)?,
         smem_static: at(A::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)?,

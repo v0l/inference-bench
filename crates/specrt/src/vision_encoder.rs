@@ -12,7 +12,6 @@ use kir::vision::{FLASH_BQ, FLASH_THREADS, GEMM_BM, GEMM_BN, GEMM_SMEM, GEMM_THR
 fn flash_smem(head_dim: usize) -> u32 {
     kir::vision::VisionKernel { target: crate::codegen::default_target(), head_dim, precise: false, tiled: false, padded: false, joint: false }.flash_smem()
 }
-pub const MAX_ENCODE_PATCHES: usize = 32768;
 pub const WORKSPACE_PATCHES: usize = 4800;
 
 const LAYERNORM_EPS: f32 = 1e-6;
@@ -146,6 +145,7 @@ pub struct VisionEncoder {
     deepstack: Vec<Merger>,
     workspace: std::sync::Mutex<Workspace>,
     ops: Vec<VisionOp>,
+    max_patches: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -576,9 +576,15 @@ impl VisionEncoder {
         let precise = precision == VisionPrecision::Exact;
         ensure!(cfg.hidden_size.is_multiple_of(cfg.num_heads), "vision hidden_size must divide by num_heads");
         let head_dim = cfg.hidden_size / cfg.num_heads;
-        ensure!(head_dim.is_multiple_of(8) && head_dim <= 128, "vision head_dim {head_dim} is not supported");
+        let target = crate::codegen::cuda_target(ctx)?;
+        ensure!(
+            head_dim.is_multiple_of(8) && head_dim as u32 <= target.vision_head_dim(),
+            "vision head_dim {head_dim} is not supported, at most {} on {}",
+            target.vision_head_dim(),
+            target.smem_fact()
+        );
         let act = Act::from_config(cfg.hidden_act.as_deref())?;
-        let loaded = jit.load(&encoder_module(cfg, precision, &crate::codegen::cuda_target(ctx)?)?)?;
+        let loaded = jit.load(&encoder_module(cfg, precision, &target)?)?;
         let mut tiled = None;
         let mut padded = None;
         let (mut patch, pos_embed, mut blocks, mut main, mut deepstack, mut pool) = if cfg.padded() {
@@ -689,6 +695,7 @@ impl VisionEncoder {
             tiled,
             padded,
             deepstack,
+            max_patches: target.max_grid_dim as usize,
         })
     }
 
@@ -767,7 +774,7 @@ impl VisionEncoder {
             for p in items {
                 let [t, h, w] = p.grid;
                 ensure!(t == 1 && h > 0 && w > 0, "grid {t}x{h}x{w} is not one padded image");
-                ensure!(h * w <= MAX_ENCODE_PATCHES, "grid {h}x{w} is more patches than the encoder takes");
+                ensure!(h * w <= self.max_patches, "grid {h}x{w} is more patches than the encoder takes");
                 ensure!(p.data.len() == h * w * self.raw_cols(), "patch tensor has {} values, grid needs {}", p.data.len(), h * w * self.raw_cols());
                 l.hw.extend(position_ids(p.grid, 1).into_iter().flat_map(|(a, b)| [a as i32, b as i32]));
                 for _ in 0..h * w {
@@ -811,7 +818,7 @@ impl VisionEncoder {
         for p in items {
             let [t, h, w] = p.grid;
             ensure!(t > 0 && h > 0 && w > 0, "grid {t}x{h}x{w} is empty");
-            ensure!(t * h * w <= MAX_ENCODE_PATCHES, "grid {t}x{h}x{w} is {} patches, the encoder takes at most {MAX_ENCODE_PATCHES}", t * h * w);
+            ensure!(t * h * w <= self.max_patches, "grid {t}x{h}x{w} is {} patches, the encoder takes at most {}", t * h * w, self.max_patches);
             ensure!(h % merge == 0 && w % merge == 0, "grid {h}x{w} is not a multiple of the merge size");
             let tokens = t * h * w;
             let raw = self.raw_cols();

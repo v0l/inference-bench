@@ -186,12 +186,12 @@ All crates use `tracing`. Flags (global on `inference-bench` and `inference-benc
 
 | Flag | Effect |
 | --- | --- |
-| `--log-level` | Filter such as `info` or `specrt=debug,info`. Falls back to `RUST_LOG`, then `info` |
+| `--log-level` | Filter such as `info` or `specrt=debug,info`. Falls back to `INFERENCE_BENCH_LOG`, `RUST_LOG`, the level saved by `inference-bench log level`, then `info` |
 | `--log-format human\|json` | Human on a TTY, JSON lines with `json` |
-| `--log-dir DIR` / `--log-file` | Rolling JSON log file in `DIR` or the platform state dir (`~/.local/state/inference-bench/logs`). Rotates at 20 MiB, keeps 10 files, drops files older than 14 days |
+| `--log-dir DIR` / `--log-file` | Rolling JSON log file in `DIR` or the platform state dir (`~/.local/state/inference-bench/logs`). Sizes and kept files: the Logs section of the top README |
 | `--log-prompts` | Log prompts at info (otherwise only at `trace`) |
 
-Each request runs in a `request` span carrying `request_id`, `method`, `path`, `model`, `backend`, `prompt_tokens`, `completion_tokens`, `ttft_ms`, `decode_tok_s`, `finish_reason` and `status`, so every line logged while serving it has the id. Model loads log the spec hash, JIT cache hit and compile time, and VRAM before and after. Upstream HTTP errors log the status and a body snippet. Panics are logged with a backtrace. API keys are only ever logged redacted (`sk...ey (19 chars)` form), never in full.
+Each request runs in a `request` span carrying `request_id`, `method`, `path`, `model`, `backend`, `prompt_tokens`, `completion_tokens`, `ttft_ms`, `decode_tok_s`, `finish_reason` and `status`, so every line logged while serving it has the id. A model load runs in a `load` span with a `load_id`: `load started` with the options, `load step started` and `load step finished` with seconds per step, then `load ready` or one `load failed` ERROR with the step and the cause. Upstream HTTP errors log the status and a body snippet. Panics are logged with a backtrace. API keys are only ever logged redacted (`sk...ey (19 chars)` form), never in full.
 
 The GUI Server tab runs this same library in-process over the loaded model, and its Logs tab reads the `LogBuffer`. `inference_bench_core::logging::LogBuffer` is a `tracing` layer holding a bounded ring of entries with `snapshot(level, search)`, `text(...)` for copy and `save(path, ...)`. Add it through `LogConfig { buffer: Some(buffer), .. }`.
 

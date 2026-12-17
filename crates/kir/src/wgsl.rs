@@ -121,7 +121,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
 
 @compute @workgroup_size({t})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x + gid.y * 8388608u;
+    let idx = gid.x + gid.y * {span}u;
     if (idx >= p.a.x * WIDTH) {{
         return;
     }}
@@ -133,6 +133,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}
 ",
                 t = k.threads,
+                span = k.target.max_grid_dim.saturating_mul(k.threads),
                 g = crate::cuda::gate_up_tile_in(*width, "i", "0", Dialect::Wgsl)?,
                 u = crate::cuda::gate_up_tile_in(*width, "i", "1", Dialect::Wgsl)?,
             ));
@@ -360,7 +361,7 @@ pub fn emit_op(kind: OpKind, s: &crate::ops::WgslShape) -> String {
 
 pub fn emit_linear_op(s: &crate::ops::WgslShape, tokens: usize, workgroup: usize) -> String {
     let mut out = ops_header(s);
-    out.push_str(&linear_rows(tokens, workgroup));
+    out.push_str(&linear_rows(tokens, workgroup, s));
     out.push_str(&ggml_decode());
     out
 }
@@ -671,7 +672,7 @@ pub enum SgVariant {
 
 pub fn emit_linear_sg_op(s: &crate::ops::WgslShape, variant: SgVariant) -> String {
     let mut out = ops_header(s);
-    out.push_str(&linear_sg(variant));
+    out.push_str(&linear_sg(variant, s));
     out.push_str(&ggml_decode());
     out
 }
@@ -845,7 +846,7 @@ const FULL_BRANCH: &str = r####"    if (code == 4u) {
     }
 "####;
 
-fn linear_sg(variant: SgVariant) -> String {
+fn linear_sg(variant: SgVariant, s: &crate::ops::WgslShape) -> String {
     let branches = match variant {
         SgVariant::Bf16 => DENSE_BRANCH,
         SgVariant::Q4K => Q4K_BRANCH,
@@ -875,7 +876,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(subgroup_id) sg: u32, @b
     let x_row0 = p.a.w;
     let y_row0 = p.b.x;
     let accumulate = p.b.y;
-    let r = (wid.x + wid.y * {ROW_SPAN}u) * {SG_ROWS}u + sg;
+    let r = (wid.x + wid.y * {max_grid_dim}u) * {SG_ROWS}u + sg;
     let valid = r < nrows;
     let entry = rows[min(r, nrows - 1u)];
     let base = (entry >> 3u) * 16u;
@@ -909,6 +910,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(subgroup_id) sg: u32, @b
 ",
         bind = storage(&[("x", false, "vec4<f32>"), ("y", true, "f32"), ("wdata", false, "u32"), ("rows", false, "u32")]),
         threads = 32 * SG_ROWS,
+        max_grid_dim = s.max_grid_dim,
     )
 }
 
@@ -1235,7 +1237,7 @@ fn flash_coop(nd: u32) -> String {
 const HD4: u32 = HEAD_DIM / 4u;
 const EPL: u32 = (HD4 + 31u) / 32u;
 const LAZY: f32 = 6.0;
-var<workgroup> sbuf: array<f32, 1024>;
+var<workgroup> sbuf: array<f32, {sbuf}>;
 var<workgroup> opart: array<f32, {opart}>;
 var<workgroup> flags: array<u32, 4>;
 
@@ -1341,6 +1343,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 ",
         bind = storage(&[("qkv", false, "f32"), ("k_cache", false, "f32"), ("v_cache", false, "f32"), ("out", true, "f32")]),
         opart = 4 * 8 * nd * 8,
+        sbuf = FLASH_COOP_THREADS / 32 * 8 * 32,
     )
 }
 
@@ -1448,9 +1451,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     )
 }
 
-pub const ROW_SPAN: u32 = 32768;
-
-fn linear_rows(tokens: usize, workgroup: usize) -> String {
+fn linear_rows(tokens: usize, workgroup: usize, s: &crate::ops::WgslShape) -> String {
     let wg = workgroup;
     format!(
         "{bind}
@@ -1466,8 +1467,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let x_row0 = p.a.w;
     let y_row0 = p.b.x;
     let accumulate = p.b.y;
-    let r = min(wid.x + wid.y * {ROW_SPAN}u, nrows - 1u);
-    let valid = (wid.x + wid.y * {ROW_SPAN}u) < nrows;
+    let r = min(wid.x + wid.y * {max_grid_dim}u, nrows - 1u);
+    let valid = (wid.x + wid.y * {max_grid_dim}u) < nrows;
     let t0 = wid.z * TT;
     let entry = rows[r];
     let base = (entry >> 3u) * 16u;
@@ -1505,5 +1506,6 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 ",
         bind = storage(&[("x", false, "f32"), ("y", true, "f32"), ("wdata", false, "u32"), ("rows", false, "u32")]),
         reduce = tokens * workgroup,
+        max_grid_dim = s.max_grid_dim,
     )
 }

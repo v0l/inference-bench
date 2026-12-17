@@ -141,10 +141,10 @@ impl PrimKernel {
                 self.name,
                 grid_stride("n", 2)
             ),
-            (Dialect::Wgsl, Prim::AddBias) => wgsl_bias(),
+            (Dialect::Wgsl, Prim::AddBias) => wgsl_bias(self.target.element_span()),
             (Dialect::Wgsl, Prim::Embed { width, scale, .. }) => wgsl_embed(width, scale),
             (Dialect::Wgsl, Prim::Sample { vocab }) => wgsl_sample(vocab, self.threads),
-            (Dialect::Wgsl, Prim::DequantRows) => wgsl_dequant_rows(),
+            (Dialect::Wgsl, Prim::DequantRows) => wgsl_dequant_rows(self.target.element_span()),
             (_, p) => return Err(format!("{}: no {d:?} lowering for {p:?}", self.name)),
         })
     }
@@ -589,7 +589,6 @@ __device__ float sample_threshold(const float* row, float inv_temp, int top_k, f
 }
 
 const WGSL_PARAMS: &str = "struct P { a: vec4<u32>, b: vec4<u32> };\n";
-pub const WGSL_ELEMENT_SPAN: u32 = 8388608;
 pub const WGSL_NEG_INF: &str = "-3.0e38";
 
 fn wgsl_bindings(list: &[(&str, &str, &str)]) -> String {
@@ -602,19 +601,19 @@ fn wgsl_bindings(list: &[(&str, &str, &str)]) -> String {
     s
 }
 
-fn wgsl_bias() -> String {
+fn wgsl_bias(span: u32) -> String {
     format!(
         "{}
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x + gid.y * {WGSL_ELEMENT_SPAN}u;
+    let idx = gid.x + gid.y * {span}u;
     if (idx >= p.a.x * p.a.y) {{
         return;
     }}
     y[idx] = y[idx] + bias[idx % p.a.y];
 }}
 ",
-        wgsl_bindings(&[("y", "read_write", "f32"), ("bias", "read", "f32")])
+        wgsl_bindings(&[("y", "read_write", "f32"), ("bias", "read", "f32")]),
     )
 }
 
@@ -638,12 +637,12 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     )
 }
 
-fn wgsl_dequant_rows() -> String {
+fn wgsl_dequant_rows(span: u32) -> String {
     format!(
         "{}
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x + gid.y * {WGSL_ELEMENT_SPAN}u;
+    let idx = gid.x + gid.y * {span}u;
     let nrows = p.a.x;
     let cols = p.a.y;
     if (idx >= nrows * cols) {{

@@ -553,6 +553,7 @@ impl Gguf {
                     score_bias: false,
                     image_bias: false,
                     expert_block: None,
+                    expert_trellis: None,
                     gate_up_interleaved: false,
                     router_bias: false,
                     expert_bias: false,

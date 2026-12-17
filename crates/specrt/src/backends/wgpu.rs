@@ -110,6 +110,7 @@ impl Wgpu {
             max_storage_buffers: required.max_storage_buffers_per_shader_stage,
             max_workgroup_invocations: required.max_compute_invocations_per_workgroup,
             max_workgroup_storage: required.max_compute_workgroup_storage_size,
+            max_workgroups_per_dimension: required.max_compute_workgroups_per_dimension,
             subgroup_size: if !subgroups {
                 0
             } else if apple {

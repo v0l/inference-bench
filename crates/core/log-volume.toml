@@ -1,0 +1,6 @@
+measured = "app log at ~/.local/state/inference-bench/logs, 30 Nov to 16 Dec 2026, the desktop app serving all day, issue 2701"
+history_days = 16
+peak_day_bytes = 16104712
+peak_minute_bytes = 150210
+median_active_minute_bytes = 7709
+mean_line_bytes = 737

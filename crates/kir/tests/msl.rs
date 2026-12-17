@@ -29,7 +29,7 @@ fn the_apple_targets_are_msl_simd32_with_simdgroup_matrices() {
     }
     assert_eq!(
         Target::named("apple10").unwrap().describe(),
-        "target Msl cc=10.0 sms=16 warp=32 threads=1024 smem=32768 graphs=false pdl=false features=[Subgroups,ShaderF16,SimdgroupMatrix,NeuralAccel]"
+        "target Msl cc=10.0 sms=16 warp=32 threads=1024 smem=32768 grid=65535 graphs=false pdl=false features=[Subgroups,ShaderF16,SimdgroupMatrix,NeuralAccel]"
     );
 }
 
@@ -40,7 +40,7 @@ fn new_features_keep_the_existing_bits_and_descriptions() {
     assert_eq!(Feature::NeuralAccel as u32, 10);
     assert_eq!(
         Target::sm_120().describe(),
-        "target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]"
+        "target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 grid=65535 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]"
     );
 }
 

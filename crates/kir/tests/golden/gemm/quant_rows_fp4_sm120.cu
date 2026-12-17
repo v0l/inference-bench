@@ -1,4 +1,4 @@
-// target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]
+// target Cuda cc=12.0 sms=188 warp=32 threads=1024 smem=101376 grid=65535 graphs=true pdl=true features=[WarpShuffle,CpAsync,Mma16816,Tma,ShaderF16,Fp8Mma,BlockScaledFp4]
 // gemm quant_rows_fp4 block=QuantRowsFp4 threads=128 smem=0
 //   QuantFp4
 extern "C" __global__ void quant_rows_fp4(const bf16_t* hi, const bf16_t* lo, const unsigned char* wscales, unsigned char* q,

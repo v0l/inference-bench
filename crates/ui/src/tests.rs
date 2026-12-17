@@ -1658,6 +1658,80 @@ fn the_logs_tab_filters_searches_and_saves() {
 }
 
 #[test]
+fn a_failed_load_shows_its_load_id_and_the_logs_pane_has_its_steps_and_one_error() {
+    let logs = shared_logs();
+    let mut h = harness("load-fail-logs", Tab::Server);
+    h.state_mut().logs = logs.clone();
+    h.state_mut().engine.send(inference_bench_core::engine::Command::Load {
+        model_id: "no-such-model-2701".into(),
+        display: "No Such 2701".into(),
+        max_ctx: Some(4096),
+        max_num_seqs: None,
+        kv_cache_bytes: None,
+        served_names: Vec::new(),
+        engine: Default::default(),
+        alongside: false,
+    });
+    pump_until(&mut h, 10, "load failure", |a| a.chat.load_error.is_some());
+    let shown = h.state().chat.load_error.clone().unwrap();
+    let id = shown.split("(load-").nth(1).map(|r| format!("load-{}", r.split([',', ')']).next().unwrap())).unwrap_or_else(|| panic!("no load id in {shown}"));
+    let ours: Vec<_> = logs.snapshot(tracing::Level::TRACE, "").into_iter().filter(|e| e.field("load_id") == Some(id.as_str())).collect();
+    assert_eq!(ours.iter().filter(|e| e.level == tracing::Level::ERROR).count(), 1, "{ours:?}");
+    assert!(ours.iter().any(|e| e.message == "load started"));
+    assert!(logs.snapshot(tracing::Level::ERROR, "the app showed a failure").iter().all(|e| !e.field("shown").unwrap_or_default().contains(&id)), "a load failure is logged once, by the load");
+    h.state_mut().server.pane = crate::server::Pane::Logs;
+    h.state_mut().logs_ui.search = format!("load_id={id} ");
+    h.run();
+    assert_eq!(h.query_all_by_label_contains("load failed").count(), 1);
+    assert_eq!(h.query_all_by_label_contains("load started").count(), 1);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with SHOTS=dir"]
+fn screenshots_of_the_logs_pane_after_a_failed_load_at_desktop_and_phone_width() {
+    let out = shots_dir();
+    std::fs::create_dir_all(&out).unwrap();
+    let logs = shared_logs();
+    for (name, size) in [("logs-desktop-1280x800", egui::vec2(1280.0, 800.0)), ("logs-phone-390x844", egui::vec2(390.0, 844.0))] {
+        let mut h = harness_at(name, Tab::Server, size);
+        h.state_mut().logs = logs.clone();
+        h.state_mut().engine.send(inference_bench_core::engine::Command::Load {
+            model_id: format!("no-such-model-2701-{name}"),
+            display: "No Such 2701".into(),
+            max_ctx: Some(4096),
+            max_num_seqs: None,
+            kv_cache_bytes: None,
+            served_names: Vec::new(),
+            engine: Default::default(),
+            alongside: false,
+        });
+        pump_until(&mut h, 10, "load failure", |a| a.chat.load_error.is_some());
+        h.state_mut().server.pane = crate::server::Pane::Logs;
+        h.state_mut().logs_ui.search = "load".into();
+        h.run();
+        h.key_press(egui::Key::End);
+        h.run();
+        h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn the_logs_pane_controls_stay_inside_a_390_wide_screen() {
+    let _guard = PAINTED_TEXT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness_at("logs-narrow", Tab::Server, egui::vec2(390.0, 2400.0));
+    capture_painted_text(&h.ctx);
+    h.state_mut().server.pane = crate::server::Pane::Logs;
+    h.run();
+    h.step();
+    let found = PAINTED_TEXT.lock().unwrap().clone();
+    for label in ["TRACE", "COPY", "SAVE", "CLEAR"] {
+        let (_, r) = found.iter().find(|(t, _)| t.eq_ignore_ascii_case(label)).unwrap_or_else(|| panic!("{label} not painted: {found:?}"));
+        assert!(r.max.x <= 390.5, "{label} ends at {} past the screen", r.max.x);
+        assert!(r.height() < 30.0, "{label} wraps onto several lines: {r:?}");
+    }
+}
+
+#[test]
 fn settings_secrets_are_saved_private() {
     let mut h = harness("settings", Tab::Settings);
     h.state_mut().settings.hf_token = "hf_test".into();

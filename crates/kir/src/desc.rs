@@ -1560,6 +1560,17 @@ impl Description {
         }
     }
 
+    pub fn shown_args(&self, shape: &Shape) -> String {
+        self.args
+            .iter()
+            .map(|(k, v)| match v {
+                Value::String(_) => self.size(shape, v, k).map_or_else(|_| format!("{k}={v}"), |n| format!("{k}={n}")),
+                v => format!("{k}={v}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     pub fn build(&self, t: &Target, shape: &Shape) -> Result<Kernel, String> {
         let name = intern(&self.name);
         let threads = self.threads(shape)?;

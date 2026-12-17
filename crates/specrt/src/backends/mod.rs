@@ -16,6 +16,7 @@ pub struct DeviceLimits {
     pub max_storage_buffers: u32,
     pub max_workgroup_invocations: u32,
     pub max_workgroup_storage: u32,
+    pub max_workgroups_per_dimension: u32,
     pub subgroup_size: u32,
     pub shader_f16: bool,
     pub coop_matrix: bool,
@@ -23,7 +24,7 @@ pub struct DeviceLimits {
 
 impl DeviceLimits {
     pub fn target(&self) -> kir::Target {
-        let t = kir::Target::wgpu(self.max_workgroup_invocations, self.max_workgroup_storage);
+        let t = kir::Target::wgpu_grid(self.max_workgroup_invocations, self.max_workgroup_storage, self.max_workgroups_per_dimension);
         let t = if self.subgroup_size > 0 { t.with_subgroups(self.subgroup_size) } else { t };
         let t = if self.shader_f16 { t.with_feature(kir::Feature::ShaderF16) } else { t };
         if self.coop_matrix { t.with_feature(kir::Feature::CoopMatrix) } else { t }
