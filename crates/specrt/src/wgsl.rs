@@ -283,7 +283,7 @@ pub fn op_shape(spec: &Spec, max_ctx: usize, target: &kir::Target) -> kir::ops::
         heads: a.heads,
         kv_heads: a.kv_heads,
         head_dim: a.head_dim,
-        max_grid_span: target.max_grid_span(),
+        max_grid_dim: target.max_grid_dim,
         qk_norm: a.qk_norm,
         eps: spec.norm.eps,
         theta: spec.theta(),

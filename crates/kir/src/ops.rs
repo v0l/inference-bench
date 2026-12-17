@@ -87,7 +87,7 @@ pub struct WgslShape {
     pub heads: usize,
     pub kv_heads: usize,
     pub head_dim: usize,
-    pub max_grid_span: u32,
+    pub max_grid_dim: u32,
     pub qk_norm: bool,
     pub eps: f64,
     pub theta: f64,

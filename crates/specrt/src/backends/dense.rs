@@ -275,11 +275,11 @@ impl<B: Backend> PlanBackend<Step> for Exec<'_, B> {
                 let t = be.target();
                 let grid = if sg {
                     let groups = w.nrows.div_ceil(wgsl::SG_ROWS);
-                    [groups.min(t.max_grid_span()), groups.div_ceil(t.max_grid_span()), 1]
+                    [groups.min(t.max_grid_dim), groups.div_ceil(t.max_grid_dim), 1]
                 } else if kernels[0] == "linear_tile" {
                     [w.nrows.div_ceil(wgsl::TILE_ROWS as u32), 1, rows.div_ceil(wgsl::TILE_TOKENS) as u32]
                 } else {
-                    [w.nrows.min(t.max_grid_span()), w.nrows.div_ceil(t.max_grid_span()), rows.div_ceil(if rows == 1 { 1 } else { LINEAR_TOKENS }) as u32]
+                    [w.nrows.min(t.max_grid_dim), w.nrows.div_ceil(t.max_grid_dim), rows.div_ceil(if rows == 1 { 1 } else { LINEAR_TOKENS }) as u32]
                 };
                 let accumulate = output == Buf::X;
                 let glue = sg && weight == Weight::GateUp;
@@ -366,7 +366,7 @@ fn op_is_head(op: &Op) -> bool {
 fn grid_1d<B: Backend>(be: &B, items: usize) -> [u32; 3] {
     let t = be.target();
     let groups = items.div_ceil(256) as u32;
-    let span = t.max_grid_span().max(1);
+    let span = t.max_grid_dim.max(1);
     [groups.min(span), groups.div_ceil(span), 1]
 }
 

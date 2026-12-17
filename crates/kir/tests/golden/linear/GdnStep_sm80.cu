@@ -40,7 +40,7 @@ constexpr int LA_FS_Q = LA_LO_QS ? 2 : 1;
 constexpr int LA_FS_A = LA_LO_AV ? 2 : 1;
 constexpr int LA_FS_K = LA_LO_KV ? 2 : 1;
 constexpr float LA_L2_EPS = 1e-6f;
-static_assert(LA_D % LA_COLS == 0 && LA_D <= 256, "linear head dim");
+static_assert(LA_D % LA_COLS == 0 && LA_D <= 128, "linear head dim");
 static_assert(LA_VH % LA_KH == 0, "linear head groups");
 
 __device__ __forceinline__ float silu(float x) {

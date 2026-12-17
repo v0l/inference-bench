@@ -36,6 +36,7 @@ const FEATURES: [Feature; 11] = [
 ];
 
 const CUDA_MAX_REGS: u32 = 255;
+pub const ELEMENT_WORKGROUP: u32 = 256;
 pub const CUDA_MAX_HEAD_DIM: u32 = 0x100;
 const CUDA_STATIC_SMEM_PER_BLOCK: u32 = 48 * 1024;
 const CUDA_REGS_PER_SM: u32 = 64 * 1024;
@@ -155,10 +156,6 @@ impl Target {
         Target::cuda(8, 0, 108, 163 * 1024)
     }
 
-    pub fn max_grid_span(&self) -> u32 {
-        self.max_grid_dim.saturating_mul(self.max_threads)
-    }
-
     pub fn flash_coop_sbuf_bytes(&self, head_dim: u32) -> Option<u32> {
         if !self.has(Feature::CoopMatrix) {
             return None;
@@ -172,7 +169,7 @@ impl Target {
     }
 
     pub fn element_span(&self) -> u32 {
-        self.max_grid_span()
+        self.max_grid_dim.saturating_mul(ELEMENT_WORKGROUP)
     }
 
     pub fn wgpu(max_threads: u32, smem_limit: u32) -> Target {
@@ -370,13 +367,6 @@ impl Target {
         let probs = crate::msl_flash::SIMDGROUPS as u32 * 8 * k;
         let rows = crate::msl_flash::SIMDGROUPS as u32 * 8;
         (tile + probs + rows) * 4
-    }
-
-    pub fn linear_head_dim(&self, head_dim: u32) -> bool {
-        match self.language {
-            Language::Cuda => head_dim != 0 && head_dim <= self.max_head_dim(),
-            _ => false,
-        }
     }
 
     pub fn describe(&self) -> String {

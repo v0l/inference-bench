@@ -22,7 +22,7 @@ fn shape(rope_kind: u32, head_dim: usize) -> WgslShape {
         heads: 16,
         kv_heads: 8,
         head_dim,
-        max_grid_span: Target::wgpu_baseline().max_grid_span(),
+        max_grid_dim: Target::wgpu_baseline().max_grid_dim,
         qk_norm: true,
         eps: 1e-6,
         theta: 1e6,

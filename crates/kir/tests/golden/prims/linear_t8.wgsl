@@ -39,8 +39,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let x_row0 = p.a.w;
     let y_row0 = p.b.x;
     let accumulate = p.b.y;
-    let r = min(wid.x + wid.y * 16776960u, nrows - 1u);
-    let valid = (wid.x + wid.y * 16776960u) < nrows;
+    let r = min(wid.x + wid.y * 65535u, nrows - 1u);
+    let valid = (wid.x + wid.y * 65535u) < nrows;
     let t0 = wid.z * TT;
     let entry = rows[r];
     let base = (entry >> 3u) * 16u;

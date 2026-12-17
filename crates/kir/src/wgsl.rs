@@ -121,7 +121,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
 
 @compute @workgroup_size({t})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x + gid.y * 8388608u;
+    let idx = gid.x + gid.y * {span}u;
     if (idx >= p.a.x * WIDTH) {{
         return;
     }}
@@ -133,6 +133,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}
 ",
                 t = k.threads,
+                span = k.target.max_grid_dim.saturating_mul(k.threads),
                 g = crate::cuda::gate_up_tile_in(*width, "i", "0", Dialect::Wgsl)?,
                 u = crate::cuda::gate_up_tile_in(*width, "i", "1", Dialect::Wgsl)?,
             ));
@@ -875,7 +876,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(subgroup_id) sg: u32, @b
     let x_row0 = p.a.w;
     let y_row0 = p.b.x;
     let accumulate = p.b.y;
-    let r = (wid.x + wid.y * {max_grid_span}u) * {SG_ROWS}u + sg;
+    let r = (wid.x + wid.y * {max_grid_dim}u) * {SG_ROWS}u + sg;
     let valid = r < nrows;
     let entry = rows[min(r, nrows - 1u)];
     let base = (entry >> 3u) * 16u;
@@ -909,7 +910,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(subgroup_id) sg: u32, @b
 ",
         bind = storage(&[("x", false, "vec4<f32>"), ("y", true, "f32"), ("wdata", false, "u32"), ("rows", false, "u32")]),
         threads = 32 * SG_ROWS,
-        max_grid_span = s.max_grid_span,
+        max_grid_dim = s.max_grid_dim,
     )
 }
 
@@ -1179,7 +1180,7 @@ pub const FLASH_COOP_QUERIES: u32 = 32;
 pub fn emit_flash_coop_op(s: &crate::ops::WgslShape) -> String {
     let mut out = String::from("enable wgpu_cooperative_matrix;\n");
     out.push_str(&ops_header(s));
-    out.push_str(&flash_coop(s.head_dim as u32 / 8, s.max_grid_span));
+    out.push_str(&flash_coop(s.head_dim as u32 / 8));
     out
 }
 
@@ -1200,7 +1201,7 @@ fn stage(name: &str) -> String {
     )
 }
 
-fn flash_coop(nd: u32, span: u32) -> String {
+fn flash_coop(nd: u32) -> String {
     let q_frags: String = (0..nd).map(|i| format!("    let qa{i} = coopLoadT<coop_mat8x8<f32, A>>(&qkv[qb0 * QKV_ROW + head * HEAD_DIM + {}u], QKV_ROW);\n", i * 8)).collect();
     let o_init: String = (0..nd).map(|i| format!("    var o{i} = coop_mat8x8<f32, C>();\n")).collect();
     let s_init: String = (0..4).map(|k| format!("        var s{k} = coop_mat8x8<f32, C>();\n")).collect();
@@ -1342,7 +1343,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 ",
         bind = storage(&[("qkv", false, "f32"), ("k_cache", false, "f32"), ("v_cache", false, "f32"), ("out", true, "f32")]),
         opart = 4 * 8 * nd * 8,
-        sbuf = span,
+        sbuf = FLASH_COOP_THREADS / 32 * 8 * 32,
     )
 }
 
@@ -1466,8 +1467,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let x_row0 = p.a.w;
     let y_row0 = p.b.x;
     let accumulate = p.b.y;
-    let r = min(wid.x + wid.y * {max_grid_span}u, nrows - 1u);
-    let valid = (wid.x + wid.y * {max_grid_span}u) < nrows;
+    let r = min(wid.x + wid.y * {max_grid_dim}u, nrows - 1u);
+    let valid = (wid.x + wid.y * {max_grid_dim}u) < nrows;
     let t0 = wid.z * TT;
     let entry = rows[r];
     let base = (entry >> 3u) * 16u;
@@ -1505,6 +1506,6 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 ",
         bind = storage(&[("x", false, "f32"), ("y", true, "f32"), ("wdata", false, "u32"), ("rows", false, "u32")]),
         reduce = tokens * workgroup,
-        max_grid_span = s.max_grid_span,
+        max_grid_dim = s.max_grid_dim,
     )
 }

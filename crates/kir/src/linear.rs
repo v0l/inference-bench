@@ -218,8 +218,8 @@ impl LinearKernel {
             if s.key_heads == 0 || s.value_heads == 0 || !s.value_heads.is_multiple_of(s.key_heads) {
                 return bad("value heads must be a multiple of key heads".into());
             }
-            if s.head_dim == 0 || !t.linear_head_dim(s.head_dim as u32) || !s.head_dim.is_multiple_of(u.cols) {
-                return bad(format!("head_dim {} must be a multiple of {} and at most {}, the register tile footprint of {}", s.head_dim, u.cols, t.max_head_dim(), t.smem_fact()));
+            if s.head_dim == 0 || s.head_dim > 128 || !s.head_dim.is_multiple_of(u.cols) {
+                return bad(format!("head_dim {} must be a multiple of {} and at most 128", s.head_dim, u.cols));
             }
             if u.ksplit == 0 || !s.head_dim.is_multiple_of(u.ksplit) {
                 return bad(format!("head_dim {} must divide by ksplit {}", s.head_dim, u.ksplit));
@@ -254,7 +254,7 @@ pub fn linear_hash(kernels: &[LinearKernel]) -> String {
     fnv(kernels.iter().flat_map(|k| k.hash().into_bytes().into_iter().chain(std::iter::once(0))))
 }
 
-pub(crate) fn constants(s: &LinearShape, u: &LinearTuning, t: &Target) -> String {
+pub(crate) fn constants(s: &LinearShape, u: &LinearTuning) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "constexpr int LA_KH = {};", s.key_heads);
     let _ = writeln!(o, "constexpr int LA_VH = {};", s.value_heads);
@@ -299,8 +299,7 @@ pub(crate) fn constants(s: &LinearShape, u: &LinearTuning, t: &Target) -> String
         let _ = writeln!(o, "{l}");
     }
     let _ = writeln!(o, "constexpr float LA_L2_EPS = 1e-6f;");
-    let cap = t.max_head_dim();
-    let _ = writeln!(o, "static_assert(LA_D % LA_COLS == 0 && LA_D <= {cap}, \"linear head dim\");");
+    let _ = writeln!(o, "static_assert(LA_D % LA_COLS == 0 && LA_D <= 128, \"linear head dim\");");
     let _ = writeln!(o, "static_assert(LA_VH % LA_KH == 0, \"linear head groups\");");
     o
 }
