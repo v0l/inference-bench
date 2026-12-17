@@ -40,8 +40,11 @@ pub const SG_ROWS: u32 = kir::wgsl::SG_ROWS;
 pub const TILE_MIN_TOKENS: usize = 32;
 pub const TILE_TOKENS: usize = kir::wgsl::TILE_TOKENS as usize;
 pub const TILE_ROWS: usize = kir::wgsl::TILE_ROWS as usize;
-pub const ROW_SPAN: u32 = 32768;
-pub const ELEMENT_SPAN: u32 = 8388608;
+pub fn grid_for(launches: u32, max_threads: u32, max_grid_dim: u32) -> [u32; 3] {
+    let span = max_grid_dim.saturating_mul(max_threads).max(1);
+    let groups = launches.div_ceil(256);
+    [groups.min(span), groups.div_ceil(span), 1]
+}
 
 pub fn kernels_for(op: &Op, spec: &Spec, tokens: usize) -> Result<Vec<&'static str>> {
     Ok(match op {
@@ -143,8 +146,8 @@ pub fn unsupported(spec: &Spec) -> Option<String> {
     if spec.rope_constants().kind == 4 {
         return Some("longrope scaling is not yet on wgpu".into());
     }
-    if spec.attention.head_dim > 256 {
-        return Some("head_dim above 256 is not yet on wgpu".into());
+    if spec.attention.head_dim as u32 > kir::ops::WGPU_MAX_HEAD_DIM {
+        return Some(format!("head_dim above {} is not yet on wgpu", kir::ops::WGPU_MAX_HEAD_DIM));
     }
     if spec.rotary_dim() > spec.attention.head_dim || !spec.rotary_dim().is_multiple_of(2) {
         return Some("rotary_dim must be even and at most head_dim".into());
@@ -252,7 +255,7 @@ pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result
         out.push(WgslKernel { name: k.name, source, bindings, threads: k.threads, smem_bytes: k.smem_bytes, constants: Vec::new() });
     }
     use Access::*;
-    let shape = op_shape(spec, max_ctx);
+    let shape = op_shape(spec, max_ctx, target);
     for (name, op, bindings) in [
         ("embed", MslOp::Embed, vec![Read, Read, Read, Write, Uniform]),
         ("rope", MslOp::Rope, vec![Write, Read, Read, Write, Write, Uniform]),
@@ -269,7 +272,7 @@ pub fn generate_msl(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result
     Ok(out)
 }
 
-pub fn op_shape(spec: &Spec, max_ctx: usize) -> kir::ops::WgslShape {
+pub fn op_shape(spec: &Spec, max_ctx: usize, target: &kir::Target) -> kir::ops::WgslShape {
     let a = &spec.attention;
     let d = &spec.dims;
     let rope = spec.rope_constants();
@@ -280,6 +283,7 @@ pub fn op_shape(spec: &Spec, max_ctx: usize) -> kir::ops::WgslShape {
         heads: a.heads,
         kv_heads: a.kv_heads,
         head_dim: a.head_dim,
+        max_grid_dim: target.max_grid_dim,
         qk_norm: a.qk_norm,
         eps: spec.norm.eps,
         theta: spec.theta(),
@@ -301,7 +305,7 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
     if target.language == kir::Language::Msl {
         return generate_msl(spec, max_ctx, target);
     }
-    let shape = op_shape(spec, max_ctx);
+    let shape = op_shape(spec, max_ctx, target);
     use Access::*;
     use kir::wgsl::OpKind;
     let op = |name: &'static str, kind: OpKind, bindings: &[Access]| WgslKernel {
@@ -357,7 +361,7 @@ pub fn generate(spec: &Spec, max_ctx: usize, target: &kir::Target) -> Result<Vec
         }
     }
     if target.has(kir::Feature::CoopMatrix) {
-        if spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim <= 256 {
+        if spec.attention.head_dim.is_multiple_of(8) && spec.attention.head_dim as u32 <= kir::ops::WGPU_MAX_HEAD_DIM {
             out.push(WgslKernel {
                 name: "flash_coop",
                 source: kir::wgsl::emit_flash_coop_op(&shape),

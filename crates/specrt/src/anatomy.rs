@@ -2,6 +2,10 @@ use crate::spec::{Block, Quant, Spec};
 
 pub const DEFAULT_MAX_CONTEXT: usize = 262_144;
 
+pub fn default_max_context(spec: &Spec) -> usize {
+    crate::engine::model_max_context(spec).unwrap_or(DEFAULT_MAX_CONTEXT)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerKind {
     Attention,
@@ -469,7 +473,7 @@ impl ModelAnatomy {
             decode_bytes,
             kv_bytes_per_token,
             state_bytes_per_seq,
-            max_context: max_context.unwrap_or(DEFAULT_MAX_CONTEXT),
+            max_context: max_context.unwrap_or_else(|| default_max_context(spec)),
         }
     }
 

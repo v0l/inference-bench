@@ -1,4 +1,4 @@
-// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
+// target Cuda cc=8.0 sms=108 warp=32 threads=1024 smem=166912 grid=65535 graphs=true pdl=false features=[WarpShuffle,CpAsync,Mma16816,ShaderF16]
 // linear GdnVerify threads=512 smem=0 chunk=64 ksplit=4 cols=32
 //   LinearShape { key_heads: 16, value_heads: 48, head_dim: 128, conv_kernel: 4, tiled_value_heads: false }
 constexpr int LA_KH = 16;

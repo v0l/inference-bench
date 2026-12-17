@@ -31,6 +31,7 @@ pub mod result;
 pub mod serving;
 pub mod settings;
 pub use specrt::chat as specrt_chat;
+pub use specrt::codegen as specrt_codegen;
 pub use specrt::duplex as specrt_duplex;
 pub use specrt::engine as specrt_engine;
 pub use specrt::grammar as specrt_grammar;

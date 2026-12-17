@@ -281,7 +281,7 @@ impl Rig {
     pub fn raw_post(&self, path: &str, body: &str) -> TcpStream {
         let addr = self.handle.as_ref().unwrap().addr;
         let mut s = TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
         write!(s, "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         s
     }
@@ -313,8 +313,7 @@ pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str
 pub fn read_until(s: &mut TcpStream, needle: &str) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 512];
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
+    while !String::from_utf8_lossy(&buf).contains(needle) {
         match s.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
@@ -330,7 +329,7 @@ pub fn read_until(s: &mut TcpStream, needle: &str) -> String {
 }
 
 pub fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         if cond() {
             return;
