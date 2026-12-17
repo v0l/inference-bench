@@ -2094,9 +2094,12 @@ impl Checkpoint {
             };
             words.insert(format!("{prefix}_dtype"), dtype.into());
             params.remove(&format!("{prefix}_scale"));
-            if let (Some(scale), false) = (&pair, dtype == "int4s16") {
+            if let Some(scale) = &pair {
                 let (scale_cols, scale_bytes) = self.view(scale).map(|v| (v.shape[v.shape.len() - 1], v.dtype.bitsize() / 8)).unwrap_or((0, 0));
-                let rows = (scale_cols > 0).then(|| self.shape_of(&name).ok().map(|s| s.iter().product::<usize>() / scale_cols)).flatten();
+                if scale_cols > 0 {
+                    params.insert(format!("{prefix}_scale_cols"), scale_cols as f64);
+                }
+                let rows = (scale_cols > 0 && dtype != "int4s16").then(|| self.shape_of(&name).ok().map(|s| s.iter().product::<usize>() / scale_cols)).flatten();
                 if let Some(rows) = rows {
                     params.insert(format!("{prefix}_group"), (rows * 8 / scale_bytes) as f64);
                 }
