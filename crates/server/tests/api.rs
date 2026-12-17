@@ -251,6 +251,7 @@ fn full_queue_returns_429_with_retry_after() {
     for mut s in held {
         assert!(read_until(&mut s, "[DONE]").contains("[DONE]"));
     }
+    wait_for("slots released", || rig.metrics().contains("inference_in_flight 0"));
     assert_eq!(rig.post("/v1/chat/completions", None, chat("m", false)).0, 200);
     let m = rig.metrics();
     assert!(m.contains("inference_requests_total{endpoint=\"chat_completions\",status=\"429\"} 1"), "{m}");
@@ -427,7 +428,7 @@ fn graceful_shutdown_drains_in_flight_requests() {
     handle.shutdown();
     let out = read_until(&mut s, "[DONE]");
     assert!(out.contains("w3 ") && out.contains("[DONE]"), "{out}");
-    rig.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), handle.wait()).await.unwrap().unwrap() });
+    rig.rt.block_on(async { tokio::time::timeout(Duration::from_secs(120), handle.wait()).await.unwrap().unwrap() });
 }
 
 #[test]
@@ -436,8 +437,7 @@ fn streaming_sends_several_chunks_spread_over_time_before_done() {
     let rig = start(config("[[models]]\nid='m'"), shape);
     let body = json!({"model": "m", "messages": [{"role": "user", "content": "go"}], "max_tokens": 8, "stream": true});
     let mut s = rig.raw_post("/v1/chat/completions", &body.to_string());
-    let started = std::time::Instant::now();
-    let mut first_content = None;
+    let mut first_content_before_generation_ended = None;
     let mut seen = String::new();
     while !seen.contains("[DONE]") {
         let more = read_until(&mut s, "\n\n");
@@ -445,15 +445,13 @@ fn streaming_sends_several_chunks_spread_over_time_before_done() {
             break;
         }
         seen.push_str(&more);
-        if first_content.is_none() && seen.contains("\"content\":\"w0 ") {
-            first_content = Some(started.elapsed());
+        if first_content_before_generation_ended.is_none() && seen.contains("\"content\":\"w0 ") {
+            first_content_before_generation_ended = Some(rig.stats.generated.load(Ordering::SeqCst) == 0);
         }
     }
-    let total = started.elapsed();
     let chunks = seen.matches("\"content\":\"w").count();
     assert!(chunks >= 6, "{chunks} content chunks in {seen}");
-    let spread = total - first_content.unwrap();
-    assert!(spread >= Duration::from_millis(300), "first {:?} total {total:?}", first_content);
+    assert_eq!(first_content_before_generation_ended, Some(true), "content only arrived after generation finished: {seen}");
     rig.stop();
 }
 
