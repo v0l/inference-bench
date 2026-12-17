@@ -1943,12 +1943,20 @@ impl Checkpoint {
             let Some((_, dtype)) = pre.stored_as(w).filter(|(_, d)| *d != "f32" && *d != "absent") else { continue };
             let name = format!("{p}.{w}");
             ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
-            let elem = match dtype {
-                "bf16" => 2,
-                _ => 1,
+            let (row, all) = match dtype {
+                "int4s16" => {
+                    let shape = self.shape_of(&name)?;
+                    let row = *shape.last().context("{name} has no shape")?;
+                    (row, shape.iter().product::<usize>())
+                }
+                "f16" => {
+                    let shape = self.shape_of(&name)?;
+                    let rows = spec.prelude_weight_len(&h.row, i)? * 2;
+                    (rows, shape[0] * rows)
+                }
+                "bf16" => (spec.prelude_weight_len(&h.row, i)? * 2, self.shape_of(&name)?.iter().product::<usize>() * 2),
+                _ => (spec.prelude_weight_len(&h.row, i)?, self.shape_of(&name)?.iter().product::<usize>()),
             };
-            let row = spec.prelude_weight_len(&h.row, i)? * elem;
-            let all = self.shape_of(&name)?.iter().product::<usize>() * self.dtype_of(&name)?.bitsize() / 8;
             ensure!(row > 0 && all.is_multiple_of(row), "{name} holds {all} bytes, not whole rows of {row}");
             if (all as u64) < h.min_bytes {
                 continue;
@@ -1989,6 +1997,11 @@ impl Checkpoint {
                 "bf16" => Dtype::BF16,
                 "fp8" | "fp8g" => Dtype::F8_E4M3,
                 "e8m0" => Dtype::F8_E8M0,
+                "int4s16" | "f16" => {
+                    let v = self.view(&name)?;
+                    out.push((w, StoredParts { elem: v.dtype.bitsize() / 8, parts: vec![v.data] }));
+                    continue;
+                }
                 "absent" => {
                     out.push((w, StoredParts { elem: 1, parts: vec![&[0u8]] }));
                     continue;
@@ -2003,7 +2016,7 @@ impl Checkpoint {
                 .collect::<Result<_>>()?;
             let bytes: usize = parts.iter().map(|b| b.len()).sum();
             let elem = want.bitsize() / 8;
-            let expect = spec.prelude_weight_len(&len, i)?;
+            let expect = if dtype == "f16" { spec.prelude_weight_len(&len, i)? / 2 } else { spec.prelude_weight_len(&len, i)? };
             ensure!(bytes == expect * elem, "{name} holds {} values, expected {expect}", bytes / elem);
             out.push((w, StoredParts { elem, parts }));
         }
@@ -2042,38 +2055,76 @@ impl Checkpoint {
         }
         let Some(&local) = pre.layers.first() else { return Ok(()) };
         let layer = first_layer + local;
+        let mut words: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut params: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        let module = pre.module.clone();
+        let mut head_bytes: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        if let Some(p) = spec.prelude.as_ref() {
+            for (w, h) in &p.host {
+                head_bytes.insert(w.clone(), spec.prelude_weight_len(&h.row, local).unwrap_or(0));
+            }
+        }
+        let pre = spec.prelude.as_mut().expect("a prelude");
         for (prefix, weight) in pre.stored.clone() {
-            let name = format!("{root}.layers.{layer}.{}.{weight}", pre.module);
+            let name = format!("{root}.layers.{layer}.{module}.{weight}");
             if self.gguf.is_some() {
                 continue;
             }
             if !self.has(&name) {
                 if name.ends_with(".scale") {
-                    pre.words.insert(format!("{prefix}_dtype"), "absent".into());
+                    let group = self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) && self.has(&format!("{}.weight", name.strip_suffix(".scale").unwrap()));
+                    words.insert(format!("{prefix}_dtype"), if group { "int4s16" } else { "absent" }.into());
                 }
                 continue;
             }
+            let paired_weight = name.strip_suffix(".scale").map(|m| format!("{m}.weight")).filter(|w| self.has(w));
+            if paired_weight.is_some() && self.view(&name).is_ok_and(|v| v.dtype == Dtype::F16) {
+                continue;
+            }
             let grouped = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s) && self.view(s).is_ok_and(|v| v.dtype == Dtype::F8_E8M0));
+            let pair = name.strip_suffix(".weight").map(|m| format!("{m}.scale")).filter(|s| self.has(s));
+            let f16s = pair.clone().filter(|s| self.view(s).is_ok_and(|v| v.dtype == Dtype::F16));
             let dtype = match self.dtype_of(&name)? {
                 Dtype::BF16 => "bf16",
                 Dtype::F8_E4M3 if grouped.is_some() => "fp8g",
                 Dtype::F8_E4M3 => "fp8",
                 Dtype::F8_E8M0 => "e8m0",
+                d if f16s.is_some() && matches!(d, Dtype::U8 | Dtype::I8 | Dtype::I32) => "int4s16",
                 _ => "f32",
             };
-            pre.words.insert(format!("{prefix}_dtype"), dtype.into());
-            pre.params.remove(&format!("{prefix}_scale"));
+            words.insert(format!("{prefix}_dtype"), dtype.into());
+            params.remove(&format!("{prefix}_scale"));
+            if let Some(scale) = &pair {
+                let (scale_cols, scale_bytes) = self.view(scale).map(|v| (v.shape[v.shape.len() - 1], v.dtype.bitsize() / 8)).unwrap_or((0, 0));
+                if scale_cols > 0 {
+                    params.insert(format!("{prefix}_scale_cols"), scale_cols as f64);
+                }
+                let rows = (scale_cols > 0 && dtype != "int4s16").then(|| self.shape_of(&name).ok().map(|s| s.iter().product::<usize>() / scale_cols)).flatten();
+                if let Some(rows) = rows {
+                    params.insert(format!("{prefix}_group"), (rows * 8 / scale_bytes) as f64);
+                }
+            }
             if let ("fp8g", Some(scale)) = (dtype, &grouped) {
                 let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
                 ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one e8m0 scale per group of {name} {w:?}");
-                pre.params.insert(format!("{prefix}_group"), (w[1] / s[1]) as f64);
+                params.insert(format!("{prefix}_group"), (w[1] / s[1]) as f64);
+            }
+            if let ("int4s16", Some(scale)) = (dtype, &f16s) {
+                let (w, s) = (self.shape_of(&name)?, self.shape_of(scale)?);
+                ensure!(w.len() == 2 && s.len() == 2 && s[0] == w[0] && s[1] > 0 && w[1].is_multiple_of(s[1]), "{scale} {s:?} does not hold one f16 scale per group of {name} {w:?}");
+                words.insert(format!("{prefix}_scale_dtype"), "f16".into());
+                params.insert(format!("{prefix}_group"), (w[1] * 2 / s[1]) as f64);
             }
             if dtype == "fp8" {
                 let scale_name = format!("{name}_scale");
                 let s = self.floats(&scale_name, &self.view(&scale_name).with_context(|| format!("{name} is fp8 with no {scale_name} beside it"))?.shape)?;
                 ensure!(s.len() == 1 && s[0].is_finite() && s[0] > 0.0, "{scale_name} is {s:?}, expected one positive scale for the whole table");
-                pre.params.insert(format!("{prefix}_scale"), s[0] as f64);
+                params.insert(format!("{prefix}_scale"), s[0] as f64);
             }
+        }
+        pre.words = words;
+        for (k, v) in params {
+            pre.params.insert(k, v);
         }
         Ok(())
     }
@@ -2409,7 +2460,7 @@ impl Checkpoint {
         for i in 0..local + shared {
             let name = format!("{}.weight", module(i, which));
             let scale = format!("{}.scale", module(i, which));
-            let (p, s) = if self.has(&scale) && self.view(&scale)?.dtype == Dtype::F8_E8M0 && matches!(self.view(&name)?.dtype, Dtype::I8 | Dtype::U8) {
+            let (p, s) = if self.has(&scale) && self.view(&scale)?.dtype == Dtype::F8_E8M0 && matches!(self.view(&name)?.dtype, Dtype::I8 | Dtype::U8 | Dtype::I32) {
                 let (w, s) = (self.shaped(&name, &[rows, cols / 2])?, self.shaped(&scale, &[rows, cols / format.group])?);
                 (w.data.to_vec(), s.data.to_vec())
             } else {

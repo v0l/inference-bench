@@ -205,7 +205,7 @@ fn expert_cache_mode(spec: &Spec) -> bool {
 fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &moe::experts::ExpertStore, i: usize, global: usize) -> Result<DeviceLayer> {
     let l = ck.layer_at(spec, i, global).with_context(|| format!("layer {global}"))?;
     let cached = match &spec.moe {
-        Some(m) if expert_cache_mode(spec) && l.moe.is_some() => Some((store, m.local_experts() + m.shared_slots())),
+        Some(m) if expert_cache_mode(spec) && l.moe.is_some() => Some((store, m.local_experts(), m.shared_slots())),
         _ => None,
     };
     let up_m = |m: &Matrix| DeviceMatrix::upload(stream, m);
@@ -257,7 +257,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
         mixer,
         gate_up: up_m(&l.gate_up)?,
         down: up_m(&l.down)?,
-        moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n)| (*p, *n)))).transpose()?,
+        moe: l.moe.as_ref().map(|m| moe::DeviceMoe::upload(stream, m, i, cached.as_ref().map(|(p, n, s)| (*p, *n, *s)))).transpose()?,
         hyper: l.hyper.iter().map(|v| Ok(stream.clone_htod(v)?)).collect::<Result<_>>()?,
         gated: l.gated.iter().map(|s| upload_gated(stream, s)).collect::<Result<_>>()?,
         prelude: spec.prelude_slot(i).map(|s| Ok::<_, anyhow::Error>((s as i32, upload_gated(stream, &l.prelude)?))).transpose()?,

@@ -1,6 +1,6 @@
 use super::{DeviceLayer, Runtime, cfg};
 use crate::weights::{MoeWeights, Stacked};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use cudarc::driver::{CudaSlice, DevicePtr, LaunchConfig};
 use std::sync::Arc;
 
@@ -107,12 +107,9 @@ impl StackWeights {
 }
 
 impl DeviceMoe {
-    pub(super) fn upload(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, cached: Option<(&experts::ExpertStore, usize)>) -> Result<Self> {
+    pub(super) fn upload(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, cached: Option<(&experts::ExpertStore, usize, usize)>) -> Result<Self> {
         let (stacks, host) = match cached {
-            Some(_) if matches!(m.gate, Stacked::Trellis { .. }) => {
-                anyhow::bail!("EXL3 trellis experts cannot be offloaded yet: the host expert cache has no trellis slots ([runtime.offload] must be off, so every expert must fit in VRAM)")
-            }
-            Some((pool, entries)) => (None, Some(experts::HostExperts::pack(pool, m, entries)?)),
+            Some((pool, local, shared)) => (None, Some(experts::HostExperts::pack(pool, m, local, shared)?)),
             None => (Some(Stacks { gate: StackWeights::upload(stream, &m.gate)?, up: StackWeights::upload(stream, &m.up)?, down: StackWeights::upload(stream, &m.down)? }), None),
         };
         Ok(DeviceMoe {
@@ -349,7 +346,7 @@ impl Runtime {
         let mb = self.moe.as_ref().expect("moe buffers");
         let cache = self.expert_cache.as_ref().expect("expert cache");
         let host = w.host.as_ref().expect("cached layer has host experts");
-        if cache.gathers() && n < experts::TABLE_MAX_TOKENS && n * m.pairs() <= kir::moe::GATHER_MAX_PAIRS {
+        if w.stacks.is_none() && cache.gathers() && n < experts::TABLE_MAX_TOKENS && n * m.pairs() <= kir::moe::GATHER_MAX_PAIRS {
             let pairs = (n * m.pairs()) as i32;
             let (ring, seq) = cache.gather_begin(w.index, host, pairs as usize)?;
             let mut b = self.launcher(self.kernel("moe_gather"));
@@ -488,8 +485,7 @@ impl Runtime {
         let mb = self.moe.as_ref().expect("moe buffers");
         let pairs = (n * m.pairs()) as u32;
         if matches!(st.gate, StackWeights::Trellis { .. }) {
-            ensure!(table.is_none(), "trellis experts have no pointer table kernels yet");
-            return self.moe_trellis(bias, st, mb, n);
+            return self.moe_trellis(bias, st, mb, n, table);
         }
         let flat = igs.is_some() && self.expert_cache.as_ref().is_some_and(|c| c.slots > m.local_experts());
         if !flat && mb.mma.is_some() && st.gate.mma_ready() && n >= MMA_MIN_TOKENS {
@@ -526,21 +522,36 @@ impl Runtime {
         Ok(())
     }
 
-    fn moe_trellis(&self, bias: Bias, st: &Stacks, mb: &MoeBuffers, n: usize) -> Result<()> {
+    fn moe_trellis(&self, bias: Bias, st: &Stacks, mb: &MoeBuffers, n: usize, table: Option<&CudaSlice<i32>>) -> Result<()> {
         let m = self.spec.moe.as_ref().expect("moe spec");
         let pairs = (n * m.pairs()) as u32;
         let (h, inter) = (self.width(), m.expert_intermediate);
         let threads = kir::moe::EXPERT_THREADS;
         let block = kir::trellis::HADAMARD_BLOCK;
-        let mut b = self.launcher(self.kernel("moe_up_tr"));
+        let (up, down) = if table.is_some() { ("moe_up_t_tr", "moe_down_t_tr") } else { ("moe_up_tr", "moe_down_tr") };
+        let (sfrom, soff) = match self.expert_cache.as_ref() {
+            Some(c) if !matches!(st.gate, StackWeights::Trellis { .. }) || std::ptr::eq(st, &c.stacks) => (c.slots as i32, 0i32),
+            _ => (m.local_experts() as i32, m.local_experts() as i32),
+        };
+        let mut b = self.launcher(self.kernel(up));
         self.stack_args(&mut b, &st.gate);
         self.stack_args(&mut b, &st.up);
         b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
+        if let Some(t) = table {
+            b.arg(t);
+        } else {
+            b.arg(&sfrom).arg(&soff);
+        }
         let config = LaunchConfig { grid_dim: (pairs, (inter / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_up_tr"] };
         unsafe { b.launch(config) }?;
-        let mut b = self.launcher(self.kernel("moe_down_tr"));
+        let mut b = self.launcher(self.kernel(down));
         self.stack_args(&mut b, &st.down);
         b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
+        if let Some(t) = table {
+            b.arg(t);
+        } else {
+            b.arg(&sfrom).arg(&soff);
+        }
         let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_down_tr"] };
         unsafe { b.launch(config) }?;
         Ok(())

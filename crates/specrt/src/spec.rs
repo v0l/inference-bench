@@ -905,6 +905,8 @@ pub struct HostRows {
     pub index: String,
     pub row: String,
     #[serde(default)]
+    pub scale: bool,
+    #[serde(default)]
     pub min_bytes: u64,
 }
 
@@ -2525,6 +2527,19 @@ fn moe_act(rule: &crate::family::FamilyQuant, q: Option<&serde_json::Value>) -> 
     compressed_act(rule, &g)
 }
 
+fn merge_quant(quant: Option<&serde_json::Value>, value: &serde_json::Value) -> serde_json::Value {
+    let mut out = value.clone();
+    if let Some(q) = quant.filter(|q| q.is_object()) {
+        let slot = out.as_object_mut().expect("a config object").entry("quantization_config").or_insert_with(|| serde_json::json!({}));
+        if let (Some(q), Some(slot)) = (q.as_object(), slot.as_object_mut()) {
+            for (k, v) in q {
+                slot.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    out
+}
+
 fn parse_quantization(rule: &crate::family::FamilyQuant, value: Option<&serde_json::Value>, layers: usize) -> Result<Quantization> {
     let Some(q) = value.filter(|v| !v.is_null()) else {
         return Ok(Quantization::weights(Quant::Bf16));
@@ -2838,6 +2853,7 @@ impl Spec {
             }
         })?;
         let quantization = parse_quantization(&family.quantization, quant_config.as_ref(), hf.num_hidden_layers);
+        let merged = merge_quant(quant_config.as_ref(), &value);
         let quant_map = match (quant_config.as_ref().map(|q| crate::quant_map::QuantMap::from_config(&family.quantization, q)), strict) {
             (None, _) => Default::default(),
             (Some(Ok(m)), _) => m,
@@ -3039,7 +3055,7 @@ impl Spec {
                     expert_scale: family.moe.expert_scale.clone(),
                     latent: family.moe.latent.as_ref().and_then(|l| l.read(&value)),
                     gated: match &family.moe.gated {
-                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                        Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                         _ => None,
                     },
                     local: None,
@@ -3110,8 +3126,8 @@ impl Spec {
                 qk_norm_full: qk_norm && family.attention.qk_norm_full,
                 fused_qkv: family.attention.fused_qkv,
                 node: family.attention.node.clone(),
-                params: crate::family::read_params(&family.attention.params, &value)?,
-                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value)?, &value)?,
+                params: crate::family::read_params(&family.attention.params, &value, &Default::default())?,
+                layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value, &Default::default())?, &value)?,
                 layer_base: 0,
                 reads: family.attention.reads.clone(),
                 projection: family.attention.projection.clone(),
@@ -3140,11 +3156,11 @@ impl Spec {
                 down_act_planes: if block_act { family.moe.act_planes.unwrap_or(1) } else { 1 },
                 fused_gate_up: family.mlp.fused_gate_up,
                 gated: match &family.mlp.gated {
-                    Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                    Some(g) if g.applies(hf.hidden_act.as_deref()) => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                     _ => None,
                 },
                 mapped: match &family.mlp.mapped {
-                    Some(g) if activation == Activation::Mapped => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value)? }),
+                    Some(g) if activation == Activation::Mapped => Some(GatedAct { expr: g.expr.clone(), params: crate::family::read_params(&g.params, &value, &Default::default())? }),
                     _ => None,
                 },
                 wide_shared_tail: family.mlp.shared_tail_wide_key.as_deref().and_then(|k| value.get(k)?.as_bool()).unwrap_or(false),
@@ -3162,7 +3178,7 @@ impl Spec {
             mixer,
             hyper: family.hyper.read(&value),
             gated_residual: family.gated_residual.read(&value)?,
-            prelude: family.prelude.read(&value)?,
+            prelude: family.prelude.read(&merged)?,
             per_layer: family.per_layer.read(&value)?,
             block_residual: family.block_residual.read(&value),
             inputs: family.inputs.read(&outer)?,
@@ -3810,8 +3826,8 @@ impl Spec {
         for (k, v) in &p.words {
             let prefix = k.strip_suffix("_dtype").filter(|pre| p.stored.contains_key(*pre));
             ensure!(
-                prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "absent"),
-                "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0 or absent dtype of a [prelude.stored] weight"
+                prefix.is_some() && matches!(v.as_str(), "f32" | "bf16" | "fp8" | "fp8g" | "e8m0" | "int4s16" | "absent"),
+                "[prelude.words] {k} = {v:?} is not the f32, bf16, fp8, fp8g, e8m0, int4s16 or absent dtype of a [prelude.stored] weight"
             );
         }
         for (i, n) in p.node.iter().enumerate() {

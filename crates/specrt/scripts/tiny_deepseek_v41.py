@@ -12,7 +12,7 @@ import torch.nn.functional as F
 SEED = 0
 PROMPT = 96
 GREEDY = 32
-FIXTURES = Path(__file__).parent.parent / "tests/fixtures"
+FIXTURES = Path(os.environ.get("V41_FIXTURES") or Path(__file__).parent.parent / "tests/fixtures")
 NAME = "tiny-deepseek-v41"
 VOCAB = 512
 PAD = 2
@@ -719,6 +719,22 @@ def make():
 REAL_QUANT = {"quant_method": "fp8", "activation_scheme": "dynamic", "weight_block_size": [32, 32], "scale_fmt": "ue8m0", "expert_dtype": "fp4"}
 E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 TABLE_GROUP = 8
+INT4_TABLE_GROUP = 32
+INT4_FORMAT = "int4_fp16s32"
+INT4 = False
+
+
+def int4_groups(w, group):
+    r, k = w.shape
+    group = min(group, k)
+    groups = w.float().reshape(r, k // group, group)
+    amax = groups.abs().amax(dim=2, keepdim=True).clamp(min=1e-30)
+    scale = (amax / 7.5).to(torch.float16)
+    q = (groups / scale.float()).round().clamp(-8, 7).to(torch.int8)
+    nib = (q + 8).to(torch.uint8).reshape(r, k)
+    packed = (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.int8)
+    deq = (q.float() * scale.float()).reshape(r, k)
+    return packed.contiguous(), scale.reshape(r, k // group).contiguous(), deq.to(torch.bfloat16)
 
 
 def e8m0(exp):
@@ -778,8 +794,12 @@ def quantise_real(bf16):
             q, s, d = mxfp4(w)
             stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
         elif name.endswith("engram.embed.weight") and "table" in only:
-            q, s, d = fp8_groups(w, TABLE_GROUP)
-            stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
+            if INT4:
+                q, s, d = int4_groups(w, INT4_TABLE_GROUP)
+                stored[name], stored[f"{module}.scale"], dequant[name] = q, s, d
+            else:
+                q, s, d = fp8_groups(w, TABLE_GROUP)
+                stored[name], stored[f"{module}.scale"], dequant[name] = q, s.view(torch.float8_e8m0fnu), d
         elif "shared_experts" in name and ("experts" in only or "requant" in only or "onlygrid" in only) and "blocks" not in only:
             stored[name] = w
             dequant[name] = mxfp4(w)[2] if "onlygrid" not in only else mxfp4(w)[2]
@@ -798,7 +818,8 @@ def quantise_real(bf16):
 def make_real():
     from safetensors.torch import save_file
 
-    global NAME
+    global NAME, INT4
+    INT4 = os.environ.get("V41_ENGRAM_FORMAT") == INT4_FORMAT
     base = NAME
     tok = tokenizer()
     tmap, size = token_map(tok)
@@ -807,7 +828,9 @@ def make_real():
     c["engram_compressed_vocab_size"] = size
     c["engram_num_embeddings"] = [int(sum(p for per in layer for p in per)) for layer in engram_layout(c)]
     raw["quantization_config"] = {k: v for k, v in REAL_QUANT.items() if k != "expert_dtype" or "experts" in os.environ.get("V41_QUANT_ONLY", "experts") or "requant" in os.environ.get("V41_QUANT_ONLY", "experts") or "onlygrid" in os.environ.get("V41_QUANT_ONLY", "experts")}
-    NAME = f"{base}-ue8m0"
+    if INT4:
+        raw["quantization_config"]["engram_embed_format"] = INT4_FORMAT
+    NAME = f"{base}-ue8m0" if not INT4 else f"{base}-int4s32"
     folder = FIXTURES / NAME
     stored, dequant = quantise_real(tensors(c))
     path = folder / "model.safetensors"

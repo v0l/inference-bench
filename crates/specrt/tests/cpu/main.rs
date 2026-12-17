@@ -8,6 +8,7 @@ mod chat;
 mod codegen;
 mod compile_plan;
 mod denoiser;
+mod engram_int4;
 mod diffusion;
 mod direct_fallback;
 mod draft_block;

@@ -1,0 +1,1 @@
+engram_int4_weight.bin and engram_int4_scale.bin: rows 100000-100031 of layers.1.engram.embed.{weight,scale} (U8 [384006168,128], F16 [384006168,8]) in model-00047-of-00048.safetensors of diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000, file bytes 6314421256-6314425351 and 1682568-1683079 (header 648 bytes).

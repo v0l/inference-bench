@@ -33,6 +33,12 @@ impl Frame<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupScale {
+    E4m3,
+    F16,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupMap {
     pub width: u32,
@@ -41,6 +47,7 @@ pub struct GroupMap {
     pub scales: Vec<(String, f32)>,
     pub scale_params: Vec<String>,
     pub group_scales: Vec<(String, String, u32)>,
+    pub scale_kind: Vec<(String, GroupScale)>,
 }
 
 const RESERVED: [&str; 8] = ["i", "row", "grp", "scratch", "WIDTH", "width", "hi", "lo"];
@@ -99,13 +106,23 @@ impl GroupMap {
     fn element(&self, p: &Param, at: &str) -> String {
         let scale = self.scales.iter().find(|(n, _)| n == p.name).map_or(1.0, |(_, s)| *s);
         if let Some((_, s, g)) = self.group_scales.iter().find(|(n, _, _)| n == p.name) {
-            return format!("(kir_e4m3({}[{at}]) * kir_e8m0({s}[({at}) / {g}]))", p.name);
+            return match self.scale_kind.iter().find(|(n, _)| n == p.name) {
+                Some((_, crate::group::GroupScale::F16)) => format!("(kir_f16({s}[({at}) / {g}]) * {})", self.element_value(p, at)),
+                _ => format!("(kir_e4m3({}[{at}]) * kir_e8m0({s}[({at}) / {g}]))", p.name),
+            };
         }
         match p.ty {
             Scalar::Bf16 => format!("__uint_as_float(((unsigned){}[{at}]) << 16)", p.name),
             Scalar::F16 => format!("kir_f16({}[{at}])", p.name),
             Scalar::U8 if scale == 1.0 => format!("kir_e4m3({}[{at}])", p.name),
             Scalar::U8 => format!("(kir_e4m3({}[{at}]) * {}f)", p.name, crate::lit(scale)),
+            _ => format!("{}[{at}]", p.name),
+        }
+    }
+
+    fn element_value(&self, p: &Param, at: &str) -> String {
+        match p.ty {
+            Scalar::U8 => format!("((({}[{at}]) & 0xfu) - 8.0f)", p.name),
             _ => format!("{}[{at}]", p.name),
         }
     }

@@ -19,6 +19,7 @@ pub enum Family {
     GroupedMmaFp8,
     GroupedMmaBf16,
     ExpertsTrellis,
+    ExpertTrellisTable,
 }
 
 impl Family {
@@ -50,6 +51,7 @@ impl Family {
             Family::ExpertTable => &["moe_gather", "moe_wait", "moe_up_t_bf16", "moe_up_t_fp4", "moe_up_t_fp8", "moe_up_t_mx", "moe_down_t_bf16", "moe_down_t_fp4", "moe_down_t_fp8", "moe_down_t_mx"],
             Family::ExpertsGgml => &["moe_up_gg", "moe_down_gg", "moe_up_t_gg", "moe_down_t_gg", "moe_group_up_gg", "moe_group_down_gg"],
             Family::ExpertsTrellis => &["moe_up_tr", "moe_down_tr"],
+            Family::ExpertTrellisTable => &["moe_up_t_tr", "moe_down_t_tr"],
             Family::GroupedMma => &["moe_quant_f32", "moe_tiles", "moe_mma_up", "moe_mma_up_s", "moe_mma_down", "moe_mma_down_s"],
             Family::GroupedMmaBf16 => &["moe_split_bf16", "moe_tiles_b16", "moe_mma_up_b16", "moe_mma_up_b16_s", "moe_mma_down_b16", "moe_mma_down_b16_s"],
             Family::GroupedMmaFp8 => &["moe_quant_f8", "moe_tiles_f8", "moe_mma_up_f8", "moe_mma_up_f8_s", "moe_mma_down_f8", "moe_mma_down_f8_s"],
@@ -70,7 +72,7 @@ impl Family {
 
     pub fn needs(self) -> &'static [Feature] {
         match self {
-            Family::Experts | Family::ExpertTable | Family::ExpertsGgml | Family::ExpertsTrellis => &[Feature::WarpShuffle],
+            Family::Experts | Family::ExpertTable | Family::ExpertsGgml | Family::ExpertsTrellis | Family::ExpertTrellisTable => &[Feature::WarpShuffle],
             Family::GroupedMma | Family::GroupedMx => &[Feature::BlockScaledFp4, Feature::CpAsync],
             Family::GroupedMmaFp8 => &[Feature::Fp8Mma, Feature::CpAsync],
             Family::GroupedMmaBf16 => &[Feature::Mma16816, Feature::CpAsync],
@@ -172,7 +174,7 @@ impl MoeKernel {
         if self.family == Family::Experts && route_logits_smem(s.hidden) > t.smem_limit {
             return bad(format!("moe_route_logits needs {} bytes of shared memory, the target allows {}", route_logits_smem(s.hidden), t.smem_limit));
         }
-        if self.family == Family::ExpertsTrellis {
+        if matches!(self.family, Family::ExpertsTrellis | Family::ExpertTrellisTable) {
             let warps = (EXPERT_THREADS / t.warp_size) as usize;
             let block = crate::trellis::HADAMARD_BLOCK;
             if !s.width.is_multiple_of(block) || !s.inter.is_multiple_of(block) {
@@ -180,6 +182,9 @@ impl MoeKernel {
             }
             if (EXPERT_THREADS as usize) < block / 2 {
                 return bad(format!("{EXPERT_THREADS} threads cannot cover the {} butterflies of a {block} wide Hadamard block", block / 2));
+            }
+            if s.shared > 0 && s.expert_bias {
+                return bad("trellis experts have no per slot shared expert bias: turn [moe] expert_bias off with shared experts".to_string());
             }
             for (name, bytes) in self.smem() {
                 if bytes > t.smem_limit {
@@ -212,7 +217,7 @@ impl MoeKernel {
     pub fn smem(&self) -> Vec<(&'static str, u32)> {
         let up = if self.shape.mapped { 1 } else { 2 };
         match self.family {
-            Family::ExpertTable => vec![],
+            Family::ExpertTable | Family::ExpertTrellisTable => vec![],
             Family::Experts => vec![("moe_route_logits", route_logits_smem(self.shape.hidden))],
             Family::ExpertsGgml => Vec::new(),
             Family::ExpertsTrellis => {
