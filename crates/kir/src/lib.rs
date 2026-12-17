@@ -318,6 +318,17 @@ impl Kernel {
         }
     }
 
+    pub fn split_launch(&self) -> Option<rows::SplitLaunch> {
+        match &self.body {
+            Body::Rows(r) => r.split_launch(self),
+            _ => None,
+        }
+    }
+
+    pub fn takes_split_scratch(&self) -> bool {
+        matches!(&self.body, Body::Rows(r) if r.takes_split_scratch(&self.params))
+    }
+
     pub fn chunk_form(&self) -> Option<recur::ChunkForm> {
         match &self.body {
             Body::Recurrence(r) => r.chunk_form(self),

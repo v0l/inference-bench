@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use kir;
 
 pub const SPEC_FORMAT: u32 = 21;
+pub const SPLITS_SYMBOL: &str = "splits";
 
 pub fn modelopt_verified() -> bool {
     include_str!("../modelopt-verified.txt").trim() == "pass"
@@ -3974,7 +3975,7 @@ impl Spec {
                     }
                     ensure!(n.kernel.is_some(), "[[attention.node]] {i} is a kernel node without `kernel`");
                     ensure!(!n.grid.is_empty() && n.grid.len() <= 3, "[[attention.node]] {i} needs a grid of one to three symbols");
-                    for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "heads" | "kv_heads" | "rows")) {
+                    for g in n.grid.iter().filter(|g| !matches!(g.as_str(), "heads" | "kv_heads" | "rows" | SPLITS_SYMBOL)) {
                         crate::state::dim_with(self, g, &[("warps", 1)]).with_context(|| format!("[[attention.node]] {i} grid symbol {g:?}"))?;
                     }
                     for b in n.bind.values() {

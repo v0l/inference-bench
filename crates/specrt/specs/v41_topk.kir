@@ -32,6 +32,7 @@ kir-kernel v41_topk {
         { access = "read", name = "slot", role = "value", type = "i32" },
         { access = "write", name = "cand", role = "activation", type = "i32" },
         { access = "read", name = "cand_mode", role = "value", type = "i32" },
+        { access = "write", name = "scores", role = "activation", type = "f32" },
     ];
     threads = 256;
 }

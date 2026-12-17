@@ -309,7 +309,7 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
             built.insert(name.to_string(), build_described(d, target, &symbols)?);
         }
         let kernel = &built[name];
-        for p in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name)) {
+        for p in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name) && !(kernel.takes_split_scratch() && p.name == kir::rows::RowBody::SPLIT_SCRATCH)) {
             anyhow::ensure!(node.bind.contains_key(p.name), "[[attention.node]] {i} does not bind {name} param {:?}", p.name);
         }
         for (b, v) in &node.bind {
@@ -1147,6 +1147,10 @@ impl Module {
                     kernels.push(n);
                     smem.insert(n, tile_smem);
                 }
+            }
+            if let Some(s) = k.split_launch() {
+                let n: &'static str = Box::leak(s.merge.into_boxed_str());
+                kernels.push(n);
             }
             if let Some(f) = k.chunk_form() {
                 kernels.extend([f.state, f.carry, f.out]);

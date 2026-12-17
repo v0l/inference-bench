@@ -587,6 +587,23 @@ struct DescribedLaunch {
     params: Vec<kir::Param>,
     chunk: Option<kir::recur::ChunkForm>,
     tile: bool,
+    split: Option<kir::rows::SplitLaunch>,
+}
+
+struct SplitScratch {
+    scores: CudaSlice<f32>,
+    rows: usize,
+}
+
+impl SplitScratch {
+    fn new(stream: &Arc<CudaStream>, described: &[Option<DescribedLaunch>], rows: usize) -> Result<Self> {
+        let row_floats = described.iter().flatten().filter_map(|d| d.split.as_ref()).map(|s| s.row_floats).max().unwrap_or(0);
+        let rows = if row_floats == 0 { 0 } else { rows };
+        if rows > 0 {
+            tracing::info!(rows, row_floats, bytes = rows * row_floats * 4, "split index_topk scores scratch, one part per decode row");
+        }
+        Ok(SplitScratch { scores: stream.alloc_zeros((rows * row_floats).max(1))?, rows })
+    }
 }
 
 struct DeviceAttn {
@@ -716,8 +733,10 @@ struct PreludeBuffers {
 impl PreludeBuffers {
     fn new(stream: &Arc<CudaStream>, spec: &Spec, slots: usize, chunk: usize, max_ctx: usize, target: &kir::Target) -> Result<Option<Self>> {
         let Some(p) = &spec.prelude else { return Ok(None) };
-        let launch =
-            crate::codegen::prelude_kernels(spec, max_ctx, target)?.into_iter().map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params }).collect();
+        let launch = crate::codegen::prelude_kernels(spec, max_ctx, target)?
+            .into_iter()
+            .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, split: None, params: k.params })
+            .collect();
         let mut states = Vec::new();
         for s in crate::state::sequence(spec).filter(|s| s.layers == crate::state::Layers::Prelude) {
             ensure!(s.dtype == crate::state::Dtype::F32, "[[state]] {} on the prelude is not f32", s.name);
@@ -1176,6 +1195,7 @@ pub struct Runtime {
     lm_head: DeviceMatrix,
     layers: Vec<DeviceLayer>,
     described: Vec<Option<DescribedLaunch>>,
+    split_scratch: SplitScratch,
     scan_tile_off: std::sync::atomic::AtomicBool,
     scan_launches: [std::sync::atomic::AtomicUsize; 3],
     scratch: std::collections::BTreeMap<String, CudaSlice<f32>>,
@@ -1497,7 +1517,7 @@ impl Runtime {
         let smem = module.smem.clone();
         let described: Vec<Option<DescribedLaunch>> = crate::codegen::described_kernels(spec, layout.kv_planes, max_ctx, &target)?
             .into_iter()
-            .map(|k| k.map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: k.tile_scan(), params: k.params }))
+            .map(|k| k.map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: k.tile_scan(), split: k.split_launch(), params: k.params }))
             .collect();
         let linear_tuning = LinearTuning::for_target(&target);
         crate::progress::report(crate::progress::Stage::Kernels, 1, 1);
@@ -1593,7 +1613,7 @@ impl Runtime {
         ensure!(use_mma || gdn.is_none(), "linear attention needs the tensor core path (sm_80 or newer)");
         let mixer_launch: Vec<DescribedLaunch> = crate::codegen::mixer_kernels(spec, layout.kv_planes, max_ctx, &target)?
             .into_iter()
-            .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: k.chunk_form().filter(|_| spec.runtime.chunked_scan), tile: false, params: k.params })
+            .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: k.chunk_form().filter(|_| spec.runtime.chunked_scan), tile: false, split: None, params: k.params })
             .collect();
         let chunk_tiles = match &spec.mixer {
             Some(m) => mixer_launch
@@ -1667,7 +1687,7 @@ impl Runtime {
                     scratch: h.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
                     launch: crate::codegen::gated_kernels(spec, &target)?
                         .into_iter()
-                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, split: None, params: k.params })
                         .collect(),
                     head: gated_head,
                     trace: std::sync::Mutex::new(None),
@@ -1681,7 +1701,7 @@ impl Runtime {
                     scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
                     launch: crate::codegen::per_layer_kernels(spec, &target)?
                         .into_iter()
-                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, split: None, params: k.params })
                         .collect(),
                     head: ple_head,
                 }),
@@ -1693,7 +1713,7 @@ impl Runtime {
                     scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
                     launch: crate::codegen::input_kernels(spec, &target)?
                         .into_iter()
-                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, params: k.params })
+                        .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, split: None, params: k.params })
                         .collect(),
                     weights: checkpoint.input_weights(spec)?.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
                 }),
@@ -1749,6 +1769,7 @@ impl Runtime {
             norm,
             lm_head,
             layers,
+            split_scratch: SplitScratch::new(&stream, &described, crate::runtime::step::row_capacity(layout.slots) + 1)?,
             described,
             scan_launches: Default::default(),
             scan_tile_off: Default::default(),
@@ -1781,7 +1802,8 @@ impl Runtime {
             streamer,
             expert_cache: None,
             offload_plan,
-            storage_plan: None,            mm_meta,
+            storage_plan: None,
+            mm_meta,
             mm_table,
             mm_bidi,
             media: (0..=layout.slots).map(|_| None).collect(),
@@ -2121,7 +2143,13 @@ impl Runtime {
         if let Some(c) = &self.expert_cache {
             let entry = self.expert_entry_bytes();
             let s = c.stats();
-            out.push(Measured { dataset: Dataset::Experts, tier: Tier::Vram(0), resident_bytes: c.slots as u64 * entry, hit_ratio: Some(s.hit_ratio()), moved_bytes: Some(s.host_to_vram_bytes + s.nvme_read_bytes) });
+            out.push(Measured {
+                dataset: Dataset::Experts,
+                tier: Tier::Vram(0),
+                resident_bytes: c.slots as u64 * entry,
+                hit_ratio: Some(s.hit_ratio()),
+                moved_bytes: Some(s.host_to_vram_bytes + s.nvme_read_bytes),
+            });
         }
         let kv = self.kv_blocks as u64 * kv_block_bytes(&self.spec, self.kv_planes) as u64;
         if kv > 0 {

@@ -50,6 +50,23 @@ fn the_streamed_index_topk_splits_its_key_range_over_blocks_and_merges_the_parti
 }
 
 #[test]
+fn the_v41_module_launches_the_split_writer_and_its_merge_at_1m_keys() {
+    let s = v41();
+    let t = kir::Target::sm_120();
+    let k = specrt::codegen::described_kernels(&s, 1, 1_048_576, &t).unwrap().into_iter().flatten().find(|k| k.name == "v41_topk").unwrap();
+    let split = k.split_launch().expect("v41_topk at 1048576 keys launches the split form");
+    assert_eq!(split.splits, kir::rows::index_topk_split(&t, 1_048_577, 256, 2048, 8, true));
+    assert_eq!(split.row_floats, kir::rows::index_topk_scratch_bytes(&t, 256, 512, 2048, 8, split.splits));
+    assert_eq!(split.merge, "v41_topk_split_merge");
+    let m = specrt::codegen::Module::generate_kv(&s, 1_048_576, 1, &t).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(m.kernels.contains(&"v41_topk_split_merge"), "the merge is loaded with the module");
+    let short = specrt::codegen::described_kernels(&s, 1, 4096, &t).unwrap().into_iter().flatten().find(|k| k.name == "v41_topk").unwrap();
+    assert!(short.split_launch().is_none(), "4096 keys stay one block per row");
+    let node = s.attention.node.iter().find(|n| n.kernel.as_deref() == Some("v41_topk")).unwrap();
+    assert_eq!(node.grid[0], specrt::spec::SPLITS_SYMBOL, "the spec grid takes the derived split count");
+}
+
+#[test]
 fn index_topk_shared_memory_errors_name_the_derived_bytes_and_their_source() {
     let s = v41();
     let tiny = kir::Target { smem_static: 4096, ..kir::Target::sm_120() };

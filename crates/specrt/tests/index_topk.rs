@@ -155,13 +155,19 @@ fn topk_params() -> Vec<kir::Param> {
     ]
 }
 
-fn topk_module(t: &kir::Target, s: &Topk, max_keys: usize) -> kir::KirSource {
+struct TopkModule {
+    src: kir::KirSource,
+    split: Option<kir::rows::SplitLaunch>,
+}
+
+fn topk_module(t: &kir::Target, s: &Topk, max_keys: usize) -> TopkModule {
     let k = kir::Kernel::rows(t, "topk_alone", 256, topk_params(), topk_body(s, max_keys)).unwrap();
+    let split = k.split_launch();
     let s = spec();
     let shape = kir::attention::AttentionShape { kv_planes: 1, ..specrt::codegen::attention_shape(&s, 1, 256) };
     let ops = kir::cuda::emit_ops(&specrt::codegen::ops_shape(&s)).unwrap();
     let lib = kir::cuda::emit_attention_library(&shape, t).unwrap();
-    kir::KirSource::join([&ops, &lib, &kir::cuda::emit_module(&[k]).unwrap()], "\n")
+    TopkModule { src: kir::KirSource::join([&ops, &lib, &kir::cuda::emit_module(&[k]).unwrap()], "\n"), split }
 }
 
 fn reference_scores(s: &Topk, q: &[f32], w: &[f32], keys: &[f32], n: usize) -> Vec<f32> {
@@ -206,9 +212,9 @@ struct Keys<'a> {
     n: usize,
 }
 
-fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k: &Keys, mode: i32, cand_in: &[i32], reps: usize) -> TopkRun {
+fn run_topk(ctx: &std::sync::Arc<CudaContext>, m: &TopkModule, s: &Topk, k: &Keys, mode: i32, cand_in: &[i32], reps: usize) -> TopkRun {
     let Keys { q, w, bits, n } = *k;
-    let module = specrt::jit::load_uncached(ctx, src).unwrap();
+    let module = specrt::jit::load_uncached(ctx, &m.src).unwrap();
     let f = module.load_function("topk_alone").unwrap();
     let stream = ctx.default_stream();
     let pages = n.div_ceil(PAGE);
@@ -218,19 +224,47 @@ fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k
     let mut idx: CudaSlice<i32> = stream.alloc_zeros(s.topk).unwrap();
     let mut cand: CudaSlice<i32> = stream.clone_htod(&if cand_in.is_empty() { vec![-1; s.cand] } else { cand_in.to_vec() }).unwrap();
     let (layer, pos_step, row_step, pages_arg, scale, w_scale) = (0i32, 0i32, 0i32, pages as i32, 1.0f32, 1.0f32);
-    let target = kir::Target::sm_120();
-    let splits = kir::rows::index_topk_split(&target, n as u32, 256, s.cand as u32, s.block as u32, true);
-    let part = kir::rows::index_topk_scratch_bytes(&target, 256, s.topk as u32, s.cand as u32, s.block as u32, splits);
-    let scratch: CudaSlice<f32> = stream.alloc_zeros(part.max(1)).unwrap();
-    let merge = module.load_function("topk_alone_split_merge").ok();
+    let splits = m.split.as_ref().map_or(1, |s| s.splits);
+    let scratch: CudaSlice<f32> = stream.alloc_zeros(m.split.as_ref().map_or(1, |s| s.row_floats)).unwrap();
+    let merge = m.split.as_ref().map(|s| module.load_function(&s.merge).unwrap());
     let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>, scratch: &CudaSlice<f32>, merge: Option<&cudarc::driver::CudaFunction>| {
         let mut b = stream.launch_builder(&f);
-        b.arg(&qd).arg(&wd).arg(&kd).arg(&mut *idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(&mut *cand).arg(&mode).arg(scratch);
-        let grid = if mode == 1 { splits } else { 1 };
+        b.arg(&qd)
+            .arg(&wd)
+            .arg(&kd)
+            .arg(&mut *idx)
+            .arg(&pd)
+            .arg(&layer)
+            .arg(&pos_step)
+            .arg(&row_step)
+            .arg(&td)
+            .arg(&sd)
+            .arg(&pages_arg)
+            .arg(&scale)
+            .arg(&w_scale)
+            .arg(&mut *cand)
+            .arg(&mode)
+            .arg(scratch);
+        let grid = if merge.is_some() { splits } else { 1 };
         unsafe { b.launch(LaunchConfig { grid_dim: (grid, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
-        if let Some(mf) = merge.filter(|_| mode == 1) {
+        if let Some(mf) = merge {
             let mut mb = stream.launch_builder(mf);
-            mb.arg(&qd).arg(&wd).arg(&kd).arg(&mut *idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(&mut *cand).arg(&mode).arg(scratch);
+            mb.arg(&qd)
+                .arg(&wd)
+                .arg(&kd)
+                .arg(&mut *idx)
+                .arg(&pd)
+                .arg(&layer)
+                .arg(&pos_step)
+                .arg(&row_step)
+                .arg(&td)
+                .arg(&sd)
+                .arg(&pages_arg)
+                .arg(&scale)
+                .arg(&w_scale)
+                .arg(&mut *cand)
+                .arg(&mode)
+                .arg(scratch);
             unsafe { mb.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         }
     };
@@ -277,6 +311,7 @@ fn the_streamed_index_topk_matches_the_shared_path_and_the_reference_bit_for_bit
         let streamed = topk_module(&tight, &s, n);
         assert_eq!(kir::rows::index_topk_streams(&tight, n as u32, s.cand as u32, s.block as u32), n >= 2000, "{n}: the tight target streams");
         assert!(!kir::rows::index_topk_streams(&target, n as u32, s.cand as u32, s.block as u32), "{n}: the device keeps it in shared memory");
+        assert_eq!(streamed.split.is_some(), n >= 2000, "{n}: the streamed form splits the key range over blocks");
         for (name, src) in [("shared", &shared), ("streamed", &streamed)] {
             let w1 = run_topk(&ctx, src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], 0);
             assert_eq!(w1.idx, want_idx, "{name} {n}: writer indices");

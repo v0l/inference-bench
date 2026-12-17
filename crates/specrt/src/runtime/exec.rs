@@ -363,46 +363,48 @@ impl Runtime {
             _ => 2,
         };
         self.scan_launches[which].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut b = match &tile_name {
-            Some(n) => self.launcher(self.kernel(n)),
-            None => self.launcher(self.kernel(launch.name)),
-        };
-        for (i, p) in launch.params.iter().enumerate() {
-            match (p.role, p.name) {
-                (kir::Role::Value, _) => match p.ty {
-                    kir::Scalar::F32 => b.arg(&floats[i]),
-                    _ => b.arg(&ints[i]),
-                },
-                (kir::Role::Weight, name) => match spec_node.bind.get(name) {
-                    Some(Bind::Weight { weight, .. }) => b.arg(l.extra.get(weight).with_context(|| format!("layer has no {weight} tensor"))?),
-                    _ => bail!("param {name:?} is not bound to a weight"),
-                },
-                (_, name) if spec_node.bind.contains_key(name) => match &spec_node.bind[name] {
-                    Bind::Buffer { buffer } => match buffer.as_str() {
-                        "qkv" => b.arg(&self.pre.qkv),
-                        "attn" => b.arg(&self.pre.attn),
-                        other => match self.int_scratch.get(other) {
-                            Some(ints) => b.arg(ints),
-                            None => b.arg(self.scratch.get(other).with_context(|| format!("no scratch buffer {other:?}"))?),
-                        },
+        let build = |name: &str| {
+            let mut b = self.launcher(self.kernel(name));
+            for (i, p) in launch.params.iter().enumerate() {
+                match (p.role, p.name) {
+                    (kir::Role::Value, _) => match p.ty {
+                        kir::Scalar::F32 => b.arg(&floats[i]),
+                        _ => b.arg(&ints[i]),
                     },
-                    Bind::State { state } => {
-                        let at = crate::state::positional(&self.spec).position(|s| s.name == *state).with_context(|| format!("no per token state {state:?}"))?;
-                        b.arg(&self.buf.caches[at])
-                    }
-                    _ => bail!("param {name:?} of {} is bound to a number", launch.name),
-                },
-                (_, "qkv") => b.arg(&self.pre.qkv),
-                (_, "k_cache") => b.arg(self.buf.k_cache()),
-                (_, "v_cache") => b.arg(self.buf.v_cache()),
-                (_, "block_table") => b.arg(&table),
-                (_, "pos") => b.arg(pos),
-                (_, "slots") => b.arg(slots),
-                (_, "out_hi") => b.arg(&self.pre.attn_planes.hi),
-                (_, "out_lo") => b.arg(&self.pre.attn_planes.lo),
-                (_, name) => bail!("kernel {} has an unknown buffer param {name:?}", launch.name),
-            };
-        }
+                    (kir::Role::Weight, name) => match spec_node.bind.get(name) {
+                        Some(Bind::Weight { weight, .. }) => b.arg(l.extra.get(weight).with_context(|| format!("layer has no {weight} tensor"))?),
+                        _ => bail!("param {name:?} is not bound to a weight"),
+                    },
+                    (_, name) if spec_node.bind.contains_key(name) => match &spec_node.bind[name] {
+                        Bind::Buffer { buffer } => match buffer.as_str() {
+                            "qkv" => b.arg(&self.pre.qkv),
+                            "attn" => b.arg(&self.pre.attn),
+                            other => match self.int_scratch.get(other) {
+                                Some(ints) => b.arg(ints),
+                                None => b.arg(self.scratch.get(other).with_context(|| format!("no scratch buffer {other:?}"))?),
+                            },
+                        },
+                        Bind::State { state } => {
+                            let at = crate::state::positional(&self.spec).position(|s| s.name == *state).with_context(|| format!("no per token state {state:?}"))?;
+                            b.arg(&self.buf.caches[at])
+                        }
+                        _ => bail!("param {name:?} of {} is bound to a number", launch.name),
+                    },
+                    (_, "qkv") => b.arg(&self.pre.qkv),
+                    (_, "k_cache") => b.arg(self.buf.k_cache()),
+                    (_, "v_cache") => b.arg(self.buf.v_cache()),
+                    (_, "block_table") => b.arg(&table),
+                    (_, "pos") => b.arg(pos),
+                    (_, "slots") => b.arg(slots),
+                    (_, "out_hi") => b.arg(&self.pre.attn_planes.hi),
+                    (_, "out_lo") => b.arg(&self.pre.attn_planes.lo),
+                    (_, kir::rows::RowBody::SPLIT_SCRATCH) => b.arg(&self.split_scratch.scores),
+                    (_, name) => bail!("kernel {} has an unknown buffer param {name:?}", launch.name),
+                };
+            }
+            Ok::<_, anyhow::Error>(b)
+        };
+        let mut b = build(tile_name.as_deref().unwrap_or(launch.name))?;
         if tiled {
             let rows = crate::codegen::flash_rows(a.head_dim, self.kv_planes);
             let tokens = run.n as i32;
@@ -422,18 +424,25 @@ impl Runtime {
             }
             return Ok(());
         }
+        let split = launch.split.as_ref().filter(|_| run.n <= self.split_scratch.rows);
         let dim = |symbol: &String| -> Result<u32> {
             let a = &self.spec.attention;
             Ok(match symbol.as_str() {
                 "heads" => a.heads as u32,
                 "kv_heads" => a.kv_heads as u32,
                 "rows" => run.n as u32,
+                crate::spec::SPLITS_SYMBOL => split.map_or(1, |s| s.splits),
                 other => crate::state::dim_with(&self.spec, other, &[("warps", (launch.threads / 32).max(1) as usize)])? as u32,
             })
         };
         let dims = spec_node.grid.iter().map(dim).collect::<Result<Vec<_>>>()?;
         let config = LaunchConfig { grid_dim: (dims[0], dims.get(1).copied().unwrap_or(1), dims.get(2).copied().unwrap_or(1)), block_dim: (launch.threads, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
+        if let Some(s) = split.filter(|_| spec_node.grid.iter().any(|g| g == crate::spec::SPLITS_SYMBOL)) {
+            let mut m = build(&s.merge)?;
+            let config = LaunchConfig { grid_dim: (1, dims.get(1).copied().unwrap_or(1), dims.get(2).copied().unwrap_or(1)), block_dim: (launch.threads, 1, 1), shared_mem_bytes: 0 };
+            unsafe { m.launch(config) }?;
+        }
         Ok(())
     }
 
