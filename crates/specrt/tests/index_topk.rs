@@ -151,6 +151,7 @@ fn topk_params() -> Vec<kir::Param> {
         p("w_scale", F32, Value, Read),
         p("cand", I32, Activation, Write),
         p("cand_mode", I32, Value, Read),
+        p("scores", F32, Activation, Write),
     ]
 }
 
@@ -217,18 +218,29 @@ fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k
     let mut idx: CudaSlice<i32> = stream.alloc_zeros(s.topk).unwrap();
     let mut cand: CudaSlice<i32> = stream.clone_htod(&if cand_in.is_empty() { vec![-1; s.cand] } else { cand_in.to_vec() }).unwrap();
     let (layer, pos_step, row_step, pages_arg, scale, w_scale) = (0i32, 0i32, 0i32, pages as i32, 1.0f32, 1.0f32);
-    let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>| {
+    let target = kir::Target::sm_120();
+    let splits = kir::rows::index_topk_split(&target, n as u32, 256, s.cand as u32, s.block as u32, true);
+    let part = kir::rows::index_topk_scratch_bytes(&target, 256, s.topk as u32, s.cand as u32, s.block as u32, splits);
+    let mut scratch: CudaSlice<f32> = stream.alloc_zeros(part.max(1)).unwrap();
+    let merge = module.load_function("topk_alone_split_merge").ok();
+    let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>, scratch: &CudaSlice<f32>, merge: Option<&cudarc::driver::CudaFunction>| {
         let mut b = stream.launch_builder(&f);
-        b.arg(&qd).arg(&wd).arg(&kd).arg(idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(cand).arg(&mode);
-        unsafe { b.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        b.arg(&qd).arg(&wd).arg(&kd).arg(&mut *idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(&mut *cand).arg(&mode).arg(scratch);
+        let grid = if mode == 1 { splits } else { 1 };
+        unsafe { b.launch(LaunchConfig { grid_dim: (grid, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        if let Some(mf) = merge.filter(|_| mode == 1) {
+            let mut mb = stream.launch_builder(&mf);
+            mb.arg(&qd).arg(&wd).arg(&kd).arg(&mut *idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(&mut *cand).arg(&mode).arg(scratch);
+            unsafe { mb.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
+        }
     };
-    launch(&mut idx, &mut cand);
+    launch(&mut idx, &mut cand, &scratch, merge.as_ref());
     stream.synchronize().unwrap();
     let (got, got_cand) = (stream.clone_dtoh(&idx).unwrap(), stream.clone_dtoh(&cand).unwrap());
     let started = std::time::Instant::now();
     for _ in 0..reps {
         let mut c = stream.clone_htod(&got_cand).unwrap();
-        launch(&mut idx, &mut c);
+        launch(&mut idx, &mut c, &scratch, merge.as_ref());
     }
     stream.synchronize().unwrap();
     TopkRun { idx: got, cand: got_cand, ms: started.elapsed().as_secs_f64() * 1e3 / reps.max(1) as f64 }
