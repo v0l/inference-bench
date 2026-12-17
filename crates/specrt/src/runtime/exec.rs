@@ -442,6 +442,7 @@ impl Runtime {
             let mut m = build(&s.merge)?;
             let config = LaunchConfig { grid_dim: (1, dims.get(1).copied().unwrap_or(1), dims.get(2).copied().unwrap_or(1)), block_dim: (launch.threads, 1, 1), shared_mem_bytes: 0 };
             unsafe { m.launch(config) }?;
+            self.split_scratch.launches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(())
     }

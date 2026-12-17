@@ -187,6 +187,21 @@ fn the_v41_model_matches_the_reference() {
     assert_eq!(got.tokens[0], greedy, "decode greedy");
 }
 
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn the_split_index_topk_decodes_the_same_tokens_as_the_one_block_writer() {
+    let s = spec();
+    let tokens: Vec<u32> = (0..40u32).map(|i| (i * 37 + 11) % 200 + 3).collect();
+    let mut short = Runtime::load_batched(&s, 256, 1).unwrap();
+    let want = short.generate_batch(std::slice::from_ref(&tokens), 24).unwrap();
+    assert_eq!(short.split_launches(), 0, "256 keys keep the scores in shared memory");
+    drop(short);
+    let mut long = Runtime::load_batched(&s, 32_768, 1).unwrap();
+    let got = long.generate_batch(std::slice::from_ref(&tokens), 24).unwrap();
+    assert!(long.split_launches() > 0, "a 32768 key context streams and launches the split writer and its merge");
+    assert_eq!(got.tokens[0], want.tokens[0], "split decode greedy equals the one block writer");
+}
+
 fn miss(spec: &Spec, what: &str) {
     let (tokens, _, _, want) = reference();
     let mut rt = Runtime::load_batched(spec, 256, 1).unwrap();

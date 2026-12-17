@@ -593,6 +593,7 @@ struct DescribedLaunch {
 struct SplitScratch {
     scores: CudaSlice<f32>,
     rows: usize,
+    launches: std::sync::atomic::AtomicUsize,
 }
 
 impl SplitScratch {
@@ -602,7 +603,7 @@ impl SplitScratch {
         if rows > 0 {
             tracing::info!(rows, row_floats, bytes = rows * row_floats * 4, "split index_topk scores scratch, one part per decode row");
         }
-        Ok(SplitScratch { scores: stream.alloc_zeros((rows * row_floats).max(1))?, rows })
+        Ok(SplitScratch { scores: stream.alloc_zeros((rows * row_floats).max(1))?, rows, launches: Default::default() })
     }
 }
 
@@ -1941,6 +1942,10 @@ impl Runtime {
 
     pub fn scan_launches(&self) -> [usize; 3] {
         self.scan_launches.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn split_launches(&self) -> usize {
+        self.split_scratch.launches.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn module_kernel(&self, name: &str) -> Result<&CudaFunction> {
