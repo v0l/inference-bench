@@ -26,9 +26,6 @@ fn generated() -> &'static Path {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    if name == INT4 {
-        return generated().join("fixtures").join(name);
-    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
