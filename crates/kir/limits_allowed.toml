@@ -14,7 +14,7 @@ allow = [
   { file = "kir/src/conv.rs", value = "256", count = 1, kind = "d", source = "ROWS_MIN_REDUCTION: reduction length below which conv rows use one block, tuned by the VAE conv bench" },
   { file = "kir/src/conv.rs", value = "512", count = 1, kind = "d", source = "ROWS_FEW_MAX: row count for the few rows conv path, tuned by the VAE conv bench" },
   { file = "kir/src/cuda/allreduce.rs", value = "20000000000", count = 1, kind = "d", source = "SPIN_LIMIT: clock cycles an allreduce waits on a peer flag before it traps, a hang detector, not a capacity" },
-  { file = "kir/src/cuda/attention/mma.rs", value = "800", count = 1, kind = "e", source = "__CUDA_ARCH__ 800: mma.sync m16n8k16 exists from sm_80 (PTX ISA)" },
+  { file = "kir/src/cuda/attention/common.rs", value = "800", count = 1, kind = "e", source = "__CUDA_ARCH__ 800: mma.sync m16n8k16 exists from sm_80 (PTX ISA)" },
   { file = "kir/src/cuda/attention/split.rs", value = "256", count = 1, kind = "c", source = "static_assert of the split decode head_dim register tile; derive from Target, #2717" },
   { file = "kir/src/cuda/gemm/prim.rs", value = "890", count = 1, kind = "e", source = "__CUDA_ARCH__ 890: fp8 mma exists from sm_89 (PTX ISA)" },
   { file = "kir/src/cuda/mod.rs", value = "900", count = 1, kind = "e", source = "__CUDA_ARCH__ 900: griddepcontrol exists from sm_90 (PTX ISA)" },
