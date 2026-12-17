@@ -6,7 +6,29 @@ use std::path::{Path, PathBuf};
 const REAL: &str = "tiny-deepseek-v41-ue8m0";
 const INT4: &str = "tiny-deepseek-v41-int4s32";
 
+fn generated() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("specrt-v41-int4s32-{}", std::process::id()));
+        let python = std::env::var("SPECRT_PYTHON").unwrap_or_else(|_| format!("{}/.venv-vllm/bin/python", std::env::var("HOME").unwrap()));
+        let status = std::process::Command::new(python)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/tiny_deepseek_v41.py"))
+            .arg(dir.join("ref"))
+            .arg("real")
+            .env("V41_ENGRAM_FORMAT", "int4_fp16s32")
+            .env("V41_QUANT_ONLY", "table,blocks")
+            .env("V41_FIXTURES", dir.join("fixtures"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        dir
+    })
+}
+
 fn fixture(name: &str) -> PathBuf {
+    if name == INT4 {
+        return generated().join("fixtures").join(name);
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
@@ -23,7 +45,7 @@ fn checkpoint(spec: &Spec) -> Checkpoint {
 }
 
 fn reference(name: &str) -> (Vec<u32>, Vec<u32>, usize, Vec<f32>) {
-    let dir = std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out"));
+    let dir = if name == INT4 { generated().join("ref") } else { std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("out")) };
     let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
     let ids = |k: &str| -> Vec<u32> { meta[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
     let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
@@ -62,7 +84,6 @@ fn the_pack_format_marks_the_table_int4_with_f16_scales_and_the_group_is_read_fr
     assert_eq!(p.params["engram_table_group"], (head_dim / scale_cols) as f64, "one f16 scale per group of int4 values");
     assert!(ck.host_prelude_tables(&s, 2, 2).is_ok(), "the hosted row sizes follow the stored bytes");
     assert_eq!(p.params["engram_packed"], 1.0, "the gather runs the int4 prim");
-    assert_eq!(head_dim / scale_cols, 2, "the pack holds one scale per group");
 }
 
 #[test]
@@ -78,14 +99,14 @@ fn a_hosted_int4_table_reads_one_packed_row_and_its_f16_scales() {
     let weight = tables.iter().find(|t| t.weight == "table.weight").unwrap();
     let scale = tables.iter().find(|t| t.weight == "table.scale").unwrap();
     let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as usize;
-    assert_eq!(scale.row_bytes, head_dim / scale_cols * 2, "a packed row carries one f16 scale per group");
+    assert_eq!(scale.row_bytes, scale_cols * 2, "a packed row carries one f16 scale per group");
     assert_eq!(weight.row_bytes, head_dim / 2, "a row holds {head_dim} int4 values in {} bytes", head_dim / 2);
     let whole = ck.view(&weight.name).unwrap().data.to_vec();
     let scales_all = ck.view(&scale.name).unwrap().data.to_vec();
     let mut got = Vec::new();
     ck.host_rows(weight, &[5, 0], &mut got).unwrap();
     assert_eq!(&got[..weight.row_bytes], &whole[5 * weight.row_bytes..6 * weight.row_bytes]);
-    let format = specrt::dequant::BlockFormat { elem: specrt::dequant::Elem::Int4, scale: specrt::dequant::ScaleKind::F16, group: head_dim / scale_cols * 32 };
+    let format = specrt::dequant::BlockFormat { elem: specrt::dequant::Elem::Int4, scale: specrt::dequant::ScaleKind::F16, group: head_dim / scale_cols };
     let mut out = Vec::new();
     format.decode(&whole[5 * weight.row_bytes..6 * weight.row_bytes], &scales_all[5 * scale.row_bytes..6 * scale.row_bytes], &mut out).unwrap();
     assert_eq!(out.len(), head_dim);
@@ -108,7 +129,7 @@ fn the_planner_keeps_the_int4_table_at_its_stored_bytes() {
     let scale_cols = s.prelude.as_ref().unwrap().params["engram_table_scale_cols"] as u64;
     let group = s.prelude.as_ref().unwrap().params["engram_table_group"] as u64;
     assert_eq!(group, head_dim / scale_cols, "one f16 scale per group of int4 values");
-    assert_eq!(hosted, rows * (head_dim / 2 + head_dim / scale_cols * 2), "the pack holds codes at four bits and one f16 scale per group");
+    assert_eq!(hosted, rows * (head_dim / 2 + scale_cols * 2), "the pack holds codes at four bits and one f16 scale per group");
     assert_eq!(s.prelude.as_ref().unwrap().host["table.scale"].row, "engram_table_scale_cols", "the hosted scale row follows the scale tensor");
 }
 

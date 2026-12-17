@@ -12,7 +12,7 @@ import torch.nn.functional as F
 SEED = 0
 PROMPT = 96
 GREEDY = 32
-FIXTURES = Path(__file__).parent.parent / "tests/fixtures"
+FIXTURES = Path(os.environ.get("V41_FIXTURES") or Path(__file__).parent.parent / "tests/fixtures")
 NAME = "tiny-deepseek-v41"
 VOCAB = 512
 PAD = 2

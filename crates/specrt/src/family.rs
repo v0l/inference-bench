@@ -111,7 +111,7 @@ impl ParamSource {
                             Ok(i) if v.is_array() => v.get(i),
                             _ => v.get(k),
                         })
-                        .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)))
+                        .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)).or_else(|| v.as_str().map(|s| f64::from(!s.is_empty()))))
                 })
                 .or(*default)
                 .with_context(|| format!("attention param {name} reads config.json key {key}, which is missing")),
