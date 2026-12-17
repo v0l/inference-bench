@@ -25,12 +25,28 @@ fn v41_topk_builds_at_the_trained_context_with_scores_streamed() {
         let streamed = src.contains("__shared__ float kv[");
         assert_eq!(streamed, kir::rows::index_topk_streams(&t, ctx as u32 + 1, 2048, 8), "{ctx}");
         assert!(!streamed || !src.contains("__shared__ float score[MAX_KEYS]"), "{ctx}");
+        let splits = kir::rows::index_topk_split(&t, ctx as u32 + 1, 256, 2048, 8, streamed);
+        if !streamed {
+            assert_eq!(splits, 1, "ctx {ctx}: one block per row");
+        }
     }
+    assert_eq!(kir::rows::index_topk_split(&t, 4096, 256, 2048, 8, false), 1, "4096 keys stay one block per row");
     assert!(topk_source(&s, 4096, &t).unwrap().contains("__shared__ float score[MAX_KEYS]"), "short contexts keep every score in shared memory");
     for ctx in [16_384, 131_072, 1_048_576] {
         let m = specrt::codegen::Module::generate_kv(&s, ctx, 1, &t).unwrap_or_else(|e| panic!("{ctx}: {e:#}"));
         assert!(m.kernels.contains(&"v41_topk"), "{ctx}");
     }
+}
+
+#[test]
+fn the_streamed_index_topk_splits_its_key_range_over_blocks_and_merges_the_partial_lists() {
+    let t = kir::Target::sm_120();
+    let splits = kir::rows::index_topk_split(&t, 1_048_576, 256, 2048, 8, true);
+    assert!(splits > 1, "a streamed index_topk at 1048576 keys splits the range over {splits} blocks, one block per row is the 2.7 s per row writer");
+    assert!(splits <= t.sm_count, "the split count is clamped to the {sm} SMs", sm = t.sm_count);
+    let scratch = kir::rows::index_topk_scratch_bytes(&t, 256, 512, 2048, 8, splits);
+    assert!(scratch > 0, "the per row scratch is sized from the spec");
+    assert_eq!(kir::rows::index_topk_split(&t, 4096, 256, 2048, 8, false), 1, "a non streamed index_topk stays one block per row");
 }
 
 #[test]
