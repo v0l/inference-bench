@@ -191,6 +191,29 @@ fn reference_writer(s: &Topk, scores: &[f32]) -> (Vec<i32>, Vec<i32>) {
     (idx, cand)
 }
 
+fn ranked_gap(got: &[i32], want: &[i32], score: impl Fn(i32) -> f32) -> f32 {
+    let sorted = |ids: &[i32]| {
+        let mut v: Vec<f32> = ids.iter().map(|&i| if i < 0 { f32::NEG_INFINITY } else { score(i) }).collect();
+        v.sort_by(|a, b| b.total_cmp(a));
+        v
+    };
+    let mut seen = std::collections::HashSet::new();
+    assert!(got.iter().filter(|&&i| i >= 0).all(|&i| seen.insert(i)), "no index is picked twice");
+    sorted(got).iter().zip(sorted(want)).map(|(a, b)| if *a == b { 0.0 } else { (a - b).abs() / b.abs().max(1.0) }).fold(0.0, f32::max)
+}
+
+fn block_score(s: &Topk, scores: &[f32], b: i32) -> f32 {
+    let n = scores.len();
+    let b = b as usize;
+    if b == n.div_ceil(s.block) - 1 { 3.0e38 } else { scores[b * s.block..((b + 1) * s.block).min(n)].iter().copied().fold(-3.0e30f32, f32::max) }
+}
+
+const TILE_REL_GAP: f32 = 1e-5;
+
+fn tiled(t: &kir::Target, s: &Topk) -> bool {
+    kir::rows::index_topk_tile(t, s.heads as u32, s.dim as u32, 256, s.topk as u32, s.cand as u32, s.block as u32)
+}
+
 fn reference_reader(s: &Topk, scores: &[f32], cand: &[i32]) -> Vec<i32> {
     let n = scores.len();
     let keep: Vec<(f32, usize)> = cand.iter().filter(|b| **b >= 0).flat_map(|&b| (b as usize * s.block..((b as usize + 1) * s.block).min(n)).map(|t| (scores[t], t))).collect();
@@ -325,6 +348,34 @@ fn the_streamed_index_topk_matches_the_shared_path_and_the_reference_bit_for_bit
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU with NVRTC"]
+fn the_tensor_core_index_topk_dot_picks_the_reference_top_k_on_paged_keys() {
+    let ctx = CudaContext::new(0).unwrap();
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let s = Topk { heads: 16, dim: 32, topk: 64, cand: 32, block: 8 };
+    let tight = kir::Target { smem_static: 8192, ..target };
+    assert!(tiled(&tight, &s), "16 heads of 32 dims on 256 threads take the tile");
+    let mut rng = Lcg(2876);
+    for n in [3000usize, 9001] {
+        let (q, w, bits, keys) = keys_for(&mut rng, &s, n);
+        let scores = reference_scores(&s, &q, &w, &keys, n);
+        let (want_idx, want_cand) = reference_writer(&s, &scores);
+        let m = topk_module(&tight, &s, n);
+        assert!(m.split.is_some(), "{n}: streamed and split");
+        let w1 = run_topk(&ctx, &m, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], 0);
+        let r = run_topk(&ctx, &m, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 2, &want_cand, 0);
+        let plain = run_topk(&ctx, &m, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 0, &[], 0);
+        let gaps = [
+            ranked_gap(&w1.idx, &want_idx, |i| scores[i as usize]),
+            ranked_gap(&w1.cand, &want_cand, |b| block_score(&s, &scores, b)),
+            ranked_gap(&r.idx, &reference_reader(&s, &scores, &want_cand), |i| scores[i as usize]),
+            ranked_gap(&plain.idx, &want_idx, |i| scores[i as usize]),
+        ];
+        assert!(gaps.iter().all(|g| *g <= TILE_REL_GAP), "{n}: writer, blocks, reader and plain gaps {gaps:?}");
+    }
+}
+
+#[test]
 #[ignore = "needs a CUDA GPU with NVRTC; times the real V4.1 index shape"]
 fn v41_index_topk_alone_at_16k_128k_and_1m_keys() {
     let ctx = CudaContext::new(0).unwrap();
@@ -333,27 +384,40 @@ fn v41_index_topk_alone_at_16k_128k_and_1m_keys() {
     eprintln!("smem_static {} smem_optin {} reserved {} regs/sm {} source {}", target.smem_static, target.smem_limit, target.smem_reserved, target.regs_per_sm, target.source);
     assert_eq!(specrt::codegen::device_target(0).unwrap(), target, "the planner's device query and the engine's context query agree");
     let s = Topk { heads: 32, dim: 128, topk: 512, cand: 2048, block: 8 };
-    let mut rng = Lcg(1017);
-    for n in [8192usize, 16_384, 131_072, 1_048_576] {
-        let (q, w, bits, keys) = keys_for(&mut rng, &s, n);
-        let scores = reference_scores(&s, &q, &w, &keys, n);
-        let (want_idx, want_cand) = reference_writer(&s, &scores);
-        let src = topk_module(&target, &s, n + 1);
-        let streams = kir::rows::index_topk_streams(&target, n as u32 + 1, s.cand as u32, s.block as u32);
-        let reps = if n > 200_000 { 3 } else { 10 };
-        let w1 = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], reps);
-        let r = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 2, &want_cand, reps);
-        let gs = |a: &[i32], b: &[i32]| a.iter().zip(b).filter(|(x, y)| x == y).count();
-        eprintln!(
-            "keys {n}: streamed {streams}; writer {:.3} ms/call, {}/{} indices and {}/{} blocks equal; reader {:.3} ms/call",
-            w1.ms,
-            gs(&w1.idx, &want_idx),
-            s.topk,
-            gs(&w1.cand, &want_cand),
-            s.cand,
-            r.ms
-        );
-        assert_eq!(w1.cand, want_cand, "{n}: candidate blocks");
-        assert_eq!(r.idx, reference_reader(&s, &scores, &want_cand), "{n}: reader indices");
+    assert!(tiled(&target, &s), "the V4.1 index shape takes the tensor core dot on this device");
+    let scalar = target.without_feature(kir::Feature::Mma16816);
+    for target in [target, scalar] {
+        eprintln!("tile {}", tiled(&target, &s));
+        let mut rng = Lcg(1017);
+        for n in [8192usize, 16_384, 131_072, 1_048_576] {
+            let (q, w, bits, keys) = keys_for(&mut rng, &s, n);
+            let scores = reference_scores(&s, &q, &w, &keys, n);
+            let (want_idx, want_cand) = reference_writer(&s, &scores);
+            let src = topk_module(&target, &s, n + 1);
+            let streams = kir::rows::index_topk_streams(&target, n as u32 + 1, s.cand as u32, s.block as u32);
+            let reps = if n > 200_000 { 3 } else { 10 };
+            let w1 = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 1, &[], reps);
+            let r = run_topk(&ctx, &src, &s, &Keys { q: &q, w: &w, bits: &bits, n }, 2, &want_cand, reps);
+            let gs = |a: &[i32], b: &[i32]| a.iter().zip(b).filter(|(x, y)| x == y).count();
+            eprintln!(
+                "keys {n}: streamed {streams}; writer {:.3} ms/call, {}/{} indices and {}/{} blocks equal; reader {:.3} ms/call",
+                w1.ms,
+                gs(&w1.idx, &want_idx),
+                s.topk,
+                gs(&w1.cand, &want_cand),
+                s.cand,
+                r.ms
+            );
+            if tiled(&target, &s) {
+                let wg = ranked_gap(&w1.idx, &want_idx, |i| scores[i as usize]);
+                let cg = ranked_gap(&w1.cand, &want_cand, |b| block_score(&s, &scores, b));
+                let rg = ranked_gap(&r.idx, &reference_reader(&s, &scores, &want_cand), |i| scores[i as usize]);
+                eprintln!("keys {n}: tile relative gaps writer {wg:e} blocks {cg:e} reader {rg:e}");
+                assert!(wg <= TILE_REL_GAP && cg <= TILE_REL_GAP && rg <= TILE_REL_GAP, "{n}: the tensor core scores pick the reference top k up to rounding ties");
+                continue;
+            }
+            assert_eq!(w1.cand, want_cand, "{n}: candidate blocks");
+            assert_eq!(r.idx, reference_reader(&s, &scores, &want_cand), "{n}: reader indices");
+        }
     }
 }

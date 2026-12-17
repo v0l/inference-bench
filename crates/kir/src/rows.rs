@@ -198,6 +198,26 @@ pub fn index_topk_stream_chunk(threads: u32, candidates: u32, block: u32) -> u32
     if candidates > 0 && block > 0 { block * (threads / block).max(1) } else { threads.max(1) }
 }
 
+const MMA_M: u32 = 16;
+const MMA_K: u32 = 16;
+const MMA_KEYS_PER_WARP: u32 = 32;
+
+pub fn index_topk_tile_bytes(threads: u32) -> u32 {
+    threads * SCORE_BYTES
+}
+
+pub fn index_topk_tile(t: &Target, heads: u32, dim: u32, threads: u32, topk: u32, candidates: u32, block: u32) -> bool {
+    t.language == crate::target::Language::Cuda
+        && t.has(crate::target::Feature::Mma16816)
+        && heads.is_multiple_of(MMA_M)
+        && dim.is_multiple_of(MMA_K)
+        && heads * 2 <= t.max_regs
+        && threads.is_multiple_of(MMA_KEYS_PER_WARP)
+        && t.warp_size == MMA_KEYS_PER_WARP
+        && index_topk_stream_chunk(threads, candidates, block) == threads
+        && index_topk_stream(t, threads, topk, candidates, block).is_some_and(|s| s.bytes + index_topk_tile_bytes(threads) <= t.smem_static)
+}
+
 pub fn index_topk_stream(t: &Target, threads: u32, topk: u32, candidates: u32, block: u32) -> Option<StreamTiles> {
     if candidates > 0 && block > threads {
         return None;
@@ -611,6 +631,96 @@ impl RowBody {
             }}
 "
         );
+        let tiled = index_topk_tile(&k.target, *heads, *dim, k.threads, *topk, *candidates, *block);
+        let scored = if tiled {
+            format!(
+                "            size_t at = 0;
+            if (live) {{
+                const int tp = {entry};
+                at = ((size_t)table[tp / PAGE] * {layers} + {key_layer}) * PAGE + tp % PAGE;
+            }}
+            float s;
+            {{
+                const int lane = threadIdx.x & 31;
+                const int g = lane >> 2;
+                const int q4 = lane & 3;
+                float acc[HEADS / 16][4][4];
+#pragma unroll
+                for (int mt = 0; mt < HEADS / 16; mt++)
+#pragma unroll
+                    for (int nt = 0; nt < 4; nt++)
+#pragma unroll
+                        for (int e = 0; e < 4; e++) acc[mt][nt][e] = 0.0f;
+                size_t kat[4];
+                bool klive[4];
+#pragma unroll
+                for (int nt = 0; nt < 4; nt++) {{
+                    kat[nt] = __shfl_sync(0xffffffffu, (unsigned long long)at, nt * 8 + g);
+                    klive[nt] = __shfl_sync(0xffffffffu, (int)live, nt * 8 + g) != 0;
+                }}
+#pragma unroll 2
+                for (int k0 = 0; k0 < DIM; k0 += 16) {{
+                    unsigned bh[4][2], bl[4][2];
+#pragma unroll
+                    for (int nt = 0; nt < 4; nt++) {{
+                        const unsigned* kw = (const unsigned*)(keys + kat[nt] * DIM * KV_PLANES + k0 + 2 * q4);
+                        bh[nt][0] = klive[nt] ? kw[0] : 0u;
+                        bh[nt][1] = klive[nt] ? kw[4] : 0u;
+                        bl[nt][0] = KV_PLANES == 2 && klive[nt] ? kw[DIM / 2] : 0u;
+                        bl[nt][1] = KV_PLANES == 2 && klive[nt] ? kw[DIM / 2 + 4] : 0u;
+                    }}
+#pragma unroll
+                    for (int mt = 0; mt < HEADS / 16; mt++) {{
+                        const float* qa = qr + (mt * 16 + g) * DIM + k0 + 2 * q4;
+                        const float* qb = qa + 8 * DIM;
+                        const unsigned ah[4] = {{pack_hi(qa[0], qa[1]), pack_hi(qb[0], qb[1]), pack_hi(qa[8], qa[9]), pack_hi(qb[8], qb[9])}};
+                        const unsigned al[4] = {{pack_lo(qa[0], qa[1]), pack_lo(qb[0], qb[1]), pack_lo(qa[8], qa[9]), pack_lo(qb[8], qb[9])}};
+#pragma unroll
+                        for (int nt = 0; nt < 4; nt++) {{
+                            if (KV_PLANES == 2) {{
+                                mma_hi_lo(acc[mt][nt], ah, al, bh[nt][0], bh[nt][1], bl[nt][0], bl[nt][1]);
+                            }} else {{
+                                mma_f16(acc[mt][nt], al[0], al[1], al[2], al[3], bh[nt][0], bh[nt][1]);
+                                mma_f16(acc[mt][nt], ah[0], ah[1], ah[2], ah[3], bh[nt][0], bh[nt][1]);
+                            }}
+                        }}
+                    }}
+                }}
+                float p[4][2];
+#pragma unroll
+                for (int nt = 0; nt < 4; nt++) {{ p[nt][0] = 0.0f; p[nt][1] = 0.0f; }}
+#pragma unroll
+                for (int mt = 0; mt < HEADS / 16; mt++) {{
+                    const float w0 = wr[mt * 16 + g] * w_scale;
+                    const float w1 = wr[mt * 16 + g + 8] * w_scale;
+#pragma unroll
+                    for (int nt = 0; nt < 4; nt++) {{
+                        p[nt][0] += w0 * fmaxf(acc[mt][nt][0] * scale, 0.0f) + w1 * fmaxf(acc[mt][nt][2] * scale, 0.0f);
+                        p[nt][1] += w0 * fmaxf(acc[mt][nt][1] * scale, 0.0f) + w1 * fmaxf(acc[mt][nt][3] * scale, 0.0f);
+                    }}
+                }}
+#pragma unroll
+                for (int nt = 0; nt < 4; nt++)
+#pragma unroll
+                    for (int e = 0; e < 2; e++)
+#pragma unroll
+                        for (int o = 4; o < 32; o <<= 1) p[nt][e] += __shfl_xor_sync(0xffffffffu, p[nt][e], o);
+                if (g == 0) {{
+#pragma unroll
+                    for (int nt = 0; nt < 4; nt++) {{
+                        ksc[(threadIdx.x & ~31) + nt * 8 + 2 * q4] = p[nt][0];
+                        ksc[(threadIdx.x & ~31) + nt * 8 + 2 * q4 + 1] = p[nt][1];
+                    }}
+                }}
+                __syncwarp();
+                s = live ? ksc[threadIdx.x] : -3.0e30f;
+                __syncwarp();
+            }}
+"
+            )
+        } else {
+            format!("            float s = -3.0e30f;\n            if (live) {{\n{score}            }}\n")
+        };
         let push_key = "            if (live && (s > kcut || (s == kcut && t < kcut_i))) {
                 const int slot = atomicAdd(&kfill, 1);
                 kv[ksize + slot] = s;
@@ -649,20 +759,14 @@ impl RowBody {
             const int b = threadIdx.x < CHUNK && c < CK ? cr[c] : -1;
             const int t = b * CB + (int)threadIdx.x % CB;
             const bool live = b >= 0 && b < blocks && t < n;
-            float s = -3.0e30f;
-            if (live) {{
-{score}            }}
-{push_key}{key_step}        }}
+{scored}{push_key}{key_step}        }}
     }} else {{
         {base_of}
         {hi_of}
         for (int t0 = base; t0 < hi; t0 += CHUNK) {{
             const int t = t0 + (int)threadIdx.x;
             const bool live = t < hi;
-            float s = -3.0e30f;
-            if (live) {{
-{score}            }}
-            if ((int)threadIdx.x < CHUNK) tile[threadIdx.x] = s;
+{scored}            if ((int)threadIdx.x < CHUNK) tile[threadIdx.x] = s;
 {push_key}{key_step}            if (cand_mode == 1) {{
                 for (int lb = threadIdx.x; lb < CHUNK / CB; lb += blockDim.x) {{
                     const int b = t0 / CB + lb;
@@ -712,10 +816,7 @@ impl RowBody {
     for (int t0 = base; t0 < hi; t0 += CHUNK) {{
         const int t = t0 + (int)threadIdx.x;
         const bool live = t < hi;
-        float s = -3.0e30f;
-        if (live) {{
-{score}        }}
-{push_key}{key_step}    }}
+{scored}{push_key}{key_step}    }}
 "
                 ),
                 String::new(),
@@ -781,6 +882,7 @@ impl RowBody {
             String::new()
         };
         let split_guard = if split { "    if (cand_mode == 2 && blockIdx.x > 0) return;\n".to_string() } else { String::new() };
+        let tile_decl = if tiled { format!("    __shared__ float ksc[{}];\n", k.threads) } else { String::new() };
         Ok(format!(
             "    constexpr int HEADS = {heads};
     constexpr int DIM = {dim};
@@ -791,7 +893,7 @@ impl RowBody {
     __shared__ int ksize, kfill;
     __shared__ float kcut;
     __shared__ int kcut_i;
-    const int row = blockIdx.y;
+{tile_decl}    const int row = blockIdx.y;
     const int n = min({count}, {max_keys});
     const float* qr = q + (size_t)row * {q_row} + {q_offset};
     const float* wr = w + (size_t)row * {w_row} + {w_offset};

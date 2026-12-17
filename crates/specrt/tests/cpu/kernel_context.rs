@@ -50,6 +50,20 @@ fn the_streamed_index_topk_splits_its_key_range_over_blocks_and_merges_the_parti
 }
 
 #[test]
+fn the_index_topk_dot_takes_the_tensor_core_tile_only_where_the_device_and_shape_allow() {
+    let t = kir::Target::sm_120();
+    assert!(kir::rows::index_topk_tile(&t, 32, 128, 256, 512, 2048, 8), "the V4.1 shape tiles on sm_120");
+    assert!(!kir::rows::index_topk_tile(&t.without_feature(kir::Feature::Mma16816), 32, 128, 256, 512, 2048, 8), "no mma, scalar dot");
+    assert!(!kir::rows::index_topk_tile(&t, 4, 32, 256, 64, 24, 8), "4 heads do not fill a 16 row tile");
+    assert!(!kir::rows::index_topk_tile(&t, 32, 120, 256, 512, 2048, 8), "120 dims are not a multiple of the k step");
+    let s = v41();
+    let src = topk_source(&s, 1_048_576, &t).unwrap();
+    assert!(src.contains("mma_f16(acc[mt][nt]") && src.contains("__shared__ float ksc[256]"), "the V4.1 module emits the tile");
+    let scalar = topk_source(&s, 1_048_576, &t.without_feature(kir::Feature::Mma16816)).unwrap();
+    assert!(!scalar.contains("ksc[") && scalar.contains("for (int h = 0; h < HEADS; h++)"), "the fallback keeps the scalar loop");
+}
+
+#[test]
 fn the_v41_module_launches_the_split_writer_and_its_merge_at_1m_keys() {
     let s = v41();
     let t = kir::Target::sm_120();
