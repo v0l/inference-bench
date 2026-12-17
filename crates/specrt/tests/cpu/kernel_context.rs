@@ -40,7 +40,6 @@ fn v41_topk_builds_at_the_trained_context_with_scores_streamed() {
 
 #[test]
 fn the_streamed_index_topk_splits_its_key_range_over_blocks_and_merges_the_partial_lists() {
-    let s = v41();
     let t = kir::Target::sm_120();
     let splits = kir::rows::index_topk_split(&t, 1_048_576, 256, 2048, 8, true);
     assert!(splits > 1, "a streamed index_topk at 1048576 keys splits the range over {splits} blocks, one block per row is the 2.7 s per row writer");

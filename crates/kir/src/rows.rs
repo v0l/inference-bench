@@ -742,14 +742,12 @@ impl RowBody {
             block_decls.clone()
         };
         let split_store = if split {
-            format!(
-                "    if (cand_mode == 1) {{
+            "    if (cand_mode == 1) {
         __syncthreads();
-        for (int r = threadIdx.x; r < ksize; r += blockDim.x) {{ sk[r] = kv[r]; si[r] = ki[r]; }}
-        for (int c = threadIdx.x; c < CK; c += blockDim.x) {{ sc[c] = c < bsize ? bi[c] : -1; bmax[c] = c < bsize ? bv[c] : -3.4e38f; }}
-        if (threadIdx.x == 0) {{ kcount[0] = ksize; kcount[1] = bsize; }}
-    }}\n"
-            )
+        for (int r = threadIdx.x; r < ksize; r += blockDim.x) { sk[r] = kv[r]; si[r] = ki[r]; }
+        for (int c = threadIdx.x; c < CK; c += blockDim.x) { sc[c] = c < bsize ? bi[c] : -1; bmax[c] = c < bsize ? bv[c] : -3.4e38f; }
+        if (threadIdx.x == 0) { kcount[0] = ksize; kcount[1] = bsize; }
+    }\n".to_string()
         } else {
             String::new()
         };

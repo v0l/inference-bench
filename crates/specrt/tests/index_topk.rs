@@ -221,7 +221,7 @@ fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k
     let target = kir::Target::sm_120();
     let splits = kir::rows::index_topk_split(&target, n as u32, 256, s.cand as u32, s.block as u32, true);
     let part = kir::rows::index_topk_scratch_bytes(&target, 256, s.topk as u32, s.cand as u32, s.block as u32, splits);
-    let mut scratch: CudaSlice<f32> = stream.alloc_zeros(part.max(1)).unwrap();
+    let scratch: CudaSlice<f32> = stream.alloc_zeros(part.max(1)).unwrap();
     let merge = module.load_function("topk_alone_split_merge").ok();
     let launch = |idx: &mut CudaSlice<i32>, cand: &mut CudaSlice<i32>, scratch: &CudaSlice<f32>, merge: Option<&cudarc::driver::CudaFunction>| {
         let mut b = stream.launch_builder(&f);
@@ -229,7 +229,7 @@ fn run_topk(ctx: &std::sync::Arc<CudaContext>, src: &kir::KirSource, s: &Topk, k
         let grid = if mode == 1 { splits } else { 1 };
         unsafe { b.launch(LaunchConfig { grid_dim: (grid, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         if let Some(mf) = merge.filter(|_| mode == 1) {
-            let mut mb = stream.launch_builder(&mf);
+            let mut mb = stream.launch_builder(mf);
             mb.arg(&qd).arg(&wd).arg(&kd).arg(&mut *idx).arg(&pd).arg(&layer).arg(&pos_step).arg(&row_step).arg(&td).arg(&sd).arg(&pages_arg).arg(&scale).arg(&w_scale).arg(&mut *cand).arg(&mode).arg(scratch);
             unsafe { mb.launch(LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
         }
