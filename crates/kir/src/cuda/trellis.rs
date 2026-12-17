@@ -232,29 +232,37 @@ fn shared_rows() -> String {
     )
 }
 
-pub fn moe_kernels(threads: u32) -> String {
-    let mut out = prims();
-    out.push_str(&shared_rows());
-    out.push_str(&format!(
-        r#"__device__ __forceinline__ size_t tr_tile_bytes(const unsigned short* slot, int K, int N) {{
-    return (size_t)(K / {tile}) * (N / {tile}) * {values} * (slot[0] & 255) / 8;
-}}
+const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];\n    if (expert == 0) return;\n    expert -= 1;\n    bool sh = eid >= MOE_LOCAL;\n    size_t shi = expert;\n";
+const TR_PLAIN_RESOLVE: &str = "    bool sh = expert >= sfrom;\n    size_t shi = expert - soff;\n";
 
-extern "C" __global__ void __launch_bounds__({threads}) moe_up_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
-                                                       const float* eb, const float* xn, const int* idx, float* act) {{
-    extern __shared__ float sm[];
+fn by_id(body: String, table: bool) -> String {
+    if table {
+        body.replace("eb[(size_t)expert", "eb[(size_t)eid").replace("eb[((size_t)expert", "eb[((size_t)eid").replace("db[(size_t)expert", "db[(size_t)eid")
+    } else {
+        body
+    }
+}
+
+fn up_impl(name: &str, table: bool) -> String {
+    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
+    format!(
+        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
+        threads = crate::moe::EXPERT_THREADS,
+        body = by_id(
+            format!(
+                r#"    extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
     int expert = idx[pair];
     if (expert < 0) return;
-    int t = MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS;
+{resolve}    int t = MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS;
     const float* x = xn + (size_t)t * MOE_WIDTH;
     float* xs = sm;
     float* part = xs + MOE_WIDTH;
     float* og = part + (blockDim.x >> 5) * {block};
     float* ou = og + {block};
-    if (expert >= MOE_LOCAL) {{
-        size_t at = (size_t)(expert - MOE_LOCAL) * MOE_INTER * MOE_WIDTH;
+    if (sh) {{
+        size_t at = shi * MOE_INTER * MOE_WIDTH;
         if (!MOE_MAPPED) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
         tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     }} else {{
@@ -269,22 +277,36 @@ extern "C" __global__ void __launch_bounds__({threads}) moe_up_tr(const unsigned
             g += eb[(size_t)expert * 2 * MOE_INTER + row];
             u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
         }}
-        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : moe_act(expert, g, u);
+        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
     }}
-}}
+"#,
+                resolve = resolve,
+                block = HADAMARD_BLOCK,
+                header = HEADER_HALVES
+            ),
+            table
+        ),
+    )
+}
 
-extern "C" __global__ void __launch_bounds__({threads}) moe_down_tr(const unsigned char* w, const unsigned short* s, const unsigned short* sh, const float* db, const float* act, const int* idx, float* out) {{
-    extern __shared__ float sm[];
+fn down_impl(name: &str, table: bool) -> String {
+    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
+    format!(
+        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
+        threads = crate::moe::EXPERT_THREADS,
+        body = by_id(
+            format!(
+                r#"    extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
     int expert = idx[pair];
     if (expert < 0) return;
-    const float* x = act + (size_t)pair * MOE_INTER;
+{resolve}    const float* x = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;
     float* ob = part + (blockDim.x >> 5) * {block};
-    if (expert >= MOE_LOCAL) {{
-        tr_shared_block(sh + (size_t)(expert - MOE_LOCAL) * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
+    if (sh) {{
+        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_INTER + MOE_WIDTH);
         tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
@@ -295,13 +317,32 @@ extern "C" __global__ void __launch_bounds__({threads}) moe_down_tr(const unsign
         if (MOE_EBIAS) v += db[(size_t)expert * MOE_WIDTH + row];
         out[(size_t)pair * MOE_WIDTH + row] = v;
     }}
+"#,
+                resolve = resolve,
+                block = HADAMARD_BLOCK,
+                header = HEADER_HALVES
+            ),
+            table
+        ),
+    )
+}
+
+pub fn moe_trellis_kernels(table: bool) -> String {
+    let mut out = prims();
+    out.push_str(&shared_rows());
+    out.push_str(&format!(
+        r#"__device__ __forceinline__ size_t tr_tile_bytes(const unsigned short* slot, int K, int N) {{
+    return (size_t)(K / {tile}) * (N / {tile}) * {values} * (slot[0] & 255) / 8;
 }}
 
 "#,
         tile = TILE,
         values = crate::trellis::TILE_VALUES,
-        block = HADAMARD_BLOCK,
-        header = HEADER_HALVES,
     ));
+    let up_name = if table { "moe_up_t_tr" } else { "moe_up_tr" };
+    let down_name = if table { "moe_down_t_tr" } else { "moe_down_tr" };
+    out.push_str(&up_impl(up_name, table));
+    out.push_str(&down_impl(down_name, table));
     out
 }
+

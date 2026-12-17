@@ -14,11 +14,13 @@ enum Kind {
     Fp8,
     Block,
     Ggml,
+    Trellis,
 }
 
 struct Part {
     offset: usize,
     per: usize,
+    shared: bool,
 }
 
 enum Backing {
@@ -55,37 +57,44 @@ pub(in crate::runtime) struct HostExperts {
     kinds: [Kind; 3],
     pub(in crate::runtime) input_globals: [f32; 3],
     parts: Vec<Part>,
+    local: usize,
 }
 
 fn as_bytes<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
-fn comps(s: &Stacked) -> (Kind, Vec<&[u8]>) {
+fn comps(s: &Stacked) -> (Kind, Vec<(&[u8], usize)>) {
     match s {
-        Stacked::Bf16(w) => (Kind::Bf16, vec![as_bytes(w)]),
-        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![packed, scales, as_bytes(inv_global)]),
-        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![values, as_bytes(grid)]),
-        Stacked::Block { packed, scales } => (Kind::Block, vec![packed, scales]),
-        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![data, as_bytes(tables)]),
-        Stacked::Trellis { .. } => unreachable!("trellis experts are refused before the host expert cache packs them"),
+        Stacked::Bf16(w) => (Kind::Bf16, vec![(as_bytes(w), usize::MAX)]),
+        Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![(packed, usize::MAX), (scales, usize::MAX), (as_bytes(inv_global), usize::MAX)]),
+        Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![(values, usize::MAX), (as_bytes(grid), usize::MAX)]),
+        Stacked::Block { packed, scales } => (Kind::Block, vec![(packed, usize::MAX), (scales, usize::MAX)]),
+        Stacked::Ggml { data, tables } => (Kind::Ggml, vec![(data, usize::MAX), (as_bytes(tables), usize::MAX)]),
+        Stacked::Trellis { tiles, slots, shared } => (Kind::Trellis, vec![(tiles, 0), (as_bytes(slots), 0), (as_bytes(shared), 1)]),
     }
 }
 
 impl HostExperts {
-    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, entries: usize) -> Result<Self> {
-        let all: Vec<(Kind, Vec<&[u8]>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
-        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|c| c.len()).sum();
+    pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, local: usize, shared: usize) -> Result<Self> {
+        let entries = local + shared;
+        let all: Vec<(Kind, Vec<(&[u8], usize)>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
+        let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(c, _)| c.len()).sum();
         let mut parts = Vec::new();
         let mut at = 0;
         for (_, cs) in &all {
-            for c in cs {
-                ensure!(entries > 0 && c.len() % entries == 0, "expert tensor of {} bytes does not split into {entries} experts", c.len());
-                parts.push(Part { offset: at, per: c.len() / entries });
+            for (c, row) in cs {
+                let (split, by) = match row {
+                    0 => (local, local.max(1)),
+                    1 => (shared.max(1), shared.max(1)),
+                    _ => (entries, entries.max(1)),
+                };
+                ensure!(c.len() % by == 0, "expert tensor of {} bytes does not split into {split} experts", c.len());
+                parts.push(Part { offset: at, per: c.len() / split, shared: *row == 1 });
                 at += c.len();
             }
         }
-        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().copied());
+        let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|(c, _)| *c));
         let buf = match store.pool.alloc(total) {
             Ok(mut b) => {
                 let dst = b.as_mut_slice()?;
@@ -113,7 +122,7 @@ impl HostExperts {
             }
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
-        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts })
+        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts, local })
     }
 
     pub(in crate::runtime) fn entry_bytes(&self) -> usize {
@@ -140,6 +149,11 @@ impl HostExperts {
                 Kind::Fp8 => StackWeights::Fp8 { values: stream.alloc_zeros(cap * per.next().unwrap())?, grid: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
                 Kind::Block => StackWeights::Block { packed: stream.alloc_zeros(cap * per.next().unwrap())?, scales: stream.alloc_zeros(cap * per.next().unwrap())? },
                 Kind::Ggml => StackWeights::Ggml { data: stream.alloc_zeros(cap * per.next().unwrap())?, tables: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
+                Kind::Trellis => StackWeights::Trellis {
+                    tiles: stream.alloc_zeros(cap * per.next().unwrap())?,
+                    slots: stream.alloc_zeros(cap * per.next().unwrap())?,
+                    shared: stream.alloc_zeros(cap * per.next().unwrap())?,
+                },
                 Kind::Fp4 => StackWeights::Fp4 {
                     input_global: 1.0,
                     packed: stream.alloc_zeros(cap * per.next().unwrap())?,
@@ -201,11 +215,16 @@ impl CopyEngine for Promotions<'_> {
         self.cache.stall_promotion(promo)?;
         let src = b.as_slice()?;
         for (p, base) in host.parts.iter().zip(&self.cache.addrs) {
+            if p.shared {
+                continue;
+            }
             let from = &src[p.offset + e * p.per..p.offset + (e + 1) * p.per];
             unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, promo.cu_stream()) }?;
             self.stats.host_to_vram_bytes += p.per as u64;
         }
-        self.cache.copy_bias(promo, bias, e, slot)?;
+        if !matches!(host.kinds, [Kind::Trellis, Kind::Trellis, Kind::Trellis]) {
+            self.cache.copy_bias(promo, bias, e, slot)?;
+        }
         let ev = promo.context().new_event(Some(CUevent_flags::CU_EVENT_DISABLE_TIMING))?;
         ev.record(promo)?;
         Ok(Some(ev))
@@ -483,12 +502,16 @@ impl ExpertCache {
         }
         let mut jobs: Vec<(usize, usize, usize, usize)> = Vec::new();
         for &(entry, slot, count) in runs {
+            let shared = entry >= host.local;
             for (pi, p) in host.parts.iter().enumerate() {
+                if p.shared != shared {
+                    continue;
+                }
                 let step = (cap / p.per).max(1);
                 let mut done = 0;
                 while done < count {
                     let take = step.min(count - done);
-                    jobs.push((pi, entry + done, slot + done, take));
+                    jobs.push((pi, if p.shared { entry - host.local } else { entry } + done, slot + done, take));
                     done += take;
                 }
             }
@@ -529,8 +552,13 @@ impl ExpertCache {
         match &host.buf {
             Backing::Pinned(b) => {
                 let src = b.as_slice()?;
+                let shared = entry >= host.local;
                 for (p, base) in host.parts.iter().zip(&self.addrs) {
-                    let from = &src[p.offset + entry * p.per..p.offset + (entry + count) * p.per];
+                    if p.shared != shared {
+                        continue;
+                    }
+                    let at = if p.shared { entry - host.local } else { entry };
+                    let from = &src[p.offset + at * p.per..p.offset + (at + count) * p.per];
                     unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, self.copy.cu_stream()) }?;
                     stats.host_to_vram_bytes += (p.per * count) as u64;
                 }
@@ -991,7 +1019,8 @@ mod tests {
             buf: Backing::File { file, path: std::path::PathBuf::new() },
             kinds: [Kind::Block, Kind::Block, Kind::Block],
             input_globals: [1.0; 3],
-            parts: vec![Part { offset: 0, per: 10_000_000 }, Part { offset: 0, per: 8_800_000 }],
+            parts: vec![Part { offset: 0, per: 10_000_000, shared: false }, Part { offset: 0, per: 8_800_000, shared: false }],
+            local: 0,
         };
         assert_eq!(host.slot_bytes(), 18_800_000);
     }
