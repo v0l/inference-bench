@@ -836,8 +836,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     }}
     let t = idx / WIDTH;
     let i = idx % WIDTH;
-"
-                , span = k.target.max_grid_dim.saturating_mul(t)));
+",
+                    span = k.target.max_grid_dim.saturating_mul(t)
+                ));
                 for l in plan.final_pass() {
                     s.push_str(&format!("    {l}\n"));
                 }

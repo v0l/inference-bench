@@ -65,6 +65,7 @@ allow = [
   { file = "specrt/src/tp.rs", value = "256", count = 1, kind = "d", source = "MIN_COLUMNS_PER_RANK: smallest column slice worth a tensor parallel cut" },
   { file = "specrt/src/vision.rs", value = "200", count = 1, kind = "d", source = "largest image aspect ratio the preprocessor accepts" },
   { file = "specrt/src/spec.rs", value = "128", count = 1, kind = "c", source = "linear attention head_dim of the register tile; derive from Target, #2717" },
+  { file = "specrt/src/solve.rs", value = "32768", count = 1, kind = "b", source = "MAX_PERFORMANCE_CONTEXT: default requested context of the max performance profile, #2717" },
   { file = "specrt/src/vision.rs", value = "255", count = 1, kind = "e", source = "u8 pixel range" },
   { file = "specrt/src/weights.rs", value = "126", count = 1, kind = "e", source = "e8m0 exponent range -126 (OCP MX spec)" },
   { file = "specrt/src/weights.rs", value = "127", count = 3, kind = "e", source = "e8m0 exponent max and int8 range (OCP MX spec, int8)" },

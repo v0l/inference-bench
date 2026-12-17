@@ -14,6 +14,7 @@ pub const TYPICAL_REQUEST: usize = 4096;
 const SLOT_CHOICES: [usize; 6] = [32, 16, 8, 4, 2, 1];
 const MATCH_TOLERANCE: f64 = 0.05;
 const GIB: f64 = (1u64 << 30) as f64;
+const MAX_PERFORMANCE_CONTEXT: usize = 32768;
 const LOW_MEMORY_CONTEXT: usize = 8192;
 
 pub const PIN_KV_DTYPE: &str = "runtime.kv_dtype";
@@ -206,7 +207,7 @@ impl<'a> Search<'a> {
 
     fn requested_context(&self) -> usize {
         let default = match self.req.mode {
-            Profile::MaxPerformance => self.native,
+            Profile::MaxPerformance => MAX_PERFORMANCE_CONTEXT,
             Profile::LowMemory => LOW_MEMORY_CONTEXT,
         };
         self.req.target.context.unwrap_or(default).clamp(1, self.native)

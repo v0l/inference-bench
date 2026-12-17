@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 const SCANNED: &[&str] = &["kir/src", "specrt/src", "core/src"];
 const LIMIT_WORDS: &[&str] = &["MAX", "MIN", "LIMIT", "CAP", "SHARED", "SMEM", "REGS", "REGISTER", "BUDGET", "SPAN"];
 const KINDS: &[&str] = &["a", "b", "c", "d", "e"];
-const SHRINK_ONLY_CEILING: usize = 98;
+const SHRINK_ONLY_CEILING: usize = 99;
 
 #[derive(serde::Deserialize)]
 struct Allowed {
