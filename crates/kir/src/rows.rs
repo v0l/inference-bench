@@ -797,12 +797,11 @@ impl RowBody {
     constexpr int SPLITS = {splits};
     constexpr int PART = {part};
     constexpr int CK = {candidates};
-    __shared__ float mv[SPLITS];
-    __shared__ int mi[SPLITS];
+    __shared__ float wv[32];
+    __shared__ int wi[32];
+    __shared__ int ws[32];
     __shared__ int head[SPLITS];
     __shared__ int left[SPLITS];
-    __shared__ float cmv[SPLITS];
-    __shared__ int cmi[SPLITS];
     __shared__ int chead[SPLITS];
     __shared__ int cleft[SPLITS];
     const int row = blockIdx.y;
@@ -820,30 +819,32 @@ impl RowBody {
     }}
     __syncthreads();
     for (int r = 0; r < TOPK; r++) {{
+        float bv_ = -3.4e38f; int bi_ = 0x7fffffff; int bs_ = -1;
         for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
-            const int j = head[s];
-            if (j < left[s]) {{
+            if (head[s] < left[s]) {{
                 const float* sk = scores + ((size_t)row * SPLITS + s) * PART;
-                const int* si = (const int*)(sk + {key_cap});
-                mv[s] = sk[j];
-                mi[s] = si[j];
-            }} else {{
-                mv[s] = -3.4e38f;
-                mi[s] = 0x7fffffff;
+                const float v = sk[head[s]];
+                const int i = ((const int*)(sk + {key_cap}))[head[s]];
+                if (v > bv_ || (v == bv_ && i < bi_)) {{ bv_ = v; bi_ = i; bs_ = s; }}
             }}
         }}
+        for (int o = 16; o > 0; o >>= 1) {{
+            const float ov = __shfl_down_sync(0xffffffffu, bv_, o);
+            const int oi = __shfl_down_sync(0xffffffffu, bi_, o);
+            const int os = __shfl_down_sync(0xffffffffu, bs_, o);
+            if (ov > bv_ || (ov == bv_ && oi < bi_)) {{ bv_ = ov; bi_ = oi; bs_ = os; }}
+        }}
+        if ((threadIdx.x & 31) == 0) {{ wv[threadIdx.x >> 5] = bv_; wi[threadIdx.x >> 5] = bi_; ws[threadIdx.x >> 5] = bs_; }}
         __syncthreads();
         if (threadIdx.x == 0) {{
             float v = -3.4e38f;
             int at = 0x7fffffff;
-            for (int s = 0; s < SPLITS; s++) {{
-                if (mv[s] > v || (mv[s] == v && mi[s] < at)) {{ v = mv[s]; at = mi[s]; }}
+            int from = -1;
+            for (int w8 = 0; w8 < (int)(blockDim.x >> 5); w8++) {{
+                if (wv[w8] > v || (wv[w8] == v && wi[w8] < at)) {{ v = wv[w8]; at = wi[w8]; from = ws[w8]; }}
             }}
             if (v > -3.0e30f) {{
-                for (int s = 0; s < SPLITS; s++) {{
-                    const int* si = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap});
-                    if (head[s] < left[s] && si[head[s]] == at) head[s]++;
-                }}
+                head[from]++;
                 bool live = at < n;
                 {emit}
             }} else {{
@@ -855,36 +856,43 @@ impl RowBody {
         __syncthreads();
     }}
     for (int r = 0; r < CK; r++) {{
+        float bv_ = -3.4e38f; int bi_ = 0x7fffffff; int bs_ = -1;
         for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
-            const int j = chead[s];
-            if (j < cleft[s]) {{
-                const int* sc = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap} + {key_cap});
-                const float* bmax = (const float*)((const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap} + {key_cap} + {block_cap}) + 2);
-                cmv[s] = bmax[j];
-                cmi[s] = sc[j];
-            }} else {{
-                cmv[s] = -3.4e38f;
-                cmi[s] = 0x7fffffff;
+            if (chead[s] < cleft[s]) {{
+                const float* sk = scores + ((size_t)row * SPLITS + s) * PART;
+                const float v = sk[{key_cap} + {key_cap} + {block_cap} + 2 + chead[s]];
+                const int i = ((const int*)(sk + {key_cap} + {key_cap}))[chead[s]];
+                if (v > bv_ || (v == bv_ && i < bi_)) {{ bv_ = v; bi_ = i; bs_ = s; }}
             }}
         }}
+        for (int o = 16; o > 0; o >>= 1) {{
+            const float ov = __shfl_down_sync(0xffffffffu, bv_, o);
+            const int oi = __shfl_down_sync(0xffffffffu, bi_, o);
+            const int os = __shfl_down_sync(0xffffffffu, bs_, o);
+            if (ov > bv_ || (ov == bv_ && oi < bi_)) {{ bv_ = ov; bi_ = oi; bs_ = os; }}
+        }}
+        if ((threadIdx.x & 31) == 0) {{ wv[threadIdx.x >> 5] = bv_; wi[threadIdx.x >> 5] = bi_; ws[threadIdx.x >> 5] = bs_; }}
         __syncthreads();
         if (threadIdx.x == 0) {{
             float v = -3.4e38f;
             int at = 0x7fffffff;
-            for (int s = 0; s < SPLITS; s++) {{
-                if (cmv[s] > v || (cmv[s] == v && cmi[s] < at)) {{ v = cmv[s]; at = cmi[s]; }}
+            int from = -1;
+            for (int w8 = 0; w8 < (int)(blockDim.x >> 5); w8++) {{
+                if (wv[w8] > v || (wv[w8] == v && wi[w8] < at)) {{ v = wv[w8]; at = wi[w8]; from = ws[w8]; }}
             }}
             if (v > -3.0e30f) {{
-                for (int s = 0; s < SPLITS; s++) {{
-                    const int* sc = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap} + {key_cap});
-                    if (chead[s] < cleft[s] && sc[chead[s]] == at) chead[s]++;
-                }}
+                chead[from]++;
                 cr[r] = at;
             }} else {{
                 cr[r] = -1;
             }}
         }}
         __syncthreads();
+    }}
+    __syncthreads();
+    if (n <= CK * {block}) {{
+        const int blocks = (n + {block} - 1) / {block};
+        for (int c = threadIdx.x; c < CK; c += blockDim.x) cr[c] = c < blocks ? c : -1;
     }}
 "
         ))
