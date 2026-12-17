@@ -292,7 +292,7 @@
         "op": "kernel",
         "kernel": "v41_topk",
         "grid": [
-          "1",
+          "splits",
           "rows"
         ],
         "bind": {
