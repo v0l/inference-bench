@@ -1,0 +1,36 @@
+pkgname=inference-bench-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='A local LLM server and desktop app on its own spec-driven CUDA engine'
+arch=('x86_64' 'aarch64')
+url='https://github.com/v0l/inference-bench'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'zlib')
+optdepends=('nvidia-utils: CUDA backend (libcuda from the driver)' 'cuda: libnvrtc for kernel compilation')
+provides=('inference-bench')
+conflicts=('inference-bench')
+options=('!debug')
+_asset=inference-bench-v$pkgver
+source_x86_64=("$_asset-x86_64-unknown-linux-gnu.tar.gz::https://github.com/v0l/inference-bench/releases/download/v$pkgver/$_asset-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("$_asset-aarch64-unknown-linux-gnu.tar.gz::https://github.com/v0l/inference-bench/releases/download/v$pkgver/$_asset-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+    cd "$srcdir/$_asset-$CARCH-unknown-linux-gnu"
+    for bin in inference-bench inference-bench-ui; do
+        install -Dm755 "$bin" "$pkgdir/usr/bin/$bin"
+    done
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/inference-bench/README.md"
+    for desktop in *.desktop; do
+        if [ -e "$desktop" ]; then
+            install -Dm644 "$desktop" "$pkgdir/usr/share/applications/$desktop"
+        fi
+    done
+    for icon in *.png; do
+        if [ -e "$icon" ]; then
+            install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$icon"
+        fi
+    done
+}
