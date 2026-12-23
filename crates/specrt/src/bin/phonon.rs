@@ -30,8 +30,17 @@ fn main() -> Result<()> {
         let wav = out.join("wav").join(format!("{id}.wav"));
         std::fs::write(&wav, specrt::duplex::wav::wav_bytes(&pcm, rate))?;
         let audio = pcm.len() as f64 / rate as f64;
-        writeln!(f, "{}", serde_json::json!({ "id": id, "wav": wav, "samples": pcm.len(), "audio_seconds": audio, "frames": spoken.frames, "chunks": spoken.chunks, "seconds": secs, "first_chunk_seconds": first }))?;
-        eprintln!("{id} {audio:.2}s of audio in {secs:.2}s, {:.2}s per audio second, first chunk after {:.2}s, load {}", secs / audio, first.unwrap_or(secs), std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim());
+        writeln!(
+            f,
+            "{}",
+            serde_json::json!({ "id": id, "wav": wav, "samples": pcm.len(), "audio_seconds": audio, "frames": spoken.frames, "chunks": spoken.chunks, "seconds": secs, "first_chunk_seconds": first })
+        )?;
+        eprintln!(
+            "{id} {audio:.2}s of audio in {secs:.2}s, {:.2}s per audio second, first chunk after {:.2}s, load {}",
+            secs / audio,
+            first.unwrap_or(secs),
+            std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim()
+        );
     }
     Ok(())
 }
