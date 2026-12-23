@@ -34,7 +34,7 @@ fn real_phonon_through_the_route_gives_the_f2_engine_audio_byte_for_byte() {
             .post(format!("{}/v1/audio/speech", rig.url))
             .header("content-type", "application/json")
             .header("accept-encoding", "identity")
-            .send(json!({"model": "kokoro", "input": row["text"], "voice": row["voice_name"].as_str().unwrap().to_lowercase(), "response_format": "pcm", "seed": 1484}).to_string())
+            .send(json!({"model": "tts-1", "input": row["text"], "voice": row["voice_name"].as_str().unwrap().to_lowercase(), "response_format": "pcm", "seed": 1484}).to_string())
             .unwrap();
         let first = started.elapsed().as_secs_f64();
         assert_eq!(resp.status().as_u16(), 200);
@@ -46,7 +46,7 @@ fn real_phonon_through_the_route_gives_the_f2_engine_audio_byte_for_byte() {
         let wav = agent()
             .post(format!("{}/v1/audio/speech", rig.url))
             .header("content-type", "application/json")
-            .send(json!({"model": "kokoro", "input": row["text"], "voice": row["voice_name"], "seed": 1484}).to_string())
+            .send(json!({"model": "tts-1", "input": row["text"], "voice": row["voice_name"], "seed": 1484}).to_string())
             .unwrap()
             .body_mut()
             .with_config()
@@ -62,7 +62,7 @@ fn real_phonon_through_the_route_gives_the_f2_engine_audio_byte_for_byte() {
         .post(format!("{}/v1/audio/speech", rig.url))
         .header("content-type", "application/json")
         .header("accept-encoding", "identity")
-        .send(json!({"model": "kokoro", "input": paragraph, "voice": "Harper", "response_format": "pcm"}).to_string())
+        .send(json!({"model": "tts-1", "input": paragraph, "voice": "Harper", "response_format": "pcm"}).to_string())
         .unwrap();
     let mut body = resp.into_body().into_reader();
     let mut frame = vec![0u8; 2 * 1920];

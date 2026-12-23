@@ -38,6 +38,7 @@ pub mod grammar;
 pub mod graph;
 pub mod hardware;
 pub mod host;
+pub mod hostcpu;
 pub mod hostpool;
 pub mod jit;
 pub mod kir_kernel;

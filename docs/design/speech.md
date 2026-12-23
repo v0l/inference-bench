@@ -30,7 +30,7 @@ In `api_routes()` (`crates/server/src/audio.rs`) behind the same auth, `x-reques
 | Route | Behaviour |
 |---|---|
 | `POST /v1/audio/transcriptions` | multipart `file` (WAV PCM16 or f32, any rate, stereo downmixed), `model` (`whisper-1` or unknown picks the loaded Whisper), `response_format` (`json`, `text`, `verbose_json` with language, duration, segments), `language`, `prompt`, `temperature`; body limit `[media] max_audio_bytes` (64 MB, 413 above) |
-| `POST /v1/audio/speech` | JSON `input` (1 to 20,000 chars), `voice` (case insensitive, unknown names get the default), `model` (`kokoro`, `tts-1` or unknown pick the loaded speech model), `response_format` `pcm` (streamed PCM16, `content-type: audio/L16`, `x-sample-rate: 24000`) or WAV, `seed`, `speed` (ignored) |
+| `POST /v1/audio/speech` | JSON `input` (1 to 20,000 chars), `voice` (case insensitive, unknown names get the default), `model` (`tts-1` or unknown pick the loaded speech model; a Kokoro id is refused with 400, the engine has no Kokoro), `response_format` `pcm` (streamed PCM16, `content-type: audio/L16`, `x-sample-rate: 24000`) or WAV, `seed`, `speed` (ignored) |
 | `GET /v1/audio/voices`, `/v1/audio/models`, `/v1/audio/status` | the agentbench shapes |
 | `/v1/models` | `type: "transcription"`, `"speech"`, `"duplex"` |
 

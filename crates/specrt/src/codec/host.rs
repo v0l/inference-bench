@@ -130,21 +130,20 @@ pub fn conv(x: &[f32], t_in: usize, c: &Lowered, state: &mut [f32]) -> (Vec<f32>
     act(c.act, &mut xx);
     let t_out = padded / c.stride;
     let mut y = vec![0.0f32; t_out * c.cout];
-    for o in 0..t_out {
-        for n in 0..c.cout {
-            let mut acc = c.b[n];
-            for tap in 0..c.taps {
-                let row = &xx[(o * c.stride + tap) * c.cin..];
-                if c.depthwise {
-                    acc += c.w[n * c.taps + tap] * row[n % c.cin];
-                } else {
-                    let w = &c.w[(n * c.taps + tap) * c.cin..(n * c.taps + tap + 1) * c.cin];
-                    acc += w.iter().zip(row).map(|(a, b)| a * b).sum::<f32>();
-                }
+    crate::hostcpu::fill(&mut y, |i| {
+        let (o, n) = (i / c.cout, i % c.cout);
+        let mut acc = c.b[n];
+        for tap in 0..c.taps {
+            let row = &xx[(o * c.stride + tap) * c.cin..];
+            if c.depthwise {
+                acc += c.w[n * c.taps + tap] * row[n % c.cin];
+            } else {
+                let w = &c.w[(n * c.taps + tap) * c.cin..(n * c.taps + tap + 1) * c.cin];
+                acc += w.iter().zip(row).map(|(a, b)| a * b).sum::<f32>();
             }
-            y[o * c.cout + n] = acc;
         }
-    }
+        acc
+    });
     if c.phases == 1 {
         return (y, t_out);
     }
@@ -184,13 +183,12 @@ pub fn layer_norm(x: &[f32], c: usize, gamma: &[f32], beta: &[f32], eps: f32) ->
 }
 
 pub fn linear(x: &[f32], cin: usize, cout: usize, w: &[f32], b: &[f32], act: bool) -> Vec<f32> {
-    let mut y = Vec::with_capacity(x.len() / cin * cout);
-    for row in x.chunks(cin) {
-        for o in 0..cout {
-            let v = w[o * cin..(o + 1) * cin].iter().zip(row).map(|(a, b)| a * b).sum::<f32>() + b[o];
-            y.push(if act { gelu(v) } else { v });
-        }
-    }
+    let mut y = vec![0.0f32; x.len() / cin * cout];
+    crate::hostcpu::fill(&mut y, |i| {
+        let (row, o) = (&x[i / cout * cin..(i / cout + 1) * cin], i % cout);
+        let v = w[o * cin..(o + 1) * cin].iter().zip(row).map(|(a, b)| a * b).sum::<f32>() + b[o];
+        if act { gelu(v) } else { v }
+    });
     y
 }
 

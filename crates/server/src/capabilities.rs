@@ -49,7 +49,7 @@ pub const FIELDS: &[Field] = &[
         CHAT | COMPLETIONS | BENCH | MEDIA | DUPLEX | TRANSCRIBE | SPEECH,
         Usage::Read,
         "string",
-        "a configured model id or served name; defaults to the only model; on transcriptions whisper-1 or an unknown id picks the loaded speech to text model; on speech kokoro, tts-1 or an unknown id picks the loaded text to speech model",
+        "a configured model id or served name; defaults to the only model; on transcriptions whisper-1 or an unknown id picks the loaded speech to text model; on speech tts-1 or an unknown id picks the loaded text to speech model, and a Kokoro id is refused because the engine has no Kokoro",
     ),
     f("input", SPEECH, Usage::Read, "string", "the text to say, 1 to 20000 characters"),
     f("speed", SPEECH, Usage::Ignored, "number", "accepted and ignored"),

@@ -3969,6 +3969,7 @@ dependencies = [
  "openh264",
  "pollster 1.0.1",
  "proc-macro2",
+ "rayon",
  "safetensors",
  "serde",
  "serde_json",

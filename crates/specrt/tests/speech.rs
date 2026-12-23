@@ -2,6 +2,31 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[test]
+fn host_kernels_run_two_pieces_at_once_on_a_pool() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let met = std::sync::atomic::AtomicUsize::new(0);
+    let mut y = [0f32; 2];
+    pool.install(|| {
+        specrt::hostcpu::fill(&mut y, |i| {
+            met.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while met.load(std::sync::atomic::Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+            (i + met.load(std::sync::atomic::Ordering::SeqCst)) as f32
+        })
+    });
+    assert_eq!(y, [2.0, 3.0], "the first piece finished before the second started");
+}
+
+#[test]
+fn host_speech_threads_are_the_cpus_nothing_else_is_running_on() {
+    for (cpus, running, want) in [(48, 1, 48), (48, 0, 48), (48, 35, 14), (4, 9, 1), (1, 1, 1)] {
+        assert_eq!(specrt::hostcpu::free_threads(cpus, running), want, "{cpus} cpus, {running} running");
+    }
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }

@@ -262,9 +262,21 @@ fn family_name(dir: &Path) -> Result<String> {
     Ok(crate::spec::Spec::from_hf_config_speech(&text)?.name)
 }
 
+struct OnCpu(Hosted<super::transcribe::HostEngine>);
+
+impl Transcribe for OnCpu {
+    fn info(&self) -> ServiceInfo {
+        self.0.describe()
+    }
+
+    fn transcribe(&mut self, pcm: &[f32], request: &Request) -> Result<Heard> {
+        crate::hostcpu::pool()?.install(|| self.0.run(pcm, request))
+    }
+}
+
 pub fn open_host(dir: &Path) -> Result<Box<dyn Transcribe>> {
     let transcriber = HostTranscriber::open(dir, false)?;
-    Ok(Box::new(Hosted { transcriber, text: Text::open(dir)?, name: family_name(dir)?, device: "CPU".into() }))
+    Ok(Box::new(OnCpu(Hosted { transcriber, text: Text::open(dir)?, name: family_name(dir)?, device: "CPU".into() })))
 }
 
 pub struct GpuHosted {

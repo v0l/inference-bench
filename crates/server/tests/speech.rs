@@ -137,7 +137,7 @@ fn rig(extra: &str) -> (Rig, Arc<Seen>) {
 }
 
 fn reader_body(text: &str, voice: &str) -> Value {
-    let mut body = json!({ "model": "kokoro", "input": text, "response_format": "pcm" });
+    let mut body = json!({ "model": "tts-1", "input": text, "response_format": "pcm" });
     if !voice.trim().is_empty() {
         body["voice"] = voice.trim().into();
     }
@@ -145,7 +145,7 @@ fn reader_body(text: &str, voice: &str) -> Value {
 }
 
 fn client_speak_body(text: &str, voice: &str) -> Value {
-    let mut body = json!({ "model": "kokoro", "input": text });
+    let mut body = json!({ "model": "tts-1", "input": text });
     if !voice.trim().is_empty() {
         body["voice"] = voice.trim().into();
     }
@@ -236,6 +236,23 @@ fn the_desktop_reader_and_agent_voice_bodies_get_pcm_and_wav_behind_the_key_and_
 }
 
 #[test]
+fn a_kokoro_request_is_refused_with_the_reason_and_not_spoken_by_another_model() {
+    for extra in ["", "any_model_name = true\n"] {
+        let (rig, seen) = rig(extra);
+        for asked in ["kokoro", "Kokoro", "hexgrad/Kokoro-82M"] {
+            let mut body = client_speak_body("Hello there.", "");
+            body["model"] = json!(asked);
+            let a = send(&rig, &body, "", false, None);
+            let said = String::from_utf8_lossy(&a.body).into_owned();
+            assert_eq!(a.status, 400, "{asked}: {said}");
+            assert!(said.contains("no Kokoro model, on CPU or GPU"), "{said}");
+        }
+        assert!(seen.jobs.lock().unwrap().is_empty(), "nothing was spoken");
+        rig.stop();
+    }
+}
+
+#[test]
 fn voices_are_case_insensitive_unknown_ones_get_hadley_and_every_field_is_accepted() {
     let (rig, seen) = rig("");
     for (asked, file) in [("alloy", "h"), ("ZOEY", "z"), ("", "h"), ("af_bella", "h"), ("Lucie", "h")] {
@@ -260,21 +277,21 @@ fn voices_are_case_insensitive_unknown_ones_get_hadley_and_every_field_is_accept
     pcm["response_format"] = json!("PCM");
     assert_eq!(header(&send(&rig, &pcm, "", true, None).headers, "content-type"), Some("audio/L16"));
     for (body, word) in [
-        (json!({"model": "kokoro", "input": "   "}), "empty"),
-        (json!({"model": "kokoro"}), "empty"),
-        (json!({"model": "kokoro", "input": "x".repeat(20_001)}), "20000"),
-        (json!({"model": "kokoro", "input": 5}), "input"),
-        (json!({"model": "kokoro", "input": "hi", "seed": -1}), "seed"),
+        (json!({"model": "tts-1", "input": "   "}), "empty"),
+        (json!({"model": "tts-1"}), "empty"),
+        (json!({"model": "tts-1", "input": "x".repeat(20_001)}), "20000"),
+        (json!({"model": "tts-1", "input": 5}), "input"),
+        (json!({"model": "tts-1", "input": "hi", "seed": -1}), "seed"),
     ] {
         let a = send(&rig, &body, "", false, None);
         assert_eq!(a.status, 400, "{word}");
         assert!(String::from_utf8_lossy(&a.body).contains(word), "{word}: {}", String::from_utf8_lossy(&a.body));
-        let r = send(&rig, &json!({"model": "kokoro", "input": body["input"], "response_format": "pcm"}), "", true, None);
+        let r = send(&rig, &json!({"model": "tts-1", "input": body["input"], "response_format": "pcm"}), "", true, None);
         if word != "seed" {
             assert!(reader_outcome(&r).unwrap_err().contains("400"), "{word}");
         }
     }
-    assert_eq!(send(&rig, &json!({"model": "kokoro", "input": "é".repeat(20_000)}), "", false, None).status, 200, "the limit counts characters");
+    assert_eq!(send(&rig, &json!({"model": "tts-1", "input": "é".repeat(20_000)}), "", false, None).status, 200, "the limit counts characters");
     rig.stop();
 }
 

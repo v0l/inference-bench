@@ -230,10 +230,17 @@ pub fn parse_speech(body: &Value) -> Result<SpeechRequest, ApiError> {
 pub fn pick_speaker(state: &AppState, asked: &str) -> Result<String, ApiError> {
     let ids = state.manager.speech_ids();
     if !asked.is_empty()
-        && let Ok(cfg) = state.manager.resolve(asked)
+        && let Ok((cfg, remapped)) = state.manager.resolve_named(asked)
         && ids.contains(&cfg.id)
+        && !(remapped && asks_for_kokoro(asked))
     {
         return Ok(cfg.id);
+    }
+    if asks_for_kokoro(asked) {
+        return Err(ApiError::bad_request(format!(
+            "{asked} is not supported: this engine has no Kokoro model, on CPU or GPU. Ask for tts-1 or leave model out to use the loaded text to speech model"
+        ))
+        .with_code("model_not_found", "model"));
     }
     let loaded = state.manager.loaded_speakers();
     loaded
@@ -241,6 +248,10 @@ pub fn pick_speaker(state: &AppState, asked: &str) -> Result<String, ApiError> {
         .map(|(id, _)| id.clone())
         .or_else(|| ids.first().cloned())
         .ok_or_else(|| ApiError::not_found("no text to speech model is configured; add a text to speech model folder to the server config").with_code("model_not_found", "model"))
+}
+
+fn asks_for_kokoro(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("kokoro")
 }
 
 type Frames = tokio::sync::mpsc::Receiver<Result<Vec<f32>, String>>;

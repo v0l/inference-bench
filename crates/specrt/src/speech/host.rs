@@ -21,13 +21,11 @@ pub fn frames(plan: &SpeechPlan, pcm: &[f32]) -> Vec<f32> {
 
 pub fn matmul(x: &[f32], rows: usize, cin: usize, w: &[f32], cout: usize, bias: Option<&[f32]>) -> Vec<f32> {
     let mut y = vec![0f32; rows * cout];
-    for r in 0..rows {
-        let xr = &x[r * cin..(r + 1) * cin];
-        for n in 0..cout {
-            let acc: f32 = w[n * cin..(n + 1) * cin].iter().zip(xr).map(|(a, b)| a * b).sum();
-            y[r * cout + n] = acc + bias.map_or(0.0, |b| b[n]);
-        }
-    }
+    crate::hostcpu::fill(&mut y, |i| {
+        let (r, n) = (i / cout, i % cout);
+        let acc: f32 = w[n * cin..(n + 1) * cin].iter().zip(&x[r * cin..(r + 1) * cin]).map(|(a, b)| a * b).sum();
+        acc + bias.map_or(0.0, |b| b[n])
+    });
     y
 }
 

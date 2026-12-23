@@ -94,7 +94,7 @@ impl Speaker {
     fn voice(&mut self, path: &Path) -> Result<()> {
         if !self.voices.contains_key(path) {
             let v = Voice::open(path, &self.tts.tts, self.voice_width)?;
-            let prefix = self.tts.voice_prefix(&v)?;
+            let prefix = crate::hostcpu::pool()?.install(|| self.tts.voice_prefix(&v))?;
             self.voices.insert(path.to_path_buf(), prefix);
         }
         Ok(())
@@ -103,10 +103,11 @@ impl Speaker {
     fn chunk(&self, voice: Option<&crate::speech::decoder::Sequence>, chunk: &plan::Chunk, seed: u64, frame: &mut u64, emit: &mut dyn FnMut(&[f32]) -> bool) -> Result<(usize, bool)> {
         let t = &self.tts;
         let d = t.latent_dim();
-        let (mut s, mut hidden, mut eos) = match voice {
-            Some(prefix) => t.start_after(prefix, &chunk.tokens)?,
-            None => t.start(None, &chunk.tokens)?,
-        };
+        let pool = crate::hostcpu::pool()?;
+        let (mut s, mut hidden, mut eos) = pool.install(|| match voice {
+            Some(prefix) => t.start_after(prefix, &chunk.tokens),
+            None => t.start(None, &chunk.tokens),
+        })?;
         let mut rule = t.rules.eos(chunk.frames_after_eos);
         let mut samples = 0;
         let noise = |frame: &mut u64| -> Vec<f32> {
@@ -118,8 +119,12 @@ impl Speaker {
             Back::Host(codec) => {
                 let mut state = codec.decoder.new_state();
                 for _ in 0..chunk.frame_budget {
-                    let f = t.sample(&mut s, &hidden, eos, &noise(frame))?;
-                    let pcm = codec.decoder.run(&f.codec, &mut state)?;
+                    let z = noise(frame);
+                    let (f, pcm) = pool.install(|| {
+                        let f = t.sample(&mut s, &hidden, eos, &z)?;
+                        let pcm = codec.decoder.run(&f.codec, &mut state)?;
+                        anyhow::Ok((f, pcm))
+                    })?;
                     samples += pcm.len();
                     if !emit(&pcm) {
                         return Ok((samples, true));
@@ -127,7 +132,7 @@ impl Speaker {
                     if rule.should_stop(eos) {
                         break;
                     }
-                    (hidden, eos) = t.advance(&mut s, &f.latent)?;
+                    (hidden, eos) = pool.install(|| t.advance(&mut s, &f.latent))?;
                 }
             }
             Back::Cuda { head, codec, .. } => {
