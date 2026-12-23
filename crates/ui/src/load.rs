@@ -222,6 +222,13 @@ impl LoadDialog {
         )
     }
 
+    #[cfg(test)]
+    pub fn fake_tiers(&mut self, ram_available: u64, nvme_free: u64) {
+        let structure = self.tiers.structure.take();
+        self.tiers = specrt::storage::TierSource { ram_available, nvme_free, nvme_path: Some("/nvme/experts".into()), profile: None, structure };
+        self.solve_key.clear();
+    }
+
     pub fn resolve(&mut self, devices: &[specrt::placement::DeviceConfig]) {
         self.bound_kernels(devices);
         if self.key(devices) == self.solve_key {

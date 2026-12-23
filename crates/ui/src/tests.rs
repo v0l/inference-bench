@@ -4053,7 +4053,9 @@ fn the_load_page_names_the_vram_ram_and_nvme_tiers_for_a_model_bigger_than_the_c
         let Some(m) = inference_bench_core::library::local_model_at(&snap) else { return };
         h.state_mut().library[0] = m.clone();
         h.state_mut().open_load_dialog(&m);
-        h.state_mut().load.as_mut().unwrap().details = true;
+        let dialog = h.state_mut().load.as_mut().unwrap();
+        dialog.details = true;
+        dialog.fake_tiers(256 << 30, 1500 << 30);
         h.run();
         let solved = h.state().load.as_ref().unwrap().solved.clone();
         let Some(Ok(s)) = solved else { panic!("no plan: {solved:?}") };
