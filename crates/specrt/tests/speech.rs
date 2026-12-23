@@ -1715,6 +1715,28 @@ fn the_real_phonon_config_names_its_voice_catalogue() {
 }
 
 #[test]
+fn a_host_codec_activation_is_read_once_not_once_per_value() {
+    use specrt::codec::host::{Lowered, conv};
+    let start = std::time::Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(kir::expr::apply_macro("elu", kir::expr::Expr::Name("x".into())).unwrap());
+    }
+    let read = start.elapsed() / 200;
+    let c = Lowered { w: vec![1.0], b: vec![0.0], cin: 1, cout: 1, taps: 1, stride: 1, phases: 1, depthwise: false, act: Some("elu") };
+    let n = 40_000;
+    let x: Vec<f32> = (0..n).map(|i| (i % 7) as f32 - 3.0).collect();
+    let start = std::time::Instant::now();
+    let (y, rows) = conv(&x, n, &c, &mut []);
+    let ran = start.elapsed();
+    assert_eq!(rows, n);
+    for (v, got) in x.iter().zip(&y) {
+        let want = if *v > 0.0 { *v } else { v.exp() - 1.0 };
+        assert!((got - want).abs() < 1e-6, "elu({v}) = {got}");
+    }
+    assert!(ran < read * (n as u32 / 4), "{n} values took {ran:?}, reading the activation once takes {read:?}");
+}
+
+#[test]
 fn the_speaker_facts_read_rate_and_voices_and_a_load_default_voice_wins_over_an_unknown_name() {
     let model = tiny_speaker_dir("facts");
     std::fs::create_dir_all(model.join("voices")).unwrap();

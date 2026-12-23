@@ -111,13 +111,11 @@ pub fn gelu(x: f32) -> f32 {
     (0.5 * x as f64 * (1.0 + kir::expr::erf(x as f64 * std::f64::consts::FRAC_1_SQRT_2))) as f32
 }
 
-pub fn act(name: Option<&str>, x: f32) -> f32 {
-    match name {
-        None => x,
-        Some(n) => {
-            let e = kir::expr::apply_macro(n, kir::expr::Expr::Name("x".into())).expect("a codec activation is a kir macro");
-            e.eval(&|v| (v == "x").then_some(x as f64)).expect("a codec activation evaluates") as f32
-        }
+pub fn act(name: Option<&str>, values: &mut [f32]) {
+    let Some(n) = name else { return };
+    let e = kir::expr::apply_macro(n, kir::expr::Expr::Name("x".into())).expect("a codec activation is a kir macro");
+    for x in values {
+        *x = e.eval(&|v| (v == "x").then_some(f64::from(*x))).expect("a codec activation evaluates") as f32;
     }
 }
 
@@ -129,11 +127,7 @@ pub fn conv(x: &[f32], t_in: usize, c: &Lowered, state: &mut [f32]) -> (Vec<f32>
     xx.resize((ctx + padded) * c.cin, 0.0);
     let end = xx.len() / c.cin;
     state.copy_from_slice(&xx[(end - ctx) * c.cin..end * c.cin]);
-    if c.act.is_some() {
-        for v in &mut xx {
-            *v = act(c.act, *v);
-        }
-    }
+    act(c.act, &mut xx);
     let t_out = padded / c.stride;
     let mut y = vec![0.0f32; t_out * c.cout];
     for o in 0..t_out {
