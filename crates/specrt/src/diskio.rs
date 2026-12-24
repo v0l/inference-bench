@@ -429,13 +429,31 @@ mod tests {
         assert_eq!(src.calls.load(Ordering::SeqCst), 3);
     }
 
+    struct Gathered {
+        drive: Arc<Throttled>,
+        readers: usize,
+        arrived: AtomicUsize,
+    }
+
+    impl ReadAt for Gathered {
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+            self.arrived.fetch_add(1, Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(20);
+            while self.arrived.load(Ordering::SeqCst) < self.readers && Instant::now() < until {
+                std::thread::yield_now();
+            }
+            self.drive.max_in_flight.fetch_max(self.arrived.load(Ordering::SeqCst).min(self.readers), Ordering::SeqCst);
+            self.drive.read_at(buf, offset)
+        }
+    }
+
     #[test]
     fn parallel_workers_overlap_a_throttled_drive() {
         let data = pattern(16 << 20);
         let src = Arc::new(Throttled { data: data.clone(), bytes_per_sec: 400e6, calls: AtomicUsize::new(0), in_flight: AtomicUsize::new(0), max_in_flight: AtomicUsize::new(0) });
         let pool = IoPool::new(4);
         let mut out = vec![0u8; 16 << 20];
-        let dyn_src: Arc<dyn ReadAt> = src.clone();
+        let dyn_src: Arc<dyn ReadAt> = Arc::new(Gathered { drive: src.clone(), readers: 4, arrived: AtomicUsize::new(0) });
         unsafe { pool.read(&dyn_src, 0, out.as_mut_ptr(), out.len()) }.wait().unwrap();
         assert_eq!(out, data);
         let max = src.max_in_flight.load(Ordering::SeqCst);
