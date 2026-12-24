@@ -30,8 +30,28 @@ fn cpu_share_while_waiting(wait: WaitMode) -> f64 {
     used.as_secs_f64() / waited.as_secs_f64()
 }
 
+fn names_a_gpu(visible: Option<&str>) -> bool {
+    let first = visible.unwrap_or_default().split(',').next().unwrap_or_default().trim();
+    !first.is_empty() && first != "-1"
+}
+
+#[test]
+fn only_a_named_gpu_may_be_opened() {
+    for none in [None, Some(""), Some(" "), Some("-1"), Some(",1")] {
+        assert!(!names_a_gpu(none), "{none:?}");
+    }
+    for named in [Some("1"), Some("1,0"), Some("GPU-4f1c")] {
+        assert!(names_a_gpu(named), "{named:?}");
+    }
+}
+
 #[test]
 fn blocking_wait_sleeps_while_the_gpu_works() {
+    let visible = std::env::var("CUDA_VISIBLE_DEVICES").ok();
+    if !names_a_gpu(visible.as_deref()) {
+        eprintln!("SKIPPED: CUDA_VISIBLE_DEVICES={visible:?} names no GPU. Run under `~/.agents/bin/gpu-run 1 --`.");
+        return;
+    }
     if !specrt::hardware::cuda_present() || specrt::hardware::cuda_context(0).is_err() {
         return;
     }
