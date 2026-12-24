@@ -134,19 +134,61 @@ fn input(frames: usize) -> Vec<f32> {
 }
 
 #[test]
+fn the_client_collects_a_session_it_paces_itself() {
+    let (rig, _seen) = rig(1, "", false);
+    let run = duplex_client::stream(&opts(&rig, json!({"type": "start", "model": "haru"})), &input(4)).unwrap();
+    assert_eq!(run.ready["type"], "ready");
+    assert_eq!(run.frames[0], wav::pcm16_round(&[0.25; SAMPLES]));
+    assert!(run.text.starts_with("hi"), "{}", run.text);
+}
+
+#[test]
 fn a_session_streams_frames_both_ways_with_text_events_and_logs_like_chat() {
     let (rig, seen) = rig(2, "", false);
-    let run = duplex_client::stream(&opts(&rig, json!({"type": "start", "model": "haru", "card": "Be calm.", "mode": "relay", "temperature": 0.4, "seed": 9})), &input(4)).unwrap();
-    assert_eq!(run.ready["type"], "ready");
-    assert_eq!(run.ready["frame_bytes"], SAMPLES * 2);
-    assert_eq!(run.frames[0], wav::pcm16_round(&[0.25; SAMPLES]), "the first frame comes from the prompt");
-    for (i, f) in run.frames[1..5].iter().enumerate() {
-        let want = wav::pcm16_round(&vec![(i as f32 + 1.0) / 32.0; SAMPLES]);
-        assert_eq!(f, &want, "frame {} is the engine's reply to user frame {i}", i + 1);
+    let mut s = socket(&rig, "/v1/duplex", None, None);
+    send(&mut s, json!({"type": "start", "model": "haru", "card": "Be calm.", "mode": "relay", "temperature": 0.4, "seed": 9}));
+    let ready = until(&mut s, "ready");
+    assert_eq!(ready["frame_bytes"], SAMPLES * 2);
+    let mut heard = Vec::new();
+    let mut text = String::new();
+    let mut audio = Vec::new();
+    for (i, chunk) in input(4).chunks(SAMPLES).enumerate() {
+        s.send(tungstenite::Message::Binary(wav::f32_to_pcm16(chunk).into())).unwrap();
+        loop {
+            match s.read().unwrap() {
+                tungstenite::Message::Binary(b) => {
+                    audio = b.to_vec();
+                    heard.push(audio.clone());
+                }
+                tungstenite::Message::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "text" {
+                        assert_ne!(v["text"], "", "empty frames send no text event");
+                        text.push_str(v["text"].as_str().unwrap());
+                    }
+                    if v["type"] == "frame" {
+                        assert_eq!(v["input"], i, "{v}");
+                        break;
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let want = wav::f32_to_pcm16(&vec![(i as f32 + 1.0) / 32.0; SAMPLES]);
+        assert_eq!(audio, want, "the reply to user frame {i}");
     }
-    assert!(run.text.starts_with("hiw2 w4 "), "{}", run.text);
-    assert!(!run.events.iter().any(|e| e["type"] == "text" && e["text"] == ""), "empty frames send no text event");
-    assert_eq!(run.latency_ms.len(), 4 + 2, "one latency per user frame the engine consumed, matched by its index");
+    send(&mut s, json!({"type": "stop"}));
+    s.close(None).unwrap();
+    while let Ok(m) = s.read() {
+        if let tungstenite::Message::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == "text" {
+                text.push_str(v["text"].as_str().unwrap());
+            }
+        }
+    }
+    assert_eq!(heard[0], wav::f32_to_pcm16(&[0.25; SAMPLES]), "the first frame comes from the prompt");
+    assert!(text.starts_with("hiw2 w4 "), "{text}");
     let started = seen.started.lock().unwrap();
     assert_eq!((started[0].options.card.as_str(), started[0].options.temperature, started[0].options.seed), ("Be calm.", Some(0.4), 9));
     wait_for("session end", || !seen.ended.lock().unwrap().is_empty());

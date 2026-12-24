@@ -127,6 +127,9 @@ pub trait Executor {
     fn measured_step_secs(&mut self) -> Option<f64> {
         None
     }
+    fn measured_prefill_secs(&mut self) -> Option<f64> {
+        None
+    }
     fn swap_bytes(&self, _blocks: usize) -> usize {
         0
     }
@@ -1915,7 +1918,10 @@ impl<E: Executor> Scheduler<E> {
         }
         if report.prefill_tokens > 0 {
             self.exec.flush()?;
-            report.prefill_secs = started.elapsed().as_secs_f64();
+        }
+        let modelled = self.exec.measured_prefill_secs();
+        if report.prefill_tokens > 0 {
+            report.prefill_secs = modelled.unwrap_or_else(|| started.elapsed().as_secs_f64());
             if report.prefill_tokens >= self.cfg.min_prefill_chunk.max(self.cfg.min_prefill_tokens / 2) {
                 let marginal = (report.prefill_secs - if report.decode_rows > 0 { self.decode_secs } else { 0.0 }).max(report.prefill_secs * 0.1);
                 self.prefill_rate = ewma(self.prefill_rate, report.prefill_tokens as f64 / marginal.max(1e-6));
@@ -2023,6 +2029,7 @@ mod tests {
         pub block_corrupt: Option<fn(usize) -> Option<usize>>,
         pub virtual_clock: bool,
         step_cost: Option<Duration>,
+        unreported: Duration,
         last_decode: Vec<u32>,
         last_prefill: Option<u32>,
         masks: Vec<Option<Mask>>,
@@ -2075,6 +2082,7 @@ mod tests {
                 block_corrupt: None,
                 virtual_clock: false,
                 step_cost: None,
+                unreported: Duration::ZERO,
                 last_decode: Vec::new(),
                 last_prefill: None,
                 masks: Vec::new(),
@@ -2099,6 +2107,7 @@ mod tests {
         fn pause(&mut self, d: Duration) {
             if self.virtual_clock {
                 self.step_cost = Some(d);
+                self.unreported += d;
             } else {
                 std::thread::sleep(d);
             }
@@ -2134,6 +2143,10 @@ mod tests {
         }
         fn measured_step_secs(&mut self) -> Option<f64> {
             self.step_cost.take().map(|d| d.as_secs_f64())
+        }
+        fn measured_prefill_secs(&mut self) -> Option<f64> {
+            let modelled = std::mem::take(&mut self.unreported);
+            self.virtual_clock.then_some(modelled.as_secs_f64())
         }
         fn max_ctx(&self) -> usize {
             self.max_ctx
@@ -2171,7 +2184,12 @@ mod tests {
                 self.state[slot] = (0, 0);
             }
             self.prefill_calls.push(tokens.len());
-            std::thread::sleep(self.token_cost * tokens.len() as u32);
+            let cost = self.token_cost * tokens.len() as u32;
+            if self.virtual_clock {
+                self.unreported += cost;
+            } else {
+                std::thread::sleep(cost);
+            }
             let mut h = 0;
             for (i, &t) in tokens.iter().enumerate() {
                 h = self.write(slot, start + i, t);
@@ -3442,6 +3460,7 @@ mod tests {
         let mut fake = Fake::new(65536, 8, 8000, 2048);
         fake.token_cost = Duration::from_micros(100);
         fake.row_cost = Duration::from_millis(10);
+        fake.virtual_clock = true;
         let cfg = Config { max_batched_tokens: 8192, step_cost: 3.0, ..Config::default() };
         let mut s = Scheduler::new(fake, cfg);
         s.submit(request(50, 400, 1)).unwrap();
@@ -3454,8 +3473,7 @@ mod tests {
         for _ in 0..12 {
             let r = s.step(&mut events).unwrap();
             assert_eq!(r.decode_rows, 1);
-            let cost = Duration::from_millis(10) + Duration::from_micros(100) * r.prefill_tokens as u32;
-            assert!(cost < Duration::from_millis(48), "a step costing {cost:?} with {} prefill tokens", r.prefill_tokens);
+            assert!(r.prefill_secs < 0.048, "a step modelled at {} s with {} prefill tokens", r.prefill_secs, r.prefill_tokens);
             prefilled += r.prefill_tokens;
         }
         assert!(prefilled > 12 * 64, "{prefilled}");

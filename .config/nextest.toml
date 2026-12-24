@@ -5,19 +5,12 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.overrides]]
 filter = """
-test(=batch::tests::concurrent_requests_overlap_and_their_decode_rates_add_up)
-| test(=sched::tests::prefill_beside_decoders_costs_a_multiple_of_the_decode_step_from_the_first_step)
-| test(=engine::tests::a_failed_parallel_load_falls_back_to_the_serving_engine_with_one_sequence)
-| test(=engine::tests::a_batched_only_family_loads_through_the_serving_engine_when_parallel_requests_are_unset)
-| test(=a_session_streams_frames_both_ways_with_text_events_and_logs_like_chat)
-| test(=a_host_codec_activation_is_read_once_not_once_per_value)
-| test(=duplex::clock::tests::every_open_session_gets_one_frame_per_tick_and_silence_when_its_input_is_missing)
+test(=a_host_codec_activation_is_read_once_not_once_per_value)
 | test(=duplex::clock::tests::a_late_engine_sends_what_it_has_marks_it_late_and_never_blocks_the_input_side)
 | test(=diskio::tests::parallel_workers_overlap_a_throttled_drive)
 | test(=offload::tests::throttled_nvme_read_time_follows_bandwidth)
 | test(=rowcache::tests::a_prefetch_hides_a_slow_source)
 | test(=a_dropped_stream_frees_its_kv_blocks_within_a_step)
-| test(=blocking_wait_sleeps_while_the_gpu_works)
 """
 threads-required = "num-test-threads"
 

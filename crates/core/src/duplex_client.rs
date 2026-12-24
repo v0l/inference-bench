@@ -239,6 +239,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_consumed_user_frame_gets_one_latency_matched_by_its_index() {
+        let now = Instant::now();
+        let mut c = Collector { run: Run::default(), realtime: false, sent: vec![now, now], last_audio: now };
+        for input in [Some(0), None, Some(1), Some(9)] {
+            assert!(c.take(Message::Binary(vec![0; 4].into())).unwrap());
+            if let Some(i) = input {
+                assert!(c.take(Message::Text(json!({"type": "frame", "input": i}).to_string().into())).unwrap());
+            }
+        }
+        assert_eq!((c.run.frames.len(), c.run.latency_ms.len()), (4, 2));
+    }
+
+    #[test]
     fn base_urls_become_websocket_urls() {
         assert_eq!(ws_url("http://127.0.0.1:8080/v1", "/v1/duplex"), "ws://127.0.0.1:8080/v1/duplex");
         assert_eq!(ws_url("https://h/", "/v1/duplex"), "wss://h/v1/duplex");

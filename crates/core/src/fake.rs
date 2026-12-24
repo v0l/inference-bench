@@ -1,6 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -50,8 +50,30 @@ pub struct FakeServer {
     pub requests: Arc<Mutex<Vec<String>>>,
 }
 
+#[derive(Default)]
+struct Gate {
+    wanted: usize,
+    arrived: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn pass(&self) -> bool {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        self.changed.notify_all();
+        let (_arrived, wait) = self.changed.wait_timeout_while(arrived, Duration::from_secs(30), |n| *n < self.wanted).unwrap();
+        !wait.timed_out()
+    }
+}
+
 impl FakeServer {
     pub fn start(script: Script) -> Self {
+        Self::start_gated(script, 0)
+    }
+
+    pub fn start_gated(script: Script, wanted: usize) -> Self {
+        let gate = Arc::new(Gate { wanted, ..Gate::default() });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -60,14 +82,15 @@ impl FakeServer {
             for stream in listener.incoming().flatten() {
                 let script = script.clone();
                 let seen = seen.clone();
-                thread::spawn(move || serve(stream, &script, &seen));
+                let gate = gate.clone();
+                thread::spawn(move || serve(stream, &script, &seen, &gate));
             }
         });
         Self { url, requests }
     }
 }
 
-fn serve(mut stream: TcpStream, script: &Script, seen: &Mutex<Vec<String>>) {
+fn serve(mut stream: TcpStream, script: &Script, seen: &Mutex<Vec<String>>, gate: &Gate) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -113,6 +136,11 @@ fn serve(mut stream: TcpStream, script: &Script, seen: &Mutex<Vec<String>>) {
         let data: Vec<_> = script.models.iter().map(|m| serde_json::json!({"id": m})).collect();
         let payload = serde_json::json!({"data": data}).to_string();
         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+        return;
+    }
+    let held = gate.wanted > 0 && serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|b| b["max_tokens"].as_u64() > Some(1));
+    if held && !gate.pass() {
+        let _ = write!(stream, "HTTP/1.1 503 Alone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");

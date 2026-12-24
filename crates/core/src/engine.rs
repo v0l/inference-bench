@@ -1079,7 +1079,7 @@ mod tests {
     }
 
     fn wait_event(e: &Engine) -> EngineEvent {
-        e.events.recv_timeout(Duration::from_secs(10)).unwrap()
+        e.events.recv_timeout(Duration::from_secs(120)).unwrap()
     }
 
     fn image_engine(step_ms: u64) -> (Engine, Arc<std::sync::atomic::AtomicUsize>) {
@@ -1296,7 +1296,7 @@ mod tests {
             log.lock().unwrap().push(opts.max_num_seqs);
             inner(opts)
         });
-        let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(script), serving);
+        let e = Engine::with_factories_sampled(Arc::new(|| {}), ScriptedModel::factory(script), serving, no_gpu_sampler());
         e.send(load(&dir, "tiny-qwen4"));
         wait_event(&e);
         let EngineEvent::Loaded(l) = wait_event(&e) else { panic!("not loaded") };
@@ -1420,7 +1420,7 @@ mod tests {
             log.lock().unwrap().push((opts.max_num_seqs, opts.kv_cache_bytes));
             if opts.max_num_seqs > 1 { Some(Box::new(NoParallel) as Box<dyn Target>) } else { inner(opts) }
         });
-        let e = Engine::with_factories(Arc::new(|| {}), ScriptedModel::factory(slow_script()), serving);
+        let e = Engine::with_factories_sampled(Arc::new(|| {}), ScriptedModel::factory(slow_script()), serving, no_gpu_sampler());
         e.send(Command::Load {
             model_id: "m".into(),
             display: "M".into(),

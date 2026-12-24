@@ -97,20 +97,41 @@ pub struct Stats {
     pub step_secs: Vec<f64>,
 }
 
+trait Time {
+    fn now(&mut self) -> Instant;
+    fn recv(&mut self, events: &Receiver<Event>, wait: Duration) -> Result<Event, RecvTimeoutError>;
+}
+
+struct Wall;
+
+impl Time for Wall {
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+
+    fn recv(&mut self, events: &Receiver<Event>, wait: Duration) -> Result<Event, RecvTimeoutError> {
+        events.recv_timeout(wait)
+    }
+}
+
 pub fn run(engine: &mut dyn FrameEngine, clock: &Clock, events: Receiver<Event>, out: Sender<(SessionId, Out)>, until: Option<Instant>) -> anyhow::Result<Stats> {
-    let start = Instant::now();
+    run_on(&mut Wall, engine, clock, events, out, until)
+}
+
+fn run_on(time: &mut dyn Time, engine: &mut dyn FrameEngine, clock: &Clock, events: Receiver<Event>, out: Sender<(SessionId, Out)>, until: Option<Instant>) -> anyhow::Result<Stats> {
+    let start = time.now();
     let mut ups: BTreeMap<SessionId, Uplink> = BTreeMap::new();
     let mut sinks: BTreeMap<SessionId, Sender<Out>> = BTreeMap::new();
     let mut stats = Stats { steps: 0, late_frames: 0, dropped_input: 0, step_secs: Vec::new() };
     let mut tick = 1u64;
     loop {
-        if until.is_some_and(|u| Instant::now() >= u) {
+        if until.is_some_and(|u| time.now() >= u) {
             return Ok(stats);
         }
         let deadline = clock.tick(start, tick);
         loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            match events.recv_timeout(wait) {
+            let wait = deadline.saturating_duration_since(time.now());
+            match time.recv(&events, wait) {
                 Ok(Event::Open(id)) => {
                     ups.insert(id, Uplink { due: tick, ..Uplink::default() });
                 }
@@ -190,7 +211,7 @@ pub fn run(engine: &mut dyn FrameEngine, clock: &Clock, events: Receiver<Event>,
         if batch.is_empty() {
             continue;
         }
-        let began = Instant::now();
+        let began = time.now();
         let produced = match engine.step(&batch) {
             Ok(p) => p,
             Err(e) => {
@@ -204,9 +225,10 @@ pub fn run(engine: &mut dyn FrameEngine, clock: &Clock, events: Receiver<Event>,
                     .collect()
             }
         };
-        stats.step_secs.push(began.elapsed().as_secs_f64());
+        let ended = time.now();
+        stats.step_secs.push(ended.duration_since(began).as_secs_f64());
         stats.steps += 1;
-        let behind = Instant::now().saturating_duration_since(clock.tick(start, tick)).as_nanos() / clock.frame.as_nanos().max(1);
+        let behind = ended.saturating_duration_since(clock.tick(start, tick)).as_nanos() / clock.frame.as_nanos().max(1);
         for (id, mut o) in produced {
             o.input = inputs.get(&id).copied();
             if behind > 0 {
@@ -275,6 +297,21 @@ mod tests {
         Clock { frame: Duration::from_millis(20), samples: 4, max_queue: 4 }
     }
 
+    struct Virtual(Instant);
+
+    impl Time for Virtual {
+        fn now(&mut self) -> Instant {
+            self.0
+        }
+
+        fn recv(&mut self, events: &Receiver<Event>, wait: Duration) -> Result<Event, RecvTimeoutError> {
+            events.try_recv().map_err(|_| {
+                self.0 += wait;
+                RecvTimeoutError::Timeout
+            })
+        }
+    }
+
     #[test]
     fn every_open_session_gets_one_frame_per_tick_and_silence_when_its_input_is_missing() {
         let (tx, rx) = channel();
@@ -283,13 +320,15 @@ mod tests {
         tx.send(Event::Open(2)).unwrap();
         tx.send(Event::Audio(1, vec![7.0; 8])).unwrap();
         let mut e = Fake { delay: Duration::ZERO, slow_at: None, steps: 0, seen: Vec::new() };
-        let stats = run(&mut e, &clock(), rx, otx, Some(Instant::now() + Duration::from_millis(110))).unwrap();
+        let mut time = Virtual(Instant::now());
+        let until = time.0 + Duration::from_millis(110);
+        let stats = run_on(&mut time, &mut e, &clock(), rx, otx, Some(until)).unwrap();
         let outs: Vec<(SessionId, Out)> = orx.try_iter().collect();
-        assert!(stats.steps >= 4, "{} steps", stats.steps);
+        assert_eq!(stats.steps, 6);
         let ones: Vec<f32> = e.seen.iter().filter(|s| s.0 == 1).map(|s| s.1).collect();
-        assert_eq!(&ones[..3], &[7.0, 7.0, 0.0], "two real frames then silence");
-        assert!(e.seen.iter().filter(|s| s.0 == 2).all(|s| s.1 == 0.0));
-        assert_eq!(outs.iter().filter(|o| o.0 == 1).count(), outs.iter().filter(|o| o.0 == 2).count());
+        assert_eq!(ones, [7.0, 7.0, 0.0, 0.0, 0.0, 0.0], "two real frames then silence");
+        assert_eq!(e.seen.iter().filter(|s| s.0 == 2).map(|s| s.1).collect::<Vec<_>>(), [0.0; 6]);
+        assert_eq!((outs.iter().filter(|o| o.0 == 1).count(), outs.iter().filter(|o| o.0 == 2).count()), (6, 6));
         assert_eq!(stats.late_frames, 0);
     }
 
