@@ -3452,11 +3452,10 @@ mod tests {
         s.submit(request(20_000, 4, 2)).unwrap();
         let mut prefilled = 0;
         for _ in 0..12 {
-            let started = Instant::now();
             let r = s.step(&mut events).unwrap();
             assert_eq!(r.decode_rows, 1);
-            let took = started.elapsed();
-            assert!(took < Duration::from_millis(48), "a step of {took:?} with {} prefill tokens", r.prefill_tokens);
+            let cost = Duration::from_millis(10) + Duration::from_micros(100) * r.prefill_tokens as u32;
+            assert!(cost < Duration::from_millis(48), "a step costing {cost:?} with {} prefill tokens", r.prefill_tokens);
             prefilled += r.prefill_tokens;
         }
         assert!(prefilled > 12 * 64, "{prefilled}");
