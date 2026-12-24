@@ -17,6 +17,7 @@ test(=batch::tests::concurrent_requests_overlap_and_their_decode_rates_add_up)
 | test(=offload::tests::throttled_nvme_read_time_follows_bandwidth)
 | test(=rowcache::tests::a_prefetch_hides_a_slow_source)
 | test(=a_dropped_stream_frees_its_kv_blocks_within_a_step)
+| test(=blocking_wait_sleeps_while_the_gpu_works)
 """
 threads-required = "num-test-threads"
 
