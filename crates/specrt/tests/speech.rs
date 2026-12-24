@@ -21,6 +21,14 @@ fn host_kernels_run_two_pieces_at_once_on_a_pool() {
 }
 
 #[test]
+fn host_kernels_outside_a_counted_pool_stay_on_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let mut y = [0f32; 64];
+    specrt::hostcpu::fill(&mut y, |_| f32::from(u8::from(std::thread::current().id() == caller)));
+    assert_eq!(y, [1.0; 64]);
+}
+
+#[test]
 fn host_speech_threads_are_the_cpus_nothing_else_is_running_on() {
     for (cpus, running, want) in [(48, 1, 48), (48, 0, 48), (48, 35, 14), (4, 9, 1), (1, 1, 1)] {
         assert_eq!(specrt::hostcpu::free_threads(cpus, running), want, "{cpus} cpus, {running} running");

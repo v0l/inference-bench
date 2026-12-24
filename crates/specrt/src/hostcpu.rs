@@ -19,5 +19,8 @@ pub fn pool() -> Result<rayon::ThreadPool> {
 }
 
 pub fn fill(y: &mut [f32], value: impl Fn(usize) -> f32 + Sync) {
+    if rayon::current_thread_index().is_none() {
+        return y.iter_mut().enumerate().for_each(|(i, v)| *v = value(i));
+    }
     y.par_iter_mut().enumerate().for_each(|(i, v)| *v = value(i));
 }
