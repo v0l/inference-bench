@@ -77,11 +77,16 @@ fn v41_flash_two_card_plan_against_the_1858_and_1864_runs() {
     for (card, planned) in [(0usize, s0), (1usize, s1)] {
         let unmodelled_measured = engine_resident_and_kv[card] - non_expert(card);
         let extra = (planned - engine_slots[card].min(planned)) * ENTRY;
-        println!("card {card}: planned {planned} engine {} extra slots {} bytes {extra} recorded engine resident plus kv minus planned non expert {unmodelled_measured}", engine_slots[card], planned - engine_slots[card].min(planned));
+        println!(
+            "card {card}: planned {planned} engine {} extra slots {} bytes {extra} recorded engine resident plus kv minus planned non expert {unmodelled_measured}",
+            engine_slots[card],
+            planned - engine_slots[card].min(planned)
+        );
         assert!(planned >= engine_slots[card], "card {card}: planned {planned} under the engine's {}", engine_slots[card]);
         assert!(extra <= unmodelled_measured, "card {card}: {extra} extra bytes exceed the recorded unmodelled {unmodelled_measured}");
     }
-    let host_per_stage: Vec<u64> = (0..2).map(|c| plan.rows.iter().filter(|r| r.tier == Tier::HostPinned && r.card == Some(c) && r.dataset == Dataset::Experts).map(|r| r.bytes_resident).sum()).collect();
+    let host_per_stage: Vec<u64> =
+        (0..2).map(|c| plan.rows.iter().filter(|r| r.tier == Tier::HostPinned && r.card == Some(c) && r.dataset == Dataset::Experts).map(|r| r.bytes_resident).sum()).collect();
     println!("host pinned experts per stage {host_per_stage:?}; engine 12 GB per stage");
     assert!(host_per_stage.iter().all(|b| *b <= 12 * GB));
     assert!(s0.abs_diff(s1) < 100, "cards are balanced: {s0} {s1}");

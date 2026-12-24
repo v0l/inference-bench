@@ -49,7 +49,11 @@ pub enum ParamSource {
     },
 }
 
-pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, config: &serde_json::Value, lists: &std::collections::BTreeMap<String, Vec<Vec<f64>>>) -> Result<std::collections::BTreeMap<String, f64>> {
+pub fn read_params(
+    params: &std::collections::BTreeMap<String, ParamSource>,
+    config: &serde_json::Value,
+    lists: &std::collections::BTreeMap<String, Vec<Vec<f64>>>,
+) -> Result<std::collections::BTreeMap<String, f64>> {
     let mut out = std::collections::BTreeMap::new();
     for _ in 0..=params.len() {
         for (n, p) in params {
@@ -59,7 +63,12 @@ pub fn read_params(params: &std::collections::BTreeMap<String, ParamSource>, con
             let v = match p {
                 ParamSource::Expr { expr } => {
                     let e = kir::expr::Expr::parse(expr).map_err(anyhow::Error::msg).with_context(|| format!("attention param {n}"))?;
-                    let env = |k: &str| out.get(k).copied().or_else(|| lists.get(k).and_then(|rows| rows.first().and_then(|row| row.first().copied()))).or_else(|| config.get(k).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from))));
+                    let env = |k: &str| {
+                        out.get(k)
+                            .copied()
+                            .or_else(|| lists.get(k).and_then(|rows| rows.first().and_then(|row| row.first().copied())))
+                            .or_else(|| config.get(k).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from))))
+                    };
                     match e.eval(&env) {
                         Some(v) => v,
                         None => continue,
@@ -102,7 +111,9 @@ impl ParamSource {
     pub fn read(&self, name: &str, config: &serde_json::Value) -> Result<f64> {
         match self {
             ParamSource::Number(v) => Ok(*v),
-            ParamSource::Expr { .. } | ParamSource::Int { .. } | ParamSource::Word { .. } => read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config, &Default::default()).map(|m| m[name]),
+            ParamSource::Expr { .. } | ParamSource::Int { .. } | ParamSource::Word { .. } => {
+                read_params(&[(name.to_string(), self.clone())].into_iter().collect(), config, &Default::default()).map(|m| m[name])
+            }
             ParamSource::Config { config: key, default, alt } => std::iter::once(key)
                 .chain(alt.as_ref())
                 .find_map(|key| {

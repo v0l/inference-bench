@@ -122,7 +122,18 @@ mod v41 {
     fn plan_and_engine_disagree_on_v41_expert_slots_by_a_stated_amount() {
         let Some(planned) = planned_slots() else { return };
         for (i, r) in RECORDED.iter().enumerate() {
-            let engine = expert_cache_slots(&SlotSizing { explicit: 0, vram_budget: BUDGET, resident: r.2, staging: 0, kv_reserve: r.3, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: r.1 }) as u64;
+            let engine = expert_cache_slots(&SlotSizing {
+                explicit: 0,
+                vram_budget: BUDGET,
+                resident: r.2,
+                staging: 0,
+                kv_reserve: r.3,
+                entry: ENTRY,
+                local: 384,
+                cached_layers: 20,
+                top_k: 6,
+                device_free: r.1,
+            }) as u64;
             assert_eq!(engine, r.4);
             println!("stage {i}: planned {} engine {engine}, plan higher by {} slots", planned[i], planned[i] - engine);
         }

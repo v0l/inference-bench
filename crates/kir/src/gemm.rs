@@ -1356,7 +1356,8 @@ pub fn pick_key(t: &Target, policy: &Policy, r: &Request, bucket: usize, candida
         r.weight,
         r.split,
         instances_hash(&kernels),
-        if r.residency == crate::residency::Residency::Vram { String::new() } else { format!(" | {}", r.residency.label()) }    )
+        if r.residency == crate::residency::Residency::Vram { String::new() } else { format!(" | {}", r.residency.label()) }
+    )
 }
 
 pub fn record_pick(key: String, suffix: String) {

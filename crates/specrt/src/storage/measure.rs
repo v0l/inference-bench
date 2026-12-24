@@ -31,7 +31,14 @@ pub fn measure_disks(paths: &[NamedPath], nvme_tier: Option<&str>, probe: &dyn F
     let mut profile = MachineProfile::default();
     for p in paths {
         let r = probe(&p.dir)?;
-        profile.disks.push(DiskProfile { name: p.name.clone(), path: p.dir.display().to_string(), file: r.file.display().to_string(), read_gbs: r.gbs, latency_ms: r.latency_ms, free_bytes: free(&p.dir) });
+        profile.disks.push(DiskProfile {
+            name: p.name.clone(),
+            path: p.dir.display().to_string(),
+            file: r.file.display().to_string(),
+            read_gbs: r.gbs,
+            latency_ms: r.latency_ms,
+            free_bytes: free(&p.dir),
+        });
         if nvme_tier == Some(p.name.as_str()) {
             profile.nvme_read_gbs = Some(r.gbs);
             profile.nvme_latency_ms = Some(r.latency_ms);

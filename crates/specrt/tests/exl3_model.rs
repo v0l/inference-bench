@@ -163,7 +163,10 @@ fn tiny_exl3_logits_match_the_same_model_with_cpu_decoded_bf16_experts() {
     let misses = (0..tokens.len()).filter(|r| top(&got[r * vocab..(r + 1) * vocab]) != top(&want[r * vocab..(r + 1) * vocab])).count();
     let noise = other.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     let noise_misses = (0..tokens.len()).filter(|r| top(&other[r * vocab..(r + 1) * vocab]) != top(&want[r * vocab..(r + 1) * vocab])).count();
-    eprintln!("tiny exl3 vs cpu decoded bf16 twin: worst {worst:.3e} of logit scale {scale:.3}, argmax misses {misses} of {}; a one ulp different bf16 rounding of the same experts moves it {noise:.3e} with {noise_misses} misses", tokens.len());
+    eprintln!(
+        "tiny exl3 vs cpu decoded bf16 twin: worst {worst:.3e} of logit scale {scale:.3}, argmax misses {misses} of {}; a one ulp different bf16 rounding of the same experts moves it {noise:.3e} with {noise_misses} misses",
+        tokens.len()
+    );
     assert!(worst <= noise, "worst {worst} beyond the spread {noise} that bf16 rounding of the same experts causes");
     assert!(misses <= noise_misses, "{misses} argmax misses beyond the {noise_misses} of the rounding spread");
 }

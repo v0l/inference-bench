@@ -284,7 +284,15 @@ mod tests {
 
     #[test]
     fn unified_memory_is_one_pool_with_no_host_tier() {
-        let caps = MachineCaps { cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None, context_overhead: 0 }], unified: true, ram_available: 20 << 30, vram_reserve: 0, ram_reserve: 4 << 30, nvme_free: 100 << 30, network_free: 0 };
+        let caps = MachineCaps {
+            cards: vec![Card { free_bytes: 0, bandwidth_gbs: Some(200.0), budget: None, context_overhead: 0 }],
+            unified: true,
+            ram_available: 20 << 30,
+            vram_reserve: 0,
+            ram_reserve: 4 << 30,
+            nvme_free: 100 << 30,
+            network_free: 0,
+        };
         let m = MachineTiers::build(&caps, None);
         assert_eq!(m.slots.iter().map(|s| (s.tier, s.capacity)).collect::<Vec<_>>(), vec![(Tier::Vram(0), 16 << 30), (Tier::Nvme, 100 << 30)]);
     }

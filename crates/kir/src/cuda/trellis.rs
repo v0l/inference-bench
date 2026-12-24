@@ -12,13 +12,20 @@ fn f16_ops() -> String {
         "unsigned short a, unsigned short b, unsigned short c",
         "    unsigned short r;\n    asm(\"fma.rn.f16 %0, %1, %2, %3;\" : \"=h\"(r) : \"h\"(a), \"h\"(b), \"h\"(c));\n    return r;\n",
     ));
-    out.push_str(&device("unsigned short", "tr_hadd", "unsigned short a, unsigned short b", "    unsigned short r;\n    asm(\"add.rn.f16 %0, %1, %2;\" : \"=h\"(r) : \"h\"(a), \"h\"(b));\n    return r;\n"));
+    out.push_str(&device(
+        "unsigned short",
+        "tr_hadd",
+        "unsigned short a, unsigned short b",
+        "    unsigned short r;\n    asm(\"add.rn.f16 %0, %1, %2;\" : \"=h\"(r) : \"h\"(a), \"h\"(b));\n    return r;\n",
+    ));
     out
 }
 
 fn codebook_case(c: Codebook) -> String {
     let k = &CONSTANTS;
-    let pair = |m: &str| format!("        unsigned m = {m};\n        m = (m & {:#x}u) ^ {:#x}u;\n        return tr_hadd((unsigned short)(m & 0xffffu), (unsigned short)(m >> 16));\n", k.half_mask, k.half_xor);
+    let pair = |m: &str| {
+        format!("        unsigned m = {m};\n        m = (m & {:#x}u) ^ {:#x}u;\n        return tr_hadd((unsigned short)(m & 0xffffu), (unsigned short)(m >> 16));\n", k.half_mask, k.half_xor)
+    };
     let body = match c {
         Codebook::ThreeInst => pair(&format!("x * {}u + {}u", k.three_inst_mul, k.three_inst_add)),
         Codebook::Mcg => pair(&format!("x * {:#x}u", k.mcg_mul)),
@@ -236,11 +243,7 @@ const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];
 const TR_PLAIN_RESOLVE: &str = "    bool sh = expert >= sfrom;\n    size_t shi = expert - soff;\n";
 
 fn by_id(body: String, table: bool) -> String {
-    if table {
-        body.replace("eb[(size_t)expert", "eb[(size_t)eid").replace("eb[((size_t)expert", "eb[((size_t)eid").replace("db[(size_t)expert", "db[(size_t)eid")
-    } else {
-        body
-    }
+    if table { body.replace("eb[(size_t)expert", "eb[(size_t)eid").replace("eb[((size_t)expert", "eb[((size_t)eid").replace("db[(size_t)expert", "db[(size_t)eid") } else { body }
 }
 
 fn up_impl(name: &str, table: bool) -> String {
@@ -345,4 +348,3 @@ pub fn moe_trellis_kernels(table: bool) -> String {
     out.push_str(&down_impl(down_name, table));
     out
 }
-

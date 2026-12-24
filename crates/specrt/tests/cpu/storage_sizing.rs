@@ -14,16 +14,70 @@ struct Recorded {
 }
 
 const RECORDED: [Recorded; 6] = [
-    Recorded { source: "stage_budget.rs replay of the #1858 failed run, stage 0", baseline_free: 98_000_633_856, free_at_cache_build: 84_941_537_280, resident: 13_059_096_576, kv_reserve: 62_390_272, slots: 3279 },
-    Recorded { source: "stage_budget.rs replay of the #1858 failed run, stage 1", baseline_free: 101_890_000_000, free_at_cache_build: 89_730_318_336, resident: 12_159_681_664, kv_reserve: 48_758_784, slots: 3328 },
-    Recorded { source: "scratch/ib1865/server.log line 10, 'expert cache sized' stage 0", baseline_free: 97_541_029_888, free_at_cache_build: 84_857_585_664, resident: 12_683_444_224, kv_reserve: 62_390_272, slots: 3299 },
-    Recorded { source: "scratch/ib1865/server.log line 14, 'expert cache sized' stage 1", baseline_free: 101_367_414_784, free_at_cache_build: 89_768_067_072, resident: 11_599_347_712, kv_reserve: 48_758_784, slots: 3357 },
-    Recorded { source: "scratch/ib1954/server-old4.log line 12 (#1954 run, kv_reserve 124,780,544), stage 0", baseline_free: 97_856_978_944, free_at_cache_build: 84_629_716_992, resident: 13_227_261_952, kv_reserve: 124_780_544, slots: 3267 },
-    Recorded { source: "scratch/ib1954/server-old4.log line 17 (#1954 run, kv_reserve 97,517,568), stage 1", baseline_free: 101_281_300_480, free_at_cache_build: 89_768_001_536, resident: 11_513_298_944, kv_reserve: 97_517_568, slots: 3359 },
+    Recorded {
+        source: "stage_budget.rs replay of the #1858 failed run, stage 0",
+        baseline_free: 98_000_633_856,
+        free_at_cache_build: 84_941_537_280,
+        resident: 13_059_096_576,
+        kv_reserve: 62_390_272,
+        slots: 3279,
+    },
+    Recorded {
+        source: "stage_budget.rs replay of the #1858 failed run, stage 1",
+        baseline_free: 101_890_000_000,
+        free_at_cache_build: 89_730_318_336,
+        resident: 12_159_681_664,
+        kv_reserve: 48_758_784,
+        slots: 3328,
+    },
+    Recorded {
+        source: "scratch/ib1865/server.log line 10, 'expert cache sized' stage 0",
+        baseline_free: 97_541_029_888,
+        free_at_cache_build: 84_857_585_664,
+        resident: 12_683_444_224,
+        kv_reserve: 62_390_272,
+        slots: 3299,
+    },
+    Recorded {
+        source: "scratch/ib1865/server.log line 14, 'expert cache sized' stage 1",
+        baseline_free: 101_367_414_784,
+        free_at_cache_build: 89_768_067_072,
+        resident: 11_599_347_712,
+        kv_reserve: 48_758_784,
+        slots: 3357,
+    },
+    Recorded {
+        source: "scratch/ib1954/server-old4.log line 12 (#1954 run, kv_reserve 124,780,544), stage 0",
+        baseline_free: 97_856_978_944,
+        free_at_cache_build: 84_629_716_992,
+        resident: 13_227_261_952,
+        kv_reserve: 124_780_544,
+        slots: 3267,
+    },
+    Recorded {
+        source: "scratch/ib1954/server-old4.log line 17 (#1954 run, kv_reserve 97,517,568), stage 1",
+        baseline_free: 101_281_300_480,
+        free_at_cache_build: 89_768_001_536,
+        resident: 11_513_298_944,
+        kv_reserve: 97_517_568,
+        slots: 3359,
+    },
 ];
 
 fn inputs(r: &Recorded) -> SlotInputs {
-    SlotInputs { explicit: 0, vram_budget: BUDGET, resident: r.resident, staging: 0, kv_reserve: r.kv_reserve, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: r.free_at_cache_build, headroom: EXPERT_CACHE_HEADROOM }
+    SlotInputs {
+        explicit: 0,
+        vram_budget: BUDGET,
+        resident: r.resident,
+        staging: 0,
+        kv_reserve: r.kv_reserve,
+        entry: ENTRY,
+        local: 384,
+        cached_layers: 20,
+        top_k: 6,
+        device_free: r.free_at_cache_build,
+        headroom: EXPERT_CACHE_HEADROOM,
+    }
 }
 
 #[test]
@@ -37,7 +91,18 @@ fn the_shared_rule_gives_each_recorded_run_the_slots_that_run_logged() {
 #[test]
 fn the_engine_function_is_the_shared_rule() {
     for r in &RECORDED {
-        let z = SlotSizing { explicit: 0, vram_budget: BUDGET, resident: r.resident, staging: 0, kv_reserve: r.kv_reserve, entry: ENTRY, local: 384, cached_layers: 20, top_k: 6, device_free: r.free_at_cache_build };
+        let z = SlotSizing {
+            explicit: 0,
+            vram_budget: BUDGET,
+            resident: r.resident,
+            staging: 0,
+            kv_reserve: r.kv_reserve,
+            entry: ENTRY,
+            local: 384,
+            cached_layers: 20,
+            top_k: 6,
+            device_free: r.free_at_cache_build,
+        };
         assert_eq!(expert_cache_slots(&z), r.slots, "{}", r.source);
     }
 }

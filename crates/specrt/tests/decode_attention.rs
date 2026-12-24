@@ -125,8 +125,7 @@ impl Harness {
         if let (Ok(bk), Ok(st)) = (std::env::var("SPECRT_DECODE_BK"), std::env::var("SPECRT_DECODE_STAGES")) {
             let q = spec.runtime.kv_dtype.is_fp8();
             let per_key = if q { spec.attention.head_dim + 4 } else { spec.attention.head_dim * 2 };
-            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * per_key) as u32
-                + specrt::codegen::attention_shape(&spec, 1, max_ctx).decode_reduce_smem() as u32;
+            smem = (st.parse::<usize>().unwrap() * 2 * bk.parse::<usize>().unwrap() * per_key) as u32 + specrt::codegen::attention_shape(&spec, 1, max_ctx).decode_reduce_smem() as u32;
         }
         let loaded = jit.load(&module).unwrap();
         let attn = loaded.function("batch_decode_attention").unwrap();
@@ -396,11 +395,19 @@ fn batch_decode_attention_speed_on_a_27b_shaped_layer() {
             let block_u16 = if fp8 { specrt::runtime::kv_block_bytes(&h.spec, 1) / 2 / 2 } else { h.block_elems() };
             let tile: Vec<u16> = if fp8 {
                 let rows = a.kv_heads * page;
-                (0..61).flat_map(|_| {
-                    let data = (0..rows * a.head_dim / 2).map(|_| { let r = rng.next(); ((r & 0x7f7f) | ((r >> 4) & 0x8080)) as u16 & 0xf7f7 });
-                    let scales = (0..rows).flat_map(|_| { let s = 0.02f32.to_bits(); [s as u16, (s >> 16) as u16] });
-                    data.chain(scales).collect::<Vec<_>>()
-                }).collect()
+                (0..61)
+                    .flat_map(|_| {
+                        let data = (0..rows * a.head_dim / 2).map(|_| {
+                            let r = rng.next();
+                            ((r & 0x7f7f) | ((r >> 4) & 0x8080)) as u16 & 0xf7f7
+                        });
+                        let scales = (0..rows).flat_map(|_| {
+                            let s = 0.02f32.to_bits();
+                            [s as u16, (s >> 16) as u16]
+                        });
+                        data.chain(scales).collect::<Vec<_>>()
+                    })
+                    .collect()
             } else {
                 (0..block_u16 * 61).map(|_| rng.half()).collect()
             };

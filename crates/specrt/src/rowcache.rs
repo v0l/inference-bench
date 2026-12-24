@@ -124,7 +124,12 @@ impl<S: RowSource> RowCache<S> {
     }
 
     pub fn stats(&self) -> RowCacheStats {
-        RowCacheStats { hits: self.hits.load(Ordering::Relaxed), misses: self.misses.load(Ordering::Relaxed), prefetched: self.prefetched.load(Ordering::Relaxed), read_bytes: self.read_bytes.load(Ordering::Relaxed) }
+        RowCacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            prefetched: self.prefetched.load(Ordering::Relaxed),
+            read_bytes: self.read_bytes.load(Ordering::Relaxed),
+        }
     }
 
     fn clamp(&self, id: i32) -> usize {

@@ -270,7 +270,10 @@ fn host_pinned_gemv_against_the_staging_ring() {
             sms: target.sm_count,
         };
         let mut ring = Ring {
-            slots: [(compute.alloc_zeros(hws[0].values.len()).unwrap(), compute.alloc_zeros(hws[0].scales.len()).unwrap()), (compute.alloc_zeros(hws[0].values.len()).unwrap(), compute.alloc_zeros(hws[0].scales.len()).unwrap())],
+            slots: [
+                (compute.alloc_zeros(hws[0].values.len()).unwrap(), compute.alloc_zeros(hws[0].scales.len()).unwrap()),
+                (compute.alloc_zeros(hws[0].values.len()).unwrap(), compute.alloc_zeros(hws[0].scales.len()).unwrap()),
+            ],
             done: [None, None],
         };
         compute.synchronize().unwrap();
@@ -293,7 +296,13 @@ fn host_pinned_gemv_against_the_staging_ring() {
         let _ = writeln!(report, "A/A mapped/mapped   median ratio {:.4}  spread (max-min)/median {:.4}  p10-p90 {:.4}", aa_m.median(), aa_m.spread(), aa_m.spread_p10_p90());
         let _ = writeln!(report, "A/B mapped/staged   median ratio {:.4}  spread (max-min)/median {:.4}  p10-p90 {:.4}", ab.median(), ab.spread(), ab.spread_p10_p90());
         let _ = writeln!(report, "staged median {staged_us:.1} us ({:.1} GB/s)  mapped median {mapped_us:.1} us ({:.1} GB/s)", gbs(staged_us), gbs(mapped_us));
-        let _ = writeln!(report, "bar max(A/A spread {aa_spread:.4}, {BAR}) = {:.4}; mapped is faster by {:.2} percent; clears: {}", aa_spread.max(BAR), (1.0 - ab.median()) * 100.0, 1.0 - ab.median() > aa_spread.max(BAR));
+        let _ = writeln!(
+            report,
+            "bar max(A/A spread {aa_spread:.4}, {BAR}) = {:.4}; mapped is faster by {:.2} percent; clears: {}",
+            aa_spread.max(BAR),
+            (1.0 - ab.median()) * 100.0,
+            1.0 - ab.median() > aa_spread.max(BAR)
+        );
     }
     eprintln!("{report}");
     if let Ok(path) = std::env::var("SPECRT_HOST_PINNED_OUT") {

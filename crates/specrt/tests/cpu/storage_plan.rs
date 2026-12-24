@@ -3,11 +3,30 @@ use specrt::storage::{Bound, Card, Dataset, Demand, MachineCaps, MachineProfile,
 const GB: u64 = 1 << 30;
 
 fn profile() -> MachineProfile {
-    MachineProfile { host: "fake".into(), vram_gbs: Some(1792.0), peer_gbs: Some(25.0), pinned_h2d_gbs: Some(57.2), pageable_h2d_gbs: Some(19.9), host_ram_gbs: None, nvme_read_gbs: Some(10.4), nvme_latency_ms: Some(1.0), network_gbs: None, ..Default::default() }
+    MachineProfile {
+        host: "fake".into(),
+        vram_gbs: Some(1792.0),
+        peer_gbs: Some(25.0),
+        pinned_h2d_gbs: Some(57.2),
+        pageable_h2d_gbs: Some(19.9),
+        host_ram_gbs: None,
+        nvme_read_gbs: Some(10.4),
+        nvme_latency_ms: Some(1.0),
+        network_gbs: None,
+        ..Default::default()
+    }
 }
 
 fn caps(cards: &[u64], ram: u64, nvme: u64) -> MachineCaps {
-    MachineCaps { cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0), budget: None, context_overhead: 0 }).collect(), unified: false, ram_available: ram, vram_reserve: 2 * GB, ram_reserve: 4 * GB, nvme_free: nvme, network_free: 0 }
+    MachineCaps {
+        cards: cards.iter().map(|&c| Card { free_bytes: c, bandwidth_gbs: Some(1792.0), budget: None, context_overhead: 0 }).collect(),
+        unified: false,
+        ram_available: ram,
+        vram_reserve: 2 * GB,
+        ram_reserve: 4 * GB,
+        nvme_free: nvme,
+        network_free: 0,
+    }
 }
 
 fn machine(c: &MachineCaps) -> MachineTiers {
