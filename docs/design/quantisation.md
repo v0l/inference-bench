@@ -24,7 +24,9 @@ An EXL3 checkpoint (`quant_method = "exl3"`) stores each routed expert linear as
 
 ### STQ PAIR1 experts
 
-A `.basalt` pack's STQ experts are the same trellis with `Codebook::Pair1`: a tile of `n` words (even, 24 to 64, so 1.5 to 4 bits per weight) where each codeword gives weights `2j` and `2j + 1` through the `pair1-w16-v1` row of its rate (`kir::pair1`). `Pack::pair1_expert` turns an expert blob (pair major tiles of gate, up and down, then their scale vectors) into three trellis linears on the CPU. There are no kernels for it yet, so such a pack does not run. The table and tile layout come from Sushi (MIT) and basalt (MIT, `tools/convert/stq.py`), which `tests/cpu/basalt.rs` matches. `inference-bench basalt FILE --expert LAYER:EXPERT` decodes one expert.
+A `.basalt` pack's dense MXFP8 tensors (type 46), F8_E4M3 rows (43) and MXFP4 (39) are split into codes and one E8M0 scale per 32 (`gguf::split_blocks`); MXFP4 experts repack into `Stacked::Block` (`weights::mxfp4_stacks`). Its Engram table stays in the pack on the host: a `[gguf.tensors]` entry names it, rows are read through `[prelude.host]` and `RowCache`, block rows as per 32 `fp8g` and Q6_K rows as they are, decoded in the gather kernel.
+
+ with `Codebook::Pair1`: a tile of `n` words (even, 24 to 64, so 1.5 to 4 bits per weight) where each codeword gives weights `2j` and `2j + 1` through the `pair1-w16-v1` row of its rate (`kir::pair1`). `Pack::pair1_expert` turns an expert blob (pair major tiles of gate, up and down, then their scale vectors) into three trellis linears on the CPU. There are no kernels for it yet, so such a pack does not run. The table and tile layout come from Sushi (MIT) and basalt (MIT, `tools/convert/stq.py`), which `tests/cpu/basalt.rs` matches. `inference-bench basalt FILE --expert LAYER:EXPERT` decodes one expert.
 
 ## Activation quantisation
 

@@ -37,6 +37,7 @@ impl Frame<'_> {
 pub enum GroupScale {
     E4m3,
     F16,
+    Q6k,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +106,9 @@ impl GroupMap {
 
     fn element(&self, p: &Param, at: &str) -> String {
         let scale = self.scales.iter().find(|(n, _)| n == p.name).map_or(1.0, |(_, s)| *s);
+        if self.scale_kind.iter().any(|(n, k)| n == p.name && *k == crate::group::GroupScale::Q6k) {
+            return format!("kir_q6k({}, {at})", p.name);
+        }
         if let Some((_, s, g)) = self.group_scales.iter().find(|(n, _, _)| n == p.name) {
             return match self.scale_kind.iter().find(|(n, _)| n == p.name) {
                 Some((_, crate::group::GroupScale::F16)) => format!("(kir_f16({s}[({at}) / {g}]) * {})", self.element_value(p, at)),

@@ -1166,7 +1166,37 @@ pub fn dequantize_q6_k(block: &[u8], out: &mut [f32]) {
     }
 }
 
+pub fn split_blocks(kind: GgmlType, data: &[u8]) -> Result<Option<(crate::dequant::BlockFormat, Vec<u8>, Vec<u8>)>> {
+    let (format, head) = match kind {
+        GgmlType::Other(39) => (crate::dequant::MXFP4, 1),
+        GgmlType::Other(43) => (crate::dequant::MXFP8, 1),
+        GgmlType::Other(46) => (crate::dequant::MXFP8, 4),
+        _ => return Ok(None),
+    };
+    let (_, bytes) = kind.stored_block().context("a block type has a block size")?;
+    ensure!(data.len().is_multiple_of(bytes), "{} data of {} bytes is not a whole number of {bytes}-byte blocks", kind.name(), data.len());
+    let (mut codes, mut scales) = (Vec::with_capacity(data.len()), Vec::with_capacity(data.len() / bytes * head));
+    for block in data.chunks_exact(bytes) {
+        let (s, body) = block.split_at(head);
+        scales.extend_from_slice(s);
+        if format.elem == crate::dequant::Elem::E2m1 {
+            let nibble = |v: usize| (body[v % 16] >> (4 * (v / 16))) & 0xf;
+            codes.extend((0..16).map(|i| nibble(2 * i) | (nibble(2 * i + 1) << 4)));
+        } else {
+            codes.extend_from_slice(body);
+        }
+    }
+    Ok(Some((format, codes, scales)))
+}
+
 pub fn dequantize(kind: GgmlType, data: &[u8], out: &mut [f32]) -> Result<()> {
+    if let Some((format, codes, scales)) = split_blocks(kind, data)? {
+        let mut values = Vec::with_capacity(out.len());
+        format.decode(&codes, &scales, &mut values)?;
+        ensure!(values.len() == out.len(), "{} data of {} bytes does not fill {} values", kind.name(), data.len(), out.len());
+        out.copy_from_slice(&values);
+        return Ok(());
+    }
     let (elems, bytes) = kind.block().with_context(|| format!("GGUF tensor type {} is not supported", kind.name()))?;
     ensure!(data.len() / bytes * elems == out.len() && data.len().is_multiple_of(bytes), "{} data of {} bytes does not fill {} values", kind.name(), data.len(), out.len());
     match kind {

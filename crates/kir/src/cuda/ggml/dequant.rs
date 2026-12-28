@@ -97,6 +97,18 @@ fn q6k_branch(tag: &str, qh: usize, scales: usize, d: usize) -> String {
     .replace("@QH@", &qh.to_string())
 }
 
+pub fn q6k_element() -> String {
+    let f = FORMATS.iter().find(|f| f.tag == "Q6K").expect("a Q6_K row format");
+    let Layout::Q6K { qh, scales, d } = f.layout else { unreachable!("Q6_K has its own layout") };
+    let body = format!(
+        "    const unsigned char* sb = table + at / 256 * {};\n    int c = (int)(at % 256) / 8;\n    const int GG_Q6K = 1, type = GG_Q6K;\n    float w[8];\n    if (false) {{\n    }}{}\n    return w[at % 8];\n",
+        f.bytes,
+        q6k_branch(f.tag, qh, scales, d)
+    );
+    [prim::f16_to_f32("gg_f16"), prim::ldg_reader("gg_u16", "unsigned short"), prim::ldg_reader("gg_u32", "unsigned"), prim::device("float", "kir_q6k", "const unsigned char* table, size_t at", &body)]
+        .concat()
+}
+
 fn blocks_branch(tag: &str, block: usize) -> String {
     r##" else if (type == @ID@) {
         const unsigned char* bp = sb + @B@ * (c >> 2);
