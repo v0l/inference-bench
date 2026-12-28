@@ -13,10 +13,11 @@ use specrt::spec::Spec;
 use specrt::weights::{Stacked, pair1_stacks};
 use std::path::Path;
 
-fn spec(experts: usize, inter: usize, trellis: kir::trellis::Trellis) -> Spec {
+fn spec(hidden: usize, experts: usize, inter: usize, trellis: kir::trellis::Trellis) -> Spec {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-glm4-moe");
     let json = std::fs::read_to_string(dir.join("config.json")).unwrap();
     let mut s = Spec::from_hf_config_serving_in(Families::embedded(), &json).unwrap();
+    s.dims.hidden = hidden;
     let m = s.moe.as_mut().unwrap();
     m.experts = experts;
     m.expert_intermediate = inter;
@@ -55,11 +56,12 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
     let experts = &layout.experts[..layout.experts_per_layer];
     let decoded: Vec<_> = experts.iter().map(|e| pack.pair1_expert(e).unwrap()).collect();
     let (hidden, inter, count) = (decoded[0].gate.shape.k(), decoded[0].gate.shape.n(), experts.len());
-    let spec = spec(count, inter, decoded[0].gate.trellis);
+    let spec = spec(hidden, count, inter, decoded[0].gate.trellis);
     let ctx = CudaContext::new(0).unwrap();
     let stream = ctx.default_stream();
     let target = cuda_target(&ctx).unwrap();
     let module = Module::generate_kv(&spec, 256, 1, &target).unwrap();
+    assert!(module.source.as_str().contains(&format!("constexpr int MOE_WIDTH = {hidden};")), "the kernels must be as wide as the pack's experts");
     let loaded = Jit::new(ctx.clone(), specrt::jit::default_cache_dir()).unwrap().load(&module).unwrap();
     let [gate, up, down] = pair1_stacks(&pack, experts).unwrap().map(|s| {
         let Stacked::Trellis { tiles, slots, .. } = s else { panic!("a trellis stack") };
@@ -125,7 +127,7 @@ fn nvrtc_compiles_the_pair1_expert_module_for_sm120() {
 
 fn sm120_module() -> Module {
     let trellis = kir::trellis::Trellis { words: kir::pair1::LOWEST_WORDS, codebook: kir::trellis::Codebook::Pair1 };
-    Module::generate_kv(&spec(4, 128, trellis), 256, 1, &kir::Target::sm_120()).unwrap()
+    Module::generate_kv(&spec(128, 4, 128, trellis), 256, 1, &kir::Target::sm_120()).unwrap()
 }
 
 #[test]
