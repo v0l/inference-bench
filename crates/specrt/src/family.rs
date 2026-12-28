@@ -1151,6 +1151,7 @@ pub struct FamilyGguf {
     pub pretokenizers: std::collections::BTreeMap<String, Patterns>,
     pub config: std::collections::BTreeMap<String, GgufConfig>,
     pub constants: std::collections::BTreeMap<String, f32>,
+    pub pack_only: bool,
     pub names: std::collections::BTreeMap<String, String>,
     pub layer: std::collections::BTreeMap<String, String>,
     pub mtp: std::collections::BTreeMap<String, String>,
@@ -1736,9 +1737,11 @@ impl Registry {
 
     pub fn gguf_architectures(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for arch in self.families.iter().flat_map(|f| f.matches.gguf.iter().map(String::as_str)) {
-            if !out.contains(&arch) {
-                out.push(arch);
+        for f in self.families.iter().filter(|f| !f.gguf.pack_only) {
+            for arch in f.matches.gguf.iter().map(String::as_str) {
+                if !out.contains(&arch) {
+                    out.push(arch);
+                }
             }
         }
         out

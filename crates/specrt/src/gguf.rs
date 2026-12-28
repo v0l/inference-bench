@@ -577,7 +577,8 @@ impl Gguf {
         let arch = self.architecture()?;
         let registry = crate::family::active();
         let supported = registry.gguf_architectures();
-        ensure!(registry.for_gguf(arch).is_some(), "GGUF architecture {arch} is not supported ({} are)", supported.join(", "));
+        let packed = matches!(self.backing, Backing::Pack(_));
+        ensure!(registry.for_gguf(arch).is_some() && (packed || supported.contains(&arch)), "GGUF architecture {arch} is not supported ({} are)", supported.join(", "));
         let family = registry.for_gguf(arch).context("no family for the GGUF architecture")?;
         let names = &family.gguf;
         if !names.config.is_empty() {

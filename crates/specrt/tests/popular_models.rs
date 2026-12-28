@@ -405,7 +405,7 @@ fn classify_gguf(row: &Row) -> Verdict {
         return Verdict::new(Class::Unchecked, "the hub reports the vision projector's architecture (clip), not the model's", None);
     }
     let checked = specrt::gguf::Gguf::from_header(gguf_header(arch)).and_then(|g| g.spec());
-    if specrt::family::active().for_gguf(arch).is_none() {
+    if !specrt::family::active().gguf_architectures().contains(&arch) {
         let msg = checked.err().map(error_text).unwrap_or_default();
         let gap = match gguf_family_by_alias(arch) {
             Some(_) => Gap { kind: Kind::Variant, key: "GGUF tensor and metadata names for families that already load from safetensors".into() },

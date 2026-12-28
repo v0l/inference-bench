@@ -255,6 +255,16 @@ fn the_packs_chat_template_and_token_map_are_the_ones_the_engine_uses() {
 }
 
 #[test]
+fn a_pack_only_family_is_not_claimed_for_plain_gguf_files() {
+    let registry = specrt::family::active();
+    assert!(registry.for_gguf("deepseek41").unwrap().gguf.pack_only);
+    assert!(!registry.gguf_architectures().contains(&"deepseek41"));
+    let file = specrt::gguf::writer::build(3, &[("general.architecture", specrt::gguf::writer::Kv::Str("deepseek41"))], &[]);
+    let refused = format!("{:#}", Gguf::from_bytes(file).unwrap().spec().unwrap_err());
+    assert!(refused.contains("deepseek41 is not supported"), "{refused}");
+}
+
+#[test]
 fn the_drafter_and_projector_read_as_gguf_in_place() {
     let (_dir, pack) = open("gguf", PACKS[0]);
     let drafter = pack.gguf("dspark/gguf").unwrap();

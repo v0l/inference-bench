@@ -6,7 +6,7 @@ specrt loads a llama.cpp GGUF file directly, and a `.basalt` pack the same way: 
 
 | Item | Supported |
 |---|---|
-| Architectures | the `gguf = [...]` list of every family TOML: `llama`, `qwen2`, `qwen3`, `qwen3moe`, `qwen35` (delta-net hybrids with their MTP block), `qwen35moe`. Others fail naming the architecture |
+| Architectures | the `gguf = [...]` list of every family TOML not marked `pack_only` (`deepseek41` is read from a `.basalt` pack only, not from a plain `.gguf`): `llama`, `qwen2`, `qwen3`, `qwen3moe`, `qwen35` (delta-net hybrids with their MTP block), `qwen35moe`. Others fail naming the architecture |
 | Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K, and on CUDA the IQ types (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS). Anything else fails with the tensor name and type |
 | Tokenizer | `tokenizer.ggml.model = gpt2` with a `pre` named in the family `[gguf.pretokenizers]`; `tokenizer.ggml.normalizer.nfc` adds NFC |
 | Files | one file; split GGUF is listed as unsupported |
