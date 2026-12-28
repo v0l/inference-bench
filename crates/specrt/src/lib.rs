@@ -7,6 +7,7 @@ pub mod allreduce;
 pub mod anatomy;
 pub mod backends;
 pub mod bandwidth;
+pub mod basalt;
 pub mod chat;
 pub mod cluster;
 pub mod codec;

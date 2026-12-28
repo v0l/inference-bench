@@ -10,6 +10,7 @@ use inference_bench_core::specs;
 use inference_bench_core::store;
 use inference_bench_core::target::{NATIVE, Request, TargetConfig};
 #[cfg(unix)]
+mod basalt;
 mod duplex;
 #[cfg(unix)]
 mod hostcmd;
@@ -370,6 +371,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SpecsCmd,
     },
+    #[command(about = "Print the sections, expert formats and tensors of a .basalt model file (CPU only, loads no weights)")]
+    Basalt(basalt::BasaltArgs),
     #[command(about = "Check a .kir kernel file, or print the source it emits for a target (CPU only)")]
     Kirlang {
         #[command(subcommand)]
@@ -1117,6 +1120,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         Cmd::Host(args) => hostcmd::run(args, &data)?,
         Cmd::Specs { cmd } => specs_command(&data, cmd)?,
+        Cmd::Basalt(args) => basalt::run(args)?,
         Cmd::Kirlang { cmd } => kirlang_command(cmd)?,
         Cmd::Doctor { model, json } => {
             let model = model.as_deref().map(|m| resolve_spec_names(&data, m));

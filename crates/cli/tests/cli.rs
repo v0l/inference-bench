@@ -36,6 +36,32 @@ fn stdout(o: &Output) -> String {
 }
 
 #[test]
+fn basalt_prints_the_sections_and_tensors_of_a_pack_and_refuses_another_file() {
+    let dir = tmp("basalt");
+    let packed = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../specrt/tests/fixtures/basalt/tiny-deepseek-v41.basalt.gz")).unwrap();
+    let pack = dir.join("tiny.basalt");
+    std::io::copy(&mut flate2::read::GzDecoder::new(packed), &mut std::fs::File::create(&pack).unwrap()).unwrap();
+    let out = dir.join("out");
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).args(["--json", "--verify"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert!(report["sections"].as_array().unwrap().iter().all(|s| s["sha256_ok"] == true));
+    let tensors = report["tensors"].as_array().unwrap();
+    for section in ["gguf", "engram", "dspark/gguf", "vision/mmproj"] {
+        assert!(tensors.iter().any(|t| t["section"] == section), "{section}");
+    }
+    assert_eq!(report["experts"]["experts"], 8);
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).args(["--encode", "the a"]).output().unwrap();
+    assert!(stdout(&o).contains("token ids ["), "{}", stdout(&o));
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).output().unwrap();
+    assert!(stdout(&o).contains("per_layer_token_embd.weight"), "{}", stdout(&o));
+    std::fs::write(dir.join("other"), vec![0u8; 100]).unwrap();
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(dir.join("other")).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not a basalt file"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn log_path_tail_export_and_level_work_on_a_log_dir_without_starting_an_engine() {
     let dir = tmp("logcmd");
     let current = dir.join("inference-bench_rCURRENT.log");

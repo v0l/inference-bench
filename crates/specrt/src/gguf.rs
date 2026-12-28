@@ -200,6 +200,9 @@ impl GgmlType {
                 10 => "Q2_K".into(),
                 11 => "Q3_K".into(),
                 15 => "Q8_K".into(),
+                39 => "MXFP4".into(),
+                43 => "F8_E4M3".into(),
+                46 => "MXFP8".into(),
                 id => format!("type {id}"),
             },
         }
@@ -220,12 +223,21 @@ impl GgmlType {
         })
     }
 
+    pub fn stored_block(self) -> Option<(usize, usize)> {
+        self.block().or(match self {
+            GgmlType::Other(39) => Some((32, 17)),
+            GgmlType::Other(43) => Some((32, 33)),
+            GgmlType::Other(46) => Some((128, 132)),
+            _ => None,
+        })
+    }
+
     pub fn quantised(self) -> bool {
         !matches!(self, GgmlType::F32 | GgmlType::F16 | GgmlType::Bf16)
     }
 
     pub fn row_bytes(self, cols: usize) -> Result<usize> {
-        let (elems, bytes) = self.block().with_context(|| format!("GGUF tensor type {} is not supported", self.name()))?;
+        let (elems, bytes) = self.stored_block().with_context(|| format!("GGUF tensor type {} is not supported", self.name()))?;
         ensure!(cols.is_multiple_of(elems), "a {} row of {cols} is not a whole number of {elems}-element blocks", self.name());
         Ok(cols / elems * bytes)
     }
@@ -253,6 +265,17 @@ impl TensorInfo {
 enum Backing {
     Map(Mmap),
     Owned(Vec<u8>),
+    Shared(std::sync::Arc<Mmap>, std::ops::Range<usize>),
+}
+
+impl Backing {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Backing::Map(m) => m,
+            Backing::Owned(v) => v,
+            Backing::Shared(m, range) => &m[range.clone()],
+        }
+    }
 }
 
 pub struct Naming {
@@ -349,11 +372,13 @@ impl Gguf {
         Self::parse(Backing::Owned(bytes), true)
     }
 
+    pub(crate) fn from_mapped(map: std::sync::Arc<Mmap>, range: std::ops::Range<usize>) -> Result<Self> {
+        ensure!(range.start <= range.end && range.end <= map.len(), "the range lies outside the file");
+        Self::parse(Backing::Shared(map, range), false)
+    }
+
     fn parse(backing: Backing, header_only: bool) -> Result<Self> {
-        let bytes: &[u8] = match &backing {
-            Backing::Map(m) => m,
-            Backing::Owned(v) => v,
-        };
+        let bytes: &[u8] = backing.bytes();
         let mut r = Reader { bytes, pos: 0 };
         ensure!(r.take(4).is_ok_and(|m| m == b"GGUF"), "not a GGUF file (bad magic)");
         let version = r.u32()?;
@@ -385,7 +410,7 @@ impl Gguf {
             let offset = usize::try_from(r.u64()?)?;
             let cols = *shape.last().expect("at least one dimension");
             let rows: usize = shape.iter().rev().skip(1).product();
-            let bytes = match kind.block() {
+            let bytes = match kind.stored_block() {
                 Some(_) => kind.row_bytes(cols).with_context(|| name.clone())?.checked_mul(rows).context("tensor size overflows")?,
                 None => 0,
             };
@@ -401,10 +426,7 @@ impl Gguf {
     }
 
     fn bytes(&self) -> &[u8] {
-        match &self.backing {
-            Backing::Map(m) => m,
-            Backing::Owned(v) => v,
-        }
+        self.backing.bytes()
     }
 
     pub fn tensor(&self, name: &str) -> Option<&TensorInfo> {
@@ -796,32 +818,10 @@ impl Gguf {
         let tokens = self.vocab()?;
         let kinds = self.metadata.get("tokenizer.ggml.token_type").and_then(Value::as_array);
         let merges = self.metadata.get("tokenizer.ggml.merges").and_then(Value::as_array).context("the GGUF file has no tokenizer.ggml.merges")?;
-        let mut vocab = serde_json::Map::with_capacity(tokens.len());
-        let mut added = Vec::new();
-        for (id, t) in tokens.iter().enumerate() {
-            vocab.insert((*t).to_string(), json!(id));
-            let kind = kinds.and_then(|k| k.get(id)).and_then(Value::as_u64).unwrap_or(1);
-            if kind == 3 || kind == 4 {
-                added.push(json!({"id": id, "content": t, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": kind == 3}));
-            }
-        }
-        let merges: Vec<Json> = merges.iter().map(|m| m.as_str().map(|s| json!(s)).context("a merge is not a string")).collect::<Result<_>>()?;
-        Ok(json!({
-            "version": "1.0",
-            "truncation": null,
-            "padding": null,
-            "added_tokens": added,
-            "normalizer": if matches!(self.metadata.get("tokenizer.ggml.normalizer.nfc"), Some(Value::Bool(true))) { json!({"type": "NFC"}) } else { Json::Null },
-            "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
-                {"type": "Split", "pattern": {"Regex": pattern}, "behavior": "Isolated", "invert": false},
-                {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false}
-            ]},
-            "post_processor": null,
-            "decoder": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false},
-            "model": {"type": "BPE", "dropout": null, "unk_token": null, "continuing_subword_prefix": "", "end_of_word_suffix": "",
-                "fuse_unk": false, "byte_fallback": false, "ignore_merges": false, "vocab": vocab, "merges": merges}
-        })
-        .to_string())
+        let merges: Vec<&str> = merges.iter().map(|m| m.as_str().context("a merge is not a string")).collect::<Result<_>>()?;
+        let kinds: Vec<u64> = kinds.map(|k| k.iter().map(|v| v.as_u64().unwrap_or(1)).collect()).unwrap_or_default();
+        let nfc = matches!(self.metadata.get("tokenizer.ggml.normalizer.nfc"), Some(Value::Bool(true)));
+        Ok(bpe_tokenizer_json(&tokens, &kinds, &merges, &[pattern.as_str()], nfc))
     }
 
     fn token(&self, key: &str) -> Option<String> {
@@ -847,6 +847,33 @@ impl Gguf {
         ids.dedup();
         json!({"eos_token_id": ids}).to_string()
     }
+}
+
+pub(crate) fn bpe_tokenizer_json(tokens: &[&str], kinds: &[u64], merges: &[&str], patterns: &[&str], nfc: bool) -> String {
+    let mut vocab = serde_json::Map::with_capacity(tokens.len());
+    let mut added = Vec::new();
+    for (id, t) in tokens.iter().enumerate() {
+        vocab.insert((*t).to_string(), json!(id));
+        let kind = kinds.get(id).copied().unwrap_or(1);
+        if kind == 3 || kind == 4 {
+            added.push(json!({"id": id, "content": t, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": kind == 3}));
+        }
+    }
+    let mut pretokenizers: Vec<Json> = patterns.iter().map(|p| json!({"type": "Split", "pattern": {"Regex": p}, "behavior": "Isolated", "invert": false})).collect();
+    pretokenizers.push(json!({"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false}));
+    json!({
+        "version": "1.0",
+        "truncation": null,
+        "padding": null,
+        "added_tokens": added,
+        "normalizer": if nfc { json!({"type": "NFC"}) } else { Json::Null },
+        "pre_tokenizer": {"type": "Sequence", "pretokenizers": pretokenizers},
+        "post_processor": null,
+        "decoder": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false},
+        "model": {"type": "BPE", "dropout": null, "unk_token": null, "continuing_subword_prefix": "", "end_of_word_suffix": "",
+            "fuse_unk": false, "byte_fallback": false, "ignore_merges": false, "vocab": vocab, "merges": merges}
+    })
+    .to_string()
 }
 
 pub fn quant_label_supported(label: &str) -> bool {
