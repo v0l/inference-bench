@@ -321,6 +321,60 @@ pub struct HostTable {
     pub index: String,
     pub row_bytes: usize,
     pub rows: usize,
+    pub pack: Option<PackRows>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PackRows {
+    pub tensor: String,
+    pub first: usize,
+    pub scale: bool,
+}
+
+fn pack_row(kind: GgmlType, scale: bool, row: &[u8], out: &mut [u8]) -> Result<()> {
+    let Some((format, codes, scales)) = crate::gguf::split_blocks(kind, row)? else {
+        out[..row.len()].copy_from_slice(row);
+        out[row.len()..].fill(0);
+        return Ok(());
+    };
+    if scale {
+        out.copy_from_slice(&scales);
+    } else if format.elem == crate::dequant::Elem::E4m3 {
+        out.copy_from_slice(&codes);
+    } else {
+        for (pair, c) in out.chunks_exact_mut(2).zip(codes) {
+            pair[0] = f32_to_e4m3(crate::nvfp4::e2m1_to_f32(c & 0xf));
+            pair[1] = f32_to_e4m3(crate::nvfp4::e2m1_to_f32(c >> 4));
+        }
+    }
+    Ok(())
+}
+
+pub fn mxfp4_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Stacked; 3]> {
+    let kind = GgmlType::Other(39);
+    let format = crate::dequant::MXFP4;
+    let arch = pack.metadata()["general.architecture"].as_str().context("the pack has no architecture")?;
+    let dim = |k: &str| pack.metadata()[format!("{arch}.{k}")].as_u64().map(|v| v as usize).with_context(|| format!("the pack has no {arch}.{k}"));
+    let (hidden, inter) = (dim("embedding_length")?, dim("expert_feed_forward_length")?);
+    let shapes = [(inter, hidden), (inter, hidden), (hidden, inter)];
+    let mut out: [(Vec<u8>, Vec<u8>); 3] = Default::default();
+    for expert in experts {
+        let types = [expert.gate_up, expert.up, expert.down];
+        ensure!(types.iter().all(|&t| GgmlType::from_id(t) == kind), "layer {} expert {} has tensor types {types:?}, not MXFP4", expert.layer, expert.expert);
+        let mut blob = pack.expert(expert)?;
+        for ((rows, cols), (packed, scales)) in shapes.into_iter().zip(&mut out) {
+            let bytes = rows * kind.row_bytes(cols)?;
+            ensure!(blob.len() >= bytes, "layer {} expert {} is shorter than its matrices", expert.layer, expert.expert);
+            let (matrix, rest) = blob.split_at(bytes);
+            blob = rest;
+            let (_, p, s) = crate::gguf::split_blocks(kind, matrix)?.context("MXFP4 is a block type")?;
+            let padded = format.padded_cols(cols);
+            packed.extend(format.pad_rows(&p, cols / 2, padded / 2));
+            scales.extend(format.pad_rows(&s, cols / format.group, padded / format.group));
+        }
+        ensure!(blob.is_empty(), "layer {} expert {} has {} bytes beyond its matrices", expert.layer, expert.expert, blob.len());
+    }
+    Ok(out.map(|(packed, scales)| Stacked::Block { packed, scales }))
 }
 
 pub struct CheckpointRows {
@@ -344,16 +398,13 @@ impl crate::rowcache::RowSource for CheckpointRows {
     }
 
     fn read_row(&self, id: usize, out: &mut [u8]) -> Result<()> {
-        let v = self.ck.full_view(&self.table.name)?;
-        let rb = self.table.row_bytes;
-        out.copy_from_slice(&v.data[id * rb..(id + 1) * rb]);
-        Ok(())
+        self.ck.host_row(&self.table, id, out)
     }
 }
 
 pub struct StoredParts<'a> {
     pub elem: usize,
-    pub parts: Vec<&'a [u8]>,
+    pub parts: Vec<Cow<'a, [u8]>>,
 }
 
 fn row_shard(name: &str) -> Option<(String, usize)> {
@@ -1057,7 +1108,7 @@ impl Checkpoint {
 
     fn gguf_raw<'s>(&'s self, g: &'s Gguf, weight: &str, rows: usize, cols: usize) -> Result<Raw<'s>> {
         let (info, data) = self.gguf_tensor(g, weight, &[rows, cols])?;
-        if g.weight_quant() == Quant::Gguf {
+        if g.weight_quant() == Quant::Gguf && info.kind.block().is_some() {
             let packed = match data {
                 Cow::Borrowed(d) => DeviceRows::pack(info.kind, d, rows, cols),
                 Cow::Owned(d) => {
@@ -1966,6 +2017,12 @@ impl Checkpoint {
         for (w, h) in &pre.host {
             let Some((_, dtype)) = pre.stored_as(w).filter(|(_, d)| *d != "f32" && *d != "absent") else { continue };
             let name = format!("{p}.{w}");
+            if let Some(table) = self.pack_prelude_table(spec, i, global, w)? {
+                if (table.rows * table.row_bytes) as u64 >= h.min_bytes {
+                    out.push(table);
+                }
+                continue;
+            }
             ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
             let (row, all) = match dtype {
                 "int4s16" => {
@@ -1985,7 +2042,7 @@ impl Checkpoint {
             if (all as u64) < h.min_bytes {
                 continue;
             }
-            out.push(HostTable { weight: w.clone(), name, index: h.index.clone(), row_bytes: row, rows: all / row });
+            out.push(HostTable { weight: w.clone(), name, index: h.index.clone(), row_bytes: row, rows: all / row, pack: None });
         }
         Ok(out)
     }
@@ -1996,14 +2053,61 @@ impl Checkpoint {
     }
 
     pub fn host_rows(&self, table: &HostTable, ids: &[i32], out: &mut Vec<u8>) -> Result<()> {
-        let v = self.full_view(&table.name)?;
         out.clear();
-        out.reserve(ids.len() * table.row_bytes);
-        for &id in ids {
-            let r = usize::try_from(id).ok().filter(|r| *r < table.rows).unwrap_or(0);
-            out.extend_from_slice(&v.data[r * table.row_bytes..(r + 1) * table.row_bytes]);
+        out.resize(ids.len() * table.row_bytes, 0);
+        for (&id, row) in ids.iter().zip(out.chunks_mut(table.row_bytes)) {
+            self.host_row(table, usize::try_from(id).ok().filter(|r| *r < table.rows).unwrap_or(0), row)?;
         }
         Ok(())
+    }
+
+    fn host_row(&self, table: &HostTable, id: usize, out: &mut [u8]) -> Result<()> {
+        let Some(pack) = &table.pack else {
+            let rb = table.row_bytes;
+            out.copy_from_slice(&self.full_view(&table.name)?.data[id * rb..(id + 1) * rb]);
+            return Ok(());
+        };
+        let g = self.gguf.as_ref().context("a pack table needs a pack")?;
+        let info = g.tensor(&pack.tensor).with_context(|| format!("{} is not in the pack", pack.tensor))?;
+        let rb = info.kind.row_bytes(info.shape[1])?;
+        pack_row(info.kind, pack.scale, &g.data(info)[(pack.first + id) * rb..][..rb], out)
+    }
+
+    fn pack_tensor(&self, prefix: &str) -> Result<Option<&crate::gguf::TensorInfo>> {
+        let Some(g) = &self.gguf else { return Ok(None) };
+        let registry = crate::family::active();
+        let Some(name) = registry.for_gguf(g.architecture()?).and_then(|f| f.gguf.tensors.get(prefix)) else { return Ok(None) };
+        let info = g.tensor(name).with_context(|| format!("{name} is not in the pack"))?;
+        ensure!(info.shape.len() == 2, "{name} has shape {:?}, expected a table of rows", info.shape);
+        Ok(Some(info))
+    }
+
+    fn pack_prelude_table(&self, spec: &Spec, i: usize, global: usize, weight: &str) -> Result<Option<HostTable>> {
+        let Some(pre) = spec.prelude.as_ref() else { return Ok(None) };
+        let Some((prefix, dtype)) = pre.stored_as(weight).filter(|(_, d)| *d != "absent") else { return Ok(None) };
+        let (Some(g), Some(info)) = (&self.gguf, self.pack_tensor(prefix)?) else { return Ok(None) };
+        let h = pre.host.get(weight).with_context(|| format!("{weight} comes from {} and needs a [prelude.host] entry", info.name))?;
+        let full = g.spec()?;
+        let layers = full.prelude.as_ref().context("the pack's spec has no [prelude]")?;
+        let (_, len) = layers.weights().into_iter().find(|(w, _)| w == weight).with_context(|| format!("the pack's spec has no prelude weight {weight}"))?;
+        let (mut first, mut rows, mut total) = (0, 0, 0);
+        for &l in &layers.layers {
+            let here = full.prelude_weight_len(&len, l)? / full.prelude_weight_len(&h.row, l)?.max(1);
+            first += if l < global { here } else { 0 };
+            rows = if l == global { here } else { rows };
+            total += here;
+        }
+        ensure!(rows > 0 && total == info.shape[0], "{} has {} rows, the layers use {total} and layer {global} uses {rows}", info.name, info.shape[0]);
+        let cols = info.shape[1];
+        let row_bytes = match (dtype, h.scale) {
+            ("q6k", false) => crate::gguf::DeviceRows::packed_len(info.kind, 1, cols)?,
+            ("fp8g", false) => cols,
+            ("e8m0", true) => cols / crate::dequant::MXFP8.group,
+            _ => bail!("{weight} of layer {i} cannot be read as {dtype} from {}", info.name),
+        };
+        let name = format!("{}.layers.{global}.{}.{weight}", self.root(), pre.module);
+        let pack = Some(PackRows { tensor: info.name.clone(), first, scale: h.scale });
+        Ok(Some(HostTable { weight: weight.to_string(), name, index: h.index.clone(), row_bytes, rows, pack }))
     }
 
     pub fn stored_prelude(&self, spec: &Spec, i: usize, global: usize) -> Result<Vec<(String, StoredParts<'_>)>> {
@@ -2017,17 +2121,23 @@ impl Checkpoint {
             }
             let Some((_, dtype)) = pre.stored_as(&w).filter(|(_, d)| *d != "f32") else { continue };
             let name = format!("{p}.{w}");
+            if let Some(table) = self.pack_prelude_table(spec, i, global, &w)? {
+                let mut bytes = Vec::new();
+                self.host_rows(&table, &(0..table.rows as i32).collect::<Vec<_>>(), &mut bytes)?;
+                out.push((w, StoredParts { elem: 1, parts: vec![Cow::Owned(bytes)] }));
+                continue;
+            }
             let want = match dtype {
                 "bf16" => Dtype::BF16,
                 "fp8" | "fp8g" => Dtype::F8_E4M3,
                 "e8m0" => Dtype::F8_E8M0,
                 "int4s16" | "f16" => {
                     let v = self.view(&name)?;
-                    out.push((w, StoredParts { elem: v.dtype.bitsize() / 8, parts: vec![v.data] }));
+                    out.push((w, StoredParts { elem: v.dtype.bitsize() / 8, parts: vec![Cow::Borrowed(v.data)] }));
                     continue;
                 }
                 "absent" => {
-                    out.push((w, StoredParts { elem: 1, parts: vec![&[0u8]] }));
+                    out.push((w, StoredParts { elem: 1, parts: vec![Cow::Borrowed(&[0u8])] }));
                     continue;
                 }
                 o => bail!("{name} is stored as {o:?}, which the loader does not keep"),
@@ -2042,7 +2152,7 @@ impl Checkpoint {
             let elem = want.bitsize() / 8;
             let expect = if dtype == "f16" { spec.prelude_weight_len(&len, i)? / 2 } else { spec.prelude_weight_len(&len, i)? };
             ensure!(bytes == expect * elem, "{name} holds {} values, expected {expect}", bytes / elem);
-            out.push((w, StoredParts { elem, parts }));
+            out.push((w, StoredParts { elem, parts: parts.into_iter().map(Cow::Borrowed).collect() }));
         }
         Ok(out)
     }
@@ -2090,6 +2200,23 @@ impl Checkpoint {
         let pre = spec.prelude.as_mut().expect("a prelude");
         for (prefix, weight) in pre.stored.clone() {
             let name = format!("{root}.layers.{layer}.{module}.{weight}");
+            if let Some(info) = self.pack_tensor(&prefix)? {
+                let scale = weight.ends_with(".scale");
+                let dtype = match (info.kind, scale) {
+                    (GgmlType::Q6K, false) => "q6k",
+                    (GgmlType::Q6K, true) => "absent",
+                    (GgmlType::Other(39 | 43 | 46), false) => "fp8g",
+                    (GgmlType::Other(39 | 43 | 46), true) => "e8m0",
+                    (kind, _) => bail!("{} is {}, which the gather does not read", info.name, kind.name()),
+                };
+                words.insert(format!("{prefix}_dtype"), dtype.into());
+                let group = crate::dequant::MXFP8.group;
+                if dtype == "fp8g" {
+                    params.insert(format!("{prefix}_group"), group as f64);
+                    params.insert(format!("{prefix}_scale_cols"), (info.shape[1] / group) as f64);
+                }
+                continue;
+            }
             if self.gguf.is_some() {
                 continue;
             }

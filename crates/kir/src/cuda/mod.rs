@@ -217,6 +217,9 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     }) {
         out.push_str(F16_STORED);
     }
+    if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.scale_kind.iter().any(|(_, kind)| *kind == crate::group::GroupScale::Q6k))) {
+        out.push_str(&ggml::q6k_element());
+    }
     for k in kernels {
         out.push_str(&emit_kernel(k)?);
     }

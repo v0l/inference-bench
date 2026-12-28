@@ -687,6 +687,12 @@ impl Description {
                     .map(|s| s.name.clone())
                     .ok_or_else(|| format!("{}: {prefix}_dtype {dtype} needs a param with scale_of = {:?}", self.name, p.name))
             };
+            if dtype == "q6k" {
+                q.ty = Scalar::U8;
+                kinds.push((p.name.clone(), crate::group::GroupScale::Q6k));
+                scales.push((p.name.clone(), 1.0));
+                continue;
+            }
             if dtype == "int4s16" {
                 q.ty = Scalar::U8;
                 let group = group("int4s16")?;
@@ -701,7 +707,7 @@ impl Description {
                 "bf16" => Scalar::Bf16,
                 "fp8" | "fp8g" => Scalar::U8,
                 "f16" => Scalar::F16,
-                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, f16, fp8, fp8g or int4s16", self.name)),
+                o => return Err(format!("{}: {prefix}_dtype {o:?} is not f32, bf16, f16, fp8, fp8g, int4s16 or q6k", self.name)),
             };
             if dtype == "fp8g" {
                 let group = group("fp8g")?;

@@ -131,7 +131,7 @@ struct HostRuntime {
 }
 
 fn table_source(ck: &Checkpoint, spec: &Spec, table: &crate::weights::HostTable) -> Result<Box<dyn crate::rowcache::RowSource>> {
-    if let Some(dir) = &spec.runtime.offload.table_dir {
+    if let Some(dir) = spec.runtime.offload.table_dir.as_ref().filter(|_| table.pack.is_none()) {
         let leaf = table.name.strip_prefix(&format!("{}.", ck.root())).unwrap_or(&table.name);
         let path = std::path::Path::new(dir).join(leaf);
         tracing::info!(table = %table.name, path = %path.display(), "hosted table read from a copy");
@@ -159,7 +159,7 @@ fn upload_stored(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i: usiz
         let mut dst = stream.alloc_zeros::<u8>(bytes)?;
         let mut at = 0;
         for part in &s.parts {
-            stream.memcpy_htod(*part, &mut dst.slice_mut(at..at + part.len()))?;
+            stream.memcpy_htod(&part[..], &mut dst.slice_mut(at..at + part.len()))?;
             stream.synchronize()?;
             at += part.len();
         }

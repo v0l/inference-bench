@@ -4,10 +4,11 @@ use specrt::basalt::Pack;
 use specrt::chat::ChatTemplate;
 use specrt::engine::resolve_spec;
 use specrt::gguf::{GgmlType, Gguf};
+use specrt::rowcache::RowSource;
 use specrt::spec::Spec;
 use specrt::weights::Checkpoint;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[path = "../common/basalt_packs.rs"]
 mod packs;
@@ -213,7 +214,7 @@ fn every_dense_tensor_of_the_checkpoint_resolves_in_the_pack() {
                 continue;
             }
             assert_eq!(ck.shape_of(&public).unwrap(), want.shape, "{public}");
-            if matches!(want.kind, GgmlType::F32 | GgmlType::Bf16) {
+            if matches!(want.kind, GgmlType::F32 | GgmlType::Bf16 | GgmlType::Other(46)) {
                 let values = ck.f32_values(&public, &want.shape).unwrap();
                 let mut raw = vec![0f32; values.len()];
                 specrt::gguf::dequantize(want.kind, pack.data(want).unwrap(), &mut raw).unwrap();
@@ -282,4 +283,143 @@ fn a_damaged_or_foreign_pack_is_refused_with_the_reason() {
     std::fs::write(&first, &good).unwrap();
     std::fs::remove_file(&second).unwrap();
     assert!(message(&first).contains("-02.basalt"), "{}", message(&first));
+}
+
+fn float_hash(values: &[f32]) -> String {
+    hash(&values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())
+}
+
+fn decoded(kind: GgmlType, data: &[u8], values: usize) -> Vec<f32> {
+    let mut out = vec![0f32; values];
+    specrt::gguf::dequantize(kind, data, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn every_tensor_of_the_pack_decodes_to_its_checkpoint_values() {
+    let (_dir, pack) = open("values", PACKS[0]);
+    let drafter = pack.gguf("dspark/gguf").unwrap();
+    let projector = pack.gguf("vision/mmproj").unwrap();
+    let manifest = manifest();
+    let mut wrong = Vec::new();
+    for (name, want) in manifest[PACKS[0]]["values"].as_object().unwrap() {
+        let (kind, shape, data) = match name.split_once('/') {
+            Some((prefix, inner)) => {
+                let file = if prefix == "dspark" { &drafter } else { &projector };
+                let t = file.tensor(inner).unwrap_or_else(|| panic!("{name}"));
+                (t.kind, t.shape.clone(), file.data(t))
+            }
+            None => {
+                let t = pack.tensor(name).unwrap_or_else(|| panic!("{name}"));
+                (t.kind, t.shape.clone(), pack.data(t).unwrap())
+            }
+        };
+        if float_hash(&decoded(kind, data, shape.iter().product())) != want.as_str().unwrap() {
+            wrong.push(format!("{name} {}", kind.name()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn mxfp4_experts_repack_into_block_stacks_with_the_checkpoint_values() {
+    let (_dir, pack) = open("mxfp4-experts", PACKS[0]);
+    let layout = pack.expert_layout().unwrap().unwrap();
+    let meta = |k: &str| pack.metadata()[format!("deepseek41.{k}")].as_u64().unwrap() as usize;
+    let (h, inter) = (meta("embedding_length"), meta("expert_feed_forward_length"));
+    let want = manifest()[PACKS[0]]["expert_values"].clone();
+    let mut want = want.as_array().unwrap().iter();
+    let format = specrt::dequant::MXFP4;
+    for layer in layout.experts.chunks(layout.experts_per_layer) {
+        let stacks = specrt::weights::mxfp4_stacks(&pack, layer).unwrap();
+        for (stack, (rows, cols)) in stacks.into_iter().zip([(inter, h), (inter, h), (h, inter)]) {
+            let specrt::weights::Stacked::Block { packed, scales } = stack else { panic!("packed") };
+            let padded = format.padded_cols(cols);
+            let mut all = Vec::new();
+            format.decode(&packed, &scales, &mut all).unwrap();
+            assert_eq!(all.len(), layer.len() * rows * padded);
+            let values: Vec<f32> = all.chunks(padded).flat_map(|r| r[..cols].to_vec()).collect();
+            assert_eq!(float_hash(&values), want.next().unwrap().as_str().unwrap());
+        }
+    }
+    assert!(want.next().is_none());
+}
+
+const TABLE: &str = "per_layer_token_embd.weight";
+
+fn with_engram_table(dir: &Unpacked, variant: &str) -> PathBuf {
+    let path = dir.file(PACKS[0], 0);
+    if variant == "f8" {
+        return path;
+    }
+    let want = manifest()["engram"][variant].clone();
+    let mut data = Vec::new();
+    let packed = std::fs::File::open(fixtures().join(format!("engram-{variant}.bin.gz"))).unwrap();
+    flate2::read::GzDecoder::new(packed).read_to_end(&mut data).unwrap();
+    let pack = Pack::open(&path).unwrap();
+    let table = pack.tensor(TABLE).unwrap().clone();
+    let section = |name: &str| pack.sections().iter().find(|s| s.name == name).map(|s| s.offset as usize..(s.offset + s.bytes) as usize).unwrap();
+    let (from, meta) = (section("engram"), section("meta"));
+    drop(pack);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[from.start + table.offset as usize..][..data.len()].copy_from_slice(&data);
+    let text = std::str::from_utf8(&bytes[meta.clone()]).unwrap().to_string();
+    let at = text.find(&format!("\"{TABLE}\":{{")).expect("the table's entry");
+    let end = at + text[at..].find('}').unwrap() + 1;
+    let entry = &text[at..end];
+    let new = entry.replace("\"type_id\":43", &format!("\"type_id\":{}", want["type_id"])).replace(&format!("\"bytes\":{}", table.bytes), &format!("\"bytes\":{}", data.len()));
+    assert!(new != entry && new.len() == entry.len(), "{entry} -> {new}");
+    bytes[meta.start + at..meta.start + end].copy_from_slice(new.as_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn the_engram_table_of_a_pack_gathers_on_the_host_without_loading_the_table() {
+    for variant in ["f8", "mxfp4", "q6k"] {
+        let (dir, _) = open(&format!("engram-{variant}"), PACKS[0]);
+        let path = with_engram_table(&dir, variant);
+        let path = path.to_str().unwrap();
+        let mut spec = resolve_spec(path).unwrap();
+        let ck = Checkpoint::for_repo(path).unwrap().renamed(&spec.tensors);
+        ck.complete_prelude(&mut spec, 0).unwrap_or_else(|e| panic!("{variant}: {e:#}"));
+        let prelude = spec.prelude.as_mut().unwrap();
+        prelude.host.values_mut().for_each(|h| h.min_bytes = 0);
+        let layer = prelude.layers[0];
+        let tables = ck.host_prelude_tables(&spec, layer, layer).unwrap();
+        let want = match variant {
+            "f8" => manifest()[PACKS[0]]["values"][TABLE].clone(),
+            v => manifest()["engram"][v]["values"].clone(),
+        };
+        let mut stored = std::collections::BTreeMap::new();
+        for table in &tables {
+            let mut rows = Vec::new();
+            ck.host_rows(table, &(0..table.rows as i32).collect::<Vec<_>>(), &mut rows).unwrap();
+            let source = specrt::weights::CheckpointRows::new(Checkpoint::for_repo(path).unwrap(), table.clone());
+            let mut row = vec![0u8; source.row_bytes()];
+            source.read_row(3, &mut row).unwrap();
+            assert_eq!(row, rows[3 * row.len()..4 * row.len()], "{variant}");
+            stored.insert(table.weight.clone(), rows);
+        }
+        let codes = &stored["table.weight"];
+        let values = if variant == "q6k" {
+            assert!(!stored.contains_key("table.scale"));
+            codes.chunks(224).flat_map(|row| decoded(GgmlType::Q6K, &row[..210], 256)).collect()
+        } else {
+            let mut out = Vec::new();
+            specrt::dequant::MXFP8.decode(codes, &stored["table.scale"], &mut out).unwrap();
+            out
+        };
+        assert_eq!(float_hash(&values), want.as_str().unwrap(), "{variant}");
+        spec.prelude.as_mut().unwrap().host.values_mut().for_each(|h| h.min_bytes = u64::MAX);
+        for (weight, parts) in ck.stored_prelude(&spec, layer, layer).unwrap() {
+            if let Some(hosted) = stored.get(&weight) {
+                assert_eq!(&parts.parts.concat(), hosted, "{variant} {weight}");
+            }
+        }
+        let kernels = specrt::codegen::prelude_kernels(&spec, 64, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{variant}: {e:#}"));
+        let gather = kernels.iter().find(|k| k.name == "v41_engram_gather").unwrap();
+        let source = kir::cuda::emit_module(std::slice::from_ref(gather)).unwrap().into_string();
+        assert_eq!(source.contains("kir_q6k(table,"), variant == "q6k", "{variant}");
+    }
 }

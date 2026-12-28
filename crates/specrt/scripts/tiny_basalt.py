@@ -18,6 +18,8 @@ OUT = HERE.parent / "tests/fixtures/basalt"
 for p in (HERE, BASALT / "tools", BASALT / "tools/convert"):
     sys.path.insert(0, str(p))
 
+import checkpoint_experts as experts_codec  # noqa: E402
+import ggufq  # noqa: E402
 import tiny_deepseek_v41 as tiny  # noqa: E402
 import deepseek41_release as release  # noqa: E402
 import stq as codec  # noqa: E402
@@ -224,11 +226,73 @@ def main():
                 experts.append({"layer": l, "expert": e, "gu": gu, "d": d, "bytes": len(blob), "sha256": digest(blob)})
         manifest[STQ_NAME]["experts"] = experts
         manifest[NAME]["experts"] = mxfp4_experts(base)
+        values = dequantised(t / "ck")
+        manifest[NAME]["values"] = tensor_values(base, values)
+        manifest[NAME]["expert_values"] = expert_values(values)
+        manifest["engram"] = engram_variants(values)
         for p in [base, *parts]:
             store(p)
         (OUT / "checkpoint-config.json").write_bytes((t / "ck" / "config.json").read_bytes())
         pair1_reference(blobs)
         (OUT / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
+
+
+def dequantised(folder):
+    raw = json.loads((folder / "config.json").read_text())
+    bf16 = tiny.tensors(raw["text_config"])
+    values = tiny.quantise_real(bf16)[1]
+    values.update({n: tiny.fp8_blocks(w)[2] for n, w in bf16.items() if "shared_experts" in n and w.dim() == 2})
+    return values
+
+
+def values_digest(tensors):
+    return digest(b"".join(np.ascontiguousarray(t.float().numpy(), "<f4").tobytes() for t in tensors))
+
+
+def tensor_values(base, values):
+    meta = json.loads(ModelFile(str(base)).read("meta"))
+    out = {}
+    for row in meta["conversions"]["tensors"]:
+        name, sources = row["name"], row["from"]
+        if name.endswith("_exps.weight"):
+            continue
+        if row["method"] == "gate_product":
+            q, k = sorted(sources, key=lambda n: n.endswith("k_weight"))
+            out[name] = values_digest([values[q].float() * values[k].float()])
+        elif name.startswith("vision/") and name.endswith(("ffn_gate.weight", "ffn_up.weight")):
+            out[name] = values_digest([values[sources[0]].chunk(2, 0)[int(name.endswith("ffn_up.weight"))]])
+        else:
+            out[name] = values_digest([values[s] for s in sources])
+    out["per_layer_token_embd.weight"] = values_digest(engram_tables(values))
+    return out
+
+
+def engram_tables(values):
+    return [values[f"layers.{l}.engram.embed.weight"] for l in range(LAYERS) if f"layers.{l}.engram.embed.weight" in values]
+
+
+def expert_values(values):
+    roles = ("w1", "w3", "w2")
+    return [values_digest([values[f"layers.{l}.ffn.experts.{e}.{w}.weight"] for e in range(EXPERTS)]) for l in range(LAYERS) for w in roles]
+
+
+def engram_variants(values):
+    table = torch.cat([t.float() for t in engram_tables(values)])
+    q6k = np.random.default_rng(14).integers(0, 256, (table.shape[0], 210), np.uint8)
+    q6k[:, 208:] = np.frombuffer(np.full(table.shape[0], 1 / 4096, "<f2").tobytes(), np.uint8).reshape(-1, 2)
+    codes, scales, mx = tiny.mxfp4(table)
+    rows = {
+        "q6k": (14, q6k.tobytes(), torch.from_numpy(np.ascontiguousarray(ggufq.dequantize(q6k, ggufq.GGMLQuantizationType.Q6_K)))),
+        "mxfp4": (39, experts_codec.mxfp4_rows(codes.view(torch.uint8).numpy(), scales.numpy()).tobytes(), mx),
+    }
+    out = {}
+    for name, (type_id, data, deq) in rows.items():
+        path = OUT / f"engram-{name}.bin"
+        path.write_bytes(data)
+        store(path)
+        path.unlink()
+        out[name] = {"type_id": type_id, "bytes": len(data), "values": values_digest([deq])}
+    return out
 
 
 def pair1_reference(blobs):
