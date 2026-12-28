@@ -225,6 +225,7 @@ fn moe_shape() -> kir::moe::MoeShape {
         split_input: false,
         expert_scale: false,
         fp8_channel: false,
+        pair1: false,
     }
 }
 

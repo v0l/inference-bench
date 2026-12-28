@@ -1,5 +1,6 @@
 use super::gemm::prim::device;
-use crate::trellis::{CONSTANTS, Codebook, HADAMARD_BLOCK, HEADER_HALVES, STATE_BITS, TILE, TrellisLinear};
+use crate::pair1;
+use crate::trellis::{CONSTANTS, Codebook, HADAMARD_BLOCK, PLACE_UNIT, STATE_BITS, TILE, TrellisLinear, f64_to_f16};
 
 const OUT_TILES: usize = HADAMARD_BLOCK / TILE;
 const LANE_VALUES: usize = 8;
@@ -29,7 +30,7 @@ fn codebook_case(c: Codebook) -> String {
     let body = match c {
         Codebook::ThreeInst => pair(&format!("x * {}u + {}u", k.three_inst_mul, k.three_inst_add)),
         Codebook::Mcg => pair(&format!("x * {:#x}u", k.mcg_mul)),
-        Codebook::Pair1 => unreachable!("the trellis kernels emit the codebooks of one weight per step"),
+        Codebook::Pair1 => unreachable!("pair1 decodes two weights a codeword, through tr_pair1"),
         Codebook::Mul1 => format!(
             "        unsigned m = x * {:#x}u;\n        unsigned s = (m & 255u) + ((m >> 8) & 255u) + ((m >> 16) & 255u) + (m >> 24);\n        return tr_hfma((unsigned short)({:#x}u + s), (unsigned short){:#x}u, (unsigned short){:#x}u);\n",
             k.mul1_mul, k.mul1_bias, k.mul1_scale, k.mul1_offset
@@ -43,14 +44,48 @@ fn decode() -> String {
     device("unsigned short", "tr_value", "unsigned x, int cb", &format!("{cases}    return 0;\n"))
 }
 
-fn state() -> String {
+fn pair1_decode() -> String {
+    let rows: String = pair1::ROWS.iter().map(|r| format!("    {{{:#x}u, {}u, {:#x}u, {:#x}u}},\n", r.mult, r.rot, r.mask0, r.mask1)).collect();
+    let mut out = format!("__constant__ unsigned TR_PAIR1[{}][4] = {{\n{rows}}};\n\n", pair1::ROWS.len());
+    out.push_str(&device(
+        "unsigned short",
+        "tr_pair1_half",
+        "unsigned m",
+        &format!(
+            "    unsigned short s = tr_hadd((unsigned short)(m & 0xffffu), (unsigned short)(m >> 16));\n    return tr_hfma(s, (unsigned short){:#x}u, (unsigned short)0x8000u);\n",
+            f64_to_f16(pair1::SCALE)
+        ),
+    ));
+    out.push_str(&device(
+        "void",
+        "tr_pair1",
+        "unsigned x, int words, unsigned short* out",
+        &format!(
+            r#"    const unsigned* row = TR_PAIR1[(words - {lowest}) / {step}];
+    unsigned product = x * row[0];
+    out[0] = tr_pair1_half(product & row[2]);
+    out[1] = tr_pair1_half(((product << row[1]) | (product >> (32 - row[1]))) & row[3]);
+"#,
+            lowest = pair1::LOWEST_WORDS,
+            step = pair1::WORDS_STEP,
+        ),
+    ));
+    out
+}
+
+fn state(paired: bool) -> String {
+    let (rate, total, end) = if paired {
+        ("halves", format!("{} * halves", crate::trellis::WORD_BITS), format!("(i + 1) * halves / {}", crate::trellis::TILE_VALUES / crate::trellis::WORD_BITS))
+    } else {
+        ("bits", format!("{} * bits", crate::trellis::TILE_VALUES), "(i + 1) * bits".to_string())
+    };
     device(
         "unsigned",
         "tr_state",
-        "const unsigned short* tile, int bits, int i",
+        &format!("const unsigned short* tile, int {rate}, int i"),
         &format!(
-            r#"    int total = {values} * bits;
-    int start = ((i + 1) * bits + total - {state}) % total;
+            r#"    int total = {total};
+    int start = ({end} + total - {state}) % total;
     int w = start >> 5;
     int words = total >> 5;
     int w1 = (w + 1) % words;
@@ -59,7 +94,6 @@ fn state() -> String {
     unsigned long long merged = ((unsigned long long)a << 32) | b;
     return (unsigned)(merged >> (64 - {state} - (start & 31))) & 0xffffu;
 "#,
-            values = crate::trellis::TILE_VALUES,
             state = STATE_BITS,
         ),
     )
@@ -92,7 +126,40 @@ fn hadamard() -> String {
     )
 }
 
-fn block() -> String {
+fn block(paired: bool) -> String {
+    let (head, words, tile_at, decode) = if paired {
+        (
+            "    int halves = slot[0] & 255;\n".to_string(),
+            String::new(),
+            format!("(size_t)((nb * {OUT_TILES} + t) & ~1) * (K / {TILE}) + 2 * tk + (t & 1)"),
+            format!(
+                r#"#pragma unroll
+            for (int p = 0; p < {pairs}; p++) {{
+                unsigned short w[2];
+                tr_pair1(tr_state(tile, halves, 2 * (lane * {pairs} + p) + 1), halves, w);
+#pragma unroll
+                for (int h = 0; h < 2; h++) acc[t][(2 * p + h) / 4] += xr[rows[(2 * p + h) & 3]] * tr_h2f(w[h]);
+            }}
+"#,
+                pairs = LANE_VALUES / 2
+            ),
+        )
+    } else {
+        (
+            "    int head = slot[0];\n    int bits = head & 255;\n    int cb = head >> 8;\n".to_string(),
+            format!("    int words = {} * bits / 16;\n    int tiles_n = N / {TILE};\n", crate::trellis::TILE_VALUES),
+            format!("(size_t)tk * tiles_n + nb * {OUT_TILES} + t"),
+            format!(
+                r#"#pragma unroll
+            for (int j = 0; j < {LANE_VALUES}; j++) {{
+                float v = tr_h2f(tr_value(tr_state(tile, bits, lane * {LANE_VALUES} + j), cb));
+                acc[t][j / 4] += xr[rows[j & 3]] * v;
+            }}
+"#
+            ),
+        )
+    };
+    let stride = if paired { "halves" } else { "words" };
     device(
         "void",
         "tr_block",
@@ -101,17 +168,12 @@ fn block() -> String {
             r#"    int lane = threadIdx.x & 31;
     int warp = threadIdx.x >> 5;
     int warps = blockDim.x >> 5;
-    int head = slot[0];
-    int bits = head & 255;
-    int cb = head >> 8;
-    const unsigned short* suh = slot + {header};
+{head}    const unsigned short* suh = slot + {header};
     const unsigned short* svh = suh + K;
     for (int i = threadIdx.x; i < K; i += blockDim.x) xs[i] = x[i] * tr_h2f(suh[i]);
     __syncthreads();
     tr_hadamard(xs, K);
-    int words = {values} * bits / 16;
-    int tiles_n = N / {tile};
-    float acc[{out_tiles}][2];
+{words}    float acc[{out_tiles}][2];
 #pragma unroll
     for (int t = 0; t < {out_tiles}; t++) acc[t][0] = acc[t][1] = 0.0f;
     int r0 = (lane & 3) * 2;
@@ -120,13 +182,8 @@ fn block() -> String {
         const float* xr = xs + tk * {tile} + r0;
 #pragma unroll
         for (int t = 0; t < {out_tiles}; t++) {{
-            const unsigned short* tile = (const unsigned short*)tiles + ((size_t)tk * tiles_n + nb * {out_tiles} + t) * words;
-#pragma unroll
-            for (int j = 0; j < {lane_values}; j++) {{
-                float v = tr_h2f(tr_value(tr_state(tile, bits, lane * {lane_values} + j), cb));
-                acc[t][j / 4] += xr[rows[j & 3]] * v;
-            }}
-        }}
+            const unsigned short* tile = (const unsigned short*)tiles + ({tile_at}) * {stride};
+{decode}        }}
     }}
 #pragma unroll
     for (int t = 0; t < {out_tiles}; t++) {{
@@ -149,23 +206,33 @@ fn block() -> String {
     for (int c = threadIdx.x; c < {block}; c += blockDim.x) ob[c] *= tr_h2f(svh[nb * {block} + c]);
     __syncthreads();
 "#,
-            header = HEADER_HALVES,
-            values = crate::trellis::TILE_VALUES,
+            header = slot_halves(paired),
             tile = TILE,
             out_tiles = OUT_TILES,
-            lane_values = LANE_VALUES,
             block = HADAMARD_BLOCK,
         ),
     )
 }
 
-pub fn prims() -> String {
+fn slot_halves(paired: bool) -> usize {
+    if paired { Codebook::Pair1.slot_halves() } else { Codebook::ThreeInst.slot_halves() }
+}
+
+fn prims_for(paired: bool) -> String {
     let mut out = f16_ops();
-    out.push_str(&decode());
-    out.push_str(&state());
+    out.push_str(&if paired { pair1_decode() } else { decode() });
+    out.push_str(&state(paired));
     out.push_str(&hadamard());
-    out.push_str(&block());
+    out.push_str(&block(paired));
     out
+}
+
+pub fn prims() -> String {
+    prims_for(false)
+}
+
+fn tiles_of(base: &str, slot: &str, dims: &str, paired: bool) -> String {
+    if paired { format!("{base} + tr_tile_at({slot}, expert)") } else { format!("{base} + expert * tr_tile_bytes({slot}, {dims})") }
 }
 
 fn linear_kernel(k: &TrellisLinear) -> String {
@@ -247,7 +314,7 @@ fn by_id(body: String, table: bool) -> String {
     if table { body.replace("eb[(size_t)expert", "eb[(size_t)eid").replace("eb[((size_t)expert", "eb[((size_t)eid").replace("db[(size_t)expert", "db[(size_t)eid") } else { body }
 }
 
-fn up_impl(name: &str, table: bool) -> String {
+fn up_impl(name: &str, table: bool, paired: bool) -> String {
     let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
@@ -271,8 +338,8 @@ fn up_impl(name: &str, table: bool) -> String {
         tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_WIDTH + MOE_INTER);
-        if (!MOE_MAPPED) tr_block(gw + expert * tr_tile_bytes(gs + slot, MOE_WIDTH, MOE_INTER), gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
-        tr_block(uw + expert * tr_tile_bytes(us + slot, MOE_WIDTH, MOE_INTER), us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
+        if (!MOE_MAPPED) tr_block({gate_at}, gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
+        tr_block({up_at}, us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
     }}
     for (int c = threadIdx.x; c < {block}; c += blockDim.x) {{
         int row = nb * {block} + c;
@@ -286,14 +353,16 @@ fn up_impl(name: &str, table: bool) -> String {
 "#,
                 resolve = resolve,
                 block = HADAMARD_BLOCK,
-                header = HEADER_HALVES
+                header = slot_halves(paired),
+                gate_at = tiles_of("gw", "gs + slot", "MOE_WIDTH, MOE_INTER", paired),
+                up_at = tiles_of("uw", "us + slot", "MOE_WIDTH, MOE_INTER", paired)
             ),
             table
         ),
     )
 }
 
-fn down_impl(name: &str, table: bool) -> String {
+fn down_impl(name: &str, table: bool, paired: bool) -> String {
     let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
@@ -313,7 +382,7 @@ fn down_impl(name: &str, table: bool) -> String {
         tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_INTER + MOE_WIDTH);
-        tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
+        tr_block({down_at}, s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
     }}
     for (int c = threadIdx.x; c < {block}; c += blockDim.x) {{
         int row = nb * {block} + c;
@@ -324,28 +393,45 @@ fn down_impl(name: &str, table: bool) -> String {
 "#,
                 resolve = resolve,
                 block = HADAMARD_BLOCK,
-                header = HEADER_HALVES
+                header = slot_halves(paired),
+                down_at = tiles_of("w", "s + slot", "MOE_INTER, MOE_WIDTH", paired)
             ),
             table
         ),
     )
 }
 
-pub fn moe_trellis_kernels(table: bool) -> String {
-    let mut out = prims();
+pub fn moe_trellis_prims(paired: bool) -> String {
+    let mut out = prims_for(paired);
     out.push_str(&shared_rows());
-    out.push_str(&format!(
-        r#"__device__ __forceinline__ size_t tr_tile_bytes(const unsigned short* slot, int K, int N) {{
+    out.push_str(&if paired {
+        format!(
+            r#"__device__ __forceinline__ size_t tr_tile_at(const unsigned short* slot, int expert) {{
+    size_t stride = (unsigned)slot[1] | ((unsigned)slot[2] << 16);
+    return (size_t)expert * stride * {PLACE_UNIT};
+}}
+
+"#
+        )
+    } else {
+        format!(
+            r#"__device__ __forceinline__ size_t tr_tile_bytes(const unsigned short* slot, int K, int N) {{
     return (size_t)(K / {tile}) * (N / {tile}) * {values} * (slot[0] & 255) / 8;
 }}
 
 "#,
-        tile = TILE,
-        values = crate::trellis::TILE_VALUES,
-    ));
+            tile = TILE,
+            values = crate::trellis::TILE_VALUES,
+        )
+    });
+    out
+}
+
+pub fn moe_trellis_kernels(table: bool, paired: bool) -> String {
+    let mut out = String::new();
     let up_name = if table { "moe_up_t_tr" } else { "moe_up_tr" };
     let down_name = if table { "moe_down_t_tr" } else { "moe_down_tr" };
-    out.push_str(&up_impl(up_name, table));
-    out.push_str(&down_impl(down_name, table));
+    out.push_str(&up_impl(up_name, table, paired));
+    out.push_str(&down_impl(down_name, table, paired));
     out
 }

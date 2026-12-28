@@ -10,51 +10,12 @@ use specrt::weights::Checkpoint;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const PACKS: [&str; 2] = ["tiny-deepseek-v41", "tiny-deepseek-v41-stq"];
-
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/basalt")
-}
-
-fn manifest() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(fixtures().join("manifest.json")).unwrap()).unwrap()
-}
-
-struct Unpacked(PathBuf);
-
-impl Unpacked {
-    fn new(test: &str, pack: &str) -> Unpacked {
-        let dir = std::env::temp_dir().join(format!("basalt-{test}-{pack}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for f in manifest()[pack]["files"].as_array().unwrap() {
-            let name = f.as_str().unwrap();
-            let packed = std::fs::File::open(fixtures().join(format!("{name}.gz"))).unwrap();
-            let mut bytes = Vec::new();
-            flate2::read::GzDecoder::new(packed).read_to_end(&mut bytes).unwrap();
-            std::fs::write(dir.join(name), bytes).unwrap();
-        }
-        Unpacked(dir)
-    }
-
-    fn file(&self, pack: &str, part: usize) -> PathBuf {
-        self.0.join(manifest()[pack]["files"][part].as_str().unwrap())
-    }
-}
-
-impl Drop for Unpacked {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+#[path = "../common/basalt_packs.rs"]
+mod packs;
+use packs::{PACKS, Unpacked, fixtures, manifest, open};
 
 fn hash(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn open(test: &str, pack: &str) -> (Unpacked, Pack) {
-    let dir = Unpacked::new(test, pack);
-    let opened = Pack::open(&dir.file(pack, 0)).unwrap();
-    (dir, opened)
 }
 
 #[test]
@@ -169,6 +130,32 @@ fn a_pair1_expert_is_refused_outside_its_table_types_and_size() {
 }
 
 #[test]
+fn pair1_stacks_hold_each_experts_packed_bytes_at_one_stride_with_its_own_rate() {
+    let (_dir, pack) = open("pair1-stacks", PACKS[1]);
+    let layout = pack.expert_layout().unwrap().unwrap();
+    let experts = &layout.experts[..layout.experts_per_layer];
+    let strides = pack.pair1_strides().unwrap();
+    let stacks = specrt::weights::pair1_stacks(&pack, experts).unwrap();
+    let mut rates = std::collections::BTreeSet::new();
+    for (which, stack) in stacks.iter().enumerate() {
+        let specrt::weights::Stacked::Trellis { tiles, slots, .. } = stack else { panic!("not a trellis stack") };
+        assert_eq!(tiles.len(), experts.len() * strides[which]);
+        for (at, expert) in experts.iter().enumerate() {
+            let linear = pack.pair1_packed(expert).unwrap()[which];
+            assert_eq!(&tiles[at * strides[which]..][..linear.tiles.len()], linear.tiles);
+            let slot = &slots[at * slots.len() / experts.len()..];
+            assert_eq!(kir::trellis::Trellis::from_header(slot[0]), Some(linear.trellis));
+            assert_eq!((usize::from(slot[1]) | usize::from(slot[2]) << 16) * kir::trellis::PLACE_UNIT, strides[which]);
+            assert_eq!(u16::from_le_bytes([linear.suh[0], linear.suh[1]]), slot[3]);
+            let bytes = linear.trellis.linear_bytes(linear.shape.k(), linear.shape.n()) - linear.tiles.len() as u64;
+            assert_eq!(bytes as usize, 2 * slots.len() / experts.len());
+            rates.insert((which, linear.trellis.words));
+        }
+    }
+    assert!(rates.len() > stacks.len(), "the fixture must mix rates within a layer: {rates:?}");
+}
+
+#[test]
 fn the_pack_tokenizer_splits_with_its_own_patterns() {
     let (_dir, pack) = open("tokenizer", PACKS[0]);
     let config: Value = serde_json::from_slice(pack.section("tokenizer/tokenizer.json").unwrap()).unwrap();
@@ -226,7 +213,7 @@ fn every_dense_tensor_of_the_checkpoint_resolves_in_the_pack() {
                 continue;
             }
             assert_eq!(ck.shape_of(&public).unwrap(), want.shape, "{public}");
-            if matches!(want.kind, GgmlType::F32 | GgmlType::Bf16) {
+            if matches!(want.kind, GgmlType::F32 | GgmlType::Bf16 | GgmlType::Other(46)) {
                 let values = ck.f32_values(&public, &want.shape).unwrap();
                 let mut raw = vec![0f32; values.len()];
                 specrt::gguf::dequantize(want.kind, pack.data(want).unwrap(), &mut raw).unwrap();
