@@ -104,7 +104,7 @@ fn a_tiny_exl3_checkpoint_reads_as_trellis_experts_with_the_bf16_rest() {
     let b = build("spec", true);
     let s = spec(&b);
     s.runnable().unwrap_or_else(|e| panic!("{e:#}"));
-    assert_eq!(s.moe.as_ref().unwrap().expert_trellis, Some(Trellis { bits: 3, codebook: Codebook::Mul1 }));
+    assert_eq!(s.moe.as_ref().unwrap().expert_trellis, Some(Trellis::whole(3, Codebook::Mul1)));
     let ck = specrt::weights::Checkpoint::open(&b.dir).unwrap().renamed(&s.tensors);
     let l = ck.layer_at(&s, 0, 0).unwrap();
     let m = l.moe.unwrap();

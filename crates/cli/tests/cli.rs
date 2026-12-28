@@ -55,6 +55,8 @@ fn basalt_prints_the_sections_and_tensors_of_a_pack_and_refuses_another_file() {
     assert!(stdout(&o).contains("token ids ["), "{}", stdout(&o));
     let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).output().unwrap();
     assert!(stdout(&o).contains("per_layer_token_embd.weight"), "{}", stdout(&o));
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).args(["--expert", "0:0"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no stq codebook"));
     std::fs::write(dir.join("other"), vec![0u8; 100]).unwrap();
     let o = bin().arg("--out").arg(&out).arg("basalt").arg(dir.join("other")).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not a basalt file"));

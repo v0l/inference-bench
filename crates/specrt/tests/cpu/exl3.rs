@@ -93,14 +93,14 @@ fn exl3_linears_match_the_reference_product_within_f32_accumulation_of_f16_weigh
 #[test]
 fn exl3_shapes_carry_their_bits_and_refuse_partial_hadamard_blocks() {
     let (t, s) = Trellis::from_shape(&[320, 144, 48], Codebook::Mul1).unwrap();
-    assert_eq!((t.bits, s.k(), s.n()), (3, 5120, 2304));
+    assert_eq!((t.bits(), s.k(), s.n()), (3.0, 5120, 2304));
     assert_eq!(t.linear_bytes(5120, 2304), 4_423_680 + 2 * (1 + 5120 + 2304));
     assert!(Trellis::from_shape(&[4, 8, 48], Codebook::Mul1).unwrap_err().contains("Hadamard"));
     assert!(Trellis::from_shape(&[8, 8, 47], Codebook::Mul1).is_err());
     assert!(Trellis::from_shape(&[8, 8], Codebook::Mul1).is_err());
-    for c in kir::trellis::ALL {
+    for c in kir::trellis::EXL3 {
         for bits in 1..=8u8 {
-            let t = Trellis { bits, codebook: c };
+            let t = Trellis::whole(bits, c);
             assert_eq!(Trellis::from_header(t.header()), Some(t));
         }
     }
@@ -114,7 +114,7 @@ fn real_config() -> String {
 fn the_deepseek_exl3_pack_reads_as_mul1_three_bit_experts_beside_the_fp8_rest() {
     let spec = specrt::spec::Spec::from_hf_config_serving(&real_config()).unwrap_or_else(|e| panic!("{e:#}"));
     let m = spec.moe.as_ref().unwrap();
-    assert_eq!(m.expert_trellis, Some(Trellis { bits: 3, codebook: Codebook::Mul1 }));
+    assert_eq!(m.expert_trellis, Some(Trellis::whole(3, Codebook::Mul1)));
     assert_eq!(m.expert_block, None, "the non routed fp4 expert dtype is not the routed experts' format");
     spec.runnable().unwrap_or_else(|e| panic!("{e:#}"));
     let entry = specrt::anatomy::expert_entry_bytes(&spec, m).unwrap();

@@ -23,4 +23,5 @@ test-text = []
 [dev-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in"] }
 serde_json.workspace = true
+sha2 = "0.10"
 kirlang = { package = "inference-bench-kirlang", path = "../kirlang" }

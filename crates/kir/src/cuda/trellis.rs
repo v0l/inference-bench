@@ -29,6 +29,7 @@ fn codebook_case(c: Codebook) -> String {
     let body = match c {
         Codebook::ThreeInst => pair(&format!("x * {}u + {}u", k.three_inst_mul, k.three_inst_add)),
         Codebook::Mcg => pair(&format!("x * {:#x}u", k.mcg_mul)),
+        Codebook::Pair1 => unreachable!("the trellis kernels emit the codebooks of one weight per step"),
         Codebook::Mul1 => format!(
             "        unsigned m = x * {:#x}u;\n        unsigned s = (m & 255u) + ((m >> 8) & 255u) + ((m >> 16) & 255u) + (m >> 24);\n        return tr_hfma((unsigned short)({:#x}u + s), (unsigned short){:#x}u, (unsigned short){:#x}u);\n",
             k.mul1_mul, k.mul1_bias, k.mul1_scale, k.mul1_offset
@@ -38,7 +39,7 @@ fn codebook_case(c: Codebook) -> String {
 }
 
 fn decode() -> String {
-    let cases: String = crate::trellis::ALL.iter().map(|c| codebook_case(*c)).collect();
+    let cases: String = crate::trellis::EXL3.iter().map(|c| codebook_case(*c)).collect();
     device("unsigned short", "tr_value", "unsigned x, int cb", &format!("{cases}    return 0;\n"))
 }
 

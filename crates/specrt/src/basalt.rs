@@ -1,5 +1,7 @@
 use crate::gguf::{GgmlType, Gguf, bpe_tokenizer_json};
 use anyhow::{Context, Result, bail, ensure};
+use kir::pair1;
+use kir::trellis::{Codebook, HADAMARD_BLOCK, TILE, Trellis, TrellisShape, f16_to_f64};
 use memmap2::Mmap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,15 +21,79 @@ const MAX_PARTS: usize = 99;
 const FIRST_SUFFIX: &str = "-01.basalt";
 const TENSOR_SECTION: &str = "gguf";
 const EXPERT_LAYOUT_VERSION: u32 = 8;
-const PAIR1_TYPES: std::ops::RangeInclusive<u32> = 192..=212;
-const PAIR1_LOWEST_RATE: u32 = 24;
-const PAIR1_RATES_PER_BIT: f64 = 16.0;
+const PAIR1_FIRST_TYPE: u32 = 192;
+
+pub fn pair1_trellis(id: u32) -> Option<Trellis> {
+    let step = id.checked_sub(PAIR1_FIRST_TYPE).filter(|&s| (s as usize) < pair1::ROWS.len())?;
+    Some(Trellis { words: pair1::LOWEST_WORDS + pair1::WORDS_STEP * step as u16, codebook: Codebook::Pair1 })
+}
+
+pub fn codebook_table(meta: &Value) -> Option<&str> {
+    ["/checkpoint/experts/codebook", "/stq/codebook"].iter().find_map(|at| meta.pointer(at)?.as_str())
+}
 
 pub fn expert_type_name(id: u32) -> String {
-    match PAIR1_TYPES.contains(&id) {
-        true => format!("STQ-PAIR1 {} bpw", f64::from(PAIR1_LOWEST_RATE + 2 * (id - PAIR1_TYPES.start())) / PAIR1_RATES_PER_BIT),
-        false => GgmlType::from_id(id).name(),
+    pair1_trellis(id).map_or_else(|| GgmlType::from_id(id).name(), |t| format!("STQ-PAIR1 {} bpw", t.bits()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair1Linear {
+    pub trellis: Trellis,
+    pub shape: TrellisShape,
+    pub tiles: Vec<u16>,
+    pub suh: Vec<u16>,
+    pub svh: Vec<u16>,
+}
+
+impl Pair1Linear {
+    pub fn inner(&self) -> Vec<u16> {
+        self.trellis.inner(&self.tiles, self.shape)
     }
+
+    pub fn weight(&self) -> Vec<f32> {
+        let wide = |v: &[u16]| v.iter().map(|&h| f16_to_f64(h) as f32).collect::<Vec<_>>();
+        self.trellis.weight(&self.tiles, &wide(&self.suh), &wide(&self.svh), self.shape)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair1Expert {
+    pub gate: Pair1Linear,
+    pub up: Pair1Linear,
+    pub down: Pair1Linear,
+}
+
+fn halves(bytes: &[u8]) -> Vec<u16> {
+    bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
+}
+
+fn parse_pair1_expert(blob: &[u8], types: [u32; 3], hidden: usize, intermediate: usize) -> Result<Pair1Expert> {
+    for (name, d) in [("embedding_length", hidden), ("expert_feed_forward_length", intermediate)] {
+        ensure!(d > 0 && d.is_multiple_of(HADAMARD_BLOCK), "{name} {d} is not a whole number of {HADAMARD_BLOCK} wide Hadamard blocks");
+    }
+    let dims = [(hidden, intermediate), (hidden, intermediate), (intermediate, hidden)];
+    let mut plans = Vec::with_capacity(types.len());
+    for (id, (k, n)) in types.into_iter().zip(dims) {
+        let trellis = pair1_trellis(id).with_context(|| format!("expert type {} is not STQ PAIR1", expert_type_name(id)))?;
+        plans.push((trellis, TrellisShape { tiles_k: k / TILE, tiles_n: n / TILE }));
+    }
+    let want = plans.iter().map(|(t, s)| t.tile_bytes(s.k(), s.n()) + 2 * (s.k() + s.n()) as u64).sum::<u64>();
+    ensure!(blob.len() as u64 == want, "a PAIR1 expert of {hidden}x{intermediate} takes {want} bytes, this one has {}", blob.len());
+    let mut rest = blob;
+    let mut take = |bytes: usize| {
+        let (head, tail) = rest.split_at(bytes);
+        rest = tail;
+        halves(head)
+    };
+    let stored: Vec<Vec<u16>> = plans.iter().map(|(t, s)| take(t.tile_bytes(s.k(), s.n()) as usize)).collect();
+    let mut linears = Vec::with_capacity(plans.len());
+    for ((trellis, shape), stored) in plans.into_iter().zip(stored) {
+        let tiles = pair1::pair_major_to_tiles(&stored, shape, trellis.tile_words()).map_err(anyhow::Error::msg)?;
+        let (suh, svh) = (take(2 * shape.k()), take(2 * shape.n()));
+        linears.push(Pair1Linear { trellis, shape, tiles, suh, svh });
+    }
+    let [gate, up, down]: [Pair1Linear; 3] = linears.try_into().expect("three linears");
+    Ok(Pair1Expert { gate, up, down })
 }
 
 pub const EXTENSION: &str = "basalt";
@@ -329,6 +395,14 @@ impl Pack {
     pub fn expert(&self, expert: &Expert) -> Result<&[u8]> {
         let section = self.section("experts")?;
         section.get(expert.offset as usize..(expert.offset + expert.bytes) as usize).context("an expert lies outside the experts section")
+    }
+
+    pub fn pair1_expert(&self, expert: &Expert) -> Result<Pair1Expert> {
+        let table = codebook_table(&self.meta).context("the pack names no stq codebook")?;
+        ensure!(table == pair1::TABLE, "codebook table {table:?} is not {}", pair1::TABLE);
+        let dim = |key: &str| self.meta["geometry"][key].as_u64().map(|d| d as usize).with_context(|| format!("the pack's geometry has no {key}"));
+        let types = [expert.gate_up, expert.up, expert.down];
+        parse_pair1_expert(self.expert(expert)?, types, dim("embedding_length")?, dim("expert_feed_forward_length")?).with_context(|| format!("layer {} expert {}", expert.layer, expert.expert))
     }
 }
 

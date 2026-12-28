@@ -1,4 +1,4 @@
-use crate::fnv;
+use crate::{fnv, pair1};
 
 pub const TILE: usize = 16;
 pub const TILE_VALUES: usize = TILE * TILE;
@@ -13,10 +13,12 @@ pub enum Codebook {
     ThreeInst,
     Mcg,
     Mul1,
+    Pair1,
 }
 
 pub const MARKERS: [(&str, Codebook); 2] = [("mcg", Codebook::Mcg), ("mul1", Codebook::Mul1)];
-pub const ALL: [Codebook; 3] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1];
+pub const EXL3: [Codebook; 3] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1];
+pub const ALL: [Codebook; 4] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1, Codebook::Pair1];
 pub const HEADER_HALVES: usize = 1;
 const HEADER_CODEBOOK_SHIFT: u32 = 8;
 
@@ -68,6 +70,7 @@ impl Codebook {
             Codebook::ThreeInst => "3inst",
             Codebook::Mcg => "mcg",
             Codebook::Mul1 => "mul1",
+            Codebook::Pair1 => "pair1",
         }
     }
 
@@ -77,6 +80,14 @@ impl Codebook {
 
     pub fn from_id(id: u16) -> Option<Codebook> {
         ALL.get(id as usize).copied()
+    }
+
+    pub fn paired(self) -> bool {
+        self == Codebook::Pair1
+    }
+
+    fn header_words(self) -> u16 {
+        if self.paired() { 1 } else { TILE as u16 }
     }
 
     pub fn value_bits(self, state: u16) -> u16 {
@@ -90,6 +101,7 @@ impl Codebook {
                 let h = f16_to_f64(MUL1_BIAS_BITS.wrapping_add(bytes as u16));
                 f64_to_f16(h * f16_to_f64(MUL1_SCALE_BITS) + f16_to_f64(MUL1_OFFSET_BITS))
             }
+            Codebook::Pair1 => unreachable!("pair1 reads two weights from a codeword, through Trellis::decode_tile"),
         }
     }
 
@@ -145,8 +157,30 @@ pub fn f64_to_f16(v: f64) -> u16 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trellis {
-    pub bits: u8,
+    #[serde(rename = "bits", with = "bits_per_weight")]
+    pub words: u16,
     pub codebook: Codebook,
+}
+
+mod bits_per_weight {
+    use super::TILE;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(words: &u16, s: S) -> Result<S::Ok, S::Error> {
+        match words % TILE as u16 {
+            0 => s.serialize_u16(words / TILE as u16),
+            _ => s.serialize_f64(f64::from(*words) / TILE as f64),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+        let bits = f64::deserialize(d)?;
+        let words = bits * TILE as f64;
+        if words.fract() != 0.0 || !(0.0..=f64::from(u16::MAX)).contains(&words) {
+            return Err(D::Error::custom(format!("{bits} bits per weight is not a whole number of tile words")));
+        }
+        Ok(words as u16)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,11 +202,7 @@ impl TrellisShape {
 impl Trellis {
     pub fn from_shape(shape: &[usize], codebook: Codebook) -> Result<(Trellis, TrellisShape), String> {
         let [tiles_k, tiles_n, words] = shape else { return Err(format!("an EXL3 trellis has three dims (k tiles, n tiles, words), not {shape:?}")) };
-        let bits = words * WORD_BITS / TILE_VALUES;
-        if bits * TILE_VALUES != words * WORD_BITS {
-            return Err(format!("an EXL3 trellis tile of {words} words is not a whole number of bits per weight over {TILE_VALUES} weights"));
-        }
-        let t = Trellis { bits: u8::try_from(bits).map_err(|_| format!("{bits} bits per weight"))?, codebook };
+        let t = Trellis { words: u16::try_from(*words).map_err(|_| format!("a trellis tile of {words} words"))?, codebook };
         t.validate()?;
         let shape = TrellisShape { tiles_k: *tiles_k, tiles_n: *tiles_n };
         if !shape.k().is_multiple_of(HADAMARD_BLOCK) || !shape.n().is_multiple_of(HADAMARD_BLOCK) {
@@ -181,8 +211,23 @@ impl Trellis {
         Ok((t, shape))
     }
 
+    pub fn whole(bits: u8, codebook: Codebook) -> Trellis {
+        Trellis { words: u16::from(bits) * TILE as u16, codebook }
+    }
+
+    pub fn bits(&self) -> f64 {
+        f64::from(self.words) / TILE as f64
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        let bits = self.bits as u32;
+        let words = self.words;
+        if self.codebook.paired() {
+            return pair1::row(words).map(|_| ()).ok_or_else(|| format!("{} has no row for a tile of {words} words", pair1::TABLE));
+        }
+        if !usize::from(words).is_multiple_of(TILE) {
+            return Err(format!("an EXL3 trellis tile of {words} words is not a whole number of bits per weight over {TILE_VALUES} weights"));
+        }
+        let bits = u32::from(words) / TILE as u32;
         if bits == 0 || bits > STATE_BITS {
             return Err(format!("EXL3 at {bits} bits per weight: a step must be between 1 and the {STATE_BITS} bit state"));
         }
@@ -190,11 +235,11 @@ impl Trellis {
     }
 
     pub fn tile_words(&self) -> usize {
-        TILE_VALUES * self.bits as usize / WORD_BITS
+        usize::from(self.words)
     }
 
     pub fn tile_bits(&self) -> usize {
-        TILE_VALUES * self.bits as usize
+        self.tile_words() * WORD_BITS
     }
 
     pub fn linear_bytes(&self, k: usize, n: usize) -> u64 {
@@ -207,11 +252,12 @@ impl Trellis {
     }
 
     pub fn header(&self) -> u16 {
-        self.bits as u16 | self.codebook.id() << HEADER_CODEBOOK_SHIFT
+        (self.words / self.codebook.header_words()) | (self.codebook.id() << HEADER_CODEBOOK_SHIFT)
     }
 
     pub fn from_header(h: u16) -> Option<Trellis> {
-        let t = Trellis { bits: (h & ((1 << HEADER_CODEBOOK_SHIFT) - 1)) as u8, codebook: Codebook::from_id(h >> HEADER_CODEBOOK_SHIFT)? };
+        let codebook = Codebook::from_id(h >> HEADER_CODEBOOK_SHIFT)?;
+        let t = Trellis { words: (h & ((1 << HEADER_CODEBOOK_SHIFT) - 1)) * codebook.header_words(), codebook };
         t.validate().ok().map(|_| t)
     }
 
@@ -226,7 +272,7 @@ impl Trellis {
 
     pub fn state(&self, tile: &[u16], i: usize) -> u16 {
         let total = self.tile_bits();
-        let end = (i + 1) * self.bits as usize;
+        let end = (i + 1) * total / TILE_VALUES;
         let mut s = 0u32;
         for b in 0..STATE_BITS as usize {
             let q = (end + total - STATE_BITS as usize + b) % total;
@@ -245,9 +291,21 @@ impl Trellis {
     }
 
     pub fn decode_tile(&self, tile: &[u16], out: &mut [u16; TILE_VALUES]) {
-        for i in 0..TILE_VALUES {
+        let mut put = |i: usize, v: u16| {
             let (r, c) = Self::position(i);
-            out[r * TILE + c] = self.codebook.value_bits(self.state(tile, i));
+            out[r * TILE + c] = v;
+        };
+        if self.codebook.paired() {
+            let row = pair1::row(self.words).expect("a validated pair1 rate");
+            for j in 0..pair1::PAIRS {
+                let [a, b] = row.decode(self.state(tile, 2 * j + 1));
+                put(2 * j, a);
+                put(2 * j + 1, b);
+            }
+            return;
+        }
+        for i in 0..TILE_VALUES {
+            put(i, self.codebook.value_bits(self.state(tile, i)));
         }
     }
 
@@ -302,7 +360,7 @@ impl Trellis {
     }
 
     pub fn describe(&self) -> String {
-        format!("exl3 trellis bits={} codebook={} tile={TILE} state={STATE_BITS} hadamard={HADAMARD_BLOCK}", self.bits, self.codebook.label())
+        format!("exl3 trellis bits={} codebook={} tile={TILE} state={STATE_BITS} hadamard={HADAMARD_BLOCK}", self.bits(), self.codebook.label())
     }
 
     pub fn hash(&self) -> String {

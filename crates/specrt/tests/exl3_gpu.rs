@@ -101,9 +101,9 @@ fn kir_trellis_decode_and_linear_match_the_cpu_reference_on_the_gpu() {
     }
     let shapes = [(5120, 2304), (2304, 5120), (256, 384), (384, 128)];
     for (i, &(k, n)) in shapes.iter().enumerate() {
-        for (j, c) in kir::trellis::ALL.iter().enumerate() {
+        for (j, c) in kir::trellis::EXL3.iter().enumerate() {
             for bits in [2u8, 3, 4] {
-                let l = Linear::random(k, n, Trellis { bits, codebook: *c }, 0x9e37_79b9 + (i * 31 + j * 7 + bits as usize) as u64);
+                let l = Linear::random(k, n, Trellis::whole(bits, *c), 0x9e37_79b9 + (i * 31 + j * 7 + bits as usize) as u64);
                 let worst = check_linear(&stream, &d, &format!("random {k}x{n} {c:?} {bits}b"), &l, 16);
                 println!("random {k}x{n} {} {bits}b: decode bit exact, linear worst error {worst:.2e}", c.label());
             }
@@ -119,7 +119,7 @@ fn kir_trellis_linear_timings_against_the_measured_bandwidth() {
     let wall = specrt::bandwidth::probe(&ctx).unwrap();
     let rounds = 20;
     for (k, n) in [(5120, 2304), (2304, 5120)] {
-        let t = Trellis { bits: 3, codebook: Codebook::Mul1 };
+        let t = Trellis::whole(3, Codebook::Mul1);
         let l = Linear::random(k, n, t, 7);
         let (tiles, slot) = l.upload(&stream);
         for rows in [1usize, 4, 16, 128, 512] {

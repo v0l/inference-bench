@@ -20,6 +20,7 @@ for p in (HERE, BASALT / "tools", BASALT / "tools/convert"):
 
 import tiny_deepseek_v41 as tiny  # noqa: E402
 import deepseek41_release as release  # noqa: E402
+import stq as codec  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 from test_stq_pack import write_safetensors  # noqa: E402
 
@@ -34,6 +35,8 @@ ADDED = ["<s>", "</s>", "<pad>", "<noise>", "<image>"]
 MERGES = [("t", "h"), ("th", "e"), ("Ġ", "the"), ("Ġ", "a")]
 CHAT = "{% for m in messages %}<s>{{ m.content }}</s>{% endfor %}"
 PART_GB = 0.008
+PAIR1_EXPERTS = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 1), (1, 3)]
+PAIR1_STRIDE = 7
 
 
 def vocabulary():
@@ -222,7 +225,38 @@ def main():
         manifest[NAME]["experts"] = mxfp4_experts(base)
         for p in [base, *parts]:
             store(p)
+        pair1_reference(blobs)
         (OUT / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
+
+
+def pair1_reference(blobs):
+    rates, entries, samples = set(), [], []
+    linears = (("gate", HIDDEN, INTER), ("up", HIDDEN, INTER), ("down", INTER, HIDDEN))
+    for l, e in PAIR1_EXPERTS:
+        gu, d, blob = blobs[(l, e)]
+        ns = [24 + 2 * (t - 192) for t in (gu, gu, d)]
+        rates.update(ns)
+        at, tiles = 0, []
+        for (_, k, m), n in zip(linears, ns):
+            words = k * m // 256 * n
+            tiles.append(np.frombuffer(blob, "<u2", words, at))
+            at += 2 * words
+        for (role, k, m), n, stored in zip(linears, ns, tiles):
+            suh = np.frombuffer(blob, "<f2", k, at)
+            svh = np.frombuffer(blob, "<f2", m, at + 2 * k)
+            at += 2 * (k + m)
+            pack = codec.pair_major_to_pack(stored, k // 16, m // 16, n)
+            inner = codec.tile_weights(pack.reshape(-1, n), n).reshape(k // 16, m // 16, 16, 16).transpose(0, 2, 1, 3)
+            dense = codec.weight(pack, suh, svh, n).astype("<f4").reshape(-1)
+            samples.append(dense[::PAIR1_STRIDE])
+            entries.append({"layer": l, "expert": e, "role": role, "n": n, "inner_sha256": digest(np.ascontiguousarray(inner, "<u2").tobytes()), "absmax": float(np.abs(dense).max())})
+        assert at == len(blob), (l, e, at, len(blob))
+    assert rates == {24, 26, 32, 48, 50, 64}, rates
+    dense = OUT / "pair1-dense.bin"
+    dense.write_bytes(np.concatenate(samples).tobytes())
+    store(dense)
+    dense.unlink()
+    (OUT / "pair1.json").write_text(json.dumps({"table": codec.table("pair1-w16-v1")[4], "stride": PAIR1_STRIDE, "matrices": entries}, indent=1, sort_keys=True) + "\n")
 
 
 def mxfp4_experts(base):

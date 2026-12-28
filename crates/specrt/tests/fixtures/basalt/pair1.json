@@ -1,0 +1,150 @@
+{
+ "matrices": [
+  {
+   "absmax": 15.430392265319824,
+   "expert": 0,
+   "inner_sha256": "c0283fa9e135914c88ed0a3b4d00bf0368e0187f421a86167a08d1dcfa17b130",
+   "layer": 0,
+   "n": 24,
+   "role": "gate"
+  },
+  {
+   "absmax": 16.347524642944336,
+   "expert": 0,
+   "inner_sha256": "1cde39d526fec6c447a44a7c437d8ab88776c1ea80645f623b91032bf56c27a9",
+   "layer": 0,
+   "n": 24,
+   "role": "up"
+  },
+  {
+   "absmax": 16.13698387145996,
+   "expert": 0,
+   "inner_sha256": "1e17e01f9beb858ef6acda77a964e2c94d12115c508f01aa231d2b53612a0caa",
+   "layer": 0,
+   "n": 24,
+   "role": "down"
+  },
+  {
+   "absmax": 15.952962875366211,
+   "expert": 1,
+   "inner_sha256": "cbab4e041037514d7f06518912d468237294c3224852c44ac5e57edbc4d3de3d",
+   "layer": 0,
+   "n": 48,
+   "role": "gate"
+  },
+  {
+   "absmax": 14.896920204162598,
+   "expert": 1,
+   "inner_sha256": "30bf37702b999635b76c7a455d675493a91dd52199f8046d7f81dd801171f66b",
+   "layer": 0,
+   "n": 48,
+   "role": "up"
+  },
+  {
+   "absmax": 20.144134521484375,
+   "expert": 1,
+   "inner_sha256": "148ae03fd87167e5c4e01ab50c9888dde3a80199819e7ab7c0afc84c8b19bdb4",
+   "layer": 0,
+   "n": 50,
+   "role": "down"
+  },
+  {
+   "absmax": 14.33224868774414,
+   "expert": 2,
+   "inner_sha256": "cc1a48710cbbe2e77a872d09fce6a09e73aff913737f29fa821ccbec16fcd855",
+   "layer": 0,
+   "n": 24,
+   "role": "gate"
+  },
+  {
+   "absmax": 10.117827415466309,
+   "expert": 2,
+   "inner_sha256": "bc018ebb990734b5f3d2d89e110f83841c3e3b503412001f798d8e1543fe451b",
+   "layer": 0,
+   "n": 24,
+   "role": "up"
+  },
+  {
+   "absmax": 11.94284725189209,
+   "expert": 2,
+   "inner_sha256": "8edf355df0e1c3e08e04e6c44eea438119c211567a3cac1783013a5ad5826c70",
+   "layer": 0,
+   "n": 24,
+   "role": "down"
+  },
+  {
+   "absmax": 14.753664016723633,
+   "expert": 3,
+   "inner_sha256": "ab77db6b84783d082e4cd41dced9e90f8c8625b83e667e5397f466882f310ec8",
+   "layer": 0,
+   "n": 48,
+   "role": "gate"
+  },
+  {
+   "absmax": 12.542269706726074,
+   "expert": 3,
+   "inner_sha256": "daae85cd2801ab6da1f9e60aa23e2f01a77b0b211aeafaeb3e811f2ba4a9f65e",
+   "layer": 0,
+   "n": 48,
+   "role": "up"
+  },
+  {
+   "absmax": 17.442943572998047,
+   "expert": 3,
+   "inner_sha256": "b745ef73768cad171bf01fa4a4d2033edaa90077cc5e2ddba5707499dc373822",
+   "layer": 0,
+   "n": 50,
+   "role": "down"
+  },
+  {
+   "absmax": 15.900370597839355,
+   "expert": 1,
+   "inner_sha256": "6c0404b131fde40ea5dee108069df3007b411bb588c44082609661a93ecdb1b6",
+   "layer": 1,
+   "n": 32,
+   "role": "gate"
+  },
+  {
+   "absmax": 15.575828552246094,
+   "expert": 1,
+   "inner_sha256": "36110d32afc6a6d9137e036ac67fa30560a81b91fe9326b5a31c7030c388f892",
+   "layer": 1,
+   "n": 32,
+   "role": "up"
+  },
+  {
+   "absmax": 18.070680618286133,
+   "expert": 1,
+   "inner_sha256": "b68d54fcc2bdf9d8f899c4e9a585654cd80d1537d95112b3df77642232461710",
+   "layer": 1,
+   "n": 32,
+   "role": "down"
+  },
+  {
+   "absmax": 13.761136054992676,
+   "expert": 3,
+   "inner_sha256": "35baa37a0f95058d7c75a5ae75cd4fdbbea4879699a1fc4d7457f5449017724d",
+   "layer": 1,
+   "n": 64,
+   "role": "gate"
+  },
+  {
+   "absmax": 14.799339294433594,
+   "expert": 3,
+   "inner_sha256": "114ac06bfba6f28b6efa7fe0333c8e86de397020cfdb195002c76979ac0a7b86",
+   "layer": 1,
+   "n": 64,
+   "role": "up"
+  },
+  {
+   "absmax": 16.84111785888672,
+   "expert": 3,
+   "inner_sha256": "af5b3cb6419ff7c6a6e15b94c423441f4734e0b673cf5b40515daa4df2214d82",
+   "layer": 1,
+   "n": 26,
+   "role": "down"
+  }
+ ],
+ "stride": 7,
+ "table": "c089b4eb"
+}
