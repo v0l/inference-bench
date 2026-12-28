@@ -184,7 +184,7 @@ fn the_pack_tokenizer_splits_with_its_own_patterns() {
 
 #[test]
 fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
-    let config = std::fs::read_to_string(fixtures().join("config.json")).unwrap();
+    let config = std::fs::read_to_string(fixtures().join("checkpoint-config.json")).unwrap();
     let mut want = Spec::from_hf_config_serving(&config).unwrap();
     for name in PACKS {
         let (dir, _) = open("spec", name);

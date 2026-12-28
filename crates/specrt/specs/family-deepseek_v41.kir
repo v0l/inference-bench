@@ -124,70 +124,206 @@ family deepseek_v41 {
     }
     gguf {
         config {
-            "architectures" = { value = ["DeepseekV41ForCausalLM"] };
-            "attention_bias" = { value = false };
-            "candidate_block_size" = { key = "{arch}.attention.indexer.candidate_block_size" };
-            "candidate_source_layer_id" = { key = "{arch}.attention.indexer.candidate_source_layer" };
-            "candidate_topk_blocks" = { key = "{arch}.attention.indexer.candidate_top_k_blocks" };
-            "compress_ratios" = { key = "{arch}.attention.compress_ratios" };
-            "compress_rope_theta" = { key = "{arch}.attention.compress_rope_freq_base" };
-            "dspark_block_size" = { key = "{arch}.dspark.block_size" };
-            "dspark_markov_rank" = { key = "{arch}.dspark.markov_rank" };
-            "dspark_n_routed_experts" = { key = "{arch}.dspark.expert_count" };
-            "dspark_noise_token_id" = { key = "{arch}.dspark.noise_token_id" };
-            "dspark_num_experts_per_tok" = { key = "{arch}.dspark.expert_used_count" };
-            "dspark_target_layer_ids" = { key = "{arch}.dspark.target_layers" };
-            "engram_compressed_vocab_size" = { key = "{arch}.engram.compressed_vocab_size" };
-            "engram_head_dim" = { key = "{arch}.embedding_length_per_layer_input" };
-            "engram_layer_ids" = { key = "{arch}.ple.layers" };
-            "engram_max_ngram_size" = { key = "{arch}.ple.ngram_size" };
-            "engram_n_heads" = { key = "{arch}.ple.heads_per_ngram" };
-            "engram_num_embeddings" = { groups = "{arch}.ple.layers", key = "{arch}.ple.head_vocab_sizes" };
-            "engram_pad_token_id" = { key = "{arch}.engram.pad_token_id" };
-            "engram_vocab_size" = { key = "{arch}.engram.vocab_size" };
-            "hc_eps" = { key = "{arch}.hyper_connection.epsilon" };
-            "hc_mult" = { key = "{arch}.hyper_connection.count" };
-            "hc_sinkhorn_iters" = { key = "{arch}.hyper_connection.sinkhorn_iterations" };
-            "head_dim" = { key = "{arch}.attention.key_length" };
-            "hidden_act" = { value = "silu" };
-            "hidden_size" = { key = "{arch}.embedding_length" };
-            "image_token_id" = { token = "<｜deepseek_image｜>" };
-            "index_head_dim" = { key = "{arch}.attention.indexer.key_length" };
-            "index_n_heads" = { key = "{arch}.attention.indexer.head_count" };
-            "index_source_layer_ids" = { key = "{arch}.attention.indexer.source_layers" };
-            "index_topk" = { key = "{arch}.attention.indexer.top_k" };
-            "kv_source_layer_ids" = { key = "{arch}.attention.kv_source_layers" };
-            "language_model_only" = { value = true };
-            "max_position_embeddings" = { key = "{arch}.context_length" };
-            "model_type" = { value = "deepseek_v41" };
-            "moe_intermediate_size" = { key = "{arch}.expert_feed_forward_length" };
-            "n_routed_experts" = { key = "{arch}.expert_count" };
-            "n_shared_experts" = { key = "{arch}.expert_shared_count" };
-            "norm_topk_prob" = { key = "{arch}.expert_weights_norm" };
-            "num_attention_heads" = { key = "{arch}.attention.head_count" };
-            "num_experts_per_tok" = { key = "{arch}.expert_used_count" };
-            "num_hidden_layers" = { key = "{arch}.block_count" };
-            "num_key_value_heads" = { key = "{arch}.attention.head_count_kv" };
-            "o_groups" = { key = "{arch}.attention.output_group_count" };
-            "o_lora_rank" = { key = "{arch}.attention.output_lora_rank" };
-            "q_lora_rank" = { key = "{arch}.attention.q_lora_rank" };
-            "qk_rope_head_dim" = { key = "{arch}.rope.dimension_count" };
-            "quantization_config" = { value = { expert_dtype = "fp4", quant_method = "fp8", scale_fmt = "ue8m0", weight_block_size = [32, 32] } };
-            "rms_norm_eps" = { key = "{arch}.attention.layer_norm_rms_epsilon" };
-            "rope_scaling.beta_fast" = { key = "{arch}.rope.scaling.yarn_beta_fast" };
-            "rope_scaling.beta_slow" = { key = "{arch}.rope.scaling.yarn_beta_slow" };
-            "rope_scaling.factor" = { key = "{arch}.rope.scaling.factor" };
-            "rope_scaling.original_max_position_embeddings" = { key = "{arch}.rope.scaling.original_context_length" };
-            "rope_scaling.rope_type" = { key = "{arch}.rope.scaling.type" };
-            "rope_theta" = { key = "{arch}.rope.freq_base" };
-            "routed_scaling_factor" = { key = "{arch}.expert_weights_scale" };
-            "scoring_func" = { value = "sqrtsoftplus" };
-            "sliding_window" = { key = "{arch}.attention.sliding_window" };
-            "swiglu_limit" = { item = 0, key = "{arch}.swiglu_clamp_exp" };
-            "tie_word_embeddings" = { value = false };
-            "topk_method" = { value = "noaux_tc" };
-            "vision_config" = { value = {} };
-            "vocab_size" = { rows = "token_embd.weight" };
+            architectures {
+                value = ["DeepseekV41ForCausalLM"];
+            }
+            attention_bias {
+                value = false;
+            }
+            candidate_block_size {
+                key = "{arch}.attention.indexer.candidate_block_size";
+            }
+            candidate_source_layer_id {
+                key = "{arch}.attention.indexer.candidate_source_layer";
+            }
+            candidate_topk_blocks {
+                key = "{arch}.attention.indexer.candidate_top_k_blocks";
+            }
+            compress_ratios {
+                key = "{arch}.attention.compress_ratios";
+            }
+            compress_rope_theta {
+                key = "{arch}.attention.compress_rope_freq_base";
+            }
+            dspark_block_size {
+                key = "{arch}.dspark.block_size";
+            }
+            dspark_markov_rank {
+                key = "{arch}.dspark.markov_rank";
+            }
+            dspark_n_routed_experts {
+                key = "{arch}.dspark.expert_count";
+            }
+            dspark_noise_token_id {
+                key = "{arch}.dspark.noise_token_id";
+            }
+            dspark_num_experts_per_tok {
+                key = "{arch}.dspark.expert_used_count";
+            }
+            dspark_target_layer_ids {
+                key = "{arch}.dspark.target_layers";
+            }
+            engram_compressed_vocab_size {
+                key = "{arch}.engram.compressed_vocab_size";
+            }
+            engram_head_dim {
+                key = "{arch}.embedding_length_per_layer_input";
+            }
+            engram_layer_ids {
+                key = "{arch}.ple.layers";
+            }
+            engram_max_ngram_size {
+                key = "{arch}.ple.ngram_size";
+            }
+            engram_n_heads {
+                key = "{arch}.ple.heads_per_ngram";
+            }
+            engram_num_embeddings {
+                groups = "{arch}.ple.layers";
+                key = "{arch}.ple.head_vocab_sizes";
+            }
+            engram_pad_token_id {
+                key = "{arch}.engram.pad_token_id";
+            }
+            engram_vocab_size {
+                key = "{arch}.engram.vocab_size";
+            }
+            hc_eps {
+                key = "{arch}.hyper_connection.epsilon";
+            }
+            hc_mult {
+                key = "{arch}.hyper_connection.count";
+            }
+            hc_sinkhorn_iters {
+                key = "{arch}.hyper_connection.sinkhorn_iterations";
+            }
+            head_dim {
+                key = "{arch}.attention.key_length";
+            }
+            hidden_act {
+                value = "silu";
+            }
+            hidden_size {
+                key = "{arch}.embedding_length";
+            }
+            image_token_id {
+                token = "<｜deepseek_image｜>";
+            }
+            index_head_dim {
+                key = "{arch}.attention.indexer.key_length";
+            }
+            index_n_heads {
+                key = "{arch}.attention.indexer.head_count";
+            }
+            index_source_layer_ids {
+                key = "{arch}.attention.indexer.source_layers";
+            }
+            index_topk {
+                key = "{arch}.attention.indexer.top_k";
+            }
+            kv_source_layer_ids {
+                key = "{arch}.attention.kv_source_layers";
+            }
+            language_model_only {
+                value = true;
+            }
+            max_position_embeddings {
+                key = "{arch}.context_length";
+            }
+            model_type {
+                value = "deepseek_v41";
+            }
+            moe_intermediate_size {
+                key = "{arch}.expert_feed_forward_length";
+            }
+            n_routed_experts {
+                key = "{arch}.expert_count";
+            }
+            n_shared_experts {
+                key = "{arch}.expert_shared_count";
+            }
+            norm_topk_prob {
+                key = "{arch}.expert_weights_norm";
+            }
+            num_attention_heads {
+                key = "{arch}.attention.head_count";
+            }
+            num_experts_per_tok {
+                key = "{arch}.expert_used_count";
+            }
+            num_hidden_layers {
+                key = "{arch}.block_count";
+            }
+            num_key_value_heads {
+                key = "{arch}.attention.head_count_kv";
+            }
+            o_groups {
+                key = "{arch}.attention.output_group_count";
+            }
+            o_lora_rank {
+                key = "{arch}.attention.output_lora_rank";
+            }
+            q_lora_rank {
+                key = "{arch}.attention.q_lora_rank";
+            }
+            qk_rope_head_dim {
+                key = "{arch}.rope.dimension_count";
+            }
+            quantization_config {
+                value {
+                    expert_dtype = "fp4";
+                    quant_method = "fp8";
+                    scale_fmt = "ue8m0";
+                    weight_block_size = [32, 32];
+                }
+            }
+            rms_norm_eps {
+                key = "{arch}.attention.layer_norm_rms_epsilon";
+            }
+            "rope_scaling.beta_fast" {
+                key = "{arch}.rope.scaling.yarn_beta_fast";
+            }
+            "rope_scaling.beta_slow" {
+                key = "{arch}.rope.scaling.yarn_beta_slow";
+            }
+            "rope_scaling.factor" {
+                key = "{arch}.rope.scaling.factor";
+            }
+            "rope_scaling.original_max_position_embeddings" {
+                key = "{arch}.rope.scaling.original_context_length";
+            }
+            "rope_scaling.rope_type" {
+                key = "{arch}.rope.scaling.type";
+            }
+            rope_theta {
+                key = "{arch}.rope.freq_base";
+            }
+            routed_scaling_factor {
+                key = "{arch}.expert_weights_scale";
+            }
+            scoring_func {
+                value = "sqrtsoftplus";
+            }
+            sliding_window {
+                key = "{arch}.attention.sliding_window";
+            }
+            swiglu_limit {
+                item = 0;
+                key = "{arch}.swiglu_clamp_exp";
+            }
+            tie_word_embeddings {
+                value = false;
+            }
+            topk_method {
+                value = "noaux_tc";
+            }
+            vision_config {
+                value {
+                }
+            }
+            vocab_size {
+                rows = "token_embd.weight";
+            }
         }
         constants {
             "engram.k_weight" = 1.0;
@@ -195,12 +331,12 @@ family deepseek_v41 {
         layer {
             "engram.kv_proj.weight" = "engram_kv.weight";
             "engram.q_weight" = "engram_gate.weight";
-            "hc_attn_base" = "hc_attn_base.weight";
-            "hc_attn_fn" = "hc_attn_fn.weight";
-            "hc_attn_scale" = "hc_attn_scale.weight";
-            "hc_ffn_base" = "hc_ffn_base.weight";
-            "hc_ffn_fn" = "hc_ffn_fn.weight";
-            "hc_ffn_scale" = "hc_ffn_scale.weight";
+            hc_attn_base = "hc_attn_base.weight";
+            hc_attn_fn = "hc_attn_fn.weight";
+            hc_attn_scale = "hc_attn_scale.weight";
+            hc_ffn_base = "hc_ffn_base.weight";
+            hc_ffn_fn = "hc_ffn_fn.weight";
+            hc_ffn_scale = "hc_ffn_scale.weight";
             "mlp.gate.e_score_correction_bias" = "exp_probs_b.bias";
             "mlp.gate.e_score_correction_bias_vl" = "exp_probs_b_vl.bias";
             "mlp.gate.weight" = "ffn_gate_inp.weight";

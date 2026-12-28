@@ -226,7 +226,7 @@ def main():
         manifest[NAME]["experts"] = mxfp4_experts(base)
         for p in [base, *parts]:
             store(p)
-        (OUT / "config.json").write_bytes((t / "ck" / "config.json").read_bytes())
+        (OUT / "checkpoint-config.json").write_bytes((t / "ck" / "config.json").read_bytes())
         pair1_reference(blobs)
         (OUT / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
 
