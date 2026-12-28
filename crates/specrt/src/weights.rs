@@ -85,6 +85,22 @@ fn expert_rows(kind: crate::gguf::GgmlType, data: &[u8], rows: usize, cols: usiz
     Ok(crate::gguf::DeviceRows { parts: vec![Cow::Owned(packed.data().into_owned())], rows: packed.rows, cols })
 }
 
+pub fn pair1_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Stacked; 3]> {
+    let strides = pack.pair1_strides()?;
+    let mut out: [(Vec<u8>, Vec<u16>); 3] = Default::default();
+    for (at, expert) in experts.iter().enumerate() {
+        for ((linear, stride), (tiles, slots)) in pack.pair1_packed(expert)?.into_iter().zip(strides).zip(&mut out) {
+            tiles.extend_from_slice(linear.tiles);
+            tiles.resize((at + 1) * stride, 0);
+            let slot = linear.trellis.scale_slot(&crate::basalt::halves(linear.suh), &crate::basalt::halves(linear.svh));
+            let mut slot = crate::basalt::halves(&slot);
+            kir::trellis::place_slot(&mut slot, stride).map_err(anyhow::Error::msg)?;
+            slots.extend(slot);
+        }
+    }
+    Ok(out.map(|(tiles, slots)| Stacked::Trellis { tiles, slots, shared: Vec::new() }))
+}
+
 pub fn ggml_stack(g: &Gguf, name: &str, shared: Option<&str>, experts: usize, rows: usize, cols: usize, min_stride: usize) -> Result<Stacked> {
     let info = g.tensor(name).with_context(|| format!("{name} is not in the GGUF file"))?;
     ensure!(info.shape == [experts, rows, cols], "{name} has shape {:?}, expected {:?}", info.shape, [experts, rows, cols]);

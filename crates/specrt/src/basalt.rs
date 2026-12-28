@@ -63,11 +63,20 @@ pub struct Pair1Expert {
     pub down: Pair1Linear,
 }
 
-fn halves(bytes: &[u8]) -> Vec<u16> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair1Packed<'a> {
+    pub trellis: Trellis,
+    pub shape: TrellisShape,
+    pub tiles: &'a [u8],
+    pub suh: &'a [u8],
+    pub svh: &'a [u8],
+}
+
+pub(crate) fn halves(bytes: &[u8]) -> Vec<u16> {
     bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
 }
 
-fn parse_pair1_expert(blob: &[u8], types: [u32; 3], hidden: usize, intermediate: usize) -> Result<Pair1Expert> {
+fn split_pair1_expert(blob: &[u8], types: [u32; 3], hidden: usize, intermediate: usize) -> Result<[Pair1Packed<'_>; 3]> {
     for (name, d) in [("embedding_length", hidden), ("expert_feed_forward_length", intermediate)] {
         ensure!(d > 0 && d.is_multiple_of(HADAMARD_BLOCK), "{name} {d} is not a whole number of {HADAMARD_BLOCK} wide Hadamard blocks");
     }
@@ -83,14 +92,22 @@ fn parse_pair1_expert(blob: &[u8], types: [u32; 3], hidden: usize, intermediate:
     let mut take = |bytes: usize| {
         let (head, tail) = rest.split_at(bytes);
         rest = tail;
-        halves(head)
+        head
     };
-    let stored: Vec<Vec<u16>> = plans.iter().map(|(t, s)| take(t.tile_bytes(s.k(), s.n()) as usize)).collect();
+    let stored: Vec<&[u8]> = plans.iter().map(|(t, s)| take(t.tile_bytes(s.k(), s.n()) as usize)).collect();
     let mut linears = Vec::with_capacity(plans.len());
-    for ((trellis, shape), stored) in plans.into_iter().zip(stored) {
-        let tiles = pair1::pair_major_to_tiles(&stored, shape, trellis.tile_words()).map_err(anyhow::Error::msg)?;
+    for ((trellis, shape), tiles) in plans.into_iter().zip(stored) {
         let (suh, svh) = (take(2 * shape.k()), take(2 * shape.n()));
-        linears.push(Pair1Linear { trellis, shape, tiles, suh, svh });
+        linears.push(Pair1Packed { trellis, shape, tiles, suh, svh });
+    }
+    Ok(linears.try_into().expect("three linears"))
+}
+
+fn parse_pair1_expert(packed: [Pair1Packed<'_>; 3]) -> Result<Pair1Expert> {
+    let mut linears = Vec::with_capacity(packed.len());
+    for Pair1Packed { trellis, shape, tiles, suh, svh } in packed {
+        let tiles = pair1::pair_major_to_tiles(&halves(tiles), shape, trellis.tile_words()).map_err(anyhow::Error::msg)?;
+        linears.push(Pair1Linear { trellis, shape, tiles, suh: halves(suh), svh: halves(svh) });
     }
     let [gate, up, down]: [Pair1Linear; 3] = linears.try_into().expect("three linears");
     Ok(Pair1Expert { gate, up, down })
@@ -397,12 +414,35 @@ impl Pack {
         section.get(expert.offset as usize..(expert.offset + expert.bytes) as usize).context("an expert lies outside the experts section")
     }
 
-    pub fn pair1_expert(&self, expert: &Expert) -> Result<Pair1Expert> {
+    pub fn pair1_packed(&self, expert: &Expert) -> Result<[Pair1Packed<'_>; 3]> {
         let table = codebook_table(&self.meta).context("the pack names no stq codebook")?;
         ensure!(table == pair1::TABLE, "codebook table {table:?} is not {}", pair1::TABLE);
-        let dim = |key: &str| self.meta["geometry"][key].as_u64().map(|d| d as usize).with_context(|| format!("the pack's geometry has no {key}"));
+        let (hidden, intermediate) = self.expert_dims()?;
         let types = [expert.gate_up, expert.up, expert.down];
-        parse_pair1_expert(self.expert(expert)?, types, dim("embedding_length")?, dim("expert_feed_forward_length")?).with_context(|| format!("layer {} expert {}", expert.layer, expert.expert))
+        split_pair1_expert(self.expert(expert)?, types, hidden, intermediate).with_context(|| format!("layer {} expert {}", expert.layer, expert.expert))
+    }
+
+    pub fn pair1_expert(&self, expert: &Expert) -> Result<Pair1Expert> {
+        parse_pair1_expert(self.pair1_packed(expert)?)
+    }
+
+    pub fn pair1_strides(&self) -> Result<[usize; 3]> {
+        let layout = self.expert_layout()?.context("the pack has no expert layout")?;
+        let (hidden, intermediate) = self.expert_dims()?;
+        let dims = [(hidden, intermediate), (hidden, intermediate), (intermediate, hidden)];
+        let mut out = [0usize; 3];
+        for expert in &layout.experts {
+            for ((stride, id), (k, n)) in out.iter_mut().zip([expert.gate_up, expert.up, expert.down]).zip(dims) {
+                let trellis = pair1_trellis(id).with_context(|| format!("expert type {} is not STQ PAIR1", expert_type_name(id)))?;
+                *stride = (*stride).max(trellis.tile_bytes(k, n) as usize);
+            }
+        }
+        Ok(out)
+    }
+
+    fn expert_dims(&self) -> Result<(usize, usize)> {
+        let dim = |key: &str| self.meta["geometry"][key].as_u64().map(|d| d as usize).with_context(|| format!("the pack's geometry has no {key}"));
+        Ok((dim("embedding_length")?, dim("expert_feed_forward_length")?))
     }
 }
 

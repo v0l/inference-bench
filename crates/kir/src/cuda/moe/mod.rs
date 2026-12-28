@@ -23,8 +23,12 @@ fn experts(k: &MoeKernel) -> String {
 
 pub fn emit_moe(kernels: &[MoeKernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
+    let mut trellis_prims = false;
     for k in kernels {
         k.validate()?;
+        if matches!(k.family, Family::ExpertsTrellis | Family::ExpertTrellisTable) && !std::mem::replace(&mut trellis_prims, true) {
+            out.push_str(&super::trellis::moe_trellis_prims(k.shape.pair1));
+        }
         match k.family {
             Family::Experts => out.push_str(&experts(k)),
             Family::ExpertTable => {

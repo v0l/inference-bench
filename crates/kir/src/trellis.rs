@@ -20,7 +20,7 @@ pub const MARKERS: [(&str, Codebook); 2] = [("mcg", Codebook::Mcg), ("mul1", Cod
 pub const EXL3: [Codebook; 3] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1];
 pub const ALL: [Codebook; 4] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1, Codebook::Pair1];
 pub const HEADER_HALVES: usize = 1;
-pub const PLACE_HALVES: usize = 4;
+pub const PLACE_HALVES: usize = 2;
 pub const PLACE_UNIT: usize = 64;
 const HEADER_CODEBOOK_SHIFT: u32 = 8;
 
@@ -249,7 +249,7 @@ impl Trellis {
     }
 
     pub fn linear_bytes(&self, k: usize, n: usize) -> u64 {
-        self.tile_bytes(k, n) + scale_slot_bytes(k, n)
+        self.tile_bytes(k, n) + scale_slot_bytes(k, n) + 2 * (self.codebook.slot_halves() - HEADER_HALVES) as u64
     }
 
     pub fn tile_bytes(&self, k: usize, n: usize) -> u64 {
@@ -375,20 +375,12 @@ impl Trellis {
     }
 }
 
-pub fn place_slot(slot: &mut [u16], stride: usize, offset: usize) -> Result<(), String> {
-    for (at, bytes) in [stride, offset].into_iter().enumerate() {
-        let units = u32::try_from(bytes / PLACE_UNIT).ok().filter(|_| bytes.is_multiple_of(PLACE_UNIT));
-        let units = units.ok_or_else(|| format!("an expert at or over {bytes} bytes does not fit a slot header of {PLACE_UNIT} byte units"))?;
-        let to = HEADER_HALVES + 2 * at;
-        slot[to] = units as u16;
-        slot[to + 1] = (units >> 16) as u16;
-    }
+pub fn place_slot(slot: &mut [u16], stride: usize) -> Result<(), String> {
+    let units = u32::try_from(stride / PLACE_UNIT).ok().filter(|_| stride.is_multiple_of(PLACE_UNIT));
+    let units = units.ok_or_else(|| format!("an expert stride of {stride} bytes does not fit a slot header of {PLACE_UNIT} byte units"))?;
+    slot[HEADER_HALVES] = units as u16;
+    slot[HEADER_HALVES + 1] = (units >> 16) as u16;
     Ok(())
-}
-
-pub fn slot_offset(slot: &[u16]) -> usize {
-    let at = HEADER_HALVES + 2;
-    (usize::from(slot[at]) | usize::from(slot[at + 1]) << 16) * PLACE_UNIT
 }
 
 pub fn scale_slot_bytes(k: usize, n: usize) -> u64 {

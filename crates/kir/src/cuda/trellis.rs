@@ -401,15 +401,14 @@ fn down_impl(name: &str, table: bool, paired: bool) -> String {
     )
 }
 
-pub fn moe_trellis_kernels(table: bool, paired: bool) -> String {
+pub fn moe_trellis_prims(paired: bool) -> String {
     let mut out = prims_for(paired);
     out.push_str(&shared_rows());
     out.push_str(&if paired {
         format!(
             r#"__device__ __forceinline__ size_t tr_tile_at(const unsigned short* slot, int expert) {{
     size_t stride = (unsigned)slot[1] | ((unsigned)slot[2] << 16);
-    size_t offset = (unsigned)slot[3] | ((unsigned)slot[4] << 16);
-    return ((size_t)expert * stride + offset) * {PLACE_UNIT};
+    return (size_t)expert * stride * {PLACE_UNIT};
 }}
 
 "#
@@ -425,6 +424,11 @@ pub fn moe_trellis_kernels(table: bool, paired: bool) -> String {
             values = crate::trellis::TILE_VALUES,
         )
     });
+    out
+}
+
+pub fn moe_trellis_kernels(table: bool, paired: bool) -> String {
+    let mut out = String::new();
     let up_name = if table { "moe_up_t_tr" } else { "moe_up_tr" };
     let down_name = if table { "moe_down_t_tr" } else { "moe_down_tr" };
     out.push_str(&up_impl(up_name, table, paired));

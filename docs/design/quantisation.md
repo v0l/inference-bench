@@ -24,7 +24,7 @@ An EXL3 checkpoint (`quant_method = "exl3"`) stores each routed expert linear as
 
 ### STQ PAIR1 experts
 
-A `.basalt` pack's STQ experts are the same trellis with `Codebook::Pair1`: a tile of `n` words (even, 24 to 64, so 1.5 to 4 bits per weight) where each codeword gives weights `2j` and `2j + 1` through the `pair1-w16-v1` row of its rate (`kir::pair1`). `Pack::pair1_expert` turns an expert blob (pair major tiles of gate, up and down, then their scale vectors) into three trellis linears on the CPU. There are no kernels for it yet, so such a pack does not run. The table and tile layout come from Sushi (MIT) and basalt (MIT, `tools/convert/stq.py`), which `tests/cpu/basalt.rs` matches. `inference-bench basalt FILE --expert LAYER:EXPERT` decodes one expert.
+A `.basalt` pack's STQ experts are the same trellis with `Codebook::Pair1`: a tile of `n` words (even, 24 to 64, so 1.5 to 4 bits per weight) where each codeword gives weights `2j` and `2j + 1` through the `pair1-w16-v1` row of its rate (`kir::pair1`). `Pack::pair1_expert` turns an expert blob (pair major tiles of gate, up and down, then their scale vectors) into three trellis linears on the CPU. `moe_up_tr`, `moe_down_tr` and their table forms decode them, with each expert's rate and stride in its slot header; `weights::pair1_stacks` stacks the pack's bytes undecoded. The pack loader does not call it yet, so such a pack does not run. The table and tile layout come from Sushi (MIT) and basalt (MIT, `tools/convert/stq.py`), which `tests/cpu/basalt.rs` matches. `inference-bench basalt FILE --expert LAYER:EXPERT` decodes one expert.
 
 ## Activation quantisation
 
