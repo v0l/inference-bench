@@ -58,6 +58,8 @@ fn basalt_prints_the_sections_and_tensors_of_a_pack_and_refuses_another_file() {
     let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).args(["--json", "--spec"]).output().unwrap();
     let report: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
     assert_eq!((report["spec"]["layers"].as_u64(), report["spec"]["moe"]["experts"].as_u64(), report["spec"]["prelude"]["layers"][0].as_u64()), (Some(2), Some(4), Some(1)));
+    let o = bin().arg("--out").arg(&out).arg("basalt").arg(&pack).args(["--expert", "0:0"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no stq codebook"));
     std::fs::write(dir.join("other"), vec![0u8; 100]).unwrap();
     let o = bin().arg("--out").arg(&out).arg("basalt").arg(dir.join("other")).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not a basalt file"));

@@ -112,6 +112,62 @@ fn routed_experts_are_found_from_both_layouts() {
 }
 
 #[test]
+fn pair1_experts_decode_to_the_weights_stq_py_gives() {
+    let (_dir, pack) = open("pair1", PACKS[1]);
+    let layout = pack.expert_layout().unwrap().unwrap();
+    let want: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("pair1.json")).unwrap()).unwrap();
+    let mut packed = Vec::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(fixtures().join("pair1-dense.bin.gz")).unwrap()).read_to_end(&mut packed).unwrap();
+    let mut dense = packed.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
+    assert_eq!(want["table"], kir::pair1::TABLE_DIGEST);
+    let stride = want["stride"].as_u64().unwrap() as usize;
+    let mut rates = std::collections::BTreeSet::new();
+    for matrices in want["matrices"].as_array().unwrap().chunks(3) {
+        let at = |k: &str| matrices[0][k].as_u64().unwrap() as usize;
+        let expert = layout.experts.iter().find(|e| (e.layer, e.expert) == (at("layer"), at("expert"))).unwrap();
+        let decoded = pack.pair1_expert(expert).unwrap();
+        for (m, linear) in matrices.iter().zip([&decoded.gate, &decoded.up, &decoded.down]) {
+            let name = format!("layer {} expert {} {}", m["layer"], m["expert"], m["role"]);
+            assert_eq!(u64::from(linear.trellis.words), m["n"].as_u64().unwrap(), "{name}");
+            rates.insert(linear.trellis.words);
+            let inner: Vec<u8> = linear.inner().iter().flat_map(|h| h.to_le_bytes()).collect();
+            assert_eq!(hash(&inner), m["inner_sha256"].as_str().unwrap(), "{name} inner tiles");
+            let w = linear.weight();
+            let bound = m["absmax"].as_f64().unwrap() as f32 * f32::EPSILON * 2.0 * kir::trellis::HADAMARD_BLOCK as f32;
+            for (i, got) in w.iter().step_by(stride).enumerate() {
+                let reference = dense.next().unwrap();
+                assert!((got - reference).abs() <= bound, "{name} weight {}: {got} vs {reference}, bound {bound}", i * stride);
+            }
+        }
+    }
+    assert_eq!(dense.next(), None);
+    assert_eq!(rates.into_iter().collect::<Vec<_>>(), [24, 26, 32, 48, 50, 64]);
+}
+
+#[test]
+fn the_codebook_table_is_read_from_both_converters() {
+    let table = kir::pair1::TABLE;
+    for meta in [serde_json::json!({"checkpoint": {"experts": {"codebook": table}}}), serde_json::json!({"stq": {"codebook": table}})] {
+        assert_eq!(specrt::basalt::codebook_table(&meta), Some(table), "{meta}");
+    }
+    assert_eq!(specrt::basalt::codebook_table(&serde_json::json!({"checkpoint": {"tokenizer_sha256": ""}})), None);
+}
+
+#[test]
+fn a_pair1_expert_is_refused_outside_its_table_types_and_size() {
+    let (_dir, stq) = open("pair1-refused", PACKS[1]);
+    let expert = stq.expert_layout().unwrap().unwrap().experts[0];
+    let error = |pack: &Pack, e| format!("{:#}", pack.pair1_expert(&e).unwrap_err());
+    let other_type = error(&stq, specrt::basalt::Expert { down: 39, ..expert });
+    assert!(other_type.contains("is not STQ PAIR1"), "{other_type}");
+    let short = error(&stq, specrt::basalt::Expert { bytes: expert.bytes - 2, ..expert });
+    assert!(short.contains(&format!("takes {} bytes", expert.bytes)), "{short}");
+    let (_dir, mxfp4) = open("pair1-mxfp4", PACKS[0]);
+    let e = mxfp4.expert_layout().unwrap().unwrap().experts[0];
+    assert!(error(&mxfp4, e).contains("no stq codebook"));
+}
+
+#[test]
 fn the_pack_tokenizer_splits_with_its_own_patterns() {
     let (_dir, pack) = open("tokenizer", PACKS[0]);
     let config: Value = serde_json::from_slice(pack.section("tokenizer/tokenizer.json").unwrap()).unwrap();

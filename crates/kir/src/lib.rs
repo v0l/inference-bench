@@ -36,6 +36,7 @@ pub mod msl_gemv;
 #[cfg(feature = "msl")]
 pub mod msl_ops;
 pub mod ops;
+pub mod pair1;
 pub mod prims;
 pub mod recur;
 pub mod residency;

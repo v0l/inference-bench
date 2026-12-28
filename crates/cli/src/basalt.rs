@@ -1,5 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use specrt::basalt::{ExpertLayout, Pack, expert_type_name};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,8 +15,40 @@ pub struct BasaltArgs {
     encode: Option<String>,
     #[arg(long, help = "Also print what the engine builds from the pack: architecture, dims, layers and experts")]
     spec: bool,
+    #[arg(long, value_name = "LAYER:EXPERT", value_parser = expert_at, help = "Also decode one STQ PAIR1 routed expert on the CPU and print the rate, size and SHA-256 of its three matrices")]
+    expert: Option<(usize, usize)>,
     #[arg(long, help = "Print the report as JSON")]
     json: bool,
+}
+
+fn expert_at(at: &str) -> Result<(usize, usize), String> {
+    let parsed = at.split_once(':').and_then(|(l, e)| Some((l.parse().ok()?, e.parse().ok()?)));
+    parsed.ok_or_else(|| format!("{at:?} is not LAYER:EXPERT"))
+}
+
+fn decoded_expert(pack: &Pack, (layer, expert): (usize, usize)) -> Result<Value> {
+    let layout = pack.expert_layout()?.context("the pack has no routed experts")?;
+    let found = layout.experts.iter().find(|e| (e.layer, e.expert) == (layer, expert)).with_context(|| format!("the pack has no expert {expert} in layer {layer}"))?;
+    let started = std::time::Instant::now();
+    let decoded = pack.pair1_expert(found)?;
+    let matrices: Vec<Value> = [("gate", &decoded.gate), ("up", &decoded.up), ("down", &decoded.down)]
+        .into_iter()
+        .map(|(role, linear)| {
+            let inner: Vec<u8> = linear.inner().iter().flat_map(|h| h.to_le_bytes()).collect();
+            let weight = linear.weight();
+            json!({
+                "role": role,
+                "bits": linear.trellis.bits(),
+                "k": linear.shape.k(),
+                "n": linear.shape.n(),
+                "inner_sha256": Sha256::digest(&inner).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                "absmax": weight.iter().fold(0f32, |m, w| m.max(w.abs())),
+                "rms": (weight.iter().map(|&w| f64::from(w) * f64::from(w)).sum::<f64>() / weight.len() as f64).sqrt(),
+            })
+        })
+        .collect();
+    tracing::info!(layer, expert, ms = started.elapsed().as_millis() as u64, "basalt: decoded a PAIR1 expert on the CPU");
+    Ok(json!({"layer": layer, "expert": expert, "bytes": found.bytes, "matrices": matrices}))
 }
 
 fn expert_types(layout: &ExpertLayout) -> BTreeMap<(u32, u32, u32), (usize, u64)> {
@@ -133,6 +166,9 @@ pub fn run(args: &BasaltArgs) -> Result<()> {
     if args.spec {
         report["spec"] = spec_report(&args.file)?;
     }
+    if let Some(at) = args.expert {
+        report["decoded"] = decoded_expert(&pack, at).inspect_err(|e| tracing::error!("basalt: decoding expert {at:?} failed: {e:#}"))?;
+    }
     match args.json {
         true => println!("{}", serde_json::to_string_pretty(&report)?),
         false => {
@@ -142,6 +178,14 @@ pub fn run(args: &BasaltArgs) -> Result<()> {
             }
             if !report["token_ids"].is_null() {
                 println!("\ntoken ids {}", report["token_ids"]);
+            }
+            let decoded = &report["decoded"];
+            if !decoded.is_null() {
+                println!("\nexpert {} of layer {} ({} bytes)", decoded["expert"], decoded["layer"], decoded["bytes"]);
+                for m in decoded["matrices"].as_array().into_iter().flatten() {
+                    let role = m["role"].as_str().unwrap_or("");
+                    println!("  {role:<4} {} bpw {}x{} absmax {} rms {} inner sha256 {}", m["bits"], m["k"], m["n"], m["absmax"], m["rms"], m["inner_sha256"].as_str().unwrap_or(""));
+                }
             }
         }
     }

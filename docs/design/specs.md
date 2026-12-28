@@ -49,7 +49,8 @@ Shared defaults live in `family-base.kir`; the other families `extends = "base"`
 | config multipliers (embedding, attention scale, residual, logits divisor) | `[multipliers] embedding`, `attention`, `residual`, `logits_divisor` (each names a config key) |
 | layers without rotary embedding (NoPE) | `[rope] nope_flags` (a config key holding 0/1 per layer) |
 | GGUF metadata keys and tensor names | `[gguf.keys]` (`{arch}` is replaced), `[gguf.tensors]` |
-| GGUF rope scaling and pre-tokenizers | `[gguf.rope_scaling]`, `unscaled`, `[gguf.pretokenizers]` |
+| GGUF rope scaling and pre-tokenizers | `[gguf.rope_scaling]`, `unscaled`, `[gguf.pretokenizers]` (one regex, or a list applied in order) |
+| HF config rebuilt from GGUF metadata, and tensors the file leaves out | `[gguf.config]` (`key`, `item`, `groups`, `rows`, `token`, `value`), `[gguf.constants]` |
 
 What stays in Rust is the schema: the `Quant`, `ActQuant`, `Activation` and `RopeScalingKind` enums,
 the arithmetic of each scaling kind, and the layout rules (one MLP quant for the first layers, the

@@ -1,6 +1,6 @@
 # GGUF
 
-specrt loads a llama.cpp GGUF file directly: `model` is the `.gguf` path in the server config or the Models page. Spec, tokenizer, chat template and stop tokens come from the file.
+specrt loads a llama.cpp GGUF file directly, and a `.basalt` pack the same way: `model` is the `.gguf` or `.basalt` path (part 1 of a pack in parts) in the server config or the Models page. Spec, tokenizer, chat template and stop tokens come from the file.
 
 ## Supported
 
@@ -17,6 +17,7 @@ specrt loads a llama.cpp GGUF file directly: `model` is the `.gguf` path in the 
 - `crates/specrt/src/weights.rs`: `Checkpoint` answers HF tensor names by mapping them to `blk.N.*`. Shapes are stored `[cols, rows]` and reversed.
 - `llama` files store Q and K rows permuted for interleaved rope; the reader undoes it by reordering whole rows (works on quantised rows). Llama 3 rope scaling comes from `rope_freqs.weight`, checked against the recomputed factors.
 - `general.file_type` is not trusted: the spec quant comes from the tensor types.
+- A `.basalt` pack: `Gguf::open` builds the metadata from `meta.gguf_kv` and the tensor table from `meta.tensors`; the tokenizer and chat template come from the pack's `tokenizer/` sections. A family with `[gguf.config]` rebuilds the HF `config.json` from the metadata, so the spec goes through the same family path as a checkpoint; `[gguf.constants]` gives a tensor the pack folds into another (`deepseek41`: `engram_gate.weight` binds as `q_weight`, `k_weight` is ones). Dense F32 and BF16 tensors load; the block formats and experts do not yet.
 - qwen35: `family-qwen3_5.kir` maps metadata keys (`[gguf.keys]` in `family-base.kir`), tensor names (`[gguf.layer]`, `[gguf.mtp]`) and converter changes (`a_stored_negated`, norms already carrying `+1`, output gate, interleaved mrope). llama.cpp tiles the value heads; specrt keeps the tensors as stored and sets `[linear_attention] v_heads = "tiled"`, so the kernels read the key head of value head `h` as `h % key_heads`.
 
 ## Quant paths

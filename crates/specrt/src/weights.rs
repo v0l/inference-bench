@@ -2488,7 +2488,7 @@ impl Checkpoint {
             ensure!(trellis.dtype == Dtype::I16, "{m}.trellis is {:?}, not I16", trellis.dtype);
             let codebook = kir::trellis::MARKERS.iter().find(|(name, _)| self.has(&format!("{m}.{name}"))).map_or(kir::trellis::Codebook::ThreeInst, |(_, c)| *c);
             let (stored, shape) = kir::trellis::Trellis::from_shape(&trellis.shape, codebook).map_err(|e| anyhow::anyhow!("{m}: {e}"))?;
-            ensure!(stored.bits == t.bits, "{m} stores {} bits per weight but the config says {}", stored.bits, t.bits);
+            ensure!(stored.words == t.words, "{m} stores {} bits per weight but the config says {}", stored.bits(), t.bits());
             ensure!((shape.k(), shape.n()) == (k, n), "{m}.trellis covers {}x{}, expected {k}x{n}", shape.k(), shape.n());
             let half = |name: &str, len: usize| -> Result<Vec<u16>> {
                 let v = self.shaped(&format!("{m}.{name}"), &[len])?;

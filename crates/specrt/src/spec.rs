@@ -2508,7 +2508,7 @@ fn expert_trellis(rule: &crate::family::FamilyQuant, q: &serde_json::Value) -> R
             other.map_or(serde_json::Value::Null, |o| o.1.clone())
         );
     }
-    let t = kir::trellis::Trellis { bits: u8::try_from(bits).with_context(|| format!("{bits} trellis bits"))?, codebook };
+    let t = kir::trellis::Trellis::whole(u8::try_from(bits).with_context(|| format!("{bits} trellis bits"))?, codebook);
     t.validate().map_err(anyhow::Error::msg)?;
     Ok(Some(t))
 }
