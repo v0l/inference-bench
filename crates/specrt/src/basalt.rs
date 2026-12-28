@@ -20,6 +20,8 @@ const SECTION_NAME_BYTES: usize = 64;
 const MAX_PARTS: usize = 99;
 const FIRST_SUFFIX: &str = "-01.basalt";
 const TENSOR_SECTION: &str = "gguf";
+const DRAFTER_SECTIONS: [&str; 2] = ["dspark/", "mtp/"];
+const PROJECTOR_SECTIONS: &str = "vision/";
 const EXPERT_LAYOUT_VERSION: u32 = 8;
 const PAIR1_FIRST_TYPE: u32 = 192;
 
@@ -314,6 +316,38 @@ impl Pack {
         }
         out.sort_by(|a, b| (&a.section, a.offset).cmp(&(&b.section, b.offset)));
         Ok(out)
+    }
+
+    pub fn is_later_part(path: &Path) -> Result<bool> {
+        Ok(Header { bytes: &map_part(path)? }.part() > 0)
+    }
+
+    pub fn is_companion(&self, section: &str) -> bool {
+        DRAFTER_SECTIONS.iter().chain([&PROJECTOR_SECTIONS]).any(|p| section.starts_with(*p))
+    }
+
+    fn bytes_under(&self, prefixes: &[&str]) -> u64 {
+        self.sections.iter().filter(|s| prefixes.iter().any(|p| s.name.starts_with(p))).map(|s| s.bytes).sum()
+    }
+
+    pub fn drafter_bytes(&self) -> u64 {
+        self.bytes_under(&DRAFTER_SECTIONS)
+    }
+
+    pub fn projector_bytes(&self) -> u64 {
+        self.bytes_under(&[PROJECTOR_SECTIONS])
+    }
+
+    pub fn table_section(&self) -> Option<&str> {
+        self.meta["engram"]["section"].as_str()
+    }
+
+    pub fn table_row_bytes(&self) -> Option<u64> {
+        self.meta["engram"]["row_bytes"].as_u64()
+    }
+
+    pub fn has_experts(&self) -> bool {
+        self.find("experts").is_some()
     }
 
     pub fn parts(&self) -> Vec<&Path> {

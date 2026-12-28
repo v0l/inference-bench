@@ -106,6 +106,9 @@ pub fn resolve_spec(model: &str) -> Result<Spec> {
 
 pub fn complete_spec(spec: &mut Spec) -> Result<()> {
     if crate::gguf::holds_gguf_tables(&spec.repo) || spec.vision.is_some() {
+        if Path::new(&spec.repo).extension().is_some_and(|e| e == crate::basalt::EXTENSION) && Path::new(&spec.repo).exists() {
+            spec.stored = crate::gguf::Gguf::open(Path::new(&spec.repo))?.stored_sizes(spec)?;
+        }
         return Ok(());
     }
     if let Ok(path) = find_in_snapshot(&spec.repo, "config.json") {

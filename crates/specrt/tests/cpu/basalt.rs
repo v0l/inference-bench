@@ -179,6 +179,7 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         let got = resolve_spec(path.to_str().unwrap()).unwrap();
         want.name = got.name.clone();
         want.repo = got.repo.clone();
+        want.stored = got.stored.clone();
         want.mtp = None;
         want.vision = None;
         assert_eq!(got.dims, want.dims, "{name}");

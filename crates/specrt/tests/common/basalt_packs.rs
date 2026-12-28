@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const PACKS: [&str; 2] = ["tiny-deepseek-v41", "tiny-deepseek-v41-stq"];
 
 pub fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/basalt")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/basalt")
 }
 
 pub fn manifest() -> Value {

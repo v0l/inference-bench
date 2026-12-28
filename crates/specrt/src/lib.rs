@@ -86,6 +86,7 @@ pub mod stage;
 pub mod state;
 pub mod statepool;
 pub mod storage;
+pub mod stored;
 pub mod structure;
 pub mod tma;
 pub mod tp;

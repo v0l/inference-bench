@@ -262,7 +262,7 @@ enum Cmd {
     },
     #[command(about = "Plan how a model splits into pipeline stages across the devices of a server config")]
     Plan {
-        #[arg(long, help = "Spec name or path")]
+        #[arg(long, help = "Spec name or path, or a .gguf or .basalt model file")]
         spec: String,
         #[arg(long, help = "Server config with a [placement] section")]
         config: PathBuf,
@@ -554,7 +554,7 @@ fn specs_command(data: &Path, cmd: &SpecsCmd) -> Result<()> {
 fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, slots: Option<usize>, objective: Option<&str>, probe: bool) -> Result<()> {
     use inference_bench_core::specrt_placement::Objective;
     let path = resolve_spec_names(data, spec);
-    let spec = inference_bench_core::specrt_spec::Spec::load(Path::new(&path))?;
+    let spec = if specrt::gguf::holds_gguf_tables(&path) { specrt::engine::resolve_spec(&path)? } else { inference_bench_core::specrt_spec::Spec::load(Path::new(&path))? };
     let server = inference_bench_server::ServerConfig::load(config)?;
     let mut spec = spec;
     if let Some(r) = &server.runtime {
@@ -579,9 +579,38 @@ fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, 
     if probe {
         probe_links(&mut placement);
     }
+    if let Some(s) = &spec.stored {
+        let gb = |b: u64| b as f64 / 1e9;
+        let experts: Vec<u64> = s.experts.iter().flatten().copied().collect();
+        println!(
+            "{}: {:.1} GB: {} experts {:.1} GB ({:.1} to {:.1} MB each), row tables {:.1} GB, drafter {:.1} GB, projector {:.1} GB, everything else {:.1} GB",
+            s.file.display(),
+            gb(s.total()),
+            experts.len(),
+            gb(experts.iter().sum()),
+            experts.iter().min().map_or(0.0, |&b| b as f64 / 1e6),
+            experts.iter().max().map_or(0.0, |&b| b as f64 / 1e6),
+            gb(s.table()),
+            gb(s.drafter),
+            gb(s.projector),
+            gb(s.layers.iter().map(|l| l.resident()).sum::<u64>() + s.embedding + s.head)
+        );
+    }
+    let mut refused = None;
+    let mut placed = false;
     for objective in objectives {
         placement.objective = objective;
-        print!("{}", placement.place(&spec)?.render());
+        match placement.place(&spec) {
+            Ok(p) => {
+                placed = true;
+                print!("{}", p.render());
+            }
+            Err(e) if !placement.devices.is_empty() => {
+                println!("{objective:?}, VRAM only: {e:#}");
+                refused = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
     }
     if !placement.devices.is_empty() {
         for mode in [specrt::options::Profile::MaxPerformance, specrt::options::Profile::LowMemory] {
@@ -589,12 +618,21 @@ fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, 
             let source = specrt::storage::TierSource::local(None);
             let request = specrt::solve::PlacementRequest { mode, target, pins: Default::default(), devices: &placement.devices, spec: &spec, tiers: Some(&source) };
             match specrt::solve::solve(&request) {
-                Ok(solved) => println!("{mode:?}: {}", solved.log_line()),
+                Ok(solved) => {
+                    placed = true;
+                    println!("{mode:?}: {}", solved.log_line());
+                    if let Some(storage) = solved.storage.as_ref().filter(|_| solved.placement.stages.iter().any(|s| s.offloaded_bytes > 0)) {
+                        print!("{}{}", solved.placement.render(), storage.text());
+                    }
+                }
                 Err(e) => println!("{mode:?}: {e:#}"),
             }
         }
     }
-    Ok(())
+    match refused {
+        Some(e) if !placed => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn probe_links(placement: &mut inference_bench_core::specrt_placement::PlacementConfig) {

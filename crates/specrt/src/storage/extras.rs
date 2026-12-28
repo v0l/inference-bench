@@ -46,6 +46,9 @@ pub fn extras_from_spec(spec: &Spec, prefill_chunk: usize) -> Extras {
     ple(spec, &mut x);
     x.hyper_bytes = gated_residual_bytes(spec);
     x.vision_bytes = spec.vision.as_ref().map_or(0, vision_bytes);
+    if let Some(s) = &spec.stored {
+        from_file(spec, s, &mut x);
+    }
     let pc = &spec.runtime.prefix_cache;
     if pc.enabled {
         let per_snapshot = crate::state::sequence_bytes(spec) + pc.snapshot_interval as u64 * crate::state::kv_block_bytes(spec, 1) as u64 / crate::codegen::PAGE as u64;
@@ -128,6 +131,24 @@ fn engram(spec: &Spec, x: &mut Extras) {
         x.engram_row_bytes = row.max(1);
         x.engram_rows_per_token = (touched / x.engram_row_bytes as f64).round() as u64;
     }
+}
+
+fn from_file(spec: &Spec, s: &crate::stored::StoredSizes, x: &mut Extras) {
+    x.expert_sizes = if s.largest_expert().is_some() { s.experts.clone() } else { Vec::new() };
+    x.hyper_bytes = s.residual();
+    x.vision_bytes = s.projector;
+    x.drafter_bytes = s.drafter;
+    x.engram_bytes = s.table();
+    x.engram_in_anatomy = x.engram_bytes;
+    x.engram_by_layer = s.layers.iter().enumerate().filter(|(_, l)| l.table > 0).map(|(i, l)| (i, l.table)).collect();
+    x.engram_tables = x.engram_by_layer.len() as u64;
+    x.engram_row_bytes = s.table_row.max(1);
+    x.engram_row_cache_bytes = super::row_cache_bytes(spec.runtime.offload.row_cache_mb, x.engram_tables);
+    let reads = |p: &crate::spec::Prelude| -> u64 {
+        let rows = p.host.values().filter(|r| !r.scale);
+        rows.map(|r| p.int_scratch.get(&r.index).and_then(|e| crate::state::dim(spec, e).ok()).unwrap_or(1) as u64).sum()
+    };
+    x.engram_rows_per_token = spec.prelude.as_ref().map_or(0, reads) * x.engram_tables;
 }
 
 fn ple(spec: &Spec, x: &mut Extras) {

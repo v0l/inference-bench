@@ -13,6 +13,7 @@ pub enum Source {
     SpecToml,
     HfConfig,
     GgufMetadata,
+    BasaltPack,
 }
 
 impl Source {
@@ -21,6 +22,7 @@ impl Source {
             Source::SpecToml => "spec TOML",
             Source::HfConfig => "config.json",
             Source::GgufMetadata => "GGUF metadata",
+            Source::BasaltPack => "basalt pack",
         }
     }
 }
@@ -60,6 +62,7 @@ impl View {
     fn from_described(m: &LocalModel, d: inference_bench_core::fit::Described) -> Result<View, String> {
         let source = match m.format {
             Format::Gguf => Source::GgufMetadata,
+            Format::Basalt => Source::BasaltPack,
             Format::Spec => Source::SpecToml,
             Format::Safetensors => Source::HfConfig,
         };

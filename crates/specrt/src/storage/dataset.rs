@@ -62,9 +62,9 @@ impl Access {
     }
 }
 
-const ANY_WEIGHT_HOME: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable, TierKind::Nvme, TierKind::Network];
+const ANY_WEIGHT_HOME: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable, TierKind::ModelFile, TierKind::Nvme, TierKind::Network];
 const HOT_PATH: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable];
-const GATHERABLE: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable, TierKind::Nvme];
+const GATHERABLE: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable, TierKind::ModelFile, TierKind::Nvme];
 const COMPUTE_MEMORY: &[TierKind] = &[TierKind::Vram, TierKind::HostPageable];
 const COLD_OK: &[TierKind] = &[TierKind::Vram, TierKind::PeerVram, TierKind::HostPinned, TierKind::HostPageable, TierKind::Nvme];
 
@@ -137,10 +137,10 @@ impl Dataset {
     pub fn legal(self) -> &'static [TierKind] {
         match self {
             Dataset::Weights | Dataset::Experts | Dataset::SharedExperts | Dataset::Head | Dataset::Drafter => ANY_WEIGHT_HOME,
-            Dataset::Embedding | Dataset::Engram | Dataset::PleTable => GATHERABLE,
+            Dataset::Embedding | Dataset::Engram | Dataset::PleTable | Dataset::VisionTower => GATHERABLE,
             Dataset::HyperConnection => HOT_PATH,
             Dataset::KvFull | Dataset::KvWindow | Dataset::KvCompressed | Dataset::RecurrentState => HOT_PATH,
-            Dataset::VisionTower | Dataset::PromptCache => COLD_OK,
+            Dataset::PromptCache => COLD_OK,
             Dataset::Activations | Dataset::Workspace => COMPUTE_MEMORY,
         }
     }

@@ -1,7 +1,7 @@
 use super::extras::{extras_from_spec, extras_with_checkpoint};
 use super::plan::{PlanParams, demands, plan};
 use super::report::{PlanReport, ReportRow};
-use super::tier::{Card, MachineCaps, MachineProfile, MachineTiers};
+use super::tier::{Card, MachineCaps, MachineProfile};
 use crate::anatomy::ModelAnatomy;
 use crate::spec::Spec;
 use crate::structure::Structure;
@@ -42,7 +42,7 @@ pub fn plan_report(i: &EnginePlanInput) -> PlanReport {
     let nvme_free = profile.as_ref().and_then(|p| p.nvme_path.as_ref()).map_or(0, |d| crate::sessions::available_bytes(std::path::Path::new(d)));
     let card = Card { free_bytes: i.vram_free, bandwidth_gbs: None, budget: (i.vram_budget > 0).then_some(i.vram_budget), context_overhead: 0 };
     let caps = MachineCaps { cards: vec![card], unified: false, ram_available: ram, vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM, ram_reserve: 0, nvme_free, network_free: 0 };
-    let tiers = MachineTiers::build(&caps, profile.as_ref());
+    let tiers = super::machine::tiers_for(i.spec, &caps, profile.as_ref());
     let mut report = PlanReport::new(&plan(&demands, &tiers), &[]);
     if let Some(loc) = table_location(i.table_dir, i.checkpoint_dir) {
         mark_table_source(&mut report, &loc);

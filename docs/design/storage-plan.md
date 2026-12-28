@@ -19,13 +19,13 @@ Defined in `crates/specrt/src/storage/dataset.rs`. Each dataset has an access un
 
 ## Tiers and the machine profile
 
-`Tier` is `Vram(card)`, `PeerVram(card)`, `HostPinned`, `HostPageable`, `Nvme` or `Network`. Capacity is measured: free VRAM per card minus the reserve, available RAM minus the RAM reserve, free space of the NVMe path. A unified memory machine is one pool. A machine with no card places everything in pageable RAM.
+`Tier` is `Vram(card)`, `PeerVram(card)`, `HostPinned`, `HostPageable`, `ModelFile`, `Nvme` or `Network`. `ModelFile` is the `.basalt` pack itself: its bytes are already on disk, so it needs no free space, and its speed is the profile's disk that holds the file. Capacity is measured: free VRAM per card minus the reserve, available RAM minus the RAM reserve, free space of the NVMe path. A unified memory machine is one pool. A machine with no card places everything in pageable RAM.
 
 Bandwidth comes only from the stored profile (`MachineProfile`, `hostbench.json` in the data dir), written by `hostbench --profile` from the pinned and pageable copies of 16 MiB and larger and the NVMe O_DIRECT reads of 16 MiB and larger, and merged with earlier runs. When a tier that carries traffic has no measured number the bound is `Unmeasured` and no speed is given.
 
 ## Placement rule
 
-Each dataset is cut into chunks at its access unit (see Chunking). Chunks are sorted by decode bytes moved per resident byte, highest first, and each goes to the fastest legal tier with room, tiers ordered VRAM, peer VRAM, pinned RAM, pageable RAM, NVMe. Scratch datasets and the embedding sort first. A demand that names a card (a pipeline stage owns a layer range, its weights, shared experts, KV, state and scratch live on that stage's card) is only offered that card's VRAM, plus the host tiers. Whatever fits nowhere is reported as unplaced.
+Each dataset is cut into chunks at its access unit (see Chunking). Chunks are sorted by decode bytes moved per resident byte, highest first, and each goes to the fastest legal tier with room, tiers ordered VRAM, peer VRAM, pinned RAM, pageable RAM, model file, NVMe. Experts of different sizes take a slot of the largest one in memory and their own bytes in the model file. Scratch datasets and the embedding sort first. A demand that names a card (a pipeline stage owns a layer range, its weights, shared experts, KV, state and scratch live on that stage's card) is only offered that card's VRAM, plus the host tiers. Whatever fits nowhere is reported as unplaced.
 
 ## Reading the plan
 

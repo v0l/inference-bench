@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dev-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true

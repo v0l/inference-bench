@@ -2,15 +2,25 @@ use super::{Kind, Search, Solved, TYPICAL_REQUEST};
 use crate::anatomy::ModelAnatomy;
 use crate::options::Profile;
 use crate::placement::{Objective, Placement, Spill, evaluate_spilled};
-use crate::storage::{Card, Dataset, MachineInput, MachinePlan, PlanRow, Stage as PlanStage, Tier, TierSource, expert_split, machine_plan};
+use crate::spec::Spec;
+use crate::storage::{Card, Dataset, MachineInput, MachinePlan, PlanRow, Stage as PlanStage, StoragePlan, Tier, TierSource, expert_split, machine_plan};
 
 fn layer_count(search: &Search) -> usize {
     ModelAnatomy::new(search.req.spec, 0, None).layers.len()
 }
 
 fn tier_summary(mp: &MachinePlan) -> String {
-    let (vram, host, nvme) = expert_split(&mp.plan);
-    format!("experts {vram} in VRAM, {host} in host RAM, {nvme} on NVMe")
+    let (vram, host, disk) = expert_split(&mp.plan);
+    let place = if mp.tiers.slots.iter().any(|s| s.tier == Tier::ModelFile) { "in the model file" } else { "on NVMe" };
+    format!("experts {vram} in VRAM, {host} in host RAM, {disk} {place}")
+}
+
+fn tables_off_card(spec: &Spec, plan: &StoragePlan, stage: &PlanStage) -> u64 {
+    let tables = |l: usize| crate::anatomy::host_table_bytes(spec, l);
+    let total: u64 = (0..spec.layers.count).map(tables).sum();
+    let off: u64 = plan.rows.iter().filter(|r| r.dataset == Dataset::Engram && r.tier.card() != Some(stage.card)).map(|r| r.bytes_resident).sum();
+    let here: u64 = (stage.start..stage.end).map(tables).sum();
+    (here as u128 * off as u128 / total.max(1) as u128) as u64
 }
 
 impl Search<'_> {
@@ -49,7 +59,7 @@ impl Search<'_> {
                 let off: Vec<&PlanRow> = mp.plan.rows.iter().filter(|r| r.card == Some(s.card) && !matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_))).collect();
                 let moved = |r: &&&PlanRow| matches!(r.dataset, Dataset::Weights | Dataset::Experts | Dataset::SharedExperts | Dataset::HyperConnection);
                 Spill {
-                    offloaded_bytes: off.iter().filter(moved).map(|r| r.bytes_resident).sum(),
+                    offloaded_bytes: off.iter().filter(moved).map(|r| r.bytes_resident).sum::<u64>() + tables_off_card(self.req.spec, &mp.plan, s),
                     streamed_secs: off.iter().map(|r| mp.tiers.gbs(r.tier).map_or(0.0, |g| r.decode_bytes_per_token as f64 / (g * 1e9))).sum(),
                 }
             })

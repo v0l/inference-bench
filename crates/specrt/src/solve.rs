@@ -631,7 +631,7 @@ pub fn solve_on(req: &PlacementRequest, targets: &[kir::Target]) -> Result<Solve
     }
     let cards = solve_cards(&search, req);
     let Some(source) = req.tiers else { return cards };
-    let wants_tiers = req.spec.moe.is_some() && cards.as_ref().map_or(true, |s| s.shortfall.is_some());
+    let wants_tiers = (req.spec.moe.is_some() || req.spec.stored.is_some()) && cards.as_ref().map_or(true, |s| s.shortfall.is_some());
     if wants_tiers {
         match search.tiered(source) {
             Ok(s) => return Ok(s),

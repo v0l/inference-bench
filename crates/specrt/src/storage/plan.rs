@@ -23,12 +23,22 @@ pub struct Demand {
     pub skew: Option<Vec<f64>>,
     pub host_cache: u64,
     pub resident_first: bool,
+    #[serde(default)]
+    pub unit_sizes: Option<Vec<u64>>,
 }
 
 impl Demand {
     pub fn uniform(dataset: Dataset, bytes_total: u64, units: u64, touched_decode: u64, touched_prefill: u64) -> Self {
         let units = units.max(1);
-        Demand { dataset, card: None, bytes_total, units, unit_bytes: bytes_total.div_ceil(units), touched_decode, touched_prefill, skew: None, host_cache: 0, resident_first: false }
+        Demand { dataset, card: None, bytes_total, units, unit_bytes: bytes_total.div_ceil(units), touched_decode, touched_prefill, skew: None, host_cache: 0, resident_first: false, unit_sizes: None }
+    }
+
+    pub fn with_unit_sizes(mut self, slot: u64, sizes: Vec<u64>) -> Self {
+        assert_eq!(sizes.len() as u64, self.units, "one size for each unit");
+        assert_eq!(sizes.iter().sum::<u64>(), self.bytes_total, "the sizes add up to the dataset");
+        self.unit_bytes = sizes.iter().copied().fold(slot, u64::max);
+        self.unit_sizes = Some(sizes);
+        self
     }
 
     pub fn with_skew(mut self, weights: Vec<f64>) -> Self {
@@ -95,6 +105,8 @@ pub struct Extras {
     pub workspace_bytes: u64,
     pub embedding_row_bytes: u64,
     pub expert_entry_bytes: Option<u64>,
+    pub expert_sizes: Vec<Vec<u64>>,
+    pub drafter_bytes: u64,
     pub expert_skew: Option<Vec<f64>>,
 }
 
@@ -164,7 +176,7 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     let entry = x.expert_entry_bytes;
     let experts_per_layer = a.moe.as_ref().map_or(0, |m| m.experts) as u64;
     let routed_of = |l: &crate::anatomy::LayerInfo| match (l.moe, entry) {
-        (true, Some(e)) => e * experts_per_layer,
+        (true, Some(e)) if x.expert_sizes.is_empty() => e * experts_per_layer,
         _ => l.routed_bytes(),
     };
     let ctx = p.ctx as u64;
@@ -188,6 +200,10 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
             let active = m.active.unwrap_or(m.experts).min(m.experts) as u64;
             let touched = routed / units.max(1) * active * moe_layers;
             let mut d = Demand::uniform(Dataset::Experts, routed, units, touched, routed / chunk).on_card(card);
+            let sizes: Vec<u64> = x.expert_sizes.iter().take(end).skip(start).flatten().copied().collect();
+            if sizes.len() as u64 == units {
+                d = d.with_unit_sizes(entry.unwrap_or(0), sizes);
+            }
             if let Some(w) = &x.expert_skew {
                 let lo = moe_before(start) * m.experts;
                 let hi = lo + units as usize;
@@ -224,11 +240,11 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
             out.push(Demand::uniform(Dataset::Activations, x.activations_bytes, 1, 0, 0).on_card(card));
         }
     }
-    let embedding = 2 * a.embedding_params;
+    let embedding = a.embedding_bytes;
     let row = if x.embedding_row_bytes > 0 { x.embedding_row_bytes } else { embedding.div_ceil(a.embedding_params.max(1)) };
     let embed_touched = if a.head_tied { embedding } else { row };
     out.push(Demand::uniform(Dataset::Embedding, embedding, (embedding / row.max(1)).max(1), embed_touched, row).on_card(first_card).resident_first());
-    let head = crate::anatomy::quant_bytes(a.head_params, a.head_quant);
+    let head = a.head_bytes;
     if head > 0 {
         out.push(Demand::uniform(Dataset::Head, head, 1, head, head / chunk).on_card(last_card).resident_first());
     }
@@ -243,6 +259,8 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
     }
     if a.mtp_bytes > 0 {
         out.push(Demand::uniform(Dataset::Drafter, a.mtp_bytes, a.mtp_layers.max(1) as u64, a.mtp_bytes, a.mtp_bytes / chunk).on_card(last_card));
+    } else if x.drafter_bytes > 0 {
+        out.push(Demand::uniform(Dataset::Drafter, x.drafter_bytes, 1, 0, 0).on_card(last_card));
     }
     if x.vision_bytes > 0 {
         out.push(Demand::uniform(Dataset::VisionTower, x.vision_bytes, 1, 0, 0));
@@ -260,6 +278,8 @@ pub struct PlanRow {
     pub tier: Tier,
     pub units: u64,
     pub bytes_resident: u64,
+    #[serde(default)]
+    pub bytes_reserved: u64,
     pub bytes_total: u64,
     pub fraction: f64,
     pub decode_bytes_per_token: u64,
@@ -337,7 +357,7 @@ impl StoragePlan {
     }
 
     pub fn bytes_on_card(&self, card: usize) -> u64 {
-        self.rows.iter().filter(|r| r.tier.card() == Some(card)).map(|r| r.bytes_resident).sum()
+        self.rows.iter().filter(|r| r.tier.card() == Some(card)).map(|r| r.bytes_reserved).sum()
     }
 }
 
@@ -345,6 +365,7 @@ struct Chunk {
     dataset: usize,
     index: usize,
     units: u64,
+    sizes: Option<Vec<u64>>,
     traffic_decode: f64,
     traffic_prefill: f64,
     density: f64,
@@ -353,15 +374,16 @@ struct Chunk {
 fn chunks_of(i: usize, d: &Demand, cap: usize) -> Vec<Chunk> {
     let step = chunk_units(d, cap);
     let n = d.units.div_ceil(step) as usize;
-    let weights: Option<Vec<f64>> = match &d.skew {
-        Some(w) if w.len() as u64 == d.units => {
-            let mut w = w.clone();
-            w.sort_by(|a, b| b.partial_cmp(a).unwrap());
-            Some(w)
-        }
-        _ => None,
-    };
+    let skew = d.skew.as_ref().filter(|w| w.len() as u64 == d.units);
+    let mut order: Vec<usize> = if skew.is_some() || d.unit_sizes.is_some() { (0..d.units as usize).collect() } else { Vec::new() };
+    if let Some(w) = skew {
+        order.sort_by(|&a, &b| w[b].partial_cmp(&w[a]).unwrap());
+    }
+    let weights: Option<Vec<f64>> = skew.map(|w| order.iter().map(|&i| w[i]).collect());
+    let sizes: Option<Vec<u64>> = d.unit_sizes.as_ref().map(|s| order.iter().map(|&i| s[i]).collect());
     let sum: f64 = weights.as_ref().map_or(0.0, |w| w.iter().sum::<f64>().max(f64::MIN_POSITIVE));
+    let read = |i: usize| weights.as_ref().map_or(1.0, |w| w[i]) * sizes.as_ref().map_or(1.0, |s| s[i] as f64);
+    let read_sum: f64 = if sizes.is_some() { (0..d.units as usize).map(read).sum::<f64>().max(f64::MIN_POSITIVE) } else { 0.0 };
     (0..n)
         .map(|c| {
             let lo = c as u64 * step;
@@ -371,15 +393,23 @@ fn chunks_of(i: usize, d: &Demand, cap: usize) -> Vec<Chunk> {
                 None => (hi - lo) as f64 / d.units as f64,
             };
             let bytes = ((hi - lo) * d.unit_bytes) as f64;
-            let traffic_decode = d.touched_decode as f64 * share;
+            let read_share = if sizes.is_some() { (lo as usize..hi as usize).map(read).sum::<f64>() / read_sum } else { share };
             let density = if d.dataset.required_fast() || d.resident_first {
                 f64::INFINITY
             } else if bytes > 0.0 {
-                traffic_decode / bytes
+                d.touched_decode as f64 * share / bytes
             } else {
                 0.0
             };
-            Chunk { dataset: i, index: c, units: hi - lo, traffic_decode, traffic_prefill: d.touched_prefill as f64 * share, density }
+            Chunk {
+                dataset: i,
+                index: c,
+                units: hi - lo,
+                sizes: sizes.as_ref().map(|s| s[lo as usize..hi as usize].to_vec()),
+                traffic_decode: d.touched_decode as f64 * read_share,
+                traffic_prefill: d.touched_prefill as f64 * read_share,
+                density,
+            }
         })
         .collect()
 }
@@ -388,6 +418,7 @@ fn chunks_of(i: usize, d: &Demand, cap: usize) -> Vec<Chunk> {
 struct Cell {
     units: u64,
     bytes: u64,
+    reserved: u64,
     decode: f64,
     prefill: f64,
 }
@@ -455,18 +486,27 @@ pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> Stor
             if k == 0 {
                 continue;
             }
-            let bytes = (k * d.unit_bytes).min(left[c.dataset]);
-            free[t] -= bytes.min(free[t]);
+            let slots = (k * d.unit_bytes).min(left[c.dataset]);
+            let (bytes, reserved) = match &c.sizes {
+                None => (slots, slots),
+                Some(s) => {
+                    let from = (c.units - todo) as usize;
+                    let bytes = s[from..from + k as usize].iter().sum();
+                    (bytes, if slot.tier == Tier::ModelFile { bytes } else { k * d.unit_bytes })
+                }
+            };
+            free[t] -= reserved.min(free[t]);
             if let (Some(card), Tier::HostPinned) = (d.card, slot.tier)
                 && let Some(share) = host_by_card.get_mut(&card)
             {
-                *share -= bytes.min(*share);
+                *share -= reserved.min(*share);
             }
             left[c.dataset] -= bytes;
             let frac = k as f64 / c.units as f64;
             let cell = cells.entry((c.dataset, slot.tier)).or_default();
             cell.units += k;
             cell.bytes += bytes;
+            cell.reserved += reserved;
             cell.decode += c.traffic_decode * frac;
             cell.prefill += c.traffic_prefill * frac;
             todo -= k;
@@ -488,6 +528,7 @@ pub fn plan_capped(demands: &[Demand], tiers: &MachineTiers, cap: usize) -> Stor
             tier: *tier,
             units: cell.units,
             bytes_resident: cell.bytes,
+            bytes_reserved: cell.reserved,
             bytes_total: d.bytes_total,
             fraction: if d.bytes_total == 0 { 1.0 } else { cell.bytes as f64 / d.bytes_total as f64 },
             decode_bytes_per_token: cell.decode.round() as u64,

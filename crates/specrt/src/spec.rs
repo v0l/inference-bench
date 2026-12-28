@@ -1754,6 +1754,8 @@ pub struct Spec {
     pub tensors: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "RuntimeOptions::is_default")]
     pub runtime: RuntimeOptions,
+    #[serde(skip)]
+    pub stored: Option<std::sync::Arc<crate::stored::StoredSizes>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub plain_activations: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -3190,6 +3192,7 @@ impl Spec {
             vision: if strict { crate::vision::Vision::from_hf_config(json)? } else { None },
             state: if family.state.is_empty() { crate::state::stock() } else { family.state.clone() },
             runtime: RuntimeOptions::default(),
+            stored: None,
             plain_activations: !family.runtime.split_activations,
             iq_quants: false,
             affine,
@@ -3608,6 +3611,7 @@ impl Spec {
         s.name = format!("{}[{start}..{end}]", self.name);
         s.layers.pattern = (start..end).map(|i| self.block(i)).collect();
         s.layers.count = end - start;
+        s.stored = self.stored.as_ref().map(|x| std::sync::Arc::new(x.stage(start, end)));
         s.attention.layer_base = self.attention.layer_base + start;
         s.mlp.quant_until = self.mlp.quant_until.map(|u| u.saturating_sub(start));
         s.quant_map = self.quant_map.stage(start, end);

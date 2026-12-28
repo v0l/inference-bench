@@ -573,7 +573,50 @@ impl Gguf {
         out
     }
 
+    pub fn stored_sizes(&self, spec: &Spec) -> Result<Option<std::sync::Arc<crate::stored::StoredSizes>>> {
+        let Backing::Pack(pack) = &self.backing else { return Ok(None) };
+        crate::stored::StoredSizes::read(pack, self.naming(), spec).map(|s| Some(std::sync::Arc::new(s)))
+    }
+
+    pub fn weight_label(&self) -> Result<String> {
+        let mut by = std::collections::BTreeMap::<String, u64>::new();
+        if let Backing::Pack(pack) = &self.backing
+            && let Some(layout) = pack.expert_layout()?
+        {
+            for e in &layout.experts {
+                let name = crate::basalt::expert_type_name(e.gate_up);
+                *by.entry(name.split(' ').next().unwrap_or(&name).to_string()).or_default() += e.bytes;
+            }
+        } else {
+            by.extend(self.weight_type_bytes().into_iter().map(|(k, b)| (k.name(), b as u64)));
+        }
+        Ok(by.into_iter().max_by_key(|(_, b)| *b).map(|(name, _)| name).unwrap_or_default())
+    }
+
+    pub fn context_length(&self) -> Option<u64> {
+        self.count(&format!("{}.context_length", self.architecture().ok()?)).map(|c| c as u64)
+    }
+
+    pub fn unsupported(&self) -> Option<String> {
+        let mut types: Vec<String> = self.tensors.values().filter(|t| t.kind.block().is_none()).map(|t| t.kind.name()).collect();
+        types.sort();
+        types.dedup();
+        if !types.is_empty() {
+            return Some(format!("tensor types the engine does not load: {}", types.join(", ")));
+        }
+        match &self.backing {
+            Backing::Pack(pack) if pack.has_experts() => Some("the engine does not load routed experts from a .basalt pack".into()),
+            _ => None,
+        }
+    }
+
     pub fn spec(&self) -> Result<Spec> {
+        let mut spec = self.spec_of_tables()?;
+        spec.stored = self.stored_sizes(&spec)?;
+        Ok(spec)
+    }
+
+    fn spec_of_tables(&self) -> Result<Spec> {
         let arch = self.architecture()?;
         let registry = crate::family::active();
         let supported = registry.gguf_architectures();
@@ -748,6 +791,7 @@ impl Gguf {
             tensors: Default::default(),
             mtp: (family.mtp && nextn > 0).then(|| crate::spec::Mtp { head_quant: Some(Quant::Bf16), ..crate::spec::Mtp::new(nextn) }),
             vision: None,
+            stored: None,
             plain_activations: false,
             iq_quants: self.tensors.values().any(|t| matches!(t.kind, GgmlType::Iq(_))),
             affine: None,

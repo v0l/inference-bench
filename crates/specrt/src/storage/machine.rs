@@ -67,6 +67,14 @@ impl MachinePlan {
     }
 }
 
+pub(super) fn tiers_for(spec: &Spec, caps: &MachineCaps, profile: Option<&MachineProfile>) -> MachineTiers {
+    let tiers = MachineTiers::build(caps, profile);
+    match &spec.stored {
+        Some(s) => tiers.with_model_file(profile.and_then(|p| p.read_gbs_of(&s.file))),
+        None => tiers,
+    }
+}
+
 pub fn machine_plan(i: &MachineInput) -> MachinePlan {
     let mtp = if i.mtp { i.spec.mtp.as_ref().map_or(0, |m| m.layers) } else { 0 };
     let anatomy = ModelAnatomy::new(i.spec, mtp, Some(i.ctx));
@@ -94,7 +102,7 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
         nvme_free: i.source.nvme_free,
         network_free: 0,
     };
-    let mut tiers = MachineTiers::build(&caps, profile);
+    let mut tiers = tiers_for(i.spec, &caps, profile);
     let local = tiers.slots.iter().find(|s| s.tier == Tier::Vram(0)).and_then(|s| s.gbs);
     if !i.stages.is_empty() {
         for s in tiers.slots.iter_mut().filter(|s| matches!(s.tier, Tier::PeerVram(_))) {
@@ -111,11 +119,11 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
 fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, layer: u64) -> BTreeMap<String, Value> {
     let spills = |tier: &dyn Fn(Tier) -> bool| plan.rows.iter().any(|r| matches!(r.dataset, Dataset::Weights | Dataset::Experts) && r.units > 0 && tier(r.tier));
     let mut out = BTreeMap::new();
-    if !spills(&|t| matches!(t, Tier::HostPinned | Tier::HostPageable | Tier::Nvme)) {
+    if !spills(&|t| matches!(t, Tier::HostPinned | Tier::HostPageable | Tier::ModelFile | Tier::Nvme)) {
         return out;
     }
     let prefetch = crate::offload::OffloadSettings::default().prefetch_depth;
-    let weights_off = plan.rows.iter().filter(|r| r.dataset == Dataset::Weights && matches!(r.tier, Tier::HostPinned | Tier::HostPageable | Tier::Nvme)).map(|r| r.bytes_resident).sum::<u64>();
+    let weights_off = plan.rows.iter().filter(|r| r.dataset == Dataset::Weights && matches!(r.tier, Tier::HostPinned | Tier::HostPageable | Tier::ModelFile | Tier::Nvme)).map(|r| r.bytes_resident).sum::<u64>();
     let staging = if weights_off > 0 { super::sizing::layer_staging(layer, prefetch) } else { 0 };
     let experts_off = plan.rows.iter().any(|r| r.dataset == Dataset::Experts && r.units > 0 && !matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_)));
     let headroom = if experts_off { caps.vram_reserve } else { 0 };
@@ -125,7 +133,7 @@ fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, l
             .filter(|r| {
                 r.tier.card() == Some(k) && !matches!(r.dataset, Dataset::KvFull | Dataset::KvWindow | Dataset::KvCompressed | Dataset::RecurrentState | Dataset::Activations | Dataset::Workspace)
             })
-            .map(|r| r.bytes_resident)
+            .map(|r| r.bytes_reserved)
             .sum::<u64>()
     };
     let kv_on = |k: usize| {
@@ -137,7 +145,7 @@ fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, l
     };
     let margin = if weights_off > 0 { layer / 2 } else { 0 };
     let budget = caps.cards.iter().enumerate().map(|(k, c)| (weights_on(k) + kv_on(k) + staging + headroom + margin + c.context_overhead).min(c.free_bytes)).min().unwrap_or(0);
-    let host: u64 = plan.rows.iter().filter(|r| r.tier == Tier::HostPinned).map(|r| r.bytes_resident).sum();
+    let host: u64 = plan.rows.iter().filter(|r| r.tier == Tier::HostPinned).map(|r| r.bytes_reserved).sum();
     let host_staging = if weights_off > 0 { super::sizing::host_layer_staging(layer, prefetch) } else { 0 };
     out.insert(OPT_VRAM_BUDGET.into(), json!(budget));
     out.insert(OPT_HOST_BUDGET.into(), json!((host + host_staging).max(1)));
@@ -177,5 +185,5 @@ pub fn size_split(total_bytes: u64, card_free: &[u64], source: &TierSource, ram_
 
 pub fn expert_split(plan: &StoragePlan) -> (u64, u64, u64) {
     let units = |f: &dyn Fn(Tier) -> bool| plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && f(r.tier)).map(|r| r.units).sum::<u64>();
-    (units(&|t| matches!(t, Tier::Vram(_) | Tier::PeerVram(_))), units(&|t| matches!(t, Tier::HostPinned | Tier::HostPageable)), units(&|t| t == Tier::Nvme))
+    (units(&|t| matches!(t, Tier::Vram(_) | Tier::PeerVram(_))), units(&|t| matches!(t, Tier::HostPinned | Tier::HostPageable)), units(&|t| matches!(t, Tier::ModelFile | Tier::Nvme)))
 }

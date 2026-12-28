@@ -8,6 +8,7 @@ pub enum Tier {
     PeerVram(usize),
     HostPinned,
     HostPageable,
+    ModelFile,
     Nvme,
     Network,
 }
@@ -18,6 +19,7 @@ pub enum TierKind {
     PeerVram,
     HostPinned,
     HostPageable,
+    ModelFile,
     Nvme,
     Network,
 }
@@ -29,7 +31,7 @@ impl Tier {
             Tier::Vram(_) => Some(Residency::Vram),
             Tier::PeerVram(_) => Some(Residency::PeerVram),
             Tier::HostPinned => Some(Residency::HostPinned),
-            Tier::Nvme => Some(Residency::Nvme),
+            Tier::ModelFile | Tier::Nvme => Some(Residency::Nvme),
             Tier::HostPageable | Tier::Network => None,
         }
     }
@@ -46,6 +48,7 @@ impl Tier {
             Tier::PeerVram(_) => TierKind::PeerVram,
             Tier::HostPinned => TierKind::HostPinned,
             Tier::HostPageable => TierKind::HostPageable,
+            Tier::ModelFile => TierKind::ModelFile,
             Tier::Nvme => TierKind::Nvme,
             Tier::Network => TierKind::Network,
         }
@@ -57,6 +60,7 @@ impl Tier {
             Tier::PeerVram(c) => format!("peer vram{c}"),
             Tier::HostPinned => "host pinned".into(),
             Tier::HostPageable => "host pageable".into(),
+            Tier::ModelFile => "model file".into(),
             Tier::Nvme => "nvme".into(),
             Tier::Network => "network".into(),
         }
@@ -91,7 +95,22 @@ pub struct DiskProfile {
     pub free_bytes: u64,
 }
 
+#[cfg(unix)]
+fn same_disk(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev())
+}
+
+#[cfg(not(unix))]
+fn same_disk(_: &Path, _: &Path) -> bool {
+    false
+}
+
 impl MachineProfile {
+    pub fn read_gbs_of(&self, file: &Path) -> Option<f64> {
+        self.disks.iter().find(|d| same_disk(Path::new(&d.path), file)).map(|d| d.read_gbs)
+    }
+
     pub fn default_path() -> PathBuf {
         crate::sessions::default_dir().join("hostbench.json")
     }
@@ -161,6 +180,7 @@ impl MachineProfile {
             Tier::HostPinned => self.pinned_h2d_gbs.or(self.host_ram_gbs),
             Tier::HostPageable => self.pageable_h2d_gbs.or(self.host_ram_gbs),
             Tier::Nvme => self.nvme_read_gbs,
+            Tier::ModelFile => None,
             Tier::Network => self.network_gbs,
         }
     }
@@ -253,6 +273,12 @@ impl MachineTiers {
         }
         slots.sort_by_key(|s| s.tier);
         MachineTiers { slots, profile_present: profile.is_some() }
+    }
+
+    pub fn with_model_file(mut self, gbs: Option<f64>) -> Self {
+        self.slots.push(TierSlot { tier: Tier::ModelFile, capacity: u64::MAX, gbs, budget: None });
+        self.slots.sort_by_key(|s| s.tier);
+        self
     }
 
     pub fn gbs(&self, tier: Tier) -> Option<f64> {

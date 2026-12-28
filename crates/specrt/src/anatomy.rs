@@ -1,4 +1,5 @@
 use crate::spec::{Block, Quant, Spec};
+use crate::stored::StoredLayer;
 
 pub const DEFAULT_MAX_CONTEXT: usize = 262_144;
 
@@ -37,6 +38,7 @@ pub struct LayerInfo {
     pub router_params: u64,
     pub routed_params: u64,
     pub routed_stored: Option<u64>,
+    pub stored: Option<StoredLayer>,
     pub shared_params: u64,
     pub active_params: u64,
     pub active_bytes: u64,
@@ -55,15 +57,15 @@ impl LayerInfo {
     }
 
     pub fn shared_bytes(&self) -> u64 {
-        quant_bytes(self.shared_params, self.mlp_quant)
+        self.stored.map_or_else(|| quant_bytes(self.shared_params, self.mlp_quant), |s| s.shared)
     }
 
     pub fn dense_bytes(&self) -> u64 {
-        quant_bytes(self.dense_params(), self.mlp_quant)
+        self.stored.map_or_else(|| quant_bytes(self.dense_params(), self.mlp_quant), |s| s.dense)
     }
 
     pub fn router_bytes(&self) -> u64 {
-        2 * self.router_params
+        self.stored.map_or(2 * self.router_params, |s| s.router)
     }
 
     pub fn mlp_bytes(&self) -> u64 {
@@ -97,6 +99,8 @@ pub struct ModelAnatomy {
     pub layers: Vec<LayerInfo>,
     pub components: Vec<Component>,
     pub embedding_params: u64,
+    pub embedding_bytes: u64,
+    pub head_bytes: u64,
     pub head_params: u64,
     pub head_quant: Quant,
     pub head_tied: bool,
@@ -232,6 +236,9 @@ impl MlpParts {
 }
 
 pub fn expert_entry_bytes(spec: &Spec, m: &crate::spec::Moe) -> Option<u64> {
+    if let Some(s) = &spec.stored {
+        return s.largest_expert();
+    }
     let up = if spec.mlp.mapped.is_some() { 1 } else { 2 };
     if let Some(t) = m.expert_trellis {
         let (h, i) = (m.width(spec.dims.hidden), m.expert_intermediate);
@@ -257,7 +264,10 @@ fn mlp_parts(spec: &Spec, index: usize, force_moe: bool) -> MlpParts {
             let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
             let routed = matrices * h * m.expert_intermediate as u64 * m.experts as u64;
             let per_token = m.active.unwrap_or(m.experts).min(m.experts) as u64;
-            let stored = m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * m.experts as u64, e * per_token));
+            let stored = match spec.stored.as_ref().and_then(|s| s.layers.get(index)) {
+                Some(l) => Some((l.routed, l.routed / m.experts.max(1) as u64 * per_token)),
+                None => m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * m.experts as u64, e * per_token)),
+            };
             MlpParts {
                 dense: if m.parallel_dense { (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h } else { 0 },
                 routed,
@@ -303,6 +313,8 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
     let mixer_params = mixer.quantised + mixer.plain;
     let (residual_params, residual_bytes) = residual_counts(spec, index);
     let fixed = quant_bytes(mixer.quantised, mixer_quant) + 2 * mixer.plain + 2 * norm_params + residual_bytes;
+    let stored = spec.stored.as_ref().and_then(|s| s.layers.get(index)).copied();
+    let experts = expert_quant(spec, mlp_quant);
     LayerInfo {
         index,
         kind,
@@ -314,12 +326,13 @@ fn layer(spec: &Spec, index: usize) -> LayerInfo {
         router_params: parts.router,
         routed_params: parts.routed,
         routed_stored: parts.stored.map(|s| s.0),
+        stored,
         shared_params: parts.shared,
         active_params: mixer_params + parts.active() + norm_params + residual_params,
-        active_bytes: fixed + parts.active_bytes(mlp_quant, expert_quant(spec, mlp_quant)),
+        active_bytes: stored.map_or_else(|| fixed + parts.active_bytes(mlp_quant, experts), |s| s.resident() + parts.active_routed_bytes(experts)),
         norm_params,
         params: mixer_params + mlp + norm_params + residual_params,
-        bytes: fixed + parts.bytes(mlp_quant, expert_quant(spec, mlp_quant)),
+        bytes: stored.map_or_else(|| fixed + parts.bytes(mlp_quant, experts), |s| s.total()),
     }
 }
 
@@ -330,6 +343,13 @@ pub fn prelude_weight_bytes(spec: &Spec, index: usize) -> Vec<(String, u64)> {
 pub fn prelude_host_weights(spec: &Spec, index: usize) -> Vec<(String, u64, u64)> {
     let Some(p) = spec.prelude.as_ref() else { return Vec::new() };
     prelude_weights(spec, index).into_iter().filter(|(w, ..)| p.host.contains_key(w.as_str())).map(|(w, n, bytes, _)| (w, n, bytes)).collect()
+}
+
+pub fn host_table_bytes(spec: &Spec, index: usize) -> u64 {
+    match &spec.stored {
+        Some(s) => s.layers.get(index).map_or(0, |l| l.table),
+        None => prelude_host_weights(spec, index).iter().map(|(.., bytes)| bytes).sum(),
+    }
 }
 
 pub fn gated_residual_bytes(spec: &Spec) -> u64 {
@@ -383,9 +403,11 @@ impl ModelAnatomy {
         let head_tied = spec.dims.tie_embeddings;
         let embedding_params = matrix;
         let head_params = if head_tied { 0 } else { matrix };
-        let head_bytes = if head_tied { 0 } else { quant_bytes(head_params, head_quant) };
-        let embedding_bytes = 2 * embedding_params;
+        let file = spec.stored.as_deref();
+        let head_bytes = file.map_or_else(|| if head_tied { 0 } else { quant_bytes(head_params, head_quant) }, |s| s.head);
+        let embedding_bytes = file.map_or(2 * embedding_params, |s| s.embedding);
         let (mtp_params, mtp_bytes) = mtp_counts(spec, mtp_layers);
+        let mtp_bytes = file.filter(|_| mtp_layers > 0).map_or(mtp_bytes, |s| s.drafter);
 
         let sum = |kind: LayerKind, f: fn(&LayerInfo) -> u64| layers.iter().filter(|l| l.kind == kind).map(f).sum::<u64>();
         let attn_params = layers.iter().filter(|l| l.kind != LayerKind::DeltaNet).map(|l| l.mixer_params).sum::<u64>();
@@ -400,6 +422,9 @@ impl ModelAnatomy {
                 .iter()
                 .filter(|l| (l.kind == LayerKind::DeltaNet) == delta && l.mixer_params > 0)
                 .map(|l| {
+                    if let Some(s) = l.stored {
+                        return s.mixer;
+                    }
                     let c = if delta { delta_counts(spec) } else { attention_counts(spec) };
                     quant_bytes(c.quantised, l.mixer_quant) + 2 * c.plain
                 })
@@ -409,7 +434,7 @@ impl ModelAnatomy {
         let routed_bytes: u64 = layers.iter().map(|l| l.routed_bytes()).sum();
         let shared_bytes: u64 = layers.iter().map(|l| l.shared_bytes()).sum();
         let router_bytes: u64 = layers.iter().map(|l| l.router_bytes()).sum();
-        let norm_bytes = 2 * norm_total;
+        let norm_bytes = file.map_or(2 * norm_total, |s| s.layers.iter().map(|l| l.norms).sum());
 
         let mut components = vec![Component { name: "embedding", params: embedding_params, bytes: embedding_bytes }];
         components.push(Component { name: "attention", params: attn_params, bytes: mixer_bytes(false) });
@@ -427,7 +452,8 @@ impl ModelAnatomy {
         components.push(Component { name: "norms", params: norm_total, bytes: norm_bytes });
         let residual: (u64, u64) = (0..spec.layers.count).map(|i| residual_counts(spec, i)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         if residual.0 > 0 {
-            components.push(Component { name: "residual streams and prelude", params: residual.0, bytes: residual.1 });
+            let bytes = file.map_or(residual.1, |s| s.layers.iter().map(|l| l.residual + l.prelude + l.table).sum());
+            components.push(Component { name: "residual streams and prelude", params: residual.0, bytes });
         }
         components.push(Component { name: "lm_head", params: head_params, bytes: head_bytes });
         if mtp_params > 0 {
@@ -439,7 +465,7 @@ impl ModelAnatomy {
         let layer_params: u64 = layers.iter().map(|l| l.active_params).sum();
         let layer_bytes: u64 = layers.iter().map(|l| l.active_bytes).sum();
         let decode_params = layer_params + hidden + matrix;
-        let decode_bytes = layer_bytes + 2 * hidden + quant_bytes(matrix, head_quant);
+        let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(matrix, head_quant), |s| s.head);
         let moe = spec.moe.as_ref().map(|m| MoeSummary {
             experts: m.experts,
             active: m.active,
@@ -460,6 +486,8 @@ impl ModelAnatomy {
             layers,
             components,
             embedding_params,
+            embedding_bytes,
+            head_bytes,
             head_params,
             head_quant,
             head_tied,
@@ -496,7 +524,7 @@ impl ModelAnatomy {
             None => mix.push((q, bytes)),
         };
         for l in &self.layers {
-            add(l.mixer_quant, quant_bytes(l.mixer_params, l.mixer_quant));
+            add(l.mixer_quant, l.stored.map_or_else(|| quant_bytes(l.mixer_params, l.mixer_quant), |s| s.mixer));
             add(l.mlp_quant, l.mlp_bytes() - l.router_bytes());
             if l.router_bytes() > 0 {
                 add(Quant::Bf16, l.router_bytes());

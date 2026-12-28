@@ -47,6 +47,7 @@ mod storage_engine_split;
 mod storage_extras;
 mod storage_migrated;
 mod storage_offload_plan;
+mod storage_pack;
 mod storage_plan;
 mod storage_sizing;
 mod storage_solver;

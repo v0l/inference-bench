@@ -289,11 +289,12 @@ pub fn describe(m: &crate::library::LocalModel) -> Result<Described, String> {
     use crate::library::Format;
     use specrt::spec::Spec;
     match m.format {
-        Format::Gguf => {
+        Format::Gguf | Format::Basalt => {
             let g = specrt::gguf::Gguf::open(&m.path).map_err(|e| format!("{e:#}"))?;
             let mut spec = g.spec().map_err(|e| format!("{e:#}"))?;
             spec.name = m.name.clone();
-            Ok(finish(m, spec, "GGUF metadata", 0, m.context_length.map(|c| c as usize), false))
+            let source = if m.format == Format::Basalt { "basalt pack" } else { "GGUF metadata" };
+            Ok(finish(m, spec, source, 0, m.context_length.map(|c| c as usize), false))
         }
         Format::Spec => {
             let mut spec = Spec::load(&m.path).map_err(|e| format!("{e:#}"))?;

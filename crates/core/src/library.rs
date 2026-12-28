@@ -12,6 +12,7 @@ pub const BACKENDS: [&str; 4] = ["specrt", "specrt (wgpu)", "llama.cpp", "vllm"]
 pub enum Format {
     Safetensors,
     Gguf,
+    Basalt,
     Spec,
 }
 
@@ -20,6 +21,7 @@ impl Format {
         match self {
             Self::Safetensors => "safetensors",
             Self::Gguf => "gguf",
+            Self::Basalt => specrt::basalt::EXTENSION,
             Self::Spec => "spec",
         }
     }
@@ -172,7 +174,7 @@ impl LocalModel {
     pub fn model_id(&self, backend: &str) -> String {
         match (backend, self.format) {
             ("specrt", Format::Spec) => self.path.display().to_string(),
-            ("specrt" | "llama.cpp", Format::Gguf) => self.path.display().to_string(),
+            ("specrt" | "llama.cpp", Format::Gguf) | (_, Format::Basalt) => self.path.display().to_string(),
             ("specrt", _) if self.repo.is_empty() && specrt::media::is_pipeline(&self.path) => self.path.display().to_string(),
             ("specrt", Format::Safetensors) if self.repo.is_empty() && (is_duplex(self) || is_transcription(self) || is_speaker(self)) => self.path.display().to_string(),
             ("specrt" | "vllm", _) if !self.repo.is_empty() => self.repo.clone(),
@@ -341,19 +343,36 @@ fn support_for_gguf(arch: &str, files: &[PathBuf]) -> Vec<Support> {
 
 fn specrt_gguf_support(files: &[PathBuf]) -> Support {
     let [file] = files else { return Support::no("specrt", "split GGUF files are not read by specrt") };
-    match specrt::gguf::Gguf::open(file).and_then(|g| g.spec().map(|_| g.weight_type_bytes())) {
-        Ok(types) => {
-            let names: Vec<String> = types.iter().map(|(k, _)| k.name()).collect();
-            Support { backend: "specrt", supported: true, reason: format!("GGUF {}", names.join(" + ")) }
+    specrt_table_support("GGUF", &specrt::gguf::Gguf::open(file))
+}
+
+fn specrt_table_support(kind: &str, opened: &anyhow::Result<specrt::gguf::Gguf>) -> Support {
+    let tables = match opened {
+        Ok(g) => g,
+        Err(e) => return Support::no("specrt", e.root_cause().to_string()),
+    };
+    match (tables.spec(), tables.unsupported()) {
+        (Err(e), _) => Support::no("specrt", e.root_cause().to_string()),
+        (_, Some(why)) => Support::no("specrt", why),
+        (Ok(_), None) => {
+            let names: Vec<String> = tables.weight_type_bytes().iter().map(|(k, _)| k.name()).collect();
+            Support { backend: "specrt", supported: true, reason: format!("{kind} {}", names.join(" + ")) }
         }
-        Err(e) => Support::no("specrt", e.root_cause().to_string()),
     }
 }
 
 fn specrt_wgpu_gguf_support(files: &[PathBuf]) -> Support {
     let [file] = files else { return Support::no("specrt (wgpu)", "split GGUF files are not read by specrt") };
-    match specrt::gguf::Gguf::open(file).and_then(|g| g.spec()) {
-        Ok(spec) => match specrt::wgsl::unsupported(&spec) {
+    wgpu_table_support(&specrt::gguf::Gguf::open(file))
+}
+
+fn wgpu_table_support(opened: &anyhow::Result<specrt::gguf::Gguf>) -> Support {
+    let tables = match opened {
+        Ok(g) => g,
+        Err(e) => return Support::no("specrt (wgpu)", e.root_cause().to_string()),
+    };
+    match tables.spec() {
+        Ok(spec) => match specrt::wgsl::unsupported(&spec).or_else(|| tables.unsupported()) {
             None => Support { backend: "specrt (wgpu)", supported: true, reason: "dense decoder on Vulkan, Metal or DX12".into() },
             Some(why) => Support::no("specrt (wgpu)", why),
         },
@@ -562,6 +581,50 @@ fn gguf_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>)
     }
 }
 
+fn basalt_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>) {
+    use specrt::basalt::{EXTENSION, Pack};
+    let mut files = Vec::new();
+    collect(dir, 4, &mut |p| p.extension().is_some_and(|e| e == EXTENSION), &mut files);
+    files.sort();
+    let lineage = read_lineage(dir, |relation| relation.unwrap_or(Relation::Quantized));
+    for path in files {
+        if Pack::is_later_part(&path).unwrap_or(false) {
+            continue;
+        }
+        let parts = Pack::open(&path).map(|p| p.parts().into_iter().map(Path::to_path_buf).collect()).unwrap_or_else(|_| vec![path.clone()]);
+        let opened = specrt::gguf::Gguf::open(&path);
+        if let Err(e) = &opened {
+            tracing::warn!("library: {} is listed as unsupported: {e:#}", path.display());
+        }
+        let tables = opened.as_ref().ok();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stem = if parts.len() > 1 { stem.trim_end_matches("-01").to_string() } else { stem };
+        found.push(LocalModel {
+            name: if repo.is_empty() { stem } else { format!("{repo} {stem}") },
+            repo: repo.to_string(),
+            path: path.clone(),
+            root: root.to_path_buf(),
+            format: Format::Basalt,
+            size_bytes: dir_size(&parts),
+            architecture: tables.and_then(|g| g.architecture().ok()).unwrap_or_default().to_string(),
+            quant: tables.and_then(|g| g.weight_label().ok()).unwrap_or_else(|| EXTENSION.into()),
+            context_length: tables.and_then(specrt::gguf::Gguf::context_length),
+            files: parts,
+            support: vec![
+                specrt_table_support(EXTENSION, &opened),
+                wgpu_table_support(&opened),
+                Support::no("llama.cpp", "does not read .basalt packs"),
+                Support::no("vllm", "does not read .basalt packs"),
+            ],
+            origin: None,
+            spec_source: None,
+            vision: false,
+            lineage: lineage.clone(),
+            kind: specrt::media::ModelKind::Text,
+        });
+    }
+}
+
 fn read_lineage(dir: &Path, relation: impl Fn(Option<Relation>) -> Relation) -> Option<Lineage> {
     let card = std::fs::read_to_string(dir.join("README.md")).ok()?;
     let (bases, stated) = parse_card_lineage(&card)?;
@@ -731,6 +794,7 @@ pub fn scan_hub(hub: &Path) -> Vec<LocalModel> {
                 found.push(m);
             }
             gguf_models(&snap, &repo, &dir, &mut found);
+            basalt_models(&snap, &repo, &dir, &mut found);
             if found.len() > before {
                 break;
             }
@@ -756,6 +820,7 @@ pub fn local_model_at(path: &Path) -> Option<LocalModel> {
 pub fn scan_folder(folder: &Path) -> Vec<LocalModel> {
     let mut found = Vec::new();
     gguf_models(folder, "", folder, &mut found);
+    basalt_models(folder, "", folder, &mut found);
     let mut configs = Vec::new();
     collect(folder, 3, &mut |p| p.file_name().is_some_and(|n| n == "config.json" || n == "model_index.json"), &mut configs);
     let pipelines: Vec<PathBuf> = configs.iter().filter(|c| c.file_name().is_some_and(|n| n == "model_index.json")).filter_map(|c| c.parent().map(Path::to_path_buf)).collect();
@@ -839,7 +904,7 @@ fn describe_source(model: &LocalModel, layers: &[SpecDir], overrides: &[(String,
             let config: Value = serde_json::from_str(&std::fs::read_to_string(model.path.join("config.json")).ok()?).ok()?;
             (Some(config["model_type"].as_str()?.to_string()), None)
         }
-        Format::Gguf => (None, Some(model.architecture.clone())),
+        Format::Gguf | Format::Basalt => (None, Some(model.architecture.clone())),
         Format::Spec => return None,
     };
     let key = model_type.clone().or(gguf_arch.clone()).unwrap_or_default();

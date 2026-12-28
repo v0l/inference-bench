@@ -3879,6 +3879,7 @@ dependencies = [
  "clap",
  "cudarc",
  "dirs",
+ "flate2",
  "flexi_logger",
  "getrandom 0.3.4",
  "image",
