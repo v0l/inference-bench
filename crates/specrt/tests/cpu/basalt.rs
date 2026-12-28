@@ -8,7 +8,7 @@ use specrt::rowcache::RowSource;
 use specrt::spec::Spec;
 use specrt::weights::Checkpoint;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[path = "../common/basalt_packs.rs"]
 mod packs;

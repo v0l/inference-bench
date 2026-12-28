@@ -138,9 +138,6 @@ fn every_layer_of_a_real_pack_reads_on_the_cpu() {
     let modules = specrt::engine::native_modules(&spec, Some(4096), Some(&offloaded), &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
     eprintln!("{} kernel modules generated", modules.len());
     for (i, m) in modules.iter().enumerate() {
-        if let Ok(dir) = std::env::var("BASALT_DUMP") {
-            std::fs::write(format!("{dir}/module{i}.cu"), m.source.to_string()).unwrap();
-        }
         let started = std::time::Instant::now();
         let cubin = specrt::jit::cubin_for(&m.source, "sm_120", 1).unwrap_or_else(|e| panic!("module {i}: {e:#}"));
         eprintln!("module {i}: {} kernels, {} byte cubin in {:?}", m.kernels.len(), cubin.len(), started.elapsed());
