@@ -1,0 +1,57 @@
+#[path = "common/basalt_packs.rs"]
+mod packs;
+
+use specrt::engine::resolve_spec;
+use specrt::runtime::Runtime;
+use std::io::Read;
+
+fn unzipped(name: &str) -> Vec<f32> {
+    let packed = std::fs::File::open(packs::fixtures().join(name)).unwrap();
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(packed).read_to_end(&mut bytes).unwrap();
+    bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+fn ids(v: &serde_json::Value) -> Vec<u32> {
+    v.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
+}
+
+fn top(row: &[f32]) -> u32 {
+    row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as u32
+}
+
+fn matches_the_reference(pack: &str) {
+    let reference: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(packs::fixtures().join("greedy.json")).unwrap()).unwrap();
+    let (dir, _) = packs::open("model", pack);
+    let path = dir.file(pack, 0);
+    let spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    let tokens = ids(&reference["tokens"]);
+    let vocab = reference["vocab"].as_u64().unwrap() as usize;
+    let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    let got = rt.prompt_logits(&tokens).unwrap_or_else(|e| panic!("{e:#}"));
+    let want = unzipped(&format!("{pack}.logits.bin.gz"));
+    assert_eq!(got.len(), want.len());
+    let scale = reference[pack]["scale"].as_f64().unwrap() as f32;
+    let worst = got.iter().zip(&want).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    eprintln!("{pack}: worst logit error {worst:.3e} of scale {scale:.3}");
+    assert!(worst < 2e-2 * scale, "{pack}: worst logit error {worst:.3e} of scale {scale:.3}");
+    let greedy = ids(&reference[pack]["greedy"]);
+    let mut seq = tokens.clone();
+    for _ in 0..greedy.len() {
+        let logits = rt.prompt_logits(&seq).unwrap_or_else(|e| panic!("{e:#}"));
+        seq.push(top(&logits[logits.len() - vocab..]));
+    }
+    assert_eq!(&seq[tokens.len()..], &greedy[..], "{pack}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_tiny_stq_pack_decodes_the_greedy_tokens_of_its_reference() {
+    matches_the_reference(packs::PACKS[1]);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_tiny_fp4_pack_decodes_the_greedy_tokens_of_its_reference() {
+    matches_the_reference(packs::PACKS[0]);
+}

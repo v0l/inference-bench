@@ -1,4 +1,4 @@
-use crate::basalt::Pack;
+use crate::basalt::{ExpertFormat, Pack};
 use crate::spec::{ActQuant, Activation, Attention, AttentionKind, Block, Dims, Layers, Mlp, Norm, NormKind, Quant, Rope, RopeScaling, RopeScalingKind, RopeStyle, RuntimeOptions, Spec};
 use anyhow::{Context, Result, bail, ensure};
 use memmap2::Mmap;
@@ -578,6 +578,26 @@ impl Gguf {
         crate::stored::StoredSizes::read(pack, self.naming(), spec).map(|s| Some(std::sync::Arc::new(s)))
     }
 
+    pub fn pack(&self) -> Option<&Pack> {
+        match &self.backing {
+            Backing::Pack(pack) => Some(pack),
+            _ => None,
+        }
+    }
+
+    pub fn adopt_pack(&self, spec: &mut Spec) -> Result<()> {
+        if let Some(format) = self.pack().map(Pack::expert_format).transpose()?.flatten()
+            && let Some(moe) = spec.moe.as_mut()
+        {
+            (moe.expert_block, moe.expert_trellis) = match format {
+                ExpertFormat::Pair1(trellis) => (None, Some(trellis)),
+                ExpertFormat::Mxfp4 => (Some(crate::dequant::MXFP4), None),
+            };
+        }
+        spec.stored = self.stored_sizes(spec)?;
+        Ok(())
+    }
+
     pub fn weight_label(&self) -> Result<String> {
         let mut by = std::collections::BTreeMap::<String, u64>::new();
         if let Backing::Pack(pack) = &self.backing
@@ -604,15 +624,12 @@ impl Gguf {
         if !types.is_empty() {
             return Some(format!("tensor types the engine does not load: {}", types.join(", ")));
         }
-        match &self.backing {
-            Backing::Pack(pack) if pack.has_experts() => Some("the engine does not load routed experts from a .basalt pack".into()),
-            _ => None,
-        }
+        self.pack().and_then(|p| p.expert_format().err()).map(|e| format!("{e:#}"))
     }
 
     pub fn spec(&self) -> Result<Spec> {
         let mut spec = self.spec_of_tables()?;
-        spec.stored = self.stored_sizes(&spec)?;
+        self.adopt_pack(&mut spec)?;
         Ok(spec)
     }
 
