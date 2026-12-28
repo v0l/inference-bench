@@ -385,12 +385,12 @@ fn model_card(app: &mut App, ui: &mut egui::Ui, i: usize) {
         ui,
         if loaded { Some(OK) } else { None },
         |ui| {
-            ui.label(name_job(&m.name, 13.5, false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 chip(ui, m.format.label(), LEGEND, false);
                 if loaded {
                     chip(ui, "loaded", OK, true);
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(name_job(&m.name, 13.5, false)).truncate()));
             });
         },
         |ui| {

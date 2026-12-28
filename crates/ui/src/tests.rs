@@ -4056,6 +4056,12 @@ fn a_basalt_pack_is_listed_and_its_load_page_offloads_it_at_desktop_and_phone_wi
         h.run();
         h.get_by_label("DeepSeek-V4.1-Flash-STQ");
         assert_eq!(h.state().library[0].format, Format::Basalt);
+        let short = h.get_by_label("DeepSeek-V4.1-Flash-STQ").rect();
+        h.state_mut().library[0].name = "DeepSeek-V4.1-Flash-1214-STQ-2.750bpw".into();
+        h.run();
+        let long = h.get_by_label("DeepSeek-V4.1-Flash-1214-STQ-2.750bpw").rect();
+        assert_eq!(long.height(), short.height(), "{tag}");
+        assert!(long.right() < size.x - 70.0, "{tag}: the name leaves room for the format: {long:?}");
         let support = h.state().library[0].support_for("specrt").unwrap().clone();
         if !support.supported {
             h.get_by_label_contains(&format!("not supported: {}", support.reason));
