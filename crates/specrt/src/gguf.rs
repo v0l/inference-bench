@@ -1,3 +1,4 @@
+use crate::basalt::Pack;
 use crate::spec::{ActQuant, Activation, Attention, AttentionKind, Block, Dims, Layers, Mlp, Norm, NormKind, Quant, Rope, RopeScaling, RopeScalingKind, RopeStyle, RuntimeOptions, Spec};
 use anyhow::{Context, Result, bail, ensure};
 use memmap2::Mmap;
@@ -266,6 +267,54 @@ enum Backing {
     Map(Mmap),
     Owned(Vec<u8>),
     Shared(std::sync::Arc<Mmap>, std::ops::Range<usize>),
+    Pack(std::sync::Arc<Pack>),
+}
+
+pub fn holds_gguf_tables(path: impl AsRef<Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e == "gguf" || e == crate::basalt::EXTENSION)
+}
+
+fn from_json(v: &Json) -> Result<Value> {
+    Ok(match v {
+        Json::Bool(b) => Value::Bool(*b),
+        Json::String(s) => Value::Str(s.clone()),
+        Json::Array(a) => Value::Array(a.iter().map(from_json).collect::<Result<_>>()?),
+        Json::Number(n) => match (n.as_u64(), n.as_i64()) {
+            (Some(u), _) => Value::U64(u),
+            (None, Some(i)) => Value::I64(i),
+            _ => Value::F32(n.as_f64().context("a number out of range")? as f32),
+        },
+        Json::Null | Json::Object(_) => bail!("{v} is not a GGUF metadata value"),
+    })
+}
+
+fn to_json(v: &Value) -> Json {
+    match v {
+        Value::Bool(b) => json!(b),
+        Value::Str(s) => json!(s),
+        Value::Array(a) => Json::Array(a.iter().map(to_json).collect()),
+        Value::F32(f) if f.fract() == 0.0 && *f >= 0.0 => json!(*f as u64),
+        Value::F32(f) => json!(f.to_string().parse::<f64>().unwrap_or(f64::from(*f))),
+        Value::F64(f) => json!(f),
+        Value::I8(i) => json!(i),
+        Value::I16(i) => json!(i),
+        Value::I32(i) => json!(i),
+        Value::I64(i) => json!(i),
+        Value::U8(_) | Value::U16(_) | Value::U32(_) | Value::U64(_) => json!(v.as_u64()),
+    }
+}
+
+fn set_dotted(root: &mut serde_json::Map<String, Json>, path: &str, value: Json) -> Result<()> {
+    match path.split_once('.') {
+        None => {
+            root.insert(path.to_string(), value);
+            Ok(())
+        }
+        Some((head, tail)) => {
+            let child = root.entry(head).or_insert_with(|| Json::Object(Default::default()));
+            set_dotted(child.as_object_mut().with_context(|| format!("{head} is not a table"))?, tail, value)
+        }
+    }
 }
 
 impl Backing {
@@ -274,6 +323,7 @@ impl Backing {
             Backing::Map(m) => m,
             Backing::Owned(v) => v,
             Backing::Shared(m, range) => &m[range.clone()],
+            Backing::Pack(_) => &[],
         }
     }
 }
@@ -355,6 +405,9 @@ impl<'a> Reader<'a> {
 
 impl Gguf {
     pub fn open(path: &Path) -> Result<Self> {
+        if path.extension().is_some_and(|e| e == crate::basalt::EXTENSION) {
+            return Self::from_pack(std::sync::Arc::new(Pack::open(path)?)).with_context(|| path.display().to_string());
+        }
         let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
         let map = unsafe { Mmap::map(&file)? };
         #[cfg(unix)]
@@ -375,6 +428,22 @@ impl Gguf {
     pub(crate) fn from_mapped(map: std::sync::Arc<Mmap>, range: std::ops::Range<usize>) -> Result<Self> {
         ensure!(range.start <= range.end && range.end <= map.len(), "the range lies outside the file");
         Self::parse(Backing::Shared(map, range), false)
+    }
+
+    fn from_pack(pack: std::sync::Arc<Pack>) -> Result<Self> {
+        let table = pack.metadata().as_object().context("meta has no gguf_kv")?;
+        let metadata = table.iter().map(|(k, v)| Ok((k.clone(), from_json(v).with_context(|| k.clone())?))).collect::<Result<_>>()?;
+        let tensors = pack
+            .tensors()
+            .iter()
+            .map(|t| {
+                pack.data(t)?;
+                let info = TensorInfo { name: t.name.clone(), shape: t.shape.clone(), kind: t.kind, offset: t.offset as usize, bytes: t.bytes as usize };
+                Ok((t.name.clone(), info))
+            })
+            .collect::<Result<_>>()?;
+        let version = pack.version;
+        Ok(Gguf { backing: Backing::Pack(pack), naming: std::sync::OnceLock::new(), version, alignment: DEFAULT_ALIGNMENT, metadata, tensors, data_start: 0, header_only: false })
     }
 
     fn parse(backing: Backing, header_only: bool) -> Result<Self> {
@@ -434,6 +503,9 @@ impl Gguf {
     }
 
     pub fn data(&self, info: &TensorInfo) -> &[u8] {
+        if let Backing::Pack(pack) = &self.backing {
+            return pack.tensor(&info.name).and_then(|t| pack.data(t).ok()).expect("from_pack checked every tensor");
+        }
         let from = self.data_start + info.offset;
         &self.bytes()[from..from + info.bytes]
     }
@@ -508,6 +580,9 @@ impl Gguf {
         ensure!(registry.for_gguf(arch).is_some(), "GGUF architecture {arch} is not supported ({} are)", supported.join(", "));
         let family = registry.for_gguf(arch).context("no family for the GGUF architecture")?;
         let names = &family.gguf;
+        if !names.config.is_empty() {
+            return self.spec_from_config(&registry, names, arch);
+        }
         let key = |canonical: &str| names.key(canonical, arch);
         let need = |canonical: &str| -> Result<usize> {
             let full = key(canonical)?;
@@ -689,9 +764,52 @@ impl Gguf {
         Ok(spec)
     }
 
+    fn config_value(&self, entry: &crate::family::GgufConfig, arch: &str) -> Result<Option<Json>> {
+        if let Some(value) = &entry.value {
+            return Ok(Some(value.clone()));
+        }
+        if let Some(tensor) = &entry.rows {
+            return Ok(self.tensor(tensor).map(|t| json!(t.rows())));
+        }
+        if let Some(token) = &entry.token {
+            return Ok(self.vocab().ok().and_then(|v| v.iter().position(|t| t == token)).map(|id| json!(id)));
+        }
+        let key = entry.key.as_deref().context("a GGUF config entry needs key, rows, token or value")?.replace("{arch}", arch);
+        let Some(found) = self.metadata.get(&key) else { return Ok(None) };
+        if let Some(item) = entry.item {
+            return Ok(Some(to_json(found.as_array().and_then(|a| a.get(item)).with_context(|| format!("{key} has no item {item}"))?)));
+        }
+        if let Some(groups) = &entry.groups {
+            let groups = groups.replace("{arch}", arch);
+            let count = self.metadata.get(&groups).and_then(Value::as_array).map(<[Value]>::len).with_context(|| format!("the GGUF file has no list {groups}"))?;
+            let list = found.as_array().with_context(|| format!("{key} is not a list"))?;
+            ensure!(count > 0 && list.len().is_multiple_of(count), "{key} holds {} values, not one group for each of {groups}", list.len());
+            let sums = list.chunks(list.len() / count).map(|c| c.iter().map(|v| v.as_u64().with_context(|| format!("{key} holds a value that is not a count"))).sum::<Result<u64>>());
+            return Ok(Some(json!(sums.collect::<Result<Vec<_>>>()?)));
+        }
+        Ok(Some(to_json(found)))
+    }
+
+    fn spec_from_config(&self, registry: &crate::family::Registry, names: &crate::family::FamilyGguf, arch: &str) -> Result<Spec> {
+        let mut config = serde_json::Map::new();
+        for (path, entry) in &names.config {
+            if let Some(value) = self.config_value(entry, arch).with_context(|| format!("[gguf.config] {path}"))? {
+                set_dotted(&mut config, path, value)?;
+            }
+        }
+        let mut spec = Spec::from_hf_config_serving_in(registry, &Json::Object(config).to_string())?;
+        spec.name = self.string("general.name").unwrap_or(arch).to_lowercase().replace(' ', "-");
+        Ok(spec)
+    }
+
+    pub fn constant(&self, hf: &str) -> Option<f32> {
+        let (_, tail) = hf.strip_prefix("model.layers.")?.split_once('.')?;
+        self.naming()?.family.constants.get(tail).copied()
+    }
+
     pub fn weight_quant(&self) -> Quant {
         let kinds: Vec<GgmlType> = self.tensors.values().filter(|t| t.name.starts_with("blk.") && t.shape.len() == 2).map(|t| t.kind).collect();
-        let packed = kinds.iter().any(|k| k.quantised() && *k != GgmlType::Q8_0);
+        let packed = kinds.iter().any(|k| k.quantised() && !matches!(k, GgmlType::Q8_0 | GgmlType::Other(_)));
         let mixed_q8 = kinds.contains(&GgmlType::Q8_0) && kinds.iter().any(|k| matches!(k, GgmlType::F16 | GgmlType::Bf16));
         if packed || mixed_q8 {
             Quant::Gguf
@@ -806,6 +924,9 @@ impl Gguf {
     }
 
     pub fn tokenizer_json(&self) -> Result<String> {
+        if let Backing::Pack(pack) = &self.backing {
+            return pack.tokenizer_json();
+        }
         let model = self.string("tokenizer.ggml.model").unwrap_or("");
         ensure!(model == "gpt2", "GGUF tokenizer model {model:?} is not supported (gpt2 byte-level BPE is)");
         let pre = self.string("tokenizer.ggml.pre").unwrap_or("default");
@@ -821,7 +942,8 @@ impl Gguf {
         let merges: Vec<&str> = merges.iter().map(|m| m.as_str().context("a merge is not a string")).collect::<Result<_>>()?;
         let kinds: Vec<u64> = kinds.map(|k| k.iter().map(|v| v.as_u64().unwrap_or(1)).collect()).unwrap_or_default();
         let nfc = matches!(self.metadata.get("tokenizer.ggml.normalizer.nfc"), Some(Value::Bool(true)));
-        Ok(bpe_tokenizer_json(&tokens, &kinds, &merges, &[pattern.as_str()], nfc))
+        let patterns: Vec<&str> = pattern.list().iter().map(String::as_str).collect();
+        Ok(bpe_tokenizer_json(&tokens, &kinds, &merges, &patterns, nfc))
     }
 
     fn token(&self, key: &str) -> Option<String> {
@@ -830,7 +952,10 @@ impl Gguf {
     }
 
     pub fn tokenizer_config_json(&self) -> Option<String> {
-        let template = self.string("tokenizer.chat_template")?;
+        let template = match &self.backing {
+            Backing::Pack(pack) => pack.chat_template().ok()?,
+            _ => self.string("tokenizer.chat_template"),
+        }?;
         Some(
             json!({
                 "chat_template": template,

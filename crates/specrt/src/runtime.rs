@@ -183,8 +183,7 @@ fn upload_prelude_ints(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, i
     let mut out: std::collections::BTreeMap<String, CudaSlice<i32>> =
         p.int_weights.values().map(|t| Ok((t.clone(), stream.clone_htod(&ck.ints(&format!("{root}.layers.{global}.{}.{t}", p.module))?)?))).collect::<Result<_>>()?;
     if let Some(t) = &p.token_map {
-        let json = std::fs::read_to_string(crate::weights::find_in_snapshot(&spec.repo, "tokenizer.json")?)?;
-        let (map, _) = crate::weights::build_token_map(&json, &t.normalizer)?;
+        let (map, _) = crate::weights::build_token_map(&crate::weights::tokenizer_json(&spec.repo)?, &t.normalizer)?;
         out.insert(t.weight.clone(), stream.clone_htod(&map)?);
     }
     Ok(out)

@@ -162,7 +162,7 @@ fn load_spec(path: &Path) -> Result<Spec> {
 }
 
 fn load_spec_file(path: &Path) -> Result<Spec> {
-    if path.extension().is_some_and(|e| e == "gguf") {
+    if specrt::gguf::holds_gguf_tables(path) {
         return Spec::from_gguf_file(path);
     }
     if path.is_dir() {
@@ -328,7 +328,7 @@ fn main() -> Result<()> {
 }
 
 fn spec_prompts(spec: &Spec) -> Result<Vec<Vec<u32>>> {
-    let tok = if spec.repo.ends_with(".gguf") {
+    let tok = if specrt::gguf::holds_gguf_tables(&spec.repo) {
         std::str::FromStr::from_str(&specrt::gguf::Gguf::open(Path::new(&spec.repo))?.tokenizer_json()?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?
     } else {
         tokenizers::Tokenizer::from_file(specrt::weights::find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?
@@ -922,7 +922,7 @@ fn bench_logits(args: Vec<String>) -> Result<()> {
 
 fn looks_like_spec(arg: &str) -> bool {
     let p = Path::new(arg);
-    p.is_dir() || p.extension().is_some_and(|e| e == "toml" || e == "kir" || e == "gguf")
+    p.is_dir() || specrt::gguf::holds_gguf_tables(p) || p.extension().is_some_and(|e| e == "toml" || e == "kir")
 }
 
 struct Round {

@@ -12,6 +12,8 @@ pub struct BasaltArgs {
     verify: bool,
     #[arg(long, help = "Also print the token ids the pack's own tokenizer gives this text")]
     encode: Option<String>,
+    #[arg(long, help = "Also print what the engine builds from the pack: architecture, dims, layers and experts")]
+    spec: bool,
     #[arg(long, help = "Print the report as JSON")]
     json: bool,
 }
@@ -102,6 +104,20 @@ fn text(report: &Value) -> String {
     out
 }
 
+fn spec_report(file: &std::path::Path) -> Result<Value> {
+    let spec = specrt::engine::resolve_spec(&file.display().to_string())?;
+    let prelude = spec.prelude.as_ref().map(|p| json!({"layers": p.layers, "token_map": p.token_map.as_ref().map(|t| t.size), "params": p.params}));
+    Ok(json!({
+        "name": spec.name,
+        "dims": {"hidden": spec.dims.hidden, "vocab": spec.dims.vocab},
+        "layers": spec.layers.count,
+        "heads": spec.attention.heads,
+        "head_dim": spec.attention.head_dim,
+        "moe": spec.moe.as_ref().map(|m| json!({"experts": m.experts, "active": m.active, "intermediate": m.expert_intermediate})),
+        "prelude": prelude,
+    }))
+}
+
 fn token_ids(pack: &Pack, text: &str) -> Result<Vec<u32>> {
     let tokenizer: tokenizers::Tokenizer = pack.tokenizer_json()?.parse().map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
     let encoding = tokenizer.encode(text, false).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
@@ -114,10 +130,16 @@ pub fn run(args: &BasaltArgs) -> Result<()> {
     if let Some(input) = &args.encode {
         report["token_ids"] = json!(token_ids(&pack, input)?);
     }
+    if args.spec {
+        report["spec"] = spec_report(&args.file)?;
+    }
     match args.json {
         true => println!("{}", serde_json::to_string_pretty(&report)?),
         false => {
             print!("{}", text(&report));
+            if !report["spec"].is_null() {
+                println!("\nspec {}", report["spec"]);
+            }
             if !report["token_ids"].is_null() {
                 println!("\ntoken ids {}", report["token_ids"]);
             }

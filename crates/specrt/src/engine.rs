@@ -16,7 +16,7 @@ pub fn model_max_context(spec: &Spec) -> Option<usize> {
 }
 
 pub fn native_max_context(spec: &Spec) -> Option<usize> {
-    if spec.repo.ends_with(".gguf") {
+    if crate::gguf::holds_gguf_tables(&spec.repo) {
         let g = crate::gguf::Gguf::open(Path::new(&spec.repo)).ok()?;
         return g.count(&format!("{}.context_length", g.architecture().ok()?));
     }
@@ -87,7 +87,7 @@ pub fn resolve_spec(model: &str) -> Result<Spec> {
         complete_spec(&mut spec)?;
         return Ok(spec);
     }
-    if model.ends_with(".gguf") {
+    if crate::gguf::holds_gguf_tables(model) {
         let mut spec = crate::gguf::Gguf::open(Path::new(model))?.spec().with_context(|| model.to_string())?;
         spec.repo = model.to_string();
         return Ok(spec);
@@ -105,7 +105,7 @@ pub fn resolve_spec(model: &str) -> Result<Spec> {
 }
 
 pub fn complete_spec(spec: &mut Spec) -> Result<()> {
-    if spec.repo.ends_with(".gguf") || spec.vision.is_some() {
+    if crate::gguf::holds_gguf_tables(&spec.repo) || spec.vision.is_some() {
         return Ok(());
     }
     if let Ok(path) = find_in_snapshot(&spec.repo, "config.json") {
@@ -241,7 +241,7 @@ impl Assets {
     }
 
     pub fn for_spec(model: &str, spec: Spec) -> Result<Self> {
-        if model.ends_with(".gguf") {
+        if crate::gguf::holds_gguf_tables(model) {
             return Self::from_gguf(spec);
         }
         let tokenizer = Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;

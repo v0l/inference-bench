@@ -30,7 +30,8 @@ NAME = "tiny-deepseek-v41"
 STQ_NAME = "tiny-deepseek-v41-stq"
 GROUPS = [[(2, 48, 50), (2, 24, 24)], [(1, 64, 26), (3, 32, 32)]]
 PERMS = [[2, 0, 3, 1], [3, 2, 1, 0]]
-ADDED = ["<s>", "</s>", "<pad>", "<noise>", "<image>"]
+IMAGE = "<｜deepseek_image｜>"
+ADDED = ["<s>", "</s>", "<pad>", "<noise>", IMAGE]
 MERGES = [("t", "h"), ("th", "e"), ("Ġ", "the"), ("Ġ", "a")]
 CHAT = "{% for m in messages %}<s>{{ m.content }}</s>{% endfor %}"
 PART_GB = 0.008
@@ -63,13 +64,13 @@ def config(tokens, added):
     tiny.TABLE_GROUP = 32
     tiny.VISION = dict(tiny.VISION, layers=1)
     raw = tiny.config()
-    raw["image_token_id"] = tokens.index("<image>")
+    raw["image_token_id"] = tokens.index(IMAGE)
     raw["pad_token_id"] = tokens.index("<pad>")
     c = raw["text_config"]
     c.update(
         vocab_size=len(tokens), hidden_size=HIDDEN, moe_intermediate_size=INTER, num_hidden_layers=LAYERS,
         q_lora_rank=128, o_lora_rank=64, compress_ratios=[0, 2, 0], kv_source_layer_ids=[1], index_source_layer_ids=[1],
-        candidate_source_layer_id=1, engram_layer_ids=[1], engram_vocab_size=17, engram_max_ngram_size=2,
+        candidate_source_layer_id=1, engram_layer_ids=[1], engram_vocab_size=17, engram_max_ngram_size=4,
         engram_n_heads=2, engram_head_dim=256, engram_pad_token_id=tokens.index("<pad>"),
         dspark_noise_token_id=tokens.index("<noise>"),
     )
@@ -222,6 +223,7 @@ def main():
         manifest[NAME]["experts"] = mxfp4_experts(base)
         for p in [base, *parts]:
             store(p)
+        (OUT / "config.json").write_bytes((t / "ck" / "config.json").read_bytes())
         (OUT / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
 
 

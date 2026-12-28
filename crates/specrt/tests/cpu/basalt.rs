@@ -1,7 +1,11 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use specrt::basalt::Pack;
-use specrt::gguf::GgmlType;
+use specrt::chat::ChatTemplate;
+use specrt::engine::resolve_spec;
+use specrt::gguf::{GgmlType, Gguf};
+use specrt::spec::Spec;
+use specrt::weights::Checkpoint;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +114,9 @@ fn routed_experts_are_found_from_both_layouts() {
 #[test]
 fn the_pack_tokenizer_splits_with_its_own_patterns() {
     let (_dir, pack) = open("tokenizer", PACKS[0]);
+    let config: Value = serde_json::from_slice(pack.section("tokenizer/tokenizer.json").unwrap()).unwrap();
+    let declared = specrt::family::active().for_gguf("deepseek41").unwrap().gguf.pretokenizers[config["pre"].as_str().unwrap()].list().to_vec();
+    assert_eq!(serde_json::json!(declared), config["pre_patterns"]);
     let tokenizer: tokenizers::Tokenizer = pack.tokenizer_json().unwrap().parse().unwrap();
     let ids = |text: &str| tokenizer.encode(text, false).unwrap().get_ids().to_vec();
     let id = |t: &str| tokenizer.token_to_id(t).unwrap();
@@ -117,6 +124,78 @@ fn the_pack_tokenizer_splits_with_its_own_patterns() {
     assert_eq!(tokenizer.get_vocab_size(true) as u64, manifest()[PACKS[0]]["vocab"].as_u64().unwrap());
     assert_eq!(pack.chat_template().unwrap(), manifest()[PACKS[0]]["chat_template"].as_str());
     assert_eq!(pack.metadata()["general.architecture"], "deepseek41");
+}
+
+#[test]
+fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
+    let config = std::fs::read_to_string(fixtures().join("config.json")).unwrap();
+    let mut want = Spec::from_hf_config_serving(&config).unwrap();
+    for name in PACKS {
+        let (dir, _) = open("spec", name);
+        let path = dir.file(name, 0);
+        let got = resolve_spec(path.to_str().unwrap()).unwrap();
+        want.name = got.name.clone();
+        want.repo = got.repo.clone();
+        want.mtp = None;
+        want.vision = None;
+        assert_eq!(got.dims, want.dims, "{name}");
+        assert_eq!(got.layers, want.layers, "{name}");
+        assert_eq!(got.moe, want.moe, "{name}");
+        assert_eq!(got.prelude, want.prelude, "{name}");
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn every_dense_tensor_of_the_checkpoint_resolves_in_the_pack() {
+    let (dir, pack) = open("resolve", PACKS[0]);
+    let path = dir.file(PACKS[0], 0);
+    let spec = resolve_spec(path.to_str().unwrap()).unwrap();
+    let ck = Checkpoint::for_repo(&spec.repo).unwrap();
+    let mut checked = 0;
+    for row in pack.meta()["conversions"]["tensors"].as_array().unwrap() {
+        let stored = row["name"].as_str().unwrap();
+        if stored.starts_with("vision/") || stored.starts_with("dspark/") || stored.ends_with("_exps.weight") || stored == "per_layer_token_embd.weight" {
+            continue;
+        }
+        let want = pack.tensor(stored).unwrap();
+        for from in row["from"].as_array().unwrap() {
+            let public = spec.tensors.iter().fold(from.as_str().unwrap().to_string(), |n, (a, b)| specrt::weights::rename(&n, a, b));
+            checked += 1;
+            assert!(ck.has(&public), "{public} ({stored}) does not resolve");
+            if public.ends_with(".engram.k_weight") {
+                let ones = ck.f32_values(&public, &[want.rows() * want.cols()]).unwrap();
+                assert!(ones.iter().all(|&v| v == 1.0), "{public}");
+                continue;
+            }
+            assert_eq!(ck.shape_of(&public).unwrap(), want.shape, "{public}");
+            if matches!(want.kind, GgmlType::F32 | GgmlType::Bf16) {
+                let values = ck.f32_values(&public, &want.shape).unwrap();
+                let mut raw = vec![0f32; values.len()];
+                specrt::gguf::dequantize(want.kind, pack.data(want).unwrap(), &mut raw).unwrap();
+                assert_eq!(values, raw, "{public}");
+            }
+        }
+    }
+    assert!(checked > 40, "{checked}");
+    let outside = ck.outside(&spec).unwrap();
+    assert_eq!(outside.embed.len(), spec.dims.vocab * spec.dims.hidden);
+}
+
+#[test]
+fn the_packs_chat_template_and_token_map_are_the_ones_the_engine_uses() {
+    let (dir, pack) = open("assets", PACKS[0]);
+    let path = dir.file(PACKS[0], 0);
+    let path = path.to_str().unwrap();
+    let spec = resolve_spec(path).unwrap();
+    let tables = Gguf::open(std::path::Path::new(path)).unwrap();
+    let chat = ChatTemplate::from_files(&tables.tokenizer_config_json().expect("a chat template"), None).unwrap().expect("a chat template");
+    assert_eq!(chat.render(&[serde_json::json!({"role": "user", "content": "the a"})]).unwrap(), "<s>the a</s>");
+    assert_eq!(tables.tokenizer_json().unwrap(), pack.tokenizer_json().unwrap());
+    let map = spec.prelude.as_ref().unwrap().token_map.as_ref().unwrap();
+    let (built, size) = specrt::weights::build_token_map(&pack.tokenizer_json().unwrap(), &map.normalizer).unwrap();
+    let stored: Vec<i32> = pack.metadata()["deepseek41.engram.token_map"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i32).collect();
+    assert_eq!((built, size), (stored, map.size));
 }
 
 #[test]

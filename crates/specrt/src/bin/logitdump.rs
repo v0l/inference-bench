@@ -4,7 +4,7 @@ use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
 fn load_spec(path: &Path) -> Result<Spec> {
-    if path.extension().is_some_and(|e| e == "gguf") {
+    if specrt::gguf::holds_gguf_tables(path) {
         return Spec::from_gguf_file(path);
     }
     if path.is_dir() {

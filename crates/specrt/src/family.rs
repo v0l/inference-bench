@@ -1114,6 +1114,33 @@ pub fn first_match<T: Copy>(rules: &[Rule<T>], json: &serde_json::Value) -> Opti
     rules.iter().find(|r| r.matches(json)).map(|r| r.gives)
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Patterns {
+    One(String),
+    Each(Vec<String>),
+}
+
+impl Patterns {
+    pub fn list(&self) -> &[String] {
+        match self {
+            Patterns::One(p) => std::slice::from_ref(p),
+            Patterns::Each(p) => p,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GgufConfig {
+    pub key: Option<String>,
+    pub item: Option<usize>,
+    pub groups: Option<String>,
+    pub rows: Option<String>,
+    pub token: Option<String>,
+    pub value: Option<serde_json::Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FamilyGguf {
@@ -1121,7 +1148,9 @@ pub struct FamilyGguf {
     pub tensors: std::collections::BTreeMap<String, String>,
     pub rope_scaling: std::collections::BTreeMap<String, crate::spec::RopeScalingKind>,
     pub unscaled: Vec<String>,
-    pub pretokenizers: std::collections::BTreeMap<String, String>,
+    pub pretokenizers: std::collections::BTreeMap<String, Patterns>,
+    pub config: std::collections::BTreeMap<String, GgufConfig>,
+    pub constants: std::collections::BTreeMap<String, f32>,
     pub names: std::collections::BTreeMap<String, String>,
     pub layer: std::collections::BTreeMap<String, String>,
     pub mtp: std::collections::BTreeMap<String, String>,

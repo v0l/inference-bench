@@ -399,7 +399,7 @@ fn shard_files(dir: &Path) -> Result<Vec<PathBuf>> {
 
 impl Checkpoint {
     pub fn open(dir: &Path) -> Result<Self> {
-        if dir.extension().is_some_and(|e| e == "gguf") {
+        if crate::gguf::holds_gguf_tables(dir) {
             return Ok(Checkpoint {
                 gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)),
                 shards: Default::default(),
@@ -463,7 +463,7 @@ impl Checkpoint {
     }
 
     pub fn for_repo(repo: &str) -> Result<Self> {
-        if repo.ends_with(".gguf") {
+        if crate::gguf::holds_gguf_tables(repo) {
             return Self::open(Path::new(repo));
         }
         Self::open(&find_checkpoint(repo)?)
@@ -488,7 +488,7 @@ impl Checkpoint {
 
     pub fn has(&self, name: &str) -> bool {
         match &self.gguf {
-            Some(g) => g.tensor_for_hf(name).is_some_and(|n| g.tensors.contains_key(&n)),
+            Some(g) => g.constant(name).is_some() || g.tensor_for_hf(name).is_some_and(|n| g.tensors.contains_key(&n)),
             None => self.names.contains_key(name) || self.joined.contains_key(name),
         }
     }
@@ -552,6 +552,10 @@ impl Checkpoint {
     }
 
     pub fn shape_of(&self, name: &str) -> Result<Vec<usize>> {
+        if let Some(g) = &self.gguf {
+            let info = g.tensor_for_hf(name).and_then(|n| g.tensor(&n)).with_context(|| format!("{name} is not in the GGUF file"))?;
+            return Ok(info.shape.clone());
+        }
         if let Some(parts) = self.joined.get(name) {
             return Ok(self.joined_info(name, parts)?.1);
         }
@@ -914,7 +918,8 @@ impl Checkpoint {
 
     fn flat(&self, name: &str, len: usize) -> Result<Vec<f32>> {
         let shape = match &self.gguf {
-            Some(_) => vec![len],
+            Some(g) if g.constant(name).is_some() => vec![len],
+            Some(_) => self.shape_of(name)?,
             None => self.view(name)?.shape.clone(),
         };
         ensure!(shape.iter().product::<usize>() == len, "{name} has shape {shape:?}, expected {len} values");
@@ -1025,6 +1030,9 @@ impl Checkpoint {
     }
 
     fn gguf_f32(&self, g: &Gguf, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+        if let Some(value) = g.constant(name) {
+            return Ok(vec![value; shape.iter().product()]);
+        }
         let (info, data) = self.gguf_tensor(g, name, shape)?;
         let mut out = vec![0f32; shape.iter().product()];
         crate::gguf::dequantize(info.kind, &data, &mut out).with_context(|| name.to_string())?;
@@ -2028,8 +2036,7 @@ impl Checkpoint {
         let repo = spec.repo.clone();
         let Some(pre) = spec.prelude.as_mut() else { return Ok(()) };
         if let Some(t) = pre.token_map.clone() {
-            let json = std::fs::read_to_string(find_in_snapshot(&repo, "tokenizer.json")?)?;
-            let (map, size) = build_token_map(&json, &t.normalizer)?;
+            let (map, size) = build_token_map(&tokenizer_json(&repo)?, &t.normalizer)?;
             ensure!(size == t.size, "[prelude.token_map] the tokenizer gives {size} compressed ids, the config expects {}; every hash multiplier derives from it", t.size);
             pre.params.insert(format!("{}_len", t.weight), map.len() as f64);
             pre.params.insert(format!("{}_pad", t.weight), f64::from(*map.get(t.pad).with_context(|| format!("pad token {} is outside the vocabulary", t.pad))?));
@@ -2832,6 +2839,13 @@ pub fn build_token_map(tokenizer_json: &str, normalizer_json: &str) -> Result<(V
         out.push(*keys.entry(key).or_insert(next));
     }
     Ok((out, keys.len()))
+}
+
+pub fn tokenizer_json(repo: &str) -> Result<String> {
+    if crate::gguf::holds_gguf_tables(repo) {
+        return Gguf::open(Path::new(repo))?.tokenizer_json();
+    }
+    Ok(std::fs::read_to_string(find_in_snapshot(repo, "tokenizer.json")?)?)
 }
 
 pub fn find_in_snapshot(repo: &str, file: &str) -> Result<PathBuf> {

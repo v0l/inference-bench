@@ -2,7 +2,7 @@
  "source": {
   "blk.1.indexer.proj.weight": "d6a7ab4da98f827984cb0b3efc8e3016aaf54ad0bf46f6aa08fd8f24d97d69e7",
   "output.weight": "b7f765197b4fd28eb75c1e2bad4440645c41da37d7f4b35556d9b9bf5c8eedd1",
-  "per_layer_token_embd.weight": "5e183319c7b5e9e2f80033aeeec68a52a2f964f245ecc4ad71d084bf48923b2a",
+  "per_layer_token_embd.weight": "69584e3bf61aee39e2a9fffb80e50b5432da6f78c30e9e415a43a5985dd1059c",
   "token_embd.weight": "b39ac3105fe8d7ae4d14caa0299add2a73b48534216c162ca6fb748cc3b8ebaf"
  },
  "tiny-deepseek-v41": {
@@ -79,12 +79,12 @@
   "name": "tiny-deepseek-v41",
   "sections": {
    "dspark/gguf": {
-    "bytes": 377344,
-    "sha256": "d446bc5c209c5dbc993748eb01ed383e01fad85dd3193e2c25c2526793e325d8"
+    "bytes": 377376,
+    "sha256": "ea16cb3039247d09f9b099175013c7a4ee7d8a56eeb6d1463c97f015ff7c3e75"
    },
    "engram": {
-    "bytes": 9504,
-    "sha256": "5e183319c7b5e9e2f80033aeeec68a52a2f964f245ecc4ad71d084bf48923b2a"
+    "bytes": 41184,
+    "sha256": "69584e3bf61aee39e2a9fffb80e50b5432da6f78c30e9e415a43a5985dd1059c"
    },
    "experts": {
     "bytes": 208896,
@@ -95,12 +95,12 @@
     "sha256": "e37bea9043836eb3631e41206eb4cda12ffa88bc5ab0190db7fe01a14a1f642e"
    },
    "gguf": {
-    "bytes": 939008,
-    "sha256": "896b233096c58b0ed1b846ec28de8335707c3085c2d238bb98fcd322b265bddb"
+    "bytes": 1344512,
+    "sha256": "b4d06f7006c5bdf7078f38c9ab95d281f6d945ee30ba47e9d7b07f2b40db5133"
    },
    "meta": {
-    "bytes": 29034,
-    "sha256": "6a5d426b2955ec6bd9458274a109b627ab7bfd697e97adc73b234d1eeef3ee2e"
+    "bytes": 29177,
+    "sha256": "644c263894f4622818715777e986af9522cc7b33825dc4bb5552cd30eea18532"
    },
    "tokenizer/chat_template.jinja": {
     "bytes": 57,
@@ -112,15 +112,15 @@
    },
    "tokenizer/token_type.json": {
     "bytes": 795,
-    "sha256": "eb18d40a43b1172272dfb672a8a7856dc76566b2268baa5026954541004923ad"
+    "sha256": "8d859629a66541713c317dc6a283ff8f3392af97e8bb415ff6971356ef73a20b"
    },
    "tokenizer/tokenizer.json": {
     "bytes": 580,
     "sha256": "60f0e0e3f4ace560aee6bd0a6e1aff750b353dd94de9fab136a01b738069acac"
    },
    "tokenizer/vocab.json": {
-    "bytes": 2734,
-    "sha256": "d81f492ffe0df8a97379ec14ae5e23621de6f49d23faada7d6e109dc3dc57d7d"
+    "bytes": 2749,
+    "sha256": "c31985547a3ac0230edf3242c9477b33a3bd29ffd08e7690352d8a9629bcf664"
    },
    "vision/mmproj": {
     "bytes": 406944,
@@ -420,7 +420,7 @@
    },
    "blk.1.engram_gate.weight": {
     "bytes": 1024,
-    "sha256": "c5c7d29e95d0bf88c97558884dd148a5745066b76c1165f87068a525ba8c27c1",
+    "sha256": "1e8ee4e1dec87bf1186f907a91fd9da641526a1ef4fe66e3def6efcd382a03e2",
     "shape": [
      2,
      128
@@ -428,11 +428,11 @@
     "type_id": 0
    },
    "blk.1.engram_kv.weight": {
-    "bytes": 202752,
-    "sha256": "1e352653a8a98e29010b11763fa4a1e0ff5068b83b52174992aa2e95eeaa8caf",
+    "bytes": 608256,
+    "sha256": "f54a2bc000e5e14010a4e2ac014b49cc18ba790463c93728f810575685e36fbf",
     "shape": [
      384,
-     512
+     1536
     ],
     "type_id": 46
    },
@@ -599,10 +599,10 @@
     "type_id": 0
    },
    "per_layer_token_embd.weight": {
-    "bytes": 9504,
-    "sha256": "5e183319c7b5e9e2f80033aeeec68a52a2f964f245ecc4ad71d084bf48923b2a",
+    "bytes": 41184,
+    "sha256": "69584e3bf61aee39e2a9fffb80e50b5432da6f78c30e9e415a43a5985dd1059c",
     "shape": [
-     36,
+     156,
      256
     ],
     "type_id": 43
@@ -697,12 +697,12 @@
   "name": "tiny-deepseek-v41-stq",
   "sections": {
    "dspark/gguf": {
-    "bytes": 377344,
-    "sha256": "d446bc5c209c5dbc993748eb01ed383e01fad85dd3193e2c25c2526793e325d8"
+    "bytes": 377376,
+    "sha256": "ea16cb3039247d09f9b099175013c7a4ee7d8a56eeb6d1463c97f015ff7c3e75"
    },
    "engram": {
-    "bytes": 9504,
-    "sha256": "5e183319c7b5e9e2f80033aeeec68a52a2f964f245ecc4ad71d084bf48923b2a"
+    "bytes": 41184,
+    "sha256": "69584e3bf61aee39e2a9fffb80e50b5432da6f78c30e9e415a43a5985dd1059c"
    },
    "experts": {
     "bytes": 124672,
@@ -713,12 +713,12 @@
     "sha256": "1f79e3735fa570573394bcb3ba486896bb72267dc71ab35750f2a3643d613df3"
    },
    "gguf": {
-    "bytes": 939008,
-    "sha256": "896b233096c58b0ed1b846ec28de8335707c3085c2d238bb98fcd322b265bddb"
+    "bytes": 1344512,
+    "sha256": "b4d06f7006c5bdf7078f38c9ab95d281f6d945ee30ba47e9d7b07f2b40db5133"
    },
    "meta": {
-    "bytes": 50122,
-    "sha256": "0e923f977b94b69f51019270c28b5e750398a3ec8eb19ddcab61165d0f9ce7b8"
+    "bytes": 50411,
+    "sha256": "d4d4b8918f1da4c40a736b761d5cad54154f8601354be3e7eb144dd466542622"
    },
    "tokenizer/chat_template.jinja": {
     "bytes": 57,
@@ -730,15 +730,15 @@
    },
    "tokenizer/token_type.json": {
     "bytes": 795,
-    "sha256": "eb18d40a43b1172272dfb672a8a7856dc76566b2268baa5026954541004923ad"
+    "sha256": "8d859629a66541713c317dc6a283ff8f3392af97e8bb415ff6971356ef73a20b"
    },
    "tokenizer/tokenizer.json": {
     "bytes": 580,
     "sha256": "60f0e0e3f4ace560aee6bd0a6e1aff750b353dd94de9fab136a01b738069acac"
    },
    "tokenizer/vocab.json": {
-    "bytes": 2734,
-    "sha256": "d81f492ffe0df8a97379ec14ae5e23621de6f49d23faada7d6e109dc3dc57d7d"
+    "bytes": 2749,
+    "sha256": "c31985547a3ac0230edf3242c9477b33a3bd29ffd08e7690352d8a9629bcf664"
    },
    "vision/mmproj": {
     "bytes": 406944,
@@ -1038,7 +1038,7 @@
    },
    "blk.1.engram_gate.weight": {
     "bytes": 1024,
-    "sha256": "c5c7d29e95d0bf88c97558884dd148a5745066b76c1165f87068a525ba8c27c1",
+    "sha256": "1e8ee4e1dec87bf1186f907a91fd9da641526a1ef4fe66e3def6efcd382a03e2",
     "shape": [
      2,
      128
@@ -1046,11 +1046,11 @@
     "type_id": 0
    },
    "blk.1.engram_kv.weight": {
-    "bytes": 202752,
-    "sha256": "1e352653a8a98e29010b11763fa4a1e0ff5068b83b52174992aa2e95eeaa8caf",
+    "bytes": 608256,
+    "sha256": "f54a2bc000e5e14010a4e2ac014b49cc18ba790463c93728f810575685e36fbf",
     "shape": [
      384,
-     512
+     1536
     ],
     "type_id": 46
    },
@@ -1217,10 +1217,10 @@
     "type_id": 0
    },
    "per_layer_token_embd.weight": {
-    "bytes": 9504,
-    "sha256": "5e183319c7b5e9e2f80033aeeec68a52a2f964f245ecc4ad71d084bf48923b2a",
+    "bytes": 41184,
+    "sha256": "69584e3bf61aee39e2a9fffb80e50b5432da6f78c30e9e415a43a5985dd1059c",
     "shape": [
-     36,
+     156,
      256
     ],
     "type_id": 43
