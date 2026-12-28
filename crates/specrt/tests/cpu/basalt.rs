@@ -183,6 +183,11 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         want.stored = got.stored.clone();
         want.mtp = None;
         want.vision = None;
+        if name == PACKS[1] {
+            let moe = want.moe.as_mut().unwrap();
+            moe.expert_block = None;
+            moe.expert_trellis = Some(kir::trellis::Trellis { words: 64, codebook: kir::trellis::Codebook::Pair1 });
+        }
         assert_eq!(got.dims, want.dims, "{name}");
         assert_eq!(got.layers, want.layers, "{name}");
         assert_eq!(got.moe, want.moe, "{name}");

@@ -57,21 +57,30 @@ pub fn with_engram_table(dir: &Unpacked, pack: &str, variant: &str) -> PathBuf {
         let s = opened.sections().iter().find(|s| s.name == name).unwrap();
         (s.part, s.offset as usize..(s.offset + s.bytes) as usize)
     };
-    let ((table_part, from), (_, meta)) = (section("engram"), section("meta"));
+    let ((table_part, from), (meta_part, meta)) = (section("engram"), section("meta"));
     drop(opened);
     let target = dir.file(pack, table_part);
     let mut bytes = std::fs::read(&target).unwrap();
     bytes[from.start + table.offset as usize..][..data.len()].copy_from_slice(&data);
     std::fs::write(&target, bytes).unwrap();
-    let mut bytes = std::fs::read(&path).unwrap();
+    let described = dir.file(pack, meta_part);
+    let mut bytes = std::fs::read(&described).unwrap();
     let text = std::str::from_utf8(&bytes[meta.clone()]).unwrap().to_string();
-    let at = text.find(&format!("\"{TABLE}\":{{")).expect("the table's entry");
+    let key = format!("\"{TABLE}\":");
+    let at = text.find(&key).expect("the table's entry");
     let end = at + text[at..].find('}').unwrap() + 1;
     let entry = &text[at..end];
-    let new = entry.replace("\"type_id\":43", &format!("\"type_id\":{}", want["type_id"])).replace(&format!("\"bytes\":{}", table.bytes), &format!("\"bytes\":{}", data.len()));
+    let set = |entry: &str, field: &str, from: u64, to: u64| {
+        let name = format!("\"{field}\":");
+        let after = entry.find(&name).unwrap() + name.len();
+        let digits = after + entry[after..].find(|c: char| c.is_ascii_digit()).unwrap();
+        assert!(entry[digits..].starts_with(&from.to_string()), "{field} of {entry}");
+        format!("{}{to}{}", &entry[..digits], &entry[digits + from.to_string().len()..])
+    };
+    let new = set(&set(entry, "type_id", 43, want["type_id"].as_u64().unwrap()), "bytes", table.bytes, data.len() as u64);
     assert!(new != entry && new.len() == entry.len(), "{entry} -> {new}");
     bytes[meta.start + at..meta.start + end].copy_from_slice(new.as_bytes());
-    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(&described, bytes).unwrap();
     path
 }
 
