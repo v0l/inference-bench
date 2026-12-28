@@ -20,6 +20,8 @@ pub const MARKERS: [(&str, Codebook); 2] = [("mcg", Codebook::Mcg), ("mul1", Cod
 pub const EXL3: [Codebook; 3] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1];
 pub const ALL: [Codebook; 4] = [Codebook::ThreeInst, Codebook::Mcg, Codebook::Mul1, Codebook::Pair1];
 pub const HEADER_HALVES: usize = 1;
+pub const PLACE_HALVES: usize = 2;
+pub const PLACE_UNIT: usize = 64;
 const HEADER_CODEBOOK_SHIFT: u32 = 8;
 
 const THREE_INST_MUL: u32 = 89_226_354;
@@ -88,6 +90,10 @@ impl Codebook {
 
     fn header_words(self) -> u16 {
         if self.paired() { 1 } else { TILE as u16 }
+    }
+
+    pub fn slot_halves(self) -> usize {
+        if self.paired() { HEADER_HALVES + PLACE_HALVES } else { HEADER_HALVES }
     }
 
     pub fn value_bits(self, state: u16) -> u16 {
@@ -243,7 +249,7 @@ impl Trellis {
     }
 
     pub fn linear_bytes(&self, k: usize, n: usize) -> u64 {
-        self.tile_bytes(k, n) + scale_slot_bytes(k, n)
+        self.tile_bytes(k, n) + scale_slot_bytes(k, n) + 2 * (self.codebook.slot_halves() - HEADER_HALVES) as u64
     }
 
     pub fn tile_bytes(&self, k: usize, n: usize) -> u64 {
@@ -264,6 +270,7 @@ impl Trellis {
     pub fn scale_slot(&self, suh: &[u16], svh: &[u16]) -> Vec<u8> {
         let mut out = Vec::with_capacity(scale_slot_bytes(suh.len(), svh.len()) as usize);
         out.extend_from_slice(&self.header().to_le_bytes());
+        out.resize(2 * self.codebook.slot_halves(), 0);
         for h in suh.iter().chain(svh) {
             out.extend_from_slice(&h.to_le_bytes());
         }
@@ -366,6 +373,14 @@ impl Trellis {
     pub fn hash(&self) -> String {
         fnv(self.describe().bytes())
     }
+}
+
+pub fn place_slot(slot: &mut [u16], stride: usize) -> Result<(), String> {
+    let units = u32::try_from(stride / PLACE_UNIT).ok().filter(|_| stride.is_multiple_of(PLACE_UNIT));
+    let units = units.ok_or_else(|| format!("an expert stride of {stride} bytes does not fit a slot header of {PLACE_UNIT} byte units"))?;
+    slot[HEADER_HALVES] = units as u16;
+    slot[HEADER_HALVES + 1] = (units >> 16) as u16;
+    Ok(())
 }
 
 pub fn scale_slot_bytes(k: usize, n: usize) -> u64 {

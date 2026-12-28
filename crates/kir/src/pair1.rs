@@ -6,7 +6,7 @@ pub const LOWEST_WORDS: u16 = 24;
 pub const HIGHEST_WORDS: u16 = 64;
 pub const WORDS_STEP: u16 = 2;
 pub const PAIRS: usize = TILE_VALUES / 2;
-const SCALE: f64 = 4096.0;
+pub const SCALE: f64 = 4096.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
