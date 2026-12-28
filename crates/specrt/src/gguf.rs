@@ -598,7 +598,7 @@ impl Gguf {
     }
 
     pub fn unsupported(&self) -> Option<String> {
-        let mut types: Vec<String> = self.tensors.values().filter(|t| t.kind.block().is_none()).map(|t| t.kind.name()).collect();
+        let mut types: Vec<String> = self.tensors.values().filter(|t| t.kind.stored_block().is_none()).map(|t| t.kind.name()).collect();
         types.sort();
         types.dedup();
         if !types.is_empty() {

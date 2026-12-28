@@ -610,12 +610,10 @@ fn basalt_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel
             quant: tables.and_then(|g| g.weight_label().ok()).unwrap_or_else(|| EXTENSION.into()),
             context_length: tables.and_then(specrt::gguf::Gguf::context_length),
             files: parts,
-            support: vec![
-                specrt_table_support(EXTENSION, &opened),
-                wgpu_table_support(&opened),
-                Support::no("llama.cpp", "does not read .basalt packs"),
-                Support::no("vllm", "does not read .basalt packs"),
-            ],
+            support: [specrt_table_support(EXTENSION, &opened), wgpu_table_support(&opened)]
+                .into_iter()
+                .chain(BACKENDS.iter().filter(|b| !b.starts_with("specrt")).map(|b| Support::no(b, "does not read .basalt packs")))
+                .collect(),
             origin: None,
             spec_source: None,
             vision: false,

@@ -4055,7 +4055,7 @@ fn a_basalt_pack_is_listed_and_its_load_page_offloads_it_at_desktop_and_phone_wi
         let (_pack, mut h) = pack_harness(tag, size);
         h.run();
         h.get_by_label("DeepSeek-V4.1-Flash-STQ");
-        h.get_by_label("BASALT");
+        assert_eq!(h.state().library[0].format, Format::Basalt);
         let support = h.state().library[0].support_for("specrt").unwrap().clone();
         if !support.supported {
             h.get_by_label_contains(&format!("not supported: {}", support.reason));
