@@ -12,6 +12,8 @@ pub struct ReportRow {
     pub card: Option<usize>,
     pub units: u64,
     pub resident_bytes: u64,
+    #[serde(default)]
+    pub reserved_bytes: u64,
     pub total_bytes: u64,
     pub fraction: f64,
     pub partial: Option<String>,
@@ -46,6 +48,12 @@ fn bound_report(b: &Bound) -> BoundReport {
     }
 }
 
+impl ReportRow {
+    pub fn held_bytes(&self) -> u64 {
+        self.reserved_bytes.max(self.resident_bytes)
+    }
+}
+
 impl PlanReport {
     pub fn new(plan: &StoragePlan, sources: &[(Dataset, String)]) -> Self {
         let rows = plan
@@ -59,6 +67,7 @@ impl PlanReport {
                     card: r.card,
                     units: r.units,
                     resident_bytes: r.bytes_resident,
+                    reserved_bytes: r.bytes_reserved,
                     total_bytes: r.bytes_total,
                     fraction: r.fraction,
                     partial: partial.map(|p| p.summary.clone()),
@@ -164,6 +173,7 @@ mod tests {
             card: None,
             units: 1,
             resident_bytes: bytes,
+            reserved_bytes: bytes,
             total_bytes: bytes,
             fraction: 1.0,
             partial: None,

@@ -532,7 +532,7 @@ pub fn stage_vram_bytes(solved: &Solved, stage: &specrt::placement::Stage) -> u6
         .storage
         .as_ref()
         .filter(|_| solved.options.contains_key(specrt::storage::OPT_VRAM_BUDGET))
-        .map(|r| r.rows.iter().filter(|x| x.card == Some(stage.device) && (x.tier.starts_with("vram") || x.tier.starts_with("peer vram"))).map(|x| x.resident_bytes).sum::<u64>());
+        .map(|r| r.rows.iter().filter(|x| x.card == Some(stage.device) && (x.tier.starts_with("vram") || x.tier.starts_with("peer vram"))).map(|x| x.held_bytes()).sum::<u64>());
     planned.unwrap_or_else(|| (stage.weight_bytes + stage.kv_bytes + stage.state_bytes).saturating_sub(stage.offloaded_bytes))
 }
 
@@ -999,19 +999,21 @@ fn tiered(d: &LoadDialog) -> Option<&Solved> {
 }
 
 fn tier_vram_bytes(s: &Solved) -> u64 {
-    s.storage.as_ref().map_or(0, |r| r.rows.iter().filter(|x| x.tier.starts_with("vram") || x.tier.starts_with("peer vram")).map(|x| x.resident_bytes).sum())
+    s.storage.as_ref().map_or(0, |r| r.rows.iter().filter(|x| x.tier.starts_with("vram") || x.tier.starts_with("peer vram")).map(|x| x.held_bytes()).sum())
 }
 
 fn fit_line(d: &LoadDialog, env: &Env, e: &Estimate, spread: &Option<Result<Planned, String>>) -> Option<(bool, String)> {
     if let Some(s) = tiered(d) {
-        let (vram, host, nvme) = s.storage.as_ref().map_or((0, 0, 0), |r| {
+        let (vram, host, nvme, file) = s.storage.as_ref().map_or((0, 0, 0, 0), |r| {
             let on = |p: &str| r.rows.iter().filter(|x| x.dataset == specrt::storage::Dataset::Experts.label() && x.tier.starts_with(p)).map(|x| x.units).sum::<u64>();
-            (on("vram") + on("peer vram"), on("host"), on("nvme"))
+            (on("vram") + on("peer vram"), on("host"), on("nvme"), on(&specrt::storage::Tier::ModelFile.label()))
         });
+        let packed = d.view.as_ref().is_ok_and(|v| v.spec.stored.is_some());
+        let (disk, rest) = if packed { ("the model file", format!("{} in the model file", file + nvme)) } else { ("NVMe", format!("{nvme} on NVMe")) };
         return Some((
             true,
             format!(
-                "{} is more than the free gpu memory, so it is placed across VRAM, host RAM and NVMe: {vram} experts in VRAM, {host} in host RAM, {nvme} on NVMe. Decode {}",
+                "{} is more than the free gpu memory, so it is placed across VRAM, host RAM and {disk}: {vram} experts in VRAM, {host} in host RAM, {rest}. Decode {}",
                 human_size(e.total()),
                 s.storage.as_ref().map_or_else(String::new, decode_bound_text)
             ),

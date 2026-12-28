@@ -123,7 +123,8 @@ fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, l
         return out;
     }
     let prefetch = crate::offload::OffloadSettings::default().prefetch_depth;
-    let weights_off = plan.rows.iter().filter(|r| r.dataset == Dataset::Weights && matches!(r.tier, Tier::HostPinned | Tier::HostPageable | Tier::ModelFile | Tier::Nvme)).map(|r| r.bytes_resident).sum::<u64>();
+    let weights_off =
+        plan.rows.iter().filter(|r| r.dataset == Dataset::Weights && matches!(r.tier, Tier::HostPinned | Tier::HostPageable | Tier::ModelFile | Tier::Nvme)).map(|r| r.bytes_resident).sum::<u64>();
     let staging = if weights_off > 0 { super::sizing::layer_staging(layer, prefetch) } else { 0 };
     let experts_off = plan.rows.iter().any(|r| r.dataset == Dataset::Experts && r.units > 0 && !matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_)));
     let headroom = if experts_off { caps.vram_reserve } else { 0 };

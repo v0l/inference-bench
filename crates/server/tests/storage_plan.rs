@@ -11,6 +11,7 @@ fn plan() -> PlanReport {
         card: None,
         units: 4,
         resident_bytes: bytes,
+        reserved_bytes: bytes,
         total_bytes: bytes,
         fraction: 1.0,
         partial: None,

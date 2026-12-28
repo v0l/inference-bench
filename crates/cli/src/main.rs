@@ -622,7 +622,7 @@ fn plan_command(data: &Path, spec: &str, config: &Path, context: Option<usize>, 
                     placed = true;
                     println!("{mode:?}: {}", solved.log_line());
                     if let Some(storage) = solved.storage.as_ref().filter(|_| solved.placement.stages.iter().any(|s| s.offloaded_bytes > 0)) {
-                        print!("{}{}", solved.placement.render(), storage.text());
+                        print!("{}", storage.text());
                     }
                 }
                 Err(e) => println!("{mode:?}: {e:#}"),

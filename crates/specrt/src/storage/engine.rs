@@ -69,6 +69,7 @@ mod tests {
             card: None,
             units: 1,
             resident_bytes: 1,
+            reserved_bytes: 1,
             total_bytes: 1,
             fraction: 1.0,
             partial: None,

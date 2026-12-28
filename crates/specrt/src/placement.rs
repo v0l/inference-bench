@@ -617,7 +617,7 @@ impl Placement {
                 s.bottleneck()
             ));
             if s.offloaded_bytes > 0 {
-                out.push_str(&format!("  {:.2} GiB off the card in host RAM and NVMe", gib(s.offloaded_bytes)));
+                out.push_str(&format!("  {:.2} GiB off the card in host RAM and on disk", gib(s.offloaded_bytes)));
             }
             out.push('\n');
         }

@@ -1146,6 +1146,7 @@ fn storage_script() -> Script {
         card: None,
         units: 8,
         resident_bytes: resident,
+        reserved_bytes: resident,
         total_bytes: total,
         fraction: resident as f64 / total as f64,
         partial: partial.map(String::from),
@@ -4022,6 +4023,69 @@ fn two_gpu_27b_dialog_at(name: &str, size: egui::Vec2) -> Harness<'static, App> 
     h.state_mut().open_load_dialog(&m);
     h.run();
     h
+}
+
+#[path = "../../specrt/tests/common/sized_pack.rs"]
+#[allow(dead_code)]
+mod sized_pack;
+
+fn pack_harness(tag: &str, size: egui::Vec2) -> (sized_pack::SizedPack, Harness<'static, App>) {
+    let pack = sized_pack::SizedPack::new(&format!("ui-{tag}"));
+    let mut h = harness_at(&format!("pack-{tag}"), Tab::Models, size);
+    with_gpu(&mut h, 0, 96 << 30);
+    let mut machine = specrt::hardware::fake_gpus("box", 1, true);
+    machine.gpus[0].free_bytes = 96 << 30;
+    let app = h.state_mut();
+    app.hardware.machine = Some(machine);
+    app.library = inference_bench_core::library::scan_folder(pack.file.parent().unwrap());
+    app.models.show_all = true;
+    (pack, h)
+}
+
+fn open_pack_load(h: &mut Harness<'static, App>) {
+    let m = h.state().library[0].clone();
+    h.state_mut().open_load_dialog(&m);
+    h.state_mut().load.as_mut().unwrap().fake_tiers(60 << 30, 0);
+    h.run();
+}
+
+#[test]
+fn a_basalt_pack_is_listed_and_its_load_page_offloads_it_at_desktop_and_phone_width() {
+    for (tag, size) in [("desktop", egui::vec2(1280.0, 800.0)), ("phone", egui::vec2(390.0, 844.0))] {
+        let (_pack, mut h) = pack_harness(tag, size);
+        h.run();
+        h.get_by_label("DeepSeek-V4.1-Flash-STQ");
+        h.get_by_label("BASALT");
+        let support = h.state().library[0].support_for("specrt").unwrap().clone();
+        if !support.supported {
+            h.get_by_label_contains(&format!("not supported: {}", support.reason));
+        }
+        open_pack_load(&mut h);
+        let solved = h.state().load.as_ref().unwrap().solved.clone();
+        assert!(matches!(solved, Some(Ok(_))), "{solved:?}");
+        let s = solved.unwrap().unwrap();
+        let experts = s.storage.as_ref().unwrap().rows.iter().find(|r| r.dataset == "experts" && r.tier == "vram0").unwrap();
+        assert_eq!(experts.reserved_bytes, experts.units * 13_499_904);
+        assert!(crate::load::stage_vram_bytes(&s, &s.placement.stages[0]) > experts.reserved_bytes);
+        h.get_by_label_contains("placed across VRAM, host RAM and the model file");
+        for node in h.query_all_by_label_contains("placed across VRAM") {
+            assert!(node.rect().right() <= size.x, "{tag}: {:?}", node.rect());
+        }
+    }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with SHOTS=dir"]
+fn screenshots_of_a_basalt_pack_in_the_library_and_on_the_load_page() {
+    let out = shots_dir();
+    std::fs::create_dir_all(&out).unwrap();
+    for (tag, size) in [("1280", egui::vec2(1280.0, 800.0)), ("390", egui::vec2(390.0, 844.0))] {
+        let (_pack, mut h) = pack_harness(tag, size);
+        h.run();
+        h.render().unwrap().save(out.join(format!("pack-library-{tag}.png"))).unwrap();
+        open_pack_load(&mut h);
+        h.render().unwrap().save(out.join(format!("pack-load-{tag}.png"))).unwrap();
+    }
 }
 
 #[test]

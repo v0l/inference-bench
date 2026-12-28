@@ -4002,6 +4002,7 @@ dependencies = [
  "egui",
  "egui_bench",
  "egui_kittest",
+ "flate2",
  "image",
  "inference-bench-core",
  "inference-bench-server",
