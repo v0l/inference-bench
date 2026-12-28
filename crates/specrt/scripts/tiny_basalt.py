@@ -277,7 +277,9 @@ def greedy_reference(folder, blobs):
     stq = dict(dequantised(folder), **pair1_experts(blobs))
     ids = torch.randint(0, len(vocabulary()), (PROMPT,), generator=torch.Generator().manual_seed(tiny.SEED + 7)).tolist()
     out = {"tokens": ids, "vocab": len(tokens)}
-    for name, weights in ((NAME, fp4), (STQ_NAME, stq)):
+    table = "layers.1.engram.embed.weight"
+    q6k = dict(stq, **{table: q6k_table(stq[table].shape[0])[1]})
+    for name, weights in ((NAME, fp4), (STQ_NAME, stq), (f"{STQ_NAME}-q6k", q6k)):
         model = tiny.Model(c, weights, tmap)
         with torch.inference_mode():
             logits = model.forward(ids)
@@ -326,13 +328,18 @@ def expert_values(values):
     return [values_digest([values[f"layers.{l}.ffn.experts.{e}.{w}.weight"] for e in range(EXPERTS)]) for l in range(LAYERS) for w in roles]
 
 
+def q6k_table(rows):
+    q6k = np.random.default_rng(14).integers(0, 256, (rows, 210), np.uint8)
+    q6k[:, 208:] = np.frombuffer(np.full(rows, 1 / 4096, "<f2").tobytes(), np.uint8).reshape(-1, 2)
+    return q6k, torch.from_numpy(np.ascontiguousarray(ggufq.dequantize(q6k, ggufq.GGMLQuantizationType.Q6_K)))
+
+
 def engram_variants(values):
     table = torch.cat([t.float() for t in engram_tables(values)])
-    q6k = np.random.default_rng(14).integers(0, 256, (table.shape[0], 210), np.uint8)
-    q6k[:, 208:] = np.frombuffer(np.full(table.shape[0], 1 / 4096, "<f2").tobytes(), np.uint8).reshape(-1, 2)
+    q6k, q6k_values = q6k_table(table.shape[0])
     codes, scales, mx = tiny.mxfp4(table)
     rows = {
-        "q6k": (14, q6k.tobytes(), torch.from_numpy(np.ascontiguousarray(ggufq.dequantize(q6k, ggufq.GGMLQuantizationType.Q6_K)))),
+        "q6k": (14, q6k.tobytes(), q6k_values),
         "mxfp4": (39, experts_codec.mxfp4_rows(codes.view(torch.uint8).numpy(), scales.numpy()).tobytes(), mx),
     }
     out = {}

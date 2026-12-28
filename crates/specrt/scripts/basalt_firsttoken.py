@@ -16,11 +16,12 @@ def main():
     ap.add_argument("--label", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--depths", default="")
+    ap.add_argument("--max-tokens", type=int, default=4)
     a = ap.parse_args()
     body = {
         "model": a.model,
         "messages": [{"role": "user", "content": STRUCT}],
-        "max_tokens": 4,
+        "max_tokens": a.max_tokens,
         "temperature": 0,
         "logprobs": True,
         "top_logprobs": 5,

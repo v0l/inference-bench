@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "../common/basalt_packs.rs"]
 mod packs;
-use packs::{PACKS, Unpacked, fixtures, manifest, open};
+use packs::{PACKS, TABLE, Unpacked, fixtures, manifest, open, with_engram_table};
 
 fn hash(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
@@ -345,40 +345,40 @@ fn mxfp4_experts_repack_into_block_stacks_with_the_checkpoint_values() {
     assert!(want.next().is_none());
 }
 
-const TABLE: &str = "per_layer_token_embd.weight";
-
-fn with_engram_table(dir: &Unpacked, variant: &str) -> PathBuf {
-    let path = dir.file(PACKS[0], 0);
-    if variant == "f8" {
-        return path;
+#[test]
+fn no_module_of_a_pack_defines_a_device_function_twice() {
+    for variant in ["f8", "q6k", "mxfp4"] {
+        for pack in PACKS {
+            let dir = Unpacked::new(&format!("once-{variant}"), pack);
+            let path = with_engram_table(&dir, pack, variant);
+            let spec = resolve_spec(path.to_str().unwrap()).unwrap();
+            let mut runtime = spec.runtime.clone();
+            runtime.offload.vram_budget = 1 << 30;
+            for module in specrt::engine::native_modules(&spec, Some(256), Some(&runtime), &kir::Target::sm_120()).unwrap() {
+                let source = module.source.to_string();
+                let mut seen = std::collections::HashMap::<&str, usize>::new();
+                for line in source.lines().filter(|l| l.contains("__device__") && l.ends_with(") {") && !l.starts_with(char::is_whitespace)) {
+                    *seen.entry(line).or_default() += 1;
+                }
+                let unguarded: Vec<&str> = seen.into_iter().filter(|&(line, n)| n > 1 && !guarded(&source, line)).map(|(line, _)| line).collect();
+                assert!(unguarded.is_empty(), "{pack} with a {variant} table: {unguarded:?}");
+            }
+        }
     }
-    let want = manifest()["engram"][variant].clone();
-    let mut data = Vec::new();
-    let packed = std::fs::File::open(fixtures().join(format!("engram-{variant}.bin.gz"))).unwrap();
-    flate2::read::GzDecoder::new(packed).read_to_end(&mut data).unwrap();
-    let pack = Pack::open(&path).unwrap();
-    let table = pack.tensor(TABLE).unwrap().clone();
-    let section = |name: &str| pack.sections().iter().find(|s| s.name == name).map(|s| s.offset as usize..(s.offset + s.bytes) as usize).unwrap();
-    let (from, meta) = (section("engram"), section("meta"));
-    drop(pack);
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[from.start + table.offset as usize..][..data.len()].copy_from_slice(&data);
-    let text = std::str::from_utf8(&bytes[meta.clone()]).unwrap().to_string();
-    let at = text.find(&format!("\"{TABLE}\":{{")).expect("the table's entry");
-    let end = at + text[at..].find('}').unwrap() + 1;
-    let entry = &text[at..end];
-    let new = entry.replace("\"type_id\":43", &format!("\"type_id\":{}", want["type_id"])).replace(&format!("\"bytes\":{}", table.bytes), &format!("\"bytes\":{}", data.len()));
-    assert!(new != entry && new.len() == entry.len(), "{entry} -> {new}");
-    bytes[meta.start + at..meta.start + end].copy_from_slice(new.as_bytes());
-    std::fs::write(&path, bytes).unwrap();
-    path
+}
+
+fn guarded(source: &str, line: &str) -> bool {
+    source.match_indices(line).all(|(at, _)| {
+        let before = &source[..at];
+        before.rfind("#ifndef ").is_some_and(|open| before.rfind("#endif").is_none_or(|close| close < open))
+    })
 }
 
 #[test]
 fn the_engram_table_of_a_pack_gathers_on_the_host_without_loading_the_table() {
     for variant in ["f8", "mxfp4", "q6k"] {
         let (dir, _) = open(&format!("engram-{variant}"), PACKS[0]);
-        let path = with_engram_table(&dir, variant);
+        let path = with_engram_table(&dir, PACKS[0], variant);
         let path = path.to_str().unwrap();
         let mut spec = resolve_spec(path).unwrap();
         let ck = Checkpoint::for_repo(path).unwrap().renamed(&spec.tensors);

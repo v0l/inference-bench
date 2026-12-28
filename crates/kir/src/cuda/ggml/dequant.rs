@@ -105,8 +105,7 @@ pub fn q6k_element() -> String {
         f.bytes,
         q6k_branch(f.tag, qh, scales, d)
     );
-    [prim::f16_to_f32("gg_f16"), prim::ldg_reader("gg_u16", "unsigned short"), prim::ldg_reader("gg_u32", "unsigned"), prim::device("float", "kir_q6k", "const unsigned char* table, size_t at", &body)]
-        .concat()
+    [super::decode::scalar_readers(), prim::device("float", "kir_q6k", "const unsigned char* table, size_t at", &body)].concat()
 }
 
 fn blocks_branch(tag: &str, block: usize) -> String {

@@ -3,12 +3,19 @@ use super::rowmath;
 use super::rows;
 use crate::cuda::gemm::prim;
 
+pub(super) fn scalar_readers() -> String {
+    format!(
+        "#ifndef GG_SCALAR_READERS\n#define GG_SCALAR_READERS\n{}{}{}#endif\n",
+        prim::f16_to_f32("gg_f16"),
+        prim::ldg_reader("gg_u16", "unsigned short"),
+        prim::ldg_reader("gg_u32", "unsigned")
+    )
+}
+
 pub fn body() -> String {
     [
         rows::format_ids(),
-        prim::f16_to_f32("gg_f16"),
-        prim::ldg_reader("gg_u16", "unsigned short"),
-        prim::ldg_reader("gg_u32", "unsigned"),
+        scalar_readers(),
         rows::bytes_fn(),
         super::iq::tables(),
         super::iq::dequant8_iq(),
