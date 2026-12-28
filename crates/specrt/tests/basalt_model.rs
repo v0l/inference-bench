@@ -21,10 +21,15 @@ fn top(row: &[f32]) -> u32 {
 }
 
 fn matches_the_reference(pack: &str) {
+    matches_the_reference_with(pack, |_| {});
+}
+
+fn matches_the_reference_with(pack: &str, set: impl FnOnce(&mut specrt::spec::Spec)) {
     let reference: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(packs::fixtures().join("greedy.json")).unwrap()).unwrap();
     let (dir, _) = packs::open("model", pack);
     let path = dir.file(pack, 0);
-    let spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    set(&mut spec);
     let tokens = ids(&reference["tokens"]);
     let vocab = reference["vocab"].as_u64().unwrap() as usize;
     let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
@@ -48,6 +53,29 @@ fn matches_the_reference(pack: &str) {
 #[ignore = "needs a CUDA GPU"]
 fn a_tiny_stq_pack_decodes_the_greedy_tokens_of_its_reference() {
     matches_the_reference(packs::PACKS[1]);
+}
+
+fn two_cached_experts(spec: &mut specrt::spec::Spec) {
+    spec.runtime.offload.vram_budget = u64::MAX / 4;
+    spec.runtime.offload.expert_slots = 2;
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_tiny_stq_pack_matches_with_its_experts_behind_the_expert_cache() {
+    matches_the_reference_with(packs::PACKS[1], two_cached_experts);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_tiny_stq_pack_matches_with_its_experts_spilled_to_disk() {
+    let dir = std::env::temp_dir().join(format!("basalt-spill-{}", std::process::id()));
+    matches_the_reference_with(packs::PACKS[1], |spec| {
+        two_cached_experts(spec);
+        spec.runtime.offload.host_budget = 1;
+        spec.runtime.offload.nvme_path = Some(dir.to_string_lossy().into_owned());
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
