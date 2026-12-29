@@ -509,6 +509,7 @@ pub fn weight_kind(spec: &Spec, q: Quant) -> WeightKind {
         Quant::Bf16 => WeightKind::Bf16,
         Quant::Q8 => WeightKind::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightKind::Fp8,
+        Quant::Mxfp8 => WeightKind::Mxfp8,
         Quant::Nvfp4G16 => WeightKind::Fp4,
         Quant::Gguf => WeightKind::Ggml,
     }

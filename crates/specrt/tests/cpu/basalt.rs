@@ -4,9 +4,10 @@ use specrt::basalt::Pack;
 use specrt::chat::ChatTemplate;
 use specrt::engine::resolve_spec;
 use specrt::gguf::{GgmlType, Gguf};
+use specrt::quant_map::TensorQuant;
 use specrt::rowcache::RowSource;
-use specrt::spec::Spec;
-use specrt::weights::Checkpoint;
+use specrt::spec::{Quant, Spec};
+use specrt::weights::{Checkpoint, Matrix};
 use std::io::Read;
 use std::path::Path;
 
@@ -183,6 +184,9 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         want.stored = got.stored.clone();
         want.mtp = None;
         want.vision = None;
+        want.attention.quant = Some(Quant::Mxfp8);
+        want.quant_map = got.quant_map.clone();
+        assert_eq!(got.quant_map.counts().keys().collect::<Vec<_>>(), [&TensorQuant::Mxfp8], "{name}");
         if name == PACKS[1] {
             let moe = want.moe.as_mut().unwrap();
             moe.expert_block = None;
@@ -230,6 +234,42 @@ fn every_dense_tensor_of_the_checkpoint_resolves_in_the_pack() {
     assert!(checked > 40, "{checked}");
     let outside = ck.outside(&spec).unwrap();
     assert_eq!(outside.embed.len(), spec.dims.vocab * spec.dims.hidden);
+}
+
+fn as_bf16(m: &Matrix) -> Vec<u16> {
+    match m {
+        Matrix::Bf16(w) => w.to_vec(),
+        Matrix::Mxfp8 { codes, scales } => specrt::dequant::MXFP8.decode_bf16(codes, scales).unwrap(),
+        _ => panic!("a pack attention matrix is bf16 or mxfp8"),
+    }
+}
+
+#[test]
+fn dense_mxfp8_attention_weights_stay_packed_and_hold_the_bf16_values() {
+    for name in PACKS {
+        let (dir, _) = open("packed", name);
+        let path = dir.file(name, 0);
+        let spec = resolve_spec(path.to_str().unwrap()).unwrap();
+        let mut plain = spec.clone();
+        plain.attention.quant = None;
+        let ck = Checkpoint::for_repo(&spec.repo).unwrap();
+        let mut packed = 0;
+        for i in 0..spec.layers.count {
+            let (got, want) = (ck.layer_attention(&spec, i).unwrap(), ck.layer_attention(&plain, i).unwrap());
+            for (linear, got, want) in [("qkv", &got.qkv, &want.qkv), ("o", &got.o, &want.o)] {
+                assert!(matches!(want, Matrix::Bf16(_)), "{name} layer {i} {linear}");
+                assert_eq!(as_bf16(got), as_bf16(want), "{name} layer {i} {linear}");
+                let stored = spec.linear_quant(linear, i) == Quant::Mxfp8;
+                assert_eq!(matches!(got, Matrix::Mxfp8 { .. }), stored, "{name} layer {i} {linear}");
+                if let Matrix::Mxfp8 { codes, scales } = got {
+                    packed += 1;
+                    assert_eq!((codes.len() + scales.len()) * 64, as_bf16(want).len() * 2 * 33, "{name} layer {i} {linear}");
+                }
+            }
+            assert_eq!(spec.linear_quant("o", i), Quant::Mxfp8, "{name} layer {i}");
+        }
+        assert_eq!(packed, 3, "{name}: both o matrices and the qkv of the layer without bf16 compressor rows");
+    }
 }
 
 #[test]

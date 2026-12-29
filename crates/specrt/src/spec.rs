@@ -103,6 +103,7 @@ pub enum Quant {
     Nvfp4G16,
     Gguf,
     Affine,
+    Mxfp8,
 }
 
 impl Quant {
@@ -3332,7 +3333,11 @@ impl Spec {
         }
         for (class, q) in [("[attention]", self.attention.quant), ("[linear_attention]", self.linear_attention.as_ref().and_then(|l| l.quant))] {
             let Some(q) = q else { continue };
-            ensure!(q == Quant::Nvfp4G16 && self.quant == Quant::Bf16, "{class} quant {q:?} beside {:?} is not supported (nvfp4_g16 beside bf16 is)", self.quant);
+            ensure!(
+                matches!(q, Quant::Nvfp4G16 | Quant::Mxfp8) && self.quant == Quant::Bf16,
+                "{class} quant {q:?} beside {:?} is not supported (nvfp4_g16 and mxfp8 beside bf16 are)",
+                self.quant
+            );
         }
         if self.quant.is_fp8() {
             let block = 128;
@@ -3453,24 +3458,43 @@ impl Spec {
     }
 
     pub fn linear_quant(&self, linear: &str, layer: usize) -> Quant {
-        match self.requanted(linear, self.stored_linear_quant(linear)) {
+        match self.requanted(linear, self.stored_linear_quant(linear, layer)) {
             Quant::Bf16 => self.quantized_linear(linear, layer).unwrap_or(Quant::Bf16),
             q => q,
         }
     }
 
-    pub fn stored_linear_quant(&self, linear: &str) -> Quant {
-        self.class_quant(linear).unwrap_or(self.quant)
+    pub fn stored_linear_quant(&self, linear: &str, layer: usize) -> Quant {
+        self.class_quant(linear, layer).unwrap_or(self.quant)
     }
 
-    fn class_quant(&self, linear: &str) -> Option<Quant> {
+    pub fn attention_tensors(&self, linear: &str, layer: usize) -> Vec<&str> {
+        let (block, shared) = (self.block(layer), self.shares_kv(layer));
+        match linear {
+            "qkv" => self.attention.projection.iter().filter(|p| self.projection_live_at(p, block, shared, Some(layer))).map(|p| p.tensor.as_str()).collect(),
+            "o" if self.o_cols_in(block) == self.o_dim() => vec![self.attention.o_tensor.as_deref().unwrap_or("o_proj")],
+            _ => Vec::new(),
+        }
+    }
+
+    fn stores_mxfp8(&self, linear: &str, layer: usize) -> bool {
+        let tensors = self.attention_tensors(linear, layer);
+        let packed = |t: &&str| self.quant_map.tensor(&format!("model.layers.{layer}.self_attn.{t}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8);
+        !tensors.is_empty() && tensors.iter().all(packed)
+    }
+
+    fn class_quant(&self, linear: &str, layer: usize) -> Option<Quant> {
         let q = match linear {
             "qkv" | "o" => self.attention.quant,
             "lin_in" | "lin_out" => self.linear_attention.as_ref().and_then(|l| l.quant),
             _ => None,
         }?;
         let shape = crate::gemm::linear_shape(self, linear);
-        Some(if shape.k.is_multiple_of(128) && shape.n.is_multiple_of(16) { q } else { Quant::Bf16 })
+        let fits = match q {
+            Quant::Mxfp8 => shape.k.is_multiple_of(kir::gemm::MXFP8_GROUP) && self.stores_mxfp8(linear, layer),
+            _ => shape.k.is_multiple_of(128) && shape.n.is_multiple_of(16),
+        };
+        Some(if fits { q } else { Quant::Bf16 })
     }
 
     pub fn expert_quant(&self, layer: usize) -> Quant {

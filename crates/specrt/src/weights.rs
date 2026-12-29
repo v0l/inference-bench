@@ -15,6 +15,7 @@ pub enum Matrix<'a> {
     Bf16(Cow<'a, [u16]>),
     Q8 { values: Vec<i8>, scales: Vec<f32> },
     Fp8 { values: Cow<'a, [u8]>, scales: Vec<f32> },
+    Mxfp8 { codes: Cow<'a, [u8]>, scales: Vec<u8> },
     Fp4(crate::nvfp4::Fp4<'a>),
     Ggml(DeviceRows<'a>),
     Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
@@ -1121,6 +1122,10 @@ impl Checkpoint {
             let (values, scales) = crate::gguf::q8_0_split(&data);
             return Ok(Raw::Q8 { values, scales, cols });
         }
+        if crate::gguf::is_mxfp8(info.kind) {
+            let (_, codes, scales) = crate::gguf::split_blocks(info.kind, &data).with_context(|| weight.to_string())?.context("MXFP8 is a block type")?;
+            return Ok(Raw::Mxfp8 { codes: Cow::Owned(codes), scales, cols });
+        }
         let mut out = vec![0f32; rows * cols];
         crate::gguf::dequantize(info.kind, &data, &mut out).with_context(|| weight.to_string())?;
         Ok(Raw::Bf16 { w: Cow::Owned(out.into_iter().map(f32_to_bf16).collect()), cols })
@@ -1154,9 +1159,12 @@ enum Raw<'a> {
     Q8 { values: Vec<i8>, scales: Vec<f32>, cols: usize },
     Ggml(DeviceRows<'a>),
     Fp8 { w: Cow<'a, [u8]>, grid: Vec<f32>, map: Vec<u32>, cols: usize },
+    Mxfp8 { codes: Cow<'a, [u8]>, scales: Vec<u8>, cols: usize },
     Fp4(crate::nvfp4::Fp4<'a>),
     Affine { affine: kir::dequant::Affine, cols: usize, words: Cow<'a, [u8]>, params: Vec<u8> },
 }
+
+const E8M0_ONE: u8 = 127;
 
 fn affine_row_bytes(a: &kir::dequant::Affine, cols: usize) -> (usize, usize) {
     (a.row_bytes(cols), a.params_per_row(cols) * 4)
@@ -1201,6 +1209,7 @@ impl Raw<'_> {
         match self {
             Raw::Q8 { .. } => Raw::Q8 { values: vec![0; rows * cols], scales: vec![0.0; rows * cols / Q8_GROUP], cols },
             Raw::Fp8 { .. } => Raw::Fp8 { w: Cow::Owned(vec![0; rows * cols]), grid: vec![1.0; cols.div_ceil(FP8_BLOCK)], map: vec![0; rows], cols },
+            Raw::Mxfp8 { .. } => Raw::Mxfp8 { codes: Cow::Owned(vec![0; rows * cols]), scales: vec![E8M0_ONE; rows * cols / crate::dequant::MXFP8.group], cols },
             Raw::Affine { affine, .. } => {
                 let (rb, pb) = affine_row_bytes(affine, cols);
                 Raw::Affine { affine: *affine, cols, words: Cow::Owned(vec![0; rows * rb]), params: vec![0; rows * pb] }
@@ -1218,7 +1227,7 @@ pub fn fp8_scales(grid: &[f32], map: &[u32]) -> Vec<f32> {
 impl<'a> Raw<'a> {
     fn cols(&self) -> usize {
         match self {
-            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } | Raw::Affine { cols, .. } => *cols,
+            Raw::Bf16 { cols, .. } | Raw::Q8 { cols, .. } | Raw::Fp8 { cols, .. } | Raw::Mxfp8 { cols, .. } | Raw::Affine { cols, .. } => *cols,
             Raw::Fp4(f) => f.cols,
             Raw::Ggml(d) => d.cols,
         }
@@ -1230,6 +1239,7 @@ impl<'a> Raw<'a> {
             Raw::Q8 { values, cols, .. } => values.len() / cols,
             Raw::Ggml(d) => d.rows.len(),
             Raw::Fp8 { w, cols, .. } => w.len() / cols,
+            Raw::Mxfp8 { codes, cols, .. } => codes.len() / cols,
             Raw::Fp4(f) => f.rows(),
             Raw::Affine { affine, cols, words, .. } => words.len() / affine.row_bytes(*cols),
         }
@@ -1244,6 +1254,10 @@ impl<'a> Raw<'a> {
             }
             Raw::Ggml(d) => Raw::Ggml(DeviceRows { parts: d.parts.clone(), rows: d.rows[from..to].to_vec(), cols: d.cols }),
             Raw::Fp4(f) => Raw::Fp4(f.slice_rows(from, to)),
+            Raw::Mxfp8 { codes, scales, cols } => {
+                let groups = cols / crate::dequant::MXFP8.group;
+                Raw::Mxfp8 { codes: Cow::Owned(codes[from * cols..to * cols].to_vec()), scales: scales[from * groups..to * groups].to_vec(), cols: *cols }
+            }
             Raw::Affine { affine, cols, words, params } => {
                 let (rb, pb) = affine_row_bytes(affine, *cols);
                 Raw::Affine { affine: *affine, cols: *cols, words: Cow::Owned(words[from * rb..to * rb].to_vec()), params: params[from * pb..to * pb].to_vec() }
@@ -1273,6 +1287,10 @@ impl<'a> Raw<'a> {
 
     fn dequantized(self) -> Raw<'a> {
         match self {
+            Raw::Mxfp8 { codes, scales, cols } => {
+                let out = crate::dequant::MXFP8.decode_bf16(&codes, &scales).expect("mxfp8 rows are whole groups");
+                Raw::Bf16 { w: Cow::Owned(out), cols }
+            }
             Raw::Fp8 { w, grid, map, cols } => {
                 let kb = cols.div_ceil(FP8_BLOCK);
                 let out = w
@@ -1344,6 +1362,9 @@ impl<'a> Raw<'a> {
         if parts.iter().any(|p| matches!(p, Raw::Fp8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Fp8 { .. })) {
             parts = parts.into_iter().map(Raw::dequantized).collect();
         }
+        if parts.iter().any(|p| matches!(p, Raw::Mxfp8 { .. })) && !parts.iter().all(|p| matches!(p, Raw::Mxfp8 { .. })) {
+            parts = parts.into_iter().map(Raw::dequantized).collect();
+        }
         if parts.iter().any(|p| matches!(p, Raw::Fp4(_))) {
             let fp4: Vec<crate::nvfp4::Fp4<'a>> = parts.iter().filter_map(|p| if let Raw::Fp4(f) = p { Some(f.clone()) } else { None }).collect();
             return Ok(match (fp4.len() == parts.len()).then(|| crate::nvfp4::Fp4::concat(fp4)).and_then(Result::ok) {
@@ -1361,6 +1382,10 @@ impl<'a> Raw<'a> {
                     scales.extend(s);
                 }
                 (Raw::Bf16 { w, .. }, Raw::Bf16 { w: more, .. }) => w.to_mut().extend_from_slice(&more),
+                (Raw::Mxfp8 { codes, scales, .. }, Raw::Mxfp8 { codes: c, scales: s, .. }) => {
+                    codes.to_mut().extend_from_slice(&c);
+                    scales.extend(s);
+                }
                 (Raw::Affine { words, params, .. }, Raw::Affine { words: w, params: p, .. }) => {
                     words.to_mut().extend_from_slice(&w);
                     params.extend(p);
@@ -1397,6 +1422,7 @@ impl<'a> Raw<'a> {
             (a @ Raw::Affine { .. }, b) | (a, b @ Raw::Affine { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Q8 { .. }, b) | (a, b @ Raw::Q8 { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (a @ Raw::Fp4(_), b) | (a, b @ Raw::Fp4(_)) => return Raw::interleave(a.dequantized(), b.dequantized()),
+            (a @ Raw::Mxfp8 { .. }, b) | (a, b @ Raw::Mxfp8 { .. }) => return Raw::interleave(a.dequantized(), b.dequantized()),
             (Raw::Bf16 { w: a, cols }, Raw::Bf16 { w: b, .. }) => Raw::Bf16 { w: Cow::Owned(interleave_rows(&a, &b, cols)), cols },
             (Raw::Fp8 { w: a, grid: ga, map: ma, cols }, Raw::Fp8 { w: b, grid: gb, map: mb, .. }) => {
                 let base = ga.len() as u32;
@@ -1430,6 +1456,8 @@ impl<'a> Raw<'a> {
             };
         }
         Ok(match (self, quant) {
+            (Raw::Mxfp8 { codes, scales, .. }, Quant::Mxfp8) => Matrix::Mxfp8 { codes, scales },
+            (raw @ Raw::Mxfp8 { .. }, _) => return raw.dequantized().into_matrix(quant, what),
             (Raw::Q8 { values, scales, .. }, _) => Matrix::Q8 { values, scales },
             (Raw::Bf16 { w, .. }, Quant::Bf16) => Matrix::Bf16(w),
             (Raw::Bf16 { w, cols }, Quant::Q8) => {

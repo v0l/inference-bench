@@ -528,6 +528,7 @@ enum DeviceMatrix {
     Bf16(CudaSlice<u16>),
     Q8 { values: CudaSlice<i8>, scales: CudaSlice<f32> },
     Fp8 { values: CudaSlice<u8>, scales: CudaSlice<f32> },
+    Mxfp8 { codes: CudaSlice<u8>, scales: CudaSlice<u8> },
     Fp4 { packed: CudaSlice<u8>, scales: CudaSlice<u8>, act: bool },
     Ggml { data: CudaSlice<u8>, table: CudaSlice<u32> },
     Affine { words: CudaSlice<u8>, params: CudaSlice<u8>, affine: kir::dequant::Affine, cols: usize },
@@ -539,6 +540,7 @@ impl DeviceMatrix {
             Matrix::Bf16(w) => DeviceMatrix::Bf16(stream.clone_htod(w.as_ref())?),
             Matrix::Q8 { values, scales } => DeviceMatrix::Q8 { values: stream.clone_htod(values)?, scales: stream.clone_htod(scales)? },
             Matrix::Fp8 { values, scales } => DeviceMatrix::Fp8 { values: stream.clone_htod(values.as_ref())?, scales: stream.clone_htod(scales)? },
+            Matrix::Mxfp8 { codes, scales } => DeviceMatrix::Mxfp8 { codes: stream.clone_htod(codes.as_ref())?, scales: stream.clone_htod(scales)? },
             Matrix::Ggml(m) => DeviceMatrix::Ggml { data: stream.clone_htod(m.data().as_ref())?, table: stream.clone_htod(&m.rows)? },
             Matrix::Affine { affine, cols, words, params } => DeviceMatrix::Affine { words: stream.clone_htod(words.as_ref())?, params: stream.clone_htod(params)?, affine: *affine, cols: *cols },
             Matrix::Fp4(m) => DeviceMatrix::Fp4 { packed: stream.clone_htod(m.packed.as_ref())?, scales: stream.clone_htod(&m.device_scales())?, act: m.input_global > 0.0 },
@@ -550,6 +552,7 @@ impl DeviceMatrix {
             DeviceMatrix::Bf16(w) => w.num_bytes(),
             DeviceMatrix::Q8 { values, scales } => values.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Fp8 { values, scales } => values.num_bytes() + scales.num_bytes(),
+            DeviceMatrix::Mxfp8 { codes, scales } => codes.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Fp4 { packed, scales, .. } => packed.num_bytes() + scales.num_bytes(),
             DeviceMatrix::Ggml { data, table } => data.num_bytes() + table.num_bytes(),
             DeviceMatrix::Affine { words, params, .. } => words.num_bytes() + params.num_bytes(),
@@ -562,6 +565,7 @@ impl DeviceMatrix {
             DeviceMatrix::Bf16(_) => WeightKind::Bf16,
             DeviceMatrix::Q8 { .. } => WeightKind::Q8,
             DeviceMatrix::Fp8 { .. } => WeightKind::Fp8,
+            DeviceMatrix::Mxfp8 { .. } => WeightKind::Mxfp8,
             DeviceMatrix::Fp4 { .. } => WeightKind::Fp4,
             DeviceMatrix::Ggml { .. } => WeightKind::Ggml,
             DeviceMatrix::Affine { affine, .. } => WeightKind::Affine(crate::affine_quant::AffineQuant { bits: affine.bits, group: affine.group }),
@@ -573,6 +577,7 @@ impl DeviceMatrix {
             DeviceMatrix::Bf16(w) => b.arg(w).arg(dummy),
             DeviceMatrix::Q8 { values, scales } => b.arg(values).arg(scales),
             DeviceMatrix::Fp8 { values, scales } => b.arg(values).arg(scales),
+            DeviceMatrix::Mxfp8 { codes, scales } => b.arg(codes).arg(scales),
             DeviceMatrix::Fp4 { packed, scales, .. } => b.arg(packed).arg(scales),
             DeviceMatrix::Ggml { data, table } => b.arg(data).arg(table),
             DeviceMatrix::Affine { words, params, .. } => b.arg(words).arg(params),
@@ -1973,6 +1978,10 @@ impl Runtime {
 
     pub fn spec(&self) -> &Spec {
         &self.spec
+    }
+
+    pub fn attention_weight_bytes(&self) -> u64 {
+        self.layers.iter().map(|l| if let DeviceMixer::Attention(a) = &l.mixer { a.qkv.bytes() + a.o.bytes() } else { 0 }).sum()
     }
 
     pub fn layer_bytes(&self) -> Vec<u64> {

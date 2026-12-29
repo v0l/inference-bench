@@ -126,6 +126,7 @@ pub fn quant_tag(q: Quant) -> &'static str {
         Quant::Nvfp4G16 => "nvfp4 g16",
         Quant::Gguf => "gguf",
         Quant::Affine => "mlx affine",
+        Quant::Mxfp8 => "mxfp8",
     }
 }
 
@@ -135,6 +136,7 @@ pub fn quant_bytes(params: u64, q: Quant) -> u64 {
         Quant::Q8 | Quant::Fp8Channel => (1, 1),
         Quant::Fp8Block128 => (16386, 16384),
         Quant::Nvfp4G16 | Quant::Gguf | Quant::Affine => (9, 16),
+        Quant::Mxfp8 => (33, 32),
     };
     (params * num).div_ceil(den)
 }

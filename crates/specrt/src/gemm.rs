@@ -20,6 +20,7 @@ pub enum WeightKind {
     Bf16,
     Q8,
     Fp8,
+    Mxfp8,
     Fp4,
     Ggml,
     Affine(crate::affine_quant::AffineQuant),
@@ -31,6 +32,7 @@ impl WeightKind {
             WeightKind::Bf16 => WeightFormat::Bf16,
             WeightKind::Q8 => WeightFormat::Q8,
             WeightKind::Fp8 => WeightFormat::Fp8,
+            WeightKind::Mxfp8 => WeightFormat::Mxfp8,
             WeightKind::Fp4 => WeightFormat::Fp4,
             WeightKind::Ggml => WeightFormat::Ggml,
             WeightKind::Affine(q) => WeightFormat::Affine(q.affine()),
@@ -44,6 +46,7 @@ pub fn weight_format(spec: &Spec, quant: Quant) -> WeightFormat {
         Quant::Bf16 => WeightFormat::Bf16,
         Quant::Q8 => WeightFormat::Q8,
         Quant::Fp8Block128 | Quant::Fp8Channel => WeightFormat::Fp8,
+        Quant::Mxfp8 => WeightFormat::Mxfp8,
         Quant::Gguf => WeightFormat::Ggml,
         Quant::Nvfp4G16 => WeightFormat::Fp4,
     }
@@ -263,7 +266,7 @@ fn store_name(linear: &str) -> Option<&'static str> {
 
 pub fn gemv_into(spec: &Spec, linear: &str, weight: WeightKind, normed: bool, store: bool) -> Option<GemvLaunch> {
     let s = linear_shape(spec, linear);
-    if weight == WeightKind::Fp8 && !spec.quant.is_fp8() && !linear.ends_with("head") {
+    if weight == WeightKind::Mxfp8 || (weight == WeightKind::Fp8 && !spec.quant.is_fp8() && !linear.ends_with("head")) {
         return None;
     }
     if normed && s.epi == Epilogue::Map {
@@ -581,6 +584,9 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
             set.push(KernelInstance::batch(t, &format!("{linear}_f8b{tokens}"), shape, WeightFormat::Fp8, tokens, split(spec, linear, WeightFormat::Fp8), &tuning))?;
         }
         set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f8b_reduce"), shape, WeightFormat::Fp8))?;
+    }
+    for linear in spec.served_linears(Quant::Mxfp8) {
+        set.tiles(t, &format!("{linear}_mx8w"), linear_shape(spec, linear), WeightFormat::Mxfp8, split(spec, linear, WeightFormat::Mxfp8), false, &tuning)?;
     }
     if spec.lm_head_quant() == Quant::Nvfp4G16 {
         let shape = linear_shape(spec, "lm_head");

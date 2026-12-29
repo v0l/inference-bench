@@ -39,6 +39,7 @@ fn kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
     let base = specrt::gemm::weight_format(spec, spec.quant);
     let mut out = vec![match base {
         specrt::gemm::WeightFormat::Fp8 => WeightKind::Fp8,
+        specrt::gemm::WeightFormat::Mxfp8 => WeightKind::Mxfp8,
         specrt::gemm::WeightFormat::Fp4 => WeightKind::Fp4,
         specrt::gemm::WeightFormat::Q8 => WeightKind::Q8,
         specrt::gemm::WeightFormat::Ggml => WeightKind::Ggml,

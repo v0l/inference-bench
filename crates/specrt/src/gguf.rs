@@ -594,8 +594,32 @@ impl Gguf {
                 ExpertFormat::Mxfp4 => (Some(crate::dequant::MXFP4), None),
             };
         }
+        self.adopt_mxfp8(spec);
         spec.stored = self.stored_sizes(spec)?;
         Ok(())
+    }
+
+    fn adopt_mxfp8(&self, spec: &mut Spec) {
+        if self.pack().is_none() || spec.quant != Quant::Bf16 || spec.attention.quant.is_some() {
+            return;
+        }
+        let mut packed = Vec::new();
+        for layer in 0..spec.layers.count {
+            for linear in ["qkv", "o"] {
+                for tensor in spec.attention_tensors(linear, layer) {
+                    let module = format!("model.layers.{layer}.self_attn.{tensor}");
+                    let stored = self.tensor_for_hf(&format!("{module}.weight")).and_then(|n| self.tensor(&n));
+                    if stored.is_some_and(|t| is_mxfp8(t.kind)) {
+                        packed.push((module, crate::quant_map::TensorQuant::Mxfp8));
+                    }
+                }
+            }
+        }
+        if packed.is_empty() {
+            return;
+        }
+        spec.quant_map.0.extend(packed);
+        spec.attention.quant = Some(Quant::Mxfp8);
     }
 
     pub fn weight_label(&self) -> Result<String> {
@@ -1225,6 +1249,10 @@ pub fn dequantize_q6_k(block: &[u8], out: &mut [f32]) {
             y[l + 96] = d * (sc[is + 6] as i8) as f32 * q4 as f32;
         }
     }
+}
+
+pub fn is_mxfp8(kind: GgmlType) -> bool {
+    matches!(kind, GgmlType::Other(43 | 46))
 }
 
 pub fn split_blocks(kind: GgmlType, data: &[u8]) -> Result<Option<(crate::dequant::BlockFormat, Vec<u8>, Vec<u8>)>> {

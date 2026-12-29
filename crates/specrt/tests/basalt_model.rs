@@ -63,6 +63,30 @@ fn a_tiny_stq_pack_decodes_the_greedy_tokens_of_its_reference() {
     matches_the_reference(packs::PACKS[1]);
 }
 
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_tiny_pack_with_packed_attention_gives_the_logits_of_its_bf16_load() {
+    for pack in packs::PACKS {
+        let (dir, _) = packs::open("packed", pack);
+        let spec = resolve_spec(dir.file(pack, 0).to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+        let mut plain = spec.clone();
+        plain.attention.quant = None;
+        let reference: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(packs::fixtures().join("greedy.json")).unwrap()).unwrap();
+        let tokens = ids(&reference["tokens"]);
+        let run = |spec: &Spec| {
+            let mut rt = Runtime::load_batched(spec, 256, 1).unwrap_or_else(|e| panic!("{pack}: {e:#}"));
+            let logits: Vec<Vec<f32>> = [1, 7, tokens.len()].iter().map(|&n| rt.prompt_logits(&tokens[..n]).unwrap_or_else(|e| panic!("{pack}: {e:#}"))).collect();
+            (logits.concat(), rt.attention_weight_bytes())
+        };
+        let ((got, packed), (want, bf16)) = (run(&spec), run(&plain));
+        let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let worst = got.iter().zip(&want).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+        eprintln!("{pack}: worst logit difference {worst:.3e} of scale {scale:.3}, attention weights {packed} bytes packed, {bf16} bytes as bf16");
+        assert!(worst < 1e-3 * scale, "{pack}: {worst:.3e} of {scale:.3}");
+        assert!(packed < bf16, "{pack}: {packed} of {bf16}");
+    }
+}
+
 fn two_cached_experts(spec: &mut Spec) {
     spec.runtime.offload.vram_budget = u64::MAX / 4;
     spec.runtime.offload.expert_slots = 2;

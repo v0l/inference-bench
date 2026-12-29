@@ -652,6 +652,7 @@ fn weight_kinds(spec: &Spec, linear: &str) -> Vec<WeightKind> {
         Quant::Nvfp4G16 => WeightKind::Fp4,
         Quant::Gguf => WeightKind::Ggml,
         Quant::Affine => WeightKind::Affine(spec.affine.unwrap()),
+        Quant::Mxfp8 => WeightKind::Mxfp8,
     };
     let mut out: Vec<WeightKind> = match linear {
         "lm_head" => vec![kind(spec.lm_head_quant())],
