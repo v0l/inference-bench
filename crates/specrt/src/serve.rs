@@ -559,7 +559,10 @@ impl Core {
         let pulse = Arc::new(Pulse::default());
         let thread_pulse = pulse.clone();
         let span = tracing::Span::current();
-        let thread = std::thread::Builder::new().name("specrt-serve".into()).spawn(move || span.in_scope(|| crate::progress::with_pulse(Some(thread_pulse.clone()), || engine(ready_tx, inbox, shared, thread_pulse)))).context("serving thread")?;
+        let thread = std::thread::Builder::new()
+            .name("specrt-serve".into())
+            .spawn(move || span.in_scope(|| crate::progress::with_pulse(Some(thread_pulse.clone()), || engine(ready_tx, inbox, shared, thread_pulse))))
+            .context("serving thread")?;
         let vision = ready.recv().context("the serving thread stopped while loading")??;
         let failure = Arc::new(Mutex::new(None));
         let inflight: Inflight = Default::default();
