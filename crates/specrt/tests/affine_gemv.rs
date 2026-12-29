@@ -47,11 +47,9 @@ fn ops() -> OpsShape {
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
 fn mlx_quantised_tiny_matrices_run_on_the_gemv_and_match_the_dequantised_reference() {
-    let Ok(ctx) = CudaContext::new(0) else {
-        eprintln!("no CUDA device, skipped");
-        return;
-    };
+    let ctx = CudaContext::new(0).unwrap();
     let stream = ctx.default_stream();
     let target = cuda_target(&ctx).unwrap();
     let dir = fixture();
