@@ -63,6 +63,7 @@ fn decoder(m: &Matrix) -> &'static str {
         Matrix::Fp4(_) => "DecFp4",
         Matrix::Ggml(_) => "DecGgml",
         Matrix::Affine { .. } => "DecAffine",
+        Matrix::Mxfp8 { .. } => "DecMxfp8",
     }
 }
 
@@ -153,6 +154,7 @@ fn upload(stream: &Arc<CudaStream>, m: &Matrix) -> Dev {
         Matrix::Fp4(f) => Dev { w: bytes(&f.packed), s: bytes(&f.device_scales()) },
         Matrix::Ggml(r) => Dev { w: bytes(&r.data()), s: bytes(&r.rows.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()) },
         Matrix::Affine { words, params, .. } => Dev { w: bytes(words), s: bytes(params) },
+        Matrix::Mxfp8 { codes, scales } => Dev { w: bytes(codes), s: bytes(scales) },
     }
 }
 

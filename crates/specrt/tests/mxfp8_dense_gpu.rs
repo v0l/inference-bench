@@ -101,7 +101,7 @@ fn timed(stream: &Arc<CudaStream>, mut launch: impl FnMut()) -> f64 {
     started.elapsed().as_secs_f64() * 1e6 / REPEATS as f64
 }
 
-fn tile(g: &Gpu, side: &Side, linear: &str, kind: WeightKind, w: &CudaSlice<u8>, s_buf: &CudaSlice<u8>, x: (&CudaSlice<u16>, &CudaSlice<u16>), tokens: usize) -> (Vec<f32>, f64, String) {
+fn tile(g: &Gpu, side: &Side, linear: &str, kind: WeightKind, (w, s_buf): (&CudaSlice<u8>, &CudaSlice<u8>), x: (&CudaSlice<u16>, &CudaSlice<u16>), tokens: usize) -> (Vec<f32>, f64, String) {
     let shape = linear_shape(&side.spec, linear);
     let choice = select(&side.spec, &g.target, linear, tokens, kind).unwrap();
     let kernel = side.loaded.function(&choice.name).unwrap();
@@ -161,8 +161,8 @@ fn packed_mxfp8_tiles_match_the_bf16_tiles_at_v41_shapes() {
             let hi: Vec<u16> = x.iter().map(|&v| bf16(v)).collect();
             let lo: Vec<u16> = x.iter().zip(&hi).map(|(&v, &h)| bf16(v - wide(h))).collect();
             let (hi, lo) = (g.stream.clone_htod(&hi).unwrap(), g.stream.clone_htod(&lo).unwrap());
-            let (got, packed_us, name) = tile(&g, &g.packed, linear, WeightKind::Mxfp8, &w, &s, (&hi, &lo), tokens);
-            let (want, plain_us, plain) = tile(&g, &g.plain, linear, WeightKind::Bf16, &h, &s, (&hi, &lo), tokens);
+            let (got, packed_us, name) = tile(&g, &g.packed, linear, WeightKind::Mxfp8, (&w, &s), (&hi, &lo), tokens);
+            let (want, plain_us, plain) = tile(&g, &g.plain, linear, WeightKind::Bf16, (&h, &s), (&hi, &lo), tokens);
             let e = worst(&got, &want);
             eprintln!("{linear} {}x{} tokens {tokens}: {name} {packed_us:.1} us, {plain} {plain_us:.1} us, worst {e:.2e}", shape.n, shape.k);
             assert!(e < 5e-5, "{linear} tokens {tokens}: {e}");
