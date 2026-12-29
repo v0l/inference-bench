@@ -226,6 +226,7 @@ fn moe_shape() -> kir::moe::MoeShape {
         expert_scale: false,
         fp8_channel: false,
         pair1: false,
+        block_shared_bf16: false,
     }
 }
 

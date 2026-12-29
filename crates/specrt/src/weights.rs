@@ -160,6 +160,7 @@ pub struct MoeWeights {
     pub gate: Stacked,
     pub up: Stacked,
     pub down: Stacked,
+    pub shared: Option<[Vec<u16>; 3]>,
 }
 
 pub struct ParallelNorms {
@@ -209,10 +210,10 @@ pub struct BlockLayerWeights {
     pub moe: Option<MoeWeights>,
 }
 
-pub struct BlockDraftWeights {
+pub struct BlockDraftWeights<L = BlockLayerWeights> {
     pub main_proj: Vec<f32>,
     pub main_norm: Vec<f32>,
-    pub layers: Vec<BlockLayerWeights>,
+    pub layers: Vec<L>,
     pub final_norm: Vec<f32>,
     pub markov_embed: Vec<f32>,
     pub markov_head: Vec<f32>,
@@ -350,9 +351,14 @@ fn pack_row(kind: GgmlType, scale: bool, row: &[u8], out: &mut [u8]) -> Result<(
     Ok(())
 }
 
+fn padded_mxfp4(data: &[u8], cols: usize) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (format, p, s) = crate::gguf::split_blocks(GgmlType::Other(crate::basalt::MXFP4_TYPE), data)?.context("MXFP4 is a block type")?;
+    let padded = format.padded_cols(cols);
+    Ok((format.pad_rows(&p, cols / 2, padded / 2), format.pad_rows(&s, cols / format.group, padded / format.group)))
+}
+
 pub fn mxfp4_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Stacked; 3]> {
-    let kind = GgmlType::Other(39);
-    let format = crate::dequant::MXFP4;
+    let kind = GgmlType::Other(crate::basalt::MXFP4_TYPE);
     let arch = pack.metadata()["general.architecture"].as_str().context("the pack has no architecture")?;
     let dim = |k: &str| pack.metadata()[format!("{arch}.{k}")].as_u64().map(|v| v as usize).with_context(|| format!("the pack has no {arch}.{k}"));
     let (hidden, inter) = (dim("embedding_length")?, dim("expert_feed_forward_length")?);
@@ -367,10 +373,9 @@ pub fn mxfp4_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert
             ensure!(blob.len() >= bytes, "layer {} expert {} is shorter than its matrices", expert.layer, expert.expert);
             let (matrix, rest) = blob.split_at(bytes);
             blob = rest;
-            let (_, p, s) = crate::gguf::split_blocks(kind, matrix)?.context("MXFP4 is a block type")?;
-            let padded = format.padded_cols(cols);
-            packed.extend(format.pad_rows(&p, cols / 2, padded / 2));
-            scales.extend(format.pad_rows(&s, cols / format.group, padded / format.group));
+            let (p, s) = padded_mxfp4(matrix, cols)?;
+            packed.extend(p);
+            scales.extend(s);
         }
         ensure!(blob.is_empty(), "layer {} expert {} has {} bytes beyond its matrices", expert.layer, expert.expert, blob.len());
     }
@@ -467,20 +472,7 @@ fn shard_files(dir: &Path) -> Result<Vec<PathBuf>> {
 impl Checkpoint {
     pub fn open(dir: &Path) -> Result<Self> {
         if crate::gguf::holds_gguf_tables(dir) {
-            return Ok(Checkpoint {
-                gguf: Some(std::sync::Arc::new(Gguf::open(dir)?)),
-                shards: Default::default(),
-                names: Default::default(),
-                joined: Default::default(),
-                staged: None,
-                cut: None,
-                owned: Default::default(),
-                quantized: Default::default(),
-                quant_store: None,
-                quant_writer: None,
-                files: vec![dir.to_path_buf()],
-                affine: Default::default(),
-            });
+            return Ok(Self::of_gguf(Gguf::open(dir)?, vec![dir.to_path_buf()]));
         }
         let files = shard_files(dir)?;
         let mut shards = Vec::with_capacity(files.len());
@@ -511,6 +503,28 @@ impl Checkpoint {
             files,
             affine: Default::default(),
         })
+    }
+
+    fn of_gguf(gguf: Gguf, files: Vec<PathBuf>) -> Checkpoint {
+        Checkpoint {
+            gguf: Some(std::sync::Arc::new(gguf)),
+            shards: Default::default(),
+            names: Default::default(),
+            joined: Default::default(),
+            staged: None,
+            cut: None,
+            owned: Default::default(),
+            quantized: Default::default(),
+            quant_store: None,
+            quant_writer: None,
+            files,
+            affine: Default::default(),
+        }
+    }
+
+    pub fn drafter(&self) -> Result<Option<Checkpoint>> {
+        let Some(g) = &self.gguf else { return Ok(None) };
+        Ok(g.drafter()?.map(|d| Self::of_gguf(d, self.files.clone())))
     }
 
     pub fn for_rank(&self, cut: crate::tp::RankCut) -> Result<Checkpoint> {
@@ -2381,6 +2395,7 @@ impl Checkpoint {
             gate: stack("gate", inter, h)?,
             up: stack("up", inter, h)?,
             down: stack("down", h, inter)?,
+            shared: None,
         })
     }
 
@@ -2564,6 +2579,36 @@ impl Checkpoint {
             gate,
             up,
             down,
+            shared: None,
+        })
+    }
+
+    fn drafter_moe_layer(&self, g: &Gguf, spec: &Spec, p: &str) -> Result<MoeWeights> {
+        let m = spec.moe.as_ref().context("no [moe]")?;
+        let (h, inter, e) = (spec.dims.hidden, m.expert_intermediate, m.experts);
+        ensure!(m.shared_slots() == 1, "a pack's drafter has one shared expert, the spec has {}", m.shared_slots());
+        let dims = [("gate", inter, h), ("up", inter, h), ("down", h, inter)];
+        let routed = |(which, rows, cols): (&str, usize, usize)| -> Result<Stacked> {
+            let (info, data) = self.gguf_tensor(g, &format!("{p}.mlp.experts.{which}_proj.weight"), &[e, rows, cols])?;
+            ensure!(info.kind == GgmlType::Other(crate::basalt::MXFP4_TYPE), "{} is {}, not MXFP4", info.name, info.kind.name());
+            let (packed, scales) = padded_mxfp4(&data, cols)?;
+            Ok(Stacked::Block { packed, scales })
+        };
+        let shared = |(which, rows, cols): (&str, usize, usize)| -> Result<Vec<u16>> { Ok(self.bf16(&format!("{p}.mlp.{}.{which}_proj.weight", m.shared_module), &[rows, cols])?.into_owned()) };
+        Ok(MoeWeights {
+            router: self.bf16(&format!("{p}.mlp.{}.weight", m.router_module), &[e, h])?.into_owned(),
+            shared_gate: None,
+            score_bias: m.score_bias.then(|| self.floats(&format!("{p}.mlp.{}.e_score_correction_bias", m.router_module), &[e])).transpose()?,
+            image_bias: None,
+            router_bias: None,
+            gate_up_bias: None,
+            down_bias: None,
+            hash_table: None,
+            norms: None,
+            gate: routed(dims[0])?,
+            up: routed(dims[1])?,
+            down: routed(dims[2])?,
+            shared: Some([shared(dims[0])?, shared(dims[1])?, shared(dims[2])?]),
         })
     }
 
@@ -2829,7 +2874,8 @@ impl Checkpoint {
             Some(_) => "mtp.0.main_proj.weight".to_string(),
             None => spec.mtp_layout().fc,
         };
-        let absent = spec.mtp.is_some() && !self.has(&probe);
+        let drafter = self.gguf.as_ref().is_some_and(|g| g.has_drafter());
+        let absent = spec.mtp.is_some() && !drafter && !self.has(&probe);
         if absent {
             spec.mtp = None;
         }
@@ -2837,6 +2883,19 @@ impl Checkpoint {
     }
 
     pub fn block_draft(&self, spec: &Spec) -> Result<BlockDraftWeights> {
+        self.block_draft_with(spec, |_, layer| Ok(layer))
+    }
+
+    pub fn block_draft_with<L>(&self, spec: &Spec, place: impl FnMut(usize, BlockLayerWeights) -> Result<L>) -> Result<BlockDraftWeights<L>> {
+        match self.drafter()? {
+            Some(d) => d.block_draft_weights(spec, place),
+            None => self.block_draft_weights(spec, place),
+        }
+    }
+
+    fn block_draft_weights<L>(&self, spec: &Spec, mut place: impl FnMut(usize, BlockLayerWeights) -> Result<L>) -> Result<BlockDraftWeights<L>> {
+        let own = spec.drafter_spec();
+        let moe_spec = own.as_ref().unwrap_or(spec);
         let (m, b) = spec.block_drafter().context("the spec has no block drafter")?;
         let h = spec.dims.hidden;
         let taps = spec.hyper.as_ref().map_or(0, |x| x.taps.len());
@@ -2856,17 +2915,21 @@ impl Checkpoint {
             for t in ["q_a_proj", "q_a_norm", "q_b_proj", "kv_proj", "kv_norm", "o_a_proj", "o_b_proj"] {
                 let name = format!("{attn}.{t}.weight");
                 ensure!(self.has(&name), "the checkpoint has no {name}");
-                let shape = self.view(&name)?.shape.clone();
+                let shape = self.shape_of(&name)?;
                 extra.push((t.to_string(), self.floats(&name, &shape)?));
             }
-            let moe = Some(self.moe_layer_searched(spec, &p, if spec.quant == Quant::Fp8Block128 { Quant::Fp8Block128 } else { Quant::Bf16 }, false)?);
-            layers.push(BlockLayerWeights {
+            let moe = Some(match &self.gguf {
+                Some(g) => self.drafter_moe_layer(g, moe_spec, &p)?,
+                None => self.moe_layer_searched(moe_spec, &p, if spec.quant == Quant::Fp8Block128 { Quant::Fp8Block128 } else { Quant::Bf16 }, false)?,
+            });
+            let layer = BlockLayerWeights {
                 ln1: self.norm(spec, &format!("{p}.input_layernorm.weight"), h)?,
                 ln2: self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)?,
                 hyper: self.hyper(spec, &p)?,
                 extra,
                 moe,
-            });
+            };
+            layers.push(place(s, layer)?);
         }
         let last = format!("mtp.{}", m.layers - 1);
         let rank = b.markov_rank;

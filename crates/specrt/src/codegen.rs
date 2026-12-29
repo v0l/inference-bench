@@ -83,6 +83,7 @@ pub fn moe_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::moe::Mo
         expert_scale: m.expert_scale.is_some(),
         fp8_channel: spec.mlp.quant.unwrap_or(spec.quant) == Quant::Fp8Channel,
         pair1: m.expert_trellis.is_some_and(|t| t.codebook.paired()),
+        block_shared_bf16: m.shared_bf16,
     };
     let mut out = vec![kir::moe::MoeKernel::new(target, kir::moe::Family::Experts, shape.clone()).map_err(anyhow::Error::msg)?];
     if (spec.runtime.offload.pointer_table || spec.runtime.offload.async_gather) && spec.runtime.offload.enabled() {
@@ -1055,6 +1056,24 @@ pub fn ggb_scratch_len(spec: &Spec) -> usize {
 }
 
 impl Module {
+    pub fn drafter_experts(spec: &Spec, target: &kir::Target) -> Result<Self> {
+        let d = &spec.dims;
+        let ops = ops_shape(spec);
+        let prims = kir::prims::cuda_prims(target, d.hidden, d.vocab, spec.norm.eps, d.embed_scale.unwrap_or(1.0)).map_err(anyhow::Error::msg)?;
+        let moe = moe_kernels(spec, target)?;
+        let source = kir::KirSource::join(
+            [&kir::cuda::emit_ops(&ops).map_err(anyhow::Error::msg)?, &kir::prims::emit_cuda(&prims).map_err(anyhow::Error::msg)?, &kir::cuda::emit_moe(&moe).map_err(anyhow::Error::msg)?],
+            "\n",
+        );
+        Ok(Module {
+            source,
+            kernels: moe.iter().flat_map(|k| k.family.kernels().iter().copied()).collect(),
+            smem: moe.iter().flat_map(|k| k.smem()).collect(),
+            arch_features: moe.iter().any(|k| k.arch_features()),
+            kir_hash: kir::fold_hashes([kir::prims::prims_hash(&prims), kir::moe::moe_hash(&moe)]),
+        })
+    }
+
     pub fn generate(spec: &Spec, max_ctx: usize) -> Result<Self> {
         Self::generate_kv(spec, max_ctx, 2, &default_target())
     }

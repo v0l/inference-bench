@@ -151,7 +151,7 @@ impl HostExperts {
             Ok(match kind {
                 Kind::Bf16 => StackWeights::Bf16(stream.alloc_zeros(cap * per.next().unwrap() / 2)?),
                 Kind::Fp8 => StackWeights::Fp8 { values: stream.alloc_zeros(cap * per.next().unwrap())?, grid: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
-                Kind::Block => StackWeights::Block { packed: stream.alloc_zeros(cap * per.next().unwrap())?, scales: stream.alloc_zeros(cap * per.next().unwrap())? },
+                Kind::Block => StackWeights::Block { packed: stream.alloc_zeros(cap * per.next().unwrap())?, scales: stream.alloc_zeros(cap * per.next().unwrap())?, shared: None },
                 Kind::Ggml => StackWeights::Ggml { data: stream.alloc_zeros(cap * per.next().unwrap())?, tables: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
                 Kind::Trellis => StackWeights::Trellis {
                     tiles: stream.alloc_zeros(cap * per.next().unwrap())?,
@@ -184,7 +184,7 @@ fn pointers(stream: &Arc<CudaStream>, s: &Stacks) -> Vec<CUdeviceptr> {
         match w {
             StackWeights::Bf16(a) => out.push(address(stream, a)),
             StackWeights::Fp8 { values, grid } => out.extend([address(stream, values), address(stream, grid)]),
-            StackWeights::Block { packed, scales } => out.extend([address(stream, packed), address(stream, scales)]),
+            StackWeights::Block { packed, scales, .. } => out.extend([address(stream, packed), address(stream, scales)]),
             StackWeights::Ggml { data, tables } => out.extend([address(stream, data), address(stream, tables)]),
             StackWeights::Trellis { tiles, slots, shared } => out.extend([address(stream, tiles), address(stream, slots), address(stream, shared)]),
             StackWeights::Fp4 { packed, scales, inv_global, .. } => out.extend([address(stream, packed), address(stream, scales), address(stream, inv_global)]),
