@@ -98,11 +98,6 @@ __device__ __forceinline__ float dot_q8(const void* w, const float* scales, int 
     return acc;
 }
 
-__device__ __forceinline__ float e4m3_dot16(uint4 packed, const float* x) {
-    return e4m3_dot4(packed.x, *(const float4*)x) + e4m3_dot4(packed.y, *(const float4*)(x + 4)) +
-           e4m3_dot4(packed.z, *(const float4*)(x + 8)) + e4m3_dot4(packed.w, *(const float4*)(x + 12));
-}
-
 __device__ __forceinline__ const float* fp8_row_scales(const float* scales, int row) {
     return scales + __float_as_uint(__ldg(scales + row));
 }
@@ -114,7 +109,10 @@ __device__ __forceinline__ float dot_fp8_scaled(const unsigned char* wr, const f
     float acc = 0.0f;
 #pragma unroll 2
     for (int k = lane * 16; k < K; k += 512) {
-        acc += e4m3_dot16(load_stream(wr + k), x + k) * sr[k / FP8_BLOCK];
+        uint4 packed = load_stream(wr + k);
+        float part = e4m3_dot4(packed.x, *(const float4*)(x + k)) + e4m3_dot4(packed.y, *(const float4*)(x + k + 4)) +
+                     e4m3_dot4(packed.z, *(const float4*)(x + k + 8)) + e4m3_dot4(packed.w, *(const float4*)(x + k + 12));
+        acc += part * sr[k / FP8_BLOCK];
     }
     return acc;
 }
@@ -471,18 +469,6 @@ struct DecMxfp8 : DecBase<DecMxfp8> {
         const unsigned char* p = row + HEAD + ks * 16 + 2 * t;
         bw[0] = pair(*(const unsigned short*)p, scale);
         bw[1] = pair(*(const unsigned short*)(p + 8), scale);
-    }
-    template <int K> static __device__ __forceinline__ float dot(const void* w, const void* s, int row, const float* x, int lane) {
-        static_assert(K % 16 == 0, "mxfp8 rows load 16 bytes per lane");
-        const unsigned char* wr = (const unsigned char*)w + (size_t)row * K;
-        const unsigned char* sr = (const unsigned char*)s + (size_t)row * (K / MXFP8_GROUP);
-        float acc = 0.0f;
-#pragma unroll 2
-        for (int k = lane * 16; k < K; k += 512) acc += e4m3_dot16(load_stream(wr + k), x + k) * e8m0_to_f32(sr[k / MXFP8_GROUP]);
-        return acc;
-    }
-    template <int K> static __device__ __forceinline__ float at(const void* w, const void* s, int n, int k) {
-        return e4m3_to_f32(((const unsigned char*)w)[(size_t)n * K + k]) * e8m0_to_f32(((const unsigned char*)s)[(size_t)n * (K / MXFP8_GROUP) + k / MXFP8_GROUP]);
     }
 };
 
