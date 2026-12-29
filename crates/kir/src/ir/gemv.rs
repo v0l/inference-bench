@@ -39,6 +39,7 @@ pub fn format(wf: WeightFormat) -> Form {
         WeightFormat::Bf16 => Form::Bf16,
         WeightFormat::Q8 => Form::Q8 { group: crate::gemm::Q8_GROUP as u64 },
         WeightFormat::Fp8 => Form::Fp8 { block: crate::gemm::FP8_BLOCK as u64 },
+        WeightFormat::Mxfp8 => Form::Mxfp8 { group: crate::gemm::MXFP8_GROUP as u64 },
         WeightFormat::Ggml => Form::Ggml,
         WeightFormat::Fp4 => Form::Fp4 { group: crate::gemm::FP4_GROUP as u64 },
         WeightFormat::Affine(a) => Form::Affine(a),
@@ -48,11 +49,11 @@ pub fn format(wf: WeightFormat) -> Form {
 pub fn atom(format: Form) -> (u64, u32) {
     match format {
         Form::Bf16 => (8, 8),
-        Form::Q8 { .. } | Form::Fp8 { .. } => (16, 2),
+        Form::Q8 { .. } | Form::Fp8 { .. } | Form::Mxfp8 { .. } => (16, 2),
         Form::Ggml => (8, 4),
         Form::Affine(_) => (32, 1),
         Form::Fp4 { .. } => (16, 4),
-        Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier => (4, 1),
+        Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier | Form::E8m0 => (4, 1),
     }
 }
 
@@ -107,6 +108,7 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
     Ok(match format {
         Form::Q8 { group } => vec![grid(group, Form::F32)?],
         Form::Fp8 { block } => vec![grid(block, Form::F32)?],
+        Form::Mxfp8 { group } => vec![grid(group, Form::E8m0)?],
         Form::Fp4 { group } => vec![grid(group, Form::Fp8 { block: group })?, Buffer::flat(SG, Space::Global, &[1], Form::F32)?],
         Form::Affine(a) => {
             let ty = match a.scale {
@@ -123,7 +125,7 @@ fn scales(format: Form, n: u64, k: u64) -> Result<Vec<Buffer>, String> {
 
 fn scale_access(format: Form, row: &Ix) -> Vec<Access> {
     match format {
-        Form::Q8 { group: g } | Form::Fp4 { group: g } | Form::Fp8 { block: g } => vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g as i64)])],
+        Form::Q8 { group: g } | Form::Fp4 { group: g } | Form::Fp8 { block: g } | Form::Mxfp8 { group: g } => vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g as i64)])],
         Form::Affine(a) => {
             let g = a.group as i64;
             let mut v = vec![Access::new(S, vec![row.clone(), Ix::var("kk").over(g)])];

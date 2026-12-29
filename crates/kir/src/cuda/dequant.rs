@@ -9,12 +9,12 @@ fn bf16_rn() -> String {
     device("u16", "bf16_rn", "float v", "    u32 u = __float_as_uint(v);\n    return (u16)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);\n")
 }
 
-fn scale_f32(scale: Scale) -> String {
+pub(super) fn scale_f32(name: &str, scale: Scale) -> String {
     let body = match scale {
         Scale::E8m0 => "    return b == 0u ? __uint_as_float(0x00400000u) : b == 255u ? __uint_as_float(0x7fc00000u) : __uint_as_float(b << 23);\n",
         Scale::E4m3 => "    return e4m3_f32(b);\n",
     };
-    device("float", "scale_f32", "u32 b", body)
+    device("float", name, "unsigned b", body)
 }
 
 fn store(elem: Elem) -> &'static str {
@@ -54,7 +54,7 @@ pub fn emit_block_dequant(k: &BlockDequant) -> Result<crate::KirSource, String> 
     if k.elem == Elem::E2m1 {
         out.push_str(&prim::e2m1_to_f32("e2m1_f32"));
     }
-    out.push_str(&scale_f32(k.scale));
+    out.push_str(&scale_f32("scale_f32", k.scale));
     out.push_str(&kernel(k));
     Ok(crate::KirSource::emitted(out))
 }

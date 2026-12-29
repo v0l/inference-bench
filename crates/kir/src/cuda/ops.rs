@@ -77,10 +77,11 @@ constexpr float EMBED_SCALE = {embed_scale};
 constexpr int ACT_KIND = {act};
 constexpr int Q8_GROUP = {q8_group};
 constexpr int FP8_BLOCK = {fp8_block};
+constexpr int MXFP8_GROUP = {mxfp8_group};
 #define GATED_BODY(g, u) ({gated})
 #define EXPERT_GATED_BODY(g, u) ({expert})
 #define MAPPED_BODY(x) ({mapped})
-{PRELUDE}",
+{e8m0}{PRELUDE}",
         hidden = s.hidden,
         inter = s.inter,
         vocab = s.vocab,
@@ -92,6 +93,8 @@ constexpr int FP8_BLOCK = {fp8_block};
         eps = f32_literal(s.eps),
         embed_scale = f32_literal(s.embed_scale),
         q8_group = s.q8_group,
+        mxfp8_group = crate::gemm::MXFP8_GROUP,
+        e8m0 = super::dequant::scale_f32("e8m0_to_f32", crate::dequant::Scale::E8m0),
         fp8_block = s.fp8_block,
     )))
 }

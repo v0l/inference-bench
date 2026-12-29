@@ -31,7 +31,8 @@ pub fn e2m1(code: u8) -> f64 {
 
 pub fn code(form: Form, raw: f64) -> f64 {
     match form {
-        Form::Fp8 { .. } => e4m3(raw as u8),
+        Form::Fp8 { .. } | Form::Mxfp8 { .. } => e4m3(raw as u8),
+        Form::E8m0 => 2f64.powi(raw as i32 - 127),
         Form::Fp4 { .. } => e2m1(raw as u8),
         _ => raw,
     }

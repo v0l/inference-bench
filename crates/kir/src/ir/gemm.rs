@@ -36,6 +36,7 @@ pub enum WScale {
     Group(u64),
     Channel,
     Fp4(u64),
+    E8m0(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,7 @@ fn wscale(wf: WeightFormat) -> WScale {
     match wf {
         WeightFormat::Q8 => WScale::Group(Q8_GROUP as u64),
         WeightFormat::Fp8 => WScale::Group(FP8_BLOCK as u64),
+        WeightFormat::Mxfp8 => WScale::E8m0(crate::gemm::MXFP8_GROUP as u64),
         WeightFormat::Fp4 => WScale::Fp4(FP4_GROUP as u64),
         WeightFormat::Affine(a) => WScale::Group(a.group as u64),
         WeightFormat::Bf16 | WeightFormat::Ggml => WScale::None,
@@ -107,6 +109,7 @@ pub fn fold(t: &Target, tile: Tile, k: usize, wf: WeightFormat) -> u64 {
     let _ = t;
     (match wf {
         WeightFormat::Q8 => Q8_GROUP,
+        WeightFormat::Mxfp8 => crate::gemm::MXFP8_GROUP,
         WeightFormat::Affine(a) => a.group as usize,
         WeightFormat::Fp4 => F4W_BK,
         WeightFormat::Fp8 if tile.bm == Tile::TINY.bm => FP8_BLOCK,
@@ -324,6 +327,7 @@ fn weight_buffers(r: &Rule) -> Result<Vec<Buffer>, String> {
         WScale::None => {}
         WScale::Group(g) => v.push(Buffer::flat(S, Space::Global, &[n, per(g)], Form::F32)?),
         WScale::Channel => v.push(Buffer::flat(S, Space::Global, &[n], Form::F32)?),
+        WScale::E8m0(g) => v.push(Buffer::flat(S, Space::Global, &[n, per(g)], Form::E8m0)?),
         WScale::Fp4(g) => {
             v.push(Buffer::flat(S, Space::Global, &[n, per(g)], Form::Fp8 { block: g })?);
             v.push(Buffer::flat(SG, Space::Global, &[1], Form::F32)?);
@@ -363,7 +367,7 @@ fn act_read(r: &Rule, row: &Ix, kk: &Ix, width: u32, via: Via) -> Vec<Stage> {
 fn weight_read(r: &Rule, col: &Ix, kk: &Ix, width: u32, via: Via) -> Stage {
     let scales = match r.scales {
         WScale::None => Vec::new(),
-        WScale::Group(g) | WScale::Fp4(g) => vec![Access::new(S, vec![col.clone(), group_at(kk.clone(), g)])],
+        WScale::Group(g) | WScale::Fp4(g) | WScale::E8m0(g) => vec![Access::new(S, vec![col.clone(), group_at(kk.clone(), g)])],
         WScale::Channel => vec![Access::new(S, vec![col.clone()])],
     };
     Stage::Decode { dst: "wv".into(), src: Access::wide(W, vec![col.clone(), kk.clone()], width), scales, format: r.weight, via }

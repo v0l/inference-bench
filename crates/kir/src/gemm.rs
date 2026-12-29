@@ -2,6 +2,7 @@ use crate::{Feature, Language, Target};
 use std::fmt::{self, Write as _};
 
 pub const Q8_GROUP: usize = 32;
+pub const MXFP8_GROUP: usize = 32;
 pub const FP8_BLOCK: usize = 128;
 pub const FP4_GROUP: usize = 16;
 pub const FP4_STAGES: usize = 3;
@@ -117,6 +118,7 @@ pub enum WeightFormat {
     Bf16,
     Q8,
     Fp8,
+    Mxfp8,
     Ggml,
     Fp4,
     Affine(crate::dequant::Affine),
@@ -128,6 +130,7 @@ impl WeightFormat {
             WeightFormat::Bf16 => "DecBf16",
             WeightFormat::Q8 => "DecQ8",
             WeightFormat::Fp8 => "DecFp8",
+            WeightFormat::Mxfp8 => "DecMxfp8",
             WeightFormat::Ggml => "DecGgml",
             WeightFormat::Fp4 => "DecFp4",
             WeightFormat::Affine(_) => "DecAffine",
@@ -145,7 +148,7 @@ impl WeightFormat {
         if let Some(a) = crate::dequant::Affine::from_name(decoder) {
             return Some(WeightFormat::Affine(a));
         }
-        [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Ggml, WeightFormat::Fp4].into_iter().find(|w| w.decoder() == decoder)
+        [WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8, WeightFormat::Mxfp8, WeightFormat::Ggml, WeightFormat::Fp4].into_iter().find(|w| w.decoder() == decoder)
     }
 
     pub fn gemv_rows(self) -> usize {
@@ -160,6 +163,7 @@ impl WeightFormat {
             WeightFormat::Bf16 => "bf16",
             WeightFormat::Q8 => "q8",
             WeightFormat::Fp8 => "fp8",
+            WeightFormat::Mxfp8 => "mxfp8",
             WeightFormat::Ggml => "ggml",
             WeightFormat::Fp4 => "nvfp4",
             WeightFormat::Affine(_) => "affine",
@@ -167,7 +171,7 @@ impl WeightFormat {
     }
 
     pub fn bytes(self) -> bool {
-        matches!(self, WeightFormat::Q8 | WeightFormat::Fp8)
+        matches!(self, WeightFormat::Q8 | WeightFormat::Fp8 | WeightFormat::Mxfp8)
     }
 
     pub fn bytes_per_weight(self) -> f64 {
@@ -175,6 +179,7 @@ impl WeightFormat {
             WeightFormat::Bf16 => 2.0,
             WeightFormat::Q8 => 1.0 + 4.0 / Q8_GROUP as f64,
             WeightFormat::Fp8 => 1.0 + 4.0 / FP8_BLOCK as f64,
+            WeightFormat::Mxfp8 => 1.0 + 1.0 / MXFP8_GROUP as f64,
             WeightFormat::Fp4 => 0.5 + 1.0 / FP4_GROUP as f64,
             WeightFormat::Ggml => 0.5625,
             WeightFormat::Affine(a) => a.bytes_per_weight(),
@@ -183,7 +188,7 @@ impl WeightFormat {
 
     pub fn wrow(self, bk: usize) -> usize {
         match self {
-            WeightFormat::Q8 | WeightFormat::Fp8 => bk + 16,
+            WeightFormat::Q8 | WeightFormat::Fp8 | WeightFormat::Mxfp8 => bk + 16,
             WeightFormat::Fp4 => F4W_ROW,
             WeightFormat::Bf16 | WeightFormat::Ggml | WeightFormat::Affine(_) => bk * 2,
         }
@@ -710,7 +715,7 @@ impl KernelInstance {
             }
             Language::Wgsl => {
                 let kind = Kind::Tile { shape, wf, main: Mainloop::DequantF16 { tile: DEQUANT_TILE }, token_major };
-                if matches!(wf, WeightFormat::Q8 | WeightFormat::Ggml) {
+                if matches!(wf, WeightFormat::Q8 | WeightFormat::Mxfp8 | WeightFormat::Ggml) {
                     return Err(unsupported(name, &kind, format!("has no {} decoder", wf.label())));
                 }
                 let (threads, smem) = ir_geometry(t, name, &kind).map_err(GemmError::Invalid)?;
@@ -1195,6 +1200,14 @@ fn swap_choice(t: &Target, policy: &Policy, r: &Request, rows: usize) -> Result<
     Ok(Choice { quant: Some(quant), reduce: Some(format!("{}_{reduce}_reduce", r.linear)), ..plain(r, name, path, Tile::TINY, Some(k)) })
 }
 
+fn tile_stem(policy: &Policy, w: WeightFormat, linear: &str) -> &'static str {
+    match w {
+        WeightFormat::Mxfp8 => "mx8w",
+        WeightFormat::Fp8 if policy.fp8_weights.is_none() && !linear.ends_with("head") => "f8w",
+        _ => "mma",
+    }
+}
+
 fn weight_tile_choice(t: &Target, policy: &Policy, r: &Request, variant: Variant) -> Result<Choice, GemmError> {
     let tuning = &policy.tuning;
     let suffix = variant.suffix();
@@ -1205,7 +1218,7 @@ fn weight_tile_choice(t: &Target, policy: &Policy, r: &Request, variant: Variant
         return Ok(plain(r, name, GemmPath::F4w, tile, Some(k)));
     }
     let w = r.weight;
-    let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !r.linear.ends_with("head") { "f8w" } else { "mma" };
+    let stem = tile_stem(policy, w, r.linear);
     let name = format!("{}_{stem}{suffix}", r.linear);
     let tile = tuning.mma_tile(t, variant, w, r.shape.n);
     let k = KernelInstance::gemm(t, &name, r.shape, w, tile, r.split, false)?;
@@ -1496,7 +1509,7 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             Choice { quant: Some("affine_dequant_bf16"), ..plain(name, GemmPath::Affb, tile, Some(k)) }
         }
         w => {
-            let stem = if w == WeightFormat::Fp8 && policy.fp8_weights.is_none() && !head { "f8w" } else { "mma" };
+            let stem = tile_stem(policy, w, r.linear);
             let name = format!("{}_{stem}{suffix}", r.linear);
             let tile = tuning.mma_tile(t, variant, w, r.shape.n);
             let k = KernelInstance::gemm(t, &name, r.shape, w, tile, r.split, false)?;

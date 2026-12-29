@@ -43,7 +43,7 @@ fn data(k: &Kernel, seed: u64) -> Data {
     let form = |b: &str| k.buffer(b).map(|b| b.form);
     let codes = |r: &mut Rng, f: Option<Form>, n: usize| -> Vec<f64> {
         match f {
-            Some(Form::Fp8 { .. }) => (0..n).map(|_| ((r.next() % 0x7e) | (r.next() % 2) << 7) as f64).collect(),
+            Some(Form::Fp8 { .. } | Form::Mxfp8 { .. }) => (0..n).map(|_| ((r.next() % 0x7e) | (r.next() % 2) << 7) as f64).collect(),
             Some(Form::Fp4 { .. }) => (0..n).map(|_| (r.next() % 16) as f64).collect(),
             Some(Form::Q8 { .. }) => (0..n).map(|_| (r.next() % 255) as f64 - 127.0).collect(),
             _ => (0..n).map(|_| r.unit()).collect(),
@@ -52,6 +52,7 @@ fn data(k: &Kernel, seed: u64) -> Data {
     let scale = |r: &mut Rng, f: Option<Form>, n: usize| -> Vec<f64> {
         match f {
             Some(Form::Fp8 { .. }) => (0..n).map(|_| (0x30 + r.next() % 16) as f64).collect(),
+            Some(Form::E8m0) => (0..n).map(|_| (120 + r.next() % 10) as f64).collect(),
             _ => (0..n).map(|_| r.unit() / 16.0 + 0.1).collect(),
         }
     };
@@ -71,8 +72,9 @@ fn data(k: &Kernel, seed: u64) -> Data {
 
 fn value(f: Option<Form>, v: f64) -> f64 {
     match f {
-        Some(Form::Fp8 { .. }) => e4m3(v as u8),
+        Some(Form::Fp8 { .. } | Form::Mxfp8 { .. }) => e4m3(v as u8),
         Some(Form::Fp4 { .. }) => e2m1(v as u8),
+        Some(Form::E8m0) => 2f64.powi(v as i32 - 127),
         _ => v,
     }
 }
@@ -222,6 +224,11 @@ fn tile_cases(t: &Target, tag: &str, formats: &[WeightFormat], first: usize, tok
 #[test]
 fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_sm_120_bf16_q8_fp8() {
     tile_cases(&Target::sm_120(), "sm120", &[WeightFormat::Bf16, WeightFormat::Q8, WeightFormat::Fp8], 0, false);
+}
+
+#[test]
+fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_sm_120_mxfp8() {
+    tile_cases(&Target::sm_120(), "sm120", &[WeightFormat::Mxfp8, WeightFormat::Mxfp8], 0, false);
 }
 
 #[test]
