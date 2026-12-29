@@ -1358,7 +1358,7 @@ impl Signer<'_> {
         match *op {
             Op::Linear { weight, quant, .. } => linear_launches(spec, weight, quant, layer, tokens, target, listed),
             Op::Kernel { node } => {
-                let tiled = self.described.get(node as usize).and_then(Option::as_ref).is_some_and(|k| k.tile_scan()) && crate::codegen::described_tiles(spec, &spec.attention.node[node as usize]);
+                let tiled = self.described.get(node as usize).and_then(Option::as_ref).is_some_and(|k| k.tile_scan()) && crate::codegen::described_tiles(&spec.attention.node[node as usize]);
                 if tiled && phase != Phase::Prefill { 2 } else { listed }
             }
             Op::MixKernel { node } => {

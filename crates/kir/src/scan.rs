@@ -237,7 +237,10 @@ pub struct Scan {
     pub consts: Vec<Const>,
     pub stages: Vec<Stage>,
     pub geometry: Option<Geometry>,
+    pub tiles: bool,
 }
+
+pub const TILE_GROUP_MAX: usize = 16;
 
 fn ident(n: &str) -> bool {
     !GENERATED.contains(&n) && !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit())
@@ -254,6 +257,9 @@ impl Scan {
         }
         if let Some(g) = &self.geometry {
             s.push_str(&format!("\n    {g:?}"));
+        }
+        if !self.tiles {
+            s.push_str("\n    scalar only");
         }
         s
     }
@@ -396,7 +402,7 @@ impl Scan {
     }
 
     pub fn tile_eligible(&self) -> bool {
-        self.geometry.is_none() && !self.stages.iter().any(|s| matches!(s, Stage::Select { .. }))
+        self.tiles && self.geometry.is_none() && !self.stages.iter().any(|s| matches!(s, Stage::Select { .. }))
     }
 
     pub fn tile_names_free(&self, params: &[Param]) -> bool {

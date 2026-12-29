@@ -352,7 +352,7 @@ impl Runtime {
             floats[i] = v as f32;
         }
         let a = &self.spec.attention;
-        let tiled = launch.tile && !self.scan_tile_off.load(std::sync::atomic::Ordering::Relaxed) && crate::codegen::described_tiles(&self.spec, spec_node);
+        let tiled = launch.tile && !self.scan_tile_off.load(std::sync::atomic::Ordering::Relaxed) && crate::codegen::described_tiles(spec_node);
         let tile_name = tiled.then(|| format!("{}{}", launch.name, if run.bb.is_none() { "_mma" } else { "_mma_dec" }));
         let which = match (tiled, run.bb.is_none()) {
             (true, true) => 0,

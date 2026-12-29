@@ -36,6 +36,17 @@ fn the_sinks_scan_emits_a_tile_prefill_kernel_that_matches_the_pinned_golden() {
 }
 
 #[test]
+fn a_shape_the_tile_asserts_reject_keeps_only_the_scalar_kernel() {
+    for s in [shape().flag("kv_fp8", true), shape().num("heads", 34.0)] {
+        for text in [SINKS, CHUNKED] {
+            let k = Description::parse(&kirlang::convert::normalize(text).unwrap()).unwrap().build(&Target::sm_120(), &s).unwrap();
+            assert!(!k.tile_scan() && !emit(&k).contains("_mma"));
+        }
+    }
+    assert!(build(SINKS, &Target::sm_120()).tile_scan());
+}
+
+#[test]
 fn a_target_without_mma_keeps_only_the_scalar_kernel() {
     let t = Target::cuda(7, 5, 80, 64 * 1024);
     let src = emit(&build(SINKS, &t));

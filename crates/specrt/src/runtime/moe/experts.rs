@@ -1056,7 +1056,13 @@ mod tests {
             let parts: Vec<Part> = comps.iter().map(|(c, row)| Part::of(0, c.len(), *row, local, shared).unwrap()).collect();
             for entry in 0..entries {
                 let copied = parts.iter().filter(|p| p.span(entry, 1).is_some()).count();
-                let expected = if *routed == entries { parts.len() } else if entry < local { parts.len() - 1 } else { 1 };
+                let expected = if *routed == entries {
+                    parts.len()
+                } else if entry < local {
+                    parts.len() - 1
+                } else {
+                    1
+                };
                 assert_eq!(copied, expected, "{kind:?} entry {entry}");
             }
             for p in &parts {

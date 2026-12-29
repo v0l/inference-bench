@@ -488,6 +488,15 @@ impl Shape {
     }
 }
 
+fn scan_tiles(shape: &Shape) -> bool {
+    let fp8 = matches!(shape.get("kv_fp8"), Some(Value::Boolean(true)));
+    let grouped = match (shape.get("heads"), shape.get("kv_heads")) {
+        (Some(Value::Float(h)), Some(Value::Float(k))) => *h <= *k * crate::scan::TILE_GROUP_MAX as f64,
+        _ => true,
+    };
+    !fp8 && grouped
+}
+
 pub fn intern_public(name: &str) -> &'static str {
     intern(name)
 }
@@ -782,7 +791,8 @@ impl Description {
                 o => return Err(format!("{}: scan stage op {o:?} is not epilogue, mask, select_from or online_softmax", self.name)),
             });
         }
-        Kernel::scan(t, intern(&self.name), self.threads(shape)?, params, Scan { consts, stages, geometry: self.scan_geometry(shape)? }).map_err(|e| format!("{}: {e}", self.name))
+        Kernel::scan(t, intern(&self.name), self.threads(shape)?, params, Scan { consts, stages, geometry: self.scan_geometry(shape)?, tiles: scan_tiles(shape) })
+            .map_err(|e| format!("{}: {e}", self.name))
     }
 
     fn size(&self, shape: &Shape, v: &Value, key: &str) -> Result<u32, String> {
