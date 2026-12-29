@@ -83,8 +83,16 @@ fn the_v41_two_stage_engine_expert_slots_and_nvme_bytes_equal_the_plan_rows() {
     let mut src = source(48 * GB, 700 * GB);
     src.structure = Some(structure);
     let cards: Vec<Card> = (0..2).map(|_| Card { free_bytes: 78 * GB, bandwidth_gbs: Some(1792.0), budget: None, context_overhead: 0 }).collect();
-    let mp =
-        machine_plan(&MachineInput { spec: &spec, source: &src, cards, stages: vec![Stage { card: 0, start: 0, end: 20 }, Stage { card: 1, start: 20, end: 40 }], ctx: 2048, seqs: 1, mtp: false, kv_tokens: None });
+    let mp = machine_plan(&MachineInput {
+        spec: &spec,
+        source: &src,
+        cards,
+        stages: vec![Stage { card: 0, start: 0, end: 20 }, Stage { card: 1, start: 20, end: 40 }],
+        ctx: 2048,
+        seqs: 1,
+        mtp: false,
+        kv_tokens: None,
+    });
     let off = settings_from(&mp);
     assert!(off.enabled() && off.nvme_path.as_deref() == Some("/nvme"));
     let m = spec.moe.as_ref().unwrap();

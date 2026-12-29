@@ -896,7 +896,14 @@ const META: &[Meta] = &[
         choices: &[],
         range: (0, u64::MAX),
     },
-    Meta { key: "runtime.offload.nvme_path", label: "disk spill folder", group: Group::Offload, help: "Folder on a fast drive for what fits neither tier. Empty uses the specrt cache folder.", choices: &[], range: (0, 0) },
+    Meta {
+        key: "runtime.offload.nvme_path",
+        label: "disk spill folder",
+        group: Group::Offload,
+        help: "Folder on a fast drive for what fits neither tier. Empty uses the specrt cache folder.",
+        choices: &[],
+        range: (0, 0),
+    },
     Meta { key: "runtime.offload.prefetch_depth", label: "prefetch depth", group: Group::Offload, help: "Layers copied ahead of the one computing.", choices: &[], range: (1, 8) },
     Meta {
         key: "runtime.offload.expert_slots",

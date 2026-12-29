@@ -129,7 +129,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 |---|---|---|---|
 | `runtime.offload.vram_budget` | `0` | int, from 0 | How much of the weights stay on the GPU, in bytes. Layers beyond it stay in pinned host memory and stream in while earlier layers compute. 0 keeps every weight on the GPU. |
 | `runtime.offload.host_budget` | `0` | int, from 0 | Bytes of pinned host memory for streamed layers. 0 means no cap. |
-| `runtime.offload.nvme_path` |  | text | Folder on a fast drive for layers that fit neither tier. |
+| `runtime.offload.nvme_path` |  | text | Folder on a fast drive for what fits neither tier. Empty uses the specrt cache folder. |
 | `runtime.offload.prefetch_depth` | `1` | int, 1 to 8 | Layers copied ahead of the one computing. |
 | `runtime.offload.expert_slots` | `0` | int, 0 to 1048576 | Experts kept on the card for a mixture of experts model, shared by every layer. Missing experts copy in after the router picks them. 0 sizes the cache from the gpu offload setting. |
 | `runtime.offload.pointer_table` |  | bool | Decode a layer whose experts are all on the card from a device table of expert addresses, with no wait on the host. Layers with a missing expert use the staged copy path. |

@@ -118,7 +118,16 @@ impl Search<'_> {
         }
         let stages: Vec<PlanStage> = s.placement.stages.iter().map(|x| PlanStage { card: x.device, start: x.start, end: x.end }).collect();
         let spec = self.kv_spec(s.kv_dtype, s.context);
-        let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages, ctx: s.context, seqs: s.slots, mtp: s.mtp, kv_tokens: Some((s.kv_pool_bytes / self.kv_bytes_per_token(s.kv_dtype, s.context).max(1)) as usize) });
+        let mp = machine_plan(&MachineInput {
+            spec: &spec,
+            source,
+            cards: self.cards(source),
+            stages,
+            ctx: s.context,
+            seqs: s.slots,
+            mtp: s.mtp,
+            kv_tokens: Some((s.kv_pool_bytes / self.kv_bytes_per_token(s.kv_dtype, s.context).max(1)) as usize),
+        });
         s.storage = Some(mp.report);
     }
 }

@@ -2093,7 +2093,8 @@ mod placement_tests {
 
     #[test]
     fn a_placement_that_fails_to_load_is_replaced_by_the_next_one() {
-        let device = |i: usize| serde_json::from_value::<DeviceConfig>(serde_json::json!({"name": format!("box/gpu{i}"), "memory_gib": 96.0, "bandwidth_gbs": 1800.0, "tflops": 500.0, "ordinal": i})).unwrap();
+        let device =
+            |i: usize| serde_json::from_value::<DeviceConfig>(serde_json::json!({"name": format!("box/gpu{i}"), "memory_gib": 96.0, "bandwidth_gbs": 1800.0, "tflops": 500.0, "ordinal": i})).unwrap();
         let plan = solved(Profile::MaxPerformance, &[device(0), device(1)]);
         let candidates = [plan.clone(), crate::solve::Solved { strategy: "second".into(), ..plan.clone() }];
         let loaded = first_that_loads(&candidates, |i, c| if i == 0 { anyhow::bail!("out of memory") } else { Ok(c.strategy.clone()) });

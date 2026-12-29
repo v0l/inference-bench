@@ -128,7 +128,7 @@ fn every_other_placement_of_the_v41_pack_is_kept_for_a_load_that_fails() {
 #[test]
 fn a_v41_pack_with_nowhere_to_spill_names_the_disk_it_needs() {
     let pack = SizedPack::new("full-disk-4230");
-    let why = user_solve(&spec(&pack), &user_source(1 << 30)).map(|s| s.shortfall).map_or_else(|e| Some(format!("{e:#}")), |s| s).expect("a refusal");
+    let why = user_solve(&spec(&pack), &user_source(1 << 30)).map(|s| s.shortfall).unwrap_or_else(|e| Some(format!("{e:#}"))).expect("a refusal");
     assert!(why.contains("GB of free disk in /disk/spill"), "{why}");
 }
 
