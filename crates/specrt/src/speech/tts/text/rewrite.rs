@@ -6,6 +6,7 @@ mod dashed_digits;
 mod dates;
 mod elongations;
 mod emails;
+mod initialisms;
 mod numbers;
 mod phones;
 mod times;
@@ -30,6 +31,7 @@ const RULES: &[Rule] = &[
     Rule { name: "phones", rewrite: phones::phones, default: false },
     Rule { name: "times", rewrite: times::times, default: false },
     Rule { name: "dates", rewrite: dates::dates, default: false },
+    Rule { name: "initialisms", rewrite: initialisms::initialisms, default: true },
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules(u32);
@@ -90,7 +92,11 @@ pub(super) fn rewrite_text(text: &str, lang: Lang, rules: Rules, unclaimed: impl
             i += used;
             continue;
         }
-        out.push(rewrite_word(words[i], lang, rules).unwrap_or_else(|| unclaimed(words[i])));
+        let mut spoken = rewrite_word(words[i], lang, rules).unwrap_or_else(|| unclaimed(words[i]));
+        if i + 1 == words.len() && words[i].ends_with('.') && !spoken.ends_with('.') {
+            spoken.push('.');
+        }
+        out.push(spoken);
         i += 1;
     }
     out.join(" ")
@@ -126,7 +132,7 @@ mod tests {
     fn rules_pick_what_runs() {
         assert_eq!("all".parse::<Rules>().unwrap(), Rules::ALL);
         assert_eq!("default".parse::<Rules>().unwrap(), Rules::DEFAULT);
-        let default = "numbers,currency,dashed-digits,emails,urls,abbreviations,elongations".parse::<Rules>().unwrap();
+        let default = "numbers,currency,dashed-digits,emails,urls,abbreviations,elongations,initialisms".parse::<Rules>().unwrap();
         assert_eq!(default, Rules::DEFAULT);
         let opt_in = "phones,times,dates".parse::<Rules>().unwrap();
         assert_eq!(Rules(default.0 | opt_in.0), Rules::ALL);

@@ -1,4 +1,10 @@
+mod lexicon;
+mod markdown;
 mod rewrite;
+#[cfg(test)]
+mod spoken_tests;
+
+pub use lexicon::Lexicon;
 
 pub use rewrite::{Rules, rewrite_word};
 #[derive(Debug, Clone)]
@@ -320,6 +326,14 @@ impl StringAppender {
         Self { buffer: Vec::new() }
     }
 
+    fn pause(&mut self) {
+        self.pop_whitespace();
+        if self.buffer.last().is_some_and(|&c| !",.!?:;".contains(c)) {
+            self.buffer.push(',');
+        }
+        self.push_whitespace();
+    }
+
     fn push(&mut self, c: char) {
         if c == '.' || c == ',' {
             while self.buffer.last().is_some_and(|&l| l.is_whitespace() || (l.is_ascii_punctuation() && !self.keeps(l))) {
@@ -455,6 +469,7 @@ fn is_single_quote(c: char) -> bool {
     matches!(c, '‘' | '’' | '‚' | '‛' | '′' | '‵' | '❛' | '❜' | '❟' | '＇' | 'ʼ' | 'ʻ' | 'ʹ' | '´' | '`')
 }
 pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+    let input = markdown::strip(input);
     let mut res = StringAppender::new();
     let mut chars = input.chars().peekable();
     let mut prev = None;
@@ -528,10 +543,11 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
             }
             '~' if chars.peek().is_some_and(char::is_ascii_digit) => res.push_spoken(lang.about()),
             '*' if prev.is_none_or(char::is_whitespace) && chars.peek().is_some_and(char::is_ascii_digit) => res.push_spoken(lang.star()),
-            '–' | '*' | '—' | '[' | ']' | '{' | '}' => res.push_whitespace(),
-            '•' | '‣' | '◦' | '·' | '→' | '←' | '↑' | '↓' | '➡' | '➜' => {
-                res.push_whitespace();
-            }
+            '–' if prev.is_some_and(|p: char| p.is_ascii_digit()) && chars.peek().is_some_and(char::is_ascii_digit) => res.push_whitespace(),
+            '–' | '—' | '•' | '‣' | '◦' | '|' => res.pause(),
+            '~' if chars.peek().is_none_or(|c| c.is_whitespace()) => res.push_whitespace(),
+            '!' | '?' if matches!(res.buffer.last(), Some('!' | '?')) => {}
+            '*' | '[' | ']' | '{' | '}' | '·' | '→' | '←' | '↑' | '↓' | '➡' | '➜' => res.push_whitespace(),
             c if rewrite::is_currency_symbol(c) && res.ends_with_spaced_digit() && !chars.peek().is_some_and(char::is_ascii_digit) => {
                 res.pop_whitespace();
                 res.push(c);
@@ -553,7 +569,9 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
             ':' if !prev.is_none_or(char::is_whitespace) && !chars.peek().is_none_or(|c| c.is_whitespace()) => res.push(':'),
             ';' | ':' | '(' | ')' => {
                 res.pop_whitespace();
-                res.push(',');
+                if res.buffer.last() != Some(&',') {
+                    res.push(',');
+                }
                 res.push_whitespace();
             }
             c => {
@@ -645,7 +663,7 @@ mod tests {
             ("“hello” world it's", "\"hello\" world it's"),
             ("«hello» ‹world›", "\"hello\" \"world"),
             ("a‐b‑c‒d―e", "a-b-c-d-e"),
-            ("a–b—c", "a b c"),
+            ("a–b—c", "a, b, c"),
             ("foo (bar) [baz] {qux} *quux*", "foo, bar, baz qux quux"),
             ("• ‣ ◦ · a→b←c↑d↓e ➡ ➜", "a b c d e"),
             ("wait… a…b", "wait. a.b"),
@@ -665,7 +683,7 @@ mod tests {
             ("foo ; bar  :  baz", "foo, bar, baz"),
             ("a   b\t\tc\n\nd", "a b c d"),
             ("hello   ", "hello"),
-            ("a • b • c", "a b c"),
+            ("a • b • c", "a, b, c"),
             ("“Hello”; please email user@host (now)… 🚀", "\"Hello\", please email user at host, now."),
             ("Numbers: one, two, three, four, five. Special items: at sign, hash, dollar, percent.", "Numbers, one, two, three, four, five. Special items, at sign, hash, dollar, percent."),
             ("The conference will be held on Tuesday, March 15th at 3:30 PM.", "The conference will be held on Tuesday, March 15th at 3:30 PM."),
