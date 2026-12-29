@@ -328,6 +328,24 @@ family deepseek_v41 {
         constants {
             "engram.k_weight" = 1.0;
         }
+        draft {
+            architecture = "dflash";
+            layer {
+                "mlp.experts.down_proj.weight" = "ffn_down_exps.weight";
+                "mlp.experts.gate_proj.weight" = "ffn_gate_exps.weight";
+                "mlp.experts.up_proj.weight" = "ffn_up_exps.weight";
+            }
+            layers_key = "num_nextn_predict_layers";
+            names {
+                "confidence_head.proj.weight" = "conf_proj.weight";
+                "main_norm.weight" = "enc.output_norm.weight";
+                "main_proj.weight" = "fc.weight";
+                "markov_head.embed.weight" = "markov_w1.weight";
+                "markov_head.head.weight" = "markov_w2.weight";
+                "norm.weight" = "output_norm.weight";
+            }
+            section = "dspark/gguf";
+        }
         layer {
             "engram.kv_proj.weight" = "engram_kv.weight";
             "engram.q_weight" = "engram_gate.weight";
@@ -358,24 +376,6 @@ family deepseek_v41 {
             "self_attn.q_a_proj.weight" = "attn_q_a.weight";
             "self_attn.q_b_proj.weight" = "attn_q_b.weight";
             "self_attn.sinks" = "attn_sinks.weight";
-        }
-        draft {
-            architecture = "dflash";
-            layer {
-                "mlp.experts.down_proj.weight" = "ffn_down_exps.weight";
-                "mlp.experts.gate_proj.weight" = "ffn_gate_exps.weight";
-                "mlp.experts.up_proj.weight" = "ffn_up_exps.weight";
-            }
-            layers_key = "num_nextn_predict_layers";
-            names {
-                "confidence_head.proj.weight" = "conf_proj.weight";
-                "main_norm.weight" = "enc.output_norm.weight";
-                "main_proj.weight" = "fc.weight";
-                "markov_head.embed.weight" = "markov_w1.weight";
-                "markov_head.head.weight" = "markov_w2.weight";
-                "norm.weight" = "output_norm.weight";
-            }
-            section = "dspark/gguf";
         }
         pack_only = true;
         pretokenizers {

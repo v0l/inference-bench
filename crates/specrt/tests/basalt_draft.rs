@@ -70,7 +70,7 @@ fn with_drafts(rt: &mut Runtime, prompt: &[u32]) -> Vec<u32> {
 
 fn drafts_like_its_host_reference(pack: &str, set: impl FnOnce(&mut Spec)) {
     let (dir, opened) = packs::open("draft", pack);
-    let path = dir.file(pack, 0);
+    let path = packs::with_engram_table(&dir, pack, "f8");
     let mut spec = drafting(&path);
     set(&mut spec);
     let config = BlockDraftConfig::from_hf(&std::fs::read_to_string(packs::fixtures().join("checkpoint-config.json")).unwrap()).unwrap();
