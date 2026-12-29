@@ -20,7 +20,34 @@ enum Kind {
 struct Part {
     offset: usize,
     per: usize,
+    first: usize,
+    held: usize,
     shared: bool,
+}
+
+struct Span {
+    row: usize,
+    skip: usize,
+    count: usize,
+}
+
+impl Part {
+    fn of(offset: usize, len: usize, row: usize, local: usize, shared: usize) -> Result<Self> {
+        let entries = local + shared;
+        let (first, held, by) = match row {
+            0 => (0, local, local.max(1)),
+            1 => (local, shared.max(1), shared.max(1)),
+            _ => (0, entries, entries.max(1)),
+        };
+        ensure!(len % by == 0, "expert tensor of {len} bytes does not split into {held} experts");
+        Ok(Part { offset, per: len / held, first, held, shared: row == 1 })
+    }
+
+    fn span(&self, entry: usize, count: usize) -> Option<Span> {
+        let from = entry.max(self.first);
+        let to = (entry + count).min(self.first + self.held);
+        (from < to).then(|| Span { row: from - self.first, skip: from - entry, count: to - from })
+    }
 }
 
 enum Backing {
@@ -77,20 +104,13 @@ fn comps(s: &Stacked) -> (Kind, Vec<(&[u8], usize)>) {
 
 impl HostExperts {
     pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, local: usize, shared: usize) -> Result<Self> {
-        let entries = local + shared;
         let all: Vec<(Kind, Vec<(&[u8], usize)>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
         let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(c, _)| c.len()).sum();
         let mut parts = Vec::new();
         let mut at = 0;
         for (_, cs) in &all {
             for (c, row) in cs {
-                let (split, by) = match row {
-                    0 => (local, local.max(1)),
-                    1 => (shared.max(1), shared.max(1)),
-                    _ => (entries, entries.max(1)),
-                };
-                ensure!(c.len() % by == 0, "expert tensor of {} bytes does not split into {split} experts", c.len());
-                parts.push(Part { offset: at, per: c.len() / split, shared: *row == 1 });
+                parts.push(Part::of(at, c.len(), *row, local, shared)?);
                 at += c.len();
             }
         }
@@ -222,10 +242,8 @@ impl CopyEngine for Promotions<'_> {
         self.cache.stall_promotion(promo)?;
         let src = b.as_slice()?;
         for (p, base) in host.parts.iter().zip(&self.cache.addrs) {
-            if p.shared {
-                continue;
-            }
-            let from = &src[p.offset + e * p.per..p.offset + (e + 1) * p.per];
+            let Some(span) = p.span(e, 1) else { continue };
+            let from = &src[p.offset + span.row * p.per..p.offset + (span.row + 1) * p.per];
             unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, promo.cu_stream()) }?;
             self.stats.host_to_vram_bytes += p.per as u64;
         }
@@ -513,16 +531,13 @@ impl ExpertCache {
         }
         let mut jobs: Vec<(usize, usize, usize, usize)> = Vec::new();
         for &(entry, slot, count) in runs {
-            let shared = entry >= host.local;
             for (pi, p) in host.parts.iter().enumerate() {
-                if p.shared != shared {
-                    continue;
-                }
+                let Some(span) = p.span(entry, count) else { continue };
                 let step = (cap / p.per).max(1);
                 let mut done = 0;
-                while done < count {
-                    let take = step.min(count - done);
-                    jobs.push((pi, if p.shared { entry - host.local } else { entry } + done, slot + done, take));
+                while done < span.count {
+                    let take = step.min(span.count - done);
+                    jobs.push((pi, span.row + done, slot + span.skip + done, take));
                     done += take;
                 }
             }
@@ -568,15 +583,11 @@ impl ExpertCache {
         match &host.buf {
             Backing::Pinned(b) => {
                 let src = b.as_slice()?;
-                let shared = entry >= host.local;
                 for (p, base) in host.parts.iter().zip(&self.addrs) {
-                    if p.shared != shared {
-                        continue;
-                    }
-                    let at = if p.shared { entry - host.local } else { entry };
-                    let from = &src[p.offset + at * p.per..p.offset + (at + count) * p.per];
-                    unsafe { cudarc::driver::result::memcpy_htod_async(base + self.offset_of(p, slot), from, self.copy.cu_stream()) }?;
-                    stats.host_to_vram_bytes += (p.per * count) as u64;
+                    let Some(span) = p.span(entry, count) else { continue };
+                    let from = &src[p.offset + span.row * p.per..p.offset + (span.row + span.count) * p.per];
+                    unsafe { cudarc::driver::result::memcpy_htod_async(base + self.offset_of(p, slot + span.skip), from, self.copy.cu_stream()) }?;
+                    stats.host_to_vram_bytes += (p.per * span.count) as u64;
                 }
             }
             Backing::File { file, .. } => self.read_runs(file, host, &[(entry, slot, count)], stats)?,
@@ -1029,13 +1040,40 @@ mod tests {
     }
 
     #[test]
+    fn every_entry_of_every_stacked_kind_is_copied_from_its_own_bytes() {
+        let (local, shared) = (4usize, 2usize);
+        let entries = local + shared;
+        let kinds = [
+            (Stacked::Bf16(vec![0; entries * 4]), entries),
+            (Stacked::Fp4 { packed: vec![0; entries * 8], scales: vec![0; entries * 4], inv_global: vec![0.0; entries], input_global: 1.0 }, entries),
+            (Stacked::Fp8 { values: vec![0; entries * 8], grid: vec![0.0; entries] }, entries),
+            (Stacked::Block { packed: vec![0; entries * 8], scales: vec![0; entries * 4] }, entries),
+            (Stacked::Ggml { data: vec![0; entries * 8], tables: vec![0; entries] }, entries),
+            (Stacked::Trellis { tiles: vec![0; local * 8], slots: vec![0; local * 4], shared: vec![0; shared * 4] }, local),
+        ];
+        for (stacked, routed) in &kinds {
+            let (kind, comps) = comps(stacked);
+            let parts: Vec<Part> = comps.iter().map(|(c, row)| Part::of(0, c.len(), *row, local, shared).unwrap()).collect();
+            for entry in 0..entries {
+                let copied = parts.iter().filter(|p| p.span(entry, 1).is_some()).count();
+                let expected = if *routed == entries { parts.len() } else if entry < local { parts.len() - 1 } else { 1 };
+                assert_eq!(copied, expected, "{kind:?} entry {entry}");
+            }
+            for p in &parts {
+                let run = p.span(0, entries).unwrap();
+                assert_eq!((run.row, run.skip, run.count), (0, p.first, p.held), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_cache_slot_is_one_expert_not_one_expert_divided_by_the_expert_count() {
         let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
         let host = HostExperts {
             buf: Backing::File { file, path: std::path::PathBuf::new() },
             kinds: [Kind::Block, Kind::Block, Kind::Block],
             input_globals: [1.0; 3],
-            parts: vec![Part { offset: 0, per: 10_000_000, shared: false }, Part { offset: 0, per: 8_800_000, shared: false }],
+            parts: vec![Part { offset: 0, per: 10_000_000, first: 0, held: 0, shared: false }, Part { offset: 0, per: 8_800_000, first: 0, held: 0, shared: false }],
             local: 0,
         };
         assert_eq!(host.slot_bytes(), 18_800_000);
