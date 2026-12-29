@@ -13,14 +13,14 @@ pub struct PaddedConfig {
 }
 
 impl PaddedConfig {
-    pub fn from_vision_config(vc: &serde_json::Value) -> Result<Self> {
-        let int = |k: &str| vc.get(k).and_then(|v| v.as_u64()).map(|v| v as usize).with_context(|| format!("vision_config has no {k}"));
+    pub fn from_vision(vc: &crate::vision::VisionConfig) -> Result<Self> {
+        let need = |v: Option<usize>, k: &str| v.with_context(|| format!("vision_config has no {k}"));
         Ok(PaddedConfig {
-            patch_size: int("patch_size")?,
-            downsample_ratio: int("downsample_ratio")?,
-            max_image_tokens: int("max_image_tokens")?,
-            min_pixels: int("min_pixels")?,
-            max_wh_ratio: vc.get("max_wh_ratio").and_then(|v| v.as_f64()),
+            patch_size: vc.patch_size,
+            downsample_ratio: need(vc.downsample_ratio, "downsample_ratio")?,
+            max_image_tokens: need(vc.max_image_tokens, "max_image_tokens")?,
+            min_pixels: need(vc.min_pixels, "min_pixels")?,
+            max_wh_ratio: vc.max_wh_ratio,
             pad_value: 127,
         })
     }
