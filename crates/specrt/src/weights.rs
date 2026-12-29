@@ -210,10 +210,10 @@ pub struct BlockLayerWeights {
     pub moe: Option<MoeWeights>,
 }
 
-pub struct BlockDraftWeights {
+pub struct BlockDraftWeights<L = BlockLayerWeights> {
     pub main_proj: Vec<f32>,
     pub main_norm: Vec<f32>,
-    pub layers: Vec<BlockLayerWeights>,
+    pub layers: Vec<L>,
     pub final_norm: Vec<f32>,
     pub markov_embed: Vec<f32>,
     pub markov_head: Vec<f32>,
@@ -2870,13 +2870,17 @@ impl Checkpoint {
     }
 
     pub fn block_draft(&self, spec: &Spec) -> Result<BlockDraftWeights> {
+        self.block_draft_with(spec, |_, layer| Ok(layer))
+    }
+
+    pub fn block_draft_with<L>(&self, spec: &Spec, place: impl FnMut(usize, BlockLayerWeights) -> Result<L>) -> Result<BlockDraftWeights<L>> {
         match self.drafter()? {
-            Some(d) => d.block_draft_weights(spec),
-            None => self.block_draft_weights(spec),
+            Some(d) => d.block_draft_weights(spec, place),
+            None => self.block_draft_weights(spec, place),
         }
     }
 
-    fn block_draft_weights(&self, spec: &Spec) -> Result<BlockDraftWeights> {
+    fn block_draft_weights<L>(&self, spec: &Spec, mut place: impl FnMut(usize, BlockLayerWeights) -> Result<L>) -> Result<BlockDraftWeights<L>> {
         let own = spec.drafter_spec();
         let moe_spec = own.as_ref().unwrap_or(spec);
         let (m, b) = spec.block_drafter().context("the spec has no block drafter")?;
@@ -2905,13 +2909,14 @@ impl Checkpoint {
                 Some(g) => self.drafter_moe_layer(g, moe_spec, &p)?,
                 None => self.moe_layer_searched(moe_spec, &p, if spec.quant == Quant::Fp8Block128 { Quant::Fp8Block128 } else { Quant::Bf16 }, false)?,
             });
-            layers.push(BlockLayerWeights {
+            let layer = BlockLayerWeights {
                 ln1: self.norm(spec, &format!("{p}.input_layernorm.weight"), h)?,
                 ln2: self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)?,
                 hyper: self.hyper(spec, &p)?,
                 extra,
                 moe,
-            });
+            };
+            layers.push(place(s, layer)?);
         }
         let last = format!("mtp.{}", m.layers - 1);
         let rank = b.markov_rank;

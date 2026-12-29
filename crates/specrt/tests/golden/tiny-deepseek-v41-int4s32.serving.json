@@ -883,7 +883,9 @@
     "block": {
       "size": 5,
       "noise_token": 3,
-      "markov_rank": 32
+      "markov_rank": 32,
+      "experts": 4,
+      "active": 2
     }
   },
   "vision": {

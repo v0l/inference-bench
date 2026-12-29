@@ -145,11 +145,9 @@ impl BlockState {
         let (m, _) = spec.block_drafter().context("the spec has no block drafter")?;
         let plan = BlockPlan::from_spec(spec).context("the spec has no block plan")?;
         let dims = Dims::new(spec, &plan)?;
-        let w = ck.block_draft(spec)?;
         let stream = &rt.stream;
         let up = |v: &[f32]| stream.clone_htod(v);
-        let mut layers = Vec::new();
-        for (s, l) in w.layers.iter().enumerate() {
+        let w = ck.block_draft_with(spec, |s, l| {
             let global = spec.layers.count + s;
             let placeholder = || DeviceMatrix::upload(stream, &Matrix::Bf16(Cow::Owned(vec![0u16; 8])));
             let layer = DeviceLayer {
@@ -174,8 +172,9 @@ impl BlockState {
                 global,
             };
             let attn = l.extra.iter().map(|(n, v)| Ok((n.clone(), up(v)?))).collect::<Result<BTreeMap<_, _>>>()?;
-            layers.push(DeviceBlockLayer { layer, attn });
-        }
+            stream.synchronize()?;
+            Ok(DeviceBlockLayer { layer, attn })
+        })?;
         let f = float_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<f32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let i = int_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<i32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let symbols = crate::codegen::block_draft_symbols(spec, rt.kv_planes, rt.max_ctx);
@@ -195,7 +194,7 @@ impl BlockState {
             k: m.draft_tokens,
             plan,
             dims,
-            layers,
+            layers: w.layers,
             main_proj: up(&w.main_proj)?,
             main_norm: up(&w.main_norm)?,
             final_norm: up(&w.final_norm)?,
