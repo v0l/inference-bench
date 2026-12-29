@@ -4045,7 +4045,7 @@ fn pack_harness(tag: &str, size: egui::Vec2) -> (sized_pack::SizedPack, Harness<
 fn open_pack_load(h: &mut Harness<'static, App>) {
     let m = h.state().library[0].clone();
     h.state_mut().open_load_dialog(&m);
-    h.state_mut().load.as_mut().unwrap().fake_tiers(60 << 30, 0);
+    h.state_mut().load.as_mut().unwrap().fake_tiers(60 << 30, 4 << 40);
     h.run();
 }
 
