@@ -119,6 +119,24 @@ fn an_allocator_that_always_fails_stops_after_one_top_k_pass_and_says_how_far_it
 }
 
 #[test]
+fn the_pinned_budget_is_derived_from_the_free_ram_and_never_exceeds_it() {
+    use specrt::offload::{describe_load_failure, pinned_limit};
+    for (configured, available, reserve, want) in [(0, 30, 2, 28), (10, 30, 2, 10), (40, 30, 2, 28), (0, 1, 2, 0), (10, 0, 2, 10)] {
+        assert_eq!(pinned_limit(configured, available, reserve), want, "{configured} {available} {reserve}");
+    }
+    let text = describe_load_failure("pinned host pool is full", &[]);
+    assert!(text.starts_with("loading weights failed: pinned host pool is full") && !text.contains("0 bytes"), "{text}");
+}
+
+#[test]
+fn the_expert_cache_leaves_room_for_the_whole_kv_pool_the_engine_allocates() {
+    use specrt::offload::kv_reserve_bytes;
+    assert_eq!(kv_reserve_bytes(100, 0, 10), 1000);
+    assert_eq!(kv_reserve_bytes(100, 799, 10), 8000);
+    assert_eq!(kv_reserve_bytes(100, 5, 10), 1000);
+}
+
+#[test]
 fn an_allocation_failure_names_the_kind_the_bytes_both_cards_and_the_pinned_total() {
     use specrt::offload::{AllocKind, DeviceMemory, describe_alloc_failure};
     let text = describe_alloc_failure(

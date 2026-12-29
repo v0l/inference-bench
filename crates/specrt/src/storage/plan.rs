@@ -132,11 +132,12 @@ pub struct PlanParams {
     pub seqs: usize,
     pub prefill_chunk: usize,
     pub stages: Vec<Stage>,
+    pub kv_tokens: Option<usize>,
 }
 
 impl PlanParams {
     pub fn new(ctx: usize, seqs: usize, prefill_chunk: usize) -> Self {
-        PlanParams { ctx, seqs, prefill_chunk, stages: Vec::new() }
+        PlanParams { ctx, seqs, prefill_chunk, stages: Vec::new(), kv_tokens: None }
     }
 }
 
@@ -221,9 +222,10 @@ pub fn demands(a: &ModelAnatomy, x: &Extras, p: &PlanParams) -> Vec<Demand> {
         }
         let kv = kv_in_range(a, x, start, end, total_layers);
         let mut push_kv = |dataset: Dataset, bytes_per_token: u64, tokens: u64| {
-            let total = bytes_per_token * tokens * seqs;
+            let cells = p.kv_tokens.map_or(tokens * seqs, |pool| (pool as u64).min(tokens * seqs));
+            let total = bytes_per_token * cells;
             if total > 0 {
-                out.push(Demand::uniform(dataset, total, tokens * seqs, bytes_per_token * tokens, bytes_per_token).on_card(card));
+                out.push(Demand::uniform(dataset, total, cells, bytes_per_token * tokens.min(cells), bytes_per_token).on_card(card));
             }
         };
         push_kv(Dataset::KvFull, kv.full, ctx);

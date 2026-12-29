@@ -49,6 +49,10 @@ impl OffloadSettings {
     pub fn enabled(&self) -> bool {
         self.vram_budget > 0
     }
+
+    pub fn spill_dir(&self) -> std::path::PathBuf {
+        self.nvme_path.as_ref().map_or_else(crate::diskio::default_spill_dir, std::path::PathBuf::from)
+    }
 }
 
 fn default_prefetch_depth() -> usize {
@@ -664,6 +668,25 @@ pub fn device_memory() -> Vec<DeviceMemory> {
             Some(DeviceMemory { ordinal, free: free as u64, total: total as u64 })
         })
         .collect()
+}
+
+pub fn pinned_limit(configured: u64, ram_available: u64, reserve: u64) -> u64 {
+    let room = if ram_available == 0 { u64::MAX } else { ram_available.saturating_sub(reserve) };
+    if configured == 0 { room } else { configured.min(room) }
+}
+
+pub fn kv_reserve_bytes(pages: usize, pool_blocks: usize, block_bytes: usize) -> u64 {
+    let blocks = if pool_blocks == 0 { pages } else { (pool_blocks + 1).max(pages) };
+    (blocks * block_bytes) as u64
+}
+
+pub fn ram_available() -> u64 {
+    std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1)
+}
+
+pub fn describe_load_failure(error: &str, devices: &[DeviceMemory]) -> String {
+    let cards: Vec<String> = devices.iter().map(|d| format!("gpu{} free {} of {}", d.ordinal, d.free, d.total)).collect();
+    format!("loading weights failed: {error}; {}", cards.join(", "))
 }
 
 pub fn log_alloc_failure(kind: AllocKind, bytes: u64, pinned_held: u64) {

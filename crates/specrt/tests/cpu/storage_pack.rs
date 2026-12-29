@@ -4,12 +4,13 @@ mod sized_pack;
 use sized_pack::SizedPack;
 use specrt::options::Profile;
 use specrt::placement::{DeviceConfig, LinkConfig};
-use specrt::solve::{PlacementRequest, Solved, Target, solve_on};
+use specrt::solve::{PIN_POOL, PIN_SLOTS, PlacementRequest, Solved, Target, solve_on};
 use specrt::spec::Spec;
 use specrt::storage::{Card, Dataset, Demand, MachineCaps, MachineInput, MachinePlan, MachineTiers, Stage, Tier, TierSource, machine_plan, plan};
 
 const CARD: u64 = 96 << 30;
 const RAM: u64 = 60 << 30;
+const DISK: u64 = 4 << 40;
 
 fn spec(pack: &SizedPack) -> Spec {
     specrt::engine::resolve_spec(pack.file.to_str().unwrap()).unwrap()
@@ -19,8 +20,8 @@ fn planned(spec: &Spec, cards: usize) -> MachinePlan {
     let n = spec.layers.count;
     let stages = (0..cards).map(|c| Stage { card: c, start: n * c / cards, end: n * (c + 1) / cards }).collect();
     let cards = vec![Card { free_bytes: CARD, bandwidth_gbs: None, budget: None, context_overhead: 0 }; cards];
-    let source = TierSource { ram_available: RAM, ..Default::default() };
-    machine_plan(&MachineInput { spec, source: &source, cards, stages, ctx: 8192, seqs: 1, mtp: false })
+    let source = TierSource { ram_available: RAM, nvme_free: DISK, ..Default::default() };
+    machine_plan(&MachineInput { spec, source: &source, cards, stages, ctx: 8192, seqs: 1, mtp: false, kv_tokens: None })
 }
 
 fn resident(p: &MachinePlan, dataset: Dataset) -> u64 {
@@ -44,10 +45,91 @@ fn solved(spec: &Spec, cards: usize) -> Solved {
             wgpu: false,
         })
         .collect();
-    let source = TierSource { ram_available: RAM, ..Default::default() };
+    let source = TierSource { ram_available: RAM, nvme_free: DISK, ..Default::default() };
     let target = Target { context: Some(8192), memory: None, slots: Some(1) };
     let request = PlacementRequest { mode: Profile::MaxPerformance, target, pins: Default::default(), devices: &devices, spec, tiers: Some(&source) };
     solve_on(&request, &[specrt::codegen::default_target()]).unwrap()
+}
+
+const USER_FREE: [u64; 2] = [98_111_455_232, 98_065_907_712];
+const USER_RAM: u64 = 34_181_931_008;
+const USER_POOL: u64 = 56_908_316_672;
+
+fn user_solve(spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
+    user_solve_on(USER_FREE, spec, source)
+}
+
+fn user_solve_on(free: [u64; 2], spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
+    let devices: Vec<DeviceConfig> = free
+        .iter()
+        .enumerate()
+        .map(|(i, &free)| DeviceConfig {
+            name: format!("box/gpu{i}"),
+            memory_gib: free as f64 / (1u64 << 30) as f64,
+            bandwidth_gbs: 1792.0,
+            tflops: 500.0,
+            ordinal: Some(i),
+            address: None,
+            reserve_gib: None,
+            link: LinkConfig::default(),
+            offload: None,
+            host: None,
+            peer: None,
+            wgpu: false,
+        })
+        .collect();
+    let pins = [(PIN_POOL.to_string(), serde_json::json!(USER_POOL)), (PIN_SLOTS.to_string(), serde_json::json!(8))].into_iter().collect();
+    let target = Target { context: Some(262_144), memory: None, slots: Some(8) };
+    let request = PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices: &devices, spec, tiers: Some(source) };
+    solve_on(&request, &[specrt::codegen::default_target()])
+}
+
+fn user_source(disk_free: u64) -> TierSource {
+    TierSource { ram_available: USER_RAM, nvme_free: disk_free, nvme_path: Some("/disk/spill".into()), ..Default::default() }
+}
+
+#[test]
+fn the_v41_pack_load_that_filled_the_host_pool_is_given_a_spill_folder() {
+    let pack = SizedPack::new("user-4230");
+    let spec = spec(&pack);
+    let s = user_solve(&spec, &user_source(4 << 40)).unwrap();
+    assert!(s.shortfall.is_none(), "{:?}", s.shortfall);
+    let host = s.options[specrt::storage::OPT_HOST_BUDGET].as_u64().unwrap();
+    let experts = pack.section("experts");
+    assert!(experts / s.placement.stages.len() as u64 > host / s.placement.stages.len() as u64);
+    assert_eq!(s.options.get(specrt::storage::OPT_NVME_PATH).and_then(|v| v.as_str()), Some("/disk/spill"), "{:?}", s.options);
+    let stack = experts / spec.layers.count as u64;
+    assert!(host + stack <= USER_RAM, "the pinned budget {host} leaves no room to stack a layer of {stack} bytes");
+    let kv: u64 = s.storage.as_ref().unwrap().rows.iter().filter(|r| r.dataset.starts_with("kv")).map(|r| r.total_bytes).sum();
+    assert!(kv <= USER_POOL + USER_POOL / 20, "the plan holds {kv} bytes of KV for a pool of {USER_POOL}");
+    assert_eq!(s.placement.stages.len(), 2, "{}", s.log_line());
+}
+
+#[test]
+fn a_proportional_cut_the_v41_layers_refuse_moves_instead_of_dropping_to_one_card() {
+    let pack = SizedPack::new("uneven-4230");
+    let spec = spec(&pack);
+    for free in [[91_900_000_000, 92_400_000_000], [92_400_000_000, 91_900_000_000], [70_000_000_000, 95_000_000_000]] {
+        let s = user_solve_on(free, &spec, &user_source(4 << 40)).unwrap();
+        assert_eq!(s.placement.stages.len(), 2, "{free:?}: {}", s.log_line());
+    }
+}
+
+#[test]
+fn every_other_placement_of_the_v41_pack_is_kept_for_a_load_that_fails() {
+    let pack = SizedPack::new("fallbacks-4230");
+    let s = user_solve(&spec(&pack), &user_source(4 << 40)).unwrap();
+    let cards = |s: &Solved| s.placement.stages.iter().map(|x| x.device).collect::<Vec<_>>();
+    let mut all: Vec<Vec<usize>> = std::iter::once(&s).chain(&s.fallbacks).map(cards).collect();
+    all.sort();
+    assert_eq!(all, [vec![0], vec![0, 1], vec![1]]);
+}
+
+#[test]
+fn a_v41_pack_with_nowhere_to_spill_names_the_disk_it_needs() {
+    let pack = SizedPack::new("full-disk-4230");
+    let why = user_solve(&spec(&pack), &user_source(1 << 30)).map(|s| s.shortfall).map_or_else(|e| Some(format!("{e:#}")), |s| s).expect("a refusal");
+    assert!(why.contains("GB of free disk in /disk/spill"), "{why}");
 }
 
 #[test]

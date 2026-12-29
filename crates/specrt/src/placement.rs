@@ -636,6 +636,14 @@ struct StageFit {
     stage: Stage,
 }
 
+pub(crate) fn cut_refusal(name: &str, prelude: &[usize], reads_from: impl Fn(usize) -> usize, start: usize, end: usize) -> Option<String> {
+    if start != 0 && prelude.iter().any(|l| (start..end).contains(l)) {
+        return Some(format!("layers {start}..{end} of {name} hold a prelude layer, which needs the token history only the first stage has"));
+    }
+    let l = (start..end).find(|&l| reads_from(l) < start)?;
+    Some(format!("layer {l} of {name} reads state of layer {}, which the cut at {start} puts on another stage", reads_from(l)))
+}
+
 fn hop_between(devices: &[Device], from: usize, to: usize, bytes: f64) -> f64 {
     let hops = &devices[from + 1..=to];
     let latency: f64 = hops.iter().map(|d| d.link_latency).sum();
@@ -659,11 +667,8 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
         return Err(format!("{} runs on the wgpu backend and can't take layers of {}: {why} (#491)", device.name, model.name));
     }
     let slice = &model.layers[start..end];
-    if start != 0 && model.prelude_layers.iter().any(|l| (start..end).contains(l)) {
-        return Err(format!("layers {start}..{end} of {} hold a prelude layer, which needs the token history only the first stage has", model.name));
-    }
-    if let Some(l) = (start..end).find(|&l| model.reads_from.get(l).is_some_and(|&f| f < start)) {
-        return Err(format!("layer {l} of {} reads state of layer {}, which the cut at {start} puts on another stage", model.name, model.reads_from[l]));
+    if let Some(why) = cut_refusal(&model.name, &model.prelude_layers, |l| model.reads_from.get(l).copied().unwrap_or(l), start, end) {
+        return Err(why);
     }
     let mut weights: u64 = slice.iter().map(|l| l.weight_bytes).sum();
     if start == 0 {

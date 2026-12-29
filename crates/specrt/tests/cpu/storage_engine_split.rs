@@ -50,7 +50,7 @@ fn the_tiny_fixture_engine_split_equals_the_plan_rows() {
         let src = source(total / 2, 100 * total);
         let run = |free: u64| {
             let cards = vec![Card { free_bytes: free, bandwidth_gbs: Some(1000.0), budget: None, context_overhead: 0 }];
-            machine_plan(&MachineInput { spec: &spec, source: &src, cards, stages: vec![Stage { card: 0, start: 0, end: a.layers.len() }], ctx: 2048, seqs: 1, mtp: false })
+            machine_plan(&MachineInput { spec: &spec, source: &src, cards, stages: vec![Stage { card: 0, start: 0, end: a.layers.len() }], ctx: 2048, seqs: 1, mtp: false, kv_tokens: None })
         };
         let roomy = run(1 << 40);
         let weights = roomy.plan.resident(Dataset::Weights, StoreTier::Vram(0));
@@ -84,7 +84,7 @@ fn the_v41_two_stage_engine_expert_slots_and_nvme_bytes_equal_the_plan_rows() {
     src.structure = Some(structure);
     let cards: Vec<Card> = (0..2).map(|_| Card { free_bytes: 78 * GB, bandwidth_gbs: Some(1792.0), budget: None, context_overhead: 0 }).collect();
     let mp =
-        machine_plan(&MachineInput { spec: &spec, source: &src, cards, stages: vec![Stage { card: 0, start: 0, end: 20 }, Stage { card: 1, start: 20, end: 40 }], ctx: 2048, seqs: 1, mtp: false });
+        machine_plan(&MachineInput { spec: &spec, source: &src, cards, stages: vec![Stage { card: 0, start: 0, end: 20 }, Stage { card: 1, start: 20, end: 40 }], ctx: 2048, seqs: 1, mtp: false, kv_tokens: None });
     let off = settings_from(&mp);
     assert!(off.enabled() && off.nvme_path.as_deref() == Some("/nvme"));
     let m = spec.moe.as_ref().unwrap();

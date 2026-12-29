@@ -227,7 +227,7 @@ pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPl
             };
             let cards = devices.iter().map(|d| Card { free_bytes: (d.memory_gib * (1u64 << 30) as f64) as u64, bandwidth_gbs: Some(d.bandwidth_gbs), budget: None, context_overhead: 0 }).collect();
             let stages = if devices.is_empty() { Vec::new() } else { vec![specrt::storage::Stage { card: 0, start: 0, end: described.anatomy.layers.len() }] };
-            (machine_plan(&MachineInput { spec: &described.spec, source: &source, cards, stages, ctx: lp.ctx, seqs: lp.seqs, mtp: false }).report, refusal)
+            (machine_plan(&MachineInput { spec: &described.spec, source: &source, cards, stages, ctx: lp.ctx, seqs: lp.seqs, mtp: false, kv_tokens: None }).report, refusal)
         }
     };
     if let Some(loc) = specrt::storage::table_location(described.spec.runtime.offload.table_dir.as_deref(), None) {

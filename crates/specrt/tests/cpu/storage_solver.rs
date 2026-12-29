@@ -159,6 +159,7 @@ fn the_solver_and_the_storage_plan_print_the_same_rows_for_one_machine() {
         ctx: 8192,
         seqs: 1,
         mtp: false,
+        kv_tokens: None,
     });
     assert_eq!(
         report.rows.iter().map(|r| (r.dataset.clone(), r.tier.clone(), r.units)).collect::<Vec<_>>(),

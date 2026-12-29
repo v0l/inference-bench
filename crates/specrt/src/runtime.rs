@@ -202,6 +202,7 @@ fn expert_cache_mode(spec: &Spec) -> bool {
 }
 
 fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &moe::experts::ExpertStore, i: usize, global: usize) -> Result<DeviceLayer> {
+    let _stacking = expert_cache_mode(spec).then(|| store.stacking());
     let l = ck.layer_at(spec, i, global).with_context(|| format!("layer {global}"))?;
     let cached = match &spec.moe {
         Some(m) if expert_cache_mode(spec) && l.moe.is_some() => Some((store, m.local_experts(), m.shared_slots())),
@@ -305,15 +306,9 @@ fn offload_layers(
     let sizes: Vec<u64> = layers.iter().map(DeviceLayer::bytes).collect();
     let always = weight_bytes - sizes.iter().sum::<u64>();
     let mut settings = off.clone();
-    if settings.host_budget == 0 {
-        settings.host_budget = u64::MAX;
-    }
+    settings.host_budget = crate::offload::pinned_limit(settings.host_budget, crate::offload::ram_available(), spec.runtime.loader.host_budget_bytes());
     let plan = plan_layers(&sizes, always, &settings, swap_staging)?;
-    let dir = match (&off.nvme_path, plan.nvme_bytes) {
-        (_, 0) => None,
-        (Some(p), _) => Some(std::path::PathBuf::from(p)),
-        (None, n) => anyhow::bail!("[runtime.offload] {n} bytes of layers fit neither vram_budget nor host_budget and nvme_path is not set"),
-    };
+    let dir = (plan.nvme_bytes > 0).then(|| off.spill_dir());
     let pool = crate::hostpool::HostPool::new(ctx.clone());
     let mut spilled = Vec::new();
     let mut writer = None;
@@ -419,7 +414,12 @@ fn load_weights(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, ck: &Checkpoin
     let count = groups.len();
     let names = groups.clone();
     let budget = crate::loader::Budget::new(opts.host_budget_bytes());
-    let store = &moe::experts::ExpertStore::new(ctx.clone(), spec.runtime.offload.host_budget, spec.runtime.offload.nvme_path.as_deref());
+    let store = &moe::experts::ExpertStore::new(
+        ctx.clone(),
+        crate::offload::pinned_limit(spec.runtime.offload.host_budget, crate::offload::ram_available(), opts.host_budget_bytes()),
+        spec.runtime.offload.spill_dir(),
+        opts.host_budget_bytes(),
+    );
     let feed = Mutex::new(Feed::new(ck, groups, opts, ctx, budget.clone())?);
     let direct = feed.lock().unwrap().direct();
     let read_bytes = feed.lock().unwrap().total();
@@ -1546,7 +1546,8 @@ impl Runtime {
         checkpoint.check_quant_layout(&checkpoint.quant_map()?.renamed(&spec.tensors))?;
         let weights_started = Instant::now();
         let Weights { mut layers, embed, norm, lm_head, mtp: mtp_weights, direct: weights_direct, gated: mut gated_head, ple: ple_head, read_bytes } =
-            load_weights(&ctx, &stream, &checkpoint, spec, range, role).inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceWeights, 0, 0))?;
+            load_weights(&ctx, &stream, &checkpoint, spec, range, role)
+                .inspect_err(|e| tracing::error!("{}", crate::offload::describe_load_failure(&format!("{e:#}"), &crate::offload::device_memory())))?;
         let res_head = gated_head.remove(RES_HEAD);
         let weight_secs = weights_started.elapsed().as_secs_f64();
         let quantized = checkpoint.quantized();
@@ -1831,7 +1832,8 @@ impl Runtime {
         if spec.block_drafter().is_some() && tp.is_none() && role.whole() {
             rt.block = Some(block_device::BlockState::load(&rt, &checkpoint)?);
         }
-        rt.build_expert_cache(weight_bytes, (layout.pages() * kv_block_bytes(spec, layout.kv_planes)) as u64)?;
+        let block = kv_block_bytes(spec, layout.kv_planes);
+        rt.build_expert_cache(weight_bytes, crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block))?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -2011,7 +2013,7 @@ impl Runtime {
             quant.format
         );
         let ck = Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors);
-        let store = moe::experts::ExpertStore::new(self.ctx.clone(), 0, None);
+        let store = moe::experts::ExpertStore::new(self.ctx.clone(), u64::MAX, self.spec.runtime.offload.spill_dir(), 0);
         let global = self.layers[layer].global;
         self.stream.synchronize()?;
         let fresh = upload_layer(&self.stream, &ck, &spec, &store, layer, global)?;

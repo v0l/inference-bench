@@ -693,45 +693,93 @@ fn start_engine(
     };
     tracing::info!(plan = %solved.log_line(), "solved placement");
     tracing::debug!(solved = %serde_json::to_string(&*solved).unwrap_or_default(), "solved placement");
-    if solved.tp > 1 {
-        match build_tp(spec, &opts, &solved) {
-            Ok(mut sched) => {
-                let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
-                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
-            }
-            Err(e) => {
-                let _ = ready.send(Err(e));
-            }
+    let mut candidates = vec![(*solved).clone()];
+    candidates.append(&mut candidates[0].fallbacks.clone());
+    let built = first_that_loads(&candidates, |i, candidate| {
+        let opts = candidate_options(spec, &opts, i, candidate)?;
+        build_solved(spec, opts, candidate)
+    });
+    match built {
+        Ok(Built::Tp(mut sched)) => {
+            let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
+            run_on(decode_cpu, &mut *sched, inbox, stats, pulse);
         }
-        return Ok(());
-    }
-    if solved.spans() {
-        let micro_batch = opts.placement.as_ref().map_or(0, |p| p.micro_batch_in_process());
-        match build_pipeline(spec, &opts, &solved.placement, micro_batch) {
-            Ok(mut sched) => {
-                let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
-                run_on(decode_cpu, &mut sched, inbox, stats, pulse);
-            }
-            Err(e) => {
-                let _ = ready.send(Err(e));
-            }
+        Ok(Built::Pipeline(mut sched)) => {
+            let _ = ready.send(Ok(sched.exec.media_encoder().is_some()));
+            run_on(decode_cpu, &mut *sched, inbox, stats, pulse);
         }
-        return Ok(());
-    }
-    let device = solved.single_device();
-    match build(spec, opts, device) {
-        Ok(mut sched) => {
+        Ok(Built::Single(mut sched)) => {
             if let Some(shared) = sessions {
                 sched.enable_sessions(shared);
             }
             let _ = ready.send(Ok(sched.exec.rt.has_vision()));
-            run_on(decode_cpu, &mut sched, inbox, stats, pulse);
+            run_on(decode_cpu, &mut *sched, inbox, stats, pulse);
         }
         Err(e) => {
             let _ = ready.send(Err(e));
         }
     }
     Ok(())
+}
+
+fn candidate_options(spec: &Spec, opts: &ServeOptions, index: usize, candidate: &crate::solve::Solved) -> Result<ServeOptions> {
+    let mut out = if index == 0 {
+        opts.clone()
+    } else if opts.solved.is_some() {
+        return ServeOptions::from_solved(candidate, opts.clone());
+    } else {
+        ServeOptions { tp: candidate.tp, solved: Some(Box::new(candidate.clone())), ..opts.clone() }
+    };
+    if index == 0 && opts.solved.is_some() {
+        return Ok(out);
+    }
+    let mut runtime = opts.runtime.clone().unwrap_or_else(|| spec.runtime.clone());
+    let planned = |key: &str| candidate.options.get(key);
+    if !runtime.offload.enabled()
+        && let Some(vram) = planned(crate::storage::OPT_VRAM_BUDGET).and_then(serde_json::Value::as_u64)
+    {
+        runtime.offload.vram_budget = vram;
+        if runtime.offload.host_budget == 0 {
+            runtime.offload.host_budget = planned(crate::storage::OPT_HOST_BUDGET).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        }
+        if runtime.offload.nvme_path.is_none() {
+            runtime.offload.nvme_path = planned(crate::storage::OPT_NVME_PATH).and_then(|v| v.as_str()).map(String::from);
+        }
+        out.runtime = Some(runtime);
+    }
+    Ok(out)
+}
+
+enum Built {
+    Tp(Box<Scheduler<crate::tp_exec::TpExecutor>>),
+    Pipeline(Box<Scheduler<PipelineExecutor>>),
+    Single(Box<Scheduler<GpuExecutor>>),
+}
+
+fn build_solved(spec: &Spec, opts: ServeOptions, solved: &crate::solve::Solved) -> Result<Built> {
+    if solved.tp > 1 {
+        return Ok(Built::Tp(Box::new(build_tp(spec, &opts, solved)?)));
+    }
+    if solved.spans() {
+        let micro_batch = opts.placement.as_ref().map_or(0, |p| p.micro_batch_in_process());
+        return Ok(Built::Pipeline(Box::new(build_pipeline(spec, &opts, &solved.placement, micro_batch)?)));
+    }
+    Ok(Built::Single(Box::new(build(spec, opts, solved.single_device())?)))
+}
+
+fn first_that_loads<T>(candidates: &[crate::solve::Solved], mut load: impl FnMut(usize, &crate::solve::Solved) -> Result<T>) -> Result<T> {
+    let mut failed: Vec<String> = Vec::new();
+    for (i, candidate) in candidates.iter().enumerate() {
+        match load(i, candidate) {
+            Ok(loaded) => return Ok(loaded),
+            Err(e) if candidates.len() == 1 => return Err(e),
+            Err(e) => {
+                tracing::warn!(plan = %candidate.log_line(), error = %format!("{e:#}"), left = candidates.len() - i - 1, "placement failed to load, trying the next one");
+                failed.push(format!("{}: {e:#}", candidate.strategy));
+            }
+        }
+    }
+    anyhow::bail!("every placement failed to load. {}", failed.join(". "))
 }
 
 fn serving_config(spec: &Spec, opts: &ServeOptions) -> Config {
@@ -2041,6 +2089,31 @@ mod placement_tests {
         let whole = kv_block_bytes(&s, 1);
         let parts: usize = [(0, 36), (36, 64)].iter().map(|&(a, b)| kv_block_bytes(&s.stage(a, b), 1)).sum();
         assert_eq!(whole, parts);
+    }
+
+    #[test]
+    fn a_placement_that_fails_to_load_is_replaced_by_the_next_one() {
+        let device = |i: usize| serde_json::from_value::<DeviceConfig>(serde_json::json!({"name": format!("box/gpu{i}"), "memory_gib": 96.0, "bandwidth_gbs": 1800.0, "tflops": 500.0, "ordinal": i})).unwrap();
+        let plan = solved(Profile::MaxPerformance, &[device(0), device(1)]);
+        let candidates = [plan.clone(), crate::solve::Solved { strategy: "second".into(), ..plan.clone() }];
+        let loaded = first_that_loads(&candidates, |i, c| if i == 0 { anyhow::bail!("out of memory") } else { Ok(c.strategy.clone()) });
+        assert_eq!(loaded.unwrap(), "second");
+        let why = first_that_loads(&candidates, |i, _| -> anyhow::Result<()> { anyhow::bail!("reason {i}") }).unwrap_err().to_string();
+        assert!(why.contains("reason 0") && why.contains("second: reason 1"), "{why}");
+    }
+
+    #[test]
+    fn a_solved_offload_budget_reaches_the_engine_on_the_first_placement_too() {
+        let device = serde_json::from_value::<DeviceConfig>(serde_json::json!({"name": "box/gpu0", "memory_gib": 96.0, "bandwidth_gbs": 1800.0, "tflops": 500.0, "ordinal": 0})).unwrap();
+        let mut plan = solved(Profile::MaxPerformance, &[device]);
+        plan.options.insert("runtime.offload.vram_budget".into(), serde_json::json!(1234));
+        let base = spec();
+        let applied = candidate_options(&base, &ServeOptions::default(), 0, &plan).unwrap();
+        assert_eq!(applied.runtime.unwrap().offload.vram_budget, 1234);
+        let mut mine = base.runtime.clone();
+        mine.offload.vram_budget = 99;
+        let opts = ServeOptions { runtime: Some(mine), ..Default::default() };
+        assert_eq!(candidate_options(&base, &opts, 0, &plan).unwrap().runtime.unwrap().offload.vram_budget, 99);
     }
 
     #[test]

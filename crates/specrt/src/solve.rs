@@ -57,6 +57,8 @@ pub struct Solved {
     pub shortfall: Option<String>,
     #[serde(default)]
     pub storage: Option<PlanReport>,
+    #[serde(default)]
+    pub fallbacks: Vec<Solved>,
 }
 
 impl Solved {
@@ -414,6 +416,7 @@ impl<'a> Search<'a> {
             reasons,
             shortfall: None,
             storage: None,
+            fallbacks: Vec::new(),
             placement,
         }
     }
@@ -502,6 +505,7 @@ pub fn for_options(spec: &Spec, opts: &crate::serve::ServeOptions) -> Result<Opt
         reasons: vec!["stages pinned by [[placement.stages]]".into()],
         shortfall: None,
         storage: None,
+        fallbacks: Vec::new(),
         placement,
     }))
 }
@@ -629,17 +633,49 @@ pub fn solve_on(req: &PlacementRequest, targets: &[kir::Target]) -> Result<Solve
         search.native = search.native.min(bound.max.max(1));
         search.kernel = bound.limit.clone();
     }
-    let cards = solve_cards(&search, req);
+    let mut solved = solve_once(&search, req)?;
+    let mut taken = solved.clone();
+    while taken.shortfall.is_none() {
+        let used = kind_of(&taken);
+        let before = search.kinds.len();
+        search.kinds.retain(|k| *k != used);
+        if search.kinds.len() == before || search.kinds.is_empty() {
+            break;
+        }
+        let Ok(next) = solve_once(&search, req) else { break };
+        if next.shortfall.is_some() {
+            break;
+        }
+        solved.fallbacks.push(next.clone());
+        taken = next;
+    }
+    Ok(solved)
+}
+
+fn kind_of(s: &Solved) -> Kind {
+    match s.placement.stages.as_slice() {
+        [one] if one.tp > 1 => Kind::Tp(one.device, one.tp),
+        [one] => Kind::Single(one.device),
+        _ => Kind::Pipeline,
+    }
+}
+
+fn solve_once(search: &Search, req: &PlacementRequest) -> Result<Solved> {
+    let cards = solve_cards(search, req);
     let Some(source) = req.tiers else { return cards };
     let wants_tiers = (req.spec.moe.is_some() || req.spec.stored.is_some()) && cards.as_ref().map_or(true, |s| s.shortfall.is_some());
+    let mut without_tiers = None;
     if wants_tiers {
         match search.tiered(source) {
             Ok(s) => return Ok(s),
             Err(why) if cards.is_err() => bail!("{} does not fit on these devices and tiers: {why}", req.spec.name),
-            Err(_) => {}
+            Err(why) => without_tiers = Some(why),
         }
     }
     let mut s = cards?;
+    if let (Some(short), Some(why)) = (s.shortfall.as_mut(), without_tiers) {
+        short.push_str(&format!("; with offload: {why}"));
+    }
     search.attach(&mut s, source);
     Ok(s)
 }

@@ -66,16 +66,20 @@ impl Drop for Backing {
 #[derive(Clone)]
 pub(in crate::runtime) struct ExpertStore {
     pool: HostPool,
-    dir: Option<std::path::PathBuf>,
+    dir: std::path::PathBuf,
+    stacking: Arc<std::sync::Mutex<()>>,
+    reserve: u64,
 }
 
 impl ExpertStore {
-    pub(in crate::runtime) fn new(ctx: Arc<cudarc::driver::CudaContext>, host_budget: u64, dir: Option<&str>) -> Self {
+    pub(in crate::runtime) fn new(ctx: Arc<cudarc::driver::CudaContext>, host_budget: u64, dir: std::path::PathBuf, reserve: u64) -> Self {
         let pool = HostPool::new(ctx);
-        if host_budget > 0 {
-            pool.set_limit(host_budget as usize);
-        }
-        ExpertStore { pool, dir: dir.map(std::path::PathBuf::from) }
+        pool.set_limit(host_budget as usize);
+        ExpertStore { pool, dir, stacking: Arc::default(), reserve }
+    }
+
+    pub(in crate::runtime) fn stacking(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.stacking.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -114,7 +118,9 @@ impl HostExperts {
             }
         }
         let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|(c, _)| *c));
-        let buf = match store.pool.alloc(total) {
+        let fits = total as u64 <= crate::offload::pinned_limit(0, crate::offload::ram_available(), store.reserve);
+        let pinned = if fits { store.pool.alloc(total) } else { Err(anyhow::anyhow!("pinning {total} bytes would use up the free host RAM")) };
+        let buf = match pinned {
             Ok(mut b) => {
                 let dst = b.as_mut_slice()?;
                 let mut at = 0;
@@ -125,9 +131,8 @@ impl HostExperts {
                 Backing::Pinned(b)
             }
             Err(e) => {
-                let Some(dir) = &store.dir else {
-                    return Err(e.context("expert pages exceed [runtime.offload] host_budget and nvme_path is not set"));
-                };
+                let dir = &store.dir;
+                tracing::info!(bytes = total, dir = %dir.display(), "experts kept on disk: {e:#}");
                 std::fs::create_dir_all(dir)?;
                 crate::diskio::remove_stale(dir, "experts");
                 let path = crate::diskio::unique_path(dir, "experts");

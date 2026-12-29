@@ -1,7 +1,7 @@
 use super::{Kind, Search, Solved, TYPICAL_REQUEST};
 use crate::anatomy::ModelAnatomy;
 use crate::options::Profile;
-use crate::placement::{Objective, Placement, Spill, evaluate_spilled};
+use crate::placement::{Objective, Placement, Spill, cut_refusal, evaluate_spilled};
 use crate::spec::Spec;
 use crate::storage::{Card, Dataset, MachineInput, MachinePlan, PlanRow, Stage as PlanStage, StoragePlan, Tier, TierSource, expert_split, machine_plan};
 
@@ -37,7 +37,11 @@ impl Search<'_> {
         for (i, d) in self.devices.iter().enumerate() {
             acc += d.memory_bytes as u128;
             let rest = self.devices.len() - 1 - i;
-            let end = if rest == 0 { n } else { ((n as u128 * acc / total) as usize).clamp(start + 1, n - rest) };
+            let wanted = if rest == 0 { n } else { ((n as u128 * acc / total) as usize).clamp(start + 1, n - rest) };
+            let spec = self.req.spec;
+            let prelude = spec.prelude.as_ref().map_or(&[][..], |p| &p.layers);
+            let legal = |end: &usize| *end == n || cut_refusal(&spec.name, prelude, |l| spec.reads_from(l), *end, n).is_none();
+            let end = (start + 1..=n - rest).filter(legal).min_by_key(|end| end.abs_diff(wanted)).unwrap_or(wanted);
             out.push(PlanStage { card: i, start, end });
             start = end;
         }
@@ -77,8 +81,9 @@ impl Search<'_> {
         let mut best: Option<(u64, Kind, Placement, MachinePlan)> = None;
         for &kind in self.kinds.iter().filter(|k| matches!(k, Kind::Single(_) | Kind::Pipeline)) {
             let Some(stages) = self.tier_stages(kind) else { continue };
-            let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages: stages.clone(), ctx: context, seqs: o.slots, mtp: o.mtp });
+            let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages: stages.clone(), ctx: context, seqs: o.slots, mtp: o.mtp, kv_tokens: Some(need) });
             if let Some(why) = mp.shortfall() {
+                tracing::info!(stages = stages.len(), card = stages[0].card, %why, "offload placement rejected");
                 last = why;
                 continue;
             }
@@ -86,6 +91,7 @@ impl Search<'_> {
             let placement = match evaluate_spilled(&model, &self.devices, &groups, &self.spills(&mp, &stages), Objective::Throughput) {
                 Ok(p) => p,
                 Err(e) => {
+                    tracing::info!(stages = stages.len(), card = stages[0].card, why = %format!("{e:#}"), "offload placement rejected");
                     last = format!("{e:#}");
                     continue;
                 }
@@ -112,7 +118,7 @@ impl Search<'_> {
         }
         let stages: Vec<PlanStage> = s.placement.stages.iter().map(|x| PlanStage { card: x.device, start: x.start, end: x.end }).collect();
         let spec = self.kv_spec(s.kv_dtype, s.context);
-        let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages, ctx: s.context, seqs: s.slots, mtp: s.mtp });
+        let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages, ctx: s.context, seqs: s.slots, mtp: s.mtp, kv_tokens: Some((s.kv_pool_bytes / self.kv_bytes_per_token(s.kv_dtype, s.context).max(1)) as usize) });
         s.storage = Some(mp.report);
     }
 }

@@ -15,6 +15,10 @@ pub fn shared_pool() -> Arc<IoPool> {
     SHARED.get_or_init(|| Arc::new(IoPool::new(THREADS))).clone()
 }
 
+pub fn default_spill_dir() -> PathBuf {
+    crate::jit::default_cache_dir().join("spill")
+}
+
 pub fn unique_path(dir: &Path, prefix: &str) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);

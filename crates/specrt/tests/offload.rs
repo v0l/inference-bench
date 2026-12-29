@@ -118,7 +118,7 @@ fn the_planner_derived_offload_options_stream_bit_identically() {
     let source = TierSource { ram_available: 1 << 40, nvme_free: 1 << 40, nvme_path: Some(nvme.to_string_lossy().into_owned()), profile: Some(profile), structure: None };
     let run = |free: u64| {
         let cards = vec![Card { free_bytes: free, bandwidth_gbs: Some(1000.0), budget: None, context_overhead: 0 }];
-        machine_plan(&MachineInput { spec: &base, source: &source, cards, stages: vec![Stage { card: 0, start: 0, end: layers }], ctx: 256, seqs: 1, mtp: false })
+        machine_plan(&MachineInput { spec: &base, source: &source, cards, stages: vec![Stage { card: 0, start: 0, end: layers }], ctx: 256, seqs: 1, mtp: false, kv_tokens: None })
     };
     let roomy = run(1 << 40);
     let weights = roomy.plan.resident(Dataset::Weights, specrt::storage::Tier::Vram(0));

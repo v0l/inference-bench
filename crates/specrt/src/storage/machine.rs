@@ -26,8 +26,9 @@ impl TierSource {
     pub fn local(structure: Option<Structure>) -> Self {
         let profile = MachineProfile::load(&MachineProfile::default_path()).ok().flatten();
         let ram = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1);
-        let nvme_path = profile.as_ref().and_then(|p| p.nvme_path.clone());
-        let nvme_free = nvme_path.as_deref().map_or(0, |d| crate::sessions::available_bytes(std::path::Path::new(d)));
+        let spill = profile.as_ref().and_then(|p| p.nvme_path.clone()).map_or_else(crate::diskio::default_spill_dir, std::path::PathBuf::from);
+        let nvme_free = spill.ancestors().find(|d| d.exists()).map_or(0, crate::sessions::available_bytes);
+        let nvme_path = Some(spill.display().to_string());
         TierSource { ram_available: ram, nvme_free, nvme_path, profile, structure }
     }
 }
@@ -40,9 +41,13 @@ pub struct MachineInput<'a> {
     pub ctx: usize,
     pub seqs: usize,
     pub mtp: bool,
+    pub kv_tokens: Option<usize>,
 }
 
+const EXPERT_STACK_COPIES: u64 = 2;
+
 pub struct MachinePlan {
+    pub disk_short: Option<String>,
     pub plan: StoragePlan,
     pub tiers: MachineTiers,
     pub report: PlanReport,
@@ -52,7 +57,7 @@ pub struct MachinePlan {
 impl MachinePlan {
     pub fn shortfall(&self) -> Option<String> {
         if self.plan.unplaced.is_empty() {
-            return None;
+            return self.disk_short.clone();
         }
         let mut parts: Vec<String> = self.plan.unplaced.iter().map(|(d, b)| format!("{} of {}", super::report::human(*b), d.label())).collect();
         parts.sort();
@@ -85,6 +90,7 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
     };
     let mut params = PlanParams::new(i.ctx, i.seqs, chunk);
     params.stages = i.stages.clone();
+    params.kv_tokens = i.kv_tokens;
     let demands = demands(&anatomy, &extras, &params);
     let profile = i.source.profile.as_ref();
     let mut cards = i.cards.clone();
@@ -93,12 +99,14 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
             c.context_overhead = profile.and_then(|p| p.overhead_of(k)).unwrap_or(0);
         }
     }
+    let experts: u64 = demands.iter().filter(|d| d.dataset == Dataset::Experts).map(|d| d.bytes_total).sum();
+    let moe_layers = anatomy.layers.iter().filter(|l| l.moe).count().max(1) as u64;
     let caps = MachineCaps {
         cards,
         unified: false,
         ram_available: i.source.ram_available,
         vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM,
-        ram_reserve: i.spec.runtime.loader.host_budget_bytes(),
+        ram_reserve: i.spec.runtime.loader.host_budget_bytes() + experts / moe_layers * EXPERT_STACK_COPIES,
         nvme_free: i.source.nvme_free,
         network_free: 0,
     };
@@ -112,11 +120,21 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
     let largest_layer = anatomy.layers.iter().map(|l| l.bytes - l.routed_bytes() - l.shared_bytes()).max().unwrap_or(0);
     let plan = plan(&demands, &tiers);
     let report = PlanReport::new(&plan, &[]);
-    let offload = derive_offload(&plan, &caps, i.source, largest_layer);
-    MachinePlan { plan, tiers, report, offload }
+    let offload = derive_offload(&plan, &caps, i.source, largest_layer, experts);
+    let pinned: u64 = plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier == Tier::HostPinned).map(|r| r.bytes_resident).sum();
+    let disk_needed = if offload.is_empty() { 0 } else { experts.saturating_sub(pinned) };
+    let disk_short = (disk_needed > i.source.nvme_free).then(|| {
+        let dir = i.source.nvme_path.as_deref().unwrap_or("a spill folder (set runtime.offload.nvme_path)");
+        format!(
+            "the experts that do not stay in pinned host RAM are copied to disk: this needs {:.1} GB of free disk in {dir}, which has {:.1} GB",
+            disk_needed as f64 / 1e9,
+            i.source.nvme_free as f64 / 1e9
+        )
+    });
+    MachinePlan { plan, tiers, report, offload, disk_short }
 }
 
-fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, layer: u64) -> BTreeMap<String, Value> {
+fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, layer: u64, experts: u64) -> BTreeMap<String, Value> {
     let spills = |tier: &dyn Fn(Tier) -> bool| plan.rows.iter().any(|r| matches!(r.dataset, Dataset::Weights | Dataset::Experts) && r.units > 0 && tier(r.tier));
     let mut out = BTreeMap::new();
     if !spills(&|t| matches!(t, Tier::HostPinned | Tier::HostPageable | Tier::ModelFile | Tier::Nvme)) {
@@ -150,7 +168,8 @@ fn derive_offload(plan: &StoragePlan, caps: &MachineCaps, source: &TierSource, l
     let host_staging = if weights_off > 0 { super::sizing::host_layer_staging(layer, prefetch) } else { 0 };
     out.insert(OPT_VRAM_BUDGET.into(), json!(budget));
     out.insert(OPT_HOST_BUDGET.into(), json!((host + host_staging).max(1)));
-    if spills(&|t| t == Tier::Nvme)
+    let pinned: u64 = plan.rows.iter().filter(|r| r.dataset == Dataset::Experts && r.tier == Tier::HostPinned).map(|r| r.bytes_resident).sum();
+    if (spills(&|t| t == Tier::Nvme) || experts > pinned)
         && let Some(path) = &source.nvme_path
     {
         out.insert(OPT_NVME_PATH.into(), json!(path));
