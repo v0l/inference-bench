@@ -89,7 +89,7 @@ fn user_source(disk_free: u64) -> TierSource {
 }
 
 #[test]
-fn the_v41_pack_load_that_filled_the_host_pool_is_given_a_spill_folder() {
+fn the_v41_pack_load_that_filled_the_host_pool_is_planned_without_a_spill_copy() {
     let pack = SizedPack::new("user-4230");
     let spec = spec(&pack);
     let s = user_solve(&spec, &user_source(4 << 40)).unwrap();
@@ -97,9 +97,7 @@ fn the_v41_pack_load_that_filled_the_host_pool_is_given_a_spill_folder() {
     let host = s.options[specrt::storage::OPT_HOST_BUDGET].as_u64().unwrap();
     let experts = pack.section("experts");
     assert!(experts / s.placement.stages.len() as u64 > host / s.placement.stages.len() as u64);
-    assert_eq!(s.options.get(specrt::storage::OPT_NVME_PATH).and_then(|v| v.as_str()), Some("/disk/spill"), "{:?}", s.options);
-    let stack = experts / spec.layers.count as u64;
-    assert!(host + stack <= USER_RAM, "the pinned budget {host} leaves no room to stack a layer of {stack} bytes");
+    assert_eq!(s.options.get(specrt::storage::OPT_NVME_PATH), None, "{:?}", s.options);
     let kv: u64 = s.storage.as_ref().unwrap().rows.iter().filter(|r| r.dataset.starts_with("kv")).map(|r| r.total_bytes).sum();
     assert!(kv <= USER_POOL + USER_POOL / 20, "the plan holds {kv} bytes of KV for a pool of {USER_POOL}");
     assert_eq!(s.placement.stages.len(), 2, "{}", s.log_line());
@@ -126,10 +124,10 @@ fn every_other_placement_of_the_v41_pack_is_kept_for_a_load_that_fails() {
 }
 
 #[test]
-fn a_v41_pack_with_nowhere_to_spill_names_the_disk_it_needs() {
+fn a_v41_pack_reads_its_experts_in_place_and_needs_no_disk_for_them() {
     let pack = SizedPack::new("full-disk-4230");
-    let why = user_solve(&spec(&pack), &user_source(1 << 30)).map(|s| s.shortfall).unwrap_or_else(|e| Some(format!("{e:#}"))).expect("a refusal");
-    assert!(why.contains("GB of free disk in /disk/spill"), "{why}");
+    let s = user_solve(&spec(&pack), &user_source(1 << 30)).unwrap();
+    assert!(s.shortfall.is_none(), "{:?}", s.shortfall);
 }
 
 #[test]

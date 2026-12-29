@@ -66,6 +66,7 @@ pub(super) struct Stacks {
 impl StackWeights {
     fn upload(stream: &Arc<cudarc::driver::CudaStream>, s: &Stacked) -> Result<Self> {
         Ok(match s {
+            Stacked::Filed(f) => Self::upload(stream, &f.materialize()?)?,
             Stacked::Bf16(w) => StackWeights::Bf16(stream.clone_htod(w)?),
             Stacked::Fp8 { values, grid } => StackWeights::Fp8 { values: stream.clone_htod(values)?, grid: stream.clone_htod(grid)? },
             Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)?, shared: None },

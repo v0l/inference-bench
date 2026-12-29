@@ -117,7 +117,7 @@ fn a_tiny_stq_pack_matches_with_its_experts_spilled_to_disk() {
         spec.runtime.offload.host_budget = 1;
         spec.runtime.offload.nvme_path = Some(dir.to_string_lossy().into_owned());
     });
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!dir.exists(), "pack experts were copied to disk in {}", dir.display());
 }
 
 #[test]

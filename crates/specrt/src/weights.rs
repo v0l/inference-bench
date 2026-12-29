@@ -11,6 +11,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub mod filed;
+
 pub enum Matrix<'a> {
     Bf16(Cow<'a, [u16]>),
     Q8 { values: Vec<i8>, scales: Vec<f32> },
@@ -80,6 +82,28 @@ pub enum Stacked {
     Block { packed: Vec<u8>, scales: Vec<u8> },
     Ggml { data: Vec<u8>, tables: Vec<u32> },
     Trellis { tiles: Vec<u8>, slots: Vec<u16>, shared: Vec<u16> },
+    Filed(filed::FiledStack),
+}
+
+fn pair1_pages(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Vec<filed::Component>; 3]> {
+    use filed::{Component, Form, Page};
+    let strides = pack.pair1_strides()?;
+    let mut out: [(Vec<Page>, Vec<Page>, usize); 3] = Default::default();
+    for expert in experts {
+        for ((linear, stride), (tiles, slots, per_slot)) in pack.pair1_packed(expert)?.into_iter().zip(strides).zip(&mut out) {
+            tiles.push(Page::stored(pack, linear.tiles, Form::Padded)?);
+            let slot = linear.trellis.scale_slot(&crate::basalt::halves(linear.suh), &crate::basalt::halves(linear.svh));
+            let mut slot = crate::basalt::halves(&slot);
+            kir::trellis::place_slot(&mut slot, stride).map_err(anyhow::Error::msg)?;
+            *per_slot = slot.len() * 2;
+            slots.push(Page::Held(slot.iter().flat_map(|v| v.to_le_bytes()).collect()));
+        }
+    }
+    let mut strides = strides.into_iter();
+    Ok(out.map(|(tiles, slots, per_slot)| {
+        let stride = strides.next().unwrap_or_default();
+        vec![Component { per: stride, row: 0, pages: tiles }, Component { per: per_slot, row: 0, pages: slots }, Component { per: 0, row: 1, pages: Vec::new() }]
+    }))
 }
 
 fn expert_rows(kind: crate::gguf::GgmlType, data: &[u8], rows: usize, cols: usize) -> Result<crate::gguf::DeviceRows<'static>> {
@@ -88,19 +112,9 @@ fn expert_rows(kind: crate::gguf::GgmlType, data: &[u8], rows: usize, cols: usiz
 }
 
 pub fn pair1_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Stacked; 3]> {
-    let strides = pack.pair1_strides()?;
-    let mut out: [(Vec<u8>, Vec<u16>); 3] = Default::default();
-    for (at, expert) in experts.iter().enumerate() {
-        for ((linear, stride), (tiles, slots)) in pack.pair1_packed(expert)?.into_iter().zip(strides).zip(&mut out) {
-            tiles.extend_from_slice(linear.tiles);
-            tiles.resize((at + 1) * stride, 0);
-            let slot = linear.trellis.scale_slot(&crate::basalt::halves(linear.suh), &crate::basalt::halves(linear.svh));
-            let mut slot = crate::basalt::halves(&slot);
-            kir::trellis::place_slot(&mut slot, stride).map_err(anyhow::Error::msg)?;
-            slots.extend(slot);
-        }
-    }
-    Ok(out.map(|(tiles, slots)| Stacked::Trellis { tiles, slots, shared: Vec::new() }))
+    let [gate, up, down] = pair1_pages(pack, experts)?;
+    let made = |c: &[filed::Component]| filed::materialize(pack, filed::FiledKind::Trellis, c);
+    Ok([made(&gate)?, made(&up)?, made(&down)?])
 }
 
 pub fn ggml_stack(g: &Gguf, name: &str, shared: Option<&str>, experts: usize, rows: usize, cols: usize, min_stride: usize) -> Result<Stacked> {
@@ -360,12 +374,20 @@ fn padded_mxfp4(data: &[u8], cols: usize) -> Result<(Vec<u8>, Vec<u8>)> {
 }
 
 pub fn mxfp4_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Stacked; 3]> {
+    let [gate, up, down] = mxfp4_pages(pack, experts)?;
+    let made = |c: &[filed::Component]| filed::materialize(pack, filed::FiledKind::Block, c);
+    Ok([made(&gate)?, made(&up)?, made(&down)?])
+}
+
+fn mxfp4_pages(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert]) -> Result<[Vec<filed::Component>; 3]> {
+    use filed::{Component, Form, Page};
     let kind = GgmlType::Other(crate::basalt::MXFP4_TYPE);
     let arch = pack.metadata()["general.architecture"].as_str().context("the pack has no architecture")?;
     let dim = |k: &str| pack.metadata()[format!("{arch}.{k}")].as_u64().map(|v| v as usize).with_context(|| format!("the pack has no {arch}.{k}"));
     let (hidden, inter) = (dim("embedding_length")?, dim("expert_feed_forward_length")?);
     let shapes = [(inter, hidden), (inter, hidden), (hidden, inter)];
-    let mut out: [(Vec<u8>, Vec<u8>); 3] = Default::default();
+    let format = crate::dequant::MXFP4;
+    let mut out: [(Vec<Page>, Vec<Page>); 3] = Default::default();
     for expert in experts {
         let types = [expert.gate_up, expert.up, expert.down];
         ensure!(types.iter().all(|&t| GgmlType::from_id(t) == kind), "layer {} expert {} has tensor types {types:?}, not MXFP4", expert.layer, expert.expert);
@@ -375,13 +397,17 @@ pub fn mxfp4_stacks(pack: &crate::basalt::Pack, experts: &[crate::basalt::Expert
             ensure!(blob.len() >= bytes, "layer {} expert {} is shorter than its matrices", expert.layer, expert.expert);
             let (matrix, rest) = blob.split_at(bytes);
             blob = rest;
-            let (p, s) = padded_mxfp4(matrix, cols)?;
-            packed.extend(p);
-            scales.extend(s);
+            packed.push(Page::stored(pack, matrix, Form::Packed { cols })?);
+            scales.push(Page::stored(pack, matrix, Form::Scales { cols })?);
         }
         ensure!(blob.is_empty(), "layer {} expert {} has {} bytes beyond its matrices", expert.layer, expert.expert, blob.len());
     }
-    Ok(out.map(|(packed, scales)| Stacked::Block { packed, scales }))
+    let mut shapes = shapes.into_iter();
+    Ok(out.map(|(packed, scales)| {
+        let (rows, cols) = shapes.next().unwrap_or_default();
+        let padded = format.padded_cols(cols);
+        vec![Component { per: rows * padded / 2, row: usize::MAX, pages: packed }, Component { per: rows * padded / format.group, row: usize::MAX, pages: scales }]
+    }))
 }
 
 pub struct CheckpointRows {
@@ -2669,26 +2695,29 @@ impl Checkpoint {
         ensure!(shared <= 1, "a pack takes at most one shared expert");
         let shared_name = |_: usize, which: &str| format!("{shared_module}.{which}_proj");
         let dims = [("gate", inter, h), ("up", inter, h), ("down", h, inter)];
-        let mut stacks = match &m.expert_block {
-            Some(_) => mxfp4_stacks(pack, experts)?,
-            None => pair1_stacks(pack, experts)?,
+        let (kind, mut stacks) = match &m.expert_block {
+            Some(_) => (filed::FiledKind::Block, mxfp4_pages(pack, experts)?),
+            None => (filed::FiledKind::Trellis, pair1_pages(pack, experts)?),
         };
-        for (stack, (which, rows, cols)) in stacks.iter_mut().zip(dims) {
+        for (components, (which, rows, cols)) in stacks.iter_mut().zip(dims) {
             if shared == 0 {
                 continue;
             }
-            match stack {
-                Stacked::Trellis { shared, .. } => shared.extend_from_slice(&self.bf16(&format!("{}.weight", shared_name(0, which)), &[rows, cols])?),
-                Stacked::Block { packed, scales } => {
-                    let format = m.expert_block.context("block experts need a block format")?;
-                    let Stacked::Block { packed: p, scales: s } = self.block_per_expert(&format, &shared_name, 0, 1, which, rows, cols)? else { bail!("shared {which} did not pack") };
-                    packed.extend(p);
-                    scales.extend(s);
+            if let Some(format) = m.expert_block {
+                let Stacked::Block { packed, scales } = self.block_per_expert(&format, &shared_name, 0, 1, which, rows, cols)? else { bail!("shared {which} did not pack") };
+                for (component, bytes) in components.iter_mut().zip([packed, scales]) {
+                    ensure!(bytes.len() == component.per, "shared {which} packs to {} bytes, an expert to {}", bytes.len(), component.per);
+                    component.pages.push(filed::Page::Held(bytes));
                 }
-                _ => bail!("pack experts are trellis or block stacks"),
+            } else {
+                let rows = self.bf16(&format!("{}.weight", shared_name(0, which)), &[rows, cols])?;
+                let component = components.last_mut().context("trellis experts have a shared component")?;
+                component.per = rows.len() * 2;
+                component.pages.push(filed::Page::Held(rows.iter().flat_map(|v| v.to_le_bytes()).collect()));
             }
         }
-        let [gate, up, down] = stacks;
+        let pack = self.gguf.as_ref().and_then(|g| g.shared_pack()).context("a pack")?;
+        let [gate, up, down] = stacks.map(|components| Stacked::Filed(filed::FiledStack { pack: pack.clone(), kind, components }));
         Ok((gate, up, down))
     }
 

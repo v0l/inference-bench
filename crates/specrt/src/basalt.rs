@@ -378,6 +378,23 @@ impl Pack {
         s.offset as usize..(s.offset + s.bytes) as usize
     }
 
+    pub fn locate(&self, bytes: &[u8]) -> Option<(usize, u64)> {
+        let at = bytes.as_ptr() as usize;
+        self.parts.iter().enumerate().find_map(|(part, p)| {
+            let start = p.map.as_ptr() as usize;
+            (at >= start && at + bytes.len() <= start + p.map.len()).then(|| (part, (at - start) as u64))
+        })
+    }
+
+    pub fn part_bytes(&self, part: usize) -> Result<u64> {
+        Ok(self.parts.get(part).context("the pack has no such part")?.map.len() as u64)
+    }
+
+    pub fn bytes_at(&self, part: usize, offset: u64, len: usize) -> Result<&[u8]> {
+        let map = &self.parts.get(part).context("the pack has no such part")?.map;
+        map.get(offset as usize..offset as usize + len).context("a span ends past the end of the pack")
+    }
+
     pub fn section(&self, name: &str) -> Result<&[u8]> {
         let s = self.find(name).with_context(|| format!("the pack has no {name} section"))?;
         Ok(&self.parts[s.part].map[self.range(s)])

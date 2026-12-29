@@ -589,6 +589,13 @@ impl Gguf {
         crate::stored::StoredSizes::read(pack, self.naming(), spec).map(|s| Some(std::sync::Arc::new(s)))
     }
 
+    pub fn shared_pack(&self) -> Option<std::sync::Arc<Pack>> {
+        match &self.backing {
+            Backing::Pack(pack) => Some(pack.clone()),
+            _ => None,
+        }
+    }
+
     pub fn pack(&self) -> Option<&Pack> {
         match &self.backing {
             Backing::Pack(pack) => Some(pack),

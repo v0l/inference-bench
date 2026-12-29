@@ -1,6 +1,7 @@
 use super::{Bias, StackWeights, Stacks};
 use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::{Acquired, CopyEngine, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
+use crate::weights::filed::{Component, FiledKind, Page, read_pages};
 use crate::weights::{MoeWeights, Stacked};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUdeviceptr, CUevent_flags};
@@ -53,6 +54,30 @@ impl Part {
 enum Backing {
     Pinned(PinnedBuf),
     File { file: Arc<dyn crate::diskio::ReadAt>, path: std::path::PathBuf },
+    Model { pack: Arc<crate::basalt::Pack>, files: Vec<Arc<dyn crate::diskio::ReadAt>>, parts: Vec<Vec<Page>> },
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Bytes(&'a [u8]),
+    Pages(&'a crate::basalt::Pack, &'a Component),
+}
+
+impl Source<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Source::Bytes(b) => b.len(),
+            Source::Pages(_, c) => c.len(),
+        }
+    }
+
+    fn write(&self, out: &mut [u8]) -> Result<()> {
+        match self {
+            Source::Bytes(b) => out.copy_from_slice(b),
+            Source::Pages(pack, c) => c.write(pack, out)?,
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Backing {
@@ -94,20 +119,29 @@ fn as_bytes<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
-fn comps(s: &Stacked) -> (Kind, Vec<(&[u8], usize)>) {
-    match s {
+fn comps(s: &Stacked) -> (Kind, Vec<(Source<'_>, usize)>) {
+    if let Stacked::Filed(f) = s {
+        let kind = match f.kind {
+            FiledKind::Trellis => Kind::Trellis,
+            FiledKind::Block => Kind::Block,
+        };
+        return (kind, f.components.iter().map(|c| (Source::Pages(&f.pack, c), c.row)).collect());
+    }
+    let (kind, held): (Kind, Vec<(&[u8], usize)>) = match s {
+        Stacked::Filed(_) => unreachable!("filed stacks are matched above"),
         Stacked::Bf16(w) => (Kind::Bf16, vec![(as_bytes(w), usize::MAX)]),
         Stacked::Fp4 { packed, scales, inv_global, .. } => (Kind::Fp4, vec![(packed, usize::MAX), (scales, usize::MAX), (as_bytes(inv_global), usize::MAX)]),
         Stacked::Fp8 { values, grid } => (Kind::Fp8, vec![(values, usize::MAX), (as_bytes(grid), usize::MAX)]),
         Stacked::Block { packed, scales } => (Kind::Block, vec![(packed, usize::MAX), (scales, usize::MAX)]),
         Stacked::Ggml { data, tables } => (Kind::Ggml, vec![(data, usize::MAX), (as_bytes(tables), usize::MAX)]),
         Stacked::Trellis { tiles, slots, shared } => (Kind::Trellis, vec![(tiles, 0), (as_bytes(slots), 0), (as_bytes(shared), 1)]),
-    }
+    };
+    (kind, held.into_iter().map(|(b, row)| (Source::Bytes(b), row)).collect())
 }
 
 impl HostExperts {
     pub(in crate::runtime) fn pack(store: &ExpertStore, m: &MoeWeights, local: usize, shared: usize) -> Result<Self> {
-        let all: Vec<(Kind, Vec<(&[u8], usize)>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
+        let all: Vec<(Kind, Vec<(Source<'_>, usize)>)> = [&m.gate, &m.up, &m.down].into_iter().map(comps).collect();
         let total: usize = all.iter().flat_map(|(_, c)| c.iter()).map(|(c, _)| c.len()).sum();
         let mut parts = Vec::new();
         let mut at = 0;
@@ -118,6 +152,16 @@ impl HostExperts {
             }
         }
         let flat = || all.iter().flat_map(|(_, cs)| cs.iter().map(|(c, _)| *c));
+        let filed = flat()
+            .map(|c| match c {
+                Source::Pages(_, c) => Some(c.pages.clone()),
+                Source::Bytes(_) => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        let pack = [&m.gate, &m.up, &m.down].into_iter().find_map(|s| match s {
+            Stacked::Filed(f) => Some(f.pack.clone()),
+            _ => None,
+        });
         let fits = total as u64 <= crate::offload::pinned_limit(0, crate::offload::ram_available(), store.reserve);
         let pinned = if fits { store.pool.alloc(total) } else { Err(anyhow::anyhow!("pinning {total} bytes would use up the free host RAM")) };
         let buf = match pinned {
@@ -125,25 +169,35 @@ impl HostExperts {
                 let dst = b.as_mut_slice()?;
                 let mut at = 0;
                 for c in flat() {
-                    dst[at..at + c.len()].copy_from_slice(c);
+                    c.write(&mut dst[at..at + c.len()])?;
                     at += c.len();
                 }
                 Backing::Pinned(b)
             }
-            Err(e) => {
-                let dir = &store.dir;
-                tracing::info!(bytes = total, dir = %dir.display(), "experts kept on disk: {e:#}");
-                std::fs::create_dir_all(dir)?;
-                crate::diskio::remove_stale(dir, "experts");
-                let path = crate::diskio::unique_path(dir, "experts");
-                let mut f = std::fs::File::create(&path)?;
-                for c in flat() {
-                    std::io::Write::write_all(&mut f, c)?;
+            Err(e) => match (pack, filed) {
+                (Some(pack), Some(pages)) => {
+                    tracing::info!(bytes = total, pack = %pack.parts()[0].display(), "experts read from the model file: {e:#}");
+                    crate::diskio::remove_stale(&store.dir, "experts");
+                    let files = pack.parts().into_iter().map(|p| Ok(Arc::new(crate::diskio::DirectFile::open(p)?) as Arc<dyn crate::diskio::ReadAt>)).collect::<Result<_>>()?;
+                    Backing::Model { pack, files, parts: pages }
                 }
-                f.sync_all()?;
-                drop(f);
-                Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path }
-            }
+                _ => {
+                    let dir = &store.dir;
+                    tracing::info!(bytes = total, dir = %dir.display(), "experts copied to disk: {e:#}");
+                    std::fs::create_dir_all(dir)?;
+                    crate::diskio::remove_stale(dir, "experts");
+                    let path = crate::diskio::unique_path(dir, "experts");
+                    let mut f = std::fs::File::create(&path)?;
+                    for c in flat() {
+                        let mut bytes = vec![0; c.len()];
+                        c.write(&mut bytes)?;
+                        std::io::Write::write_all(&mut f, &bytes)?;
+                    }
+                    f.sync_all()?;
+                    drop(f);
+                    Backing::File { file: Arc::new(crate::diskio::DirectFile::open(&path)?), path }
+                }
+            },
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
         Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts })
@@ -518,8 +572,10 @@ impl ExpertCache {
             i += n;
         }
         copies.clear();
-        if let Backing::File { file, .. } = &host.buf {
-            return self.read_runs(file, host, &runs, stats);
+        match &host.buf {
+            Backing::File { file, .. } => return self.read_runs(file, host, &runs, stats),
+            Backing::Model { pack, files, parts } => return self.read_model(pack, files, parts, host, &runs, stats),
+            Backing::Pinned(_) => {}
         }
         for (entry, slot, n) in runs {
             self.enqueue_run(host, entry, slot, n, stats)?;
@@ -579,6 +635,64 @@ impl ExpertCache {
         Ok(())
     }
 
+    fn read_model(
+        &self,
+        pack: &crate::basalt::Pack,
+        files: &[Arc<dyn crate::diskio::ReadAt>],
+        pages: &[Vec<Page>],
+        host: &HostExperts,
+        runs: &[(usize, usize, usize)],
+        stats: &mut OffloadStats,
+    ) -> Result<()> {
+        let mut units = Vec::new();
+        for &(entry, slot, count) in runs {
+            for e in 0..count {
+                for (pi, p) in host.parts.iter().enumerate() {
+                    let Some(span) = p.span(entry + e, 1) else { continue };
+                    units.push((pi, &pages[pi][span.row], slot + e));
+                }
+            }
+        }
+        let largest = units.iter().map(|&(pi, page, _)| page.staged_len(host.parts[pi].per)).max().unwrap_or(0);
+        let cap = (host.entry_bytes() * 64).max(64 << 20).max(largest);
+        let mut st = self.staging.lock().unwrap();
+        self.copy.synchronize()?;
+        if st.buf.as_ref().is_none_or(|b| b.len() < cap) {
+            st.buf = None;
+            st.buf = Some(self.staging_pool.alloc(cap)?);
+        }
+        let pool = crate::diskio::shared_pool();
+        let mut j = 0;
+        while j < units.len() {
+            self.copy.synchronize()?;
+            let mut at = 0;
+            let mut batch = Vec::new();
+            while j < units.len() {
+                let (pi, page, _) = units[j];
+                let need = page.staged_len(host.parts[pi].per);
+                if at + need > cap {
+                    break;
+                }
+                at += need;
+                batch.push((page, host.parts[pi].per));
+                j += 1;
+            }
+            ensure!(!batch.is_empty(), "an expert page does not fit {cap} bytes of staging");
+            let buf = st.buf.as_mut().unwrap().as_mut_slice()?;
+            let read = read_pages(&pool, files, pack, &batch, buf).inspect_err(|_| stats.nvme_read_failures += 1)?;
+            stats.nvme_reads += read.reads;
+            stats.nvme_read_bytes += read.bytes;
+            stats.nvme_wait_nanos += read.wait_nanos;
+            crate::progress::beat();
+            for (&(pi, _, slot), off) in units[j - batch.len()..j].iter().zip(read.at) {
+                let p = &host.parts[pi];
+                unsafe { cudarc::driver::result::memcpy_htod_async(self.addrs[pi] + self.offset_of(p, slot), &buf[off..off + p.per], self.copy.cu_stream()) }?;
+                stats.host_to_vram_bytes += p.per as u64;
+            }
+        }
+        Ok(())
+    }
+
     fn offset_of(&self, part: &Part, slot: usize) -> u64 {
         ((if part.shared { slot - self.slots } else { slot }) * part.per) as u64
     }
@@ -595,6 +709,7 @@ impl ExpertCache {
                 }
             }
             Backing::File { file, .. } => self.read_runs(file, host, &[(entry, slot, count)], stats)?,
+            Backing::Model { pack, files, parts } => self.read_model(pack, files, parts, host, &[(entry, slot, count)], stats)?,
         }
         Ok(())
     }

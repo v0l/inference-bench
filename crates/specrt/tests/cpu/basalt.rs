@@ -326,6 +326,47 @@ fn as_bf16(m: &Matrix) -> Vec<u16> {
 }
 
 #[test]
+fn expert_pages_read_from_the_pack_file_match_the_stacks_built_in_memory() {
+    use specrt::diskio::{DirectFile, IoPool, ReadAt};
+    use specrt::weights::Stacked;
+    use specrt::weights::filed::read_pages;
+    let pool = IoPool::new(2);
+    for name in PACKS {
+        let (dir, _) = open("filed", name);
+        let mut spec = resolve_spec(dir.file(name, 0).to_str().unwrap()).unwrap();
+        let ck = Checkpoint::for_repo(&spec.repo).unwrap().renamed(&spec.tensors);
+        ck.complete_prelude(&mut spec, 0).unwrap();
+        let mut checked = 0;
+        for i in 0..spec.layers.count {
+            let Some(moe) = ck.layer(&spec, i).unwrap().moe else { continue };
+            for stack in [moe.gate, moe.up, moe.down] {
+                let Stacked::Filed(filed) = stack else { panic!("{name} layer {i}: pack experts are not read in place") };
+                let files: Vec<std::sync::Arc<dyn ReadAt>> = filed.pack.parts().into_iter().map(|p| std::sync::Arc::new(DirectFile::open(p).unwrap()) as _).collect();
+                let want: Vec<Vec<u8>> = filed
+                    .components
+                    .iter()
+                    .map(|c| {
+                        let mut out = vec![0; c.len()];
+                        c.write(&filed.pack, &mut out).unwrap();
+                        out
+                    })
+                    .collect();
+                let pages: Vec<_> = filed.components.iter().enumerate().flat_map(|(ci, c)| c.pages.iter().enumerate().rev().map(move |(e, p)| (ci, e, p, c.per))).collect();
+                let asked: Vec<_> = pages.iter().map(|&(_, _, p, per)| (p, per)).collect();
+                let mut buf = vec![0xab; asked.iter().map(|(p, per)| p.staged_len(*per)).sum()];
+                let read = read_pages(&pool, &files, &filed.pack, &asked, &mut buf).unwrap();
+                for (&(ci, e, _, per), at) in pages.iter().zip(read.at) {
+                    assert!(buf[at..at + per] == want[ci][e * per..(e + 1) * per], "{name} layer {i} component {ci} expert {e}");
+                    checked += 1;
+                }
+                assert!(read.bytes > 0, "{name} layer {i}: nothing came from the pack");
+            }
+        }
+        assert!(checked > 0, "{name} has no experts");
+    }
+}
+
+#[test]
 fn dense_mxfp8_attention_weights_stay_packed_and_hold_the_bf16_values() {
     for name in PACKS {
         let (dir, _) = open("packed", name);
