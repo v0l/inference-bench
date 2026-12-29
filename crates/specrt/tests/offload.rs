@@ -189,6 +189,19 @@ fn lru_spec(dir: &str, slots: usize, hotlist: Option<String>) -> Spec {
     spec
 }
 
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_streamed_prefill_reports_progress_from_inside_the_step() {
+    let rows = 1;
+    let (budget, streamed) = budget_keeping("tiny-qwen3.5", rows);
+    assert!(streamed > 0);
+    let mut off = Runtime::load(&spec_for("tiny-qwen3.5", budget), 256).unwrap();
+    let layers = off.offload_plan().unwrap().layers.len() as u64;
+    let pulse = std::sync::Arc::new(specrt::progress::Pulse::default());
+    specrt::progress::with_pulse(Some(pulse.clone()), || off.trace_prefill(&prompt(40))).unwrap();
+    assert!(pulse.beats() >= layers, "{} beats for {layers} layers", pulse.beats());
+}
+
 fn assert_experts_identical(dir: &str, slots: usize) {
     assert_experts_identical_with(dir, slots, false);
 }

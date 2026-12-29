@@ -2204,10 +2204,11 @@ impl Runtime {
     }
 
     fn leave_layer(&self, layer: usize) -> Result<()> {
-        match &self.streamer {
-            Some(s) => s.leave(layer, &self.stream),
-            None => Ok(()),
+        if let Some(s) = &self.streamer {
+            s.leave(layer, &self.stream)?;
         }
+        crate::progress::beat();
+        Ok(())
     }
 
     pub fn kv_blocks(&self) -> usize {

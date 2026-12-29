@@ -812,6 +812,7 @@ impl Chain {
             let started = Instant::now();
             let reply = stage.call(&Message::Forward { slot, position, input, decode }).with_context(|| format!("stage {i} at {} was lost", stage.addr))?;
             times.stage.push(started.elapsed());
+            crate::progress::beat();
             match reply {
                 Message::Output { rows, data, compute_us } if i < last => {
                     times.compute.push(Duration::from_micros(compute_us as u64));
@@ -841,6 +842,7 @@ impl Chain {
             let message = Message::DecodeBatch { slots: slots.to_vec(), positions: positions.to_vec(), input };
             let reply = stage.call(&message).with_context(|| format!("stage {i} at {} was lost", stage.addr))?;
             times.stage.push(started.elapsed());
+            crate::progress::beat();
             match reply {
                 Message::Output { rows, data, compute_us } if i < last => {
                     times.compute.push(Duration::from_micros(compute_us as u64));
@@ -896,12 +898,14 @@ impl Chain {
                 } else {
                     final_rx = Some(next_rx);
                 }
-                handles.push(scope.spawn(move || -> Result<Vec<(usize, Duration, Duration)>> {
+                let pulse = crate::progress::pulse();
+                let work = move || -> Result<Vec<(usize, Duration, Duration)>> {
                     let mut seen = Vec::new();
                     for (index, at, input) in input_rx {
                         let started = Instant::now();
                         let reply = stage.call(&Message::Forward { slot, position: at, input, decode: false }).with_context(|| format!("stage {i} at {} was lost", stage.addr))?;
                         let round = started.elapsed();
+                        crate::progress::beat();
                         match reply {
                             Message::Output { rows, data, compute_us } if i < last => {
                                 seen.push((index, round, Duration::from_micros(compute_us as u64)));
@@ -917,7 +921,8 @@ impl Chain {
                         }
                     }
                     Ok(seen)
-                }));
+                };
+                handles.push(scope.spawn(move || crate::progress::with_pulse(pulse, work)));
             }
             let final_rx = final_rx.expect("a last stage");
             let mut token = None;

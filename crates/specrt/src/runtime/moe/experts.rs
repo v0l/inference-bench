@@ -317,6 +317,7 @@ fn gather_serve(rx: std::sync::mpsc::Receiver<GatherJob>) {
             gather.error.lock().unwrap().get_or_insert(format!("{e:#}"));
         }
         unsafe { std::ptr::write_volatile(base.add(1), job.seq) };
+        crate::progress::beat();
     }
 }
 
@@ -365,7 +366,10 @@ impl ExpertCache {
             ring.as_mut_slice()?.fill(0);
             let base = ring.as_mut_slice()?.as_mut_ptr() as usize;
             let (tx, rx) = std::sync::mpsc::channel();
-            let worker = std::thread::Builder::new().name("expert-gather".into()).spawn(move || gather_serve(rx))?;
+            let worker = std::thread::Builder::new().name("expert-gather".into()).spawn({
+                let pulse = crate::progress::pulse();
+                move || crate::progress::with_pulse(pulse, || gather_serve(rx))
+            })?;
             let table_stage = HostPool::new(ctx.clone()).alloc(layers * (local + shared) * 4)?;
             Some(Gather {
                 table_stage: Mutex::new(table_stage),
@@ -545,6 +549,7 @@ impl ExpertCache {
                 j += 1;
             }
             wait_counted(tickets, stats)?;
+            crate::progress::beat();
             let buf = st.buf.as_ref().unwrap().as_slice()?;
             for (pi, slot, off, bytes) in batch {
                 let p = &host.parts[pi];

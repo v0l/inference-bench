@@ -1,4 +1,5 @@
 use crate::engine::Assets;
+use crate::progress::Pulse;
 use crate::runtime::{Layout, Runtime, Sampling, kv_block_bytes};
 use crate::sched::{self, ChainMetrics, Config, Event, Executor, Finish, GpuExecutor, PipelineExecutor, Scheduler, SeqId};
 pub use crate::sessions::SessionOptions;
@@ -486,30 +487,6 @@ struct Live {
     started: Instant,
 }
 
-pub struct Pulse {
-    origin: Instant,
-    busy_since_ms: std::sync::atomic::AtomicU64,
-}
-
-impl Pulse {
-    fn new() -> Self {
-        Pulse { origin: Instant::now(), busy_since_ms: std::sync::atomic::AtomicU64::new(0) }
-    }
-
-    fn enter(&self) {
-        self.busy_since_ms.store(self.origin.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
-    }
-
-    fn leave(&self) {
-        self.busy_since_ms.store(0, Ordering::SeqCst);
-    }
-
-    fn stalled_for(&self) -> Option<Duration> {
-        let since = self.busy_since_ms.load(Ordering::SeqCst);
-        (since > 0).then(|| self.origin.elapsed().saturating_sub(Duration::from_millis(since - 1)))
-    }
-}
-
 type Inflight = Arc<Mutex<Vec<(Sender<SeqEvent>, Arc<AtomicBool>)>>>;
 
 pub const HUNG_MARKER: &str = "the engine stopped responding";
@@ -579,10 +556,10 @@ impl Core {
         let (ready_tx, ready) = channel::<Result<bool>>();
         let stats = Arc::new(Mutex::new(Stats { kv_block_bytes, ..Stats::default() }));
         let shared = stats.clone();
-        let pulse = Arc::new(Pulse::new());
+        let pulse = Arc::new(Pulse::default());
         let thread_pulse = pulse.clone();
         let span = tracing::Span::current();
-        let thread = std::thread::Builder::new().name("specrt-serve".into()).spawn(move || span.in_scope(|| engine(ready_tx, inbox, shared, thread_pulse))).context("serving thread")?;
+        let thread = std::thread::Builder::new().name("specrt-serve".into()).spawn(move || span.in_scope(|| crate::progress::with_pulse(Some(thread_pulse.clone()), || engine(ready_tx, inbox, shared, thread_pulse)))).context("serving thread")?;
         let vision = ready.recv().context("the serving thread stopped while loading")??;
         let failure = Arc::new(Mutex::new(None));
         let inflight: Inflight = Default::default();
@@ -1653,6 +1630,37 @@ mod watchdog_tests {
         core.stop();
     }
 
+    #[test]
+    fn a_slow_step_that_keeps_making_progress_does_not_trip_the_watchdog() {
+        let core = Core::spawn(512, 1, Some(Duration::from_millis(200)), None, |ready, inbox, _stats, pulse| {
+            let _ = ready.send(Ok(false));
+            let Ok(job) = inbox.recv() else { return };
+            pulse.enter();
+            std::thread::scope(|scope| {
+                let carried = crate::progress::pulse();
+                scope.spawn(move || {
+                    crate::progress::with_pulse(carried, || {
+                        for _ in 0..40 {
+                            std::thread::sleep(Duration::from_millis(20));
+                            crate::progress::beat();
+                        }
+                    })
+                });
+            });
+            pulse.leave();
+            let _ = job.events.send(SeqEvent::Failed("ran to the end".into()));
+        })
+        .unwrap();
+        let (j, rx) = job();
+        core.submit(j).unwrap();
+        match rx.recv_timeout(Duration::from_secs(5)).expect("the step must finish") {
+            SeqEvent::Failed(e) => assert_eq!(e, "ran to the end"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(core.failure(), None);
+        core.stop();
+    }
+
     struct CountingExec {
         plans: Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1706,7 +1714,7 @@ mod watchdog_tests {
         let (stays, stays_rx) = media_job(false);
         tx.send(stays).unwrap();
         drop(tx);
-        run(&mut sched, inbox, Arc::new(Mutex::new(Stats::default())), Arc::new(Pulse::new()));
+        run(&mut sched, inbox, Arc::new(Mutex::new(Stats::default())), Arc::new(Pulse::default()));
         for rx in gone_rx {
             assert!(matches!(rx.try_recv().unwrap(), SeqEvent::Finished { finish: Finish::Cancelled, .. }));
         }
@@ -1776,7 +1784,7 @@ mod watchdog_tests {
         image.request.max_tokens = 4;
         image.request.media = vec![sched::MediaInput { processed: crate::vision::Processed::Image(crate::vision::Patches { grid: [1, 4, 4], data: vec![0.0; 16], layout: [0, 0] }), hash: [3; 32] }];
         tx.send(image).unwrap();
-        let engine = std::thread::spawn(move || run(&mut sched, inbox, Arc::new(Mutex::new(Stats::default())), Arc::new(Pulse::new())));
+        let engine = std::thread::spawn(move || run(&mut sched, inbox, Arc::new(Mutex::new(Stats::default())), Arc::new(Pulse::default())));
         let deadline = Instant::now() + Duration::from_secs(5);
         while !started.load(Ordering::SeqCst) {
             assert!(Instant::now() < deadline, "the encoder never started");
@@ -1856,7 +1864,7 @@ mod watchdog_tests {
         let (tx, inbox) = channel::<Job>();
         let stats = Arc::new(Mutex::new(Stats::default()));
         let shared = stats.clone();
-        let engine = std::thread::spawn(move || run(&mut sched, inbox, shared, Arc::new(Pulse::new())));
+        let engine = std::thread::spawn(move || run(&mut sched, inbox, shared, Arc::new(Pulse::default())));
         let (first, first_rx) = job();
         tx.send(first).unwrap();
         loop {

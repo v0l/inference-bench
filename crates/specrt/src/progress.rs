@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
@@ -51,6 +53,71 @@ impl PartialEq for Sink {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+#[derive(Debug)]
+pub struct Pulse {
+    origin: Instant,
+    busy_since_ms: AtomicU64,
+    beats: AtomicU64,
+}
+
+impl Default for Pulse {
+    fn default() -> Self {
+        Pulse { origin: Instant::now(), busy_since_ms: AtomicU64::new(0), beats: AtomicU64::new(0) }
+    }
+}
+
+impl Pulse {
+    fn now_ms(&self) -> u64 {
+        self.origin.elapsed().as_millis() as u64 + 1
+    }
+
+    pub fn enter(&self) {
+        self.busy_since_ms.store(self.now_ms(), Ordering::SeqCst);
+    }
+
+    pub fn leave(&self) {
+        self.busy_since_ms.store(0, Ordering::SeqCst);
+    }
+
+    pub fn beat(&self) {
+        self.beats.fetch_add(1, Ordering::Relaxed);
+        let now = self.now_ms();
+        let _ = self.busy_since_ms.try_update(Ordering::SeqCst, Ordering::SeqCst, |since| (since > 0).then_some(now));
+    }
+
+    pub fn beats(&self) -> u64 {
+        self.beats.load(Ordering::Relaxed)
+    }
+
+    pub fn stalled_for(&self) -> Option<Duration> {
+        let since = self.busy_since_ms.load(Ordering::SeqCst);
+        (since > 0).then(|| self.origin.elapsed().saturating_sub(Duration::from_millis(since - 1)))
+    }
+}
+
+thread_local! {
+    static PULSE: RefCell<Option<Arc<Pulse>>> = const { RefCell::new(None) };
+}
+
+pub fn pulse() -> Option<Arc<Pulse>> {
+    PULSE.with(|p| p.borrow().clone())
+}
+
+pub fn with_pulse<T>(pulse: Option<Arc<Pulse>>, f: impl FnOnce() -> T) -> T {
+    let previous = PULSE.with(|p| p.replace(pulse));
+    let out = f();
+    PULSE.with(|p| *p.borrow_mut() = previous);
+    out
+}
+
+pub fn beat() {
+    PULSE.with(|p| {
+        if let Some(pulse) = p.borrow().as_ref() {
+            pulse.beat();
+        }
+    });
 }
 
 thread_local! {

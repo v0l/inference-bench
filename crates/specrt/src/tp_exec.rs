@@ -83,6 +83,7 @@ impl TpExecutor {
             let (out, replies) = channel::<Result<Reply>>();
             let (spec, ready, fabric) = (spec.clone(), ready_tx.clone(), fabric.clone());
             let sink = crate::progress::current();
+            let pulse = crate::progress::pulse();
             let handle = std::thread::Builder::new()
                 .name(format!("specrt-tp{rank}"))
                 .spawn(move || {
@@ -102,11 +103,13 @@ impl TpExecutor {
                         }
                     };
                     let _ = me.rt.context().bind_to_thread();
-                    while let Ok(job) = inbox.recv() {
-                        if out.send(job(&mut me)).is_err() {
-                            break;
+                    crate::progress::with_pulse(pulse, || {
+                        while let Ok(job) = inbox.recv() {
+                            if out.send(job(&mut me)).is_err() {
+                                break;
+                            }
                         }
-                    }
+                    })
                 })
                 .context("spawn a tensor parallel rank")?;
             workers.push(Worker { jobs, replies, handle: Some(handle) });

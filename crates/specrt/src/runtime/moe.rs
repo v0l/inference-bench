@@ -412,6 +412,7 @@ impl Runtime {
         let groups: Vec<&[usize]> = if used.is_empty() { vec![&[][..]] } else { used.chunks(cache.slots).collect() };
         for (g, group) in groups.iter().enumerate() {
             let staged = cache.stage(&self.stream, w.index, host, group, g == 0 && has_shared, n >= GROUP_MIN_TOKENS)?;
+            crate::progress::beat();
             cache.count_load(loading.elapsed().as_nanos() as u64);
             let slot_of: std::collections::HashMap<usize, usize> = staged.mapping.iter().copied().collect();
             let remapped: Vec<i32> = routed
@@ -468,6 +469,7 @@ impl Runtime {
         }
         for (g, group) in groups.iter().enumerate() {
             cache.load_group(&self.stream, w.index, host, group, g == 0 && has_shared, (&w.gate_up_bias, &w.down_bias))?;
+            crate::progress::beat();
             let slot_of: std::collections::HashMap<usize, usize> = group.iter().map(|&(e, s, _)| (e, s)).collect();
             let remapped: Vec<i32> = routed
                 .iter()

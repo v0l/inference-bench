@@ -349,7 +349,8 @@ impl Pipeline {
                 .enumerate()
                 .map(|(i, ((mut lane, tx), rx))| {
                     let chunks = &chunks;
-                    scope.spawn(move || -> Result<(Option<u32>, Duration)> {
+                    let pulse = crate::progress::pulse();
+                    let work = move || -> Result<(Option<u32>, Duration)> {
                         let (rt, st) = lane.parts();
                         let mut busy = Duration::ZERO;
                         let mut token = None;
@@ -371,7 +372,8 @@ impl Pipeline {
                             }
                         }
                         Ok((token, busy))
-                    })
+                    };
+                    scope.spawn(move || crate::progress::with_pulse(pulse, work))
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("stage thread panicked")))).collect()

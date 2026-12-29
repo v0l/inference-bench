@@ -98,10 +98,7 @@ impl PlanBackend<Run<'_>> for Runtime {
     }
 
     fn leave_layer(&self, layer: usize) -> Result<()> {
-        match &self.streamer {
-            Some(s) => s.leave(layer, &self.stream),
-            None => Ok(()),
-        }
+        Runtime::leave_layer(self, layer)
     }
 }
 
