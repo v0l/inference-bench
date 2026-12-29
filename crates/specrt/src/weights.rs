@@ -557,7 +557,7 @@ impl Checkpoint {
 
     pub fn has(&self, name: &str) -> bool {
         match &self.gguf {
-            Some(g) => g.constant(name).is_some() || g.tensor_for_hf(name).is_some_and(|n| g.tensors.contains_key(&n)),
+            Some(g) => g.constant(name).is_some() || matches!(g.projected(name), Ok(Some(_))) || g.tensor_for_hf(name).is_some_and(|n| g.tensors.contains_key(&n)),
             None => self.names.contains_key(name) || self.joined.contains_key(name),
         }
     }
@@ -1108,6 +1108,19 @@ impl Checkpoint {
     fn gguf_f32(&self, g: &Gguf, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
         if let Some(value) = g.constant(name) {
             return Ok(vec![value; shape.iter().product()]);
+        }
+        if let Some((projector, parts)) = g.projected(name)? {
+            let width: usize = shape.iter().skip(1).product();
+            let fits = parts.iter().all(|t| t.shape.iter().skip(1).product::<usize>() == width) && parts.iter().map(|t| t.shape.first().copied().unwrap_or(0)).sum::<usize>() == shape[0];
+            ensure!(fits, "{name} has shapes {:?} in the projector, expected {shape:?}", parts.iter().map(|t| &t.shape).collect::<Vec<_>>());
+            let mut out = vec![0f32; shape.iter().product()];
+            let mut at = 0;
+            for t in parts {
+                let values = t.shape.iter().product::<usize>();
+                crate::gguf::dequantize(t.kind, projector.data(t), &mut out[at..at + values]).with_context(|| name.to_string())?;
+                at += values;
+            }
+            return Ok(out);
         }
         let (info, data) = self.gguf_tensor(g, name, shape)?;
         let mut out = vec![0f32; shape.iter().product()];

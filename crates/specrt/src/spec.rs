@@ -3333,11 +3333,7 @@ impl Spec {
         }
         for (class, q) in [("[attention]", self.attention.quant), ("[linear_attention]", self.linear_attention.as_ref().and_then(|l| l.quant))] {
             let Some(q) = q else { continue };
-            ensure!(
-                matches!(q, Quant::Nvfp4G16 | Quant::Mxfp8) && self.quant == Quant::Bf16,
-                "{class} quant {q:?} beside {:?} is not supported (nvfp4_g16 and mxfp8 beside bf16 are)",
-                self.quant
-            );
+            ensure!(matches!(q, Quant::Nvfp4G16 | Quant::Mxfp8) && self.quant == Quant::Bf16, "{class} quant {q:?} beside {:?} is not supported (nvfp4_g16 and mxfp8 beside bf16 are)", self.quant);
         }
         if self.quant.is_fp8() {
             let block = 128;

@@ -28,6 +28,7 @@ pub struct Job {
     pub text: String,
     pub voice: Option<PathBuf>,
     pub seed: u64,
+    pub lexicon: text::Lexicon,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -171,7 +172,8 @@ impl Speak for Speaker {
             self.voice(p)?;
         }
         let voice = job.voice.as_ref().map(|p| &self.voices[p]);
-        let normalised = self.norm.apply(&job.text).into_owned();
+        let worded = job.lexicon.apply(&job.text);
+        let normalised = self.norm.apply(&worded).into_owned();
         let chunks: Vec<plan::Chunk> = plan::chunks(&self.tok, &normalised, &self.tts.rules)?.into_iter().filter(|c| !c.tokens.is_empty()).collect();
         let mut out = Spoken::default();
         let mut frame = 0u64;

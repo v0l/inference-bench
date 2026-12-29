@@ -278,12 +278,15 @@ fn the_fp4_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
 fn the_batch_and_swap_rules_split_k_and_reduce_to_a_cpu_gemm() {
     let t = Target::sm_120();
     let (n, k) = (64, 512);
-    for wf in [WeightFormat::Fp8, WeightFormat::Fp4] {
-        for (epi, bias) in [(Epilogue::Store, wf == WeightFormat::Fp8), (Epilogue::Act, false)] {
+    for wf in [WeightFormat::Fp8, WeightFormat::Mxfp8, WeightFormat::Fp4] {
+        for (epi, bias) in [(Epilogue::Store, wf != WeightFormat::Fp4), (Epilogue::Act, false)] {
             for splits in [1, 3] {
                 let batch = BatchShape { tokens: 8, warps: 2, stages: 3, mj: 1 };
                 let r = rule::batch_rule("b", n, k, wf, batch, true, &epi_stages(epi, bias, n as usize));
                 check(&format!("batch {wf:?} {epi:?} splits={splits}"), &t, &r, epi, bias, 5, splits);
+                if wf == WeightFormat::Mxfp8 {
+                    continue;
+                }
                 let swap = SwapShape { tokens: 8, warps: 2, mj: 1, depth: 2 };
                 let scale = (wf == WeightFormat::Fp8).then_some(Fp8Scale::Block);
                 let r = rule::swap_rule("s", n, k, wf, scale, swap, &epi_stages(epi, bias, n as usize));
