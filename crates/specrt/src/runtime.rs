@@ -1419,6 +1419,9 @@ pub fn load_modules(spec: &Spec, layout: Layout, target: &kir::Target) -> Result
     if staged.draft_head_quant() == Some(crate::spec::Quant::Nvfp4G16) {
         modules.push(crate::nvfp4::weight_quant_module(target)?);
     }
+    if let Some(own) = staged.drafter_spec() {
+        modules.push(Module::drafter_experts(&own, target)?);
+    }
     if let Some(v) = &staged.vision {
         modules.push(crate::vision_encoder::encoder_module(&v.config, staged.runtime.vision.precision, target)?);
     }

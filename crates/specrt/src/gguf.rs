@@ -594,8 +594,40 @@ impl Gguf {
                 ExpertFormat::Mxfp4 => (Some(crate::dequant::MXFP4), None),
             };
         }
+        if let Some(block) = spec.mtp.as_mut().and_then(|m| m.block.as_mut())
+            && let Some(drafter) = self.drafter()?
+        {
+            block.expert_block = drafter.drafter_expert_block()?;
+        }
         spec.stored = self.stored_sizes(spec)?;
         Ok(())
+    }
+
+    fn draft_section(&self) -> Option<(&Pack, &Naming, &crate::family::FamilyGgufDraft)> {
+        let (pack, naming) = (self.pack()?, self.naming()?);
+        let draft = naming.family.draft.as_ref().filter(|d| pack.has_section(&d.section))?;
+        Some((pack, naming, draft))
+    }
+
+    pub fn has_drafter(&self) -> bool {
+        self.draft_section().is_some()
+    }
+
+    pub fn drafter(&self) -> Result<Option<Gguf>> {
+        let Some((pack, naming, draft)) = self.draft_section() else { return Ok(None) };
+        let mut out = pack.gguf(&draft.section)?;
+        let arch = out.architecture()?;
+        ensure!(arch == draft.architecture, "section {} holds a {arch} model, expected {}", draft.section, draft.architecture);
+        let layers = out.count(&format!("{arch}.block_count")).with_context(|| format!("section {} has no {arch}.block_count", draft.section))?;
+        out.naming = std::sync::OnceLock::from(Some(Naming { family: naming.family.drafter_names(draft, layers), main_layers: layers }));
+        Ok(Some(out))
+    }
+
+    fn drafter_expert_block(&self) -> Result<Option<crate::dequant::BlockFormat>> {
+        let name = self.tensor_for_hf("mtp.0.mlp.experts.gate_proj.weight").context("the drafter names no routed experts")?;
+        let info = self.tensor(&name).with_context(|| format!("{name} is not in the drafter"))?;
+        ensure!(info.kind == GgmlType::Other(crate::basalt::MXFP4_TYPE), "the drafter's routed experts are {}, only MXFP4 is supported", info.kind.name());
+        Ok(Some(crate::dequant::MXFP4))
     }
 
     pub fn weight_label(&self) -> Result<String> {
@@ -712,6 +744,7 @@ impl Gguf {
                     image_bias: false,
                     expert_block: None,
                     expert_trellis: None,
+                    shared_bf16: false,
                     gate_up_interleaved: false,
                     router_bias: false,
                     expert_bias: false,
@@ -858,6 +891,10 @@ impl Gguf {
             if let Some(value) = self.config_value(entry, arch).with_context(|| format!("[gguf.config] {path}"))? {
                 set_dotted(&mut config, path, value)?;
             }
+        }
+        if let (Some(draft), Some(drafter)) = (&names.draft, self.drafter()?) {
+            let layers = drafter.naming().map_or(0, |n| n.main_layers);
+            set_dotted(&mut config, &draft.layers_key, layers.into())?;
         }
         let mut spec = Spec::from_hf_config_serving_in(registry, &Json::Object(config).to_string())?;
         spec.name = self.string("general.name").unwrap_or(arch).to_lowercase().replace(' ', "-");

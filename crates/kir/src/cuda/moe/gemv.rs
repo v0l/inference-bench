@@ -17,7 +17,12 @@ fn dot_bf16() -> &'static str {
     "        acc = dot_bf16<K>(w, (int)at, xs, lane);\n"
 }
 
-fn dot() -> String {
+fn dot_mx_shared_bf16() -> String {
+    format!("        if (expert >= MOE_LOCAL) {{\n            acc = dot_bf16<K>((const void*)g, (int)(at - (size_t)MOE_LOCAL * ROWS), xs, lane);\n        }} else {{\n{}        }}\n", dot_mx())
+}
+
+fn dot(shared_bf16: bool) -> String {
+    let mx = if shared_bf16 { dot_mx_shared_bf16() } else { dot_mx().to_string() };
     format!(
         "template <int Q, int K, int ROWS>\n{}",
         prim::device(
@@ -27,7 +32,7 @@ fn dot() -> String {
             &format!(
                 "    size_t at = (size_t)expert * ROWS + row;\n    float acc = 0.0f;\n    if (Q == 1) {{\n{}    }} else if (Q == 3) {{\n{}    }} else if (Q == 2) {{\n{}    }} else {{\n{}    }}\n    return warp_sum(acc);\n",
                 dot_fp4(),
-                dot_mx(),
+                mx,
                 dot_fp8(),
                 dot_bf16()
             )
@@ -235,13 +240,13 @@ fn entries(out: &mut String, stem: &str, args: &str, impl_name: &str, call: &str
     }
 }
 
-pub fn gemv(fp8_row_block: usize) -> String {
+pub fn gemv(fp8_row_block: usize, shared_bf16: bool) -> String {
     let mut out = String::new();
     out.push_str(&prim::fp8_grid(fp8_row_block));
     out.push_str(&prim::e2m1_to_f32("moe_e2m1"));
     out.push_str(&prim::multi_row_dot("moe_rows_fp4", prim::RowFormat::Fp4Rows { decode: "moe_e2m1" }, prim::RowLoad { unroll: 0, stream: false }));
     out.push_str(&prim::multi_row_dot("moe_rows_mx", prim::RowFormat::Mx { decode: "moe_e2m1", block: "MOE_BLOCK" }, prim::RowLoad { unroll: 0, stream: false }));
-    out.push_str(&dot());
+    out.push_str(&dot(shared_bf16));
     out.push_str(&up_impl("moe_up_impl", "moe_dot", false));
     out.push_str(&down_impl("moe_down_impl", "moe_dot", false));
     out

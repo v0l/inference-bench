@@ -72,6 +72,7 @@ pub struct MoeShape {
     pub expert_scale: bool,
     pub fp8_channel: bool,
     pub pair1: bool,
+    pub block_shared_bf16: bool,
 }
 
 pub(crate) fn f32_literal(v: f64) -> String {

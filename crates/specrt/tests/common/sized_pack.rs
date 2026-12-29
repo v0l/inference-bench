@@ -34,7 +34,19 @@ impl Drop for SizedPack {
     }
 }
 
+fn drafter_header() -> Vec<u8> {
+    let text = |s: &str| [&(s.len() as u64).to_le_bytes()[..], s.as_bytes()].concat();
+    let mut out = [&b"GGUF"[..], &3u32.to_le_bytes(), &1u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
+    out.extend([text("general.architecture"), 8u32.to_le_bytes().to_vec(), text("dflash")].concat());
+    out.extend([text("dflash.block_count"), 4u32.to_le_bytes().to_vec(), 3u32.to_le_bytes().to_vec()].concat());
+    out.extend([text("blk.0.ffn_gate_exps.weight"), 3u32.to_le_bytes().to_vec()].concat());
+    out.extend([5120u64, 2304, 128].iter().flat_map(|d| d.to_le_bytes()));
+    out.extend([&39u32.to_le_bytes()[..], &0u64.to_le_bytes()].concat());
+    out
+}
+
 fn write(path: &Path, sizes: &Value) {
+    let drafter = drafter_header();
     let sections = sizes["sections"].as_array().unwrap();
     let meta = serde_json::to_vec(&sizes["meta"]).unwrap();
     let layout = sizes["layout"].as_str().unwrap().as_bytes();
@@ -50,9 +62,10 @@ fn write(path: &Path, sizes: &Value) {
         let content: &[u8] = match name {
             "meta" => &meta,
             "experts.layout" => layout,
+            "dspark/gguf" => &drafter,
             _ => &[],
         };
-        let bytes = if content.is_empty() { s[2].as_u64().unwrap() } else { content.len() as u64 };
+        let bytes = if content.is_empty() || name == "dspark/gguf" { s[2].as_u64().unwrap() } else { content.len() as u64 };
         let entry = &mut header[64 + i * 128..][..128];
         entry[..name.len()].copy_from_slice(name.as_bytes());
         entry[64..72].copy_from_slice(&offset.to_le_bytes());
