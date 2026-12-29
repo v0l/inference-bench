@@ -38,6 +38,14 @@ pub fn expert_type_name(id: u32) -> String {
     pair1_trellis(id).map_or_else(|| GgmlType::from_id(id).name(), |t| format!("STQ-PAIR1 {} bpw", t.bits()))
 }
 
+pub const MXFP4_TYPE: u32 = 39;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpertFormat {
+    Pair1(Trellis),
+    Mxfp4,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pair1Linear {
     pub trellis: Trellis,
@@ -441,6 +449,19 @@ impl Pack {
         }
         let section = self.find("experts").context("the pack has an experts.layout and no experts section")?;
         parse_expert_layout(self.text("experts.layout")?, section.bytes).map(Some)
+    }
+
+    pub fn expert_format(&self) -> Result<Option<ExpertFormat>> {
+        let Some(layout) = self.expert_layout()? else { return Ok(None) };
+        let types: std::collections::BTreeSet<u32> = layout.experts.iter().flat_map(|e| [e.gate_up, e.up, e.down]).collect();
+        if types.iter().all(|&t| t == MXFP4_TYPE) {
+            return Ok(Some(ExpertFormat::Mxfp4));
+        }
+        if let Some(widest) = types.iter().map(|&t| pair1_trellis(t)).collect::<Option<Vec<_>>>().and_then(|t| t.into_iter().max_by_key(|t| t.words)) {
+            return Ok(Some(ExpertFormat::Pair1(widest)));
+        }
+        let names: Vec<String> = types.into_iter().map(expert_type_name).collect();
+        bail!("the engine runs routed experts that are all STQ PAIR1 or all MXFP4, this pack has {}", names.join(", "))
     }
 
     pub fn expert(&self, expert: &Expert) -> Result<&[u8]> {

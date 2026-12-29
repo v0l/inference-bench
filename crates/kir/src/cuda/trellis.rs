@@ -307,7 +307,7 @@ fn shared_rows() -> String {
     )
 }
 
-const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];\n    if (expert == 0) return;\n    expert -= 1;\n    bool sh = eid >= MOE_LOCAL;\n    size_t shi = expert;\n";
+const TR_TABLE_RESOLVE: &str = "    int eid = expert;\n    expert = tbl[expert];\n    if (expert == 0) return;\n    expert -= 1;\n    bool sh = eid >= MOE_LOCAL;\n    size_t shi = expert - soff;\n";
 const TR_PLAIN_RESOLVE: &str = "    bool sh = expert >= sfrom;\n    size_t shi = expert - soff;\n";
 
 fn by_id(body: String, table: bool) -> String {
@@ -315,7 +315,7 @@ fn by_id(body: String, table: bool) -> String {
 }
 
 fn up_impl(name: &str, table: bool, paired: bool) -> String {
-    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
+    let (extra, resolve) = if table { (", const int* tbl, int soff", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,
@@ -363,7 +363,7 @@ fn up_impl(name: &str, table: bool, paired: bool) -> String {
 }
 
 fn down_impl(name: &str, table: bool, paired: bool) -> String {
-    let (extra, resolve) = if table { (", const int* tbl", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
+    let (extra, resolve) = if table { (", const int* tbl, int soff", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
         threads = crate::moe::EXPERT_THREADS,

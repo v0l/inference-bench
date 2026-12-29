@@ -14,6 +14,8 @@ constexpr int GG_IQ1M = 14;
 constexpr int GG_IQ4NL = 15;
 constexpr int GG_IQ4XS = 16;
 
+#ifndef GG_SCALAR_READERS
+#define GG_SCALAR_READERS
 __device__ __forceinline__ float gg_f16(unsigned short h) {
     float r;
     asm("cvt.f32.f16 %0, %1;" : "=f"(r) : "h"(h));
@@ -28,6 +30,7 @@ __device__ __forceinline__ unsigned gg_u32(const unsigned char* p) {
     return __ldg((const unsigned*)p);
 }
 
+#endif
 __device__ __forceinline__ int gg_bytes(int type) {
     switch (type) {
         case GG_Q4K: return 144;

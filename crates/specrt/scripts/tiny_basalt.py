@@ -40,6 +40,9 @@ CHAT = "{% for m in messages %}<s>{{ m.content }}</s>{% endfor %}"
 PART_GB = 0.008
 PAIR1_EXPERTS = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 1), (1, 3)]
 PAIR1_STRIDE = 7
+SIZED = "v41-stq-sizes.json.gz"
+PROMPT = 40
+GREEDY = 32
 
 
 def vocabulary():
@@ -201,7 +204,8 @@ def main():
     torch.set_num_threads(4)
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.iterdir():
-        old.unlink()
+        if old.name != SIZED:
+            old.unlink()
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         stored = checkpoint(t / "ck")
@@ -234,6 +238,7 @@ def main():
             store(p)
         (OUT / "checkpoint-config.json").write_bytes((t / "ck" / "config.json").read_bytes())
         pair1_reference(blobs)
+        greedy_reference(t / "ck", blobs)
         (OUT / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
 
 
@@ -243,6 +248,53 @@ def dequantised(folder):
     values = tiny.quantise_real(bf16)[1]
     values.update({n: tiny.fp8_blocks(w)[2] for n, w in bf16.items() if "shared_experts" in n and w.dim() == 2})
     return values
+
+
+def pair1_experts(blobs):
+    out = {}
+    linears = (("w1", HIDDEN, INTER), ("w3", HIDDEN, INTER), ("w2", INTER, HIDDEN))
+    for (l, e), (gu, d, blob) in blobs.items():
+        ns = [24 + 2 * (t - 192) for t in (gu, gu, d)]
+        at, tiles = 0, []
+        for (_, k, m), n in zip(linears, ns):
+            words = k * m // 256 * n
+            tiles.append(np.frombuffer(blob, "<u2", words, at))
+            at += 2 * words
+        for (role, k, m), n, stored in zip(linears, ns, tiles):
+            suh = np.frombuffer(blob, "<f2", k, at)
+            svh = np.frombuffer(blob, "<f2", m, at + 2 * k)
+            at += 2 * (k + m)
+            dense = codec.weight(codec.pair_major_to_pack(stored, k // 16, m // 16, n), suh, svh, n)
+            out[f"layers.{l}.ffn.experts.{e}.{role}.weight"] = torch.from_numpy(dense.T.astype("<f4"))
+    return out
+
+
+def greedy_reference(folder, blobs):
+    c = json.loads((folder / "config.json").read_text())["text_config"]
+    tokens = vocabulary() + ADDED
+    tmap, _ = release.engram_token_map(tokens, set(range(len(vocabulary()), len(tokens))))
+    fp4 = tiny.quantise_real(tiny.tensors(c))[1]
+    stq = dict(dequantised(folder), **pair1_experts(blobs))
+    ids = torch.randint(0, len(vocabulary()), (PROMPT,), generator=torch.Generator().manual_seed(tiny.SEED + 7)).tolist()
+    out = {"tokens": ids, "vocab": len(tokens)}
+    table = "layers.1.engram.embed.weight"
+    q6k = dict(stq, **{table: q6k_table(stq[table].shape[0])[1]})
+    for name, weights in ((NAME, fp4), (STQ_NAME, stq), (f"{STQ_NAME}-q6k", q6k)):
+        model = tiny.Model(c, weights, tmap)
+        with torch.inference_mode():
+            logits = model.forward(ids)
+            seq, margin = list(ids), float("inf")
+            for _ in range(GREEDY):
+                top = model.forward(seq)[-1].topk(2)
+                margin = min(margin, float(top.values[0] - top.values[1]))
+                seq.append(int(top.indices[0]))
+        path = OUT / f"{name}.logits.bin"
+        path.write_bytes(logits.float().numpy().astype("<f4").tobytes())
+        store(path)
+        path.unlink()
+        out[name] = {"greedy": seq[PROMPT:], "margin": margin, "scale": float(logits.abs().max())}
+        print(name, "greedy", seq[PROMPT:], "smallest margin", margin, "logit scale", out[name]["scale"])
+    (OUT / "greedy.json").write_text(json.dumps(out, sort_keys=True) + "\n")
 
 
 def values_digest(tensors):
@@ -276,13 +328,18 @@ def expert_values(values):
     return [values_digest([values[f"layers.{l}.ffn.experts.{e}.{w}.weight"] for e in range(EXPERTS)]) for l in range(LAYERS) for w in roles]
 
 
+def q6k_table(rows):
+    q6k = np.random.default_rng(14).integers(0, 256, (rows, 210), np.uint8)
+    q6k[:, 208:] = np.frombuffer(np.full(rows, 1 / 4096, "<f2").tobytes(), np.uint8).reshape(-1, 2)
+    return q6k, torch.from_numpy(np.ascontiguousarray(ggufq.dequantize(q6k, ggufq.GGMLQuantizationType.Q6_K)))
+
+
 def engram_variants(values):
     table = torch.cat([t.float() for t in engram_tables(values)])
-    q6k = np.random.default_rng(14).integers(0, 256, (table.shape[0], 210), np.uint8)
-    q6k[:, 208:] = np.frombuffer(np.full(table.shape[0], 1 / 4096, "<f2").tobytes(), np.uint8).reshape(-1, 2)
+    q6k, q6k_values = q6k_table(table.shape[0])
     codes, scales, mx = tiny.mxfp4(table)
     rows = {
-        "q6k": (14, q6k.tobytes(), torch.from_numpy(np.ascontiguousarray(ggufq.dequantize(q6k, ggufq.GGMLQuantizationType.Q6_K)))),
+        "q6k": (14, q6k.tobytes(), q6k_values),
         "mxfp4": (39, experts_codec.mxfp4_rows(codes.view(torch.uint8).numpy(), scales.numpy()).tobytes(), mx),
     }
     out = {}

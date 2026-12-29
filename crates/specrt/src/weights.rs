@@ -2376,7 +2376,10 @@ impl Checkpoint {
     }
 
     fn moe_layer_searched(&self, spec: &Spec, p: &str, quant: Quant, search: bool) -> Result<MoeWeights> {
-        if let Some(g) = &self.gguf {
+        let pack = self.gguf.as_ref().and_then(|g| g.pack()).filter(|p| p.has_experts());
+        if let Some(g) = &self.gguf
+            && pack.is_none()
+        {
             let global: usize = p.rsplit('.').next().and_then(|n| n.parse().ok()).context("GGUF layer index")?;
             return self.gguf_moe_layer(g, spec, global);
         }
@@ -2455,6 +2458,7 @@ impl Checkpoint {
         };
         let shared_gate = if m.shared_gate { Some(self.floats(&format!("{shared_module}_gate.weight"), &[1, router_cols])?) } else { None };
         let (gate, up, down) = match &m.expert_block {
+            _ if pack.is_some() => self.pack_moe_stacks(pack.context("a pack")?, spec, p, &shared_module)?,
             _ if m.expert_trellis.is_some() => {
                 let t = m.expert_trellis.unwrap();
                 ensure!(local == e, "trellis experts do not support an expert split yet");
@@ -2548,6 +2552,40 @@ impl Checkpoint {
             up,
             down,
         })
+    }
+
+    fn pack_moe_stacks(&self, pack: &crate::basalt::Pack, spec: &Spec, p: &str, shared_module: &str) -> Result<(Stacked, Stacked, Stacked)> {
+        let m = spec.moe.as_ref().context("no [moe]")?;
+        let (h, inter, shared) = (m.width(spec.dims.hidden), m.expert_intermediate, m.shared_slots());
+        let layout = pack.expert_layout()?.context("the pack has no expert layout")?;
+        ensure!(layout.experts_per_layer == m.experts, "the pack has {} experts per layer, the model has {}", layout.experts_per_layer, m.experts);
+        let layer = layer_index(p);
+        let first = layer * m.experts + m.first_expert();
+        let experts = layout.experts.get(first..first + m.local_experts()).filter(|e| e.iter().all(|e| e.layer == layer)).with_context(|| format!("the pack has no experts for layer {layer}"))?;
+        ensure!(shared <= 1, "a pack takes at most one shared expert");
+        let shared_name = |_: usize, which: &str| format!("{shared_module}.{which}_proj");
+        let dims = [("gate", inter, h), ("up", inter, h), ("down", h, inter)];
+        let mut stacks = match &m.expert_block {
+            Some(_) => mxfp4_stacks(pack, experts)?,
+            None => pair1_stacks(pack, experts)?,
+        };
+        for (stack, (which, rows, cols)) in stacks.iter_mut().zip(dims) {
+            if shared == 0 {
+                continue;
+            }
+            match stack {
+                Stacked::Trellis { shared, .. } => shared.extend_from_slice(&self.bf16(&format!("{}.weight", shared_name(0, which)), &[rows, cols])?),
+                Stacked::Block { packed, scales } => {
+                    let format = m.expert_block.context("block experts need a block format")?;
+                    let Stacked::Block { packed: p, scales: s } = self.block_per_expert(&format, &shared_name, 0, 1, which, rows, cols)? else { bail!("shared {which} did not pack") };
+                    packed.extend(p);
+                    scales.extend(s);
+                }
+                _ => bail!("pack experts are trellis or block stacks"),
+            }
+        }
+        let [gate, up, down] = stacks;
+        Ok((gate, up, down))
     }
 
     fn fused_expert_name(&self, p: &str, which: &str) -> Option<String> {

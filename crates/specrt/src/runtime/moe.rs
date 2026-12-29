@@ -530,7 +530,7 @@ impl Runtime {
         let block = kir::trellis::HADAMARD_BLOCK;
         let (up, down) = if table.is_some() { ("moe_up_t_tr", "moe_down_t_tr") } else { ("moe_up_tr", "moe_down_tr") };
         let (sfrom, soff) = match self.expert_cache.as_ref() {
-            Some(c) if !matches!(st.gate, StackWeights::Trellis { .. }) || std::ptr::eq(st, &c.stacks) => (c.slots as i32, 0i32),
+            Some(c) if std::ptr::eq(st, &c.stacks) => (c.slots as i32, c.slots as i32),
             _ => (m.local_experts() as i32, m.local_experts() as i32),
         };
         let mut b = self.launcher(self.kernel(up));
@@ -538,7 +538,7 @@ impl Runtime {
         self.stack_args(&mut b, &st.up);
         b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
         if let Some(t) = table {
-            b.arg(t);
+            b.arg(t).arg(&soff);
         } else {
             b.arg(&sfrom).arg(&soff);
         }
@@ -548,7 +548,7 @@ impl Runtime {
         self.stack_args(&mut b, &st.down);
         b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
         if let Some(t) = table {
-            b.arg(t);
+            b.arg(t).arg(&soff);
         } else {
             b.arg(&sfrom).arg(&soff);
         }
