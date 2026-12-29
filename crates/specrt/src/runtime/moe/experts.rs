@@ -39,7 +39,7 @@ impl Part {
             1 => (local, shared.max(1), shared.max(1)),
             _ => (0, entries, entries.max(1)),
         };
-        ensure!(len % by == 0, "expert tensor of {len} bytes does not split into {held} experts");
+        ensure!(len.is_multiple_of(by), "expert tensor of {len} bytes does not split into {held} experts");
         Ok(Part { offset, per: len / held, first, held, shared: row == 1 })
     }
 
@@ -84,7 +84,6 @@ pub(in crate::runtime) struct HostExperts {
     kinds: [Kind; 3],
     pub(in crate::runtime) input_globals: [f32; 3],
     parts: Vec<Part>,
-    local: usize,
 }
 
 fn as_bytes<T>(v: &[T]) -> &[u8] {
@@ -142,7 +141,7 @@ impl HostExperts {
             }
         };
         let ig = |s: &Stacked| if let Stacked::Fp4 { input_global, .. } = s { *input_global } else { 1.0 };
-        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts, local })
+        Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts })
     }
 
     pub(in crate::runtime) fn entry_bytes(&self) -> usize {
@@ -1080,7 +1079,6 @@ mod tests {
             kinds: [Kind::Block, Kind::Block, Kind::Block],
             input_globals: [1.0; 3],
             parts: vec![Part { offset: 0, per: 10_000_000, first: 0, held: 0, shared: false }, Part { offset: 0, per: 8_800_000, first: 0, held: 0, shared: false }],
-            local: 0,
         };
         assert_eq!(host.slot_bytes(), 18_800_000);
     }
