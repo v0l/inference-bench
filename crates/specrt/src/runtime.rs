@@ -2069,8 +2069,8 @@ impl Runtime {
         let (local, shared, top_k) = (m.local_experts(), m.shared_slots(), m.top_k());
         let entry = like.slot_bytes();
         let free = self.ctx.mem_get_info().map(|(f, _)| f as u64).unwrap_or(u64::MAX);
-        let resident = crate::offload::device_in_use(self.baseline_free as u64, free, weight_bytes);
         let cached_layers = self.layers.iter().filter(|l| l.moe.as_ref().is_some_and(|x| x.host.is_some())).count().max(1);
+        let resident = crate::offload::device_in_use(self.baseline_free as u64, free, weight_bytes) + (shared * cached_layers) as u64 * like.shared_bytes();
         let slots = crate::offload::expert_cache_slots(&crate::offload::SlotSizing {
             explicit: off.expert_slots,
             vram_budget: off.vram_budget,

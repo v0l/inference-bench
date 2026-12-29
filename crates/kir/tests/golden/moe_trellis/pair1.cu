@@ -214,7 +214,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_down_tr(const unsigned cha
 }
 
 extern "C" __global__ void __launch_bounds__(256) moe_up_t_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
-                                                                                     const float* eb, const float* xn, const int* idx, float* act, const int* tbl) {
+                                                                                     const float* eb, const float* xn, const int* idx, float* act, const int* tbl, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
@@ -225,7 +225,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_up_t_tr(const unsigned cha
     if (expert == 0) return;
     expert -= 1;
     bool sh = eid >= MOE_LOCAL;
-    size_t shi = expert;
+    size_t shi = expert - soff;
     int t = MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS;
     const float* x = xn + (size_t)t * MOE_WIDTH;
     float* xs = sm;
@@ -252,7 +252,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_up_t_tr(const unsigned cha
     }
 }
 
-extern "C" __global__ void __launch_bounds__(256) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl) {
+extern "C" __global__ void __launch_bounds__(256) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
@@ -263,7 +263,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_down_t_tr(const unsigned c
     if (expert == 0) return;
     expert -= 1;
     bool sh = eid >= MOE_LOCAL;
-    size_t shi = expert;
+    size_t shi = expert - soff;
     const float* x = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;

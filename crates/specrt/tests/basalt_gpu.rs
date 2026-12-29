@@ -99,7 +99,7 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         if suffix.is_empty() {
             b.arg(&sfrom).arg(&soff);
         } else {
-            b.arg(&table);
+            b.arg(&table).arg(&soff);
         }
         let config = |columns: usize, smem: u32| LaunchConfig { grid_dim: (pairs as u32, (columns / HADAMARD_BLOCK) as u32, 1), block_dim: (kir::moe::EXPERT_THREADS, 1, 1), shared_mem_bytes: smem };
         unsafe { b.launch(config(inter, module.smem["moe_up_tr"])) }.unwrap();
@@ -109,7 +109,7 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         if suffix.is_empty() {
             b.arg(&sfrom).arg(&soff);
         } else {
-            b.arg(&table);
+            b.arg(&table).arg(&soff);
         }
         unsafe { b.launch(config(hidden, module.smem["moe_down_tr"])) }.unwrap();
         stream.synchronize().unwrap();

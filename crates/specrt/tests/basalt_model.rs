@@ -76,6 +76,15 @@ fn a_tiny_stq_pack_matches_with_its_experts_behind_the_expert_cache() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn a_tiny_stq_pack_matches_with_a_pointer_table_over_the_expert_cache() {
+    matches_the_reference_with(packs::PACKS[1], |spec| {
+        spec.runtime.offload.vram_budget = u64::MAX / 4;
+        spec.runtime.offload.pointer_table = true;
+    });
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn a_tiny_stq_pack_matches_with_its_experts_spilled_to_disk() {
     let dir = std::env::temp_dir().join(format!("basalt-spill-{}", std::process::id()));
     matches_the_reference_with(packs::PACKS[1], |spec| {

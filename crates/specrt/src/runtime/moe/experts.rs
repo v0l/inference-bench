@@ -134,14 +134,18 @@ impl HostExperts {
     }
 
     pub(in crate::runtime) fn slot_bytes(&self) -> u64 {
-        self.entry_bytes().max(1) as u64
+        self.parts.iter().filter(|p| !p.shared).map(|p| p.per).sum::<usize>().max(1) as u64
+    }
+
+    pub(in crate::runtime) fn shared_bytes(&self) -> u64 {
+        self.parts.iter().filter(|p| p.shared).map(|p| p.per).sum::<usize>() as u64
     }
 
     pub(in crate::runtime) fn same_slots(&self, other: &HostExperts) -> bool {
         self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
     }
 
-    fn allocate(&self, stream: &Arc<CudaStream>, cap: usize) -> Result<Stacks> {
+    fn allocate(&self, stream: &Arc<CudaStream>, cap: usize, held: usize) -> Result<Stacks> {
         let mut per = self.parts.iter().map(|p| p.per);
         let mut one = |kind: Kind| -> Result<StackWeights> {
             Ok(match kind {
@@ -151,8 +155,8 @@ impl HostExperts {
                 Kind::Ggml => StackWeights::Ggml { data: stream.alloc_zeros(cap * per.next().unwrap())?, tables: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
                 Kind::Trellis => StackWeights::Trellis {
                     tiles: stream.alloc_zeros(cap * per.next().unwrap())?,
-                    slots: stream.alloc_zeros(cap * per.next().unwrap())?,
-                    shared: stream.alloc_zeros(cap * per.next().unwrap())?,
+                    slots: stream.alloc_zeros(cap * per.next().unwrap() / 2)?,
+                    shared: stream.alloc_zeros(held * per.next().unwrap() / 2)?,
                 },
                 Kind::Fp4 => StackWeights::Fp4 {
                     input_global: 1.0,
@@ -162,7 +166,10 @@ impl HostExperts {
                 },
             })
         };
-        Ok(Stacks { gate: one(self.kinds[0])?, up: one(self.kinds[1])?, down: one(self.kinds[2])? })
+        let stacks = Stacks { gate: one(self.kinds[0])?, up: one(self.kinds[1])?, down: one(self.kinds[2])? };
+        let (got, want) = (stacks.gate.bytes() + stacks.up.bytes() + stacks.down.bytes(), cap as u64 * self.slot_bytes() + held as u64 * self.shared_bytes());
+        ensure!(got == want, "{cap} expert cache slots and {held} shared experts allocated {got} bytes, not {want}");
+        Ok(stacks)
     }
 }
 
@@ -345,7 +352,7 @@ impl ExpertCache {
             None => None,
         };
         let ctx = compute.context().clone();
-        let stacks = like.allocate(compute, slots + held)?;
+        let stacks = like.allocate(compute, slots + held, held)?;
         let addrs = pointers(compute, &stacks);
         let (lowest, _) = cudarc::driver::result::stream::get_priority_range()?;
         let scored = (settings.policy == Policy::Score).then(|| {
@@ -541,11 +548,15 @@ impl ExpertCache {
             let buf = st.buf.as_ref().unwrap().as_slice()?;
             for (pi, slot, off, bytes) in batch {
                 let p = &host.parts[pi];
-                unsafe { cudarc::driver::result::memcpy_htod_async(self.addrs[pi] + (slot * p.per) as u64, &buf[off..off + bytes], self.copy.cu_stream()) }?;
+                unsafe { cudarc::driver::result::memcpy_htod_async(self.addrs[pi] + self.offset_of(p, slot), &buf[off..off + bytes], self.copy.cu_stream()) }?;
                 stats.host_to_vram_bytes += bytes as u64;
             }
         }
         Ok(())
+    }
+
+    fn offset_of(&self, part: &Part, slot: usize) -> u64 {
+        ((if part.shared { slot - self.slots } else { slot }) * part.per) as u64
     }
 
     fn enqueue_run(&self, host: &HostExperts, entry: usize, slot: usize, count: usize, stats: &mut OffloadStats) -> Result<()> {
@@ -559,7 +570,7 @@ impl ExpertCache {
                     }
                     let at = if p.shared { entry - host.local } else { entry };
                     let from = &src[p.offset + at * p.per..p.offset + (at + count) * p.per];
-                    unsafe { cudarc::driver::result::memcpy_htod_async(base + (slot * p.per) as u64, from, self.copy.cu_stream()) }?;
+                    unsafe { cudarc::driver::result::memcpy_htod_async(base + self.offset_of(p, slot), from, self.copy.cu_stream()) }?;
                     stats.host_to_vram_bytes += (p.per * count) as u64;
                 }
             }
