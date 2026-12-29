@@ -81,9 +81,9 @@ fn a_tiny_pack_with_packed_attention_gives_the_logits_of_its_bf16_load() {
         let ((got, packed), (want, bf16)) = (run(&spec), run(&plain));
         let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
         let worst = got.iter().zip(&want).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
-        eprintln!("{pack}: worst logit difference {worst:.3e} of scale {scale:.3}, attention weights {packed} bytes packed, {bf16} bytes as bf16");
+        eprintln!("{pack}: worst logit difference {worst:.3e} of scale {scale:.3}, attention weights {packed} bytes packed, {bf16} bytes in the bf16 load");
         assert!(worst < 1e-3 * scale, "{pack}: {worst:.3e} of {scale:.3}");
-        assert!(packed < bf16, "{pack}: {packed} of {bf16}");
+        assert!(packed * 100 < bf16 * 55, "{pack}: {packed} of {bf16}");
     }
 }
 

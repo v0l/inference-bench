@@ -126,7 +126,7 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
                 }
             } else {
 #pragma unroll
-                for (int j = 0; j < NJ; j++) D::frag(bw[j], ws + (wn * TN + j * 8 + g) * WROW, ks, t);
+                for (int j = 0; j < NJ; j++) D::frag(bw[j], ws + (wn * TN + j * 8 + g) * WROW, ks, t, kt * BK);
             }
             unsigned ah[MI][4], al[MI][4];
 #pragma unroll

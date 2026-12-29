@@ -3,6 +3,7 @@ use std::fmt::{self, Write as _};
 
 pub const Q8_GROUP: usize = 32;
 pub const MXFP8_GROUP: usize = 32;
+pub const MXFP8_BLOCK: usize = 128;
 pub const FP8_BLOCK: usize = 128;
 pub const FP4_GROUP: usize = 16;
 pub const FP4_STAGES: usize = 3;
@@ -972,7 +973,7 @@ impl KernelInstance {
                 }
             }
             Kind::Batch { shape, wf, .. } => {
-                if !matches!(wf, WeightFormat::Fp4 | WeightFormat::Fp8) {
+                if !matches!(wf, WeightFormat::Fp4 | WeightFormat::Fp8 | WeightFormat::Mxfp8) {
                     return bad(format!("batch rows have no {} decoder", wf.label()));
                 }
                 check_shape(shape, BATCH_KC)?;
@@ -997,7 +998,7 @@ impl KernelInstance {
                 }
             }
             Kind::BatchReduce { wf, .. } => {
-                if !matches!(wf, WeightFormat::Fp4 | WeightFormat::Fp8 | WeightFormat::Ggml) {
+                if !matches!(wf, WeightFormat::Fp4 | WeightFormat::Fp8 | WeightFormat::Mxfp8 | WeightFormat::Ggml) {
                     return bad(format!("batch rows have no {} decoder", wf.label()));
                 }
             }
@@ -1476,6 +1477,11 @@ fn fixed_select(t: &Target, policy: &Policy, r: &Request) -> Result<Choice, Gemm
             let name = format!("{}_f8b{}", r.linear, batch_suffix(r.tokens));
             let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Fp8, r.tokens, r.split, tuning)?;
             Choice { reduce: Some(format!("{}_f8b_reduce", r.linear)), ..plain(name, GemmPath::F8b, tile, Some(k)) }
+        }
+        WeightFormat::Mxfp8 if f8b => {
+            let name = format!("{}_mx8b{}", r.linear, batch_suffix(r.tokens));
+            let k = KernelInstance::batch(t, &name, r.shape, WeightFormat::Mxfp8, r.tokens, r.split, tuning)?;
+            Choice { reduce: Some(format!("{}_mx8b_reduce", r.linear)), ..plain(name, GemmPath::F8b, tile, Some(k)) }
         }
         WeightFormat::Fp4 if f4b => {
             let name = format!("{}_f4b{}", r.linear, batch_suffix(r.tokens));

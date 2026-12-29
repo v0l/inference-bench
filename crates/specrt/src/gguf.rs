@@ -603,22 +603,26 @@ impl Gguf {
         if self.pack().is_none() || spec.quant != Quant::Bf16 || spec.attention.quant.is_some() {
             return;
         }
+        let kind = |module: &str| self.tensor_for_hf(&format!("{module}.weight")).and_then(|n| self.tensor(&n)).map(|t| t.kind);
         let mut packed = Vec::new();
         for layer in 0..spec.layers.count {
+            let module = |tensor: &str| format!("model.layers.{layer}.self_attn.{tensor}");
             for linear in ["qkv", "o"] {
-                for tensor in spec.attention_tensors(linear, layer) {
-                    let module = format!("model.layers.{layer}.self_attn.{tensor}");
-                    let stored = self.tensor_for_hf(&format!("{module}.weight")).and_then(|n| self.tensor(&n));
-                    if stored.is_some_and(|t| is_mxfp8(t.kind)) {
-                        packed.push((module, crate::quant_map::TensorQuant::Mxfp8));
-                    }
+                packed.extend(spec.attention_tensors(linear, layer).into_iter().map(module).filter(|m| kind(m).is_some_and(is_mxfp8)));
+            }
+            for bind in spec.attention.node.iter().filter(|n| spec.attention_node_on(n, layer)).flat_map(|n| n.bind.values()) {
+                if let crate::graph::Bind::Weight { weight, .. } = bind
+                    && let Some(m) = weight.strip_suffix(".weight").map(module)
+                    && kind(&m) == Some(MXFP8_BLOCKS)
+                {
+                    packed.push(m);
                 }
             }
         }
         if packed.is_empty() {
             return;
         }
-        spec.quant_map.0.extend(packed);
+        spec.quant_map.0.extend(packed.into_iter().map(|m| (m, crate::quant_map::TensorQuant::Mxfp8)));
         spec.attention.quant = Some(Quant::Mxfp8);
     }
 
@@ -1251,8 +1255,10 @@ pub fn dequantize_q6_k(block: &[u8], out: &mut [f32]) {
     }
 }
 
+pub const MXFP8_BLOCKS: GgmlType = GgmlType::Other(46);
+
 pub fn is_mxfp8(kind: GgmlType) -> bool {
-    matches!(kind, GgmlType::Other(43 | 46))
+    kind == MXFP8_BLOCKS || kind == GgmlType::Other(43)
 }
 
 pub fn split_blocks(kind: GgmlType, data: &[u8]) -> Result<Option<(crate::dequant::BlockFormat, Vec<u8>, Vec<u8>)>> {

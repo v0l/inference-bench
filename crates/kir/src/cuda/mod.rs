@@ -208,6 +208,7 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     if kernels
         .iter()
         .any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if !g.scales.is_empty()) && k.params.iter().any(|p| matches!(p.ty, crate::Scalar::U8 | crate::Scalar::Bf16)))
+        || kernels.iter().any(|k| matches!(&k.body, Body::Rows(r) if r.reads_blocks(&k.params)))
     {
         out.push_str(STORED);
     }

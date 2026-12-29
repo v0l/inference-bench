@@ -24,7 +24,7 @@ fn opt<W: Walk>(w: &mut W, s: &mut Option<CudaSlice<f32>>) -> Result<()> {
     Ok(())
 }
 
-fn extra<W: Walk>(w: &mut W, m: &mut std::collections::BTreeMap<String, CudaSlice<f32>>) -> Result<()> {
+fn extra<W: Walk, T: DeviceRepr + ValidAsZeroBits>(w: &mut W, m: &mut std::collections::BTreeMap<String, CudaSlice<T>>) -> Result<()> {
     for s in m.values_mut() {
         w.slice(s)?;
     }
@@ -53,6 +53,7 @@ impl DeviceAttn {
         opt(w, &mut self.q_norm)?;
         opt(w, &mut self.k_norm)?;
         self.o.walk(w)?;
+        extra(w, &mut self.packed)?;
         extra(w, &mut self.extra)
     }
 }

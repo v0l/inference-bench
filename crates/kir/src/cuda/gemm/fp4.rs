@@ -180,12 +180,6 @@ pub fn body() -> String {
         prim::device_t("int K", "void", "fp4_chunk", "const void* w, const unsigned char* s, int row, int c, bool ok, uint4& q, unsigned& sc", FP4_CHUNK_LOAD),
         prim::device_t("int N, int K, int TEAMS, int STEPS", "void", "fp4_down", "const void* w, const unsigned char* s, const float* xt, float* out", &fp4_down_body()),
         prim::device(
-            "void",
-            "cp_async4",
-            "void* smem, const void* gmem",
-            "    unsigned s = (unsigned)__cvta_generic_to_shared(smem);\n    asm volatile(\"cp.async.ca.shared.global [%0], [%1], 4;\" :: \"r\"(s), \"l\"(gmem));\n",
-        ),
-        prim::device(
             "unsigned",
             "fp4_pair_bf16",
             "unsigned byte, float scale",
@@ -222,7 +216,7 @@ pub fn body() -> String {
         .map(|l| format!("        {l}\n"))
         .collect::<String>(),
         r##"    }
-    static __device__ __forceinline__ void frag(unsigned* bw, const unsigned char* p, int ks, int t) {
+    static __device__ __forceinline__ void frag(unsigned* bw, const unsigned char* p, int ks, int t, int) {
         float sc = e4m3_to_f32(p[32 + ks]);
 "##
         .to_string(),

@@ -63,6 +63,7 @@ impl DeviceMtp {
                 window: 0,
                 nope: false,
                 extra: a.extra.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
+                packed: a.packed.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v.as_ref())?))).collect::<Result<_>>()?,
                 layer: spec.layers.count,
             }),
             gate_up: DeviceMatrix::upload(stream, &w.layer.gate_up)?,

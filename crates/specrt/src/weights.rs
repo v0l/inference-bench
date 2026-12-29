@@ -29,6 +29,7 @@ pub struct Attn<'a> {
     pub k_norm: Option<Vec<f32>>,
     pub o: Matrix<'a>,
     pub extra: Vec<(String, Vec<f32>)>,
+    pub packed: Vec<(String, Cow<'a, [u8]>)>,
 }
 
 pub struct Gdn<'a> {
@@ -994,6 +995,13 @@ impl Checkpoint {
         self.floats(name, &shape)
     }
 
+    fn mxfp8_blocks(&self, name: &str, len: usize) -> Result<Cow<'_, [u8]>> {
+        let g = self.gguf.as_ref().with_context(|| format!("{name} is not in a pack"))?;
+        let (info, data) = self.gguf_tensor(g, name, &self.shape_of(name)?)?;
+        ensure!(info.kind == crate::gguf::MXFP8_BLOCKS && info.shape.iter().product::<usize>() == len, "{name} is {} {:?}, expected {len} MXFP8 values", info.kind.name(), info.shape);
+        Ok(data)
+    }
+
     fn block_scale(&self, weight: &str) -> Option<String> {
         let name = format!("{}.scale", weight.strip_suffix(".weight")?);
         (self.has(&name) && self.view(&name).is_ok_and(|v| v.dtype == Dtype::F8_E8M0)).then_some(name)
@@ -1780,15 +1788,25 @@ impl Checkpoint {
             (None, None)
         };
         let mut extra = Vec::new();
+        let mut packed: Vec<(String, Cow<'_, [u8]>)> = Vec::new();
+        let blocks = crate::codegen::packed_node_weights(spec);
         for bind in spec.attention.node.iter().filter(|n| n.present_in(block) && !(shared && n.owner_only()) && spec.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values()) {
             if let crate::graph::Bind::Weight { weight, len } = bind
                 && !extra.iter().any(|(n, _): &(String, Vec<f32>)| n == weight)
             {
-                extra.push((weight.clone(), self.flat(&format!("{attn}.{weight}"), spec.weight_len(len)?)?));
+                let name = format!("{attn}.{weight}");
+                if blocks.contains(weight) {
+                    if !packed.iter().any(|(n, _)| n == weight) {
+                        packed.push((weight.clone(), self.mxfp8_blocks(&name, spec.weight_len(len)?)?));
+                    }
+                    continue;
+                }
+                extra.push((weight.clone(), self.flat(&name, spec.weight_len(len)?)?));
             }
         }
         Ok(Attn {
             extra,
+            packed,
             qkv: self.served(spec, qkv_raw, qkv_quant, &format!("{attn}.qkv"), spec.quant_search(layer))?,
             qkv_bias,
             o_bias: if a.o_bias { Some(self.f32(&format!("{attn}.o_proj.bias"), h)?) } else { None },

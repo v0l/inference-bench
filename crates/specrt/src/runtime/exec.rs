@@ -372,7 +372,10 @@ impl Runtime {
                         _ => b.arg(&ints[i]),
                     },
                     (kir::Role::Weight, name) => match spec_node.bind.get(name) {
-                        Some(Bind::Weight { weight, .. }) => b.arg(l.extra.get(weight).with_context(|| format!("layer has no {weight} tensor"))?),
+                        Some(Bind::Weight { weight, .. }) => match l.packed.get(weight) {
+                            Some(blocks) => b.arg(blocks),
+                            None => b.arg(l.extra.get(weight).with_context(|| format!("layer has no {weight} tensor"))?),
+                        },
                         _ => bail!("param {name:?} is not bound to a weight"),
                     },
                     (_, name) if spec_node.bind.contains_key(name) => match &spec_node.bind[name] {

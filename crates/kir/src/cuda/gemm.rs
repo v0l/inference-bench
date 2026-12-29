@@ -74,7 +74,7 @@ pub fn gemm_library(kernels: &[KernelInstance]) -> String {
     if any(&|k| matches!(k.kind, Kind::GgmlGemv { .. })) {
         push(&ggml_gemv::body());
     }
-    if any(&|k| batch_of(k) == Some(WeightFormat::Fp8)) {
+    if any(&|k| matches!(batch_of(k), Some(WeightFormat::Fp8 | WeightFormat::Mxfp8))) {
         push(&format!("constexpr int F8B_KC = {BATCH_KC};\n{}", fp8_batch::body()));
     }
     if any(&|k| matches!(k.kind, Kind::HeadNormFp4 { .. })) {
@@ -182,8 +182,9 @@ pub fn emit_gemm(k: &KernelInstance) -> Result<String, GemmError> {
             stages = batch.stages,
             mj = batch.mj,
         ),
-        Kind::Batch { shape, batch, blocks_per_sm, split, .. } => format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const float* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f8b<{n}, {kk}, {epi}, {bias}, {nt}, {warps}, {stages}, {mj}, {split}>(w, s, b, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
+        Kind::Batch { shape, wf, batch, blocks_per_sm, split, .. } => format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}, {blocks_per_sm}) {name}(const void* w, const float* s, const float* b, const bf16_t* xh, const bf16_t* xl, float* out, bf16_t* oh, bf16_t* ol, float* part, int tokens, int splits) {{\n    gemv_f8b<{n}, {kk}, {epi}, {bias}, {nt}, {warps}, {stages}, {mj}, {split}{mx}>(w, s, b, xh, xl, out, oh, ol, part, tokens, splits);\n}}\n\n",
+            mx = if wf == WeightFormat::Mxfp8 { ", true" } else { "" },
             n = shape.n,
             kk = shape.k,
             epi = shape.epi.cuda(),

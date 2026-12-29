@@ -281,6 +281,14 @@ impl RowBody {
         Self::group_bytes(t, heads, dim, max_groups) <= t.smem_static
     }
 
+    fn blocks(params: &[Param]) -> bool {
+        params.iter().any(|p| p.name == "w" && p.ty == Scalar::U8)
+    }
+
+    pub fn reads_blocks(&self, params: &[Param]) -> bool {
+        matches!(self, RowBody::HeadMatvec { .. }) && Self::blocks(params)
+    }
+
     fn planes(params: &[Param]) -> bool {
         params.iter().any(|p| p.name == "out_hi")
     }
@@ -462,7 +470,7 @@ impl RowBody {
             }
             RowBody::HeadMatvec { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Read));
-                out.push(("w", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("w", if Self::blocks(params) { Scalar::U8 } else { Scalar::F32 }, Role::Weight, Access::Read));
                 if Self::planes(params) {
                     out.push(("out_hi", Scalar::Bf16, Role::Activation, Access::Write));
                     out.push(("out_lo", Scalar::Bf16, Role::Activation, Access::Write));
@@ -561,6 +569,11 @@ impl RowBody {
             RowBody::IndexTopk { max_keys, .. } if *max_keys > i32::MAX as u32 => Err(format!("index_topk addresses keys with 32 bit ints, so {max_keys} keys is too many")),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
             RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
+            RowBody::HeadMatvec { inner, w_head, w_inner, w_out, w_offset, .. }
+                if Self::blocks(params) && (*w_inner != 1 || [inner, w_head, w_out, w_offset].iter().any(|v| !v.is_multiple_of(crate::gemm::MXFP8_BLOCK as u32))) =>
+            {
+                Err(format!("head_matvec reads mxfp8 blocks only along rows whose size and strides are multiples of {}", crate::gemm::MXFP8_BLOCK))
+            }
             RowBody::HyperPre { streams, hidden, .. }
             | RowBody::HyperHead { streams, hidden, .. }
             | RowBody::HyperPost { streams, hidden }
@@ -1803,16 +1816,29 @@ impl RowBody {
                 };
                 if *w_inner == 1 {
                     let body = store.replace('\n', "\n    ");
+                    let (group, block) = (crate::gemm::MXFP8_GROUP as u32, crate::gemm::MXFP8_BLOCK as u32);
+                    let scales = block / group;
+                    let bytes = block + scales;
+                    let (ty, base, step, value) = if Self::blocks(&k.params) {
+                        (
+                            "unsigned char",
+                            format!("(size_t)h * {} + {}", w_head / block * bytes, w_offset / block * bytes),
+                            w_out / block * bytes,
+                            format!("(kir_e4m3(wo[i / {block} * {bytes} + {scales} + i % {block}]) * kir_e8m0(wo[i / {block} * {bytes} + i % {block} / {group}]))"),
+                        )
+                    } else {
+                        ("float", format!("(size_t)h * {w_head} + {w_offset}"), *w_out, "wo[i]".to_string())
+                    };
                     return Ok(format!(
                         "{head}    const int h = blockIdx.x;
     const int row = blockIdx.y;
     const int lane = threadIdx.x & 31;
     const float* xv = x + (size_t)row * {x_row} + (size_t)h * {x_head} + {x_offset};
-    const float* wv = w + (size_t)h * {w_head} + {w_offset};
+    const {ty}* wv = w + {base};
     for (int o = blockIdx.z * (blockDim.x >> 5) + (threadIdx.x >> 5); o < {out}; o += gridDim.z * (blockDim.x >> 5)) {{
-        const float* wo = wv + (size_t)o * {w_out};
+        const {ty}* wo = wv + (size_t)o * {step};
         float acc = 0.0f;
-        for (int i = lane; i < {inner}; i += 32) acc += xv[i] * wo[i];
+        for (int i = lane; i < {inner}; i += 32) acc += xv[i] * {value};
         for (int s = 16; s > 0; s >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, s);
         if (lane == 0) {{
     {body}}}

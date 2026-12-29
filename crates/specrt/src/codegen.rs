@@ -298,9 +298,27 @@ pub fn described_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::
     symbols
 }
 
+pub fn packed_node_weights(spec: &Spec) -> std::collections::BTreeSet<String> {
+    use crate::graph::{Bind, Node};
+    if spec.attention.quant != Some(Quant::Mxfp8) || spec.mtp.is_some() {
+        return Default::default();
+    }
+    let registry = crate::kir_kernel::Registry::active();
+    let nodes = &spec.attention.node;
+    let weights = |n: &Node| -> Vec<String> { n.bind.values().filter_map(|b| if let Bind::Weight { weight, .. } = b { Some(weight.clone()) } else { None }).collect() };
+    let stored = |n: &Node| {
+        let live: Vec<usize> = (0..spec.layers.count).filter(|&l| spec.attention_node_on(n, l)).collect();
+        !live.is_empty() && weights(n).iter().all(|w| w.strip_suffix(".weight").is_some_and(|t| live.iter().all(|&l| spec.stores_mxfp8_tensor(t, l))))
+    };
+    let matvec = |n: &Node| n.kernel.as_deref().and_then(|k| registry.get(k)).is_some_and(|d| d.family == "head_matvec") && weights(n).len() == 1;
+    let packs = |n: &Node| matvec(n) && nodes.iter().filter(|m| m.kernel == n.kernel).all(stored);
+    nodes.iter().filter(|n| packs(n)).flat_map(weights).filter(|w| nodes.iter().filter(|n| weights(n).contains(w)).all(packs)).collect()
+}
+
 pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
     let symbols = described_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
+    let packed = packed_node_weights(spec);
     let mut built: BTreeMap<String, kir::Kernel> = BTreeMap::new();
     let mut out = Vec::new();
     for (i, node) in spec.attention.node.iter().enumerate() {
@@ -310,7 +328,9 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
         };
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[attention.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
-            built.insert(name.to_string(), build_described(d, target, &symbols)?);
+            let kernel = build_described(d, target, &symbols)?;
+            let blocks = node.bind.values().any(|b| matches!(b, crate::graph::Bind::Weight { weight, .. } if packed.contains(weight)));
+            built.insert(name.to_string(), if blocks { kernel.with_weight_blocks().map_err(anyhow::Error::msg)? } else { kernel });
         }
         let kernel = &built[name];
         for p in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name) && !(kernel.takes_split_scratch() && p.name == kir::rows::RowBody::SPLIT_SCRATCH)) {

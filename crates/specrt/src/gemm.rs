@@ -586,7 +586,13 @@ pub fn gemm_kernels(spec: &Spec, t: &kir::Target) -> Result<GemmSet> {
         set.push(KernelInstance::batch_reduce(t, &format!("{linear}_f8b_reduce"), shape, WeightFormat::Fp8))?;
     }
     for linear in spec.served_linears(Quant::Mxfp8) {
-        set.tiles(t, &format!("{linear}_mx8w"), linear_shape(spec, linear), WeightFormat::Mxfp8, split(spec, linear, WeightFormat::Mxfp8), false, &tuning)?;
+        let shape = linear_shape(spec, linear);
+        let split = split(spec, linear, WeightFormat::Mxfp8);
+        set.tiles(t, &format!("{linear}_mx8w"), shape, WeightFormat::Mxfp8, split, false, &tuning)?;
+        for tokens in BATCH_VARIANTS {
+            set.push(KernelInstance::batch(t, &format!("{linear}_mx8b{tokens}"), shape, WeightFormat::Mxfp8, tokens, split, &tuning))?;
+        }
+        set.push(KernelInstance::batch_reduce(t, &format!("{linear}_mx8b_reduce"), shape, WeightFormat::Mxfp8))?;
     }
     if spec.lm_head_quant() == Quant::Nvfp4G16 {
         let shape = linear_shape(spec, "lm_head");

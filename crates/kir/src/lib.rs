@@ -326,6 +326,14 @@ impl Kernel {
         }
     }
 
+    pub fn with_weight_blocks(mut self) -> Result<Kernel, String> {
+        for p in self.params.iter_mut().filter(|p| p.name == "w") {
+            p.ty = Scalar::U8;
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn takes_split_scratch(&self) -> bool {
         matches!(&self.body, Body::Rows(r) if r.takes_split_scratch(&self.params))
     }

@@ -304,6 +304,11 @@ __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(s), "l"(gmem));
 }
 
+__device__ __forceinline__ void cp_async4(void* smem, const void* gmem) {
+    unsigned s = (unsigned)__cvta_generic_to_shared(smem);
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" :: "r"(s), "l"(gmem));
+}
+
 __device__ __forceinline__ void cp_async16_zfill(void* smem, const void* gmem, bool valid) {
     unsigned s = (unsigned)__cvta_generic_to_shared(smem);
     int n = valid ? 16 : 0;
@@ -396,7 +401,7 @@ struct DecBase {
     template <int W> static __device__ __forceinline__ int x_at(int i) { return i; }
     template <int K> static __device__ __forceinline__ unsigned col(const void*, int) { return 0; }
     template <int K, int BK> static __device__ __forceinline__ float scale(const void*, unsigned, int) { return 1.0f; }
-    static __device__ __forceinline__ void frag(unsigned*, const unsigned char*, int, int) {}
+    static __device__ __forceinline__ void frag(unsigned*, const unsigned char*, int, int, int) {}
     template <int MI, int NJ> static __device__ __forceinline__ void finish(float (&)[MI][NJ][4], const void*) {}
 };
 
@@ -424,7 +429,7 @@ struct DecBytes : DecBase<Self> {
         static_assert(GROUP_K % BK == 0, "byte weight tiles stay inside one scale group");
         cp_async16(ws + r * WROW + ck * 16, (const char*)w + (size_t)n * K + kt * BK + ck * 16);
     }
-    static __device__ __forceinline__ void frag(unsigned* bw, const unsigned char* row, int ks, int t) {
+    static __device__ __forceinline__ void frag(unsigned* bw, const unsigned char* row, int ks, int t, int) {
         const unsigned char* p = row + ks * 16 + 2 * t;
         bw[0] = Self::pair(*(const unsigned short*)p);
         bw[1] = Self::pair(*(const unsigned short*)(p + 8));
@@ -445,11 +450,27 @@ struct DecQ8 : DecBytes<DecQ8, Q8_GROUP> {
     }
 };
 
-struct DecMxfp8 : DecBytes<DecMxfp8, MXFP8_GROUP> {
-    static __device__ __forceinline__ unsigned pair(unsigned two) { return e4m3_pair_bf16(two); }
-    template <int K> static __device__ __forceinline__ unsigned col(const void*, int c) { return (unsigned)c * (K / MXFP8_GROUP); }
-    template <int K, int BK> static __device__ __forceinline__ float scale(const void* s, unsigned col, int kt) {
-        return e8m0_to_f32(((const unsigned char*)s)[col + kt * BK / MXFP8_GROUP]);
+struct DecMxfp8 : DecBase<DecMxfp8> {
+    static constexpr bool LDSM = false;
+    static constexpr int HEAD = 16;
+    template <int BK> static constexpr int wrow = BK + HEAD;
+    template <int BK> static constexpr int w_chunks = BK / 16 + 1;
+    template <int K, int BK, int CPR, int WROW>
+    static __device__ __forceinline__ void load(unsigned char* ws, const void* w, const void* s, int r, int n, int kt, int ck) {
+        static_assert(K % (4 * MXFP8_GROUP) == 0 && BK % (2 * MXFP8_GROUP) == 0, "four scales make one aligned word");
+        if (ck == 0)
+            cp_async4(ws + r * WROW, (const unsigned char*)s + (size_t)n * (K / MXFP8_GROUP) + (kt * BK / MXFP8_GROUP & ~3));
+        else
+            cp_async16(ws + r * WROW + ck * 16, (const char*)w + (size_t)n * K + kt * BK + (ck - 1) * 16);
+    }
+    static __device__ __forceinline__ unsigned pair(unsigned two, float scale) {
+        return (__float_as_uint(e4m3_to_f32(two & 0xffu) * scale) >> 16) | (__float_as_uint(e4m3_to_f32(two >> 8) * scale) & 0xffff0000u);
+    }
+    static __device__ __forceinline__ void frag(unsigned* bw, const unsigned char* row, int ks, int t, int first) {
+        float scale = e8m0_to_f32(row[(first / MXFP8_GROUP & 3) + ks * 16 / MXFP8_GROUP]);
+        const unsigned char* p = row + HEAD + ks * 16 + 2 * t;
+        bw[0] = pair(*(const unsigned short*)p, scale);
+        bw[1] = pair(*(const unsigned short*)(p + 8), scale);
     }
     template <int K> static __device__ __forceinline__ float dot(const void* w, const void* s, int row, const float* x, int lane) {
         static_assert(K % 16 == 0, "mxfp8 rows load 16 bytes per lane");

@@ -109,11 +109,10 @@ pub fn fold(t: &Target, tile: Tile, k: usize, wf: WeightFormat) -> u64 {
     let _ = t;
     (match wf {
         WeightFormat::Q8 => Q8_GROUP,
-        WeightFormat::Mxfp8 => crate::gemm::MXFP8_GROUP,
         WeightFormat::Affine(a) => a.group as usize,
         WeightFormat::Fp4 => F4W_BK,
-        WeightFormat::Fp8 if tile.bm == Tile::TINY.bm => FP8_BLOCK,
-        WeightFormat::Fp8 => 64,
+        WeightFormat::Fp8 | WeightFormat::Mxfp8 if tile.bm == Tile::TINY.bm => FP8_BLOCK,
+        WeightFormat::Fp8 | WeightFormat::Mxfp8 => 64,
         WeightFormat::Bf16 | WeightFormat::Ggml if tile.bm == Tile::TINY.bm && k.is_multiple_of(FP8_BLOCK) => FP8_BLOCK,
         WeightFormat::Bf16 | WeightFormat::Ggml => crate::gemm::BF16_FOLD_K,
     }) as u64
@@ -640,7 +639,7 @@ fn weight_regions(r: &Rule, cols: u64, bk: u64) -> Vec<Region> {
         layout: None,
     };
     let mut v = vec![region(vec![W], bk, 1, Role::Operand)];
-    if let WScale::Fp4(g) = r.scales
+    if let WScale::Fp4(g) | WScale::E8m0(g) = r.scales
         && !r.decode_in_load
     {
         v.push(region(vec![S], bk / g, g, Role::Scales));

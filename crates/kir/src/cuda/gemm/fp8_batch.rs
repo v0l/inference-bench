@@ -11,11 +11,16 @@ __device__ __forceinline__ unsigned f8b_word(const uint4& a, const uint4& b, int
     return j == 0 ? q.x : j == 1 ? q.y : j == 2 ? q.z : q.w;
 }
 
+__device__ __forceinline__ unsigned f8b_e8m0x2_bf16(unsigned b) {
+    unsigned h = __float_as_uint(e8m0_to_f32(b)) >> 16;
+    return h | (h << 16);
+}
+
 "##
         .to_string(),
         prim::batch_store("f8b"),
         r##"
-template <int N, int K, int EPI, bool BIAS, int NT, int WARPS, int STAGES, int MJ, bool SPLIT>
+template <int N, int K, int EPI, bool BIAS, int NT, int WARPS, int STAGES, int MJ, bool SPLIT, bool MX = false>
 __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, const float* bias, const bf16_t* x_hi,
                                          const bf16_t* x_lo, float* out, bf16_t* out_hi, bf16_t* out_lo, float* part,
                                          int tokens, int splits) {
@@ -27,6 +32,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
     constexpr int LOADS = (SPLIT ? 2 : 1) * M * PIECES;
     static_assert(F8B_KC == 128, "four lanes of 32 bytes span one chunk of a row");
     static_assert(F8B_KC == FP8_BLOCK, "one scale per row and chunk");
+    static_assert(!MX || F8B_KC == 4 * MXFP8_GROUP, "one lane holds one scale group and a chunk's four scales are one word");
     static_assert(K % F8B_KC == 0, "K must be a multiple of the chunk");
     extern __shared__ __align__(16) unsigned char gemm_smem[];
     bf16_t* xs = (bf16_t*)gemm_smem;
@@ -45,7 +51,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
     const float* srow[MJ][2];
 "##
         .to_string(),
-        prim::batch_row_ptrs(4, &["wrow[i][h] = wb + (size_t)r * K + t * 32;".to_string(), "srow[i][h] = fp8_row_scales(scales, r);".to_string()]),
+        prim::batch_row_ptrs(4, &["wrow[i][h] = wb + (size_t)r * K + t * 32;".to_string(), "srow[i][h] = MX ? scales + (size_t)r * (K / F8B_KC) : fp8_row_scales(scales, r);".to_string()]),
         prim::batch_stage("F8B_KC", "cp_async8", "f8b"),
         prim::batch_load_w(
             "uint4 (&q)[MJ][2][2], float (&s)[MJ][2]",
@@ -71,7 +77,13 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
 "##
         .to_string(),
         prim::zero_frag("c", ("i", "MJ"), ("n", "NT"), 8),
-        r##"#pragma unroll
+        r##"        unsigned mx[MJ][2];
+        if (MX) {
+"##
+        .to_string(),
+        prim::unroll_nest(12, &[("i", "MJ"), ("h", "2")], false, "mx[i][h] = f8b_e8m0x2_bf16((__float_as_uint(s[i][h]) >> (8 * t)) & 0xffu);"),
+        r##"        }
+#pragma unroll
         for (int k = 0; k < 8; k++) {
             uint2 bh[NT], bl[NT];
 #pragma unroll
@@ -87,6 +99,12 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
                 unsigned a1 = f8b_e4m3x2_bf16(w1 & 0xffffu);
                 unsigned a2 = f8b_e4m3x2_bf16(w0 >> 16);
                 unsigned a3 = f8b_e4m3x2_bf16(w1 >> 16);
+                if (MX) {
+                    a0 = f8b_bf16x2_mul(a0, mx[i][0]);
+                    a1 = f8b_bf16x2_mul(a1, mx[i][1]);
+                    a2 = f8b_bf16x2_mul(a2, mx[i][0]);
+                    a3 = f8b_bf16x2_mul(a3, mx[i][1]);
+                }
 #pragma unroll
                 for (int n = 0; n < NT; n++) {
                     if (SPLIT) mma_bf16(c[i][n], a0, a1, a2, a3, bl[n].x, bl[n].y);
@@ -96,7 +114,7 @@ __device__ __forceinline__ void gemv_f8b(const void* w, const float* scales, con
         }
 "##
         .to_string(),
-        prim::unroll_nest(8, &[("i", "MJ"), ("n", "NT"), ("e", "4")], false, "acc[i][n][e] += c[i][n][e] * s[i][e >> 1];"),
+        prim::unroll_nest(8, &[("i", "MJ"), ("n", "NT"), ("e", "4")], false, "acc[i][n][e] += MX ? c[i][n][e] : c[i][n][e] * s[i][e >> 1];"),
         r##"        if (it + 1 < nc) {
 "##
         .to_string(),

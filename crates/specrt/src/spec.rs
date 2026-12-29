@@ -3477,10 +3477,17 @@ impl Spec {
         }
     }
 
+    pub fn attention_node_on(&self, node: &crate::graph::Node, layer: usize) -> bool {
+        node.present_in(self.block(layer)) && !(self.shares_kv(layer) && node.owner_only()) && self.layer_on(node.on.as_deref(), Some(layer))
+    }
+
+    pub fn stores_mxfp8_tensor(&self, tensor: &str, layer: usize) -> bool {
+        self.quant_map.tensor(&format!("model.layers.{layer}.self_attn.{tensor}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8)
+    }
+
     fn stores_mxfp8(&self, linear: &str, layer: usize) -> bool {
         let tensors = self.attention_tensors(linear, layer);
-        let packed = |t: &&str| self.quant_map.tensor(&format!("model.layers.{layer}.self_attn.{t}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8);
-        !tensors.is_empty() && tensors.iter().all(packed)
+        !tensors.is_empty() && tensors.iter().all(|t| self.stores_mxfp8_tensor(t, layer))
     }
 
     fn class_quant(&self, linear: &str, layer: usize) -> Option<Quant> {
@@ -3491,7 +3498,7 @@ impl Spec {
         }?;
         let shape = crate::gemm::linear_shape(self, linear);
         let fits = match q {
-            Quant::Mxfp8 => shape.k.is_multiple_of(kir::gemm::MXFP8_GROUP) && self.stores_mxfp8(linear, layer),
+            Quant::Mxfp8 => shape.k.is_multiple_of(kir::gemm::MXFP8_BLOCK) && self.stores_mxfp8(linear, layer),
             _ => shape.k.is_multiple_of(128) && shape.n.is_multiple_of(16),
         };
         Some(if fits { q } else { Quant::Bf16 })

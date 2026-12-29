@@ -267,6 +267,16 @@ fn dense_mxfp8_attention_weights_stay_packed_and_hold_the_bf16_values() {
                 }
             }
             assert_eq!(spec.linear_quant("o", i), Quant::Mxfp8, "{name} layer {i}");
+            assert_eq!(got.packed.iter().map(|(n, _)| n.as_str()).collect::<std::collections::BTreeSet<_>>(), ["o_a_proj.weight", "q_b_proj.weight"].into(), "{name} layer {i}");
+            assert!(want.packed.is_empty());
+            for (n, blocks) in &got.packed {
+                let plain = &want.extra.iter().find(|(w, _)| w == n).unwrap().1;
+                let mut values = vec![0f32; plain.len()];
+                specrt::gguf::dequantize(GgmlType::Other(46), blocks, &mut values).unwrap();
+                assert_eq!(&values, plain, "{name} layer {i} {n}");
+                assert_eq!(blocks.len() * 32, plain.len() * 33, "{name} layer {i} {n}");
+                assert!(!got.extra.iter().any(|(e, _)| e == n), "{name} layer {i} {n} is loaded twice");
+            }
         }
         assert_eq!(packed, 3, "{name}: both o matrices and the qkv of the layer without bf16 compressor rows");
     }

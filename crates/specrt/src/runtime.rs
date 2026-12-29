@@ -229,6 +229,7 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
             window: if spec.block(i).windowed() { spec.layers.window.unwrap_or(0) as i32 } else { 0 },
             nope: spec.nope(i),
             extra: a.extra.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v)?))).collect::<Result<_>>()?,
+            packed: a.packed.iter().map(|(n, v)| Ok((n.clone(), stream.clone_htod(v.as_ref())?))).collect::<Result<_>>()?,
             layer: i,
         }),
         Mixer::Linear(g) => DeviceMixer::Linear(DeviceGdn {
@@ -611,6 +612,12 @@ impl SplitScratch {
     }
 }
 
+impl DeviceAttn {
+    fn weight_bytes(&self) -> u64 {
+        self.qkv.bytes() + self.o.bytes() + self.extra.values().map(|v| v.num_bytes() as u64).sum::<u64>() + self.packed.values().map(|v| v.num_bytes() as u64).sum::<u64>()
+    }
+}
+
 struct DeviceAttn {
     qkv: DeviceMatrix,
     qkv_bias: Option<CudaSlice<f32>>,
@@ -623,6 +630,7 @@ struct DeviceAttn {
     window: i32,
     nope: bool,
     extra: std::collections::BTreeMap<String, CudaSlice<f32>>,
+    packed: std::collections::BTreeMap<String, CudaSlice<u8>>,
     layer: usize,
 }
 
@@ -816,7 +824,7 @@ impl DeviceLayer {
 
     fn bytes(&self) -> u64 {
         let mixer = match &self.mixer {
-            DeviceMixer::Attention(a) => a.qkv.bytes() + a.o.bytes() + opt_bytes(&a.qkv_bias) + opt_bytes(&a.o_bias) + opt_bytes(&a.q_norm) + opt_bytes(&a.k_norm),
+            DeviceMixer::Attention(a) => a.weight_bytes() + opt_bytes(&a.qkv_bias) + opt_bytes(&a.o_bias) + opt_bytes(&a.q_norm) + opt_bytes(&a.k_norm),
             DeviceMixer::Linear(g) => g.in_proj.bytes() + g.ba.bytes() + g.out.bytes() + (g.conv.num_bytes() + g.neg_a.num_bytes() + g.dt_bias.num_bytes() + g.norm.num_bytes()) as u64,
             DeviceMixer::Described(d) => d.in_proj.bytes() + d.out.bytes() + d.extra.values().map(|v| v.num_bytes() as u64).sum::<u64>(),
             DeviceMixer::None => 0,
@@ -1662,7 +1670,7 @@ impl Runtime {
         };
         let f8b_part = if spec.quant == crate::spec::Quant::Gguf {
             stream.alloc_zeros(crate::gemm::ggml_part_len(spec, &target))?
-        } else if spec.quant.is_fp8() || !spec.served_fp8_linears().is_empty() {
+        } else if spec.quant.is_fp8() || !spec.served_fp8_linears().is_empty() || !spec.served_linears(crate::spec::Quant::Mxfp8).is_empty() {
             stream.alloc_zeros(crate::gemm::batch_part_len(spec, &target, false))?
         } else {
             stream.alloc_zeros(1)?
@@ -1981,7 +1989,7 @@ impl Runtime {
     }
 
     pub fn attention_weight_bytes(&self) -> u64 {
-        self.layers.iter().map(|l| if let DeviceMixer::Attention(a) = &l.mixer { a.qkv.bytes() + a.o.bytes() } else { 0 }).sum()
+        self.layers.iter().map(|l| if let DeviceMixer::Attention(a) = &l.mixer { a.weight_bytes() } else { 0 }).sum()
     }
 
     pub fn layer_bytes(&self) -> Vec<u64> {
@@ -2501,7 +2509,7 @@ impl Runtime {
         tokens: usize,
     ) -> Result<()> {
         use crate::codegen::{BATCH_REDUCE_BLOCK as F8B_REDUCE_BLOCK, BatchShape};
-        let DeviceMatrix::Fp8 { values, .. } = w else { unreachable!("tc_f8b takes FP8 weights") };
+        let (DeviceMatrix::Fp8 { values, .. } | DeviceMatrix::Mxfp8 { codes: values, .. }) = w else { unreachable!("tc_f8b takes FP8 weights") };
         let width = values.len() / rows;
         let shape = choice.kernel.as_ref().and_then(|k| k.batch_shape()).unwrap_or(BatchShape::for_tokens(tokens));
         let splits = shape.splits(&self.target, rows, width);
