@@ -236,7 +236,9 @@ impl Assets {
         };
         let gen_cfg = g.generation_config_json();
         let stop = stop_ids(Some(&gen_cfg), tok_cfg.as_deref(), &|t| tokenizer.token_to_id(t));
-        Ok(Assets { spec, tokenizer, chat, stop, sampling: SamplingDefaults::default(), media: None, config_has_vision: false })
+        let media = media_assets(&spec, &tokenizer)?;
+        let config_has_vision = spec.vision.is_some();
+        Ok(Assets { spec, tokenizer, chat, stop, sampling: SamplingDefaults::default(), media, config_has_vision })
     }
 
     pub fn load(model: &str) -> Result<Self> {
@@ -321,8 +323,7 @@ fn media_assets(spec: &Spec, tokenizer: &Tokenizer) -> Result<Option<crate::visi
     let read = |f: &str| find_in_snapshot(&spec.repo, f).ok().and_then(|p| std::fs::read_to_string(p).ok());
     if vision.config.padded() {
         let text = |id: u32| tokenizer.id_to_token(id).with_context(|| format!("no token {id}"));
-        let top: serde_json::Value = serde_json::from_str(&read("config.json").context("config.json")?)?;
-        let padded = crate::vision_padded::PaddedConfig::from_vision_config(&top["vision_config"])?;
+        let padded = crate::vision_padded::PaddedConfig::from_vision(&vision.config)?;
         let tokens =
             MediaTokens { image: text(vision.tokens.image)?, video: String::new(), start: String::new(), end: String::new(), placeholder: vision.config.placeholder.clone(), ..MediaTokens::default() };
         return Ok(Some(MediaAssets { image: Preprocessor::unused(), video: Preprocessor::unused(), tokens, ids: vision.tokens.clone(), tiles: None, padded: Some(padded) }));
@@ -631,8 +632,15 @@ impl MediaPromptAssets {
 }
 
 pub fn media_prompt_assets(spec: &Spec) -> Result<MediaPromptAssets> {
-    let tokenizer = without_truncation(Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?)?;
-    let media = media_assets(spec, &tokenizer)?.context("the model has no vision_config or preprocessor configs")?;
+    let (tokenizer, media) = if crate::gguf::holds_gguf_tables(&spec.repo) {
+        let assets = Assets::from_gguf(spec.clone())?;
+        (assets.tokenizer, assets.media)
+    } else {
+        let tokenizer = without_truncation(Tokenizer::from_file(find_in_snapshot(&spec.repo, "tokenizer.json")?).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?)?;
+        let media = media_assets(spec, &tokenizer)?;
+        (tokenizer, media)
+    };
+    let media = media.context("the model has no vision_config or preprocessor configs")?;
     Ok(MediaPromptAssets { tokenizer, media })
 }
 

@@ -440,7 +440,7 @@ fn the_tiny_phonon_fixture_served_on_the_host_engine_streams_the_speaker_samples
     assert_eq!(header(&a.headers, "x-sample-rate"), Some("24000"));
     let mut speaker = Speaker::open_host(&dir).unwrap();
     let mut want = Vec::new();
-    let job = Job { text: text.into(), voice: Some(dir.join("voices/tiny.safetensors")), seed: 9 };
+    let job = Job { text: text.into(), voice: Some(dir.join("voices/tiny.safetensors")), seed: 9, ..Job::default() };
     speaker
         .speak(&job, &mut |f| {
             want.extend_from_slice(f);

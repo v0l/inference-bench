@@ -196,6 +196,16 @@ pub struct SpeechRequest {
     pub model: String,
     pub stream: bool,
     pub seed: Option<u64>,
+    pub lexicon: Vec<(String, String)>,
+}
+
+fn parse_lexicon(value: &Value) -> Result<Vec<(String, String)>, ApiError> {
+    let bad = || ApiError::bad_request("lexicon must be an object of words to how they are said").with_code("invalid_type", "lexicon");
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Object(words) => words.iter().map(|(word, said)| Ok((word.clone(), said.as_str().ok_or_else(bad)?.to_string()))).collect(),
+        _ => Err(bad()),
+    }
 }
 
 pub fn parse_speech(body: &Value) -> Result<SpeechRequest, ApiError> {
@@ -224,6 +234,7 @@ pub fn parse_speech(body: &Value) -> Result<SpeechRequest, ApiError> {
         model: text(&body["model"], "model")?.trim().to_string(),
         stream: text(&body["response_format"], "response_format")?.trim().eq_ignore_ascii_case("pcm"),
         seed,
+        lexicon: parse_lexicon(&body["lexicon"])?,
     })
 }
 
@@ -295,7 +306,7 @@ pub async fn speech(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
     if picked.is_none() {
         tracing::warn!(model = %id, "the model has no voice catalogue, speaking with no voice prompt");
     }
-    let job = Job { text: req.input.clone(), voice: picked.map(|(_, p)| p), seed: req.seed.unwrap_or_else(random_seed) };
+    let job = Job { text: req.input.clone(), voice: picked.map(|(_, p)| p), seed: req.seed.unwrap_or_else(random_seed), lexicon: req.lexicon.iter().cloned().collect() };
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<f32>, String>>(32);
     let frames = tx.clone();
     let emit: Emit = Box::new(move |f| frames.blocking_send(Ok(f.to_vec())).is_ok());
@@ -365,6 +376,15 @@ pub async fn voices(State(state): State<Arc<AppState>>) -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_speech_request_takes_an_optional_lexicon_of_strings() {
+        let said = |body: Value| parse_speech(&body).map(|r| r.lexicon);
+        assert_eq!(said(json!({"input": "a"})).ok(), Some(vec![]));
+        assert_eq!(said(json!({"input": "a", "lexicon": {"npub": "en pub"}})).ok(), Some(vec![("npub".into(), "en pub".into())]));
+        assert!(said(json!({"input": "a", "lexicon": {"npub": 1}})).is_err());
+        assert!(said(json!({"input": "a", "lexicon": ["npub"]})).is_err());
+    }
 
     fn form(file: Option<Vec<u8>>) -> Form {
         Form { file, ..Form::default() }

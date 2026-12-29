@@ -18,7 +18,12 @@ fn main() -> Result<()> {
         let id = row["id"].as_str().context("a row has no id")?;
         let voice = row["voice"].as_str().map(PathBuf::from);
         let clock = std::time::Instant::now();
-        let job = Job { text: row["text"].as_str().context("a row has no text")?.to_string(), voice, seed };
+        let job = Job {
+            text: row["text"].as_str().context("a row has no text")?.to_string(),
+            voice,
+            seed,
+            lexicon: row["lexicon"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))).collect(),
+        };
         let mut pcm = Vec::new();
         let mut first = None;
         let spoken = speaker.speak(&job, &mut |frame| {

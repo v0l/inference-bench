@@ -35,14 +35,27 @@ impl Drop for SizedPack {
 }
 
 fn drafter_header() -> Vec<u8> {
-    let text = |s: &str| [&(s.len() as u64).to_le_bytes()[..], s.as_bytes()].concat();
-    let mut out = [&b"GGUF"[..], &3u32.to_le_bytes(), &1u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
-    out.extend([text("general.architecture"), 8u32.to_le_bytes().to_vec(), text("dflash")].concat());
-    out.extend([text("dflash.block_count"), 4u32.to_le_bytes().to_vec(), 3u32.to_le_bytes().to_vec()].concat());
-    out.extend([text("blk.0.ffn_gate_exps.weight"), 3u32.to_le_bytes().to_vec()].concat());
-    out.extend([5120u64, 2304, 128].iter().flat_map(|d| d.to_le_bytes()));
-    out.extend([&39u32.to_le_bytes()[..], &0u64.to_le_bytes()].concat());
-    out
+    use specrt::gguf::writer::{Kv, build};
+    build(3, &[("general.architecture", Kv::Str("dflash")), ("dflash.block_count", Kv::U32(3))], &[("blk.0.ffn_gate_exps.weight", &[5120, 2304, 128], 39, &[])])
+}
+
+fn projector_header() -> Vec<u8> {
+    use specrt::gguf::writer::{Kv, build};
+    let number = |key: &'static str, value: u32| (key, Kv::U32(value));
+    build(
+        3,
+        &[
+            ("general.architecture", Kv::Str("clip")),
+            number("clip.vision.block_count", 32),
+            number("clip.vision.embedding_length", 1024),
+            number("clip.vision.feed_forward_length", 2816),
+            number("clip.vision.attention.head_count", 16),
+            number("clip.vision.patch_size", 14),
+            number("clip.vision.projector.scale_factor", 3),
+            number("clip.vision.image_min_pixels", 295_936),
+        ],
+        &[],
+    )
 }
 
 fn write(path: &Path, sizes: &Value) {
@@ -57,15 +70,17 @@ fn write(path: &Path, sizes: &Value) {
     header[16..24].copy_from_slice(&sizes["file_bytes"].as_u64().unwrap().to_le_bytes());
     let mut file = std::fs::File::create(path).unwrap();
     file.set_len(sizes["file_bytes"].as_u64().unwrap()).unwrap();
+    let projector = projector_header();
     for (i, s) in sections.iter().enumerate() {
         let (name, offset) = (s[0].as_str().unwrap(), s[1].as_u64().unwrap());
         let content: &[u8] = match name {
             "meta" => &meta,
             "experts.layout" => layout,
             "dspark/gguf" => &drafter,
+            "vision/mmproj" => &projector,
             _ => &[],
         };
-        let bytes = if content.is_empty() || name == "dspark/gguf" { s[2].as_u64().unwrap() } else { content.len() as u64 };
+        let bytes = if content.is_empty() || matches!(name, "dspark/gguf" | "vision/mmproj") { s[2].as_u64().unwrap() } else { content.len() as u64 };
         let entry = &mut header[64 + i * 128..][..128];
         entry[..name.len()].copy_from_slice(name.as_bytes());
         entry[64..72].copy_from_slice(&offset.to_le_bytes());

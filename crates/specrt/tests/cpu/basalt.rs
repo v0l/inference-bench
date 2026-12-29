@@ -187,7 +187,6 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         let mtp = got.mtp.as_ref().expect("the pack has a drafter");
         let block = mtp.block.as_ref().unwrap();
         assert_eq!((mtp.layers, mtp.speculate, block.experts, block.active), (1, false, Some(4), Some(2)), "{name}");
-        want.vision = None;
         if name == PACKS[1] {
             let moe = want.moe.as_mut().unwrap();
             moe.expert_block = None;
@@ -198,6 +197,83 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         assert_eq!(got.moe, want.moe, "{name}");
         assert_eq!(got.prelude, want.prelude, "{name}");
         assert_eq!(got, want, "{name}");
+    }
+}
+
+fn tower_checkpoint(out: &Path, pack: &Pack) -> Vec<(String, Vec<usize>)> {
+    let projector = pack.gguf("vision/mmproj").unwrap();
+    let mut joined: std::collections::BTreeMap<String, (Vec<usize>, Vec<u8>)> = Default::default();
+    for row in pack.meta()["conversions"]["tensors"].as_array().unwrap() {
+        let Some(inner) = row["name"].as_str().unwrap().strip_prefix("vision/") else { continue };
+        let t = projector.tensor(inner).unwrap();
+        let mut values = vec![0f32; t.shape.iter().product()];
+        specrt::gguf::dequantize(t.kind, projector.data(t), &mut values).unwrap();
+        let mut shape = t.shape.clone();
+        if shape.len() > 2 {
+            shape = vec![shape[0], shape[1..].iter().product()];
+        }
+        let entry = joined.entry(row["from"][0].as_str().unwrap().to_string()).or_insert_with(|| (vec![0; shape.len()], Vec::new()));
+        entry.0[0] += shape[0];
+        entry.0[1..].copy_from_slice(&shape[1..]);
+        entry.1.extend(values.iter().flat_map(|&v| ((v.to_bits() >> 16) as u16).to_le_bytes()));
+    }
+    std::fs::create_dir_all(out).unwrap();
+    let views = joined.iter().map(|(n, (shape, data))| (n.clone(), safetensors::tensor::TensorView::new(safetensors::Dtype::BF16, shape.clone(), data).unwrap()));
+    safetensors::serialize_to_file(views, None, &out.join("model.safetensors")).unwrap();
+    std::fs::copy(fixtures().join("checkpoint-config.json"), out.join("config.json")).unwrap();
+    joined.into_iter().map(|(n, (shape, _))| (n, shape)).collect()
+}
+
+#[test]
+fn the_pack_vision_tower_gives_the_rows_of_the_safetensors_tower() {
+    use specrt::vision_padded_host::{Linear, Tower, aligner, tower};
+    for name in PACKS {
+        let (dir, pack) = open("tower", name);
+        let checkpoint = dir.file(name, 0).with_file_name("tower");
+        let names = tower_checkpoint(&checkpoint, &pack);
+        let path = dir.file(name, 0);
+        let spec = resolve_spec(path.to_str().unwrap()).unwrap();
+        let cfg = spec.vision.as_ref().expect("a pack with a projector has vision").config.clone();
+        let packed = Checkpoint::for_repo(&spec.repo).unwrap();
+        let plain = Checkpoint::open(&checkpoint).unwrap();
+        for (tensor, shape) in &names {
+            assert!(packed.has(tensor), "{tensor}");
+            assert_eq!(packed.bf16(tensor, shape).unwrap(), plain.bf16(tensor, shape).unwrap(), "{tensor}");
+        }
+        let (ratio, out) = (cfg.downsample_ratio.unwrap(), cfg.out_hidden_size);
+        let raw = 3 * cfg.patch_size * cfg.patch_size;
+        let (n_h, n_w) = (ratio, 2 * ratio);
+        let patches: Vec<f32> = (0..n_h * n_w * raw).map(|i| (i % 17) as f32 / 8.0 - 1.0).collect();
+        let rows = |ck: &Checkpoint| {
+            let read = |n: &str| {
+                let shape = &names.iter().find(|(have, _)| have == n).unwrap_or_else(|| panic!("{n}")).1;
+                ck.bf16(n, shape).unwrap().iter().map(|&v| f32::from_bits((v as u32) << 16)).collect::<Vec<f32>>()
+            };
+            let get = |n: &str| read(&format!("vision.{n}"));
+            let hidden = tower(
+                &Tower { dim: cfg.hidden_size, heads: cfg.num_heads, inter: cfg.intermediate_size, layers: cfg.depth, theta: cfg.rope_theta.unwrap() as f32, get: &get },
+                &patches,
+                raw,
+                n_h,
+                n_w,
+            );
+            let (w1, b1) = (read("aligner.w1.weight"), read("aligner.w1.bias"));
+            let (w2, b2) = (read("aligner.w2.weight"), read("aligner.w2.bias"));
+            let cols = cfg.hidden_size * ratio * ratio;
+            let mut rows = aligner(&Linear { w: &w1, b: Some(&b1), rows: out, cols }, &Linear { w: &w2, b: Some(&b2), rows: out, cols: out }, &hidden, cfg.hidden_size, n_h, n_w, ratio);
+            for delimiter in ["image_start", "image_end", "image_newline"] {
+                rows.extend(read(delimiter));
+            }
+            rows
+        };
+        let got = rows(&packed);
+        assert!(got.iter().any(|v| *v != 0.0) && got.iter().all(|v| v.is_finite()));
+        assert_eq!(got, rows(&plain), "{name}");
+
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("checkpoint-config.json")).unwrap()).unwrap();
+        let want = specrt::vision_padded::PaddedConfig::from_vision(&spec.vision.as_ref().unwrap().config).unwrap();
+        assert_eq!((want.downsample_ratio, want.max_image_tokens as u64), (3, config["vision_config"]["max_image_tokens"].as_u64().unwrap()));
+        specrt::engine::media_prompt_assets(&spec).unwrap();
     }
 }
 

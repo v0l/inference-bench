@@ -1183,6 +1183,24 @@ pub struct FamilyGguf {
     pub output_gate: bool,
     pub mrope_interleaved: bool,
     pub a_stored_negated: bool,
+    pub projector: FamilyProjector,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FamilyProjector {
+    pub section: String,
+    pub config: std::collections::BTreeMap<String, GgufConfig>,
+    pub names: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl FamilyProjector {
+    pub fn tensors(&self, hf: &str) -> Option<Vec<String>> {
+        let index = hf.split('.').find(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        let key = hf.split('.').map(|s| if Some(s) == index { "{i}" } else { s }).collect::<Vec<_>>().join(".");
+        let parts = self.names.get(&key)?;
+        Some(parts.iter().map(|p| p.replace("{i}", index.unwrap_or_default())).collect())
+    }
 }
 
 impl FamilyGguf {

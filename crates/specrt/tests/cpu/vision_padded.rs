@@ -8,7 +8,7 @@ fn dir() -> PathBuf {
 fn config() -> PaddedConfig {
     let flash: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/popular/deepseek-ai__DeepSeek-V4.1-Flash/config.json")).unwrap()).unwrap();
-    PaddedConfig::from_vision_config(&flash["vision_config"]).unwrap()
+    PaddedConfig::from_vision(&serde_json::from_value(flash["vision_config"].clone()).unwrap()).unwrap()
 }
 
 fn meta() -> serde_json::Value {
