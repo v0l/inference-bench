@@ -336,6 +336,7 @@ pub struct Naming {
 pub struct Gguf {
     backing: Backing,
     naming: std::sync::OnceLock<Option<Naming>>,
+    projector: std::sync::OnceLock<Option<Box<Gguf>>>,
     pub version: u32,
     pub alignment: usize,
     pub metadata: HashMap<String, Value>,
@@ -443,7 +444,17 @@ impl Gguf {
             })
             .collect::<Result<_>>()?;
         let version = pack.version;
-        Ok(Gguf { backing: Backing::Pack(pack), naming: std::sync::OnceLock::new(), version, alignment: DEFAULT_ALIGNMENT, metadata, tensors, data_start: 0, header_only: false })
+        Ok(Gguf {
+            backing: Backing::Pack(pack),
+            naming: std::sync::OnceLock::new(),
+            projector: Default::default(),
+            version,
+            alignment: DEFAULT_ALIGNMENT,
+            metadata,
+            tensors,
+            data_start: 0,
+            header_only: false,
+        })
     }
 
     fn parse(backing: Backing, header_only: bool) -> Result<Self> {
@@ -491,7 +502,7 @@ impl Gguf {
         for info in tensors.values().filter(|_| !header_only) {
             ensure!(info.offset.is_multiple_of(alignment) && data_start + info.offset + info.bytes <= bytes.len(), "tensor {} lies outside the file or is not aligned", info.name);
         }
-        Ok(Gguf { backing, naming: std::sync::OnceLock::new(), version, alignment, metadata, tensors, data_start, header_only })
+        Ok(Gguf { backing, naming: std::sync::OnceLock::new(), projector: Default::default(), version, alignment, metadata, tensors, data_start, header_only })
     }
 
     fn bytes(&self) -> &[u8] {
@@ -852,11 +863,40 @@ impl Gguf {
         Ok(Some(to_json(found)))
     }
 
+    fn projector(&self, declared: &crate::family::FamilyProjector) -> Result<Option<&Gguf>> {
+        if let Some(found) = self.projector.get() {
+            return Ok(found.as_deref());
+        }
+        let section = declared.section.as_str();
+        let found = match self.pack() {
+            Some(pack) if pack.sections().iter().any(|s| s.name == section) => Some(Box::new(pack.gguf(section)?)),
+            _ => None,
+        };
+        Ok(self.projector.get_or_init(|| found).as_deref())
+    }
+
+    pub fn projected(&self, hf: &str) -> Result<Option<(&Gguf, Vec<&TensorInfo>)>> {
+        let Some(naming) = self.naming() else { return Ok(None) };
+        let declared = &naming.family.projector;
+        let Some(names) = declared.tensors(hf) else { return Ok(None) };
+        let Some(projector) = self.projector(declared)? else { return Ok(None) };
+        let parts = names.iter().map(|n| projector.tensor(n).with_context(|| format!("{n} is not in {}", declared.section))).collect::<Result<Vec<_>>>()?;
+        Ok(Some((projector, parts)))
+    }
+
     fn spec_from_config(&self, registry: &crate::family::Registry, names: &crate::family::FamilyGguf, arch: &str) -> Result<Spec> {
         let mut config = serde_json::Map::new();
         for (path, entry) in &names.config {
             if let Some(value) = self.config_value(entry, arch).with_context(|| format!("[gguf.config] {path}"))? {
                 set_dotted(&mut config, path, value)?;
+            }
+        }
+        if let Some(projector) = self.projector(&names.projector)? {
+            config.remove("language_model_only");
+            for (path, entry) in &names.projector.config {
+                if let Some(value) = projector.config_value(entry, arch).with_context(|| format!("[gguf.projector.config] {path}"))? {
+                    set_dotted(&mut config, path, value)?;
+                }
             }
         }
         let mut spec = Spec::from_hf_config_serving_in(registry, &Json::Object(config).to_string())?;

@@ -39,6 +39,7 @@ fn matches_table(pack: &str, table: &str, set: impl FnOnce(&mut Spec)) {
     let tokens = ids(&reference["tokens"]);
     let vocab = reference["vocab"].as_u64().unwrap() as usize;
     let mut rt = Runtime::load_batched(&spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(rt.has_vision(), "the pack's projector did not load as a vision tower");
     let mut run = |seq: &[u32]| rt.prompt_logits(seq).unwrap_or_else(|e| panic!("{e:#}"));
     let got = run(&tokens);
     let want = unzipped(&format!("{name}.logits.bin.gz"));
