@@ -1,4 +1,5 @@
 use tokenizers::Tokenizer;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
@@ -72,29 +73,17 @@ fn encode(tok: &Tokenizer, text: &str) -> Result<Vec<u32>, String> {
     Ok(tok.encode(text, false).map_err(|e| e.to_string())?.get_ids().to_vec())
 }
 
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    text.split_sentence_bounds().map(str::trim).filter(|s| !s.is_empty())
+}
+
 pub fn split(tok: &Tokenizer, text: &str, rules: &Rules) -> Result<Vec<String>, String> {
     let (prepared, _) = prepare(text, rules);
-    let tokens = encode(tok, prepared.trim())?;
-    let marks = encode(tok, ".!...?")?;
-    let marks = if marks.len() > 1 { &marks[1..] } else { &marks[..] };
-    let mut cuts = vec![0usize];
-    let mut after_mark = false;
-    for (i, t) in tokens.iter().enumerate() {
-        if marks.contains(t) {
-            after_mark = true;
-        } else {
-            if after_mark {
-                cuts.push(i);
-            }
-            after_mark = false;
-        }
-    }
-    cuts.push(tokens.len());
     let mut chunks = Vec::new();
     let (mut current, mut count) = (String::new(), 0usize);
-    for w in cuts.windows(2) {
-        let n = w[1] - w[0];
-        let sentence = tok.decode(&tokens[w[0]..w[1]], true).map_err(|e| e.to_string())?;
+    for sentence in sentences(prepared.trim()) {
+        let n = encode(tok, sentence)?.len();
+        let sentence = sentence.to_string();
         if current.is_empty() {
             (current, count) = (sentence, n);
         } else if count + n > rules.max_tokens {
@@ -171,6 +160,14 @@ mod tests {
             min_frames_before_eos: 0,
             frame_budget: kir::expr::Expr::parse("ceil((tokens / 3 + 2) * frame_rate)").unwrap(),
         }
+    }
+
+    #[test]
+    fn a_full_stop_inside_a_word_cuts_no_sentence() {
+        for text in ["Rev.hodl is here.", "Read stacker.news today.", "The U.S.Army said 3.5 percent."] {
+            assert_eq!(sentences(text).collect::<Vec<_>>(), [text]);
+        }
+        assert_eq!(sentences("It works. Who knew? Nobody!").collect::<Vec<_>>(), ["It works.", "Who knew?", "Nobody!"]);
     }
 
     #[test]
