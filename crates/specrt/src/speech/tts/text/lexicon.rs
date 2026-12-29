@@ -20,9 +20,11 @@ impl Lexicon {
         let mut rest = text;
         while let Some(c) = rest.chars().next() {
             let inside = c.is_alphanumeric() && prev.is_some_and(char::is_alphanumeric);
-            let found = self.0.iter().filter(|(word, _)| !inside && rest.starts_with(word.as_str())).filter(|(word, _)| {
-                !(word.ends_with(char::is_alphanumeric) && rest[word.len()..].starts_with(char::is_alphanumeric))
-            });
+            let found = self
+                .0
+                .iter()
+                .filter(|(word, _)| !inside && rest.starts_with(word.as_str()))
+                .filter(|(word, _)| !(word.ends_with(char::is_alphanumeric) && rest[word.len()..].starts_with(char::is_alphanumeric)));
             if let Some((word, spoken)) = found.max_by_key(|(word, _)| word.len()) {
                 out.push_str(spoken);
                 prev = word.chars().last();

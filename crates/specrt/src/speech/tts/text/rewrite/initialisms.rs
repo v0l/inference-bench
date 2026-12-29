@@ -1,8 +1,8 @@
 use super::super::Lang;
 
 const SPELLED: &[&str] = &[
-    "AI", "AMD", "API", "APU", "ATM", "BBC", "CEO", "CFO", "CIA", "CPU", "CTO", "COO", "DOE", "DOJ", "ECB", "EPA", "ETF", "EU", "FBI", "FDA", "GDP", "GPU", "IBM", "IMF", "IPO", "IRS", "KYC", "MOU", "NYC",
-    "NYT", "SEC", "UAE", "UI", "UK", "UN", "URL", "USA", "USB", "UX",
+    "AI", "AMD", "API", "APU", "ATM", "BBC", "CEO", "CFO", "CIA", "CPU", "CTO", "COO", "DOE", "DOJ", "ECB", "EPA", "ETF", "EU", "FBI", "FDA", "GDP", "GPU", "IBM", "IMF", "IPO", "IRS", "KYC", "MOU",
+    "NYC", "NYT", "SEC", "UAE", "UI", "UK", "UN", "URL", "USA", "USB", "UX",
 ];
 const SOUNDS: &[&str] = &["BRR", "HMM", "MM", "MMM", "PFFT", "PM", "PSST", "SH", "SHH", "ZZZ"];
 const LONGEST: usize = 5;

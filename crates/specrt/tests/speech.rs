@@ -1670,7 +1670,7 @@ fn the_speaker_streams_the_engine_frames_and_stops_when_the_listener_goes() {
     assert_eq!((info.device.as_str(), info.frame_samples, info.sample_rate), ("CPU", 1920, 24_000));
     let t = phonon_tts();
     let text = json(&phonon().join("reference.json"))["text"].as_str().unwrap().to_string();
-    let job = Job { text: text.clone(), voice: Some(phonon().join("voice.safetensors")), seed: 7 };
+    let job = Job { text: text.clone(), voice: Some(phonon().join("voice.safetensors")), seed: 7, ..Job::default() };
     let mut frames: Vec<Vec<f32>> = Vec::new();
     let spoken = speaker
         .speak(&job, &mut |f| {

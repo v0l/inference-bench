@@ -52,6 +52,7 @@ pub const FIELDS: &[Field] = &[
         "a configured model id or served name; defaults to the only model; on transcriptions whisper-1 or an unknown id picks the loaded speech to text model; on speech tts-1 or an unknown id picks the loaded text to speech model, and a Kokoro id is refused because the engine has no Kokoro",
     ),
     f("input", SPEECH, Usage::Read, "string", "the text to say, 1 to 20000 characters"),
+    f("lexicon", SPEECH, Usage::Read, "object", "words mapped to how they are said, replaced as whole words before the text is normalised"),
     f("speed", SPEECH, Usage::Ignored, "number", "accepted and ignored"),
     f("file", TRANSCRIBE, Usage::Read, "file", "multipart: a WAV, PCM16 or float32, any rate (resampled to the model's), mono or stereo (downmixed), up to media.max_audio_bytes"),
     f("language", TRANSCRIBE, Usage::Read, "string", "ISO code such as en; skips language detection on multilingual models, ignored by English only ones"),
