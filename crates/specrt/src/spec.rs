@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use kir;
 
-pub const SPEC_FORMAT: u32 = 22;
+pub const SPEC_FORMAT: u32 = 23;
 pub const SPLITS_SYMBOL: &str = "splits";
 
 pub fn modelopt_verified() -> bool {
@@ -1311,6 +1311,8 @@ pub struct Moe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expert_trellis: Option<kir::trellis::Trellis>,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub shared_bf16: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub gate_up_interleaved: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub router_bias: bool,
@@ -2008,6 +2010,12 @@ pub struct BlockDraft {
     pub size: usize,
     pub noise_token: usize,
     pub markov_rank: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_block: Option<crate::dequant::BlockFormat>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3036,6 +3044,7 @@ impl Spec {
                         .or_else(|| quant_config.as_ref().and_then(|q| crate::family::first_match(&family.quantization.expert_block_rules, q)))
                         .filter(|_| trellis.is_none()),
                     expert_trellis: trellis,
+                    shared_bf16: false,
                     gate_up_interleaved: family.moe.gate_up_interleaved,
                     router_bias: family.moe.router_bias,
                     expert_bias: family.moe.expert_bias,
@@ -3240,6 +3249,9 @@ impl Spec {
             if let Some(b) = &m.block {
                 ensure!(m.layers >= 1, "[mtp.block] needs at least one drafter layer");
                 ensure!(self.hyper.as_ref().is_some_and(|h| !h.taps.is_empty() && h.tap_rows > 0), "[mtp.block] reads the [hyper] taps: the spec needs taps and tap_rows");
+                if let (Some(experts), Some(active)) = (b.experts, b.active) {
+                    ensure!(active >= 1 && active <= experts, "[mtp.block] active {active} must be between 1 and its {experts} experts");
+                }
                 ensure!(m.draft_tokens < b.size, "[mtp] draft_tokens {} must be below the block size {}", m.draft_tokens, b.size);
                 ensure!(m.layout.is_none(), "[mtp.block] names its tensors itself, it takes no [mtp.layout]");
             }
@@ -4143,6 +4155,23 @@ impl Spec {
     pub fn tap_ring_rows(&self) -> usize {
         let rows = self.hyper.as_ref().map_or(0, |h| h.tap_rows);
         rows + self.block_drafter().map_or(0, |(_, b)| b.size)
+    }
+
+    pub fn drafter_moe(&self) -> Option<Moe> {
+        let (_, b) = self.block_drafter()?;
+        let target = self.moe.as_ref()?;
+        let mut own = Moe { experts: b.experts.unwrap_or(target.experts), active: b.active.or(target.active), ..target.clone() };
+        if b.expert_block.is_some() {
+            own = Moe { expert_block: b.expert_block, expert_trellis: None, image_bias: false, shared_bf16: true, ..own };
+        }
+        (own != *target).then_some(own)
+    }
+
+    pub fn drafter_spec(&self) -> Option<Spec> {
+        let mut spec = Spec { moe: Some(self.drafter_moe()?), ..self.clone() };
+        spec.runtime.offload = Default::default();
+        spec.mlp.act_quant = ActQuant::None;
+        Some(spec)
     }
 
     pub fn block_drafter(&self) -> Option<(&Mtp, &BlockDraft)> {

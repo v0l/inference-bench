@@ -6,10 +6,10 @@ use crate::plan::Op;
 use crate::spec::Spec;
 use crate::weights::{Checkpoint, Matrix};
 use anyhow::{Context, Result, ensure};
-use cudarc::driver::{CudaSlice, CudaView, LaunchConfig};
+use cudarc::driver::{CudaFunction, CudaSlice, CudaView, LaunchConfig};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dims {
@@ -87,6 +87,40 @@ struct DeviceBlockLayer {
     attn: BTreeMap<String, CudaSlice<f32>>,
 }
 
+struct DrafterMoe {
+    spec: crate::spec::Moe,
+    buffers: super::moe::MoeBuffers,
+    kernels: HashMap<&'static str, CudaFunction>,
+}
+
+impl DrafterMoe {
+    fn load(rt: &Runtime, rows: usize) -> Result<Option<DrafterMoe>> {
+        let Some(own) = rt.spec.drafter_spec() else { return Ok(None) };
+        let module = crate::codegen::Module::drafter_experts(&own, &rt.target)?;
+        let options = &rt.spec.runtime;
+        let dir = options.cache_dir.clone().unwrap_or_else(crate::jit::default_cache_dir);
+        let jit = crate::jit::Jit::new(rt.ctx.clone(), dir)?
+            .with_limits(options.cache_max_bytes.unwrap_or(crate::jit::DEFAULT_CACHE_MAX_BYTES), options.compile_jobs.unwrap_or(crate::jit::default_compile_jobs()));
+        let loaded = jit.load(&module)?;
+        let mut kernels = HashMap::new();
+        for &name in &module.kernels {
+            let f = loaded.function(name)?;
+            if let Some(&bytes) = module.smem.get(name) {
+                crate::jit::set_smem(&f, bytes)?;
+            }
+            kernels.insert(name, f);
+        }
+        let buffers = super::moe::MoeBuffers::new(&rt.stream, rows, &own, false, false, false)?;
+        let spec = own.moe.context("the drafter has no [moe]")?;
+        tracing::info!(experts = spec.experts, active = spec.top_k(), "block drafter experts");
+        Ok(Some(DrafterMoe { spec, buffers, kernels }))
+    }
+
+    fn unit(&self) -> super::moe::MoeUnit<'_> {
+        super::moe::MoeUnit { moe: &self.spec, buffers: &self.buffers, kernels: &self.kernels }
+    }
+}
+
 pub(super) struct BlockState {
     pub plan: BlockPlan,
     pub dims: Dims,
@@ -98,6 +132,7 @@ pub(super) struct BlockState {
     markov_embed: CudaSlice<f32>,
     markov_head: CudaSlice<f32>,
     confidence: CudaSlice<f32>,
+    moe: Option<DrafterMoe>,
     f: BTreeMap<&'static str, CudaSlice<f32>>,
     i: BTreeMap<&'static str, CudaSlice<i32>>,
     threads: BTreeMap<String, u32>,
@@ -110,11 +145,9 @@ impl BlockState {
         let (m, _) = spec.block_drafter().context("the spec has no block drafter")?;
         let plan = BlockPlan::from_spec(spec).context("the spec has no block plan")?;
         let dims = Dims::new(spec, &plan)?;
-        let w = ck.block_draft(spec)?;
         let stream = &rt.stream;
         let up = |v: &[f32]| stream.clone_htod(v);
-        let mut layers = Vec::new();
-        for (s, l) in w.layers.iter().enumerate() {
+        let w = ck.block_draft_with(spec, |s, l| {
             let global = spec.layers.count + s;
             let placeholder = || DeviceMatrix::upload(stream, &Matrix::Bf16(Cow::Owned(vec![0u16; 8])));
             let layer = DeviceLayer {
@@ -139,8 +172,9 @@ impl BlockState {
                 global,
             };
             let attn = l.extra.iter().map(|(n, v)| Ok((n.clone(), up(v)?))).collect::<Result<BTreeMap<_, _>>>()?;
-            layers.push(DeviceBlockLayer { layer, attn });
-        }
+            stream.synchronize()?;
+            Ok(DeviceBlockLayer { layer, attn })
+        })?;
         let f = float_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<f32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let i = int_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<i32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let symbols = crate::codegen::block_draft_symbols(spec, rt.kv_planes, rt.max_ctx);
@@ -154,11 +188,13 @@ impl BlockState {
             threads.insert(name.to_string(), k.threads);
         }
         stream.synchronize()?;
+        let moe = DrafterMoe::load(rt, dims.n)?;
         Ok(BlockState {
+            moe,
             k: m.draft_tokens,
             plan,
             dims,
-            layers,
+            layers: w.layers,
             main_proj: up(&w.main_proj)?,
             main_norm: up(&w.main_norm)?,
             final_norm: up(&w.final_norm)?,
@@ -394,12 +430,23 @@ impl Runtime {
                     }
                     Op::MoeCombine => {
                         let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?) } else { None };
-                        self.run_one(op, Some(&l.layer), &run)?;
+                        match &b.moe {
+                            Some(own) => self.moe_combine_in(own.unit(), &self.pre.x, d.n)?,
+                            None => self.run_one(op, Some(&l.layer), &run)?,
+                        }
                         if let Some(before) = before {
                             let after = self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?;
                             let delta = after.iter().zip(&before).map(|(a, b)| a - b).collect();
                             b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.ffn_y"), delta));
                         }
+                    }
+                    Op::MoeRoute if b.moe.is_some() => {
+                        let own = b.moe.as_ref().expect("the drafter's experts");
+                        self.moe_route_in(own.unit(), &l.layer, &self.pre.x, &b.i["ids"], d.n)?;
+                    }
+                    Op::MoeExperts if b.moe.is_some() => {
+                        let own = b.moe.as_ref().expect("the drafter's experts");
+                        self.moe_experts_in(own.unit(), &l.layer, d.n)?;
                     }
                     other => {
                         self.run_one(other, Some(&l.layer), &run)?;

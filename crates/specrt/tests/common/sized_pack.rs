@@ -34,6 +34,11 @@ impl Drop for SizedPack {
     }
 }
 
+fn drafter_header() -> Vec<u8> {
+    use specrt::gguf::writer::{Kv, build};
+    build(3, &[("general.architecture", Kv::Str("dflash")), ("dflash.block_count", Kv::U32(3))], &[("blk.0.ffn_gate_exps.weight", &[5120, 2304, 128], 39, &[])])
+}
+
 fn projector_header() -> Vec<u8> {
     use specrt::gguf::writer::{Kv, build};
     let number = |key: &'static str, value: u32| (key, Kv::U32(value));
@@ -54,6 +59,7 @@ fn projector_header() -> Vec<u8> {
 }
 
 fn write(path: &Path, sizes: &Value) {
+    let drafter = drafter_header();
     let sections = sizes["sections"].as_array().unwrap();
     let meta = serde_json::to_vec(&sizes["meta"]).unwrap();
     let layout = sizes["layout"].as_str().unwrap().as_bytes();
@@ -70,10 +76,11 @@ fn write(path: &Path, sizes: &Value) {
         let content: &[u8] = match name {
             "meta" => &meta,
             "experts.layout" => layout,
+            "dspark/gguf" => &drafter,
             "vision/mmproj" => &projector,
             _ => &[],
         };
-        let bytes = if content.is_empty() || name == "vision/mmproj" { s[2].as_u64().unwrap() } else { content.len() as u64 };
+        let bytes = if content.is_empty() || matches!(name, "dspark/gguf" | "vision/mmproj") { s[2].as_u64().unwrap() } else { content.len() as u64 };
         let entry = &mut header[64 + i * 128..][..128];
         entry[..name.len()].copy_from_slice(name.as_bytes());
         entry[64..72].copy_from_slice(&offset.to_le_bytes());

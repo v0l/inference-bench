@@ -1,7 +1,7 @@
 use super::{DeviceLayer, Runtime, cfg};
 use crate::weights::{MoeWeights, Stacked};
 use anyhow::Result;
-use cudarc::driver::{CudaSlice, DevicePtr, LaunchConfig};
+use cudarc::driver::{CudaFunction, CudaSlice, DevicePtr, LaunchConfig};
 use std::sync::Arc;
 
 pub(super) mod experts;
@@ -10,7 +10,7 @@ pub(super) enum StackWeights {
     Bf16(CudaSlice<u16>),
     Fp4 { packed: CudaSlice<u8>, scales: CudaSlice<u8>, inv_global: CudaSlice<f32>, input_global: f32 },
     Fp8 { values: CudaSlice<u8>, grid: CudaSlice<f32> },
-    Block { packed: CudaSlice<u8>, scales: CudaSlice<u8> },
+    Block { packed: CudaSlice<u8>, scales: CudaSlice<u8>, shared: Option<CudaSlice<u16>> },
     Ggml { data: CudaSlice<u8>, tables: CudaSlice<u32> },
     Trellis { tiles: CudaSlice<u8>, slots: CudaSlice<u16>, shared: CudaSlice<u16> },
 }
@@ -68,7 +68,7 @@ impl StackWeights {
         Ok(match s {
             Stacked::Bf16(w) => StackWeights::Bf16(stream.clone_htod(w)?),
             Stacked::Fp8 { values, grid } => StackWeights::Fp8 { values: stream.clone_htod(values)?, grid: stream.clone_htod(grid)? },
-            Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)? },
+            Stacked::Block { packed, scales } => StackWeights::Block { packed: stream.clone_htod(packed)?, scales: stream.clone_htod(scales)?, shared: None },
             Stacked::Ggml { data, tables } => StackWeights::Ggml { data: stream.clone_htod(data)?, tables: stream.clone_htod(tables)? },
             Stacked::Trellis { tiles, slots, shared } => {
                 StackWeights::Trellis { tiles: stream.clone_htod(tiles)?, slots: stream.clone_htod(slots)?, shared: stream.clone_htod(if shared.is_empty() { &[0u16][..] } else { shared })? }
@@ -83,7 +83,7 @@ impl StackWeights {
         (match self {
             StackWeights::Bf16(w) => w.num_bytes(),
             StackWeights::Fp8 { values, grid } => values.num_bytes() + grid.num_bytes(),
-            StackWeights::Block { packed, scales } => packed.num_bytes() + scales.num_bytes(),
+            StackWeights::Block { packed, scales, shared } => packed.num_bytes() + scales.num_bytes() + shared.as_ref().map_or(0, |s| s.num_bytes()),
             StackWeights::Ggml { data, tables } => data.num_bytes() + tables.num_bytes(),
             StackWeights::Trellis { tiles, slots, shared } => tiles.num_bytes() + slots.num_bytes() + shared.num_bytes(),
             StackWeights::Fp4 { packed, scales, inv_global, .. } => packed.num_bytes() + scales.num_bytes() + inv_global.num_bytes(),
@@ -111,6 +111,16 @@ impl DeviceMoe {
         let (stacks, host) = match cached {
             Some((pool, local, shared)) => (None, Some(experts::HostExperts::pack(pool, m, local, shared)?)),
             None => (Some(Stacks { gate: StackWeights::upload(stream, &m.gate)?, up: StackWeights::upload(stream, &m.up)?, down: StackWeights::upload(stream, &m.down)? }), None),
+        };
+        let stacks = match (stacks, &m.shared) {
+            (Some(mut st), Some(rows)) => {
+                for (w, values) in [&mut st.gate, &mut st.up, &mut st.down].into_iter().zip(rows) {
+                    let StackWeights::Block { shared, .. } = w else { anyhow::bail!("a separate shared expert needs block experts") };
+                    *shared = Some(stream.clone_htod(values)?);
+                }
+                Some(st)
+            }
+            (stacks, _) => stacks,
         };
         Ok(DeviceMoe {
             index,
@@ -270,17 +280,38 @@ fn launch(l: kir::moe::Launch) -> LaunchConfig {
     LaunchConfig { grid_dim: (l.grid.0, l.grid.1, 1), block_dim: (l.threads, 1, 1), shared_mem_bytes: l.smem }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MoeUnit<'a> {
+    pub(super) moe: &'a crate::spec::Moe,
+    pub(super) buffers: &'a MoeBuffers,
+    pub(super) kernels: &'a std::collections::HashMap<&'static str, CudaFunction>,
+}
+
+impl<'a> MoeUnit<'a> {
+    fn kernel(&self, name: &str) -> &'a CudaFunction {
+        self.kernels.get(name).unwrap_or_else(|| panic!("kernel {name} is not in the module"))
+    }
+}
+
 impl Runtime {
+    fn moe_unit(&self) -> MoeUnit<'_> {
+        MoeUnit { moe: self.spec.moe.as_ref().expect("moe spec"), buffers: self.moe.as_ref().expect("moe buffers"), kernels: &self.kernels }
+    }
+
     pub(super) fn moe_of<'a>(&self, layer: &'a DeviceLayer) -> &'a DeviceMoe {
         layer.moe.as_ref().expect("moe op on a dense layer")
     }
 
     pub(super) fn moe_route(&self, layer: &DeviceLayer, x: &CudaSlice<f32>, tokens: &CudaSlice<i32>, n: usize) -> Result<()> {
+        self.moe_route_in(self.moe_unit(), layer, x, tokens, n)
+    }
+
+    pub(super) fn moe_route_in(&self, unit: MoeUnit, layer: &DeviceLayer, x: &CudaSlice<f32>, tokens: &CudaSlice<i32>, n: usize) -> Result<()> {
         let w = self.moe_of(layer);
-        let mb = self.moe.as_ref().expect("moe buffers");
-        let experts = self.spec.moe.as_ref().expect("moe spec").experts;
+        let (m, mb) = (unit.moe, unit.buffers);
+        let experts = m.experts;
         let n_arg = n as i32;
-        let mut b = self.launcher(self.kernel("moe_route_logits"));
+        let mut b = self.launcher(unit.kernel("moe_route_logits"));
         match &w.parallel {
             Some(p) => b.arg(x).arg(&p.router).arg(&p.input),
             None => b.arg(x).arg(&layer.ln2),
@@ -288,21 +319,20 @@ impl Runtime {
         b.arg(&w.router).arg(&w.shared_gate).arg(&w.router_bias).arg(&mb.xn).arg(&mb.logits).arg(&n_arg);
         let config = launch(kir::moe::route_logits_launch(experts, n, self.spec.dims.hidden));
         unsafe { b.launch(config) }?;
-        let mut b = self.launcher(self.kernel("moe_route"));
-        let first = self.spec.moe.as_ref().expect("moe spec").first_expert() as i32;
+        let mut b = self.launcher(unit.kernel("moe_route"));
+        let first = m.first_expert() as i32;
         b.arg(&mb.logits).arg(&w.score_bias);
-        if let Some(p) = w.parallel.as_ref().filter(|_| self.spec.moe.as_ref().is_some_and(|m| m.expert_scale.is_some())) {
+        if let Some(p) = w.parallel.as_ref().filter(|_| m.expert_scale.is_some()) {
             b.arg(&p.expert_scale);
         }
         b.arg(&w.hash_table).arg(tokens).arg(&w.hashed).arg(&mb.idx).arg(&mb.coef).arg(&first);
         let image_id = self.spec.vision.as_ref().map_or(-1, |v| v.tokens.image as i32);
-        if self.spec.moe.as_ref().is_some_and(|m| m.image_bias) {
+        if m.image_bias {
             b.arg(&w.image_bias).arg(&image_id);
         }
         unsafe { b.launch(cfg(n as u32, kir::moe::ROUTE_THREADS)) }?;
-        if self.spec.moe.as_ref().expect("moe spec").input_scaled {
-            let m = self.spec.moe.as_ref().expect("moe spec");
-            let mut b = self.launcher(self.kernel("moe_scale_inputs"));
+        if m.input_scaled {
+            let mut b = self.launcher(unit.kernel("moe_scale_inputs"));
             b.arg(&mb.xn).arg(&mb.idx).arg(&mb.coef).arg(&mb.xp);
             let config = launch(kir::moe::rows_launch(self.spec.dims.hidden, n * m.pairs()));
             unsafe { b.launch(config) }?;
@@ -327,7 +357,8 @@ impl Runtime {
             StackWeights::Bf16(w) => b.arg(w).arg(&self.pre.dummy_u8).arg(&self.buf.dummy),
             StackWeights::Fp8 { values, grid } => b.arg(values).arg(&self.pre.dummy_u8).arg(grid),
             StackWeights::Fp4 { packed, scales, inv_global, .. } => b.arg(packed).arg(scales).arg(inv_global),
-            StackWeights::Block { packed, scales } => b.arg(packed).arg(scales).arg(&self.buf.dummy),
+            StackWeights::Block { packed, scales, shared: Some(shared) } => b.arg(packed).arg(scales).arg(shared),
+            StackWeights::Block { packed, scales, shared: None } => b.arg(packed).arg(scales).arg(&self.buf.dummy),
             StackWeights::Ggml { data, tables } => b.arg(data).arg(tables).arg(&self.buf.dummy),
             StackWeights::Trellis { tiles, slots, shared } => b.arg(tiles).arg(slots).arg(shared),
         };
@@ -483,7 +514,6 @@ impl Runtime {
         let bias: Bias = slot_bias.unwrap_or((&w.gate_up_bias, &w.down_bias));
         let m = self.spec.moe.as_ref().expect("moe spec");
         let mb = self.moe.as_ref().expect("moe buffers");
-        let pairs = (n * m.pairs()) as u32;
         if matches!(st.gate, StackWeights::Trellis { .. }) {
             return self.moe_trellis(bias, st, mb, n, table);
         }
@@ -500,9 +530,21 @@ impl Runtime {
         if !flat && n >= GROUP_MIN_TOKENS {
             return self.moe_grouped(bias, st, mb, n);
         }
+        self.moe_pairs_in(self.moe_unit(), bias, st, table, n)
+    }
+
+    pub(super) fn moe_experts_in(&self, unit: MoeUnit, layer: &DeviceLayer, n: usize) -> Result<()> {
+        let w = self.moe_of(layer);
+        let st = w.stacks.as_ref().expect("resident experts");
+        self.moe_pairs_in(unit, (&w.gate_up_bias, &w.down_bias), st, None, n)
+    }
+
+    fn moe_pairs_in(&self, unit: MoeUnit, bias: Bias, st: &Stacks, table: Option<&CudaSlice<i32>>, n: usize) -> Result<()> {
+        let (m, mb) = (unit.moe, unit.buffers);
+        let pairs = (n * m.pairs()) as u32;
         let kind = st.gate.suffix();
         let (up, down) = if table.is_some() { (format!("moe_up_t_{kind}"), format!("moe_down_t_{kind}")) } else { (format!("moe_up_{kind}"), format!("moe_down_{kind}")) };
-        let mut b = self.launcher(self.kernel(&up));
+        let mut b = self.launcher(unit.kernel(&up));
         self.stack_args(&mut b, &st.gate);
         self.stack_args(&mut b, &st.up);
         b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.idx).arg(&mb.act);
@@ -511,7 +553,7 @@ impl Runtime {
         }
         let config = launch(kir::moe::expert_rows_launch(pairs, m.expert_intermediate));
         unsafe { b.launch(config) }?;
-        let mut b = self.launcher(self.kernel(&down));
+        let mut b = self.launcher(unit.kernel(&down));
         self.stack_args(&mut b, &st.down);
         b.arg(bias.1).arg(&mb.act).arg(&mb.idx).arg(&mb.out);
         if let Some(t) = table {
@@ -580,7 +622,7 @@ impl Runtime {
                 let [ig, iu, id] = igs.unwrap_or([*gi, *ui, *di]);
                 (gw, gs, gg, ig, uw, us, ug, iu, dw, ds, dg, id)
             }
-            (StackWeights::Block { packed: gw, scales: gs }, StackWeights::Block { packed: uw, scales: us }, StackWeights::Block { packed: dw, scales: ds }) => {
+            (StackWeights::Block { packed: gw, scales: gs, .. }, StackWeights::Block { packed: uw, scales: us, .. }, StackWeights::Block { packed: dw, scales: ds, .. }) => {
                 (gw, gs, &self.buf.dummy, 1.0, uw, us, &self.buf.dummy, 1.0, dw, ds, &self.buf.dummy, 1.0)
             }
             _ => unreachable!("the mma path needs NVFP4 or block scaled experts"),
@@ -753,8 +795,12 @@ impl Runtime {
     }
 
     pub(super) fn moe_combine(&self, x: &CudaSlice<f32>, n: usize) -> Result<()> {
-        let mb = self.moe.as_ref().expect("moe buffers");
-        let mut b = self.launcher(self.kernel("moe_combine"));
+        self.moe_combine_in(self.moe_unit(), x, n)
+    }
+
+    pub(super) fn moe_combine_in(&self, unit: MoeUnit, x: &CudaSlice<f32>, n: usize) -> Result<()> {
+        let mb = unit.buffers;
+        let mut b = self.launcher(unit.kernel("moe_combine"));
         b.arg(x).arg(&mb.out).arg(&mb.coef);
         let config = launch(kir::moe::rows_launch(self.width(), n));
         unsafe { b.launch(config) }?;

@@ -13,6 +13,8 @@ use std::path::Path;
 
 #[path = "../common/basalt_packs.rs"]
 mod packs;
+#[path = "../common/drafter_tensors.rs"]
+mod tensors;
 use packs::{PACKS, TABLE, Unpacked, fixtures, manifest, open, with_engram_table};
 
 fn hash(data: &[u8]) -> String {
@@ -182,10 +184,13 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         want.name = got.name.clone();
         want.repo = got.repo.clone();
         want.stored = got.stored.clone();
-        want.mtp = None;
         want.attention.quant = Some(Quant::Mxfp8);
         want.quant_map = got.quant_map.clone();
         assert_eq!(got.quant_map.counts().keys().collect::<Vec<_>>(), [&TensorQuant::Mxfp8], "{name}");
+        want.mtp = got.mtp.clone();
+        let mtp = got.mtp.as_ref().expect("the pack has a drafter");
+        let block = mtp.block.as_ref().unwrap();
+        assert_eq!((mtp.layers, mtp.speculate, block.experts, block.active), (1, false, Some(4), Some(2)), "{name}");
         if name == PACKS[1] {
             let moe = want.moe.as_mut().unwrap();
             moe.expert_block = None;
@@ -392,6 +397,61 @@ fn the_drafter_and_projector_read_as_gguf_in_place() {
     assert_eq!((fc.kind.name().as_str(), fc.bytes), ("MXFP8", fc.rows() * fc.cols() / 128 * 132), "{:?}", fc.shape);
     assert!(drafter.tensors.values().all(|t| t.bytes > 0 && drafter.data(t).len() == t.bytes));
     assert_eq!(pack.gguf("vision/mmproj").unwrap().architecture().unwrap(), "clip");
+}
+
+#[test]
+fn the_packs_drafter_loads_into_the_block_drafter() {
+    for pack_name in PACKS {
+        let (dir, pack) = open("block-draft", pack_name);
+        let path = dir.file(pack_name, 0);
+        let mut spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(spec.block_drafter().is_none(), "drafting is off until it is asked for");
+        spec.mtp.as_mut().expect("the pack has a drafter").speculate = true;
+        let own = spec.drafter_moe().expect("the drafter's experts have their own shape");
+        assert_eq!((spec.mtp.as_ref().unwrap().layers, own.experts, own.active, own.expert_trellis), (1, 4, Some(2), None), "{pack_name}");
+        assert_eq!(own.expert_block, Some(specrt::dequant::MXFP4), "{pack_name}");
+        let ck = Checkpoint::for_repo(path.to_str().unwrap()).unwrap();
+        let w = ck.block_draft(&spec).unwrap_or_else(|e| panic!("{pack_name}: {e:#}"));
+        let want = tensors::drafter_tensors(&pack);
+        let at = |n: &str| want.get(n).unwrap();
+        assert_eq!(w.main_proj, at("mtp.0.main_proj.weight"));
+        assert_eq!(w.main_norm, at("mtp.0.main_norm.weight"));
+        assert_eq!(w.final_norm, at("mtp.0.norm.weight"));
+        assert_eq!(w.markov_embed, at("mtp.0.markov_head.embed.weight"));
+        assert_eq!(w.markov_head, at("mtp.0.markov_head.head.weight"));
+        assert_eq!(w.confidence, at("mtp.0.confidence_head.proj.weight"));
+        let moe = w.layers[0].moe.as_ref().unwrap();
+        let shared = moe.shared.as_ref().unwrap();
+        for ((stack, shared), tail) in [&moe.gate, &moe.up, &moe.down].into_iter().zip(shared).zip(["w1", "w3", "w2"]) {
+            let specrt::weights::Stacked::Block { packed, scales } = stack else { panic!("packed") };
+            let mut got = Vec::new();
+            for bits in specrt::dequant::MXFP4.decode_bf16(packed, scales).unwrap() {
+                got.push(half(bits));
+            }
+            let routed: Vec<f32> = (0..4).flat_map(|e| at(&format!("mtp.0.ffn.experts.{e}.{tail}.weight")).to_vec()).collect();
+            assert_eq!(got, routed, "{pack_name} {tail}");
+            assert_eq!(shared.iter().map(|&b| half(b)).collect::<Vec<_>>(), at(&format!("mtp.0.ffn.shared_experts.{tail}.weight")), "{pack_name} shared {tail}");
+        }
+    }
+}
+
+fn half(bits: u16) -> f32 {
+    f32::from_bits((bits as u32) << 16)
+}
+
+#[test]
+fn the_drafters_expert_kernels_compile_with_nvrtc_without_a_device() {
+    if specrt::hardware::skip_without_nvrtc() {
+        return;
+    }
+    use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+    let (dir, _) = open("draft-kernels", PACKS[1]);
+    let mut spec = resolve_spec(dir.file(PACKS[1], 0).to_str().unwrap()).unwrap();
+    spec.mtp.as_mut().unwrap().speculate = true;
+    let modules = specrt::engine::native_modules(&spec, Some(256), None, &kir::Target::sm_120()).unwrap();
+    let module = modules.iter().find(|m| !m.kernels.contains(&"markov_bias") && m.kernels.contains(&"moe_up_mx")).expect("the drafter's expert module");
+    let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string()], ..Default::default() };
+    compile_ptx_with_opts(&module.source, opts).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]

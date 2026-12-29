@@ -341,16 +341,25 @@ pub struct FamilyMtpBlock {
     pub size: Option<String>,
     pub noise_token: Option<String>,
     pub markov_rank: Option<String>,
+    pub experts: Option<String>,
+    pub active: Option<String>,
 }
 
 impl FamilyMtpBlock {
     pub fn read(&self, config: &serde_json::Value) -> Option<crate::spec::BlockDraft> {
         let at = |k: &Option<String>| k.as_deref().and_then(|k| dotted(config, k)).and_then(|v| v.as_u64()).map(|n| n as usize);
-        Some(crate::spec::BlockDraft { size: at(&self.size).filter(|n| *n > 1)?, noise_token: at(&self.noise_token)?, markov_rank: at(&self.markov_rank).filter(|n| *n > 0)? })
+        Some(crate::spec::BlockDraft {
+            size: at(&self.size).filter(|n| *n > 1)?,
+            noise_token: at(&self.noise_token)?,
+            markov_rank: at(&self.markov_rank).filter(|n| *n > 0)?,
+            experts: at(&self.experts),
+            active: at(&self.active),
+            expert_block: None,
+        })
     }
 
     fn keys(&self) -> impl Iterator<Item = &str> {
-        [&self.size, &self.noise_token, &self.markov_rank].into_iter().flatten().map(String::as_str)
+        [&self.size, &self.noise_token, &self.markov_rank, &self.experts, &self.active].into_iter().flatten().map(String::as_str)
     }
 }
 
@@ -1141,9 +1150,23 @@ pub struct GgufConfig {
     pub value: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyGgufDraft {
+    pub section: String,
+    pub architecture: String,
+    pub layers_key: String,
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub layer: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FamilyGguf {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<FamilyGgufDraft>,
     pub keys: std::collections::BTreeMap<String, String>,
     pub tensors: std::collections::BTreeMap<String, String>,
     pub rope_scaling: std::collections::BTreeMap<String, crate::spec::RopeScalingKind>,
@@ -1199,6 +1222,19 @@ impl FamilyGguf {
             out.layer.entry(k.clone()).or_insert_with(|| v.clone());
         }
         out
+    }
+
+    pub fn drafter_names(&self, draft: &FamilyGgufDraft, layers: usize) -> FamilyGguf {
+        let mut names = std::collections::BTreeMap::new();
+        for s in 0..layers {
+            for (tail, stored) in self.layer.iter().chain(&draft.layer) {
+                names.insert(format!("mtp.{s}.{tail}"), format!("blk.{s}.{stored}"));
+            }
+            for (tail, stored) in &draft.names {
+                names.insert(format!("mtp.{s}.{tail}"), stored.clone());
+            }
+        }
+        FamilyGguf { names, ..Default::default() }
     }
 
     pub fn hf_to_gguf(&self, hf: &str, main_layers: usize) -> Option<String> {

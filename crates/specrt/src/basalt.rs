@@ -354,6 +354,10 @@ impl Pack {
         self.meta["engram"]["row_bytes"].as_u64()
     }
 
+    pub fn has_section(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
     pub fn has_experts(&self) -> bool {
         self.find("experts").is_some()
     }
