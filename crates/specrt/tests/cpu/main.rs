@@ -52,6 +52,7 @@ mod storage_plan;
 mod storage_sizing;
 mod storage_solver;
 mod storage_v41_flash;
+mod tile_scan_library;
 mod unipc;
 mod vae;
 mod vision;

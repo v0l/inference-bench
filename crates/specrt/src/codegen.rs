@@ -247,12 +247,16 @@ pub fn attention_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::
 
 pub fn attention_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<kir::attention::AttentionKernel>> {
     let symbols = attention_symbols(spec, kv_planes, max_ctx);
+    let stock = spec.attention.node.is_empty();
+    let tiled = !stock && described_kernels(spec, kv_planes, max_ctx, target)?.iter().flatten().any(|k| k.tile_scan());
     kir::desc::ATTENTION
         .iter()
-        .filter(|(n, _)| attention_available(n, target) && spec.attention.node.is_empty())
+        .filter(|(n, _)| attention_available(n, target) && (stock || tiled && TILE_SCAN_LIBRARY.iter().any(|f| f.kernels().contains(n))))
         .map(|(n, _)| kir::desc::build_attention(n, target, &symbols).map_err(anyhow::Error::msg))
         .collect()
 }
+
+pub const TILE_SCAN_LIBRARY: [kir::attention::Family; 2] = [kir::attention::Family::FlashMma, kir::attention::Family::GroupedDecode];
 
 pub const ROPE_KERNELS: [&str; 2] = ["qk_norm_rope", "kv_norm_rope"];
 
@@ -1177,7 +1181,10 @@ impl Module {
             ],
             "\n",
         );
-        let emitted = |k: &str| spec.attention.node.is_empty() || !kir::attention::Family::ALL.iter().any(|f| f.kernels().contains(&k));
+        let emitted = |k: &str| match kir::attention::Family::ALL.iter().find(|f| f.kernels().contains(&k)) {
+            Some(f) => spec.attention.node.is_empty() || attn.iter().any(|a| a.family == *f),
+            None => true,
+        };
         let mut kernels: Vec<&'static str> = KERNELS.iter().copied().filter(|k| attention_available(k, target) && emitted(k)).collect();
         kernels.extend(store_names);
         for k in kir_kernels.iter().chain(&distinct) {
