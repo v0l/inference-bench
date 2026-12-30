@@ -95,9 +95,7 @@ pub fn prebuild(module: &Module, compute_capability: (u32, u32), dir: &Path) -> 
     let bytes = cubin_for(&module.source, &arch.replacen("compute_", "sm_", 1), 1)?;
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.cubin", prebuilt_key(&module.source, &arch, &module.kir_hash)));
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path)?;
+    crate::diskio::publish(&path, &bytes)?;
     Ok(path)
 }
 
@@ -230,9 +228,7 @@ impl Jit {
     }
 
     fn store(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)?;
+        crate::diskio::publish(path, bytes)?;
         evict_oldest(&self.dir, self.max_bytes, Some(path));
         Ok(())
     }

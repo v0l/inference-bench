@@ -171,9 +171,7 @@ pub fn fetch(url: &str, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let part = dest.with_extension("part");
-    std::fs::write(&part, &bytes)?;
-    std::fs::rename(&part, dest)?;
+    crate::diskio::publish(dest, &bytes)?;
     Ok(())
 }
 
