@@ -48,9 +48,13 @@ fn group(devices: &[usize], bytes: usize, force: Option<Transport>, norm: Option
 }
 
 fn group_with(devices: &[usize], bytes: usize, force: Option<Transport>, norm: Option<(u32, f32)>, gather: Option<(u32, u32)>) -> Group {
-    let ctxs = contexts(devices).unwrap();
+    let streams = contexts(devices).unwrap().iter().map(|c| c.new_stream().unwrap()).collect();
+    group_on(streams, bytes, force, norm, gather)
+}
+
+fn group_on(streams: Vec<Arc<CudaStream>>, bytes: usize, force: Option<Transport>, norm: Option<(u32, f32)>, gather: Option<(u32, u32)>) -> Group {
+    let ctxs: Vec<_> = streams.iter().map(|s| s.context().clone()).collect();
     let fabric = Fabric::new(&ctxs, bytes, force).unwrap();
-    let streams: Vec<_> = ctxs.iter().map(|c| c.new_stream().unwrap()).collect();
     let comms = streams.iter().enumerate().map(|(r, s)| fabric.comm(r, s, cache(), norm, gather).unwrap()).collect();
     Group { fabric, streams, comms }
 }
@@ -94,6 +98,46 @@ fn the_vocab_gather_rebuilds_every_row_on_every_rank() {
         }
     }
     run_gather(2, 1001, 4, Some(Transport::HostPinned));
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn ranks_whose_kernels_never_run_together_still_reduce() {
+    let (rows, width) = (8usize, 256usize);
+    let n = rows * width;
+    for ranks in [2usize, 4] {
+        for force in [None, Some(Transport::HostPinned)] {
+            let stream = contexts(&[gpu_ordinal()]).unwrap()[0].new_stream().unwrap();
+            let each = width / ranks;
+            let g = group_on(vec![stream.clone(); ranks], n * 4, force, Some((width as u32, 1e-6)), Some((width as u32, each as u32)));
+            std::thread::scope(|s| {
+                for (r, comm) in g.comms.iter().enumerate() {
+                    let stream = &stream;
+                    s.spawn(move || {
+                        stream.context().bind_to_thread().unwrap();
+                        let ones = vec![1.0f32; n];
+                        let part = stream.clone_htod(&ones).unwrap();
+                        let x = stream.alloc_zeros::<f32>(n).unwrap();
+                        for _ in 0..20 {
+                            comm.add_into(stream, &part.as_view(), &x.as_view(), n).unwrap();
+                        }
+                        let again = stream.clone_htod(&ones).unwrap();
+                        let weight = stream.clone_htod(&vec![1.0f32; width]).unwrap();
+                        let (hi, lo) = (stream.alloc_zeros::<u16>(n).unwrap(), stream.alloc_zeros::<u16>(n).unwrap());
+                        comm.allreduce_add_norm(stream, &again.as_view(), &x.as_view(), &weight, &hi.as_view(), &lo.as_view(), rows).unwrap();
+                        let slice = stream.clone_htod(&vec![r as f32; rows * each]).unwrap();
+                        let full = stream.alloc_zeros::<f32>(n).unwrap();
+                        comm.gather_rows(stream, &slice.as_view(), &full.as_view(), rows).unwrap();
+                        let sums = stream.clone_dtoh(&x).unwrap();
+                        assert!(sums.iter().all(|&v| v == 2.0 * ranks as f32), "rank {r} of {ranks}: {:?}", &sums[..4]);
+                        let full = stream.clone_dtoh(&full).unwrap();
+                        assert!(full.iter().enumerate().all(|(i, &v)| v == (i % width / each) as f32), "rank {r} of {ranks} gathered wrong columns");
+                    });
+                }
+            });
+        }
+    }
+    std::fs::remove_dir_all(cache()).ok();
 }
 
 fn raw_of(dtype: Dtype, v: &[f32]) -> Vec<u8> {
