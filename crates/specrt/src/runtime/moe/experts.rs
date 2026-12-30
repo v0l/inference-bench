@@ -1,6 +1,7 @@
 use super::{Bias, StackWeights, Stacks};
 use crate::hostpool::{HostPool, PinnedBuf};
 use crate::offload::{Acquired, CopyEngine, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
+use crate::statepool::{DevicePage, PagedRange};
 use crate::weights::filed::{Component, FiledKind, Page, read_pages};
 use crate::weights::{MoeWeights, Stacked};
 use anyhow::{Context, Result, ensure};
@@ -18,6 +19,7 @@ enum Kind {
     Trellis,
 }
 
+#[derive(Clone)]
 struct Part {
     offset: usize,
     per: usize,
@@ -232,31 +234,61 @@ impl HostExperts {
         self.kinds == other.kinds && self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.per == b.per)
     }
 
-    fn allocate(&self, stream: &Arc<CudaStream>, cap: usize, held: usize) -> Result<Stacks> {
+    fn allocate(&self, stream: &Arc<CudaStream>, cap: usize, held: usize, lends: bool) -> Result<(Stacks, Vec<PagedRange>)> {
+        let mut memory = SlotMemory { stream, lends, ranges: Vec::new() };
         let mut per = self.parts.iter().map(|p| p.per);
         let mut one = |kind: Kind| -> Result<StackWeights> {
             Ok(match kind {
-                Kind::Bf16 => StackWeights::Bf16(stream.alloc_zeros(cap * per.next().unwrap() / 2)?),
-                Kind::Fp8 => StackWeights::Fp8 { values: stream.alloc_zeros(cap * per.next().unwrap())?, grid: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
-                Kind::Block => StackWeights::Block { packed: stream.alloc_zeros(cap * per.next().unwrap())?, scales: stream.alloc_zeros(cap * per.next().unwrap())?, shared: None },
-                Kind::Ggml => StackWeights::Ggml { data: stream.alloc_zeros(cap * per.next().unwrap())?, tables: stream.alloc_zeros(cap * per.next().unwrap() / 4)? },
+                Kind::Bf16 => StackWeights::Bf16(memory.alloc(cap * per.next().unwrap() / 2)?),
+                Kind::Fp8 => StackWeights::Fp8 { values: memory.alloc(cap * per.next().unwrap())?, grid: memory.alloc(cap * per.next().unwrap() / 4)? },
+                Kind::Block => StackWeights::Block { packed: memory.alloc(cap * per.next().unwrap())?, scales: memory.alloc(cap * per.next().unwrap())?, shared: None },
+                Kind::Ggml => StackWeights::Ggml { data: memory.alloc(cap * per.next().unwrap())?, tables: memory.alloc(cap * per.next().unwrap() / 4)? },
                 Kind::Trellis => StackWeights::Trellis {
-                    tiles: stream.alloc_zeros(cap * per.next().unwrap())?,
-                    slots: stream.alloc_zeros(cap * per.next().unwrap() / 2)?,
-                    shared: stream.alloc_zeros(held * per.next().unwrap() / 2)?,
+                    tiles: memory.alloc(cap * per.next().unwrap())?,
+                    slots: memory.alloc(cap * per.next().unwrap() / 2)?,
+                    shared: memory.alloc(held * per.next().unwrap() / 2)?,
                 },
                 Kind::Fp4 => StackWeights::Fp4 {
                     input_global: 1.0,
-                    packed: stream.alloc_zeros(cap * per.next().unwrap())?,
-                    scales: stream.alloc_zeros(cap * per.next().unwrap())?,
-                    inv_global: stream.alloc_zeros(cap * per.next().unwrap() / 4)?,
+                    packed: memory.alloc(cap * per.next().unwrap())?,
+                    scales: memory.alloc(cap * per.next().unwrap())?,
+                    inv_global: memory.alloc(cap * per.next().unwrap() / 4)?,
                 },
             })
         };
         let stacks = Stacks { gate: one(self.kinds[0])?, up: one(self.kinds[1])?, down: one(self.kinds[2])? };
         let (got, want) = (stacks.gate.bytes() + stacks.up.bytes() + stacks.down.bytes(), cap as u64 * self.slot_bytes() + held as u64 * self.shared_bytes());
         ensure!(got == want, "{cap} expert cache slots and {held} shared experts allocated {got} bytes, not {want}");
-        Ok(stacks)
+        Ok((stacks, memory.ranges))
+    }
+}
+
+struct SlotMemory<'a> {
+    stream: &'a Arc<CudaStream>,
+    lends: bool,
+    ranges: Vec<PagedRange>,
+}
+
+impl SlotMemory<'_> {
+    fn alloc<T: cudarc::driver::DeviceRepr + cudarc::driver::ValidAsZeroBits>(&mut self, len: usize) -> Result<CudaSlice<T>> {
+        if !self.lends {
+            return Ok(self.stream.alloc_zeros(len)?);
+        }
+        let range = PagedRange::filled(self.stream.context(), len * size_of::<T>())?;
+        let slice = range.slice(self.stream, len);
+        self.ranges.push(range);
+        Ok(slice)
+    }
+}
+
+impl Drop for ExpertCache {
+    fn drop(&mut self) {
+        let stacks = unsafe { std::mem::ManuallyDrop::take(&mut self.stacks) };
+        if !self.lent.lock().unwrap().is_empty() {
+            stacks.gate.leak();
+            stacks.up.leak();
+            stacks.down.leak();
+        }
     }
 }
 
@@ -328,7 +360,9 @@ pub(in crate::runtime) struct ExpertCache {
     promo: Arc<CudaStream>,
     mark: CudaEvent,
     copied: CudaEvent,
-    pub(in crate::runtime) stacks: Stacks,
+    pub(in crate::runtime) stacks: std::mem::ManuallyDrop<Stacks>,
+    lent: Mutex<Vec<PagedRange>>,
+    parts: Vec<Part>,
     addrs: Vec<CUdeviceptr>,
     pub(in crate::runtime) slots: usize,
     trace: Option<Mutex<std::io::BufWriter<std::fs::File>>>,
@@ -431,6 +465,7 @@ impl ExpertCache {
         top_k: usize,
         prior: Option<ExpertHotlist>,
         bias_dims: Option<(usize, usize)>,
+        lends: bool,
     ) -> Result<Self> {
         let held = if slots > local { shared * layers } else { shared };
         let bias = match bias_dims {
@@ -438,7 +473,7 @@ impl ExpertCache {
             None => None,
         };
         let ctx = compute.context().clone();
-        let stacks = like.allocate(compute, slots + held, held)?;
+        let (stacks, ranges) = like.allocate(compute, slots + held, held, lends)?;
         let addrs = pointers(compute, &stacks);
         let (lowest, _) = cudarc::driver::result::stream::get_priority_range()?;
         let scored = (settings.policy == Policy::Score).then(|| {
@@ -473,7 +508,9 @@ impl ExpertCache {
             promo: ctx.new_stream_with_priority(lowest)?,
             mark: ctx.new_event(Some(CUevent_flags::CU_EVENT_DISABLE_TIMING))?,
             copied: ctx.new_event(Some(CUevent_flags::CU_EVENT_DISABLE_TIMING))?,
-            stacks,
+            stacks: std::mem::ManuallyDrop::new(stacks),
+            lent: Mutex::new(ranges),
+            parts: like.parts.clone(),
             addrs,
             slots,
             bias,
@@ -508,6 +545,35 @@ impl ExpertCache {
                 shared_ready: vec![false; layers],
             }),
         })
+    }
+
+    pub(in crate::runtime) fn usable_slots(&self) -> usize {
+        self.state.lock().unwrap().book.slots()
+    }
+
+    pub(in crate::runtime) fn lend(&self, compute: &Arc<CudaStream>, bytes: usize) -> Result<Vec<DevicePage>> {
+        let mut ranges = self.lent.lock().unwrap();
+        if ranges.is_empty() {
+            return Ok(Vec::new());
+        }
+        compute.synchronize()?;
+        self.copy.synchronize()?;
+        let mut g = self.state.lock().unwrap();
+        let floor = self.top_k.min(self.local);
+        let mut out = Vec::new();
+        while out.len() * ranges[0].granularity() < bytes && g.book.slots() > floor {
+            let keep = g.book.slots() - 1;
+            g.book.retire(keep);
+            for (range, part) in ranges.iter_mut().zip(&self.parts).filter(|(_, p)| !p.shared) {
+                for page in range.inside(keep * part.per..self.slots * part.per) {
+                    match range.unmap(page) {
+                        Some(memory) => out.push(memory),
+                        None => break,
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub(in crate::runtime) fn stats(&self) -> OffloadStats {

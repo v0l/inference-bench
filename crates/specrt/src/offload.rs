@@ -463,6 +463,20 @@ impl SlotBook {
         }
     }
 
+    pub fn retire(&mut self, keep: usize) {
+        for slot in keep..self.page_of.len() {
+            if let Some(old) = self.page_of[slot].take() {
+                self.slot_of.remove(&old);
+                self.stats.evictions += 1;
+            }
+        }
+        self.page_of.truncate(keep);
+        self.last_use.truncate(keep);
+        self.uses.truncate(keep);
+        self.pinned.truncate(keep);
+        self.reserved.truncate(keep);
+    }
+
     pub fn unpin_all(&mut self) {
         self.pinned.iter_mut().for_each(|p| *p = false);
     }
@@ -1673,6 +1687,17 @@ mod tests {
         assert_eq!((s.policy, s.promote_margin, s.score_half_life, s.promote_per_step), (Policy::Score, 1.3, 64, 16));
         assert_eq!(OffloadSettings::default().policy, Policy::Score);
         assert_eq!(OffloadSettings::default().promote_margin, 1.15);
+    }
+
+    #[test]
+    fn retired_slots_drop_their_pages_and_are_never_handed_out_again() {
+        let mut b = SlotBook::new(4, Policy::Lru);
+        for page in 0..4 {
+            b.acquire(page, false, false).unwrap();
+        }
+        b.retire(2);
+        assert_eq!((b.slots(), b.resident(1), b.resident(2), b.resident(3)), (2, Some(1), None, None));
+        assert!((10..20).all(|page| b.acquire(page, false, false).unwrap().slot < 2));
     }
 
     #[test]

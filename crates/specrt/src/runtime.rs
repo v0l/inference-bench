@@ -2,7 +2,7 @@ use crate::codegen::{Module, PAGE};
 use crate::jit::{Jit, default_cache_dir};
 use crate::plan::Op;
 use crate::spec::{LinearAttention, Spec};
-use crate::statepool::StatePool;
+use crate::statepool::{ElasticKv, StatePool};
 use crate::weights::{Checkpoint, Feed, Matrix, Mixer, peak_rss_bytes};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
@@ -281,6 +281,11 @@ fn upload_layer(stream: &Arc<CudaStream>, ck: &Checkpoint, spec: &Spec, store: &
 impl Drop for Runtime {
     fn drop(&mut self) {
         let _ = self.stream.synchronize();
+        if self.elastic_kv.is_some() {
+            self.buf.caches.drain(..).for_each(|c| {
+                c.leak();
+            });
+        }
         if let Some(c) = self.expert_cache.take() {
             c.detach(&self.stream);
         }
@@ -1270,6 +1275,7 @@ pub struct Runtime {
     host: crate::hostpool::HostPool,
     streamer: Option<stream::Streamer>,
     expert_cache: Option<moe::experts::ExpertCache>,
+    elastic_kv: Option<ElasticKv>,
     offload_plan: Option<crate::offload::OffloadPlan>,
     storage_plan: Option<crate::storage::PlanReport>,
     mm_meta: CudaSlice<i32>,
@@ -1818,6 +1824,7 @@ impl Runtime {
             host: crate::hostpool::HostPool::new(ctx.clone()),
             streamer,
             expert_cache: None,
+            elastic_kv: None,
             offload_plan,
             storage_plan: None,
             mm_meta,
@@ -1833,7 +1840,9 @@ impl Runtime {
             rt.block = Some(block_device::BlockState::load(&rt, &checkpoint)?);
         }
         let block = kv_block_bytes(spec, layout.kv_planes);
-        rt.build_expert_cache(weight_bytes, crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block))?;
+        let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
+        let reserve = if elastic { 0 } else { crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block) };
+        rt.build_expert_cache(weight_bytes, reserve, elastic)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -1871,15 +1880,24 @@ impl Runtime {
             }
             n => n,
         };
-        rt.buf.caches = crate::state::positional(spec)
-            .map(|s| {
-                let bytes = ((kv_blocks + 1) * s.block_bytes(spec, layout.kv_planes) / 2).max(1);
-                rt.stream
-                    .alloc_zeros(bytes)
-                    .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64))
-                    .with_context(|| format!("KV cache {}", s.name))
-            })
-            .collect::<Result<_>>()?;
+        let block_bytes: Vec<usize> = crate::state::positional(spec).map(|s| s.block_bytes(spec, layout.kv_planes)).collect();
+        if elastic {
+            let kv = ElasticKv::new(&ctx, block_bytes, kv_blocks + 1)?;
+            rt.buf.caches = kv.slices(&rt.stream, kv_blocks + 1);
+            rt.elastic_kv = Some(kv);
+            rt.map_kv(&[0, kv_blocks as u32])?;
+        } else {
+            rt.buf.caches = crate::state::positional(spec)
+                .zip(block_bytes)
+                .map(|(s, per_block)| {
+                    let bytes = ((kv_blocks + 1) * per_block / 2).max(1);
+                    rt.stream
+                        .alloc_zeros(bytes)
+                        .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::KvPool, bytes as u64, rt.host.used() as u64))
+                        .with_context(|| format!("KV cache {}", s.name))
+                })
+                .collect::<Result<_>>()?;
+        }
         if rt.buf.caches.is_empty() {
             rt.buf.caches.push(rt.stream.alloc_zeros(1)?);
         }
@@ -1887,7 +1905,7 @@ impl Runtime {
         let pad_row = layout.slots * pages;
         rt.tables[pad_row] = kv_blocks as i32;
         rt.stream.memcpy_htod(&[kv_blocks as i32], &mut rt.buf.block_table.slice_mut(pad_row..pad_row + 1))?;
-        for slot in 0..layout.slots.min(kv_blocks / pages.max(1)) {
+        for slot in 0..if elastic { 0 } else { layout.slots.min(kv_blocks / pages.max(1)) } {
             let blocks: Vec<u32> = (0..pages as u32).map(|p| (slot * pages) as u32 + p).collect();
             rt.set_block_table(slot, &blocks)?;
         }
@@ -2081,7 +2099,31 @@ impl Runtime {
         h.save(path)
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64) -> Result<()> {
+    pub fn kv_mapped_bytes(&self) -> Option<usize> {
+        self.elastic_kv.as_ref().map(|kv| kv.mapped_bytes())
+    }
+
+    fn lends_expert_slots(&self) -> bool {
+        let off = &self.spec.runtime.offload;
+        let mut hosts = self.layers.iter().filter_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).peekable();
+        let cached = expert_cache_mode(&self.spec) && hosts.peek().is_some();
+        let policy = crate::offload::effective_policy(off.policy, hosts.all(|h| h.is_pinned()));
+        cached && policy != crate::offload::Policy::Score && !off.async_gather
+    }
+
+    fn map_kv(&mut self, blocks: &[u32]) -> Result<()> {
+        let Some(kv) = &mut self.elastic_kv else { return Ok(()) };
+        let missing = kv.missing(blocks);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let cache = self.expert_cache.as_ref();
+        kv.map(&self.stream, &missing, |bytes| cache.map_or(Ok(Vec::new()), |c| c.lend(&self.stream, bytes)))?;
+        tracing::debug!(kv_mapped_bytes = kv.mapped_bytes(), expert_slots = cache.map_or(0, |c| c.usable_slots()), "kv pool grew");
+        Ok(())
+    }
+
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64, lends: bool) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -2144,6 +2186,7 @@ impl Runtime {
                 top_k,
                 prior.clone(),
                 m.expert_bias.then_some((m.expert_intermediate, self.spec.dims.hidden)),
+                lends,
             )
             .inspect_err(|_| crate::offload::log_alloc_failure(crate::offload::AllocKind::DeviceCache, n as u64 * entry, self.host.used() as u64))
         })?;
@@ -2233,6 +2276,7 @@ impl Runtime {
         ensure!(slot < self.slots, "slot {slot} out of {}", self.slots);
         ensure!(blocks.len() <= self.pages, "{} blocks for a table of {}", blocks.len(), self.pages);
         ensure!(blocks.iter().all(|&b| (b as usize) < self.kv_blocks), "block outside the pool");
+        self.map_kv(blocks)?;
         let row = &mut self.tables[slot * self.pages..(slot + 1) * self.pages];
         let old = row[..blocks.len()].to_vec();
         for (dst, &b) in row.iter_mut().zip(blocks) {

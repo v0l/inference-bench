@@ -760,7 +760,7 @@ impl RowBody {
 "
         );
         let (walk, writer) = if *candidates > 0 {
- = merge("bv", "bi", "bsize", "0x7fffffff");
+            let block_merge = merge("bv", "bi", "bsize", "0x7fffffff");
             let base_of =
                 if split { "const int per = ((n + (int)gridDim.x - 1) / (int)gridDim.x + CHUNK - 1) / CHUNK * CHUNK;\n        const int base = blockIdx.x * per;" } else { "const int base = 0;" };
             let hi_of = if split { "const int hi = min(n, base + per);" } else { "const int hi = n;" };

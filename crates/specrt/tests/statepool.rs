@@ -1,5 +1,31 @@
 use cudarc::driver::CudaContext;
-use specrt::statepool::StatePool;
+use specrt::statepool::{ElasticKv, PagedRange, StatePool};
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_kv_pool_takes_pages_from_another_range_and_leaves_the_rest_of_it_alone() {
+    let ctx = CudaContext::new(0).unwrap();
+    let stream = ctx.default_stream();
+    let mut lender = PagedRange::filled(&ctx, 8 << 20).unwrap();
+    let page = lender.granularity();
+    let pages = lender.covering(0..8 << 20).len();
+    let mut lent = lender.slice::<u16>(&stream, pages * page / 2);
+    stream.memcpy_htod(&vec![7u16; pages * page / 2], &mut lent).unwrap();
+    let mut kv = ElasticKv::new(&ctx, vec![page, page / 2], 8).unwrap();
+    let taken = std::cell::RefCell::new(vec![lender.unmap(pages - 1).unwrap(), lender.unmap(pages - 2).unwrap()]);
+    let missing = kv.missing(&[0, 1]);
+    assert_eq!(missing, [(0, 0), (0, 1), (1, 0)]);
+    kv.map(&stream, &missing, |_| Ok(taken.borrow_mut().drain(..).collect())).unwrap();
+    assert!(kv.missing(&[0, 1]).is_empty());
+    assert_eq!((kv.mapped_bytes(), lender.mapped_bytes()), (3 * page, (pages - 2) * page));
+    let caches = kv.slices(&stream, 8);
+    assert!(stream.clone_dtoh(&caches[0].slice(..page)).unwrap().iter().all(|&v| v == 0));
+    assert!(stream.clone_dtoh(&lent.slice(..(pages - 2) * page / 2)).unwrap().iter().all(|&v| v == 7));
+    lent.leak();
+    caches.into_iter().for_each(|c| {
+        c.leak();
+    });
+}
 
 #[test]
 #[ignore = "needs a CUDA GPU"]

@@ -95,6 +95,37 @@ impl StackWeights {
         matches!(self, StackWeights::Fp4 { .. } | StackWeights::Block { .. })
     }
 
+    fn leak(self) {
+        match self {
+            StackWeights::Bf16(w) => {
+                w.leak();
+            }
+            StackWeights::Fp8 { values, grid } => {
+                values.leak();
+                grid.leak();
+            }
+            StackWeights::Block { packed, scales, shared } => {
+                packed.leak();
+                scales.leak();
+                shared.map(CudaSlice::leak);
+            }
+            StackWeights::Ggml { data, tables } => {
+                data.leak();
+                tables.leak();
+            }
+            StackWeights::Trellis { tiles, slots, shared } => {
+                tiles.leak();
+                slots.leak();
+                shared.leak();
+            }
+            StackWeights::Fp4 { packed, scales, inv_global, .. } => {
+                packed.leak();
+                scales.leak();
+                inv_global.leak();
+            }
+        }
+    }
+
     fn suffix(&self) -> &'static str {
         match self {
             StackWeights::Bf16(_) => "bf16",
@@ -410,7 +441,7 @@ impl Runtime {
             cache.count_load(loading.elapsed().as_nanos() as u64);
             return out;
         }
-        let groups: Vec<&[usize]> = if used.is_empty() { vec![&[][..]] } else { used.chunks(cache.slots).collect() };
+        let groups: Vec<&[usize]> = if used.is_empty() { vec![&[][..]] } else { used.chunks(cache.usable_slots()).collect() };
         for (g, group) in groups.iter().enumerate() {
             let staged = cache.stage(&self.stream, w.index, host, group, g == 0 && has_shared, n >= GROUP_MIN_TOKENS)?;
             crate::progress::beat();
@@ -575,7 +606,7 @@ impl Runtime {
         let block = kir::trellis::HADAMARD_BLOCK;
         let (up, down) = if table.is_some() { ("moe_up_t_tr", "moe_down_t_tr") } else { ("moe_up_tr", "moe_down_tr") };
         let (sfrom, soff) = match self.expert_cache.as_ref() {
-            Some(c) if std::ptr::eq(st, &c.stacks) => (c.slots as i32, c.slots as i32),
+            Some(c) if std::ptr::eq(st, &*c.stacks) => (c.slots as i32, c.slots as i32),
             _ => (m.local_experts() as i32, m.local_experts() as i32),
         };
         let mut b = self.launcher(self.kernel(up));

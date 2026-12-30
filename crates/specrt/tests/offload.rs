@@ -455,6 +455,31 @@ fn expert_cache_with_glm4_moe_experts_is_bit_identical() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn a_kv_pool_that_grows_out_of_the_expert_slots_is_bit_identical() {
+    use specrt::runtime::Layout;
+    let spec = lru_spec("tiny-qwen3.5-moe-nvfp4", 6, None);
+    let kv = specrt::runtime::kv_block_bytes(&spec, 1) * 64;
+    let p = prompt(40);
+    let run = |on_demand: bool| {
+        let layout = Layout { state_on_demand: on_demand, ..Layout::serving(&spec, 256, 2, Some(kv)) };
+        let mut rt = Runtime::load_layout(&spec, layout).unwrap();
+        for slot in 0..2u32 {
+            rt.set_block_table(slot as usize, &(slot * 16..slot * 16 + 16).collect::<Vec<_>>()).unwrap();
+            if on_demand {
+                rt.acquire_state(slot as usize).unwrap();
+            }
+        }
+        let tokens: Vec<_> = [p.clone(), prompt(200)].iter().map(|p| rt.generate(p, 16, Sampling::GREEDY).unwrap().tokens).collect();
+        (rt.kv_mapped_bytes(), tokens)
+    };
+    let ((none, want), (grown, got)) = (run(false), run(true));
+    assert_eq!(none, None);
+    assert!(grown.is_some_and(|b| b > 0));
+    assert_eq!(got, want);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn expert_pages_on_nvme_are_bit_identical() {
     let dir = "tiny-qwen3.5-moe-nvfp4";
     let mut full = Runtime::load(&spec_for(dir, 0), 256).unwrap();
