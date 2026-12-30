@@ -26,6 +26,15 @@ pub fn unique_path(dir: &Path, prefix: &str) -> PathBuf {
     dir.join(format!("{prefix}-{}-{:08x}{:04x}.pages", std::process::id(), nanos, NEXT.fetch_add(1, Ordering::Relaxed) & 0xffff))
 }
 
+pub fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = unique_path(path.parent().unwrap_or(Path::new(".")), ".publish");
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 pub fn remove_stale(dir: &Path, prefix: &str) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
     let mut removed = 0;
@@ -526,6 +535,22 @@ mod tests {
             f.read_at(&mut got, off as u64).unwrap();
             assert_eq!(got, data[off..off + len], "{off}+{len}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ranks_publishing_one_cache_file_at_once_all_succeed_and_leave_it_whole() {
+        let dir = std::env::temp_dir().join(format!("diskio-publish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, bytes) = (dir.join("module.cubin"), vec![7u8; 1 << 16]);
+        std::thread::scope(|s| {
+            let ranks: Vec<_> = (0..4).map(|_| s.spawn(|| (0..200).try_for_each(|_| publish(&path, &bytes)))).collect();
+            for r in ranks {
+                r.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

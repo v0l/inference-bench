@@ -16,8 +16,9 @@ fn fixture(dir: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
 }
 
-fn device() -> usize {
-    std::env::var("SPECRT_TP_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+fn devices(tp: usize) -> Vec<usize> {
+    let listed: Vec<usize> = std::env::var("SPECRT_TP_DEVICE").map(|v| v.split(',').map(|d| d.trim().parse().expect("SPECRT_TP_DEVICE lists device indexes")).collect()).unwrap_or_else(|_| vec![0]);
+    (0..tp).map(|r| listed[r % listed.len()]).collect()
 }
 
 fn spec_for(dir: &str, serving: bool) -> Spec {
@@ -110,7 +111,7 @@ fn compare_acts(dir: &str, serving: bool, tp: usize, force: Option<Transport>, g
         rt.release_state(0);
         (logits, serve(GpuExecutor::new(rt).unwrap(), &ps, slots))
     };
-    let exec = TpExecutor::load_with(&s, lay, &vec![device(); tp], force).unwrap();
+    let exec = TpExecutor::load_with(&s, lay, &devices(tp), force).unwrap();
     let got_logits = exec.prompt_logits(&probe).unwrap();
     let got_tokens = serve(exec, &ps, slots);
     let v = s.dims.vocab;
@@ -215,7 +216,7 @@ fn mtp_speculation_under_tp_emits_the_tp1_greedy_tokens() {
         let mut plain = s.clone();
         plain.mtp.as_mut().unwrap().speculate = false;
         let want = serve(GpuExecutor::new(Runtime::load_layout(&plain, lay).unwrap()).unwrap(), &ps, slots);
-        let exec = TpExecutor::load(&s, lay, &[device(), device()]).unwrap();
+        let exec = TpExecutor::load(&s, lay, &devices(2)).unwrap();
         assert_eq!(exec.draft_tokens(), 2, "{dir}: the ranks speculate");
         let got = serve(exec, &ps, slots);
         let same = got.iter().zip(&want).filter(|(a, b)| a == b).count();
@@ -268,7 +269,7 @@ fn greedy_streams_match(what: &str, s: &Spec) {
     let lay = layout(s, 4);
     let ps = prompts(s.dims.vocab as u32);
     let want = serve(GpuExecutor::new(Runtime::load_layout(s, lay).unwrap_or_else(|e| panic!("{what}: {e:#}"))).unwrap(), &ps, 4);
-    let got = serve(TpExecutor::load(s, lay, &[device(), device()]).unwrap_or_else(|e| panic!("{what}: {e:#}")), &ps, 4);
+    let got = serve(TpExecutor::load(s, lay, &devices(2)).unwrap_or_else(|e| panic!("{what}: {e:#}")), &ps, 4);
     let same = want.iter().zip(&got).filter(|(a, b)| a == b).count();
     eprintln!("{what} tp2: greedy streams identical {same}/{}", want.len());
     assert_eq!(want, got, "{what}");
@@ -389,7 +390,7 @@ fn sharded_head_streams(s: &Spec, tp: usize) {
     let ps = prompts(s.dims.vocab as u32);
     let want_greedy = serve(GpuExecutor::new(Runtime::load_layout(s, lay).unwrap()).unwrap(), &ps, slots);
     let want_sampled = serve_with(GpuExecutor::new(Runtime::load_layout(s, lay).unwrap()).unwrap(), &ps, slots, sampled);
-    let exec = TpExecutor::load(s, lay, &vec![device(); tp]).unwrap();
+    let exec = TpExecutor::load(s, lay, &devices(tp)).unwrap();
     let spans = exec.head_rows().unwrap();
     assert_eq!(spans.len(), tp);
     assert_eq!(spans[0].start, 0);
@@ -397,7 +398,7 @@ fn sharded_head_streams(s: &Spec, tp: usize) {
     assert!(spans.windows(2).all(|w| w[0].end == w[1].start), "{}: {spans:?} do not tile the vocabulary", s.name);
     assert!(spans.iter().all(|r| r.len() < s.dims.vocab), "{} tp{tp}: a rank holds the whole head ({spans:?})", s.name);
     let got_greedy = serve(exec, &ps, slots);
-    let exec = TpExecutor::load(s, lay, &vec![device(); tp]).unwrap();
+    let exec = TpExecutor::load(s, lay, &devices(tp)).unwrap();
     let got_sampled = serve_with(exec, &ps, slots, sampled);
     let same = |a: &[Vec<u32>], b: &[Vec<u32>]| a.iter().zip(b).filter(|(x, y)| x == y).count();
     let (g, k) = (same(&got_greedy, &want_greedy), same(&got_sampled, &want_sampled));
@@ -430,7 +431,7 @@ fn vocab_sharded_draft_heads_speculate_the_tp1_sampled_streams() {
     plain.mtp.as_mut().unwrap().speculate = false;
     let want = serve_with(GpuExecutor::new(Runtime::load_layout(&plain, lay).unwrap()).unwrap(), &ps, slots, sampled);
     let one = serve_with(GpuExecutor::new(Runtime::load_layout(&s, lay).unwrap()).unwrap(), &ps, slots, sampled);
-    let exec = TpExecutor::load(&s, lay, &[device(), device()]).unwrap();
+    let exec = TpExecutor::load(&s, lay, &devices(2)).unwrap();
     assert_eq!(exec.draft_tokens(), 2);
     assert!(exec.head_rows().unwrap().iter().all(|r| r.len() == s.dims.vocab / 2));
     let got = serve_with(exec, &ps, slots, sampled);
