@@ -383,7 +383,7 @@ impl CostModel {
                 LayerCost { kind: l.kind, weight_bytes: l.bytes, read_bytes: l.active_bytes as f64 + traffic, flops: FLOPS_PER_PARAM * l.active_params as f64 * rows, kv_bytes, state_bytes }
             })
             .collect();
-        let matrix = spec.dims.vocab as u64 * spec.dims.hidden as u64;
+        let matrix = spec.head_rows().len() as u64 * spec.dims.hidden as u64;
         CostModel {
             name: spec.name.clone(),
             context,
@@ -574,7 +574,12 @@ impl Placement {
         if self.stages.len() > 1
             && let Some((i, s)) = self.stages.iter().enumerate().find(|(_, s)| s.tp > 1)
         {
-            bail!("stage {i} ({}) is a tensor parallel group with tp {} inside a pipeline of {} stages, which the engine cannot run; a group runs every layer or `max_tp = 1` keeps the stages single", s.label(), s.tp, self.stages.len());
+            bail!(
+                "stage {i} ({}) is a tensor parallel group with tp {} inside a pipeline of {} stages, which the engine cannot run; a group runs every layer or `max_tp = 1` keeps the stages single",
+                s.label(),
+                s.tp,
+                self.stages.len()
+            );
         }
         Ok(())
     }

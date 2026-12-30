@@ -1,5 +1,5 @@
 #[path = "../common/sized_pack.rs"]
-mod sized_pack;
+pub mod sized_pack;
 
 use sized_pack::SizedPack;
 use specrt::options::Profile;

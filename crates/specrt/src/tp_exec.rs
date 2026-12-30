@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-const RANK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const RANK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(kir::allreduce::BARRIER_SECS);
 
 type Job = Box<dyn FnOnce(&mut Rank) -> Result<Reply> + Send>;
 

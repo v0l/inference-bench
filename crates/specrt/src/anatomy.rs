@@ -410,7 +410,7 @@ impl ModelAnatomy {
         let head_quant = spec.lm_head_quant();
         let head_tied = spec.dims.tie_embeddings;
         let embedding_params = matrix;
-        let head_params = if head_tied { 0 } else { matrix };
+        let head_params = if head_tied { 0 } else { spec.head_rows().len() as u64 * hidden };
         let file = spec.stored.as_deref();
         let head_bytes = file.map_or_else(|| if head_tied { 0 } else { quant_bytes(head_params, head_quant) }, |s| s.head);
         let embedding_bytes = file.map_or(2 * embedding_params, |s| s.embedding);
@@ -472,8 +472,9 @@ impl ModelAnatomy {
         let total_bytes = components.iter().map(|c| c.bytes).sum();
         let layer_params: u64 = layers.iter().map(|l| l.active_params).sum();
         let layer_bytes: u64 = layers.iter().map(|l| l.active_bytes).sum();
-        let decode_params = layer_params + hidden + matrix;
-        let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(matrix, head_quant), |s| s.head);
+        let head_matrix = spec.head_rows().len() as u64 * hidden;
+        let decode_params = layer_params + hidden + head_matrix;
+        let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(head_matrix, head_quant), |s| s.head);
         let moe = spec.moe.as_ref().map(|m| MoeSummary {
             experts: m.local_experts(),
             active: m.expected_active(),

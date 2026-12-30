@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::Path;
 
 #[path = "../common/basalt_packs.rs"]
-mod packs;
+pub mod packs;
 #[path = "../common/drafter_tensors.rs"]
 mod tensors;
 use packs::{PACKS, TABLE, Unpacked, fixtures, manifest, open, with_engram_table};

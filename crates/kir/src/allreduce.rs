@@ -84,6 +84,8 @@ impl fmt::Display for AllReduceError {
 impl std::error::Error for AllReduceError {}
 
 pub const MAX_RANKS: u32 = 8;
+pub const BARRIER_SECS: u64 = 120;
+pub const CLOCK_HZ: u64 = 2_000_000_000;
 pub const MAX_BLOCKS: u32 = 64;
 pub const NORM_THREADS: u32 = 256;
 

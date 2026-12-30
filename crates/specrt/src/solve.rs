@@ -915,8 +915,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rank_is_charged_its_shards_and_a_whole_embedding() {
+        let spec = spec();
+        let rank = crate::tp::rank_spec(&spec, 2).unwrap();
+        let (whole, own) = (ModelAnatomy::new(&spec, 0, Some(8192)), ModelAnatomy::new(&rank, 0, Some(8192)));
+        let bytes = |a: &ModelAnatomy, name: &str| a.components.iter().find(|c| c.name == name).unwrap().bytes;
+        for name in ["attention", "delta-net", "mlp", "lm_head"] {
+            let (w, o) = (bytes(&whole, name), bytes(&own, name));
+            assert!(o * 2 >= w && o * 2 <= w + w / 1000, "{name}: {o} of {w}");
+        }
+        for name in ["embedding", "norms"] {
+            assert_eq!(bytes(&own, name), bytes(&whole, name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_model_too_big_for_one_gpu_is_split_with_tp_when_heads_divide() {
-        let s = run(Profile::MaxPerformance, Target::default(), &[], &[gpu(0, 14.0, 1792.0), gpu(1, 14.0, 1792.0)], &spec());
+        let s = run(Profile::MaxPerformance, Target::default(), &[], &[gpu(0, 16.0, 1792.0), gpu(1, 16.0, 1792.0)], &spec());
         assert_eq!(s.tp, 2, "{}", s.strategy);
         assert!(s.strategy.contains("does not fit on one GPU"), "{}", s.strategy);
     }

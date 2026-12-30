@@ -2056,6 +2056,28 @@ mod placement_tests {
     }
 
     #[test]
+    fn a_tensor_parallel_pool_holds_the_same_tokens_whether_ranks_split_the_kv_or_share_it() {
+        let devices = [device(0, 86.0), device(1, 86.0)];
+        let latent = {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-deepseek-v41");
+            crate::engine::resolve_spec(dir.to_str().unwrap()).unwrap()
+        };
+        for (spec, copies) in [(spec(), 1), (latent, 2)] {
+            let pins = [(crate::solve::PIN_TP.to_string(), serde_json::json!(2))].into();
+            let target = Target { context: Some(256), ..Default::default() };
+            let s = solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices: &devices, spec: &spec, tiers: None }).unwrap();
+            assert_eq!(s.tp, 2, "{}", s.strategy);
+            let opts = ServeOptions::from_solved(&s, ServeOptions::default()).unwrap();
+            let (full, layout, on) = tp_layout(&spec, &opts, &s).unwrap();
+            assert_eq!(on, [0, 1]);
+            let block = kv_block_bytes(&full, 1);
+            assert_eq!(layout.kv_blocks, s.kv_pool_bytes as usize / block, "{}", full.name);
+            let ranks = 2 * layout.kv_blocks * kv_block_bytes(&crate::tp::rank_spec(&full, 2).unwrap(), 1);
+            assert_eq!(ranks, copies * layout.kv_blocks * block, "{}", full.name);
+        }
+    }
+
+    #[test]
     fn serve_options_come_from_a_solved_plan_alone_without_a_placement_config() {
         let s = solved(Profile::MaxPerformance, &[device(0, 86.0), device(1, 86.0)]);
         let opts = ServeOptions::from_solved(&s, ServeOptions::default()).unwrap();

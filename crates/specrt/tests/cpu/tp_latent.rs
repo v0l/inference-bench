@@ -1,8 +1,5 @@
-#[path = "../common/basalt_packs.rs"]
-mod packs;
-#[path = "../common/sized_pack.rs"]
-mod sized_pack;
-
+use crate::basalt::packs;
+use crate::storage_pack::sized_pack;
 use specrt::graph::Graph;
 use specrt::options::Profile;
 use specrt::placement::{DeviceConfig, LinkConfig};
