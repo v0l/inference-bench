@@ -46,7 +46,7 @@ fn a_phase_never_waits_for_a_peer_and_the_phases_hold_the_whole_kernel() {
         let whole = AllReduceKernel::new(&t, 2, Dtype::F32, mode, 16).unwrap();
         let entry = |k: &AllReduceKernel| {
             let src = kir::cuda::emit_allreduce(std::slice::from_ref(k)).unwrap().to_string();
-            src[src.find("extern \"C\" __global__").unwrap()..].to_string()
+            src[src.find("extern \"C\"").unwrap()..].to_string()
         };
         let spinning = entry(&whole);
         let phases = whole.phased();
