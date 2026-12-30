@@ -114,7 +114,7 @@ pub struct RunResult {
 }
 
 fn rate(tokens: u64, secs: f64) -> Option<f64> {
-    (tokens > 0 && secs > 0.0).then(|| tokens as f64 / secs)
+    (tokens > 0 && secs > 0.0).then_some(tokens as f64 / secs)
 }
 
 impl RunResult {
