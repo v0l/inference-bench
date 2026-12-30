@@ -122,6 +122,37 @@ impl StoredSizes {
         self.layers.iter().map(|l| l.table).sum()
     }
 
+    pub fn rank(&self, full: &Spec, own: &Spec, tp: usize) -> StoredSizes {
+        let tp = tp.max(1) as u64;
+        let scaled = |bytes: u64, own: u64, full: u64| if full == 0 { bytes } else { (bytes as u128 * own as u128).div_ceil(full as u128) as u64 };
+        let (mixer_own, mixer_full) = (crate::anatomy::attention_params(own), crate::anatomy::attention_params(full));
+        let range = own.moe.as_ref().and_then(|m| m.local).map(|r| (r.first, r.first + r.count));
+        let experts: Vec<Vec<u64>> = self
+            .experts
+            .iter()
+            .map(|e| match range {
+                Some((from, to)) => e.get(from..to).map(<[u64]>::to_vec).unwrap_or_default(),
+                None => e.iter().map(|b| b.div_ceil(tp)).collect(),
+            })
+            .collect();
+        let layers = self
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| StoredLayer {
+                mixer: scaled(l.mixer, mixer_own, mixer_full),
+                dense: l.dense.div_ceil(tp),
+                shared: if range.is_some() { l.shared } else { l.shared.div_ceil(tp) },
+                routed: match experts.get(i) {
+                    Some(e) if !e.is_empty() => e.iter().sum(),
+                    _ => l.routed.div_ceil(tp),
+                },
+                ..*l
+            })
+            .collect();
+        StoredSizes { layers, experts, head: scaled(self.head, own.head_rows().len() as u64, full.head_rows().len() as u64), ..self.clone() }
+    }
+
     pub fn stage(&self, start: usize, end: usize) -> StoredSizes {
         StoredSizes {
             layers: self.layers[start..end].to_vec(),

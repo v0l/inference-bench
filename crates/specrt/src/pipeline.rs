@@ -114,6 +114,15 @@ pub struct PrefillStats {
     pub overlapped_calls: u64,
 }
 
+pub fn offload_part(spec: &Spec, tag: &str, part: usize, parts: usize) -> Spec {
+    let mut own = with_stage_host_budget(spec, parts);
+    let off = &mut own.runtime.offload;
+    for path in [&mut off.routing_trace, &mut off.hotlist] {
+        *path = path.take().map(|p| part_trace_path(&p, tag, part, parts));
+    }
+    own
+}
+
 pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
     let mut staged = spec.clone();
     let off = &mut staged.runtime.offload;
@@ -122,7 +131,11 @@ pub fn with_stage_host_budget(spec: &Spec, stages: usize) -> Spec {
 }
 
 pub fn stage_trace_path(path: &str, stage: usize, stages: usize) -> String {
-    if stages > 1 { format!("{path}.stage{stage}") } else { path.to_string() }
+    part_trace_path(path, "stage", stage, stages)
+}
+
+fn part_trace_path(path: &str, tag: &str, part: usize, parts: usize) -> String {
+    if parts > 1 { format!("{path}.{tag}{part}") } else { path.to_string() }
 }
 
 struct Lane<'a> {
@@ -168,13 +181,7 @@ impl Pipeline {
         let mut stages = Vec::new();
         let mut steppers = Vec::new();
         for (i, &(device, start, end)) in ranges.iter().enumerate() {
-            let mut staged = with_stage_host_budget(spec, ranges.len());
-            if let Some(p) = staged.runtime.offload.routing_trace.take() {
-                staged.runtime.offload.routing_trace = Some(stage_trace_path(&p, i, ranges.len()));
-            }
-            if let Some(p) = staged.runtime.offload.hotlist.take() {
-                staged.runtime.offload.hotlist = Some(stage_trace_path(&p, i, ranges.len()));
-            }
+            let staged = offload_part(spec, "stage", i, ranges.len());
             let rt = Runtime::load_stage(&staged, layout, StageRange { device, start, end }).with_context(|| format!("stage {i} (layers {start}..{end}) on GPU {device}"))?;
             steppers.push(rt.stepper()?);
             stages.push(rt);

@@ -81,6 +81,7 @@ family deepseek_v4_attention {
             o_heads = "heads * head_dim";
             q_heads = "heads * head_dim";
         }
+        tp_split = ["o_groups"];
     }
     blocks {
         from_layer_types = true;
@@ -103,7 +104,7 @@ family deepseek_v4_attention {
         architectures = ["DeepseekV4AttentionForCausalLM"];
         model_types = ["deepseek_v4_attention"];
     }
-    min_engine = 11;
+    min_engine = 24;
     norm {
         unit_offset = false;
     }

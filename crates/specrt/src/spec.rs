@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use kir;
 
-pub const SPEC_FORMAT: u32 = 23;
+pub const SPEC_FORMAT: u32 = 24;
 pub const SPLITS_SYMBOL: &str = "splits";
 
 pub fn modelopt_verified() -> bool {
@@ -1451,6 +1451,13 @@ impl Moe {
         self.local.map_or(self.experts, |r| r.count)
     }
 
+    pub fn expected_active(&self) -> Option<usize> {
+        self.active.map(|k| match self.local {
+            Some(r) => (k * r.count).div_ceil(self.experts.max(1)),
+            None => k,
+        })
+    }
+
     pub fn first_expert(&self) -> usize {
         self.local.map_or(0, |r| r.first)
     }
@@ -1582,6 +1589,8 @@ pub struct Attention {
     pub int_scratch: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o_tensor: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tp_split: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indexer: Option<Indexer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3148,6 +3157,7 @@ impl Spec {
                 scratch: family.attention.scratch.clone(),
                 int_scratch: family.attention.int_scratch.clone(),
                 o_tensor: family.attention.o_tensor.clone(),
+                tp_split: family.attention.tp_split.clone(),
                 indexer: family.attention.indexer.as_ref().and_then(|i| i.read(&value)),
                 quant: attention_quant,
             },
@@ -4013,6 +4023,9 @@ impl Spec {
         }
         if let Some(c) = &self.attention.o_cols {
             crate::state::dim(self, c).context("[attention] o_cols")?;
+        }
+        for p in &self.attention.tp_split {
+            ensure!(self.attention.params.contains_key(p), "[attention] tp_split {p:?} is not an [attention.params] entry");
         }
         for (n, w) in self.attention.scratch.iter().chain(&self.attention.int_scratch) {
             crate::state::dim_at(self, w, crate::engine::DEFAULT_CTX).with_context(|| format!("[attention.scratch] {n}"))?;

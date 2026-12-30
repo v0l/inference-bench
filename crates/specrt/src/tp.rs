@@ -1,5 +1,5 @@
 use crate::spec::{Spec, VHeadOrder};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +168,57 @@ pub fn heads_per_rank(spec: &Spec, tp: usize) -> Result<Heads> {
         Some(l) => (div("delta-net key heads", l.key_heads)?, div("delta-net value heads", l.value_heads)?),
         None => (0, 0),
     };
-    Ok(Heads { attention: div("attention heads", spec.attention.heads)?, kv: div("kv heads", spec.attention.kv_heads)?, key, value })
+    let kv = if described_projections(spec) { spec.attention.kv_heads } else { div("kv heads", spec.attention.kv_heads)? };
+    Ok(Heads { attention: div("attention heads", spec.attention.heads)?, kv, key, value })
+}
+
+pub fn described_projections(spec: &Spec) -> bool {
+    spec.attention.projection.iter().any(|p| !p.append)
+}
+
+fn split_attention(spec: &Spec, tp: usize) -> Result<Spec> {
+    let h = heads_per_rank(spec, tp)?;
+    let mut s = spec.clone();
+    s.attention.heads = h.attention;
+    s.attention.kv_heads = h.kv;
+    for name in &spec.attention.tp_split {
+        let v = s.attention.params.get_mut(name).with_context(|| format!("[attention] tp_split {name:?} is not a param of {}", spec.name))?;
+        ensure!(*v % tp as f64 == 0.0, "tp {tp} does not divide the {v} {name} of {}", spec.name);
+        *v /= tp as f64;
+    }
+    Ok(s)
+}
+
+fn splits(what: &str, full: usize, own: usize, tp: usize) -> Result<bool> {
+    ensure!(own == full || own * tp == full, "tp {tp} takes {what} from {full} to {own}, which is neither whole nor an even share");
+    Ok(own != full)
+}
+
+fn described_cuts(spec: &Spec, tp: usize) -> Result<Vec<String>> {
+    let own = split_attention(spec, tp)?;
+    let size = |s: &Spec, text: &str| crate::state::dim_with(s, text, &[("warps", 1), ("rows", 1), (crate::spec::SPLITS_SYMBOL, 1)]);
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |key: String| {
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    };
+    for p in &spec.attention.projection {
+        if splits(&p.tensor, size(spec, &p.rows)?, size(&own, &p.rows)?, tp)? {
+            add(p.tensor.clone());
+        }
+    }
+    for n in &spec.attention.node {
+        let lead = n.grid.first().map(|g| Ok::<_, anyhow::Error>(size(spec, g)? != size(&own, g)?)).transpose()?.unwrap_or(false);
+        for b in n.bind.values() {
+            let crate::graph::Bind::Weight { weight, len } = b else { continue };
+            if splits(weight, spec.weight_len(len)?, own.weight_len(len)?, tp)? {
+                ensure!(lead, "{weight} splits over tp {tp} but its node does not run over a split axis");
+                add(weight.strip_suffix(".weight").unwrap_or(weight).to_string());
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn supports(spec: &Spec, tp: usize) -> Result<()> {
@@ -176,7 +226,14 @@ pub fn supports(spec: &Spec, tp: usize) -> Result<()> {
     ensure!(spec.dims.intermediate.is_multiple_of(tp), "tp {tp} does not divide the intermediate size {} of {}", spec.dims.intermediate, spec.name);
     if tp > 1 {
         crate::allreduce::bail_unsupported(tp)?;
+        if described_projections(spec) {
+            ensure!(!spec.attention.tp_split.is_empty(), "the attention of {} has its own projections and no [attention] tp_split that says how they divide", spec.name);
+            ensure!(spec.attention.o_cols_by.is_empty(), "tp does not split an o projection whose width changes by layer yet ({})", spec.name);
+        }
+        described_cuts(spec, tp)?;
         if let Some(m) = &spec.moe {
+            ensure!(m.latent.is_none(), "tp does not reduce latent experts yet ({})", spec.name);
+            ensure!(!m.expert_bias, "tp does not split expert biases yet ({})", spec.name);
             moe_split(spec, m, tp)?;
         }
         ensure!(spec.runtime.backend != crate::spec::BackendChoice::Wgpu, "tp runs on CUDA only");
@@ -190,9 +247,13 @@ pub fn supports(spec: &Spec, tp: usize) -> Result<()> {
             ensure!(!l.fused_interleaved, "tp does not split fused interleaved delta-net projections yet ({})", spec.name);
             ensure!(l.v_heads == VHeadOrder::Grouped, "tp needs grouped delta-net value heads, {} has tiled ones", spec.name);
         }
-        let (inter, cols) = (spec.dims.intermediate / tp, spec.q_dim() / tp);
-        for (what, n) in [("intermediate", inter), ("attention", cols)] {
+        let (inter, cols) = (spec.dims.intermediate / tp, spec.o_dim() / tp);
+        for (what, n) in [("intermediate", inter), ("attention", spec.q_dim() / tp), ("o projection", cols)] {
             ensure!(n % 16 == 0, "tp {tp} leaves {n} {what} columns per rank, which is not a multiple of 16");
+        }
+        if described_projections(spec) {
+            let group = crate::dequant::MXFP8.group;
+            ensure!(cols.is_multiple_of(group), "tp {tp} leaves {cols} o projection columns per rank in {}, which cuts a {group} wide scale group", spec.name);
         }
         for q in [spec.quant, spec.mlp.quant.unwrap_or(spec.quant)] {
             if q.is_fp8() && q == crate::spec::Quant::Fp8Block128 {
@@ -222,6 +283,8 @@ fn columns_fit(spec: &Spec, m: &crate::spec::Moe, tp: usize) -> Result<()> {
         ensure!(n % tp == 0, "tp {tp} does not divide the {what} {n} of {}", spec.name);
         ensure!((n / tp).is_multiple_of(16), "tp {tp} leaves {} {what} columns per rank in {}, which is not a multiple of 16", n / tp, spec.name);
     }
+    ensure!(m.expert_block.is_none() && m.expert_trellis.is_none(), "the experts of {} are stored in a block or trellis format that only splits by expert", spec.name);
+    ensure!(!m.fused_experts && !m.experts_transposed, "the fused expert tensors of {} only split by expert", spec.name);
     ensure!(m.shared_slots() <= 1, "the {} shared experts of {} are wider than a routed expert, so a column split is not supported", m.shared_slots(), spec.name);
     let per_rank = m.expert_intermediate / tp;
     match spec.mlp.quant.unwrap_or(spec.quant) {
@@ -292,9 +355,7 @@ pub fn rank_spec_of(spec: &Spec, tp: usize, rank: usize) -> Result<Spec> {
         return Ok(spec.clone());
     }
     let h = heads_per_rank(spec, tp)?;
-    let mut s = spec.clone();
-    s.attention.heads = h.attention;
-    s.attention.kv_heads = h.kv;
+    let mut s = split_attention(spec, tp)?;
     s.dims.intermediate = spec.dims.intermediate / tp;
     if head_split(spec, tp)?.is_some() {
         s.dims.head_rows = Some(vocab_span(spec.dims.vocab, tp, rank)?);
@@ -312,11 +373,15 @@ pub fn rank_spec_of(spec: &Spec, tp: usize, rank: usize) -> Result<Spec> {
         l.key_heads = h.key;
         l.value_heads = h.value;
     }
+    if let Some(stored) = &spec.stored {
+        s.stored = Some(std::sync::Arc::new(stored.rank(spec, &s, tp)));
+    }
     Ok(s)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cut {
+    Share,
     Rows(Vec<Range<usize>>),
     Cols(Range<usize>),
 }
@@ -360,18 +425,21 @@ impl RankCut {
         let colcut = |n: usize| Cut::Cols(rank * n / tp..(rank + 1) * n / tp);
         let shard = |w: &str| shards.get(w).copied().unwrap_or(Shard::Replicate);
         let mut add = |key: &str, c: Cut| rules.push((key.to_string(), c));
+        for tensor in described_cuts(spec, tp)? {
+            add(&format!("self_attn.{tensor}"), Cut::Share);
+        }
         if shard("qkv") == Shard::Column && a.fused_qkv {
             let (q, kv) = (spec.q_dim(), spec.kv_dim());
             let (qe, ke) = (q / tp, kv / tp);
             add("self_attn.qkv_proj", Cut::Rows(vec![rank * qe..(rank + 1) * qe, q + rank * ke..q + (rank + 1) * ke, q + kv + rank * ke..q + kv + (rank + 1) * ke]));
-        } else if shard("qkv") == Shard::Column {
+        } else if shard("qkv") == Shard::Column && !described_projections(spec) {
             let q_rows = if a.output_gate { 2 * hd } else { hd };
             add("self_attn.q_proj", heads_cut(a.heads, q_rows, tp, rank));
             add("self_attn.k_proj", heads_cut(a.kv_heads, hd, tp, rank));
             add("self_attn.v_proj", heads_cut(a.kv_heads, hd, tp, rank));
         }
         if shard("o") == Shard::Row {
-            add("self_attn.o_proj", colcut(spec.q_dim()));
+            add(&format!("self_attn.{}", a.o_tensor.as_deref().unwrap_or("o_proj")), colcut(spec.o_dim()));
         }
         if shard("gate_up") == Shard::Column && spec.mlp.fused_gate_up {
             let (i, e) = (d.intermediate, d.intermediate / tp);
@@ -425,8 +493,14 @@ impl RankCut {
         }
         let Some(rest) = name.split_once(".layers.").and_then(|(_, r)| r.split_once('.')).map(|(_, r)| r) else { return Ok(None) };
         let rest = &expert_pattern(rest);
-        if let Some(c) = self.find(rest) {
-            return Ok(Some(c.clone()));
+        let share = || -> Result<Option<Cut>> {
+            let rows = shape.first().copied().unwrap_or(0);
+            Ok(Some(Cut::Rows(one(split_even(rows, self.tp, self.rank).with_context(|| format!("rows of {name}"))?))))
+        };
+        match self.find(rest) {
+            Some(Cut::Share) => return share(),
+            Some(c) => return Ok(Some(c.clone())),
+            None => {}
         }
         let Some((stem, field)) = rest.rsplit_once('.') else { return Ok(None) };
         let Some(cut) = self.find(stem) else { return Ok(None) };
@@ -438,6 +512,13 @@ impl RankCut {
             Ok(v / unit)
         };
         Ok(match cut {
+            Cut::Share => return share(),
+            Cut::Rows(r) if field == "scale" => {
+                let full = r.iter().map(|r| r.len()).sum::<usize>() * self.tp;
+                let per = full / shape[0].max(1);
+                ensure!(per * shape[0] == full, "{name}: {} scale rows do not tile the {full} rows", shape[0]);
+                Some(Cut::Rows(r.iter().map(|r| Ok(aligned(r.start, per)?..aligned(r.end, per)?)).collect::<Result<_>>()?))
+            }
             Cut::Rows(r) if field == "weight_scale_inv" => Some(Cut::Rows(r.iter().map(|r| Ok(aligned(r.start, FP8_BLOCK)?..aligned(r.end, FP8_BLOCK)?)).collect::<Result<_>>()?)),
             Cut::Rows(r) => Some(Cut::Rows(r.clone())),
             Cut::Cols(c) => {
@@ -445,7 +526,7 @@ impl RankCut {
                 let Some(&width) = shape.get(1) else { return Ok(None) };
                 match field {
                     "weight_scale" if width == 1 => None,
-                    "weight_scale_inv" | "weight" | "weight_packed" | "weight_scale" => {
+                    "weight_scale_inv" | "weight" | "weight_packed" | "weight_scale" | "scale" => {
                         let per = full / width;
                         ensure!(per * width == full, "{name}: {width} columns do not tile the {full} wide input");
                         Some(Cut::Cols(aligned(c.start, per)?..aligned(c.end, per)?))
@@ -462,6 +543,7 @@ pub fn cut_bytes<'a>(data: &'a [u8], shape: &[usize], elem: usize, rule: &Cut) -
     let rows = shape[0];
     let row_bytes = data.len() / rows.max(1);
     match rule {
+        Cut::Share => bail!("an even share is resolved against the tensor's shape first"),
         Cut::Rows(ranges) => {
             ensure!(ranges.iter().all(|r| r.end <= rows), "row cut {ranges:?} past {rows} rows");
             let mut shape = shape.to_vec();
@@ -715,6 +797,7 @@ mod tests {
                     cuts += 1;
                     let (rows, cols) = (shape[0], shape.get(1).copied().unwrap_or(1));
                     match c {
+                        Cut::Share => panic!("{name} kept an unresolved share"),
                         Cut::Rows(r) => assert!(r.iter().all(|r| r.end <= rows) && r.iter().map(|r| r.len()).sum::<usize>() * 2 == rows, "{name} {r:?} of {rows}"),
                         Cut::Cols(c) => assert!(c.end <= cols && c.len() * 2 == cols, "{name} {c:?} of {cols}"),
                     }

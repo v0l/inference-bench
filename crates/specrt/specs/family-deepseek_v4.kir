@@ -17,7 +17,7 @@ family deepseek_v4 {
         architectures = ["DeepseekV4ForCausalLM"];
         model_types = ["deepseek_v4"];
     }
-    min_engine = 18;
+    min_engine = 24;
     mlp {
         gated {
             expr = "silu(min(g, limit)) * max(min(u, limit), -limit)";

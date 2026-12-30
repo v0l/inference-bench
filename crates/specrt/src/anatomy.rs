@@ -146,6 +146,11 @@ struct Counts {
     plain: u64,
 }
 
+pub fn attention_params(spec: &Spec) -> u64 {
+    let c = attention_counts(spec);
+    c.quantised + c.plain
+}
+
 fn attention_counts(spec: &Spec) -> Counts {
     let h = spec.dims.hidden as u64;
     let a = &spec.attention;
@@ -264,18 +269,19 @@ fn mlp_parts(spec: &Spec, index: usize, force_moe: bool) -> MlpParts {
     match &spec.moe {
         Some(m) if force_moe || m.is_sparse(index) => {
             let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
-            let routed = matrices * h * m.expert_intermediate as u64 * m.experts as u64;
-            let per_token = m.active.unwrap_or(m.experts).min(m.experts) as u64;
+            let held = m.local_experts();
+            let routed = matrices * h * m.expert_intermediate as u64 * held as u64;
+            let per_token = m.expected_active().unwrap_or(held).min(held) as u64;
             let stored = match spec.stored.as_ref().and_then(|s| s.layers.get(index)) {
-                Some(l) => Some((l.routed, l.routed / m.experts.max(1) as u64 * per_token)),
-                None => m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * m.experts as u64, e * per_token)),
+                Some(l) => Some((l.routed, l.routed / held.max(1) as u64 * per_token)),
+                None => m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * held as u64, e * per_token)),
             };
             MlpParts {
                 dense: if m.parallel_dense { (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h } else { 0 },
                 routed,
                 shared: matrices * h * m.shared_intermediate as u64,
                 router: h * m.experts as u64 + if m.shared_intermediate > 0 && m.shared_gate { h } else { 0 },
-                active_routed: routed / m.experts.max(1) as u64 * per_token,
+                active_routed: routed / held.max(1) as u64 * per_token,
                 stored,
             }
         }
@@ -469,8 +475,8 @@ impl ModelAnatomy {
         let decode_params = layer_params + hidden + matrix;
         let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(matrix, head_quant), |s| s.head);
         let moe = spec.moe.as_ref().map(|m| MoeSummary {
-            experts: m.experts,
-            active: m.active,
+            experts: m.local_experts(),
+            active: m.expected_active(),
             expert_intermediate: m.expert_intermediate,
             shared_intermediate: m.shared_intermediate,
             moe_layers: layers.iter().filter(|l| l.moe).count(),

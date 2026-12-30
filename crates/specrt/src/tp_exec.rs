@@ -19,6 +19,7 @@ pub enum Reply {
     Spec(Vec<Vec<u32>>),
     Logits(Vec<f32>),
     Snapshot(StateSnapshot),
+    Offload(Option<crate::offload::OffloadStats>),
     Encoder(Option<std::sync::Arc<crate::media_encode::MediaEncoder>>),
 }
 
@@ -47,6 +48,7 @@ pub struct TpExecutor {
     fuse: bool,
     fused_prefill: Option<usize>,
     encoder: Option<std::sync::Arc<crate::media_encode::MediaEncoder>>,
+    pulse: Option<std::sync::Arc<crate::progress::Pulse>>,
     _fabric: std::sync::Arc<Fabric>,
 }
 
@@ -74,6 +76,10 @@ impl TpExecutor {
             tracing::warn!(spec = %spec.name, "virtual ranks share one GPU's work queues, so a rank's captured graph can block its peer at the allreduce; they run without CUDA graphs");
             spec.runtime.graphs = false;
         }
+        if spec.block_drafter().is_some() {
+            spec.mtp = None;
+            tracing::warn!(spec = %spec.name, tp, "tensor parallel serving runs without the block drafter");
+        }
         let spec = &spec;
         tracing::info!(spec = %spec.name, tp, devices = ?devices, transport = ?fabric.transport(), "tensor parallel ranks");
         let mut workers = Vec::with_capacity(tp);
@@ -81,7 +87,7 @@ impl TpExecutor {
         for (rank, &device) in devices.iter().enumerate() {
             let (jobs, inbox) = channel::<Job>();
             let (out, replies) = channel::<Result<Reply>>();
-            let (spec, ready, fabric) = (spec.clone(), ready_tx.clone(), fabric.clone());
+            let (spec, ready, fabric) = (crate::pipeline::offload_part(spec, "rank", rank, tp), ready_tx.clone(), fabric.clone());
             let sink = crate::progress::current();
             let pulse = crate::progress::pulse();
             let handle = std::thread::Builder::new()
@@ -136,6 +142,7 @@ impl TpExecutor {
             fuse: false,
             fused_prefill: None,
             encoder: None,
+            pulse: crate::progress::pulse(),
             _fabric: fabric,
         };
         if let Some(e) = failed {
@@ -200,7 +207,7 @@ impl TpExecutor {
         let mut out = Vec::with_capacity(self.workers.len());
         let mut first_err = None;
         for (i, w) in self.workers.iter().enumerate() {
-            match w.replies.recv_timeout(RANK_TIMEOUT).map_err(|e| match e {
+            match self.answer(w).map_err(|e| match e {
                 std::sync::mpsc::RecvTimeoutError::Timeout => anyhow!("tensor parallel rank {i} did not answer within {RANK_TIMEOUT:?}; the ranks are out of step"),
                 std::sync::mpsc::RecvTimeoutError::Disconnected => anyhow!("tensor parallel rank {i} has stopped"),
             }) {
@@ -218,6 +225,17 @@ impl TpExecutor {
         match first_err {
             Some(e) => Err(e),
             None => Ok(out),
+        }
+    }
+
+    fn answer(&self, w: &Worker) -> Result<Result<Reply>, std::sync::mpsc::RecvTimeoutError> {
+        let beats = || self.pulse.as_ref().map_or(0, |p| p.beats());
+        let mut seen = beats();
+        loop {
+            match w.replies.recv_timeout(RANK_TIMEOUT) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if beats() != seen => seen = beats(),
+                other => return other,
+            }
         }
     }
 
@@ -273,6 +291,11 @@ impl Drop for TpExecutor {
 }
 
 impl Executor for TpExecutor {
+    fn offload_stats(&self) -> Option<crate::offload::OffloadStats> {
+        let replies = self.all(|r| Ok(Reply::Offload(r.rt.offload_stats()))).ok()?;
+        replies.into_iter().filter_map(|r| if let Reply::Offload(s) = r { s } else { None }).reduce(|a, b| a.plus(&b))
+    }
+
     fn max_ctx(&self) -> usize {
         self.max_ctx
     }

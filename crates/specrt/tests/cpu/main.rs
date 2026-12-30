@@ -55,6 +55,7 @@ mod storage_v41_flash;
 mod tile_scan_library;
 mod unipc;
 mod vae;
+mod tp_latent;
 mod vision;
 mod vision_padded;
 mod vision_padded_fixture;

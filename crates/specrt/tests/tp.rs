@@ -1,3 +1,7 @@
+#[path = "common/basalt_packs.rs"]
+#[allow(dead_code)]
+mod packs;
+
 use specrt::allreduce::Transport;
 use specrt::runtime::{Layout, Runtime, Sampling};
 use specrt::sched::{Config, Event, Executor, GpuExecutor, Request, Scheduler};
@@ -258,6 +262,45 @@ fn moe_specs_split_every_expert_and_refuse_widths_that_do_not_divide() {
     let mut odd = s.clone();
     odd.moe.as_mut().unwrap().expert_intermediate = 272;
     assert!(specrt::tp::supports(&odd, 2).unwrap_err().to_string().contains("expert"));
+}
+
+fn greedy_streams_match(what: &str, s: &Spec) {
+    let lay = layout(s, 4);
+    let ps = prompts(s.dims.vocab as u32);
+    let want = serve(GpuExecutor::new(Runtime::load_layout(s, lay).unwrap_or_else(|e| panic!("{what}: {e:#}"))).unwrap(), &ps, 4);
+    let got = serve(TpExecutor::load(s, lay, &[device(), device()]).unwrap_or_else(|e| panic!("{what}: {e:#}")), &ps, 4);
+    let same = want.iter().zip(&got).filter(|(a, b)| a == b).count();
+    eprintln!("{what} tp2: greedy streams identical {same}/{}", want.len());
+    assert_eq!(want, got, "{what}");
+}
+
+fn latent_spec(path: &Path) -> Spec {
+    let mut s = specrt::engine::resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    s.vision = None;
+    s.mtp = None;
+    s.runtime.graphs = false;
+    s
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn latent_attention_checkpoints_serve_the_tp1_greedy_streams_on_virtual_ranks() {
+    for name in ["tiny-deepseek-v4", "tiny-deepseek-v41", "tiny-deepseek-v41-ue8m0", "tiny-deepseek-v41-int4s32"] {
+        greedy_streams_match(name, &latent_spec(&fixture(name)));
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn latent_attention_packs_serve_the_tp1_greedy_streams_resident_and_from_the_expert_cache() {
+    for pack in packs::PACKS {
+        let (dir, _open) = packs::open("tp", pack);
+        let mut s = latent_spec(&dir.file(pack, 0));
+        greedy_streams_match(pack, &s);
+        s.runtime.offload.vram_budget = u64::MAX / 4;
+        s.runtime.offload.host_budget = 1 << 30;
+        greedy_streams_match(&format!("{pack} through the expert cache"), &s);
+    }
 }
 
 #[test]
