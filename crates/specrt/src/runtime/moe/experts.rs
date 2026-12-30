@@ -212,6 +212,14 @@ impl HostExperts {
         matches!(self.buf, Backing::Pinned(_))
     }
 
+    fn loads_ahead(&self) -> bool {
+        self.is_pinned()
+    }
+
+    fn clears_for_bulk(&self) -> bool {
+        self.is_pinned()
+    }
+
     pub(in crate::runtime) fn slot_bytes(&self) -> u64 {
         self.parts.iter().filter(|p| !p.shared).map(|p| p.per).sum::<usize>().max(1) as u64
     }
@@ -724,7 +732,7 @@ impl ExpertCache {
     pub(in crate::runtime) fn stage(&self, compute: &Arc<CudaStream>, layer: usize, host: &HostExperts, wanted: &[usize], with_shared: bool, bulk: bool) -> Result<Staged> {
         let mut g = self.state.lock().unwrap();
         let g = &mut *g;
-        if bulk && wanted.len() >= BULK_MIN_EXPERTS && g.book.misses(wanted.iter().map(|&e| self.page(layer, e))) * 2 > wanted.len() {
+        if bulk && host.clears_for_bulk() && wanted.len() >= BULK_MIN_EXPERTS && g.book.misses(wanted.iter().map(|&e| self.page(layer, e))) * 2 > wanted.len() {
             g.book.clear_unpinned();
         }
         self.mark.record(compute)?;
@@ -1004,6 +1012,9 @@ impl ExpertCache {
     }
 
     pub(in crate::runtime) fn prefetch(&self, compute: &Arc<CudaStream>, layer: usize, host: &HostExperts, experts: &[usize]) -> Result<()> {
+        if !host.loads_ahead() {
+            return Ok(());
+        }
         self.mark.record(compute)?;
         self.copy.wait(&self.mark)?;
         let mut g = self.state.lock().unwrap();
@@ -1200,6 +1211,13 @@ mod tests {
         assert_eq!(host(vec![part(13_500_000, false), part(70_000_000, true)]).staging_bytes(0), 13_500_000 * 64);
         assert_eq!(host(vec![part(1000, false), part(70_000_000, true)]).staging_bytes(0), 70_000_000, "one shared page still fits");
         assert_eq!(host(vec![part(1000, false)]).staging_bytes(90_000_000), 90_000_000);
+    }
+
+    #[test]
+    fn experts_on_disk_are_neither_loaded_ahead_nor_cleared_for_a_prefill() {
+        let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
+        let host = HostExperts { buf: Backing::File { file, path: std::path::PathBuf::new() }, kinds: [Kind::Trellis; 3], input_globals: [1.0; 3], parts: vec![] };
+        assert!(!host.loads_ahead() && !host.clears_for_bulk());
     }
 
     #[test]
