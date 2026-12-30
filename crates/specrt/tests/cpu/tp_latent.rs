@@ -124,6 +124,44 @@ fn check_rank_weights(name: &str, mut spec: Spec) {
     assert_eq!(split.iter().map(String::as_str).collect::<Vec<_>>(), ["o_a_proj.weight", "q_b_proj.weight", "sinks"], "{name}");
 }
 
+fn latent_output(spec: &Spec, a: &specrt::weights::Attn, latent: &[f64]) -> Vec<f64> {
+    let param = |n: &str| spec.attention.params[n] as usize;
+    let extra = |n: &str| &a.extra.iter().find(|(w, _)| w == n).unwrap().1;
+    let dot = |w: &[f32], x: &[f64]| w.iter().zip(x).map(|(w, x)| *w as f64 * x).sum::<f64>();
+    let (groups, width) = (param("o_groups"), spec.q_dim() / param("o_groups"));
+    let heads: Vec<f64> = extra("q_b_proj.weight").chunks(param("q_lora_rank")).map(|row| dot(row, latent)).collect();
+    assert_eq!(heads.len(), spec.q_dim());
+    let per_group = param("o_lora_rank") * width;
+    let grouped: Vec<f64> =
+        (0..groups).flat_map(|g| extra("o_a_proj.weight")[g * per_group..(g + 1) * per_group].chunks(width).map(|row| dot(row, &heads[g * width..(g + 1) * width])).collect::<Vec<_>>()).collect();
+    assert_eq!(grouped.len(), spec.o_dim());
+    let o: Vec<f32> = values(&a.o).into_iter().map(specrt::weights::bf16_to_f32).collect();
+    o.chunks(spec.o_dim()).map(|row| dot(row, &grouped)).collect()
+}
+
+#[test]
+fn rank_partials_of_the_latent_output_path_sum_to_the_whole_output() {
+    for name in CHECKPOINTS {
+        let mut spec = checkpoint_spec(name);
+        let full = Checkpoint::for_repo(&spec.repo).unwrap().renamed(&spec.tensors);
+        full.complete_prelude(&mut spec, 0).unwrap();
+        let latent: Vec<f64> = (0..spec.attention.params["q_lora_rank"] as usize).map(|i| ((i * 37 % 19) as f64 - 9.0) / 7.0).collect();
+        for layer in 0..spec.layers.count {
+            let whole = latent_output(&spec, &full.layer_attention(&spec, layer).unwrap(), &latent);
+            let mut sum = vec![0.0; whole.len()];
+            for rank in 0..TP {
+                let own = full.for_rank(RankCut::new(&spec, Graph::decoder(), TP, rank).unwrap()).unwrap();
+                let r = rank_spec_of(&spec, TP, rank).unwrap();
+                let partial = latent_output(&r, &own.layer_attention(&r, layer).unwrap(), &latent);
+                assert!(partial.iter().zip(&whole).any(|(p, w)| (p - w).abs() > 1e-6), "{name} layer {layer}: rank {rank} alone is not the output");
+                sum.iter_mut().zip(partial).for_each(|(s, p)| *s += p);
+            }
+            let scale = whole.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(scale > 0.0 && sum.iter().zip(&whole).all(|(s, w)| (s - w).abs() <= 1e-12 * scale), "{name} layer {layer}");
+        }
+    }
+}
+
 #[test]
 fn every_v4_checkpoint_format_splits_by_head_group_and_expert_and_joins_back() {
     for name in CHECKPOINTS {
