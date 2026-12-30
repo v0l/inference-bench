@@ -91,7 +91,8 @@ fixture_wav() {
 
 wait_models() {
     local port=$1 key=$2 timeout=$3 since=$4 boots
-    for _ in $(seq $((timeout * 10))); do
+    local deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         kill -0 "$qemu_pid" 2>/dev/null || die "QEMU exited before serving"
         boots=$(grep -c 'appliance-init .* started as pid 1\b' "$work/console.log" 2>/dev/null) || boots=0
         if [ "$boots" -ge "$since" ] &&

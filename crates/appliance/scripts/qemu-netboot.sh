@@ -114,7 +114,7 @@ curl -sf --pinnedpubkey "$pin" -k "https://127.0.0.1:$https_port/hosts/${mac//:/
     die "the boot server served a path outside its root"
 mkdir -p "$work/tftp"
 cp "$ipxe" "$work/tftp/ipxe.efi"
-printf '#!ipxe\ndhcp\nchain http://10.0.2.2:%s/boot.ipxe\n' "$http_port" >"$work/tftp/autoexec.ipxe"
+printf '#!ipxe\ndhcp\nchain http://10.0.2.2:%s/boot.ipxe\n' "$http_port" >"$work/chain.ipxe"
 
 echo "== disks"
 "$appliance" disk "$uki" --out "$work/inference-bench.qcow2" | tee "$work/qcow2.txt"
@@ -141,7 +141,8 @@ boot() {
         -drive "if=pflash,format=raw,file=$work/vars-$name.fd" \
         "$@" -no-reboot &
     qemu_pid=$!
-    for _ in $(seq $((boot_timeout * 10))); do
+    local deadline=$((SECONDS + boot_timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         kill -0 "$qemu_pid" 2>/dev/null || die "$name: QEMU exited before serving"
         if curl -sf -m 1 -H "Authorization: Bearer $key" "http://127.0.0.1:$port/v1/models" -o "$work/models-$name.json"; then
             ready=$(date +%s.%N)
@@ -172,6 +173,11 @@ for check in $only; do
     echo "== $check"
     case $check in
     pxe)
+        {
+            until grep -aq "NBP file downloaded" "$work/console-pxe.log" 2>/dev/null; do sleep 0.05; done
+            mv "$work/chain.ipxe" "$work/tftp/ipxe.efi"
+        } &
+        pids+=($!)
         boot pxe "$host_key" -netdev "user,id=n0,ipv6=off,tftp=$work/tftp,bootfile=ipxe.efi,$fwd" $nic,bootindex=1
         log=$work/console-pxe.log
         grep -aq "appliance-init .* config https://10.0.2.2:$https_port/hosts/${mac//:/-}.toml fetched ([0-9]* bytes, pinned key" "$log" ||
