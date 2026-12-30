@@ -386,6 +386,10 @@ impl Comm {
         self.ranks
     }
 
+    pub fn shares_a_card(&self) -> bool {
+        self.meeting.is_some()
+    }
+
     pub fn has_norm(&self) -> bool {
         self.norm.is_some()
     }
