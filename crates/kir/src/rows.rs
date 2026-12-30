@@ -611,13 +611,14 @@ impl RowBody {
         let key_cap = tiles.key_cap;
         let splits = self.split_launch(k).map_or(1, |s| s.splits);
         let split = splits > 1;
-        let merge = |v: &str, i: &str, cap: u32, size: &str, worse: &str| {
+        let merge = |v: &str, i: &str, size: &str, worse: &str| {
             format!(
-                "        for (int j = {size} + threadIdx.x; j < {cap}; j += blockDim.x) {{ {v}[j] = -3.4e38f; {i}[j] = {worse}; }}
+                "        const int {v}_top = max(2, 1 << (32 - __clz({size} - 1)));
+        for (int j = {size} + threadIdx.x; j < {v}_top; j += blockDim.x) {{ {v}[j] = -3.4e38f; {i}[j] = {worse}; }}
         __syncthreads();
-        for (int span = 2; span <= {cap}; span <<= 1) {{
+        for (int span = 2; span <= {v}_top; span <<= 1) {{
             for (int gap = span >> 1; gap > 0; gap >>= 1) {{
-                for (int a = threadIdx.x; a < {cap}; a += blockDim.x) {{
+                for (int a = threadIdx.x; a < {v}_top; a += blockDim.x) {{
                     const int b = a ^ gap;
                     if (b > a) {{
                         const bool down = (a & span) == 0;
@@ -631,7 +632,7 @@ impl RowBody {
 "
             )
         };
-        let key_merge = merge("kv", "ki", key_cap, "ksize", "0x7fffffff");
+        let key_merge = merge("kv", "ki", "ksize", "0x7fffffff");
         let score = format!(
             "            const int tp = {entry};
             size_t at = (((size_t)table[tp / PAGE] * {layers} + {key_layer})) * PAGE + tp % PAGE;
@@ -759,15 +760,15 @@ impl RowBody {
 "
         );
         let (walk, writer) = if *candidates > 0 {
-            let block_cap = tiles.block_cap;
-            let block_merge = merge("bv", "bi", block_cap, "bsize", "0x7fffffff");
+ = merge("bv", "bi", "bsize", "0x7fffffff");
             let base_of =
                 if split { "const int per = ((n + (int)gridDim.x - 1) / (int)gridDim.x + CHUNK - 1) / CHUNK * CHUNK;\n        const int base = blockIdx.x * per;" } else { "const int base = 0;" };
             let hi_of = if split { "const int hi = min(n, base + per);" } else { "const int hi = n;" };
             (
                 format!(
                     "    if (cand_mode == 2) {{
-        for (int c0 = 0; c0 < CK; c0 += CHUNK / CB) {{
+        const int filled = min(CK, blocks);
+        for (int c0 = 0; c0 < filled; c0 += CHUNK / CB) {{
             const int c = c0 + (int)threadIdx.x / CB;
             const int b = threadIdx.x < CHUNK && c < CK ? cr[c] : -1;
             const int t = b * CB + (int)threadIdx.x % CB;
@@ -946,6 +947,7 @@ impl RowBody {
     __shared__ int left[SPLITS];
     __shared__ int chead[SPLITS];
     __shared__ int cleft[SPLITS];
+    __shared__ int parts, total, last;
     const int row = blockIdx.y;
     const int n = min({count}, {max_keys});
     const float* qr = q + (size_t)row * {q_row} + {q_offset};
@@ -953,15 +955,31 @@ impl RowBody {
     const int* table = seq_table(block_table, slots, row, pages);
     int* cr = cand + (size_t)row * CK;
     if (cand_mode == 2) return;
+    if (threadIdx.x == 0) {{ parts = 0; total = 0; last = 0; }}
+    __syncthreads();
     for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
         const int* kcount = (const int*)(scores + ((size_t)row * SPLITS + s) * PART + {key_cap} + {key_cap} + {block_cap});
         left[s] = kcount[0];
         head[s] = 0;
         cleft[s] = kcount[1];
         chead[s] = 0;
+        if (left[s] > 0) {{
+            atomicAdd(&parts, 1);
+            atomicAdd(&total, left[s]);
+            atomicMax(&last, s);
+        }}
     }}
     __syncthreads();
-    for (int r = 0; r < TOPK; r++) {{
+    const int rounds = parts > 1 ? min(TOPK, total) : 0;
+    for (int r = threadIdx.x; r < TOPK; r += blockDim.x) {{
+        const float* sk = scores + ((size_t)row * SPLITS + last) * PART;
+        const bool held = parts == 1 && r < total && sk[r] > -3.0e30f;
+        const int at = held ? ((const int*)(sk + {key_cap}))[r] : -1;
+        const bool live = held && at < n;
+        {emit}
+    }}
+    __syncthreads();
+    for (int r = 0; r < rounds; r++) {{
         float bv_ = -3.4e38f; int bi_ = 0x7fffffff; int bs_ = -1;
         for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
             if (head[s] < left[s]) {{
@@ -998,7 +1016,7 @@ impl RowBody {
         }}
         __syncthreads();
     }}
-    for (int r = 0; r < CK && cand_mode == 1; r++) {{
+    for (int r = 0; r < CK && cand_mode == 1 && n > CK * {block}; r++) {{
         float bv_ = -3.4e38f; int bi_ = 0x7fffffff; int bs_ = -1;
         for (int s = threadIdx.x; s < SPLITS; s += blockDim.x) {{
             if (chead[s] < cleft[s]) {{

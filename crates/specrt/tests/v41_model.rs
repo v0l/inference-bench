@@ -189,6 +189,21 @@ fn the_v41_model_matches_the_reference() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn the_split_index_topk_merges_several_filled_parts_like_the_one_block_writer() {
+    let s = spec();
+    let tokens: Vec<u32> = (0..1500u32).map(|i| (i * 37 + i / 7 + 11) % 200 + 3).collect();
+    let mut short = Runtime::load_batched(&s, 2048, 1).unwrap();
+    let want = short.generate_batch(std::slice::from_ref(&tokens), 48).unwrap();
+    assert_eq!(short.split_launches(), 0);
+    drop(short);
+    let mut long = Runtime::load_batched(&s, 32_768, 1).unwrap();
+    let got = long.generate_batch(std::slice::from_ref(&tokens), 48).unwrap();
+    assert!(long.split_launches() > 0);
+    assert_eq!(got.tokens[0], want.tokens[0]);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn the_split_index_topk_decodes_the_same_tokens_as_the_one_block_writer() {
     let s = spec();
     let tokens: Vec<u32> = (0..40u32).map(|i| (i * 37 + 11) % 200 + 3).collect();
