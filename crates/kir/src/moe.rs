@@ -84,6 +84,10 @@ pub const MMA_STAGES_SMALL: usize = 6;
 
 pub const EXPERT_THREADS: u32 = 256;
 pub const EXPERT_WARPS: usize = EXPERT_THREADS as usize / 32;
+pub fn trellis_threads(target: &crate::Target) -> u32 {
+    (target.max_threads + 1).next_power_of_two() / 2
+}
+
 pub const LOGIT_PER_WARP: usize = 4;
 pub const LOGIT_TOKENS: usize = 4;
 pub const ROUTE_THREADS: u32 = 32;
@@ -175,13 +179,14 @@ impl MoeKernel {
             return bad(format!("moe_route_logits needs {} bytes of shared memory, the target allows {}", route_logits_smem(s.hidden), t.smem_limit));
         }
         if matches!(self.family, Family::ExpertsTrellis | Family::ExpertTrellisTable) {
-            let warps = (EXPERT_THREADS / t.warp_size) as usize;
+            let threads = trellis_threads(t);
+            let warps = (threads / t.warp_size) as usize;
             let block = crate::trellis::HADAMARD_BLOCK;
             if !s.width.is_multiple_of(block) || !s.inter.is_multiple_of(block) {
                 return bad(format!("trellis experts need width {} and intermediate {} to be multiples of the {block} wide Hadamard block", s.width, s.inter));
             }
-            if (EXPERT_THREADS as usize) < block / 2 {
-                return bad(format!("{EXPERT_THREADS} threads cannot cover the {} butterflies of a {block} wide Hadamard block", block / 2));
+            if (threads as usize) < block / 2 {
+                return bad(format!("{threads} threads cannot cover the {} butterflies of a {block} wide Hadamard block", block / 2));
             }
             if s.shared > 0 && s.expert_bias {
                 return bad("trellis experts have no per slot shared expert bias: turn [moe] expert_bias off with shared experts".to_string());
@@ -221,7 +226,7 @@ impl MoeKernel {
             Family::Experts => vec![("moe_route_logits", route_logits_smem(self.shape.hidden))],
             Family::ExpertsGgml => Vec::new(),
             Family::ExpertsTrellis => {
-                let warps = (EXPERT_THREADS / self.target.warp_size) as usize;
+                let warps = (trellis_threads(&self.target) / self.target.warp_size) as usize;
                 let bytes = |k: usize, outputs: usize| (crate::trellis::smem_floats(k, warps, outputs) * 4) as u32;
                 vec![("moe_up_tr", bytes(self.shape.width, 2)), ("moe_down_tr", bytes(self.shape.inter, 1))]
             }

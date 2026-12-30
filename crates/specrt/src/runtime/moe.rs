@@ -571,7 +571,7 @@ impl Runtime {
         let m = self.spec.moe.as_ref().expect("moe spec");
         let pairs = (n * m.pairs()) as u32;
         let (h, inter) = (self.width(), m.expert_intermediate);
-        let threads = kir::moe::EXPERT_THREADS;
+        let threads = kir::moe::trellis_threads(&self.target);
         let block = kir::trellis::HADAMARD_BLOCK;
         let (up, down) = if table.is_some() { ("moe_up_t_tr", "moe_down_t_tr") } else { ("moe_up_tr", "moe_down_tr") };
         let (sfrom, soff) = match self.expert_cache.as_ref() {
