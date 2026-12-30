@@ -60,8 +60,7 @@ fn user_solve(spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
 }
 
 fn user_cards(free: [u64; 2]) -> Vec<DeviceConfig> {
-    free
-        .iter()
+    free.iter()
         .enumerate()
         .map(|(i, &free)| DeviceConfig {
             name: format!("box/gpu{i}"),
