@@ -4,7 +4,7 @@ use crate::{KirSource, lit};
 #[path = "allreduce/prim.rs"]
 mod prim;
 
-const SPIN_LIMIT: u64 = 20_000_000_000;
+const SPIN_LIMIT: u64 = crate::allreduce::BARRIER_SECS * crate::allreduce::CLOCK_HZ;
 
 fn store(d: Dtype, v: &str) -> String {
     match d {

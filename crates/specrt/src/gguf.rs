@@ -852,6 +852,7 @@ impl Gguf {
                 scratch: Default::default(),
                 int_scratch: Default::default(),
                 o_tensor: None,
+                tp_split: Vec::new(),
                 indexer: None,
                 quant: None,
             },

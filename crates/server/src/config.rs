@@ -645,7 +645,7 @@ python = "python3"
     }
 
     #[test]
-    fn a_placement_with_a_tensor_parallel_group_is_refused_with_the_stage_and_tp() {
+    fn a_placement_of_one_tensor_parallel_group_is_runnable() {
         let c = ServerConfig::parse(
             "max_num_seqs = 4\n[placement]\ncontext = 8192\nslots = 4\n[[placement.devices]]\nname='g0'\nhost='box'\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\n[[placement.devices]]\nname='g1'\nhost='box'\nmemory_gib=96\nbandwidth_gbs=1800\ntflops=1000\n[[models]]\nid='m'",
         )
@@ -653,8 +653,9 @@ python = "python3"
         let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/qwen3.8-27b-exact.toml");
         let spec = inference_bench_core::specrt_spec::Spec::load(&spec_path).unwrap();
         let placement = c.serve_options(&c.models[0]).unwrap().placement.unwrap();
-        let err = placement.place(&spec).unwrap().ensure_runnable().unwrap_err().to_string();
-        assert!(err.contains("stage 0") && err.contains("tp 2"), "{err}");
+        let placed = placement.place(&spec).unwrap();
+        assert_eq!((placed.stages.len(), placed.stages[0].tp), (1, 2), "{}", placed.render());
+        placed.ensure_runnable().unwrap();
     }
 
     #[test]

@@ -1,9 +1,9 @@
-use super::{Kind, Search, Solved, TYPICAL_REQUEST};
+use super::{Kind, Opt, Search, Solved, TYPICAL_REQUEST};
 use crate::anatomy::ModelAnatomy;
 use crate::options::Profile;
 use crate::placement::{Objective, Placement, Spill, cut_refusal, evaluate_spilled};
 use crate::spec::Spec;
-use crate::storage::{Card, Dataset, MachineInput, MachinePlan, PlanRow, Stage as PlanStage, StoragePlan, Tier, TierSource, expert_split, machine_plan};
+use crate::storage::{Card, Dataset, MachineInput, MachinePlan, OPT_HOST_BUDGET, PlanRow, Stage as PlanStage, StoragePlan, Tier, TierSource, expert_split, machine_plan};
 
 fn layer_count(search: &Search) -> usize {
     ModelAnatomy::new(search.req.spec, 0, None).layers.len()
@@ -56,18 +56,37 @@ impl Search<'_> {
         }
     }
 
-    fn spills(&self, mp: &MachinePlan, stages: &[PlanStage]) -> Vec<Spill> {
+    fn spills(&self, spec: &Spec, mp: &MachinePlan, stages: &[PlanStage]) -> Vec<Spill> {
         stages
             .iter()
             .map(|s| {
                 let off: Vec<&PlanRow> = mp.plan.rows.iter().filter(|r| r.card == Some(s.card) && !matches!(r.tier, Tier::Vram(_) | Tier::PeerVram(_))).collect();
                 let moved = |r: &&&PlanRow| matches!(r.dataset, Dataset::Weights | Dataset::Experts | Dataset::SharedExperts | Dataset::HyperConnection);
                 Spill {
-                    offloaded_bytes: off.iter().filter(moved).map(|r| r.bytes_resident).sum::<u64>() + tables_off_card(self.req.spec, &mp.plan, s),
+                    offloaded_bytes: off.iter().filter(moved).map(|r| r.bytes_resident).sum::<u64>() + tables_off_card(spec, &mp.plan, s),
                     streamed_secs: off.iter().map(|r| mp.tiers.gbs(r.tier).map_or(0.0, |g| r.decode_bytes_per_token as f64 / (g * 1e9))).sum(),
                 }
             })
             .collect()
+    }
+
+    fn tiered_group(&self, source: &TierSource, o: &Opt, need: usize, context: usize, (first, tp): (usize, usize)) -> Result<(Placement, MachinePlan), String> {
+        let spec = self.rank_spec(o, context, tp).map_err(|e| format!("{e:#}"))?;
+        let cards = self.cards(source);
+        let card = cards[first..first + tp].iter().min_by_key(|c| c.free_bytes).cloned().ok_or("an empty tensor parallel group")?;
+        let share = TierSource { ram_available: source.ram_available / tp as u64, nvme_free: source.nvme_free / tp as u64, ..source.clone() };
+        let stages = vec![PlanStage { card: 0, start: 0, end: layer_count(self) }];
+        let mut mp = machine_plan(&MachineInput { spec: &spec, source: &share, cards: vec![card], stages: stages.clone(), ctx: context, seqs: o.slots, mtp: o.mtp, kv_tokens: Some(need) });
+        if let Some(why) = mp.shortfall() {
+            return Err(why);
+        }
+        if let Some(host) = mp.offload.get_mut(OPT_HOST_BUDGET) {
+            *host = serde_json::json!(host.as_u64().unwrap_or(0) * tp as u64);
+        }
+        let model = self.rank_model(o, need, context, tp).map_err(|e| format!("{e:#}"))?;
+        let spills = self.spills(&spec, &mp, &stages);
+        let placement = evaluate_spilled(&model, &self.devices, &[(first, first + tp - 1, 0, layer_count(self))], &spills, Objective::Throughput).map_err(|e| format!("{e:#}"))?;
+        Ok((placement, mp))
     }
 
     pub(super) fn tiered(&self, source: &TierSource) -> Result<Solved, String> {
@@ -79,7 +98,17 @@ impl Search<'_> {
         let model = self.model(&o, need, context);
         let mut last = String::from("no placement fits");
         let mut best: Option<(u64, Kind, Placement, MachinePlan)> = None;
-        for &kind in self.kinds.iter().filter(|k| matches!(k, Kind::Single(_) | Kind::Pipeline)) {
+        let asked = self.pinned_tp().is_some_and(|n| n > 1);
+        for &kind in &self.kinds {
+            if let Kind::Tp(first, tp) = kind {
+                if asked {
+                    match self.tiered_group(source, &o, need, context, (first, tp)) {
+                        Ok((p, mp)) => best = Some((p.stages.iter().map(|s| s.offloaded_bytes * s.tp as u64).sum(), kind, p, mp)),
+                        Err(why) => last = why,
+                    }
+                }
+                continue;
+            }
             let Some(stages) = self.tier_stages(kind) else { continue };
             let mp = machine_plan(&MachineInput { spec: &spec, source, cards: self.cards(source), stages: stages.clone(), ctx: context, seqs: o.slots, mtp: o.mtp, kv_tokens: Some(need) });
             if let Some(why) = mp.shortfall() {
@@ -88,7 +117,7 @@ impl Search<'_> {
                 continue;
             }
             let groups: Vec<(usize, usize, usize, usize)> = stages.iter().map(|s| (s.card, s.card, s.start, s.end)).collect();
-            let placement = match evaluate_spilled(&model, &self.devices, &groups, &self.spills(&mp, &stages), Objective::Throughput) {
+            let placement = match evaluate_spilled(&model, &self.devices, &groups, &self.spills(self.req.spec, &mp, &stages), Objective::Throughput) {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::info!(stages = stages.len(), card = stages[0].card, why = %format!("{e:#}"), "offload placement rejected");

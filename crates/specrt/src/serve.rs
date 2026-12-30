@@ -868,23 +868,27 @@ fn build_remote(spec: &Spec, opts: &ServeOptions) -> Result<Scheduler<crate::rem
     Ok(Scheduler::new(exec, cfg))
 }
 
-fn build_tp(spec: &Spec, opts: &ServeOptions, solved: &crate::solve::Solved) -> Result<Scheduler<crate::tp_exec::TpExecutor>> {
+fn tp_layout(spec: &Spec, opts: &ServeOptions, solved: &crate::solve::Solved) -> Result<(Spec, Layout, Vec<usize>)> {
     let mut spec = spec.clone();
     if let Some(r) = &opts.runtime {
         spec.runtime = r.clone();
     }
     opts.speculative.apply(&mut spec)?;
-    let spec = &spec;
-    let rank_spec = crate::tp::rank_spec(spec, opts.tp)?;
-    let mut layout = opts.layout(&rank_spec);
-    if let Some(bytes) = opts.kv_cache_bytes {
-        layout.kv_blocks = ((bytes as usize / opts.tp) / kv_block_bytes(&rank_spec, 1)).max(1);
-    }
     let devices = solved.ordinals();
-    anyhow::ensure!(devices.len() == opts.tp, "the solved plan has tp {} on {} devices", opts.tp, devices.len());
+    anyhow::ensure!(devices.len() == solved.tp, "the solved plan has tp {} on {} devices", solved.tp, devices.len());
+    let mut layout = opts.layout(&crate::tp::rank_spec(&spec, solved.tp)?);
+    if let Some(bytes) = opts.kv_cache_bytes {
+        layout.kv_blocks = (bytes as usize / kv_block_bytes(&spec, 1)).max(1);
+    }
+    Ok((spec, layout, devices))
+}
+
+fn build_tp(spec: &Spec, opts: &ServeOptions, solved: &crate::solve::Solved) -> Result<Scheduler<crate::tp_exec::TpExecutor>> {
+    let (spec, layout, devices) = tp_layout(spec, opts, solved)?;
+    let spec = &spec;
     let exec = crate::tp_exec::TpExecutor::load(spec, layout, &devices)?;
     check_pool_tokens(exec.kv_blocks() * crate::codegen::PAGE, layout.max_ctx)?;
-    tracing::info!(spec = %spec.name, tp = opts.tp, devices = ?devices, max_model_len = layout.max_ctx, max_num_seqs = layout.slots, kv_blocks = exec.kv_blocks(), "tensor parallel serving layout");
+    tracing::info!(spec = %spec.name, tp = solved.tp, devices = ?devices, max_model_len = layout.max_ctx, max_num_seqs = layout.slots, kv_blocks = exec.kv_blocks(), "tensor parallel serving layout");
     let cfg = serving_config(spec, opts);
     Ok(Scheduler::new(exec, cfg))
 }
@@ -2049,6 +2053,28 @@ mod placement_tests {
     fn solved(mode: Profile, devices: &[DeviceConfig]) -> crate::solve::Solved {
         let spec = spec();
         solve(&PlacementRequest { mode, target: Target::default(), pins: Default::default(), devices, spec: &spec, tiers: None }).unwrap()
+    }
+
+    #[test]
+    fn a_tensor_parallel_pool_holds_the_same_tokens_whether_ranks_split_the_kv_or_share_it() {
+        let devices = [device(0, 86.0), device(1, 86.0)];
+        let latent = {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-deepseek-v41");
+            crate::engine::resolve_spec(dir.to_str().unwrap()).unwrap()
+        };
+        for (spec, copies) in [(spec(), 1), (latent, 2)] {
+            let pins = [(crate::solve::PIN_TP.to_string(), serde_json::json!(2))].into();
+            let target = Target { context: Some(256), ..Default::default() };
+            let s = solve(&PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices: &devices, spec: &spec, tiers: None }).unwrap();
+            assert_eq!(s.tp, 2, "{}", s.strategy);
+            let opts = ServeOptions::from_solved(&s, ServeOptions::default()).unwrap();
+            let (full, layout, on) = tp_layout(&spec, &opts, &s).unwrap();
+            assert_eq!(on, [0, 1]);
+            let block = kv_block_bytes(&full, 1);
+            assert_eq!(layout.kv_blocks, s.kv_pool_bytes as usize / block, "{}", full.name);
+            let ranks = 2 * layout.kv_blocks * kv_block_bytes(&crate::tp::rank_spec(&full, 2).unwrap(), 1);
+            assert_eq!(ranks, copies * layout.kv_blocks * block, "{}", full.name);
+        }
     }
 
     #[test]

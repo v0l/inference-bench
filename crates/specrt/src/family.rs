@@ -194,6 +194,7 @@ pub struct FamilyAttention {
     pub qk_norm_unit: bool,
     pub fused_qkv: bool,
     pub o_tensor: Option<String>,
+    pub tp_split: Vec<String>,
     pub kinds: Vec<KindRule<crate::spec::AttentionKind>>,
     pub indexer: Option<FamilyIndexer>,
 }
@@ -598,6 +599,7 @@ impl Default for FamilyAttention {
             qk_norm_unit: false,
             fused_qkv: false,
             o_tensor: None,
+            tp_split: Vec::new(),
             kinds: Vec::new(),
             indexer: None,
         }

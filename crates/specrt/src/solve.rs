@@ -271,11 +271,23 @@ impl<'a> Search<'a> {
         m
     }
 
-    fn candidate(&self, kind: Kind, model: &CostModel) -> Result<Placement> {
+    fn rank_spec(&self, o: &Opt, context: usize, tp: usize) -> Result<Spec> {
+        crate::tp::rank_spec(&self.kv_spec(o.dtype, context), tp)
+    }
+
+    fn rank_model(&self, o: &Opt, tokens: usize, context: usize, tp: usize) -> Result<CostModel> {
+        let spec = self.rank_spec(o, context, tp)?;
+        let mtp = if o.mtp { spec.mtp.as_ref().map_or(0, |m| m.layers) } else { 0 };
+        let mut m = CostModel::for_rank(&spec, tokens.div_ceil(o.slots).max(1), o.slots);
+        m.rescale_weights(ModelAnatomy::new(&spec, mtp, Some(context)).total_bytes);
+        Ok(m)
+    }
+
+    fn candidate(&self, kind: Kind, model: &CostModel, o: &Opt, tokens: usize, context: usize) -> Result<Placement> {
         let n = model.layer_count();
         match kind {
             Kind::Single(i) => evaluate(model, &self.devices, &[(i, 0, n)], Objective::Throughput),
-            Kind::Tp(first, tp) => evaluate_groups(model, &self.devices, &[(first, first + tp - 1, 0, n)], Objective::Throughput),
+            Kind::Tp(first, tp) => evaluate_groups(&self.rank_model(o, tokens, context, tp)?, &self.devices, &[(first, first + tp - 1, 0, n)], Objective::Throughput),
             Kind::Pipeline => {
                 let mut m = model.clone();
                 m.max_tp = 1;
@@ -297,7 +309,7 @@ impl<'a> Search<'a> {
         let mut best: Option<(Kind, Placement, f64)> = None;
         let mut last = String::from("no placement fits");
         for &kind in &self.kinds {
-            match self.candidate(kind, &model).and_then(|p| self.within(&p, memory).map(|_| p)) {
+            match self.candidate(kind, &model, o, tokens, context).and_then(|p| self.within(&p, memory).map(|_| p)) {
                 Ok(p) => {
                     if self.req.mode == Profile::LowMemory {
                         return Ok((kind, p));
@@ -315,7 +327,7 @@ impl<'a> Search<'a> {
 
     fn same_kind(&self, kind: Kind, o: &Opt, tokens: usize, context: usize, memory: Option<u64>) -> Option<Placement> {
         let model = self.model(o, tokens, context);
-        self.candidate(kind, &model).and_then(|p| self.within(&p, memory).map(|_| p)).ok()
+        self.candidate(kind, &model, o, tokens, context).and_then(|p| self.within(&p, memory).map(|_| p)).ok()
     }
 
     fn attempt(&self, context: usize, memory: Option<u64>, fallback: bool) -> Result<(Solved, Opt), String> {
@@ -493,7 +505,7 @@ pub fn for_options(spec: &Spec, opts: &crate::serve::ServeOptions) -> Result<Opt
     let context = opts.model_len(spec)?;
     Ok(Some(Solved {
         mode: Profile::MaxPerformance,
-        tp: 1,
+        tp: placement.stages.iter().map(|s| s.tp).max().unwrap_or(1),
         kv_dtype: resolved.runtime.kv_dtype,
         kv_f16_layers: resolved.runtime.kv_f16_layers,
         kv_pool_bytes: opts.kv_cache_bytes.unwrap_or(0),
@@ -903,8 +915,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rank_is_charged_its_shards_and_a_whole_embedding() {
+        let spec = spec();
+        let rank = crate::tp::rank_spec(&spec, 2).unwrap();
+        let (whole, own) = (ModelAnatomy::new(&spec, 0, Some(8192)), ModelAnatomy::new(&rank, 0, Some(8192)));
+        let bytes = |a: &ModelAnatomy, name: &str| a.components.iter().find(|c| c.name == name).unwrap().bytes;
+        for name in ["attention", "delta-net", "mlp", "lm_head"] {
+            let (w, o) = (bytes(&whole, name), bytes(&own, name));
+            assert!(o * 2 >= w && o * 2 <= w + w / 1000, "{name}: {o} of {w}");
+        }
+        for name in ["embedding", "norms"] {
+            assert_eq!(bytes(&own, name), bytes(&whole, name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_model_too_big_for_one_gpu_is_split_with_tp_when_heads_divide() {
-        let s = run(Profile::MaxPerformance, Target::default(), &[], &[gpu(0, 12.0, 1792.0), gpu(1, 12.0, 1792.0)], &spec());
+        let s = run(Profile::MaxPerformance, Target::default(), &[], &[gpu(0, 16.0, 1792.0), gpu(1, 16.0, 1792.0)], &spec());
         assert_eq!(s.tp, 2, "{}", s.strategy);
         assert!(s.strategy.contains("does not fit on one GPU"), "{}", s.strategy);
     }

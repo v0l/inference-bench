@@ -571,7 +571,10 @@
     "int_scratch": {
       "idx": "index_topk"
     },
-    "o_tensor": "o_b_proj"
+    "o_tensor": "o_b_proj",
+    "tp_split": [
+      "o_groups"
+    ]
   },
   "rope": {
     "style": "neox",

@@ -556,7 +556,7 @@ impl Checkpoint {
     }
 
     pub fn for_rank(&self, cut: crate::tp::RankCut) -> Result<Checkpoint> {
-        ensure!(self.gguf.is_none(), "tp does not slice GGUF checkpoints");
+        ensure!(self.gguf.as_ref().is_none_or(|g| g.pack().is_some()), "tp does not slice GGUF checkpoints");
         Ok(Checkpoint { cut: Some(std::sync::Arc::new(cut)), owned: Default::default(), ..self.with_staged(None) })
     }
 
@@ -658,6 +658,20 @@ impl Checkpoint {
                 std::borrow::Cow::Owned(v) => self.keep(v),
             },
         })
+    }
+
+    fn rank_rule(&self, name: &str, shape: &[usize]) -> Result<Option<crate::tp::Cut>> {
+        self.cut.as_deref().map_or(Ok(None), |c| c.rule(name, shape))
+    }
+
+    fn rank_shape(&self, name: &str) -> Result<Vec<usize>> {
+        let mut shape = self.shape_of(name)?;
+        match self.rank_rule(name, &shape)? {
+            Some(crate::tp::Cut::Rows(r)) => shape[0] = r.iter().map(|r| r.len()).sum(),
+            Some(crate::tp::Cut::Cols(c)) => shape[1] = c.len(),
+            _ => {}
+        }
+        Ok(shape)
     }
 
     pub fn shape_of(&self, name: &str) -> Result<Vec<usize>> {
@@ -1028,7 +1042,7 @@ impl Checkpoint {
     fn flat(&self, name: &str, len: usize) -> Result<Vec<f32>> {
         let shape = match &self.gguf {
             Some(g) if g.constant(name).is_some() => vec![len],
-            Some(_) => self.shape_of(name)?,
+            Some(_) => self.rank_shape(name)?,
             None => self.view(name)?.shape.clone(),
         };
         ensure!(shape.iter().product::<usize>() == len, "{name} has shape {shape:?}, expected {len} values");
@@ -1037,8 +1051,9 @@ impl Checkpoint {
 
     fn mxfp8_blocks(&self, name: &str, len: usize) -> Result<Cow<'_, [u8]>> {
         let g = self.gguf.as_ref().with_context(|| format!("{name} is not in a pack"))?;
-        let (info, data) = self.gguf_tensor(g, name, &self.shape_of(name)?)?;
-        ensure!(info.kind == crate::gguf::MXFP8_BLOCKS && info.shape.iter().product::<usize>() == len, "{name} is {} {:?}, expected {len} MXFP8 values", info.kind.name(), info.shape);
+        let shape = self.rank_shape(name)?;
+        let (info, data) = self.gguf_rows(g, name, &shape)?;
+        ensure!(info.kind == crate::gguf::MXFP8_BLOCKS && shape.iter().product::<usize>() == len, "{name} is {} {:?}, expected {len} MXFP8 values", info.kind.name(), info.shape);
         Ok(data)
     }
 
@@ -1145,6 +1160,27 @@ impl Checkpoint {
         })
     }
 
+    fn gguf_rows<'g>(&self, g: &'g Gguf, name: &str, shape: &[usize]) -> Result<(&'g crate::gguf::TensorInfo, Cow<'g, [u8]>)> {
+        if self.cut.is_none() || g.tensor_for_hf(name).is_none() {
+            return self.gguf_tensor(g, name, shape);
+        }
+        let full = self.shape_of(name)?;
+        let rule = match self.rank_rule(name, &full)? {
+            Some(rule @ crate::tp::Cut::Rows(_)) => rule,
+            _ => return self.gguf_tensor(g, name, shape),
+        };
+        let (info, data) = self.gguf_tensor(g, name, &full)?;
+        let (own, rows) = match data {
+            Cow::Borrowed(d) => crate::tp::cut_bytes(d, &full, 1, &rule)?,
+            Cow::Owned(d) => {
+                let (own, rows) = crate::tp::cut_bytes(&d, &full, 1, &rule)?;
+                (own, Cow::Owned(rows.into_owned()))
+            }
+        };
+        ensure!(own == shape, "{name} is {own:?} on this rank, expected {shape:?}");
+        Ok((info, rows))
+    }
+
     fn gguf_f32(&self, g: &Gguf, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
         if let Some(value) = g.constant(name) {
             return Ok(vec![value; shape.iter().product()]);
@@ -1162,14 +1198,25 @@ impl Checkpoint {
             }
             return Ok(out);
         }
-        let (info, data) = self.gguf_tensor(g, name, shape)?;
+        let (info, data) = self.gguf_rows(g, name, shape)?;
         let mut out = vec![0f32; shape.iter().product()];
         crate::gguf::dequantize(info.kind, &data, &mut out).with_context(|| name.to_string())?;
         Ok(out)
     }
 
     fn gguf_raw<'s>(&'s self, g: &'s Gguf, weight: &str, rows: usize, cols: usize) -> Result<Raw<'s>> {
-        let (info, data) = self.gguf_tensor(g, weight, &[rows, cols])?;
+        if self.cut.is_some() {
+            let full = self.shape_of(weight)?;
+            if let Some(crate::tp::Cut::Cols(c)) = self.rank_rule(weight, &full)? {
+                ensure!(full[0] == rows && c.len() == cols, "{weight} is {:?} on this rank, expected {:?}", [full[0], c.len()], [rows, cols]);
+                return self.gguf_whole(g, weight, rows, full[1])?.slice_cols(c).with_context(|| weight.to_string());
+            }
+        }
+        self.gguf_whole(g, weight, rows, cols)
+    }
+
+    fn gguf_whole<'s>(&'s self, g: &'s Gguf, weight: &str, rows: usize, cols: usize) -> Result<Raw<'s>> {
+        let (info, data) = self.gguf_rows(g, weight, &[rows, cols])?;
         if g.weight_quant() == Quant::Gguf && info.kind.block().is_some() {
             let packed = match data {
                 Cow::Borrowed(d) => DeviceRows::pack(info.kind, d, rows, cols),
@@ -1304,6 +1351,21 @@ impl<'a> Raw<'a> {
             Raw::Fp4(f) => f.rows(),
             Raw::Affine { affine, cols, words, .. } => words.len() / affine.row_bytes(*cols),
         }
+    }
+
+    fn slice_cols(self, c: std::ops::Range<usize>) -> Result<Raw<'a>> {
+        let own = c.len();
+        Ok(match self {
+            Raw::Mxfp8 { codes, scales, cols } => {
+                let group = crate::dequant::MXFP8.group;
+                ensure!(c.start.is_multiple_of(group) && c.end.is_multiple_of(group), "columns {c:?} cut a {group} wide scale group");
+                Raw::Mxfp8 { codes: Cow::Owned(crate::tp::take_cols(&codes, cols, c.clone())), scales: crate::tp::take_cols(&scales, cols / group, c.start / group..c.end / group), cols: own }
+            }
+            other => {
+                let Raw::Bf16 { w, cols } = other.dequantized() else { bail!("a column cut needs plain rows") };
+                Raw::Bf16 { w: Cow::Owned(crate::tp::take_cols(&w, cols, c)), cols: own }
+            }
+        })
     }
 
     fn slice_rows(&self, from: usize, to: usize) -> Raw<'a> {
@@ -2561,7 +2623,6 @@ impl Checkpoint {
             _ if pack.is_some() => self.pack_moe_stacks(pack.context("a pack")?, spec, p, &shared_module)?,
             _ if m.expert_trellis.is_some() => {
                 let t = m.expert_trellis.unwrap();
-                ensure!(local == e, "trellis experts do not support an expert split yet");
                 let [gate, up, down] = ["gate", "up", "down"].map(|which| {
                     let (rows, cols) = if which == "down" { (h, inter) } else { (inter, h) };
                     self.trellis_stack(t, &module, local, shared_slots, which, rows, cols)
@@ -2570,7 +2631,8 @@ impl Checkpoint {
             }
             Some(format) => {
                 let per_expert = self.has(&format!("{p}.mlp.experts.0.gate_proj.weight"));
-                ensure!(local == e && (shared_slots == 0 || (per_expert && shared_slots == 1)), "block quantised experts support neither wide shared experts nor an expert split yet");
+                ensure!(shared_slots == 0 || (per_expert && shared_slots == 1), "block quantised experts do not support wide shared experts yet");
+                ensure!(per_expert || local == e, "stacked block quantised experts do not support an expert split yet");
                 if per_expert {
                     let both = ["gate", "up", "down"].map(|which| {
                         let (rows, cols) = if which == "down" { (h, inter) } else { (inter, h) };
@@ -2589,7 +2651,7 @@ impl Checkpoint {
                 let fused = self.bf16(&format!("{p}.mlp.experts.gate_up_proj"), &[e, h, 2 * inter])?;
                 let stored_down = self.bf16(&format!("{p}.mlp.experts.down_proj"), &[e, inter, h])?;
                 let (mut gate, mut up, mut down) = (Vec::new(), Vec::new(), Vec::new());
-                for x in 0..e {
+                for x in first..first + local {
                     let (g, d) = (&fused[x * h * 2 * inter..(x + 1) * h * 2 * inter], &stored_down[x * inter * h..(x + 1) * inter * h]);
                     for r in 0..inter {
                         gate.extend((0..h).map(|c| g[c * 2 * inter + r]));
@@ -2610,9 +2672,9 @@ impl Checkpoint {
                 ensure!(quant == Quant::Bf16, "fused experts are bf16 only");
                 let shared = m.shared_intermediate;
                 let fused = self.bf16(&self.fused_expert_name(p, "gate_up_proj").unwrap_or_default(), &[e, 2 * inter, h])?;
-                let (mut gate, mut up) = split_gate_up(&fused, h, e, inter, false);
+                let (mut gate, mut up) = split_gate_up(&fused[first * 2 * inter * h..(first + local) * 2 * inter * h], h, local, inter, false);
                 let down_name = self.fused_expert_name(p, "down_proj").with_context(|| format!("{p}.mlp.experts has a fused gate_up_proj but no fused down_proj"))?;
-                let mut down = self.bf16(&down_name, &[e, h, inter])?.into_owned();
+                let mut down = self.bf16(&down_name, &[e, h, inter])?[first * h * inter..(first + local) * h * inter].to_vec();
                 if shared > 0 && self.has(&format!("{shared_module}.input_linear.weight")) {
                     let both = self.bf16(&format!("{shared_module}.input_linear.weight"), &[2 * shared, h])?;
                     gate.extend_from_slice(&both[..shared * h]);
@@ -3483,6 +3545,23 @@ mod tests {
         }
         assert_eq!(f32_to_e4m3(f32::MAX), 0x7e);
         assert_eq!(f32_to_e4m3(-0.0), 0x80);
+    }
+
+    #[test]
+    fn mxfp8_columns_split_on_scale_groups_and_decode_to_the_same_columns() {
+        let (rows, cols, group) = (3usize, 256usize, crate::dequant::MXFP8.group);
+        let codes: Vec<u8> = (0..rows * cols).map(|i| (i * 7 % 120) as u8).collect();
+        let scales: Vec<u8> = (0..rows * cols / group).map(|i| 120 + (i % 9) as u8).collect();
+        let raw = || Raw::Mxfp8 { codes: Cow::Owned(codes.clone()), scales: scales.clone(), cols };
+        let whole = crate::dequant::MXFP8.decode_bf16(&codes, &scales).unwrap();
+        for rank in 0..2 {
+            let span = rank * cols / 2..(rank + 1) * cols / 2;
+            let Raw::Mxfp8 { codes: c, scales: s, cols: own } = raw().slice_cols(span.clone()).unwrap() else { panic!("the slice left mxfp8") };
+            assert_eq!((own, s.len()), (cols / 2, rows * cols / 2 / group));
+            let want: Vec<u16> = whole.chunks(cols).flat_map(|r| r[span.clone()].iter().copied()).collect();
+            assert_eq!(crate::dequant::MXFP8.decode_bf16(&c, &s).unwrap(), want, "rank {rank}");
+        }
+        assert!(raw().slice_cols(8..136).is_err(), "a cut inside a scale group is refused");
     }
 
     fn head_rows(rows: usize, cols: usize) -> Vec<u16> {

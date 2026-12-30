@@ -327,8 +327,10 @@ pub struct CostModel {
     norm_bytes: u64,
     pub hidden: usize,
     pub hop_bytes_per_element: usize,
-    head_counts: Vec<(&'static str, usize)>,
+    tp_refused: std::collections::BTreeMap<usize, String>,
     pub max_tp: usize,
+    per_rank: bool,
+    shared_kv: bool,
     prelude_layers: Vec<usize>,
     reads_from: Vec<usize>,
 }
@@ -381,7 +383,7 @@ impl CostModel {
                 LayerCost { kind: l.kind, weight_bytes: l.bytes, read_bytes: l.active_bytes as f64 + traffic, flops: FLOPS_PER_PARAM * l.active_params as f64 * rows, kv_bytes, state_bytes }
             })
             .collect();
-        let matrix = spec.dims.vocab as u64 * spec.dims.hidden as u64;
+        let matrix = spec.head_rows().len() as u64 * spec.dims.hidden as u64;
         CostModel {
             name: spec.name.clone(),
             context,
@@ -398,15 +400,14 @@ impl CostModel {
             max_tp: usize::MAX,
             prelude_layers: spec.prelude.as_ref().map_or_else(Vec::new, |p| p.layers.clone()),
             reads_from: (0..spec.layers.count).map(|l| spec.reads_from(l)).collect(),
-            head_counts: {
-                let mut counts = vec![("attention heads", spec.attention.heads), ("kv heads", spec.attention.kv_heads)];
-                if let Some(la) = &spec.linear_attention {
-                    counts.push(("delta-net key heads", la.key_heads));
-                    counts.push(("delta-net value heads", la.value_heads));
-                }
-                counts
-            },
+            tp_refused: (2..=kir::allreduce::MAX_RANKS as usize).filter_map(|tp| crate::tp::supports(spec, tp).err().map(|e| (tp, format!("{e:#}")))).collect(),
+            per_rank: false,
+            shared_kv: crate::tp::described_projections(spec),
         }
+    }
+
+    pub fn for_rank(rank_spec: &Spec, context: usize, slots: usize) -> CostModel {
+        CostModel { tp_refused: Default::default(), per_rank: true, ..CostModel::new(rank_spec, context, slots) }
     }
 
     pub fn rescale_weights(&mut self, weight_bytes: u64) {
@@ -461,12 +462,10 @@ impl CostModel {
         if tp > self.max_tp {
             return Err(format!("tp {tp} is above the allowed maximum of {}", self.max_tp));
         }
-        for (what, count) in &self.head_counts {
-            if count % tp != 0 {
-                return Err(format!("tp {tp} does not divide the {count} {what} of {}", self.name));
-            }
+        if tp > kir::allreduce::MAX_RANKS as usize {
+            return Err(format!("tp {tp} is above the {} rank limit of the allreduce", kir::allreduce::MAX_RANKS));
         }
-        Ok(())
+        self.tp_refused.get(&tp).map_or(Ok(()), |why| Err(why.clone()))
     }
 
     pub fn allreduce_bytes(&self) -> f64 {
@@ -572,8 +571,15 @@ impl Placement {
     }
 
     pub fn ensure_runnable(&self) -> Result<()> {
-        if let Some((i, s)) = self.stages.iter().enumerate().find(|(_, s)| s.tp > 1) {
-            bail!("stage {i} ({}) is a tensor parallel group with tp {}, which the engine cannot run yet; leave `host` unset on those devices", s.label(), s.tp);
+        if self.stages.len() > 1
+            && let Some((i, s)) = self.stages.iter().enumerate().find(|(_, s)| s.tp > 1)
+        {
+            bail!(
+                "stage {i} ({}) is a tensor parallel group with tp {} inside a pipeline of {} stages, which the engine cannot run; a group runs every layer or `max_tp = 1` keeps the stages single",
+                s.label(),
+                s.tp,
+                self.stages.len()
+            );
         }
         Ok(())
     }
@@ -660,7 +666,8 @@ pub struct Spill {
 fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usize, end: usize, spill: Option<&Spill>) -> Result<StageFit, String> {
     let n = model.layers.len();
     let tp = device.tp.max(1);
-    let share = |bytes: u64| bytes.div_ceil(tp as u64);
+    let split = if model.per_rank { 1 } else { tp };
+    let share = |bytes: u64| bytes.div_ceil(split as u64);
     if device.wgpu
         && let Some(why) = &model.wgpu_blocker
     {
@@ -678,7 +685,8 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
         weights += model.head_bytes + model.norm_bytes;
     }
     let weights = share(weights) + if start == 0 { model.vision_bytes } else { 0 };
-    let kv: u64 = share(slice.iter().map(|l| l.kv_bytes).sum::<u64>() * model.slots as u64);
+    let kv: u64 = slice.iter().map(|l| l.kv_bytes).sum::<u64>() * model.slots as u64;
+    let kv = if model.shared_kv { kv } else { share(kv) };
     let state: u64 = share(slice.iter().map(|l| l.state_bytes).sum::<u64>() * model.slots as u64);
     let available = device.memory_bytes.saturating_sub(device.reserve_bytes);
     let needed = weights + kv + state;
@@ -699,7 +707,7 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
             available as f64 / GIB,
         ));
     }
-    let ranks = tp as f64;
+    let ranks = split as f64;
     let (mut memory_bound, mut flop_bound) = (streamed_secs, 0.0);
     let mut add = |reads: f64, flops: f64, bandwidth: f64| {
         let (r, f) = (reads / ranks / bandwidth, flops / ranks / device.flops);
@@ -1292,12 +1300,16 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_with_a_tensor_parallel_stage_is_refused_by_name() {
+    fn a_tensor_parallel_group_runs_every_layer_or_is_refused_by_name() {
         let m = CostModel::new(&qwen27(), 8192, 4);
         let devices = [gpu("g0", "box", 96.0), gpu("g1", "box", 96.0)];
         let p = plan(&m, &devices, Objective::Latency).unwrap();
-        let err = p.ensure_runnable().unwrap_err().to_string();
-        assert!(err.contains("stage 0") && err.contains("tp 2") && err.contains("box / GPU 0+1"), "{err}");
+        assert_eq!((p.stages.len(), p.stages[0].tp), (1, 2), "{}", p.render());
+        p.ensure_runnable().unwrap();
+        let mut mixed = p.clone();
+        mixed.stages.push(evaluate(&m, &devices, &[(0, 0, 64)], Objective::Latency).unwrap().stages[0].clone());
+        let err = mixed.ensure_runnable().unwrap_err().to_string();
+        assert!(err.contains("stage 0") && err.contains("tp 2") && err.contains("box / GPU 0+1") && err.contains("2 stages"), "{err}");
         let single = evaluate(&m, &devices, &[(0, 0, 64)], Objective::Latency).unwrap();
         assert!(single.ensure_runnable().is_ok());
     }

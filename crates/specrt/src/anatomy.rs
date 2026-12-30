@@ -146,6 +146,11 @@ struct Counts {
     plain: u64,
 }
 
+pub fn attention_params(spec: &Spec) -> u64 {
+    let c = attention_counts(spec);
+    c.quantised + c.plain
+}
+
 fn attention_counts(spec: &Spec) -> Counts {
     let h = spec.dims.hidden as u64;
     let a = &spec.attention;
@@ -264,18 +269,19 @@ fn mlp_parts(spec: &Spec, index: usize, force_moe: bool) -> MlpParts {
     match &spec.moe {
         Some(m) if force_moe || m.is_sparse(index) => {
             let matrices = if spec.mlp.mapped.is_some() { 2 } else { 3 };
-            let routed = matrices * h * m.expert_intermediate as u64 * m.experts as u64;
-            let per_token = m.active.unwrap_or(m.experts).min(m.experts) as u64;
+            let held = m.local_experts();
+            let routed = matrices * h * m.expert_intermediate as u64 * held as u64;
+            let per_token = m.expected_active().unwrap_or(held).min(held) as u64;
             let stored = match spec.stored.as_ref().and_then(|s| s.layers.get(index)) {
-                Some(l) => Some((l.routed, l.routed / m.experts.max(1) as u64 * per_token)),
-                None => m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * m.experts as u64, e * per_token)),
+                Some(l) => Some((l.routed, l.routed / held.max(1) as u64 * per_token)),
+                None => m.expert_trellis.and(expert_entry_bytes(spec, m)).map(|e| (e * held as u64, e * per_token)),
             };
             MlpParts {
                 dense: if m.parallel_dense { (spec.gate_up_rows() + spec.dims.intermediate) as u64 * h } else { 0 },
                 routed,
                 shared: matrices * h * m.shared_intermediate as u64,
                 router: h * m.experts as u64 + if m.shared_intermediate > 0 && m.shared_gate { h } else { 0 },
-                active_routed: routed / m.experts.max(1) as u64 * per_token,
+                active_routed: routed / held.max(1) as u64 * per_token,
                 stored,
             }
         }
@@ -404,7 +410,7 @@ impl ModelAnatomy {
         let head_quant = spec.lm_head_quant();
         let head_tied = spec.dims.tie_embeddings;
         let embedding_params = matrix;
-        let head_params = if head_tied { 0 } else { matrix };
+        let head_params = if head_tied { 0 } else { spec.head_rows().len() as u64 * hidden };
         let file = spec.stored.as_deref();
         let head_bytes = file.map_or_else(|| if head_tied { 0 } else { quant_bytes(head_params, head_quant) }, |s| s.head);
         let embedding_bytes = file.map_or(2 * embedding_params, |s| s.embedding);
@@ -466,11 +472,12 @@ impl ModelAnatomy {
         let total_bytes = components.iter().map(|c| c.bytes).sum();
         let layer_params: u64 = layers.iter().map(|l| l.active_params).sum();
         let layer_bytes: u64 = layers.iter().map(|l| l.active_bytes).sum();
-        let decode_params = layer_params + hidden + matrix;
-        let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(matrix, head_quant), |s| s.head);
+        let head_matrix = spec.head_rows().len() as u64 * hidden;
+        let decode_params = layer_params + hidden + head_matrix;
+        let decode_bytes = layer_bytes + file.filter(|_| !head_tied).map_or_else(|| 2 * hidden + quant_bytes(head_matrix, head_quant), |s| s.head);
         let moe = spec.moe.as_ref().map(|m| MoeSummary {
-            experts: m.experts,
-            active: m.active,
+            experts: m.local_experts(),
+            active: m.expected_active(),
             expert_intermediate: m.expert_intermediate,
             shared_intermediate: m.shared_intermediate,
             moe_layers: layers.iter().filter(|l| l.moe).count(),

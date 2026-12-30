@@ -4,7 +4,7 @@ constexpr int AR_RANKS = 3;
 typedef unsigned short bf16_t;
 
 constexpr int AR_MAX_BLOCKS = 64;
-constexpr long long AR_SPIN_LIMIT = 20000000000LL;
+constexpr long long AR_SPIN_LIMIT = 240000000000LL;
 
 __device__ __forceinline__ float ar_ld(const float* p) { return __ldcg(p); }
 __device__ __forceinline__ float ar_ld(const bf16_t* p) { return __uint_as_float(((unsigned)__ldcg(p)) << 16); }

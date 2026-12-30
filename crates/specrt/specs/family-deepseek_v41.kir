@@ -453,7 +453,7 @@ family deepseek_v41 {
         gguf = ["deepseek41"];
         model_types = ["deepseek_v41"];
     }
-    min_engine = 23;
+    min_engine = 24;
     moe {
         image_bias = true;
     }
