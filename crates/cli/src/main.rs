@@ -9,8 +9,8 @@ use inference_bench_core::result::RunResult;
 use inference_bench_core::specs;
 use inference_bench_core::store;
 use inference_bench_core::target::{NATIVE, Request, TargetConfig};
-#[cfg(unix)]
 mod basalt;
+#[cfg(unix)]
 mod duplex;
 #[cfg(unix)]
 mod hostcmd;

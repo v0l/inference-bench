@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use specrt::spec::WaitMode;
 use std::time::{Duration, Instant};
 

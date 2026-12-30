@@ -108,7 +108,7 @@ fn dequant_on_gpu(w: &mut Wgpu, rows: &DeviceRows) -> Vec<f32> {
         max_storage_buffers: 0,
         max_workgroup_invocations: 256,
         max_workgroup_storage: 16 * 1024,
-        max_workgroups_per_dimension: kir::CUDA_GRID_DIM,
+        max_workgroups_per_dimension: kir::target::CUDA_GRID_DIM,
         subgroup_size: 0,
         shader_f16: false,
         coop_matrix: false,
