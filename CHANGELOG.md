@@ -6,11 +6,33 @@ All notable changes to Inference Bench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Added
+- Qwen4-35B-A3B is served, one slot by default.
+- DeepSeek V4.1: vision input, a DSpark block drafter for speculative decoding, int4 Engram tables, and experts offloaded to NVMe across two cards. DeepSeek-V4.1-Flash-1017 decodes at 7.4 tok/s on two cards ([scoreboard](docs/generated/perf/scoreboard.md)).
+- `.basalt` model packs load and show in the library, including EXL3 trellis experts.
+- MLX affine quantized checkpoints load.
+- Logs: the app and `serve --log-file` write rotating JSON lines, `inference-bench log` shows, tails, exports and sets the level, and `log_keep_days` sets how long they are kept.
+- `inference-bench-client`, a small crate for apps that need transcription or speech from a local server.
+- Releases are published to the apt repository and the AUR.
+- A stall watchdog and a scheduler debug endpoint.
 - The storage plan is visible: `inference-bench launch <model> --plan` prints the dataset table (tier, resident of total, partial plan and miss policy, bytes per token, ceiling or unmeasured) and `--json` prints the same data. `/v1/models` carries `storage_plan` per loaded model, `/metrics` exports `inference_storage_*` per dataset and tier, and the app tier panel shows the table (cards on a phone). The Engram row says where the table lives.
 
 ### Changed
+- Model specs, graphs and kernels are `.kir` files. A TOML spec of your own still loads in this release only: convert it with `inference-bench kirlang convert --write FILE.toml`.
+- Without a placement setting, the planner uses every card.
+- Offload planning is stage aware: the expert cache is sized from free VRAM and retries smaller, and KV, host pages and the row cache are budgeted per stage.
+- Speech reads initialisms letter by letter, has a lexicon, and runs its CPU kernels on several threads.
+- A request for a Kokoro voice model is refused with a 400, as the engine has none.
+- The server logs one line per request and repeats of a failed load are kept quiet.
 - `OffloadPlan` splits layers by the storage plan rows.
+
+### Fixed
+- DeepSeek V4.1 offload loads on two cards.
+- Long contexts: the top k attention search is split over blocks, short contexts score at least top k keys, and the planned context stays within what the kernels can address.
+- The Logs pane wraps at phone width.
+- A duplex speech slot is freed before a new start is refused.
 
 ## [0.3.0] - 2026-12-02
 
