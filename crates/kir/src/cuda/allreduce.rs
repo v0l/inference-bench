@@ -41,12 +41,7 @@ impl Body {
             Some(p) => format!("{head}{}{}{}}}\n\n", self.shared, self.locals, self.phases[p as usize]),
             None => {
                 let joined: String = self.phases.iter().enumerate().map(|(i, p)| if i == 0 { p.clone() } else { prim::sync_point(i as u32) + p }).collect();
-                format!(
-                    "{head}    __shared__ unsigned epoch;\n{}    ar_begin(table, rank, &epoch);\n{}{joined}{}",
-                    self.shared,
-                    self.locals,
-                    prim::finish(self.phases.len() as u32)
-                )
+                format!("{head}    __shared__ unsigned epoch;\n{}    ar_begin(table, rank, &epoch);\n{}{joined}{}", self.shared, self.locals, prim::finish(self.phases.len() as u32))
             }
         }
     }
