@@ -745,6 +745,8 @@ fn candidate_options(spec: &Spec, opts: &ServeOptions, index: usize, candidate: 
         if runtime.offload.nvme_path.is_none() {
             runtime.offload.nvme_path = planned(crate::storage::OPT_NVME_PATH).and_then(|v| v.as_str()).map(String::from);
         }
+        out.max_model_len = out.max_model_len.or(Some(candidate.context));
+        out.kv_cache_bytes = out.kv_cache_bytes.or(Some(candidate.kv_pool_bytes));
         out.runtime = Some(runtime);
     }
     Ok(out)
@@ -785,7 +787,7 @@ fn first_that_loads<T>(candidates: &[crate::solve::Solved], mut load: impl FnMut
 fn serving_config(spec: &Spec, opts: &ServeOptions) -> Config {
     let mut prefix_cache = spec.runtime.prefix_cache;
     if prefix_cache.enabled {
-        let mem_available = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1);
+        let mem_available = crate::offload::ram_available();
         prefix_cache.max_snapshots = auto_snapshots(prefix_cache.max_snapshots, opts.max_num_seqs, slot_state_bytes(spec), mem_available);
         tracing::info!(spec = %spec.name, max_snapshots = prefix_cache.max_snapshots, max_num_seqs = opts.max_num_seqs, "prefix cache snapshot budget");
     }

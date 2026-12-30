@@ -681,7 +681,7 @@ pub fn kv_reserve_bytes(pages: usize, pool_blocks: usize, block_bytes: usize) ->
 }
 
 pub fn ram_available() -> u64 {
-    std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1)
+    crate::hardware::host_ram_to_spend()
 }
 
 pub fn describe_load_failure(error: &str, devices: &[DeviceMemory]) -> String {

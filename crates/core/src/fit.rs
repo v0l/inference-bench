@@ -293,6 +293,7 @@ pub fn describe(m: &crate::library::LocalModel) -> Result<Described, String> {
             let g = specrt::gguf::Gguf::open(&m.path).map_err(|e| format!("{e:#}"))?;
             let mut spec = g.spec().map_err(|e| format!("{e:#}"))?;
             spec.name = m.name.clone();
+            spec.repo = m.path.display().to_string();
             let source = if m.format == Format::Basalt { "basalt pack" } else { "GGUF metadata" };
             Ok(finish(m, spec, source, 0, m.context_length.map(|c| c as usize), false))
         }

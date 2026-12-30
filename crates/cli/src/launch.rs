@@ -201,7 +201,7 @@ pub fn launch_devices(args: &LaunchArgs) -> Vec<specrt::placement::DeviceConfig>
     }
 }
 
-pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPlan) -> (specrt::storage::PlanReport, Option<String>) {
+pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPlan) -> (specrt::storage::PlanReport, Option<String>, bool) {
     use specrt::storage::{Card, MachineInput, TierSource, machine_plan};
     let source = TierSource::local(described.structure.clone());
     let devices = launch_devices(args);
@@ -218,6 +218,7 @@ pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPl
             tiers: Some(&source),
         }))
     };
+    let planned = matches!(&solved, Some(Ok(s)) if s.shortfall.is_none());
     let (mut report, refusal) = match solved {
         Some(Ok(s)) if s.storage.is_some() => (s.storage.unwrap(), s.shortfall),
         other => {
@@ -233,7 +234,7 @@ pub fn storage_report(args: &LaunchArgs, described: &fit::Described, lp: &LoadPl
     if let Some(loc) = specrt::storage::table_location(described.spec.runtime.offload.table_dir.as_deref(), None) {
         specrt::storage::mark_table_source(&mut report, &loc);
     }
-    (report, refusal)
+    (report, refusal, planned)
 }
 
 fn free_gpu(args: &LaunchArgs) -> Option<u64> {
@@ -312,14 +313,16 @@ pub fn build_plan(args: &LaunchArgs, data: &Path, settings: &Settings, source: &
         anatomy.max_context = anatomy.max_context.min(kernel.max.max(1));
     }
     let lp: LoadPlan = fit::plan_for(&anatomy, &input, free);
-    let fits = lp.fits();
+    let (storage, refusal, planned) = storage_report(args, &described, &lp);
+    let fits = if planned { Some(true) } else { lp.fits() };
+    let in_memory = lp.fits() != Some(false);
     let verdict = match (lp.holds_one_request, fits) {
         (false, _) => "the KV cache cannot hold one request of this length: raise --kv-gb or lower --ctx".to_string(),
-        (true, Some(true)) => "fits in free memory".to_string(),
+        (true, Some(true)) if in_memory => "fits in free memory".to_string(),
+        (true, Some(true)) => format!("fits with offload, {} stay outside the GPUs", human_size(lp.estimate.total().saturating_sub(free.unwrap_or(0)))),
         (true, Some(false)) => format!("does not fit in free memory, {} over", human_size(lp.estimate.total().saturating_sub(free.unwrap_or(0)))),
         (true, None) => "no GPU reading, so the estimate cannot be checked".to_string(),
     };
-    let (storage, refusal) = storage_report(args, &described, &lp);
     let verdict = match refusal {
         Some(r) => format!("{verdict}; planner: {r}"),
         None => verdict,
@@ -665,6 +668,11 @@ pub fn run(args: &LaunchArgs, data: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../../specrt/tests/common/sized_pack.rs"]
+#[allow(dead_code)]
+mod sized_pack;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -728,6 +736,24 @@ mod tests {
         assert_eq!(plan.total_bytes, lp.estimate.total());
         assert_eq!(plan.kv_cache_bytes, lp.kv_bytes);
         assert!(plan_text(&plan).contains("nothing, the weights are on disk"));
+    }
+
+    #[test]
+    fn a_pack_bigger_than_the_cards_is_loaded_with_offload_and_needs_no_force() {
+        let pack = sized_pack::SizedPack::new("launch-4285");
+        let mut a = args(pack.file.to_str().unwrap());
+        a.assume_free_mib = Some(92 * 1024);
+        a.ctx = Some(512_000);
+        a.seqs = Some(8);
+        let settings = Settings::default();
+        let data = std::env::temp_dir();
+        let src = resolve(&a, &data, &settings).unwrap();
+        let (plan, _) = build_plan(&a, &data, &settings, &src).unwrap();
+        assert_eq!(plan.fits, Some(true), "{}", plan.verdict);
+        assert!(plan.verdict.starts_with("fits with offload"), "{}", plan.verdict);
+        assert_eq!((plan.context, plan.max_context), (512_000, 1_048_576));
+        let Source::Local(m) = &src else { panic!("a file is local") };
+        assert_eq!(specrt::anatomy::default_max_context(&fit::describe(m).unwrap().spec), 1_048_576, "the planner sees the context of the file");
     }
 
     #[test]

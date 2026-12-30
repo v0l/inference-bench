@@ -218,6 +218,43 @@ pub fn parse_meminfo(text: &str) -> (u64, u64) {
     (kib("MemTotal:"), kib("MemAvailable:"))
 }
 
+pub fn cgroup_room(max: &str, current: &str, stat: &str) -> Option<u64> {
+    let max: u64 = max.trim().parse().ok()?;
+    let used: u64 = current.trim().parse().ok()?;
+    let stat_of = |key: &str| stat.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.trim().parse::<u64>().ok()).unwrap_or(0);
+    let reclaimable = stat_of("inactive_file") + stat_of("active_file");
+    Some(max.saturating_sub(used.saturating_sub(reclaimable)))
+}
+
+fn tightest_cgroup_room() -> Option<u64> {
+    let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let own = groups.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    let root = std::path::Path::new("/sys/fs/cgroup");
+    root.join(own)
+        .ancestors()
+        .take_while(|d| *d != root && d.starts_with(root))
+        .filter_map(|d| {
+            let read = |f: &str| std::fs::read_to_string(d.join(f)).ok();
+            cgroup_room(&read("memory.max")?, &read("memory.current")?, &read("memory.stat")?)
+        })
+        .min()
+}
+
+pub const HOST_RAM_KEPT_DIVISOR: u64 = 4;
+
+pub fn spendable_ram(total: u64, available: u64, cgroup: Option<u64>) -> u64 {
+    if available == 0 {
+        return cgroup.unwrap_or(0);
+    }
+    let host = available.saturating_sub(total / HOST_RAM_KEPT_DIVISOR).max(1);
+    cgroup.map_or(host, |c| host.min(c.max(1)))
+}
+
+pub fn host_ram_to_spend() -> u64 {
+    let (total, available) = std::fs::read_to_string("/proc/meminfo").map_or((0, 0), |t| parse_meminfo(&t));
+    spendable_ram(total, available, tightest_cgroup_room())
+}
+
 pub fn interfaces() -> Vec<NetInterface> {
     if_addrs::get_if_addrs()
         .map(|all| all.into_iter().filter(|i| i.is_oper_up() && !i.is_loopback() && !i.is_link_local() && i.ip().is_ipv4()).map(|i| NetInterface { name: i.name.clone(), ip: i.ip() }).collect())
@@ -606,6 +643,19 @@ mod tests {
     fn meminfo_is_read_in_bytes() {
         let (total, avail) = parse_meminfo("MemTotal:       65536000 kB\nMemFree: 1 kB\nMemAvailable:   32768000 kB\n");
         assert_eq!((total, avail), (65536000 << 10, 32768000 << 10));
+    }
+
+    #[test]
+    fn the_ram_a_load_may_pin_leaves_the_desktop_its_share_and_stays_inside_the_unit_limit() {
+        const G: u64 = 1 << 30;
+        assert_eq!(spendable_ram(64 * G, 42 * G, None), 26 * G);
+        assert_eq!(spendable_ram(64 * G, 42 * G, Some(24 * G)), 24 * G);
+        assert_eq!(spendable_ram(64 * G, 30 * G, Some(24 * G)), 14 * G);
+        assert_eq!(spendable_ram(64 * G, 10 * G, None), 1, "0 means unknown, so a full machine must not read as 0");
+        assert_eq!(spendable_ram(0, 0, None), 0);
+        assert_eq!(cgroup_room("max\n", "5\n", ""), None);
+        assert_eq!(cgroup_room("100\n", "70\n", "anon 20\ninactive_file 30\nactive_file 10\n"), Some(70));
+        assert_eq!(cgroup_room("100\n", "170\n", ""), Some(0));
     }
 
     #[test]

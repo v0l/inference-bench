@@ -25,7 +25,7 @@ pub struct TierSource {
 impl TierSource {
     pub fn local(structure: Option<Structure>) -> Self {
         let profile = MachineProfile::load(&MachineProfile::default_path()).ok().flatten();
-        let ram = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1);
+        let ram = crate::offload::ram_available();
         let spill = profile.as_ref().and_then(|p| p.nvme_path.clone()).map_or_else(crate::diskio::default_spill_dir, std::path::PathBuf::from);
         let nvme_free = spill.ancestors().find(|d| d.exists()).map_or(0, crate::sessions::available_bytes);
         let nvme_path = Some(spill.display().to_string());

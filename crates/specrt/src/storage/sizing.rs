@@ -27,7 +27,7 @@ pub fn host_layer_staging(largest_layer: u64, prefetch_depth: usize) -> u64 {
 }
 
 pub fn stage_host_budget(host_budget: u64, stages: usize) -> u64 {
-    if host_budget > 0 && stages > 1 { host_budget / stages as u64 } else { host_budget }
+    if host_budget > 0 && stages > 1 { (host_budget / stages as u64).max(1) } else { host_budget }
 }
 
 pub fn row_cache_bytes(row_cache_mb: u64, tables: u64) -> u64 {

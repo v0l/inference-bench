@@ -471,11 +471,11 @@ pub fn for_options(spec: &Spec, opts: &crate::serve::ServeOptions) -> Result<Opt
         return Ok(Some((**s).clone()));
     }
     let Some(config) = opts.placement.as_ref().filter(|p| !p.devices.is_empty()) else {
-        if opts.tp <= 1 {
-            return Ok(None);
+        if opts.tp > 1 {
+            return for_devices(spec, opts, opts.tp, &crate::hardware::probe()?.devices(&[])).map(Some);
         }
-        let machine = crate::hardware::probe()?;
-        return for_devices(spec, opts, opts.tp, &machine.devices(&[])).map(Some);
+        let Ok(machine) = crate::hardware::probe() else { return Ok(None) };
+        return for_machine(spec, opts, &machine.devices(&[]));
     };
     if config.stages.is_empty() {
         let tp = if config.max_tp == Some(1) { 1 } else { opts.tp };
@@ -508,6 +508,27 @@ pub fn for_options(spec: &Spec, opts: &crate::serve::ServeOptions) -> Result<Opt
         fallbacks: Vec::new(),
         placement,
     }))
+}
+
+pub fn for_machine(spec: &Spec, opts: &crate::serve::ServeOptions, devices: &[DeviceConfig]) -> Result<Option<Solved>> {
+    let configured = opts.runtime.as_ref().unwrap_or(&spec.runtime).offload.enabled();
+    if configured || devices.is_empty() || devices.iter().any(|d| d.wgpu) {
+        return Ok(None);
+    }
+    let whole = |s: &Solved| s.shortfall.is_none() && !s.options.contains_key(crate::storage::OPT_VRAM_BUDGET);
+    if for_devices(spec, opts, 1, &devices[..1]).is_ok_and(|s| whole(&s)) {
+        return Ok(None);
+    }
+    let why = match for_devices(spec, opts, 1, devices) {
+        Ok(s) if s.shortfall.is_none() => return Ok(Some(s)),
+        Ok(s) => s.shortfall.unwrap_or_default(),
+        Err(e) => format!("{e:#}"),
+    };
+    if spec.moe.is_some() || spec.stored.is_some() {
+        bail!("{} does not fit on this machine: {why}", spec.name);
+    }
+    tracing::warn!(spec = %spec.name, %why, "no placement fits, loading on the first card");
+    Ok(None)
 }
 
 fn for_devices(spec: &Spec, opts: &crate::serve::ServeOptions, tp: usize, devices: &[DeviceConfig]) -> Result<Solved> {

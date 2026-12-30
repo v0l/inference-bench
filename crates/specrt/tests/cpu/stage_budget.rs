@@ -119,6 +119,14 @@ fn an_allocator_that_always_fails_stops_after_one_top_k_pass_and_says_how_far_it
 }
 
 #[test]
+fn a_host_budget_split_over_the_stages_never_becomes_the_unlimited_zero() {
+    use specrt::storage::stage_host_budget;
+    assert_eq!(stage_host_budget(1, 2), 1);
+    assert_eq!(stage_host_budget(10, 2), 5);
+    assert_eq!(stage_host_budget(0, 2), 0);
+}
+
+#[test]
 fn the_pinned_budget_is_derived_from_the_free_ram_and_never_exceeds_it() {
     use specrt::offload::{describe_load_failure, pinned_limit};
     for (configured, available, reserve, want) in [(0, 30, 2, 28), (10, 30, 2, 10), (40, 30, 2, 28), (0, 1, 2, 0), (10, 0, 2, 10)] {

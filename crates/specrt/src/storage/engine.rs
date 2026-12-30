@@ -37,7 +37,7 @@ pub fn plan_report(i: &EnginePlanInput) -> PlanReport {
     let params = PlanParams::new(i.ctx, i.seqs, i.prefill_chunk);
     let demands = demands(&anatomy, &extras, &params);
     let profile = MachineProfile::load(&MachineProfile::default_path()).ok().flatten();
-    let ram = std::fs::read_to_string("/proc/meminfo").map_or(0, |t| crate::hardware::parse_meminfo(&t).1);
+    let ram = crate::offload::ram_available();
     let ram = if i.host_budget > 0 { ram.min(i.host_budget) } else { ram };
     let nvme_free = profile.as_ref().and_then(|p| p.nvme_path.as_ref()).map_or(0, |d| crate::sessions::available_bytes(std::path::Path::new(d)));
     let card = Card { free_bytes: i.vram_free, bandwidth_gbs: None, budget: (i.vram_budget > 0).then_some(i.vram_budget), context_overhead: 0 };

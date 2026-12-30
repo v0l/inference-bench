@@ -59,8 +59,8 @@ fn user_solve(spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
     user_solve_on(USER_FREE, spec, source)
 }
 
-fn user_solve_on(free: [u64; 2], spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
-    let devices: Vec<DeviceConfig> = free
+fn user_cards(free: [u64; 2]) -> Vec<DeviceConfig> {
+    free
         .iter()
         .enumerate()
         .map(|(i, &free)| DeviceConfig {
@@ -77,7 +77,11 @@ fn user_solve_on(free: [u64; 2], spec: &Spec, source: &TierSource) -> anyhow::Re
             peer: None,
             wgpu: false,
         })
-        .collect();
+        .collect()
+}
+
+fn user_solve_on(free: [u64; 2], spec: &Spec, source: &TierSource) -> anyhow::Result<Solved> {
+    let devices = user_cards(free);
     let pins = [(PIN_POOL.to_string(), serde_json::json!(USER_POOL)), (PIN_SLOTS.to_string(), serde_json::json!(8))].into_iter().collect();
     let target = Target { context: Some(262_144), memory: None, slots: Some(8) };
     let request = PlacementRequest { mode: Profile::MaxPerformance, target, pins, devices: &devices, spec, tiers: Some(source) };
@@ -101,6 +105,38 @@ fn the_v41_pack_load_that_filled_the_host_pool_is_planned_without_a_spill_copy()
     let kv: u64 = s.storage.as_ref().unwrap().rows.iter().filter(|r| r.dataset.starts_with("kv")).map(|r| r.total_bytes).sum();
     assert!(kv <= USER_POOL + USER_POOL / 20, "the plan holds {kv} bytes of KV for a pool of {USER_POOL}");
     assert_eq!(s.placement.stages.len(), 2, "{}", s.log_line());
+}
+
+#[test]
+fn a_server_config_without_a_placement_spreads_a_pack_over_every_card() {
+    let pack = SizedPack::new("no-placement-4285");
+    let spec = spec(&pack);
+    let cards: Vec<DeviceConfig> = user_cards(USER_FREE).into_iter().map(|d| DeviceConfig { ordinal: None, ..d }).collect();
+    let opts = specrt::serve::ServeOptions { max_model_len: Some(262_144), max_num_seqs: 8, placement: Some(Default::default()), ..Default::default() };
+    let s = specrt::solve::for_machine(&spec, &opts, &cards).unwrap().expect("a pack no card holds is planned");
+    assert_eq!(s.placement.stages.len(), 2, "{}", s.log_line());
+    assert!(s.options[specrt::storage::OPT_VRAM_BUDGET].as_u64().unwrap() > 0, "{:?}", s.options);
+    assert!(!s.fallbacks.is_empty(), "a failed allocation has a next placement to try");
+
+    let mut runtime = spec.runtime.clone();
+    runtime.offload.vram_budget = 85_000_000_000;
+    let pinned = specrt::serve::ServeOptions { runtime: Some(runtime), ..opts.clone() };
+    assert!(specrt::solve::for_machine(&spec, &pinned, &cards).unwrap().is_none(), "a configured vram_budget is not planned over");
+    assert!(specrt::solve::for_machine(&spec, &opts, &[]).unwrap().is_none());
+    let wide: Vec<DeviceConfig> = cards.iter().map(|d| DeviceConfig { memory_gib: 4096.0, ..d.clone() }).collect();
+    assert!(specrt::solve::for_machine(&spec, &opts, &wide).unwrap().is_none(), "a model one card holds stays on it");
+}
+
+#[test]
+fn a_pack_plan_pins_no_more_than_the_ram_it_was_given() {
+    let pack = SizedPack::new("ram-4285");
+    let spec = spec(&pack);
+    for ram in [1u64, 8 << 30, 24 << 30, 40 << 30] {
+        let s = user_solve(&spec, &TierSource { ram_available: ram, ..user_source(4 << 40) }).unwrap();
+        assert!(s.shortfall.is_none(), "{ram}: {:?}", s.shortfall);
+        let host = s.options[specrt::storage::OPT_HOST_BUDGET].as_u64().unwrap();
+        assert!(host <= ram, "{host} of {ram}");
+    }
 }
 
 #[test]
