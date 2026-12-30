@@ -203,8 +203,9 @@ impl HostExperts {
         Ok(HostExperts { buf, kinds: [all[0].0, all[1].0, all[2].0], input_globals: [ig(&m.gate), ig(&m.up), ig(&m.down)], parts })
     }
 
-    pub(in crate::runtime) fn entry_bytes(&self) -> usize {
-        self.parts.iter().map(|p| p.per).sum()
+    fn staging_bytes(&self, largest_page: usize) -> usize {
+        let part = self.parts.iter().map(|p| p.per).max().unwrap_or(0);
+        crate::storage::expert_staging(self.slot_bytes(), part.max(largest_page) as u64) as usize
     }
 
     pub(in crate::runtime) fn is_pinned(&self) -> bool {
@@ -585,7 +586,7 @@ impl ExpertCache {
 
     fn read_runs(&self, file: &Arc<dyn crate::diskio::ReadAt>, host: &HostExperts, runs: &[(usize, usize, usize)], stats: &mut OffloadStats) -> Result<()> {
         let mut st = self.staging.lock().unwrap();
-        let cap = (host.entry_bytes() * 64).max(64 << 20);
+        let cap = host.staging_bytes(0);
         if st.buf.is_none() {
             st.buf = Some(self.staging_pool.alloc(cap)?);
         }
@@ -654,7 +655,7 @@ impl ExpertCache {
             }
         }
         let largest = units.iter().map(|&(pi, page, _)| page.staged_len(host.parts[pi].per)).max().unwrap_or(0);
-        let cap = (host.entry_bytes() * 64).max(64 << 20).max(largest);
+        let cap = host.staging_bytes(largest);
         let mut st = self.staging.lock().unwrap();
         self.copy.synchronize()?;
         if st.buf.as_ref().is_none_or(|b| b.len() < cap) {
@@ -1189,6 +1190,16 @@ mod tests {
                 assert_eq!((run.row, run.skip, run.count), (0, p.first, p.held), "{kind:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_staging_buffer_is_sized_by_the_experts_and_not_by_the_table_they_share() {
+        let part = |per: usize, shared: bool| Part { offset: 0, per, first: 0, held: 0, shared };
+        let file: Arc<dyn ReadAt> = Arc::new(Throttled { bytes_per_sec: 1e9, fail: false });
+        let host = |parts| HostExperts { buf: Backing::File { file: file.clone(), path: std::path::PathBuf::new() }, kinds: [Kind::Trellis; 3], input_globals: [1.0; 3], parts };
+        assert_eq!(host(vec![part(13_500_000, false), part(70_000_000, true)]).staging_bytes(0), 13_500_000 * 64);
+        assert_eq!(host(vec![part(1000, false), part(70_000_000, true)]).staging_bytes(0), 70_000_000, "one shared page still fits");
+        assert_eq!(host(vec![part(1000, false)]).staging_bytes(90_000_000), 90_000_000);
     }
 
     #[test]

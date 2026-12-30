@@ -13,6 +13,13 @@ pub struct SlotInputs {
     pub headroom: u64,
 }
 
+const STAGED_EXPERTS: u64 = 64;
+const LEAST_STAGING: u64 = 64 << 20;
+
+pub fn expert_staging(slot: u64, largest_page: u64) -> u64 {
+    (slot * STAGED_EXPERTS).max(LEAST_STAGING).max(largest_page)
+}
+
 pub fn kv_spare(free: usize, headroom: usize, vram_budget: u64, used: usize) -> usize {
     let spare = free.saturating_sub(headroom);
     if vram_budget == 0 { spare } else { spare.min((vram_budget as usize).saturating_sub(used)) }

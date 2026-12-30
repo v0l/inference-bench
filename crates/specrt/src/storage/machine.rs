@@ -102,12 +102,14 @@ pub fn machine_plan(i: &MachineInput) -> MachinePlan {
     let experts: u64 = demands.iter().filter(|d| d.dataset == Dataset::Experts).map(|d| d.bytes_total).sum();
     let copied = if i.spec.stored.as_ref().is_some_and(|s| !s.experts.is_empty()) { 0 } else { experts };
     let moe_layers = anatomy.layers.iter().filter(|l| l.moe).count().max(1) as u64;
+    let expert_slot = demands.iter().filter(|d| d.dataset == Dataset::Experts).map(|d| d.unit_bytes).max().unwrap_or(0);
+    let staging = if expert_slot == 0 { 0 } else { super::sizing::expert_staging(expert_slot, 0) * i.stages.len().max(1) as u64 };
     let caps = MachineCaps {
         cards,
         unified: false,
         ram_available: i.source.ram_available,
         vram_reserve: crate::offload::EXPERT_CACHE_HEADROOM,
-        ram_reserve: i.spec.runtime.loader.host_budget_bytes() + copied / moe_layers * EXPERT_STACK_COPIES,
+        ram_reserve: i.spec.runtime.loader.host_budget_bytes() + staging + copied / moe_layers * EXPERT_STACK_COPIES,
         nvme_free: i.source.nvme_free,
         network_free: 0,
     };

@@ -17,5 +17,5 @@ pub use machine::{MachineInput, MachinePlan, OPT_HOST_BUDGET, OPT_NVME_PATH, OPT
 pub use measure::{DiskReading, NamedPath, largest_file, measure_disks};
 pub use plan::{Bound, Ceiling, Demand, Extras, KvClass, KvLayer, KvSplit, PartialLoad, PlanParams, PlanRow, Stage, StoragePlan, chunk_units, demands, plan, plan_capped, skew_from_hotlist};
 pub use report::{BoundReport, Measured, PlanDiff, PlanReport, ReportRow, plan_vs_measured};
-pub use sizing::{SlotInputs, expert_slots, host_layer_staging, kv_spare, layer_staging, row_cache_bytes, stage_host_budget};
+pub use sizing::{SlotInputs, expert_slots, expert_staging, host_layer_staging, kv_spare, layer_staging, row_cache_bytes, stage_host_budget};
 pub use tier::{Card, MachineCaps, MachineProfile, MachineTiers, Tier, TierKind, TierSlot};

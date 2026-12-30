@@ -136,6 +136,8 @@ fn a_pack_plan_pins_no_more_than_the_ram_it_was_given() {
         assert!(s.shortfall.is_none(), "{ram}: {:?}", s.shortfall);
         let host = s.options[specrt::storage::OPT_HOST_BUDGET].as_u64().unwrap();
         assert!(host <= ram, "{host} of {ram}");
+        let staging = 2 * specrt::storage::expert_staging(13_499_922, 0);
+        assert!(host <= ram.saturating_sub(staging).max(1), "{host} leaves no room for {staging} bytes of staging in {ram}");
     }
 }
 
