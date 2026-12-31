@@ -81,6 +81,16 @@ struct RealRun {
     gaps: Vec<f32>,
 }
 
+fn divergence(want: &[f32], got: &[f32]) -> f32 {
+    let log_p = |x: &[f32]| -> Vec<f64> {
+        let top = x.iter().copied().fold(f32::MIN, f32::max) as f64;
+        let total = x.iter().map(|v| (*v as f64 - top).exp()).sum::<f64>().ln() + top;
+        x.iter().map(|v| *v as f64 - total).collect()
+    };
+    let (p, q) = (log_p(want), log_p(got));
+    p.iter().zip(&q).map(|(a, b)| a.exp() * (a - b)).sum::<f64>() as f32
+}
+
 fn real_run(repo: &str, tokens: &[u32], forced: &[u32], logits: Option<&[f32]>) -> RealRun {
     let mut s = specrt::engine::resolve_spec(repo).unwrap();
     host_the_table(&mut s, 1 << 30);
@@ -104,16 +114,18 @@ fn real_run(repo: &str, tokens: &[u32], forced: &[u32], logits: Option<&[f32]>) 
         got.push(rt.decode(&mut st, &[row]).unwrap()[0]);
         if let Some(want) = logits {
             let row = rt.step_logits(&st, 0, 1).unwrap();
-            gaps.push(max_diff(&row, &want[(step + 1) * vocab..(step + 2) * vocab]));
+            gaps.push(divergence(&want[(step + 1) * vocab..(step + 2) * vocab], &row));
         }
     }
-    rt.reset_slot(0).unwrap();
-    let first = prefill(&mut rt, 0, tokens, 0, chunk);
-    decode(&mut rt, 0, first, tokens.len(), 32);
-    for round in 0..3 {
+    for round in 0..4 {
+        rt.reset_slot(0).unwrap();
+        let first = prefill(&mut rt, 0, tokens, 0, chunk);
         let t = std::time::Instant::now();
-        decode(&mut rt, 0, first, tokens.len() + 32 + round * 256, 256);
-        println!("{repo}: decode {:.1} tok/s", 256.0 / t.elapsed().as_secs_f64());
+        decode(&mut rt, 0, first, tokens.len(), 256);
+        println!("{repo}: round {round} decode {:.1} tok/s", 256.0 / t.elapsed().as_secs_f64());
+    }
+    for (step, (a, b)) in got.iter().zip(forced).enumerate().filter(|(_, (a, b))| a != b) {
+        println!("{repo}: step {step} gives {a}, the reference {b}");
     }
     RealRun { agree: got.iter().zip(forced).filter(|(a, b)| a == b).count(), gaps }
 }
@@ -132,7 +144,8 @@ fn the_real_checkpoint_agrees_with_the_torch_reference() {
     let (tokens, greedy, logits) = real_reference();
     let run = real_run(REAL, &tokens, &greedy, Some(&logits));
     let worst = run.gaps.iter().copied().fold(0.0, f32::max);
-    println!("{REAL}: {} of {} tokens agree, logits max abs {worst}", run.agree, greedy.len());
+    let mean = run.gaps.iter().sum::<f32>() / run.gaps.len() as f32;
+    println!("{REAL}: {} of {} tokens agree, KL mean {mean:.2e} max {worst:.2e}", run.agree, greedy.len());
     assert!(run.agree * 100 >= greedy.len() * 95, "{} of {} tokens agree", run.agree, greedy.len());
 }
 
@@ -297,6 +310,45 @@ fn a_cached_prefix_resumes_in_another_slot_with_the_readers_window() {
     rt.restore_state(1, &snap).unwrap();
     let first = prefill(&mut rt, 1, &r.tokens, cut, 5);
     assert_eq!(decode(&mut rt, 1, first, r.tokens.len(), r.greedy.len() - 1), r.greedy);
+}
+
+fn turns(cache: bool) -> (Vec<Vec<u32>>, Vec<usize>) {
+    use specrt::sched::{Config, Event, GpuExecutor, Request, Scheduler};
+    let layout = Layout { max_ctx: MAX_CTX, slots: 2, kv_blocks: 3 * pages(), prefill_chunk: 64, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
+    let rt = Runtime::load_layout(&engine(), layout).unwrap();
+    let prefix_cache = specrt::spec::PrefixCacheOptions { enabled: cache, snapshot_interval: 16, max_snapshots: 8, max_blocks: 0, async_snapshots: true };
+    let mut sched = Scheduler::new(GpuExecutor::new(rt).unwrap(), Config { max_num_seqs: 2, max_batched_tokens: 128, prefix_cache, ..Config::default() });
+    let mut prompt = reference().tokens;
+    let (mut outs, mut cached) = (Vec::new(), Vec::new());
+    for turn in 0..4u32 {
+        let id = sched.submit(Request { prompt: prompt.clone(), max_tokens: 12, sampling: Sampling::GREEDY, stop: vec![], salt: String::new(), media: Vec::new(), grammar: None }).unwrap();
+        let mut got = Vec::new();
+        while !sched.idle() {
+            let mut events = Vec::new();
+            sched.step(&mut events).unwrap();
+            for e in events {
+                match e {
+                    Event::Token { id: i, token } if i == id => got.push(token),
+                    Event::Finished { id: i, cached_tokens, .. } if i == id => cached.push(cached_tokens),
+                    _ => {}
+                }
+            }
+        }
+        prompt.extend(&got);
+        prompt.extend((0..17u32).map(|j| (j * 53 + turn * 31 + 9) % 500 + 2));
+        outs.push(got);
+    }
+    (outs, cached)
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn served_turns_reuse_the_cached_prefix_and_keep_their_output() {
+    let (off, none) = turns(false);
+    let (on, cached) = turns(true);
+    assert_eq!(none, vec![0; 4]);
+    assert!(cached[1..].iter().all(|&c| c > 0), "every next turn hit the previous one: {cached:?}");
+    assert_eq!(on, off);
 }
 
 #[test]
