@@ -2179,16 +2179,16 @@ impl Runtime {
             tracing::info!(configured = ?off.policy, using = ?policy, "expert pages are not all pinned in host memory, so the score policy cannot promote them; using lru");
         }
         let off = &crate::offload::OffloadSettings { policy, ..off.clone() };
+        let first = m.first_expert();
+        let mine = |h: crate::offload::ExpertHotlist| h.part(first_layer..first_layer + self.layers.len(), first..first + local);
         let prior = match off.hotlist.as_deref().map(std::path::Path::new) {
-            Some(p) if p.exists() => {
-                let first = m.first_expert();
-                Some(crate::offload::ExpertHotlist::load(p)?.part(first_layer..first_layer + self.layers.len(), first..first + local).with_context(|| p.display().to_string())?)
-            }
+            Some(p) if p.as_os_str().is_empty() => None,
+            Some(p) if p.exists() => Some(mine(crate::offload::ExpertHotlist::load(p)?).with_context(|| p.display().to_string())?),
             Some(p) => {
                 tracing::warn!(hotlist = %p.display(), "expert hotlist file not found, the expert cache starts empty");
                 None
             }
-            None => None,
+            None => crate::offload::ExpertHotlist::shipped(&self.spec.name, m.experts).and_then(|h| mine(h).inspect_err(|e| tracing::warn!(model = %self.spec.name, "the shipped expert hotlist does not fit: {e:#}")).ok()),
         };
         let floor = top_k.min(local);
         let explicit = off.expert_slots > 0;

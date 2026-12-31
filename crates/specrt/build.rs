@@ -17,6 +17,12 @@ fn main() {
     }
     table.push_str("]\n");
     std::fs::write(out.join("embedded_specs.rs"), table).unwrap();
+    let dir = dir.with_file_name("hotlists");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut lists: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "hotlist")).collect();
+    lists.sort();
+    let rows: String = lists.iter().map(|p| format!("    ({:?}, include_str!({:?})),\n", p.file_stem().unwrap().to_str().unwrap(), p.display().to_string())).collect();
+    std::fs::write(out.join("embedded_hotlists.rs"), format!("&[\n{rows}]\n")).unwrap();
     let commit = std::process::Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()

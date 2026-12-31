@@ -329,7 +329,15 @@ pub struct ExpertHotlist {
     pub counts: Vec<Vec<u64>>,
 }
 
+pub const SHIPPED_HOTLISTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded_hotlists.rs"));
+
 impl ExpertHotlist {
+    pub fn shipped(model: &str, experts: usize) -> Option<Self> {
+        let (_, text) = SHIPPED_HOTLISTS.iter().filter(|(name, _)| model.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))).max_by_key(|(name, _)| name.len())?;
+        let list: Self = serde_json::from_str(text).ok()?;
+        list.counts.iter().all(|l| l.len() == experts).then_some(list)
+    }
+
     pub fn new(layers: usize, experts: usize) -> Self {
         ExpertHotlist { counts: vec![vec![0; experts]; layers] }
     }
@@ -1518,6 +1526,21 @@ mod tests {
         assert_eq!(evicted_slots(4_500, 0, 1_200, 12, 1665), 100);
         assert_eq!(evicted_slots(u64::MAX, 0, u64::MAX, 12, 1665), 1665);
         assert_eq!(evicted_slots(0, 0, u64::MAX, 12, 1665), 0);
+    }
+
+    #[test]
+    fn a_shipped_hotlist_is_found_by_model_name_and_expert_count() {
+        for (name, text) in SHIPPED_HOTLISTS {
+            let list: ExpertHotlist = serde_json::from_str(text).unwrap();
+            let experts = list.counts[0].len();
+            assert!(list.hottest(1).len() == 1, "{name} is empty");
+            assert_eq!(ExpertHotlist::shipped(name, experts).as_ref(), Some(&list));
+            assert_eq!(ExpertHotlist::shipped(&format!("{name}-some-quant"), experts), Some(list));
+            assert_eq!(ExpertHotlist::shipped(name, experts + 1), None);
+            assert_eq!(ExpertHotlist::shipped(&format!("{name}er"), experts), None);
+        }
+        assert!(ExpertHotlist::shipped("deepseek-v4.1-flash-1214-stq-2.750bpw", 384).is_some());
+        assert_eq!(ExpertHotlist::shipped("no-such-model", 384), None);
     }
 
     #[test]

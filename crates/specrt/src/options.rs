@@ -933,7 +933,7 @@ const META: &[Meta] = &[
         key: "runtime.offload.hotlist",
         label: "expert hotlist",
         group: Group::Offload,
-        help: "File of expert use counts from a calibration run. The most used experts are loaded first and guide prefetch before the router has history.",
+        help: "File of expert use counts from a calibration run. The most used experts are loaded first and guide prefetch before the router has history. Unset uses the list shipped for the model, if there is one; an empty value starts with an empty cache.",
         choices: &[],
         range: (0, 0),
     },
