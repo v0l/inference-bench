@@ -1631,7 +1631,8 @@ impl Runtime {
             let scan_blocks = (gb.la.value_heads * (gb.la.key_head_dim / linear_tuning.cols)) as u32;
             let prep_use = BlockUse::of(prep, 256, smem["gdn_chunk_prep"])?;
             let scan_use = BlockUse::of(scan, linear_tuning.chunk_threads(), 0)?;
-            gb.overlap.concurrent = scan_beside_prep(sm, scan_use, scan_blocks, prep_use);
+            let alone = !comm.as_ref().is_some_and(|c| c.shares_a_card());
+            gb.overlap.concurrent = alone && scan_beside_prep(sm, scan_use, scan_blocks, prep_use);
         }
         ensure!(use_mma || gdn.is_none(), "linear attention needs the tensor core path (sm_80 or newer)");
         let mixer_launch: Vec<DescribedLaunch> = crate::codegen::mixer_kernels(spec, layout.kv_planes, max_ctx, &target)?

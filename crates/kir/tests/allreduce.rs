@@ -40,6 +40,31 @@ fn allreduce_goldens_per_mode_dtype_and_target() {
 }
 
 #[test]
+fn a_phase_never_waits_for_a_peer_and_the_phases_hold_the_whole_kernel() {
+    let t = Target::sm_120();
+    for mode in [Mode::OneShot, Mode::TwoShot, Mode::AddRmsNorm { width: 5120, eps: 1e-6 }, Mode::Gather { width: 1024, each: 512 }] {
+        let whole = AllReduceKernel::new(&t, 2, Dtype::F32, mode, 16).unwrap();
+        let entry = |k: &AllReduceKernel| {
+            let src = kir::cuda::emit_allreduce(std::slice::from_ref(k)).unwrap().to_string();
+            src[src.find("extern \"C\"").unwrap()..].to_string()
+        };
+        let spinning = entry(&whole);
+        let phases = whole.phased();
+        assert_eq!(spinning.matches("ar_barrier(").count(), phases.len(), "{mode:?}: one phase per barrier");
+        for (i, k) in phases.iter().enumerate() {
+            let src = entry(k);
+            assert!(src.contains(&format!("{}_phase{i}(", whole.name())), "{src}");
+            assert!(!["ar_barrier", "ar_begin", "ar_end", "ar_load_acquire", "epoch"].iter().any(|w| src.contains(w)), "{src}");
+            let work = src.trim_end().trim_end_matches('}').lines().skip(1);
+            assert!(work.filter(|l| !l.is_empty()).all(|l| spinning.contains(l)), "{src}");
+            assert_ne!(k.hash(), whole.hash());
+        }
+        assert!(!entry(&phases[0]).contains("__ldcg") && !entry(&phases[0]).contains("ar_ld("), "{mode:?}: the first phase reads a peer");
+        assert!(AllReduceKernel { phase: Some(mode.phases()), ..whole }.validate().is_err());
+    }
+}
+
+#[test]
 fn a_gather_slice_must_cover_the_width_and_leave_every_rank_a_column() {
     let t = Target::sm_120();
     let g = |r, width, each| AllReduceKernel::new(&t, r, Dtype::F32, Mode::Gather { width, each }, 8);

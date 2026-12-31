@@ -1,4 +1,4 @@
-use crate::allreduce::{Fabric, Transport, contexts};
+use crate::allreduce::{Fabric, Transport, contexts, share_a_card};
 use crate::prefix::{Hash, StateSnapshot};
 use crate::runtime::{DecodeRow, Layout, Mask, PrefillPart, Runtime, Sampling, SpecRow, Stepper};
 use crate::sched::{Executor, LogitsAt};
@@ -48,6 +48,7 @@ pub struct TpExecutor {
     fuse: bool,
     fused_prefill: Option<usize>,
     encoder: Option<std::sync::Arc<crate::media_encode::MediaEncoder>>,
+    shared: bool,
     pulse: Option<std::sync::Arc<crate::progress::Pulse>>,
     _fabric: std::sync::Arc<Fabric>,
 }
@@ -65,15 +66,13 @@ impl TpExecutor {
         let tp = devices.len();
         ensure!(tp >= 2, "tensor parallel needs at least two ranks");
         crate::tp::supports(spec, tp)?;
-        let mut distinct = devices.to_vec();
-        distinct.sort_unstable();
-        distinct.dedup();
-        ensure!(layout.kv_blocks > 0 || distinct.len() == devices.len(), "virtual ranks share one GPU, so give the KV cache an explicit size");
+        let shared = share_a_card(devices);
+        ensure!(layout.kv_blocks > 0 || !shared, "virtual ranks share one GPU, so give the KV cache an explicit size");
         let ctxs = contexts(devices)?;
         let fabric = std::sync::Arc::new(Fabric::new(&ctxs, fabric_bytes(spec, &layout), force)?);
         let mut spec = spec.clone();
-        if distinct.len() < devices.len() && spec.runtime.graphs {
-            tracing::warn!(spec = %spec.name, "virtual ranks share one GPU's work queues, so a rank's captured graph can block its peer at the allreduce; they run without CUDA graphs");
+        if shared && spec.runtime.graphs {
+            tracing::warn!(spec = %spec.name, "virtual ranks share one GPU, so the host orders their allreduce steps, which a captured graph cannot replay; they run without CUDA graphs");
             spec.runtime.graphs = false;
         }
         let spec = &spec;
@@ -138,6 +137,7 @@ impl TpExecutor {
             fuse: false,
             fused_prefill: None,
             encoder: None,
+            shared,
             pulse: crate::progress::pulse(),
             _fabric: fabric,
         };
@@ -264,6 +264,7 @@ impl TpExecutor {
     }
 
     pub fn set_graphs(&self, on: bool) -> Result<()> {
+        ensure!(!on || !self.shared, "virtual ranks share one GPU and run without CUDA graphs");
         self.all(move |r| {
             r.st.set_graphs(on);
             Ok(Reply::Unit)

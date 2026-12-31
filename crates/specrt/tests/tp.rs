@@ -1,6 +1,10 @@
 #[path = "common/basalt_packs.rs"]
 #[allow(dead_code)]
 mod packs;
+#[path = "common/rounding.rs"]
+mod rounding;
+
+use rounding::{Teacher, argmax, assert_streams, max_abs};
 
 use specrt::allreduce::Transport;
 use specrt::runtime::{Layout, Runtime, Sampling};
@@ -66,33 +70,16 @@ fn serve_with<E: Executor>(exec: E, ps: &[Vec<u32>], slots: usize, sampling: imp
     ids.iter().map(|id| got.remove(id).unwrap_or_default()).collect()
 }
 
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+fn compare(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool, rel: f32) {
+    compare_split(dir, serving, tp, force, graphs, specrt::spec::TpSplit::Auto, rel)
 }
 
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
+fn compare_split(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool, split: specrt::spec::TpSplit, rel: f32) {
+    compare_acts(dir, serving, tp, force, graphs, split, Some(true), rel)
 }
 
-struct Outcome {
-    logit_err: f32,
-    logit_scale: f32,
-    top1: usize,
-    rows: usize,
-    tokens_equal: usize,
-    streams: usize,
-}
-
-fn compare(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool) -> Outcome {
-    compare_split(dir, serving, tp, force, graphs, specrt::spec::TpSplit::Auto)
-}
-
-fn compare_split(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool, split: specrt::spec::TpSplit) -> Outcome {
-    compare_acts(dir, serving, tp, force, graphs, split, Some(true))
-}
-
-fn compare_acts(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool, split: specrt::spec::TpSplit, split_activations: Option<bool>) -> Outcome {
+#[allow(clippy::too_many_arguments)]
+fn compare_acts(dir: &str, serving: bool, tp: usize, force: Option<Transport>, graphs: bool, split: specrt::spec::TpSplit, split_activations: Option<bool>, rel: f32) {
     let mut s = spec_for(dir, serving);
     s.runtime.split_activations = split_activations;
     if let Some(m) = s.moe.as_mut() {
@@ -104,55 +91,26 @@ fn compare_acts(dir: &str, serving: bool, tp: usize, force: Option<Transport>, g
     let vocab = s.dims.vocab as u32;
     let ps = prompts(vocab);
     let probe: Vec<u32> = (0..48u32).map(|j| (j * 53 + 11) % vocab).collect();
-    let (want_logits, want_tokens) = {
-        let mut rt = Runtime::load_layout(&s, lay).unwrap();
-        rt.acquire_state(0).unwrap();
-        let logits = rt.prompt_logits(&probe).unwrap();
-        rt.release_state(0);
-        (logits, serve(GpuExecutor::new(rt).unwrap(), &ps, slots))
-    };
+    let want_tokens = serve(GpuExecutor::new(Runtime::load_layout(&s, lay).unwrap()).unwrap(), &ps, slots);
+    let mut teacher = Teacher::new(&s, lay, vec![probe.clone()]);
+    let want_logits = teacher.logits[0].clone();
     let exec = TpExecutor::load_with(&s, lay, &devices(tp), force).unwrap();
     let got_logits = exec.prompt_logits(&probe).unwrap();
     let got_tokens = serve(exec, &ps, slots);
     let v = s.dims.vocab;
-    let rows = probe.len();
-    let top1 = (0..rows).filter(|&i| argmax(&got_logits[i * v..(i + 1) * v]) == argmax(&want_logits[i * v..(i + 1) * v])).count();
-    Outcome {
-        logit_err: max_abs(&got_logits, &want_logits),
-        logit_scale: want_logits.iter().fold(0.0f32, |m, x| m.max(x.abs())),
-        top1,
-        rows,
-        tokens_equal: got_tokens.iter().zip(&want_tokens).filter(|(a, b)| a == b).count(),
-        streams: ps.len(),
-    }
-    .report(dir, tp, &got_tokens, &want_tokens)
-}
-
-impl Outcome {
-    fn report(self, dir: &str, tp: usize, got: &[Vec<u32>], want: &[Vec<u32>]) -> Outcome {
-        eprintln!(
-            "{dir} tp{tp}: logits max |d| {:.3e} (of {:.2}), top-1 {}/{}, greedy streams identical {}/{}",
-            self.logit_err, self.logit_scale, self.top1, self.rows, self.tokens_equal, self.streams
-        );
-        for (i, (g, w)) in got.iter().zip(want).enumerate() {
-            if g != w {
-                let at = g.iter().zip(w).position(|(a, b)| a != b).unwrap_or(g.len().min(w.len()));
-                eprintln!("  stream {i}: first difference at token {at} of {}", w.len());
-            }
-        }
-        self
-    }
+    let top1 = got_logits.chunks(v).zip(want_logits.chunks(v)).filter(|(g, w)| argmax(g) == argmax(w)).count();
+    let identical = got_tokens.iter().zip(&want_tokens).filter(|(a, b)| a == b).count();
+    eprintln!("{dir} tp{tp}: logits max |d| {:.3e}, top-1 {top1}/{}, greedy streams identical {identical}/{}", max_abs(&got_logits, &want_logits), probe.len(), ps.len());
+    let what = format!("{dir} tp{tp} {split:?}");
+    assert_eq!(got_tokens.len(), ps.len());
+    teacher.assert_rows(&what, &got_logits, rel);
+    assert_streams(&what, &s, lay, &ps, &want_tokens, &got_tokens, rel);
 }
 
 fn check(dir: &str, serving: bool, tps: &[usize]) {
     for &tp in tps {
         {
-            let graphs = false;
-            let o = compare(dir, serving, tp, None, graphs);
-            assert_eq!(o.streams, 6);
-            assert!(o.logit_err <= 2e-3 * o.logit_scale.max(1.0), "{dir} tp{tp} graphs {graphs}: logits drift by {}", o.logit_err);
-            assert_eq!(o.top1, o.rows, "{dir} tp{tp} graphs {graphs}: top-1 changed");
-            assert!(o.tokens_equal + 1 >= o.streams, "{dir} tp{tp} graphs {graphs}: only {}/{} greedy streams match", o.tokens_equal, o.streams);
+            compare(dir, serving, tp, None, false, 2e-3);
         }
     }
 }
@@ -168,9 +126,7 @@ fn dense_tp_matches_tp1_on_virtual_ranks() {
 #[ignore = "needs a CUDA GPU"]
 fn single_plane_dense_tp_stays_close_to_single_plane_tp1() {
     for dir in ["tiny-mistral", "tiny-phi3", "tiny-smollm3"] {
-        let o = compare_acts(dir, false, 2, None, false, specrt::spec::TpSplit::Auto, Some(false));
-        assert!(o.logit_err <= 5e-3 * o.logit_scale.max(1.0), "{dir}: single-plane logits drift by {}", o.logit_err);
-        assert!(o.tokens_equal * 2 >= o.streams, "{dir}: only {}/{} greedy streams match", o.tokens_equal, o.streams);
+        compare_acts(dir, false, 2, None, false, specrt::spec::TpSplit::Auto, Some(false), 5e-3);
     }
 }
 
@@ -195,9 +151,7 @@ fn tiny27b_nvfp4_fp8_tp_matches_tp1_on_virtual_ranks() {
 #[test]
 #[ignore = "needs a CUDA GPU"]
 fn the_host_pinned_transport_gives_the_same_tokens() {
-    let o = compare("tiny-qwen3.5-27b", false, 2, Some(Transport::HostPinned), false);
-    assert_eq!(o.top1, o.rows);
-    assert!(o.tokens_equal + 1 >= o.streams);
+    compare("tiny-qwen3.5-27b", false, 2, Some(Transport::HostPinned), false, 2e-3);
 }
 
 #[test]
@@ -221,7 +175,7 @@ fn mtp_speculation_under_tp_emits_the_tp1_greedy_tokens() {
         let got = serve(exec, &ps, slots);
         let same = got.iter().zip(&want).filter(|(a, b)| a == b).count();
         eprintln!("{dir} tp2 with mtp: greedy streams identical to tp1 without mtp {same}/{}", ps.len());
-        assert!(same + 1 >= ps.len(), "{dir}: {same}/{} streams match", ps.len());
+        assert_streams(dir, &plain, lay, &ps, &want, &got, 2e-3);
     }
 }
 
@@ -232,10 +186,7 @@ fn moe_tp_matches_tp1_on_virtual_ranks() {
     for dir in ["tiny-qwen3.5-moe", "tiny-qwen3.5-moe-fp8"] {
         for split in [TpSplit::Columns, TpSplit::Experts, TpSplit::Auto] {
             eprintln!("{dir} split {split:?}");
-            let o = compare_split(dir, false, 2, None, false, split);
-            assert!(o.logit_err <= 2e-3 * o.logit_scale.max(1.0), "{dir} {split:?}: logits drift by {}", o.logit_err);
-            assert_eq!(o.top1, o.rows, "{dir} {split:?}: top-1 changed");
-            assert!(o.tokens_equal + 1 >= o.streams, "{dir} {split:?}: only {}/{} greedy streams match", o.tokens_equal, o.streams);
+            compare_split(dir, false, 2, None, false, split, 2e-3);
         }
     }
 }
@@ -246,9 +197,7 @@ fn moe_tp_stays_within_a_tight_logit_bound() {
     use specrt::spec::TpSplit;
     for dir in ["tiny-qwen3.5-moe", "tiny-qwen3.5-moe-fp8"] {
         for split in [TpSplit::Columns, TpSplit::Experts] {
-            let o = compare_split(dir, false, 2, None, false, split);
-            assert!(o.logit_err <= 1e-4 * o.logit_scale.max(1.0), "{dir} {split:?}: logits drift by {} of {}", o.logit_err, o.logit_scale);
-            assert_eq!(o.top1, o.rows, "{dir} {split:?}: top-1 changed");
+            compare_split(dir, false, 2, None, false, split, 1e-4);
         }
     }
 }
@@ -265,14 +214,17 @@ fn moe_specs_split_every_expert_and_refuse_widths_that_do_not_divide() {
     assert!(specrt::tp::supports(&odd, 2).unwrap_err().to_string().contains("expert"));
 }
 
-fn greedy_streams_match(what: &str, s: &Spec) {
+fn greedy_streams_match(what: &str, s: &Spec, rel: Option<f32>) {
     let lay = layout(s, 4);
     let ps = prompts(s.dims.vocab as u32);
     let want = serve(GpuExecutor::new(Runtime::load_layout(s, lay).unwrap_or_else(|e| panic!("{what}: {e:#}"))).unwrap(), &ps, 4);
     let got = serve(TpExecutor::load(s, lay, &devices(2)).unwrap_or_else(|e| panic!("{what}: {e:#}")), &ps, 4);
     let same = want.iter().zip(&got).filter(|(a, b)| a == b).count();
     eprintln!("{what} tp2: greedy streams identical {same}/{}", want.len());
-    assert_eq!(want, got, "{what}");
+    match rel {
+        Some(rel) => assert_streams(what, s, lay, &ps, &want, &got, rel),
+        None => assert_eq!(want, got, "{what}"),
+    }
 }
 
 fn latent_spec(path: &Path) -> Spec {
@@ -287,7 +239,7 @@ fn latent_spec(path: &Path) -> Spec {
 #[ignore = "needs a CUDA GPU"]
 fn latent_attention_checkpoints_serve_the_tp1_greedy_streams_on_virtual_ranks() {
     for name in ["tiny-deepseek-v4", "tiny-deepseek-v41", "tiny-deepseek-v41-ue8m0", "tiny-deepseek-v41-int4s32"] {
-        greedy_streams_match(name, &latent_spec(&fixture(name)));
+        greedy_streams_match(name, &latent_spec(&fixture(name)), Some(2e-3));
     }
 }
 
@@ -297,10 +249,10 @@ fn latent_attention_packs_serve_the_tp1_greedy_streams_resident_and_from_the_exp
     for pack in packs::PACKS {
         let (dir, _open) = packs::open("tp", pack);
         let mut s = latent_spec(&dir.file(pack, 0));
-        greedy_streams_match(pack, &s);
+        greedy_streams_match(pack, &s, None);
         s.runtime.offload.vram_budget = u64::MAX / 4;
         s.runtime.offload.host_budget = 1 << 30;
-        greedy_streams_match(&format!("{pack} through the expert cache"), &s);
+        greedy_streams_match(&format!("{pack} through the expert cache"), &s, None);
     }
 }
 

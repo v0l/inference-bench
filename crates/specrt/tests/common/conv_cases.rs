@@ -1,3 +1,7 @@
+#[path = "max_abs.rs"]
+mod diff;
+
+pub use diff::max_abs;
 use specrt::vae::{Grid, host};
 use std::path::{Path, PathBuf};
 
@@ -44,9 +48,4 @@ pub fn host_output(c: &Case) -> Vec<f32> {
     let y = host::conv(&x, &c.conv, None);
     let y = if c.interleave { host::interleave(&y) } else { y };
     y.to_channels_first()
-}
-
-pub fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }

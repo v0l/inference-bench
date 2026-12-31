@@ -2,15 +2,16 @@ use crate::codegen::{Module, cuda_target};
 use crate::jit::Jit;
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::sys;
-use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, CudaView, LaunchConfig, PushKernelArg};
-use kir::allreduce::{AllReduceKernel, Dtype, MAX_BLOCKS, MAX_RANKS, Mode, allreduce_hash, flag_words};
+use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, CudaView, LaunchArgs, LaunchConfig, PushKernelArg};
+use kir::allreduce::{AllReduceKernel, BARRIER_SECS, Dtype, MAX_RANKS, Mode, allreduce_hash, flag_words};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 pub const ONE_SHOT_MAX_BYTES: usize = 1 << 20;
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 const PROBE_MAGIC: u32 = 0x6587_1a2b;
-const DEFAULT_BLOCKS: u32 = 32;
+const BLOCKS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -28,6 +29,52 @@ pub fn transport_for(devices: &[usize], peer_ok: impl Fn(usize, usize) -> bool) 
     }
     let all = devices.iter().all(|&a| devices.iter().all(|&b| a == b || peer_ok(a, b)));
     if all { Transport::Peer } else { Transport::HostPinned }
+}
+
+pub fn share_a_card(devices: &[usize]) -> bool {
+    devices.iter().enumerate().any(|(i, d)| devices[..i].contains(d))
+}
+
+struct Round<T> {
+    number: u64,
+    here: Vec<Option<T>>,
+    met: Arc<Vec<T>>,
+    broken: bool,
+}
+
+struct Rendezvous<T> {
+    round: Mutex<Round<T>>,
+    turned: Condvar,
+    timeout: Duration,
+}
+
+impl<T> Rendezvous<T> {
+    fn new(ranks: usize, timeout: Duration) -> Self {
+        let round = Round { number: 0, here: (0..ranks).map(|_| None).collect(), met: Arc::new(Vec::new()), broken: false };
+        Rendezvous { round: Mutex::new(round), turned: Condvar::new(), timeout }
+    }
+
+    fn meet(&self, rank: usize, item: T) -> Result<Arc<Vec<T>>> {
+        let mut r = self.round.lock().expect("rendezvous lock");
+        ensure!(!r.broken, "the ranks fell out of step in an earlier allreduce");
+        ensure!(r.here[rank].is_none(), "rank {rank} came twice to one allreduce step");
+        r.here[rank] = Some(item);
+        if r.here.iter().all(Option::is_some) {
+            r.met = Arc::new(r.here.iter_mut().filter_map(Option::take).collect());
+            r.number += 1;
+            self.turned.notify_all();
+            return Ok(r.met.clone());
+        }
+        let number = r.number;
+        let (mut r, _) = self.turned.wait_timeout_while(r, self.timeout, |r| r.number == number && !r.broken).expect("rendezvous lock");
+        if r.number == number {
+            r.broken = true;
+            self.turned.notify_all();
+            let missing: Vec<usize> = r.here.iter().enumerate().filter(|(_, h)| h.is_none()).map(|(i, _)| i).collect();
+            bail!("rank {rank} waited up to {:?} at the allreduce, ranks {missing:?} did not come", self.timeout);
+        }
+        Ok(r.met.clone())
+    }
 }
 
 pub fn pick_mode(bytes: usize) -> Mode {
@@ -67,15 +114,7 @@ pub struct Fabric {
     ctxs: Vec<Arc<CudaContext>>,
     transport: Transport,
     capacity_bytes: usize,
-    blocks: u32,
-}
-
-pub fn blocks_for(transport: Transport, ranks: usize) -> u32 {
-    match transport {
-        Transport::SameDevice => (16 / ranks.max(1) as u32).max(2),
-        _ => DEFAULT_BLOCKS,
-    }
-    .min(MAX_BLOCKS)
+    meeting: Option<Arc<Rendezvous<CudaEvent>>>,
 }
 
 fn enable_peers(ctxs: &[Arc<CudaContext>]) -> Result<()> {
@@ -268,7 +307,8 @@ impl Fabric {
             owned.push(Arc::new(Owned { ctx: ctx.clone(), data: d, flags: f }));
         }
         data.extend(flags);
-        Ok(Fabric { owned, table: data, ctxs: ctxs.to_vec(), transport, capacity_bytes, blocks: blocks_for(transport, n) })
+        let meeting = share_a_card(&ordinals).then(|| Arc::new(Rendezvous::new(n, Duration::from_secs(BARRIER_SECS))));
+        Ok(Fabric { owned, table: data, ctxs: ctxs.to_vec(), transport, capacity_bytes, meeting })
     }
 
     pub fn transport(&self) -> Transport {
@@ -288,30 +328,32 @@ impl Fabric {
         ensure!(stream.context().ordinal() == self.ctxs[rank].ordinal(), "rank {rank} stream is on the wrong device");
         let target = cuda_target(&self.ctxs[rank])?;
         let n = self.ranks() as u32;
-        let blocks = self.blocks;
-        let mut kernels = Vec::new();
+        let mut wholes = Vec::new();
         for dtype in [Dtype::F32, Dtype::Bf16] {
             for mode in [Mode::OneShot, Mode::TwoShot] {
-                kernels.push(AllReduceKernel::new(&target, n, dtype, mode, blocks).map_err(anyhow::Error::msg)?);
+                wholes.push(AllReduceKernel::new(&target, n, dtype, mode, BLOCKS).map_err(anyhow::Error::msg)?);
             }
         }
         if let Some((width, eps)) = norm {
-            kernels.push(AllReduceKernel::new(&target, n, Dtype::F32, Mode::AddRmsNorm { width, eps }, blocks).map_err(anyhow::Error::msg)?);
+            wholes.push(AllReduceKernel::new(&target, n, Dtype::F32, Mode::AddRmsNorm { width, eps }, BLOCKS).map_err(anyhow::Error::msg)?);
         }
         if let Some((width, each)) = gather {
-            kernels.push(AllReduceKernel::new(&target, n, Dtype::F32, Mode::Gather { width, each }, blocks).map_err(anyhow::Error::msg)?);
+            wholes.push(AllReduceKernel::new(&target, n, Dtype::F32, Mode::Gather { width, each }, BLOCKS).map_err(anyhow::Error::msg)?);
         }
+        let steps: Vec<Vec<AllReduceKernel>> = wholes.iter().map(|k| if self.meeting.is_some() { k.phased() } else { vec![k.clone()] }).collect();
+        let kernels = steps.concat();
         let source = kir::cuda::emit_allreduce(&kernels).map_err(anyhow::Error::msg)?;
         let names: Vec<&'static str> = kernels.iter().map(|k| &*Box::leak(k.name().into_boxed_str())).collect();
-        let module = Module { source, kernels: names.clone(), smem: BTreeMap::new(), arch_features: false, kir_hash: allreduce_hash(&kernels) };
+        let module = Module { source, kernels: names, smem: BTreeMap::new(), arch_features: false, kir_hash: allreduce_hash(&kernels) };
         let loaded = Jit::new(self.ctxs[rank].clone(), cache_dir)?.load(&module)?;
         let mut functions = BTreeMap::new();
-        for (k, name) in kernels.iter().zip(names) {
-            functions.insert(name, (loaded.function(name)?, k.threads));
+        for (whole, steps) in wholes.iter().zip(&steps) {
+            let loaded = steps.iter().map(|k| loaded.function(&k.name())).collect::<Result<Vec<_>, _>>()?;
+            functions.insert(whole.name(), (loaded, whole.threads));
         }
         let table = stream.clone_htod(&self.table)?;
         stream.synchronize()?;
-        Ok(Comm { rank, ranks: self.ranks(), table, functions, blocks, capacity_bytes: self.capacity_bytes, _owned: self.owned.clone(), norm, gather })
+        Ok(Comm { rank, ranks: self.ranks(), table, functions, capacity_bytes: self.capacity_bytes, meeting: self.meeting.clone(), _owned: self.owned.clone(), norm, gather })
     }
 }
 
@@ -319,9 +361,9 @@ pub struct Comm {
     rank: usize,
     ranks: usize,
     table: CudaSlice<u64>,
-    functions: BTreeMap<&'static str, (CudaFunction, u32)>,
-    blocks: u32,
+    functions: BTreeMap<String, (Vec<CudaFunction>, u32)>,
     capacity_bytes: usize,
+    meeting: Option<Arc<Rendezvous<CudaEvent>>>,
     _owned: Vec<Arc<Owned>>,
     norm: Option<(u32, f32)>,
     gather: Option<(u32, u32)>,
@@ -344,6 +386,10 @@ impl Comm {
         self.ranks
     }
 
+    pub fn shares_a_card(&self) -> bool {
+        self.meeting.is_some()
+    }
+
     pub fn has_norm(&self) -> bool {
         self.norm.is_some()
     }
@@ -361,51 +407,53 @@ impl Comm {
         self.check(rows * each as usize * 4)?;
         let own = kir::allreduce::gather_span(width, each, self.rank as u32).len();
         ensure!(part.len() >= rows * own && out.len() >= rows * width as usize, "gather of {rows} rows does not fit its buffers");
-        let (f, threads) = self.function("ar_gather_f32")?;
-        let mut b = stream.launch_builder(f);
         let (rank, count) = (self.rank as i32, rows as i32);
-        b.arg(part).arg(out).arg(&self.table).arg(&rank).arg(&count);
-        unsafe { b.launch(self.launch_config(*threads)) }?;
+        self.launch(stream, "ar_gather_f32", |b| {
+            b.arg(part).arg(out).arg(&self.table).arg(&rank).arg(&count);
+        })
+    }
+
+    fn launch<'a>(&'a self, stream: &'a CudaStream, name: &str, bind: impl Fn(&mut LaunchArgs<'a>)) -> Result<()> {
+        let (steps, threads) = self.functions.get(name).ok_or_else(|| anyhow::anyhow!("allreduce kernel {name} is not loaded"))?;
+        let config = LaunchConfig { grid_dim: (BLOCKS, 1, 1), block_dim: (*threads, 1, 1), shared_mem_bytes: 0 };
+        for f in steps {
+            let mut b = stream.launch_builder(f);
+            bind(&mut b);
+            unsafe { b.launch(config) }?;
+            if let Some(meeting) = &self.meeting {
+                let done = meeting.meet(self.rank, stream.record_event(None)?)?;
+                for (_, peer) in done.iter().enumerate().filter(|(r, _)| *r != self.rank) {
+                    stream.wait(peer)?;
+                }
+            }
+        }
         Ok(())
-    }
-
-    fn function(&self, name: &str) -> Result<&(CudaFunction, u32)> {
-        self.functions.get(name).ok_or_else(|| anyhow::anyhow!("allreduce kernel {name} is not loaded"))
-    }
-
-    fn launch_config(&self, threads: u32) -> LaunchConfig {
-        LaunchConfig { grid_dim: (self.blocks, 1, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }
     }
 
     pub fn add_into(&self, stream: &Arc<CudaStream>, partial: &CudaView<f32>, x: &CudaView<f32>, n: usize) -> Result<()> {
         self.check(n * 4)?;
-        let (f, threads) = self.function(&kernel_name(pick_mode(n * 4), Dtype::F32))?;
-        let mut b = stream.launch_builder(f);
         let (rank, count, add, clear) = (self.rank as i32, n as i32, 1i32, 1i32);
-        b.arg(partial).arg(x).arg(&self.table).arg(&rank).arg(&count).arg(&add).arg(&clear);
-        unsafe { b.launch(self.launch_config(*threads)) }?;
-        Ok(())
+        self.launch(stream, &kernel_name(pick_mode(n * 4), Dtype::F32), |b| {
+            b.arg(partial).arg(x).arg(&self.table).arg(&rank).arg(&count).arg(&add).arg(&clear);
+        })
     }
 
     pub fn allreduce_raw(&self, stream: &Arc<CudaStream>, dtype: Dtype, input: &CudaSlice<u8>, out: &mut CudaSlice<u8>, n: usize, add: bool) -> Result<()> {
         self.check(n * dtype.bytes())?;
-        let (f, threads) = self.function(&kernel_name(pick_mode(n * dtype.bytes()), dtype))?;
-        let mut b = stream.launch_builder(f);
         let (rank, count, add, clear) = (self.rank as i32, n as i32, add as i32, 0i32);
-        b.arg(input).arg(out).arg(&self.table).arg(&rank).arg(&count).arg(&add).arg(&clear);
-        unsafe { b.launch(self.launch_config(*threads)) }?;
-        Ok(())
+        let out = &*out;
+        self.launch(stream, &kernel_name(pick_mode(n * dtype.bytes()), dtype), |b| {
+            b.arg(input).arg(out).arg(&self.table).arg(&rank).arg(&count).arg(&add).arg(&clear);
+        })
     }
 
     pub fn allreduce_add_norm(&self, stream: &Arc<CudaStream>, input: &CudaView<f32>, x: &CudaView<f32>, weight: &CudaSlice<f32>, hi: &CudaView<u16>, lo: &CudaView<u16>, rows: usize) -> Result<()> {
         let (width, _) = self.norm.ok_or_else(|| anyhow::anyhow!("this rank has no fused norm kernel"))?;
         self.check(rows * width as usize * 4)?;
-        let (f, threads) = self.function("ar_add_rmsnorm_f32")?;
-        let mut b = stream.launch_builder(f);
         let (rank, count) = (self.rank as i32, rows as i32);
-        b.arg(input).arg(x).arg(weight).arg(hi).arg(lo).arg(&self.table).arg(&rank).arg(&count);
-        unsafe { b.launch(self.launch_config(*threads)) }?;
-        Ok(())
+        self.launch(stream, "ar_add_rmsnorm_f32", |b| {
+            b.arg(input).arg(x).arg(weight).arg(hi).arg(lo).arg(&self.table).arg(&rank).arg(&count);
+        })
     }
 
     fn check(&self, bytes: usize) -> Result<()> {
@@ -447,10 +495,43 @@ mod tests {
     }
 
     #[test]
-    fn virtual_ranks_leave_most_of_the_gpu_to_the_other_ranks() {
-        assert_eq!(blocks_for(Transport::SameDevice, 2), 8);
-        assert_eq!(blocks_for(Transport::SameDevice, 4), 4);
-        assert_eq!(blocks_for(Transport::Peer, 2), DEFAULT_BLOCKS);
+    fn any_two_ranks_on_one_card_share_it() {
+        assert!(share_a_card(&[1, 1]));
+        assert!(share_a_card(&[0, 1, 0]));
+        assert!(!share_a_card(&[0, 1, 2]));
+    }
+
+    #[test]
+    fn every_rank_leaves_a_round_with_the_items_all_ranks_brought_to_it() {
+        for ranks in 2..=MAX_RANKS as usize {
+            let meeting = Rendezvous::new(ranks, Duration::from_secs(60));
+            std::thread::scope(|s| {
+                for rank in 0..ranks {
+                    let meeting = &meeting;
+                    s.spawn(move || {
+                        for round in 0..500 {
+                            let want: Vec<(usize, usize)> = (0..ranks).map(|r| (r, round)).collect();
+                            assert_eq!(*meeting.meet(rank, (rank, round)).unwrap(), want);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_rank_that_never_comes_is_named_and_the_group_stays_refused() {
+        let meeting = Rendezvous::new(3, Duration::from_millis(50));
+        std::thread::scope(|s| {
+            for rank in [0, 2] {
+                let meeting = &meeting;
+                s.spawn(move || {
+                    let e = meeting.meet(rank, ()).unwrap_err().to_string();
+                    assert!(e.contains("[1]") || e.contains("out of step"), "{e}");
+                });
+            }
+        });
+        assert!(meeting.meet(1, ()).unwrap_err().to_string().contains("out of step"));
     }
 
     #[test]

@@ -48,6 +48,13 @@ impl Mode {
         }
     }
 
+    pub fn phases(&self) -> u32 {
+        match self {
+            Mode::TwoShot => 3,
+            Mode::OneShot | Mode::AddRmsNorm { .. } | Mode::Gather { .. } => 2,
+        }
+    }
+
     pub fn params(&self) -> &'static [&'static str] {
         match self {
             Mode::AddRmsNorm { .. } => &["in", "x", "weight", "hi", "lo", "table", "rank", "rows"],
@@ -70,6 +77,7 @@ pub struct AllReduceKernel {
     pub mode: Mode,
     pub threads: u32,
     pub blocks: u32,
+    pub phase: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,13 +104,21 @@ impl AllReduceKernel {
             _ => 512,
         }
         .min(t.max_threads);
-        let k = AllReduceKernel { target: *t, ranks, dtype, mode, threads, blocks };
+        let k = AllReduceKernel { target: *t, ranks, dtype, mode, threads, blocks, phase: None };
         k.validate()?;
         Ok(k)
     }
 
+    pub fn phased(&self) -> Vec<AllReduceKernel> {
+        (0..self.mode.phases()).map(|p| AllReduceKernel { phase: Some(p), ..self.clone() }).collect()
+    }
+
     pub fn name(&self) -> String {
-        format!("ar_{}_{}", self.mode.tag(), self.dtype.tag())
+        let whole = format!("ar_{}_{}", self.mode.tag(), self.dtype.tag());
+        match self.phase {
+            Some(p) => format!("{whole}_phase{p}"),
+            None => whole,
+        }
     }
 
     pub fn params(&self) -> &'static [&'static str] {
@@ -116,6 +132,9 @@ impl AllReduceKernel {
         }
         if self.ranks < 2 || self.ranks > MAX_RANKS {
             return bad(format!("{} ranks is outside 2..={MAX_RANKS}", self.ranks));
+        }
+        if let Some(p) = self.phase.filter(|&p| p >= self.mode.phases()) {
+            return bad(format!("phase {p} is outside 0..{}", self.mode.phases()));
         }
         if self.blocks == 0 || self.blocks > MAX_BLOCKS {
             return bad(format!("{} blocks is outside 1..={MAX_BLOCKS}", self.blocks));
@@ -149,6 +168,9 @@ impl AllReduceKernel {
         }
         if let Mode::Gather { width, each } = self.mode {
             s.push_str(&format!(" width={width} each={each}"));
+        }
+        if let Some(p) = self.phase {
+            s.push_str(&format!(" phase={p}"));
         }
         s
     }

@@ -26,24 +26,45 @@ fn header(threads: u32, name: &str, args: &str) -> String {
 
 const PLAIN_ARGS: &str = "int rank, int n, int add, int clear";
 
-fn plain_header(k: &AllReduceKernel) -> String {
+struct Body {
+    args: String,
+    constants: String,
+    shared: &'static str,
+    locals: String,
+    phases: Vec<String>,
+}
+
+impl Body {
+    fn emit(&self, k: &AllReduceKernel) -> String {
+        let head = header(k.threads, &k.name(), &self.args) + &self.constants;
+        match k.phase {
+            Some(p) => format!("{head}{}{}{}}}\n\n", self.shared, self.locals, self.phases[p as usize]),
+            None => {
+                let joined: String = self.phases.iter().enumerate().map(|(i, p)| if i == 0 { p.clone() } else { prim::sync_point(i as u32) + p }).collect();
+                format!("{head}    __shared__ unsigned epoch;\n{}    ar_begin(table, rank, &epoch);\n{}{joined}{}", self.shared, self.locals, prim::finish(self.phases.len() as u32))
+            }
+        }
+    }
+}
+
+fn plain_body(k: &AllReduceKernel, locals: &str, phases: Vec<String>) -> Body {
     let t = k.dtype.ctype();
-    let mut s = header(k.threads, &k.name(), &format!("{t}* in, {t}* out, const unsigned long long* table, {PLAIN_ARGS}"));
-    s += &format!("    __shared__ unsigned epoch;\n    ar_begin(table, rank, &epoch);\n    {t}* mine = ({t}*)table[rank];\n");
-    s
+    Body {
+        args: format!("{t}* in, {t}* out, const unsigned long long* table, {PLAIN_ARGS}"),
+        constants: String::new(),
+        shared: "",
+        locals: format!("    {t}* mine = ({t}*)table[rank];\n{locals}{STRIDE}"),
+        phases,
+    }
 }
 
 const STRIDE: &str = "    size_t stride = (size_t)gridDim.x * blockDim.x;\n    size_t first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;\n";
 
-fn one_shot(k: &AllReduceKernel) -> String {
+fn one_shot(k: &AllReduceKernel) -> Body {
     let t = k.dtype.ctype();
-    let mut s = plain_header(k);
-    s += STRIDE;
-    s += &prim::grid_stride(4, "first", "(size_t)n", &prim::stage(8));
-    s += &prim::sync_point(1);
-    s += &prim::grid_stride(4, "first", "(size_t)n", &format!("{}        {}\n", prim::rank_sum(8, t, "i"), accumulate(k.dtype, "i", "acc")));
-    s += &prim::finish(2);
-    s
+    let stage = prim::grid_stride(4, "first", "(size_t)n", &prim::stage(8));
+    let sum = prim::grid_stride(4, "first", "(size_t)n", &format!("{}        {}\n", prim::rank_sum(8, t, "i"), accumulate(k.dtype, "i", "acc")));
+    plain_body(k, "", vec![stage, sum])
 }
 
 fn per_chunk(n: usize, c: &str, body: &str) -> String {
@@ -51,20 +72,15 @@ fn per_chunk(n: usize, c: &str, body: &str) -> String {
     format!("{p}for (int c = 0; c < AR_RANKS; c++) {{\n{}{body}{p}}}\n", prim::chunk_bounds(n + 4, c))
 }
 
-fn two_shot(k: &AllReduceKernel) -> String {
+fn two_shot(k: &AllReduceKernel) -> Body {
     let t = k.dtype.ctype();
-    let mut s = plain_header(k);
-    s += "    size_t chunk = ((size_t)n + AR_RANKS - 1) / AR_RANKS;\n";
-    s += STRIDE;
-    s += &per_chunk(4, "c", &prim::grid_stride(8, "lo + first", "hi", &prim::stage(12)));
-    s += &prim::sync_point(1);
-    s += &format!(
+    let stage = per_chunk(4, "c", &prim::grid_stride(8, "lo + first", "hi", &prim::stage(12)));
+    let reduce = format!(
         "    {{\n{}{}    }}\n",
         prim::chunk_bounds(8, "rank"),
         prim::grid_stride(8, "lo + first", "hi", &format!("{}            mine[i] = {};\n", prim::rank_sum(12, t, "i"), store(k.dtype, "acc")))
     );
-    s += &prim::sync_point(2);
-    s += &per_chunk(
+    let collect = per_chunk(
         4,
         "c",
         &format!(
@@ -72,8 +88,7 @@ fn two_shot(k: &AllReduceKernel) -> String {
             prim::grid_stride(8, "lo + first", "hi", &format!("            float v = ar_ld(&src[i]);\n            {}\n", accumulate(k.dtype, "i", "v")))
         ),
     );
-    s += &prim::finish(3);
-    s
+    plain_body(k, "    size_t chunk = ((size_t)n + AR_RANKS - 1) / AR_RANKS;\n", vec![stage, reduce, collect])
 }
 
 fn rows_loop(n: usize, body: &str) -> String {
@@ -102,12 +117,8 @@ fn norm_planes() -> &'static str {
     "            float4 v = ((const float4*)(x + base))[i];\n            float4 w = ((const float4*)weight)[i];\n            ar_split2(hi, lo, base + 4 * i, w.x * (v.x * inv), w.y * (v.y * inv));\n            ar_split2(hi, lo, base + 4 * i + 2, w.z * (v.z * inv), w.w * (v.w * inv));\n"
 }
 
-fn add_rmsnorm(k: &AllReduceKernel, width: u32, eps: f32) -> String {
-    let mut s = header(k.threads, &k.name(), "float* in, float* x, const float* weight, bf16_t* hi, bf16_t* lo, const unsigned long long* table, int rank, int rows");
-    s +=
-        &format!("    constexpr int WIDTH = {width};\n    __shared__ unsigned epoch;\n    __shared__ float scratch[32];\n    ar_begin(table, rank, &epoch);\n    float* mine = (float*)table[rank];\n");
-    s += "    for (int r = blockIdx.x; r < rows; r += gridDim.x)\n        for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) {\n            mine[(size_t)r * WIDTH + i] = in[(size_t)r * WIDTH + i];\n            in[(size_t)r * WIDTH + i] = 0.0f;\n        }\n";
-    s += &prim::sync_point(1);
+fn add_rmsnorm(k: &AllReduceKernel, width: u32, eps: f32) -> Body {
+    let stage = "    for (int r = blockIdx.x; r < rows; r += gridDim.x)\n        for (int i = threadIdx.x; i < WIDTH; i += blockDim.x) {\n            mine[(size_t)r * WIDTH + i] = in[(size_t)r * WIDTH + i];\n            in[(size_t)r * WIDTH + i] = 0.0f;\n        }\n";
     let body = format!(
         "        size_t base = (size_t)r * WIDTH;\n        float ss = 0.0f;\n{}{}        float inv = rsqrtf(ar_block_sum(ss, scratch) / WIDTH + {}f);\n{}        __syncthreads();\n",
         peer_loads(k.threads),
@@ -115,31 +126,35 @@ fn add_rmsnorm(k: &AllReduceKernel, width: u32, eps: f32) -> String {
         lit(eps),
         quads(8, norm_planes())
     );
-    s += &rows_loop(4, &body);
-    s += &prim::finish(2);
-    s
+    Body {
+        args: "float* in, float* x, const float* weight, bf16_t* hi, bf16_t* lo, const unsigned long long* table, int rank, int rows".into(),
+        constants: format!("    constexpr int WIDTH = {width};\n"),
+        shared: "    __shared__ float scratch[32];\n",
+        locals: "    float* mine = (float*)table[rank];\n".into(),
+        phases: vec![stage.into(), rows_loop(4, &body)],
+    }
 }
 
 pub const PROBE_WAIT: &str = "ar_probe_wait";
 pub const PROBE_STORE: &str = "ar_probe_store";
 
-fn gather(k: &AllReduceKernel, width: u32, each: u32) -> String {
+fn gather(width: u32, each: u32) -> Body {
     let vec = if width.is_multiple_of(4) && each.is_multiple_of(4) { 4 } else { 1 };
     let (t, load) = if vec == 4 { ("float4", "__ldcg((const float4*)table[p] + i)") } else { ("float", "__ldcg((const float*)table[p] + i)") };
-    let mut s = header(k.threads, &k.name(), "const float* in, float* out, const unsigned long long* table, int rank, int rows");
-    s += &format!(
-        "    constexpr int WIDTH = {width} / {vec};\n    constexpr int EACH = {each} / {vec};\n    __shared__ unsigned epoch;\n    ar_begin(table, rank, &epoch);\n    {t}* mine = ({t}*)table[rank];\n    const {t}* src = (const {t}*)in;\n    {t}* dst = ({t}*)out;\n"
-    );
-    s += STRIDE;
-    s += "    size_t total = (size_t)rows * EACH;\n    int own = min(WIDTH - rank * EACH, EACH);\n";
-    s += &prim::grid_stride(4, "first", "total", "        int r = (int)(i / EACH), c = (int)(i % EACH);\n        if (c < own) mine[i] = src[(size_t)r * own + c];\n");
-    s += &prim::sync_point(1);
-    s += &format!(
+    let stage = prim::grid_stride(4, "first", "total", "        int r = (int)(i / EACH), c = (int)(i % EACH);\n        if (c < own) mine[i] = src[(size_t)r * own + c];\n");
+    let collect = format!(
         "#pragma unroll\n    for (int p = 0; p < AR_RANKS; p++) {{\n        int lo = p * EACH, cnt = min(WIDTH - lo, EACH);\n{}    }}\n",
         prim::grid_stride(8, "first", "total", &format!("            int r = (int)(i / EACH), c = (int)(i % EACH);\n            if (c < cnt) dst[(size_t)r * WIDTH + lo + c] = {load};\n"))
     );
-    s += &prim::finish(2);
-    s
+    Body {
+        args: "const float* in, float* out, const unsigned long long* table, int rank, int rows".into(),
+        constants: format!("    constexpr int WIDTH = {width} / {vec};\n    constexpr int EACH = {each} / {vec};\n"),
+        shared: "",
+        locals: format!(
+            "    {t}* mine = ({t}*)table[rank];\n    const {t}* src = (const {t}*)in;\n    {t}* dst = ({t}*)out;\n{STRIDE}    size_t total = (size_t)rows * EACH;\n    int own = min(WIDTH - rank * EACH, EACH);\n"
+        ),
+        phases: vec![stage, collect],
+    }
 }
 
 pub fn emit_peer_probe() -> KirSource {
@@ -164,12 +179,13 @@ pub fn emit_allreduce(kernels: &[AllReduceKernel]) -> Result<KirSource, AllReduc
     let mut out = format!("constexpr int AR_RANKS = {};\n", first.ranks);
     out.push_str(&prim::library(crate::allreduce::MAX_BLOCKS, SPIN_LIMIT));
     for k in kernels {
-        out.push_str(&match k.mode {
+        let body = match k.mode {
             Mode::OneShot => one_shot(k),
             Mode::TwoShot => two_shot(k),
             Mode::AddRmsNorm { width, eps } => add_rmsnorm(k, width, eps),
-            Mode::Gather { width, each } => gather(k, width, each),
-        });
+            Mode::Gather { width, each } => gather(width, each),
+        };
+        out.push_str(&body.emit(k));
     }
     Ok(KirSource::emitted(out))
 }
