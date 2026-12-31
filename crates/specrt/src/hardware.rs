@@ -371,6 +371,23 @@ pub fn format_uuid(bytes: &[std::ffi::c_char; 16]) -> String {
     format!("GPU-{}-{}-{}-{}-{}", hex(0..4), hex(4..6), hex(6..8), hex(8..10), hex(10..16))
 }
 
+pub fn cuda_uuids() -> Option<Vec<String>> {
+    use cudarc::driver::{result, sys::CUresult};
+    if !cuda_present() {
+        return None;
+    }
+    match result::init() {
+        Ok(()) => {}
+        Err(e) if e.0 == CUresult::CUDA_ERROR_NO_DEVICE => return Some(Vec::new()),
+        Err(e) => {
+            tracing::warn!(error = ?e, "CUDA did not start, the visible GPUs are unknown");
+            return None;
+        }
+    }
+    let count = result::device::get_count().ok()?;
+    (0..count).map(|i| result::device::get(i).and_then(result::device::get_uuid).map(|u| format_uuid(&u.bytes)).ok()).collect()
+}
+
 pub fn probe_idle_cuda() -> Result<Machine> {
     if !cuda_present() {
         return Err(anyhow!("no CUDA driver library on this machine"));

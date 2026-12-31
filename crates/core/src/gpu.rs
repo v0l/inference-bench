@@ -158,18 +158,31 @@ pub fn parse_nvidia_smi(output: &str) -> Vec<GpuStats> {
         .collect()
 }
 
-pub fn sample() -> Vec<GpuStats> {
-    sample_with("nvidia-smi")
+pub fn visible(stats: Vec<GpuStats>, cuda: Option<&[String]>) -> Vec<GpuStats> {
+    let Some(cuda) = cuda else { return stats };
+    cuda.iter().enumerate().filter_map(|(ordinal, uuid)| stats.iter().find(|s| s.uuid == *uuid).map(|s| GpuStats { index: Some(ordinal as u32), ..s.clone() })).collect()
 }
 
-pub fn sample_with(smi: &str) -> Vec<GpuStats> {
-    let mut stats = Command::new(smi)
+pub fn memory() -> Vec<GpuStats> {
+    visible(machine_gpus("nvidia-smi"), specrt::hardware::cuda_uuids().as_deref())
+}
+
+pub fn sample() -> Vec<GpuStats> {
+    visible(sample_with("nvidia-smi"), specrt::hardware::cuda_uuids().as_deref())
+}
+
+fn machine_gpus(smi: &str) -> Vec<GpuStats> {
+    Command::new(smi)
         .args(["--query-gpu=name,memory.used,memory.total,utilization.gpu,uuid,display_active,index", "--format=csv,noheader,nounits"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| parse_nvidia_smi(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn sample_with(smi: &str) -> Vec<GpuStats> {
+    let mut stats = machine_gpus(smi);
     let apps = Command::new(smi)
         .args(["--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"])
         .output()
@@ -189,6 +202,19 @@ pub fn sample_with(smi: &str) -> Vec<GpuStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_gpus_cuda_can_open_are_kept_and_they_carry_its_ordinals() {
+        let all = parse_nvidia_smi("A, 1000, 97000, 0, GPU-a, Enabled, 0\nB, 2000, 97000, 0, GPU-b, Disabled, 1\nC, 3000, 97000, 0, GPU-c, Disabled, 2\n");
+        let seen = |cuda: Option<&[&str]>| -> Vec<(String, Option<u32>, bool)> {
+            let cuda = cuda.map(|c| c.iter().map(|u| u.to_string()).collect::<Vec<_>>());
+            visible(all.clone(), cuda.as_deref()).into_iter().map(|g| (g.name, g.index, g.display)).collect()
+        };
+        assert_eq!(seen(Some(&["GPU-b"])), [("B".to_string(), Some(0), false)]);
+        assert_eq!(seen(Some(&["GPU-c", "GPU-a"])), [("C".to_string(), Some(0), false), ("A".to_string(), Some(1), true)]);
+        assert!(seen(Some(&[])).is_empty());
+        assert_eq!(seen(None).len(), 3);
+    }
 
     #[test]
     fn a_missing_nvidia_smi_gives_no_gpus_and_no_panic() {
