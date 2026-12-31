@@ -3,12 +3,15 @@ use super::exec::Run;
 use super::{BatchBuffers, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Runtime, SpecRow, cfg, grid};
 use crate::plan::{Buf, Op, Weight};
 use crate::spec::Spec;
-use crate::weights::{Checkpoint, Matrix, NodeMatrix};
+use crate::drafts::Wake;
+use crate::statepool::{DevicePage, PagedRange};
+use crate::weights::{Checkpoint, Matrix, NodeMatrix, Stacked};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::{CudaFunction, CudaSlice, CudaView, LaunchConfig};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::TryRecvError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dims {
@@ -184,6 +187,55 @@ impl Verify {
     }
 }
 
+struct PagedExperts {
+    ranges: Vec<PagedRange>,
+    source: Spec,
+    reading: Option<std::sync::mpsc::Receiver<Result<[Stacked; 3]>>>,
+    filled: usize,
+    borrowed: usize,
+    spare: Vec<DevicePage>,
+    refused: bool,
+}
+
+impl PagedExperts {
+    fn read(&self, layers: usize) -> Result<std::sync::mpsc::Receiver<Result<[Stacked; 3]>>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let spec = self.source.clone();
+        std::thread::Builder::new().name("drafter-experts".into()).spawn(move || {
+            let ck = match Checkpoint::for_repo(&spec.repo) {
+                Ok(ck) => ck.renamed(&spec.tensors),
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            for layer in 0..layers {
+                if tx.send(ck.drafter_experts(&spec, layer)).is_err() {
+                    return;
+                }
+            }
+        })?;
+        Ok(rx)
+    }
+
+    fn unmap(&mut self) -> Vec<DevicePage> {
+        self.reading = None;
+        self.filled = 0;
+        let mut pages: Vec<DevicePage> = self.ranges.iter_mut().flat_map(|r| (0..r.pages()).filter_map(|p| r.unmap(p)).collect::<Vec<_>>()).collect();
+        pages.truncate(std::mem::take(&mut self.borrowed));
+        pages.append(&mut self.spare);
+        pages
+    }
+}
+
+impl Drop for BlockState {
+    fn drop(&mut self) {
+        if self.paged.is_some() {
+            self.layers.iter_mut().filter_map(|l| l.layer.moe.as_mut()).for_each(super::moe::DeviceMoe::leak_paged);
+        }
+    }
+}
+
 impl DrafterMoe {
     fn load(rt: &Runtime, full: &Spec, rows: usize, always: bool) -> Result<Option<DrafterMoe>> {
         let Some(own) = full.drafter_spec().or_else(|| (always && full.moe.is_some()).then(|| full.resident())) else { return Ok(None) };
@@ -212,6 +264,7 @@ pub(super) struct BlockState {
     markov_head: CudaSlice<f32>,
     confidence: CudaSlice<f32>,
     moe: Option<DrafterMoe>,
+    paged: Option<PagedExperts>,
     kernels: HashMap<&'static str, CudaFunction>,
     verify: Verify,
     projected: RefCell<Vec<Option<i32>>>,
@@ -222,7 +275,9 @@ pub(super) struct BlockState {
 }
 
 impl BlockState {
-    pub(super) fn load(rt: &Runtime, spec: &Spec, ck: &Checkpoint, own_kernels: bool) -> Result<BlockState> {
+    pub(super) fn load(rt: &Runtime, spec: &Spec, ck: &Checkpoint, own_kernels: bool, lent: bool) -> Result<BlockState> {
+        let in_pages = lent && ck.drafter()?.is_some() && spec.drafter_moe().is_some_and(|m| m.expert_block.is_some());
+        let mut ranges = Vec::new();
         let (m, _) = spec.block_drafter().context("the spec has no block drafter")?;
         let plan = BlockPlan::from_spec(spec).context("the spec has no block plan")?;
         let k = m.draft_tokens.max(plan.block);
@@ -240,7 +295,11 @@ impl BlockState {
                 mixer: DeviceMixer::None,
                 gate_up: placeholder()?,
                 down: placeholder()?,
-                moe: l.moe.as_ref().map(|m| super::moe::DeviceMoe::upload(stream, m, global, None)).transpose()?,
+                moe: match &l.moe {
+                    Some(m) if in_pages => Some(super::moe::DeviceMoe::upload_paged(stream, m, global, &mut ranges)?),
+                    Some(m) => Some(super::moe::DeviceMoe::upload(stream, m, global, None)?),
+                    None => None,
+                },
                 hyper: l.hyper.iter().map(|v| up(v)).collect::<Result<_, _>>()?,
                 gated: Vec::new(),
                 prelude: None,
@@ -281,6 +340,7 @@ impl BlockState {
             HashMap::new()
         };
         Ok(BlockState {
+            paged: in_pages.then(|| PagedExperts { ranges, source: spec.clone(), reading: None, filled: 0, borrowed: 0, spare: Vec::new(), refused: false }),
             moe,
             kernels,
             verify: Verify::new(rt, k)?,
@@ -306,6 +366,76 @@ impl BlockState {
 impl Runtime {
     pub fn has_block_drafter(&self) -> bool {
         self.block.is_some()
+    }
+
+    pub fn block_experts_paged(&self) -> bool {
+        self.block.as_ref().is_some_and(|b| b.paged.is_some())
+    }
+
+    pub fn wake_block_drafter(&mut self, wait: bool) -> Result<Wake> {
+        let Runtime { block, expert_cache, stream, .. } = self;
+        let Some(b) = block.as_mut() else { return Ok(Wake::Refused) };
+        let Some(paged) = b.paged.as_mut() else { return Ok(Wake::Ready) };
+        let layers = b.layers.len();
+        if paged.filled == layers {
+            return Ok(Wake::Ready);
+        }
+        if paged.refused {
+            return Ok(Wake::Refused);
+        }
+        if paged.reading.is_none() {
+            stream.context().bind_to_thread()?;
+            let bytes = paged.ranges.iter().map(|r| r.pages() * r.granularity()).sum();
+            let mut pages = expert_cache.as_ref().map_or(Ok(Vec::new()), |c| c.lend(stream, bytes))?;
+            let lent = pages.len();
+            let mapped = paged.ranges.iter_mut().try_for_each(|r| (0..r.pages()).try_for_each(|p| r.map(p, pages.pop())));
+            paged.borrowed = lent - pages.len();
+            if let Err(e) = mapped {
+                tracing::warn!(bytes, "no device memory for the drafter's experts, decoding without drafts: {e:#}");
+                pages.extend(paged.unmap());
+                paged.refused = true;
+                if let Some(c) = expert_cache {
+                    c.take_back(stream, pages)?;
+                }
+                return Ok(Wake::Refused);
+            }
+            if let Some(c) = expert_cache {
+                paged.spare = c.take_back(stream, pages)?;
+            }
+            paged.reading = Some(paged.read(layers)?);
+        }
+        while paged.filled < layers {
+            let rx = paged.reading.as_ref().context("the drafter's experts are not being read")?;
+            let stacks = match rx.try_recv() {
+                Ok(s) => s?,
+                Err(TryRecvError::Empty) if wait => rx.recv().context("the drafter's experts stopped loading")??,
+                Err(TryRecvError::Empty) => return Ok(Wake::Loading),
+                Err(e) => return Err(e).context("the drafter's experts stopped loading"),
+            };
+            b.layers[paged.filled].layer.moe.as_mut().context("a drafter layer without experts")?.fill_paged(stream, &stacks)?;
+            paged.filled += 1;
+            if !wait {
+                break;
+            }
+        }
+        if paged.filled < layers {
+            return Ok(Wake::Loading);
+        }
+        paged.reading = None;
+        tracing::info!(expert_slots = expert_cache.as_ref().map_or(0, |c| c.usable_slots()), "drafter experts loaded");
+        Ok(Wake::Ready)
+    }
+
+    pub fn park_block_drafter(&mut self) -> Result<()> {
+        let Some(paged) = self.block.as_mut().and_then(|b| b.paged.as_mut()) else { return Ok(()) };
+        self.stream.context().bind_to_thread()?;
+        self.stream.synchronize()?;
+        let pages = paged.unmap();
+        if let Some(c) = &self.expert_cache {
+            c.take_back(&self.stream, pages)?;
+            tracing::info!(expert_slots = c.usable_slots(), "drafter experts released");
+        }
+        Ok(())
     }
 
     pub fn block_draft_tokens(&self) -> Option<usize> {
@@ -566,6 +696,7 @@ impl Runtime {
         let b = self.block.as_ref().context("the spec has no block drafter or it is off")?;
         let d = &b.dims;
         let (seqs, rows) = (asked.len(), asked.len() * d.n);
+        ensure!(b.paged.as_ref().is_none_or(|p| p.filled == b.layers.len()), "the drafter's experts are not loaded");
         ensure!((1..=d.seqs).contains(&seqs), "{seqs} sequences to draft, the drafter takes 1 to {}", d.seqs);
         ensure!(asked.iter().all(|r| r.slot < self.slots && r.token as usize <= d.vocab), "block draft row out of range");
         ensure!(asked.iter().enumerate().all(|(i, r)| asked[..i].iter().all(|o| o.slot != r.slot)), "a slot is drafted twice in one round");
@@ -727,6 +858,7 @@ impl Runtime {
     }
 
     pub fn block_speculate(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+        ensure!(self.wake_block_drafter(true)? == Wake::Ready, "no device memory for the drafter");
         let drafts = self.block_drafts(rows)?;
         self.block_verify(rows, &super::block_draft::first_tokens(&drafts, k)?)
     }

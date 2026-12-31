@@ -1,6 +1,6 @@
 use super::{DeviceLayer, Runtime, cfg};
 use crate::weights::{MoeWeights, Stacked};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use cudarc::driver::{CudaFunction, CudaSlice, DevicePtr, LaunchConfig};
 use std::sync::Arc;
 
@@ -126,6 +126,13 @@ impl StackWeights {
         }
     }
 
+    fn leak_blocks(self) {
+        if let StackWeights::Block { packed, scales, .. } = self {
+            packed.leak();
+            scales.leak();
+        }
+    }
+
     fn suffix(&self) -> &'static str {
         match self {
             StackWeights::Bf16(_) => "bf16",
@@ -154,6 +161,45 @@ impl DeviceMoe {
             }
             (stacks, _) => stacks,
         };
+        Self::around(stream, m, index, stacks, host)
+    }
+
+    pub(super) fn upload_paged(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, ranges: &mut Vec<crate::statepool::PagedRange>) -> Result<Self> {
+        let rows = m.shared.as_ref().map(|r| r.iter().map(Some).collect::<Vec<_>>()).unwrap_or_else(|| vec![None; 3]);
+        let mut stacks = Vec::new();
+        for (s, shared) in [&m.gate, &m.up, &m.down].into_iter().zip(rows) {
+            let Stacked::Block { packed, scales } = s else { anyhow::bail!("only block experts are held in pages") };
+            let mut room = |len: usize| -> Result<CudaSlice<u8>> {
+                let range = crate::statepool::PagedRange::reserve(stream.context(), len)?;
+                let slice = range.slice(stream, len);
+                ranges.push(range);
+                Ok(slice)
+            };
+            stacks.push(StackWeights::Block { packed: room(packed.len())?, scales: room(scales.len())?, shared: shared.map(|v| stream.clone_htod(v)).transpose()? });
+        }
+        let [gate, up, down] = <[StackWeights; 3]>::try_from(stacks).map_err(|_| anyhow::anyhow!("three expert stacks"))?;
+        Self::around(stream, m, index, Some(Stacks { gate, up, down }), None)
+    }
+
+    pub(super) fn fill_paged(&mut self, stream: &Arc<cudarc::driver::CudaStream>, from: &[Stacked; 3]) -> Result<()> {
+        let st = self.stacks.as_mut().context("the experts are not resident")?;
+        for (to, from) in [&mut st.gate, &mut st.up, &mut st.down].into_iter().zip(from) {
+            let (StackWeights::Block { packed, scales, .. }, Stacked::Block { packed: p, scales: s }) = (to, from) else { anyhow::bail!("only block experts are held in pages") };
+            stream.memcpy_htod(p, packed)?;
+            stream.memcpy_htod(s, scales)?;
+        }
+        Ok(stream.synchronize()?)
+    }
+
+    pub(super) fn leak_paged(&mut self) {
+        if let Some(st) = self.stacks.take() {
+            st.gate.leak_blocks();
+            st.up.leak_blocks();
+            st.down.leak_blocks();
+        }
+    }
+
+    fn around(stream: &Arc<cudarc::driver::CudaStream>, m: &MoeWeights, index: usize, stacks: Option<Stacks>, host: Option<experts::HostExperts>) -> Result<Self> {
         Ok(DeviceMoe {
             index,
             stacks,

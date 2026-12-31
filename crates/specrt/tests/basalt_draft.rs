@@ -108,6 +108,49 @@ fn host_tensors(pack: &specrt::basalt::Pack, spec: &Spec, config: &BlockDraftCon
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn a_parked_drafter_lends_its_memory_and_drafts_the_same_after_waking() {
+    use specrt::drafts::Wake;
+    let (dir, _) = packs::open("parked", packs::PACKS[0]);
+    let path = packs::with_engram_table(&dir, packs::PACKS[0], "f8");
+    let mut spec = drafting(&path);
+    let prompt = prompt();
+    let mut fixed = runtime(&spec);
+    assert!(!fixed.block_experts_paged());
+    let want = with_drafts(&mut fixed, &prompt);
+    let row = SpecRow { slot: 0, token: want[0], pos: prompt.len(), sampling: Sampling::GREEDY, step: 1, max_accept: 5 };
+    let first = |rt: &mut Runtime| {
+        let mut st = rt.stepper().unwrap();
+        rt.prefill_slot(&mut st, 0, &prompt, 0, Some((Sampling::GREEDY, 0))).unwrap();
+        rt.block_drafts(&[row]).unwrap().remove(0).tokens
+    };
+    let drafts = first(&mut fixed);
+    drop(fixed);
+
+    spec.runtime.offload.vram_budget = u64::MAX / 4;
+    spec.runtime.offload.policy = specrt::offload::Policy::Lru;
+    let pages = CONTEXT.div_ceil(specrt::codegen::PAGE);
+    let layout = Layout { max_ctx: CONTEXT, slots: 1, kv_blocks: pages, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
+    let mut rt = Runtime::load_layout(&spec, layout).unwrap_or_else(|e| panic!("{e:#}"));
+    rt.set_block_table(0, &(0..pages as u32).collect::<Vec<_>>()).unwrap();
+    rt.acquire_state(0).unwrap();
+    assert!(rt.block_experts_paged());
+    assert!(rt.block_drafts(&[row]).is_err(), "drafted without its experts");
+    let whole = rt.usable_expert_slots();
+    let free = || cudarc::driver::CudaContext::new(0).unwrap().mem_get_info().unwrap().0;
+    let mut parked = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(rt.wake_block_drafter(true).unwrap(), Wake::Ready);
+        assert_eq!(first(&mut rt), drafts);
+        rt.park_block_drafter().unwrap();
+        assert!(rt.usable_expert_slots() >= whole);
+        parked.push((rt.usable_expert_slots(), free()));
+    }
+    assert_eq!(parked[1], parked[2], "a cycle keeps memory or loses slots");
+    assert_eq!(with_drafts(&mut rt, &prompt), want);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn an_mxfp4_pack_drafts_like_its_host_reference_and_keeps_the_greedy_output() {
     drafts_like_its_host_reference(packs::PACKS[0], |_| {});
 }

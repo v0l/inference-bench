@@ -561,6 +561,15 @@ impl SlotBook {
         self.reserved.truncate(keep);
     }
 
+    pub fn extend(&mut self, slots: usize) {
+        let slots = slots.max(self.page_of.len());
+        self.page_of.resize(slots, None);
+        self.last_use.resize(slots, 0);
+        self.uses.resize(slots, 0);
+        self.pinned.resize(slots, false);
+        self.reserved.resize(slots, false);
+    }
+
     pub fn unpin_all(&mut self) {
         self.pinned.iter_mut().for_each(|p| *p = false);
     }
@@ -1842,6 +1851,20 @@ mod tests {
         b.retire(2);
         assert_eq!((b.slots(), b.resident(1), b.resident(2), b.resident(3)), (2, Some(1), None, None));
         assert!((10..20).all(|page| b.acquire(page, false, false).unwrap().slot < 2));
+    }
+
+    #[test]
+    fn slots_given_back_are_empty_and_used_before_anything_is_evicted() {
+        let mut b = SlotBook::new(4, Policy::Lru);
+        for page in 0..4 {
+            b.acquire(page, false, false).unwrap();
+        }
+        b.retire(2);
+        b.extend(4);
+        assert_eq!((b.slots(), b.resident_count()), (4, 2));
+        let got: Vec<Acquired> = (10..12).map(|page| b.acquire(page, false, false).unwrap()).collect();
+        assert!(got.iter().all(|a| a.slot >= 2 && a.copy && a.evicted.is_none()), "{got:?}");
+        assert_eq!((b.resident(0), b.resident(1)), (Some(0), Some(1)));
     }
 
     #[test]

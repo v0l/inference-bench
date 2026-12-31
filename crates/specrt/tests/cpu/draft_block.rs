@@ -307,16 +307,16 @@ fn v41_spec() -> specrt::spec::Spec {
 }
 
 #[test]
-fn a_v41_spec_does_not_load_the_block_drafter_unless_speculation_is_turned_on() {
+fn a_v41_spec_drafts_by_default_and_loads_no_drafter_when_speculation_is_off() {
     let json = std::fs::read_to_string(root().join("tiny-deepseek-v41/config.json")).unwrap();
-    let spec = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
-    assert!(spec.block_drafter().is_none(), "serving a V4.1 checkpoint must not need its mtp tensors until speculation is on");
-    assert!(spec.speculative().is_none());
+    let on = specrt::spec::Spec::from_hf_config_serving(&json).unwrap();
+    assert!(on.block_drafter().is_some());
+    assert!(on.speculative().is_none());
+    let mut spec = on.clone();
+    specrt::serve::SpeculativeOptions { enabled: Some(false), ..Default::default() }.apply(&mut spec).unwrap();
+    assert!(spec.block_drafter().is_none(), "a V4.1 checkpoint must not need its mtp tensors with speculation off");
     let plan = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Decode, true);
     assert!(plan.block_draft.is_empty());
-    let mut on = spec.clone();
-    on.mtp.as_mut().unwrap().speculate = true;
-    assert!(on.block_drafter().is_some());
 }
 
 #[test]

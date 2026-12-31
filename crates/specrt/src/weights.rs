@@ -2741,13 +2741,7 @@ impl Checkpoint {
         let (h, inter, e) = (spec.dims.hidden, m.expert_intermediate, m.experts);
         ensure!(m.shared_slots() == 1, "a pack's drafter has one shared expert, the spec has {}", m.shared_slots());
         let dims = [("gate", inter, h), ("up", inter, h), ("down", h, inter)];
-        let routed = |(which, rows, cols): (&str, usize, usize)| -> Result<Stacked> {
-            let (info, data) = self.gguf_tensor(g, &format!("{p}.mlp.experts.{which}_proj.weight"), &[e, rows, cols])?;
-            ensure!(info.kind == GgmlType::Other(crate::basalt::MXFP4_TYPE), "{} is {}, not MXFP4", info.name, info.kind.name());
-            let each = data.len() / e;
-            let (packed, scales) = padded_mxfp4(&data[m.first_expert() * each..(m.first_expert() + m.local_experts()) * each], cols)?;
-            Ok(Stacked::Block { packed, scales })
-        };
+        let [gate, up, down] = self.drafter_routed(g, spec, p)?;
         let shared = |(which, rows, cols): (&str, usize, usize)| -> Result<Vec<u16>> { Ok(self.bf16(&format!("{p}.mlp.{}.{which}_proj.weight", m.shared_module), &[rows, cols])?.into_owned()) };
         Ok(MoeWeights {
             router: self.bf16(&format!("{p}.mlp.{}.weight", m.router_module), &[e, h])?.into_owned(),
@@ -2759,11 +2753,31 @@ impl Checkpoint {
             down_bias: None,
             hash_table: None,
             norms: None,
-            gate: routed(dims[0])?,
-            up: routed(dims[1])?,
-            down: routed(dims[2])?,
+            gate,
+            up,
+            down,
             shared: Some([shared(dims[0])?, shared(dims[1])?, shared(dims[2])?]),
         })
+    }
+
+    fn drafter_routed(&self, g: &Gguf, spec: &Spec, p: &str) -> Result<[Stacked; 3]> {
+        let m = spec.moe.as_ref().context("no [moe]")?;
+        let (h, inter, e) = (spec.dims.hidden, m.expert_intermediate, m.experts);
+        let routed = |(which, rows, cols): (&str, usize, usize)| -> Result<Stacked> {
+            let (info, data) = self.gguf_tensor(g, &format!("{p}.mlp.experts.{which}_proj.weight"), &[e, rows, cols])?;
+            ensure!(info.kind == GgmlType::Other(crate::basalt::MXFP4_TYPE), "{} is {}, not MXFP4", info.name, info.kind.name());
+            let each = data.len() / e;
+            let (packed, scales) = padded_mxfp4(&data[m.first_expert() * each..(m.first_expert() + m.local_experts()) * each], cols)?;
+            Ok(Stacked::Block { packed, scales })
+        };
+        Ok([routed(("gate", inter, h))?, routed(("up", inter, h))?, routed(("down", h, inter))?])
+    }
+
+    pub fn drafter_experts(&self, spec: &Spec, layer: usize) -> Result<[Stacked; 3]> {
+        let own = spec.drafter_spec().context("the drafter has no experts of its own")?;
+        let drafter = self.drafter()?.context("the checkpoint has no drafter section")?;
+        let g = drafter.gguf.as_ref().context("the drafter is not a GGUF section")?;
+        drafter.drafter_routed(g, &own, &format!("mtp.{layer}"))
     }
 
     fn pack_moe_stacks(&self, pack: &crate::basalt::Pack, spec: &Spec, p: &str, shared_module: &str) -> Result<(Stacked, Stacked, Stacked)> {

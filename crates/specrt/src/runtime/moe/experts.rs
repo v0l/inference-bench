@@ -609,6 +609,31 @@ impl ExpertCache {
         Ok(out)
     }
 
+    pub(in crate::runtime) fn take_back(&self, compute: &Arc<CudaStream>, mut pages: Vec<DevicePage>) -> Result<Vec<DevicePage>> {
+        let mut ranges = self.lent.lock().unwrap();
+        compute.synchronize()?;
+        self.copy.synchronize()?;
+        let mut g = self.state.lock().unwrap();
+        while g.book.slots() < self.slots {
+            let slot = g.book.slots();
+            let bare: Vec<(usize, usize)> = ranges
+                .iter()
+                .zip(&self.parts)
+                .enumerate()
+                .filter(|(_, (_, p))| !p.shared)
+                .flat_map(|(i, (r, p))| r.covering(slot * p.per..(slot + 1) * p.per).filter(|&at| !r.is_mapped(at)).map(move |at| (i, at)))
+                .collect();
+            if bare.len() > pages.len() {
+                break;
+            }
+            for (i, at) in bare {
+                ranges[i].map(at, pages.pop())?;
+            }
+            g.book.extend(slot + 1);
+        }
+        Ok(pages)
+    }
+
     pub(in crate::runtime) fn stats(&self) -> OffloadStats {
         let g = self.state.lock().unwrap();
         let mut s = g.scored.as_ref().map_or(g.book.stats, |b| b.stats);

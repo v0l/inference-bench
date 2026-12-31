@@ -1842,20 +1842,20 @@ impl Runtime {
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
         }
+        let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
         if spec.block_drafter().is_some() && role.whole() {
             rt.block = Some(match tp {
-                None => block_device::BlockState::load(&rt, spec, &checkpoint, false)?,
+                None => block_device::BlockState::load(&rt, spec, &checkpoint, false, elastic)?,
                 Some(_) => {
                     let mut whole = staged_spec(&full, StageRange::whole(&full), None)?.spec;
                     if let (Some(all), Some(own)) = (whole.moe.as_mut(), spec.moe.as_ref()) {
                         all.local = own.local;
                     }
-                    block_device::BlockState::load(&rt, &whole, &Checkpoint::for_repo(&whole.repo)?.renamed(&whole.tensors), true)?
+                    block_device::BlockState::load(&rt, &whole, &Checkpoint::for_repo(&whole.repo)?.renamed(&whole.tensors), true, elastic)?
                 }
             });
         }
         let block = kv_block_bytes(spec, layout.kv_planes);
-        let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
         let reserve = if elastic { 0 } else { crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block) };
         rt.build_expert_cache(weight_bytes, reserve, elastic, range.start, tp.map(|(_, rank, fabric)| (rank, fabric)))?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
@@ -2116,6 +2116,10 @@ impl Runtime {
 
     pub fn kv_mapped_bytes(&self) -> Option<usize> {
         self.elastic_kv.as_ref().map(|kv| kv.mapped_bytes())
+    }
+
+    pub fn usable_expert_slots(&self) -> usize {
+        self.expert_cache.as_ref().map_or(0, |c| c.usable_slots())
     }
 
     fn lends_expert_slots(&self) -> bool {

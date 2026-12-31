@@ -74,6 +74,10 @@ impl PagedRange {
         self.granularity
     }
 
+    pub fn pages(&self) -> usize {
+        self.pages
+    }
+
     pub fn mapped_bytes(&self) -> usize {
         self.held.len() * self.granularity
     }

@@ -123,6 +123,8 @@ pub struct HostSeq {
     pub payload: Box<dyn Any + Send>,
 }
 
+use crate::drafts::Wake;
+
 pub trait Executor {
     fn measured_step_secs(&mut self) -> Option<f64> {
         None
@@ -200,6 +202,15 @@ pub trait Executor {
     }
     fn drafts_blocks(&self) -> bool {
         false
+    }
+    fn parks_drafter(&self) -> bool {
+        false
+    }
+    fn wake_drafter(&mut self, _wait: bool) -> Result<Wake> {
+        Ok(Wake::Ready)
+    }
+    fn park_drafter(&mut self) -> Result<()> {
+        Ok(())
     }
     fn draft_blocks(&mut self, _rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
         bail!("this executor has no block drafter")
@@ -409,6 +420,18 @@ impl Executor for GpuExecutor {
 
     fn drafts_blocks(&self) -> bool {
         self.rt.has_block_drafter()
+    }
+
+    fn parks_drafter(&self) -> bool {
+        self.rt.block_experts_paged()
+    }
+
+    fn wake_drafter(&mut self, wait: bool) -> Result<Wake> {
+        self.rt.wake_block_drafter(wait)
+    }
+
+    fn park_drafter(&mut self) -> Result<()> {
+        self.rt.park_block_drafter()
     }
 
     fn draft_blocks(&mut self, rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
@@ -885,7 +908,7 @@ impl<E: Executor> Scheduler<E> {
         let cache = (cfg.prefix_cache.enabled && exec.supports_prefix_cache()).then(|| PrefixCache::new(&cfg.prefix_cache, exec.hybrid()));
         let mut exec = exec;
         let chooser = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && !exec.drafts_blocks()).then(|| crate::drafts::DraftChooser::new(exec.draft_tokens()));
-        let windows = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && exec.drafts_blocks()).then(crate::drafts::WindowChooser::default);
+        let windows = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && exec.drafts_blocks()).then(|| crate::drafts::WindowChooser::new(exec.parks_drafter()));
         if cfg.swap_space_bytes > 0 {
             exec.set_host_limit(cfg.swap_space_bytes as usize);
         }
@@ -1675,6 +1698,20 @@ impl<E: Executor> Scheduler<E> {
         let limit = self.exec.draft_tokens();
         let spec: Vec<SpecRow> = rows.iter().map(|(i, r)| self.spec_row(*i, r)).collect();
         let Some(chooser) = self.windows.as_mut() else { return Ok(false) };
+        match chooser.residency(rows.len()) {
+            Some(true) => {
+                let got = self.exec.wake_drafter(false)?;
+                if got == Wake::Refused {
+                    self.exec.park_drafter()?;
+                }
+                chooser.woken(got);
+            }
+            Some(false) => {
+                self.exec.park_drafter()?;
+                chooser.parked();
+            }
+            None => {}
+        }
         let running = &self.running;
         let asked: Vec<crate::drafts::WindowRow> = rows
             .iter()
@@ -1725,7 +1762,7 @@ impl<E: Executor> Scheduler<E> {
         chooser.observe_verify(rows.len() + windows.iter().sum::<usize>(), secs, load);
         let accepted: usize = out.iter().map(|o| o.len() - 1).sum();
         tracing::debug!(sequences = rows.len(), drafted = drafting.len(), ?windows, accepted, draft_ms = draft_secs * 1e3, verify_ms = secs * 1e3, load_ms = load * 1e3, "block draft round");
-        chooser.observe_round(rows.len(), rows.len() + accepted, draft_secs + secs);
+        chooser.observe_round(&out.iter().map(Vec::len).collect::<Vec<_>>(), draft_secs + secs);
         for ((s, sampled), o) in stated.iter().zip(&sampled).zip(&out) {
             chooser.observe_accepts(*sampled, s, o.len() - 1);
         }

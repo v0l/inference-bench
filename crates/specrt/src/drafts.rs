@@ -256,11 +256,31 @@ const PLAIN_ROUNDS: usize = 3;
 const JUDGED_ROUNDS: u32 = 8;
 const FIRST_HOLD: u32 = 32;
 const LAST_HOLD: u32 = 1024;
+const PARKED_HOLD: u32 = 1024;
+const LAST_PARKED_HOLD: u32 = 1 << 16;
+const STEADY_ROUNDS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Residency {
+    #[default]
+    Fixed,
+    Parked,
+    Waking,
+    Awake,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Wake {
+    Ready,
+    Loading,
+    Refused,
+}
 
 #[derive(Debug, Default)]
 struct Verdict {
     rounds: u32,
-    tokens: usize,
+    tokens: Vec<usize>,
     secs: f64,
     held: u32,
     hold: u32,
@@ -356,6 +376,9 @@ pub struct WindowChooser {
     draft: RowCosts,
     load_per_row: f64,
     plain_run: usize,
+    residency: Residency,
+    steady: (usize, u32),
+    unshared: RowCosts,
     calibration: [Calibration; 2],
     since_plain: HashMap<usize, u32>,
     verdicts: HashMap<usize, Verdict>,
@@ -367,6 +390,41 @@ pub fn stated_chance(confidence: f32) -> f64 {
 }
 
 impl WindowChooser {
+    pub fn new(parks: bool) -> Self {
+        WindowChooser { residency: if parks { Residency::Parked } else { Residency::Fixed }, ..Default::default() }
+    }
+
+    fn held(&self, sequences: usize) -> bool {
+        self.verdicts.iter().any(|(&n, v)| v.held > 0 && (n == sequences || (n > 1 && n < sequences && self.residency != Residency::Fixed)))
+    }
+
+    pub fn residency(&mut self, sequences: usize) -> Option<bool> {
+        if self.steady.0 != sequences {
+            self.steady = (sequences, 0);
+        }
+        self.steady.1 += 1;
+        let wanted = sequences == 1 || !self.held(sequences);
+        let settled = self.steady.1 > STEADY_ROUNDS;
+        match self.residency {
+            Residency::Waking if wanted => Some(true),
+            Residency::Parked if wanted && settled => Some(true),
+            Residency::Waking | Residency::Awake if !wanted && settled => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn woken(&mut self, wake: Wake) {
+        self.residency = match wake {
+            Wake::Ready => Residency::Awake,
+            Wake::Loading => Residency::Waking,
+            Wake::Refused => Residency::Refused,
+        };
+    }
+
+    pub fn parked(&mut self) {
+        self.residency = Residency::Parked;
+    }
+
     pub fn chosen(&self) -> &std::collections::BTreeMap<usize, u64> {
         &self.chosen
     }
@@ -380,7 +438,8 @@ impl WindowChooser {
     fn plain_secs(&self, rows: usize) -> Option<f64> {
         let points = self.plain.latest();
         let points = if points.is_empty() { self.verify_points() } else { points };
-        Some(cost_at(&points, rows)? + self.load_per_row * rows as f64)
+        let shared = cost_at(&points, rows)? + self.load_per_row * rows as f64;
+        Some(self.unshared.points().get(&rows).map_or(shared, |&t| t.min(shared)))
     }
 
     fn best_windows(&self, chances: &[Vec<f64>], spent: f64) -> Option<(Vec<usize>, f64)> {
@@ -413,8 +472,9 @@ impl WindowChooser {
         if *since > PLAIN_EVERY || !self.plain.at.contains_key(&rows.len()) {
             return vec![false; rows.len()];
         }
-        if let Some(v) = self.verdicts.get_mut(&rows.len()).filter(|v| v.held > 0) {
-            v.held -= 1;
+        let held = self.held(rows.len());
+        self.verdicts.iter_mut().filter(|(n, _)| **n <= rows.len()).for_each(|(_, v)| v.held = v.held.saturating_sub(1));
+        if held || !matches!(self.residency, Residency::Fixed | Residency::Awake) {
             return vec![false; rows.len()];
         }
         self.pick(rows)
@@ -468,17 +528,20 @@ impl WindowChooser {
         }
     }
 
-    pub fn observe_round(&mut self, sequences: usize, tokens: usize, secs: f64) {
+    pub fn observe_round(&mut self, tokens: &[usize], secs: f64) {
+        let sequences = tokens.len();
         let Some(plain) = self.plain_secs(sequences) else { return };
         let v = self.verdicts.entry(sequences).or_default();
         v.rounds += 1;
-        v.tokens += tokens;
+        v.tokens.resize(sequences, 0);
+        v.tokens.iter_mut().zip(tokens).for_each(|(sum, t)| *sum += t);
         v.secs += secs;
         if v.rounds < JUDGED_ROUNDS {
             return;
         }
-        let slower = (v.tokens as f64) * plain < v.secs * sequences as f64;
-        let hold = if slower { (v.hold * 2).clamp(FIRST_HOLD, LAST_HOLD) } else { 0 };
+        let slower = v.secs * v.tokens.iter().map(|&t| 1.0 / t.max(1) as f64).sum::<f64>() > plain * sequences as f64;
+        let (first, last) = if self.residency != Residency::Fixed && sequences > 1 { (PARKED_HOLD, LAST_PARKED_HOLD) } else { (FIRST_HOLD, LAST_HOLD) };
+        let hold = if slower { (v.hold * 2).clamp(first, last) } else { 0 };
         *v = Verdict { held: hold, hold, ..Default::default() };
     }
 
@@ -494,6 +557,9 @@ impl WindowChooser {
             self.plain_run = 0;
         }
         self.plain.push(rows, secs - load);
+        if self.residency == Residency::Parked {
+            self.unshared.push(rows, secs);
+        }
         self.observe_load(rows, load);
     }
 
@@ -553,7 +619,7 @@ mod window_tests {
                         c.observe_accepts(false, &given[i][..w], accept[i].min(w));
                         tokens += accept[i].min(w);
                     }
-                    c.observe_round(n, tokens, spent + secs(n + extra));
+                    c.observe_round(&windows.iter().zip(accept).map(|(&w, &a)| 1 + a.min(w)).collect::<Vec<_>>(), spent + secs(n + extra));
                     return (spent + secs(n + extra), tokens);
                 }
             }
@@ -674,7 +740,7 @@ mod window_tests {
             let drafts = c.sequences(&rows).iter().any(|&d| d);
             let (secs, got) = if drafts { (0.1, 9) } else { (0.06, 8) };
             if drafts {
-                c.observe_round(8, got, secs);
+                c.observe_round(&[2, 1, 1, 1, 1, 1, 1, 1], secs);
             } else {
                 c.observe_plain(8, secs, 0.0);
             }
@@ -683,6 +749,38 @@ mod window_tests {
         }
         let plain = 8.0 / 0.06;
         assert!(tokens as f64 / time > 0.95 * plain, "{} against {plain}", tokens as f64 / time);
+    }
+
+    #[test]
+    fn a_batch_that_drafts_slower_gives_the_memory_back_and_one_request_takes_it_again() {
+        let mut c = WindowChooser::new(true);
+        let outlook = Outlook { chances: vec![0.95; 5], ..Default::default() };
+        let (mut moves, mut awake) = (Vec::new(), false);
+        for (n, rounds) in [(8, 600), (1, 100), (8, 300)] {
+            let rows = vec![WindowRow { outlook: &outlook, sampled: false, room: 5 }; n];
+            for _ in 0..rounds {
+                match c.residency(n) {
+                    Some(true) => {
+                        c.woken(Wake::Ready);
+                        awake = true;
+                        moves.push((n, true));
+                    }
+                    Some(false) => {
+                        c.parked();
+                        awake = false;
+                        moves.push((n, false));
+                    }
+                    None => {}
+                }
+                if c.sequences(&rows).iter().any(|&d| d) {
+                    assert!(awake, "drafted while parked");
+                    c.observe_round(&vec![if n == 1 { 5 } else { 2 }; n], if n == 1 { 0.05 } else { 0.16 });
+                } else {
+                    c.observe_plain(n, 0.02 + 0.005 * n as f64, 0.0);
+                }
+            }
+        }
+        assert_eq!(moves, [(8, true), (8, false), (1, true), (8, false)]);
     }
 
     #[test]

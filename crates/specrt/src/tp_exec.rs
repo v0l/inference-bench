@@ -11,8 +11,11 @@ const RANK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(kir::al
 
 type Job = Box<dyn FnOnce(&mut Rank) -> Result<Reply> + Send>;
 
+use crate::drafts::Wake;
+
 pub enum Reply {
     Unit,
+    Ready(Wake),
     Token(Option<u32>),
     Tokens(Vec<u32>),
     Fused(Vec<u32>, Option<u32>),
@@ -43,6 +46,7 @@ pub struct TpExecutor {
     chunk: usize,
     draft_tokens: usize,
     speculation_cap: usize,
+    parks_drafter: bool,
     hybrid: bool,
     root: Hash,
     spec: Spec,
@@ -132,6 +136,7 @@ impl TpExecutor {
             chunk: 0,
             draft_tokens: 0,
             speculation_cap: 0,
+            parks_drafter: false,
             hybrid: spec.linear_layers() > 0,
             root: crate::prefix::bare_namespace(""),
             spec: spec.clone(),
@@ -153,6 +158,7 @@ impl TpExecutor {
                 r.rt.prefill_chunk_limit() as u32,
                 r.rt.draft_tokens().or(r.rt.block_draft_tokens()).unwrap_or(0) as u32,
                 r.rt.block_speculation_cap().unwrap_or_else(|| r.rt.speculation_cap()) as u32,
+                u32::from(r.rt.block_experts_paged()),
             ]))
         })?;
         let first = match &facts[0] {
@@ -171,6 +177,7 @@ impl TpExecutor {
         exec.chunk = first[3] as usize;
         exec.draft_tokens = first[4] as usize;
         exec.speculation_cap = first[5] as usize;
+        exec.parks_drafter = first[6] != 0;
         exec.fuse = false;
         exec.encoder = match exec.lead(|r| Ok(Reply::Encoder(r.rt.media_encoder())))? {
             Reply::Encoder(e) => e,
@@ -423,6 +430,20 @@ impl Executor for TpExecutor {
         self.draft_tokens > 0 && self.spec.block_drafter().is_some()
     }
 
+    fn parks_drafter(&self) -> bool {
+        self.parks_drafter
+    }
+
+    fn wake_drafter(&mut self, wait: bool) -> Result<Wake> {
+        let replies = self.all(move |r| Ok(Reply::Ready(r.rt.wake_block_drafter(wait)?)))?;
+        Ok(replies.iter().map(|r| if let Reply::Ready(w) = r { *w } else { Wake::Refused }).max().unwrap_or(Wake::Refused))
+    }
+
+    fn park_drafter(&mut self) -> Result<()> {
+        self.all(|r| r.rt.park_block_drafter().map(|_| Reply::Unit))?;
+        Ok(())
+    }
+
     fn draft_blocks(&mut self, rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
         let rows = rows.to_vec();
         let replies = self.all(move |r| Ok(Reply::Drafted(r.rt.block_drafts(&rows)?)))?;
@@ -442,6 +463,7 @@ impl Executor for TpExecutor {
 
     fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
         if self.drafts_blocks() {
+            anyhow::ensure!(self.wake_drafter(true)? == Wake::Ready, "no device memory for the drafter");
             let drafts = self.draft_blocks(rows)?;
             return self.verify_blocks(rows, &crate::runtime::block_draft::first_tokens(&drafts, k)?);
         }
