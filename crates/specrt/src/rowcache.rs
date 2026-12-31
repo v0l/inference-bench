@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -155,17 +156,36 @@ impl<S: RowSource> RowCache<S> {
                 }
             }
         }
+        if missing.is_empty() {
+            return Ok(());
+        }
         let mut seen: HashMap<usize, usize> = HashMap::new();
+        let mut first: Vec<usize> = Vec::new();
+        for &(i, id) in &missing {
+            seen.entry(id).or_insert_with(|| {
+                first.push(id);
+                i
+            });
+        }
+        self.misses.fetch_add(missing.len() as u64, Ordering::Relaxed);
+        let read = |&id: &usize| -> Result<Box<[u8]>> {
+            let mut row = vec![0u8; rb];
+            self.src.read_row(id, &mut row)?;
+            Ok(row.into())
+        };
+        let rows: Vec<Box<[u8]>> = first.par_iter().with_max_len(1).map(read).collect::<Result<_>>()?;
+        self.read_bytes.fetch_add((rows.len() * rb) as u64, Ordering::Relaxed);
+        let mut g = self.inner.lock().expect("row cache lock");
+        for (id, row) in first.iter().zip(rows) {
+            let i = seen[id];
+            out[i * rb..(i + 1) * rb].copy_from_slice(&row);
+            g.insert(*id, row, self.cap);
+        }
         for (i, id) in missing {
-            self.misses.fetch_add(1, Ordering::Relaxed);
-            if let Some(&first) = seen.get(&id) {
-                out.copy_within(first * rb..(first + 1) * rb, i * rb);
-                continue;
+            let from = seen[&id];
+            if from != i {
+                out.copy_within(from * rb..(from + 1) * rb, i * rb);
             }
-            self.src.read_row(id, &mut out[i * rb..(i + 1) * rb])?;
-            self.read_bytes.fetch_add(rb as u64, Ordering::Relaxed);
-            seen.insert(id, i);
-            self.inner.lock().expect("row cache lock").insert(id, out[i * rb..(i + 1) * rb].into(), self.cap);
         }
         Ok(())
     }
@@ -231,6 +251,18 @@ mod tests {
             out.copy_from_slice(&(id as u32).to_le_bytes());
             Ok(())
         }
+    }
+
+    #[test]
+    fn missing_rows_are_read_at_the_same_time_and_land_in_order() {
+        let (c, reads) = cache(30, 100);
+        let ids: Vec<i32> = (0..8).chain([3, 3, 0]).collect();
+        let mut out = Vec::new();
+        let started = Instant::now();
+        c.gather(&ids, &mut out).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(8 * 30));
+        assert_eq!(decode(&out), ids.iter().map(|&i| i as u32).collect::<Vec<_>>());
+        assert_eq!((reads.load(Ordering::SeqCst), c.stats().misses), (8, 11));
     }
 
     fn cache(delay_ms: u64, rows: u64) -> (Arc<RowCache<Slow>>, Arc<AtomicU64>) {
