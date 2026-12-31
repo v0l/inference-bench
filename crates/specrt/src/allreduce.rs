@@ -115,6 +115,11 @@ pub struct Fabric {
     transport: Transport,
     capacity_bytes: usize,
     meeting: Option<Arc<Rendezvous<CudaEvent>>>,
+    host_room: Rendezvous<u64>,
+}
+
+fn even_share(rooms: &[u64]) -> u64 {
+    rooms.iter().min().map_or(0, |least| least / rooms.len() as u64)
 }
 
 fn enable_peers(ctxs: &[Arc<CudaContext>]) -> Result<()> {
@@ -308,11 +313,16 @@ impl Fabric {
         }
         data.extend(flags);
         let meeting = share_a_card(&ordinals).then(|| Arc::new(Rendezvous::new(n, Duration::from_secs(BARRIER_SECS))));
-        Ok(Fabric { owned, table: data, ctxs: ctxs.to_vec(), transport, capacity_bytes, meeting })
+        let host_room = Rendezvous::new(n, Duration::from_secs(BARRIER_SECS));
+        Ok(Fabric { owned, table: data, ctxs: ctxs.to_vec(), transport, capacity_bytes, meeting, host_room })
     }
 
     pub fn transport(&self) -> Transport {
         self.transport
+    }
+
+    pub fn share_host_room(&self, rank: usize, room: u64) -> Result<u64> {
+        Ok(even_share(&self.host_room.meet(rank, room)?))
     }
 
     pub fn ranks(&self) -> usize {
@@ -499,6 +509,12 @@ mod tests {
         assert!(share_a_card(&[1, 1]));
         assert!(share_a_card(&[0, 1, 0]));
         assert!(!share_a_card(&[0, 1, 2]));
+    }
+
+    #[test]
+    fn ranks_split_the_host_memory_of_the_one_that_sees_least() {
+        assert_eq!(even_share(&[9_840, 8_000]), 4_000);
+        assert_eq!(even_share(&[9_840, 0]), 0);
     }
 
     #[test]

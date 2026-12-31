@@ -1854,7 +1854,7 @@ impl Runtime {
         let block = kv_block_bytes(spec, layout.kv_planes);
         let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
         let reserve = if elastic { 0 } else { crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block) };
-        rt.build_expert_cache(weight_bytes, reserve, elastic, range.start)?;
+        rt.build_expert_cache(weight_bytes, reserve, elastic, range.start, tp.map(|(_, rank, fabric)| (rank, fabric)))?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -2135,7 +2135,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64, lends: bool, first_layer: usize) -> Result<()> {
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64, lends: bool, first_layer: usize, ranks: Option<(usize, &crate::allreduce::Fabric)>) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -2212,6 +2212,10 @@ impl Runtime {
         tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
         let room = crate::offload::pinned_limit(0, crate::offload::ram_available(), self.spec.runtime.loader.host_budget_bytes());
+        let room = match ranks {
+            Some((rank, fabric)) => fabric.share_host_room(rank, room)?,
+            None => room,
+        };
         cache.keep_evicted(&hosts, off.host_budget, room);
         cache.warm(&self.stream, &hosts, top_k)?;
         self.expert_cache = Some(cache);

@@ -838,6 +838,7 @@ impl ExpertCache {
         let outside = (keeps.iter().filter(|k| **k).count() * self.local).saturating_sub(self.slots);
         let slots = crate::offload::evicted_slots(host_budget, pinned, room, entry as u64, outside);
         if slots == 0 {
+            tracing::info!(host_budget, pinned, room, entry, outside, "no host memory to spare for evicted experts, misses are read from disk");
             return;
         }
         match self.staging_pool.alloc(slots * entry) {
