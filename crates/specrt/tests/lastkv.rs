@@ -218,6 +218,21 @@ fn the_released_config_keeps_one_layer_of_keys_and_values_and_builds_every_kerne
 }
 
 #[test]
+fn the_default_server_options_serve_it_and_asking_for_drafts_says_why_not() {
+    use specrt::serve::SpeculativeOptions;
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lastkv-qwen4-preview/config.json")).unwrap();
+    let s = Spec::from_hf_config_serving(&text).unwrap();
+    let mut plain = s.clone();
+    SpeculativeOptions::default().apply(&mut plain).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(plain.speculative().is_none());
+    plain.validate().unwrap_or_else(|e| panic!("{e:#}"));
+    let mut drafts = s.clone();
+    let why = SpeculativeOptions { enabled: Some(true), ..Default::default() }.apply(&mut drafts).and_then(|_| drafts.validate()).map(|_| String::new()).unwrap_or_else(|e| format!("{e:#}"));
+    eprintln!("mtp in the config: {}, drafts on: {why:?}", s.mtp.is_some());
+    assert!(s.mtp.is_none() || why.contains("mtp"), "{why:?}");
+}
+
+#[test]
 fn a_cut_that_parts_a_reader_from_its_owner_is_refused() {
     let s = engine();
     let model = specrt::placement::CostModel::new(&s, MAX_CTX, 1);
