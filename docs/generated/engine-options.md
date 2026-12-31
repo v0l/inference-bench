@@ -23,7 +23,7 @@ Every key can be set in the `[engine]` table of a server model, in the load dial
 | key | default | kind | what it does |
 |---|---|---|---|
 | `speculative.enabled` | `true` | bool | Draft tokens with the model's own MTP head and verify them in one step. Output is unchanged. |
-| `speculative.draft_tokens` |  | int, 1 to 3 | Tokens drafted per step. Auto (the default) picks the count per step from measured step time and acceptance. |
+| `speculative.draft_tokens` |  | int, from 1 | Tokens drafted per step. Auto (the default) picks the count per step from measured step time and acceptance. |
 | `speculative.max_batch` |  | int, 1 to 64 | Largest batch that still drafts. Auto uses the model spec. |
 | `speculative.head_quant` |  | bf16, fp8_channel, nvfp4_g16 | Precision of the extra lm_head copy used for drafts. Auto is nvfp4_g16, bf16 makes no copy. |
 

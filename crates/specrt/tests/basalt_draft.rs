@@ -20,7 +20,7 @@ fn drafting(path: &Path) -> Spec {
     let mut spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
     let mtp = spec.mtp.as_mut().expect("the pack carries a drafter");
     mtp.speculate = true;
-    mtp.draft_tokens = specrt::spec::MAX_DRAFT_TOKENS;
+    mtp.draft_tokens = mtp.max_draft_tokens();
     spec
 }
 

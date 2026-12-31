@@ -251,6 +251,7 @@ fn sequences_that_accept_different_draft_counts_verify_in_one_pass() {
             .map(|s| SpecRow { slot: s, token: *out[s].last().unwrap(), pos: prompts[s].len() + out[s].len() - 1, sampling: Sampling::GREEDY, step: out[s].len() as u32, max_accept: k })
             .collect();
         let drafts: Vec<Vec<u32>> = (0..slots).map(|s| (0..k).map(|j| plain[s][out[s].len() + j] ^ u32::from(j >= s)).collect()).collect();
+        let drafts: Vec<Vec<u32>> = if (out[0].len() / 2) % 2 == 0 { drafts } else { drafts.into_iter().enumerate().map(|(s, d)| d[..(s + 1).min(k)].to_vec()).collect() };
         for (s, emitted) in rt.block_verify(&rows, &drafts).unwrap().into_iter().enumerate() {
             assert_eq!(emitted.len() - 1, s, "sequence {s} accepts its true prefix");
             out[s].extend(emitted);
@@ -287,4 +288,40 @@ fn greedy_output_is_identical_with_and_without_the_block_draft() {
     out.truncate(n);
     println!("{rounds} rounds, {accepted} drafted tokens accepted of {}", rounds * k);
     assert_eq!(out, plain, "greedy output differs with the block draft");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and the dspark fixtures; run alongside GLM on GPU1 through gpu-run"]
+fn sequences_drafted_together_get_the_drafts_they_get_alone() {
+    use specrt::runtime::block_device::DraftRow;
+    let (prompt, _) = prompt_and_greedy();
+    let prompts = [prompt.clone(), prompt[..3].to_vec(), prompt[4..prompt.len() - 7].to_vec(), prompt[..prompt.len() / 2].to_vec()];
+    let slots = prompts.len();
+    let run = |batches: &[Vec<usize>], rounds: usize| -> Vec<Vec<(Vec<u32>, Vec<f32>)>> {
+        let mut rt = Runtime::load_layout(&spec(), layout(slots)).unwrap();
+        tables(&mut rt, slots);
+        let mut st = rt.stepper().unwrap();
+        let mut last: Vec<u32> = (0..slots).map(|s| rt.prefill_slot(&mut st, s, &prompts[s], 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()).collect();
+        let mut got = vec![Vec::new(); slots];
+        for round in 0..rounds {
+            for batch in batches {
+                let rows: Vec<DraftRow> = batch.iter().map(|&s| DraftRow { slot: s, pos: prompts[s].len() + round - 1, token: last[s] }).collect();
+                for (&s, d) in batch.iter().zip(rt.block_draft_batch(&rows).unwrap()) {
+                    got[s].push((d.tokens, d.confidence));
+                }
+            }
+            let rows: Vec<DecodeRow> = (0..slots).map(|s| DecodeRow { slot: s, token: last[s], pos: prompts[s].len() + round, sampling: Sampling::GREEDY, step: round as u32 + 1 }).collect();
+            last = rt.decode(&mut st, &rows).unwrap();
+        }
+        got
+    };
+    let alone = run(&[vec![0], vec![1], vec![2], vec![3]], 40);
+    for batches in [vec![vec![3, 0, 2, 1]], vec![vec![2, 1], vec![0, 3]]] {
+        for (s, (got, want)) in run(&batches, 40).iter().zip(&alone).enumerate() {
+            for (round, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(g.0, w.0, "sequence {s} round {round} in {batches:?}");
+                assert!(worst(&g.1, &w.1) < CONFIDENCE_BOUND, "sequence {s} round {round}: {:?} against {:?}", g.1, w.1);
+            }
+        }
+    }
 }

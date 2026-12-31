@@ -444,6 +444,9 @@ pub fn hyper_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::Kerne
         .collect()
 }
 
+pub const DRAFT_MATRICES: [(&str, &str); 6] =
+    [("block_main_proj", "main_proj"), ("block_kv_proj", "kv_proj"), ("block_q_a", "q_a_proj"), ("block_q_b", "q_b_proj"), ("block_o_a", "o_a_proj"), ("block_o_b", "o_b_proj")];
+
 pub const BLOCK_DRAFT_KERNELS: [&str; 14] = [
     "block_gather",
     "block_main_proj",
@@ -485,7 +488,9 @@ pub fn block_draft_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target
         .iter()
         .map(|n| {
             let d = registry.get(n).ok_or_else(|| anyhow::anyhow!("no kernel description provides {n}"))?;
-            build_described(d, target, &symbols)
+            let kernel = build_described(d, target, &symbols)?;
+            let blocks = DRAFT_MATRICES.iter().any(|(k, tensor)| k == n && spec.drafter_stores_blocks(tensor));
+            if blocks { kernel.with_weight_blocks().map_err(anyhow::Error::msg) } else { Ok(kernel) }
         })
         .collect()
 }

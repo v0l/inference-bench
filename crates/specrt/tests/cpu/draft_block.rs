@@ -210,7 +210,7 @@ fn the_block_drafter_weights_of_every_mtp_layer_resolve_on_the_tiny_fixture() {
     let (c, t, _) = setup();
     assert_eq!(w.layers.len(), c.layers);
     let h = c.hidden_size;
-    assert_eq!(w.main_proj.len(), h * c.targets.len() * h);
+    assert_eq!(w.main_proj.floats().unwrap().len(), h * c.targets.len() * h);
     assert_eq!(w.main_norm.len(), h);
     let rank = spec.block_drafter().unwrap().1.markov_rank;
     assert_eq!(w.markov_head.len(), c.vocab_size * rank);
@@ -221,7 +221,7 @@ fn the_block_drafter_weights_of_every_mtp_layer_resolve_on_the_tiny_fixture() {
         assert!(layer.moe.is_some());
         let sinks = layer.extra.iter().find(|(n, _)| n == "sinks").map(|(_, v)| v.clone()).unwrap();
         assert_eq!(sinks.as_slice(), t.get(&format!("mtp.{s}.attn.attn_sink")).unwrap());
-        let q_a = layer.extra.iter().find(|(n, _)| n == "q_a_proj").map(|(_, v)| v.clone()).unwrap();
+        let q_a = layer.matrices.iter().find(|(n, _)| n == "q_a_proj").map(|(_, v)| v.floats().unwrap()).unwrap();
         assert_eq!(q_a.as_slice(), t.get(&format!("mtp.{s}.attn.wq_a.weight")).unwrap());
     }
     assert_eq!(w.markov_embed.as_slice(), t.get(&format!("mtp.{}.markov_head.embed.weight", c.layers - 1)).unwrap());
@@ -255,9 +255,9 @@ fn the_drafter_owns_an_f32_normed_input_buffer_because_the_shared_one_is_one_ele
     use specrt::runtime::block_device::{Dims, float_table};
     use specrt::runtime::block_draft::BlockPlan;
     let spec = v41_spec();
-    let d = Dims::new(&spec, &BlockPlan::from_spec(&spec).unwrap()).unwrap();
+    let d = Dims::new(&spec, &BlockPlan::from_spec(&spec).unwrap(), 3).unwrap();
     let table: std::collections::BTreeMap<_, _> = float_table(&d).into_iter().collect();
-    assert_eq!(table.get("xn"), Some(&(d.n * d.hidden)), "the normed block rows have their own buffer");
+    assert_eq!(table.get("xn"), Some(&(3 * d.n * d.hidden)), "the normed block rows of every sequence have their own buffer");
     let plan = specrt::plan::Plan::build(&spec, specrt::plan::Phase::Decode, true);
     let norm = plan.block_draft.iter().find_map(|o| match o {
         specrt::plan::Op::Norm { into, .. } => Some(*into),
@@ -273,7 +273,7 @@ fn the_device_stage_table_names_every_stage_the_host_reference_emits_with_the_sa
     let (c, t, meta) = setup();
     let spec = v41_spec();
     let plan = BlockPlan::from_spec(&spec).unwrap();
-    let d = Dims::new(&spec, &plan).unwrap();
+    let d = Dims::new(&spec, &plan, 1).unwrap();
     let rows = meta["rows"].as_u64().unwrap() as usize;
     let pos = meta["rounds"][0]["pos"].as_u64().unwrap() as usize;
     let token = meta["rounds"][0]["token"].as_u64().unwrap() as usize;
@@ -346,9 +346,13 @@ fn the_v41_spec_reads_a_block_drafter_from_its_family_and_config() {
 #[test]
 fn a_block_drafter_without_taps_or_with_too_many_draft_tokens_is_refused() {
     let mut spec = v41_spec();
-    spec.mtp.as_mut().unwrap().draft_tokens = 5;
-    let e = spec.validate().unwrap_err().to_string();
-    assert!(e.contains("below the block size"), "{e}");
+    let size = spec.block_drafter().unwrap().1.size;
+    let asked = |k| specrt::serve::SpeculativeOptions { draft_tokens: Some(specrt::serve::DraftTokens::Fixed(k)), ..Default::default() };
+    asked(size).apply(&mut spec).unwrap();
+    let e = format!("{:#}", asked(size + 1).apply(&mut spec).unwrap_err());
+    assert!(e.contains(&format!("draft_tokens must be 1 to {size}, not {}", size + 1)), "{e}");
+    specrt::serve::SpeculativeOptions::default().apply(&mut spec).unwrap();
+    assert_eq!(spec.mtp.as_ref().unwrap().draft_tokens, size, "auto drafts the whole block");
     let mut spec = v41_spec();
     spec.hyper.as_mut().unwrap().taps.clear();
     let e = spec.validate().unwrap_err().to_string();

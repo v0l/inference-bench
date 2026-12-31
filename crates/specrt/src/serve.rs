@@ -59,7 +59,7 @@ impl SpeculativeOptions {
             m.speculate = on;
         }
         match self.draft_tokens {
-            Some(DraftTokens::Auto) | None => m.draft_tokens = crate::spec::MAX_DRAFT_TOKENS,
+            Some(DraftTokens::Auto) | None => m.draft_tokens = m.max_draft_tokens(),
             Some(DraftTokens::Fixed(k)) => m.draft_tokens = k,
         }
         if self.max_batch.is_some() {
@@ -1535,7 +1535,7 @@ impl Serving {
         on_logprob: &mut dyn FnMut(&TokenLogprobText),
     ) -> Result<Completion> {
         let started = Instant::now();
-        let max_tokens = crate::engine::output_budget(max_tokens, prompt.len(), self.core.max_model_len(), crate::spec::MAX_DRAFT_TOKENS, &self.assets.sampling);
+        let max_tokens = crate::engine::output_budget(max_tokens, prompt.len(), self.core.max_model_len(), self.assets.spec.mtp.as_ref().map_or(0, |m| m.max_draft_tokens()), &self.assets.sampling);
         let (tx, rx) = channel();
         let stop = if use_stop { self.assets.stop.clone() } else { Vec::new() };
         let grammar = schema.map(|s| self.grammar(s));

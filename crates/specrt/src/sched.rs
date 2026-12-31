@@ -198,6 +198,18 @@ pub trait Executor {
     fn speculate_with(&mut self, rows: &[SpecRow], _k: usize) -> Result<Vec<Vec<u32>>> {
         self.speculate(rows)
     }
+    fn drafts_blocks(&self) -> bool {
+        false
+    }
+    fn draft_blocks(&mut self, _rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
+        bail!("this executor has no block drafter")
+    }
+    fn verify_blocks(&mut self, _rows: &[SpecRow], _drafts: &[Vec<u32>]) -> Result<Vec<Vec<u32>>> {
+        bail!("this executor has no block drafter")
+    }
+    fn expert_load_secs(&self) -> f64 {
+        0.0
+    }
     fn fuses_speculation(&self) -> bool {
         false
     }
@@ -393,6 +405,22 @@ impl Executor for GpuExecutor {
             return self.rt.block_speculate(rows, k);
         }
         self.rt.speculate_k(rows, k)
+    }
+
+    fn drafts_blocks(&self) -> bool {
+        self.rt.has_block_drafter()
+    }
+
+    fn draft_blocks(&mut self, rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
+        self.rt.block_drafts(rows)
+    }
+
+    fn verify_blocks(&mut self, rows: &[SpecRow], drafts: &[Vec<u32>]) -> Result<Vec<Vec<u32>>> {
+        self.rt.block_verify(rows, drafts)
+    }
+
+    fn expert_load_secs(&self) -> f64 {
+        self.rt.offload_stats().map_or(0.0, |s| s.load_nanos as f64 * 1e-9)
     }
 
     fn fuses_speculation(&self) -> bool {
@@ -714,6 +742,7 @@ pub struct StepReport {
     pub prefill_tokens: usize,
     pub preemptions: usize,
     pub decode_secs: f64,
+    pub draft_secs: f64,
     pub prefill_secs: f64,
     pub drafted: usize,
     pub accepted: usize,
@@ -740,6 +769,7 @@ struct Seq {
     cursor: Option<crate::grammar::Cursor>,
     parked: Option<HostSeq>,
     drafts: crate::drafts::Positions,
+    outlook: crate::drafts::Outlook,
     admitted_at: Option<Instant>,
     held: [Duration; 6],
     waiting_on: Option<Blocked>,
@@ -794,6 +824,7 @@ pub struct Scheduler<E: Executor> {
     prefix_hits: u64,
     sessions: Option<Sessions>,
     chooser: Option<crate::drafts::DraftChooser>,
+    windows: Option<crate::drafts::WindowChooser>,
     blocked_steps: [u64; 6],
     blocked: Option<(Blocked, Instant)>,
 }
@@ -853,7 +884,8 @@ impl<E: Executor> Scheduler<E> {
         let free_slots = (0..exec.slots()).rev().collect();
         let cache = (cfg.prefix_cache.enabled && exec.supports_prefix_cache()).then(|| PrefixCache::new(&cfg.prefix_cache, exec.hybrid()));
         let mut exec = exec;
-        let chooser = (cfg.adaptive_drafts && exec.draft_tokens() > 0).then(|| crate::drafts::DraftChooser::new(exec.draft_tokens()));
+        let chooser = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && !exec.drafts_blocks()).then(|| crate::drafts::DraftChooser::new(exec.draft_tokens()));
+        let windows = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && exec.drafts_blocks()).then(crate::drafts::WindowChooser::default);
         if cfg.swap_space_bytes > 0 {
             exec.set_host_limit(cfg.swap_space_bytes as usize);
         }
@@ -881,6 +913,7 @@ impl<E: Executor> Scheduler<E> {
             prefix_hits: 0,
             sessions: None,
             chooser,
+            windows,
             blocked_steps: [0; 6],
             blocked: None,
         }
@@ -896,6 +929,10 @@ impl<E: Executor> Scheduler<E> {
 
     pub fn long_prompts_in_flight(&self) -> usize {
         self.running.iter().filter(|s| s.prefill_target().saturating_sub(s.computed) > LONG_PROMPT).count()
+    }
+
+    pub fn window_chooser(&self) -> Option<&crate::drafts::WindowChooser> {
+        self.windows.as_ref()
     }
 
     pub fn draft_chooser(&self) -> Option<&crate::drafts::DraftChooser> {
@@ -1223,6 +1260,7 @@ impl<E: Executor> Scheduler<E> {
             cursor,
             parked: None,
             drafts: Default::default(),
+            outlook: Default::default(),
             admitted_at: None,
             held: [Duration::ZERO; 6],
             waiting_on: None,
@@ -1633,13 +1671,74 @@ impl<E: Executor> Scheduler<E> {
         prefix::snapshot_points(s.cached, s.prefill_target(), self.cfg.prefix_cache.snapshot_interval)
     }
 
-    fn apply_speculation(&mut self, rows: &[(usize, DecodeRow)], out: Vec<Vec<u32>>, k: usize, secs: Option<f64>, report: &mut StepReport, done: &mut Vec<usize>, events: &mut Vec<Event>) {
+    fn block_round(&mut self, rows: &[(usize, DecodeRow)], report: &mut StepReport, done: &mut Vec<usize>, events: &mut Vec<Event>) -> Result<bool> {
+        let limit = self.exec.draft_tokens();
+        let spec: Vec<SpecRow> = rows.iter().map(|(i, r)| self.spec_row(*i, r)).collect();
+        let Some(chooser) = self.windows.as_mut() else { return Ok(false) };
+        let running = &self.running;
+        let asked: Vec<crate::drafts::WindowRow> = rows
+            .iter()
+            .zip(&spec)
+            .map(|((i, r), s)| crate::drafts::WindowRow { outlook: &running[*i].outlook, sampled: r.sampling.temperature > 0.0, room: s.max_accept.min(limit) })
+            .collect();
+        let who = chooser.sequences(&asked);
+        let drafting: Vec<SpecRow> = spec.iter().zip(&who).filter(|(_, w)| **w).map(|(s, _)| *s).collect();
+        if drafting.is_empty() {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        let mut drafted = self.exec.draft_blocks(&drafting)?.into_iter();
+        let draft_secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
+        chooser.observe_draft(drafting.len(), draft_secs);
+        let mut drafts: Vec<Vec<u32>> = Vec::with_capacity(rows.len());
+        let mut stated: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+        for &w in &who {
+            let d = if w { drafted.next() } else { None };
+            stated.push(d.iter().flat_map(|d| d.confidence.iter().take(limit)).map(|&c| crate::drafts::stated_chance(c)).collect());
+            drafts.push(d.map(|d| d.tokens).unwrap_or_default());
+        }
+        let windows = chooser.windows(&asked, &stated);
+        let sampled: Vec<bool> = asked.iter().map(|a| a.sampled).collect();
+        for (((i, _), s), sampled) in rows.iter().zip(&stated).zip(&sampled).filter(|((_, s), _)| !s.is_empty()) {
+            chooser.look_ahead(&mut self.running[*i].outlook, *sampled, s);
+        }
+        report.draft_secs = draft_secs;
+        if windows.iter().all(|&w| w == 0) {
+            return Ok(false);
+        }
+        for ((d, s), &w) in drafts.iter_mut().zip(&mut stated).zip(&windows) {
+            d.truncate(w);
+            s.truncate(w);
+        }
+        let loaded = self.exec.expert_load_secs();
+        let started = Instant::now();
+        let out = self.exec.verify_blocks(&spec, &drafts)?;
+        let secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
+        let load = self.exec.expert_load_secs() - loaded;
+        let chooser = self.windows.as_mut().expect("checked above");
+        chooser.observe_verify(rows.len() + windows.iter().sum::<usize>(), secs, load);
+        for ((s, sampled), o) in stated.iter().zip(&sampled).zip(&out) {
+            chooser.observe_accepts(*sampled, s, o.len() - 1);
+        }
+        self.apply_speculation(rows, out, &windows, Some(draft_secs + secs), report, done, events);
+        Ok(true)
+    }
+
+    fn spec_row(&self, i: usize, r: &DecodeRow) -> SpecRow {
+        let s = &self.running[i];
+        let room = self.exec.max_ctx() - s.tokens.len();
+        let left = (s.req.max_tokens - s.generated()).min(room);
+        SpecRow { slot: r.slot, token: r.token, pos: r.pos, sampling: r.sampling, step: r.step, max_accept: left.saturating_sub(1) }
+    }
+
+    fn apply_speculation(&mut self, rows: &[(usize, DecodeRow)], out: Vec<Vec<u32>>, windows: &[usize], secs: Option<f64>, report: &mut StepReport, done: &mut Vec<usize>, events: &mut Vec<Event>) {
         if let Some(secs) = secs {
             report.decode_secs = secs;
         }
         report.speculated = true;
         report.decode_rows = rows.len();
-        report.drafted = rows.len() * k;
+        report.drafted = windows.iter().sum();
+        let k = windows.iter().copied().max().unwrap_or(0);
         if let (Some(c), Some(secs)) = (self.chooser.as_mut(), secs) {
             c.observe(rows.len(), k, secs);
         }
@@ -1780,25 +1879,24 @@ impl<E: Executor> Scheduler<E> {
             let seqs: Vec<crate::drafts::Positions> = rows.iter().map(|(i, _)| self.running[*i].drafts).collect();
             draft_k = c.choose(&seqs);
         }
+        let windowed = self.windows.is_some() && pending && rows.len() <= cap && !wants_logprobs && !constrained;
+        if self.windows.is_some() {
+            draft_k = 0;
+        }
+        if windowed {
+            pending = !self.block_round(&rows, &mut report, &mut done, events)?;
+        }
         let mut deferred: Option<(Vec<SpecRow>, usize)> = None;
         if pending && rows.len() <= cap && !wants_logprobs && !constrained && draft_k > 0 {
             pending = false;
             let started = Instant::now();
-            let spec: Vec<SpecRow> = rows
-                .iter()
-                .map(|(i, r)| {
-                    let s = &self.running[*i];
-                    let room = self.exec.max_ctx() - s.tokens.len();
-                    let left = (s.req.max_tokens - s.generated()).min(room);
-                    SpecRow { slot: r.slot, token: r.token, pos: r.pos, sampling: r.sampling, step: r.step, max_accept: left.saturating_sub(1) }
-                })
-                .collect();
+            let spec: Vec<SpecRow> = rows.iter().map(|(i, r)| self.spec_row(*i, r)).collect();
             if self.exec.fuses_speculation() && budget > 0 && self.running.iter().any(|s| s.computed < s.prefill_target()) {
                 deferred = Some((spec, draft_k));
             } else {
                 let out = self.exec.speculate_with(&spec, draft_k)?;
                 let secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
-                self.apply_speculation(&rows, out, draft_k, Some(secs), &mut report, &mut done, events);
+                self.apply_speculation(&rows, out, &vec![draft_k; rows.len()], Some(secs), &mut report, &mut done, events);
             }
         }
         let mut left = budget;
@@ -1860,7 +1958,7 @@ impl<E: Executor> Scheduler<E> {
                     self.exec.set_masks(masks, first);
                     let (out, t) = self.exec.fused_speculate(&spec, k, slot, &chunk, start, sample)?;
                     report.fused = true;
-                    self.apply_speculation(&rows, out, k, None, &mut report, &mut done, events);
+                    self.apply_speculation(&rows, out, &vec![k; rows.len()], None, &mut report, &mut done, events);
                     t
                 } else if pending {
                     pending = false;
@@ -1899,15 +1997,20 @@ impl<E: Executor> Scheduler<E> {
             let started = Instant::now();
             let out = self.exec.speculate_with(&spec, k)?;
             let secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
-            self.apply_speculation(&rows, out, k, Some(secs), &mut report, &mut done, events);
+            self.apply_speculation(&rows, out, &vec![k; rows.len()], Some(secs), &mut report, &mut done, events);
         }
         if pending {
             let started = Instant::now();
             let masks = self.row_masks(&rows);
             self.exec.set_masks(masks, None);
+            let loaded = if windowed { self.exec.expert_load_secs() } else { 0.0 };
             let next = self.exec.decode(&plain)?;
             report.decode_secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
             report.decode_rows = rows.len();
+            if windowed {
+                let load = self.exec.expert_load_secs() - loaded;
+                self.windows.as_mut().expect("windowed").observe_plain(rows.len(), report.decode_secs, load);
+            }
             if let Some(c) = self.chooser.as_mut()
                 && rows.len() <= cap
                 && draft_k == 0

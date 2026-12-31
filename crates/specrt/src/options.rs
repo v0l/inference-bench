@@ -123,7 +123,7 @@ impl EngineChoice {
 fn validate(opts: &ServeOptions) -> Result<()> {
     let s = &opts.speculative;
     if let Some(crate::serve::DraftTokens::Fixed(k)) = s.draft_tokens {
-        anyhow::ensure!((1..=crate::spec::MAX_DRAFT_TOKENS).contains(&k), "speculative.draft_tokens (draft tokens) must be 1 to {}, not {k}", crate::spec::MAX_DRAFT_TOKENS);
+        anyhow::ensure!(k >= 1, "speculative.draft_tokens (draft tokens) must be at least 1");
     }
     if let Some(b) = s.max_batch {
         anyhow::ensure!(b >= 1, "speculative.max_batch (mtp batch limit) must be at least 1");
@@ -492,7 +492,7 @@ const META: &[Meta] = &[
         group: Group::Mtp,
         help: "Tokens drafted per step. Auto (the default) picks the count per step from measured step time and acceptance.",
         choices: &[],
-        range: (1, crate::spec::MAX_DRAFT_TOKENS as u64),
+        range: (1, u64::MAX),
     },
     Meta { key: "speculative.max_batch", label: "mtp batch limit", group: Group::Mtp, help: "Largest batch that still drafts. Auto uses the model spec.", choices: &[], range: (1, 64) },
     Meta {
@@ -1411,7 +1411,6 @@ mod tests {
     fn an_invalid_value_is_refused_naming_the_option() {
         for (key, value, named) in [
             ("speculative.draft_tokens", json!(0), "draft_tokens"),
-            ("speculative.draft_tokens", json!(9), "draft_tokens"),
             ("speculative.max_batch", json!(99), "max_batch"),
             ("runtime.prefix_cache.snapshot_interval", json!(100), "snapshot_interval"),
             ("runtime.loader.readers", json!(0), "readers"),

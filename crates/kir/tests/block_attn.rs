@@ -40,13 +40,14 @@ fn the_block_attention_source_is_golden() {
 #[test]
 fn block_keys_follow_the_window_and_stay_visible_to_every_row_of_the_block() {
     let src = source();
-    assert!(src.contains("const float* peer_base = peer_kv + ((size_t)row / 5) * 21 * QK;"), "{src}");
+    assert!(src.contains("const float* ring = peer_kv + (size_t)slots[row] * 16 * QK;"), "each sequence reads its own slot: {src}");
+    assert!(src.contains("const float* fresh = block_kv + ((size_t)row / 5) * 5 * QK;"), "each sequence reads its own block: {src}");
     assert!(src.contains("for (int j = warp; j < 21; j += SCAN_WARPS)"), "{src}");
-    assert!(src.contains("if (j < peer_skip) continue;"), "{src}");
-    assert!(src.contains("const int t = q_pos_i + 1 + j - 16;"), "{src}");
+    assert!(src.contains("if (j < 16 && j > q_pos_i) continue;"), "ring cells no position has reached are skipped: {src}");
+    assert!(src.contains("const int t = j < 16 ? q_pos_i - (q_pos_i - j) % 16 : q_pos_i + 1 + j - 16;"), "{src}");
     assert!(src.contains("for (int t = warp; t <= -1; t += SCAN_WARPS)"), "no paged scan: {src}");
-    assert!(src.contains("const int q_pos_i = pos[row * pos_step] + row * row_step - (row % 5) - 1;"), "{src}");
-    let peers = src.split("peer_base").nth(1).unwrap();
+    assert!(src.contains("const int q_pos_i = pos[row * pos_step] + row * row_step;"), "{src}");
+    let peers = src.split("const float* fresh").nth(1).unwrap();
     assert!(!peers.split("if (lane == 0)").next().unwrap().contains("if (!("), "the window mask must not gate block keys");
     assert!(src.contains("float sink_logit = sinks[head];"), "{src}");
 }
@@ -57,5 +58,4 @@ fn bad_peer_sources_are_refused_with_the_kernel_name() {
     let err = |text: &str| Description::parse(text).unwrap().build(&t, &shape()).unwrap_err();
     assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("keys = \"peer_kv\"", "keys = \"nope\"")).contains("peer keys"));
     assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("count = \"draft_window + draft_block\"", "count = 0")).contains("positive count"));
-    assert!(err(&kirlang::convert::normalize(SPEC).unwrap().replace("skip = \"peer_skip\"", "skip = \"nope\"")).contains("peer skip"));
 }

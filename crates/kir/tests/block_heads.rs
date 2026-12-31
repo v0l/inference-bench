@@ -33,8 +33,8 @@ fn the_block_gather_source_is_golden() {
 #[test]
 fn the_block_gather_reads_the_ring_cell_the_tap_kernel_writes() {
     let src = source(GATHER);
-    assert!(src.contains("tap + (((size_t)slot * RING + pc % RING) * TAPS + t) * H"), "{src}");
-    assert!(src.contains("const int p = first + row;"), "{src}");
+    assert!(src.contains("tap + (((size_t)slots[row] * RING + pc % RING) * TAPS + t) * H"), "{src}");
+    assert!(src.contains("const int p = pos[row];"), "{src}");
     assert!(src.contains("const int pc = p < 0 ? 0 : p;"), "a window that starts before position 0 reads cell 0, never a negative cell: {src}");
 }
 
@@ -52,14 +52,15 @@ fn the_confidence_head_source_is_golden() {
 fn markov_bias_adds_head_times_the_embedding_of_the_previous_token() {
     let src = source(MARKOV);
     assert!(src.contains("const float* e = embed + (size_t)prev[row] * RANK;"), "{src}");
+    assert!(src.contains("for (int row = 0; row < rows; row++)"), "every row reads the head once per block: {src}");
     assert!(src.contains("acc += hv[r] * e[r];"), "{src}");
-    assert!(src.contains("logits[(size_t)row * VOCAB + v] += acc;"), "{src}");
+    assert!(src.contains("biased[(size_t)row * VOCAB + v] = logits[(size_t)row * stride * VOCAB + v] + acc;"), "{src}");
 }
 
 #[test]
 fn the_confidence_head_dots_the_hidden_and_the_markov_embedding_with_one_weight_row() {
     let src = source(CONFIDENCE);
-    assert!(src.contains("acc += x[(size_t)row * H + i] * proj[i];"), "{src}");
+    assert!(src.contains("acc += x[(size_t)row * stride * H + i] * proj[i];"), "{src}");
     assert!(src.contains("acc += e[i] * proj[H + i];"), "{src}");
     assert!(src.contains("conf[row] = total;"), "{src}");
 }

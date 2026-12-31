@@ -1989,7 +1989,13 @@ impl Spec {
     }
 }
 
-pub const MAX_DRAFT_TOKENS: usize = 3;
+pub const MAX_DRAFT_TOKENS: usize = crate::codegen::DECODE_MAX_QLEN - 1;
+
+impl Mtp {
+    pub fn max_draft_tokens(&self) -> usize {
+        self.block.as_ref().map_or(MAX_DRAFT_TOKENS, |b| b.size)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3262,10 +3268,10 @@ impl Spec {
                 if let (Some(experts), Some(active)) = (b.experts, b.active) {
                     ensure!(active >= 1 && active <= experts, "[mtp.block] active {active} must be between 1 and its {experts} experts");
                 }
-                ensure!(m.draft_tokens < b.size, "[mtp] draft_tokens {} must be below the block size {}", m.draft_tokens, b.size);
                 ensure!(m.layout.is_none(), "[mtp.block] names its tensors itself, it takes no [mtp.layout]");
             }
-            ensure!((1..=MAX_DRAFT_TOKENS).contains(&m.draft_tokens), "[mtp] draft_tokens must be 1 to {MAX_DRAFT_TOKENS}, not {}", m.draft_tokens);
+            let most = m.max_draft_tokens();
+            ensure!((1..=most).contains(&m.draft_tokens), "[mtp] draft_tokens must be 1 to {most}, not {}", m.draft_tokens);
             ensure!(m.max_batch != Some(0), "[mtp] max_batch must be at least 1");
             match m.head_quant {
                 None | Some(Quant::Bf16) => {}
@@ -4177,7 +4183,22 @@ impl Spec {
         if b.expert_block.is_some() {
             own = Moe { expert_block: b.expert_block, expert_trellis: None, image_bias: false, shared_bf16: true, ..own };
         }
+        own.local = target.local.and_then(|r| {
+            let ranks = target.experts / r.count.max(1);
+            let count = own.experts / ranks.max(1);
+            (count * ranks == own.experts).then(|| ExpertRange { first: r.first / r.count * count, count })
+        });
         (own != *target).then_some(own)
+    }
+
+    pub fn drafter_stores_blocks(&self, tensor: &str) -> bool {
+        self.block_drafter().is_some_and(|(m, _)| {
+            Self::drafter_modules(tensor, m.layers).iter().all(|n| self.quant_map.tensor(&format!("{n}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8))
+        })
+    }
+
+    pub fn drafter_modules(tensor: &str, layers: usize) -> Vec<String> {
+        if tensor == "main_proj" { vec![format!("mtp.0.{tensor}")] } else { (0..layers).map(|s| format!("mtp.{s}.self_attn.{tensor}")).collect() }
     }
 
     pub fn drafter_spec(&self) -> Option<Spec> {

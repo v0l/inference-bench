@@ -56,6 +56,8 @@ const MAX_STREAMS: u32 = 8;
 
 const HYPER_CHUNK: u32 = 128;
 
+pub const MATVEC_ROWS: u32 = 8;
+
 pub fn hyper_splits(t: &Target, width: u32) -> u32 {
     width.div_ceil(HYPER_CHUNK).clamp(1, t.sm_count.max(1))
 }
@@ -434,14 +436,17 @@ impl RowBody {
             RowBody::BlockGather { .. } => {
                 out.push(("tap", Scalar::F32, Role::Activation, Access::Read));
                 out.push(("joined", Scalar::F32, Role::Activation, Access::Write));
-                out.push(("first", Scalar::I32, Role::Value, Access::Read));
-                out.push(("slot", Scalar::I32, Role::Value, Access::Read));
+                out.push(("pos", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("slots", Scalar::I32, Role::Activation, Access::Read));
             }
             RowBody::MarkovBias { .. } => {
-                out.push(("logits", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("logits", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("biased", Scalar::F32, Role::Activation, Access::Write));
                 out.push(("prev", Scalar::I32, Role::Activation, Access::Read));
                 out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("head", Scalar::F32, Role::Weight, Access::Read));
+                out.push(("rows", Scalar::I32, Role::Value, Access::Read));
+                out.push(("stride", Scalar::I32, Role::Value, Access::Read));
             }
             RowBody::ConfidenceHead { .. } => {
                 out.push(("x", Scalar::F32, Role::Activation, Access::Read));
@@ -449,6 +454,7 @@ impl RowBody {
                 out.push(("embed", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("proj", Scalar::F32, Role::Weight, Access::Read));
                 out.push(("conf", Scalar::F32, Role::Activation, Access::Write));
+                out.push(("stride", Scalar::I32, Role::Value, Access::Read));
             }
             RowBody::HyperTap { .. } => {
                 out.push(("streams", Scalar::F32, Role::Activation, Access::Read));
@@ -1559,10 +1565,10 @@ impl RowBody {
     constexpr int RING = {ring};
     constexpr int TAPS = {taps};
     const int row = blockIdx.y;
-    const int p = first + row;
+    const int p = pos[row];
     const int pc = p < 0 ? 0 : p;
     for (int t = 0; t < TAPS; t++) {{
-        const float* in = tap + (((size_t)slot * RING + pc % RING) * TAPS + t) * H;
+        const float* in = tap + (((size_t)slots[row] * RING + pc % RING) * TAPS + t) * H;
         for (int d = threadIdx.x; d < H; d += blockDim.x) joined[((size_t)row * TAPS + t) * H + d] = in[d];
     }}
 "
@@ -1570,13 +1576,14 @@ impl RowBody {
             RowBody::MarkovBias { vocab, rank } => format!(
                 "    constexpr int VOCAB = {vocab};
     constexpr int RANK = {rank};
-    const int row = blockIdx.y;
-    const float* e = embed + (size_t)prev[row] * RANK;
     for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < VOCAB; v += gridDim.x * blockDim.x) {{
         const float* hv = head + (size_t)v * RANK;
-        float acc = 0.0f;
-        for (int r = 0; r < RANK; r++) acc += hv[r] * e[r];
-        logits[(size_t)row * VOCAB + v] += acc;
+        for (int row = 0; row < rows; row++) {{
+            const float* e = embed + (size_t)prev[row] * RANK;
+            float acc = 0.0f;
+            for (int r = 0; r < RANK; r++) acc += hv[r] * e[r];
+            biased[(size_t)row * VOCAB + v] = logits[(size_t)row * stride * VOCAB + v] + acc;
+        }}
     }}
 "
             ),
@@ -1587,7 +1594,7 @@ impl RowBody {
     const int row = blockIdx.y;
     const float* e = embed + (size_t)prev[row] * RANK;
     float acc = 0.0f;
-    for (int i = threadIdx.x; i < H; i += blockDim.x) acc += x[(size_t)row * H + i] * proj[i];
+    for (int i = threadIdx.x; i < H; i += blockDim.x) acc += x[(size_t)row * stride * H + i] * proj[i];
     for (int i = threadIdx.x; i < RANK; i += blockDim.x) acc += e[i] * proj[H + i];
     const float total = kir_block_sum(acc, scratch);
     if (threadIdx.x == 0) conf[row] = total;
@@ -1848,18 +1855,37 @@ impl RowBody {
                         ("float", format!("(size_t)h * {w_head} + {w_offset}"), *w_out, "wo[i]".to_string())
                     };
                     return Ok(format!(
-                        "{head}    const int h = blockIdx.x;
-    const int row = blockIdx.y;
+                        "{head}    constexpr int ROWS = {MATVEC_ROWS};
+    const int h = blockIdx.x;
+    const int first = blockIdx.y;
+    if (first % ROWS) return;
+    const int rows = gridDim.y - first < ROWS ? gridDim.y - first : ROWS;
     const int lane = threadIdx.x & 31;
-    const float* xv = x + (size_t)row * {x_row} + (size_t)h * {x_head} + {x_offset};
+    const float* xv = x + (size_t)first * {x_row} + (size_t)h * {x_head} + {x_offset};
     const {ty}* wv = w + {base};
     for (int o = blockIdx.z * (blockDim.x >> 5) + (threadIdx.x >> 5); o < {out}; o += gridDim.z * (blockDim.x >> 5)) {{
         const {ty}* wo = wv + (size_t)o * {step};
-        float acc = 0.0f;
-        for (int i = lane; i < {inner}; i += 32) acc += xv[i] * {value};
-        for (int s = 16; s > 0; s >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, s);
-        if (lane == 0) {{
+        float sums[ROWS] = {{}};
+        if (rows == 1) {{
+            for (int i = lane; i < {inner}; i += 32) sums[0] += xv[i] * {value};
+        }} else {{
+            for (int i = lane; i < {inner}; i += 32) {{
+                const float wi = {value};
+#pragma unroll
+                for (int r = 0; r < ROWS; r++) {{
+                    if (r < rows) sums[r] += xv[(size_t)r * {x_row} + i] * wi;
+                }}
+            }}
+        }}
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {{
+            if (r >= rows) break;
+            const int row = first + r;
+            float acc = sums[r];
+            for (int s = 16; s > 0; s >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, s);
+            if (lane == 0) {{
     {body}}}
+        }}
     }}
 }}
 

@@ -42,10 +42,12 @@ pub(super) struct Run<'a> {
     pub bb: Option<&'a BatchBuffers>,
     pub start: Option<usize>,
     pub qlen: usize,
+    pub windows: Option<&'a [usize]>,
     pub mtp: Option<super::mtp::MtpArgs<'a>>,
 }
 
 pub(super) struct PreludeGeom<'a> {
+    pub first_row: usize,
     pub seqs: usize,
     pub rows_per_seq: usize,
     pub slot_base: i32,
@@ -712,10 +714,26 @@ impl Runtime {
         }
         let pb = self.prelude.as_ref().expect("a prelude has buffers");
         let verify_slots = if run.qlen > 1 && run.mtp.is_none() { self.mtp_seq_slots().or_else(|| self.block_seq_slots()) } else { None };
+        if let (Some(windows), Some(slots)) = (run.windows.filter(|w| w.iter().any(|&n| n != run.qlen)), &verify_slots) {
+            let p = self.spec.prelude.as_ref().expect("a prelude");
+            if super::mtp::stateful_nodes(p).contains(&(node as usize)) {
+                let mut at = 0;
+                for (i, &rows) in windows.iter().enumerate() {
+                    let geom = PreludeGeom { first_row: at, seqs: 1, rows_per_seq: rows, slot_base: 0, slot_step: 1, slots: slots.slice(i..i + 1) };
+                    let buffers = PreludeBufs { tokens: run.tokens.slice(at..at + rows), scratch: &pb.scratch, ints: &pb.int_scratch };
+                    self.prelude_launch(node, layer.expect("a prelude layer"), &geom, &buffers)?;
+                    at += rows;
+                }
+                return Ok(());
+            }
+            let geom = PreludeGeom { first_row: 0, seqs: 1, rows_per_seq: run.n, slot_base: 0, slot_step: 1, slots: run.bb.expect("verify rows").slots.as_view() };
+            let buffers = PreludeBufs { tokens: run.tokens.as_view(), scratch: &pb.scratch, ints: &pb.int_scratch };
+            return self.prelude_launch(node, layer.expect("a prelude layer"), &geom, &buffers);
+        }
         let geom = match run.bb {
-            Some(_) if run.n > 0 && verify_slots.is_some() => PreludeGeom { seqs: run.n / run.qlen, rows_per_seq: run.qlen, slot_base: 0, slot_step: 1, slots: verify_slots.expect("checked") },
-            Some(bb) if run.n > 0 => PreludeGeom { seqs: run.n / run.qlen.max(1), rows_per_seq: run.qlen.max(1), slot_base: 0, slot_step: 1, slots: bb.slots.as_view() },
-            _ => PreludeGeom { seqs: 1, rows_per_seq: run.n, slot_base: self.seq, slot_step: 0, slots: self.buf.zero_slots.as_view() },
+            Some(_) if run.n > 0 && verify_slots.is_some() => PreludeGeom { first_row: 0, seqs: run.n / run.qlen, rows_per_seq: run.qlen, slot_base: 0, slot_step: 1, slots: verify_slots.expect("checked") },
+            Some(bb) if run.n > 0 => PreludeGeom { first_row: 0, seqs: run.n / run.qlen.max(1), rows_per_seq: run.qlen.max(1), slot_base: 0, slot_step: 1, slots: bb.slots.as_view() },
+            _ => PreludeGeom { first_row: 0, seqs: 1, rows_per_seq: run.n, slot_base: self.seq, slot_step: 0, slots: self.buf.zero_slots.as_view() },
         };
         let buffers = PreludeBufs { tokens: run.tokens.as_view(), scratch: &pb.scratch, ints: &pb.int_scratch };
         self.prelude_launch(node, layer.expect("a prelude layer"), &geom, &buffers)
@@ -774,6 +792,16 @@ impl Runtime {
         let iota = hosted.first().map(|h| h.iota.lock().expect("host iota lock"));
         let variant = crate::codegen::prelude_slot_kernel(launch.name, slot as usize);
         let name = if self.kernels.contains_key(variant.as_str()) { variant.as_str() } else { launch.name };
+        let from = |widths: &std::collections::BTreeMap<String, String>, name: &str| -> Result<usize> {
+            if geom.first_row == 0 {
+                return Ok(0);
+            }
+            Ok(geom.first_row * crate::state::dim(&self.spec, widths.get(name).with_context(|| format!("no prelude scratch {name:?}"))?)?)
+        };
+        let ints: std::collections::BTreeMap<&str, cudarc::driver::CudaView<'_, i32>> =
+            buffers.ints.iter().map(|(n, b)| Ok((n.as_str(), b.slice(from(&p.int_scratch, n)?..)))).collect::<Result<_>>()?;
+        let scratch: std::collections::BTreeMap<&str, cudarc::driver::CudaView<'_, f32>> =
+            buffers.scratch.iter().map(|(n, b)| Ok((n.as_str(), b.slice(from(&p.scratch, n)?..)))).collect::<Result<_>>()?;
         let mut b = self.launcher(self.kernel(name));
         let mut values: Vec<(i32, f32)> = Vec::with_capacity(launch.params.len());
         for q in &launch.params {
@@ -814,9 +842,9 @@ impl Runtime {
                     },
                     "tokens" => b.arg(&buffers.tokens),
                     other if hosted.iter().any(|h| h.table.index == other) => b.arg(iota.as_ref().and_then(|g| g.as_ref()).context("host rows were not staged")?),
-                    other => match buffers.ints.get(other) {
+                    other => match ints.get(other) {
                         Some(ints) => b.arg(ints),
-                        None => b.arg(buffers.scratch.get(other).with_context(|| format!("no prelude scratch {other:?}"))?),
+                        None => b.arg(scratch.get(other).with_context(|| format!("no prelude scratch {other:?}"))?),
                     },
                 },
                 (_, Some(Bind::State { state })) => b.arg(&pb.states.iter().find(|s| s.name == *state).with_context(|| format!("no prelude state {state:?}"))?.slice),

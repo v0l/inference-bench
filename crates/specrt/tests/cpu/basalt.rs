@@ -455,7 +455,10 @@ fn the_packs_drafter_loads_into_the_block_drafter() {
         let w = ck.block_draft(&spec).unwrap_or_else(|e| panic!("{pack_name}: {e:#}"));
         let want = tensors::drafter_tensors(&pack);
         let at = |n: &str| want.get(n).unwrap();
-        assert_eq!(w.main_proj, at("mtp.0.main_proj.weight"));
+        assert_eq!(w.main_proj.floats().unwrap(), at("mtp.0.main_proj.weight"));
+        for (name, matrix) in w.layers.iter().flat_map(|l| &l.matrices) {
+            assert!(matches!(matrix, specrt::weights::NodeMatrix::Blocks(_)), "{pack_name}: {name} is stored as MXFP8 and stays packed");
+        }
         assert_eq!(w.main_norm, at("mtp.0.main_norm.weight"));
         assert_eq!(w.final_norm, at("mtp.0.norm.weight"));
         assert_eq!(w.markov_embed, at("mtp.0.markov_head.embed.weight"));
@@ -473,6 +476,33 @@ fn the_packs_drafter_loads_into_the_block_drafter() {
             assert_eq!(got, routed, "{pack_name} {tail}");
             assert_eq!(shared.iter().map(|&b| half(b)).collect::<Vec<_>>(), at(&format!("mtp.0.ffn.shared_experts.{tail}.weight")), "{pack_name} shared {tail}");
         }
+    }
+}
+
+#[test]
+fn two_ranks_hold_half_of_the_drafters_experts_each() {
+    let (dir, _) = open("draft-ranks", PACKS[1]);
+    let path = dir.file(PACKS[1], 0);
+    let mut spec = resolve_spec(path.to_str().unwrap()).unwrap();
+    spec.vision = None;
+    spec.mtp.as_mut().unwrap().speculate = true;
+    let ck = Checkpoint::for_repo(path.to_str().unwrap()).unwrap();
+    let packed = |s: &specrt::spec::Spec| -> Vec<Vec<u8>> {
+        let moe = ck.block_draft(s).unwrap_or_else(|e| panic!("{e:#}")).layers.remove(0).moe.unwrap();
+        [moe.gate, moe.up, moe.down].into_iter().map(|m| if let specrt::weights::Stacked::Block { packed, .. } = m { packed } else { panic!("packed") }).collect()
+    };
+    let whole = packed(&spec);
+    let ranks: Vec<Vec<Vec<u8>>> = (0..2)
+        .map(|rank| {
+            let mut own = spec.clone();
+            own.moe.as_mut().unwrap().local = specrt::tp::rank_spec_of(&spec, 2, rank).unwrap().moe.unwrap().local;
+            let moe = own.drafter_moe().unwrap();
+            assert_eq!((moe.experts, moe.local_experts(), moe.first_expert()), (4, 2, 2 * rank));
+            packed(&own)
+        })
+        .collect();
+    for (i, all) in whole.iter().enumerate() {
+        assert_eq!(&[ranks[0][i].clone(), ranks[1][i].clone()].concat(), all);
     }
 }
 

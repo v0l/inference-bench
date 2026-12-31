@@ -14,8 +14,8 @@ kernel v41_block_attn over 1 per scan threads 128 {
     param window: i32 value read;
     param softmax_scale: f32 value read;
     param peer_kv: f32 activation read;
-    param peer_skip: i32 value read;
-    peers peer_kv count draft_window + draft_block rows draft_block skip peer_skip paged false;
+    param block_kv: f32 activation read;
+    peers peer_kv fresh block_kv count draft_window + draft_block rows draft_block paged false;
     keys head_dim rows 1 layers kv_layers;
     values head_dim stride head_dim offset 0;
     output heads * head_dim head head_dim offset 0;

@@ -354,7 +354,7 @@ impl Scope<'_> {
                         "values" => &["stride", "offset", "width"],
                         "output" => &["row", "head", "offset"],
                         "blocks" => &["layers", "ratio", "slot", "topk", "index"],
-                        "peers" => &["count", "rows", "paged", "skip"],
+                        "peers" => &["fresh", "count", "rows", "paged"],
                         "select" => &["row"],
                         "softmax" => &["sink"],
                         _ => &[],

@@ -240,7 +240,7 @@ impl Runtime {
         ensure!(out.len() >= (layers.len() + 1) * per, "a layer trace of {} floats for {} rows", out.len(), n);
         ensure!(layers.iter().all(|&l| l < self.spec.layers.count), "trace layers {layers:?} past the last layer");
         let plan = &self.plans.decode;
-        let run = super::exec::Run { n, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..n, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        let run = super::exec::Run { n, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..n, bb: Some(&st.bb), start: None, qlen: 1, windows: None, mtp: None };
         let keep = |slot: usize| self.copy_rows(&self.pre.x.slice(..per), &out.slice(slot * per..(slot + 1) * per), per);
         run_ops(self, &plan.head, None, &run)?;
         keep(0)?;
@@ -297,7 +297,7 @@ impl Runtime {
         self.stream.memcpy_htod(&[row.token as i32], &mut st.bb.tokens.slice_mut(..1))?;
         self.stream.memcpy_htod(&[row.pos as i32], &mut st.bb.pos.slice_mut(..1))?;
         self.stream.memcpy_htod(&[row.slot as i32], &mut st.bb.slots.slice_mut(..1))?;
-        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, windows: None, mtp: None };
         let mut snaps = Vec::new();
         crate::executor::run_plan_ops(self, &self.plans.decode, &run, &mut |_| Ok(()), &mut |layer, i, op| {
             if layer.is_some_and(|l| l < upto) {
@@ -316,7 +316,7 @@ impl Runtime {
         self.stream.memcpy_htod(&[row.slot as i32], &mut st.bb.slots.slice_mut(..1))?;
         let h = self.spec.dims.hidden;
         let layers = self.stream.alloc_zeros::<f32>(self.spec.layers.count * h)?;
-        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, mtp: None };
+        let run = super::exec::Run { n: 1, tokens: &st.bb.tokens, logits: &st.bb.logits, rows: 0..1, bb: Some(&st.bb), start: None, qlen: 1, windows: None, mtp: None };
         crate::executor::run_plan(self, &self.plans.decode, &run, &mut |i| self.copy_rows(&self.pre.x.slice(..h), &layers.slice(i * h..(i + 1) * h), h))?;
         let logits = self.stream.clone_dtoh(&st.bb.logits.slice(..self.spec.dims.vocab))?;
         Ok(super::Trace { layers: self.stream.clone_dtoh(&layers)?, logits })

@@ -218,16 +218,35 @@ pub struct Outside<'a> {
     pub lm_head: Matrix<'a>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeMatrix {
+    Floats(Vec<f32>),
+    Blocks(Vec<u8>),
+}
+
+impl NodeMatrix {
+    pub fn floats(&self) -> Result<Vec<f32>> {
+        match self {
+            NodeMatrix::Floats(v) => Ok(v.clone()),
+            NodeMatrix::Blocks(b) => {
+                let (format, codes, scales) = crate::gguf::split_blocks(crate::gguf::MXFP8_BLOCKS, b)?.context("MXFP8 is a block type")?;
+                Ok(format.decode_bf16(&codes, &scales)?.iter().map(|&v| bf16_to_f32(v)).collect())
+            }
+        }
+    }
+}
+
 pub struct BlockLayerWeights {
     pub ln1: Vec<f32>,
     pub ln2: Vec<f32>,
     pub hyper: Vec<Vec<f32>>,
     pub extra: Vec<(String, Vec<f32>)>,
+    pub matrices: Vec<(String, NodeMatrix)>,
     pub moe: Option<MoeWeights>,
 }
 
 pub struct BlockDraftWeights<L = BlockLayerWeights> {
-    pub main_proj: Vec<f32>,
+    pub main_proj: NodeMatrix,
     pub main_norm: Vec<f32>,
     pub layers: Vec<L>,
     pub final_norm: Vec<f32>,
@@ -2725,7 +2744,8 @@ impl Checkpoint {
         let routed = |(which, rows, cols): (&str, usize, usize)| -> Result<Stacked> {
             let (info, data) = self.gguf_tensor(g, &format!("{p}.mlp.experts.{which}_proj.weight"), &[e, rows, cols])?;
             ensure!(info.kind == GgmlType::Other(crate::basalt::MXFP4_TYPE), "{} is {}, not MXFP4", info.name, info.kind.name());
-            let (packed, scales) = padded_mxfp4(&data, cols)?;
+            let each = data.len() / e;
+            let (packed, scales) = padded_mxfp4(&data[m.first_expert() * each..(m.first_expert() + m.local_experts()) * each], cols)?;
             Ok(Stacked::Block { packed, scales })
         };
         let shared = |(which, rows, cols): (&str, usize, usize)| -> Result<Vec<u16>> { Ok(self.bf16(&format!("{p}.mlp.{}.{which}_proj.weight", m.shared_module), &[rows, cols])?.into_owned()) };
@@ -3030,6 +3050,13 @@ impl Checkpoint {
         }
     }
 
+    fn drafter_matrix(&self, spec: &Spec, tensor: &str, name: &str, shape: &[usize]) -> Result<NodeMatrix> {
+        if spec.drafter_stores_blocks(tensor) {
+            return Ok(NodeMatrix::Blocks(self.mxfp8_blocks(name, shape.iter().product())?.into_owned()));
+        }
+        Ok(NodeMatrix::Floats(self.floats(name, shape)?))
+    }
+
     fn block_draft_weights<L>(&self, spec: &Spec, mut place: impl FnMut(usize, BlockLayerWeights) -> Result<L>) -> Result<BlockDraftWeights<L>> {
         let own = spec.drafter_spec();
         let moe_spec = own.as_ref().unwrap_or(spec);
@@ -3049,11 +3076,17 @@ impl Checkpoint {
                     extra.push((weight.clone(), self.flat(&format!("{attn}.{weight}"), spec.weight_len(len)?)?));
                 }
             }
-            for t in ["q_a_proj", "q_a_norm", "q_b_proj", "kv_proj", "kv_norm", "o_a_proj", "o_b_proj"] {
+            for t in ["q_a_norm", "kv_norm"] {
                 let name = format!("{attn}.{t}.weight");
                 ensure!(self.has(&name), "the checkpoint has no {name}");
                 let shape = self.shape_of(&name)?;
                 extra.push((t.to_string(), self.floats(&name, &shape)?));
+            }
+            let mut matrices = Vec::new();
+            for t in ["q_a_proj", "q_b_proj", "kv_proj", "o_a_proj", "o_b_proj"] {
+                let name = format!("{attn}.{t}.weight");
+                ensure!(self.has(&name), "the checkpoint has no {name}");
+                matrices.push((t.to_string(), self.drafter_matrix(spec, t, &name, &self.shape_of(&name)?)?));
             }
             let moe = Some(match &self.gguf {
                 Some(g) => self.drafter_moe_layer(g, moe_spec, &p)?,
@@ -3064,6 +3097,7 @@ impl Checkpoint {
                 ln2: self.norm(spec, &format!("{p}.post_attention_layernorm.weight"), h)?,
                 hyper: self.hyper(spec, &p)?,
                 extra,
+                matrices,
                 moe,
             };
             layers.push(place(s, layer)?);
@@ -3071,7 +3105,7 @@ impl Checkpoint {
         let last = format!("mtp.{}", m.layers - 1);
         let rank = b.markov_rank;
         Ok(BlockDraftWeights {
-            main_proj: self.floats("mtp.0.main_proj.weight", &[h, taps * h])?,
+            main_proj: self.drafter_matrix(spec, "main_proj", "mtp.0.main_proj.weight", &[h, taps * h])?,
             main_norm: self.f32("mtp.0.main_norm.weight", h)?,
             layers,
             final_norm: self.f32(&format!("{last}.norm.weight"), h)?,

@@ -8,8 +8,8 @@ kir-kernel block_gather {
     param = [
         { access = "read", name = "tap", role = "activation", type = "f32" },
         { access = "write", name = "joined", role = "activation", type = "f32" },
-        { access = "read", name = "first", role = "value", type = "i32" },
-        { access = "read", name = "slot", role = "value", type = "i32" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
     ];
     threads = 128;
 }

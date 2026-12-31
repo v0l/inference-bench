@@ -71,7 +71,7 @@ impl Runtime {
         let config = LaunchConfig { grid_dim: (grid(hidden, 256), n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
         unsafe { b.launch(config) }?;
         self.splice_media(self.seq as usize, start, np, nv)?;
-        let run = super::exec::Run { n: nv, tokens: &bb.tokens, logits: &bb.logits, rows: 0..nv, bb: Some(bb), start: None, qlen: k1, mtp: None };
+        let run = super::exec::Run { n: nv, tokens: &bb.tokens, logits: &bb.logits, rows: 0..nv, bb: Some(bb), start: None, qlen: k1, windows: None, mtp: None };
         for (i, layer) in self.layers.iter().enumerate() {
             self.enter_layer(i)?;
             self.rms_split(&pre.x.as_view(), &layer.ln1, &pre.xn_planes, n)?;

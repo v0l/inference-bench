@@ -1,4 +1,4 @@
-extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const float* peer_kv, int peer_skip) {
+extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const float* peer_kv, const float* block_kv) {
     constexpr int SCAN_WARPS = 4;
     constexpr int QK = 64;
     constexpr int VD = 64;
@@ -12,7 +12,7 @@ extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh
     const int head = blockIdx.x;
     const int row = blockIdx.y;
     const int kv_head = head / (gridDim.x / KV_ROWS);
-    const int q_pos_i = pos[row * pos_step] + row * row_step - (row % 5) - 1;
+    const int q_pos_i = pos[row * pos_step] + row * row_step;
     const int* table = seq_table(block_table, slots, row, pages);
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -54,11 +54,12 @@ extern "C" __global__ void __launch_bounds__(128) v41_block_attn(const float* qh
         m = m_new;
     }
     {
-        const float* peer_base = peer_kv + ((size_t)row / 5) * 21 * QK;
+        const float* ring = peer_kv + (size_t)slots[row] * 16 * QK;
+        const float* fresh = block_kv + ((size_t)row / 5) * 5 * QK;
         for (int j = warp; j < 21; j += SCAN_WARPS) {
-            if (j < peer_skip) continue;
-            const int t = q_pos_i + 1 + j - 16;
-            const float* kr = peer_base + (size_t)j * QK;
+            if (j < 16 && j > q_pos_i) continue;
+            const int t = j < 16 ? q_pos_i - (q_pos_i - j) % 16 : q_pos_i + 1 + j - 16;
+            const float* kr = j < 16 ? ring + (size_t)j * QK : fresh + (size_t)(j - 16) * QK;
             float part = 0.0f;
 #pragma unroll
             for (int i = 0; i < QK_LANES; i++) {

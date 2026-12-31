@@ -617,6 +617,10 @@ impl Gguf {
             && let Some(drafter) = self.drafter()?
         {
             block.expert_block = drafter.drafter_expert_block()?;
+            let layers = spec.mtp.as_ref().map_or(0, |m| m.layers);
+            let stored = |module: &String| drafter.tensor_for_hf(&format!("{module}.weight")).and_then(|n| drafter.tensor(&n)).is_some_and(|t| t.kind == MXFP8_BLOCKS);
+            let modules = crate::codegen::DRAFT_MATRICES.iter().flat_map(|(_, tensor)| Spec::drafter_modules(tensor, layers)).filter(stored);
+            spec.quant_map.0.extend(modules.map(|m| (m, crate::quant_map::TensorQuant::Mxfp8)));
         }
         spec.stored = self.stored_sizes(spec)?;
         Ok(())

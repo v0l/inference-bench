@@ -1846,7 +1846,10 @@ impl Runtime {
             rt.block = Some(match tp {
                 None => block_device::BlockState::load(&rt, spec, &checkpoint, false)?,
                 Some(_) => {
-                    let whole = staged_spec(&full, StageRange::whole(&full), None)?.spec;
+                    let mut whole = staged_spec(&full, StageRange::whole(&full), None)?.spec;
+                    if let (Some(all), Some(own)) = (whole.moe.as_mut(), spec.moe.as_ref()) {
+                        all.local = own.local;
+                    }
                     block_device::BlockState::load(&rt, &whole, &Checkpoint::for_repo(&whole.repo)?.renamed(&whole.tensors), true)?
                 }
             });
@@ -2355,7 +2358,7 @@ impl Runtime {
         );
         if !self.spec.attention.node.is_empty() || !self.spec.requanted_linears().is_empty() {
             ensure!(self.use_mma, "described attention and requantised projections need the tensor core path");
-            let run = exec::Run { n: 1, tokens: &self.buf.token, logits: &self.buf.logits, rows: 0..1, bb: None, start: None, qlen: 1, mtp: None };
+            let run = exec::Run { n: 1, tokens: &self.buf.token, logits: &self.buf.logits, rows: 0..1, bb: None, start: None, qlen: 1, windows: None, mtp: None };
             return crate::executor::run_plan(self, &self.plans.prefill, &run, &mut |i| {
                 let Some(trace) = trace else { return Ok(()) };
                 let n = self.spec.dims.hidden;
@@ -3044,7 +3047,7 @@ impl Runtime {
         let plan = &self.plans.prefill;
         let out = all_logits.unwrap_or(&self.buf.logits);
         let rows = if all_logits.is_some() { 0..n } else { n - 1..n };
-        let run = exec::Run { n, tokens: &self.pre.tokens, logits: out, rows, bb: None, start: Some(start), qlen: 1, mtp: None };
+        let run = exec::Run { n, tokens: &self.pre.tokens, logits: out, rows, bb: None, start: Some(start), qlen: 1, windows: None, mtp: None };
         crate::executor::run_plan(self, plan, &run, &mut |i| {
             self.add_deepstack(i, self.seq as usize, start, n, 0)?;
             self.trace_layer(trace, i, n)
@@ -3548,7 +3551,7 @@ impl Runtime {
             Ok(())
         };
         let plan = &self.plans.prefill;
-        let run = exec::Run { n, tokens: &self.pre.tokens, logits: &self.buf.logits, rows: n - 1..n, bb: None, start: Some(0), qlen: 1, mtp: None };
+        let run = exec::Run { n, tokens: &self.pre.tokens, logits: &self.buf.logits, rows: n - 1..n, bb: None, start: Some(0), qlen: 1, windows: None, mtp: None };
         run_ops(self, &plan.head, None, &run)?;
         keep(0)?;
         for i in 0..last {
@@ -3696,7 +3699,7 @@ impl Runtime {
 
     fn decode_rows(&self, bb: &BatchBuffers, n: usize) -> Result<()> {
         let plan = &self.plans.decode;
-        let run = exec::Run { n, tokens: &bb.tokens, logits: &bb.logits, rows: 0..n, bb: Some(bb), start: None, qlen: 1, mtp: None };
+        let run = exec::Run { n, tokens: &bb.tokens, logits: &bb.logits, rows: 0..n, bb: Some(bb), start: None, qlen: 1, windows: None, mtp: None };
         crate::executor::run_plan(self, plan, &run, &mut |_| Ok(()))
     }
 

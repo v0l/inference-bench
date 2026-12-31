@@ -183,10 +183,10 @@ pub struct Blocks {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Peers {
     pub keys: String,
+    pub fresh: String,
     pub count: u32,
     pub rows: u32,
     pub paged: bool,
-    pub skip: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -379,14 +379,10 @@ impl Scan {
         if let Some(g) = &self.geometry
             && let Some(p) = &g.peers
         {
-            match params.iter().find(|q| q.name == p.keys) {
-                Some(q) if q.ty == Scalar::F32 && q.role == Role::Activation && q.access == Access::Read => {}
-                _ => return Err(format!("peer keys {:?} must be an f32 activation read param", p.keys)),
-            }
-            if let Some(s) = &p.skip {
-                match params.iter().find(|q| q.name == *s) {
-                    Some(q) if q.ty == Scalar::I32 && q.role == Role::Value && q.access == Access::Read => {}
-                    _ => return Err(format!("peer skip {s:?} must be an i32 value param")),
+            for keys in [&p.keys, &p.fresh] {
+                match params.iter().find(|q| q.name == *keys) {
+                    Some(q) if q.ty == Scalar::F32 && q.role == Role::Activation && q.access == Access::Read => {}
+                    _ => return Err(format!("peer keys {keys:?} must be an f32 activation read param")),
                 }
             }
             if p.count == 0 || p.rows == 0 || p.rows > p.count || g.v_width != g.k_width || g.v_offset != 0 || g.v_stride != g.k_width {
@@ -652,10 +648,12 @@ impl Scan {
             None => String::new(),
             Some(p) => format!(
                 "    {{
-        const float* peer_base = {keys} + ((size_t)row / {rows}) * {count} * QK;
+        const float* ring = {keys} + (size_t)slots[row] * {ring} * QK;
+        const float* fresh = {fresh} + ((size_t)row / {rows}) * {rows} * QK;
         for (int j = warp; j < {count}; j += SCAN_WARPS) {{
-{skip}            const int t = q_pos_i + 1 + j{back};
-            const float* kr = peer_base + (size_t)j * QK;
+            if (j < {ring} && j > q_pos_i) continue;
+            const int t = j < {ring} ? q_pos_i - (q_pos_i - j) % {ring} : q_pos_i + 1 + j - {ring};
+            const float* kr = j < {ring} ? ring + (size_t)j * QK : fresh + (size_t)(j - {ring}) * QK;
             float part = 0.0f;
 #pragma unroll
             for (int i = 0; i < QK_LANES; i++) {{
@@ -677,10 +675,10 @@ impl Scan {
     }}
 ",
                 keys = p.keys,
-                count = p.count,
+                fresh = p.fresh,
                 rows = p.rows,
-                back = if p.count > p.rows { format!(" - {}", p.count - p.rows) } else { String::new() },
-                skip = p.skip.as_ref().map_or(String::new(), |s| format!("            if (j < {s}) continue;\n")),
+                count = p.count,
+                ring = p.count - p.rows,
                 value = value,
             ),
         };
@@ -717,7 +715,7 @@ impl Scan {
     const int head = blockIdx.x;
     const int row = blockIdx.y;
     const int kv_head = head / ({heads_per_row});
-    const int q_pos_i = pos[row * pos_step] + row * row_step{peer_shift};
+    const int q_pos_i = pos[row * pos_step] + row * row_step;
     const int* table = seq_table(block_table, slots, row, pages);
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -784,7 +782,6 @@ impl Scan {
             qk = g.k_width,
             vd = g.v_width,
             heads_per_row = "gridDim.x / KV_ROWS",
-            peer_shift = g.peers.as_ref().map_or(String::new(), |p| format!(" - (row % {}) - 1", p.rows)),
             paged_end = if g.peers.as_ref().is_some_and(|p| !p.paged) { "-1" } else { "q_pos_i" },
             layers = g.layers,
             v_stride = g.v_stride,

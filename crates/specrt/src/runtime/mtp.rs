@@ -488,7 +488,7 @@ impl Runtime {
                 b.arg(&pb.scratch[name]).arg(&rb.scratch[name]).arg(&k1_i).arg(&j_i);
                 self.launch_wide(b, n, &width)?;
             }
-            let geom = super::exec::PreludeGeom { seqs: n, rows_per_seq: 1, slot_base: 0, slot_step: 1, slots: rb.slots.slice(..n) };
+            let geom = super::exec::PreludeGeom { first_row: 0, seqs: n, rows_per_seq: 1, slot_base: 0, slot_step: 1, slots: rb.slots.slice(..n) };
             let bufs = super::exec::PreludeBufs { tokens: rb.tokens.slice(..n), scratch: &rb.scratch, ints: &rb.ints };
             for &i in &stateful {
                 self.prelude_launch(i as u8, layer, &geom, &bufs)?;
@@ -500,7 +500,7 @@ impl Runtime {
     fn mtp_run<'a>(&'a self, n: usize, qlen: usize, args: MtpArgs<'a>, ops: &[crate::plan::Op], contiguous: bool) -> Result<()> {
         let m = self.mtp();
         let bb = if contiguous { None } else { Some(&m.vb) };
-        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.logits, rows: 0..n, bb, start: None, qlen, mtp: Some(args) };
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.logits, rows: 0..n, bb, start: None, qlen, windows: None, mtp: Some(args) };
         for op in ops {
             self.run_mtp_node(op, &run)?;
         }
@@ -785,7 +785,7 @@ impl Runtime {
     fn verify_rows_traced(&self, nseq: usize, k: usize, after_layer: &mut dyn FnMut(usize) -> Result<()>) -> Result<()> {
         let m = self.mtp();
         let n = nseq * (k + 1);
-        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, mtp: None };
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, windows: None, mtp: None };
         crate::executor::run_plan(self, &self.plans.verify, &run, after_layer)
     }
 
@@ -799,7 +799,7 @@ impl Runtime {
         self.round_head(1, k)?;
         let m = self.mtp();
         let n = k + 1;
-        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, mtp: None };
+        let run = super::exec::Run { n, tokens: &m.vb.tokens, logits: &m.vb.logits, rows: 0..n, bb: Some(&m.vb), start: None, qlen: k + 1, windows: None, mtp: None };
         let mut snaps = Vec::new();
         crate::executor::run_plan_ops(self, &self.plans.verify, &run, &mut |_| Ok(()), &mut |layer, i, op| {
             if layer.is_some_and(|l| l < upto) {

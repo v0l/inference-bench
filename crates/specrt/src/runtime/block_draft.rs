@@ -68,6 +68,11 @@ pub fn accepted_prefix(drafts: &[u32], target_greedy: &[u32]) -> usize {
     drafts.iter().zip(target_greedy).take_while(|(d, t)| d == t).count()
 }
 
+pub fn first_tokens(drafts: &[Drafted], k: usize) -> Result<Vec<Vec<u32>>> {
+    anyhow::ensure!(drafts.iter().all(|d| d.tokens.len() >= k), "the drafter returned fewer than k = {k} tokens");
+    Ok(drafts.iter().map(|d| d.tokens[..k].to_vec()).collect())
+}
+
 pub type TapWindow = Vec<Vec<Vec<f32>>>;
 
 #[derive(Clone, Debug, PartialEq)]

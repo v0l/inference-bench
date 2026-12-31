@@ -17,6 +17,7 @@ pub enum Reply {
     Tokens(Vec<u32>),
     Fused(Vec<u32>, Option<u32>),
     Spec(Vec<Vec<u32>>),
+    Drafted(Vec<crate::runtime::block_draft::Drafted>),
     Logits(Vec<f32>),
     Snapshot(StateSnapshot),
     Offload(Option<crate::offload::OffloadStats>),
@@ -176,6 +177,16 @@ impl TpExecutor {
             _ => unreachable!(),
         };
         Ok(exec)
+    }
+
+    fn agree_accepts(replies: Vec<Reply>) -> Result<Vec<Vec<u32>>> {
+        let mut it = replies.into_iter();
+        let Some(Reply::Spec(first)) = it.next() else { bail!("no speculation from rank 0") };
+        for (i, r) in it.enumerate() {
+            let Reply::Spec(s) = r else { bail!("rank {} sent no speculation", i + 1) };
+            ensure!(s == first, "tensor parallel ranks accepted different drafts (rank {})", i + 1);
+        }
+        Ok(first)
     }
 
     pub fn ranks(&self) -> usize {
@@ -408,23 +419,34 @@ impl Executor for TpExecutor {
         self.speculate_with(rows, self.draft_tokens)
     }
 
-    fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+    fn drafts_blocks(&self) -> bool {
+        self.draft_tokens > 0 && self.spec.block_drafter().is_some()
+    }
+
+    fn draft_blocks(&mut self, rows: &[SpecRow]) -> Result<Vec<crate::runtime::block_draft::Drafted>> {
         let rows = rows.to_vec();
-        let replies = if self.spec.block_drafter().is_some() {
-            let asked = rows.clone();
-            let drafts = self.all(move |r| Ok(Reply::Spec(r.rt.block_drafts(&asked, k)?)))?;
-            let Some(Reply::Spec(drafts)) = drafts.into_iter().next() else { bail!("no drafts from rank 0") };
-            self.all(move |r| Ok(Reply::Spec(r.rt.block_verify(&rows, &drafts)?)))?
-        } else {
-            self.all(move |r| Ok(Reply::Spec(r.rt.speculate_k(&rows, k)?)))?
-        };
-        let mut it = replies.into_iter();
-        let Some(Reply::Spec(first)) = it.next() else { bail!("no speculation from rank 0") };
-        for (i, r) in it.enumerate() {
-            let Reply::Spec(s) = r else { bail!("rank {} sent no speculation", i + 1) };
-            ensure!(s == first, "tensor parallel ranks accepted different drafts (rank {})", i + 1);
-        }
+        let replies = self.all(move |r| Ok(Reply::Drafted(r.rt.block_drafts(&rows)?)))?;
+        let Some(Reply::Drafted(first)) = replies.into_iter().next() else { bail!("no drafts from rank 0") };
         Ok(first)
+    }
+
+    fn verify_blocks(&mut self, rows: &[SpecRow], drafts: &[Vec<u32>]) -> Result<Vec<Vec<u32>>> {
+        let (rows, drafts) = (rows.to_vec(), drafts.to_vec());
+        Self::agree_accepts(self.all(move |r| Ok(Reply::Spec(r.rt.block_verify(&rows, &drafts)?)))?)
+    }
+
+    fn expert_load_secs(&self) -> f64 {
+        let loads = self.all(|r| Ok(Reply::Offload(r.rt.offload_stats()))).unwrap_or_default();
+        loads.iter().map(|r| if let Reply::Offload(Some(s)) = r { s.load_nanos } else { 0 }).max().unwrap_or(0) as f64 * 1e-9
+    }
+
+    fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
+        if self.drafts_blocks() {
+            let drafts = self.draft_blocks(rows)?;
+            return self.verify_blocks(rows, &crate::runtime::block_draft::first_tokens(&drafts, k)?);
+        }
+        let rows = rows.to_vec();
+        Self::agree_accepts(self.all(move |r| Ok(Reply::Spec(r.rt.speculate_k(&rows, k)?)))?)
     }
 
     fn supports_prefix_cache(&self) -> bool {

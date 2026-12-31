@@ -3,7 +3,7 @@ use super::exec::Run;
 use super::{BatchBuffers, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Runtime, SpecRow, cfg, grid};
 use crate::plan::{Buf, Op, Weight};
 use crate::spec::Spec;
-use crate::weights::{Checkpoint, Matrix};
+use crate::weights::{Checkpoint, Matrix, NodeMatrix};
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::{CudaFunction, CudaSlice, CudaView, LaunchConfig};
 use std::borrow::Cow;
@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Dims {
     pub n: usize,
     pub window: usize,
-    pub peers: usize,
     pub hidden: usize,
     pub taps: usize,
     pub streams: usize,
@@ -26,16 +25,16 @@ pub struct Dims {
     pub vocab: usize,
     pub rank: usize,
     pub layers: usize,
+    pub seqs: usize,
 }
 
 impl Dims {
-    pub fn new(spec: &Spec, plan: &BlockPlan) -> Result<Dims> {
+    pub fn new(spec: &Spec, plan: &BlockPlan, seqs: usize) -> Result<Dims> {
         let param = |k: &str| -> Result<usize> { Ok(*spec.attention.params.get(k).with_context(|| format!("the spec has no attention param {k}"))? as usize) };
         let hyper = spec.hyper.as_ref().context("a block drafter needs [hyper]")?;
         Ok(Dims {
             n: plan.block,
             window: plan.window,
-            peers: plan.window + plan.block,
             hidden: spec.dims.hidden,
             taps: plan.targets.len(),
             streams: hyper.streams,
@@ -47,7 +46,12 @@ impl Dims {
             vocab: spec.dims.vocab,
             rank: plan.markov_rank,
             layers: plan.layers,
+            seqs,
         })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.seqs * self.n
     }
 }
 
@@ -57,23 +61,26 @@ pub fn ring_spans(start: usize, rows: usize, ring: usize) -> Vec<(usize, std::op
 }
 
 pub fn float_table(d: &Dims) -> Vec<(&'static str, usize)> {
+    let rows = d.rows();
     vec![
         ("joined", d.window * d.taps * d.hidden),
-        ("main_x", d.window * d.hidden),
         ("fresh", d.window * d.hidden),
-        ("xn", d.n * d.hidden),
-        ("q_a", d.n * d.q_rank),
-        ("q", d.n * d.heads * d.head_dim),
-        ("peers", d.peers * d.head_dim),
-        ("o_heads", d.n * d.heads * d.head_dim),
-        ("o_a", d.n * d.o_groups * d.o_rank),
-        ("logits", d.n * d.vocab),
-        ("conf", d.n),
+        ("fresh_kv", d.window * d.head_dim),
+        ("xn", rows * d.hidden),
+        ("q_a", rows * d.q_rank),
+        ("q", rows * d.heads * d.head_dim),
+        ("block_kv", rows * d.head_dim),
+        ("o_heads", rows * d.heads * d.head_dim),
+        ("o_a", rows * d.o_groups * d.o_rank),
+        ("logits", rows * d.vocab),
+        ("biased", rows * d.vocab),
+        ("conf", rows),
     ]
 }
 
 pub fn int_table(d: &Dims) -> Vec<(&'static str, usize)> {
-    vec![("ids", d.n), ("prev", d.n + 1), ("pos_q", 1), ("pos_kv", 1), ("hist", 1), ("count", 1)]
+    let rows = d.rows();
+    vec![("ids", rows), ("prev", rows + d.seqs), ("pos", rows), ("last", rows), ("slots", rows), ("fresh_pos", d.window), ("fresh_slots", d.window), ("hist", d.seqs), ("count", 1)]
 }
 
 pub fn stage_names(layers: usize) -> Vec<String> {
@@ -87,9 +94,25 @@ pub fn stage_names(layers: usize) -> Vec<String> {
     out
 }
 
+enum DeviceNodeMatrix {
+    Floats(CudaSlice<f32>),
+    Blocks(CudaSlice<u8>),
+}
+
+impl DeviceNodeMatrix {
+    fn upload(stream: &std::sync::Arc<cudarc::driver::CudaStream>, m: &NodeMatrix) -> Result<Self> {
+        Ok(match m {
+            NodeMatrix::Floats(v) => DeviceNodeMatrix::Floats(stream.clone_htod(v)?),
+            NodeMatrix::Blocks(v) => DeviceNodeMatrix::Blocks(stream.clone_htod(v)?),
+        })
+    }
+}
+
 struct DeviceBlockLayer {
     layer: DeviceLayer,
     attn: BTreeMap<String, CudaSlice<f32>>,
+    matrices: BTreeMap<String, DeviceNodeMatrix>,
+    ring: CudaSlice<f32>,
 }
 
 struct DrafterMoe {
@@ -115,6 +138,13 @@ fn load_kernels(rt: &Runtime, module: &crate::codegen::Module, names: &[&'static
     Ok(kernels)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftRow {
+    pub slot: usize,
+    pub pos: usize,
+    pub token: u32,
+}
+
 struct Verify {
     bb: BatchBuffers,
     params: CudaSlice<i32>,
@@ -125,9 +155,13 @@ struct Verify {
 }
 
 impl Verify {
-    fn new(rt: &Runtime, k: usize) -> Result<Verify> {
+    fn seqs(rt: &Runtime, k: usize) -> usize {
         let asked = rt.spec.mtp.as_ref().and_then(|m| m.max_batch).unwrap_or(rt.slots);
-        let seqs = rt.slots.min(asked).min(rt.chunk / (k + 1)).max(1);
+        rt.slots.min(asked).min(rt.chunk / (k + 1)).max(1)
+    }
+
+    fn new(rt: &Runtime, k: usize) -> Result<Verify> {
+        let seqs = Self::seqs(rt, k);
         let rows = seqs * (k + 1);
         let (s, a) = (&rt.stream, &rt.spec.attention);
         let parts = if a.node.is_empty() { rows * a.heads * crate::codegen::decode_splits(rt.max_ctx) } else { 1 };
@@ -157,7 +191,7 @@ impl DrafterMoe {
         let kernels = load_kernels(rt, &module, &module.kernels)?;
         let buffers = super::moe::MoeBuffers::new(&rt.stream, rows, &own, false, false, false)?;
         let spec = own.moe.context("the drafter has no [moe]")?;
-        tracing::info!(experts = spec.experts, active = spec.top_k(), "block drafter experts");
+        tracing::info!(experts = spec.experts, held = spec.local_experts(), active = spec.top_k(), "block drafter experts");
         Ok(Some(DrafterMoe { spec, buffers, kernels }))
     }
 
@@ -171,7 +205,7 @@ pub(super) struct BlockState {
     pub dims: Dims,
     pub k: usize,
     layers: Vec<DeviceBlockLayer>,
-    main_proj: CudaSlice<f32>,
+    main_proj: DeviceNodeMatrix,
     main_norm: CudaSlice<f32>,
     final_norm: CudaSlice<f32>,
     markov_embed: CudaSlice<f32>,
@@ -191,7 +225,8 @@ impl BlockState {
     pub(super) fn load(rt: &Runtime, spec: &Spec, ck: &Checkpoint, own_kernels: bool) -> Result<BlockState> {
         let (m, _) = spec.block_drafter().context("the spec has no block drafter")?;
         let plan = BlockPlan::from_spec(spec).context("the spec has no block plan")?;
-        let dims = Dims::new(spec, &plan)?;
+        let k = m.draft_tokens.max(plan.block);
+        let dims = Dims::new(spec, &plan, Verify::seqs(rt, k))?;
         let stream = &rt.stream;
         let up = |v: &[f32]| stream.clone_htod(v);
         let w = ck.block_draft_with(spec, |s, l| {
@@ -219,11 +254,12 @@ impl BlockState {
                 global,
             };
             let attn = l.extra.iter().map(|(n, v)| Ok((n.clone(), up(v)?))).collect::<Result<BTreeMap<_, _>>>()?;
+            let matrices = l.matrices.iter().map(|(n, m)| Ok((n.clone(), DeviceNodeMatrix::upload(stream, m)?))).collect::<Result<BTreeMap<_, _>>>()?;
+            let ring = stream.alloc_zeros(rt.slots * dims.window * dims.head_dim)?;
             stream.synchronize()?;
-            Ok(DeviceBlockLayer { layer, attn })
+            Ok(DeviceBlockLayer { layer, attn, matrices, ring })
         })?;
-        let mut f = float_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<f32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
-        f.insert("main_ring", stream.alloc_zeros(rt.slots * dims.window * dims.hidden)?);
+        let f = float_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<f32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let i = int_table(&dims).into_iter().map(|(n, len)| Ok((n, stream.alloc_zeros::<i32>(len.max(1))?))).collect::<Result<BTreeMap<_, _>>>()?;
         let symbols = crate::codegen::block_draft_symbols(spec, rt.kv_planes, rt.max_ctx);
         let mut threads = BTreeMap::new();
@@ -236,7 +272,7 @@ impl BlockState {
             threads.insert(name.to_string(), k.threads);
         }
         stream.synchronize()?;
-        let moe = DrafterMoe::load(rt, spec, dims.n, own_kernels)?;
+        let moe = DrafterMoe::load(rt, spec, dims.rows(), own_kernels)?;
         let kernels = if own_kernels {
             let module = crate::codegen::Module::generate_kv(spec, rt.max_ctx, rt.kv_planes, &rt.target)?;
             let names: Vec<&'static str> = module.kernels.iter().copied().filter(|n| threads.contains_key(*n)).collect();
@@ -247,13 +283,13 @@ impl BlockState {
         Ok(BlockState {
             moe,
             kernels,
-            verify: Verify::new(rt, m.draft_tokens.max(dims.n))?,
+            verify: Verify::new(rt, k)?,
             projected: RefCell::new(vec![None; rt.slots]),
             k: m.draft_tokens,
             plan,
             dims,
             layers: w.layers,
-            main_proj: up(&w.main_proj)?,
+            main_proj: DeviceNodeMatrix::upload(stream, &w.main_proj)?,
             main_norm: up(&w.main_norm)?,
             final_norm: up(&w.final_norm)?,
             markov_embed: up(&w.markov_embed)?,
@@ -337,9 +373,15 @@ impl Runtime {
         LaunchConfig { grid_dim: (gx as u32, gy as u32, 1), block_dim: (self.block_of().threads[name], 1, 1), shared_mem_bytes: 0 }
     }
 
-    fn block_matvec(&self, name: &str, x: &CudaView<f32>, w: &CudaSlice<f32>, y: &CudaView<f32>, groups: usize, out: usize, rows: usize) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn block_matvec(&self, name: &str, x: &CudaView<f32>, w: &DeviceNodeMatrix, y: &CudaView<f32>, groups: usize, out: usize, rows: usize) -> Result<()> {
         let mut b = self.launcher(self.block_kernel(name));
-        b.arg(x).arg(w).arg(y);
+        b.arg(x);
+        match w {
+            DeviceNodeMatrix::Floats(w) => b.arg(w),
+            DeviceNodeMatrix::Blocks(w) => b.arg(w),
+        };
+        b.arg(y);
         let mut config = self.block_cfg(name, groups, rows);
         config.grid_dim.2 = (out as u32).div_ceil((config.block_dim.0 / self.target.warp_size).max(1));
         unsafe { b.launch(config) }?;
@@ -354,7 +396,7 @@ impl Runtime {
     }
 
     fn block_rope(&self, name: &str, x: &CudaView<f32>, pos: &CudaSlice<i32>, layer: i32, groups: usize, rows: usize) -> Result<()> {
-        let (pos_step, row_step) = (0i32, 1i32);
+        let (pos_step, row_step) = (1i32, 0i32);
         let mut b = self.launcher(self.block_kernel(name));
         b.arg(x).arg(pos).arg(&layer).arg(&pos_step).arg(&row_step);
         unsafe { b.launch(self.block_cfg(name, groups, rows)) }?;
@@ -367,35 +409,54 @@ impl Runtime {
         }
     }
 
-    fn block_in(&self, slot: usize, first: i32) -> Result<()> {
+    fn block_project(&self, at: &[(usize, i32)]) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
-        let (joined, fresh) = (b.f["joined"].as_view(), b.f["fresh"].as_view());
-        let slot_i = slot as i32;
-        let end = first + d.window as i32;
-        let known = b.projected.borrow()[slot].filter(|&p| p <= end).map_or(first, |p| p.max(first)).max(0);
-        let rows = (end - known) as usize;
-        if rows > 0 {
-            let mut g = self.launcher(self.block_kernel("block_gather"));
-            g.arg(&self.tap).arg(&joined).arg(&known).arg(&slot_i);
-            unsafe { g.launch(self.block_cfg("block_gather", 1, rows)) }?;
-            self.block_matvec("block_main_proj", &joined, &b.main_proj, &fresh, 1, d.hidden, rows)?;
-            self.block_segnorm("block_main_norm", &fresh, &b.main_norm, &fresh, rows)?;
+        let rows = at.len();
+        self.up_i32(&at.iter().map(|a| a.1).collect::<Vec<_>>(), &b.i["fresh_pos"])?;
+        self.up_i32(&at.iter().map(|a| a.0 as i32).collect::<Vec<_>>(), &b.i["fresh_slots"])?;
+        let (joined, fresh, kv) = (b.f["joined"].as_view(), b.f["fresh"].as_view(), b.f["fresh_kv"].as_view());
+        let mut g = self.launcher(self.block_kernel("block_gather"));
+        g.arg(&self.tap).arg(&joined).arg(&b.i["fresh_pos"]).arg(&b.i["fresh_slots"]);
+        unsafe { g.launch(self.block_cfg("block_gather", 1, rows)) }?;
+        self.block_matvec("block_main_proj", &joined, &b.main_proj, &fresh, 1, d.hidden, rows)?;
+        self.block_segnorm("block_main_norm", &fresh, &b.main_norm, &fresh, rows)?;
+        self.dump_stage("main_x", &b.f["fresh"], 0, rows * d.hidden)?;
+        for (s, l) in b.layers.iter().enumerate() {
+            self.block_matvec("block_kv_proj", &fresh, &l.matrices["kv_proj"], &kv, 1, d.head_dim, rows)?;
+            self.block_segnorm("block_kv_norm", &kv, &l.attn["kv_norm"], &kv, rows)?;
+            self.block_rope("block_kv_rope", &kv, &b.i["fresh_pos"], self.rope_layer(s), 1, rows)?;
+            let mut done = 0;
+            for run in at.chunk_by(|x, y| x.0 == y.0) {
+                for (from, to) in ring_spans(run[0].1 as usize, run.len(), d.window) {
+                    let (n, src, dst) = (to.len() * d.head_dim, (done + from) * d.head_dim, (run[0].0 * d.window + to.start) * d.head_dim);
+                    self.copy_rows(&kv.slice(src..src + n), &l.ring.slice(dst..dst + n), n)?;
+                }
+                done += run.len();
+            }
         }
-        let ring = slot * d.window;
-        let rows_of = |name: &str, at: usize, n: usize| b.f[name].slice(at * d.hidden..(at + n) * d.hidden);
-        for (from, to) in ring_spans(known as usize, rows, d.window) {
-            self.copy_rows(&rows_of("fresh", from, to.len()), &rows_of("main_ring", ring + to.start, to.len()), to.len() * d.hidden)?;
+        Ok(())
+    }
+
+    fn block_in(&self, rows: &[DraftRow]) -> Result<()> {
+        let b = self.block_of();
+        let d = &b.dims;
+        let mut fresh = Vec::new();
+        for r in rows {
+            let end = r.pos as i32 + 1;
+            let first = end - d.window as i32;
+            let known = b.projected.borrow()[r.slot].filter(|&p| p <= end).map_or(first, |p| p.max(first)).max(0);
+            fresh.extend((known..end).map(|p| (r.slot, p)));
         }
-        let live = first.max(0) as usize;
-        let skip = (live as i32 - first) as usize;
-        for (to, from) in ring_spans(live, d.window - skip, d.window) {
-            self.copy_rows(&rows_of("main_ring", ring + from.start, from.len()), &rows_of("main_x", skip + to, from.len()), from.len() * d.hidden)?;
+        for part in fresh.chunks(d.window) {
+            self.block_project(part)?;
         }
-        b.projected.borrow_mut()[slot] = Some(end);
+        for r in rows {
+            b.projected.borrow_mut()[r.slot] = Some(r.pos as i32 + 1);
+        }
         let mut e = self.launcher(self.kernel("embed"));
         e.arg(&self.embed).arg(&b.i["ids"]).arg(&self.pre.x);
-        unsafe { e.launch(LaunchConfig { grid_dim: (grid(d.hidden, 256), d.n as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
+        unsafe { e.launch(LaunchConfig { grid_dim: (grid(d.hidden, 256), (rows.len() * d.n) as u32, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }?;
         Ok(())
     }
 
@@ -404,150 +465,164 @@ impl Runtime {
         (main + s) as i32
     }
 
-    fn block_q(&self, s: usize) -> Result<()> {
+    fn block_q(&self, s: usize, rows: usize) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
-        let w = &b.layers[s].attn;
+        let l = &b.layers[s];
         let (xn, q_a, q) = (b.f["xn"].as_view(), b.f["q_a"].as_view(), b.f["q"].as_view());
-        self.block_matvec("block_q_a", &xn, &w["q_a_proj"], &q_a, 1, d.q_rank, d.n)?;
-        self.block_segnorm("block_q_a_norm", &q_a, &w["q_a_norm"], &q_a, d.n)?;
-        self.block_matvec("block_q_b", &q_a, &w["q_b_proj"], &q, d.heads, d.head_dim, d.n)?;
-        self.block_rope("v4_q_rope", &q, &b.i["pos_q"], self.rope_layer(s), d.heads, d.n)?;
-        self.dump_stage(&format!("l{s}.q"), &b.f["q"], 0, d.n * d.heads * d.head_dim)
+        self.block_matvec("block_q_a", &xn, &l.matrices["q_a_proj"], &q_a, 1, d.q_rank, rows)?;
+        self.block_segnorm("block_q_a_norm", &q_a, &l.attn["q_a_norm"], &q_a, rows)?;
+        self.block_matvec("block_q_b", &q_a, &l.matrices["q_b_proj"], &q, d.heads, d.head_dim, rows)?;
+        self.block_rope("v4_q_rope", &q, &b.i["pos"], self.rope_layer(s), d.heads, rows)?;
+        self.dump_stage(&format!("l{s}.q"), &b.f["q"], 0, rows * d.heads * d.head_dim)
     }
 
-    fn block_kv(&self, s: usize, skip: usize) -> Result<()> {
+    fn block_kv(&self, s: usize, asked: &[DraftRow]) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
-        let w = &b.layers[s].attn;
-        let (main_x, xn) = (b.f["main_x"].as_view(), b.f["xn"].as_view());
-        let peers = b.f["peers"].as_view();
-        let (window_rows, block_rows) = (b.f["peers"].slice(..d.window * d.head_dim), b.f["peers"].slice(d.window * d.head_dim..));
-        self.block_matvec("block_kv_proj", &main_x, &w["kv_proj"], &window_rows, 1, d.head_dim, d.window)?;
-        self.block_matvec("block_kv_proj", &xn, &w["kv_proj"], &block_rows, 1, d.head_dim, d.n)?;
-        self.block_segnorm("block_kv_norm", &peers, &w["kv_norm"], &peers, d.peers)?;
-        self.block_rope("block_kv_rope", &peers, &b.i["pos_kv"], self.rope_layer(s), 1, d.peers)?;
-        self.dump_stage(&format!("l{s}.peers"), &b.f["peers"], skip * d.head_dim, (d.peers - skip) * d.head_dim)
+        let l = &b.layers[s];
+        let rows = asked.len() * d.n;
+        let (xn, kv) = (b.f["xn"].as_view(), b.f["block_kv"].as_view());
+        self.block_matvec("block_kv_proj", &xn, &l.matrices["kv_proj"], &kv, 1, d.head_dim, rows)?;
+        self.block_segnorm("block_kv_norm", &kv, &l.attn["kv_norm"], &kv, rows)?;
+        self.block_rope("block_kv_rope", &kv, &b.i["pos"], self.rope_layer(s), 1, rows)?;
+        if b.dump.borrow().is_some() {
+            let ring = self.stream.clone_dtoh(&l.ring)?;
+            let fresh = self.stream.clone_dtoh(&b.f["block_kv"])?;
+            let mut peers = Vec::new();
+            for (i, r) in asked.iter().enumerate() {
+                for p in (r.pos + 1).saturating_sub(d.window)..=r.pos {
+                    let at = (r.slot * d.window + p % d.window) * d.head_dim;
+                    peers.extend_from_slice(&ring[at..at + d.head_dim]);
+                }
+                peers.extend_from_slice(&fresh[i * d.n * d.head_dim..(i + 1) * d.n * d.head_dim]);
+            }
+            b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.peers"), peers));
+        }
+        Ok(())
     }
 
-    fn block_out(&self, s: usize, skip: usize) -> Result<()> {
+    fn block_out(&self, s: usize, rows: usize) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
-        let w = &b.layers[s].attn;
+        let l = &b.layers[s];
         let (q, o_heads, o_a, y) = (b.f["q"].as_view(), b.f["o_heads"].as_view(), b.f["o_a"].as_view(), self.pre.x.as_view());
-        let (layer, pages, pos_step, row_step) = (0i32, self.pages as i32, 0i32, 1i32);
-        let (window, skip_i) = (d.window as i32, skip as i32);
+        let (layer, pages, pos_step, row_step) = (0i32, self.pages as i32, 1i32, 0i32);
+        let window = d.window as i32;
         let scale = (d.head_dim as f32).powf(-0.5);
         let mut a = self.launcher(self.block_kernel("v41_block_attn"));
-        a.arg(&q).arg(&self.buf.caches[0]).arg(&self.buf.caches[0]).arg(&self.buf.block_table).arg(&b.i["pos_q"]).arg(&self.buf.zero_slots).arg(&o_heads);
-        a.arg(&layer).arg(&pages).arg(&pos_step).arg(&row_step).arg(&w["sinks"]).arg(&window).arg(&scale).arg(&b.f["peers"]).arg(&skip_i);
-        unsafe { a.launch(self.block_cfg("v41_block_attn", d.heads, d.n)) }?;
-        self.dump_stage(&format!("l{s}.attn"), &b.f["o_heads"], 0, d.n * d.heads * d.head_dim)?;
-        self.block_rope("v4_o_rope", &o_heads, &b.i["pos_q"], self.rope_layer(s), d.heads, d.n)?;
-        self.block_matvec("block_o_a", &o_heads, &w["o_a_proj"], &o_a, d.o_groups, d.o_rank, d.n)?;
-        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?) } else { None };
-        self.block_matvec("block_o_b", &o_a, &w["o_b_proj"], &y, 1, d.hidden, d.n)?;
+        a.arg(&q).arg(&self.buf.caches[0]).arg(&self.buf.caches[0]).arg(&self.buf.block_table).arg(&b.i["last"]).arg(&b.i["slots"]).arg(&o_heads);
+        a.arg(&layer).arg(&pages).arg(&pos_step).arg(&row_step).arg(&l.attn["sinks"]).arg(&window).arg(&scale).arg(&l.ring).arg(&b.f["block_kv"]);
+        unsafe { a.launch(self.block_cfg("v41_block_attn", d.heads, rows)) }?;
+        self.dump_stage(&format!("l{s}.attn"), &b.f["o_heads"], 0, rows * d.heads * d.head_dim)?;
+        self.block_rope("v4_o_rope", &o_heads, &b.i["pos"], self.rope_layer(s), d.heads, rows)?;
+        self.block_matvec("block_o_a", &o_heads, &l.matrices["o_a_proj"], &o_a, d.o_groups, d.o_rank, rows)?;
+        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..rows * d.hidden))?) } else { None };
+        self.block_matvec("block_o_b", &o_a, &l.matrices["o_b_proj"], &y, 1, d.hidden, rows)?;
         if let Some(before) = before {
-            let after = self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?;
+            let after = self.stream.clone_dtoh(&self.pre.x.slice(..rows * d.hidden))?;
             let delta = after.iter().zip(&before).map(|(a, b)| a - b).collect();
             b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.y"), delta));
         }
         Ok(())
     }
 
-    fn block_head(&self) -> Result<()> {
+    fn block_head(&self, seqs: usize) -> Result<()> {
         let b = self.block_of();
         let d = &b.dims;
-        self.dump_stage("hidden", &self.pre.x, 0, d.n * d.hidden)?;
-        self.rms_split(&self.pre.x.as_view(), &b.final_norm, &self.pre.xn_planes, d.n)?;
+        let rows = seqs * d.n;
+        self.dump_stage("hidden", &self.pre.x, 0, rows * d.hidden)?;
+        self.rms_split(&self.pre.x.as_view(), &b.final_norm, &self.pre.xn_planes, rows)?;
         match &self.head_part {
             Some(part) => {
-                let run = Run { n: d.n, tokens: &b.i["ids"], logits: &b.f["logits"], rows: 0..d.n, bb: None, start: None, qlen: 1, mtp: None };
+                let run = Run { n: rows, tokens: &b.i["ids"], logits: &b.f["logits"], rows: 0..rows, bb: None, start: None, qlen: 1, windows: None, mtp: None };
                 self.sharded_head(Weight::LmHead, &self.lm_head, Buf::XnPlanes, Buf::Logits, part, &run)?;
             }
-            None => self.tc("lm_head", &self.lm_head, None, self.pre.xn_planes.rows(0, d.n, d.hidden), GemmOut::F32(&b.f["logits"]), d.vocab, d.n)?,
+            None => self.tc("lm_head", &self.lm_head, None, self.pre.xn_planes.rows(0, rows, d.hidden), GemmOut::F32(&b.f["logits"]), d.vocab, rows)?,
         }
-        self.dump_stage("base_logits", &b.f["logits"], 0, d.n * d.vocab)?;
-        let stride = 1i32;
+        self.dump_stage("base_logits", &b.f["logits"], 0, rows * d.vocab)?;
+        let (one, count, stride) = (1i32, seqs as i32, d.n as i32);
         let gx = grid(d.vocab, 128).min(256) as usize;
         for r in 0..d.n {
-            let row = b.f["logits"].slice(r * d.vocab..(r + 1) * d.vocab);
-            let (prev, next) = (b.i["prev"].slice(r..r + 1), b.i["prev"].slice(r + 1..r + 2));
+            let logits = b.f["logits"].slice(r * d.vocab..);
+            let biased = b.f["biased"].slice(r * seqs * d.vocab..(r + 1) * seqs * d.vocab);
+            let (prev, next) = (b.i["prev"].slice(r * seqs..(r + 1) * seqs), b.i["prev"].slice((r + 1) * seqs..(r + 2) * seqs));
             let mut m = self.launcher(self.block_kernel("markov_bias"));
-            m.arg(&row).arg(&prev).arg(&self.block_of().markov_embed).arg(&b.markov_head);
+            m.arg(&logits).arg(&biased).arg(&prev).arg(&b.markov_embed).arg(&b.markov_head).arg(&count).arg(&stride);
             unsafe { m.launch(self.block_cfg("markov_bias", gx, 1)) }?;
             let mut a = self.launcher(self.kernel("argmax_rows"));
-            a.arg(&row).arg(&next).arg(&b.i["hist"]).arg(&b.i["count"]).arg(&stride);
-            unsafe { a.launch(cfg(1, 1024)) }?;
+            a.arg(&biased).arg(&next).arg(&b.i["hist"]).arg(&b.i["count"]).arg(&one);
+            unsafe { a.launch(cfg(seqs as u32, kir::prims::ARGMAX_THREADS)) }?;
+            let (x, conf) = (self.pre.x.slice(r * d.hidden..), b.f["conf"].slice(r * seqs..(r + 1) * seqs));
+            let mut c = self.launcher(self.block_kernel("confidence_head"));
+            c.arg(&x).arg(&prev).arg(&b.markov_embed).arg(&b.confidence).arg(&conf).arg(&stride);
+            unsafe { c.launch(self.block_cfg("confidence_head", 1, seqs)) }?;
         }
-        self.dump_stage("logits", &b.f["logits"], 0, d.n * d.vocab)?;
-        let (x, prev) = (self.pre.x.as_view(), b.i["prev"].slice(..d.n));
-        let mut c = self.launcher(self.block_kernel("confidence_head"));
-        c.arg(&x).arg(&prev).arg(&b.markov_embed).arg(&b.confidence).arg(&b.f["conf"]);
-        unsafe { c.launch(self.block_cfg("confidence_head", 1, d.n)) }?;
-        self.dump_stage("confidence", &b.f["conf"], 0, d.n)
+        self.dump_stage("logits", &b.f["biased"], 0, rows * d.vocab)?;
+        self.dump_stage("confidence", &b.f["conf"], 0, rows)
     }
 
-    pub fn block_draft_resident(&self, slot: usize, pos: usize, token: u32) -> Result<Drafted> {
+    pub fn block_draft_batch(&self, asked: &[DraftRow]) -> Result<Vec<Drafted>> {
         let b = self.block.as_ref().context("the spec has no block drafter or it is off")?;
         let d = &b.dims;
-        ensure!(slot < self.slots && token as usize <= d.vocab, "block draft row out of range");
-        let live = (pos + 1).min(d.window);
-        let skip = d.window - live;
-        let first = pos as i64 + 1 - d.window as i64;
-        let mut ids = vec![b.plan.noise_token as i32; d.n];
-        ids[0] = token as i32;
-        self.up_i32(&ids, &b.i["ids"])?;
-        self.up_i32(&[token as i32], &b.i["prev"].slice(..1))?;
-        self.up_i32(&[pos as i32 + 1], &b.i["pos_q"])?;
-        self.up_i32(&[first as i32], &b.i["pos_kv"])?;
+        let (seqs, rows) = (asked.len(), asked.len() * d.n);
+        ensure!((1..=d.seqs).contains(&seqs), "{seqs} sequences to draft, the drafter takes 1 to {}", d.seqs);
+        ensure!(asked.iter().all(|r| r.slot < self.slots && r.token as usize <= d.vocab), "block draft row out of range");
+        ensure!(asked.iter().enumerate().all(|(i, r)| asked[..i].iter().all(|o| o.slot != r.slot)), "a slot is drafted twice in one round");
+        let each = |f: &dyn Fn(&DraftRow, usize) -> i32| -> Vec<i32> { asked.iter().flat_map(|r| (0..d.n).map(move |j| f(r, j))).collect() };
+        self.up_i32(&each(&|r, j| if j == 0 { r.token as i32 } else { b.plan.noise_token as i32 }), &b.i["ids"])?;
+        self.up_i32(&each(&|r, j| (r.pos + 1 + j) as i32), &b.i["pos"])?;
+        self.up_i32(&each(&|r, _| r.pos as i32), &b.i["last"])?;
+        self.up_i32(&each(&|r, _| r.slot as i32), &b.i["slots"])?;
+        self.up_i32(&asked.iter().map(|r| r.token as i32).collect::<Vec<_>>(), &b.i["prev"].slice(..seqs))?;
         let ops = &self.plans.decode.block_draft;
         let expand = ops.iter().position(|o| *o == Op::HyperExpand).context("the block draft plan has no hyper expand")?;
         let mean = ops.iter().position(|o| *o == Op::HyperMean).context("the block draft plan has no hyper mean")?;
-        let run = Run { n: d.n, tokens: &b.i["ids"], logits: &b.f["logits"], rows: 0..d.n, bb: None, start: None, qlen: 1, mtp: None };
+        let run = Run { n: rows, tokens: &b.i["ids"], logits: &b.f["logits"], rows: 0..rows, bb: None, start: None, qlen: 1, windows: None, mtp: None };
         for op in &ops[..=expand] {
             match op {
-                Op::BlockIn => {
-                    self.block_in(slot, first as i32)?;
-                    self.dump_stage("main_x", &b.f["main_x"], skip * d.hidden, live * d.hidden)?;
-                }
+                Op::BlockIn => self.block_in(asked)?,
                 other => self.run_one(other, None, &run)?,
             }
         }
-        self.dump_stage("streams0", &self.pre.streams, 0, d.n * d.streams * d.hidden)?;
+        self.dump_stage("streams0", &self.pre.streams, 0, rows * d.streams * d.hidden)?;
         for (s, l) in b.layers.iter().enumerate() {
             let mut posts = 0;
             for op in &ops[expand + 1..mean] {
                 match op {
                     Op::Norm { which, into: _ } => {
                         let w = self.norm_weight(*which, Some(&l.layer));
-                        self.rmsnorm_rows(&self.pre.x, w, &b.f["xn"], d.n)?;
+                        self.rmsnorm_rows(&self.pre.x, w, &b.f["xn"], rows)?;
                     }
-                    Op::BlockQ => self.block_q(s)?,
-                    Op::BlockKv => self.block_kv(s, skip)?,
+                    Op::BlockQ => self.block_q(s, rows)?,
+                    Op::BlockKv => self.block_kv(s, asked)?,
                     Op::BlockOut => {
-                        self.block_out(s, skip)?;
-                        self.dump_stage(&format!("l{s}.x_post"), &self.pre.x, 0, d.n * d.hidden)?;
+                        self.block_out(s, rows)?;
+                        self.dump_stage(&format!("l{s}.x_post"), &self.pre.x, 0, rows * d.hidden)?;
                     }
                     Op::MoeCombine => {
-                        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?) } else { None };
+                        let before = if b.dump.borrow().is_some() { Some(self.stream.clone_dtoh(&self.pre.x.slice(..rows * d.hidden))?) } else { None };
                         match &b.moe {
-                            Some(own) => self.moe_combine_in(own.unit(), &self.pre.x, d.n)?,
+                            Some(own) if own.spec.local.is_some() => {
+                                self.moe_combine_in(own.unit(), &self.partial, rows)?;
+                                self.run_one(&Op::AllReduce, Some(&l.layer), &run)?;
+                            }
+                            Some(own) => self.moe_combine_in(own.unit(), &self.pre.x, rows)?,
                             None => self.run_one(op, Some(&l.layer), &run)?,
                         }
                         if let Some(before) = before {
-                            let after = self.stream.clone_dtoh(&self.pre.x.slice(..d.n * d.hidden))?;
+                            let after = self.stream.clone_dtoh(&self.pre.x.slice(..rows * d.hidden))?;
                             let delta = after.iter().zip(&before).map(|(a, b)| a - b).collect();
                             b.dump.borrow_mut().as_mut().expect("dump on").push((format!("l{s}.ffn_y"), delta));
                         }
                     }
                     Op::MoeRoute if b.moe.is_some() => {
                         let own = b.moe.as_ref().expect("the drafter's experts");
-                        self.moe_route_in(own.unit(), &l.layer, &self.pre.x, &b.i["ids"], d.n)?;
+                        self.moe_route_in(own.unit(), &l.layer, &self.pre.x, &b.i["ids"], rows)?;
                     }
                     Op::MoeExperts if b.moe.is_some() => {
                         let own = b.moe.as_ref().expect("the drafter's experts");
-                        self.moe_experts_in(own.unit(), &l.layer, d.n)?;
+                        self.moe_experts_in(own.unit(), &l.layer, rows)?;
                     }
                     other => {
                         self.run_one(other, Some(&l.layer), &run)?;
@@ -555,15 +630,15 @@ impl Runtime {
                             Op::HyperPre { site } => {
                                 let name = if *site == 0 { "attn" } else { "ffn" };
                                 if *site == 0 {
-                                    self.dump_stage(&format!("l{s}.streams_in"), &self.pre.streams, 0, d.n * d.streams * d.hidden)?;
+                                    self.dump_stage(&format!("l{s}.streams_in"), &self.pre.streams, 0, rows * d.streams * d.hidden)?;
                                 }
-                                self.dump_stage(&format!("l{s}.mix_{name}"), &self.pre.hyper_mix, 0, d.n * (2 + d.streams) * d.streams)?;
-                                self.dump_stage(&format!("l{s}.x_{name}"), &self.pre.x, 0, d.n * d.hidden)?;
+                                self.dump_stage(&format!("l{s}.mix_{name}"), &self.pre.hyper_mix, 0, rows * (2 + d.streams) * d.streams)?;
+                                self.dump_stage(&format!("l{s}.x_{name}"), &self.pre.x, 0, rows * d.hidden)?;
                             }
                             Op::HyperPost => {
                                 posts += 1;
                                 let name = if posts == 1 { "streams_attn" } else { "streams" };
-                                self.dump_stage(&format!("l{s}.{name}"), &self.pre.streams, 0, d.n * d.streams * d.hidden)?;
+                                self.dump_stage(&format!("l{s}.{name}"), &self.pre.streams, 0, rows * d.streams * d.hidden)?;
                             }
                             _ => {}
                         }
@@ -573,38 +648,36 @@ impl Runtime {
         }
         for op in &ops[mean..] {
             match op {
-                Op::BlockHead => self.block_head()?,
+                Op::BlockHead => self.block_head(seqs)?,
                 other => self.run_one(other, None, &run)?,
             }
         }
-        let prev = self.stream.clone_dtoh(&b.i["prev"].slice(..d.n + 1))?;
-        let confidence = self.stream.clone_dtoh(&b.f["conf"].slice(..d.n))?;
-        Ok(Drafted { tokens: prev[1..].iter().map(|&t| t as u32).collect(), confidence })
+        let tokens = self.stream.clone_dtoh(&b.i["prev"].slice(seqs..seqs + rows))?;
+        let confidence = self.stream.clone_dtoh(&b.f["conf"].slice(..rows))?;
+        Ok((0..seqs).map(|i| Drafted { tokens: (0..d.n).map(|r| tokens[r * seqs + i] as u32).collect(), confidence: (0..d.n).map(|r| confidence[r * seqs + i]).collect() }).collect())
     }
 
-    pub fn block_drafts(&self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
-        rows.iter()
-            .map(|r| {
-                ensure!(r.pos >= 1, "a block draft needs a computed token before it");
-                let mut drafted = self.block_draft_resident(r.slot, r.pos - 1, r.token)?.tokens;
-                ensure!(drafted.len() >= k, "the drafter returned {} tokens for k = {k}", drafted.len());
-                drafted.truncate(k);
-                Ok(drafted)
-            })
-            .collect()
+    pub fn block_drafts(&self, rows: &[SpecRow]) -> Result<Vec<Drafted>> {
+        ensure!(rows.iter().all(|r| r.pos >= 1), "a block draft needs a computed token before it");
+        self.block_draft_batch(&rows.iter().map(|r| DraftRow { slot: r.slot, pos: r.pos - 1, token: r.token }).collect::<Vec<_>>())
+    }
+
+    fn even_windows(&self) -> bool {
+        self.spec.attention.node.is_empty() || self.mixer.is_some() || self.spec.linear_attention.is_some()
     }
 
     pub fn block_verify(&mut self, rows: &[SpecRow], drafts: &[Vec<u32>]) -> Result<Vec<Vec<u32>>> {
+        let uneven = !self.even_windows();
         let b = self.block.as_mut().context("the spec has no block drafter or it is off")?;
         let v = &mut b.verify;
-        let k = drafts.first().map_or(0, Vec::len);
-        let (k1, n) = (k + 1, rows.len() * (k + 1));
-        ensure!(!rows.is_empty() && rows.len() <= v.seqs && n <= v.bb.tokens.len(), "{} sequences of {k1} verify rows", rows.len());
-        ensure!(drafts.len() == rows.len() && drafts.iter().all(|d| d.len() == k), "every sequence verifies the same number of drafts");
-        ensure!(rows.iter().all(|r| r.slot < self.slots && r.pos + k < self.max_ctx), "verify row out of range");
-        let each = |f: &dyn Fn(&SpecRow, usize) -> i32| -> Vec<i32> { rows.iter().flat_map(|r| (0..k1).map(move |j| f(r, j))).collect() };
+        let windows: Vec<usize> = drafts.iter().map(|d| d.len() + 1).collect();
+        let (n, longest) = (windows.iter().sum::<usize>(), windows.iter().copied().max().unwrap_or(0));
+        ensure!(!rows.is_empty() && rows.len() <= v.seqs && n <= v.bb.tokens.len(), "{} sequences of {n} verify rows, room for {} and {}", rows.len(), v.seqs, v.bb.tokens.len());
+        ensure!(drafts.len() == rows.len() && (uneven || windows.iter().all(|&w| w == longest)), "every sequence of this model verifies the same number of drafts");
+        ensure!(rows.iter().zip(drafts).all(|(r, d)| r.slot < self.slots && r.pos + d.len() < self.max_ctx), "verify row out of range");
+        let each = |f: &dyn Fn(&SpecRow, usize) -> i32| -> Vec<i32> { rows.iter().zip(&windows).flat_map(|(r, &w)| (0..w).map(move |j| f(r, j))).collect() };
         let tokens: Vec<i32> = rows.iter().zip(drafts).flat_map(|(r, d)| std::iter::once(r.token).chain(d.iter().copied())).map(|t| t as i32).collect();
-        let params: Vec<i32> = rows.iter().flat_map(|r| (0..k1).flat_map(move |j| super::step::params(r.sampling, r.step + j as u32))).collect();
+        let params: Vec<i32> = rows.iter().zip(&windows).flat_map(|(r, &w)| (0..w).flat_map(move |j| super::step::params(r.sampling, r.step + j as u32))).collect();
         self.stream.memcpy_htod(&tokens, &mut v.bb.tokens.slice_mut(..n))?;
         self.stream.memcpy_htod(&tokens, &mut v.tokens.slice_mut(..n))?;
         self.stream.memcpy_htod(&each(&|r, j| (r.pos + j) as i32), &mut v.bb.pos.slice_mut(..n))?;
@@ -617,20 +690,22 @@ impl Runtime {
             }
         }
         let v = &self.block_of().verify;
-        let run = Run { n, tokens: &v.bb.tokens, logits: &v.bb.logits, rows: 0..n, bb: Some(&v.bb), start: None, qlen: k1, mtp: None };
+        let run = Run { n, tokens: &v.bb.tokens, logits: &v.bb.logits, rows: 0..n, bb: Some(&v.bb), start: None, qlen: longest, windows: Some(&windows), mtp: None };
         crate::executor::run_plan(self, &self.plans.verify, &run, &mut |_| Ok(()))?;
         let mut b = self.launcher(self.kernel("sample_rows"));
         b.arg(&v.bb.logits).arg(&v.bb.tokens).arg(&v.params);
         unsafe { b.launch(cfg(n as u32, kir::prims::ARGMAX_THREADS)) }?;
         let sampled = self.stream.clone_dtoh(&v.bb.tokens.slice(..n))?;
         let mut out = Vec::with_capacity(rows.len());
+        let mut at = 0;
         for (i, (r, d)) in rows.iter().zip(drafts).enumerate() {
-            let truth: Vec<u32> = sampled[i * k1..(i + 1) * k1].iter().map(|&t| t as u32).collect();
-            let accepted = accepted_prefix(d, &truth[..k]).min(r.max_accept);
-            if accepted < k {
-                self.rewind_prelude(r.slot, i, i * k1..i * k1 + accepted + 1)?;
+            let truth: Vec<u32> = sampled[at..at + d.len() + 1].iter().map(|&t| t as u32).collect();
+            let accepted = accepted_prefix(d, &truth[..d.len()]).min(r.max_accept);
+            if accepted < d.len() {
+                self.rewind_prelude(r.slot, i, at..at + accepted + 1)?;
             }
             out.push(truth[..=accepted].to_vec());
+            at += d.len() + 1;
         }
         Ok(out)
     }
@@ -641,7 +716,7 @@ impl Runtime {
             self.stream.memcpy_dtod(&saved.slice(seq * s.stride..(seq + 1) * s.stride), &mut s.slice.slice_mut(slot * s.stride..(slot + 1) * s.stride))?;
         }
         let (Some(pb), Some(p), v) = (self.prelude.as_ref(), self.spec.prelude.as_ref(), &self.block_of().verify) else { return Ok(()) };
-        let geom = super::exec::PreludeGeom { seqs: 1, rows_per_seq: kept.len(), slot_base: 0, slot_step: 1, slots: v.seq_slots.slice(seq..seq + 1) };
+        let geom = super::exec::PreludeGeom { first_row: 0, seqs: 1, rows_per_seq: kept.len(), slot_base: 0, slot_step: 1, slots: v.seq_slots.slice(seq..seq + 1) };
         let bufs = super::exec::PreludeBufs { tokens: v.tokens.slice(kept), scratch: &pb.scratch, ints: &pb.int_scratch };
         for layer in self.layers.iter().filter(|l| l.prelude.is_some()) {
             for node in super::mtp::stateful_nodes(p) {
@@ -652,8 +727,8 @@ impl Runtime {
     }
 
     pub fn block_speculate(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
-        let drafts = self.block_drafts(rows, k)?;
-        self.block_verify(rows, &drafts)
+        let drafts = self.block_drafts(rows)?;
+        self.block_verify(rows, &super::block_draft::first_tokens(&drafts, k)?)
     }
 }
 
@@ -666,6 +741,6 @@ impl BlockDrafter for DeviceBlockDrafter<'_> {
         if !taps.is_empty() {
             self.rt.write_tap_window(slot, pos + 1 - taps.len(), taps)?;
         }
-        self.rt.block_draft_resident(slot, pos, token)
+        Ok(self.rt.block_draft_batch(&[DraftRow { slot, pos, token }])?.remove(0))
     }
 }

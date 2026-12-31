@@ -872,15 +872,15 @@ impl Description {
         let peers = match &self.peers {
             None => None,
             Some(p) => {
-                let n = self.sizes_except(shape, p, &["count"], &["keys", "rows", "paged", "skip"], "[peers]")?;
-                let keys = p.get("keys").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("{}: [peers] needs keys", self.name))?;
+                let n = self.sizes_except(shape, p, &["count"], &["keys", "fresh", "rows", "paged"], "[peers]")?;
+                let named = |k: &str| p.get(k).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("{}: [peers] needs {k}", self.name));
+                let (keys, fresh) = (named("keys")?, named("fresh")?);
                 let rows = match p.get("rows") {
                     Some(v) => self.size(shape, v, "rows")?,
                     None => n["count"],
                 };
                 let paged = p.get("paged").and_then(|v| v.as_str()) != Some("false");
-                let skip = p.get("skip").and_then(|v| v.as_str()).map(str::to_string);
-                Some(crate::scan::Peers { keys, count: n["count"], rows, paged, skip })
+                Some(crate::scan::Peers { keys, fresh, count: n["count"], rows, paged })
             }
         };
         Ok(Some(crate::scan::Geometry {
