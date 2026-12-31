@@ -1239,7 +1239,13 @@ impl ExpertCache {
             g.book.touch(page);
         }
         self.fence(compute)?;
-        tracing::info!(seeded = g.book.resident_count(), slots = self.slots, in_host_memory = g.evicted.as_ref().map_or(0, |t| t.book.len()), read_bytes = stats.nvme_read_bytes, "expert cache seeded");
+        tracing::info!(
+            seeded = g.book.resident_count(),
+            slots = self.slots,
+            in_host_memory = g.evicted.as_ref().map_or(0, |t| t.book.len()),
+            read_bytes = stats.nvme_read_bytes,
+            "expert cache seeded"
+        );
         Ok(())
     }
 
