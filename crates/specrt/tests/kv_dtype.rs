@@ -138,7 +138,7 @@ fn fp8_logits_of_every_own_kv_layout_that_takes_it_track_f16() {
                 Ok(got) => {
                     let d = kl(&base, &got);
                     eprintln!("{name} f16 layers {f16_layers}: kl {d:.2e}");
-                    if !(d < 0.02) || (f16_layers == s.kv_layers() && d > 1e-6) {
+                    if d.is_nan() || d >= 0.02 || (f16_layers == s.kv_layers() && d > 1e-6) {
                         bad.push(format!("{name} f16 layers {f16_layers}: kl {d}"));
                     }
                 }

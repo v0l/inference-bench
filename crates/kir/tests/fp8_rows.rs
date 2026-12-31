@@ -29,7 +29,7 @@ fn shape() -> Shape {
         ("rotary_dim", 32.0),
         ("norm_eps", 1e-6),
     ];
-    sizes.into_iter().fold(Shape::new(), |s, (n, v)| s.num(n, v))
+    sizes.into_iter().fold(Shape::new().flag("norm_unit_offset", false), |s, (n, v)| s.num(n, v))
 }
 
 fn build(text: &str) -> Kernel {

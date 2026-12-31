@@ -97,11 +97,11 @@ family gemma4 {
     fields {
         num_experts_per_tok = ["top_k_experts"];
     }
-    min_engine = 26;
     match {
         architectures = ["Gemma4ForConditionalGeneration", "Gemma4ForCausalLM", "Gemma4UnifiedForConditionalGeneration"];
         model_types = ["gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text"];
     }
+    min_engine = 26;
     mlp {
         shared_tail_wide_key = "use_double_wide_mlp";
     }
