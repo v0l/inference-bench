@@ -11,14 +11,7 @@ pub struct PagedRows<'a> {
 impl PagedRows<'_> {
     pub fn helpers(&self) -> String {
         let PagedRows { prefix, layers, rows, width, raw } = self;
-        let within = layout::addr_regions(
-            Dialect::Cuda,
-            &format!("{prefix}_RAW"),
-            &format!("{prefix}_RAW_BYTES"),
-            &format!("{prefix}_Q_BYTES"),
-            "layer",
-            20,
-        );
+        let within = layout::addr_regions(Dialect::Cuda, &format!("{prefix}_RAW"), &format!("{prefix}_RAW_BYTES"), &format!("{prefix}_Q_BYTES"), "layer", 20);
         format!(
             "constexpr int {prefix}_RAW = {raw};
 constexpr size_t {prefix}_ROWS = (size_t){rows} * PAGE;

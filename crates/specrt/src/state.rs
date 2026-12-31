@@ -60,7 +60,20 @@ fn yes() -> bool {
 }
 
 fn declared(name: &str, per: Per, layers: Layers, shape: &[&str], dtype: Dtype, rollback: Rollback) -> State {
-    State { name: name.into(), per, layers, shape: shape.iter().map(|s| s.to_string()).collect(), dtype, snapshot: true, prefix_share: true, rollback, owner: None, blocks: Vec::new(), only: None, fp8: false }
+    State {
+        name: name.into(),
+        per,
+        layers,
+        shape: shape.iter().map(|s| s.to_string()).collect(),
+        dtype,
+        snapshot: true,
+        prefix_share: true,
+        rollback,
+        owner: None,
+        blocks: Vec::new(),
+        only: None,
+        fp8: false,
+    }
 }
 
 pub fn stock() -> Vec<State> {
