@@ -104,7 +104,7 @@ family qwen4_exp_lastkv {
         config_key = "lastkv_consumer_to_donor";
         model_types = ["qwen4_exp", "qwen4_exp_text"];
     }
-    min_engine = 25;
+    min_engine = 26;
     prelude {
         host {
             "ple_embedding.ngram_embedding.weight" {
@@ -128,8 +128,8 @@ family qwen4_exp_lastkv {
         prefix = "blend_params.";
     }
     state = [
-        { dtype = "bf16", layers = "attention", name = "k", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
-        { dtype = "bf16", layers = "attention", name = "v", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "k", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "v", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
         { dtype = "bf16", layers = "attention", name = "index_raw", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
         { dtype = "bf16", layers = "attention", name = "index_pool", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
         { dtype = "bf16", layers = "attention", name = "near_k", only = "kv_reader", per = "sequence", rollback = "checkpoint", shape = ["kv_heads", "near_sink + near_ring", "head_dim"] },

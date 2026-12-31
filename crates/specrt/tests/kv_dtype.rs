@@ -68,6 +68,87 @@ fn kv_dtype_reads_from_the_runtime_table() {
     assert_eq!(specrt::spec::RuntimeOptions::default().kv_dtype, KvDtype::F16);
 }
 
+fn own_layout_fixtures() -> Vec<(String, Spec)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap().flatten() {
+        let dir = entry.path();
+        let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { continue };
+        let Ok(mut s) = Spec::from_hf_config_serving(&text) else { continue };
+        let weights = std::fs::read_dir(&dir).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "safetensors"));
+        if !weights || specrt::state::is_stock(&s.state) || s.attention_layers() == 0 {
+            continue;
+        }
+        s.repo = dir.display().to_string();
+        s.mtp = None;
+        out.push((entry.file_name().to_string_lossy().into_owned(), s));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn with_fp8(s: &Spec, f16_layers: usize) -> Spec {
+    let mut s = s.clone();
+    s.runtime.kv_dtype = KvDtype::Fp8;
+    s.runtime.kv_f16_layers = Some(f16_layers);
+    s
+}
+
+#[test]
+fn an_own_kv_layout_is_stored_in_fp8_when_its_states_say_so_and_refused_when_not() {
+    let (all, refused): (Vec<_>, Vec<_>) = own_layout_fixtures().into_iter().partition(|(_, s)| specrt::state::takes_fp8(s));
+    assert!(all.len() > 10 && !refused.is_empty(), "{} and {}", all.len(), refused.len());
+    for (name, s) in refused {
+        assert!(specrt::state::validate(&with_fp8(&s, 0)).unwrap_err().to_string().contains("fp8 = true"), "{name}");
+    }
+    let per_token = |s: &Spec| kv_block_bytes(s, 1) / specrt::codegen::PAGE;
+    for (name, s) in all {
+        let fp8 = with_fp8(&s, 0);
+        specrt::state::validate(&fp8).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        specrt::codegen::described_kernels(&fp8, 1, 256, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        eprintln!("{name}: {} to {} KV bytes per token", per_token(&s), per_token(&fp8));
+        assert!(per_token(&fp8) < per_token(&s), "{name}");
+        assert_eq!(per_token(&with_fp8(&s, s.kv_layers())), per_token(&s), "{name}");
+        let by_layer: u64 = (0..fp8.attention_layers()).map(|i| specrt::state::kv_bytes_per_token_at(&fp8, i)).sum();
+        assert_eq!(by_layer as usize, per_token(&fp8), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn fp8_logits_of_every_own_kv_layout_that_takes_it_track_f16() {
+    let mut bad = Vec::new();
+    for (name, s) in own_layout_fixtures().into_iter().filter(|(_, s)| specrt::state::takes_fp8(s)) {
+        let prompt: Vec<u32> = (0..90u32).map(|i| (i * 37 + 11) % (s.dims.vocab as u32 - 2)).collect();
+        let run = |s: &Spec| -> anyhow::Result<Vec<f32>> {
+            let layout = Layout { prefill_chunk: 16, kv_planes: 1, ..Layout::contiguous(256, 1) };
+            let mut rt = Runtime::load_layout(s, layout)?;
+            rt.set_block_table(0, &(0..256u32.div_ceil(specrt::codegen::PAGE as u32)).collect::<Vec<_>>())?;
+            rt.prompt_logits(&prompt)
+        };
+        let base = match run(&s) {
+            Ok(b) => b,
+            Err(e) => {
+                bad.push(format!("{name} f16: {e:#}"));
+                continue;
+            }
+        };
+        for f16_layers in [0, 1, s.kv_layers()] {
+            match run(&with_fp8(&s, f16_layers)) {
+                Ok(got) => {
+                    let d = kl(&base, &got);
+                    eprintln!("{name} f16 layers {f16_layers}: kl {d:.2e}");
+                    if d.is_nan() || d >= 0.02 || (f16_layers == s.kv_layers() && d > 1e-6) {
+                        bad.push(format!("{name} f16 layers {f16_layers}: kl {d}"));
+                    }
+                }
+                Err(e) => bad.push(format!("{name} f16 layers {f16_layers}: {e:#}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 fn fp8_logits_track_f16(dir: &str, len: usize) {
     let prompt: Vec<u32> = (0..len as u32).map(|i| (i * 37 + 11) % 1024).collect();
     let pages = 4608usize.div_ceil(specrt::codegen::PAGE) as u32;

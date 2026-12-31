@@ -616,7 +616,8 @@
       "rollback": "positional",
       "blocks": [
         "sliding"
-      ]
+      ],
+      "fp8": true
     },
     {
       "name": "v_s",
@@ -632,7 +633,8 @@
       "rollback": "positional",
       "blocks": [
         "sliding"
-      ]
+      ],
+      "fp8": true
     },
     {
       "name": "k_g",
@@ -648,7 +650,8 @@
       "rollback": "positional",
       "blocks": [
         "full"
-      ]
+      ],
+      "fp8": true
     },
     {
       "name": "v_g",
@@ -664,7 +667,8 @@
       "rollback": "positional",
       "blocks": [
         "full"
-      ]
+      ],
+      "fp8": true
     }
   ],
   "tensors": {

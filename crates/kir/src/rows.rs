@@ -61,6 +61,7 @@ pub enum RowBody {
         rows: u32,
         width: u32,
         stride: u32,
+        fp8_from: Option<u32>,
     },
     IndexTopk {
         heads: u32,
@@ -716,6 +717,9 @@ impl RowBody {
             RowBody::StateWrite { width, rows, layers, stride, .. } if *width == 0 || *rows == 0 || *layers == 0 || stride < width => {
                 Err("state_write needs a positive width, rows and layers and a stride of at least the width".into())
             }
+            RowBody::StateWrite { width, stride, layers, fp8_from: Some(raw), .. } if stride != width || raw > layers || !threads.is_multiple_of(32) => {
+                Err("an fp8 state_write needs a stride of its width, no more f16 layers than layers and whole warps".into())
+            }
             RowBody::HeadRms { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("head_rms needs a positive width and a finite eps".into()),
             RowBody::BlockPool { dim, rot, layers, eps, .. } if *dim == 0 || *layers == 0 || *rot == 0 || !rot.is_multiple_of(2) || rot > dim || !eps.is_finite() || *eps < 0.0 => {
                 Err("block_pool needs a positive dim and layers, an even rot no wider than dim and a finite eps".into())
@@ -1302,7 +1306,36 @@ impl RowBody {
                     sign = if *invert { "-" } else { "" }
                 )
             }
-            RowBody::StateWrite { src_row, src_offset, layers, rows, width, stride } => format!(
+            RowBody::StateWrite { src_row, src_offset, layers, rows, width, fp8_from: Some(raw), .. } => {
+                let prefix = format!("{}_dst", k.name);
+                let rows = crate::cuda::paged::PagedRows { prefix: &prefix, layers: *layers, rows: *rows, width: *width, raw: *raw };
+                return Ok(format!(
+                    "{helpers}{head}    __shared__ float scratch[32];
+    const int row = blockIdx.y;
+    const int r = blockIdx.x;
+    const int p = pos[row * pos_step] + row * row_step;
+{closes}    const int* table = seq_table(block_table, slots, row, pages);
+    const float* in = src + (size_t)row * {src_row} + {src_offset} + (size_t)r * {width};
+    bf16_t* out = {prefix}_row(dst, table, {layer}, r, p);
+    if ({prefix}_q({layer})) {{
+        float amax = 0.0f;
+        for (int d = threadIdx.x; d < {width}; d += blockDim.x) amax = fmaxf(amax, fabsf(in[d]));
+        amax = block_reduce<true>(amax, scratch);
+        const float sc = amax > 0.0f ? amax / 448.0f : 1.0f;
+        for (int d = threadIdx.x; d < {width}; d += blockDim.x) ((unsigned char*)out)[d] = (unsigned char)(f32x2_to_e4m3x2(in[d] / sc, 0.0f) & 0xffu);
+        if (threadIdx.x == 0) *{prefix}_scale_ptr(dst, table, {layer}, r, p) = sc;
+    }} else {{
+        for (int d = threadIdx.x; d < {width}; d += blockDim.x) out[d] = (bf16_t)attn_bits(in[d]);
+    }}
+}}
+
+",
+                    helpers = rows.helpers(),
+                    layer = if Self::has(&k.params, "slot") { "slot" } else { "layer" },
+                    closes = if Self::has(&k.params, "ratio") { "    if (ratio > 1 && (p + 1) % ratio != 0) return;\n" } else { "" },
+                ));
+            }
+            RowBody::StateWrite { src_row, src_offset, layers, rows, width, stride, .. } => format!(
                 "    const int row = blockIdx.y;
     const int r = blockIdx.x;
     const int p = pos[row * pos_step] + row * row_step;

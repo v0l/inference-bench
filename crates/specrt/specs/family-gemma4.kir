@@ -101,6 +101,7 @@ family gemma4 {
         architectures = ["Gemma4ForConditionalGeneration", "Gemma4ForCausalLM", "Gemma4UnifiedForConditionalGeneration"];
         model_types = ["gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text"];
     }
+    min_engine = 26;
     mlp {
         shared_tail_wide_key = "use_double_wide_mlp";
     }
@@ -167,10 +168,10 @@ family gemma4 {
         unscaled = ["default", "proportional"];
     }
     state = [
-        { blocks = ["sliding"], dtype = "bf16", layers = "attention", name = "k_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
-        { blocks = ["sliding"], dtype = "bf16", layers = "attention", name = "v_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
-        { blocks = ["full"], dtype = "bf16", layers = "attention", name = "k_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
-        { blocks = ["full"], dtype = "bf16", layers = "attention", name = "v_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
+        { blocks = ["sliding"], dtype = "bf16", fp8 = true, layers = "attention", name = "k_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
+        { blocks = ["sliding"], dtype = "bf16", fp8 = true, layers = "attention", name = "v_s", per = "token", rollback = "positional", shape = ["kvh_s", "hd_s"] },
+        { blocks = ["full"], dtype = "bf16", fp8 = true, layers = "attention", name = "k_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
+        { blocks = ["full"], dtype = "bf16", fp8 = true, layers = "attention", name = "v_g", per = "token", rollback = "positional", shape = ["kvh_g", "hd_g"] },
     ];
     tensors {
         ".experts." = ".mlp.experts.";

@@ -8,7 +8,7 @@ family bamba {
         architectures = ["BambaForCausalLM"];
         model_types = ["bamba"];
     }
-    min_engine = 11;
+    min_engine = 26;
     mixer {
         module = "mamba";
         node = [
@@ -61,8 +61,8 @@ family bamba {
     state = [
         { dtype = "f32", layers = "linear", name = "conv", per = "sequence", rollback = "checkpoint", shape = ["ssm_conv", "ssm_taps - 1"] },
         { dtype = "f32", layers = "linear", name = "ssm", per = "sequence", rollback = "checkpoint", shape = ["ssm_heads", "ssm_state", "ssm_head_dim"] },
-        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
-        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
     ];
     tensors {
         ".feed_forward." = ".mlp.";

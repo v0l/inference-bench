@@ -27,7 +27,7 @@ family nemotron_h {
         architectures = ["NemotronHForCausalLM"];
         model_types = ["nemotron_h"];
     }
-    min_engine = 13;
+    min_engine = 26;
     mixer {
         module = "mixer";
         node = [
@@ -95,8 +95,8 @@ family nemotron_h {
     state = [
         { dtype = "f32", layers = "linear", name = "conv", per = "sequence", rollback = "checkpoint", shape = ["ssm_conv", "ssm_taps - 1"] },
         { dtype = "f32", layers = "linear", name = "ssm", per = "sequence", rollback = "checkpoint", shape = ["ssm_heads", "ssm_state", "ssm_head_dim"] },
-        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
-        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
     ];
     tensors {
         ".mixer.down_proj." = ".mlp.down_proj.";

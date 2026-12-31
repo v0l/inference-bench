@@ -1121,7 +1121,8 @@
       "snapshot": true,
       "prefix_share": true,
       "rollback": "positional",
-      "only": "kv_owner"
+      "only": "kv_owner",
+      "fp8": true
     },
     {
       "name": "v",
@@ -1135,7 +1136,8 @@
       "snapshot": true,
       "prefix_share": true,
       "rollback": "positional",
-      "only": "kv_owner"
+      "only": "kv_owner",
+      "fp8": true
     },
     {
       "name": "index_raw",

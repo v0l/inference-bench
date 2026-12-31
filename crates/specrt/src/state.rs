@@ -51,6 +51,8 @@ pub struct State {
     pub blocks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fp8: bool,
 }
 
 fn yes() -> bool {
@@ -58,7 +60,20 @@ fn yes() -> bool {
 }
 
 fn declared(name: &str, per: Per, layers: Layers, shape: &[&str], dtype: Dtype, rollback: Rollback) -> State {
-    State { name: name.into(), per, layers, shape: shape.iter().map(|s| s.to_string()).collect(), dtype, snapshot: true, prefix_share: true, rollback, owner: None, blocks: Vec::new(), only: None }
+    State {
+        name: name.into(),
+        per,
+        layers,
+        shape: shape.iter().map(|s| s.to_string()).collect(),
+        dtype,
+        snapshot: true,
+        prefix_share: true,
+        rollback,
+        owner: None,
+        blocks: Vec::new(),
+        only: None,
+        fp8: false,
+    }
 }
 
 pub fn stock() -> Vec<State> {
@@ -72,6 +87,10 @@ pub fn stock() -> Vec<State> {
 
 pub fn is_stock(states: &[State]) -> bool {
     states == stock().as_slice()
+}
+
+pub fn takes_fp8(spec: &Spec) -> bool {
+    is_stock(&spec.state) || positional(spec).any(|s| s.fp8)
 }
 
 fn symbol(spec: &Spec, name: &str) -> Option<usize> {
@@ -183,16 +202,31 @@ impl State {
         by_block && by_value
     }
 
+    pub fn stored_fp8(&self, spec: &Spec) -> bool {
+        spec.runtime.kv_dtype.is_fp8() && self.positional() && (self.fp8 || is_stock(&spec.state))
+    }
+
+    fn attention_indices(&self, spec: &Spec) -> Vec<usize> {
+        if self.layers == Layers::Attention && (!self.blocks.is_empty() || self.only.is_some()) {
+            return (0..spec.layers.count).filter(|&i| spec.owns_kv(i) && self.keeps(spec, Some(i))).map(|i| spec.attention_before(i)).collect();
+        }
+        (0..self.layer_count(spec)).collect()
+    }
+
+    pub fn f16_slots(&self, spec: &Spec) -> usize {
+        self.attention_indices(spec).into_iter().filter(|&i| i < spec.kv_f16_layers()).count()
+    }
+
     pub fn token_layer_bytes(&self, spec: &Spec, attention_index: usize, planes: usize) -> usize {
         let Ok((rows, width)) = self.rows_and_width(spec) else { return 0 };
-        if spec.runtime.kv_dtype.is_fp8() {
+        if self.stored_fp8(spec) {
             return if attention_index < spec.kv_f16_layers() { rows * width * 2 } else { rows * (width + 4) };
         }
         rows * width * planes * 2
     }
 
     pub fn block_bytes(&self, spec: &Spec, planes: usize) -> usize {
-        (0..self.layer_count(spec)).map(|i| self.token_layer_bytes(spec, i, planes)).sum::<usize>() * crate::codegen::PAGE
+        self.attention_indices(spec).into_iter().map(|i| self.token_layer_bytes(spec, i, planes)).sum::<usize>() * crate::codegen::PAGE
     }
 
     pub fn element_bytes(&self, spec: &Spec) -> usize {
@@ -266,7 +300,7 @@ pub fn validate(spec: &Spec) -> Result<()> {
     }
     ensure!(!keeps_windows(spec) || spec.linear_attention.is_some(), "a per sequence attention [[state]] is saved with the delta-net state, and this model has no delta-net layers");
     ensure!(positional(spec).count() <= 8, "at most eight per token [[state]] caches are supported");
-    ensure!(!spec.runtime.kv_dtype.is_fp8() || is_stock(&spec.state), "fp8 KV needs the stock k and v states");
+    ensure!(!spec.runtime.kv_dtype.is_fp8() || takes_fp8(spec), "fp8 KV needs the stock k and v states or a per token [[state]] with fp8 = true");
     ensure!(spec.runtime.ssm_dtype.is_f32() || (spec.linear_attention.is_some() && spec.mixer.is_none()), "[runtime] ssm_dtype applies to delta-net layers only, and this model has none");
     for (i, s) in spec.state.iter().enumerate() {
         let at = format!("[[state]] {:?}", s.name);
@@ -278,6 +312,7 @@ pub fn validate(spec: &Spec) -> Result<()> {
             _ => bail!("{at} is not per token, so its rollback is checkpoint"),
         }
         ensure!(s.per != Per::Token || s.dtype == Dtype::Bf16, "{at} is per token, which the paged cache stores as bf16");
+        ensure!(!s.fp8 || (s.positional() && s.layers == Layers::Attention), "{at} sets fp8, which only a per token attention state takes");
         if let Some(owner) = &s.owner {
             let layer = owner.strip_prefix("layer:").and_then(|n| n.parse::<usize>().ok());
             ensure!(layer.is_some_and(|l| l < spec.layers.count), "{at} owner {owner:?} is not layer:N inside the model");

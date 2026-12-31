@@ -217,7 +217,7 @@ impl<'a> Search<'a> {
 
     fn options(&self, fallback: bool) -> Vec<Opt> {
         let has_mtp = self.req.spec.speculative().is_some() || self.req.spec.mtp.as_ref().is_some_and(|m| m.block.is_none());
-        let fp8 = crate::state::is_stock(&self.req.spec.state);
+        let fp8 = crate::state::takes_fp8(self.req.spec);
         let dtypes: Vec<KvDtype> = match (self.pinned_dtype(), self.req.mode, fallback, fp8) {
             (Some(d), _, _, _) => vec![d],
             (None, _, _, false) => vec![KvDtype::F16],
@@ -827,6 +827,7 @@ mod tests {
     fn state_kind_specs() -> Vec<(String, Spec, KvDtype)> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut out = vec![("stock k and v".to_string(), spec(), KvDtype::Fp8)];
+        let mut refused = 0;
         for entry in std::fs::read_dir(&fixtures).unwrap().flatten() {
             let dir = entry.path();
             let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { continue };
@@ -835,14 +836,16 @@ mod tests {
                 continue;
             }
             s.repo = dir.display().to_string();
-            out.push((format!("non stock states of {}", dir.display()), s, KvDtype::F16));
+            let want = if s.state.iter().any(|x| x.fp8) { KvDtype::Fp8 } else { KvDtype::F16 };
+            refused += (want == KvDtype::F16) as usize;
+            out.push((format!("non stock states of {}", dir.display()), s, want));
         }
-        assert!(out.len() > 1);
+        assert!(refused > 0 && out.len() > refused + 1);
         out
     }
 
     #[test]
-    fn the_profiles_pick_fp8_kv_only_for_stock_states() {
+    fn the_profiles_pick_fp8_kv_only_for_states_that_take_it() {
         for (kind, spec, want) in state_kind_specs() {
             for mode in [Profile::LowMemory, Profile::MaxPerformance] {
                 let s = run(mode, Target::default(), &[], &pair(), &spec);

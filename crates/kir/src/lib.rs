@@ -326,6 +326,17 @@ impl Kernel {
         }
     }
 
+    pub fn with_fp8_rows(mut self, raw_layers: u32) -> Result<Kernel, String> {
+        match &mut self.body {
+            Body::Scan(scan::Scan { geometry: Some(g), .. }) => g.fp8_from = Some(raw_layers),
+            Body::Scan(_) => {}
+            Body::Rows(rows::RowBody::StateWrite { fp8_from, .. }) => *fp8_from = Some(raw_layers),
+            _ => return Err(format!("{} has no fp8 form of its paged state", self.name)),
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn with_weight_blocks(mut self) -> Result<Kernel, String> {
         for p in self.params.iter_mut().filter(|p| p.name == "w") {
             p.ty = Scalar::U8;

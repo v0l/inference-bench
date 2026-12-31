@@ -920,6 +920,7 @@ impl Description {
             out_row: s["out_row"],
             out_head: s["out_head"],
             out_offset: s["out_offset"],
+            fp8_from: None,
         }))
     }
 
@@ -1321,7 +1322,7 @@ impl Description {
                     None => n["width"],
                     Some(v) => self.size(shape, v, "stride")?,
                 };
-                RowBody::StateWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], stride }
+                RowBody::StateWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], stride, fp8_from: None }
             }
             "ring_write" => {
                 let n = self.sizes(shape, &self.args, &["src_row", "src_offset", "layers", "rows", "width", "sink", "ring"], "[args]")?;

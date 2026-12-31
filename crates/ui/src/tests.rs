@@ -4355,7 +4355,7 @@ fn low_memory_on_two_gpus_plans_one_gpu_and_shows_one_plan_row() {
 }
 
 #[test]
-fn low_memory_keeps_f16_kv_when_the_model_states_are_not_stock() {
+fn low_memory_takes_fp8_kv_only_when_a_model_state_takes_it() {
     let mut h = two_gpu_27b_dialog("low-memory-non-stock");
     {
         let d = h.state_mut().load.as_mut().unwrap();
@@ -4366,6 +4366,11 @@ fn low_memory_keeps_f16_kv_when_the_model_states_are_not_stock() {
         extra.name = "index_raw".into();
         view.spec.state.push(extra);
         assert_eq!(d.kv_dtype(), specrt::spec::KvDtype::F16);
+        let view = d.view.as_mut().unwrap();
+        for s in view.spec.state.iter_mut().filter(|s| matches!(s.name.as_str(), "k" | "v")) {
+            s.fp8 = true;
+        }
+        assert_eq!(d.kv_dtype(), specrt::spec::KvDtype::Fp8);
     }
 }
 

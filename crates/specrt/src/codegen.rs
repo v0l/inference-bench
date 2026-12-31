@@ -321,11 +321,30 @@ pub fn packed_node_weights(spec: &Spec) -> std::collections::BTreeSet<String> {
     nodes.iter().filter(|n| packs(n)).flat_map(weights).filter(|w| nodes.iter().filter(|n| weights(n).contains(w)).all(packs)).collect()
 }
 
+fn fp8_split(spec: &Spec, node: &crate::graph::Node, kernel: &kir::Kernel) -> Result<Option<usize>> {
+    let caches: Vec<&crate::state::State> = crate::state::positional(spec).filter(|s| s.layers == crate::state::Layers::Attention).collect();
+    let bound = |p: &kir::Param| match node.bind.get(p.name) {
+        Some(crate::graph::Bind::State { state }) => crate::state::named(spec, state),
+        None if p.name == "k_cache" => caches.first().copied(),
+        None if p.name == "v_cache" => caches.get(1).or(caches.first()).copied(),
+        _ => None,
+    };
+    let paged = |p: &kir::Param| bound(p).filter(|s| s.stored_fp8(spec)).map(|s| (s.f16_slots(spec), s.layer_count(spec)));
+    let Some((raw, layers)) = kernel.params.iter().find_map(paged) else { return Ok(None) };
+    let whole = kernel.params.iter().filter(|p| matches!(p.name, "k_cache" | "v_cache")).all(|p| paged(p) == Some((raw, layers)));
+    anyhow::ensure!(whole, "{} reads keys and values from states with different fp8 layouts", kernel.name);
+    if matches!(&kernel.body, kir::Body::Scan(s) if s.geometry.is_none()) {
+        anyhow::ensure!(layers == spec.kv_layers(), "{} reads the stock KV layout, and its state is kept for {layers} of {} layers", kernel.name, spec.kv_layers());
+    }
+    Ok(Some(raw))
+}
+
 pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: &kir::Target) -> Result<Vec<Option<kir::Kernel>>> {
     let symbols = described_symbols(spec, kv_planes, max_ctx);
     let registry = crate::kir_kernel::Registry::active();
     let packed = packed_node_weights(spec);
     let mut built: BTreeMap<String, kir::Kernel> = BTreeMap::new();
+    let mut fp8: BTreeMap<String, Option<usize>> = BTreeMap::new();
     let mut out = Vec::new();
     for (i, node) in spec.attention.node.iter().enumerate() {
         let Some(name) = node.kernel.as_deref() else {
@@ -335,10 +354,17 @@ pub fn described_kernels(spec: &Spec, kv_planes: usize, max_ctx: usize, target: 
         if !built.contains_key(name) {
             let d = registry.get(name).ok_or_else(|| anyhow::anyhow!("[[attention.node]] {i} names kernel {name:?}, which no kernel description provides"))?;
             let kernel = build_described(d, target, &symbols)?;
+            let raw = fp8_split(spec, node, &kernel)?;
+            fp8.insert(name.to_string(), raw);
+            let kernel = match raw {
+                Some(raw) => kernel.with_fp8_rows(raw as u32).map_err(anyhow::Error::msg)?,
+                None => kernel,
+            };
             let blocks = node.bind.values().any(|b| matches!(b, crate::graph::Bind::Weight { weight, .. } if packed.contains(weight)));
             built.insert(name.to_string(), if blocks { kernel.with_weight_blocks().map_err(anyhow::Error::msg)? } else { kernel });
         }
         let kernel = &built[name];
+        anyhow::ensure!(fp8_split(spec, node, kernel)? == fp8[name], "[[attention.node]] {i} runs {name} over a state with another fp8 layout than an earlier node");
         for p in kernel.params.iter().filter(|p| !kir::scan::LAUNCH.contains(&p.name) && !(kernel.takes_split_scratch() && p.name == kir::rows::RowBody::SPLIT_SCRATCH)) {
             anyhow::ensure!(node.bind.contains_key(p.name), "[[attention.node]] {i} does not bind {name} param {:?}", p.name);
         }

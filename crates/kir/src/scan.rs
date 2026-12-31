@@ -221,6 +221,7 @@ pub struct Geometry {
     pub out_row: u32,
     pub out_head: u32,
     pub out_offset: u32,
+    pub fp8_from: Option<u32>,
 }
 
 const STATE_REQUIRED: [(&str, Scalar, Role, Access); 10] = [
@@ -262,6 +263,39 @@ pub const TILE_GROUP_MAX: usize = 16;
 
 fn ident(n: &str) -> bool {
     !GENERATED.contains(&n) && !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit())
+}
+
+impl Geometry {
+    fn paged(&self, kernel: &str, cell: &str, row: &str) -> PagedReads {
+        let (qk, stride, offset) = (self.k_width, self.v_stride, self.v_offset);
+        let Some(raw) = self.fp8_from else {
+            return PagedReads {
+                helpers: String::new(),
+                key: format!("const bf16_t* kr = k_cache + {} * QK * KV_PLANES;", if cell.contains(' ') { format!("({cell})") } else { cell.into() }),
+                key_at: "(attn_float(kr[d]) + (KV_PLANES == 2 ? attn_float(kr[QK + d]) : 0.0f))".into(),
+                value: format!("const bf16_t* vr = v_cache + {} * {stride} * KV_PLANES;", if cell.contains(' ') { format!("({cell})") } else { cell.into() }),
+                value_at: format!("(attn_float(vr[{offset} + d]) + (KV_PLANES == 2 ? attn_float(vr[{stride} + {offset} + d]) : 0.0f))"),
+            };
+        };
+        let (kp, vp) = (format!("{kernel}_k"), format!("{kernel}_v"));
+        let rows = |prefix, width| crate::cuda::paged::PagedRows { prefix, layers: self.layers, rows: self.kv_rows, width, raw };
+        let (k, v) = (rows(&kp, qk), rows(&vp, stride));
+        PagedReads {
+            helpers: k.helpers() + &v.helpers(),
+            key: k.read("kr", "ksc", "k_cache", row),
+            key_at: k.value("kr", "ksc", "d"),
+            value: v.read("vr", "vsc", "v_cache", row),
+            value_at: v.value("vr", "vsc", &format!("{offset} + d")),
+        }
+    }
+}
+
+struct PagedReads {
+    helpers: String,
+    key: String,
+    key_at: String,
+    value: String,
+    value_at: String,
 }
 
 impl Scan {
@@ -352,6 +386,9 @@ impl Scan {
             }
             if g.v_offset + g.v_width > g.v_stride || g.k_width == 0 || g.v_width == 0 || g.layers == 0 || g.kv_rows == 0 {
                 return Err("the value span must sit inside its state row".into());
+            }
+            if g.fp8_from.is_some_and(|raw| raw > g.layers) {
+                return Err("an fp8 scan keeps no more f16 layers than its state has".into());
             }
             let warps = threads / WARP;
             let sources = if g.near.is_some() { g.kv_rows + 1 } else { 1 };
@@ -620,6 +657,7 @@ impl Scan {
     }
 
     fn emit_near_cuda(&self, k: &Kernel, g: &Geometry, n: &Near) -> Result<String, String> {
+        let far = g.paged(k.name, "far_at + h * PAGE", "h");
         let (lines, value) = self.lines(&k.params, true, false)?;
         let body: String = lines.iter().map(|l| format!("        {l}\n")).collect();
         let mut at = 0;
@@ -632,7 +670,7 @@ impl Scan {
             at += q.width;
         }
         Ok(format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}({sig}) {{
+            "{helpers}extern \"C\" __global__ void __launch_bounds__({threads}) {name}({sig}) {{
     constexpr int SCAN_WARPS = {warps};
     constexpr int QK = {qk};
     constexpr int VD = {vd};
@@ -684,11 +722,11 @@ impl Scan {
         }} else {{
 #pragma unroll
             for (int h = 0; h < KV_ROWS; h++) {{
-                const bf16_t* kr = k_cache + (far_at + h * PAGE) * QK * KV_PLANES;
+                {far_key}
 #pragma unroll
                 for (int j = 0; j < QK_LANES; j++) {{
                     int d = lane + 32 * j;
-                    if (d < QK) part += q[1 + h][j] * (attn_float(kr[d]) + (KV_PLANES == 2 ? attn_float(kr[QK + d]) : 0.0f));
+                    if (d < QK) part += q[1 + h][j] * {far_key_at};
                 }}
             }}
         }}
@@ -712,11 +750,11 @@ impl Scan {
         }} else {{
 #pragma unroll
             for (int h = 0; h < KV_ROWS; h++) {{
-                const bf16_t* vr = v_cache + (far_at + h * PAGE) * {v_stride} * KV_PLANES;
+                {far_value}
 #pragma unroll
                 for (int j = 0; j < V_LANES; j++) {{
                     int d = lane + 32 * j;
-                    if (d < VD) acc[1 + h][j] += p * (attn_float(vr[{v_offset} + d]) + (KV_PLANES == 2 ? attn_float(vr[{v_stride} + {v_offset} + d]) : 0.0f));
+                    if (d < VD) acc[1 + h][j] += p * {far_value_at};
                 }}
             }}
         }}
@@ -767,6 +805,11 @@ impl Scan {
             near_v = n.values,
             near_slot = n.slot,
             near_layers = n.layers,
+            helpers = far.helpers,
+            far_key = far.key,
+            far_key_at = far.key_at,
+            far_value = far.value,
+            far_value_at = far.value_at,
             slot_base = SLOT_BASE,
             layers = g.layers,
             v_stride = g.v_stride,
@@ -778,6 +821,7 @@ impl Scan {
     }
 
     fn emit_state_cuda(&self, k: &Kernel, g: &Geometry) -> Result<String, String> {
+        let kv = g.paged(k.name, "slot", "kv_head");
         let (lines, value) = self.lines(&k.params, true, false)?;
         let (block_lines, _) = self.lines(&k.params, false, false)?;
         let sig: Vec<String> = k
@@ -904,7 +948,7 @@ impl Scan {
         }
         let kv_heads = g.kv_rows;
         Ok(format!(
-            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}({sig}) {{
+            "{helpers}extern \"C\" __global__ void __launch_bounds__({threads}) {name}({sig}) {{
     constexpr int SCAN_WARPS = {warps};
     constexpr int QK = {qk};
     constexpr int VD = {vd};
@@ -936,13 +980,13 @@ impl Scan {
     for (int j = 0; j < V_LANES; j++) acc[j] = 0.0f;
     for (int t = warp; t <= {paged_end}; t += SCAN_WARPS) {{
         size_t slot = (((size_t)table[t / PAGE] * {layers} + layer) * KV_ROWS + kv_head) * PAGE + t % PAGE;
-        const bf16_t* kr = k_cache + slot * QK * KV_PLANES;
-        const bf16_t* vr = v_cache + slot * {v_stride} * KV_PLANES;
+        {key}
+        {value_row}
         float part = 0.0f;
 #pragma unroll
         for (int j = 0; j < QK_LANES; j++) {{
             int d = lane + 32 * j;
-            if (d < QK) part += q[j] * (attn_float(kr[d]) + (KV_PLANES == 2 ? attn_float(kr[QK + d]) : 0.0f));
+            if (d < QK) part += q[j] * {key_at};
         }}
         float dot = warp_sum(part);
 {body}        float m_new = fmaxf(m, {value});
@@ -952,7 +996,7 @@ impl Scan {
 #pragma unroll
         for (int j = 0; j < V_LANES; j++) {{
             int d = lane + 32 * j;
-            if (d < VD) acc[j] = acc[j] * corr + p * (attn_float(vr[{v_offset} + d]) + (KV_PLANES == 2 ? attn_float(vr[{v_stride} + {v_offset} + d]) : 0.0f));
+            if (d < VD) acc[j] = acc[j] * corr + p * {value_at};
         }}
         m = m_new;
     }}
@@ -985,10 +1029,13 @@ impl Scan {
             qk = g.k_width,
             vd = g.v_width,
             heads_per_row = "gridDim.x / KV_ROWS",
+            helpers = kv.helpers,
+            key = kv.key,
+            key_at = kv.key_at,
+            value_row = kv.value,
+            value_at = kv.value_at,
             paged_end = if g.peers.as_ref().is_some_and(|p| !p.paged) { "-1" } else { "q_pos_i" },
             layers = g.layers,
-            v_stride = g.v_stride,
-            v_offset = g.v_offset,
             out_row = g.out_row,
             out_head = g.out_head,
             out_offset = g.out_offset,
