@@ -41,7 +41,11 @@ fn stats_for<'a>(stats: &'a [GpuStats], uuid: &str, ordinal: usize) -> Option<&'
     {
         return Some(s);
     }
-    stats.get(ordinal).filter(|s| uuid.is_empty() || s.uuid.is_empty())
+    stats.iter().enumerate().find(|(i, s)| ordinal_of(s, *i) == ordinal).map(|(_, s)| s).filter(|s| uuid.is_empty() || s.uuid.is_empty())
+}
+
+fn ordinal_of(s: &GpuStats, position: usize) -> usize {
+    s.index.map_or(position, |i| i as usize)
 }
 
 fn usable(free: u64) -> f64 {
@@ -74,7 +78,7 @@ pub fn inventory(machine: Option<&Machine>, stats: &[GpuStats], peers: &[Peer], 
             }
         }
         None => {
-            for (i, s) in stats.iter().enumerate() {
+            for (i, s) in stats.iter().enumerate().map(|(i, s)| (ordinal_of(s, i), s)) {
                 let mut d = crate::discover::pool_devices_on(&host, &[(i, s.available_bytes())]).remove(0);
                 d.memory_gib = usable(s.available_bytes());
                 d.host = Some(host.clone());
@@ -232,6 +236,14 @@ mod tests {
         assert_eq!((inv.cards[0].free_bytes, inv.cards[0].display), (86 << 30, true));
         assert_eq!((inv.cards[1].free_bytes, inv.cards[1].display), (66 << 30, false));
         assert_eq!(inv.cards[1].short(), "GPU 1");
+    }
+
+    #[test]
+    fn before_the_probe_a_card_is_picked_by_the_ordinal_its_reading_carries() {
+        let s = vec![GpuStats { index: Some(1), ..stats("GPU-b", 0, false) }];
+        let inv = inventory(None, &s, &[], &ClusterSettings::default());
+        assert_eq!((inv.cards[0].ordinal, inv.cards[0].short()), (Some(1), "GPU 1".to_string()));
+        assert_eq!(inv.devices(None, ClusterSettings::default().network_link())[0].ordinal, Some(1));
     }
 
     #[test]

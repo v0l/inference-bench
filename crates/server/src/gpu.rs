@@ -1,12 +1,5 @@
-use std::process::Command;
-
 pub fn smi_used_bytes() -> Option<u64> {
-    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mib: u64 = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()?;
-    Some(mib * 1024 * 1024)
+    inference_bench_core::gpu::memory().first().map(|g| g.used_bytes)
 }
 
 #[cfg(feature = "cuda-probe")]
@@ -32,10 +25,5 @@ pub fn used_bytes() -> Option<u64> {
 }
 
 pub fn smi_total_bytes() -> Option<u64> {
-    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mib: u64 = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()?;
-    Some(mib * 1024 * 1024)
+    inference_bench_core::gpu::memory().first().map(|g| g.total_bytes)
 }
