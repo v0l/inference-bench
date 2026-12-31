@@ -44,6 +44,28 @@ base.TEXT = {
 }
 
 
+TABLE = "ngram_embedding."
+stock_real, stock_internal = base.to_real, base.to_internal
+
+
+def to_real(name, value):
+    if not name.endswith(TABLE + "weight"):
+        return stock_real(name, value)
+    parts = value.chunk(base.TEXT["split_ngram_parts"])
+    return {f"{name.removesuffix('weight')}shard_{i}.weight": p.contiguous() for i, p in enumerate(parts)}
+
+
+def to_internal(tensors):
+    shards = {n: v for n, v in tensors.items() if TABLE + "shard_" in n}
+    out = stock_internal({n: v for n, v in tensors.items() if n not in shards})
+    order = sorted(shards, key=lambda n: int(n.split("shard_")[1].split(".")[0]))
+    out[order[0].split("shard_")[0] + "weight"] = torch.cat([shards[n] for n in order])
+    return out
+
+
+base.to_real, base.to_internal = to_real, to_internal
+
+
 def unit(x):
     return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6)
 

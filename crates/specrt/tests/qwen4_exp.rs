@@ -188,7 +188,7 @@ fn harness_family() -> String {
 }
 
 fn harness_with(family: &str) -> anyhow::Result<Spec> {
-    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| *n != "family-qwen4_exp.kir").map(|(_, t)| *t).chain([family]))?;
+    let registry = Registry::from_texts(EMBEDDED.iter().filter(|(n, _)| !n.starts_with("family-qwen4_exp")).map(|(_, t)| *t).chain([family]))?;
     let mut s = Spec::from_hf_config_serving_in(&registry, &config())?;
     s.repo = fixture().display().to_string();
     s.runtime.split_activations = Some(true);

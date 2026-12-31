@@ -2226,7 +2226,7 @@ impl Checkpoint {
                 }
                 continue;
             }
-            ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
+            ensure!(self.names.contains_key(&name) || self.joined.contains_key(&name), "{name} is not in the checkpoint");
             let (row, all) = match dtype {
                 "int4s16" => {
                     let shape = self.shape_of(&name)?;
@@ -2267,8 +2267,16 @@ impl Checkpoint {
     fn host_row(&self, table: &HostTable, id: usize, out: &mut [u8]) -> Result<()> {
         let Some(pack) = &table.pack else {
             let rb = table.row_bytes;
-            out.copy_from_slice(&self.full_view(&table.name)?.data[id * rb..(id + 1) * rb]);
-            return Ok(());
+            let mut at = id * rb;
+            for part in self.parts(&table.name) {
+                let data = self.full_view(&part)?.data;
+                if at < data.len() {
+                    out.copy_from_slice(&data[at..at + rb]);
+                    return Ok(());
+                }
+                at -= data.len();
+            }
+            bail!("row {id} is past the end of {}", table.name);
         };
         let g = self.gguf.as_ref().context("a pack table needs a pack")?;
         let info = g.tensor(&pack.tensor).with_context(|| format!("{} is not in the pack", pack.tensor))?;

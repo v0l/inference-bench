@@ -208,7 +208,7 @@ pub struct Near {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
-    pub near: Option<Near>,
+    pub near: Option<Box<Near>>,
     pub blocks: Option<Blocks>,
     pub peers: Option<Peers>,
     pub query: Vec<Segment>,

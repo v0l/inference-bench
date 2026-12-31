@@ -100,6 +100,15 @@ family qwen4_exp_lastkv {
         model_types = ["qwen4_exp", "qwen4_exp_text"];
     }
     min_engine = 25;
+    prelude {
+        host {
+            "ple_embedding.ngram_embedding.weight" {
+                index = "ple_ids";
+                min_bytes = 1073741824;
+                row = "ple_head_dim";
+            }
+        }
+    }
     refuse = [
         { accept = { lastkv_prev_chunk_mode = ["sliding_1c"] }, message = "LastKV is served with lastkv_prev_chunk_mode sliding_1c only" },
         { accept = { lastkv_use_cross_head_dual_donor = [true] }, message = "LastKV without lastkv_use_cross_head_dual_donor is not supported yet" },

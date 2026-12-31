@@ -891,7 +891,7 @@ impl Description {
             Some(t) => {
                 let n = self.sizes_except(shape, t, &["layers", "sink", "window", "ring", "topk"], &["keys", "values", "slot", "index", "far", "out_far"], "[near]")?;
                 let word = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("{}: [near] needs {k}", self.name));
-                Some(crate::scan::Near {
+                Some(Box::new(crate::scan::Near {
                     keys: word("keys")?,
                     values: word("values")?,
                     slot: word("slot")?,
@@ -903,7 +903,7 @@ impl Description {
                     topk: n["topk"],
                     far: word("far")?,
                     out_far: word("out_far")?,
-                })
+                }))
             }
         };
         Ok(Some(crate::scan::Geometry {

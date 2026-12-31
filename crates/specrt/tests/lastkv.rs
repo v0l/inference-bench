@@ -48,8 +48,100 @@ fn pages() -> usize {
 }
 
 fn runtime(slots: usize, chunk: usize) -> Runtime {
+    runtime_of(&engine(), slots, chunk)
+}
+
+fn runtime_of(s: &Spec, slots: usize, chunk: usize) -> Runtime {
     let layout = Layout { max_ctx: MAX_CTX, slots, kv_blocks: slots * pages(), prefill_chunk: chunk, kv_planes: 2, kv_headroom: 0, state_on_demand: false };
-    Runtime::load_layout(&engine(), layout).unwrap_or_else(|e| panic!("{e:#}"))
+    Runtime::load_layout(s, layout).unwrap_or_else(|e| panic!("{e:#}"))
+}
+
+fn host_the_table(s: &mut Spec, min_bytes: u64) {
+    let rows = specrt::spec::HostRows { index: "ple_ids".into(), row: "ple_head_dim".into(), scale: false, min_bytes };
+    s.prelude.as_mut().unwrap().host.insert("ple_embedding.ngram_embedding.weight".into(), rows);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sharded_table_kept_on_the_host_gives_the_same_tokens() {
+    let r = reference();
+    let mut s = engine();
+    host_the_table(&mut s, 0);
+    let mut rt = runtime_of(&s, 1, WINDOW);
+    let first = prefill(&mut rt, 0, &r.tokens, 0, WINDOW);
+    assert_eq!(decode(&mut rt, 0, first, r.tokens.len(), r.greedy.len() - 1), r.greedy);
+}
+
+const REAL: &str = "ZefanCai/LastKV-Qwen4-Preview";
+const REAL_BASE: &str = "Qwen/Qwen4-35B-A3B";
+const REAL_CTX: usize = 8192;
+
+struct RealRun {
+    agree: usize,
+    gaps: Vec<f32>,
+}
+
+fn real_run(repo: &str, tokens: &[u32], forced: &[u32], logits: Option<&[f32]>) -> RealRun {
+    let mut s = specrt::engine::resolve_spec(repo).unwrap();
+    host_the_table(&mut s, 1 << 30);
+    s.mtp = None;
+    s.runtime.split_activations = Some(true);
+    let layout = Layout { max_ctx: REAL_CTX, slots: 1, kv_blocks: REAL_CTX / specrt::codegen::PAGE, prefill_chunk: 2048, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
+    let mut rt = Runtime::load_layout(&s, layout).unwrap_or_else(|e| panic!("{e:#}"));
+    let chunk = rt.prefill_chunk_limit();
+    let kv = specrt::state::kv_block_bytes(&s, 1) / specrt::codegen::PAGE;
+    let window: u64 = specrt::state::sequence(&s).filter(|x| specrt::state::windowed(x)).map(|x| x.sequence_bytes(&s) as u64).sum();
+    println!("{repo}: {kv} KV bytes per token, {window} window bytes per sequence, weights {:.2} GB", rt.weight_bytes as f64 / 1e9);
+    let t = std::time::Instant::now();
+    let first = prefill(&mut rt, 0, tokens, 0, chunk);
+    println!("{repo}: prefill {} tokens in {:.3} s", tokens.len(), t.elapsed().as_secs_f64());
+    let vocab = s.dims.vocab;
+    let mut st = rt.stepper().unwrap();
+    let mut got = vec![first];
+    let mut gaps = Vec::new();
+    for step in 0..forced.len() - 1 {
+        let row = DecodeRow { slot: 0, token: forced[step], pos: tokens.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
+        got.push(rt.decode(&mut st, &[row]).unwrap()[0]);
+        if let Some(want) = logits {
+            let row = rt.step_logits(&st, 0, 1).unwrap();
+            gaps.push(max_diff(&row, &want[(step + 1) * vocab..(step + 2) * vocab]));
+        }
+    }
+    rt.reset_slot(0).unwrap();
+    let first = prefill(&mut rt, 0, tokens, 0, chunk);
+    decode(&mut rt, 0, first, tokens.len(), 32);
+    for round in 0..3 {
+        let t = std::time::Instant::now();
+        decode(&mut rt, 0, first, tokens.len() + 32 + round * 256, 256);
+        println!("{repo}: decode {:.1} tok/s", 256.0 / t.elapsed().as_secs_f64());
+    }
+    RealRun { agree: got.iter().zip(forced).filter(|(a, b)| a == b).count(), gaps }
+}
+
+fn real_reference() -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+    let dir = PathBuf::from(std::env::var("LASTKV_REAL_REF_DIR").expect("LASTKV_REAL_REF_DIR from scripts/lastkv_real_reference.py"));
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("lastkv.json")).unwrap()).unwrap();
+    let ids = |k: &str| -> Vec<u32> { m[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
+    let logits = std::fs::read(dir.join("lastkv.logits.bin")).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    (ids("tokens"), ids("greedy"), logits)
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 80 GB free and LASTKV_REAL_REF_DIR"]
+fn the_real_checkpoint_agrees_with_the_torch_reference() {
+    let (tokens, greedy, logits) = real_reference();
+    let run = real_run(REAL, &tokens, &greedy, Some(&logits));
+    let worst = run.gaps.iter().copied().fold(0.0, f32::max);
+    println!("{REAL}: {} of {} tokens agree, logits max abs {worst}", run.agree, greedy.len());
+    assert!(run.agree * 100 >= greedy.len() * 95, "{} of {} tokens agree", run.agree, greedy.len());
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 80 GB free and LASTKV_REAL_REF_DIR"]
+fn the_real_base_model_measures_the_same_prompt() {
+    let (tokens, greedy, _) = real_reference();
+    let run = real_run(REAL_BASE, &tokens, &greedy, None);
+    println!("{REAL_BASE}: {} of {} tokens agree with LastKV", run.agree, greedy.len());
 }
 
 fn prefill(rt: &mut Runtime, slot: usize, tokens: &[u32], from: usize, chunk: usize) -> u32 {
