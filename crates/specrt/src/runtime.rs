@@ -424,6 +424,7 @@ fn load_weights(ctx: &Arc<CudaContext>, stream: &Arc<CudaStream>, ck: &Checkpoin
         crate::offload::pinned_limit(spec.runtime.offload.host_budget, crate::offload::ram_available(), opts.host_budget_bytes()),
         spec.runtime.offload.spill_dir(),
         opts.host_budget_bytes(),
+        spec.moe.as_ref().filter(|_| spec.runtime.offload.host_budget > 0).map_or(0, |m| (0..range.end - range.start).filter(|&l| m.is_sparse(l)).count()),
     );
     let feed = Mutex::new(Feed::new(ck, groups, opts, ctx, budget.clone())?);
     let direct = feed.lock().unwrap().direct();
@@ -2042,7 +2043,7 @@ impl Runtime {
             quant.format
         );
         let ck = Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors);
-        let store = moe::experts::ExpertStore::new(self.ctx.clone(), u64::MAX, self.spec.runtime.offload.spill_dir(), 0);
+        let store = moe::experts::ExpertStore::new(self.ctx.clone(), u64::MAX, self.spec.runtime.offload.spill_dir(), 0, 0);
         let global = self.layers[layer].global;
         self.stream.synchronize()?;
         let fresh = upload_layer(&self.stream, &ck, &spec, &store, layer, global)?;
@@ -2191,7 +2192,7 @@ impl Runtime {
         };
         let floor = top_k.min(local);
         let explicit = off.expert_slots > 0;
-        let (cache, slots) = crate::offload::alloc_shrinking(slots, if explicit { slots } else { floor }, |n| {
+        let (mut cache, slots) = crate::offload::alloc_shrinking(slots, if explicit { slots } else { floor }, |n| {
             moe::experts::ExpertCache::new(
                 &self.stream,
                 like,
@@ -2210,6 +2211,8 @@ impl Runtime {
         })?;
         tracing::info!(slots, "expert cache allocated");
         let hosts = self.cached_hosts();
+        let room = crate::offload::pinned_limit(0, crate::offload::ram_available(), self.spec.runtime.loader.host_budget_bytes());
+        cache.keep_evicted(&hosts, off.host_budget, room);
         cache.warm(&self.stream, &hosts, top_k)?;
         self.expert_cache = Some(cache);
         self.stream.synchronize()?;

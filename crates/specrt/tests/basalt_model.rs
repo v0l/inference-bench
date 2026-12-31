@@ -121,6 +121,39 @@ fn a_tiny_stq_pack_matches_with_its_experts_spilled_to_disk() {
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
+fn evicted_pack_experts_come_back_from_host_memory_with_the_same_logits() {
+    let (dir, _open) = packs::open("evicted", packs::PACKS[1]);
+    let mut spec = resolve_spec(dir.file(packs::PACKS[1], 0).to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    spec.vision = None;
+    spec.mtp = None;
+    two_cached_experts(&mut spec);
+    let tokens: Vec<u32> = (0..12).map(|i| 3 + i * 5 % 40).collect();
+    let run = |spec: &Spec| {
+        let mut rt = Runtime::load_batched(spec, 256, 1).unwrap_or_else(|e| panic!("{e:#}"));
+        let before = rt.offload_stats().unwrap();
+        let logits: Vec<Vec<f32>> = tokens.iter().map(|t| rt.prompt_logits(&[*t]).unwrap_or_else(|e| panic!("{e:#}"))).collect();
+        let after = rt.offload_stats().unwrap();
+        (logits, after.ram_hits - before.ram_hits, after.nvme_read_bytes - before.nvme_read_bytes, rt.expert_entry_bytes(), rt.expert_hotlist().unwrap())
+    };
+    spec.runtime.offload.host_budget = 1;
+    let (want, none, disk, entry, hot) = run(&spec);
+    assert_eq!(none, 0);
+    assert!(disk > 0);
+    spec.runtime.offload.host_budget = 3 * entry;
+    let (got, hits, less, _, _) = run(&spec);
+    assert_eq!(got, want);
+    assert!(hits > 0 && less < disk, "{hits} loads from host memory, {less} of {disk} bytes read");
+    let path = std::env::temp_dir().join(format!("evicted-{}.hotlist", std::process::id()));
+    hot.save(&path).unwrap();
+    spec.runtime.offload.hotlist = Some(path.display().to_string());
+    let (seeded, hits, less, _, _) = run(&spec);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(seeded, want);
+    assert!(hits > 0 && less < disk, "seeded: {hits} loads from host memory, {less} of {disk} bytes read");
+}
+
+#[test]
 #[ignore = "needs BASALT_PACK naming a real pack; reads every layer on the CPU"]
 fn every_layer_of_a_real_pack_reads_on_the_cpu() {
     let Ok(path) = std::env::var("BASALT_PACK") else { return };

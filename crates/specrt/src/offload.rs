@@ -113,6 +113,8 @@ pub struct OffloadStats {
     pub router_wait_nanos: u64,
     #[serde(default)]
     pub load_nanos: u64,
+    #[serde(default)]
+    pub ram_hits: u64,
 }
 
 impl OffloadStats {
@@ -130,6 +132,7 @@ impl OffloadStats {
             router_syncs: self.router_syncs + o.router_syncs,
             router_wait_nanos: self.router_wait_nanos + o.router_wait_nanos,
             load_nanos: self.load_nanos + o.load_nanos,
+            ram_hits: self.ram_hits + o.ram_hits,
         }
     }
 
@@ -139,6 +142,7 @@ impl OffloadStats {
         self.nvme_read_bytes += other.nvme_read_bytes;
         self.nvme_read_failures += other.nvme_read_failures;
         self.nvme_wait_nanos += other.nvme_wait_nanos;
+        self.ram_hits += other.ram_hits;
     }
 
     pub fn hit_ratio(&self) -> f64 {
@@ -411,6 +415,60 @@ pub fn pointer_table_of(resident: impl Fn(usize) -> Option<usize>, page_of: impl
 pub struct Acquired {
     pub slot: usize,
     pub copy: bool,
+    pub evicted: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swap {
+    pub load: Option<usize>,
+    pub store: Option<usize>,
+}
+
+pub struct EvictedBook {
+    page_of: Vec<Option<usize>>,
+    slot_of: HashMap<usize, usize>,
+    stored: Vec<u64>,
+    clock: u64,
+}
+
+impl EvictedBook {
+    pub fn new(slots: usize) -> Self {
+        EvictedBook { page_of: vec![None; slots], slot_of: HashMap::new(), stored: vec![0; slots], clock: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.slot_of.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slot_of.is_empty()
+    }
+
+    pub fn swap(&mut self, wanted: usize, evicted: Option<usize>) -> Swap {
+        let load = self.slot_of.get(&wanted).copied();
+        let store = evicted.and_then(|page| self.store(page, load));
+        if let Some(slot) = load {
+            self.slot_of.remove(&wanted);
+            self.page_of[slot] = None;
+        }
+        Swap { load, store }
+    }
+
+    fn store(&mut self, page: usize, busy: Option<usize>) -> Option<usize> {
+        let slot = (0..self.page_of.len()).filter(|&s| Some(s) != busy).min_by_key(|&s| (self.page_of[s].is_some(), self.stored[s], s))?;
+        if let Some(old) = self.page_of[slot].replace(page) {
+            self.slot_of.remove(&old);
+        }
+        self.slot_of.insert(page, slot);
+        self.clock += 1;
+        self.stored[slot] = self.clock;
+        Some(slot)
+    }
+}
+
+pub fn evicted_slots(host_budget: u64, pinned: u64, room: u64, entry: u64, outside_vram: usize) -> usize {
+    let left = host_budget.saturating_sub(pinned).min(room);
+    ((left / entry.max(1)) as usize).min(outside_vram)
 }
 
 impl SlotBook {
@@ -508,7 +566,7 @@ impl SlotBook {
                 self.stats.vram_hits += 1;
             }
             self.pinned[slot] |= pin;
-            return Some(Acquired { slot, copy: false });
+            return Some(Acquired { slot, copy: false, evicted: None });
         }
         let slot = match self.page_of.iter().position(Option::is_none) {
             Some(free) => free,
@@ -517,7 +575,8 @@ impl SlotBook {
                 Policy::Frequency => (self.uses[s], self.last_use[s], s),
             })?,
         };
-        if let Some(old) = self.page_of[slot].take() {
+        let evicted = self.page_of[slot].take();
+        if let Some(old) = evicted {
             self.slot_of.remove(&old);
             self.stats.evictions += 1;
         }
@@ -529,7 +588,7 @@ impl SlotBook {
         if !speculative {
             self.stats.host_hits += 1;
         }
-        Some(Acquired { slot, copy: true })
+        Some(Acquired { slot, copy: true, evicted })
     }
 }
 
@@ -1374,10 +1433,10 @@ mod tests {
     #[test]
     fn slot_book_hits_and_evicts_least_recent() {
         let mut b = SlotBook::new(2, Policy::Lru);
-        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: true }));
-        assert_eq!(b.acquire(11, false, false), Some(Acquired { slot: 1, copy: true }));
-        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: false }));
-        assert_eq!(b.acquire(12, false, false), Some(Acquired { slot: 1, copy: true }));
+        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: true, evicted: None }));
+        assert_eq!(b.acquire(11, false, false), Some(Acquired { slot: 1, copy: true, evicted: None }));
+        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: false, evicted: None }));
+        assert_eq!(b.acquire(12, false, false), Some(Acquired { slot: 1, copy: true, evicted: Some(11) }));
         assert_eq!(b.resident(11), None);
         assert_eq!((b.stats.vram_hits, b.stats.host_hits, b.stats.evictions), (1, 3, 1));
     }
@@ -1425,8 +1484,40 @@ mod tests {
         let mut b = SlotBook::new(2, Policy::Lru);
         b.acquire(1, false, true).unwrap();
         assert_eq!(b.stats.host_hits, 0);
-        assert_eq!(b.acquire(1, false, false), Some(Acquired { slot: 0, copy: false }));
+        assert_eq!(b.acquire(1, false, false), Some(Acquired { slot: 0, copy: false, evicted: None }));
         assert_eq!(b.stats.vram_hits, 1);
+    }
+
+    #[test]
+    fn an_evicted_page_is_kept_until_it_is_wanted_or_the_oldest() {
+        let mut b = EvictedBook::new(2);
+        assert_eq!(b.swap(1, None), Swap { load: None, store: None });
+        assert_eq!(b.swap(2, Some(10)), Swap { load: None, store: Some(0) });
+        assert_eq!(b.swap(3, Some(11)), Swap { load: None, store: Some(1) });
+        assert_eq!(b.swap(4, Some(12)), Swap { load: None, store: Some(0) }, "10 is the oldest");
+        assert_eq!(b.swap(10, None), Swap { load: None, store: None });
+        assert_eq!(b.swap(11, Some(13)), Swap { load: Some(1), store: Some(0) }, "the page being loaded is never overwritten first");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b.swap(13, Some(14)), Swap { load: Some(0), store: Some(1) });
+        assert_eq!(b.swap(14, None), Swap { load: Some(1), store: None });
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn a_tier_of_one_slot_gives_its_page_back_and_an_empty_tier_stores_nothing() {
+        let mut one = EvictedBook::new(1);
+        assert_eq!(one.swap(1, Some(5)), Swap { load: None, store: Some(0) });
+        assert_eq!(one.swap(5, Some(6)), Swap { load: Some(0), store: None });
+        assert_eq!(EvictedBook::new(0).swap(1, Some(5)), Swap { load: None, store: None });
+    }
+
+    #[test]
+    fn the_evicted_tier_takes_what_the_host_budget_has_left() {
+        assert_eq!(evicted_slots(4_500, 0, u64::MAX, 12, 1665), 375);
+        assert_eq!(evicted_slots(4_500, 4_490, u64::MAX, 12, 1665), 0);
+        assert_eq!(evicted_slots(4_500, 0, 1_200, 12, 1665), 100);
+        assert_eq!(evicted_slots(u64::MAX, 0, u64::MAX, 12, 1665), 1665);
+        assert_eq!(evicted_slots(0, 0, u64::MAX, 12, 1665), 0);
     }
 
     #[test]

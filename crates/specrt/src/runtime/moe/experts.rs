@@ -1,6 +1,6 @@
 use super::{Bias, StackWeights, Stacks};
 use crate::hostpool::{HostPool, PinnedBuf};
-use crate::offload::{Acquired, CopyEngine, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
+use crate::offload::{Acquired, CopyEngine, EvictedBook, ExpertBook, ExpertHotlist, OffloadSettings, OffloadStats, Policy, SlotBook};
 use crate::statepool::{DevicePage, PagedRange};
 use crate::weights::filed::{Component, FiledKind, Page, read_pages};
 use crate::weights::{MoeWeights, Stacked};
@@ -96,13 +96,15 @@ pub(in crate::runtime) struct ExpertStore {
     dir: std::path::PathBuf,
     stacking: Arc<std::sync::Mutex<()>>,
     reserve: u64,
+    limit: u64,
+    layers: usize,
 }
 
 impl ExpertStore {
-    pub(in crate::runtime) fn new(ctx: Arc<cudarc::driver::CudaContext>, host_budget: u64, dir: std::path::PathBuf, reserve: u64) -> Self {
+    pub(in crate::runtime) fn new(ctx: Arc<cudarc::driver::CudaContext>, host_budget: u64, dir: std::path::PathBuf, reserve: u64, layers: usize) -> Self {
         let pool = HostPool::new(ctx);
         pool.set_limit(host_budget as usize);
-        ExpertStore { pool, dir, stacking: Arc::default(), reserve }
+        ExpertStore { pool, dir, stacking: Arc::default(), reserve, limit: host_budget, layers }
     }
 
     pub(in crate::runtime) fn stacking(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -165,7 +167,14 @@ impl HostExperts {
             _ => None,
         });
         let fits = total as u64 <= crate::offload::pinned_limit(0, crate::offload::ram_available(), store.reserve);
-        let pinned = if fits { store.pool.alloc(total) } else { Err(anyhow::anyhow!("pinning {total} bytes would use up the free host RAM")) };
+        let every_layer = total as u64 * store.layers as u64;
+        let pinned = if filed.is_some() && every_layer > store.limit {
+            Err(anyhow::anyhow!("the experts of every layer take {every_layer} bytes, the host budget is {}; it holds evicted experts instead", store.limit))
+        } else if fits {
+            store.pool.alloc(total)
+        } else {
+            Err(anyhow::anyhow!("pinning {total} bytes would use up the free host RAM"))
+        };
         let buf = match pinned {
             Ok(mut b) => {
                 let dst = b.as_mut_slice()?;
@@ -208,6 +217,13 @@ impl HostExperts {
     fn staging_bytes(&self, largest_page: usize) -> usize {
         let part = self.parts.iter().map(|p| p.per).max().unwrap_or(0);
         crate::storage::expert_staging(self.slot_bytes(), part.max(largest_page) as u64) as usize
+    }
+
+    fn pinned_bytes(&self) -> u64 {
+        match &self.buf {
+            Backing::Pinned(b) => b.len() as u64,
+            _ => 0,
+        }
     }
 
     pub(in crate::runtime) fn is_pinned(&self) -> bool {
@@ -320,6 +336,21 @@ struct State {
     prior: Option<ExpertHotlist>,
     mirror: Vec<Vec<i32>>,
     shared_ready: Vec<bool>,
+    evicted: Option<EvictedTier>,
+}
+
+struct EvictedTier {
+    buf: PinnedBuf,
+    book: EvictedBook,
+    slots: usize,
+    entry: usize,
+    keeps: Vec<bool>,
+}
+
+struct Miss {
+    expert: usize,
+    slot: usize,
+    evicted: Option<usize>,
 }
 
 struct Promotions<'a> {
@@ -446,6 +477,7 @@ pub(in crate::runtime) const TABLE_MAX_TOKENS: usize = super::MMA_MIN_TOKENS;
 
 struct Staging {
     buf: Option<PinnedBuf>,
+    used: CudaEvent,
 }
 
 pub(in crate::runtime) struct Staged {
@@ -530,7 +562,7 @@ impl ExpertCache {
             local,
             top_k,
             shared,
-            staging: Mutex::new(Staging { buf: None }),
+            staging: Mutex::new(Staging { buf: None, used: ctx.new_event(Some(CUevent_flags::CU_EVENT_DISABLE_TIMING))? }),
             staging_pool: HostPool::new(ctx.clone()),
             table_route: settings.pointer_table,
             scored_policy: settings.policy == Policy::Score,
@@ -543,6 +575,7 @@ impl ExpertCache {
                 prior,
                 mirror: vec![Vec::new(); layers],
                 shared_ready: vec![false; layers],
+                evicted: None,
             }),
         })
     }
@@ -680,7 +713,7 @@ impl ExpertCache {
         let pool = crate::diskio::shared_pool();
         let mut j = 0;
         while j < jobs.len() {
-            self.copy.synchronize()?;
+            st.used.synchronize()?;
             let base_ptr = st.buf.as_mut().unwrap().as_mut_slice()?.as_mut_ptr();
             let mut at = 0;
             let mut batch = Vec::new();
@@ -706,6 +739,7 @@ impl ExpertCache {
                 unsafe { cudarc::driver::result::memcpy_htod_async(self.addrs[pi] + self.offset_of(p, slot), &buf[off..off + bytes], self.copy.cu_stream()) }?;
                 stats.host_to_vram_bytes += bytes as u64;
             }
+            st.used.record(&self.copy)?;
         }
         Ok(())
     }
@@ -731,7 +765,7 @@ impl ExpertCache {
         let largest = units.iter().map(|&(pi, page, _)| page.staged_len(host.parts[pi].per)).max().unwrap_or(0);
         let cap = host.staging_bytes(largest);
         let mut st = self.staging.lock().unwrap();
-        self.copy.synchronize()?;
+        st.used.synchronize()?;
         if st.buf.as_ref().is_none_or(|b| b.len() < cap) {
             st.buf = None;
             st.buf = Some(self.staging_pool.alloc(cap)?);
@@ -739,7 +773,7 @@ impl ExpertCache {
         let pool = crate::diskio::shared_pool();
         let mut j = 0;
         while j < units.len() {
-            self.copy.synchronize()?;
+            st.used.synchronize()?;
             let mut at = 0;
             let mut batch = Vec::new();
             while j < units.len() {
@@ -764,6 +798,7 @@ impl ExpertCache {
                 unsafe { cudarc::driver::result::memcpy_htod_async(self.addrs[pi] + self.offset_of(p, slot), &buf[off..off + p.per], self.copy.cu_stream()) }?;
                 stats.host_to_vram_bytes += p.per as u64;
             }
+            st.used.record(&self.copy)?;
         }
         Ok(())
     }
@@ -789,6 +824,65 @@ impl ExpertCache {
         Ok(())
     }
 
+    pub(in crate::runtime) fn keep_evicted(&mut self, hosts: &[Cached], host_budget: u64, room: u64) {
+        if self.scored() {
+            return;
+        }
+        let entry: usize = self.parts.iter().filter(|p| !p.shared).map(|p| p.per).sum();
+        let pinned = hosts.iter().map(|(_, h, _)| h.pinned_bytes()).sum();
+        let mut keeps = Vec::new();
+        for (layer, host, _) in hosts {
+            keeps.resize(keeps.len().max(layer + 1), false);
+            keeps[*layer] = !host.is_pinned();
+        }
+        let outside = (keeps.iter().filter(|k| **k).count() * self.local).saturating_sub(self.slots);
+        let slots = crate::offload::evicted_slots(host_budget, pinned, room, entry as u64, outside);
+        if slots == 0 {
+            return;
+        }
+        match self.staging_pool.alloc(slots * entry) {
+            Ok(buf) => {
+                tracing::info!(slots, bytes = slots * entry, host_budget, pinned, room, "host memory keeps evicted experts");
+                self.state.lock().unwrap().evicted = Some(EvictedTier { buf, book: EvictedBook::new(slots), slots, entry, keeps });
+            }
+            Err(e) => tracing::warn!(slots, bytes = slots * entry, "no host memory for evicted experts: {e:#}"),
+        }
+    }
+
+    fn bring(&self, tier: &mut Option<EvictedTier>, layer: usize, host: &HostExperts, misses: &[Miss], stats: &mut OffloadStats) -> Result<()> {
+        let mut cold = Vec::with_capacity(misses.len());
+        for m in misses {
+            let Some(t) = tier.as_mut() else {
+                cold.push((m.expert, m.slot));
+                continue;
+            };
+            let evicted = m.evicted.filter(|p| t.keeps.get(p / self.local).copied().unwrap_or(false));
+            let swap = t.book.swap(self.page(layer, m.expert), evicted);
+            let own = || self.parts.iter().zip(&self.addrs).filter(|(p, _)| !p.shared);
+            if let Some(to) = swap.store {
+                let mut at = to * t.entry;
+                let buf = t.buf.as_mut_slice()?;
+                for (p, base) in own() {
+                    unsafe { cudarc::driver::result::memcpy_dtoh_async(&mut buf[at..at + p.per], base + (m.slot * p.per) as u64, self.copy.cu_stream()) }?;
+                    at += p.per;
+                }
+            }
+            let Some(from) = swap.load else {
+                cold.push((m.expert, m.slot));
+                continue;
+            };
+            let mut at = from * t.entry;
+            let buf = t.buf.as_slice()?;
+            for (p, base) in own() {
+                unsafe { cudarc::driver::result::memcpy_htod_async(base + (m.slot * p.per) as u64, &buf[at..at + p.per], self.copy.cu_stream()) }?;
+                at += p.per;
+            }
+            stats.host_to_vram_bytes += t.entry as u64;
+            stats.ram_hits += 1;
+        }
+        self.enqueue_all(host, &mut cold, stats)
+    }
+
     fn fence(&self, compute: &Arc<CudaStream>) -> Result<()> {
         self.copied.record(&self.copy)?;
         compute.wait(&self.copied)?;
@@ -807,17 +901,17 @@ impl ExpertCache {
         let mut mapping = Vec::with_capacity(wanted.len());
         let mut copies = Vec::new();
         for &e in wanted {
-            let Some(Acquired { slot, copy }) = g.book.acquire(self.page(layer, e), true, false) else {
+            let Some(Acquired { slot, copy, evicted }) = g.book.acquire(self.page(layer, e), true, false) else {
                 anyhow::bail!("expert cache of {} slots cannot hold {} experts at once", self.slots, wanted.len());
             };
             if copy {
-                copies.push((e, slot));
+                copies.push(Miss { expert: e, slot, evicted });
             }
             mapping.push((e, slot));
         }
         self.count_picks(layer, mapping.len() - copies.len(), mapping.len());
         let load_shared = with_shared && self.take_shared_load(g, layer);
-        let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
+        let queued = self.bring(&mut g.evicted, layer, host, &copies, &mut stats).and_then(|_| {
             if load_shared {
                 for s in 0..self.shared {
                     self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats)?;
@@ -909,16 +1003,16 @@ impl ExpertCache {
         let mut stats = OffloadStats::default();
         let mut copies = Vec::new();
         for &e in &used {
-            let Some(Acquired { slot, copy }) = g.book.acquire(self.page(layer, e), true, false) else {
+            let Some(Acquired { slot, copy, evicted }) = g.book.acquire(self.page(layer, e), true, false) else {
                 anyhow::bail!("expert cache of {} slots cannot hold {} experts at once", self.slots, used.len());
             };
             if copy {
-                copies.push((e, slot));
+                copies.push(Miss { expert: e, slot, evicted });
             }
         }
         self.count_picks(layer, used.len() - copies.len(), used.len());
         let load_shared = self.shared > 0 && self.take_shared_load(g, layer);
-        let queued = self.enqueue_all(host, &mut copies, &mut stats).and_then(|_| {
+        let queued = self.bring(&mut g.evicted, layer, host, &copies, &mut stats).and_then(|_| {
             if load_shared {
                 for s in 0..self.shared {
                     self.enqueue(host, self.local + s, self.shared_slot(layer, s), &mut stats)?;
@@ -1088,8 +1182,8 @@ impl ExpertCache {
         let mut stats = OffloadStats::default();
         let mut queued = Ok(());
         for &e in experts {
-            if let Some(Acquired { slot, copy: true }) = g.book.acquire(self.page(layer, e), false, true)
-                && let Err(err) = self.enqueue(host, e, slot, &mut stats)
+            if let Some(Acquired { slot, copy: true, evicted }) = g.book.acquire(self.page(layer, e), false, true)
+                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted }], &mut stats)
             {
                 queued = Err(err);
                 break;
@@ -1111,10 +1205,14 @@ impl ExpertCache {
             } else {
                 let Some(prior) = &g.prior else { return Ok(()) };
                 let reserve = (self.slots as f64 * self.hot_fraction) as usize;
-                let mut pairs = prior.hottest(if reserve > 0 { reserve } else { self.slots });
+                let spare = if reserve > 0 { 0 } else { g.evicted.as_ref().map_or(0, |t| t.slots) };
+                let mut pairs = prior.hottest(if reserve > 0 { reserve } else { self.slots + spare });
+                let mut warm = pairs.split_off(pairs.len().min(if reserve > 0 { reserve } else { self.slots }));
                 by_heat.extend(pairs.iter().map(|&(l, e)| self.page(l, e)));
                 pairs.sort_unstable();
-                pairs
+                warm.reverse();
+                warm.extend(pairs);
+                warm
             }
         };
         let reserve = (self.slots as f64 * self.hot_fraction) as usize;
@@ -1127,8 +1225,8 @@ impl ExpertCache {
         for (layer, e) in hot {
             let Some((_, host, _)) = hosts.iter().find(|(l, _, _)| *l == layer) else { continue };
             let got = if reserve > 0 { g.book.reserve(self.page(layer, e)) } else { g.book.acquire(self.page(layer, e), false, true) };
-            if let Some(Acquired { slot, copy: true }) = got
-                && let Err(err) = self.enqueue(host, e, slot, &mut stats)
+            if let Some(Acquired { slot, copy: true, evicted }) = got
+                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted }], &mut stats)
             {
                 queued = Err(err);
                 break;
@@ -1140,7 +1238,7 @@ impl ExpertCache {
             g.book.touch(page);
         }
         self.fence(compute)?;
-        tracing::info!(seeded = g.book.resident_count(), slots = self.slots, read_bytes = stats.nvme_read_bytes, "expert cache seeded");
+        tracing::info!(seeded = g.book.resident_count(), slots = self.slots, in_host_memory = g.evicted.as_ref().map_or(0, |t| t.book.len()), read_bytes = stats.nvme_read_bytes, "expert cache seeded");
         Ok(())
     }
 

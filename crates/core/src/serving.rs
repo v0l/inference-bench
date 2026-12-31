@@ -359,6 +359,11 @@ pub fn render(s: &Stats) -> String {
             "# HELP inference_offload_read_bytes_total Weight bytes streamed to the card or read from disk.\n# TYPE inference_offload_read_bytes_total counter\ninference_offload_read_bytes_total {}",
             off.host_to_vram_bytes + off.nvme_read_bytes
         );
+        let _ = writeln!(
+            o,
+            "# HELP inference_offload_disk_read_bytes_total Weight bytes read from disk.\n# TYPE inference_offload_disk_read_bytes_total counter\ninference_offload_disk_read_bytes_total {}\n# HELP inference_offload_ram_hits_total Evicted experts loaded back from host memory.\n# TYPE inference_offload_ram_hits_total counter\ninference_offload_ram_hits_total {}",
+            off.nvme_read_bytes, off.ram_hits
+        );
     }
     pipeline_series(&mut o, s);
     storage_series(&mut o, s);

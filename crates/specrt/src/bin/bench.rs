@@ -823,6 +823,7 @@ fn delta(before: &specrt::offload::OffloadStats, after: &specrt::offload::Offloa
         nvme_read_bytes: after.nvme_read_bytes - before.nvme_read_bytes,
         nvme_read_failures: after.nvme_read_failures - before.nvme_read_failures,
         nvme_wait_nanos: after.nvme_wait_nanos - before.nvme_wait_nanos,
+        ram_hits: after.ram_hits - before.ram_hits,
         host_to_vram_bytes: after.host_to_vram_bytes - before.host_to_vram_bytes,
         evictions: after.evictions - before.evictions,
         promotions: after.promotions - before.promotions,
