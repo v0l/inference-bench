@@ -453,7 +453,7 @@ family deepseek_v41 {
         gguf = ["deepseek41"];
         model_types = ["deepseek_v41"];
     }
-    min_engine = 26;
+    min_engine = 24;
     moe {
         image_bias = true;
     }
@@ -588,7 +588,7 @@ family deepseek_v41 {
         { message = "DeepSeek V4.1 Engram with n-gram orders other than 2 to 4 (engram_max_ngram_size) is not supported yet", when = "engram_max_ngram_size > 0 && engram_max_ngram_size != 4" },
     ];
     state = [
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
         { dtype = "bf16", layers = "attention", name = "raw", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "2 * head_dim"] },
         { dtype = "bf16", layers = "attention", name = "comp", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
         { dtype = "bf16", layers = "attention", name = "comp_i", only = "own_kv", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },

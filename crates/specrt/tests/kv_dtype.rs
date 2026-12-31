@@ -95,9 +95,12 @@ fn with_fp8(s: &Spec, f16_layers: usize) -> Spec {
 }
 
 #[test]
-fn every_own_kv_layout_stores_its_keys_and_values_in_fp8() {
-    let all = own_layout_fixtures();
-    assert!(all.len() > 10, "{}", all.len());
+fn an_own_kv_layout_is_stored_in_fp8_when_its_states_say_so_and_refused_when_not() {
+    let (all, refused): (Vec<_>, Vec<_>) = own_layout_fixtures().into_iter().partition(|(_, s)| specrt::state::takes_fp8(s));
+    assert!(all.len() > 10 && !refused.is_empty(), "{} and {}", all.len(), refused.len());
+    for (name, s) in refused {
+        assert!(specrt::state::validate(&with_fp8(&s, 0)).unwrap_err().to_string().contains("fp8 = true"), "{name}");
+    }
     let per_token = |s: &Spec| kv_block_bytes(s, 1) / specrt::codegen::PAGE;
     for (name, s) in all {
         let fp8 = with_fp8(&s, 0);
@@ -113,9 +116,9 @@ fn every_own_kv_layout_stores_its_keys_and_values_in_fp8() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
-fn fp8_logits_of_every_own_kv_layout_track_f16() {
+fn fp8_logits_of_every_own_kv_layout_that_takes_it_track_f16() {
     let mut bad = Vec::new();
-    for (name, s) in own_layout_fixtures() {
+    for (name, s) in own_layout_fixtures().into_iter().filter(|(_, s)| specrt::state::takes_fp8(s)) {
         let prompt: Vec<u32> = (0..90u32).map(|i| (i * 37 + 11) % (s.dims.vocab as u32 - 2)).collect();
         let run = |s: &Spec| -> anyhow::Result<Vec<f32>> {
             let layout = Layout { prefill_chunk: 16, kv_planes: 1, ..Layout::contiguous(256, 1) };

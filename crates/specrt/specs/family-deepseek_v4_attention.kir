@@ -104,7 +104,7 @@ family deepseek_v4_attention {
         architectures = ["DeepseekV4AttentionForCausalLM"];
         model_types = ["deepseek_v4_attention"];
     }
-    min_engine = 26;
+    min_engine = 24;
     norm {
         unit_offset = false;
     }
@@ -116,7 +116,7 @@ family deepseek_v4_attention {
         yarn_attention_factor = 1.0;
     }
     state = [
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "kv", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
         { dtype = "bf16", layers = "attention", name = "raw", per = "token", rollback = "positional", shape = ["1", "4 * head_dim"] },
         { dtype = "bf16", layers = "attention", name = "comp", per = "token", rollback = "positional", shape = ["1", "head_dim"] },
         { dtype = "bf16", layers = "attention", name = "raw_i", per = "token", rollback = "positional", shape = ["1", "4 * index_head_dim"] },

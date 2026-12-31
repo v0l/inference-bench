@@ -246,7 +246,8 @@
       "dtype": "bf16",
       "snapshot": true,
       "prefix_share": true,
-      "rollback": "positional"
+      "rollback": "positional",
+      "fp8": true
     },
     {
       "name": "v",
@@ -259,7 +260,8 @@
       "dtype": "bf16",
       "snapshot": true,
       "prefix_share": true,
-      "rollback": "positional"
+      "rollback": "positional",
+      "fp8": true
     }
   ],
   "tensors": {

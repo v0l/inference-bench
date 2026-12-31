@@ -51,6 +51,7 @@ The MTP draft head (`speculative.head_quant`, default `nvfp4_g16`, `bf16` under 
 
 - fp8 layout: per K or V plane, e4m3 rows then one f32 scale per head per token row (`amax / 448`, quantised as the token is appended in `norm_rope_head`, never rewritten). `kv_planes` is 1. All four attention families dequantise in registers; the decode kernel and `flash_mma` load raw bytes and scales with cp.async and convert into the mma fragments.
 - `kv_f16_layers`: the first N attention layers stay f16. Unset, `Spec::for_kv_context` keeps half the attention layers in f16 up to `FP8_KV_VERIFIED_CONTEXT` (32,768 tokens) and three quarters above it; `kv_context_note` warns when an explicit value is lower. With the long context default, KV per token is 0.86x of f16.
+- A model with its own `[[state]]` layout takes fp8 for the per token states that set `fp8 = true`; the others (indexer keys, latents) stay f16. With no such state, fp8 is refused. `kv_f16_layers` counts attention layers of the model, also for a state kept on some layers only.
 - A prefix cache entry or snapshot written with one dtype never matches another.
 
 Why f16 stays the default: on the 27B NVFP4 the loss sits in the early full attention layers, both K and V, and comes from the e4m3 mantissa, not from the kernels (emulated fp8 in the f16 store gives the same KL). With 8 of 16 layers f16 the drift reaches max KL 14 at 64k on agentic text; 12 of 16 stays under 0.031 to 160k (#763). int8 with a per row scale drifts the same way and was not merged (#796, branch `issue-796-int8-kv-code`).

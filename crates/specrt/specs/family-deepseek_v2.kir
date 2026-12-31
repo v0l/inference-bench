@@ -57,7 +57,7 @@ family deepseek_v2 {
         architectures = ["DeepseekV2ForCausalLM"];
         model_types = ["deepseek_v2"];
     }
-    min_engine = 26;
+    min_engine = 10;
     moe {
         shared_gate = false;
         shared_module = "shared_experts";
@@ -72,6 +72,6 @@ family deepseek_v2 {
         split_activations = true;
     }
     state = [
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
     ];
 }

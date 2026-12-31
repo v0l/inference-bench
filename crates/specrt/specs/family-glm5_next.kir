@@ -97,7 +97,7 @@ family glm5_next {
         architectures = ["Glm5NextForConditionalGeneration", "Glm5NextForCausalLM"];
         model_types = ["glm5_next", "glm5_next_text"];
     }
-    min_engine = 26;
+    min_engine = 15;
     mixer {
         module = "self_attn";
         node = [
@@ -192,7 +192,7 @@ family glm5_next {
         split_activations = true;
     }
     state = [
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
         { dtype = "bf16", layers = "attention", name = "index_key", per = "token", rollback = "positional", shape = ["1", "2 * index_head_dim"] },
         { dtype = "f32", layers = "linear", name = "conv_q", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
         { dtype = "f32", layers = "linear", name = "conv_k", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },

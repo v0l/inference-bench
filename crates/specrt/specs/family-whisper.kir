@@ -19,7 +19,6 @@ family whisper {
         tie = true;
     }
     extends = "base";
-    min_engine = 26;
     match {
         architectures = ["WhisperForConditionalGeneration"];
         model_types = ["whisper"];
@@ -102,8 +101,8 @@ family whisper {
         }
     }
     state = [
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
-        { dtype = "bf16", fp8 = true, layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "k", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "v", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
         { dtype = "f32", layers = "attention", name = "cross_kv", per = "sequence", prefix_share = false, rollback = "checkpoint", shape = ["2", "cross_rows", "hidden"] },
     ];
     tensors {

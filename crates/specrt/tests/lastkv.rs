@@ -91,8 +91,11 @@ fn divergence(want: &[f32], got: &[f32]) -> f32 {
     p.iter().zip(&q).map(|(a, b)| a.exp() * (a - b)).sum::<f64>() as f32
 }
 
-fn real_run(repo: &str, tokens: &[u32], forced: &[u32], logits: Option<&[f32]>) -> RealRun {
+fn real_run(repo: &str, tokens: &[u32], forced: &[u32], logits: Option<&[f32]>, fp8: bool) -> RealRun {
     let mut s = specrt::engine::resolve_spec(repo).unwrap();
+    if fp8 {
+        s = compressed(s, Some(0));
+    }
     host_the_table(&mut s, 1 << 30);
     s.mtp = None;
     s.runtime.split_activations = Some(true);
@@ -142,7 +145,7 @@ fn real_reference() -> (Vec<u32>, Vec<u32>, Vec<f32>) {
 #[ignore = "needs a CUDA GPU with 80 GB free and LASTKV_REAL_REF_DIR"]
 fn the_real_checkpoint_agrees_with_the_torch_reference() {
     let (tokens, greedy, logits) = real_reference();
-    let run = real_run(REAL, &tokens, &greedy, Some(&logits));
+    let run = real_run(REAL, &tokens, &greedy, Some(&logits), false);
     let worst = run.gaps.iter().copied().fold(0.0, f32::max);
     let mean = run.gaps.iter().sum::<f32>() / run.gaps.len() as f32;
     println!("{REAL}: {} of {} tokens agree, KL mean {mean:.2e} max {worst:.2e}", run.agree, greedy.len());
@@ -151,9 +154,20 @@ fn the_real_checkpoint_agrees_with_the_torch_reference() {
 
 #[test]
 #[ignore = "needs a CUDA GPU with 80 GB free and LASTKV_REAL_REF_DIR"]
+fn the_real_checkpoint_with_fp8_kv_agrees_with_the_torch_reference() {
+    let (tokens, greedy, logits) = real_reference();
+    let run = real_run(REAL, &tokens, &greedy, Some(&logits), true);
+    let worst = run.gaps.iter().copied().fold(0.0, f32::max);
+    let mean = run.gaps.iter().sum::<f32>() / run.gaps.len() as f32;
+    println!("{REAL} fp8 KV: {} of {} tokens agree, KL mean {mean:.2e} max {worst:.2e}", run.agree, greedy.len());
+    assert!(run.agree * 100 >= greedy.len() * 95, "{} of {} tokens agree", run.agree, greedy.len());
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU with 80 GB free and LASTKV_REAL_REF_DIR"]
 fn the_real_base_model_measures_the_same_prompt() {
     let (tokens, greedy, _) = real_reference();
-    let run = real_run(REAL_BASE, &tokens, &greedy, None);
+    let run = real_run(REAL_BASE, &tokens, &greedy, None, false);
     println!("{REAL_BASE}: {} of {} tokens agree with LastKV", run.agree, greedy.len());
 }
 
@@ -230,28 +244,103 @@ fn fp8_kv_compresses_the_shared_layer_and_leaves_the_index_keys_alone() {
     }
 }
 
+fn f16_bits(v: f32) -> u16 {
+    let sign = if v.is_sign_negative() { 0x8000 } else { 0 };
+    let a = v.abs();
+    assert!(a < 65504.0);
+    if a < 2f32.powi(-14) {
+        return sign | (a * 2f32.powi(24)).round_ties_even() as u16;
+    }
+    let exp = (a.to_bits() >> 23) as i32 - 127;
+    let steps = (a * 2f32.powi(10 - exp)).round_ties_even() as u16;
+    sign | ((((exp + 14) as u16) << 10) + steps)
+}
+
+fn widened(s: &Spec, blocks: usize, stored: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for state in specrt::state::positional(s) {
+        let bytes = blocks * state.block_bytes(s, 1);
+        let part = &stored[at..at + bytes];
+        at += bytes;
+        if !state.stored_fp8(s) {
+            out.extend(part);
+            continue;
+        }
+        let (heads, width) = state.rows_and_width(s).unwrap();
+        let rows = heads * specrt::codegen::PAGE;
+        for layer in part.chunks_exact(rows * (width + 4)) {
+            let (values, scales) = layer.split_at(rows * width);
+            for (row, scale) in values.chunks_exact(width).zip(scales.as_chunks::<4>().0) {
+                let scale = f32::from_le_bytes(*scale);
+                out.extend(row.iter().flat_map(|&b| f16_bits(specrt::weights::e4m3_to_f32(b) * scale).to_le_bytes()));
+            }
+        }
+    }
+    assert_eq!(at, stored.len());
+    out
+}
+
 #[test]
 #[ignore = "needs a GPU"]
-fn fp8_shared_kv_tracks_the_reference_in_prefill_and_decode() {
+fn fp8_kernels_read_the_same_keys_and_values_as_f16_kernels_given_the_widened_cache() {
     let r = reference();
-    for f16_layers in [Some(0), None, Some(engine().attention_layers())] {
-        let mut rt = runtime_of(&compressed(engine(), f16_layers), 1, WINDOW);
+    let fp8 = compressed(engine(), Some(0));
+    let blocks: Vec<u32> = (0..pages() as u32).collect();
+    let layout = Layout { max_ctx: MAX_CTX, slots: 1, kv_blocks: pages(), prefill_chunk: WINDOW, kv_planes: 1, kv_headroom: 0, state_on_demand: false };
+    let mut small = Runtime::load_layout(&fp8, layout).unwrap();
+    let mut wide = Runtime::load_layout(&engine(), layout).unwrap();
+    small.set_block_table(0, &blocks).unwrap();
+    wide.set_block_table(0, &blocks).unwrap();
+    prefill(&mut small, 0, &r.tokens, 0, WINDOW);
+    prefill(&mut wide, 0, &r.tokens, 0, WINDOW);
+    let (k, rest) = small.save_kv_blocks(&blocks).unwrap();
+    wide.load_kv_blocks(&blocks, &widened(&fp8, blocks.len(), &[k, rest].concat()), &[]).unwrap();
+    let snap = small.snapshot_state_blocking(0).unwrap();
+    wide.restore_state(0, &snap).unwrap();
+    let row = DecodeRow { slot: 0, token: r.greedy[0], pos: r.tokens.len(), sampling: Sampling::GREEDY, step: 1 };
+    let step = |rt: &mut Runtime| {
         let mut st = rt.stepper().unwrap();
-        let mut gaps = Vec::new();
-        for start in (0..r.tokens.len()).step_by(WINDOW) {
-            let end = (start + WINDOW).min(r.tokens.len());
-            rt.prefill_slot(&mut st, 0, &r.tokens[start..end], start, Some((Sampling::GREEDY, 0))).unwrap();
-            gaps.push(divergence(&r.prefill[(end - 1) * r.vocab..end * r.vocab], &rt.prefill_logits().unwrap()));
-        }
-        for (step, want) in r.decode.chunks(r.vocab).enumerate() {
-            let row = DecodeRow { slot: 0, token: r.greedy[step], pos: r.tokens.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
-            rt.decode(&mut st, &[row]).unwrap();
-            gaps.push(divergence(want, &rt.step_logits(&st, 0, 1).unwrap()));
-        }
-        let worst = gaps.iter().copied().fold(0.0, f32::max);
-        eprintln!("f16 layers {f16_layers:?}: KL max {worst:.2e} over {} positions", gaps.len());
-        assert!(worst < 0.02, "{gaps:?}");
+        rt.decode(&mut st, &[row]).unwrap();
+        rt.step_logits(&st, 0, 1).unwrap()
+    };
+    let (got, want) = (step(&mut small), step(&mut wide));
+    let (gap, worst) = (divergence(&want, &got), max_diff(&want, &got));
+    eprintln!("same cache, fp8 against f16 kernels: KL {gap:.2e}, max abs {worst:.2e}");
+    assert!(gap < 1e-3, "KL {gap}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn fp8_shared_kv_resumes_from_a_cached_prefix_and_from_the_host_with_the_same_tokens() {
+    let r = reference();
+    let s = compressed(engine(), Some(0));
+    let shared: Vec<u32> = (0..pages() as u32).collect();
+    let away: Vec<u32> = (pages() as u32..2 * pages() as u32).rev().collect();
+    let other: Vec<u32> = r.tokens.iter().rev().copied().collect();
+    let steps = r.greedy.len() - 1;
+    let cut = 48;
+    let mut rt = runtime_of(&s, 2, WINDOW);
+    rt.set_block_table(0, &shared).unwrap();
+    rt.set_block_table(1, &away).unwrap();
+    let first = prefill(&mut rt, 0, &r.tokens, 0, WINDOW);
+    let straight = decode(&mut rt, 0, first, r.tokens.len(), steps);
+
+    prefill(&mut rt, 0, &r.tokens[..cut], 0, WINDOW);
+    let snap = rt.snapshot_state_blocking(0).unwrap();
+    let parked = rt.park(0, &shared).unwrap();
+    for slot in [0, 1] {
+        rt.reset_slot(slot).unwrap();
+        prefill(&mut rt, slot, &other, 0, WINDOW);
     }
+    rt.resume(1, &away, &parked).unwrap();
+    let first = prefill(&mut rt, 1, &r.tokens, cut, WINDOW);
+    assert_eq!(decode(&mut rt, 1, first, r.tokens.len(), steps), straight, "resumed from the host");
+
+    rt.set_block_table(0, &away).unwrap();
+    rt.restore_state(0, &snap).unwrap();
+    let first = prefill(&mut rt, 0, &r.tokens, cut, WINDOW);
+    assert_eq!(decode(&mut rt, 0, first, r.tokens.len(), steps), straight, "resumed from the cached prefix");
 }
 
 #[test]
