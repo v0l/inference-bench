@@ -711,7 +711,7 @@ impl Runtime {
             return Ok(());
         }
         let pb = self.prelude.as_ref().expect("a prelude has buffers");
-        let verify_slots = if run.qlen > 1 && run.mtp.is_none() { self.mtp_seq_slots() } else { None };
+        let verify_slots = if run.qlen > 1 && run.mtp.is_none() { self.mtp_seq_slots().or_else(|| self.block_seq_slots()) } else { None };
         let geom = match run.bb {
             Some(_) if run.n > 0 && verify_slots.is_some() => PreludeGeom { seqs: run.n / run.qlen, rows_per_seq: run.qlen, slot_base: 0, slot_step: 1, slots: verify_slots.expect("checked") },
             Some(bb) if run.n > 0 => PreludeGeom { seqs: run.n / run.qlen.max(1), rows_per_seq: run.qlen.max(1), slot_base: 0, slot_step: 1, slots: bb.slots.as_view() },
@@ -1055,7 +1055,7 @@ impl Runtime {
         self.gemm(&name, w, bias, &x.as_view(), out, rows, tokens)
     }
 
-    fn sharded_head(&self, weight: Weight, w: &DeviceMatrix, input: Buf, output: Buf, part: &CudaSlice<f32>, run: &Run) -> Result<()> {
+    pub(super) fn sharded_head(&self, weight: Weight, w: &DeviceMatrix, input: Buf, output: Buf, part: &CudaSlice<f32>, run: &Run) -> Result<()> {
         anyhow::ensure!(input.is_planes(), "a vocabulary sharded head reads the tensor core planes");
         let comm = self.comm();
         let (hidden, vocab, own) = (self.spec.dims.hidden, self.spec.dims.vocab, self.spec.head_rows().len());

@@ -237,6 +237,20 @@ fn a_model_without_mtp_has_no_block_drafter_weights_to_load() {
 }
 
 #[test]
+fn ring_spans_cover_every_row_once_across_the_wrap() {
+    use specrt::runtime::block_device::ring_spans;
+    for ring in 1..9 {
+        for start in 0..20 {
+            for rows in 0..=ring {
+                let got: Vec<(usize, usize)> = ring_spans(start, rows, ring).into_iter().flat_map(|(from, to)| to.enumerate().map(move |(i, cell)| (from + i, cell))).collect();
+                let want: Vec<(usize, usize)> = (0..rows).map(|i| (i, (start + i) % ring)).collect();
+                assert_eq!(got, want, "start {start} rows {rows} ring {ring}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_drafter_owns_an_f32_normed_input_buffer_because_the_shared_one_is_one_element_on_the_tensor_core_path() {
     use specrt::runtime::block_device::{Dims, float_table};
     use specrt::runtime::block_draft::BlockPlan;

@@ -1792,7 +1792,11 @@ impl Runtime {
             norm,
             lm_head,
             layers,
-            split_scratch: SplitScratch::new(&stream, &described, crate::runtime::step::row_capacity(layout.slots) + 1)?,
+            split_scratch: SplitScratch::new(
+                &stream,
+                &described,
+                (crate::runtime::step::row_capacity(layout.slots) + 1).max(spec.block_drafter().map_or(0, |(m, _)| layout.slots * (m.draft_tokens + 1))),
+            )?,
             described,
             scan_launches: Default::default(),
             scan_tile_off: Default::default(),
@@ -1836,8 +1840,14 @@ impl Runtime {
         if let Some(w) = mtp_weights {
             rt.mtp = Some(mtp::MtpState::new(&rt, w)?);
         }
-        if spec.block_drafter().is_some() && tp.is_none() && role.whole() {
-            rt.block = Some(block_device::BlockState::load(&rt, &checkpoint)?);
+        if spec.block_drafter().is_some() && role.whole() {
+            rt.block = Some(match tp {
+                None => block_device::BlockState::load(&rt, spec, &checkpoint, false)?,
+                Some(_) => {
+                    let whole = staged_spec(&full, StageRange::whole(&full), None)?.spec;
+                    block_device::BlockState::load(&rt, &whole, &Checkpoint::for_repo(&whole.repo)?.renamed(&whole.tensors), true)?
+                }
+            });
         }
         let block = kv_block_bytes(spec, layout.kv_planes);
         let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
@@ -3011,6 +3021,7 @@ impl Runtime {
         let n = tokens.len();
         self.check_tokens(tokens)?;
         self.settle([self.seq as usize])?;
+        self.block_forget(self.seq as usize);
         let ids: Vec<i32> = tokens.iter().map(|&t| t as i32).collect();
         self.stream.memcpy_htod(&ids, &mut self.pre.tokens.slice_mut(..n))?;
         self.stream.memcpy_htod(&[start as i32], &mut self.buf.pos)?;
@@ -3241,6 +3252,7 @@ impl Runtime {
 
     pub fn acquire_state(&mut self, slot: usize) -> Result<()> {
         ensure!(slot <= self.slots, "slot {slot} out of {}", self.slots);
+        self.block_forget(slot);
         self.zero_prelude_state(slot)?;
         let need = self.state_slot_bytes();
         let free = self.ctx.mem_get_info().map(|(f, _)| f).unwrap_or(usize::MAX);

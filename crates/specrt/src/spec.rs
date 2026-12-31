@@ -4181,10 +4181,14 @@ impl Spec {
     }
 
     pub fn drafter_spec(&self) -> Option<Spec> {
-        let mut spec = Spec { moe: Some(self.drafter_moe()?), ..self.clone() };
+        Some(Spec { moe: Some(self.drafter_moe()?), ..self.resident() })
+    }
+
+    pub fn resident(&self) -> Spec {
+        let mut spec = self.clone();
         spec.runtime.offload = Default::default();
         spec.mlp.act_quant = ActQuant::None;
-        Some(spec)
+        spec
     }
 
     pub fn block_drafter(&self) -> Option<(&Mtp, &BlockDraft)> {

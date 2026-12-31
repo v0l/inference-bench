@@ -45,23 +45,37 @@ __device__ __forceinline__ unsigned short tr_pair1_half(unsigned m) {
     return tr_hfma(s, (unsigned short)0x6c00u, (unsigned short)0x8000u);
 }
 
-__device__ __forceinline__ void tr_pair1(unsigned x, int words, unsigned short* out) {
-    const unsigned* row = TR_PAIR1[(words - 24) / 2];
+__device__ __forceinline__ void tr_pair1(unsigned x, const unsigned* row, unsigned short* out) {
     unsigned product = x * row[0];
     out[0] = tr_pair1_half(product & row[2]);
-    out[1] = tr_pair1_half(((product << row[1]) | (product >> (32 - row[1]))) & row[3]);
+    out[1] = tr_pair1_half(__funnelshift_l(product, product, row[1]) & row[3]);
 }
 
-__device__ __forceinline__ unsigned tr_state(const unsigned short* tile, int halves, int i) {
+struct TrLane {
+    int at[3];
+    unsigned shift;
+    unsigned skip[4];
+};
+
+__device__ __forceinline__ void tr_lane(int halves, int lane, TrLane* l) {
     int total = 16 * halves;
-    int start = ((i + 1) * halves / 16 + total - 16) % total;
-    int w = start >> 5;
     int words = total >> 5;
-    int w1 = (w + 1) % words;
-    unsigned a = (unsigned)tile[2 * w] | ((unsigned)tile[2 * w + 1] << 16);
-    unsigned b = (unsigned)tile[2 * w1] | ((unsigned)tile[2 * w1 + 1] << 16);
-    unsigned long long merged = ((unsigned long long)a << 32) | b;
-    return (unsigned)(merged >> (64 - 16 - (start & 31))) & 0xffffu;
+    int first = (lane * 4 + 1) * halves / 8;
+    int start = first - 16;
+    if (start < 0) start += total;
+    l->shift = start & 31;
+    l->at[0] = start >> 5;
+    l->at[1] = l->at[0] + 1 == words ? 0 : l->at[0] + 1;
+    l->at[2] = l->at[1] + 1 == words ? 0 : l->at[1] + 1;
+#pragma unroll
+    for (int p = 0; p < 4; p++) l->skip[p] = (lane * 4 + p + 1) * halves / 8 - first;
+}
+
+__device__ __forceinline__ void tr_lane_states(const unsigned* tile, const TrLane& l, unsigned* x) {
+    unsigned a = tile[l.at[0]], b = tile[l.at[1]], c = tile[l.at[2]];
+    unsigned hi = __funnelshift_l(b, a, l.shift), lo = __funnelshift_l(c, b, l.shift);
+#pragma unroll
+    for (int p = 0; p < 4; p++) x[p] = __funnelshift_l(lo, hi, l.skip[p]) >> 16;
 }
 
 __device__ __forceinline__ void tr_hadamard(float* v, int len) {
@@ -87,27 +101,33 @@ __device__ __forceinline__ void tr_block(const unsigned char* tiles, const unsig
     int warp = threadIdx.x >> 5;
     int warps = blockDim.x >> 5;
     int halves = slot[0] & 255;
+    const unsigned* table = TR_PAIR1[(halves - 24) / 2];
+    unsigned code[4] = {table[0], table[1], table[2], table[3]};
     const unsigned short* suh = slot + 3;
     const unsigned short* svh = suh + K;
     for (int i = threadIdx.x; i < K; i += blockDim.x) xs[i] = x[i] * tr_h2f(suh[i]);
     __syncthreads();
     tr_hadamard(xs, K);
+    TrLane window;
+    tr_lane(halves, lane, &window);
     float acc[8][2];
 #pragma unroll
     for (int t = 0; t < 8; t++) acc[t][0] = acc[t][1] = 0.0f;
     int r0 = (lane & 3) * 2;
-    const int rows[4] = {0, 1, 8, 9};
     for (int tk = warp; tk < K / 16; tk += warps) {
         const float* xr = xs + tk * 16 + r0;
+        const float xv[4] = {xr[0], xr[1], xr[8], xr[9]};
 #pragma unroll
         for (int t = 0; t < 8; t++) {
             const unsigned short* tile = (const unsigned short*)tiles + ((size_t)((nb * 8 + t) & ~1) * (K / 16) + 2 * tk + (t & 1)) * halves;
+            unsigned state[4];
+            tr_lane_states((const unsigned*)tile, window, state);
 #pragma unroll
             for (int p = 0; p < 4; p++) {
                 unsigned short w[2];
-                tr_pair1(tr_state(tile, halves, 2 * (lane * 4 + p) + 1), halves, w);
+                tr_pair1(state[p], code, w);
 #pragma unroll
-                for (int h = 0; h < 2; h++) acc[t][(2 * p + h) / 4] += xr[rows[(2 * p + h) & 3]] * tr_h2f(w[h]);
+                for (int h = 0; h < 2; h++) acc[t][(2 * p + h) / 4] += xv[(2 * p + h) & 3] * tr_h2f(w[h]);
             }
         }
     }
@@ -152,7 +172,7 @@ __device__ __forceinline__ size_t tr_tile_at(const unsigned short* slot, int exp
     return (size_t)expert * stride * 64;
 }
 
-extern "C" __global__ void __launch_bounds__(256) moe_up_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
+extern "C" __global__ void __launch_bounds__(1024) moe_up_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
                                                                                      const float* eb, const float* xn, const int* idx, float* act, int sfrom, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
@@ -187,7 +207,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_up_tr(const unsigned char*
     }
 }
 
-extern "C" __global__ void __launch_bounds__(256) moe_down_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, int sfrom, int soff) {
+extern "C" __global__ void __launch_bounds__(1024) moe_down_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, int sfrom, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
@@ -213,7 +233,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_down_tr(const unsigned cha
     }
 }
 
-extern "C" __global__ void __launch_bounds__(256) moe_up_t_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
+extern "C" __global__ void __launch_bounds__(1024) moe_up_t_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,
                                                                                      const float* eb, const float* xn, const int* idx, float* act, const int* tbl, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
@@ -252,7 +272,7 @@ extern "C" __global__ void __launch_bounds__(256) moe_up_t_tr(const unsigned cha
     }
 }
 
-extern "C" __global__ void __launch_bounds__(256) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl, int soff) {
+extern "C" __global__ void __launch_bounds__(1024) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl, int soff) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;

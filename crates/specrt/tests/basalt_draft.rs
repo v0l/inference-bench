@@ -58,7 +58,7 @@ fn with_drafts(rt: &mut Runtime, prompt: &[u32]) -> Vec<u32> {
     let (mut rounds, mut accepted) = (0, 0);
     while out.len() < NEW_TOKENS {
         let row = SpecRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + out.len() - 1, sampling: Sampling::GREEDY, step: out.len() as u32, max_accept: k };
-        let emitted = rt.block_speculate(&mut st, &row, k).unwrap();
+        let emitted = rt.block_speculate(&[row], k).unwrap().remove(0);
         rounds += 1;
         accepted += emitted.len() - 1;
         out.extend(emitted);

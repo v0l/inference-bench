@@ -305,6 +305,34 @@ fn latent_attention_packs_serve_the_tp1_greedy_streams_resident_and_from_the_exp
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
+fn the_block_drafter_keeps_the_greedy_streams_of_two_ranks() {
+    let spec = |speculate: bool| {
+        let mut s = specrt::engine::resolve_spec(fixture("tiny-deepseek-v41").to_str().unwrap()).unwrap();
+        s.vision = None;
+        s.runtime.graphs = false;
+        s.mtp.as_mut().unwrap().speculate = speculate;
+        s
+    };
+    let one = |speculate: bool| {
+        let s = spec(speculate);
+        serve(GpuExecutor::new(Runtime::load_layout(&s, layout(&s, 1)).unwrap()).unwrap(), &prompts(s.dims.vocab as u32), 1)
+    };
+    let two = |speculate: bool| {
+        let s = spec(speculate);
+        let exec = TpExecutor::load(&s, layout(&s, 1), &devices(2)).unwrap();
+        assert_eq!(exec.draft_tokens() > 0, speculate);
+        serve(exec, &prompts(s.dims.vocab as u32), 1)
+    };
+    let (plain, drafted) = (one(false), one(true));
+    let ranks = (two(false), two(true));
+    let same = |a: &[Vec<u32>], b: &[Vec<u32>]| a.iter().zip(b).map(|(x, y)| x.iter().zip(y).take_while(|(p, q)| p == q).count()).collect::<Vec<_>>();
+    println!("one card drafted {:?}, two ranks {:?}, two ranks drafted {:?}", same(&plain, &drafted), same(&plain, &ranks.0), same(&plain, &ranks.1));
+    assert_eq!(drafted, plain);
+    assert_eq!(ranks.1, ranks.0);
+}
+
+#[test]
 fn head_counts_that_do_not_divide_are_refused() {
     let s = spec_for("tiny-qwen3.5", false);
     assert!(specrt::tp::supports(&s, 4).unwrap_err().to_string().contains("does not divide"));

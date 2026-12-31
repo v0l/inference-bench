@@ -219,7 +219,7 @@ fn verification_accepts_the_true_prefix_and_rolls_back_after_a_wrong_draft_on_th
             let truth = &plain[at..at + k];
             let drafts = make(truth);
             let row = SpecRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + at - 1, sampling: Sampling::GREEDY, step: at as u32, max_accept: k };
-            let emitted = rt.block_verify(&mut st, &row, &drafts).unwrap();
+            let emitted = rt.block_verify(&[row], &[drafts]).unwrap().remove(0);
             assert_eq!(emitted.len() - 1, want_accepted, "{name}: accepted prefix");
             assert_eq!(emitted, plain[at..at + emitted.len()].to_vec(), "{name}: emitted tokens are the greedy ones");
             accepted_total += emitted.len() - 1;
@@ -230,6 +230,34 @@ fn verification_accepts_the_true_prefix_and_rolls_back_after_a_wrong_draft_on_th
         let tail_row = DecodeRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + out.len() - 1, sampling: Sampling::GREEDY, step: out.len() as u32 };
         let next = rt.decode(&mut st, &[tail_row]).unwrap()[0];
         assert_eq!(next, plain[out.len()], "{name}: the KV after the round continues the greedy stream");
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU and the dspark fixtures; run alongside GLM on GPU1 through gpu-run"]
+fn sequences_that_accept_different_draft_counts_verify_in_one_pass() {
+    let (prompt, reference) = prompt_and_greedy();
+    let n = reference.len().min(20);
+    let prompts = [prompt.clone(), prompt[..prompt.len() - 5].to_vec(), prompt[..prompt.len() - 9].to_vec()];
+    let plain: Vec<Vec<u32>> = prompts.iter().map(|p| greedy_without_draft(p, n)).collect();
+    let slots = prompts.len();
+    let mut rt = Runtime::load_layout(&spec(), layout(slots)).unwrap();
+    tables(&mut rt, slots);
+    let mut st = rt.stepper().unwrap();
+    let mut out: Vec<Vec<u32>> = (0..slots).map(|s| vec![rt.prefill_slot(&mut st, s, &prompts[s], 0, Some((Sampling::GREEDY, 0))).unwrap().unwrap()]).collect();
+    let k = 3;
+    while out.iter().all(|o| o.len() + k < n) {
+        let rows: Vec<SpecRow> = (0..slots)
+            .map(|s| SpecRow { slot: s, token: *out[s].last().unwrap(), pos: prompts[s].len() + out[s].len() - 1, sampling: Sampling::GREEDY, step: out[s].len() as u32, max_accept: k })
+            .collect();
+        let drafts: Vec<Vec<u32>> = (0..slots).map(|s| (0..k).map(|j| plain[s][out[s].len() + j] ^ u32::from(j >= s)).collect()).collect();
+        for (s, emitted) in rt.block_verify(&rows, &drafts).unwrap().into_iter().enumerate() {
+            assert_eq!(emitted.len() - 1, s, "sequence {s} accepts its true prefix");
+            out[s].extend(emitted);
+        }
+    }
+    for (o, p) in out.iter().zip(&plain) {
+        assert_eq!(o[..], p[..o.len()]);
     }
 }
 
@@ -251,7 +279,7 @@ fn greedy_output_is_identical_with_and_without_the_block_draft() {
     let (mut rounds, mut accepted) = (0usize, 0usize);
     while out.len() < n {
         let row = SpecRow { slot: 0, token: *out.last().unwrap(), pos: prompt.len() + out.len() - 1, sampling: Sampling::GREEDY, step: out.len() as u32, max_accept: k.min(n - out.len()) };
-        let emitted = rt.block_speculate(&mut st, &row, k).unwrap();
+        let emitted = rt.block_speculate(&[row], k).unwrap().remove(0);
         rounds += 1;
         accepted += emitted.len() - 1;
         out.extend(emitted);

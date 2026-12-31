@@ -173,7 +173,11 @@ fn hadamard() -> String {
 fn block(paired: bool) -> String {
     let (head, words, tile_at, decode) = if paired {
         (
-            format!("    int halves = slot[0] & 255;\n    const unsigned* table = TR_PAIR1[(halves - {}) / {}];\n    unsigned code[4] = {{table[0], table[1], table[2], table[3]}};\n", pair1::LOWEST_WORDS, pair1::WORDS_STEP),
+            format!(
+                "    int halves = slot[0] & 255;\n    const unsigned* table = TR_PAIR1[(halves - {}) / {}];\n    unsigned code[4] = {{table[0], table[1], table[2], table[3]}};\n",
+                pair1::LOWEST_WORDS,
+                pair1::WORDS_STEP
+            ),
             "    TrLane window;\n    tr_lane(halves, lane, &window);\n".to_string(),
             format!("(size_t)((nb * {OUT_TILES} + t) & ~1) * (K / {TILE}) + 2 * tk + (t & 1)"),
             format!(
@@ -364,7 +368,6 @@ fn up_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     let (extra, resolve) = if table { (", const int* tbl, int soff", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush,\n                                                                                     const float* eb, const float* xn, const int* idx, float* act{extra}) {{\n{body}}}\n\n",
-        threads = threads,
         body = by_id(
             format!(
                 r#"    extern __shared__ float sm[];
@@ -412,7 +415,6 @@ fn down_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     let (extra, resolve) = if table { (", const int* tbl, int soff", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
         "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
-        threads = threads,
         body = by_id(
             format!(
                 r#"    extern __shared__ float sm[];

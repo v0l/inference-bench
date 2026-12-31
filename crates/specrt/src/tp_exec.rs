@@ -76,10 +76,6 @@ impl TpExecutor {
             tracing::warn!(spec = %spec.name, "virtual ranks share one GPU's work queues, so a rank's captured graph can block its peer at the allreduce; they run without CUDA graphs");
             spec.runtime.graphs = false;
         }
-        if spec.block_drafter().is_some() {
-            spec.mtp = None;
-            tracing::warn!(spec = %spec.name, tp, "tensor parallel serving runs without the block drafter");
-        }
         let spec = &spec;
         tracing::info!(spec = %spec.name, tp, devices = ?devices, transport = ?fabric.transport(), "tensor parallel ranks");
         let mut workers = Vec::with_capacity(tp);
@@ -154,8 +150,8 @@ impl TpExecutor {
                 r.rt.slots() as u32,
                 r.rt.kv_blocks() as u32,
                 r.rt.prefill_chunk_limit() as u32,
-                r.rt.draft_tokens().unwrap_or(0) as u32,
-                r.rt.speculation_cap() as u32,
+                r.rt.draft_tokens().or(r.rt.block_draft_tokens()).unwrap_or(0) as u32,
+                r.rt.block_speculation_cap().unwrap_or_else(|| r.rt.speculation_cap()) as u32,
             ]))
         })?;
         let first = match &facts[0] {
@@ -408,8 +404,19 @@ impl Executor for TpExecutor {
     }
 
     fn speculate(&mut self, rows: &[SpecRow]) -> Result<Vec<Vec<u32>>> {
+        self.speculate_with(rows, self.draft_tokens)
+    }
+
+    fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
         let rows = rows.to_vec();
-        let replies = self.all(move |r| Ok(Reply::Spec(r.rt.speculate(&rows)?)))?;
+        let replies = if self.spec.block_drafter().is_some() {
+            let asked = rows.clone();
+            let drafts = self.all(move |r| Ok(Reply::Spec(r.rt.block_drafts(&asked, k)?)))?;
+            let Some(Reply::Spec(drafts)) = drafts.into_iter().next() else { bail!("no drafts from rank 0") };
+            self.all(move |r| Ok(Reply::Spec(r.rt.block_verify(&rows, &drafts)?)))?
+        } else {
+            self.all(move |r| Ok(Reply::Spec(r.rt.speculate_k(&rows, k)?)))?
+        };
         let mut it = replies.into_iter();
         let Some(Reply::Spec(first)) = it.next() else { bail!("no speculation from rank 0") };
         for (i, r) in it.enumerate() {

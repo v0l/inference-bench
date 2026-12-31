@@ -98,6 +98,10 @@ impl DeviceMtp {
     }
 }
 
+pub(super) fn stateful_nodes(p: &crate::spec::Prelude) -> Vec<usize> {
+    p.node.iter().enumerate().filter(|(_, d)| d.bind.values().any(|b| matches!(b, crate::graph::Bind::State { .. }))).map(|(i, _)| i).collect()
+}
+
 struct Rollback {
     saved: Vec<CudaSlice<f32>>,
     scratch: std::collections::BTreeMap<String, CudaSlice<f32>>,
@@ -474,7 +478,7 @@ impl Runtime {
             self.launch_wide(b, n, &stride)?;
         }
         let layer = self.layers.iter().find(|l| l.prelude.is_some()).context("a prelude layer")?;
-        let stateful: Vec<usize> = p.node.iter().enumerate().filter(|(_, d)| d.bind.values().any(|b| matches!(b, crate::graph::Bind::State { .. }))).map(|(i, _)| i).collect();
+        let stateful = stateful_nodes(p);
         for j in 0..k1 {
             self.replay_seqs(n, k1, j, accepted)?;
             for (name, w) in &p.scratch {

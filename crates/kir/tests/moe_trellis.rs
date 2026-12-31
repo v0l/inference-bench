@@ -60,7 +60,7 @@ fn the_exl3_expert_kernels_are_the_same_text_as_before() {
 fn the_plain_and_table_expert_kernels_share_one_copy_of_their_helpers() {
     for pair1 in [false, true] {
         let got = source(MoeShape { pair1, ..shape() });
-        for name in [" tr_h2f(", " tr_state(", " tr_block(", " tr_shared_block("] {
+        for name in [" tr_h2f(", if pair1 { " tr_lane_states(" } else { " tr_state(" }, " tr_block(", " tr_shared_block("] {
             let defined = got.lines().filter(|l| l.starts_with("__device__") && l.contains(name)).count();
             assert_eq!(defined, 1, "{name} pair1={pair1}");
         }

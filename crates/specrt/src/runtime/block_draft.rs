@@ -104,14 +104,6 @@ pub fn verify_block<T: BlockTarget, D: BlockDrafter + ?Sized>(target: &mut T, dr
     accept_block(target, slot, pos, token, &drafted.tokens[..k], max_accept)
 }
 
-pub fn verify_joint<J: BlockDrafter + BlockTarget>(joint: &mut J, slot: usize, pos: usize, token: u32, k: usize, max_accept: usize) -> Result<Vec<u32>> {
-    anyhow::ensure!(pos >= 1, "a block draft needs a computed token before it");
-    let taps = joint.tap_window(slot, pos - 1)?;
-    let drafted = joint.draft(slot, &taps, pos - 1, token)?;
-    anyhow::ensure!(drafted.tokens.len() >= k, "the drafter returned {} tokens for k = {k}", drafted.tokens.len());
-    accept_block(joint, slot, pos, token, &drafted.tokens[..k], max_accept)
-}
-
 pub struct HostDrafter {
     config: crate::draft_block::BlockDraftConfig,
     tensors: crate::draft_block::Tensors,

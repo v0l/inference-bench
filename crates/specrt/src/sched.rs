@@ -378,7 +378,7 @@ impl Executor for GpuExecutor {
     }
 
     fn speculation_cap(&self) -> usize {
-        if self.rt.has_block_drafter() { self.rt.slots() } else { self.rt.speculation_cap() }
+        self.rt.block_speculation_cap().unwrap_or_else(|| self.rt.speculation_cap())
     }
 
     fn speculate(&mut self, rows: &[SpecRow]) -> Result<Vec<Vec<u32>>> {
@@ -390,7 +390,7 @@ impl Executor for GpuExecutor {
 
     fn speculate_with(&mut self, rows: &[SpecRow], k: usize) -> Result<Vec<Vec<u32>>> {
         if self.rt.has_block_drafter() {
-            return rows.iter().map(|r| self.rt.block_speculate(&mut self.st, r, k)).collect();
+            return self.rt.block_speculate(rows, k);
         }
         self.rt.speculate_k(rows, k)
     }
