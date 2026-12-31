@@ -11,6 +11,7 @@ test(=a_host_codec_activation_is_read_once_not_once_per_value)
 | test(=offload::tests::throttled_nvme_read_time_follows_bandwidth)
 | test(=rowcache::tests::a_prefetch_hides_a_slow_source)
 | test(=a_dropped_stream_frees_its_kv_blocks_within_a_step)
+| test(=sched::tests::host_time_per_step_stays_flat_while_never_hit_cache_fills_the_pool)
 """
 threads-required = "num-test-threads"
 
