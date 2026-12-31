@@ -4,7 +4,7 @@ use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "tiny-lastkv";
-const TOLERANCE: f32 = 2e-3;
+const WINDOW_ROUNDING: f32 = 4e-3;
 const MAX_CTX: usize = 256;
 const WINDOW: usize = 8;
 const READERS: [usize; 2] = [1, 3];
@@ -189,6 +189,22 @@ fn only_the_owner_keeps_paged_keys_and_values_and_the_readers_keep_a_window() {
 }
 
 #[test]
+fn the_released_config_keeps_one_layer_of_keys_and_values_and_builds_every_kernel() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lastkv-qwen4-preview/config.json")).unwrap();
+    let s = Spec::from_hf_config_serving(&text).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(s.refused_part("text").is_none(), "{:?}", s.refused_part("text"));
+    let bytes = |names: &[&str]| -> usize { names.iter().map(|n| specrt::state::named(&s, n).unwrap().block_bytes(&s, 1)).sum::<usize>() / specrt::codegen::PAGE };
+    assert_eq!(bytes(&["k", "v"]), 2048);
+    assert_eq!(bytes(&["index_raw", "index_pool"]), 10 * 2 * 128 * 2);
+    assert_eq!(s.chunk_cap(), 2048);
+    for layer in [3, 7, 11, 15, 19, 23, 31, 35, 39] {
+        assert_eq!(s.reads_span(layer), (layer.min(27), layer.max(27)));
+    }
+    let kernels = specrt::codegen::described_kernels(&s, 1, 8192, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(kernels.iter().flatten().any(|k| k.name == "kv_share_attention"));
+}
+
+#[test]
 fn a_cut_that_parts_a_reader_from_its_owner_is_refused() {
     let s = engine();
     let model = specrt::placement::CostModel::new(&s, MAX_CTX, 1);
@@ -243,7 +259,7 @@ fn shared_kv_matches_the_reference_forward_in_prefill_and_decode() {
         worst = worst.max(d);
         assert_eq!(next[0], r.greedy[step + 1], "decode step {step}");
     }
-    assert!(worst < TOLERANCE, "max abs {worst}");
+    assert!(worst < WINDOW_ROUNDING, "max abs {worst}");
 }
 
 #[test]

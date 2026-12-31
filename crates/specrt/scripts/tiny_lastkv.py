@@ -208,7 +208,7 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] == "fixture":
         base.generate(model, head)
         config = base.fixture_config()
-        config["text_config"] = {**base.TEXT, **SHARED}
+        config["text_config"] = {**base.TEXT, **SHARED, "layer_types": [t.replace("full", "indexed") for t in base.TEXT["layer_types"]]}
         (FIXTURE / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         write_adapters()
     base.load(model, head)

@@ -93,6 +93,11 @@ family qwen4_exp_lastkv {
             o_heads = "heads * head_dim";
         }
     }
+    blocks {
+        layer_types {
+            indexed_attention = "full";
+        }
+    }
     extends = "qwen4_exp";
     match {
         architectures = ["Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"];

@@ -49,9 +49,9 @@
     "tie_word_embeddings": false,
     "layer_types": [
       "linear_attention",
-      "full_attention",
-      "full_attention",
-      "full_attention"
+      "indexed_attention",
+      "indexed_attention",
+      "indexed_attention"
     ],
     "rope_parameters": {
       "partial_rotary_factor": 0.25,
