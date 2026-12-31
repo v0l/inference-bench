@@ -258,7 +258,8 @@
         "kernel": "v4_iq_matvec",
         "grid": [
           "index_heads",
-          "rows"
+          "rows",
+          "index_head_dim / warps"
         ],
         "bind": {
           "w": {

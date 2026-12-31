@@ -27,6 +27,7 @@ fn logits_norm(split: bool) -> String {
     int warp = tid >> 5;
     int t0 = blockIdx.y * MOE_LOGIT_TOKENS;
     int live = min(MOE_LOGIT_TOKENS, n - t0);
+    if (blockIdx.x * {warps} * PER_WARP > MOE_E) return;
     for (int j = 0; j < live; j++) {{
         int t = t0 + j;
         const float* xr = x + (size_t)t * HIDDEN;
@@ -40,68 +41,89 @@ fn logits_norm(split: bool) -> String {
     __syncthreads();
 "##,
         total = block_reduce(Reduce::Sum, "ss", "red"),
+        warps = crate::moe::EXPERT_WARPS,
     )
 }
 
 fn logits_dot() -> String {
     format!(
-        r##"    float a[MOE_LOGIT_PER_WARP][MOE_LOGIT_TOKENS];
+        r##"    constexpr int AHEAD = 2 * MOE_LOGIT_PER_WARP / PER_WARP;
+    float a[PER_WARP][TOKENS];
 #pragma unroll
-    for (int q = 0; q < MOE_LOGIT_PER_WARP; q++)
+    for (int q = 0; q < PER_WARP; q++)
 #pragma unroll
-        for (int j = 0; j < MOE_LOGIT_TOKENS; j++) a[q][j] = 0.0f;
-    int e0 = (blockIdx.x * (MOE_LOGIT_ROWS / MOE_LOGIT_PER_WARP) + warp) * MOE_LOGIT_PER_WARP;
+        for (int j = 0; j < TOKENS; j++) a[q][j] = 0.0f;
+    int e0 = (blockIdx.x * {warps} + warp) * PER_WARP;
     if (e0 >= MOE_E + 1) return;
-    for (int c = lane; c < HIDDEN / 8; c += 32) {{
-        float4 xl[MOE_LOGIT_TOKENS], xh[MOE_LOGIT_TOKENS];
+    for (int c0 = lane; c0 < HIDDEN / 8; c0 += 32 * AHEAD) {{
+        uint4 rows[AHEAD][PER_WARP];
 #pragma unroll
-        for (int j = 0; j < MOE_LOGIT_TOKENS; j++) {{
-            xl[j] = *(const float4*)(xs + j * HIDDEN + c * 8);
-            xh[j] = *(const float4*)(xs + j * HIDDEN + c * 8 + 4);
-        }}
+        for (int h = 0; h < AHEAD; h++)
 #pragma unroll
-        for (int q = 0; q < MOE_LOGIT_PER_WARP; q++) {{
-            int e = e0 + q;
-            if (e >= MOE_E) continue;
-            uint4 r = __ldg((const uint4*)(router + (size_t)e * HIDDEN) + c);
-            {unpack}#pragma unroll
-            for (int j = 0; j < MOE_LOGIT_TOKENS; j++) {{
-                a[q][j] += w[0] * xl[j].x + w[1] * xl[j].y + w[2] * xl[j].z + w[3] * xl[j].w + w[4] * xh[j].x + w[5] * xh[j].y + w[6] * xh[j].z + w[7] * xh[j].w;
+            for (int q = 0; q < PER_WARP; q++)
+                if (c0 + 32 * h < HIDDEN / 8 && e0 + q < MOE_E) rows[h][q] = __ldg((const uint4*)(router + (size_t)(e0 + q) * HIDDEN) + c0 + 32 * h);
+#pragma unroll
+        for (int h = 0; h < AHEAD; h++) {{
+            int c = c0 + 32 * h;
+            if (c >= HIDDEN / 8) continue;
+            float4 xl[TOKENS], xh[TOKENS];
+#pragma unroll
+            for (int j = 0; j < TOKENS; j++) {{
+                xl[j] = *(const float4*)(xs + j * HIDDEN + c * 8);
+                xh[j] = *(const float4*)(xs + j * HIDDEN + c * 8 + 4);
+            }}
+#pragma unroll
+            for (int q = 0; q < PER_WARP; q++) {{
+                if (e0 + q >= MOE_E) continue;
+                uint4 r = rows[h][q];
+                {unpack}#pragma unroll
+                for (int j = 0; j < TOKENS; j++) {{
+                    a[q][j] += w[0] * xl[j].x + w[1] * xl[j].y + w[2] * xl[j].z + w[3] * xl[j].w + w[4] * xh[j].x + w[5] * xh[j].y + w[6] * xh[j].z + w[7] * xh[j].w;
+                }}
             }}
         }}
     }}
-    if (MOE_SHARED_GATE && e0 + MOE_LOGIT_PER_WARP > MOE_E && MOE_E >= e0) {{
+    if (MOE_SHARED_GATE && e0 + PER_WARP > MOE_E && MOE_E >= e0) {{
         for (int i = lane; i < HIDDEN; i += 32) {{
 #pragma unroll
-            for (int j = 0; j < MOE_LOGIT_TOKENS; j++) a[MOE_E - e0][j] += shared_gate[i] * xs[j * HIDDEN + i];
+            for (int j = 0; j < TOKENS; j++) a[MOE_E - e0][j] += shared_gate[i] * xs[j * HIDDEN + i];
         }}
     }}
 #pragma unroll
-    for (int q = 0; q < MOE_LOGIT_PER_WARP; q++) {{
+    for (int q = 0; q < PER_WARP; q++) {{
         int e = e0 + q;
 #pragma unroll
-        for (int j = 0; j < MOE_LOGIT_TOKENS; j++) {{
+        for (int j = 0; j < TOKENS; j++) {{
             float v = {sum};
             if (MOE_ROUTER_BIAS && e < MOE_E) v += router_bias[e];
             if (lane == 0 && j < live && e < MOE_E + 1) logits[(size_t)(t0 + j) * (MOE_E + 1) + e] = v;
         }}
     }}
 "##,
-        unpack = prim::unpack_bf16x8("w", "r", 26),
+        unpack = prim::unpack_bf16x8("w", "r", 30),
+        warps = crate::moe::EXPERT_WARPS,
         sum = warp_reduce(Reduce::Sum, "a[q][j]")
     )
 }
 
-pub fn route_logits(split: bool) -> String {
-    use crate::moe::{EXPERT_WARPS, LOGIT_PER_WARP, LOGIT_TOKENS};
+pub fn route_logits(split: bool, single_wave_blocks: u32) -> String {
+    use crate::moe::{LOGIT_PER_WARP, LOGIT_TOKENS};
     let ln = if split { "const float* ln, const float* xn_ln" } else { "const float* ln" };
+    let pass = if split { "ln, xn_ln" } else { "ln" };
+    let params = format!("const float* x, {ln}, const bf16_t* router, const float* shared_gate, const float* router_bias, float* xn, float* logits, int n");
     format!(
-        "constexpr int MOE_LOGIT_PER_WARP = {LOGIT_PER_WARP};\nconstexpr int MOE_LOGIT_ROWS = {EXPERT_WARPS} * MOE_LOGIT_PER_WARP;\nconstexpr int MOE_LOGIT_TOKENS = {LOGIT_TOKENS};\n\n{}",
+        "constexpr int MOE_LOGIT_PER_WARP = {LOGIT_PER_WARP};\nconstexpr int MOE_LOGIT_TOKENS = {LOGIT_TOKENS};\n\ntemplate <int PER_WARP, int TOKENS>\n{}{}",
+        prim::device("void", "moe_route_logits_impl", &params, &format!("{}{}", logits_norm(split), logits_dot())),
         prim::global(
             Some(crate::moe::EXPERT_THREADS),
             "moe_route_logits",
-            &format!("const float* x, {ln}, const bf16_t* router, const float* shared_gate, const float* router_bias, float* xn, float* logits, int n"),
-            &format!("{}{}", logits_norm(split), logits_dot())
+            &params,
+            &format!(
+                "    if (n == 1) moe_route_logits_impl<1, 1>(x, {pass}, router, shared_gate, router_bias, xn, logits, n);
+    else if (gridDim.x * gridDim.y <= {single_wave_blocks}) moe_route_logits_impl<1, MOE_LOGIT_TOKENS>(x, {pass}, router, shared_gate, router_bias, xn, logits, n);
+    else moe_route_logits_impl<MOE_LOGIT_PER_WARP, MOE_LOGIT_TOKENS>(x, {pass}, router, shared_gate, router_bias, xn, logits, n);
+"
+            )
         )
     )
 }

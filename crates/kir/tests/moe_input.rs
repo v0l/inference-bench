@@ -62,6 +62,9 @@ fn a_text_only_moe_module_is_byte_identical_to_the_one_before_image_bias_routing
     let k = MoeKernel::new(&Target::sm_120(), Family::Experts, s).unwrap();
     let text = kir::cuda::emit_moe(&[k]).unwrap().into_string();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/moe_input/text_only_experts.cu");
+    if std::env::var_os("KIR_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
     let want = std::fs::read_to_string(path).unwrap();
     assert_eq!(text, want);
 }

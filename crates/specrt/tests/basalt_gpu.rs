@@ -89,8 +89,8 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         .collect();
     let want_out: Vec<f32> = route.iter().enumerate().flat_map(|(p, &e)| reference(&decoded[e as usize].down, &want_act[p * inter..][..inter])).collect();
     let (sfrom, soff) = (count as i32, 0i32);
-    for suffix in ["", "_t"] {
-        let mut act: CudaSlice<f32> = stream.alloc_zeros(pairs * inter).unwrap();
+    for (suffix, halves) in [("", 0i32), ("_t", 0), ("", 1), ("_t", 1)] {
+        let mut act: CudaSlice<f32> = stream.alloc_zeros(2 * pairs * inter).unwrap();
         let mut out: CudaSlice<f32> = stream.alloc_zeros(pairs * hidden).unwrap();
         let (up_name, down_name) = (format!("moe_up{suffix}_tr"), format!("moe_down{suffix}_tr"));
         let function = loaded.function(&up_name).unwrap();
@@ -101,12 +101,12 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         } else {
             b.arg(&table).arg(&soff);
         }
-        let config = |columns: usize, smem: u32| LaunchConfig {
-            grid_dim: (pairs as u32, (columns / HADAMARD_BLOCK) as u32, 1),
+        let config = |columns: usize, parts: i32, smem: u32| LaunchConfig {
+            grid_dim: (pairs as u32, (columns / HADAMARD_BLOCK) as u32, 1 + parts as u32),
             block_dim: (kir::moe::trellis_threads(&specrt::codegen::cuda_target(&ctx).unwrap()), 1, 1),
             shared_mem_bytes: smem,
         };
-        unsafe { b.launch(config(inter, module.smem["moe_up_tr"])) }.unwrap();
+        unsafe { b.launch(config(inter, halves, module.smem["moe_up_tr"])) }.unwrap();
         let function = loaded.function(&down_name).unwrap();
         let mut b = stream.launch_builder(&function);
         b.arg(&down.tiles).arg(&down.slots).arg(&none).arg(&no_bias).arg(&act).arg(&idx).arg(&mut out);
@@ -115,9 +115,15 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         } else {
             b.arg(&table).arg(&soff);
         }
-        unsafe { b.launch(config(hidden, module.smem["moe_down_tr"])) }.unwrap();
+        b.arg(&halves);
+        unsafe { b.launch(config(hidden, 0, module.smem["moe_down_tr"])) }.unwrap();
         stream.synchronize().unwrap();
-        close(&up_name, &stream.clone_dtoh(&act).unwrap(), &want_act);
+        let act = stream.clone_dtoh(&act).unwrap();
+        let act: Vec<f32> = match halves {
+            0 => act[..pairs * inter].to_vec(),
+            _ => act[..pairs * inter].iter().zip(&act[pairs * inter..]).map(|(g, u)| silu(*g) * u).collect(),
+        };
+        close(&up_name, &act, &want_act);
         close(&down_name, &stream.clone_dtoh(&out).unwrap(), &want_out);
     }
 }
