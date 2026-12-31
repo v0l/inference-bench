@@ -2188,7 +2188,8 @@ impl Runtime {
                 tracing::warn!(hotlist = %p.display(), "expert hotlist file not found, the expert cache starts empty");
                 None
             }
-            None => crate::offload::ExpertHotlist::shipped(&self.spec.name, m.experts).and_then(|h| mine(h).inspect_err(|e| tracing::warn!(model = %self.spec.name, "the shipped expert hotlist does not fit: {e:#}")).ok()),
+            None => crate::offload::ExpertHotlist::shipped(&self.spec.name, m.experts)
+                .and_then(|h| mine(h).inspect_err(|e| tracing::warn!(model = %self.spec.name, "the shipped expert hotlist does not fit: {e:#}")).ok()),
         };
         let floor = top_k.min(local);
         let explicit = off.expert_slots > 0;
