@@ -301,6 +301,7 @@ impl Runtime {
                 b.arg(&self.pre.hyper_part).arg(&self.pre.hyper_count);
                 kir::rows::hyper_splits(&self.target, (self.spec.hyper.as_ref().map_or(1, |h| h.streams) * self.spec.dims.hidden) as u32)
             }
+            Op::HyperPost => kir::rows::hyper_splits(&self.target, self.spec.dims.hidden as u32),
             _ => 1,
         };
         unsafe { b.launch(LaunchConfig { grid_dim: (blocks, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;

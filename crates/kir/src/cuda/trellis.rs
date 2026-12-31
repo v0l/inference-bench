@@ -129,10 +129,9 @@ fn lane_window() -> String {
         read = device(
             "void",
             "tr_lane_states",
-            "const unsigned* tile, const TrLane& l, unsigned* x",
+            "unsigned a, unsigned b, unsigned c, const TrLane& l, unsigned* x",
             &format!(
-                r#"    unsigned a = tile[l.at[0]], b = tile[l.at[1]], c = tile[l.at[2]];
-    unsigned hi = __funnelshift_l(b, a, l.shift), lo = __funnelshift_l(c, b, l.shift);
+                r#"    unsigned hi = __funnelshift_l(b, a, l.shift), lo = __funnelshift_l(c, b, l.shift);
 #pragma unroll
     for (int p = 0; p < {pairs}; p++) x[p] = __funnelshift_l(lo, hi, l.skip[p]) >> {rest};
 "#,
@@ -182,7 +181,7 @@ fn block(paired: bool) -> String {
             format!("(size_t)((nb * {OUT_TILES} + t) & ~1) * (K / {TILE}) + 2 * tk + (t & 1)"),
             format!(
                 r#"            unsigned state[{pairs}];
-            tr_lane_states((const unsigned*)tile, window, state);
+            tr_lane_states(raw[t][0], raw[t][1], raw[t][2], window, state);
 #pragma unroll
             for (int p = 0; p < {pairs}; p++) {{
                 unsigned short w[2];
@@ -210,6 +209,13 @@ fn block(paired: bool) -> String {
         )
     };
     let stride = if paired { "halves" } else { "words" };
+    let tile = format!("            const unsigned short* tile = (const unsigned short*)tiles + ({tile_at}) * {stride};\n");
+    let (ahead, tile) = if paired {
+        let load = "#pragma unroll\n            for (int w = 0; w < 3; w++) raw[t][w] = __ldg((const unsigned*)tile + window.at[w]);\n";
+        (format!("        unsigned raw[{OUT_TILES}][3];\n#pragma unroll\n        for (int t = 0; t < {OUT_TILES}; t++) {{\n{tile}{load}        }}\n"), String::new())
+    } else {
+        (String::new(), tile)
+    };
     device(
         "void",
         "tr_block",
@@ -230,10 +236,9 @@ fn block(paired: bool) -> String {
     for (int tk = warp; tk < K / {tile}; tk += warps) {{
         const float* xr = xs + tk * {tile} + r0;
         const float xv[4] = {{xr[0], xr[1], xr[8], xr[9]}};
-#pragma unroll
+{ahead}#pragma unroll
         for (int t = 0; t < {out_tiles}; t++) {{
-            const unsigned short* tile = (const unsigned short*)tiles + ({tile_at}) * {stride};
-{decode}        }}
+{tile_ptr}{decode}        }}
     }}
 #pragma unroll
     for (int t = 0; t < {out_tiles}; t++) {{
@@ -258,6 +263,7 @@ fn block(paired: bool) -> String {
 "#,
             header = slot_halves(paired),
             tile = TILE,
+            tile_ptr = tile,
             out_tiles = OUT_TILES,
             block = HADAMARD_BLOCK,
         ),
