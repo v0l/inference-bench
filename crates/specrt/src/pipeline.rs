@@ -117,8 +117,12 @@ pub struct PrefillStats {
 pub fn offload_part(spec: &Spec, tag: &str, part: usize, parts: usize) -> Spec {
     let mut own = with_stage_host_budget(spec, parts);
     let off = &mut own.runtime.offload;
-    for path in [&mut off.routing_trace, &mut off.hotlist] {
-        *path = path.take().map(|p| part_trace_path(&p, tag, part, parts));
+    off.routing_trace = off.routing_trace.take().map(|p| part_trace_path(&p, tag, part, parts));
+    if let Some(whole) = &off.hotlist {
+        let part = part_trace_path(whole, tag, part, parts);
+        if std::path::Path::new(&part).exists() {
+            off.hotlist = Some(part);
+        }
     }
     own
 }

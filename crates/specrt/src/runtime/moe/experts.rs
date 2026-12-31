@@ -1103,6 +1103,7 @@ impl ExpertCache {
         if self.scored() {
             return self.warm_scored(compute, hosts, top_k);
         }
+        let mut by_heat = Vec::new();
         let hot: Vec<(usize, usize)> = {
             let g = self.state.lock().unwrap();
             if self.tables.is_some() && self.slots >= self.local * hosts.len() {
@@ -1111,6 +1112,7 @@ impl ExpertCache {
                 let Some(prior) = &g.prior else { return Ok(()) };
                 let reserve = (self.slots as f64 * self.hot_fraction) as usize;
                 let mut pairs = prior.hottest(if reserve > 0 { reserve } else { self.slots });
+                by_heat.extend(pairs.iter().map(|&(l, e)| self.page(l, e)));
                 pairs.sort_unstable();
                 pairs
             }
@@ -1134,7 +1136,11 @@ impl ExpertCache {
         }
         g.book.stats.absorb_io(&stats);
         queued?;
+        for page in by_heat.into_iter().rev() {
+            g.book.touch(page);
+        }
         self.fence(compute)?;
+        tracing::info!(seeded = g.book.resident_count(), slots = self.slots, read_bytes = stats.nvme_read_bytes, "expert cache seeded");
         Ok(())
     }
 

@@ -350,6 +350,20 @@ impl ExpertHotlist {
         all.into_iter().take(k).map(|(_, l, e)| (l, e)).collect()
     }
 
+    pub fn part(&self, layers: std::ops::Range<usize>, experts: std::ops::Range<usize>) -> Result<Self> {
+        let width = self.counts.first().map_or(0, Vec::len);
+        anyhow::ensure!(self.counts.iter().all(|l| l.len() == width), "expert hotlist rows differ in length");
+        if self.counts.len() == layers.len() && width == experts.len() {
+            return Ok(self.clone());
+        }
+        anyhow::ensure!(
+            layers.end <= self.counts.len() && experts.end <= width,
+            "expert hotlist covers {} layers of {width} experts, not layers {layers:?} and experts {experts:?}",
+            self.counts.len()
+        );
+        Ok(ExpertHotlist { counts: self.counts[layers].iter().map(|l| l[experts.clone()].to_vec()).collect() })
+    }
+
     pub fn load(path: &std::path::Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         Ok(serde_json::from_str(&text)?)
@@ -434,6 +448,10 @@ impl SlotBook {
         let got = self.acquire(page, false, true)?;
         self.reserved[got.slot] = true;
         Some(got)
+    }
+
+    pub fn resident_count(&self) -> usize {
+        self.slot_of.len()
     }
 
     pub fn reserved_slots(&self) -> usize {
@@ -1409,6 +1427,18 @@ mod tests {
         assert_eq!(b.stats.host_hits, 0);
         assert_eq!(b.acquire(1, false, false), Some(Acquired { slot: 0, copy: false }));
         assert_eq!(b.stats.vram_hits, 1);
+    }
+
+    #[test]
+    fn a_whole_model_hotlist_gives_each_rank_and_stage_its_own_counts() {
+        let whole = ExpertHotlist { counts: (0..3).map(|l| (0..4).map(|e| l * 10 + e).collect()).collect() };
+        assert_eq!(whole.part(0..3, 2..4).unwrap().counts, vec![vec![2, 3], vec![12, 13], vec![22, 23]]);
+        assert_eq!(whole.part(1..3, 0..4).unwrap().counts, vec![vec![10, 11, 12, 13], vec![20, 21, 22, 23]]);
+        assert_eq!(whole.part(0..3, 0..4).unwrap(), whole);
+        let rank = ExpertHotlist { counts: vec![vec![5, 6]; 3] };
+        assert_eq!(rank.part(0..3, 2..4).unwrap(), rank);
+        assert!(whole.part(2..4, 0..4).is_err());
+        assert!(whole.part(0..3, 3..5).is_err());
     }
 
     #[test]

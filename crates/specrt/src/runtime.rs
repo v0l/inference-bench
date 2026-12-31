@@ -1853,7 +1853,7 @@ impl Runtime {
         let block = kv_block_bytes(spec, layout.kv_planes);
         let elastic = layout.state_on_demand && layout.kv_blocks > 0 && rt.lends_expert_slots();
         let reserve = if elastic { 0 } else { crate::offload::kv_reserve_bytes(layout.pages(), layout.kv_blocks, block) };
-        rt.build_expert_cache(weight_bytes, reserve, elastic)?;
+        rt.build_expert_cache(weight_bytes, reserve, elastic, range.start)?;
         if use_mma && tp.is_none() && role.whole() && rt.streamer.is_none() && spec.runtime.gemm_select == crate::spec::GemmSelect::Measured {
             let started = Instant::now();
             rt.fill_tune_inputs()?;
@@ -2134,7 +2134,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64, lends: bool) -> Result<()> {
+    fn build_expert_cache(&mut self, weight_bytes: u64, kv_reserve: u64, lends: bool, first_layer: usize) -> Result<()> {
         let Some(m) = self.spec.moe.as_ref().filter(|_| expert_cache_mode(&self.spec)) else { return Ok(()) };
         let Some(like) = self.layers.iter().find_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())) else { return Ok(()) };
         if let Some(i) = self.layers.iter().position(|l| l.moe.as_ref().and_then(|x| x.host.as_ref()).is_some_and(|h| !h.same_slots(like))) {
@@ -2178,9 +2178,16 @@ impl Runtime {
             tracing::info!(configured = ?off.policy, using = ?policy, "expert pages are not all pinned in host memory, so the score policy cannot promote them; using lru");
         }
         let off = &crate::offload::OffloadSettings { policy, ..off.clone() };
-        let prior = match &off.hotlist {
-            Some(p) if std::path::Path::new(p).exists() => Some(crate::offload::ExpertHotlist::load(std::path::Path::new(p))?),
-            _ => None,
+        let prior = match off.hotlist.as_deref().map(std::path::Path::new) {
+            Some(p) if p.exists() => {
+                let first = m.first_expert();
+                Some(crate::offload::ExpertHotlist::load(p)?.part(first_layer..first_layer + self.layers.len(), first..first + local).with_context(|| p.display().to_string())?)
+            }
+            Some(p) => {
+                tracing::warn!(hotlist = %p.display(), "expert hotlist file not found, the expert cache starts empty");
+                None
+            }
+            None => None,
         };
         let floor = top_k.min(local);
         let explicit = off.expert_slots > 0;

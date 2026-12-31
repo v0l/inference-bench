@@ -62,6 +62,20 @@ fn each_pipeline_stage_writes_its_own_routing_trace() {
 }
 
 #[test]
+fn a_rank_without_its_own_hotlist_file_keeps_the_whole_model_one() {
+    let dir = std::env::temp_dir().join(format!("hotlist-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let whole = dir.join("m.hotlist").display().to_string();
+    std::fs::write(format!("{whole}.rank1"), "{}").unwrap();
+    let mut spec = spec();
+    spec.runtime.offload.hotlist = Some(whole.clone());
+    let of = |rank| specrt::pipeline::offload_part(&spec, "rank", rank, 2).runtime.offload.hotlist.unwrap();
+    assert_eq!(of(0), whole);
+    assert_eq!(of(1), format!("{whole}.rank1"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn resident_bytes_are_what_the_card_already_holds_not_weights_minus_host_pages() {
     use specrt::offload::device_in_use;
     assert_eq!(device_in_use(98_000_633_856, 84_941_537_280, 5_002_614_006), 13_059_096_576);
