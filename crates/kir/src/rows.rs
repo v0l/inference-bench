@@ -129,6 +129,28 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     )
 }
 
+fn hyper_collapse() -> String {
+    format!(
+        "    for (int d0 = threadIdx.x; d0 < H; d0 += {ahead} * blockDim.x) {{
+        float in[{ahead}][N];
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++)
+#pragma unroll
+            for (int k = 0; k < N; k++) in[a][k] = d0 + a * (int)blockDim.x < H ? s[k * H + d0 + a * blockDim.x] : 0.0f;
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++) {{
+            const int d = d0 + a * blockDim.x;
+            float acc = 0.0f;
+#pragma unroll
+            for (int k = 0; k < N; k++) acc += coef[k] * in[a][k];
+            if (d < H) x[(size_t)row * H + d] = acc;
+        }}
+    }}
+",
+        ahead = HYPER_LOADS_AHEAD
+    )
+}
+
 const SCORE_BYTES: u32 = 4;
 const INDEX_BYTES: u32 = 4;
 const ENTRY_BYTES: u32 = SCORE_BYTES + INDEX_BYTES;
@@ -1470,12 +1492,8 @@ impl RowBody {
     }}
     __syncthreads();
 {swap}    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                    collapse = hyper_collapse(),
                     eps = crate::lit(*eps),
                     swap = if Self::has(&k.params, "carry") {
                         "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
@@ -1487,12 +1505,8 @@ impl RowBody {
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "{dot}    if (threadIdx.x < N) coef[threadIdx.x] = 1.0f / (1.0f + expf(-(raw[threadIdx.x] * inv * scale[0] + base[threadIdx.x]))) + {eps}f;
     __syncthreads();
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                collapse = hyper_collapse(),
                 dot = hyper_split_dot(*streams, *hidden, "N", *norm_eps) + "    __shared__ float coef[N];\n",
                 eps = crate::lit(*eps),
             ),

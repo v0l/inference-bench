@@ -1,5 +1,5 @@
-extern "C" __global__ void __launch_bounds__(128) v41_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const bf16_t* comp, int ratio, const int* idx, int source) {
-    constexpr int SCAN_WARPS = 4;
+extern "C" __global__ void __launch_bounds__(512) v41_attn(const float* qh, const bf16_t* k_cache, const bf16_t* v_cache, const int* block_table, const int* pos, const int* slots, float* out, int layer, int pages, int pos_step, int row_step, const float* sinks, int window, float softmax_scale, const bf16_t* comp, int ratio, const int* idx, int source) {
+    constexpr int SCAN_WARPS = 16;
     constexpr int QK = 64;
     constexpr int VD = 64;
     constexpr int KV_ROWS = 1;
