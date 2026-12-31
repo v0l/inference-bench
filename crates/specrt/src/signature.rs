@@ -329,11 +329,15 @@ impl<'a> Signer<'a> {
         Tensor::weight(which.tensor(), 1, self.hidden(), Form::F32)
     }
 
+    fn stored(&self, s: &crate::state::State) -> KvDtype {
+        if s.stored_fp8(self.spec) { KvDtype::Fp8 } else { KvDtype::F16 }
+    }
+
     pub(crate) fn caches(&self, layer: usize, rows: Rows) -> Vec<Tensor> {
         let at = self.spec.kv_index(layer);
         crate::state::positional(self.spec)
             .filter(|s| s.layers == crate::state::Layers::Attention && s.keeps(self.spec, Some(layer)))
-            .map(|s| Tensor::new(Place::Cache(s.name.clone()), rows, s.token_layer_bytes(self.spec, at, 1), Form::Paged(self.spec.runtime.kv_dtype)))
+            .map(|s| Tensor::new(Place::Cache(s.name.clone()), rows, s.token_layer_bytes(self.spec, at, 1), Form::Paged(self.stored(s))))
             .collect()
     }
 
@@ -421,7 +425,7 @@ impl<'a> Signer<'a> {
                         Place::Cache(state.clone()),
                         if p.access == kir::Access::Write { Rows::Tokens } else { Rows::Context },
                         s.token_layer_bytes(self.spec, 0, 1),
-                        Form::Paged(self.spec.runtime.kv_dtype),
+                        Form::Paged(self.stored(s)),
                     ),
                     Some(s) => Tensor::new(Place::State(state.clone()), Rows::Seqs, s.elements(self.spec)?, Form::F32),
                     None => bail!("{} binds state {state:?}, which the spec does not declare", kernel.name),

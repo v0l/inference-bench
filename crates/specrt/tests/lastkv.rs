@@ -201,6 +201,59 @@ fn only_the_owner_keeps_paged_keys_and_values_and_the_readers_keep_a_window() {
     assert_eq!(specrt::state::kv_block_bytes(&s, 1), (shared + index) * specrt::codegen::PAGE);
 }
 
+fn compressed(mut s: Spec, f16_layers: Option<usize>) -> Spec {
+    s.runtime.kv_dtype = specrt::spec::KvDtype::Fp8;
+    s.runtime.kv_f16_layers = f16_layers;
+    s
+}
+
+fn shared_kv_bytes(s: &Spec) -> usize {
+    ["k", "v"].iter().map(|n| specrt::state::named(s, n).unwrap().block_bytes(s, 1)).sum::<usize>() / specrt::codegen::PAGE
+}
+
+#[test]
+fn fp8_kv_compresses_the_shared_layer_and_leaves_the_index_keys_alone() {
+    let released = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lastkv-qwen4-preview/config.json")).unwrap();
+    for s in [engine(), Spec::from_hf_config_serving(&released).unwrap()] {
+        let fp8 = compressed(s.clone(), Some(0));
+        specrt::state::validate(&fp8).unwrap_or_else(|e| panic!("{e:#}"));
+        let row = s.attention.head_dim;
+        let rows = 2 * s.attention.kv_heads;
+        assert_eq!((shared_kv_bytes(&s), shared_kv_bytes(&fp8)), (rows * row * 2, rows * (row + 4)));
+        let whole = |s: &Spec| specrt::state::kv_block_bytes(s, 1) / specrt::codegen::PAGE;
+        eprintln!("{}: K and V {} to {} bytes per token, with the index keys {} to {}", s.name, shared_kv_bytes(&s), shared_kv_bytes(&fp8), whole(&s), whole(&fp8));
+        assert_eq!(whole(&s) - whole(&fp8), shared_kv_bytes(&s) - shared_kv_bytes(&fp8));
+        let by_layer: u64 = (0..fp8.attention_layers()).map(|i| specrt::state::kv_bytes_per_token_at(&fp8, i)).sum();
+        assert_eq!(by_layer as usize, whole(&fp8));
+        assert_eq!(whole(&compressed(s.clone(), Some(s.attention_layers()))), whole(&s));
+        specrt::codegen::described_kernels(&fp8, 1, 8192, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn fp8_shared_kv_tracks_the_reference_in_prefill_and_decode() {
+    let r = reference();
+    for f16_layers in [Some(0), None, Some(engine().attention_layers())] {
+        let mut rt = runtime_of(&compressed(engine(), f16_layers), 1, WINDOW);
+        let mut st = rt.stepper().unwrap();
+        let mut gaps = Vec::new();
+        for start in (0..r.tokens.len()).step_by(WINDOW) {
+            let end = (start + WINDOW).min(r.tokens.len());
+            rt.prefill_slot(&mut st, 0, &r.tokens[start..end], start, Some((Sampling::GREEDY, 0))).unwrap();
+            gaps.push(divergence(&r.prefill[(end - 1) * r.vocab..end * r.vocab], &rt.prefill_logits().unwrap()));
+        }
+        for (step, want) in r.decode.chunks(r.vocab).enumerate() {
+            let row = DecodeRow { slot: 0, token: r.greedy[step], pos: r.tokens.len() + step, sampling: Sampling::GREEDY, step: step as u32 + 1 };
+            rt.decode(&mut st, &[row]).unwrap();
+            gaps.push(divergence(want, &rt.step_logits(&st, 0, 1).unwrap()));
+        }
+        let worst = gaps.iter().copied().fold(0.0, f32::max);
+        eprintln!("f16 layers {f16_layers:?}: KL max {worst:.2e} over {} positions", gaps.len());
+        assert!(worst < 0.02, "{gaps:?}");
+    }
+}
+
 #[test]
 fn the_released_config_keeps_one_layer_of_keys_and_values_and_builds_every_kernel() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lastkv-qwen4-preview/config.json")).unwrap();

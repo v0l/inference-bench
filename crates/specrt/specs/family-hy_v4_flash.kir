@@ -187,7 +187,7 @@ family hy_v4_flash {
         architectures = ["HYV4FlashForConditionalGeneration", "HYV4FlashForCausalLM"];
         model_types = ["hy_v4_flash", "hy_v4_flash_text"];
     }
-    min_engine = 19;
+    min_engine = 26;
     moe {
         fused_experts = true;
         gated {
@@ -320,7 +320,7 @@ family hy_v4_flash {
         theta_key = "rope_parameters.deepseek_sparse_attention.rope_theta";
     }
     state = [
-        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
         { dtype = "bf16", layers = "attention", name = "raw_i", per = "token", rollback = "positional", shape = ["1", "2 * index_head_dim"] },
         { dtype = "bf16", layers = "attention", name = "comp_i", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
         { dtype = "f32", layers = "prelude", name = "engram_history", per = "sequence", rollback = "checkpoint", shape = ["engram_ngram - 1"] },

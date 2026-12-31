@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use kir;
 
-pub const SPEC_FORMAT: u32 = 25;
+pub const SPEC_FORMAT: u32 = 26;
 pub const SPLITS_SYMBOL: &str = "splits";
 
 pub fn modelopt_verified() -> bool {

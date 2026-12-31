@@ -52,7 +52,7 @@ family kimi_linear {
         architectures = ["KimiLinearForCausalLM"];
         model_types = ["kimi_linear"];
     }
-    min_engine = 15;
+    min_engine = 26;
     mixer {
         module = "self_attn";
         node = [
@@ -134,7 +134,7 @@ family kimi_linear {
         split_activations = true;
     }
     state = [
-        { dtype = "bf16", layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
+        { dtype = "bf16", fp8 = true, layers = "attention", name = "latent", per = "token", rollback = "positional", shape = ["1", "kv_lora_rank + qk_rope_head_dim"] },
         { dtype = "f32", layers = "linear", name = "conv_q", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
         { dtype = "f32", layers = "linear", name = "conv_k", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },
         { dtype = "f32", layers = "linear", name = "conv_v", per = "sequence", rollback = "checkpoint", shape = ["kda_qkv", "kda_taps - 1"] },

@@ -13,6 +13,7 @@ mod linear;
 mod mel;
 mod moe;
 mod ops;
+pub(crate) mod paged;
 mod quant;
 pub(crate) mod topk;
 mod trellis;
