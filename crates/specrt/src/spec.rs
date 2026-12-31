@@ -3198,6 +3198,7 @@ impl Spec {
             moe,
             mtp: (family.mtp && (hybrid || family.mtp_layout.is_some() || block_draft.is_some()) && hf.mtp_num_hidden_layers > 0 && !refused.iter().any(|r| r.part == "mtp")).then(|| Mtp {
                 layout: family.mtp_layout.clone(),
+                speculate: block_draft.is_none(),
                 block: block_draft,
                 ..Mtp::new(hf.mtp_num_hidden_layers)
             }),
@@ -4191,9 +4192,7 @@ impl Spec {
     }
 
     pub fn drafter_stores_blocks(&self, tensor: &str) -> bool {
-        self.block_drafter().is_some_and(|(m, _)| {
-            Self::drafter_modules(tensor, m.layers).iter().all(|n| self.quant_map.tensor(&format!("{n}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8))
-        })
+        self.block_drafter().is_some_and(|(m, _)| Self::drafter_modules(tensor, m.layers).iter().all(|n| self.quant_map.tensor(&format!("{n}.weight")) == Some(crate::quant_map::TensorQuant::Mxfp8)))
     }
 
     pub fn drafter_modules(tensor: &str, layers: usize) -> Vec<String> {

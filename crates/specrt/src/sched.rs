@@ -1718,11 +1718,8 @@ impl<E: Executor> Scheduler<E> {
             None => {}
         }
         let running = &self.running;
-        let asked: Vec<crate::drafts::WindowRow> = rows
-            .iter()
-            .zip(&spec)
-            .map(|((i, r), s)| crate::drafts::WindowRow { outlook: &running[*i].outlook, sampled: r.sampling.temperature > 0.0, room: s.max_accept.min(limit) })
-            .collect();
+        let asked: Vec<crate::drafts::WindowRow> =
+            rows.iter().zip(&spec).map(|((i, r), s)| crate::drafts::WindowRow { outlook: &running[*i].outlook, sampled: r.sampling.temperature > 0.0, room: s.max_accept.min(limit) }).collect();
         let who = chooser.sequences(&asked);
         let (rooms, sampled): (Vec<usize>, Vec<bool>) = asked.iter().map(|a| (a.room, a.sampled)).unzip();
         for ((i, _), &w) in rows.iter().zip(&who) {

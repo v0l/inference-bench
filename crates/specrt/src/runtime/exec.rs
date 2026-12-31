@@ -731,7 +731,9 @@ impl Runtime {
             return self.prelude_launch(node, layer.expect("a prelude layer"), &geom, &buffers);
         }
         let geom = match run.bb {
-            Some(_) if run.n > 0 && verify_slots.is_some() => PreludeGeom { first_row: 0, seqs: run.n / run.qlen, rows_per_seq: run.qlen, slot_base: 0, slot_step: 1, slots: verify_slots.expect("checked") },
+            Some(_) if run.n > 0 && verify_slots.is_some() => {
+                PreludeGeom { first_row: 0, seqs: run.n / run.qlen, rows_per_seq: run.qlen, slot_base: 0, slot_step: 1, slots: verify_slots.expect("checked") }
+            }
             Some(bb) if run.n > 0 => PreludeGeom { first_row: 0, seqs: run.n / run.qlen.max(1), rows_per_seq: run.qlen.max(1), slot_base: 0, slot_step: 1, slots: bb.slots.as_view() },
             _ => PreludeGeom { first_row: 0, seqs: 1, rows_per_seq: run.n, slot_base: self.seq, slot_step: 0, slots: self.buf.zero_slots.as_view() },
         };

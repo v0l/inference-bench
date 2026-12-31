@@ -1,9 +1,9 @@
 use super::block_draft::{BlockDrafter, BlockPlan, Drafted, TapWindow, accepted_prefix};
 use super::exec::Run;
 use super::{BatchBuffers, DeviceLayer, DeviceMatrix, DeviceMixer, GemmOut, Runtime, SpecRow, cfg, grid};
+use crate::drafts::Wake;
 use crate::plan::{Buf, Op, Weight};
 use crate::spec::Spec;
-use crate::drafts::Wake;
 use crate::statepool::{DevicePage, PagedRange};
 use crate::weights::{Checkpoint, Matrix, NodeMatrix, Stacked};
 use anyhow::{Context, Result, ensure};

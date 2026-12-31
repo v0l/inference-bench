@@ -106,16 +106,16 @@ type = "f32"
 
 [[param]]
 access = "read"
-name = "peer_skip"
-role = "value"
-type = "i32"
+name = "block_kv"
+role = "activation"
+type = "f32"
 
 [peers]
 count = "draft_window + draft_block"
+fresh = "block_kv"
 keys = "peer_kv"
 paged = "false"
 rows = "draft_block"
-skip = "peer_skip"
 
 [[query]]
 head = "head_dim"

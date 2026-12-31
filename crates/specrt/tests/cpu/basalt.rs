@@ -190,7 +190,7 @@ fn the_spec_of_a_pack_is_the_spec_of_its_checkpoint_config() {
         want.mtp = got.mtp.clone();
         let mtp = got.mtp.as_ref().expect("the pack has a drafter");
         let block = mtp.block.as_ref().unwrap();
-        assert_eq!((mtp.layers, mtp.speculate, block.experts, block.active), (1, true, Some(4), Some(2)), "{name}");
+        assert_eq!((mtp.layers, mtp.speculate, block.experts, block.active), (1, false, Some(4), Some(2)), "{name}");
         if name == PACKS[1] {
             let moe = want.moe.as_mut().unwrap();
             moe.expert_block = None;
@@ -445,8 +445,9 @@ fn the_packs_drafter_loads_into_the_block_drafter() {
     for pack_name in PACKS {
         let (dir, pack) = open("block-draft", pack_name);
         let path = dir.file(pack_name, 0);
-        let spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
-        assert!(spec.block_drafter().is_some(), "a pack with a drafter drafts by default");
+        let mut spec = resolve_spec(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(spec.block_drafter().is_none(), "drafting is off until it is asked for");
+        spec.mtp.as_mut().expect("the pack has a drafter").speculate = true;
         let own = spec.drafter_moe().expect("the drafter's experts have their own shape");
         assert_eq!((spec.mtp.as_ref().unwrap().layers, own.experts, own.active, own.expert_trellis), (1, 4, Some(2), None), "{pack_name}");
         assert_eq!(own.expert_block, Some(specrt::dequant::MXFP4), "{pack_name}");
