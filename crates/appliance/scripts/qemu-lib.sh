@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+source "$(dirname "${BASH_SOURCE[0]}")/qemu-serving.sh"
+
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 target=${CARGO_TARGET_DIR:-$repo/target}
 fixture=$repo/crates/specrt/tests/fixtures/speech/tiny-whisper
