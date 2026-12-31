@@ -925,7 +925,7 @@ const META: &[Meta] = &[
         key: "runtime.offload.async_gather",
         label: "device side expert gather",
         group: Group::Offload,
-        help: "Decode a cached expert layer without the host waiting for the router: a kernel writes the router's picks to pinned host memory and checks them against the layer's slot table. When every pick is on the card it goes straight on. Otherwise it waits while a host thread copies the missing experts in and updates the table. Not used with the score policy.",
+        help: "Decode a cached expert layer without the host waiting for the router: a kernel writes the router's picks to pinned host memory and checks them against the layer's slot table. When every pick is on the card it goes straight on. Otherwise it waits while a host thread copies the missing experts in and updates the table. Not used with the pointer table or the score policy.",
         choices: &[],
         range: (0, 0),
     },

@@ -548,7 +548,7 @@ impl ExpertCache {
             let (scratch, per_step) = crate::offload::score_pool(slots, top_k, local * cached_layers, settings);
             ExpertBook::new(layers * local, slots, scratch, &OffloadSettings { promote_per_step: per_step, ..settings.clone() })
         });
-        let gathers = settings.async_gather && settings.policy != Policy::Score && bias_dims.is_none();
+        let gathers = settings.async_gather && !settings.pointer_table && settings.policy != Policy::Score && bias_dims.is_none();
         let tables = if settings.pointer_table || gathers { Some((0..layers).map(|_| compute.alloc_zeros::<i32>(local + shared)).collect::<Result<Vec<_>, _>>()?) } else { None };
         let gather = if gathers {
             let mut ring = HostPool::new(ctx.clone()).alloc(layers * GATHER_STRIDE * 4)?;
