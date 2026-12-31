@@ -1725,6 +1725,7 @@ impl<E: Executor> Scheduler<E> {
         chooser.observe_verify(rows.len() + windows.iter().sum::<usize>(), secs, load);
         let accepted: usize = out.iter().map(|o| o.len() - 1).sum();
         tracing::debug!(sequences = rows.len(), drafted = drafting.len(), ?windows, accepted, draft_ms = draft_secs * 1e3, verify_ms = secs * 1e3, load_ms = load * 1e3, "block draft round");
+        chooser.observe_round(rows.len(), rows.len() + accepted, draft_secs + secs);
         for ((s, sampled), o) in stated.iter().zip(&sampled).zip(&out) {
             chooser.observe_accepts(*sampled, s, o.len() - 1);
         }
@@ -2011,13 +2012,16 @@ impl<E: Executor> Scheduler<E> {
             let started = Instant::now();
             let masks = self.row_masks(&rows);
             self.exec.set_masks(masks, None);
-            let loaded = if windowed { self.exec.expert_load_secs() } else { 0.0 };
+            let timed = windowed || tracing::enabled!(tracing::Level::DEBUG);
+            let loaded = if timed { self.exec.expert_load_secs() } else { 0.0 };
             let next = self.exec.decode(&plain)?;
             report.decode_secs = self.exec.measured_step_secs().unwrap_or_else(|| started.elapsed().as_secs_f64());
             report.decode_rows = rows.len();
-            if windowed {
+            if timed {
                 let load = self.exec.expert_load_secs() - loaded;
-                self.windows.as_mut().expect("windowed").observe_plain(rows.len(), report.decode_secs, load);
+                if let Some(w) = self.windows.as_mut().filter(|_| windowed) {
+                    w.observe_plain(rows.len(), report.decode_secs, load);
+                }
                 tracing::debug!(sequences = rows.len(), draft_ms = report.draft_secs * 1e3, decode_ms = report.decode_secs * 1e3, load_ms = load * 1e3, "plain round");
             }
             if let Some(c) = self.chooser.as_mut()

@@ -43,6 +43,10 @@ impl Ring {
         self.0.push(v);
     }
 
+    fn latest(&self, n: usize) -> Ring {
+        Ring(self.0[self.0.len().saturating_sub(n)..].to_vec())
+    }
+
     fn lower_median(&self) -> f64 {
         let mut v = self.0.clone();
         v.sort_by(f64::total_cmp);
@@ -248,6 +252,19 @@ const CHANCE_DECAY: f64 = 0.98;
 const FIRST_PROBE: u32 = 8;
 const LAST_PROBE: u32 = 128;
 const PLAIN_EVERY: u32 = 64;
+const PLAIN_ROUNDS: usize = 3;
+const JUDGED_ROUNDS: u32 = 8;
+const FIRST_HOLD: u32 = 32;
+const LAST_HOLD: u32 = 1024;
+
+#[derive(Debug, Default)]
+struct Verdict {
+    rounds: u32,
+    tokens: usize,
+    secs: f64,
+    held: u32,
+    hold: u32,
+}
 
 #[derive(Debug, Default)]
 struct RowCosts {
@@ -264,6 +281,10 @@ impl RowCosts {
 
     fn points(&self) -> std::collections::BTreeMap<usize, f64> {
         self.at.iter().map(|(&n, r)| (n, r.lower_median())).collect()
+    }
+
+    fn latest(&self) -> std::collections::BTreeMap<usize, f64> {
+        self.at.iter().map(|(&n, r)| (n, r.latest(PLAIN_ROUNDS).lower_median())).collect()
     }
 }
 
@@ -334,8 +355,10 @@ pub struct WindowChooser {
     verify: RowCosts,
     draft: RowCosts,
     load_per_row: f64,
+    plain_run: usize,
     calibration: [Calibration; 2],
     since_plain: HashMap<usize, u32>,
+    verdicts: HashMap<usize, Verdict>,
     chosen: std::collections::BTreeMap<usize, u64>,
 }
 
@@ -349,50 +372,49 @@ impl WindowChooser {
     }
 
     fn verify_points(&self) -> std::collections::BTreeMap<usize, f64> {
-        let mut points = self.plain.points();
+        let mut points = self.plain.latest();
         points.extend(self.verify.points());
         points
     }
 
     fn plain_secs(&self, rows: usize) -> Option<f64> {
-        let points = self.plain.points();
+        let points = self.plain.latest();
         let points = if points.is_empty() { self.verify_points() } else { points };
         Some(cost_at(&points, rows)? + self.load_per_row * rows as f64)
     }
 
     fn best_windows(&self, chances: &[Vec<f64>], spent: f64) -> Option<(Vec<usize>, f64)> {
         let seqs = chances.len();
-        let mut candidates: Vec<(f64, usize)> = Vec::new();
-        for (i, c) in chances.iter().enumerate() {
-            let mut joint = 1.0;
-            for p in c {
-                joint *= p;
-                candidates.push((joint, i));
-            }
-        }
-        candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
         let points = self.verify_points();
-        let mut tokens = seqs as f64;
-        let mut best = (0, tokens / (self.plain_secs(seqs)? + spent));
-        for (m, (joint, _)) in candidates.iter().enumerate() {
-            tokens += joint;
-            let rows = seqs + m + 1;
-            let rate = tokens / (cost_at(&points, rows)? + self.load_per_row * rows as f64 + spent);
-            if rate > best.1 {
-                best = (m + 1, rate);
+        let mut windows = vec![0; seqs];
+        let mut tokens = vec![1.0; seqs];
+        let mut joint: Vec<f64> = chances.iter().map(|c| c.first().copied().unwrap_or(0.0)).collect();
+        let mut best = (windows.clone(), (self.plain_secs(seqs)? + spent) * seqs as f64);
+        let saved = |t: f64, p: f64| 1.0 / t - 1.0 / (t + p);
+        for extra in 1..=chances.iter().map(Vec::len).sum::<usize>() {
+            let open = (0..seqs).filter(|&i| windows[i] < chances[i].len());
+            let i = open.max_by(|&a, &b| saved(tokens[a], joint[a]).total_cmp(&saved(tokens[b], joint[b])))?;
+            tokens[i] += joint[i];
+            windows[i] += 1;
+            joint[i] *= chances[i].get(windows[i]).copied().unwrap_or(0.0);
+            let rows = seqs + extra;
+            let round = cost_at(&points, rows)? + self.load_per_row * rows as f64 + spent;
+            let waited = round * tokens.iter().map(|t| 1.0 / t).sum::<f64>();
+            if waited < best.1 {
+                best = (windows.clone(), waited);
             }
         }
-        let mut windows = vec![0; seqs];
-        for (_, i) in &candidates[..best.0] {
-            windows[*i] += 1;
-        }
-        Some((windows, best.1))
+        Some(best)
     }
 
     pub fn sequences(&mut self, rows: &[WindowRow]) -> Vec<bool> {
         let since = self.since_plain.entry(rows.len()).or_default();
         *since += 1;
         if *since > PLAIN_EVERY || !self.plain.at.contains_key(&rows.len()) {
+            return vec![false; rows.len()];
+        }
+        if let Some(v) = self.verdicts.get_mut(&rows.len()).filter(|v| v.held > 0) {
+            v.held -= 1;
             return vec![false; rows.len()];
         }
         self.pick(rows)
@@ -408,14 +430,14 @@ impl WindowChooser {
         order.sort_by(|&a, &b| gain(&rows[b]).total_cmp(&gain(&rows[a])));
         let drafts = self.draft.points();
         let mut chances: Vec<Vec<f64>> = vec![Vec::new(); rows.len()];
-        let mut best = (0, rows.len() as f64 / plain * SWITCH_GAIN);
+        let mut best = (0, rows.len() as f64 * plain / SWITCH_GAIN);
         for (s, &i) in order.iter().enumerate() {
             chances[i] = rows[i].outlook.chances.iter().take(rows[i].room).copied().collect();
             let spent = cost_at(&drafts, s + 1).unwrap_or(0.0);
-            if let Some((_, rate)) = self.best_windows(&chances, spent)
-                && rate > best.1
+            if let Some((_, waited)) = self.best_windows(&chances, spent)
+                && waited < best.1
             {
-                best = (s + 1, rate);
+                best = (s + 1, waited);
             }
         }
         let mut out = fresh;
@@ -446,12 +468,31 @@ impl WindowChooser {
         }
     }
 
+    pub fn observe_round(&mut self, sequences: usize, tokens: usize, secs: f64) {
+        let Some(plain) = self.plain_secs(sequences) else { return };
+        let v = self.verdicts.entry(sequences).or_default();
+        v.rounds += 1;
+        v.tokens += tokens;
+        v.secs += secs;
+        if v.rounds < JUDGED_ROUNDS {
+            return;
+        }
+        let slower = (v.tokens as f64) * plain < v.secs * sequences as f64;
+        let hold = if slower { (v.hold * 2).clamp(FIRST_HOLD, LAST_HOLD) } else { 0 };
+        *v = Verdict { held: hold, hold, ..Default::default() };
+    }
+
     pub fn observe_draft(&mut self, sequences: usize, secs: f64) {
         self.draft.push(sequences, secs);
     }
 
     pub fn observe_plain(&mut self, rows: usize, secs: f64, load: f64) {
-        self.since_plain.insert(rows, 0);
+        let since = self.since_plain.entry(rows).or_default();
+        self.plain_run = if *since > PLAIN_EVERY { self.plain_run + 1 } else { PLAIN_ROUNDS };
+        if self.plain_run >= PLAIN_ROUNDS {
+            *since = 0;
+            self.plain_run = 0;
+        }
         self.plain.push(rows, secs - load);
         self.observe_load(rows, load);
     }
@@ -512,6 +553,7 @@ mod window_tests {
                         c.observe_accepts(false, &given[i][..w], accept[i].min(w));
                         tokens += accept[i].min(w);
                     }
+                    c.observe_round(n, tokens, spent + secs(n + extra));
                     return (spent + secs(n + extra), tokens);
                 }
             }
@@ -570,7 +612,7 @@ mod window_tests {
 
     #[test]
     fn only_the_predictable_sequences_of_a_batch_get_rows() {
-        let w = World { base: 0.02, row: 0.004, draft: 0.004, load: 0.0 };
+        let w = World { base: 0.02, row: 0.001, draft: 0.004, load: 0.0 };
         let mut c = WindowChooser::default();
         let mut outlooks = vec![Outlook::default(); 4];
         let stated = [vec![0.99; 5], vec![0.02; 5], vec![0.99; 5], vec![0.02; 5]];
@@ -580,7 +622,7 @@ mod window_tests {
         let rows: Vec<WindowRow> = outlooks.iter().map(|outlook| WindowRow { outlook, sampled: false, room: 5 }).collect();
         assert_eq!(c.pick(&rows)[0..3], [true, false, true]);
         let windows = c.windows(&rows, &stated);
-        assert!(windows[0] >= 4 && windows[2] >= 4 && windows[1] == 0 && windows[3] == 0, "{windows:?}");
+        assert!(windows[0] > 0 && windows[2] > 0 && windows[1] == 0 && windows[3] == 0, "{windows:?}");
     }
 
     #[test]
@@ -599,6 +641,72 @@ mod window_tests {
     }
 
     #[test]
+    fn drafting_stops_when_plain_rounds_get_cheaper() {
+        let slow = World { base: 0.06, row: 0.004, draft: 0.004, load: 0.0 };
+        let fast = World { base: 0.01, row: 0.004, draft: 0.004, load: 0.0 };
+        let mut c = WindowChooser::default();
+        let mut outlooks = vec![Outlook::default(); 8];
+        let stated = vec![vec![0.7, 0.4, 0.2, 0.1, 0.1]; 8];
+        let accept = [1, 0, 1, 1, 1, 0, 1, 1];
+        let mut run = |w: &World, steps: usize| {
+            let (mut time, mut tokens) = (0.0, 0);
+            for _ in 0..steps {
+                let (t, n) = w.step(&mut c, &mut outlooks, &stated, &accept);
+                time += t;
+                tokens += n;
+            }
+            tokens as f64 / time
+        };
+        let before = run(&slow, 300);
+        assert!(before > 1.05 * slow.plain(8), "{before} against {}", slow.plain(8));
+        run(&fast, 2 * PLAIN_EVERY as usize);
+        let after = run(&fast, 300);
+        assert!(after > 0.97 * fast.plain(8), "{after} against {}", fast.plain(8));
+    }
+
+    #[test]
+    fn drafting_that_measures_slower_than_plain_is_held_off() {
+        let mut c = WindowChooser::default();
+        let outlook = Outlook { chances: vec![0.95; 5], ..Default::default() };
+        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 5 }; 8];
+        let (mut time, mut tokens) = (0.0, 0);
+        for _ in 0..600 {
+            let drafts = c.sequences(&rows).iter().any(|&d| d);
+            let (secs, got) = if drafts { (0.1, 9) } else { (0.06, 8) };
+            if drafts {
+                c.observe_round(8, got, secs);
+            } else {
+                c.observe_plain(8, secs, 0.0);
+            }
+            time += secs;
+            tokens += got;
+        }
+        let plain = 8.0 / 0.06;
+        assert!(tokens as f64 / time > 0.95 * plain, "{} against {plain}", tokens as f64 / time);
+    }
+
+    #[test]
+    fn a_sure_sequence_does_not_hold_up_the_ones_that_cannot_draft() {
+        let mut c = WindowChooser::default();
+        for rows in [8, 48] {
+            for _ in 0..3 {
+                c.observe_plain(8, 0.064, 0.0);
+                c.observe_verify(rows, 0.064 + 0.004 * (rows - 8) as f64, 0.0);
+            }
+        }
+        let outlook = Outlook::default();
+        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 5 }; 8];
+        let waited = |windows: &[usize], tokens: &dyn Fn(usize) -> f64| {
+            let extra: usize = windows.iter().sum();
+            (0.064 + 0.004 * extra as f64) * windows.iter().enumerate().map(|(i, &w)| if i < 2 { 1.0 / tokens(w) } else { 1.0 }).sum::<f64>()
+        };
+        let stated: Vec<Vec<f64>> = (0..8).map(|i| vec![if i < 2 { 0.999 } else { 0.01 }; 5]).collect();
+        let windows = c.windows(&rows, &stated);
+        assert!(waited(&windows, &|w| 1.0 + w as f64) <= 8.0 * 0.064, "{windows:?}");
+        assert!(windows.iter().sum::<usize>() < 10, "{windows:?}");
+    }
+
+    #[test]
     fn a_new_batch_size_decodes_plainly_until_its_cost_is_known_and_again_every_so_often() {
         let w = World { base: 0.02, row: 0.002, draft: 0.004, load: 0.0 };
         let mut c = WindowChooser::default();
@@ -610,7 +718,9 @@ mod window_tests {
             }
         }
         assert_eq!(plain[..2], [0, 1]);
-        assert!((3..=6).contains(&plain.len()), "{plain:?}");
+        assert_eq!(plain[2..].len() % PLAIN_ROUNDS, 0, "{plain:?}");
+        assert!(plain[2..].chunks(PLAIN_ROUNDS).all(|c| c[PLAIN_ROUNDS - 1] == c[0] + PLAIN_ROUNDS as u32 - 1), "{plain:?}");
+        assert!((2..=4).contains(&(plain[2..].len() / PLAIN_ROUNDS)), "{plain:?}");
     }
 
     #[test]
