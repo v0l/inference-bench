@@ -251,7 +251,7 @@ fn sequences_that_accept_different_draft_counts_verify_in_one_pass() {
             .map(|s| SpecRow { slot: s, token: *out[s].last().unwrap(), pos: prompts[s].len() + out[s].len() - 1, sampling: Sampling::GREEDY, step: out[s].len() as u32, max_accept: k })
             .collect();
         let drafts: Vec<Vec<u32>> = (0..slots).map(|s| (0..k).map(|j| plain[s][out[s].len() + j] ^ u32::from(j >= s)).collect()).collect();
-        let drafts: Vec<Vec<u32>> = if (out[0].len() / 2) % 2 == 0 { drafts } else { drafts.into_iter().enumerate().map(|(s, d)| d[..(s + 1).min(k)].to_vec()).collect() };
+        let drafts: Vec<Vec<u32>> = if (out[0].len() / 2).is_multiple_of(2) { drafts } else { drafts.into_iter().enumerate().map(|(s, d)| d[..(s + 1).min(k)].to_vec()).collect() };
         for (s, emitted) in rt.block_verify(&rows, &drafts).unwrap().into_iter().enumerate() {
             assert_eq!(emitted.len() - 1, s, "sequence {s} accepts its true prefix");
             out[s].extend(emitted);
