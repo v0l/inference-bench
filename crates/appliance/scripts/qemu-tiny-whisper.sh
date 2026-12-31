@@ -54,8 +54,7 @@ grep -q "appliance-init .* power off" "$work/console.log" || die "init did not l
 grep -q "appliance-init .* server stopped in" "$work/console.log" || die "the server did not stop on SIGTERM"
 grep -q "appliance-init .* config from data disk paths, /etc/inference-bench/server.toml, /var/lib/inference-bench/server.toml with 1 command line keys" "$work/console.log" || die "init did not layer the image, data disk and command line config"
 
-serving=$(grep -o 'serving on port [0-9]* at [0-9.]* s' "$work/console.log" | head -1 | awk '{print $6}')
-[ -n "$serving" ] || die "init did not log when the server started answering"
+serving=$(serving_seconds "$work/console.log" "$boot_timeout") || die "init did not log when the server started answering"
 echo "== result"
 grep "^initramfs_bytes\|^uki_bytes\|^unpacked_bytes" "$work/build.txt"
 echo "kernel_start_to_serving_s $serving"

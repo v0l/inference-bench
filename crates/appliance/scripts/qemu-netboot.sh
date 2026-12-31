@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/qemu-serving.sh"
+
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 target=${CARGO_TARGET_DIR:-$repo/target}
 port=${IB_QEMU_PORT:-18090}
@@ -155,12 +157,11 @@ boot() {
     if [ -n "$key" ]; then
         [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/models")" = 401 ] || die "$name: the api key was not applied"
     fi
+    local serving
+    serving=$(serving_seconds "$log" "$boot_timeout") || die "$name: init did not log when the server started answering"
     kill "$qemu_pid"
     wait "$qemu_pid" 2>/dev/null || true
     qemu_pid=
-    local serving
-    serving=$(grep -ao 'serving on port [0-9]* at [0-9.]* s' "$log" | head -1 | awk '{print $6}')
-    [ -n "$serving" ] || die "$name: init did not log when the server started answering"
     results+=("$(awk -v n="$name" -v k="$serving" -v a="$start" -v b="$ready" 'BEGIN { printf "%-6s kernel_start_to_serving_s %s host_qemu_start_to_models_s %.3f", n, k, b - a }')")
     echo "$name: /v1/models answered"
 }

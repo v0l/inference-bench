@@ -52,8 +52,7 @@ console -q "decode thread on cpu 1 (isolated \[1\], nohz_full \[1\])" || die "is
 console -q "driver host: serving in pid 1, decode cpu Some(1)" || die "the driver host did not take the isolated cpu"
 console "rdma: " | tee -a "$work/pid1.txt"
 console -q "appliance-init .* rdma: rxe0/1 ACTIVE Ethernet on eth0 gids \[10.0.2.15\]" || die "the driver host did not bring up soft RoCE: $(console 'rdma')"
-serving=$(console -o 'serving on port [0-9]* at [0-9.]* s' | head -1 | awk '{print $6}')
-[ -n "$serving" ] || die "no serving line"
+serving=$(serving_seconds "$work/console.log" "$boot_timeout") || die "no serving line"
 
 echo "== power off"
 power_off
