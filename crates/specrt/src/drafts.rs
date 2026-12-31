@@ -259,6 +259,7 @@ const LAST_HOLD: u32 = 1024;
 const PARKED_HOLD: u32 = 1024;
 const LAST_PARKED_HOLD: u32 = 1 << 16;
 const STEADY_ROUNDS: u32 = 16;
+const IDLE_ROUNDS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Residency {
@@ -280,6 +281,7 @@ pub enum Wake {
 #[derive(Debug, Default)]
 struct Verdict {
     rounds: u32,
+    idle: u32,
     tokens: Vec<usize>,
     secs: f64,
     held: u32,
@@ -448,7 +450,8 @@ impl WindowChooser {
         let mut windows = vec![0; seqs];
         let mut tokens = vec![1.0; seqs];
         let mut joint: Vec<f64> = chances.iter().map(|c| c.first().copied().unwrap_or(0.0)).collect();
-        let mut best = (windows.clone(), (self.plain_secs(seqs)? + spent) * seqs as f64);
+        let plain = self.plain_secs(seqs)?;
+        let mut best = (windows.clone(), (plain + spent) * seqs as f64);
         let saved = |t: f64, p: f64| 1.0 / t - 1.0 / (t + p);
         for extra in 1..=chances.iter().map(Vec::len).sum::<usize>() {
             let open = (0..seqs).filter(|&i| windows[i] < chances[i].len());
@@ -459,7 +462,8 @@ impl WindowChooser {
             let rows = seqs + extra;
             let round = cost_at(&points, rows)? + self.load_per_row * rows as f64 + spent;
             let waited = round * tokens.iter().map(|t| 1.0 / t).sum::<f64>();
-            if waited < best.1 {
+            let slowest = round / tokens.iter().copied().fold(f64::INFINITY, f64::min);
+            if waited < best.1 && slowest <= plain {
                 best = (windows.clone(), waited);
             }
         }
@@ -533,13 +537,14 @@ impl WindowChooser {
         let Some(plain) = self.plain_secs(sequences) else { return };
         let v = self.verdicts.entry(sequences).or_default();
         v.rounds += 1;
+        v.idle = 0;
         v.tokens.resize(sequences, 0);
         v.tokens.iter_mut().zip(tokens).for_each(|(sum, t)| *sum += t);
         v.secs += secs;
         if v.rounds < JUDGED_ROUNDS {
             return;
         }
-        let slower = v.secs * v.tokens.iter().map(|&t| 1.0 / t.max(1) as f64).sum::<f64>() > plain * sequences as f64;
+        let slower = v.secs > plain * v.tokens.iter().copied().min().unwrap_or(0) as f64;
         let (first, last) = if self.residency != Residency::Fixed && sequences > 1 { (PARKED_HOLD, LAST_PARKED_HOLD) } else { (FIRST_HOLD, LAST_HOLD) };
         let hold = if slower { (v.hold * 2).clamp(first, last) } else { 0 };
         *v = Verdict { held: hold, hold, ..Default::default() };
@@ -559,6 +564,14 @@ impl WindowChooser {
         self.plain.push(rows, secs - load);
         if self.residency == Residency::Parked {
             self.unshared.push(rows, secs);
+        }
+        if self.residency == Residency::Awake && rows > 1 {
+            let v = self.verdicts.entry(rows).or_default();
+            v.idle += 1;
+            if v.held == 0 && v.idle >= IDLE_ROUNDS {
+                let hold = (v.hold * 2).clamp(PARKED_HOLD, LAST_PARKED_HOLD);
+                *v = Verdict { held: hold, hold, ..Default::default() };
+            }
         }
         self.observe_load(rows, load);
     }
@@ -677,18 +690,20 @@ mod window_tests {
     }
 
     #[test]
-    fn only_the_predictable_sequences_of_a_batch_get_rows() {
+    fn a_batch_drafts_only_when_every_sequence_gains() {
         let w = World { base: 0.02, row: 0.001, draft: 0.004, load: 0.0 };
-        let mut c = WindowChooser::default();
-        let mut outlooks = vec![Outlook::default(); 4];
-        let stated = [vec![0.99; 5], vec![0.02; 5], vec![0.99; 5], vec![0.02; 5]];
-        for _ in 0..100 {
-            w.step(&mut c, &mut outlooks, &stated, &[5, 0, 5, 0]);
+        for (chance, accept, drafts) in [(0.02, 0, false), (0.99, 5, true)] {
+            let mut c = WindowChooser::default();
+            let mut outlooks = vec![Outlook::default(); 4];
+            let stated = [vec![0.99; 5], vec![chance; 5], vec![0.99; 5], vec![chance; 5]];
+            for _ in 0..100 {
+                w.step(&mut c, &mut outlooks, &stated, &[5, accept, 5, accept]);
+            }
+            let rows: Vec<WindowRow> = outlooks.iter().map(|outlook| WindowRow { outlook, sampled: false, room: 5 }).collect();
+            let windows = c.windows(&rows, &stated);
+            assert_eq!(windows.iter().all(|&w| w > 0), drafts, "{windows:?}");
+            assert_eq!(windows.iter().any(|&w| w > 0), drafts, "{windows:?}");
         }
-        let rows: Vec<WindowRow> = outlooks.iter().map(|outlook| WindowRow { outlook, sampled: false, room: 5 }).collect();
-        assert_eq!(c.pick(&rows)[0..3], [true, false, true]);
-        let windows = c.windows(&rows, &stated);
-        assert!(windows[0] > 0 && windows[2] > 0 && windows[1] == 0 && windows[3] == 0, "{windows:?}");
     }
 
     #[test]
@@ -713,7 +728,7 @@ mod window_tests {
         let mut c = WindowChooser::default();
         let mut outlooks = vec![Outlook::default(); 8];
         let stated = vec![vec![0.7, 0.4, 0.2, 0.1, 0.1]; 8];
-        let accept = [1, 0, 1, 1, 1, 0, 1, 1];
+        let accept = [1; 8];
         let mut run = |w: &World, steps: usize| {
             let (mut time, mut tokens) = (0.0, 0);
             for _ in 0..steps {
@@ -784,6 +799,21 @@ mod window_tests {
     }
 
     #[test]
+    fn a_batch_that_never_drafts_gives_the_memory_back() {
+        let mut c = WindowChooser::new(true);
+        c.woken(Wake::Ready);
+        let outlook = Outlook { chances: vec![0.02; 5], ..Default::default() };
+        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 5 }; 8];
+        let parked = (0..200).find(|_| {
+            let park = c.residency(8) == Some(false);
+            assert!(c.sequences(&rows).iter().all(|&d| !d));
+            c.observe_plain(8, 0.06, 0.0);
+            park
+        });
+        assert!(parked.is_some_and(|r| r <= IDLE_ROUNDS + STEADY_ROUNDS), "{parked:?}");
+    }
+
+    #[test]
     fn a_sure_sequence_does_not_hold_up_the_ones_that_cannot_draft() {
         let mut c = WindowChooser::default();
         for rows in [8, 48] {
@@ -841,9 +871,9 @@ mod window_tests {
         let w = World { base: 0.02, row: 0.001, draft: 0.001, load: 0.0 };
         let (_, mut c) = w.rate(&[vec![0.99; 5], vec![0.99; 5]], &[5, 5], 50);
         let outlook = Outlook { chances: vec![0.99; 5], ..Outlook::default() };
-        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 2 }, WindowRow { outlook: &outlook, sampled: false, room: 0 }];
-        assert_eq!(c.pick(&rows), [true, false]);
-        assert_eq!(c.windows(&rows, &[vec![0.99; 5], Vec::new()]), [2, 0]);
+        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 2 }, WindowRow { outlook: &outlook, sampled: false, room: 1 }];
+        assert_eq!(c.pick(&rows), [true, true]);
+        assert_eq!(c.windows(&rows, &[vec![0.99; 5], vec![0.99; 5]]), [2, 1]);
     }
 
     #[test]

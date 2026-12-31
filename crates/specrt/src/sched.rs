@@ -902,13 +902,18 @@ fn ewma(old: f64, new: f64) -> f64 {
 }
 
 impl<E: Executor> Scheduler<E> {
-    pub fn new(exec: E, cfg: Config) -> Self {
+    pub fn new(mut exec: E, cfg: Config) -> Self {
         let pool = BlockPool::new(exec.kv_blocks());
         let free_slots = (0..exec.slots()).rev().collect();
         let cache = (cfg.prefix_cache.enabled && exec.supports_prefix_cache()).then(|| PrefixCache::new(&cfg.prefix_cache, exec.hybrid()));
-        let mut exec = exec;
         let chooser = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && !exec.drafts_blocks()).then(|| crate::drafts::DraftChooser::new(exec.draft_tokens()));
-        let windows = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && exec.drafts_blocks()).then(|| crate::drafts::WindowChooser::new(exec.parks_drafter()));
+        let mut windows = (cfg.adaptive_drafts && exec.draft_tokens() > 0 && exec.drafts_blocks()).then(|| crate::drafts::WindowChooser::new(exec.parks_drafter()));
+        if let Some(w) = windows.as_mut().filter(|_| exec.parks_drafter()) {
+            w.woken(exec.wake_drafter(true).unwrap_or_else(|e| {
+                tracing::warn!("the drafter's experts did not load, decoding without drafts: {e:#}");
+                Wake::Refused
+            }));
+        }
         if cfg.swap_space_bytes > 0 {
             exec.set_host_limit(cfg.swap_space_bytes as usize);
         }
