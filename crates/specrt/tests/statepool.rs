@@ -29,6 +29,30 @@ fn a_kv_pool_takes_pages_from_another_range_and_leaves_the_rest_of_it_alone() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn moving_pages_between_two_ranges_stays_fast_over_many_cycles() {
+    let ctx = CudaContext::new(0).unwrap();
+    let bytes = 4usize << 30;
+    let mut lender = PagedRange::filled(&ctx, 10 * bytes).unwrap();
+    let mut taker = PagedRange::reserve(&ctx, bytes).unwrap();
+    let pages = taker.pages();
+    let secs: Vec<f64> = (0..6)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            for p in 0..pages {
+                taker.map(p, lender.unmap(p)).unwrap();
+            }
+            for p in 0..pages {
+                lender.map(p, taker.unmap(p)).unwrap();
+            }
+            started.elapsed().as_secs_f64()
+        })
+        .collect();
+    println!("{pages} pages there and back: {secs:.3?} s");
+    assert!(secs.iter().all(|s| *s < 10.0 * secs[0].max(0.05)), "{secs:?}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn a_thousand_random_acquire_release_cycles_leave_no_memory_behind() {
     let ctx = CudaContext::new(0).unwrap();
     let stride = 3 * (1 << 20) + 4096;

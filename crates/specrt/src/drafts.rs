@@ -260,6 +260,7 @@ const PARKED_HOLD: u32 = 1024;
 const LAST_PARKED_HOLD: u32 = 1 << 16;
 const STEADY_ROUNDS: u32 = 16;
 const IDLE_ROUNDS: u32 = 32;
+const DRAFT_GAIN: f64 = 1.1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Residency {
@@ -494,7 +495,7 @@ impl WindowChooser {
         order.sort_by(|&a, &b| gain(&rows[b]).total_cmp(&gain(&rows[a])));
         let drafts = self.draft.points();
         let mut chances: Vec<Vec<f64>> = vec![Vec::new(); rows.len()];
-        let mut best = (0, rows.len() as f64 * plain / SWITCH_GAIN);
+        let mut best = (0, rows.len() as f64 * plain / DRAFT_GAIN);
         for (s, &i) in order.iter().enumerate() {
             chances[i] = rows[i].outlook.chances.iter().take(rows[i].room).copied().collect();
             let spent = cost_at(&drafts, s + 1).unwrap_or(0.0);
@@ -544,7 +545,7 @@ impl WindowChooser {
         if v.rounds < JUDGED_ROUNDS {
             return;
         }
-        let slower = v.secs > plain * v.tokens.iter().copied().min().unwrap_or(0) as f64;
+        let slower = v.secs * DRAFT_GAIN > plain * v.tokens.iter().copied().min().unwrap_or(0) as f64;
         let (first, last) = if self.residency != Residency::Fixed && sequences > 1 { (PARKED_HOLD, LAST_PARKED_HOLD) } else { (FIRST_HOLD, LAST_HOLD) };
         let hold = if slower { (v.hold * 2).clamp(first, last) } else { 0 };
         *v = Verdict { held: hold, hold, ..Default::default() };
@@ -811,6 +812,25 @@ mod window_tests {
             park
         });
         assert!(parked.is_some_and(|r| r <= IDLE_ROUNDS + STEADY_ROUNDS), "{parked:?}");
+    }
+
+    #[test]
+    fn a_gain_within_the_noise_is_not_worth_drafting_for() {
+        let mut c = WindowChooser::default();
+        let outlook = Outlook { chances: vec![0.95; 5], ..Default::default() };
+        let rows = [WindowRow { outlook: &outlook, sampled: false, room: 5 }];
+        let drafted = (0..600)
+            .filter(|_| {
+                let drafts = c.sequences(&rows)[0];
+                if drafts {
+                    c.observe_round(&[2], 0.058);
+                } else {
+                    c.observe_plain(1, 0.030, 0.0);
+                }
+                drafts
+            })
+            .count();
+        assert!(drafted < 60, "{drafted}");
     }
 
     #[test]

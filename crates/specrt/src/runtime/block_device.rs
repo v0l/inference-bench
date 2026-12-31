@@ -384,10 +384,12 @@ impl Runtime {
             return Ok(Wake::Refused);
         }
         if paged.reading.is_none() {
+            let started = std::time::Instant::now();
             stream.context().bind_to_thread()?;
             let bytes = paged.ranges.iter().map(|r| r.pages() * r.granularity()).sum();
             let mut pages = expert_cache.as_ref().map_or(Ok(Vec::new()), |c| c.lend(stream, bytes))?;
             let lent = pages.len();
+            let lend_secs = started.elapsed().as_secs_f64();
             let mapped = paged.ranges.iter_mut().try_for_each(|r| (0..r.pages()).try_for_each(|p| r.map(p, pages.pop())));
             paged.borrowed = lent - pages.len();
             if let Err(e) = mapped {
@@ -403,6 +405,7 @@ impl Runtime {
                 paged.spare = c.take_back(stream, pages)?;
             }
             paged.reading = Some(paged.read(layers)?);
+            tracing::info!(lent, borrowed = paged.borrowed, spare = paged.spare.len(), lend_secs, secs = started.elapsed().as_secs_f64(), "drafter memory mapped");
         }
         while paged.filled < layers {
             let rx = paged.reading.as_ref().context("the drafter's experts are not being read")?;
@@ -428,12 +431,13 @@ impl Runtime {
 
     pub fn park_block_drafter(&mut self) -> Result<()> {
         let Some(paged) = self.block.as_mut().and_then(|b| b.paged.as_mut()) else { return Ok(()) };
+        let started = std::time::Instant::now();
         self.stream.context().bind_to_thread()?;
         self.stream.synchronize()?;
         let pages = paged.unmap();
         if let Some(c) = &self.expert_cache {
             c.take_back(&self.stream, pages)?;
-            tracing::info!(expert_slots = c.usable_slots(), "drafter experts released");
+            tracing::info!(expert_slots = c.usable_slots(), secs = started.elapsed().as_secs_f64(), "drafter experts released");
         }
         Ok(())
     }
