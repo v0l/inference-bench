@@ -1,0 +1,18 @@
+kernel kv_share_q_tail over far_tail_dim per head threads 32 {
+    param x: f32 activation read;
+    param delta: f32 activation read;
+    param out: f32 activation write;
+    symbol heads: i32;
+    symbol kv_heads: i32;
+    symbol head_dim: i32;
+    symbol rotary_dim: i32;
+    symbol nope_dim: i32;
+    symbol far_tail_dim: i32;
+    let live = i < far_tail_dim;
+    let at = (size(row) * heads + grp) * far_tail_dim + i;
+    let v = select(live, x[at], 0.0);
+    let d = select(live, delta[at], 0.0);
+    let total = reduce sum(v * v);
+    let level = 1.0 / rsqrt(total / f32(far_tail_dim) + 0.000001);
+    when live: out[(size(row) * heads + grp) * kv_heads * head_dim + i / nope_dim * head_dim + rotary_dim + mod(i, nope_dim)] = v + tanh(d) * level;
+}

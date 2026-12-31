@@ -1,0 +1,9 @@
+kernel kv_share_o_gate over head_dim per group threads 128 {
+    param x: f32 activation read;
+    param qkv: f32 activation read;
+    param out_hi: bf16 activation write;
+    param out_lo: bf16 activation write;
+    let v = x[row * heads * head_dim + grp * head_dim + i];
+    let g = qkv[row * qkv_row + grp * head_dim + q_dim + 2 * kv_dim + i];
+    planes[row * heads * head_dim + grp * head_dim + i] = v * sigmoid(g);
+}

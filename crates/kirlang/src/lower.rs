@@ -483,7 +483,7 @@ impl Lower<'_> {
             out.line(format!("out_head = {}", quoted(need(oa, ok, "head")?)));
             out.line(format!("out_offset = {}", arg(oa, "offset").map_or("0".to_string(), quoted)));
         }
-        for kind in ["blocks", "peers"] {
+        for kind in ["blocks", "peers", "near"] {
             if let Some((_, first, args)) = find(kind) {
                 out.line(format!("\n[{kind}]"));
                 let lead = if kind == "blocks" { "cache" } else { "keys" };

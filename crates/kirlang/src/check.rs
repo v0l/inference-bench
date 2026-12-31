@@ -355,6 +355,7 @@ impl Scope<'_> {
                         "output" => &["row", "head", "offset"],
                         "blocks" => &["layers", "ratio", "slot", "topk", "index"],
                         "peers" => &["count", "rows", "paged", "skip"],
+                        "near" => &["values", "slot", "layers", "sink", "window", "ring", "index", "topk", "far", "out_far"],
                         "select" => &["row"],
                         "softmax" => &["sink"],
                         _ => &[],
@@ -380,7 +381,7 @@ impl Scope<'_> {
                         Item::Guard { .. } | Item::Require { .. } => k.span,
                         _ => k.span,
                     };
-                    self.err(span, "a scan kernel holds params, consts, lets, query, keys, values, output, blocks, peers, select, mask and softmax");
+                    self.err(span, "a scan kernel holds params, consts, lets, query, keys, values, output, blocks, peers, near, select, mask and softmax");
                 }
             }
         }

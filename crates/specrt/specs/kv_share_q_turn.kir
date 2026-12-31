@@ -1,0 +1,25 @@
+kernel kv_share_q_turn over rotary_dim per head threads 32 {
+    param qkv: f32 activation read;
+    param a: f32 weight read;
+    param b: f32 weight read;
+    param out: f32 activation write;
+    symbol heads: i32;
+    symbol kv_heads: i32;
+    symbol head_dim: i32;
+    symbol qkv_row: i32;
+    symbol rotary_dim: i32;
+    symbol rope_half: i32;
+    let live = i < rotary_dim;
+    let head = grp / kv_heads;
+    let far = mod(grp, kv_heads);
+    let own = head / (heads / kv_heads);
+    let first = i < rope_half;
+    let pair = mod(i, rope_half);
+    let src = size(row) * qkv_row + head * head_dim + pair;
+    let w = (far * kv_heads + own) * rope_half + pair;
+    let q0 = select(live, qkv[src], 0.0);
+    let q1 = select(live, qkv[src + rope_half], 0.0);
+    let c = select(live, a[w], 0.0);
+    let s = select(live, b[w], 0.0);
+    when live: out[(size(row) * heads * kv_heads + grp) * head_dim + i] = select(first, c * q0 + s * q1, c * q1 - s * q0);
+}

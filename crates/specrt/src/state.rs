@@ -214,6 +214,10 @@ pub fn positional(spec: &Spec) -> impl Iterator<Item = &State> {
     spec.state.iter().filter(|s| s.positional())
 }
 
+pub fn windowed(state: &State) -> bool {
+    state.per == Per::Sequence && state.layers == Layers::Attention
+}
+
 pub fn sequence(spec: &Spec) -> impl Iterator<Item = &State> {
     spec.state.iter().filter(|s| s.per == Per::Sequence)
 }
@@ -233,6 +237,11 @@ pub fn kv_bytes_per_token_at(spec: &Spec, attention_index: usize) -> u64 {
 
 pub fn sequence_bytes(spec: &Spec) -> u64 {
     sequence(spec).map(|s| s.sequence_bytes(spec) as u64).sum()
+}
+
+pub fn sequence_bytes_at(spec: &Spec, attention_index: usize) -> u64 {
+    let layer = (0..spec.layers.count).filter(|&i| spec.owns_kv(i)).nth(attention_index);
+    sequence(spec).filter(|s| windowed(s) && s.keeps(spec, layer)).map(|s| (s.elements(spec).unwrap_or(0) * s.element_bytes(spec)) as u64).sum()
 }
 
 pub fn sequence_bytes_per_layer(spec: &Spec, layers: Layers) -> u64 {

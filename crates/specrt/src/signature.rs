@@ -200,7 +200,13 @@ fn class_of(body: &kir::Body) -> Class {
             RowBody::HeadRms { .. } | RowBody::LayerNorm { .. } | RowBody::BlockRes { mode: kir::rows::ResMode::Mix, .. } => Class::RowReduce,
             RowBody::BlockRes { .. } => Class::Elementwise,
             RowBody::SpanRope { .. } => Class::Elementwise,
-            RowBody::StateWrite { .. } | RowBody::BlockPool { .. } | RowBody::IndexTopk { .. } | RowBody::PoolTopk { .. } | RowBody::GroupPool { .. } | RowBody::GroupTopk { .. } => Class::Gather,
+            RowBody::StateWrite { .. }
+            | RowBody::RingWrite { .. }
+            | RowBody::BlockPool { .. }
+            | RowBody::IndexTopk { .. }
+            | RowBody::PoolTopk { .. }
+            | RowBody::GroupPool { .. }
+            | RowBody::GroupTopk { .. } => Class::Gather,
             RowBody::HeadMatvec { .. } => Class::Gemm,
             RowBody::HyperPre { .. } | RowBody::HyperHead { .. } => Class::RowReduce,
             RowBody::HyperPost { .. } | RowBody::HyperExpand { .. } | RowBody::HyperMean { .. } | RowBody::HyperTap { .. } => Class::Elementwise,

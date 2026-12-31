@@ -1,0 +1,11 @@
+kernel kv_share_q_norm over head_dim per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param out: f32 activation write;
+    const eps = norm_eps;
+    const offset = norm_offset;
+    let v = x[row * qkv_row + grp * head_dim + i];
+    let g = w[i];
+    let total = reduce sum(v * v);
+    out[row * qkv_row + grp * head_dim + i] = v * rsqrt(total / width + eps) * (offset + g);
+}

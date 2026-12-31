@@ -1,0 +1,24 @@
+kir-kernel kv_share_q_mix {
+    args {
+        inner = "nope_dim";
+        out = "kv_heads * nope_dim";
+        w_head = "nope_dim";
+        w_inner = 1;
+        w_offset = 0;
+        w_out = "kv_heads * nope_dim";
+        w_share = "heads / kv_heads";
+        x_head = "head_dim";
+        x_offset = "rotary_dim";
+        x_row = "qkv_row";
+        y_head = "kv_heads * nope_dim";
+        y_offset = 0;
+        y_row = "heads * kv_heads * nope_dim";
+    }
+    family = "head_matvec";
+    param = [
+        { access = "read", name = "x", role = "activation", type = "f32" },
+        { access = "read", name = "w", role = "weight", type = "f32" },
+        { access = "write", name = "y", role = "activation", type = "f32" },
+    ];
+    threads = 128;
+}

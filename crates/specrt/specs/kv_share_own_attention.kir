@@ -1,0 +1,22 @@
+kernel kv_share_own_attention over 1 per scan threads 128 {
+    param near_q: f32 activation read;
+    param k_cache: bf16 activation read;
+    param v_cache: bf16 activation read;
+    param block_table: i32 activation read;
+    param pos: i32 activation read;
+    param slots: i32 activation read;
+    param out: f32 activation write;
+    param layer: i32 value read;
+    param pages: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param softmax_scale: f32 value read;
+    param idx: i32 activation read;
+    keys head_dim rows kv_heads layers k_layers;
+    values head_dim stride head_dim offset 0;
+    output heads * head_dim head head_dim offset 0;
+    query near_q head head_dim offset 0 row qkv_row width head_dim;
+    select idx row index_out;
+    let score = s * softmax_scale;
+    softmax score;
+}

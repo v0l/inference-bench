@@ -1,0 +1,128 @@
+family qwen4_exp_lastkv {
+    attention {
+        int_scratch {
+            index_sel = "index_out";
+        }
+        layer_values {
+            kv_from {
+                default = -1.0;
+                list = "lastkv_consumer_to_donor";
+                pick = "map";
+            }
+            kv_owner {
+                expr = "kv_from < 0";
+            }
+            kv_reader {
+                expr = "kv_from >= 0";
+            }
+        }
+        max_chunk = "near_window";
+        node = [
+            { bind = { out = { buffer = "qkv" }, w = { len = "head_dim", weight = "q_norm.weight" }, x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "kv_share_q_norm", op = "kernel" },
+            { bind = { out = { buffer = "qkv" }, w = { len = "head_dim", weight = "k_norm.weight" }, x = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_k_norm", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "kv_share_q_rope", op = "kernel" },
+            { bind = { x = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_k_rope", op = "kernel" },
+            { bind = { dst = { state = "k" }, slot = "k@", src = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_k_write", on = "kv_owner", op = "kernel" },
+            { bind = { dst = { state = "v" }, slot = "v@", src = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_v_write", on = "kv_owner", op = "kernel" },
+            { bind = { dst = { state = "near_k" }, slot = "near_k@", src = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_near_k_write", on = "kv_reader", op = "kernel" },
+            { bind = { dst = { state = "near_v" }, slot = "near_v@", src = { buffer = "qkv" } }, grid = ["kv_heads", "rows"], kernel = "kv_share_near_v_write", on = "kv_reader", op = "kernel" },
+            { bind = { dst = { state = "index_raw" }, src = { buffer = "qkv" } }, grid = ["1", "rows"], kernel = "qsa_index_raw_write", op = "kernel" },
+            { bind = { dst = { state = "index_pool" }, norm = { len = "index_head_dim", weight = "indexer.k_layernorm.weight" }, raw = { state = "index_raw" } }, grid = ["1", "rows"], kernel = "qsa_index_pool", op = "kernel" },
+            { bind = { idx = { buffer = "index_sel" }, keys = { state = "index_pool" }, norm = { len = "index_head_dim", weight = "indexer.q_layernorm.weight" }, q = { buffer = "qkv" }, scale = "index_scale", scores = { buffer = "index_scores" } }, grid = ["1", "rows"], kernel = "qsa_index_select", op = "kernel" },
+            { bind = { idx = { buffer = "index_sel" }, k_cache = { state = "k" }, layer = "k@", near_q = { buffer = "qkv" }, out = { buffer = "o_heads" }, softmax_scale = "softmax_scale", v_cache = { state = "v" } }, grid = ["heads", "rows"], kernel = "kv_share_own_attention", on = "kv_owner", op = "kernel" },
+            { bind = { out = { buffer = "far_unit" }, x = { buffer = "qkv" } }, grid = ["heads", "rows"], kernel = "kv_share_q_unit", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "kv_heads * nope_dim * kv_heads * nope_dim", weight = "mk_nope_hi" }, x = { buffer = "qkv" }, y = { buffer = "far_tail" } }, grid = ["heads", "rows"], kernel = "kv_share_q_mix", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * nope_dim * dyn_rank", weight = "dynq_w1" }, x = { buffer = "far_unit" }, y = { buffer = "far_low" } }, grid = ["heads", "rows"], kernel = "kv_share_q_down", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * nope_dim * dyn_rank", weight = "dynq_w3" }, x = { buffer = "far_unit" }, y = { buffer = "far_gate" } }, grid = ["heads", "rows"], kernel = "kv_share_q_down", on = "kv_reader", op = "kernel" },
+            { bind = { g = { buffer = "far_gate" }, out = { buffer = "far_low" }, x = { buffer = "far_low" } }, grid = ["heads", "rows"], kernel = "kv_share_act", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * dyn_rank * kv_heads * nope_dim", weight = "dynq_w2" }, x = { buffer = "far_low" }, y = { buffer = "far_delta" } }, grid = ["heads", "rows"], kernel = "kv_share_q_up", on = "kv_reader", op = "kernel" },
+            { bind = { delta = { buffer = "far_delta" }, out = { buffer = "far_q" }, x = { buffer = "far_tail" } }, grid = ["heads", "rows"], kernel = "kv_share_q_tail", on = "kv_reader", op = "kernel" },
+            { bind = { a = { len = "kv_heads * kv_heads * rope_half", weight = "mk_rope_a_hi" }, b = { len = "kv_heads * kv_heads * rope_half", weight = "mk_rope_b_hi" }, out = { buffer = "far_q" }, qkv = { buffer = "qkv" } }, grid = ["heads * kv_heads", "rows"], kernel = "kv_share_q_turn", on = "kv_reader", op = "kernel" },
+            { bind = { far_q = { buffer = "far_q" }, idx = { buffer = "index_sel" }, k_cache = { state = "k" }, layer = "k@kv_from", near_k = { state = "near_k" }, near_q = { buffer = "qkv" }, near_slot = "near_k@", near_v = { state = "near_v" }, out = { buffer = "o_heads" }, out_far = { buffer = "far_o" }, softmax_scale = "softmax_scale", v_cache = { state = "v" } }, grid = ["heads", "rows"], kernel = "kv_share_attention", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "kv_heads * head_dim * kv_heads * head_dim", weight = "mv_hi" }, x = { buffer = "far_o" }, y = { buffer = "far_lin" } }, grid = ["heads", "rows"], kernel = "kv_share_o_mix", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * nope_dim * dyn_rank", weight = "dyno_wq" }, x = { buffer = "far_unit" }, y = { buffer = "far_gate" } }, grid = ["heads", "rows"], kernel = "kv_share_q_down", on = "kv_reader", op = "kernel" },
+            { bind = { out = { buffer = "far_o" }, x = { buffer = "far_o" } }, grid = ["heads", "rows"], kernel = "kv_share_o_unit", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * kv_heads * head_dim * dyn_rank", weight = "dyno_w1" }, x = { buffer = "far_o" }, y = { buffer = "far_low" } }, grid = ["heads", "rows"], kernel = "kv_share_o_down", on = "kv_reader", op = "kernel" },
+            { bind = { g = { buffer = "far_gate" }, out = { buffer = "far_low" }, x = { buffer = "far_low" } }, grid = ["heads", "rows"], kernel = "kv_share_act", on = "kv_reader", op = "kernel" },
+            { bind = { w = { len = "heads * dyn_rank * head_dim", weight = "dyno_w2" }, x = { buffer = "far_low" }, y = { buffer = "far_delta" } }, grid = ["heads", "rows"], kernel = "kv_share_o_up", on = "kv_reader", op = "kernel" },
+            { bind = { delta = { buffer = "far_delta" }, lin = { buffer = "far_lin" }, out = { buffer = "o_heads" }, own = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "kv_share_o_add", on = "kv_reader", op = "kernel" },
+            { bind = { qkv = { buffer = "qkv" }, x = { buffer = "o_heads" } }, grid = ["heads", "rows"], kernel = "kv_share_o_gate", op = "kernel" },
+        ];
+        params {
+            dyn_rank {
+                config = "lastkv_dyn_rank";
+            }
+            far_tail_dim {
+                expr = "num_key_value_heads * nope_dim";
+            }
+            near_ring {
+                expr = "2 * lastkv_chunk_size";
+            }
+            near_sink {
+                config = "lastkv_sink_tokens";
+            }
+            near_window {
+                config = "lastkv_chunk_size";
+            }
+            nope_dim {
+                expr = "head_dim - 2 * rope_half";
+            }
+            norm_offset = 1.0;
+            rope_fraction {
+                alt = "partial_rotary_factor";
+                config = "rope_parameters.partial_rotary_factor";
+            }
+            rope_half {
+                expr = "floor(head_dim * rope_fraction / 2)";
+            }
+            softmax_scale {
+                expr = "rsqrt(head_dim)";
+            }
+        }
+        qk_norm = false;
+        scratch {
+            far_delta = "heads * kv_heads * head_dim";
+            far_gate = "heads * dyn_rank";
+            far_lin = "heads * head_dim";
+            far_low = "heads * dyn_rank";
+            far_o = "heads * kv_heads * head_dim";
+            far_q = "heads * kv_heads * head_dim";
+            far_tail = "heads * kv_heads * nope_dim";
+            far_unit = "heads * nope_dim";
+            index_scores = "floor(max_context / index_ratio)";
+            o_heads = "heads * head_dim";
+        }
+    }
+    extends = "qwen4_exp";
+    match {
+        architectures = ["Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"];
+        config_key = "lastkv_consumer_to_donor";
+        model_types = ["qwen4_exp", "qwen4_exp_text"];
+    }
+    min_engine = 25;
+    refuse = [
+        { accept = { lastkv_prev_chunk_mode = ["sliding_1c"] }, message = "LastKV is served with lastkv_prev_chunk_mode sliding_1c only" },
+        { accept = { lastkv_use_cross_head_dual_donor = [true] }, message = "LastKV without lastkv_use_cross_head_dual_donor is not supported yet" },
+        { accept = { lastkv_use_dyn_adapter = [true] }, message = "LastKV without lastkv_use_dyn_adapter is not supported yet" },
+        { accept = { lastkv_keep_own_indexer = [true] }, message = "LastKV without lastkv_keep_own_indexer is not supported yet" },
+        { absent = ["lastkv_consumer_to_lo_donor"], message = "LastKV with a second donor (lastkv_consumer_to_lo_donor) is not supported yet" },
+    ];
+    stacked {
+        file = "lastkv_alphas.safetensors";
+        module = "self_attn";
+        only = "kv_reader";
+        prefix = "blend_params.";
+    }
+    state = [
+        { dtype = "bf16", layers = "attention", name = "k", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "v", only = "kv_owner", per = "token", rollback = "positional", shape = ["kv_heads", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "index_raw", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "index_pool", per = "token", rollback = "positional", shape = ["1", "index_head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "near_k", only = "kv_reader", per = "sequence", rollback = "checkpoint", shape = ["kv_heads", "near_sink + near_ring", "head_dim"] },
+        { dtype = "bf16", layers = "attention", name = "near_v", only = "kv_reader", per = "sequence", rollback = "checkpoint", shape = ["kv_heads", "near_sink + near_ring", "head_dim"] },
+        { dtype = "f32", layers = "linear", name = "conv", per = "sequence", rollback = "checkpoint", shape = ["conv_dim", "conv_taps"] },
+        { dtype = "f32", layers = "linear", name = "ssm", per = "sequence", rollback = "checkpoint", shape = ["value_heads", "key_head_dim", "key_head_dim"] },
+        { dtype = "f32", layers = "prelude", name = "ngram_history", per = "sequence", rollback = "checkpoint", shape = ["ngram_size - 1"] },
+        { dtype = "f32", layers = "prelude", name = "ple_conv", per = "sequence", rollback = "checkpoint", shape = ["ple_width", "ple_conv_state"] },
+    ];
+}

@@ -70,12 +70,12 @@ impl Runtime {
     }
 
     fn pending_len(&self) -> usize {
-        self.mtp_len() + self.prelude_floats()
+        self.mtp_len() + self.slot_state_floats()
     }
 
     fn pending_host(&self, slot: usize) -> Result<Vec<f32>> {
         let mut out = if self.mtp.is_some() { self.mtp_pending_host(slot)? } else { Vec::new() };
-        out.extend(self.prelude_host(slot)?);
+        out.extend(self.slot_states_host(slot)?);
         Ok(out)
     }
 
@@ -84,7 +84,7 @@ impl Runtime {
         if m > 0 {
             self.mtp_pending_from(slot, &host[..m])?;
         }
-        self.prelude_from(slot, &host[m..])
+        self.slot_states_from(slot, &host[m..])
     }
 
     fn ensure_snapshot_slot(&self, slot: usize) -> Result<()> {
@@ -196,7 +196,7 @@ impl Runtime {
         }
         if pending > mtp {
             let mut dst = staging.slice_mut(conv + ssm + mtp..total);
-            self.prelude_to(slot, &mut dst)?;
+            self.slot_states_to(slot, &mut dst)?;
         }
         let ready = self.stream.record_event(None)?;
         let side = self.snap.side.clone().expect("side stream");

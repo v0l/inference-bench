@@ -40,7 +40,8 @@ impl Search<'_> {
             let wanted = if rest == 0 { n } else { ((n as u128 * acc / total) as usize).clamp(start + 1, n - rest) };
             let spec = self.req.spec;
             let prelude = spec.prelude.as_ref().map_or(&[][..], |p| &p.layers);
-            let legal = |end: &usize| *end == n || cut_refusal(&spec.name, prelude, |l| spec.reads_from(l), *end, n).is_none();
+            let whole = |from: usize, to: usize| cut_refusal(&spec.name, prelude, |l| spec.reads_span(l), from, to).is_none();
+            let legal = |end: &usize| *end == n || (whole(start, *end) && whole(*end, n));
             let end = (start + 1..=n - rest).filter(legal).min_by_key(|end| end.abs_diff(wanted)).unwrap_or(wanted);
             out.push(PlanStage { card: i, start, end });
             start = end;
