@@ -201,6 +201,7 @@ impl ResMode {
 const MAX_STREAMS: u32 = 8;
 
 const HYPER_CHUNK: u32 = 128;
+const HYPER_LOADS_AHEAD: u32 = 16;
 
 pub fn hyper_splits(t: &Target, width: u32) -> u32 {
     width.div_ceil(HYPER_CHUNK).clamp(1, t.sm_count.max(1))
@@ -255,7 +256,14 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     const float* all = part + (size_t)row * SPLIT * (M + 1);
     for (int m = threadIdx.x; m <= M; m += blockDim.x) {{
         float acc = 0.0f;
-        for (int b = 0; b < SPLIT; b++) acc += __ldcg(all + (size_t)b * (M + 1) + m);
+        for (int b = 0; b < SPLIT; b += {ahead}) {{
+            float v[{ahead}];
+#pragma unroll
+            for (int a = 0; a < {ahead}; a++) v[a] = b + a < SPLIT ? __ldcg(all + (size_t)(b + a) * (M + 1) + m) : 0.0f;
+#pragma unroll
+            for (int a = 0; a < {ahead}; a++)
+                if (b + a < SPLIT) acc += v[a];
+        }}
         raw[m] = acc;
     }}
     if (threadIdx.x == 0) count[row] = 0;
@@ -263,6 +271,29 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     const float inv = rsqrtf(raw[M] / W + {norm_eps}f);
 ",
         norm_eps = crate::lit(norm_eps),
+        ahead = HYPER_LOADS_AHEAD,
+    )
+}
+
+fn hyper_collapse() -> String {
+    format!(
+        "    for (int d0 = threadIdx.x; d0 < H; d0 += {ahead} * blockDim.x) {{
+        float in[{ahead}][N];
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++)
+#pragma unroll
+            for (int k = 0; k < N; k++) in[a][k] = d0 + a * (int)blockDim.x < H ? s[k * H + d0 + a * blockDim.x] : 0.0f;
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++) {{
+            const int d = d0 + a * blockDim.x;
+            float acc = 0.0f;
+#pragma unroll
+            for (int k = 0; k < N; k++) acc += coef[k] * in[a][k];
+            if (d < H) x[(size_t)row * H + d] = acc;
+        }}
+    }}
+",
+        ahead = HYPER_LOADS_AHEAD
     )
 }
 
@@ -1660,12 +1691,8 @@ impl RowBody {
     }}
     __syncthreads();
 {swap}    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                    collapse = hyper_collapse(),
                     eps = crate::lit(*eps),
                     swap = if Self::has(&k.params, "carry") {
                         "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
@@ -1677,12 +1704,8 @@ impl RowBody {
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "{dot}    if (threadIdx.x < N) coef[threadIdx.x] = 1.0f / (1.0f + expf(-(raw[threadIdx.x] * inv * scale[0] + base[threadIdx.x]))) + {eps}f;
     __syncthreads();
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                collapse = hyper_collapse(),
                 dot = hyper_split_dot(*streams, *hidden, "N", *norm_eps) + "    __shared__ float coef[N];\n",
                 eps = crate::lit(*eps),
             ),
@@ -1694,7 +1717,7 @@ impl RowBody {
     const float* c = mix + (size_t)row * M;
     const float* xv = x + (size_t)row * H;
     float* s = streams + (size_t)row * N * H;
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
+    for (int d = blockIdx.x * blockDim.x + threadIdx.x; d < H; d += gridDim.x * blockDim.x) {{
         float in[N];
         float collapsed = 0.0f;
         for (int k = 0; k < N; k++) {{

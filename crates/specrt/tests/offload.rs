@@ -368,6 +368,22 @@ fn device_side_gather_decodes_bit_identically_with_missing_experts() {
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn the_host_stays_close_to_a_slow_gather_so_the_launch_queue_cannot_fill() {
+    let mut spec = moe_spec("tiny-qwen3.5-moe", 5, None);
+    spec.runtime.offload.policy = Policy::Lru;
+    spec.runtime.offload.async_gather = true;
+    let mut off = Runtime::load(&spec, 256).unwrap();
+    let want = off.trace_decode(&prompt(6)).unwrap();
+    off.stall_expert_promotions(20);
+    let got = off.trace_decode(&prompt(6)).unwrap();
+    assert_eq!(got.logits, want.logits);
+    let (furthest, limit) = off.expert_gathers_ahead();
+    assert!(spec.layers.count > limit, "the fixture needs more cached layers than the host may run ahead");
+    assert_eq!(furthest, limit);
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn pointer_table_on_glm_is_bit_identical() {
     assert_experts_identical_with("tiny-glm4-moe", 24, true);
 }

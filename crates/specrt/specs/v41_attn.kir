@@ -1,4 +1,4 @@
-kernel v41_attn over 1 per scan threads 128 {
+kernel v41_attn over 1 per scan threads 512 {
     param qh: f32 activation read;
     param k_cache: bf16 activation read;
     param v_cache: bf16 activation read;

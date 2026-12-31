@@ -2104,6 +2104,10 @@ impl Runtime {
         cache.promote(&self.stream, layer, host, expert, bias)
     }
 
+    pub fn expert_gathers_ahead(&self) -> (usize, usize) {
+        (self.expert_cache.as_ref().map_or(0, |c| c.furthest_gather()), moe::experts::GATHERS_AHEAD)
+    }
+
     pub fn stall_expert_promotions(&self, ms: u64) {
         if let Some(c) = &self.expert_cache {
             c.stall_promotions(ms);
@@ -2128,7 +2132,7 @@ impl Runtime {
         let mut hosts = self.layers.iter().filter_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).peekable();
         let cached = expert_cache_mode(&self.spec) && hosts.peek().is_some();
         let policy = crate::offload::effective_policy(off.policy, hosts.all(|h| h.is_pinned()));
-        cached && policy != crate::offload::Policy::Score && !off.async_gather
+        cached && policy != crate::offload::Policy::Score
     }
 
     fn map_kv(&mut self, blocks: &[u32]) -> Result<()> {

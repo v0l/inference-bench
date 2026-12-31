@@ -151,27 +151,31 @@ extern "C" __global__ void __launch_bounds__(1024) moe_up_tr(const unsigned char
     float* part = xs + MOE_WIDTH;
     float* og = part + (blockDim.x >> 5) * 128;
     float* ou = og + 128;
+    bool halves = gridDim.z == 2;
+    bool gate = !halves || blockIdx.z == 0;
+    bool up = !halves || blockIdx.z == 1;
     if (sh) {
         size_t at = shi * MOE_INTER * MOE_WIDTH;
-        if (!MOE_MAPPED) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
-        tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
+        if (!MOE_MAPPED && gate) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
+        if (up) tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     } else {
         size_t slot = (size_t)expert * (1 + MOE_WIDTH + MOE_INTER);
-        if (!MOE_MAPPED) tr_block(gw + expert * tr_tile_bytes(gs + slot, MOE_WIDTH, MOE_INTER), gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
-        tr_block(uw + expert * tr_tile_bytes(us + slot, MOE_WIDTH, MOE_INTER), us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
+        if (!MOE_MAPPED && gate) tr_block(gw + expert * tr_tile_bytes(gs + slot, MOE_WIDTH, MOE_INTER), gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
+        if (up) tr_block(uw + expert * tr_tile_bytes(us + slot, MOE_WIDTH, MOE_INTER), us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
     }
     for (int c = threadIdx.x; c < 128; c += blockDim.x) {
         int row = nb * 128 + c;
-        float g = og[c], u = ou[c];
+        float g = gate ? og[c] : 0.0f, u = up ? ou[c] : 0.0f;
         if (MOE_EBIAS) {
             g += eb[(size_t)expert * 2 * MOE_INTER + row];
             u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
         }
-        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
+        if (halves) act[((size_t)blockIdx.z * gridDim.x + pair) * MOE_INTER + row] = gate ? g : u;
+        else act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
     }
 }
 
-extern "C" __global__ void __launch_bounds__(1024) moe_down_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, int sfrom, int soff) {
+extern "C" __global__ void __launch_bounds__(1024) moe_down_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, int sfrom, int soff, int halves) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
@@ -179,15 +183,24 @@ extern "C" __global__ void __launch_bounds__(1024) moe_down_tr(const unsigned ch
     if (expert < 0) return;
     bool sh = expert >= sfrom;
     size_t shi = expert - soff;
-    const float* x = act + (size_t)pair * MOE_INTER;
+    const float* a = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;
     float* ob = part + (blockDim.x >> 5) * 128;
+    for (int i = threadIdx.x; i < MOE_INTER; i += blockDim.x) {
+        float g = a[i];
+        if (halves) {
+            float u = a[(size_t)gridDim.x * MOE_INTER + i];
+            g = sh ? gated_act(g, u) : expert_gated_act(g, u);
+        }
+        xs[i] = g;
+    }
+    __syncthreads();
     if (sh) {
-        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
+        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, xs, MOE_INTER, nb, ob);
     } else {
         size_t slot = (size_t)expert * (1 + MOE_INTER + MOE_WIDTH);
-        tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
+        tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, xs, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
     }
     for (int c = threadIdx.x; c < 128; c += blockDim.x) {
         int row = nb * 128 + c;
@@ -216,27 +229,31 @@ extern "C" __global__ void __launch_bounds__(1024) moe_up_t_tr(const unsigned ch
     float* part = xs + MOE_WIDTH;
     float* og = part + (blockDim.x >> 5) * 128;
     float* ou = og + 128;
+    bool halves = gridDim.z == 2;
+    bool gate = !halves || blockIdx.z == 0;
+    bool up = !halves || blockIdx.z == 1;
     if (sh) {
         size_t at = shi * MOE_INTER * MOE_WIDTH;
-        if (!MOE_MAPPED) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
-        tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
+        if (!MOE_MAPPED && gate) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
+        if (up) tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     } else {
         size_t slot = (size_t)expert * (1 + MOE_WIDTH + MOE_INTER);
-        if (!MOE_MAPPED) tr_block(gw + expert * tr_tile_bytes(gs + slot, MOE_WIDTH, MOE_INTER), gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
-        tr_block(uw + expert * tr_tile_bytes(us + slot, MOE_WIDTH, MOE_INTER), us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
+        if (!MOE_MAPPED && gate) tr_block(gw + expert * tr_tile_bytes(gs + slot, MOE_WIDTH, MOE_INTER), gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
+        if (up) tr_block(uw + expert * tr_tile_bytes(us + slot, MOE_WIDTH, MOE_INTER), us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
     }
     for (int c = threadIdx.x; c < 128; c += blockDim.x) {
         int row = nb * 128 + c;
-        float g = og[c], u = ou[c];
+        float g = gate ? og[c] : 0.0f, u = up ? ou[c] : 0.0f;
         if (MOE_EBIAS) {
             g += eb[(size_t)eid * 2 * MOE_INTER + row];
             u += eb[((size_t)eid * 2 + 1) * MOE_INTER + row];
         }
-        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
+        if (halves) act[((size_t)blockIdx.z * gridDim.x + pair) * MOE_INTER + row] = gate ? g : u;
+        else act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
     }
 }
 
-extern "C" __global__ void __launch_bounds__(1024) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl, int soff) {
+extern "C" __global__ void __launch_bounds__(1024) moe_down_t_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out, const int* tbl, int soff, int halves) {
     extern __shared__ float sm[];
     int pair = blockIdx.x;
     int nb = blockIdx.y;
@@ -248,15 +265,24 @@ extern "C" __global__ void __launch_bounds__(1024) moe_down_t_tr(const unsigned 
     expert -= 1;
     bool sh = eid >= MOE_LOCAL;
     size_t shi = expert - soff;
-    const float* x = act + (size_t)pair * MOE_INTER;
+    const float* a = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;
     float* ob = part + (blockDim.x >> 5) * 128;
+    for (int i = threadIdx.x; i < MOE_INTER; i += blockDim.x) {
+        float g = a[i];
+        if (halves) {
+            float u = a[(size_t)gridDim.x * MOE_INTER + i];
+            g = sh ? gated_act(g, u) : expert_gated_act(g, u);
+        }
+        xs[i] = g;
+    }
+    __syncthreads();
     if (sh) {
-        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
+        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, xs, MOE_INTER, nb, ob);
     } else {
         size_t slot = (size_t)expert * (1 + MOE_INTER + MOE_WIDTH);
-        tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
+        tr_block(w + expert * tr_tile_bytes(s + slot, MOE_INTER, MOE_WIDTH), s + slot, xs, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
     }
     for (int c = threadIdx.x; c < 128; c += blockDim.x) {
         int row = nb * 128 + c;

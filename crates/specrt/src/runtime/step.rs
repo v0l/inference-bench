@@ -361,6 +361,9 @@ impl Runtime {
             self.decode_and_sample(st, n)?;
         }
         let out = self.stream.clone_dtoh(&st.bb.tokens.slice(..live))?;
+        if let Some(cache) = &self.expert_cache {
+            cache.gather_check()?;
+        }
         self.mtp_after_decode(rows)?;
         Ok(out.into_iter().map(|t| t as u32).collect())
     }

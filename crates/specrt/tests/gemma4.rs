@@ -327,7 +327,8 @@ fn gemma4_e_reading_the_wrong_kv_layer_or_layer_slice_fails_the_match() {
         Err(e) => format!("{e:#}"),
     };
     eprintln!("red kv: {red}");
-    assert!(red.contains("k_proj") || red.contains("state_write"), "the red run failed for an unrelated reason: {red}");
+    let owner_weight = ["k_norm", "k_proj"].iter().any(|w| red.contains(&format!("model.layers.4.self_attn.{w}.weight is not in the checkpoint")));
+    assert!(owner_weight, "the red run failed for an unrelated reason: {red}");
 }
 
 #[test]

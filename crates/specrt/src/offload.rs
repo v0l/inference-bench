@@ -24,7 +24,7 @@ pub struct OffloadSettings {
     pub expert_slots: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pointer_table: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "Clone::clone")]
     pub async_gather: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotlist: Option<String>,
@@ -69,7 +69,7 @@ impl Default for OffloadSettings {
             policy: Policy::Score,
             expert_slots: 0,
             pointer_table: false,
-            async_gather: false,
+            async_gather: true,
             hotlist: None,
             routing_trace: None,
             promote_margin: 1.15,
