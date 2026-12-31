@@ -10,13 +10,14 @@ use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
 
-pub const ROW_FAMILIES: [&str; 20] = [
+pub const ROW_FAMILIES: [&str; 21] = [
     "block_gather",
     "markov_bias",
     "confidence_head",
     "hyper_tap",
     "span_rope",
     "state_write",
+    "ring_write",
     "head_matvec",
     "index_topk",
     "layernorm_segment",
@@ -97,6 +98,8 @@ pub struct Description {
     pub blocks: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub peers: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub near: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub recurrence: Option<BTreeMap<String, Value>>,
     #[serde(default)]
@@ -883,7 +886,28 @@ impl Description {
                 Some(crate::scan::Peers { keys, fresh, count: n["count"], rows, paged })
             }
         };
+        let near = match &self.near {
+            None => None,
+            Some(t) => {
+                let n = self.sizes_except(shape, t, &["layers", "sink", "window", "ring", "topk"], &["keys", "values", "slot", "index", "far", "out_far"], "[near]")?;
+                let word = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("{}: [near] needs {k}", self.name));
+                Some(Box::new(crate::scan::Near {
+                    keys: word("keys")?,
+                    values: word("values")?,
+                    slot: word("slot")?,
+                    layers: n["layers"],
+                    sink: n["sink"],
+                    window: n["window"],
+                    ring: n["ring"],
+                    index: word("index")?,
+                    topk: n["topk"],
+                    far: word("far")?,
+                    out_far: word("out_far")?,
+                }))
+            }
+        };
         Ok(Some(crate::scan::Geometry {
+            near,
             blocks,
             peers,
             query,
@@ -1299,6 +1323,10 @@ impl Description {
                 };
                 RowBody::StateWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], stride }
             }
+            "ring_write" => {
+                let n = self.sizes(shape, &self.args, &["src_row", "src_offset", "layers", "rows", "width", "sink", "ring"], "[args]")?;
+                RowBody::RingWrite { src_row: n["src_row"], src_offset: n["src_offset"], layers: n["layers"], rows: n["rows"], width: n["width"], sink: n["sink"], ring: n["ring"] }
+            }
             "index_topk" => {
                 let mut args = self.args.clone();
                 args.entry("expand".into()).or_insert(Value::Integer(0));
@@ -1412,8 +1440,12 @@ impl Description {
                 }
             }
             "head_matvec" => {
-                let n = self.sizes(shape, &self.args, &["x_row", "x_head", "x_offset", "inner", "w_head", "w_inner", "w_out", "w_offset", "out", "y_row", "y_head", "y_offset"], "[args]")?;
+                let mut args = self.args.clone();
+                args.entry("w_share".into()).or_insert(Value::Integer(1));
+                args.remove("accumulate");
+                let n = self.sizes(shape, &args, &["w_share", "x_row", "x_head", "x_offset", "inner", "w_head", "w_inner", "w_out", "w_offset", "out", "y_row", "y_head", "y_offset"], "[args]")?;
                 RowBody::HeadMatvec {
+                    w_share: n["w_share"],
                     x_row: n["x_row"],
                     x_head: n["x_head"],
                     x_offset: n["x_offset"],
@@ -1622,7 +1654,7 @@ impl Description {
         {
             return Err(format!("{}: only family compose takes rows, param, const and stage", self.name));
         }
-        if self.family != "scan_attention" && (self.geometry.is_some() || !self.query.is_empty() || self.blocks.is_some() || self.peers.is_some()) {
+        if self.family != "scan_attention" && (self.geometry.is_some() || !self.query.is_empty() || self.blocks.is_some() || self.peers.is_some() || self.near.is_some()) {
             return Err(format!("{}: only family scan_attention takes [geometry] and [[query]]", self.name));
         }
         if self.family != "recurrence" && (self.recurrence.is_some() || !self.input.is_empty()) {

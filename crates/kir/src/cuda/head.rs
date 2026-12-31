@@ -38,6 +38,7 @@ impl Env<'_> {
                     "sin" => format!("sinf({})", a(0)?),
                     "cos" => format!("cosf({})", a(0)?),
                     "rsqrt" => format!("rsqrtf({})", a(0)?),
+                    "tanh" => format!("tanhf({})", a(0)?),
                     "abs" => format!("fabsf({})", a(0)?),
                     "pow" => format!("powf({}, {})", a(0)?, a(1)?),
                     "mod" => format!("({} % {})", child(&args[0], args[0].prec() < 5)?, child(&args[1], args[1].prec() <= 5)?),

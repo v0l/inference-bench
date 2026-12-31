@@ -297,7 +297,7 @@ pub fn described_symbols(spec: &Spec, kv_planes: usize, max_ctx: usize) -> kir::
         symbols = symbols.num(n, *v);
     }
     symbols = symbols.num("max_context", max_ctx as f64);
-    for s in crate::state::positional(spec) {
+    for s in spec.state.iter().filter(|s| s.positional() || crate::state::windowed(s)) {
         symbols = symbols.num(&format!("{}_layers", s.name), s.layer_count(spec) as f64);
     }
     symbols

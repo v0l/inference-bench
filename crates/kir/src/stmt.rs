@@ -509,7 +509,7 @@ impl Env<'_> {
             Ex::Call(f, args) => {
                 let want = |n: usize| if args.len() == n { Ok(()) } else { Err(format!("{f} takes {n} arguments")) };
                 match f.as_str() {
-                    "sin" | "cos" | "rsqrt" | "abs" => {
+                    "sin" | "cos" | "rsqrt" | "abs" | "tanh" => {
                         want(1)?;
                         self.ty(&args[0])?;
                         Ty::F32
@@ -773,6 +773,7 @@ impl Run<'_> {
                 "sin" => V::F(f(self.eval(t, &args[0])?)?.sin()),
                 "cos" => V::F(f(self.eval(t, &args[0])?)?.cos()),
                 "rsqrt" => V::F(1.0 / f(self.eval(t, &args[0])?)?.sqrt()),
+                "tanh" => V::F(f(self.eval(t, &args[0])?)?.tanh()),
                 "abs" => V::F(f(self.eval(t, &args[0])?)?.abs()),
                 "pow" => V::F(f(self.eval(t, &args[0])?)?.powf(f(self.eval(t, &args[1])?)?)),
                 "mod" => V::I(n(self.eval(t, &args[0])?)?.checked_rem(n(self.eval(t, &args[1])?)?).ok_or("division by zero")?),

@@ -1,0 +1,8 @@
+kernel kv_share_q_rope over rotary_dim per group threads 32 {
+    param x: f32 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    x[row * qkv_row + grp * head_dim + i] = rope(x[row * qkv_row + grp * head_dim + i], rotary_dim, halves);
+}

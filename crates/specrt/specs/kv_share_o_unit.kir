@@ -1,0 +1,8 @@
+kernel kv_share_o_unit over kv_heads * head_dim per group threads 128 {
+    param x: f32 activation read;
+    param out: f32 activation write;
+    const eps = 1e-6;
+    let v = x[row * heads * kv_heads * head_dim + grp * kv_heads * head_dim + i];
+    let total = reduce sum(v * v);
+    out[row * heads * kv_heads * head_dim + grp * kv_heads * head_dim + i] = v * rsqrt(total / width + eps);
+}

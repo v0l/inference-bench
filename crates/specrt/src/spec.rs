@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use kir;
 
-pub const SPEC_FORMAT: u32 = 24;
+pub const SPEC_FORMAT: u32 = 25;
 pub const SPLITS_SYMBOL: &str = "splits";
 
 pub fn modelopt_verified() -> bool {
@@ -1577,6 +1577,8 @@ pub struct Attention {
     pub layer_base: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chunk: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projection: Vec<Projection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1764,6 +1766,8 @@ pub struct Spec {
     pub state: Vec<crate::state::State>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tensors: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked: Option<Stacked>,
     #[serde(default, skip_serializing_if = "RuntimeOptions::is_default")]
     pub runtime: RuntimeOptions,
     #[serde(skip)]
@@ -1995,6 +1999,15 @@ impl Mtp {
     pub fn max_draft_tokens(&self) -> usize {
         self.block.as_ref().map_or(MAX_DRAFT_TOKENS, |b| b.size)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stacked {
+    pub file: String,
+    pub prefix: String,
+    pub module: String,
+    pub only: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2836,7 +2849,7 @@ impl Spec {
                 value["model_type"] = t;
             }
         }
-        let family = if strict { registry.strict_for(value.get("model_type").and_then(|t| t.as_str()).unwrap_or(""))? } else { registry.describing()? };
+        let family = if strict { registry.strict_for(value.get("model_type").and_then(|t| t.as_str()).unwrap_or(""), &value)? } else { registry.describing()? };
         let trellis = value_quant.as_ref().map(|q| expert_trellis(&family.quantization, q)).transpose()?.flatten();
         let quant_config = match (&trellis, value_quant) {
             (Some(_), Some(q)) => match q.get(family.quantization.non_routed_key.as_str()) {
@@ -3157,6 +3170,7 @@ impl Spec {
                 layer_values: crate::family::FamilyLayerValue::read_all(&family.attention.layer_values, &crate::family::read_params(&family.attention.params, &value, &Default::default())?, &value)?,
                 layer_base: 0,
                 reads: family.attention.reads.clone(),
+                max_chunk: family.attention.max_chunk.clone(),
                 projection: family.attention.projection.clone(),
                 o_cols: family.attention.o_cols.clone(),
                 o_cols_by: family.attention.o_cols_by.clone(),
@@ -3215,6 +3229,7 @@ impl Spec {
             speech_decode: family.speech.decode.clone(),
             tts: family.tts.read(&outer)?,
             tensors: family.tensors.clone(),
+            stacked: family.stacked.clone(),
             vision: if strict { crate::vision::Vision::from_hf_config(json)? } else { None },
             state: if family.state.is_empty() { crate::state::stock() } else { family.state.clone() },
             runtime: RuntimeOptions::default(),
@@ -4037,6 +4052,12 @@ impl Spec {
             crate::state::dim_at(self, w, crate::engine::DEFAULT_CTX).with_context(|| format!("[attention.scratch] {n}"))?;
         }
         ensure!(self.attention.int_scratch.keys().all(|n| !self.attention.scratch.contains_key(n)), "[attention.int_scratch] repeats an [attention.scratch] name");
+        if let Some(c) = &self.attention.max_chunk {
+            ensure!(crate::state::dim(self, c).context("[attention] max_chunk")? > 0, "[attention] max_chunk is zero");
+        }
+        if let Some(s) = &self.stacked {
+            ensure!(self.attention.layer_values.contains_key(&s.only), "[stacked] only {:?} is not an [attention.layer_values] entry", s.only);
+        }
         if nodes.is_empty() {
             ensure!(self.attention.projection.is_empty() && self.attention.o_cols.is_none(), "[[attention.projection]] and o_cols need [[attention.node]]");
             return Ok(());
@@ -4066,7 +4087,10 @@ impl Spec {
                                 "[[attention.node]] {i} binds buffer {buffer:?}, which is not qkv, attn or an [attention.scratch] or [attention.int_scratch] entry"
                             ),
                             crate::graph::Bind::State { state } => {
-                                ensure!(crate::state::named(self, state).is_some_and(|s| s.positional()), "[[attention.node]] {i} binds state {state:?}, which is not a per token [[state]]")
+                                ensure!(
+                                    crate::state::named(self, state).is_some_and(|s| s.positional() || crate::state::windowed(s)),
+                                    "[[attention.node]] {i} binds state {state:?}, which is not a per token or per sequence attention [[state]]"
+                                )
                             }
                             crate::graph::Bind::Number(_) | crate::graph::Bind::Name(_) => {}
                         }
@@ -4347,21 +4371,33 @@ impl Spec {
         self.attention.layer_values.get(name).and_then(|v| v.get(layer + self.attention.layer_base).copied())
     }
 
+    pub fn chunk_cap(&self) -> usize {
+        self.attention.max_chunk.as_deref().and_then(|c| crate::state::dim(self, c).ok()).unwrap_or(usize::MAX)
+    }
+
     pub fn reads_from(&self, layer: usize) -> usize {
-        let mut from = layer;
+        self.reads_span(layer).0
+    }
+
+    pub fn reads_span(&self, layer: usize) -> (usize, usize) {
+        let mut span = (layer, layer);
+        let mut reach = |v: f64| {
+            let l = (v as usize).saturating_sub(self.attention.layer_base);
+            span = (span.0.min(l), span.1.max(l));
+        };
         let names = self.attention.node.iter().filter(|n| n.present_in(self.block(layer)) && self.layer_on(n.on.as_deref(), Some(layer))).flat_map(|n| n.bind.values());
         for b in names {
             if let crate::graph::Bind::Name(n) = b
                 && let Some((_, at)) = n.split_once('@')
                 && let Some(v) = self.layer_value(at, layer).filter(|v| *v >= 0.0)
             {
-                from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+                reach(v);
             }
         }
         for v in self.attention.reads.iter().filter_map(|k| self.layer_value(k, layer)).filter(|v| *v >= 0.0) {
-            from = from.min((v as usize).saturating_sub(self.attention.layer_base));
+            reach(v);
         }
-        from
+        span
     }
 
     pub fn state_slot(&self, binding: &str, layer: usize) -> Result<usize> {

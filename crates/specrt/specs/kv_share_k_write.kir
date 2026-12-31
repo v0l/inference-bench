@@ -1,0 +1,13 @@
+kernel kv_share_k_write over head_dim per group threads 128 {
+    param src: f32 activation read;
+    param dst: bf16 activation write;
+    param pos: i32 activation read;
+    param layer: i32 value read;
+    param pos_step: i32 value read;
+    param row_step: i32 value read;
+    param block_table: i32 activation read;
+    param slots: i32 activation read;
+    param pages: i32 value read;
+    param slot: i32 value read;
+    dst[paged(k_layers, kv_heads)] = src[row * qkv_row + grp * width + q_dim + i];
+}

@@ -146,6 +146,8 @@ pub struct Match {
     pub architectures: Vec<String>,
     pub gguf: Vec<String>,
     pub pipelines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -179,6 +181,7 @@ pub struct FamilyAttention {
     pub params: std::collections::BTreeMap<String, ParamSource>,
     pub layer_values: std::collections::BTreeMap<String, FamilyLayerValue>,
     pub reads: Vec<String>,
+    pub max_chunk: Option<String>,
     pub projection: Vec<crate::spec::Projection>,
     pub o_cols: Option<String>,
     pub head_dim: Option<String>,
@@ -208,6 +211,7 @@ pub enum LayerPick {
     Rank,
     Equal,
     After,
+    Map,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,6 +239,18 @@ impl FamilyLayerValue {
                 _ => Ok(vec![missing()?; layers]),
             };
         };
+        if pick == LayerPick::Map {
+            let map = found.as_object().with_context(|| format!("{list} is not a map from layer to value"))?;
+            for key in map.keys() {
+                ensure!(key.parse::<usize>().is_ok_and(|l| l < layers), "{list} names layer {key:?}, which is not one of the {layers} layers");
+            }
+            return (0..layers)
+                .map(|l| match map.get(&l.to_string()) {
+                    Some(v) => number(v).with_context(|| format!("{list} holds {v}, not a number")),
+                    None => missing(),
+                })
+                .collect();
+        }
         let items: Vec<f64> = match found.as_array() {
             Some(a) => a.iter().map(|v| number(v).with_context(|| format!("{list} holds {v}, not a number"))).collect::<Result<_>>()?,
             None => vec![number(found).with_context(|| format!("{list} holds {found}, not a number"))?],
@@ -248,6 +264,7 @@ impl FamilyLayerValue {
                         Some(v) => *v,
                         None => missing()?,
                     },
+                    LayerPick::Map => unreachable!("a map is read above"),
                     LayerPick::Member => f64::from(items.contains(&l)),
                     LayerPick::Below => match below {
                         Some((_, s)) => *s,
@@ -584,6 +601,7 @@ impl Default for FamilyAttention {
             params: Default::default(),
             layer_values: Default::default(),
             reads: Vec::new(),
+            max_chunk: None,
             projection: Vec::new(),
             o_cols: None,
             head_dim: None,
@@ -764,7 +782,12 @@ impl FamilyInputs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FamilyRefuse {
+    #[serde(default)]
     pub when: String,
+    #[serde(default)]
+    pub accept: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub absent: Vec<String>,
     pub message: String,
     #[serde(default)]
     pub part: Option<String>,
@@ -772,6 +795,13 @@ pub struct FamilyRefuse {
 
 impl FamilyRefuse {
     pub fn hits(&self, config: &serde_json::Value) -> Result<bool> {
+        let odd = self.accept.iter().any(|(k, values)| !dotted(config, k).is_some_and(|v| values.contains(v)));
+        if odd || self.absent.iter().any(|k| dotted(config, k).is_some_and(|v| !v.is_null())) {
+            return Ok(true);
+        }
+        if self.when.is_empty() {
+            return Ok(false);
+        }
         let e = kir::expr::Expr::parse(&self.when).map_err(anyhow::Error::msg).with_context(|| format!("[[refuse]] when {:?}", self.when))?;
         let env = |k: &str| dotted(config, k).and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)));
         Ok(e.eval(&env).is_some_and(|v| v != 0.0))
@@ -1442,6 +1472,8 @@ pub struct Family {
     #[serde(default)]
     pub refuse: Vec<FamilyRefuse>,
     #[serde(default)]
+    pub stacked: Option<crate::spec::Stacked>,
+    #[serde(default)]
     pub pipeline: FamilyPipeline,
     #[serde(default)]
     pub remap: std::collections::BTreeMap<String, String>,
@@ -1535,7 +1567,10 @@ impl Family {
             expr_keys(k, &mut out);
         }
         for r in &self.refuse {
-            expr_keys(&r.when, &mut out);
+            if !r.when.is_empty() {
+                expr_keys(&r.when, &mut out);
+            }
+            r.accept.keys().chain(&r.absent).for_each(|k| push(k, &mut out));
         }
         for s in self.attention.scratch.values().chain(self.mixer.scratch.values()) {
             expr_keys(s, &mut out);
@@ -1776,7 +1811,14 @@ impl Registry {
     }
 
     pub fn for_model_type(&self, model_type: &str) -> Option<&Family> {
-        self.families.iter().find(|f| f.matches.model_types.iter().any(|m| m == model_type))
+        self.families.iter().find(|f| f.matches.config_key.is_none() && f.matches.model_types.iter().any(|m| m == model_type))
+    }
+
+    pub fn for_config(&self, model_type: &str, config: &serde_json::Value) -> Option<&Family> {
+        self.families
+            .iter()
+            .find(|f| f.matches.config_key.as_deref().is_some_and(|k| dotted(config, k).is_some_and(|v| !v.is_null())) && f.matches.model_types.iter().any(|m| m == model_type))
+            .or_else(|| self.for_model_type(model_type))
     }
 
     pub fn for_gguf(&self, arch: &str) -> Option<&Family> {
@@ -1803,8 +1845,8 @@ impl Registry {
         out
     }
 
-    pub fn strict_for(&self, model_type: &str) -> Result<&Family> {
-        match self.for_model_type(model_type) {
+    pub fn strict_for(&self, model_type: &str, config: &serde_json::Value) -> Result<&Family> {
+        match self.for_config(model_type, config) {
             Some(f) => Ok(f),
             None => bail!("model_type {model_type} is not supported"),
         }

@@ -1,7 +1,7 @@
 family = "scan_attention"
 kind = "kir-kernel"
 name = "v41_attn"
-threads = 128
+threads = 512
 
 [blocks]
 cache = "comp"

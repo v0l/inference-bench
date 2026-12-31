@@ -136,7 +136,9 @@ const TILE_NAMES: &[&str] = &[
     "slot",
 ];
 
-pub const LAUNCH: [&str; 12] = ["qkv", "k_cache", "v_cache", "block_table", "pos", "slots", "out_hi", "out_lo", "layer", "pages", "pos_step", "row_step"];
+pub const SLOT_BASE: &str = "slot_base";
+
+pub const LAUNCH: [&str; 13] = [SLOT_BASE, "qkv", "k_cache", "v_cache", "block_table", "pos", "slots", "out_hi", "out_lo", "layer", "pages", "pos_step", "row_step"];
 
 const REQUIRED: [(&str, Scalar, Role, Access); 12] = [
     ("qkv", Scalar::F32, Role::Activation, Access::Read),
@@ -190,7 +192,23 @@ pub struct Peers {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Near {
+    pub keys: String,
+    pub values: String,
+    pub slot: String,
+    pub layers: u32,
+    pub sink: u32,
+    pub window: u32,
+    pub ring: u32,
+    pub index: String,
+    pub topk: u32,
+    pub far: String,
+    pub out_far: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
+    pub near: Option<Box<Near>>,
     pub blocks: Option<Blocks>,
     pub peers: Option<Peers>,
     pub query: Vec<Segment>,
@@ -336,7 +354,8 @@ impl Scan {
                 return Err("the value span must sit inside its state row".into());
             }
             let warps = threads / WARP;
-            let need = (g.k_width + warps * g.v_width + 2 * warps) * 4;
+            let sources = if g.near.is_some() { g.kv_rows + 1 } else { 1 };
+            let need = (sources * (g.k_width + warps * g.v_width) + 2 * warps) * 4;
             if need > t.smem_static {
                 return Err(format!(
                     "a scan with a {} wide key and {} wide value on {threads} threads needs {need} bytes of shared memory per block; the target has {}",
@@ -344,6 +363,29 @@ impl Scan {
                     g.v_width,
                     t.smem_fact()
                 ));
+            }
+        }
+        if let Some(g) = &self.geometry
+            && let Some(n) = &g.near
+        {
+            if g.blocks.is_some() || g.peers.is_some() || self.sink().is_some() || self.stages.iter().any(|s| matches!(s, Stage::Select { .. })) {
+                return Err("a scan with a near window takes no blocks, peers, select or sink".into());
+            }
+            if planes || n.layers == 0 || n.window == 0 || n.topk == 0 || n.ring < n.window {
+                return Err("a near window needs an f32 output, positive layers, window and topk, and a ring no shorter than the window".into());
+            }
+            for (name, ty, role, access) in [
+                (n.keys.as_str(), Scalar::Bf16, Role::Activation, Access::Read),
+                (n.values.as_str(), Scalar::Bf16, Role::Activation, Access::Read),
+                (n.index.as_str(), Scalar::I32, Role::Activation, Access::Read),
+                (n.far.as_str(), Scalar::F32, Role::Activation, Access::Read),
+                (n.out_far.as_str(), Scalar::F32, Role::Activation, Access::Write),
+                (n.slot.as_str(), Scalar::I32, Role::Value, Access::Read),
+                (SLOT_BASE, Scalar::I32, Role::Value, Access::Read),
+            ] {
+                if !params.iter().any(|p| p.name == name && p.ty == ty && p.role == role && p.access == access) {
+                    return Err(format!("a near window needs a param {name:?} that is {ty:?} {role:?} {access:?}"));
+                }
             }
         }
         if let Some(g) = &self.geometry
@@ -457,6 +499,9 @@ impl Scan {
 
     pub fn emit_cuda(&self, k: &Kernel) -> Result<String, String> {
         if let Some(g) = &self.geometry {
+            if let Some(n) = &g.near {
+                return self.emit_near_cuda(k, g, n);
+            }
             return self.emit_state_cuda(k, g);
         }
         let (lines, value) = self.lines(&k.params, true, false)?;
@@ -571,6 +616,164 @@ impl Scan {
             threads = k.threads,
             name = k.name,
             sig = sig.join(", "),
+        ))
+    }
+
+    fn emit_near_cuda(&self, k: &Kernel, g: &Geometry, n: &Near) -> Result<String, String> {
+        let (lines, value) = self.lines(&k.params, true, false)?;
+        let body: String = lines.iter().map(|l| format!("        {l}\n")).collect();
+        let mut at = 0;
+        let mut query = String::new();
+        for q in &g.query {
+            query.push_str(&format!(
+                "    for (int d = threadIdx.x; d < {}; d += blockDim.x) q_s[0][{at} + d] = {}[(size_t)row * {} + (size_t)head * {} + {} + d];\n",
+                q.width, q.src, q.row, q.head, q.offset
+            ));
+            at += q.width;
+        }
+        Ok(format!(
+            "extern \"C\" __global__ void __launch_bounds__({threads}) {name}({sig}) {{
+    constexpr int SCAN_WARPS = {warps};
+    constexpr int QK = {qk};
+    constexpr int VD = {vd};
+    constexpr int KV_ROWS = {kv_rows};
+    constexpr int SOURCES = KV_ROWS + 1;
+    constexpr int QK_LANES = (QK + 31) / 32;
+    constexpr int V_LANES = (VD + 31) / 32;
+    constexpr int SINK_ROWS = {sink};
+    constexpr int RING_ROWS = {ring};
+    __shared__ float q_s[SOURCES][QK];
+    __shared__ float acc_s[SCAN_WARPS][SOURCES][VD];
+    __shared__ float m_s[SCAN_WARPS];
+    __shared__ float l_s[SCAN_WARPS];
+    const int head = blockIdx.x;
+    const int row = blockIdx.y;
+    const int kv_head = head / (gridDim.x / KV_ROWS);
+    const int q_pos_i = pos[row * pos_step] + row * row_step;
+    const int* table = seq_table(block_table, slots, row, pages);
+    const size_t near_base = (((size_t)({slot_base} + slots[row]) * {near_layers} + {near_slot}) * KV_ROWS + kv_head) * (SINK_ROWS + RING_ROWS);
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+{query}    for (int d = threadIdx.x; d < KV_ROWS * QK; d += blockDim.x) q_s[1 + d / QK][d % QK] = {far}[((size_t)row * gridDim.x + head) * KV_ROWS * QK + d];
+    __syncthreads();
+    float q[SOURCES][QK_LANES];
+    float acc[SOURCES][V_LANES];
+#pragma unroll
+    for (int h = 0; h < SOURCES; h++) {{
+#pragma unroll
+        for (int j = 0; j < QK_LANES; j++) q[h][j] = lane + 32 * j < QK ? q_s[h][lane + 32 * j] : 0.0f;
+#pragma unroll
+        for (int j = 0; j < V_LANES; j++) acc[h][j] = 0.0f;
+    }}
+    float m = NEG_INF;
+    float l = 0.0f;
+    for (int r = warp; r < {topk}; r += SCAN_WARPS) {{
+        const int t = {index}[(size_t)row * {topk} + r];
+        if (t < 0 || t > q_pos_i) continue;
+        const bool near = t < SINK_ROWS || t > q_pos_i - {window};
+        const size_t near_at = near_base + (t < SINK_ROWS ? t : SINK_ROWS + (t - SINK_ROWS) % RING_ROWS);
+        const size_t far_at = near ? 0 : ((size_t)table[t / PAGE] * {layers} + layer) * KV_ROWS * PAGE + t % PAGE;
+        float part = 0.0f;
+        if (near) {{
+            const bf16_t* kr = {near_k} + near_at * QK;
+#pragma unroll
+            for (int j = 0; j < QK_LANES; j++) {{
+                int d = lane + 32 * j;
+                if (d < QK) part += q[0][j] * attn_float(kr[d]);
+            }}
+        }} else {{
+#pragma unroll
+            for (int h = 0; h < KV_ROWS; h++) {{
+                const bf16_t* kr = k_cache + (far_at + h * PAGE) * QK * KV_PLANES;
+#pragma unroll
+                for (int j = 0; j < QK_LANES; j++) {{
+                    int d = lane + 32 * j;
+                    if (d < QK) part += q[1 + h][j] * (attn_float(kr[d]) + (KV_PLANES == 2 ? attn_float(kr[QK + d]) : 0.0f));
+                }}
+            }}
+        }}
+        float dot = warp_sum(part);
+{body}        float m_new = fmaxf(m, {value});
+        float corr = m == NEG_INF ? 0.0f : expf(m - m_new);
+        float p = expf({value} - m_new);
+        l = l * corr + p;
+#pragma unroll
+        for (int h = 0; h < SOURCES; h++) {{
+#pragma unroll
+            for (int j = 0; j < V_LANES; j++) acc[h][j] *= corr;
+        }}
+        if (near) {{
+            const bf16_t* vr = {near_v} + near_at * {v_stride};
+#pragma unroll
+            for (int j = 0; j < V_LANES; j++) {{
+                int d = lane + 32 * j;
+                if (d < VD) acc[0][j] += p * attn_float(vr[{v_offset} + d]);
+            }}
+        }} else {{
+#pragma unroll
+            for (int h = 0; h < KV_ROWS; h++) {{
+                const bf16_t* vr = v_cache + (far_at + h * PAGE) * {v_stride} * KV_PLANES;
+#pragma unroll
+                for (int j = 0; j < V_LANES; j++) {{
+                    int d = lane + 32 * j;
+                    if (d < VD) acc[1 + h][j] += p * (attn_float(vr[{v_offset} + d]) + (KV_PLANES == 2 ? attn_float(vr[{v_stride} + {v_offset} + d]) : 0.0f));
+                }}
+            }}
+        }}
+        m = m_new;
+    }}
+    if (lane == 0) {{
+        m_s[warp] = m;
+        l_s[warp] = l;
+    }}
+#pragma unroll
+    for (int h = 0; h < SOURCES; h++) {{
+#pragma unroll
+        for (int j = 0; j < V_LANES; j++) {{
+            int d = lane + 32 * j;
+            if (d < VD) acc_s[warp][h][d] = acc[h][j];
+        }}
+    }}
+    __syncthreads();
+    float top = NEG_INF;
+    for (int w = 0; w < SCAN_WARPS; w++) top = fmaxf(top, m_s[w]);
+    float denom = 0.0f;
+    for (int w = 0; w < SCAN_WARPS; w++) denom += m_s[w] == NEG_INF ? 0.0f : l_s[w] * expf(m_s[w] - top);
+    for (int d = threadIdx.x; d < SOURCES * VD; d += blockDim.x) {{
+        float total = 0.0f;
+        for (int w = 0; w < SCAN_WARPS; w++) total += m_s[w] == NEG_INF ? 0.0f : acc_s[w][d / VD][d % VD] * expf(m_s[w] - top);
+        float res = denom > 0.0f ? total / denom : 0.0f;
+        if (d < VD) out[(size_t)row * {out_row} + (size_t)head * {out_head} + {out_offset} + d] = res;
+        else {out_far}[((size_t)row * gridDim.x + head) * KV_ROWS * VD + d - VD] = res;
+    }}
+}}
+
+",
+            threads = k.threads,
+            name = k.name,
+            sig = crate::recur::signature(&k.params),
+            warps = k.threads / WARP,
+            qk = g.k_width,
+            vd = g.v_width,
+            kv_rows = g.kv_rows,
+            sink = n.sink,
+            ring = n.ring,
+            window = n.window,
+            topk = n.topk,
+            index = n.index,
+            far = n.far,
+            out_far = n.out_far,
+            near_k = n.keys,
+            near_v = n.values,
+            near_slot = n.slot,
+            near_layers = n.layers,
+            slot_base = SLOT_BASE,
+            layers = g.layers,
+            v_stride = g.v_stride,
+            v_offset = g.v_offset,
+            out_row = g.out_row,
+            out_head = g.out_head,
+            out_offset = g.out_offset,
         ))
     }
 

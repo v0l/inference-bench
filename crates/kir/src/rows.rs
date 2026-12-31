@@ -8,26 +8,171 @@ pub enum RopeStyle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowBody {
-    SpanRope { row: u32, head: u32, offset: u32, rot: u32, style: RopeStyle, invert: bool, theta: Option<f32>, angles: Option<u32> },
-    HeadRms { row: u32, head: u32, offset: u32, width: u32, eps: f32 },
-    BlockPool { dim: u32, rot: u32, layers: u32, raw_width: u32, gate_offset: u32, eps: f32 },
-    GroupPool { dim: u32, rot: u32, layers: u32, ratio: u32, eps: f32, unit: bool },
-    GroupTopk { heads: u32, dim: u32, rot: u32, topk: u32, ratio: u32, max_groups: u32, q_row: u32, q_offset: u32, layers: u32, eps: f32, unit: bool },
-    StateWrite { src_row: u32, src_offset: u32, layers: u32, rows: u32, width: u32, stride: u32 },
-    IndexTopk { heads: u32, dim: u32, topk: u32, max_keys: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, expand: u32, candidates: u32, block: u32 },
-    LayerNorm { width: u32, row: u32, head: u32, offset: u32, eps: f32 },
-    HeadMatvec { x_row: u32, x_head: u32, x_offset: u32, inner: u32, w_head: u32, w_inner: u32, w_out: u32, w_offset: u32, out: u32, y_row: u32, y_head: u32, y_offset: u32, accumulate: bool },
-    HyperPre { streams: u32, hidden: u32, iters: u32, norm_eps: f32, eps: f32 },
-    HyperHead { streams: u32, hidden: u32, norm_eps: f32, eps: f32 },
-    HyperPost { streams: u32, hidden: u32 },
-    HyperExpand { streams: u32, hidden: u32 },
-    HyperMean { streams: u32, hidden: u32 },
-    HyperTap { streams: u32, hidden: u32, window: u32, taps: u32 },
-    MarkovBias { vocab: u32, rank: u32 },
-    BlockGather { hidden: u32, ring: u32, taps: u32 },
-    ConfidenceHead { hidden: u32, rank: u32 },
-    PoolTopk { heads: u32, dim: u32, pool: u32, pick: u32, max_pools: u32, q_row: u32, q_offset: u32, w_row: u32, w_offset: u32, out_row: u32, layers: u32, tail: bool },
-    BlockRes { hidden: u32, blocks: u32, eps: f32, mode: ResMode },
+    SpanRope {
+        row: u32,
+        head: u32,
+        offset: u32,
+        rot: u32,
+        style: RopeStyle,
+        invert: bool,
+        theta: Option<f32>,
+        angles: Option<u32>,
+    },
+    HeadRms {
+        row: u32,
+        head: u32,
+        offset: u32,
+        width: u32,
+        eps: f32,
+    },
+    BlockPool {
+        dim: u32,
+        rot: u32,
+        layers: u32,
+        raw_width: u32,
+        gate_offset: u32,
+        eps: f32,
+    },
+    GroupPool {
+        dim: u32,
+        rot: u32,
+        layers: u32,
+        ratio: u32,
+        eps: f32,
+        unit: bool,
+    },
+    GroupTopk {
+        heads: u32,
+        dim: u32,
+        rot: u32,
+        topk: u32,
+        ratio: u32,
+        max_groups: u32,
+        q_row: u32,
+        q_offset: u32,
+        layers: u32,
+        eps: f32,
+        unit: bool,
+    },
+    StateWrite {
+        src_row: u32,
+        src_offset: u32,
+        layers: u32,
+        rows: u32,
+        width: u32,
+        stride: u32,
+    },
+    IndexTopk {
+        heads: u32,
+        dim: u32,
+        topk: u32,
+        max_keys: u32,
+        q_row: u32,
+        q_offset: u32,
+        w_row: u32,
+        w_offset: u32,
+        out_row: u32,
+        layers: u32,
+        expand: u32,
+        candidates: u32,
+        block: u32,
+    },
+    LayerNorm {
+        width: u32,
+        row: u32,
+        head: u32,
+        offset: u32,
+        eps: f32,
+    },
+    RingWrite {
+        src_row: u32,
+        src_offset: u32,
+        layers: u32,
+        rows: u32,
+        width: u32,
+        sink: u32,
+        ring: u32,
+    },
+    HeadMatvec {
+        w_share: u32,
+        x_row: u32,
+        x_head: u32,
+        x_offset: u32,
+        inner: u32,
+        w_head: u32,
+        w_inner: u32,
+        w_out: u32,
+        w_offset: u32,
+        out: u32,
+        y_row: u32,
+        y_head: u32,
+        y_offset: u32,
+        accumulate: bool,
+    },
+    HyperPre {
+        streams: u32,
+        hidden: u32,
+        iters: u32,
+        norm_eps: f32,
+        eps: f32,
+    },
+    HyperHead {
+        streams: u32,
+        hidden: u32,
+        norm_eps: f32,
+        eps: f32,
+    },
+    HyperPost {
+        streams: u32,
+        hidden: u32,
+    },
+    HyperExpand {
+        streams: u32,
+        hidden: u32,
+    },
+    HyperMean {
+        streams: u32,
+        hidden: u32,
+    },
+    HyperTap {
+        streams: u32,
+        hidden: u32,
+        window: u32,
+        taps: u32,
+    },
+    MarkovBias {
+        vocab: u32,
+        rank: u32,
+    },
+    BlockGather {
+        hidden: u32,
+        ring: u32,
+        taps: u32,
+    },
+    ConfidenceHead {
+        hidden: u32,
+        rank: u32,
+    },
+    PoolTopk {
+        heads: u32,
+        dim: u32,
+        pool: u32,
+        pick: u32,
+        max_pools: u32,
+        q_row: u32,
+        q_offset: u32,
+        w_row: u32,
+        w_offset: u32,
+        out_row: u32,
+        layers: u32,
+        tail: bool,
+    },
+    BlockRes {
+        hidden: u32,
+        blocks: u32,
+        eps: f32,
+        mode: ResMode,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +200,7 @@ impl ResMode {
 const MAX_STREAMS: u32 = 8;
 
 const HYPER_CHUNK: u32 = 128;
+const HYPER_LOADS_AHEAD: u32 = 16;
 
 pub const MATVEC_ROWS: u32 = 8;
 
@@ -111,7 +257,14 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     const float* all = part + (size_t)row * SPLIT * (M + 1);
     for (int m = threadIdx.x; m <= M; m += blockDim.x) {{
         float acc = 0.0f;
-        for (int b = 0; b < SPLIT; b++) acc += __ldcg(all + (size_t)b * (M + 1) + m);
+        for (int b = 0; b < SPLIT; b += {ahead}) {{
+            float v[{ahead}];
+#pragma unroll
+            for (int a = 0; a < {ahead}; a++) v[a] = b + a < SPLIT ? __ldcg(all + (size_t)(b + a) * (M + 1) + m) : 0.0f;
+#pragma unroll
+            for (int a = 0; a < {ahead}; a++)
+                if (b + a < SPLIT) acc += v[a];
+        }}
         raw[m] = acc;
     }}
     if (threadIdx.x == 0) count[row] = 0;
@@ -119,6 +272,29 @@ fn hyper_split_dot(streams: u32, hidden: u32, outputs: &str, norm_eps: f32) -> S
     const float inv = rsqrtf(raw[M] / W + {norm_eps}f);
 ",
         norm_eps = crate::lit(norm_eps),
+        ahead = HYPER_LOADS_AHEAD,
+    )
+}
+
+fn hyper_collapse() -> String {
+    format!(
+        "    for (int d0 = threadIdx.x; d0 < H; d0 += {ahead} * blockDim.x) {{
+        float in[{ahead}][N];
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++)
+#pragma unroll
+            for (int k = 0; k < N; k++) in[a][k] = d0 + a * (int)blockDim.x < H ? s[k * H + d0 + a * blockDim.x] : 0.0f;
+#pragma unroll
+        for (int a = 0; a < {ahead}; a++) {{
+            const int d = d0 + a * blockDim.x;
+            float acc = 0.0f;
+#pragma unroll
+            for (int k = 0; k < N; k++) acc += coef[k] * in[a][k];
+            if (d < H) x[(size_t)row * H + d] = acc;
+        }}
+    }}
+",
+        ahead = HYPER_LOADS_AHEAD
     )
 }
 
@@ -250,6 +426,7 @@ impl RowBody {
         match self {
             RowBody::SpanRope { .. } => "span_rope",
             RowBody::StateWrite { .. } => "state_write",
+            RowBody::RingWrite { .. } => "ring_write",
             RowBody::HeadMatvec { .. } => "head_matvec",
             RowBody::IndexTopk { .. } => "index_topk",
             RowBody::LayerNorm { .. } => "layernorm_segment",
@@ -314,6 +491,14 @@ impl RowBody {
                 if Self::has(params, "ratio") {
                     out.push(("ratio", Scalar::I32, Role::Value, Access::Read));
                 }
+            }
+            RowBody::RingWrite { .. } => {
+                out.push(("src", Scalar::F32, Role::Activation, Access::Read));
+                out.push(("dst", Scalar::Bf16, Role::Activation, Access::Write));
+                out.extend(POSITION);
+                out.push(("slots", Scalar::I32, Role::Activation, Access::Read));
+                out.push(("slot", Scalar::I32, Role::Value, Access::Read));
+                out.push((crate::scan::SLOT_BASE, Scalar::I32, Role::Value, Access::Read));
             }
             RowBody::StateWrite { .. } => {
                 out.push(("src", Scalar::F32, Role::Activation, Access::Read));
@@ -574,7 +759,8 @@ impl RowBody {
             }
             RowBody::IndexTopk { max_keys, .. } if *max_keys > i32::MAX as u32 => Err(format!("index_topk addresses keys with 32 bit ints, so {max_keys} keys is too many")),
             RowBody::LayerNorm { width, eps, .. } if *width == 0 || !eps.is_finite() || *eps < 0.0 => Err("layernorm_segment needs a positive width and a finite eps".into()),
-            RowBody::HeadMatvec { inner, out, .. } if *inner == 0 || *out == 0 => Err("head_matvec needs positive inner and out sizes".into()),
+            RowBody::RingWrite { width, rows, layers, ring, .. } if *width == 0 || *rows == 0 || *layers == 0 || *ring == 0 => Err("ring_write needs a positive width, rows, layers and ring".into()),
+            RowBody::HeadMatvec { inner, out, w_share, .. } if *inner == 0 || *out == 0 || *w_share == 0 => Err("head_matvec needs positive inner, out and w_share sizes".into()),
             RowBody::HeadMatvec { inner, w_head, w_inner, w_out, w_offset, .. }
                 if Self::blocks(params) && (*w_inner != 1 || [inner, w_head, w_out, w_offset].iter().any(|v| !v.is_multiple_of(crate::gemm::MXFP8_BLOCK as u32))) =>
             {
@@ -1135,6 +1321,17 @@ impl RowBody {
                 cell = if Self::has(&k.params, "slot") { "cell" } else { "slot" },
                 closes = if Self::has(&k.params, "ratio") { "    if (ratio > 1 && (p + 1) % ratio != 0) return;\n" } else { "" },
             ),
+            RowBody::RingWrite { src_row, src_offset, layers, rows, width, sink, ring } => format!(
+                "    const int row = blockIdx.y;
+    const int r = blockIdx.x;
+    const int p = pos[row * pos_step] + row * row_step;
+    const int at = p < {sink} ? p : {sink} + (p - {sink}) % {ring};
+    bf16_t* out = dst + ((((size_t)({base} + slots[row]) * {layers} + slot) * {rows} + r) * ({sink} + {ring}) + at) * {width};
+    const float* in = src + (size_t)row * {src_row} + {src_offset} + (size_t)r * {width};
+    for (int d = threadIdx.x; d < {width}; d += blockDim.x) out[d] = (bf16_t)attn_bits(in[d]);
+",
+                base = crate::scan::SLOT_BASE,
+            ),
             RowBody::LayerNorm { width, row, head, offset, eps } => format!(
                 "    constexpr int WIDTH = {width};
     __shared__ float scratch[32];
@@ -1467,12 +1664,8 @@ impl RowBody {
     }}
     __syncthreads();
 {swap}    for (int k = threadIdx.x; k < M; k += blockDim.x) mix[(size_t)row * M + k] = coef[k];
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                    collapse = hyper_collapse(),
                     eps = crate::lit(*eps),
                     swap = if Self::has(&k.params, "carry") {
                         "    if (threadIdx.x < N) {\n        const float held = carry[(size_t)row * N + threadIdx.x];\n        carry[(size_t)row * N + threadIdx.x] = coef[threadIdx.x];\n        coef[threadIdx.x] = held;\n    }\n    __syncthreads();\n"
@@ -1484,12 +1677,8 @@ impl RowBody {
             RowBody::HyperHead { streams, hidden, norm_eps, eps } => format!(
                 "{dot}    if (threadIdx.x < N) coef[threadIdx.x] = 1.0f / (1.0f + expf(-(raw[threadIdx.x] * inv * scale[0] + base[threadIdx.x]))) + {eps}f;
     __syncthreads();
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
-        float acc = 0.0f;
-        for (int k = 0; k < N; k++) acc += coef[k] * s[k * H + d];
-        x[(size_t)row * H + d] = acc;
-    }}
-",
+{collapse}",
+                collapse = hyper_collapse(),
                 dot = hyper_split_dot(*streams, *hidden, "N", *norm_eps) + "    __shared__ float coef[N];\n",
                 eps = crate::lit(*eps),
             ),
@@ -1501,7 +1690,7 @@ impl RowBody {
     const float* c = mix + (size_t)row * M;
     const float* xv = x + (size_t)row * H;
     float* s = streams + (size_t)row * N * H;
-    for (int d = threadIdx.x; d < H; d += blockDim.x) {{
+    for (int d = blockIdx.x * blockDim.x + threadIdx.x; d < H; d += gridDim.x * blockDim.x) {{
         float in[N];
         float collapsed = 0.0f;
         for (int k = 0; k < N; k++) {{
@@ -1826,7 +2015,8 @@ impl RowBody {
                 score_decl = if Self::shared_scores(&k.target, *heads, *dim, *max_groups) { "    __shared__ float score[MAX_GROUPS];\n" } else { "" },
                 score_row = if Self::shared_scores(&k.target, *heads, *dim, *max_groups) { "" } else { "    float* score = scores + (size_t)row * MAX_GROUPS;\n" },
             ),
-            RowBody::HeadMatvec { x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset, accumulate } => {
+            RowBody::HeadMatvec { w_share, x_row, x_head, x_offset, inner, w_head, w_inner, w_out, w_offset, out, y_row, y_head, y_offset, accumulate } => {
+                let group_at = if *w_share == 1 { "h".to_string() } else { format!("(h / {w_share})") };
                 let store = if Self::planes(&k.params) {
                     format!(
                         "        unsigned hi, lo;
@@ -1847,12 +2037,12 @@ impl RowBody {
                     let (ty, base, step, value) = if Self::blocks(&k.params) {
                         (
                             "unsigned char",
-                            format!("(size_t)h * {} + {}", w_head / block * bytes, w_offset / block * bytes),
+                            format!("(size_t){group_at} * {} + {}", w_head / block * bytes, w_offset / block * bytes),
                             w_out / block * bytes,
                             format!("(kir_e4m3(wo[i / {block} * {bytes} + {scales} + i % {block}]) * kir_e8m0(wo[i / {block} * {bytes} + i % {block} / {group}]))"),
                         )
                     } else {
-                        ("float", format!("(size_t)h * {w_head} + {w_offset}"), *w_out, "wo[i]".to_string())
+                        ("float", format!("(size_t){group_at} * {w_head} + {w_offset}"), *w_out, "wo[i]".to_string())
                     };
                     return Ok(format!(
                         "{head}    constexpr int ROWS = {MATVEC_ROWS};
@@ -1896,7 +2086,7 @@ impl RowBody {
                     "    const int h = blockIdx.x;
     const int row = blockIdx.y;
     const float* xv = x + (size_t)row * {x_row} + (size_t)h * {x_head} + {x_offset};
-    const float* wv = w + (size_t)h * {w_head} + {w_offset};
+    const float* wv = w + (size_t){group_at} * {w_head} + {w_offset};
     for (int o = threadIdx.x; o < {out}; o += blockDim.x) {{
         float acc = 0.0f;
         for (int i = 0; i < {inner}; i++) acc += xv[i] * wv[(size_t)i * {w_inner} + (size_t)o * {w_out}];

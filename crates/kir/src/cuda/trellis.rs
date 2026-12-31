@@ -381,23 +381,27 @@ fn up_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     float* part = xs + MOE_WIDTH;
     float* og = part + (blockDim.x >> 5) * {block};
     float* ou = og + {block};
+    bool halves = gridDim.z == 2;
+    bool gate = !halves || blockIdx.z == 0;
+    bool up = !halves || blockIdx.z == 1;
     if (sh) {{
         size_t at = shi * MOE_INTER * MOE_WIDTH;
-        if (!MOE_MAPPED) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
-        tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
+        if (!MOE_MAPPED && gate) tr_shared_block(gsh + at, x, MOE_WIDTH, nb, og);
+        if (up) tr_shared_block(ush + at, x, MOE_WIDTH, nb, ou);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_WIDTH + MOE_INTER);
-        if (!MOE_MAPPED) tr_block({gate_at}, gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
-        tr_block({up_at}, us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
+        if (!MOE_MAPPED && gate) tr_block({gate_at}, gs + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
+        if (up) tr_block({up_at}, us + slot, x, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
     }}
     for (int c = threadIdx.x; c < {block}; c += blockDim.x) {{
         int row = nb * {block} + c;
-        float g = og[c], u = ou[c];
+        float g = gate ? og[c] : 0.0f, u = up ? ou[c] : 0.0f;
         if (MOE_EBIAS) {{
             g += eb[(size_t)expert * 2 * MOE_INTER + row];
             u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
         }}
-        act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
+        if (halves) act[((size_t)blockIdx.z * gridDim.x + pair) * MOE_INTER + row] = gate ? g : u;
+        else act[(size_t)pair * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
     }}
 "#,
                 resolve = resolve,
@@ -414,7 +418,7 @@ fn up_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
 fn down_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     let (extra, resolve) = if table { (", const int* tbl, int soff", TR_TABLE_RESOLVE) } else { (", int sfrom, int soff", TR_PLAIN_RESOLVE) };
     format!(
-        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}) {{\n{body}}}\n\n",
+        "extern \"C\" __global__ void __launch_bounds__({threads}) {name}(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* idx, float* out{extra}, int halves) {{\n{body}}}\n\n",
         body = by_id(
             format!(
                 r#"    extern __shared__ float sm[];
@@ -422,15 +426,24 @@ fn down_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     int nb = blockIdx.y;
     int expert = idx[pair];
     if (expert < 0) return;
-{resolve}    const float* x = act + (size_t)pair * MOE_INTER;
+{resolve}    const float* a = act + (size_t)pair * MOE_INTER;
     float* xs = sm;
     float* part = xs + MOE_INTER;
     float* ob = part + (blockDim.x >> 5) * {block};
+    for (int i = threadIdx.x; i < MOE_INTER; i += blockDim.x) {{
+        float g = a[i];
+        if (halves) {{
+            float u = a[(size_t)gridDim.x * MOE_INTER + i];
+            g = sh ? gated_act(g, u) : expert_gated_act(g, u);
+        }}
+        xs[i] = g;
+    }}
+    __syncthreads();
     if (sh) {{
-        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, x, MOE_INTER, nb, ob);
+        tr_shared_block(shw + shi * MOE_WIDTH * MOE_INTER, xs, MOE_INTER, nb, ob);
     }} else {{
         size_t slot = (size_t)expert * ({header} + MOE_INTER + MOE_WIDTH);
-        tr_block({down_at}, s + slot, x, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
+        tr_block({down_at}, s + slot, xs, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
     }}
     for (int c = threadIdx.x; c < {block}; c += blockDim.x) {{
         int row = nb * {block} + c;

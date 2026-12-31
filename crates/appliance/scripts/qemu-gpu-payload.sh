@@ -117,7 +117,7 @@ grep -aq "no CUDA device for speech, transcribing on the CPU.*CUDA_ERROR_NO_DEVI
 
 echo "== power off"
 power_off
-serving=$(grep -ao 'serving on port [0-9]* at [0-9.]* s' "$work/console.log" | head -1 | awk '{print $6}')
+serving=$(serving_seconds "$work/console.log" "$boot_timeout") || die "init did not log when the server started answering"
 echo "== result"
 grep "^initramfs_bytes\|^uki_bytes\|^unpacked_bytes" "$work/build.txt"
 echo "kernel_start_to_serving_s $serving"

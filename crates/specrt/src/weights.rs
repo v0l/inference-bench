@@ -301,11 +301,19 @@ struct Shard {
     meta: Metadata,
 }
 
+#[derive(Clone)]
+struct StackedRow {
+    shard: std::sync::Arc<Shard>,
+    stored: String,
+    row: usize,
+}
+
 pub struct Checkpoint {
     gguf: Option<std::sync::Arc<Gguf>>,
     shards: std::sync::Arc<Vec<Shard>>,
     names: std::sync::Arc<HashMap<String, (usize, String)>>,
     joined: std::sync::Arc<HashMap<String, Vec<String>>>,
+    stacked: std::sync::Arc<HashMap<String, StackedRow>>,
     staged: Option<crate::loader::Batch>,
     cut: Option<std::sync::Arc<crate::tp::RankCut>>,
     owned: std::sync::Arc<std::sync::Mutex<Vec<Box<[u8]>>>>,
@@ -541,6 +549,7 @@ impl Checkpoint {
             shards: std::sync::Arc::new(shards),
             names: std::sync::Arc::new(names),
             joined,
+            stacked: Default::default(),
             staged: None,
             cut: None,
             owned: Default::default(),
@@ -558,6 +567,7 @@ impl Checkpoint {
             shards: Default::default(),
             names: Default::default(),
             joined: Default::default(),
+            stacked: Default::default(),
             staged: None,
             cut: None,
             owned: Default::default(),
@@ -614,7 +624,31 @@ impl Checkpoint {
         self
     }
 
+    pub fn with_stacked(mut self, spec: &crate::spec::Spec) -> Result<Self> {
+        let Some(s) = &spec.stacked else { return Ok(self) };
+        let path = self.files.first().and_then(|f| f.parent()).context("the checkpoint has no folder")?.join(&s.file);
+        let file = std::fs::File::open(&path).with_context(|| path.display().to_string())?;
+        let map = unsafe { Mmap::map(&file)? };
+        let (header, meta) = SafeTensors::read_metadata(&map).with_context(|| path.display().to_string())?;
+        let shard = std::sync::Arc::new(Shard { map, data_start: 8 + header, meta });
+        let layers: Vec<usize> = spec.attention.layer_values.get(&s.only).into_iter().flatten().enumerate().filter(|(_, v)| **v != 0.0).map(|(l, _)| l).collect();
+        let root = self.root();
+        let mut rows = HashMap::new();
+        for (stored, info) in shard.meta.tensors() {
+            let Some(name) = stored.strip_prefix(&s.prefix) else { continue };
+            ensure!(info.shape.first() == Some(&layers.len()), "{stored} in {} has shape {:?}, the config names {} layers for it", path.display(), info.shape, layers.len());
+            for (row, layer) in layers.iter().enumerate() {
+                rows.insert(format!("{root}.layers.{layer}.{}.{name}", s.module), StackedRow { shard: shard.clone(), stored: stored.clone(), row });
+            }
+        }
+        self.stacked = std::sync::Arc::new(rows);
+        Ok(self)
+    }
+
     pub fn has(&self, name: &str) -> bool {
+        if self.stacked.contains_key(name) {
+            return true;
+        }
         match &self.gguf {
             Some(g) => g.constant(name).is_some() || matches!(g.projected(name), Ok(Some(_))) || g.tensor_for_hf(name).is_some_and(|n| g.tensors.contains_key(&n)),
             None => self.names.contains_key(name) || self.joined.contains_key(name),
@@ -706,6 +740,13 @@ impl Checkpoint {
     }
 
     fn full_view(&self, name: &str) -> Result<View<'_>> {
+        if let Some(s) = self.stacked.get(name) {
+            let info = s.shard.meta.info(&s.stored).context("tensor info")?;
+            let (from, to) = info.data_offsets;
+            let row = (to - from) / info.shape[0];
+            let at = s.shard.data_start + from + s.row * row;
+            return Ok(View { dtype: info.dtype, shape: info.shape[1..].to_vec(), data: &s.shard.map[at..at + row] });
+        }
         if let Some(parts) = self.joined.get(name) {
             let (dtype, shape) = self.joined_info(name, parts)?;
             let mut bytes = Vec::new();
@@ -850,6 +891,7 @@ impl Checkpoint {
             shards: self.shards.clone(),
             names: self.names.clone(),
             joined: self.joined.clone(),
+            stacked: self.stacked.clone(),
             staged: batch,
             cut: self.cut.clone(),
             owned: Default::default(),
@@ -2203,7 +2245,7 @@ impl Checkpoint {
                 }
                 continue;
             }
-            ensure!(self.names.contains_key(&name), "{name} must be one tensor to stay on the host");
+            ensure!(self.names.contains_key(&name) || self.joined.contains_key(&name), "{name} is not in the checkpoint");
             let (row, all) = match dtype {
                 "int4s16" => {
                     let shape = self.shape_of(&name)?;
@@ -2244,8 +2286,16 @@ impl Checkpoint {
     fn host_row(&self, table: &HostTable, id: usize, out: &mut [u8]) -> Result<()> {
         let Some(pack) = &table.pack else {
             let rb = table.row_bytes;
-            out.copy_from_slice(&self.full_view(&table.name)?.data[id * rb..(id + 1) * rb]);
-            return Ok(());
+            let mut at = id * rb;
+            for part in self.parts(&table.name) {
+                let data = self.full_view(&part)?.data;
+                if at < data.len() {
+                    out.copy_from_slice(&data[at..at + rb]);
+                    return Ok(());
+                }
+                at -= data.len();
+            }
+            bail!("row {id} is past the end of {}", table.name);
         };
         let g = self.gguf.as_ref().context("a pack table needs a pack")?;
         let info = g.tensor(&pack.tensor).with_context(|| format!("{} is not in the pack", pack.tensor))?;
@@ -3509,6 +3559,7 @@ mod tests {
             shards: Default::default(),
             names: Default::default(),
             joined: Default::default(),
+            stacked: Default::default(),
             staged: None,
             cut: None,
             owned: Default::default(),

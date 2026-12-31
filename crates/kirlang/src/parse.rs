@@ -211,7 +211,7 @@ impl Parser {
             return Ok(Item::Symbol { name, ty, table, pad, default });
         }
         let item = match self.peek_ident() {
-            Some(k @ ("query" | "keys" | "values" | "mask" | "select" | "softmax" | "output" | "blocks" | "peers")) if matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) => {
+            Some(k @ ("query" | "keys" | "values" | "mask" | "select" | "softmax" | "output" | "blocks" | "peers" | "near")) if matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) => {
                 let kind = Name { text: k.to_string(), span: self.span() };
                 self.at += 1;
                 let first = Some(self.expr()?);

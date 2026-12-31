@@ -736,17 +736,29 @@ struct GatedTrace {
     inject: std::collections::BTreeMap<usize, CudaSlice<f32>>,
 }
 
-struct PreludeState {
+struct SlotState {
     name: String,
     stride: usize,
     slice: CudaSlice<f32>,
+}
+
+impl SlotState {
+    fn all(stream: &Arc<CudaStream>, spec: &Spec, slots: usize, layers: crate::state::Layers) -> Result<Vec<SlotState>> {
+        crate::state::sequence(spec)
+            .filter(|s| s.layers == layers)
+            .map(|s| {
+                let stride = s.sequence_bytes(spec).div_ceil(4);
+                Ok(SlotState { name: s.name.clone(), stride, slice: stream.alloc_zeros(stride * slots)? })
+            })
+            .collect()
+    }
 }
 
 struct PreludeBuffers {
     launch: Vec<DescribedLaunch>,
     scratch: std::collections::BTreeMap<String, CudaSlice<f32>>,
     int_scratch: std::collections::BTreeMap<String, CudaSlice<i32>>,
-    states: Vec<PreludeState>,
+    states: Vec<SlotState>,
 }
 
 impl PreludeBuffers {
@@ -756,22 +768,16 @@ impl PreludeBuffers {
             .into_iter()
             .map(|k| DescribedLaunch { name: k.name, threads: k.threads, chunk: None, tile: false, split: None, params: k.params })
             .collect();
-        let mut states = Vec::new();
-        for s in crate::state::sequence(spec).filter(|s| s.layers == crate::state::Layers::Prelude) {
-            ensure!(s.dtype == crate::state::Dtype::F32, "[[state]] {} on the prelude is not f32", s.name);
-            let stride = s.sequence_bytes(spec) / 4;
-            states.push(PreludeState { name: s.name.clone(), stride, slice: stream.alloc_zeros(stride * slots)? });
+        if let Some(s) = crate::state::sequence(spec).find(|s| s.layers == crate::state::Layers::Prelude && s.dtype != crate::state::Dtype::F32) {
+            anyhow::bail!("[[state]] {} on the prelude is not f32", s.name);
         }
+        let states = SlotState::all(stream, spec, slots, crate::state::Layers::Prelude)?;
         Ok(Some(PreludeBuffers {
             launch,
             scratch: p.scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
             int_scratch: p.int_scratch.iter().map(|(n, w)| Ok((n.clone(), stream.alloc_zeros(chunk * crate::state::dim(spec, w)?)?))).collect::<Result<_>>()?,
             states,
         }))
-    }
-
-    fn floats(&self) -> usize {
-        self.states.iter().map(|s| s.stride).sum()
     }
 }
 
@@ -1227,6 +1233,7 @@ pub struct Runtime {
     gated: Option<GatedBuffers>,
     hyper_head: GatedWeights,
     prelude: Option<PreludeBuffers>,
+    windows: Vec<SlotState>,
     ple: Option<PleBuffers>,
     tap: CudaSlice<f32>,
     inputs: Option<InputBuffers>,
@@ -1546,7 +1553,7 @@ impl Runtime {
         crate::progress::report(crate::progress::Stage::Kernels, 1, 1);
         let checkpoint = match tp {
             Some((n, rank, _)) => Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors).for_rank(crate::tp::RankCut::new(&full, crate::graph::Graph::decoder(), n, rank)?)?,
-            None => Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors),
+            None => Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors).with_stacked(spec)?,
         };
         let attached = crate::quant_cache::attach(spec, &checkpoint.files, checkpoint.is_safetensors(), role.whole() && tp.is_none())?;
         let checkpoint = checkpoint.with_quant_cache(attached);
@@ -1572,7 +1579,7 @@ impl Runtime {
         let d = &spec.dims;
         let pages = layout.pages();
         let block_elems = kv_block_bytes(spec, layout.kv_planes) / 4;
-        let prefill_limit = max_ctx.min(layout.prefill_chunk).max(layout.slots);
+        let prefill_limit = max_ctx.min(layout.prefill_chunk).max(layout.slots).min(spec.chunk_cap());
         let chunk = prefill_limit + crate::runtime::step::row_capacity(layout.slots);
         let use_mma = ctx.compute_capability()?.0 >= 8 && !spec.runtime.gemm_fp32;
         ensure!(described.iter().all(Option::is_none) || use_mma, "described attention needs the tensor core path (sm_80 or newer)");
@@ -1720,6 +1727,7 @@ impl Runtime {
                 None => None,
             },
             prelude: PreludeBuffers::new(&stream, spec, layout.slots + 1, chunk, max_ctx, &target)?,
+            windows: SlotState::all(&stream, spec, layout.slots + 1, crate::state::Layers::Attention)?,
             tap: stream.alloc_zeros(spec.hyper.as_ref().map_or(1, |h| (layout.slots + 1) * spec.tap_ring_rows() * h.taps.len() * d.hidden).max(1))?,
             ple: match spec.per_layer() {
                 Some(p) => Some(PleBuffers {
@@ -2045,7 +2053,7 @@ impl Runtime {
             "the runtime has no {:?} kernels; load it with that format in quant_plan.kernels",
             quant.format
         );
-        let ck = Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors);
+        let ck = Checkpoint::for_repo(&spec.repo)?.renamed(&spec.tensors).with_stacked(&spec)?;
         let store = moe::experts::ExpertStore::new(self.ctx.clone(), u64::MAX, self.spec.runtime.offload.spill_dir(), 0, 0);
         let global = self.layers[layer].global;
         self.stream.synchronize()?;
@@ -2099,6 +2107,10 @@ impl Runtime {
         cache.promote(&self.stream, layer, host, expert, bias)
     }
 
+    pub fn expert_gathers_ahead(&self) -> (usize, usize) {
+        (self.expert_cache.as_ref().map_or(0, |c| c.furthest_gather()), moe::experts::GATHERS_AHEAD)
+    }
+
     pub fn stall_expert_promotions(&self, ms: u64) {
         if let Some(c) = &self.expert_cache {
             c.stall_promotions(ms);
@@ -2127,7 +2139,7 @@ impl Runtime {
         let mut hosts = self.layers.iter().filter_map(|l| l.moe.as_ref().and_then(|x| x.host.as_ref())).peekable();
         let cached = expert_cache_mode(&self.spec) && hosts.peek().is_some();
         let policy = crate::offload::effective_policy(off.policy, hosts.all(|h| h.is_pinned()));
-        cached && policy != crate::offload::Policy::Score && !off.async_gather
+        cached && policy != crate::offload::Policy::Score
     }
 
     fn map_kv(&mut self, blocks: &[u32]) -> Result<()> {
@@ -3276,7 +3288,7 @@ impl Runtime {
     pub fn acquire_state(&mut self, slot: usize) -> Result<()> {
         ensure!(slot <= self.slots, "slot {slot} out of {}", self.slots);
         self.block_forget(slot);
-        self.zero_prelude_state(slot)?;
+        self.zero_slot_states(slot)?;
         let need = self.state_slot_bytes();
         let free = self.ctx.mem_get_info().map(|(f, _)| f).unwrap_or(usize::MAX);
         if self.mixer.is_some() {
@@ -3301,43 +3313,50 @@ impl Runtime {
         Ok(())
     }
 
-    fn zero_prelude_state(&mut self, slot: usize) -> Result<()> {
-        let Some(pb) = self.prelude.as_mut() else { return Ok(()) };
-        for s in &mut pb.states {
-            self.stream.memset_zeros(&mut s.slice.slice_mut(slot * s.stride..(slot + 1) * s.stride))?;
+    fn slot_states(&self) -> impl Iterator<Item = &SlotState> {
+        self.prelude.iter().flat_map(|pb| &pb.states).chain(&self.windows)
+    }
+
+    fn slot_states_mut(&mut self) -> impl Iterator<Item = &mut SlotState> {
+        self.prelude.iter_mut().flat_map(|pb| &mut pb.states).chain(&mut self.windows)
+    }
+
+    fn zero_slot_states(&mut self, slot: usize) -> Result<()> {
+        let stream = self.stream.clone();
+        for s in self.slot_states_mut() {
+            stream.memset_zeros(&mut s.slice.slice_mut(slot * s.stride..(slot + 1) * s.stride))?;
         }
         Ok(())
     }
 
-    pub(super) fn prelude_floats(&self) -> usize {
-        self.prelude.as_ref().map_or(0, PreludeBuffers::floats)
+    pub(super) fn slot_state_floats(&self) -> usize {
+        self.slot_states().map(|s| s.stride).sum()
     }
 
-    pub(super) fn prelude_to(&self, slot: usize, dst: &mut cudarc::driver::CudaViewMut<f32>) -> Result<()> {
-        let Some(pb) = &self.prelude else { return Ok(()) };
+    pub(super) fn slot_states_to(&self, slot: usize, dst: &mut cudarc::driver::CudaViewMut<f32>) -> Result<()> {
         let mut at = 0;
-        for s in &pb.states {
+        for s in self.slot_states() {
             self.stream.memcpy_dtod(&s.slice.slice(slot * s.stride..(slot + 1) * s.stride), &mut dst.slice_mut(at..at + s.stride))?;
             at += s.stride;
         }
         Ok(())
     }
 
-    pub(super) fn prelude_host(&self, slot: usize) -> Result<Vec<f32>> {
-        let Some(pb) = &self.prelude else { return Ok(Vec::new()) };
-        let mut out = Vec::with_capacity(pb.floats());
-        for s in &pb.states {
+    pub(super) fn slot_states_host(&self, slot: usize) -> Result<Vec<f32>> {
+        let mut out = Vec::with_capacity(self.slot_state_floats());
+        for s in self.slot_states() {
             out.extend(self.stream.clone_dtoh(&s.slice.slice(slot * s.stride..(slot + 1) * s.stride))?);
         }
         Ok(out)
     }
 
-    pub(super) fn prelude_from(&mut self, slot: usize, host: &[f32]) -> Result<()> {
-        let Some(pb) = self.prelude.as_mut() else { return Ok(()) };
-        ensure!(host.len() == pb.floats(), "prelude state of {} values, expected {}", host.len(), pb.floats());
+    pub(super) fn slot_states_from(&mut self, slot: usize, host: &[f32]) -> Result<()> {
+        let want = self.slot_state_floats();
+        ensure!(host.len() == want, "per sequence state of {} values, expected {want}", host.len());
+        let stream = self.stream.clone();
         let mut at = 0;
-        for s in &mut pb.states {
-            self.stream.memcpy_htod(&host[at..at + s.stride], &mut s.slice.slice_mut(slot * s.stride..(slot + 1) * s.stride))?;
+        for s in self.slot_states_mut() {
+            stream.memcpy_htod(&host[at..at + s.stride], &mut s.slice.slice_mut(slot * s.stride..(slot + 1) * s.stride))?;
             at += s.stride;
         }
         Ok(())
@@ -3364,7 +3383,7 @@ impl Runtime {
         ensure!(seq < self.slots, "slot {seq} out of {}", self.slots);
         self.mtp_forget(seq);
         self.forget_deferred(seq)?;
-        self.zero_prelude_state(seq)?;
+        self.zero_slot_states(seq)?;
         if self.mixer.is_some() {
             return self.zero_mixer_state(seq);
         }

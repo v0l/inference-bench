@@ -1,0 +1,8 @@
+kernel kv_share_q_unit over nope_dim per group threads 128 {
+    param x: f32 activation read;
+    param out: f32 activation write;
+    const eps = 1e-6;
+    let v = x[row * qkv_row + grp * head_dim + rotary_dim + i];
+    let total = reduce sum(v * v);
+    out[row * heads * nope_dim + grp * nope_dim + i] = v * rsqrt(total / width + eps);
+}

@@ -1,7 +1,7 @@
 family = "scan_attention"
 kind = "kir-kernel"
 name = "v4_swa_attn"
-threads = 128
+threads = 512
 
 [geometry]
 k_width = "head_dim"

@@ -1,0 +1,8 @@
+kernel kv_share_act over dyn_rank per group threads 128 {
+    param x: f32 activation read;
+    param g: f32 activation read;
+    param out: f32 activation write;
+    let v = x[row * heads * dyn_rank + grp * dyn_rank + i];
+    let u = g[row * heads * dyn_rank + grp * dyn_rank + i];
+    out[row * heads * dyn_rank + grp * dyn_rank + i] = silu(v) * u;
+}

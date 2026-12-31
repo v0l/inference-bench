@@ -303,6 +303,7 @@ impl Runtime {
                 b.arg(&self.pre.hyper_part).arg(&self.pre.hyper_count);
                 kir::rows::hyper_splits(&self.target, (self.spec.hyper.as_ref().map_or(1, |h| h.streams) * self.spec.dims.hidden) as u32)
             }
+            Op::HyperPost => kir::rows::hyper_splits(&self.target, self.spec.dims.hidden as u32),
             _ => 1,
         };
         unsafe { b.launch(LaunchConfig { grid_dim: (blocks, n as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: 0 }) }?;
@@ -348,6 +349,7 @@ impl Runtime {
                 "pages" => self.pages as f64,
                 "pos_step" => f64::from(pos_step),
                 "row_step" => f64::from(row_step),
+                kir::scan::SLOT_BASE => f64::from(if run.bb.is_some() { 0 } else { self.seq }),
                 name => numbers(spec_node.bind.get(name).with_context(|| format!("param {name:?} is not bound"))?)?,
             };
             ints[i] = v as i32;
@@ -386,6 +388,9 @@ impl Runtime {
                                 None => b.arg(self.scratch.get(other).with_context(|| format!("no scratch buffer {other:?}"))?),
                             },
                         },
+                        Bind::State { state } if self.windows.iter().any(|s| s.name == *state) => {
+                            b.arg(&self.windows.iter().find(|s| s.name == *state).with_context(|| format!("no per sequence state {state:?}"))?.slice)
+                        }
                         Bind::State { state } => {
                             let at = crate::state::positional(&self.spec).position(|s| s.name == *state).with_context(|| format!("no per token state {state:?}"))?;
                             b.arg(&self.buf.caches[at])

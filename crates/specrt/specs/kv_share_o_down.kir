@@ -1,0 +1,7 @@
+kernel kv_share_o_down over dyn_rank per group threads 128 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    let acc = sum(k < kv_heads * head_dim) x[row * heads * kv_heads * head_dim + grp * kv_heads * head_dim + k] * w[grp * kv_heads * head_dim * dyn_rank + k * dyn_rank + i];
+    y[row * heads * dyn_rank + grp * dyn_rank + i] = acc;
+}

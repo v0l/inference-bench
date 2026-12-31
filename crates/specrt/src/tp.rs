@@ -226,6 +226,7 @@ pub fn supports(spec: &Spec, tp: usize) -> Result<()> {
     ensure!(spec.dims.intermediate.is_multiple_of(tp), "tp {tp} does not divide the intermediate size {} of {}", spec.dims.intermediate, spec.name);
     if tp > 1 {
         crate::allreduce::bail_unsupported(tp)?;
+        ensure!(!crate::state::keeps_windows(spec), "tp does not split attention layers that read another layer's keys and values yet ({})", spec.name);
         if described_projections(spec) {
             ensure!(!spec.attention.tp_split.is_empty(), "the attention of {} has its own projections and no [attention] tp_split that says how they divide", spec.name);
             ensure!(spec.attention.o_cols_by.is_empty(), "tp does not split an o projection whose width changes by layer yet ({})", spec.name);

@@ -332,7 +332,7 @@ pub struct CostModel {
     per_rank: bool,
     shared_kv: bool,
     prelude_layers: Vec<usize>,
-    reads_from: Vec<usize>,
+    reads_span: Vec<(usize, usize)>,
 }
 
 const ALLREDUCES_PER_LAYER: f64 = 2.0;
@@ -375,8 +375,9 @@ impl CostModel {
                     LayerKind::DeltaNet => (0, state_per_seq),
                     _ => {
                         let bytes = kv_per_token(attention_index) * context as u64;
+                        let window = crate::state::sequence_bytes_at(spec, attention_index);
                         attention_index += 1;
-                        (bytes, 0)
+                        (bytes, window)
                     }
                 };
                 let traffic = kv_bytes as f64 * rows + 2.0 * state_bytes as f64 * rows;
@@ -399,7 +400,7 @@ impl CostModel {
             hop_bytes_per_element: 4,
             max_tp: usize::MAX,
             prelude_layers: spec.prelude.as_ref().map_or_else(Vec::new, |p| p.layers.clone()),
-            reads_from: (0..spec.layers.count).map(|l| spec.reads_from(l)).collect(),
+            reads_span: (0..spec.layers.count).map(|l| spec.reads_span(l)).collect(),
             tp_refused: (2..=kir::allreduce::MAX_RANKS as usize).filter_map(|tp| crate::tp::supports(spec, tp).err().map(|e| (tp, format!("{e:#}")))).collect(),
             per_rank: false,
             shared_kv: crate::tp::described_projections(spec),
@@ -642,12 +643,15 @@ struct StageFit {
     stage: Stage,
 }
 
-pub(crate) fn cut_refusal(name: &str, prelude: &[usize], reads_from: impl Fn(usize) -> usize, start: usize, end: usize) -> Option<String> {
+pub(crate) fn cut_refusal(name: &str, prelude: &[usize], reads: impl Fn(usize) -> (usize, usize), start: usize, end: usize) -> Option<String> {
     if start != 0 && prelude.iter().any(|l| (start..end).contains(l)) {
         return Some(format!("layers {start}..{end} of {name} hold a prelude layer, which needs the token history only the first stage has"));
     }
-    let l = (start..end).find(|&l| reads_from(l) < start)?;
-    Some(format!("layer {l} of {name} reads state of layer {}, which the cut at {start} puts on another stage", reads_from(l)))
+    (start..end).find_map(|l| {
+        let (first, last) = reads(l);
+        let (source, cut) = if first < start { (first, start) } else { (last, end) };
+        (first < start || last >= end).then(|| format!("layer {l} of {name} reads state of layer {source}, which the cut at {cut} puts on another stage"))
+    })
 }
 
 fn hop_between(devices: &[Device], from: usize, to: usize, bytes: f64) -> f64 {
@@ -674,7 +678,7 @@ fn fit_stage(model: &CostModel, device_index: usize, device: &Device, start: usi
         return Err(format!("{} runs on the wgpu backend and can't take layers of {}: {why} (#491)", device.name, model.name));
     }
     let slice = &model.layers[start..end];
-    if let Some(why) = cut_refusal(&model.name, &model.prelude_layers, |l| model.reads_from.get(l).copied().unwrap_or(l), start, end) {
+    if let Some(why) = cut_refusal(&model.name, &model.prelude_layers, |l| model.reads_span.get(l).copied().unwrap_or((l, l)), start, end) {
         return Err(why);
     }
     let mut weights: u64 = slice.iter().map(|l| l.weight_bytes).sum();

@@ -48,7 +48,7 @@ impl Family {
                 "moe_group_up_mx",
                 "moe_group_down_mx",
             ],
-            Family::ExpertTable => &["moe_gather", "moe_wait", "moe_up_t_bf16", "moe_up_t_fp4", "moe_up_t_fp8", "moe_up_t_mx", "moe_down_t_bf16", "moe_down_t_fp4", "moe_down_t_fp8", "moe_down_t_mx"],
+            Family::ExpertTable => &["moe_gather", "moe_up_t_bf16", "moe_up_t_fp4", "moe_up_t_fp8", "moe_up_t_mx", "moe_down_t_bf16", "moe_down_t_fp4", "moe_down_t_fp8", "moe_down_t_mx"],
             Family::ExpertsGgml => &["moe_up_gg", "moe_down_gg", "moe_up_t_gg", "moe_down_t_gg", "moe_group_up_gg", "moe_group_down_gg"],
             Family::ExpertsTrellis => &["moe_up_tr", "moe_down_tr"],
             Family::ExpertTrellisTable => &["moe_up_t_tr", "moe_down_t_tr"],
@@ -93,7 +93,10 @@ pub const LOGIT_TOKENS: usize = 4;
 pub const ROUTE_THREADS: u32 = 32;
 pub const PERMUTE_THREADS: u32 = 1024;
 pub const GATHER_THREADS: u32 = 64;
-pub const GATHER_HEADER: usize = 2;
+pub const GATHER_ROUTED: usize = 0;
+pub const GATHER_SERVED: usize = 1;
+pub const GATHER_ASKED: usize = 2;
+pub const GATHER_HEADER: usize = 3;
 pub const GATHER_MAX_PAIRS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

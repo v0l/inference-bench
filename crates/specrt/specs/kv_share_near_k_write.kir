@@ -1,0 +1,24 @@
+kir-kernel kv_share_near_k_write {
+    args {
+        layers = "near_k_layers";
+        ring = "near_ring";
+        rows = "kv_heads";
+        sink = "near_sink";
+        src_offset = "q_dim";
+        src_row = "qkv_row";
+        width = "head_dim";
+    }
+    family = "ring_write";
+    param = [
+        { access = "read", name = "src", role = "activation", type = "f32" },
+        { access = "write", name = "dst", role = "activation", type = "bf16" },
+        { access = "read", name = "pos", role = "activation", type = "i32" },
+        { access = "read", name = "layer", role = "value", type = "i32" },
+        { access = "read", name = "pos_step", role = "value", type = "i32" },
+        { access = "read", name = "row_step", role = "value", type = "i32" },
+        { access = "read", name = "slots", role = "activation", type = "i32" },
+        { access = "read", name = "slot", role = "value", type = "i32" },
+        { access = "read", name = "slot_base", role = "value", type = "i32" },
+    ];
+    threads = 128;
+}

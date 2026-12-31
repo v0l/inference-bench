@@ -1,0 +1,12 @@
+kernel kv_share_o_add over head_dim per group threads 128 {
+    param own: f32 activation read;
+    param lin: f32 activation read;
+    param delta: f32 activation read;
+    param out: f32 activation write;
+    const eps = 1e-6;
+    let o = own[row * heads * head_dim + grp * head_dim + i];
+    let v = lin[row * heads * head_dim + grp * head_dim + i];
+    let e = delta[row * heads * head_dim + grp * head_dim + i];
+    let total = reduce sum(v * v);
+    out[row * heads * head_dim + grp * head_dim + i] = o + v + tanh(e) * sqrt(total / width + eps);
+}
