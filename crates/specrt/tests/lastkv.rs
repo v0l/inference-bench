@@ -233,6 +233,18 @@ fn the_default_server_options_serve_it_and_asking_for_drafts_says_why_not() {
 }
 
 #[test]
+fn a_window_needs_delta_net_layers_to_be_saved_with_and_a_cross_state_does_not() {
+    let mut s = engine();
+    assert!(specrt::state::keeps_windows(&s));
+    s.linear_attention = None;
+    let why = format!("{:#}", specrt::state::validate(&s).unwrap_err());
+    assert!(why.contains("delta-net"), "{why}");
+    let whisper = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/speech/tiny-whisper/config.json")).unwrap();
+    let w = Spec::from_hf_config_serving(&whisper).or_else(|_| Spec::describe_hf_config(&whisper)).unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(!specrt::state::keeps_windows(&w));
+}
+
+#[test]
 fn a_cut_that_parts_a_reader_from_its_owner_is_refused() {
     let s = engine();
     let model = specrt::placement::CostModel::new(&s, MAX_CTX, 1);
