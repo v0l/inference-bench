@@ -1682,6 +1682,10 @@ impl<E: Executor> Scheduler<E> {
             .map(|((i, r), s)| crate::drafts::WindowRow { outlook: &running[*i].outlook, sampled: r.sampling.temperature > 0.0, room: s.max_accept.min(limit) })
             .collect();
         let who = chooser.sequences(&asked);
+        let (rooms, sampled): (Vec<usize>, Vec<bool>) = asked.iter().map(|a| (a.room, a.sampled)).unzip();
+        for ((i, _), &w) in rows.iter().zip(&who) {
+            self.running[*i].outlook.asked(w);
+        }
         let drafting: Vec<SpecRow> = spec.iter().zip(&who).filter(|(_, w)| **w).map(|(s, _)| *s).collect();
         if drafting.is_empty() {
             return Ok(false);
@@ -1697,10 +1701,12 @@ impl<E: Executor> Scheduler<E> {
             stated.push(d.iter().flat_map(|d| d.confidence.iter().take(limit)).map(|&c| crate::drafts::stated_chance(c)).collect());
             drafts.push(d.map(|d| d.tokens).unwrap_or_default());
         }
+        let running = &self.running;
+        let asked: Vec<crate::drafts::WindowRow> =
+            rows.iter().zip(rooms.iter().zip(&sampled)).map(|((i, _), (&room, &sampled))| crate::drafts::WindowRow { outlook: &running[*i].outlook, sampled, room }).collect();
         let windows = chooser.windows(&asked, &stated);
-        let sampled: Vec<bool> = asked.iter().map(|a| a.sampled).collect();
-        for (((i, _), s), sampled) in rows.iter().zip(&stated).zip(&sampled).filter(|((_, s), _)| !s.is_empty()) {
-            chooser.look_ahead(&mut self.running[*i].outlook, *sampled, s);
+        for ((((i, _), s), sampled), &w) in rows.iter().zip(&stated).zip(&sampled).zip(&windows).filter(|(((_, s), _), _)| !s.is_empty()) {
+            chooser.look_ahead(&mut self.running[*i].outlook, *sampled, s, w > 0);
         }
         report.draft_secs = draft_secs;
         if windows.iter().all(|&w| w == 0) {
@@ -1717,6 +1723,8 @@ impl<E: Executor> Scheduler<E> {
         let load = self.exec.expert_load_secs() - loaded;
         let chooser = self.windows.as_mut().expect("checked above");
         chooser.observe_verify(rows.len() + windows.iter().sum::<usize>(), secs, load);
+        let accepted: usize = out.iter().map(|o| o.len() - 1).sum();
+        tracing::debug!(sequences = rows.len(), drafted = drafting.len(), ?windows, accepted, draft_ms = draft_secs * 1e3, verify_ms = secs * 1e3, load_ms = load * 1e3, "block draft round");
         for ((s, sampled), o) in stated.iter().zip(&sampled).zip(&out) {
             chooser.observe_accepts(*sampled, s, o.len() - 1);
         }
@@ -2010,6 +2018,7 @@ impl<E: Executor> Scheduler<E> {
             if windowed {
                 let load = self.exec.expert_load_secs() - loaded;
                 self.windows.as_mut().expect("windowed").observe_plain(rows.len(), report.decode_secs, load);
+                tracing::debug!(sequences = rows.len(), draft_ms = report.draft_secs * 1e3, decode_ms = report.decode_secs * 1e3, load_ms = load * 1e3, "plain round");
             }
             if let Some(c) = self.chooser.as_mut()
                 && rows.len() <= cap
