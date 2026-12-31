@@ -327,6 +327,37 @@ fn a_cached_prefix_resumes_in_another_slot_with_the_readers_window() {
     assert_eq!(decode(&mut rt, 1, first, r.tokens.len(), r.greedy.len() - 1), r.greedy);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sequence_parked_on_the_host_or_disk_resumes_with_the_shared_kv_and_the_window() {
+    let r = reference();
+    let disk = std::env::temp_dir().join(format!("lastkv-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&disk).unwrap();
+    for nvme in [None, Some(disk.display().to_string())] {
+        let mut s = engine();
+        s.runtime.offload.nvme_path = nvme.clone();
+        let mut rt = runtime_of(&s, 2, WINDOW);
+        let home: Vec<u32> = (0..pages() as u32).collect();
+        let away: Vec<u32> = (pages() as u32..2 * pages() as u32).rev().collect();
+        rt.set_block_table(0, &home).unwrap();
+        rt.set_block_table(1, &away).unwrap();
+        let first = prefill(&mut rt, 0, &r.tokens, 0, WINDOW);
+        let before = decode(&mut rt, 0, first, r.tokens.len(), 2);
+        let parked = rt.park(0, &home).unwrap();
+        let window: usize = specrt::state::sequence(&s).filter(|x| specrt::state::windowed(x)).map(|x| x.sequence_bytes(&s)).sum();
+        assert!(parked.bytes >= home.len() * specrt::state::kv_block_bytes(&s, 2) + window, "{} bytes parked", parked.bytes);
+        let other: Vec<u32> = r.tokens.iter().rev().copied().collect();
+        for slot in [0, 1] {
+            rt.reset_slot(slot).unwrap();
+            prefill(&mut rt, slot, &other, 0, WINDOW);
+        }
+        rt.resume(1, &away, &parked).unwrap();
+        let after = decode(&mut rt, 1, *before.last().unwrap(), r.tokens.len() + 2, r.greedy.len() - 3);
+        assert_eq!([&before[..2], &after[..]].concat(), r.greedy, "swap to {nvme:?}");
+    }
+    std::fs::remove_dir_all(&disk).unwrap();
+}
+
 fn turns(cache: bool) -> (Vec<Vec<u32>>, Vec<usize>) {
     use specrt::sched::{Config, Event, GpuExecutor, Request, Scheduler};
     let layout = Layout { max_ctx: MAX_CTX, slots: 2, kv_blocks: 3 * pages(), prefill_chunk: 64, kv_planes: 1, kv_headroom: 0, state_on_demand: true };

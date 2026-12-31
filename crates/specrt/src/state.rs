@@ -259,6 +259,7 @@ pub fn validate(spec: &Spec) -> Result<()> {
             ensure!(named(spec, want).is_some_and(|s| s.per == Per::Sequence && s.layers == Layers::Linear), "delta-net layers need a per sequence [[state]] named {want:?}");
         }
     }
+    ensure!(!spec.state.iter().any(windowed) || spec.linear_attention.is_some(), "a per sequence attention [[state]] is saved with the delta-net state, and this model has no delta-net layers");
     ensure!(positional(spec).count() <= 8, "at most eight per token [[state]] caches are supported");
     ensure!(!spec.runtime.kv_dtype.is_fp8() || is_stock(&spec.state), "fp8 KV needs the stock k and v states");
     ensure!(spec.runtime.ssm_dtype.is_f32() || (spec.linear_attention.is_some() && spec.mixer.is_none()), "[runtime] ssm_dtype applies to delta-net layers only, and this model has none");
