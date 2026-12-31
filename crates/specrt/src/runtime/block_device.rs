@@ -126,7 +126,8 @@ struct Verify {
 
 impl Verify {
     fn new(rt: &Runtime, k: usize) -> Result<Verify> {
-        let seqs = rt.slots.min(rt.chunk / (k + 1)).max(1);
+        let asked = rt.spec.mtp.as_ref().and_then(|m| m.max_batch).unwrap_or(rt.slots);
+        let seqs = rt.slots.min(asked).min(rt.chunk / (k + 1)).max(1);
         let rows = seqs * (k + 1);
         let (s, a) = (&rt.stream, &rt.spec.attention);
         let parts = if a.node.is_empty() { rows * a.heads * crate::codegen::decode_splits(rt.max_ctx) } else { 1 };
