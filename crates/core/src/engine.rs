@@ -687,9 +687,11 @@ fn slot_index(slots: &[Slot], model: Option<&str>) -> Option<usize> {
     }
 }
 
-fn publish(shared: &Shared, slots: &[Slot], parked: &[Parked]) {
-    *shared.loaded.lock().unwrap() = slots.iter().map(|s| s.info.clone()).collect();
+fn publish<'a>(shared: &'a Shared, slots: &[Slot], parked: &[Parked]) -> std::sync::MutexGuard<'a, Vec<Loaded>> {
     *shared.suspended.lock().unwrap() = parked.iter().map(|p| p.info.clone()).collect();
+    let mut list = shared.loaded.lock().unwrap();
+    *list = slots.iter().map(|s| s.info.clone()).collect();
+    list
 }
 
 fn drop_stats(shared: &Shared, model_id: &str) {
@@ -711,8 +713,10 @@ fn logged(what: &str, model: Option<&str>, e: BackendError) -> BackendError {
 fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wake: Wake, factory: Factory, serving: ServingFactory, gpu: GpuSampler) {
     let mut slots: Vec<Slot> = Vec::new();
     let mut parked: Vec<Parked> = Vec::new();
-    let emit = |e: EngineEvent| {
+    let announce = |slots: &[Slot], parked: &[Parked], e: EngineEvent| {
+        let list = publish(&shared, slots, parked);
         let _ = events.send(e);
+        drop(list);
         wake();
     };
     let mut resume_reply: Option<Sender<Result<(), BackendError>>> = None;
@@ -745,8 +749,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                         parked.retain(|p| !p.info.answers_to(name));
                     }
                 }
-                publish(&shared, &slots, &parked);
-                emit(EngineEvent::Unloaded);
+                announce(&slots, &parked, EngineEvent::Unloaded);
             }
             Command::Suspend { model, done } => {
                 let targets: Vec<usize> = match model.as_deref() {
@@ -761,8 +764,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     parked.push(Parked { info: s.info, load: s.reload });
                 }
                 if any {
-                    publish(&shared, &slots, &parked);
-                    emit(EngineEvent::Unloaded);
+                    announce(&slots, &parked, EngineEvent::Unloaded);
                 }
                 let _ = done.send(any);
             }
@@ -799,11 +801,11 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     engine: engine.clone(),
                     alongside: true,
                 };
-                let reply_failure = |e: BackendError, resume_reply: &mut Option<Sender<Result<(), BackendError>>>| {
+                let reply_failure = |e: BackendError, slots: &[Slot], parked: &[Parked], resume_reply: &mut Option<Sender<Result<(), BackendError>>>| {
+                    announce(slots, parked, EngineEvent::LoadFailed(e.clone()));
                     if let Some(done) = resume_reply.take() {
-                        let _ = done.send(Err(e.clone()));
+                        let _ = done.send(Err(e));
                     }
-                    emit(EngineEvent::LoadFailed(e));
                 };
                 let options = format!(
                     "ctx {max_ctx:?} seqs {max_num_seqs:?} kv_cache_bytes {kv_cache_bytes:?} profile {:?} overrides {:?} solved {}",
@@ -822,12 +824,13 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     parked.retain(|p| !matches!(&p.load, Command::Load { model_id: m, .. } if *m == model_id));
                     let limit = shared.max_loaded.load(Ordering::Relaxed).max(1);
                     if slots.len() >= limit {
-                        publish(&shared, &slots, &parked);
                         reply_failure(
                             load.failed(&BackendError::new(
                                 ErrorKind::Unavailable,
                                 format!("{display} was not loaded: {} model(s) are loaded and the limit is {limit}. Unload one first", slots.len()),
                             )),
+                            &slots,
+                            &parked,
                             &mut resume_reply,
                         );
                         continue;
@@ -839,8 +842,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                     }
                     parked.clear();
                 }
-                publish(&shared, &slots, &parked);
-                emit(EngineEvent::Loading(display.clone()));
+                announce(&slots, &parked, EngineEvent::Loading(display.clone()));
                 let started = Instant::now();
                 let before = gpu();
                 let vram_before = crate::gpu::used_total(&before).map(|(used, _)| used);
@@ -906,14 +908,13 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
                         }
                         shared.lives.lock().unwrap().push(Live::new(&model_id));
                         slots.push(Slot { info: info.clone(), backend: o.backend, reload });
-                        publish(&shared, &slots, &parked);
+                        load.ready();
+                        announce(&slots, &parked, EngineEvent::Loaded(info));
                         if let Some(done) = resume_reply.take() {
                             let _ = done.send(Ok(()));
                         }
-                        load.ready();
-                        emit(EngineEvent::Loaded(info));
                     }
-                    Err(e) => reply_failure(load.failed(&e), &mut resume_reply),
+                    Err(e) => reply_failure(load.failed(&e), &slots, &parked, &mut resume_reply),
                 }
             }
             Command::Media { model, job, events: out, cancel } => {
@@ -1034,7 +1035,7 @@ fn run(inbox: Receiver<Command>, events: Sender<EngineEvent>, shared: Shared, wa
     }
     shared.stats.lock().unwrap().clear();
     shared.lives.lock().unwrap().clear();
-    publish(&shared, &[], &[]);
+    drop(publish(&shared, &[], &[]));
 }
 
 #[cfg(test)]
@@ -1613,6 +1614,26 @@ mod tests {
                 EngineEvent::LoadFailed(err) => panic!("{err}"),
                 _ => {}
             }
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_loaded_list_is_never_visible_before_its_event() {
+        let e = two_models();
+        let queued = |loaded: bool| {
+            let start = Instant::now();
+            while e.loaded().is_some() != loaded {
+                assert!(start.elapsed() < Duration::from_secs(10), "the list never changed");
+                std::hint::spin_loop();
+            }
+            e.events.try_iter().collect::<Vec<_>>()
+        };
+        for round in 0..200 {
+            e.send(load("a", "A"));
+            let seen = queued(true);
+            assert!(matches!(seen.last(), Some(EngineEvent::Loaded(_))), "round {round}: {seen:?}");
+            e.send(Command::Unload { model: None });
+            assert_eq!(queued(false), [EngineEvent::Unloaded], "round {round}");
         }
     }
 
