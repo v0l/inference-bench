@@ -31,6 +31,6 @@ for r in $(seq "$rounds"); do
     for arm in old new old; do
         exe=/tmp/ab1136/old
         [ "$arm" = new ] && exe=$new
-        echo "round $r $arm: $(gpu "$exe" --ignored --exact real_122b_batch_8_decode_speed --nocapture 2>&1 | grep -o '[0-9.]* tok/s')"
+        echo "round $r $arm: $(gpu "$exe" --ignored real_122b_batch_8_decode_speed --nocapture 2>&1 | grep -o '[0-9.]* tok/s')"
     done
 done
