@@ -121,7 +121,7 @@ Parser and rope ids are named by format. Old ids still load and log a deprecatio
 
 `/props` reports the new ids. There is no `API_VERSION` in this repo to bump.
 
-`tool_call_list`, `bare_json` and `functools_list` are inferred from the chat template (`ToolFormat`). A template that only lists tools with `<|tool|>` and never shows a call (the Phi-4-mini one) is inferred as `functools_list`, but nothing in its prompt tells the model to write `functools[...]`. That parser is unverified on a real checkpoint; set `tool_parser` explicitly if a model needs another format.
+`tool_call_list`, `bare_json`, `functools_list` and `dsml` (DeepSeek V4.1 `<｜DSML｜ calls>` blocks) are inferred from the chat template (`ToolFormat`). `tool_choice` `required` or named is not supported with `dsml` and is refused with a 400. A template that only lists tools with `<|tool|>` and never shows a call (the Phi-4-mini one) is inferred as `functools_list`, but nothing in its prompt tells the model to write `functools[...]`. That parser is unverified on a real checkpoint; set `tool_parser` explicitly if a model needs another format.
 
 ## Metrics
 
