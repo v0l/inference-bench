@@ -50,7 +50,7 @@ fn the_sampled_gpus_are_the_ones_cuda_opens_by_the_same_ordinal() {
         .into_iter()
         .filter(|mask| {
             let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "--nocapture", "the_sampled_gpus_are_the_ones_cuda_opens_by_the_same_ordinal"])
+                .args(["--ignored", "--exact", "--nocapture", "visible_gpus::the_sampled_gpus_are_the_ones_cuda_opens_by_the_same_ordinal"])
                 .env(CHILD, "1")
                 .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
                 .env("CUDA_VISIBLE_DEVICES", mask)

@@ -13,7 +13,7 @@ Same GEMV kernel both ways (the shared `down_proj_f4` and `qkv_proj` emissions, 
 
 Pinned host buffers are allocated with `CU_MEMHOSTALLOC_DEVICEMAP`, 21 to 32 distinct matrices (about 1.5 GB) rotate so no run is served from cache. A chain is 32 calls timed with events on the compute stream, 21 paired rounds, order alternating each round, per chain time in microseconds, the ratio of each pair is the unit. Outputs of both paths are compared word for word (float bits) on 4 matrices per shape: identical, and not all zero.
 
-Harness: `crates/specrt/tests/host_pinned_gemv.rs`, run as `SPECRT_HOST_PINNED_OUT=<file> ~/.agents/bin/gpu-run 1 --min-free 2000 -- <test binary> --ignored --nocapture`. GPU1, RTX PRO 6000 Max-Q, 188 SMs, user app on GPU0 untouched.
+Harness: `crates/specrt/tests/host_pinned_gemv.rs`, run as `SPECRT_HOST_PINNED_OUT=<file> ~/.agents/bin/gpu-run 1 --min-free 2000 -- <gpu test binary> host_pinned_gemv:: --ignored --nocapture`. GPU1, RTX PRO 6000 Max-Q, 188 SMs, user app on GPU0 untouched.
 
 ## Results
 

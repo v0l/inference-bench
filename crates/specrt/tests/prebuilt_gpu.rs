@@ -100,7 +100,7 @@ fn a_prebuilt_set_loads_without_nvrtc_and_gives_the_same_logits() {
     for f in &hidden {
         cmd.arg("--ro-bind").arg("/dev/null").arg(f);
     }
-    cmd.arg(std::env::current_exe().unwrap()).args(["--exact", "a_prebuilt_set_loads_without_nvrtc_and_gives_the_same_logits", "--include-ignored", "--nocapture"]).env(CHILD, &work);
+    cmd.arg(std::env::current_exe().unwrap()).args(["--exact", "prebuilt_gpu::a_prebuilt_set_loads_without_nvrtc_and_gives_the_same_logits", "--include-ignored", "--nocapture"]).env(CHILD, &work);
     let status = cmd.status().unwrap();
     assert!(status.success(), "the load without NVRTC failed");
     let key = std::fs::read_to_string(work.join("key")).unwrap();

@@ -35,7 +35,7 @@ cargo build --release -p inference-bench-specrt --bin haru
 $G /tmp/haru-1430/bin/python scripts/haru_eval.py pairs /tmp/haru1489/cmp/ref-f32-greedy.free.wav,/tmp/haru1489/ref-f32-greedy/reply.wav
 
 cargo test --release -p inference-bench-specrt --test gpu --no-run
-~/.agents/bin/gpu-run 1 --min-free 20000 -- <haru_real_gpu binary> --ignored --test-threads=1
+~/.agents/bin/gpu-run 1 --min-free 20000 -- <gpu test binary> haru_real_gpu:: --ignored --test-threads=1
 ```
 
 `haru_gpu1.sh` refuses to run without `CUDA_VISIBLE_DEVICES` set to a card other than 0 and passes it through `systemd-run` (which drops it otherwise: the first trace attempt landed on GPU0 and hit OOM on load). Each reference trace takes about 4 s on GPU1 and each engine comparison 3 s. `haru_trace.py` drives the package's own `DuplexSession` and only wraps `embed`, `codec.sample`, `head.sample`, `sample_token` and `build_prompt` to record (and, with `--teacher`, to replay) their values, so the step order is the reference's.
