@@ -30,15 +30,17 @@ cargo_run() {
 
 suites=${GATE_SUITES:-allreduce tp}
 
+binary_of() { [ "$1" = tp ] && echo suite || echo gpu; }
+
 build_tests() {
-  for s in $suites; do cargo_run test --release -p inference-bench-specrt --test "$s" --no-run; done
+  for s in $suites; do cargo_run test --release -p inference-bench-specrt --test "$(binary_of "$s")" --no-run; done
 }
 
 virtual_tests() {
   for s in $suites; do
     case "$s" in
-    allreduce) cargo_run test --release -p inference-bench-specrt --test allreduce -- --ignored --nocapture --test-threads=1 --skip two_gpu ;;
-    *) cargo_run test --release -p inference-bench-specrt --test "$s" -- --ignored --nocapture --test-threads=1 ;;
+    allreduce) cargo_run test --release -p inference-bench-specrt --test gpu -- allreduce:: --ignored --nocapture --test-threads=1 --skip two_gpu ;;
+    *) cargo_run test --release -p inference-bench-specrt --test "$(binary_of "$s")" -- "$s::" --ignored --nocapture --test-threads=1 ;;
     esac
   done
 }

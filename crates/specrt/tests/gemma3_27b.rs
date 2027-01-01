@@ -1,3 +1,4 @@
+use crate::support::ids;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{ActQuant, Quant, Spec};
 use std::path::PathBuf;
@@ -21,10 +22,6 @@ fn the_gemma3_27b_fp8_config_maps_through_the_family_spec() {
     assert!(spec.dims.tie_embeddings && spec.norm.sandwich && spec.norm.unit_offset);
     let v = spec.vision.unwrap();
     assert_eq!((v.config.tokens_per_tile(), v.config.out_hidden_size), (256, 5376));
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect()
 }
 
 #[test]

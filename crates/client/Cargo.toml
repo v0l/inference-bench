@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Small HTTP client for speech on a local or remote inference-bench server, with a managed local server"
+autotests = false
+
+[[test]]
+name = "suite"
 
 [dependencies]
 serde.workspace = true

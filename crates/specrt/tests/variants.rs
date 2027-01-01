@@ -1,8 +1,11 @@
+use crate::support::log_softmax;
+use crate::support::reference;
+use crate::support::root;
 use specrt::family::Registry as Families;
 use specrt::plan::{Op, Phase, Plan};
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const SINKS: &str = "tiny-sinks";
 const CHUNKED: &str = "tiny-chunked";
@@ -11,10 +14,6 @@ const MLA_MOE: &str = "tiny-deepseek-v2-moe";
 const GLM: &str = "tiny-glm4-moe";
 const OSS: &str = "tiny-gpt-oss";
 const DSA: &str = "tiny-glm-dsa";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)
@@ -26,15 +25,6 @@ fn spec(name: &str) -> Spec {
     spec.name = name.into();
     spec.repo = fixture(name).display().to_string();
     spec
-}
-
-fn reference(name: &str) -> (Vec<u32>, Vec<u32>, usize, Vec<f32>) {
-    let dir = std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"));
-    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
-    let ids = |k: &str| -> Vec<u32> { meta[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
-    let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
-    let logits = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    (ids("tokens"), ids("greedy"), meta["vocab"].as_u64().unwrap() as usize, logits)
 }
 
 fn kernel_nodes(spec: &Spec, phase: Phase) -> Vec<Op> {
@@ -174,12 +164,6 @@ fn mla_absorbed_over_the_latent_cache_matches_transformers() {
 #[ignore = "needs a CUDA GPU and scripts/tiny_variants.py output in SPECRT_REF_DIR"]
 fn deepseek_moe_with_wide_shared_experts_matches_transformers() {
     close(MLA_MOE, 5e-2);
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 #[test]

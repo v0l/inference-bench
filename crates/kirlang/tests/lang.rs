@@ -275,9 +275,10 @@ fn random_token_streams_never_panic() {
 #[test]
 fn mutated_examples_never_panic() {
     let mut rng = Rng(42);
+    let rounds = if std::env::var_os("TEST_SWEEP").is_some() { 3000 } else { 300 };
     for (_, src) in kernels() {
         let chars: Vec<char> = src.chars().collect();
-        for _ in 0..3000 {
+        for _ in 0..rounds {
             let mut c = chars.clone();
             for _ in 0..(1 + rng.next() % 4) {
                 let at = (rng.next() % c.len().max(1) as u64) as usize;

@@ -1,8 +1,5 @@
-#[path = "common/basalt_packs.rs"]
-mod packs;
-#[path = "common/drafter_tensors.rs"]
-mod tensors;
-
+use crate::basalt_packs as packs;
+use crate::drafter_tensors as tensors;
 use specrt::draft_block::{BlockDraftConfig, Tensors};
 use specrt::engine::resolve_spec;
 use specrt::runtime::block_device::DeviceBlockDrafter;

@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_server::connect::{self, App, Endpoint};
 
 const AGENT: &str = "tool_parser = 'xml_function'\nreasoning_parser = 'think_tags'\n[[models]]\nid='m'\n";

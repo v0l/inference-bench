@@ -1,11 +1,10 @@
+use crate::support::log_softmax;
 use specrt::plan::{Buf, NormKind, Op, Phase, Plan};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::spec::{Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)
@@ -213,12 +212,6 @@ fn tiny_olmo2_matches_transformers() {
 #[ignore = "needs a CUDA GPU and scripts/tiny_families.py output in SPECRT_REF_DIR"]
 fn tiny_granite_matches_transformers() {
     check("tiny-granite", 2e-3);
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 fn real(name: &str, repo: &str) {

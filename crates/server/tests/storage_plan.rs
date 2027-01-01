@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_core::specrt_storage::{BoundReport, Dataset, Measured, PlanReport, ReportRow, Tier};
 use serde_json::{Value, json};
 

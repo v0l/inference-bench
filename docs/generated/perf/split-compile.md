@@ -1,6 +1,6 @@
 # NVRTC split compile: determinism and cold compile time
 
-Measured with `split_compile_study` in `crates/specrt/tests/kernel_static.rs` (`SPLIT_STUDY_OUT=<dir> cargo test --release -p inference-bench-specrt --test kernel_static -- --ignored split_compile_study`), sm_120a, NVRTC 13.2, 48 core desktop CPU, CPU only, three builds per cell. Register and stack figures from `cuobjdump -res-usage`.
+Measured with `split_compile_study` in `crates/specrt/tests/kernel_static.rs` (`SPLIT_STUDY_OUT=<dir> cargo test --release -p inference-bench-specrt --test suite -- kernel_static:: --ignored split_compile_study`), sm_120a, NVRTC 13.2, 48 core desktop CPU, CPU only, three builds per cell. Register and stack figures from `cuobjdump -res-usage`.
 
 | module | jobs | wall s (3 runs) | distinct cubins in 3 builds | `flash_mma` regs/stack B | `batch_decode_attention` regs/stack B |
 | --- | --- | --- | --- | --- | --- |

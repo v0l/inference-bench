@@ -1,6 +1,4 @@
-#[path = "common/conv_cases.rs"]
-mod conv_cases;
-
+use crate::conv_cases;
 use conv_cases::{case, cases, expected, max_abs};
 use cudarc::driver::CudaContext;
 use specrt::jit::Jit;

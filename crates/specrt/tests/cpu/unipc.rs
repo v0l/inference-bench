@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use specrt::sampler::{LatentLayout, Pipeline, noise};
 use std::path::{Path, PathBuf};
 
@@ -12,11 +13,6 @@ fn meta() -> serde_json::Value {
 fn floats(key: &str) -> Vec<f32> {
     let file = meta()["files"][key]["file"].as_str().unwrap_or_else(|| panic!("no reference {key}")).to_string();
     std::fs::read(fixture().join("reference").join(file)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn pipeline() -> Pipeline {

@@ -37,6 +37,7 @@ jobs:
           key: lint
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p inference-bench-specrt --test gpu -- -D warnings
 
   build:
     runs-on: ubuntu-22.04
@@ -63,9 +64,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: |
-          read -ra targets <<< "$(scripts/ci-test-targets.sh)"
-          cargo nextest archive --config .config/cargo-ci.toml --locked --workspace "${targets[@]}" --archive-file tests.tar.zst
+      - run: cargo nextest archive --config .config/cargo-ci.toml --locked --workspace --archive-file tests.tar.zst
       - run: df -h /
       - uses: actions/upload-artifact@v4
         with:
@@ -102,24 +101,6 @@ jobs:
           cargo-nextest nextest run --profile ci --fail-fast
           --archive-file tests.tar.zst --workspace-remap .
           --partition count:${{ matrix.partition }}/3
-
-  clippy:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev \
-            libxi-dev libxkbcommon-dev libwayland-dev ffmpeg
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: clippy
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   appliance:
     name: appliance boots in QEMU

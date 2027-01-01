@@ -1,3 +1,5 @@
+use crate::support::argmax;
+use crate::support::fixture_dir;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Quant, Spec};
 use specrt::weights::{Checkpoint, Matrix, bf16_to_f32, e4m3_to_f32};
@@ -5,10 +7,6 @@ use std::path::{Path, PathBuf};
 
 const FIXTURES: [&str; 4] = ["tiny-qwen3.5", "tiny-qwen3.5-hd256", "tiny-qwen3.5-fp8", "tiny-qwen3.5-nvfp4"];
 const HEADS: [Quant; 2] = [Quant::Fp8Channel, Quant::Nvfp4G16];
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
 
 fn spec_for(dir: &str, head: Option<Quant>) -> Spec {
     let mut spec = match dir {
@@ -147,10 +145,6 @@ fn log_softmax(row: &[f32]) -> Vec<f64> {
     let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)) as f64;
     let lse = max + row.iter().map(|&v| (v as f64 - max).exp()).sum::<f64>().ln();
     row.iter().map(|&v| v as f64 - lse).collect()
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |best, i| if row[i] > row[best] { i } else { best })
 }
 
 #[test]

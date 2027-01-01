@@ -21,7 +21,7 @@ The H1 proof on the laptop: `crates/specrt/tests/hip.rs` emits kir's `rmsnorm` (
 
 ```
 set HIP_PATH=C:\Users\tess\tools\rocm-7.14.0
-cargo test --release -p inference-bench-specrt --test hip -- --include-ignored --test-threads=1 --nocapture
+cargo test --release -p inference-bench-specrt --test gpu -- hip:: --include-ignored --test-threads=1 --nocapture
 ```
 
 ## 2. Target

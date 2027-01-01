@@ -1,0 +1,25 @@
+name: Sweep
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config ffmpeg mesa-vulkan-drivers libvulkan1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sweep
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: scripts/ci-sweep.sh

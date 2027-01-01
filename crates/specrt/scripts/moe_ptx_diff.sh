@@ -12,7 +12,7 @@ run() {
     local tree=$1 out=$2 target=$3
     find "$tree/crates/kir/src" "$tree/crates/specrt/src" -name '*.rs' -o -name '*.cu' | xargs touch
     rm -rf "$out"
-    (cd "$tree" && CARGO_TARGET_DIR="$target" MOE_PTX_OUT="$out" cargo test -q -p inference-bench-specrt --test moe_ptx -- --include-ignored >/dev/null)
+    (cd "$tree" && CARGO_TARGET_DIR="$target" MOE_PTX_OUT="$out" cargo test -q -p inference-bench-specrt --test gpu -- moe_ptx:: --include-ignored >/dev/null)
     local n
     n=$(find "$out" -name '*.ptx' 2>/dev/null | wc -l)
     [ "$n" -gt 0 ] || { echo "no PTX written to $out"; exit 2; }

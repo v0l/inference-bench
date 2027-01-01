@@ -1,12 +1,10 @@
+use crate::max_abs::max_abs;
+use crate::support::fixture_dir;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::spec::{Quant, Spec, SsmDtype};
 use std::path::{Path, PathBuf};
 
 const HALF: [SsmDtype; 2] = [SsmDtype::Bf16, SsmDtype::F16];
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
 
 fn spec_for(dir: &str, dtype: SsmDtype) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
@@ -35,11 +33,6 @@ fn kl(reference: &[f32], got: &[f32]) -> f64 {
 
 fn argmax(v: &[f32]) -> usize {
     v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn tokens(n: usize, seed: u32) -> Vec<u32> {

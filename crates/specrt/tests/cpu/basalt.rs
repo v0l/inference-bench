@@ -11,10 +11,8 @@ use specrt::weights::{Checkpoint, Matrix};
 use std::io::Read;
 use std::path::Path;
 
-#[path = "../common/basalt_packs.rs"]
-pub mod packs;
-#[path = "../common/drafter_tensors.rs"]
-mod tensors;
+use crate::basalt_packs as packs;
+use crate::drafter_tensors as tensors;
 use packs::{PACKS, TABLE, Unpacked, fixtures, manifest, open, with_engram_table};
 
 fn hash(data: &[u8]) -> String {

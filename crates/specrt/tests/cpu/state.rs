@@ -2,11 +2,8 @@ use specrt::anatomy::ModelAnatomy;
 use specrt::runtime::kv_block_bytes;
 use specrt::spec::Spec;
 use specrt::state::{self, Per, Rollback};
-use std::path::Path;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn qwen3() -> Spec {
     Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()

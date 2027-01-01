@@ -1,7 +1,5 @@
-mod common;
-
+use crate::common::*;
 use base64::Engine as _;
-use common::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -36,7 +34,7 @@ fn post(rig: &Rig, body: Value) -> (u16, Value) {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test -p inference-bench-server --test images_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test -p inference-bench-server --test suite -- images_gpu:: --ignored --test-threads=1"]
 fn the_tiny_klein_pipeline_is_served_end_to_end_and_matches_the_reference_image() {
     let rig = rig();
     let body = json!({"model": "tiny-klein", "prompt": recorded_prompt("text"), "size": "32x32", "seed": 0, "steps": 3, "guidance": 1.0});

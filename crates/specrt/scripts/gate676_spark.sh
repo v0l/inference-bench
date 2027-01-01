@@ -24,18 +24,18 @@ prompt="785 6722 315 9625 374 12095 13 9645 264 2805 32794 911 279 9396 323 279 
 "$out/gguf_reference" "$file" "$out/ref" 99 64 $prompt 2>&1 | tail -2
 echo "== gguf_qwen35_gpu 27B"
 run "$root/crates/specrt" "$ours" --setenv=SPECRT_GGUF_FILE="$file" --setenv=SPECRT_GGUF_REF="$out/ref" \
-    cargo test --release --test gguf_qwen35_gpu -- --ignored --nocapture --test-threads=1 a_qwen35_gguf_matches a_qwen35_gguf_native 2>&1 | grep -E "KL|test |panicked|result"
+    cargo test --release --test gpu -- --ignored --nocapture --test-threads=1 gguf_qwen35_gpu::a_qwen35_gguf_matches gguf_qwen35_gpu::a_qwen35_gguf_native 2>&1 | grep -E "KL|test |panicked|result"
 echo "== gguf_qwen35_gpu tiny"
-run "$root/crates/specrt" "$ours" cargo test --release --test gguf_qwen35_gpu -- --ignored --nocapture a_tiny 2>&1 | grep -E "KL|test |panicked|result"
+run "$root/crates/specrt" "$ours" cargo test --release --test gpu -- --ignored --nocapture gguf_qwen35_gpu::a_tiny 2>&1 | grep -E "KL|test |panicked|result"
 for t in linear mtp tiny27b; do
     echo "== $t"
-    run "$root/crates/specrt" "$ours" --setenv=SPECRT_REF_DIR="$ref" cargo test --release --test "$t" -- --include-ignored --test-threads=1 --skip real_27b 2>&1 | grep -E "^test |test result|panicked" | grep -v "ok$" 
+    run "$root/crates/specrt" "$ours" --setenv=SPECRT_REF_DIR="$ref" cargo test --release --test suite -- "$t::" --include-ignored --test-threads=1 --skip real_27b 2>&1 | grep -E "^test |test result|panicked" | grep -v "ok$" 
 done
 echo "== gdn_speed paired"
 for r in 1 2 3; do
     for side in master ours; do
         d=$root; tg=$ours; [ $side = master ] && { d=$master; tg=$base; }
         echo "-- $side round $r"
-        run "$d/crates/specrt" "$tg" cargo test --release --test gdn_speed -- --ignored --nocapture 2>&1 | grep "^gdn tokens"
+        run "$d/crates/specrt" "$tg" cargo test --release --test gpu -- gdn_speed:: --ignored --nocapture 2>&1 | grep "^gdn tokens"
     done
 done

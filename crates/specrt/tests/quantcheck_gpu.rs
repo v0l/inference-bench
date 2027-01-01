@@ -4,17 +4,9 @@ use specrt::runtime::Runtime;
 use specrt::spec::{LayerQuant, Quant, QuantPlan, Spec};
 use std::path::{Path, PathBuf};
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec
-}
+use crate::support::spec_for;
 
 fn prompts() -> Vec<Vec<u32>> {
     (0..3u32).map(|q| (0..(24 + 40 * q)).map(|i| (i * 7 + q * 131) % 1024).collect()).collect()

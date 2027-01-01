@@ -1,22 +1,11 @@
+use crate::support::spec_for;
 use specrt::codegen::PAGE;
 use specrt::prefix::{PrefixCache, StateSnapshot, block_hashes, namespace, snapshot_points};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::sched::BlockPool;
 use specrt::spec::{PrefixCacheOptions, Spec};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
-
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec
-}
 
 fn options(max_blocks: usize, max_snapshots: usize) -> PrefixCacheOptions {
     PrefixCacheOptions { enabled: true, snapshot_interval: 2048, max_snapshots, max_blocks, async_snapshots: true }

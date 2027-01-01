@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use serde_json::{Value, json};
 
 const AGENT: &str = "tool_parser = 'xml_function'\nreasoning_parser = 'think_tags'\n[[models]]\nid='m'\n";

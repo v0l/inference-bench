@@ -1,11 +1,8 @@
 use specrt::quantize::{fp8_channel_search, nvfp4_search};
 use specrt::spec::{LayerQuant, Quant, QuantPlan, QuantizeChoice, Spec};
 use specrt::weights::{Checkpoint, Matrix, Mixer, interleave_rows, quantize_nvfp4};
-use std::path::{Path, PathBuf};
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
 fn spec_for(dir: &str, quantize: QuantizeChoice, keep_edges: usize) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();

@@ -1,44 +1,18 @@
+use crate::specs::{at_least, covering, every_spec};
+use crate::support::root;
 use specrt::fusion::{Costs, Order, Probe, SectionFusion, probed_report};
 use specrt::plan::{Phase, Plan};
 use specrt::signature::Count;
 use specrt::spec::Spec;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 const CAP: usize = 200_000;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+const NAMED: [&str; 4] = ["tiny-qwen3.5-27b", "qwen3.5-4b-base.config.json", "qwen3.5-122b-a10b-nvfp4.config.json", "qwen3-0.6b.config.json"];
 
 fn configs() -> Vec<(String, Spec)> {
-    let dir = root().join("tests/fixtures");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
-    paths.sort();
-    let mut out = Vec::new();
-    for p in paths {
-        let name = p.file_name().unwrap().to_string_lossy().to_string();
-        let json = if name.ends_with(".config.json") {
-            std::fs::read_to_string(&p).ok()
-        } else if p.is_dir() && p.join("config.json").exists() {
-            std::fs::read_to_string(p.join("config.json")).ok()
-        } else {
-            None
-        };
-        if (name.ends_with(".toml") || name.ends_with(".kir"))
-            && !name.starts_with("family-")
-            && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel "))
-        {
-            if let Ok(spec) = Spec::load(&p) {
-                out.push((name, spec));
-            }
-            continue;
-        }
-        if let Some(spec) = json.and_then(|j| Spec::from_hf_config_serving(&j).ok()) {
-            out.push((name.trim_end_matches(".config.json").to_string(), spec));
-        }
-    }
-    out
+    let in_fixtures = every_spec().into_iter().filter(|(n, _)| root().join("tests/fixtures").join(n).exists()).collect();
+    covering(in_fixtures, &NAMED).into_iter().map(|(n, s)| (n.trim_end_matches(".config.json").to_string(), s)).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -226,7 +200,7 @@ fn greedy_on(target: &'static str) -> Vec<Row> {
 #[test]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_120() {
     let rows = greedy_on("sm_120");
-    assert!(rows.len() >= 200, "only {} plans were searched", rows.len());
+    assert!(rows.len() >= at_least(200), "only {} plans were searched", rows.len());
     for name in ["tiny-qwen3.5-27b", "qwen3.5-4b-base", "qwen3.5-122b-a10b-nvfp4", "klein-4b denoiser 1024px"] {
         assert!(rows.iter().any(|r| r.plan.starts_with(name)), "{name} was not searched");
     }
@@ -235,29 +209,33 @@ fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_120() {
 #[test]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_on_sm_80() {
     let rows = greedy_on("sm_80");
-    assert!(rows.len() >= 200, "only {} plans were searched", rows.len());
+    assert!(rows.len() >= at_least(200), "only {} plans were searched", rows.len());
     assert!(rows.iter().any(|r| r.plan.starts_with("tiny-qwen3.5-27b")));
 }
 
 #[test]
+#[ignore = "sweep: scripts/ci-sweep.sh"]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode_on_sm_120() {
     let rows = greedy_check(&|name, phase, t| name == SLOW && phase == "decode" && t == "sm_120", false);
     assert_eq!(rows.len(), 1);
 }
 
 #[test]
+#[ignore = "sweep: scripts/ci-sweep.sh"]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_decode_on_sm_80() {
     let rows = greedy_check(&|name, phase, t| name == SLOW && phase == "decode" && t == "sm_80", false);
     assert_eq!(rows.len(), 1);
 }
 
 #[test]
+#[ignore = "sweep: scripts/ci-sweep.sh"]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps_on_sm_120() {
     let rows = greedy_check(&|name, phase, t| name == SLOW && phase != "decode" && t == "sm_120", false);
     assert!(!rows.is_empty());
 }
 
 #[test]
+#[ignore = "sweep: scripts/ci-sweep.sh"]
 fn greedy_stays_within_the_recorded_gap_of_the_exhaustive_pick_for_gemma3n_prefill_and_steps_on_sm_80() {
     let rows = greedy_check(&|name, phase, t| name == SLOW && phase != "decode" && t == "sm_80", false);
     assert!(!rows.is_empty());
@@ -272,15 +250,13 @@ fn a_worse_pair_order_breaks_the_recorded_gaps() {
 }
 
 #[test]
+#[ignore = "prints the doc rows: TEST_SWEEP=1, one plan with FUSION_ONE=name"]
 fn print_doc_rows() {
     if let Ok(name) = std::env::var("FUSION_ONE") {
         let (_, spec) = configs().into_iter().find(|(n, _)| *n == name).unwrap();
         let t = kir::Target::sm_120();
         let plan = Plan::build(&spec, Phase::Decode, true);
         println!("{}", probed_report(&spec, &plan, Count::new(Phase::Decode, 1, 1024), &t, &Costs::for_target(&t), Some(Probe::exhaustive(CAP))).unwrap().render());
-        return;
-    }
-    if std::env::var("FUSION_TABLE").is_err() {
         return;
     }
     for line in doc_rows(&all_rows(Order::Best, &every)) {

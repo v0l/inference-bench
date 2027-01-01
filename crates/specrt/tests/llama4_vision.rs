@@ -4,9 +4,7 @@ use specrt::spec::Spec;
 use specrt::vision::{Patches, Processed, best_canvas, canvas_resolutions};
 use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn fixture() -> PathBuf {
     root().join("tests/fixtures/tiny-llama4-vision")

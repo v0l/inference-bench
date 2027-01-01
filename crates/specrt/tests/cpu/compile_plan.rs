@@ -1,43 +1,13 @@
+use crate::specs::{all_specs, at_least, specs_where};
 use specrt::compile::{Options, compile, single};
 use specrt::plan::{Op, Phase, Plan};
 use specrt::signature::validate_plan;
 use specrt::spec::{Block, Quant, Spec};
-use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn sm120() -> kir::Target {
     kir::Target::sm_120()
-}
-
-pub(crate) fn all_specs() -> Vec<(String, Spec)> {
-    let mut out = Vec::new();
-    let fixtures = root().join("tests/fixtures");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&fixtures).unwrap().flatten().map(|e| e.path()).collect();
-    paths.extend(std::fs::read_dir(root().join("specs")).unwrap().flatten().map(|e| e.path()));
-    paths.sort();
-    for p in paths {
-        let name = p.file_name().unwrap().to_string_lossy().to_string();
-        let spec = if name.ends_with(".config.json") {
-            let json = std::fs::read_to_string(&p).unwrap();
-            Spec::from_hf_config_serving(&json).or_else(|_| Spec::describe_hf_config(&json)).ok()
-        } else if p.is_dir() && p.join("config.json").exists() {
-            Spec::from_hf_config_serving(&std::fs::read_to_string(p.join("config.json")).unwrap()).ok()
-        } else if (name.ends_with(".toml") || name.ends_with(".kir"))
-            && !name.starts_with("family-")
-            && std::fs::read_to_string(&p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"") && !t.starts_with("kir-kernel ") && !t.starts_with("kernel "))
-        {
-            Spec::load(&p).ok()
-        } else {
-            None
-        };
-        if let Some(s) = spec {
-            out.push((name, s));
-        }
-    }
-    out
 }
 
 fn fixture(name: &str) -> Spec {
@@ -122,7 +92,7 @@ fn tensor_parallel_passes_reproduce_the_hand_rewrite() {
     let shards = specrt::graph::Graph::decoder().shards().unwrap();
     let mut checked = 0;
     let mut failures = Vec::new();
-    for (name, spec) in all_specs().into_iter().filter(|(_, s)| !s.uses_branch()) {
+    for (name, spec) in specs_where(|s| !s.uses_branch()) {
         for fuse in [false, true] {
             for phase in [Phase::Prefill, Phase::Decode, Phase::Verify] {
                 let plan = Plan::build(&spec, phase, true);
@@ -136,7 +106,7 @@ fn tensor_parallel_passes_reproduce_the_hand_rewrite() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(checked > 100, "{checked}");
+    assert!(checked > at_least(100), "{checked}");
 }
 
 #[test]
@@ -284,17 +254,17 @@ fn the_single_step_plan_is_the_hand_arrangement_for_tiny27b() {
 #[test]
 fn the_single_step_plan_is_the_hand_arrangement_for_every_spec_it_runs() {
     let mut checked = 0;
-    for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
+    for (name, spec) in specs_where(runs_single_step) {
         assert_single_matches(&name, &spec);
         checked += 1;
     }
-    assert!(checked >= 20, "{checked}");
+    assert!(checked >= at_least(20), "{checked}");
 }
 
 #[test]
 fn the_store_epilogue_drops_the_branch_clear_from_every_branch_spec() {
     let mut checked = 0;
-    for (name, mut spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s) && s.uses_branch()) {
+    for (name, mut spec) in specs_where(|s| runs_single_step(s) && s.uses_branch()) {
         let before: usize = plan_kernels(&spec, &single(&spec, &sm120(), 4096).unwrap()).iter().flatten().filter(|k| *k == "clear_branch").count();
         spec.runtime.store_epilogue = true;
         assert_single_matches(&name, &spec);
@@ -308,12 +278,12 @@ fn the_store_epilogue_drops_the_branch_clear_from_every_branch_spec() {
         }
         checked += 1;
     }
-    assert!(checked >= 4, "{checked}");
+    assert!(checked >= at_least(4), "{checked}");
 }
 
 #[test]
 fn the_store_epilogue_leaves_plans_without_a_branch_alone() {
-    for (name, mut spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s) && !s.uses_branch()) {
+    for (name, mut spec) in specs_where(|s| runs_single_step(s) && !s.uses_branch()) {
         let off = single(&spec, &sm120(), 4096).unwrap();
         spec.runtime.store_epilogue = true;
         assert_eq!(single(&spec, &sm120(), 4096).unwrap(), off, "{name}");
@@ -344,8 +314,8 @@ fn assert_launches(specs: &[(String, Spec)]) {
 
 #[test]
 fn the_compiled_step_launches_what_the_cost_model_predicts() {
-    let specs: Vec<(String, Spec)> = all_specs().into_iter().filter(|(_, s)| runs_single_step(s)).collect();
-    assert!(specs.len() >= 20, "{}", specs.len());
+    let specs = specs_where(runs_single_step);
+    assert!(specs.len() >= at_least(20), "{}", specs.len());
     assert_launches(&specs);
 }
 
@@ -383,7 +353,7 @@ fn spec_only_mixes_get_their_fusions_from_the_passes() {
 #[test]
 fn every_emitted_launch_binds_the_parameters_of_its_kernel_in_the_module() {
     let mut checked = 0;
-    for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
+    for (name, spec) in specs_where(runs_single_step) {
         let Ok(module) = specrt::codegen::Module::generate(&spec, 4096) else { continue };
         let source = module.source.to_string();
         let plan = single(&spec, &sm120(), 4096).unwrap();
@@ -400,12 +370,12 @@ fn every_emitted_launch_binds_the_parameters_of_its_kernel_in_the_module() {
             }
         }
     }
-    assert!(checked > 100, "{checked}");
+    assert!(checked > at_least(100), "{checked}");
 }
 
 #[test]
 fn every_single_step_kernel_is_in_the_module() {
-    for (name, spec) in all_specs().into_iter().filter(|(_, s)| runs_single_step(s)) {
+    for (name, spec) in specs_where(runs_single_step) {
         let Ok(module) = specrt::codegen::Module::generate(&spec, 4096) else { continue };
         let plan = single(&spec, &sm120(), 4096).unwrap();
         for k in plan_kernels(&spec, &plan).into_iter().flatten().filter(|k| !k.starts_with("moe_")) {

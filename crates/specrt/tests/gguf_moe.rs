@@ -1,3 +1,4 @@
+use crate::support::log_softmax;
 use specrt::codegen::Module;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Quant, Spec};
@@ -227,12 +228,6 @@ fn with_offload_every_layer_of_a_mixed_type_file_gets_the_same_expert_slot_size(
     assert_ne!(size(&resident, 0), size(&resident, 1), "the fixture mixes Q4_K and Q6_K down tensors across layers");
     let offloaded = cached(file, 2, false);
     assert_eq!(size(&offloaded, 0), size(&offloaded, 1));
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().copied().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 fn kl(p: &[f32], q: &[f32]) -> f64 {

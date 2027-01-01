@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_core::result::{BackendError, Generation};
 use inference_bench_core::specrt_duplex::wav;
 use inference_bench_core::specrt_media::ModelKind;

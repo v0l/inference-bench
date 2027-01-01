@@ -1,25 +1,14 @@
+use crate::support::fixture_dir;
+use crate::support::split_spec_for as spec_for;
 use specrt::runtime::{Layout, Runtime, Sampling};
 use specrt::spec::Spec;
 use specrt::stage::{RuntimeStage, generate};
 use specrt::wire::{Chain, StageServer};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 const KEY: &[u8] = b"stage-test-key";
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
-
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec.runtime.split_activations = Some(true);
-    spec
-}
 
 fn prompt(n: usize) -> Vec<u32> {
     (0..n as u32).map(|i| (i * 37 + 11) % 1024).collect()

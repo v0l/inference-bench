@@ -1,3 +1,4 @@
+use crate::support::{ids, mean_kl};
 use serde_json::Value;
 use specrt::pipeline::{Hop, Pipeline};
 use specrt::runtime::{Layout, Runtime};
@@ -35,27 +36,6 @@ fn floats(name: &str) -> Vec<f32> {
 
 fn meta(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(reference_dir().join(name)).unwrap()).unwrap()
-}
-
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
-}
-
-fn mean_kl(p: &[f32], q: &[f32], vocab: usize) -> f64 {
-    let rows = p.len() / vocab;
-    (0..rows)
-        .map(|r| {
-            let (a, b) = (log_softmax(&p[r * vocab..(r + 1) * vocab]), log_softmax(&q[r * vocab..(r + 1) * vocab]));
-            a.iter().zip(&b).map(|(x, y)| x.exp() * (x - y)).sum::<f64>()
-        })
-        .sum::<f64>()
-        / rows as f64
 }
 
 fn layout() -> Layout {

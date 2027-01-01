@@ -1,21 +1,11 @@
+use crate::max_abs::max_abs;
+use crate::support::fixture_dir;
+use crate::support::split_spec_for as spec_for;
 use specrt::runtime::{DecodeRow, Layout, PrefillPart, Runtime, Sampling};
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
 const BIG: Option<specrt::spec::TileChoice> = Some(specrt::spec::TileChoice::Big);
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
-
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec.runtime.split_activations = Some(true);
-    spec
-}
 
 fn shuffled(n: u32, seed: u64) -> Vec<u32> {
     let mut v: Vec<u32> = (0..n).collect();
@@ -25,11 +15,6 @@ fn shuffled(n: u32, seed: u64) -> Vec<u32> {
         v.swap(i, (x >> 33) as usize % (i + 1));
     }
     v
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn mixed_prompts() -> Vec<Vec<u32>> {

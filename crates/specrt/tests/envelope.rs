@@ -1,6 +1,7 @@
+use crate::support::root;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const FAMILIES: [(&str, &str, &str); 5] = [
     ("llama-3.2-1b", "llama-3.2-1b.config.json", "llama-3.2-1b"),
@@ -11,10 +12,6 @@ const FAMILIES: [(&str, &str, &str); 5] = [
 ];
 
 const MARGIN: f64 = 1e-4;
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn recorded() -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(root().join("tests/golden/envelope.json")).unwrap()).unwrap()

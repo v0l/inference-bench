@@ -6,7 +6,7 @@ fn every_module_with_a_tile_scan_defines_the_constants_and_kernels_it_uses() {
     let defined = fancy_regex::Regex::new(r"constexpr \w+ ((?:FM|DM|DC)_[A-Z_]+) =").unwrap();
     let mut tiled = BTreeSet::new();
     let mut bad = Vec::new();
-    for (name, spec) in super::compile_plan::all_specs() {
+    for (name, spec) in crate::specs::all_specs() {
         for planes in [1, 2] {
             let target = kir::Target::sm_120();
             let Ok(module) = specrt::codegen::Module::generate_kv(&spec, 256, planes, &target) else { continue };

@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use specrt::runtime::Runtime;
 use specrt::sampler::{Pipeline, stack_layers};
 use specrt::spec::Spec;
@@ -18,11 +19,6 @@ fn floats(key: &str) -> Vec<f32> {
     std::fs::read(fixture().join("reference").join(file)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
 }
 
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
-}
-
 fn encoder() -> Runtime {
     let dir = fixture().join("text_encoder");
     let mut spec = Spec::from_hf_config(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
@@ -38,7 +34,7 @@ fn prompt(key: &str) -> (Vec<u32>, usize) {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test text_encoder_gpu -- --ignored"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- text_encoder_gpu:: --ignored"]
 fn the_engine_text_encoder_gives_the_diffusers_hidden_states_with_pad_keys_masked() {
     let m = meta();
     let layers: Vec<usize> = m["text_encoder_out_layers"].as_array().unwrap().iter().map(|l| l.as_u64().unwrap() as usize).collect();
@@ -65,7 +61,7 @@ fn the_engine_text_encoder_gives_the_diffusers_hidden_states_with_pad_keys_maske
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test text_encoder_gpu -- --ignored"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- text_encoder_gpu:: --ignored"]
 fn unmasked_pad_keys_change_the_padded_rows() {
     let layers = Pipeline::from_dir(&fixture()).unwrap().text_layers;
     let mut rt = encoder();

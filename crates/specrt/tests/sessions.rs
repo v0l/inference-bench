@@ -6,17 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec
-}
+use crate::support::spec_for;
 
 fn scheduler_with(s: &Spec, cache: bool) -> Scheduler<GpuExecutor> {
     let layout = Layout { max_ctx: 1024, slots: 4, kv_blocks: 200, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: true };

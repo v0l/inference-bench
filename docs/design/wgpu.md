@@ -58,4 +58,4 @@ At 4,096 tokens `flash_coop` with K and V in workgroup memory is 20 to 40 percen
 
 ## Tests
 
-`crates/specrt/tests/wgsl.rs` (needs `--features wgpu` and a real adapter, refuses a CPU adapter): every kernel against a CPU reference, decoder exactness, logits and greedy against the CUDA references, `linear_coop_time_per_dispatch` and `linear_sg_time_per_dispatch` timers. On the Mac: `cargo test --release --features wgpu --test wgsl -- --include-ignored --test-threads=1`. `crates/kir/tests/prims.rs` `dump_linear_coop` writes the emitted WGSL (`KIR_DUMP_COOP`, `KIR_DUMP_VARIANT`).
+`crates/specrt/tests/wgsl.rs` (needs `--features wgpu` and a real adapter, refuses a CPU adapter): every kernel against a CPU reference, decoder exactness, logits and greedy against the CUDA references, `linear_coop_time_per_dispatch` and `linear_sg_time_per_dispatch` timers. On the Mac: `cargo test --release --features wgpu --test suite -- wgsl:: --include-ignored --test-threads=1`. `crates/kir/tests/prims.rs` `dump_linear_coop` writes the emitted WGSL (`KIR_DUMP_COOP`, `KIR_DUMP_VARIANT`).

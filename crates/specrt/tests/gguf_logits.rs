@@ -1,3 +1,5 @@
+use crate::support::argmax;
+use crate::support::log_softmax;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
 use std::path::PathBuf;
@@ -9,19 +11,9 @@ fn dir() -> PathBuf {
     std::env::var_os("SPECRT_GGUF_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap().join(".cache/specrt-gguf"))
 }
 
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().copied().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
-}
-
 fn kl(reference: &[f32], ours: &[f32]) -> f64 {
     let (p, q) = (log_softmax(reference), log_softmax(ours));
     p.iter().zip(&q).map(|(lp, lq)| lp.exp() * (lp - lq)).sum()
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
 }
 
 struct Outcome {

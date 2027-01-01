@@ -1,17 +1,15 @@
+use crate::support::reference;
+use crate::support::root;
 use specrt::family::Registry as Families;
 use specrt::plan::{Op, Phase, Plan};
 use specrt::runtime::Runtime;
 use specrt::spec::{Block, RouterAct, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const LITE: &str = "tiny-glm4-moe-lite";
 const V3: &str = "tiny-deepseek-v3";
 const V32: &str = "tiny-deepseek-v32";
 const V3_FP8: &str = "tiny-deepseek-v3-fp8";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)
@@ -139,15 +137,6 @@ fn the_tiny_checkpoints_load_q_lora_weights_the_score_bias_and_the_nextn_layer()
             assert!(ck.mtp(&spec).unwrap().layer.moe.is_some(), "{name}");
         }
     }
-}
-
-fn reference(name: &str) -> (Vec<u32>, Vec<u32>, usize, Vec<f32>) {
-    let dir = std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"));
-    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
-    let ids = |k: &str| -> Vec<u32> { meta[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
-    let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
-    let logits = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    (ids("tokens"), ids("greedy"), meta["vocab"].as_u64().unwrap() as usize, logits)
 }
 
 fn close(name: &str, tolerance: f32) {

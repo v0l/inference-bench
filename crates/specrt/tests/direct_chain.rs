@@ -1,3 +1,5 @@
+use crate::support::fixture_dir;
+use crate::support::split_spec_for as spec_for;
 use specrt::direct::{DirectLink, DirectRegion};
 use specrt::rdma::{LinkOptions, Transport, Verbs};
 use specrt::runtime::{Layout, Runtime, Sampling};
@@ -10,19 +12,6 @@ use std::time::{Duration, Instant};
 
 const KEY: &[u8] = b"direct-chain";
 const CTX: usize = 512;
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
-
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec.runtime.split_activations = Some(true);
-    spec
-}
 
 fn gpu_allowed() -> bool {
     let visible = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_default();

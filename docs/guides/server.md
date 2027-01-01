@@ -172,7 +172,7 @@ The app keeps one model loaded by default, so loading a model replaces the curre
 
 The app's OpenAI server routes by model id, display name, short alias or served name, and `/v1/models` and `/health` list every loaded model. A request with no `model` goes to the first loaded one. `any_model_name` still applies only while exactly one model is loaded; with two loaded an unknown name is a 404. The Models and Server tabs list every loaded model with its VRAM, context, parallel slots and live load, and an unload button per model. The model bar switches which loaded model the chat talks to, and the same pick decides whose stats the serving section shows. Each loaded model has its own request counts, per-request table and 15 minute history, and the serving section says which model it is showing. Idle unload and the `/unload` endpoint park one model without touching the others.
 
-Checked on the Spark with `cargo test --release -p inference-bench-server --test app_mode two_real_models -- --ignored` (Qwen3-0.6B and Qwen2.5-0.5B loaded together, both answering by name).
+Checked on the Spark with `cargo test --release -p inference-bench-server --test suite app_mode::two_real_models -- --ignored` (Qwen3-0.6B and Qwen2.5-0.5B loaded together, both answering by name).
 
 The server tab samples the engine once a second off the UI thread (`inference_bench_core::live`, 15 minutes kept) and shows requests per minute, running and waiting sequences, KV use, prefix hit rate, draft acceptance, preemptions, charts of generation and prompt tok/s, TTFT and inter-token p50 and p95, running sequences and KV, and a per-request table. Measured on Qwen3-0.6B (RTX PRO 6000, 4 concurrent requests of 400 tokens): 843 tok/s aggregate at 1 sequence, 2124 tok/s at 4.
 

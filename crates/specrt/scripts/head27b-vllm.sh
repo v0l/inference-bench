@@ -13,7 +13,7 @@ for spec in ${SPECS:-qwen3.8-27b-nvfp4 qwen3.8-27b-nvfp4-head-fp8 qwen3.8-27b-nv
     "$(dirname "$0")/gpulock.sh" bash -c '
         f=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
         [ "$f" -ge 36000 ] || { echo "free $f MiB under the lock, skipped"; exit 1; }
-        SPECRT_27B_SPEC='"$spec"' nice -n 15 '"$T"' --ignored --exact --nocapture real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs
+        SPECRT_27B_SPEC='"$spec"' nice -n 15 '"$T"' --ignored --exact --nocapture real27b::real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs
     ' 2>&1 | grep -E "^\{|test result|panicked|skipped"
 done
 echo VLLM_DONE

@@ -95,7 +95,7 @@ jobs:
 
       - name: Embedded specs match the tag
         if: runner.os == 'Linux'
-        run: cargo test --locked -p inference-bench-specrt --test cpu -- 'spec::' 'linear_unchanged::'
+        run: cargo test --locked -p inference-bench-specrt --test suite -- 'cpu::spec::' 'cpu::linear_unchanged::'
 
       - name: Build
         run: cargo build --release --locked --workspace --target ${{ matrix.target }}

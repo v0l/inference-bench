@@ -34,7 +34,7 @@ cargo build --release -p inference-bench-specrt --bin haru
   --trace /tmp/haru1489/ref-f32-greedy,/tmp/haru1489/ref-f32-sampled --out /tmp/haru1489/cmp --free
 $G /tmp/haru-1430/bin/python scripts/haru_eval.py pairs /tmp/haru1489/cmp/ref-f32-greedy.free.wav,/tmp/haru1489/ref-f32-greedy/reply.wav
 
-cargo test --release -p inference-bench-specrt --test haru_real_gpu --no-run
+cargo test --release -p inference-bench-specrt --test gpu --no-run
 ~/.agents/bin/gpu-run 1 --min-free 20000 -- <haru_real_gpu binary> --ignored --test-threads=1
 ```
 

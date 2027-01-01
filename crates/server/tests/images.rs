@@ -1,7 +1,5 @@
-mod common;
-
+use crate::common::*;
 use base64::Engine as _;
-use common::*;
 use inference_bench_core::fake::{FakeImage, tiny_pipeline};
 use inference_bench_core::native::Native;
 use inference_bench_core::result::BackendError;

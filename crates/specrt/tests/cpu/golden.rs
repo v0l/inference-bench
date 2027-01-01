@@ -1,9 +1,7 @@
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn fixtures() -> PathBuf {
     root().join("tests/fixtures")

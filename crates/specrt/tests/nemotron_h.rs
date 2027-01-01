@@ -1,15 +1,12 @@
+use crate::support::root;
 use specrt::family::Registry as Families;
 use specrt::plan::{Buf, Op, Phase, Plan, Weight};
 use specrt::runtime::Runtime;
 use specrt::spec::{Activation, Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const TINY: &str = "tiny-nemotronh";
 const TINY_MOE: &str = "tiny-nemotronh-moe";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)

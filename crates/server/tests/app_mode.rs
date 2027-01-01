@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_core::engine::{Command, Engine, EngineEvent, Handle};
 use inference_bench_core::fake::{Script, ScriptedModel};
 use inference_bench_core::target::Target;

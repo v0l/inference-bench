@@ -1,10 +1,9 @@
+use crate::support::log_softmax;
 use specrt::runtime::Runtime;
 use specrt::spec::{QuantizeChoice, Spec};
 use std::path::{Path, PathBuf};
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
 fn spec_for(dir: &str, quantize: QuantizeChoice) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
@@ -15,12 +14,6 @@ fn spec_for(dir: &str, quantize: QuantizeChoice) -> Spec {
     spec.quant_keep.first_layers = 0;
     spec.quant_keep.last_layers = 0;
     spec
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
 }
 
 fn mean_kl(a: &[f32], b: &[f32], vocab: usize) -> f64 {

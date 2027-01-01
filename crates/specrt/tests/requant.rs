@@ -1,13 +1,9 @@
+use crate::support::{fixture_dir, log_softmax};
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Quant, Requant, Spec};
 use specrt::weights::{Checkpoint, Matrix, bf16_to_f32, e4m3_to_f32, f32_to_bf16, quantize_nvfp4};
-use std::path::{Path, PathBuf};
 
 const FP8: &str = "tiny-qwen3.5-fp8";
-
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
 
 fn spec_for(dir: &str, requant: Requant) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
@@ -78,12 +74,6 @@ fn requant_rejects_formats_a_class_cannot_serve() {
     spec.runtime.requant.qkv = None;
     spec.runtime.requant.lm_head = Some(Quant::Bf16);
     assert!(spec.validate().is_ok());
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
 }
 
 fn compare(a: &[f32], b: &[f32], vocab: usize) -> (f64, f64) {

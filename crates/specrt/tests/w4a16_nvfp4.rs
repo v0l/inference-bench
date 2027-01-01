@@ -1,3 +1,4 @@
+use crate::support::Lcg;
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
 use specrt::codegen::{Module, WeightKind};
 use specrt::dequant::{BlockFormat, Elem, ScaleKind};
@@ -10,19 +11,6 @@ use std::borrow::Cow;
 use std::path::Path;
 
 const NVFP4: BlockFormat = BlockFormat { elem: Elem::E2m1, scale: ScaleKind::E4m3, group: 16 };
-
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> u32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u32
-    }
-
-    fn float(&mut self) -> f32 {
-        self.next() as f32 / (1u64 << 31) as f32 * 2.0 - 1.0
-    }
-}
 
 struct Case {
     rows: usize,

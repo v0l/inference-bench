@@ -23,7 +23,7 @@ What is worth taking:
 
 The Mac path (`crates/specrt/src/wgsl.rs::generate`, run by `backends/dense.rs` on `backends/wgpu.rs`) ships these kir kernels. Everything else is refused by `wgsl::unsupported` or by `kir::wgsl::emit_kernel` (`RmsNormSegment`, `AddRmsNorm`, `NormAdd`, `Pointwise`, `Add`, `Scan`, `Rows`, `Recurrence`, `Seq`, every GEMV and attention family, MoE): no delta-net, MoE, sliding window, MTP, FP8 or NVFP4 on the Mac.
 
-Translation measured on Linux with naga 30.0.2's MSL backend (the version wgpu-hal 30.0.2 links), Qwen3-0.6B shapes (head_dim 128, hidden 1024). "Engine options" is what `backends/wgpu.rs` asks for since #825 and #827: unchecked bounds, no workgroup zero fill, no loop bounding, no integer division checks. The WGSL for `linear_coop` comes from `KIR_DUMP_COOP=f.wgsl KIR_DUMP_VARIANT=q4k cargo test -p inference-bench-kir --test prims dump_linear_coop -- --ignored`, the rest from the same `kir::wgsl::emit_*` calls `generate` makes.
+Translation measured on Linux with naga 30.0.2's MSL backend (the version wgpu-hal 30.0.2 links), Qwen3-0.6B shapes (head_dim 128, hidden 1024). "Engine options" is what `backends/wgpu.rs` asks for since #825 and #827: unchecked bounds, no workgroup zero fill, no loop bounding, no integer division checks. The WGSL for `linear_coop` comes from `KIR_DUMP_COOP=f.wgsl KIR_DUMP_VARIANT=q4k cargo test -p inference-bench-kir --test suite prims::dump_linear_coop -- --ignored`, the rest from the same `kir::wgsl::emit_*` calls `generate` makes.
 
 | kir piece (WGSL kernel) | WGSL lines | naga MSL lines, wgpu defaults | engine options | `naga_div`/`naga_mod` on defaults | `loop_bound` on defaults | simdgroup ops |
 |---|---|---|---|---|---|---|

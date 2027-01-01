@@ -2,11 +2,8 @@ use specrt::fusion::{Costs, Dim, Edge, FusionReport, Reason, SectionFusion, fusi
 use specrt::plan::{Phase, Plan};
 use specrt::signature::Count;
 use specrt::spec::Spec;
-use std::path::Path;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn dense() -> Spec {
     Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap()

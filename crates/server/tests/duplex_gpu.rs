@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_core::duplex_client::{self, Options};
 use inference_bench_core::specrt_duplex::prompt::Prompt;
 use inference_bench_core::specrt_duplex::wav;

@@ -1,14 +1,11 @@
+use crate::support::log_softmax;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
-}
+use crate::support::ids;
 
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |best, i| if row[i] > row[best] { i } else { best })
-}
+use crate::support::argmax;
 
 #[test]
 #[ignore = "needs the Qwen3-Next NVFP4 checkpoint in SPECRT_NEXT_DIR, vllm-next.json in SPECRT_REF_DIR (scripts/vllm_logprobs_offline.py) and about 50 GB of free GPU memory"]
@@ -59,12 +56,6 @@ fn qwen3_next_nvfp4_agrees_with_vllm_logprobs() {
     std::fs::write(Path::new(&refs).join("next-compare.json"), report.to_string()).unwrap();
     assert!(top1 * 10 >= total * 9, "teacher-forced top-1 {top1}/{total}");
     assert!(mean <= 0.05, "mean KL {mean}");
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
 }
 
 #[test]

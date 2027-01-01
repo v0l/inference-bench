@@ -27,9 +27,8 @@ fn main() {
     lists.sort();
     let rows: String = lists.iter().map(|p| format!("    ({:?}, include_str!({:?})),\n", p.file_stem().unwrap().to_str().unwrap(), p.display().to_string())).collect();
     std::fs::write(out.join("embedded_hotlists.rs"), format!("&[\n{rows}]\n")).unwrap();
-    let git = |args: &[&str]| {
-        std::process::Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-    };
+    let git =
+        |args: &[&str]| std::process::Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     println!("cargo:rustc-env=SPECRT_ENGINE_COMMIT={}", git(&["rev-parse", "--short=12", "HEAD"]));
     for name in ["HEAD", "logs/HEAD"] {
         let path = git(&["rev-parse", "--git-path", name]);

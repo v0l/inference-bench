@@ -31,4 +31,4 @@ cd "$root"
 systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -p MemoryMax=16G -p MemorySwapMax=0 \
     -p "WorkingDirectory=$root" -E CARGO_TARGET_DIR -E PATH -E HOME \
     -E SPECRT_GGUF_FILE="$file" -E SPECRT_GGUF_REF="$out/ref" \
-    cargo test --release --test gguf_qwen35_gpu -- --ignored --nocapture --test-threads=1
+    cargo test --release --test gpu -- gguf_qwen35_gpu:: --ignored --nocapture --test-threads=1

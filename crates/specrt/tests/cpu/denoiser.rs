@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use specrt::denoiser::{self, DenoiserGraph, DenoiserSpec};
 use specrt::denoiser_host::{HostDenoiser, Inputs, Trace, grid_ids, timestep_embedding};
 use specrt::plan::{DitOp, Op};
@@ -27,11 +28,6 @@ fn pipeline(key: &str) -> Vec<f32> {
 
 fn reference(key: &str) -> Vec<f32> {
     floats_in(&json("tiny-flux2-klein.denoiser.json"), key)
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn spec() -> DenoiserSpec {

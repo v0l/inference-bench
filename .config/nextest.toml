@@ -5,12 +5,12 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.overrides]]
 filter = """
-test(=a_host_codec_activation_is_read_once_not_once_per_value)
+test(=speech::a_host_codec_activation_is_read_once_not_once_per_value)
 | test(=duplex::clock::tests::a_late_engine_sends_what_it_has_marks_it_late_and_never_blocks_the_input_side)
 | test(=diskio::tests::parallel_workers_overlap_a_throttled_drive)
 | test(=offload::tests::throttled_nvme_read_time_follows_bandwidth)
 | test(=rowcache::tests::a_prefetch_hides_a_slow_source)
-| test(=a_dropped_stream_frees_its_kv_blocks_within_a_step)
+| test(=serving::a_dropped_stream_frees_its_kv_blocks_within_a_step)
 | test(=sched::tests::host_time_per_step_stays_flat_while_never_hit_cache_fills_the_pool)
 """
 threads-required = "num-test-threads"
@@ -20,3 +20,17 @@ retries = 0
 fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 5 }
 failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.sweep]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 10 }
+default-filter = """
+test(/^cpu::(fusion_exhaustive|codegen|compile_plan|plan_check|tile_scan_library|matvec_grid)::/)
+| test(/^specs::/)
+| test(/^ir_gemm::/)
+| test(=lang::mutated_examples_never_panic)
+"""

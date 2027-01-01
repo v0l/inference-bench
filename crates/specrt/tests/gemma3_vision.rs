@@ -1,3 +1,4 @@
+use crate::support::{ids, log_softmax};
 use serde_json::{Value, json};
 use specrt::engine::{complete_spec, encode_media_prompt_with};
 use specrt::runtime::{Runtime, Sampling};
@@ -21,10 +22,6 @@ fn floats(path: PathBuf) -> Vec<f32> {
     std::fs::read(path).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect()
-}
-
 fn spec(pan: bool) -> Spec {
     let dir = model_dir();
     let mut spec = Spec::from_hf_config_serving(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
@@ -36,12 +33,6 @@ fn spec(pan: bool) -> Spec {
         spec.runtime.vision.precision = serde_json::from_value(json!(p.to_string_lossy())).expect("fast or exact");
     }
     spec
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 fn top1(v: &[f32]) -> usize {

@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use serde_json::Value;
 use specrt::kir_kernel::Registry;
 use specrt::spec::Spec;
@@ -365,11 +366,6 @@ fn reference_logits() -> (Vec<f32>, Vec<u32>) {
     let bytes = std::fs::read(tiny().join("reference/tiny-qwen4-exp.ref.bin")).unwrap();
     let m: Value = serde_json::from_str(&std::fs::read_to_string(tiny().join("reference/tiny-qwen4-exp.ref.json")).unwrap()).unwrap();
     (bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(), m["greedy"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect())
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 #[test]

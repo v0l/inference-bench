@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use inference_bench_core::fake::{FakeImage, tiny_video_pipeline};
 use inference_bench_core::native::Native;
 use inference_bench_core::result::BackendError;

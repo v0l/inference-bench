@@ -12,7 +12,7 @@ mkdir -p "$out"
 rm -rf "$out/ours"
 (cd "$here" && systemd-run --user --wait --collect -P -q -p MemoryMax=14G --setenv=CUDA_VISIBLE_DEVICES= --setenv=CARGO_TARGET_DIR="$target" --setenv=CARGO_BUILD_JOBS=4 \
     --setenv=KERNEL_STATIC_OUT="$out/ours" --setenv=KERNEL_STATIC_GPUS="$gpus" --working-directory="$here" \
-    cargo test --release -q -p inference-bench-specrt --test kernel_static -- --ignored dump_static_kernels)
+    cargo test --release -q -p inference-bench-specrt --test suite -- --ignored kernel_static::dump_static_kernels)
 systemd-run --user --wait --collect -P -q -p MemoryMax=14G -p MemorySwapMax=0 --setenv=CUDA_VISIBLE_DEVICES= --working-directory="$here" \
     "$venv/bin/python" "$here/crates/specrt/scripts/kernel_static_theirs.py" "$out/theirs" "$arches"
 "$venv/bin/python" "$here/crates/specrt/scripts/kernel_static_triton.py" "$out/theirs" "$arches" >/dev/null

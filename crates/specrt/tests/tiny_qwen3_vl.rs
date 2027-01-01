@@ -1,3 +1,4 @@
+use crate::support::{argmax, ids, mean_kl};
 use serde_json::Value;
 use specrt::runtime::Runtime;
 use specrt::sched::MediaInput;
@@ -22,10 +23,6 @@ fn meta(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(reference_dir().join(name)).unwrap()).unwrap()
 }
 
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
-}
-
 fn load_spec() -> Spec {
     let json = std::fs::read_to_string(fixture().join("config.json")).unwrap();
     let mut s = Spec::from_hf_config(&json).unwrap();
@@ -33,27 +30,6 @@ fn load_spec() -> Spec {
     s.repo = fixture().display().to_string();
     s.runtime.vision.precision = specrt::vision_encoder::VisionPrecision::Exact;
     s
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
-}
-
-fn mean_kl(p: &[f32], q: &[f32], vocab: usize) -> f64 {
-    let rows = p.len() / vocab;
-    (0..rows)
-        .map(|r| {
-            let (a, b) = (log_softmax(&p[r * vocab..(r + 1) * vocab]), log_softmax(&q[r * vocab..(r + 1) * vocab]));
-            a.iter().zip(&b).map(|(x, y)| x.exp() * (x - y)).sum::<f64>()
-        })
-        .sum::<f64>()
-        / rows as f64
 }
 
 fn top1(p: &[f32], q: &[f32], vocab: usize) -> f64 {

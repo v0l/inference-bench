@@ -1,3 +1,4 @@
+use crate::support::max_rel;
 use serde_json::Value;
 use specrt::flow_head::{FlowHead, HostHead, Level};
 use specrt::plan::{DitOp, Op};
@@ -17,12 +18,6 @@ fn reference(key: &str) -> Vec<f32> {
     let meta = config("tiny/reference.json");
     let bytes = std::fs::read(dir().join("tiny/reference").join(meta["files"][key]["file"].as_str().unwrap_or_else(|| panic!("{key}")))).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn max_rel(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    let scale = b.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-12);
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max) / scale
 }
 
 fn host(steps: Option<usize>) -> HostHead {

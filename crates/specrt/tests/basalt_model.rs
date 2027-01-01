@@ -1,6 +1,5 @@
-#[path = "common/basalt_packs.rs"]
-mod packs;
-
+use crate::basalt_packs as packs;
+use crate::support::ids;
 use specrt::engine::resolve_spec;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
@@ -11,10 +10,6 @@ fn unzipped(name: &str) -> Vec<f32> {
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(packed).read_to_end(&mut bytes).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
 }
 
 fn top(row: &[f32]) -> u32 {

@@ -1,3 +1,4 @@
+use crate::support::full_sweep;
 use kir::gemm::{BatchShape, Epilogue, Fp4Pipe, Fp8Scale, SwapShape, Tile, WeightFormat};
 use kir::heavy;
 use kir::ir::gemm::{self as rule, Rule, SPLITS, TOKENS, XG, XQ, XS};
@@ -254,8 +255,11 @@ fn the_tile_rule_and_every_pass_match_a_cpu_gemm_on_wgpu() {
 fn the_fp8_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
     let t = Target::sm_120();
     let tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
-    for scale in [Fp8Scale::Block, Fp8Scale::Channel] {
-        for (epi, bias) in [(Epilogue::Store, true), (Epilogue::Act, false)] {
+    for (i, scale) in [Fp8Scale::Block, Fp8Scale::Channel].into_iter().enumerate() {
+        for (j, (epi, bias)) in [(Epilogue::Store, true), (Epilogue::Act, false)].into_iter().enumerate() {
+            if i != j && !full_sweep() {
+                continue;
+            }
             let r = rule::fp8_act_rule("f8", N as u64, 256, tile, scale, &epi_stages(epi, bias, N));
             check(&format!("fp8 act {scale:?} {epi:?}"), &t, &r, epi, bias, 19, 1);
         }
@@ -266,8 +270,11 @@ fn the_fp8_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
 fn the_fp4_act_quant_tile_rules_and_every_pass_match_a_cpu_gemm() {
     let t = Target::sm_120();
     let tile = Tile { bm: 32, bn: 32, wm: 2, wn: 2 };
-    for pipe in [Fp4Pipe::CpAsync, Fp4Pipe::Tma] {
-        for epi in [Epilogue::Residual, Epilogue::Act] {
+    for (i, pipe) in [Fp4Pipe::CpAsync, Fp4Pipe::Tma].into_iter().enumerate() {
+        for (j, epi) in [Epilogue::Residual, Epilogue::Act].into_iter().enumerate() {
+            if i != j && !full_sweep() {
+                continue;
+            }
             let r = rule::fp4_act_rule("f4", N as u64, 512, tile, pipe, None, &epi_stages(epi, false, N));
             check(&format!("fp4 act {pipe:?} {epi:?}"), &t, &r, epi, false, 19, 1);
         }
@@ -279,8 +286,11 @@ fn the_batch_and_swap_rules_split_k_and_reduce_to_a_cpu_gemm() {
     let t = Target::sm_120();
     let (n, k) = (64, 512);
     for wf in [WeightFormat::Fp8, WeightFormat::Mxfp8, WeightFormat::Fp4] {
-        for (epi, bias) in [(Epilogue::Store, wf != WeightFormat::Fp4), (Epilogue::Act, false)] {
-            for splits in [1, 3] {
+        for (i, (epi, bias)) in [(Epilogue::Store, wf != WeightFormat::Fp4), (Epilogue::Act, false)].into_iter().enumerate() {
+            for (j, splits) in [1, 3].into_iter().enumerate() {
+                if i != j && !full_sweep() {
+                    continue;
+                }
                 let batch = BatchShape { tokens: 8, warps: 2, stages: 3, mj: 1 };
                 let r = rule::batch_rule("b", n, k, wf, batch, true, &epi_stages(epi, bias, n as usize));
                 check(&format!("batch {wf:?} {epi:?} splits={splits}"), &t, &r, epi, bias, 5, splits);

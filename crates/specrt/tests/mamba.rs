@@ -1,15 +1,13 @@
+use crate::support::reference;
+use crate::support::root;
 use specrt::family::Registry as Families;
 use specrt::plan::{Op, Phase, Plan};
 use specrt::runtime::Runtime;
 use specrt::spec::{Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const BAMBA: &str = "tiny-bamba";
 const GRANITE_HYBRID: &str = "tiny-granitehybrid";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)
@@ -98,15 +96,6 @@ fn the_kda_description_builds_from_the_spec_file() {
     assert_eq!(k.threads, 512);
     let src = kir::cuda::emit_module(std::slice::from_ref(&k)).unwrap();
     assert!(src.contains("kda_recurrence("), "{src}");
-}
-
-fn reference(name: &str) -> (Vec<u32>, Vec<u32>, usize, Vec<f32>) {
-    let dir = std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"));
-    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.ref.json"))).unwrap()).unwrap();
-    let ids = |k: &str| -> Vec<u32> { meta[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
-    let bytes = std::fs::read(dir.join(format!("{name}.ref.bin"))).unwrap();
-    let logits = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    (ids("tokens"), ids("greedy"), meta["vocab"].as_u64().unwrap() as usize, logits)
 }
 
 #[test]

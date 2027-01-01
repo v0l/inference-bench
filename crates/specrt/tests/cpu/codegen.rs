@@ -1,3 +1,4 @@
+use crate::specs::{at_least, covering};
 use specrt::codegen::{GDN_LINEARS, MMA_LINEARS, Module, WeightKind, select};
 use specrt::mtp::MTP_LINEARS;
 use specrt::spec::{Quant, Spec, TileChoice};
@@ -670,7 +671,7 @@ fn every_dispatched_kernel_is_generated_on(target: kir::Target) {
     let mut checked = 0;
     let mut mtp_specs = 0;
     let mut missing = std::collections::BTreeSet::new();
-    for (file, base) in dispatch_specs() {
+    for (file, base) in covering(dispatch_specs(), &[]) {
         for spec in dispatch_variants(&base) {
             let m = Module::generate_kv(&spec, 256, 2, &target).unwrap();
             let gemms = specrt::gemm::gemm_kernels(&spec, &target).unwrap();
@@ -709,7 +710,7 @@ fn every_dispatched_kernel_is_generated_on(target: kir::Target) {
             }
         }
     }
-    assert!(checked > 5_000, "{checked}");
+    assert!(checked > at_least(5_000), "{checked}");
     assert!(mtp_specs > 0);
     assert!(missing.is_empty(), "{missing:#?}");
 }

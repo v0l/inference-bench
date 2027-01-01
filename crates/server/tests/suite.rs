@@ -1,0 +1,21 @@
+mod common;
+
+mod any_model_name;
+mod api;
+mod app_mode;
+mod audio;
+mod audio_gpu;
+mod connect;
+mod dialects;
+mod duplex;
+mod duplex_gpu;
+mod images;
+mod images_gpu;
+mod logging;
+mod serving;
+mod speech;
+mod speech_gpu;
+mod storage_plan;
+mod tools;
+mod videos;
+mod videos_gpu;

@@ -1,3 +1,5 @@
+use crate::max_abs::max_abs;
+use crate::support::ids;
 use specrt::plan::{Buf, GATED_DRAFT, Op, Phase, Plan, Weight};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::spec::{Quant, Spec};
@@ -16,10 +18,6 @@ fn meta() -> serde_json::Value {
 fn floats(key: &str) -> Vec<f32> {
     let bytes = std::fs::read(fixture().join("reference").join(format!("{NAME}.{key}.bin"))).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
 }
 
 fn spec(k: usize) -> Spec {
@@ -114,11 +112,6 @@ fn the_reference_drafts_come_from_the_vllm_formulation() {
     assert_eq!(top(&logits[logits.len() - vocab..]), ids(&m["drafts"])[0]);
     assert_eq!(top(&floats("chain")), ids(&m["drafts"])[1]);
     assert_eq!(top(&floats("third")), ids(&m["drafts"])[2]);
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 #[test]

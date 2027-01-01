@@ -1,24 +1,14 @@
+use crate::max_abs::max_abs;
+use crate::support::root;
+use crate::support::split_spec_for as spec_for;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const PREFILL: usize = 1024;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
 fn fixture_dir(dir: &str) -> PathBuf {
     root().join("tests/fixtures").join(dir)
-}
-
-fn spec_for(dir: &str) -> Spec {
-    let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();
-    let mut spec = Spec::from_hf_config(&json).unwrap();
-    spec.name = dir.into();
-    spec.repo = fixture_dir(dir).display().to_string();
-    spec.runtime.split_activations = Some(true);
-    spec
 }
 
 fn spec() -> Spec {
@@ -44,11 +34,6 @@ fn reference(name: &str) -> Reference {
 fn floats(name: &str, part: &str) -> Vec<f32> {
     let bytes = std::fs::read(ref_dir().join(format!("{name}.{part}.bin"))).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn per_layer(ours: &[f32], theirs: &[f32], layers: usize, rows: usize, hidden: usize, row_major: bool) -> Vec<f32> {

@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use specrt::denoiser::{self, DenoiserGraph, DenoiserSpec};
 use specrt::denoiser_host::{HostDenoiser, Inputs, Trace, video_ids};
 use specrt::plan::{DitOp, Op};
@@ -15,11 +16,6 @@ fn meta() -> serde_json::Value {
 fn floats(key: &str) -> Vec<f32> {
     let file = meta()["files"][key]["file"].as_str().unwrap_or_else(|| panic!("no reference {key}")).to_string();
     std::fs::read(fixture().join("reference").join(file)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn step_input(i: usize) -> Vec<f32> {

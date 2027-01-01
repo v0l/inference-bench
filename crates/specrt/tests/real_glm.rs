@@ -2,13 +2,9 @@ use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
 use std::path::PathBuf;
 
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
-}
+use crate::support::ids;
 
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |best, i| if row[i] > row[best] { i } else { best })
-}
+use crate::support::argmax;
 
 fn checkpoint() -> PathBuf {
     PathBuf::from(std::env::var_os("SPECRT_GLM_DIR").expect("SPECRT_GLM_DIR points at the Firworks/GLM-4.5-Air-nvfp4 snapshot"))

@@ -1,10 +1,10 @@
+use crate::max_abs::max_abs;
+use crate::support::ids;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::spec::{Quant, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn ref_dir() -> PathBuf {
     std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"))
@@ -17,15 +17,6 @@ fn floats(name: &str) -> Vec<f32> {
 
 fn meta(name: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap()
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn spec(k: usize) -> Spec {

@@ -34,7 +34,7 @@ Nothing needs a new kir primitive or pipeline feature, so the engine pieces step
 `crates/specrt/tests/qwen4.rs`: CPU checks that the tiny and the real config resolve to the family (40 layers, 10 full, 256 experts top 8, 512 group indexer, 16 n-gram heads, `hc_lowrank` 256, MTP streamed), the planner counts the real bf16 checkpoint under the 113.6 GB hub size, the plan wraps every block, the loader joins the shards; GPU1 tests (ignored here) for the streams of layers 0, 1 and 3, prefill logits, 4 decode steps and two served slots. The GPU tests have not run: this session had no GPU. Command for the supervisor:
 
 ```
-~/.agents/bin/gpu-run 1 --min-free 2000 -- cargo test -p inference-bench-specrt --test qwen4 -- --ignored
+~/.agents/bin/gpu-run 1 --min-free 2000 -- cargo test -p inference-bench-specrt --test suite -- qwen4:: --ignored
 ```
 
 ## RadixArk NVFP4 checkpoint (modelopt 0.48.0)

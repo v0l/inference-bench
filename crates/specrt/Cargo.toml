@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Spec-driven CUDA runtime for dense decoder models: a new model is a TOML file"
+autotests = false
+
+[[test]]
+name = "suite"
+
+[[test]]
+name = "gpu"
+test = false
 
 [lib]
 name = "specrt"

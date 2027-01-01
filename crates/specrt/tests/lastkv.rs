@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use specrt::prefix::StateSnapshot;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::spec::Spec;
@@ -36,11 +37,6 @@ fn reference() -> Reference {
     let ids = |k: &str| -> Vec<u32> { m[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
     let floats = |part: &str| -> Vec<f32> { std::fs::read(dir.join(format!("{NAME}.{part}.bin"))).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
     Reference { tokens: ids("tokens"), greedy: ids("greedy"), vocab: m["vocab"].as_u64().unwrap() as usize, prefill: floats("prefill"), decode: floats("decode") }
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn pages() -> usize {

@@ -1,3 +1,4 @@
+use crate::support::{argmax, ids, mean_kl};
 use serde_json::Value;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::sched::MediaInput;
@@ -22,10 +23,6 @@ fn floats(name: &str) -> Vec<f32> {
 
 fn meta(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(reference_dir().join(name)).unwrap()).unwrap()
-}
-
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
 }
 
 fn load_spec(serving: bool) -> Spec {
@@ -63,36 +60,12 @@ fn with_drafts(mut s: Spec, k: usize) -> Spec {
     s
 }
 
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
-}
-
-fn mean_kl(p: &[f32], q: &[f32], vocab: usize) -> f64 {
-    let rows = p.len() / vocab;
-    (0..rows)
-        .map(|r| {
-            let (a, b) = (log_softmax(&p[r * vocab..(r + 1) * vocab]), log_softmax(&q[r * vocab..(r + 1) * vocab]));
-            a.iter().zip(&b).map(|(x, y)| x.exp() * (x - y)).sum::<f64>()
-        })
-        .sum::<f64>()
-        / rows as f64
-}
-
 fn top1(p: &[f32], q: &[f32], vocab: usize) -> f64 {
     let rows = p.len() / vocab;
     (0..rows).filter(|&r| argmax(&p[r * vocab..(r + 1) * vocab]) == argmax(&q[r * vocab..(r + 1) * vocab])).count() as f64 / rows as f64
 }
 
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
-}
+use crate::max_abs::max_abs;
 
 fn relative(a: &[f32], b: &[f32]) -> f32 {
     max_abs(a, b) / b.iter().fold(0f32, |m, v| m.max(v.abs()))

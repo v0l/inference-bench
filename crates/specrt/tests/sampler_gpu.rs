@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use cudarc::driver::CudaContext;
 use specrt::denoiser::Shapes;
 use specrt::denoiser_cuda::Denoiser;
@@ -23,11 +24,6 @@ fn meta() -> serde_json::Value {
 fn floats(key: &str) -> Vec<f32> {
     let file = meta()["files"][key]["file"].as_str().unwrap_or_else(|| panic!("no reference {key}")).to_string();
     std::fs::read(fixture().join("reference").join(file)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn psnr(a: &[f32], b: &[f32]) -> f64 {
@@ -83,7 +79,7 @@ fn check_run(guidance: f32, prefix: &str) {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn the_admission_fallbacks_sequential_guidance_and_tiled_vae_give_the_same_image() {
     use specrt::generate::{Hooks, Plan};
     let (ctx, jit) = gpu();
@@ -127,7 +123,7 @@ fn the_admission_fallbacks_sequential_guidance_and_tiled_vae_give_the_same_image
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn the_largest_offered_size_runs_through_admission_and_decodes() {
     let (ctx, jit) = gpu();
     let mut model = specrt::media::ImageModel::load(&fixture().display().to_string(), None).unwrap();
@@ -145,19 +141,19 @@ fn the_largest_offered_size_runs_through_admission_and_decodes() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn three_unguided_steps_from_the_seed_give_the_reference_image() {
     check_run(1.0, "");
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn three_guided_steps_batch_both_prompts_and_give_the_reference_image() {
     check_run(meta()["cfg_guidance"].as_f64().unwrap() as f32, "cfg.");
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn the_offload_options_decide_what_stays_resident_and_change_nothing_else() {
     let (ctx, jit) = gpu();
     let mut g = Generator::open(ctx, jit, &fixture(), 64).unwrap();
@@ -181,7 +177,7 @@ fn the_offload_options_decide_what_stays_resident_and_change_nothing_else() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn the_euler_epilogue_on_proj_out_equals_the_unfused_step() {
     let (ctx, jit) = gpu();
     let stream = ctx.default_stream();
@@ -212,7 +208,7 @@ fn the_euler_epilogue_on_proj_out_equals_the_unfused_step() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test sampler_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- sampler_gpu:: --ignored --test-threads=1"]
 fn two_sequences_in_one_forward_equal_two_single_forwards() {
     let (ctx, jit) = gpu();
     let stream = ctx.default_stream();

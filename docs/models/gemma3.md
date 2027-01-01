@@ -44,11 +44,11 @@ GPU runs go under `~/.agents/bin/gpu-run 1 --` and `systemd-run --user --wait --
 
 | What | Command | Reference |
 |---|---|---|
-| Tiny text fixture, both layer types | `cargo test --release -p inference-bench-specrt --test gemma3 -- --include-ignored` | `scripts/tiny_gemma3.py <dir>` |
-| Gemma 3 1B vs transformers | `GEMMA3_1B_DIR=<unsloth/gemma-3-1b-it> ... --test gemma3 gemma3_1b` | `scripts/gemma3_real.py <model> <dir>` |
-| Tiny random SigLIP fixture | `... --test gemma3_tiny_vision -- --include-ignored` | `scripts/tiny_gemma3_vision.py <dir>`, which also regenerates `tests/fixtures/tiny-gemma3-vision` |
-| 4B image and pan and scan vs transformers | `GEMMA3_4B_DIR=<unsloth/gemma-3-4b-it> ... --test gemma3_vision -- --include-ignored` | `scripts/gemma3_vision.py <model> <house.png> <dir>` |
-| 27B FP8 config and vs vLLM | `GEMMA3_27B_DIR=<RedHatAI/gemma-3-27b-it-FP8-dynamic> ... --test gemma3_27b -- --include-ignored` | `scripts/vllm_gemma3.sh <model> <dir>` |
+| Tiny text fixture, both layer types | `cargo test --release -p inference-bench-specrt --test suite -- gemma3:: --include-ignored` | `scripts/tiny_gemma3.py <dir>` |
+| Gemma 3 1B vs transformers | `GEMMA3_1B_DIR=<unsloth/gemma-3-1b-it> ... --test suite gemma3::gemma3_1b` | `scripts/gemma3_real.py <model> <dir>` |
+| Tiny random SigLIP fixture | `... --test suite -- gemma3_tiny_vision:: --include-ignored` | `scripts/tiny_gemma3_vision.py <dir>`, which also regenerates `tests/fixtures/tiny-gemma3-vision` |
+| 4B image and pan and scan vs transformers | `GEMMA3_4B_DIR=<unsloth/gemma-3-4b-it> ... --test gpu -- gemma3_vision:: --include-ignored` | `scripts/gemma3_vision.py <model> <house.png> <dir>` |
+| 27B FP8 config and vs vLLM | `GEMMA3_27B_DIR=<RedHatAI/gemma-3-27b-it-FP8-dynamic> ... --test gpu -- gemma3_27b:: --include-ignored` | `scripts/vllm_gemma3.sh <model> <dir>` |
 
 `vllm_gemma3.sh` starts its own vLLM on port 18639 (not the served one), refuses to start below 42 GB free,
 and stops it on exit. It never touches `local-llm.service`.

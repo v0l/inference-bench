@@ -2,9 +2,7 @@ use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn fixture(dir: &str) -> Spec {
     let path: PathBuf = root().join("tests/fixtures").join(dir);

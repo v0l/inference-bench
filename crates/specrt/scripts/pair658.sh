@@ -40,8 +40,8 @@ check_free() {
 build() {
   log "building"
   /usr/local/cuda/bin/nvcc -O2 -o "$out/p2p658" "$root/crates/specrt/tools/cuda/p2p658.cu"
-  cargo_run test --release -p inference-bench-specrt --test allreduce --no-run 2>&1 | tail -2
-  cargo_run test --release -p inference-bench-specrt --test tp --no-run 2>&1 | tail -2
+  cargo_run test --release -p inference-bench-specrt --test gpu --no-run 2>&1 | tail -2
+  cargo_run test --release -p inference-bench-specrt --test suite --no-run 2>&1 | tail -2
   cargo_run build --release -p inference-bench-specrt --bin tpbench 2>&1 | tail -2
 }
 
@@ -55,7 +55,7 @@ step_p2p() {
 }
 
 step_allreduce() {
-  SPECRT_CACHE=$out/jit guarded "$(bin_of allreduce)" --ignored --nocapture --test-threads=1 two_gpu 2>&1 | tee "$out/allreduce.txt"
+  SPECRT_CACHE=$out/jit guarded "$(bin_of gpu)" --ignored --nocapture --test-threads=1 allreduce::two_gpu 2>&1 | tee "$out/allreduce.txt"
 }
 
 step_tp27b() {

@@ -1,3 +1,4 @@
+use crate::support::root;
 use specrt::plan::{Op, Phase, Plan};
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Block, Spec};
@@ -5,10 +6,6 @@ use specrt::weights::Checkpoint;
 use std::path::{Path, PathBuf};
 
 const MIXES: [&str; 3] = ["tiny-sandwich-scaled", "tiny-sandwich-pre-qknorm", "tiny-scaled-qknorm"];
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn spec(name: &str) -> Spec {
     let mut s = Spec::load(&root().join("tests/fixtures").join(format!("{name}.toml"))).unwrap();

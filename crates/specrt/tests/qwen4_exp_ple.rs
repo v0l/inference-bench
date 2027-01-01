@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use cudarc::driver::{CudaContext, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
 use specrt::family::ParamSource;
 use specrt::kir_kernel::Registry;
@@ -192,11 +193,6 @@ fn host_ple(d: &Dims, w: &Weights, hash: &kir::hash::TokenHash, seq: &mut HostSe
         }
     }
     (ids, out)
-}
-
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 struct Phase {

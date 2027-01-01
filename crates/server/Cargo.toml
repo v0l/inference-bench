@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Headless OpenAI-compatible inference server for inference-bench"
+autotests = false
+
+[[test]]
+name = "suite"
 
 [lib]
 name = "inference_bench_server"

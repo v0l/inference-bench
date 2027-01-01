@@ -1,3 +1,4 @@
+use crate::support::log_softmax;
 use specrt::runtime::Runtime;
 use specrt::sched::MediaInput;
 use specrt::spec::Spec;
@@ -23,12 +24,6 @@ fn spec() -> Spec {
     spec.name = NAME.into();
     spec.repo = fixture().display().to_string();
     spec
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 #[test]

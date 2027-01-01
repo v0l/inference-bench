@@ -6,9 +6,7 @@ use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
 fn tiny(dir: &str) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();

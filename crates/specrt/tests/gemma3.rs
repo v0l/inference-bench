@@ -1,12 +1,10 @@
+use crate::support::log_softmax;
+use crate::support::root;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const NAME: &str = "tiny-gemma3";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture() -> PathBuf {
     root().join("tests/fixtures").join(NAME)
@@ -85,12 +83,6 @@ fn gemma3_layer_states_match_transformers() {
             eprintln!("ours row5 {:?}\nwant row5 {:?}", &a[5 * 128..5 * 128 + 4], &b[5 * 128..5 * 128 + 4]);
         }
     }
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 #[test]

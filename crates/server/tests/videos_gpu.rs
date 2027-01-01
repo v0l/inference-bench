@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -38,7 +36,7 @@ fn wait_done(rig: &Rig, id: &str) -> (Value, Vec<u32>) {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test -p inference-bench-server --test videos_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test -p inference-bench-server --test suite -- videos_gpu:: --ignored --test-threads=1"]
 fn the_tiny_wan_pipeline_is_served_as_an_async_video_job_with_an_mp4() {
     let dir = fixture().display().to_string();
     let rig = start_with(config(&format!("[[models]]\nid='tiny-wan'\nmodel={dir:?}\n")), inference_bench_server::NativeFactory, Default::default());

@@ -14,6 +14,7 @@ echo "== fmt"
 cargo fmt --all --check
 echo "== clippy"
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked -p inference-bench-specrt --test gpu -- -D warnings
 echo "== nextest"
-read -ra targets <<< "$(scripts/ci-test-targets.sh)"
-cargo nextest run --config .config/cargo-ci.toml --locked --workspace "${targets[@]}" --profile ci --fail-fast "$@"
+cargo nextest run --config .config/cargo-ci.toml --locked --workspace --profile ci --fail-fast "$@"
+scripts/test-budget.sh

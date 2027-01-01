@@ -1,15 +1,12 @@
+use crate::support::root;
 use specrt::gemm::WeightKind;
 use specrt::spec::{GemmSelect, Spec};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const LINEARS: [&str; 6] = ["qkv", "o", "gate_up", "down", "lin_in", "lin_out"];
 const TOKENS: [usize; 15] = [1, 2, 3, 4, 6, 8, 9, 12, 16, 17, 24, 32, 48, 64, 96];
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture(name: &str) -> Spec {
     Spec::load(&root().join(format!("tests/fixtures/{name}.toml"))).unwrap()

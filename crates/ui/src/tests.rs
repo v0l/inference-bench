@@ -2832,6 +2832,7 @@ fn engine_options_from_the_dialog_are_remembered_and_shown_on_the_server_tab() {
 }
 
 #[test]
+#[ignore = "renders with wgpu; run with SHOTS=dir"]
 fn screenshot_of_the_models_page_header() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();
@@ -2841,6 +2842,7 @@ fn screenshot_of_the_models_page_header() {
 }
 
 #[test]
+#[ignore = "renders with wgpu; run with SHOTS=dir"]
 fn screenshots_of_the_load_dialog_with_advanced_folded_and_open() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();

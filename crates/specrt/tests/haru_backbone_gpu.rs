@@ -1,3 +1,4 @@
+use crate::support::max_rel;
 use serde_json::Value;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::spec::Spec;
@@ -15,12 +16,6 @@ fn reference(key: &str) -> Vec<f32> {
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir().join("reference.json")).unwrap()).unwrap();
     let bytes = std::fs::read(dir().join("reference").join(meta["files"][key]["file"].as_str().unwrap())).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn max_rel(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    let scale = b.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-12);
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max) / scale
 }
 
 fn argmax(row: &[f32]) -> usize {

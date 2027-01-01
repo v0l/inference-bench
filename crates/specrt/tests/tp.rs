@@ -1,9 +1,5 @@
-#[path = "common/basalt_packs.rs"]
-#[allow(dead_code)]
-mod packs;
-#[path = "common/rounding.rs"]
-mod rounding;
-
+use crate::basalt_packs as packs;
+use crate::rounding;
 use rounding::{Teacher, argmax, assert_streams, max_abs};
 
 use specrt::allreduce::Transport;

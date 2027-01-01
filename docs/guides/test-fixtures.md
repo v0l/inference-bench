@@ -27,7 +27,7 @@ on the weights, writes the shards, then runs transformers on the dequantised wei
 weight-only logits and greedy tokens, the same with the activation quantisation hooks, chained MTP draft logits at
 8 prefix lengths, and vision embeddings plus full multimodal logits for one image and two images.
 
-Tests (`cargo test --release -p inference-bench-specrt --test tiny27b -- --include-ignored`, about 100 s of
+Tests (`cargo test --release -p inference-bench-specrt --test suite -- tiny27b:: --include-ignored`, about 100 s of
 which most is the first JIT, under `~/.agents/bin/gpu-run 1 --min-free 2000 --`):
 
 | test | gate |

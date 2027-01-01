@@ -1,7 +1,4 @@
-#[path = "max_abs.rs"]
-mod diff;
-
-pub use diff::max_abs;
+pub use crate::max_abs::max_abs;
 use specrt::runtime::{Layout, Runtime};
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};

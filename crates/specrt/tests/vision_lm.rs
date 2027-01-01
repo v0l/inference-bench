@@ -1,3 +1,4 @@
+use crate::support::ids;
 use serde_json::{Value, json};
 use specrt::engine::{complete_spec, encode_media_prompt};
 use specrt::runtime::{Runtime, Sampling};
@@ -53,10 +54,6 @@ const CASES: [Case; 6] = [
 
 fn record(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(ref_dir().join(format!("vllm-{name}.json"))).unwrap()).unwrap()
-}
-
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect()
 }
 
 fn prompt(case: &Case, rec: &Value) -> specrt::engine::MediaPrompt {

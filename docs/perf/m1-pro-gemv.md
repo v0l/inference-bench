@@ -60,7 +60,7 @@ Q6_K on 3584x18944 is 108 GB/s against WGSL 121. The wide Q6_K path holds 64 gat
 
 `wgsl::packed_gemv_format` reads the row table and returns the Q4_K (0) or Q6_K (2) code when every row has it; any other or mixed table leaves `FORMAT` unset. `dense.rs` passes it in `GemvKey::format` and `msl_gemv` sets function constant 3. The pipeline name carries the format, so generic and wide pipelines do not collide.
 
-Correctness (Mac, `cargo test --release --features metal --test metal_gemm --test metal_runtime`): `packed_gemv_with_the_format_constant_matches_the_cpu_reference` is within 1.5e-7 relative of the f64 CPU product for Q4_K and Q6_K; the greedy text and logits tests stay green.
+Correctness (Mac, `cargo test --release --features metal --test suite metal_gemm:: metal_runtime::`): `packed_gemv_with_the_format_constant_matches_the_cpu_reference` is within 1.5e-7 relative of the f64 CPU product for Q4_K and Q6_K; the greedy text and logits tests stay green.
 
 Qwen2.5-7B-Instruct Q4_K_M decode on Metal, prompt 128, `crates/specrt/scripts/mac_format_ab.sh`: 3 alternating rounds, each cell gated on the 1 minute load being under the 15 minute average at start and end. The Mac was shared with an iOS simulator and another A/B, so absolute tok/s is far below the quiet 15 tok/s of #1823; only the paired ratio is usable.
 

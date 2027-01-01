@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use cudarc::driver::CudaContext;
 use specrt::denoiser::Shapes;
 use specrt::denoiser_cuda::Denoiser;
@@ -21,11 +22,6 @@ fn floats(key: &str) -> Vec<f32> {
     std::fs::read(fixture().join("reference").join(file)).unwrap().chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
 }
 
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
-}
-
 fn shapes() -> Shapes {
     Shapes { image: 48, text: 16, patch_h: 4, patch_w: 4, frames: 3 }
 }
@@ -41,7 +37,7 @@ fn timestep(i: usize) -> f32 {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test wan_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- wan_gpu:: --ignored --test-threads=1"]
 fn the_engine_wan_denoiser_matches_diffusers_cond_and_uncond_on_every_step() {
     let (ctx, jit) = gpu();
     let p = Pipeline::from_dir(&fixture()).unwrap();
@@ -61,7 +57,7 @@ fn the_engine_wan_denoiser_matches_diffusers_cond_and_uncond_on_every_step() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test wan_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- wan_gpu:: --ignored --test-threads=1"]
 fn three_guided_steps_and_the_causal_vae_give_the_reference_video() {
     use specrt::generate::{Generator, Plan, Request, VideoHooks, VideoRequest};
     let (ctx, jit) = gpu();
@@ -142,7 +138,7 @@ fn psnr(a: &[f32], b: &[f32]) -> f64 {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test wan_gpu -- --ignored --test-threads=1"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- wan_gpu:: --ignored --test-threads=1"]
 fn the_unipc_kernel_steps_the_latent_like_the_recorded_run() {
     let (ctx, jit) = gpu();
     let p = Pipeline::from_dir(&fixture()).unwrap();

@@ -17,11 +17,11 @@ Cheapest first. Stop at the lowest tier that can fail because of your change.
 The tiny27b fixture (`tests/fixtures/tiny-qwen3.5-27b`, #635) is the tier 2 stand-in for every 27B code path: 4 layers in the 27B's pattern, FP8 channel plus NVFP4 act-quant config, an MTP head, a vision tower with mrope 11/11/10, and transformers references beside it. Its tests run in about 100 s:
 
 ```bash
-cargo test -p inference-bench-specrt --release --test tiny27b --no-run
+cargo test -p inference-bench-specrt --release --test suite --no-run
 ~/.agents/bin/gpu-run 1 --min-free 2000 -- systemd-run --user --wait --collect -P -q \
   -p MemoryMax=16G -p MemorySwapMax=0 --working-directory=$PWD \
   -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E CUDA_VISIBLE_DEVICES=1 -E CUDA_DEVICE_ORDER=PCI_BUS_ID \
-  cargo test -p inference-bench-specrt --release --test tiny27b -- --include-ignored
+  cargo test -p inference-bench-specrt --release --test suite -- tiny27b:: --include-ignored
 ```
 
 Regenerate with `~/.venv-vllm/bin/python crates/specrt/scripts/tiny27b.py all`. Gates and detail: [test-fixtures.md](test-fixtures.md).
@@ -56,18 +56,18 @@ systemd-run --user --wait --collect -P -q -p MemoryMax=14G --working-directory=$
 
 Install nextest once with `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`. Extra arguments go to nextest, so `scripts/ci-local.sh -E 'package(inference-bench-ui)'` runs one crate. Ignored tests are skipped. A failing test is fixed, never retried: CI has no retries and no `continue-on-error`.
 
-CI builds only the test targets with at least one test that is not ignored (`scripts/ci-test-targets.sh`, plus every lib, bin and `tests/*/main.rs`); test binaries whose tests are all `#[ignore]` are skipped, which cuts about a fifth of the build. The test jobs need only `ffmpeg`, `mesa-vulkan-drivers`, `libvulkan1` and `python3` at run time. A test that spawns a workspace binary reads `NEXTEST_BIN_EXE_<name>` before `CARGO_BIN_EXE_<name>`, since the archive runs on another machine.
+Each crate links its integration tests once, as `tests/suite.rs`. specrt has a second binary, `tests/gpu.rs` (`test = false`), for files where every test needs a GPU or a real model; it is built only when named with `--test gpu`. The gate ends with `scripts/test-budget.sh`, which fails over 40 s for one test or 900 s of test time. Sweeps over every spec run a covering set in the gate; `scripts/ci-sweep.sh` (nightly in `sweep.yml`) runs all of them. The test jobs need only `ffmpeg`, `mesa-vulkan-drivers`, `libvulkan1` and `python3` at run time. A test that spawns a workspace binary reads `NEXTEST_BIN_EXE_<name>` before `CARGO_BIN_EXE_<name>`, since the archive runs on another machine.
 
 CI and `scripts/ci-local.sh` build tests with `.config/cargo-ci.toml`: specrt at opt-level 1, kir at 3, every dependency at 2. Measured on 4 cores against the default (specrt 3, deps 0): build 180 s to 102 s, partitions 54/60/44 s to 44/58/40 s. Day to day `cargo test` keeps the workspace profile.
 
-The specrt CPU only integration tests share one binary, `crates/specrt/tests/cpu/main.rs`, with one module per former file (`tests/cpu/spec.rs`, `codegen.rs`, `vision.rs` and the rest), because 165 separate binaries filled the CI runner's disk. Each test keeps its name under its module path, so select one file with a module filter:
+The specrt CPU only integration tests are the modules under `crates/specrt/tests/cpu/` in the `suite` binary. Each test keeps its name under its module path, so select one file with a module filter:
 
 ```bash
-cargo test -p inference-bench-specrt --test cpu spec::
-cargo test -p inference-bench-specrt --test cpu -- codegen:: golden::
+cargo test -p inference-bench-specrt --test suite cpu::spec::
+cargo test -p inference-bench-specrt --test suite -- cpu::codegen:: cpu::golden::
 ```
 
-The GPU and mixed files stay one binary each (`--test linear`, `--test real27b`, and so on). `fp4_gemv.rs` is not ignored and opens the GPU, so run it on a box with a card or skip it with `--test` selection.
+Filters are substrings and several are joined with or: name one test as `file::test`. `fp4_gemv.rs` is not ignored and opens the GPU, so the `gpu` binary needs a box with a card.
 
 Wall clock budgets in CPU tests break on a loaded runner. Assert counts (rows drawn, cache probes, source reads, chunks in flight) or use a virtual clock; a test that truly needs a quiet machine is `#[ignore = "timing: run locally"]` and listed under Known flaky tests below.
 
@@ -101,18 +101,17 @@ Ignored tests run with `--include-ignored`. Build in release, since the engine i
 
 ```bash
 G="$HOME/.agents/bin/gpu-run 1 --min-free 2000 -- systemd-run --user --wait --collect -P -q -p MemoryMax=16G -p MemorySwapMax=0 --working-directory=$PWD -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E SPECRT_REF_DIR -E CUDA_VISIBLE_DEVICES=1 -E CUDA_DEVICE_ORDER=PCI_BUS_ID"
-cargo test -p inference-bench-specrt --release --test linear --test mtp --no-run
-$G cargo test -p inference-bench-specrt --release --test linear --test mtp -- --include-ignored
+cargo test -p inference-bench-specrt --release --test suite --test gpu --no-run
+$G cargo test -p inference-bench-specrt --release --test suite -- linear:: mtp:: --include-ignored
 ```
 
-The non-27B suite as one command:
+The non-27B suite as two commands:
 
 ```bash
-$G cargo test -p inference-bench-specrt --release \
-  --test linear --test mtp --test fused --test link --test loader --test statepool \
-  --test kv_dtype --test lin_ba_rows --test jit --test stage --test truncation \
-  --test fp8_act --test fp4_act --test serving --test generate --test head_quant --test logits \
-  -- --include-ignored
+$G cargo test -p inference-bench-specrt --release --test suite -- \
+  linear:: mtp:: kv_dtype:: jit:: stage:: serving:: --include-ignored
+$G cargo test -p inference-bench-specrt --release --test gpu -- \
+  fused:: link:: loader:: statepool:: lin_ba_rows:: truncation:: fp8_act:: fp4_act:: generate:: head_quant:: logits:: --include-ignored
 ```
 
 The Qwen3-0.6B and Qwen2.5-0.5B tests need the HF weights in the HF cache (`generate`, `head_quant`, `logits`, `pipeline`, `serving`, `wgsl`).
@@ -152,7 +151,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 
 ### Test files in `crates/specrt/tests/`
 
-"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory. Files with no ignored test live in `tests/cpu/` and run as modules of the `cpu` binary (`--test cpu <file>::`).
+"CPU" means it runs in tier 1 with no GPU. "ign" is the count of `#[ignore]` tests. Memory is GPU memory. Files with no ignored test live in `tests/cpu/` and run as `--test suite cpu::<file>::`; the others are `--test suite <file>::` or `--test gpu <file>::`.
 
 | File | Covers | Tier | ign | Env, data | Memory, time |
 |---|---|---|---|---|---|
@@ -272,7 +271,7 @@ cargo test -p inference-bench-ui
 
 Host without the NVIDIA driver: `crates/server/scripts/no_driver.sh <inference-bench-server binary>` runs the server under `bwrap` with every `libcuda` and `libnvidia-ml` file emptied, then checks `/metrics` answers 200 and the tiny Whisper fixture transcribes on the CPU with the fixture's greedy tokens. It exits non-zero on any failure. CPU only.
 
-GPU server tests: `cargo test -p inference-bench-server --release --test serving -- --include-ignored`, under the same `gpu-run 1` and systemd-run wrapper.
+GPU server tests: `cargo test -p inference-bench-server --release --test suite -- serving:: --include-ignored`, under the same `gpu-run 1` and systemd-run wrapper.
 
 ## Appliance
 
@@ -322,14 +321,14 @@ Check it compiles without running it:
 systemd-run --user --wait --collect -P -q -p MemoryMax=10G --working-directory=$PWD \
   -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS \
   cargo test -p inference-bench-specrt --release \
-  --test real27b --test vision_lm --test vision_encoder --test nvfp4 --no-run
+  --test gpu --no-run
 ```
 
 To run it, one test at a time on GPU1 (the real 27B NVFP4 fits one card):
 
 ```bash
 $G -E SPECRT_REF_DIR=$HOME/.cache/specrt-ref-375 \
-  cargo test -p inference-bench-specrt --release --test real27b -- --include-ignored --test-threads=1 real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs
+  cargo test -p inference-bench-specrt --release --test gpu -- --include-ignored --test-threads=1 real27b::real_27b_nvfp4_agrees_with_vllm_greedy_and_logprobs
 ```
 
 - The test names start `real_27b_`. A skip filter of `real27b` matches nothing, use `--skip real_27b` to leave them out.

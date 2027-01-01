@@ -1,7 +1,5 @@
-mod common;
-
+use crate::common::*;
 use base64::Engine as _;
-use common::*;
 use inference_bench_core::duplex_client::{self, Options};
 use inference_bench_core::result::{BackendError, Generation};
 use inference_bench_core::specrt_duplex::clock::{Control, FrameEngine, Out, Reply, SessionId, StartRequest};

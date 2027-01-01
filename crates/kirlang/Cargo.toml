@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "kirlang: a small text language for kir kernels"
+autotests = false
+
+[[test]]
+name = "suite"
 
 [lib]
 name = "kirlang"

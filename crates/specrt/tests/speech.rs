@@ -1,3 +1,5 @@
+use crate::max_abs::max_abs;
+use crate::support::ids;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -68,10 +70,6 @@ fn reference(key: &str) -> (Vec<f32>, Vec<usize>) {
     let values: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     assert_eq!(values.len(), shape.iter().product::<usize>(), "{key}");
     (values, shape)
-}
-
-fn ids(v: &Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
 }
 
 struct Need {
@@ -587,11 +585,6 @@ fn the_elu_on_the_conv_inputs_is_what_makes_the_audio() {
         kir::conv::Epilogue { residual: false, stats: None, gelu: false },
     );
     assert!(format!("{}", refuse.unwrap_err()).contains("maps 0 to 0"), "an input activation that moves zero would break the zero pad and tail");
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn max_rel(a: &[f32], b: &[f32]) -> f32 {

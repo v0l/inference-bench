@@ -1,10 +1,9 @@
+use crate::max_abs::max_abs;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn ref_dir() -> PathBuf {
     std::env::var_os("SPECRT_REF_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("out"))
@@ -13,11 +12,6 @@ fn ref_dir() -> PathBuf {
 fn floats(name: &str) -> Vec<f32> {
     let bytes = std::fs::read(ref_dir().join(name)).unwrap();
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
-}
-
-fn max_abs(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
 fn rms(a: &[f32], b: &[f32]) -> f32 {

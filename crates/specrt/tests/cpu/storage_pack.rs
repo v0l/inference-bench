@@ -1,7 +1,4 @@
-#[path = "../common/sized_pack.rs"]
-pub mod sized_pack;
-
-use sized_pack::SizedPack;
+use crate::sized_pack::SizedPack;
 use specrt::options::Profile;
 use specrt::placement::{DeviceConfig, LinkConfig};
 use specrt::solve::{PIN_POOL, PIN_SLOTS, PlacementRequest, Solved, Target, solve_on};

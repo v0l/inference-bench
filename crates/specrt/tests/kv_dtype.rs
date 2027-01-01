@@ -1,10 +1,8 @@
 use specrt::runtime::{Layout, Runtime, kv_block_bytes};
 use specrt::spec::{KvDtype, Spec};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn fixture_dir(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
-}
+use crate::support::fixture_dir;
 
 fn spec_for(dir: &str, kv: KvDtype) -> Spec {
     let json = std::fs::read_to_string(fixture_dir(dir).join("config.json")).unwrap();

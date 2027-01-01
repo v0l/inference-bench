@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Kernel IR: typed kernel descriptions with CUDA and WGSL source emitters"
+autotests = false
+
+[[test]]
+name = "suite"
 
 [lib]
 name = "kir"

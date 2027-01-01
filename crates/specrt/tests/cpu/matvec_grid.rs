@@ -43,7 +43,7 @@ fn no_generated_kernel_runs_a_row_matvec_in_one_block_per_row() {
     let entry = fancy_regex::Regex::new(r"void (?:__launch_bounds__\(\d+\) )?(\w+)\(").unwrap();
     let mut seen = std::collections::BTreeSet::new();
     let mut bad = std::collections::BTreeSet::new();
-    for (name, spec) in super::compile_plan::all_specs() {
+    for (name, spec) in crate::specs::all_specs() {
         let Ok(module) = specrt::codegen::Module::generate_kv(&spec, 256, 1, &kir::Target::sm_120()) else { continue };
         let source = module.source.to_string();
         for kernel in source.split("extern \"C\"").skip(1) {

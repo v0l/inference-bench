@@ -1,3 +1,4 @@
+use crate::support::root;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,6 @@ struct Reference {
     greedy: Vec<u32>,
     vocab: usize,
     logits: Vec<f32>,
-}
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn reference(name: &str) -> Reference {

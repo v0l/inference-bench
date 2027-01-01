@@ -1,3 +1,4 @@
+use crate::support::{argmax, ids, log_softmax, mean_kl};
 use specrt::runtime::Runtime;
 use specrt::spec::{Quant, Spec};
 use std::path::{Path, PathBuf};
@@ -15,27 +16,6 @@ fn relative(ours: &[f32], theirs: &[f32]) -> f32 {
     assert_eq!(ours.len(), theirs.len());
     let scale = theirs.iter().fold(0f32, |m, v| m.max(v.abs()));
     ours.iter().zip(theirs).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) / scale
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |best, i| if row[i] > row[best] { i } else { best })
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
-}
-
-fn mean_kl(p: &[f32], q: &[f32], vocab: usize) -> f64 {
-    let rows = p.len() / vocab;
-    (0..rows)
-        .map(|r| {
-            let (a, b) = (log_softmax(&p[r * vocab..(r + 1) * vocab]), log_softmax(&q[r * vocab..(r + 1) * vocab]));
-            a.iter().zip(&b).map(|(x, y)| x.exp() * (x - y)).sum::<f64>()
-        })
-        .sum::<f64>()
-        / rows as f64
 }
 
 fn top1_agreement(p: &[f32], q: &[f32], vocab: usize) -> f64 {
@@ -63,10 +43,6 @@ fn named_spec(var: &str, default: &str) -> Spec {
         eprintln!("{name}: numerics {:?} on {:?}", la.numerics, la.act_products);
     }
     spec
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
 }
 
 fn write_floats(name: &str, v: &[f32]) {

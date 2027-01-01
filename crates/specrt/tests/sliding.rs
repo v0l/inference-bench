@@ -1,12 +1,9 @@
+use crate::support::root;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Block, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const NAME: &str = "tiny-qwen3-sliding";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn fixture() -> PathBuf {
     root().join("tests/fixtures").join(NAME)

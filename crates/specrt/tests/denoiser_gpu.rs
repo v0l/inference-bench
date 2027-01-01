@@ -1,3 +1,4 @@
+use crate::max_abs::max_abs as max_diff;
 use cudarc::driver::CudaContext;
 use specrt::denoiser::{DenoiserGraph, Shapes};
 use specrt::denoiser_cuda::{Denoiser, Trace};
@@ -30,11 +31,6 @@ fn reference(key: &str) -> Vec<f32> {
     floats_in(&json("tiny-flux2-klein.denoiser.json"), key)
 }
 
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
-}
-
 fn sigma(step: usize) -> f32 {
     json("tiny-flux2-klein.json")["sigmas"][step].as_f64().unwrap() as f32
 }
@@ -56,7 +52,7 @@ fn joint_rows(x: &[f32], h: usize) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test denoiser_gpu -- --ignored"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- denoiser_gpu:: --ignored"]
 fn the_engine_denoiser_matches_diffusers_on_every_recorded_step() {
     let d = denoiser();
     let mut arena = d.arena().unwrap();
@@ -87,7 +83,7 @@ fn the_engine_denoiser_matches_diffusers_on_every_recorded_step() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test denoiser_gpu -- --ignored"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- denoiser_gpu:: --ignored"]
 fn hoisting_the_text_projection_out_of_the_step_changes_nothing() {
     let d = denoiser();
     let latent = step_input(1);
@@ -103,7 +99,7 @@ fn hoisting_the_text_projection_out_of_the_step_changes_nothing() {
 }
 
 #[test]
-#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test denoiser_gpu -- --ignored"]
+#[ignore = "needs a GPU: ~/.agents/bin/gpu-run 1 -- cargo test --test gpu -- denoiser_gpu:: --ignored"]
 fn the_engine_agrees_with_the_host_plan() {
     let d = denoiser();
     let graph = DenoiserGraph::embedded();

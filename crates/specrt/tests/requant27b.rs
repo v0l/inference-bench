@@ -1,3 +1,4 @@
+use crate::support::{argmax, ids, log_softmax};
 use specrt::runtime::Runtime;
 use specrt::spec::{Quant, Spec};
 use std::path::{Path, PathBuf};
@@ -8,10 +9,6 @@ fn ref_dir() -> PathBuf {
 
 fn work_dir() -> PathBuf {
     std::env::var_os("REQUANT_WORK").map(PathBuf::from).expect("REQUANT_WORK names a scratch folder for the checkpoint-format logits")
-}
-
-fn ids(v: &serde_json::Value) -> Vec<u32> {
-    v.as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect()
 }
 
 fn parse_quant(s: &str) -> Quant {
@@ -33,16 +30,6 @@ fn spec_with(sets: &str) -> Spec {
     }
     spec.validate().unwrap();
     spec
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v));
-    let lse = max as f64 + row.iter().map(|&v| ((v - max) as f64).exp()).sum::<f64>().ln();
-    row.iter().map(|&v| v as f64 - lse).collect()
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |best, i| if row[i] > row[best] { i } else { best })
 }
 
 #[test]

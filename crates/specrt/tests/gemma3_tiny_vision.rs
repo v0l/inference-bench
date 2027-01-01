@@ -1,12 +1,11 @@
+use crate::support::log_softmax;
 use specrt::runtime::Runtime;
 use specrt::sched::MediaInput;
 use specrt::spec::Spec;
 use specrt::vision::{Patches, Processed};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn fixture() -> PathBuf {
     root().join("tests/fixtures/tiny-gemma3-vision")
@@ -30,12 +29,6 @@ fn floats(name: &str) -> Vec<f32> {
 
 fn meta(name: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(ref_dir().join(name)).unwrap()).unwrap()
-}
-
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
 }
 
 #[test]

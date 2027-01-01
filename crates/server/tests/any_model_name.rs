@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use serde_json::{Value, json};
 
 const ONE: &str = "any_model_name = true\n[[models]]\nid='m'\n";

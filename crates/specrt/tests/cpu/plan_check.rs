@@ -1,55 +1,9 @@
+use crate::specs::{all_specs, at_least, every_spec, specs_where};
 use specrt::plan::{Buf, NormKind, Op, Phase, Plan, QuantSource, Weight};
 use specrt::signature::validate_plan;
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn configs() -> Vec<PathBuf> {
-    let dir = root().join("tests/fixtures");
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(&dir).unwrap().flatten() {
-        let p = e.path();
-        if p.file_name().unwrap().to_string_lossy().ends_with(".config.json") {
-            out.push(p);
-        } else if p.is_dir() && p.join("config.json").exists() {
-            out.push(p.join("config.json"));
-        }
-    }
-    out.sort();
-    out
-}
-
-fn spec_files() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(root().join("specs"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .chain(std::fs::read_dir(root().join("tests/fixtures")).unwrap().flatten().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "toml") && !p.file_name().unwrap().to_string_lossy().starts_with("family-"))
-        .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| !t.contains("kind = \"kir-kernel\"")))
-        .collect();
-    out.sort();
-    out
-}
-
-fn specs() -> Vec<(String, Spec)> {
-    let mut out = Vec::new();
-    for path in configs() {
-        let json = std::fs::read_to_string(&path).unwrap();
-        if let Ok(spec) = Spec::from_hf_config_serving(&json).or_else(|_| Spec::describe_hf_config(&json)) {
-            out.push((path.display().to_string(), spec));
-        }
-    }
-    for path in spec_files() {
-        if let Ok(spec) = Spec::load(&path) {
-            out.push((path.display().to_string(), spec));
-        }
-    }
-    out
-}
+use crate::support::root;
 
 fn fixture(name: &str) -> Spec {
     let json = std::fs::read_to_string(root().join("tests/fixtures").join(name).join("config.json")).unwrap();
@@ -62,7 +16,7 @@ fn runs_without_tensor_cores(spec: &Spec) -> bool {
 
 #[test]
 fn every_fixture_and_spec_plan_validates() {
-    let all = specs();
+    let all = every_spec();
     let mut failures = Vec::new();
     for (name, spec) in &all {
         for tensor_core in [true, false].into_iter().filter(|tc| *tc || runs_without_tensor_cores(spec)) {
@@ -80,7 +34,7 @@ fn every_fixture_and_spec_plan_validates() {
 
 #[test]
 fn the_named_kinds_are_all_covered() {
-    let all = specs();
+    let all = every_spec();
     let has = |what: &str, f: &dyn Fn(&Spec) -> bool| assert!(all.iter().any(|(_, s)| f(s)), "no {what} spec was validated");
     has("delta-net", &|s| s.linear_attention.is_some());
     has("moe", &|s| s.moe.is_some());
@@ -102,7 +56,7 @@ fn the_named_kinds_are_all_covered() {
 fn tensor_parallel_plans_validate() {
     let shards = specrt::graph::Graph::decoder().shards().unwrap();
     let mut checked = 0;
-    for (name, spec) in specs().into_iter().filter(|(_, s)| !s.uses_branch()) {
+    for (name, spec) in specs_where(|s| !s.uses_branch()) {
         for fuse in [false, true] {
             for phase in [Phase::Prefill, Phase::Decode] {
                 let plan = specrt::compile::compile(&spec, Plan::build(&spec, phase, true), &kir::Target::sm_120(), &specrt::compile::Options::ranked(shards.clone(), fuse, 4096)).unwrap();
@@ -111,7 +65,7 @@ fn tensor_parallel_plans_validate() {
             }
         }
     }
-    assert!(checked > 40);
+    assert!(checked > at_least(40));
 }
 
 fn dense() -> Spec {
@@ -265,7 +219,7 @@ fn every_fixture_plan_keeps_its_contract_through_the_passes() {
     use specrt::compile::{Options, compile};
     let shards = specrt::graph::Graph::decoder().shards().unwrap();
     let mut checked = 0;
-    for (name, spec) in specs() {
+    for (name, spec) in all_specs() {
         for phase in [Phase::Prefill, Phase::Decode, Phase::Verify] {
             let plan = Plan::build(&spec, phase, true);
             let mut options = vec![Options::planes(4096)];
@@ -278,7 +232,7 @@ fn every_fixture_plan_keeps_its_contract_through_the_passes() {
             }
         }
     }
-    assert!(checked > 200, "{checked}");
+    assert!(checked > at_least(200), "{checked}");
 }
 
 #[test]

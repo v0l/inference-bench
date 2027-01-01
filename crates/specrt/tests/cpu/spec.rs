@@ -1,9 +1,6 @@
 use specrt::spec::{Activation, Block, Checked, EMBEDDED, LinearKind, Quant, SPEC_FORMAT, Spec, check};
-use std::path::Path;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::root;
 
 fn derived(fixture: &str) -> Spec {
     let json = std::fs::read_to_string(root().join("tests/fixtures").join(fixture)).unwrap();

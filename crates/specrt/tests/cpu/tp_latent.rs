@@ -1,5 +1,5 @@
-use crate::basalt::packs;
-use crate::storage_pack::sized_pack;
+use crate::basalt_packs as packs;
+use crate::sized_pack;
 use specrt::graph::Graph;
 use specrt::options::Profile;
 use specrt::placement::{DeviceConfig, LinkConfig};

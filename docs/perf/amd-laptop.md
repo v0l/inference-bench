@@ -57,7 +57,7 @@ Sizing from the roof: a 4 bit 7B to 8B decodes at about 17 tok/s at best, a 14B 
 ## Running it
 
 - Build on the laptop: `cargo build --release -p inference-bench-cli -p inference-bench-ui` in `C:\Users\tess\ib` with `CARGO_TARGET_DIR=C:\Users\tess\ibt`.
-- wgpu kernel tests: `cargo test --release -p inference-bench-specrt --features wgpu --test wgsl -- --include-ignored --test-threads=1 --skip qwen3_q4 --skip llama_3_2 --skip two_wgpu --skip qwen3_bf16_logits` (the skipped ones need CUDA references). 24 of 24 pass on 07356be1 (23 in one run plus `qwen3_bf16_speed_on_wgpu`).
+- wgpu kernel tests: `cargo test --release -p inference-bench-specrt --features wgpu --test suite -- wgsl:: --include-ignored --test-threads=1 --skip qwen3_q4 --skip llama_3_2 --skip two_wgpu --skip qwen3_bf16_logits` (the skipped ones need CUDA references). 24 of 24 pass on 07356be1 (23 in one run plus `qwen3_bf16_speed_on_wgpu`).
 - Models live in the normal HF cache, `C:\Users\tess\.cache\huggingface\hub`.
 - llama.cpp b12870 is in `C:\Users\tess\tools\llama-b12870-cpu` and `llama-b12870-vulkan`.
 - ROCm 7.14 for gfx1152 is unpacked in `C:\Users\tess\tools\rocm-7.14.0` (see [../design/kir-hip.md](../design/kir-hip.md)).

@@ -14,10 +14,10 @@ fi
 gpu() { ~/.agents/bin/gpu-run 1 -- "$@"; }
 bin() { ls -t "$CARGO_TARGET_DIR"/release/deps/"$1"-* | grep -v '\.d$' | head -1; }
 for t in nvfp4_quant moe_route moe_mma; do
-    gpu "$(bin "$t")" --include-ignored --test-threads=1 2>&1 | grep -E '^test result|FAILED|panicked'
+    gpu "$(bin gpu)" "$t::" --include-ignored --test-threads=1 2>&1 | grep -E '^test result|FAILED|panicked'
 done
-gpu "$(bin variants)" --include-ignored --test-threads=1 gpt_oss 2>&1 | grep -E '^test result|FAILED|panicked'
-gpu "$(bin real122b)" --ignored --test-threads=1 real_122b_top1_and_kl_match_vllm 2>&1 | grep -E 'top-1|KL|^test result|FAILED'
+gpu "$(bin suite)" --include-ignored --test-threads=1 variants::gpt_oss 2>&1 | grep -E '^test result|FAILED|panicked'
+gpu "$(bin gpu)" --ignored --test-threads=1 real122b::real_122b_top1_and_kl_match_vllm 2>&1 | grep -E 'top-1|KL|^test result|FAILED'
 if [ ! -x /tmp/ab1136/old ]; then
     wt=$(mktemp -d /tmp/ab1136-base.XXXX)
     git worktree add -q --detach "$wt" "$base"

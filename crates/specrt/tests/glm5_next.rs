@@ -1,5 +1,4 @@
-mod glm5_host;
-
+use crate::glm5_host;
 use glm5_host::{Config, Host, Knobs, Weights};
 use serde_json::Value;
 use specrt::spec::{AttentionKind, Block, LinearKind, Spec};

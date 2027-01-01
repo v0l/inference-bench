@@ -15,7 +15,7 @@ if [ -n "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ] && [ -z
 fi
 systemd-run --user -E CUDA_VISIBLE_DEVICES -E CUDA_DEVICE_ORDER --wait --collect -P -q -p MemoryMax=${MEMORY_MAX:-10G} --working-directory="$root" \
     -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS -E PATH \
-    cargo test -p inference-bench-specrt --release --test sessions -- --include-ignored --test-threads=1 2>&1 | tee "$out/roundtrip.log" || true
+    cargo test -p inference-bench-specrt --release --test gpu -- sessions:: --include-ignored --test-threads=1 2>&1 | tee "$out/roundtrip.log" || true
 echo "== sessions326 results =="
 status=0
 for t in tiny_hybrid_session_restored_into_a_fresh_engine_matches_the_uninterrupted_run:"64 greedy tokens and logits identical, hybrid" \

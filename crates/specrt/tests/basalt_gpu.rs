@@ -1,8 +1,4 @@
-#![allow(dead_code)]
-
-#[path = "common/basalt_packs.rs"]
-mod packs;
-
+use crate::basalt_packs as packs;
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use kir::trellis::{HADAMARD_BLOCK, f16_to_f64};
 use specrt::basalt::Pair1Linear;

@@ -1,5 +1,7 @@
 #![cfg(feature = "wgpu")]
 
+use crate::support::argmax;
+use crate::support::log_softmax;
 use specrt::backends::Backend;
 use specrt::backends::wgpu::{Buffer, Wgpu};
 use specrt::gguf::{DeviceRows, GgmlType};
@@ -564,19 +566,9 @@ fn kir_dequant_gemm_matches_a_cpu_matmul() {
 
 const PROMPT: [u32; 18] = [785, 6722, 315, 9625, 374, 12095, 13, 9645, 264, 2805, 32794, 911, 279, 9396, 323, 279, 9759, 13];
 
-fn log_softmax(row: &[f32]) -> Vec<f64> {
-    let max = row.iter().copied().fold(f32::MIN, f32::max) as f64;
-    let sum: f64 = row.iter().map(|&v| (v as f64 - max).exp()).sum();
-    row.iter().map(|&v| v as f64 - max - sum.ln()).collect()
-}
-
 fn kl(reference: &[f32], ours: &[f32]) -> f64 {
     let (p, q) = (log_softmax(reference), log_softmax(ours));
     p.iter().zip(&q).map(|(lp, lq)| lp.exp() * (lp - lq)).sum()
-}
-
-fn argmax(row: &[f32]) -> usize {
-    (0..row.len()).fold(0, |b, i| if row[i] > row[b] { i } else { b })
 }
 
 fn gguf_dir() -> std::path::PathBuf {

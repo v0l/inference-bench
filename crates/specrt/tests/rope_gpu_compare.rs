@@ -1,6 +1,4 @@
-#[path = "common/rope_cases.rs"]
-mod rope_cases;
-
+use crate::rope_cases;
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
 use rope_cases::{Case, HEADS, KV_HEADS, LAYERS, QKV_ROW};
 use std::path::PathBuf;

@@ -1,3 +1,4 @@
+use crate::support::max_rel;
 use serde_json::Value;
 use specrt::spec::{Block, Spec};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,12 +83,6 @@ fn rms_norm(x: &[f32], eps: f32) -> Vec<f32> {
 
 fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
-}
-
-fn max_rel(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    let scale = b.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-12);
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max) / scale
 }
 
 fn normalised(name: &str) -> String {
