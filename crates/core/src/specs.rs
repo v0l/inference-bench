@@ -280,12 +280,12 @@ pub fn standard_layers(data: &Path, folders: &[PathBuf]) -> Vec<SpecDir> {
     out
 }
 
-fn family_files(layers: &[SpecDir]) -> Vec<(PathBuf, String, SpecOrigin)> {
+fn files_where(layers: &[SpecDir], keep: impl Fn(&toml::Table) -> bool) -> Vec<(PathBuf, String, SpecOrigin)> {
     let mut out = Vec::new();
     for layer in layers {
         for path in toml_files(&layer.path) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            if table_of(&text).is_some_and(|t| specrt::family::is_family(&t)) {
+            if table_of(&text).is_some_and(|t| keep(&t)) {
                 out.push((path, text, layer.origin.clone()));
             }
         }
@@ -293,21 +293,16 @@ fn family_files(layers: &[SpecDir]) -> Vec<(PathBuf, String, SpecOrigin)> {
     out
 }
 
+fn family_files(layers: &[SpecDir]) -> Vec<(PathBuf, String, SpecOrigin)> {
+    files_where(layers, specrt::family::is_family)
+}
+
 fn family_texts(layers: &[SpecDir]) -> Vec<(String, SpecOrigin)> {
     family_files(layers).into_iter().map(|(_, t, o)| (t, o)).collect()
 }
 
 fn kernel_files(layers: &[SpecDir]) -> Vec<(PathBuf, String)> {
-    let mut out = Vec::new();
-    for layer in layers {
-        for path in toml_files(&layer.path) {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            if table_of(&text).is_some_and(|t| specrt::family::is_kernel(&t)) {
-                out.push((path, text));
-            }
-        }
-    }
-    out
+    files_where(layers, specrt::family::is_kernel).into_iter().map(|(p, t, _)| (p, t)).collect()
 }
 
 pub fn blame(files: &[(PathBuf, String)], parse: impl Fn(&[&str]) -> Result<()>) -> String {
