@@ -391,6 +391,32 @@ pub fn smem_floats(k: usize, warps: usize, outputs: usize) -> usize {
     k + warps * HADAMARD_BLOCK + outputs * HADAMARD_BLOCK
 }
 
+pub const GROUP_ROWS: usize = TILE;
+
+pub fn group_smem_floats(warps: usize, outputs: usize) -> usize {
+    (1 + warps / (HADAMARD_BLOCK / TILE) + outputs) * GROUP_ROWS * HADAMARD_BLOCK
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowGroups {
+    pub sorted: Vec<i32>,
+    pub tiles: Vec<[i32; 3]>,
+}
+
+pub fn row_groups(idx: &[i32]) -> RowGroups {
+    let mut sorted: Vec<i32> = (0..idx.len() as i32).filter(|&p| idx[p as usize] >= 0).collect();
+    sorted.sort_by_key(|&p| idx[p as usize]);
+    let mut tiles = Vec::new();
+    let mut at = 0;
+    for same in sorted.chunk_by(|&a, &b| idx[a as usize] == idx[b as usize]) {
+        for rows in same.chunks(GROUP_ROWS) {
+            tiles.push([idx[rows[0] as usize], at, rows.len() as i32]);
+            at += rows.len() as i32;
+        }
+    }
+    RowGroups { sorted, tiles }
+}
+
 pub const LINEAR_KERNEL: &str = "trellis_linear";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

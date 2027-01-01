@@ -352,6 +352,8 @@ struct Miss {
     expert: usize,
     slot: usize,
     evicted: Option<usize>,
+    swept: bool,
+    passing: bool,
 }
 
 struct Promotions<'a> {
@@ -408,6 +410,7 @@ pub(in crate::runtime) struct ExpertCache {
     load_nanos: std::sync::atomic::AtomicU64,
     layer_picks: Mutex<Vec<(u64, u64)>>,
     hot_fraction: f64,
+    cached_layers: usize,
     local: usize,
     top_k: usize,
     shared: usize,
@@ -598,6 +601,7 @@ impl ExpertCache {
             load_nanos: std::sync::atomic::AtomicU64::new(0),
             layer_picks: Mutex::new(vec![(0, 0); layers]),
             hot_fraction: settings.hot_fraction.clamp(0.0, 1.0),
+            cached_layers,
             local,
             top_k,
             shared,
@@ -923,8 +927,9 @@ impl ExpertCache {
                 cold.push((m.expert, m.slot));
                 continue;
             };
-            let evicted = m.evicted.filter(|p| t.keeps.get(p / self.local).copied().unwrap_or(false));
-            let swap = t.book.swap(self.page(layer, m.expert), evicted);
+            let evicted = m.evicted.filter(|p| !m.swept && t.keeps.get(p / self.local).copied().unwrap_or(false));
+            let wanted = self.page(layer, m.expert);
+            let swap = if m.passing { t.book.pass(wanted, evicted) } else { t.book.swap(wanted, evicted) };
             let own = || self.parts.iter().zip(&self.addrs).filter(|(p, _)| !p.shared);
             if let Some(to) = swap.store {
                 let mut at = to * t.entry;
@@ -968,12 +973,15 @@ impl ExpertCache {
         let mut stats = OffloadStats::default();
         let mut mapping = Vec::with_capacity(wanted.len());
         let mut copies = Vec::new();
+        let passing = bulk && !host.is_pinned() && wanted.len() * self.cached_layers > g.book.slots();
         for &e in wanted {
-            let Some(Acquired { slot, copy, evicted }) = g.book.acquire(self.page(layer, e), true, false) else {
+            let page = self.page(layer, e);
+            let got = if passing { g.book.sweep(page) } else { g.book.acquire(page, true, false) };
+            let Some(Acquired { slot, copy, evicted, swept }) = got else {
                 anyhow::bail!("expert cache of {} slots cannot hold {} experts at once", self.slots, wanted.len());
             };
             if copy {
-                copies.push(Miss { expert: e, slot, evicted });
+                copies.push(Miss { expert: e, slot, evicted, swept, passing });
             }
             mapping.push((e, slot));
         }
@@ -1107,11 +1115,11 @@ impl ExpertCache {
             return Ok(());
         }
         for &e in &used {
-            let Some(Acquired { slot, copy, evicted }) = g.book.acquire(self.page(layer, e), true, false) else {
+            let Some(Acquired { slot, copy, evicted, swept }) = g.book.acquire(self.page(layer, e), true, false) else {
                 anyhow::bail!("expert cache of {} slots cannot hold {} experts at once", self.slots, used.len());
             };
             if copy {
-                copies.push(Miss { expert: e, slot, evicted });
+                copies.push(Miss { expert: e, slot, evicted, swept, passing: false });
             }
         }
         self.count_picks(layer, used.len() - copies.len(), used.len());
@@ -1290,8 +1298,8 @@ impl ExpertCache {
         let mut stats = OffloadStats::default();
         let mut queued = Ok(());
         for &e in experts {
-            if let Some(Acquired { slot, copy: true, evicted }) = g.book.acquire(self.page(layer, e), false, true)
-                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted }], &mut stats)
+            if let Some(Acquired { slot, copy: true, evicted, swept }) = g.book.acquire(self.page(layer, e), false, true)
+                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted, swept, passing: false }], &mut stats)
             {
                 queued = Err(err);
                 break;
@@ -1333,8 +1341,8 @@ impl ExpertCache {
         for (layer, e) in hot {
             let Some((_, host, _)) = hosts.iter().find(|(l, _, _)| *l == layer) else { continue };
             let got = if reserve > 0 { g.book.reserve(self.page(layer, e)) } else { g.book.acquire(self.page(layer, e), false, true) };
-            if let Some(Acquired { slot, copy: true, evicted }) = got
-                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted }], &mut stats)
+            if let Some(Acquired { slot, copy: true, evicted, swept }) = got
+                && let Err(err) = self.bring(&mut g.evicted, layer, host, &[Miss { expert: e, slot, evicted, swept, passing: false }], &mut stats)
             {
                 queued = Err(err);
                 break;

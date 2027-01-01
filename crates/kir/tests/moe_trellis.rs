@@ -57,6 +57,24 @@ fn the_exl3_expert_kernels_are_the_same_text_as_before() {
 }
 
 #[test]
+fn row_groups_cover_every_routed_pair_once_and_hold_one_expert_each() {
+    use kir::trellis::{GROUP_ROWS, row_groups};
+    let idx: Vec<i32> = (0..200).map(|p| if p % 7 == 0 { -1 } else { (p * p) % 5 * 900 }).collect();
+    let g = row_groups(&idx);
+    let mut seen = g.sorted.clone();
+    seen.sort_unstable();
+    assert_eq!(seen, (0..200).filter(|&p| idx[p as usize] >= 0).collect::<Vec<i32>>());
+    let mut next = 0;
+    for [expert, at, rows] in g.tiles {
+        assert_eq!(at, next);
+        assert!(rows > 0 && rows as usize <= GROUP_ROWS);
+        assert!(g.sorted[at as usize..(at + rows) as usize].iter().all(|&p| idx[p as usize] == expert));
+        next += rows;
+    }
+    assert_eq!(next as usize, g.sorted.len());
+}
+
+#[test]
 fn the_plain_and_table_expert_kernels_share_one_copy_of_their_helpers() {
     for pair1 in [false, true] {
         let got = source(MoeShape { pair1, ..shape() });

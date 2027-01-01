@@ -26,7 +26,7 @@ pub fn emit_moe(kernels: &[MoeKernel]) -> Result<crate::KirSource, String> {
     let mut trellis_prims = false;
     for k in kernels {
         k.validate()?;
-        if matches!(k.family, Family::ExpertsTrellis | Family::ExpertTrellisTable) && !std::mem::replace(&mut trellis_prims, true) {
+        if matches!(k.family, Family::ExpertsTrellis | Family::ExpertTrellisTable | Family::ExpertTrellisGrouped) && !std::mem::replace(&mut trellis_prims, true) {
             out.push_str(&super::trellis::moe_trellis_prims(k.shape.pair1));
         }
         match k.family {
@@ -38,6 +38,7 @@ pub fn emit_moe(kernels: &[MoeKernel]) -> Result<crate::KirSource, String> {
             Family::ExpertsGgml => out.push_str(&gemv::ggml_experts()),
             Family::ExpertsTrellis => out.push_str(&super::trellis::moe_trellis_kernels(false, k.shape.pair1, crate::moe::trellis_threads(&k.target))),
             Family::ExpertTrellisTable => out.push_str(&super::trellis::moe_trellis_kernels(true, k.shape.pair1, crate::moe::trellis_threads(&k.target))),
+            Family::ExpertTrellisGrouped => out.push_str(&super::trellis::moe_trellis_grouped(k.shape.pair1, crate::moe::trellis_threads(&k.target))),
             Family::GroupedMma => {
                 out.push('\n');
                 out.push_str(&mma::grouped(false));

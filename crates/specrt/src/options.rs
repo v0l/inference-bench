@@ -914,6 +914,14 @@ const META: &[Meta] = &[
         range: (0, 1 << 20),
     },
     Meta {
+        key: "runtime.offload.expert_slots_per_part",
+        label: "expert slots per card",
+        group: Group::Offload,
+        help: "Expert slots of each card when a model is split over several, in card order, such as [5700, 4600]. A card without an entry uses expert slots.",
+        choices: &[],
+        range: (0, 0),
+    },
+    Meta {
         key: "runtime.offload.pointer_table",
         label: "expert pointer table",
         group: Group::Offload,
@@ -1139,6 +1147,7 @@ fn populated_runtime() -> RuntimeOptions {
             prefetch_depth: 2,
             policy: crate::offload::Policy::Frequency,
             expert_slots: 3,
+            expert_slots_per_part: vec![3, 4],
             pointer_table: true,
             async_gather: false,
             hotlist: Some("x".into()),

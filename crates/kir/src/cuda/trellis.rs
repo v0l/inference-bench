@@ -462,6 +462,237 @@ fn down_impl(name: &str, table: bool, paired: bool, threads: u32) -> String {
     )
 }
 
+fn group_prims(paired: bool, warps: usize) -> String {
+    let (head, tile_at, stride, values) = if paired {
+        (
+            format!(
+                "    int halves = slot[0] & 255;\n    const unsigned* table = TR_PAIR1[(halves - {}) / {}];\n    unsigned code[4] = {{table[0], table[1], table[2], table[3]}};\n    TrLane window;\n    tr_lane(halves, lane, &window);\n",
+                pair1::LOWEST_WORDS,
+                pair1::WORDS_STEP
+            ),
+            format!("(size_t)((nb * {OUT_TILES} + ot) & ~1) * (K / {TILE}) + 2 * tk + (ot & 1)"),
+            "halves",
+            format!(
+                r#"            unsigned state[{pairs}];
+            tr_lane_states((const unsigned*)tile, window, state);
+#pragma unroll
+            for (int p = 0; p < {pairs}; p++) {{
+                unsigned short w[2];
+                tr_pair1(state[p], code, w);
+                v[2 * p] = tr_h2f(w[0]);
+                v[2 * p + 1] = tr_h2f(w[1]);
+            }}
+"#,
+                pairs = LANE_VALUES / 2
+            ),
+        )
+    } else {
+        (
+            format!("    int bits = slot[0] & 255;\n    int cb = slot[0] >> 8;\n    int words = {} * bits / 16;\n    int tiles_n = N / {TILE};\n", crate::trellis::TILE_VALUES),
+            format!("(size_t)tk * tiles_n + nb * {OUT_TILES} + ot"),
+            "words",
+            format!("#pragma unroll\n            for (int j = 0; j < {LANE_VALUES}; j++) v[j] = tr_h2f(tr_value(tr_state(tile, bits, lane * {LANE_VALUES} + j), cb));\n"),
+        )
+    };
+    let rows = crate::trellis::GROUP_ROWS;
+    let mut out = device(
+        "void",
+        "tr_group_load",
+        "const float* base, const int* from, int first, int count, int rows, int K, int at, const unsigned short* suh, float* xs",
+        &format!(
+            r#"    for (int i = threadIdx.x; i < count * {block}; i += blockDim.x) {{
+        int r = first + i / {block}, c = at + i % {block};
+        float v = r < rows ? base[(size_t)from[r] * K + c] : 0.0f;
+        xs[i] = suh ? v * tr_h2f(suh[c]) : v;
+    }}
+    __syncthreads();
+"#,
+            block = HADAMARD_BLOCK
+        ),
+    );
+    out.push_str(&device(
+        "void",
+        "tr_group",
+        "const unsigned char* tiles, const unsigned short* slot, const float* base, const int* from, int rows, int K, int N, int nb, float* xs, float* part, float* ob",
+        &format!(
+            r#"    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    int ot = warp % {OUT_TILES}, share = warp / {OUT_TILES};
+{head}    const unsigned short* suh = slot + {header};
+    const unsigned short* svh = suh + K;
+    float acc[{rows}][2];
+#pragma unroll
+    for (int r = 0; r < {rows}; r++) acc[r][0] = acc[r][1] = 0.0f;
+    int r0 = (lane & 3) * 2;
+    for (int kb = 0; kb < K / {block}; kb++) {{
+        tr_group_load(base, from, 0, {rows}, rows, K, kb * {block}, suh, xs);
+        tr_hadamard(xs, {rows} * {block});
+        for (int s = share; s < {OUT_TILES}; s += {shares}) {{
+            int tk = kb * {OUT_TILES} + s;
+            const unsigned short* tile = (const unsigned short*)tiles + ({tile_at}) * {stride};
+            float v[{LANE_VALUES}];
+{values}#pragma unroll
+            for (int r = 0; r < {rows}; r++) {{
+                const float* xr = xs + r * {block} + s * {TILE} + r0;
+                float a = xr[0], b = xr[1], c = xr[8], d = xr[9];
+                acc[r][0] += a * v[0] + b * v[1] + c * v[2] + d * v[3];
+                acc[r][1] += a * v[4] + b * v[5] + c * v[6] + d * v[7];
+            }}
+        }}
+        __syncthreads();
+    }}
+#pragma unroll
+    for (int r = 0; r < {rows}; r++) {{
+#pragma unroll
+        for (int c = 0; c < 2; c++) {{
+            float v = acc[r][c];
+            v += __shfl_xor_sync(0xffffffffu, v, 1);
+            v += __shfl_xor_sync(0xffffffffu, v, 2);
+            if ((lane & 3) == 0) part[(share * {rows} + r) * {block} + ot * {TILE} + (lane >> 2) + c * 8] = v;
+        }}
+    }}
+    __syncthreads();
+    for (int i = threadIdx.x; i < {rows} * {block}; i += blockDim.x) {{
+        float v = 0.0f;
+        for (int s = 0; s < {shares}; s++) v += part[s * {rows} * {block} + i];
+        ob[i] = v;
+    }}
+    __syncthreads();
+    tr_hadamard(ob, {rows} * {block});
+    for (int i = threadIdx.x; i < {rows} * {block}; i += blockDim.x) ob[i] *= tr_h2f(svh[nb * {block} + i % {block}]);
+    __syncthreads();
+"#,
+            header = slot_halves(paired),
+            shares = warps / OUT_TILES,
+            block = HADAMARD_BLOCK,
+        ),
+    ));
+    out.push_str(&device(
+        "void",
+        "tr_shared_group",
+        "const unsigned short* w, const float* base, const int* from, int rows, int K, int nb, float* xs, float* ob",
+        &format!(
+            r#"    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    for (int first = 0; first < {rows}; first += {half}) {{
+        float acc[{outs}][{half}];
+#pragma unroll
+        for (int o = 0; o < {outs}; o++)
+#pragma unroll
+            for (int r = 0; r < {half}; r++) acc[o][r] = 0.0f;
+        for (int kb = 0; kb < K / {block}; kb++) {{
+            tr_group_load(base, from, first, {half}, rows, K, kb * {block}, nullptr, xs);
+#pragma unroll
+            for (int o = 0; o < {outs}; o++) {{
+                const unsigned short* wr = w + (size_t)(nb * {block} + o * {warps} + warp) * K + kb * {block};
+#pragma unroll
+                for (int i = 0; i < {block}; i += 32) {{
+                    float v = __uint_as_float((unsigned)wr[i + lane] << 16);
+#pragma unroll
+                    for (int r = 0; r < {half}; r++) acc[o][r] += v * xs[r * {block} + i + lane];
+                }}
+            }}
+            __syncthreads();
+        }}
+#pragma unroll
+        for (int o = 0; o < {outs}; o++)
+#pragma unroll
+            for (int r = 0; r < {half}; r++) {{
+                float v = warp_sum(acc[o][r]);
+                if (lane == 0) ob[(first + r) * {block} + o * {warps} + warp] = v;
+            }}
+        __syncthreads();
+    }}
+"#,
+            half = rows / 2,
+            outs = HADAMARD_BLOCK / warps,
+            block = HADAMARD_BLOCK,
+        ),
+    ));
+    out
+}
+
+fn group_rows(from: &str) -> String {
+    format!(
+        r#"    extern __shared__ float sm[];
+    __shared__ int pairs[{rows}];
+    __shared__ int from[{rows}];
+    const int* tile = tiles + 3 * blockIdx.y;
+    int nb = blockIdx.x;
+    int expert = tile[0], rows = tile[2];
+    for (int r = threadIdx.x; r < rows; r += blockDim.x) {{
+        int pair = sorted[tile[1] + r];
+        pairs[r] = pair;
+        from[r] = {from};
+    }}
+    __syncthreads();
+    bool sh = expert >= sfrom;
+    size_t shi = expert - soff;
+"#,
+        rows = crate::trellis::GROUP_ROWS,
+    )
+}
+
+pub fn moe_trellis_grouped(paired: bool, threads: u32) -> String {
+    let warps = threads as usize / 32;
+    let (rows, block, header) = (crate::trellis::GROUP_ROWS, HADAMARD_BLOCK, slot_halves(paired));
+    let partial = warps / OUT_TILES * rows * block;
+    let mut out = group_prims(paired, warps);
+    out.push_str(&format!(
+        r#"extern "C" __global__ void __launch_bounds__({threads}) moe_up_g_tr(const unsigned char* gw, const unsigned short* gs, const unsigned short* gsh, const unsigned char* uw, const unsigned short* us, const unsigned short* ush, const float* eb, const float* xn, const int* sorted, const int* tiles, float* act, int sfrom, int soff) {{
+{setup}    float* xs = sm;
+    float* part = xs + {span};
+    float* og = part + {partial};
+    float* ou = og + {span};
+    if (sh) {{
+        size_t at = shi * MOE_INTER * MOE_WIDTH;
+        if (!MOE_MAPPED) tr_shared_group(gsh + at, xn, from, rows, MOE_WIDTH, nb, xs, og);
+        tr_shared_group(ush + at, xn, from, rows, MOE_WIDTH, nb, xs, ou);
+    }} else {{
+        size_t slot = (size_t)expert * ({header} + MOE_WIDTH + MOE_INTER);
+        if (!MOE_MAPPED) tr_group({gate_at}, gs + slot, xn, from, rows, MOE_WIDTH, MOE_INTER, nb, xs, part, og);
+        tr_group({up_at}, us + slot, xn, from, rows, MOE_WIDTH, MOE_INTER, nb, xs, part, ou);
+    }}
+    for (int i = threadIdx.x; i < rows * {block}; i += blockDim.x) {{
+        int row = nb * {block} + i % {block};
+        float g = MOE_MAPPED ? 0.0f : og[i], u = ou[i];
+        if (MOE_EBIAS) {{
+            g += eb[(size_t)expert * 2 * MOE_INTER + row];
+            u += eb[((size_t)expert * 2 + 1) * MOE_INTER + row];
+        }}
+        act[(size_t)pairs[i / {block}] * MOE_INTER + row] = MOE_MAPPED ? mapped_act(u) : (sh ? gated_act(g, u) : expert_gated_act(g, u));
+    }}
+}}
+
+extern "C" __global__ void __launch_bounds__({threads}) moe_down_g_tr(const unsigned char* w, const unsigned short* s, const unsigned short* shw, const float* db, const float* act, const int* sorted, const int* tiles, float* out, int sfrom, int soff) {{
+{down_setup}    float* xs = sm;
+    float* part = xs + {span};
+    float* ob = part + {partial};
+    if (sh) {{
+        tr_shared_group(shw + shi * MOE_WIDTH * MOE_INTER, act, from, rows, MOE_INTER, nb, xs, ob);
+    }} else {{
+        size_t slot = (size_t)expert * ({header} + MOE_INTER + MOE_WIDTH);
+        tr_group({down_at}, s + slot, act, from, rows, MOE_INTER, MOE_WIDTH, nb, xs, part, ob);
+    }}
+    for (int i = threadIdx.x; i < rows * {block}; i += blockDim.x) {{
+        int row = nb * {block} + i % {block};
+        float v = ob[i];
+        if (MOE_EBIAS) v += db[(size_t)expert * MOE_WIDTH + row];
+        out[(size_t)pairs[i / {block}] * MOE_WIDTH + row] = v;
+    }}
+}}
+
+"#,
+        setup = group_rows("MOE_INPUT_SCALED ? pair : pair / MOE_PAIRS"),
+        down_setup = group_rows("pair"),
+        span = rows * block,
+        gate_at = tiles_of("gw", "gs + slot", "MOE_WIDTH, MOE_INTER", paired),
+        up_at = tiles_of("uw", "us + slot", "MOE_WIDTH, MOE_INTER", paired),
+        down_at = tiles_of("w", "s + slot", "MOE_INTER, MOE_WIDTH", paired),
+    ));
+    out
+}
+
 pub fn moe_trellis_prims(paired: bool) -> String {
     let mut out = prims_for(paired);
     out.push_str(&shared_rows());

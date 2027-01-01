@@ -64,7 +64,7 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         Uploaded { tiles: stream.clone_htod(&tiles).unwrap(), slots: stream.clone_htod(&slots).unwrap() }
     });
     let width = spec.moe.as_ref().unwrap().pairs();
-    let pairs = 2 * count;
+    let pairs = 20 * count;
     let tokens = pairs.div_ceil(width);
     let x: Vec<f32> = (0..tokens * hidden).map(|i| ((i as f32) * 0.37).sin()).collect();
     let route: Vec<i32> = (0..pairs).map(|p| ((p * 3 + 1) % count) as i32).collect();
@@ -122,6 +122,34 @@ fn mixed_rate_pair1_experts_in_one_batch_match_the_cpu_reference() {
         close(&up_name, &act, &want_act);
         close(&down_name, &stream.clone_dtoh(&out).unwrap(), &want_out);
     }
+    let rows = kir::trellis::row_groups(&route);
+    assert!(rows.tiles.iter().any(|t| t[2] as usize == kir::trellis::GROUP_ROWS) && rows.tiles.iter().any(|t| (t[2] as usize) < kir::trellis::GROUP_ROWS));
+    let sorted = stream.clone_htod(&rows.sorted).unwrap();
+    let tiles = stream.clone_htod(rows.tiles.as_flattened()).unwrap();
+    let mut act: CudaSlice<f32> = stream.alloc_zeros(pairs * inter).unwrap();
+    let mut out: CudaSlice<f32> = stream.alloc_zeros(pairs * hidden).unwrap();
+    let config = |columns: usize, name: &str| LaunchConfig {
+        grid_dim: ((columns / HADAMARD_BLOCK) as u32, rows.tiles.len() as u32, 1),
+        block_dim: (kir::moe::trellis_threads(&target), 1, 1),
+        shared_mem_bytes: module.smem[name],
+    };
+    let allow = |f: &cudarc::driver::CudaFunction, name: &str| {
+        f.set_attribute(cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, module.smem[name] as i32).unwrap();
+    };
+    let function = loaded.function("moe_up_g_tr").unwrap();
+    allow(&function, "moe_up_g_tr");
+    let mut b = stream.launch_builder(&function);
+    b.arg(&gate.tiles).arg(&gate.slots).arg(&none).arg(&up.tiles).arg(&up.slots).arg(&none).arg(&no_bias).arg(&dx);
+    b.arg(&sorted).arg(&tiles).arg(&mut act).arg(&sfrom).arg(&soff);
+    unsafe { b.launch(config(inter, "moe_up_g_tr")) }.unwrap();
+    let function = loaded.function("moe_down_g_tr").unwrap();
+    allow(&function, "moe_down_g_tr");
+    let mut b = stream.launch_builder(&function);
+    b.arg(&down.tiles).arg(&down.slots).arg(&none).arg(&no_bias).arg(&act).arg(&sorted).arg(&tiles).arg(&mut out).arg(&sfrom).arg(&soff);
+    unsafe { b.launch(config(hidden, "moe_down_g_tr")) }.unwrap();
+    stream.synchronize().unwrap();
+    close("moe_up_g_tr", &stream.clone_dtoh(&act).unwrap(), &want_act);
+    close("moe_down_g_tr", &stream.clone_dtoh(&out).unwrap(), &want_out);
 }
 
 #[test]

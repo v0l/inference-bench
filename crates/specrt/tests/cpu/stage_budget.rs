@@ -76,6 +76,18 @@ fn a_rank_without_its_own_hotlist_file_keeps_the_whole_model_one() {
 }
 
 #[test]
+fn each_card_of_a_split_model_takes_its_own_expert_slots() {
+    let mut spec = spec();
+    spec.runtime.offload.expert_slots = 7;
+    let of = |spec: &Spec, part| specrt::pipeline::offload_part(spec, "rank", part, 2).runtime.offload;
+    assert_eq!([of(&spec, 0).expert_slots, of(&spec, 1).expert_slots], [7, 7]);
+    spec.runtime.offload.expert_slots_per_part = vec![9];
+    assert_eq!([of(&spec, 0).expert_slots, of(&spec, 1).expert_slots], [9, 7]);
+    spec.runtime.offload.expert_slots_per_part = vec![9, 5];
+    assert_eq!([of(&spec, 0).expert_slots, of(&spec, 1).expert_slots], [9, 5]);
+}
+
+#[test]
 fn resident_bytes_are_what_the_card_already_holds_not_weights_minus_host_pages() {
     use specrt::offload::device_in_use;
     assert_eq!(device_in_use(98_000_633_856, 84_941_537_280, 5_002_614_006), 13_059_096_576);
