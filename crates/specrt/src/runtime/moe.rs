@@ -455,7 +455,8 @@ impl Runtime {
         let mb = self.moe.as_ref().expect("moe buffers");
         let cache = self.expert_cache.as_ref().expect("expert cache");
         let host = w.host.as_ref().expect("cached layer has host experts");
-        if w.stacks.is_none() && cache.gathers() && n < experts::TABLE_MAX_TOKENS && n * m.pairs() <= kir::moe::GATHER_MAX_PAIRS.min(cache.usable_slots()) {
+        let by_pair = cache.slots > m.local_experts() || matches!(cache.stacks.gate, StackWeights::Trellis { .. });
+        if w.stacks.is_none() && cache.gathers() && (by_pair || n < experts::TABLE_MAX_TOKENS) && n * m.pairs() <= kir::moe::GATHER_MAX_PAIRS && (n * m.pairs()).min(m.local_experts()) <= cache.usable_slots() {
             let pairs = (n * m.pairs()) as i32;
             let gathering = cache.gather_begin(&self.stream, w.index, host, pairs as usize)?;
             let mut b = self.launcher(self.kernel("moe_gather"));

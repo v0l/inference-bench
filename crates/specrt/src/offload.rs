@@ -424,6 +424,14 @@ pub struct Acquired {
     pub slot: usize,
     pub copy: bool,
     pub evicted: Option<usize>,
+    pub swept: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Picked,
+    Ahead,
+    Swept,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -462,7 +470,17 @@ impl EvictedBook {
         Swap { load, store }
     }
 
+    pub fn pass(&mut self, wanted: usize, evicted: Option<usize>) -> Swap {
+        let load = self.slot_of.get(&wanted).copied();
+        Swap { load, store: evicted.and_then(|page| self.store(page, load)) }
+    }
+
     fn store(&mut self, page: usize, busy: Option<usize>) -> Option<usize> {
+        if let Some(&slot) = self.slot_of.get(&page) {
+            self.clock += 1;
+            self.stored[slot] = self.clock;
+            return None;
+        }
         let slot = (0..self.page_of.len()).filter(|&s| Some(s) != busy).min_by_key(|&s| (self.page_of[s].is_some(), self.stored[s], s))?;
         if let Some(old) = self.page_of[slot].replace(page) {
             self.slot_of.remove(&old);
@@ -575,15 +593,23 @@ impl SlotBook {
     }
 
     pub fn acquire(&mut self, page: usize, pin: bool, speculative: bool) -> Option<Acquired> {
+        self.take(page, pin, if speculative { Use::Ahead } else { Use::Picked })
+    }
+
+    pub fn sweep(&mut self, page: usize) -> Option<Acquired> {
+        self.take(page, true, Use::Swept)
+    }
+
+    fn take(&mut self, page: usize, pin: bool, why: Use) -> Option<Acquired> {
         self.clock += 1;
         if let Some(&slot) = self.slot_of.get(&page) {
-            self.last_use[slot] = self.clock;
-            if !speculative {
-                self.uses[slot] += 1;
-                self.stats.vram_hits += 1;
+            if why != Use::Swept {
+                self.last_use[slot] = self.clock;
             }
+            self.uses[slot] += u64::from(why == Use::Picked);
+            self.stats.vram_hits += u64::from(why != Use::Ahead);
             self.pinned[slot] |= pin;
-            return Some(Acquired { slot, copy: false, evicted: None });
+            return Some(Acquired { slot, copy: false, evicted: None, swept: false });
         }
         let slot = match self.page_of.iter().position(Option::is_none) {
             Some(free) => free,
@@ -593,19 +619,18 @@ impl SlotBook {
             })?,
         };
         let evicted = self.page_of[slot].take();
+        let swept = evicted.is_some() && self.last_use[slot] == 0;
         if let Some(old) = evicted {
             self.slot_of.remove(&old);
             self.stats.evictions += 1;
         }
         self.page_of[slot] = Some(page);
         self.slot_of.insert(page, slot);
-        self.last_use[slot] = self.clock;
-        self.uses[slot] = u64::from(!speculative);
+        self.last_use[slot] = if why == Use::Swept { 0 } else { self.clock };
+        self.uses[slot] = u64::from(why == Use::Picked);
         self.pinned[slot] = pin;
-        if !speculative {
-            self.stats.host_hits += 1;
-        }
-        Some(Acquired { slot, copy: true, evicted })
+        self.stats.host_hits += u64::from(why != Use::Ahead);
+        Some(Acquired { slot, copy: true, evicted, swept })
     }
 }
 
@@ -1450,10 +1475,10 @@ mod tests {
     #[test]
     fn slot_book_hits_and_evicts_least_recent() {
         let mut b = SlotBook::new(2, Policy::Lru);
-        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: true, evicted: None }));
-        assert_eq!(b.acquire(11, false, false), Some(Acquired { slot: 1, copy: true, evicted: None }));
-        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: false, evicted: None }));
-        assert_eq!(b.acquire(12, false, false), Some(Acquired { slot: 1, copy: true, evicted: Some(11) }));
+        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: true, evicted: None, swept: false }));
+        assert_eq!(b.acquire(11, false, false), Some(Acquired { slot: 1, copy: true, evicted: None, swept: false }));
+        assert_eq!(b.acquire(10, false, false), Some(Acquired { slot: 0, copy: false, evicted: None, swept: false }));
+        assert_eq!(b.acquire(12, false, false), Some(Acquired { slot: 1, copy: true, evicted: Some(11), swept: false }));
         assert_eq!(b.resident(11), None);
         assert_eq!((b.stats.vram_hits, b.stats.host_hits, b.stats.evictions), (1, 3, 1));
     }
@@ -1471,6 +1496,43 @@ mod tests {
         assert_eq!(b.resident(10), None);
         let slots: Vec<usize> = [1, 2, 3].iter().map(|&p| b.acquire(p, true, false).unwrap().slot).collect();
         assert_eq!(slots, vec![0, 1, 3]);
+    }
+
+    #[test]
+    fn a_prompt_sweep_over_every_page_leaves_the_decode_set_resident() {
+        for policy in [Policy::Lru, Policy::Frequency] {
+            let (layers, local, hot) = (10, 20, 8);
+            let mut b = SlotBook::new(layers * hot + local, policy);
+            let decode: Vec<usize> = (0..layers).flat_map(|l| (0..hot).map(move |e| l * local + e)).collect();
+            decode.iter().for_each(|&p| assert!(b.acquire(p, false, false).is_some()));
+            for _ in 0..3 {
+                for l in 0..layers {
+                    (0..local).for_each(|e| assert!(b.sweep(l * local + e).is_some()));
+                    b.unpin_all();
+                }
+            }
+            assert_eq!(b.misses(decode.iter().copied()), 0, "{policy:?}");
+        }
+    }
+
+    #[test]
+    fn a_swept_page_is_kept_once_decode_picks_it() {
+        let mut b = SlotBook::new(2, Policy::Lru);
+        b.sweep(1).unwrap();
+        b.sweep(2).unwrap();
+        b.unpin_all();
+        b.acquire(1, false, false).unwrap();
+        assert_eq!(b.acquire(3, false, false), Some(Acquired { slot: 1, copy: true, evicted: Some(2), swept: true }));
+        assert_eq!(b.acquire(4, false, false), Some(Acquired { slot: 0, copy: true, evicted: Some(1), swept: false }));
+    }
+
+    #[test]
+    fn a_sweep_reads_host_memory_without_emptying_it_and_stores_no_page_twice() {
+        let mut b = EvictedBook::new(2);
+        assert_eq!(b.swap(1, Some(10)).store, Some(0));
+        assert_eq!(b.pass(10, Some(11)), Swap { load: Some(0), store: Some(1) });
+        assert_eq!(b.pass(10, Some(11)), Swap { load: Some(0), store: None });
+        assert_eq!(b.len(), 2);
     }
 
     #[test]
@@ -1501,7 +1563,7 @@ mod tests {
         let mut b = SlotBook::new(2, Policy::Lru);
         b.acquire(1, false, true).unwrap();
         assert_eq!(b.stats.host_hits, 0);
-        assert_eq!(b.acquire(1, false, false), Some(Acquired { slot: 0, copy: false, evicted: None }));
+        assert_eq!(b.acquire(1, false, false), Some(Acquired { slot: 0, copy: false, evicted: None, swept: false }));
         assert_eq!(b.stats.vram_hits, 1);
     }
 
