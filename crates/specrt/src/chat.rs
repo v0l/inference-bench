@@ -22,9 +22,23 @@ pub enum ToolFormat {
     Harmony,
     Unparsed,
     KeyValueXml,
+    Dsml,
 }
 
 impl ToolFormat {
+    pub const ALL: [ToolFormat; 10] = [
+        ToolFormat::None,
+        ToolFormat::XmlFunction,
+        ToolFormat::Hermes,
+        ToolFormat::ToolCallList,
+        ToolFormat::BareJson,
+        ToolFormat::FunctionsList,
+        ToolFormat::Harmony,
+        ToolFormat::Unparsed,
+        ToolFormat::KeyValueXml,
+        ToolFormat::Dsml,
+    ];
+
     pub fn parser(self) -> Option<&'static str> {
         match self {
             ToolFormat::XmlFunction => Some("xml_function"),
@@ -34,6 +48,7 @@ impl ToolFormat {
             ToolFormat::BareJson => Some("bare_json"),
             ToolFormat::FunctionsList => Some("functools_list"),
             ToolFormat::Harmony => Some("harmony"),
+            ToolFormat::Dsml => Some("dsml"),
             ToolFormat::None | ToolFormat::Unparsed => None,
         }
     }
@@ -141,6 +156,8 @@ impl ChatTemplate {
         let s = &self.source;
         if s.contains("<|channel|>") && s.contains("<|start|>") {
             ToolFormat::Harmony
+        } else if s.contains("DSML") && s.contains(" invoke name=") {
+            ToolFormat::Dsml
         } else if s.contains("<function=") && s.contains("<parameter=") {
             ToolFormat::XmlFunction
         } else if s.contains("<arg_key>") && s.contains("<tool_call>") {

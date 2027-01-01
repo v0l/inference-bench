@@ -320,7 +320,7 @@ pub fn engine_error(err: &anyhow::Error) -> BackendError {
     if lower.contains(specrt::serve::HUNG_MARKER) {
         return BackendError::new(ErrorKind::Unavailable, message);
     }
-    if lower.contains("chat template:") {
+    if lower.contains("chat template:") || lower.contains(specrt::sched::NOT_ON_EXECUTOR) {
         return BackendError::new(ErrorKind::InvalidRequest, message);
     }
     let kind = match failure_kind(err) {
@@ -768,6 +768,14 @@ mod tests {
         assert!(again.message.contains("load the model again"), "{again}");
         n.load("m").unwrap();
         assert!(n.generate(&Request { prompt: "p".into(), max_tokens: 1 }, &mut |_| {}).is_ok());
+    }
+
+    #[test]
+    fn a_request_the_executor_cannot_serve_is_an_invalid_request() {
+        for what in ["structured output", "logprobs"] {
+            let e = engine_error(&anyhow::anyhow!("{what} {}", specrt::sched::NOT_ON_EXECUTOR));
+            assert_eq!(e.kind, ErrorKind::InvalidRequest, "{e}");
+        }
     }
 
     #[test]
