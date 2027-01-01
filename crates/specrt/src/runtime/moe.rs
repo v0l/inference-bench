@@ -253,6 +253,7 @@ pub(super) struct MoeBuffers {
     out: CudaSlice<f32>,
     offsets: CudaSlice<i32>,
     sorted: CudaSlice<i32>,
+    row_groups: CudaSlice<i32>,
     mma: Option<MmaBuffers>,
     mma8: Option<Mma8Buffers>,
     mmb: Option<MmbBuffers>,
@@ -290,6 +291,8 @@ pub const MMA_MIN_TOKENS: usize = 8;
 
 pub const GROUP_MIN_TOKENS: usize = 17;
 
+const GROUPED_ROWS_WORTH_IT: usize = 3;
+
 impl MoeBuffers {
     pub(super) fn new(stream: &Arc<cudarc::driver::CudaStream>, rows: usize, spec: &crate::spec::Spec, mma: bool, mma8: bool, mmb: bool) -> Result<Self> {
         let m = spec.moe.as_ref().expect("moe buffers need [moe]");
@@ -306,6 +309,7 @@ impl MoeBuffers {
             out: stream.alloc_zeros(pairs * m.width(spec.dims.hidden))?,
             offsets: stream.alloc_zeros(m.experts + 2)?,
             sorted: stream.alloc_zeros(pairs)?,
+            row_groups: stream.alloc_zeros(if m.expert_trellis.is_some() { 3 * (m.experts + m.shared_slots() + pairs / kir::trellis::GROUP_ROWS) } else { 1 })?,
             mma: if mma {
                 let pad = crate::dequant::DEVICE_TILE;
                 let (h, i) = (m.width(spec.dims.hidden).next_multiple_of(pad), m.expert_intermediate.next_multiple_of(pad));
@@ -527,7 +531,11 @@ impl Runtime {
                 }
             }
             let slot_bias = cache.bias.as_ref().map(|(a, b)| (a, b));
-            self.moe_experts_with(w, &cache.stacks, Some(host.input_globals), None, slot_bias, n)?;
+            let rows = (n >= GROUP_MIN_TOKENS && matches!(cache.stacks.gate, StackWeights::Trellis { .. })).then(|| kir::trellis::row_groups(&remapped));
+            match rows.filter(|r| r.sorted.len() >= GROUPED_ROWS_WORTH_IT * r.tiles.len()) {
+                Some(rows) => self.moe_trellis_grouped(slot_bias.unwrap_or((&w.gate_up_bias, &w.down_bias)), &cache.stacks, mb, n, &rows)?,
+                None => self.moe_experts_with(w, &cache.stacks, Some(host.input_globals), None, slot_bias, n)?,
+            }
             cache.release();
         }
         Ok(())
@@ -677,6 +685,35 @@ impl Runtime {
         b.arg(&halves);
         let config = LaunchConfig { grid_dim: (pairs, (h / block) as u32, 1), block_dim: (threads, 1, 1), shared_mem_bytes: self.smem["moe_down_tr"] };
         unsafe { b.launch(config) }?;
+        Ok(())
+    }
+
+    fn moe_trellis_grouped(&self, bias: Bias, st: &Stacks, mb: &MoeBuffers, n: usize, rows: &kir::trellis::RowGroups) -> Result<()> {
+        let m = self.spec.moe.as_ref().expect("moe spec");
+        let tiles = rows.tiles.as_flattened();
+        anyhow::ensure!(tiles.len() <= mb.row_groups.len() && rows.sorted.len() <= mb.sorted.len(), "{} expert row groups do not fit their buffer", rows.tiles.len());
+        if tiles.is_empty() {
+            return Ok(());
+        }
+        for (to, from) in [(&mb.sorted, rows.sorted.as_slice()), (&mb.row_groups, tiles)] {
+            let (ptr, _sync) = to.device_ptr(&self.stream);
+            unsafe { cudarc::driver::result::memcpy_htod_async(ptr, from, self.stream.cu_stream()) }?;
+        }
+        let first_shared = self.expert_cache.as_ref().map_or(m.local_experts(), |c| c.slots) as i32;
+        let config = |outputs: usize, name: &str| LaunchConfig {
+            grid_dim: ((outputs / kir::trellis::HADAMARD_BLOCK) as u32, rows.tiles.len() as u32, 1),
+            block_dim: (kir::moe::trellis_threads(&self.target), 1, 1),
+            shared_mem_bytes: self.smem[name],
+        };
+        let mut b = self.launcher(self.kernel("moe_up_g_tr"));
+        self.stack_args(&mut b, &st.gate);
+        self.stack_args(&mut b, &st.up);
+        b.arg(bias.0).arg(self.expert_inputs(mb, n).0).arg(&mb.sorted).arg(&mb.row_groups).arg(&mb.act).arg(&first_shared).arg(&first_shared);
+        unsafe { b.launch(config(m.expert_intermediate, "moe_up_g_tr")) }?;
+        let mut b = self.launcher(self.kernel("moe_down_g_tr"));
+        self.stack_args(&mut b, &st.down);
+        b.arg(bias.1).arg(&mb.act).arg(&mb.sorted).arg(&mb.row_groups).arg(&mb.out).arg(&first_shared).arg(&first_shared);
+        unsafe { b.launch(config(self.width(), "moe_down_g_tr")) }?;
         Ok(())
     }
 

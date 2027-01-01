@@ -186,6 +186,26 @@ fn a_tiny_stq_pack_with_a_q6k_table_decodes_the_greedy_tokens_of_its_reference()
 
 #[test]
 #[ignore = "needs a CUDA GPU"]
+fn a_long_prompt_through_grouped_experts_gives_the_logits_of_the_resident_experts() {
+    let (dir, _open) = packs::open("grouped", packs::PACKS[1]);
+    let mut spec = resolve_spec(dir.file(packs::PACKS[1], 0).to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    spec.vision = None;
+    spec.mtp = None;
+    let tokens: Vec<u32> = (0..120).map(|i| 3 + (i * i + 5 * i) % 200).collect();
+    let logits = |spec: &Spec| Runtime::load_batched(spec, 256, 1).and_then(|mut rt| rt.prompt_logits(&tokens)).unwrap_or_else(|e| panic!("{e:#}"));
+    let want = logits(&spec);
+    spec.runtime.offload.vram_budget = u64::MAX / 4;
+    spec.runtime.offload.expert_slots = 5;
+    spec.runtime.offload.host_budget = 1;
+    let got = logits(&spec);
+    let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+    let worst = got.iter().zip(&want).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    eprintln!("grouped experts: worst logit error {worst:.3e} of scale {scale:.3}");
+    assert!(scale > 0.0 && worst < 1e-2 * scale, "worst logit error {worst:.3e} of scale {scale:.3}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
 fn eight_requests_decode_the_same_tokens_without_waiting_for_the_router_on_the_host() {
     let (dir, _open) = packs::open("eight", packs::PACKS[1]);
     let mut spec = resolve_spec(dir.file(packs::PACKS[1], 0).to_str().unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
