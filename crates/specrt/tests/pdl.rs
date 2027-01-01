@@ -1,6 +1,6 @@
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::support::root;
 

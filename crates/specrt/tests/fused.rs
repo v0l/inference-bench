@@ -1,9 +1,6 @@
 use crate::max_abs::max_abs;
-use crate::support::fixture_dir;
 use crate::support::split_spec_for as spec_for;
 use specrt::runtime::{DecodeRow, Layout, PrefillPart, Runtime, Sampling};
-use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
 
 const BIG: Option<specrt::spec::TileChoice> = Some(specrt::spec::TileChoice::Big);
 

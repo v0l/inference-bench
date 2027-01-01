@@ -3,7 +3,7 @@ use crate::support::fixture_dir;
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::{Quant, Spec};
 use specrt::weights::{Checkpoint, Matrix, bf16_to_f32, e4m3_to_f32};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const FIXTURES: [&str; 4] = ["tiny-qwen3.5", "tiny-qwen3.5-hd256", "tiny-qwen3.5-fp8", "tiny-qwen3.5-nvfp4"];
 const HEADS: [Quant; 2] = [Quant::Fp8Channel, Quant::Nvfp4G16];

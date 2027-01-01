@@ -1,7 +1,6 @@
 use specrt::offload::{Policy, Tier};
 use specrt::runtime::{Runtime, Sampling};
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
 
 use crate::support::fixture_dir;
 

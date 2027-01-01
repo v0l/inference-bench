@@ -4,12 +4,12 @@ mod basalt_packs;
 mod conv_cases;
 #[path = "common/drafter_tensors.rs"]
 mod drafter_tensors;
+#[path = "common/every_spec.rs"]
+mod every_spec;
 #[path = "common/max_abs.rs"]
 mod max_abs;
 #[path = "common/rope_cases.rs"]
 mod rope_cases;
-#[path = "common/specs.rs"]
-mod specs;
 #[path = "common/support.rs"]
 mod support;
 

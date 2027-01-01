@@ -2,7 +2,7 @@ use specrt::family::Registry as Families;
 use specrt::kir_kernel::Registry;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::spec::{EMBEDDED, Quant, Spec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::support::root;
 

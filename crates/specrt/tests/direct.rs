@@ -1,11 +1,9 @@
-use crate::support::fixture_dir;
 use crate::support::split_spec_for as spec_for;
 use specrt::direct::{DirectLink, DirectRegion};
 use specrt::rdma::{LinkOptions, Transport, Verbs};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, StageRange};
 use specrt::spec::Spec;
 use specrt::stage::{bytes_f32, f32_bytes};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

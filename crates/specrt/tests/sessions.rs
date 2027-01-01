@@ -2,11 +2,9 @@ use specrt::runtime::{Layout, Runtime, Sampling};
 use specrt::sched::{Config, Event, Executor, GpuExecutor, Request, Scheduler};
 use specrt::sessions::{SessionOptions, SessionStore, Shared};
 use specrt::spec::{PrefixCacheOptions, Spec};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use crate::support::fixture_dir;
 
 use crate::support::spec_for;
 

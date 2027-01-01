@@ -2,7 +2,6 @@ use crate::max_abs::max_abs;
 use crate::support::fixture_dir;
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling, SpecRow};
 use specrt::spec::{Quant, Spec, SsmDtype};
-use std::path::{Path, PathBuf};
 
 const HALF: [SsmDtype; 2] = [SsmDtype::Bf16, SsmDtype::F16];
 

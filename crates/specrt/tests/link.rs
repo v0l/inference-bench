@@ -1,10 +1,6 @@
 use cudarc::driver::CudaContext;
 use specrt::link::{DeviceLink, LinkMode};
 use specrt::runtime::{Layout, Runtime, StageRange};
-use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
-
-use crate::support::fixture_dir;
 
 use crate::support::spec_for;
 

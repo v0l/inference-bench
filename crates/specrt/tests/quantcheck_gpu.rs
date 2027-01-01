@@ -2,9 +2,6 @@ use specrt::quantcheck::{Budget, Options, Session, blanket_plan, run};
 use specrt::quantize::logit_stats;
 use specrt::runtime::Runtime;
 use specrt::spec::{LayerQuant, Quant, QuantPlan, Spec};
-use std::path::{Path, PathBuf};
-
-use crate::support::fixture_dir;
 
 use crate::support::spec_for;
 

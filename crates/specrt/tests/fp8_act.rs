@@ -2,7 +2,7 @@ use crate::max_abs::max_abs;
 use crate::support::argmax;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::support::root;
 

@@ -1,7 +1,6 @@
 use crate::support::log_softmax;
 use specrt::runtime::Runtime;
 use specrt::spec::{QuantizeChoice, Spec};
-use std::path::{Path, PathBuf};
 
 use crate::support::fixture_dir;
 

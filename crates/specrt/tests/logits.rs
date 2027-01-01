@@ -1,7 +1,7 @@
 use crate::support::root;
 use specrt::runtime::Runtime;
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct Reference {
     tokens: Vec<u32>,

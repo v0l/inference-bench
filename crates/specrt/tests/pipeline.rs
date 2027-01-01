@@ -3,7 +3,7 @@ use specrt::grammar::{Grammar, TokenTable};
 use specrt::pipeline::{Hop, Pipeline};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::spec::Spec;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::support::fixture_dir;

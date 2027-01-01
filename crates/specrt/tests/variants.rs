@@ -1,5 +1,5 @@
+use crate::reference::reference;
 use crate::support::log_softmax;
-use crate::support::reference;
 use crate::support::root;
 use specrt::family::Registry as Families;
 use specrt::plan::{Op, Phase, Plan};

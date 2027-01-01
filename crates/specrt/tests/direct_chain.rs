@@ -1,4 +1,3 @@
-use crate::support::fixture_dir;
 use crate::support::split_spec_for as spec_for;
 use specrt::direct::{DirectLink, DirectRegion};
 use specrt::rdma::{LinkOptions, Transport, Verbs};
@@ -6,7 +5,6 @@ use specrt::runtime::{Layout, Runtime, Sampling};
 use specrt::spec::Spec;
 use specrt::stage::{RuntimeStage, generate};
 use specrt::wire::{Chain, Input, Message, StageClient, StageHandler, StageServer};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

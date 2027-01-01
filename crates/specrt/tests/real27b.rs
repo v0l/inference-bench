@@ -1,4 +1,4 @@
-use crate::support::{argmax, ids, log_softmax, mean_kl};
+use crate::support::{argmax, ids, mean_kl};
 use specrt::runtime::Runtime;
 use specrt::spec::{Quant, Spec};
 use std::path::{Path, PathBuf};
