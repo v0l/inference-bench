@@ -229,7 +229,7 @@ fn a_grammar_constrained_request_through_a_pipeline_matches_one_card() {
     let one = specrt::sched::GpuExecutor::new(Runtime::load_layout(&spec, scheduled_layout()).unwrap()).unwrap();
     let (want, sched) = scheduled(one, vocab, Some(grammar.clone()));
     drop(sched);
-    let opening = [b'{', b' ', b'\t', b'\n', b'\r'].map(|b| u32::from(b) + 1);
+    let opening = b"{ \t\n\r".map(|b| u32::from(b) + 1);
     assert!(want.iter().enumerate().all(|(i, t)| i % 3 == 2 || t.iter().all(|id| (1..=256).contains(id))), "{want:?}");
     assert!(want.iter().enumerate().all(|(i, t)| i % 3 == 2 || opening.contains(&t[0])), "{want:?}");
     for micro_batch in [0, 32] {
