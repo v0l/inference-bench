@@ -5,7 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 
+fn transducer_plan(config: &str) -> Option<Result<super::transducer::TransducerPlan>> {
+    let config = serde_json::from_str(config).ok()?;
+    super::transducer::claims(&config).then(|| super::transducer::plan(&config))
+}
+
+pub fn transducer_support(config: &str) -> Option<Result<String>> {
+    transducer_plan(config).map(|p| p.map(|p| p.graph.name))
+}
+
 pub fn is_speech_config(config: &str) -> bool {
+    if let Some(plan) = transducer_plan(config) {
+        return plan.is_ok();
+    }
     crate::spec::Spec::from_hf_config_speech(config).is_ok_and(|s| s.speech_decode.is_some())
 }
 
@@ -88,6 +100,17 @@ pub struct Facts {
 
 pub fn facts(dir: &Path) -> Result<Facts> {
     let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    if let Some(plan) = transducer_plan(&text) {
+        let plan = plan?;
+        return Ok(Facts {
+            name: plan.graph.name.clone(),
+            multilingual: plan.languages.len() > 1,
+            languages: plan.languages.iter().map(|l| l.code.clone()).collect(),
+            tasks: Vec::new(),
+            sample_rate: plan.graph.front.rate as u32,
+            window_seconds: plan.window_seconds(),
+        });
+    }
     let spec = crate::spec::Spec::from_hf_config_speech(&text)?;
     let decode = spec.speech_decode.clone().with_context(|| format!("the {} family declares no [speech.decode] section", spec.name))?;
     let rules = super::decode::Rules::open(dir, &decode)?;
@@ -274,7 +297,69 @@ impl Transcribe for OnCpu {
     }
 }
 
+struct TransducerService {
+    recognizer: super::transducer::Recognizer,
+    pool: rayon::ThreadPool,
+}
+
+impl Transcribe for TransducerService {
+    fn info(&self) -> ServiceInfo {
+        let plan = &self.recognizer.model.plan;
+        ServiceInfo { name: plan.graph.name.clone(), sample_rate: plan.graph.front.rate as u32, window_seconds: plan.window_seconds(), device: "CPU".into(), multilingual: plan.languages.len() > 1 }
+    }
+
+    fn transcribe(&mut self, pcm: &[f32], request: &Request) -> Result<Heard> {
+        let plan = &self.recognizer.model.plan;
+        anyhow::ensure!(request.prompt.trim().is_empty(), "the {} model takes no prompt", plan.graph.name);
+        anyhow::ensure!(request.task.as_deref().is_none_or(|t| t == "transcribe"), "the {} model only transcribes", plan.graph.name);
+        let language = plan.language(request.language.as_deref())?;
+        let (frame, rate) = (plan.graph.segment.frame, plan.graph.front.rate as f64);
+        let started = std::time::Instant::now();
+        let pieces = self.pool.install(|| self.recognizer.transcribe(pcm, language));
+        let duration = pcm.len() as f64 / rate;
+        tracing::info!(seconds = duration, took = started.elapsed().as_secs_f64(), pieces = pieces.len(), "speech transcribed");
+        let segments: Vec<Segment> = pieces
+            .iter()
+            .enumerate()
+            .filter_map(|(id, p)| {
+                let (first, last) = (p.words.first()?, p.words.last()?);
+                Some(Segment {
+                    id,
+                    seek: p.tokens.first().map_or(0, |t| t.frame * frame / plan.graph.front.hop),
+                    start: first.start,
+                    end: last.end,
+                    text: p.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                    tokens: p.tokens.iter().map(|t| t.id).collect(),
+                    temperature: 0.0,
+                    avg_logprob: p.tokens.iter().map(|t| f64::from(t.logprob)).sum::<f64>() / p.tokens.len().max(1) as f64,
+                    compression_ratio: 1.0,
+                    no_speech_prob: 0.0,
+                })
+            })
+            .collect();
+        Ok(Heard {
+            text: segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "),
+            language: Some(plan.languages[language].code.clone()),
+            task: "transcribe".into(),
+            duration,
+            tokens: segments.iter().flat_map(|s| s.tokens.iter().copied()).collect(),
+            segments,
+        })
+    }
+}
+
+fn open_transducer(dir: &Path) -> Result<Option<Box<dyn Transcribe>>> {
+    let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    if transducer_plan(&text).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(TransducerService { recognizer: super::transducer::Recognizer::open(dir)?, pool: crate::hostcpu::pool()? })))
+}
+
 pub fn open_host(dir: &Path) -> Result<Box<dyn Transcribe>> {
+    if let Some(t) = open_transducer(dir)? {
+        return Ok(t);
+    }
     let transcriber = HostTranscriber::open(dir, false)?;
     Ok(Box::new(OnCpu(Hosted { transcriber, text: Text::open(dir)?, name: family_name(dir)?, device: "CPU".into() })))
 }
@@ -303,6 +388,9 @@ pub fn open_gpu(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
 }
 
 pub fn open(dir: &Path, device: usize) -> Result<Box<dyn Transcribe>> {
+    if let Some(t) = open_transducer(dir)? {
+        return Ok(t);
+    }
     open_with(crate::hardware::cuda_present(), || open_gpu(dir, device), || open_host(dir), device)
 }
 

@@ -1,0 +1,141 @@
+use serde_json::Value;
+use specrt::speech::service::{Request, Service, facts, is_speech_config};
+use specrt::speech::transducer::{Recognizer, Transducer, Word, plan};
+use std::path::{Path, PathBuf};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/speech").join(name)
+}
+
+fn config(name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(fixture(name).join("config.json")).unwrap()).unwrap()
+}
+
+fn clip(path: &Path) -> Vec<f32> {
+    let bytes = std::fs::read(path).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+    bytes[at..].as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect()
+}
+
+fn speech() -> Vec<f32> {
+    clip(&fixture("zipformer-en-ru-uk").join("clip.wav"))
+}
+
+fn floats(name: &str) -> Vec<f32> {
+    std::fs::read(fixture("tiny-zipformer").join(name)).unwrap().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+fn close(what: &str, got: &[f32], want: &[f32], tolerance: f32) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    let worst = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst <= tolerance, "{what}: {worst} away from tinyasr");
+}
+
+#[test]
+fn a_zipformer_config_is_a_speech_model_without_a_model_type() {
+    for name in ["tiny-zipformer", "zipformer-en-ru-uk"] {
+        assert!(is_speech_config(&config(name).to_string()), "{name}");
+        let f = facts(&fixture(name)).unwrap();
+        assert_eq!((f.name.as_str(), f.sample_rate, f.multilingual), ("zipformer", 16_000, true));
+        assert_eq!(f.languages, ["en", "ru", "uk"]);
+    }
+}
+
+#[test]
+fn a_config_the_transducer_cannot_run_says_which_part() {
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let mut c = config("zipformer-en-ru-uk");
+        edit(&mut c);
+        assert!(!is_speech_config(&c.to_string()));
+        format!("{:#}", plan(&c).unwrap_err())
+    };
+    assert!(refused(&|c| c["architecture"] = "zapformer".into()).contains("zapformer"));
+    assert!(refused(&|c| c["format"] = "TZF6".into()).contains("TZF6"));
+    assert!(refused(&|c| c["runtime_config"]["lang.1.syllables"] = 1.into()).contains("without spaces"));
+    assert!(refused(&|c| c["runtime_config"]["n_langs"] = 4.into()).contains("lang.3"));
+    assert!(refused(&|c| c["runtime_config"]["vocab"] = 2000.into()).contains("2000"));
+}
+
+#[test]
+fn the_tiny_zipformer_matches_tinyasr_at_every_stage() {
+    let m = Transducer::open(&fixture("tiny-zipformer")).unwrap();
+    let features = m.features(&speech());
+    close("fbank", &features, &floats("fbank.f32"), 2e-3);
+    for (language, code) in [(0, "en"), (2, "uk")] {
+        let encoded = m.encode(&floats("fbank.f32"), language);
+        close(code, &encoded, &floats(&format!("{code}.encoder.f32")), 1e-3);
+        let listed = std::fs::read_to_string(fixture("tiny-zipformer").join(format!("{code}.tokens.txt"))).unwrap();
+        let want: Vec<(u32, usize, f32)> = listed
+            .lines()
+            .filter(|l| !l.contains(':'))
+            .map(|l| {
+                let mut f = l.split(' ');
+                let mut next = || f.next().unwrap();
+                (next().parse().unwrap(), next().parse().unwrap(), next().parse().unwrap())
+            })
+            .collect();
+        let got = m.recognize(&speech(), language);
+        assert!(want.len() > 10);
+        assert_eq!(got.iter().map(|t| (t.id, t.frame)).collect::<Vec<_>>(), want.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(), "{code}");
+        close("log probabilities", &got.iter().map(|t| t.logprob).collect::<Vec<_>>(), &want.iter().map(|t| t.2).collect::<Vec<_>>(), 2e-3);
+    }
+}
+
+#[test]
+fn a_language_never_writes_the_letters_another_one_owns() {
+    let m = Transducer::open(&fixture("tiny-zipformer")).unwrap();
+    for (language, may) in [(0, false), (1, false), (2, true)] {
+        let wrote = m.recognize(&speech(), language).iter().any(|t| m.pieces[t.id as usize].contains('ґ'));
+        assert_eq!(wrote, may, "language {language}");
+    }
+}
+
+#[test]
+fn a_checkpoint_without_its_speech_detector_says_what_is_missing() {
+    let e = Recognizer::open(&fixture("tiny-zipformer")).err().unwrap();
+    assert!(format!("{e:#}").contains("silero_vad.onnx"), "{e:#}");
+}
+
+fn real() -> PathBuf {
+    PathBuf::from(std::env::var("TINYASR_DIR").expect("TINYASR_DIR: checkpoints/float32/en-ru-uk of TelegramMessenger/TinyASR, with silero_vad.onnx"))
+}
+
+fn same_words(name: &str, got: &[Word], want: &[Word]) {
+    let text = |w: &[Word]| w.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert_eq!(text(got), text(want), "{name}");
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.start - w.start).abs() < 0.006 && (g.end - w.end).abs() < 0.006, "{name}: {g:?}, tinyasr has {w:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs TINYASR_DIR (265 MB of float32 weights)"]
+fn the_real_zipformer_writes_the_words_and_times_of_tinyasr() {
+    let mut cases = vec![(fixture("zipformer-en-ru-uk").join("clip.wav"), fixture("zipformer-en-ru-uk").join("reference.json"))];
+    if let Some(more) = std::env::var_os("TINYASR_CLIPS") {
+        let wavs = std::fs::read_dir(more).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav"));
+        cases.extend(wavs.map(|p| (p.clone(), p.with_extension("json"))));
+    }
+    let r = Recognizer::open(&real()).unwrap();
+    let (started, mut seconds) = (std::time::Instant::now(), 0.0);
+    for (wav, reference) in &cases {
+        let want: Vec<Word> = std::fs::read_to_string(reference).unwrap().lines().flat_map(|l| serde_json::from_str::<Vec<Word>>(l).unwrap()).collect();
+        let pcm = clip(wav);
+        seconds += pcm.len() as f64 / 16_000.0;
+        let got: Vec<Word> = r.transcribe(&pcm, 0).into_iter().flat_map(|p| p.words).collect();
+        same_words(&wav.display().to_string(), &got, &want);
+    }
+    println!("{} clips match, {seconds:.1} s of audio in {:.1} s", cases.len(), started.elapsed().as_secs_f64());
+}
+
+#[test]
+#[ignore = "needs TINYASR_DIR (265 MB of float32 weights)"]
+fn the_speech_service_serves_the_real_zipformer() {
+    let s = Service::load(&real(), 0).unwrap();
+    assert_eq!(s.info.device, "CPU");
+    let heard = s.transcribe(speech(), 16_000, Request { language: Some("en".into()), ..Request::default() }).unwrap();
+    assert_eq!(heard.text, "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.");
+    assert_eq!(heard.language.as_deref(), Some("en"));
+    assert!(s.transcribe(speech(), 16_000, Request { language: Some("fr".into()), ..Request::default() }).is_err());
+    assert!(s.transcribe(vec![0.0; 16_000], 16_000, Request::default()).unwrap().text.is_empty());
+}

@@ -26,3 +26,6 @@ ureq = { version = "3", features = ["json"] }
 
 [profile.dev.package.inference-bench-specrt]
 opt-level = 3
+
+[profile.dev.package.matrixmultiply]
+opt-level = 3
