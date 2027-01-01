@@ -22,6 +22,8 @@ pub struct OffloadSettings {
     pub prefetch_depth: usize,
     pub policy: Policy,
     pub expert_slots: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expert_slots_per_part: Vec<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pointer_table: bool,
     #[serde(skip_serializing_if = "Clone::clone")]
@@ -68,6 +70,7 @@ impl Default for OffloadSettings {
             prefetch_depth: default_prefetch_depth(),
             policy: Policy::Score,
             expert_slots: 0,
+            expert_slots_per_part: Vec::new(),
             pointer_table: false,
             async_gather: true,
             hotlist: None,

@@ -31,6 +31,7 @@ The mma path runs with NVFP4 experts and `[mlp] act_quant = "fp4"` on sm_12x for
 | `nvme_path` | none | folder for page files (`<prefix>-<pid>-<random>.pages`, removed on drop and at start for dead pids) |
 | `prefetch_depth` | 1 | layers copied ahead |
 | `expert_slots` | 0 (derived from `vram_budget`) | VRAM slots for experts |
+| `expert_slots_per_part` | empty | VRAM slots of each rank or stage in card order, in place of `expert_slots` |
 | `policy` | `score` | `lru`, `frequency`, `score` |
 | `promote_margin`, `score_half_life`, `promote_per_step` | 1.15, 64, 16 | score policy |
 | `row_cache_mb` | 512 | megabytes per host mapped table (an Engram table) of rows already read, least recently used out, the hottest half pinned every 64 gathers (`rowcache::RowCache`); 0 turns it off |
