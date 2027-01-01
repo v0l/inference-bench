@@ -29,7 +29,7 @@ retries = 0
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 10 }
 default-filter = """
-test(/^cpu::(fusion_exhaustive|codegen|compile_plan|plan_check|tile_scan_library|matvec_grid)::/)
+(test(/^cpu::(fusion_exhaustive|codegen|compile_plan|plan_check|tile_scan_library|matvec_grid)::/) - test(=cpu::fusion_exhaustive::print_doc_rows))
 | test(/^specs::/)
 | test(/^ir_gemm::/)
 | test(=lang::mutated_examples_never_panic)

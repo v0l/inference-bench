@@ -40,6 +40,17 @@ fn every_test_file_belongs_to_a_suite_binary() {
 }
 
 #[test]
+fn every_path_a_build_script_watches_exists() {
+    let mut missing = Vec::new();
+    for c in crates() {
+        let Ok(text) = std::fs::read_to_string(c.join("build.rs")) else { continue };
+        let watched = text.split("rerun-if-changed=").skip(1).filter_map(|t| t.split('"').next()).filter(|p| !p.contains('{'));
+        missing.extend(watched.map(|p| c.join(p)).filter(|p| !p.exists()));
+    }
+    assert!(missing.is_empty(), "cargo reruns a build script on every call while a watched path is missing: {missing:?}");
+}
+
+#[test]
 fn a_file_missing_from_the_root_is_reported() {
     let files = ["suite.rs", "a.rs", "b.rs"].map(String::from);
     assert_eq!(unlisted(&files, "mod a;\n"), ["b.rs"]);

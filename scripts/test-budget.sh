@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 total_budget=${TEST_BUDGET_SECS:-900}
 single_budget=${TEST_BUDGET_SINGLE_SECS:-40}
-junit=${1:-$(cargo metadata --format-version 1 --no-deps --locked | sed -E 's/.*"target_directory":"([^"]*)".*/\1/')/nextest/ci/junit.xml}
+junit=${1:-target/nextest/ci/junit.xml}
 
 grep -oE '<testcase [^>]*' "$junit" | sed -E 's/.* name="([^"]*)".* time="([^"]*)".*/\2 \1/' | sort -rn | awk -v total="$total_budget" -v single="$single_budget" '
   { sum += $1; n++ }

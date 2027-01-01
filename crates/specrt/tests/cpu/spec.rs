@@ -8,6 +8,15 @@ fn derived(fixture: &str) -> Spec {
 }
 
 #[test]
+fn embedded_specs_are_converted_once_at_build_time() {
+    for (name, text) in specrt::spec::EMBEDDED {
+        let ready = specrt::spec::normalize(text).unwrap();
+        assert!(matches!(ready, std::borrow::Cow::Borrowed(_)), "{name} is converted again at run time");
+        assert_eq!(ready, kirlang::convert::to_toml(text).unwrap(), "{name}");
+    }
+}
+
+#[test]
 fn qwen3_spec_matches_hf_config() {
     let spec = Spec::load(&root().join("specs/qwen3-0.6b.kir")).unwrap();
     let mut from_hf = derived("qwen3-0.6b.config.json");

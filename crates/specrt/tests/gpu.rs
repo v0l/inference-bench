@@ -13,7 +13,6 @@ mod rope_cases;
 #[path = "common/support.rs"]
 mod support;
 
-mod affine_dump;
 mod affine_model;
 mod allreduce;
 mod basalt_draft;
@@ -58,7 +57,6 @@ mod kir_speed;
 mod legacy_attention;
 mod lin_ba_rows;
 mod link;
-mod live_browse;
 mod loader;
 mod logits;
 mod mac_fixtures;
