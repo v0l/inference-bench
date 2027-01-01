@@ -1780,7 +1780,7 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Registry {
-    families: Vec<Family>,
+    families: std::sync::Arc<Vec<Family>>,
 }
 
 impl Registry {
@@ -1798,12 +1798,12 @@ impl Registry {
             let resolved = resolve(table, &tables, 0)?;
             families.push(toml::Value::Table(resolved).try_into::<Family>()?);
         }
-        Ok(Registry { families })
+        Ok(Registry { families: families.into() })
     }
 
     pub fn embedded() -> &'static Registry {
         static EMBEDDED_FAMILIES: OnceLock<Registry> = OnceLock::new();
-        EMBEDDED_FAMILIES.get_or_init(|| Registry::from_texts(crate::spec::EMBEDDED.iter().map(|(_, t)| *t)).expect("the embedded family specs parse"))
+        EMBEDDED_FAMILIES.get_or_init(|| Registry::from_texts(crate::spec::EMBEDDED_TOML.iter().copied()).expect("the embedded family specs parse"))
     }
 
     pub fn families(&self) -> &[Family] {
@@ -1858,7 +1858,7 @@ impl Registry {
 
     pub fn config_keys(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for f in &self.families {
+        for f in self.families.iter() {
             for k in f.config_keys() {
                 if !out.contains(&k) {
                     out.push(k);

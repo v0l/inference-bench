@@ -148,8 +148,20 @@ pub fn dim_at(spec: &Spec, text: &str, max_context: usize) -> Result<usize> {
     sized(spec, text, Some(max_context), &[])
 }
 
+fn size_expr(text: &str) -> Result<std::sync::Arc<kir::expr::Expr>> {
+    thread_local! {
+        static PARSED: std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<kir::expr::Expr>>> = Default::default();
+    }
+    if let Some(e) = PARSED.with_borrow(|p| p.get(text).cloned()) {
+        return Ok(e);
+    }
+    let e = std::sync::Arc::new(kir::expr::Expr::parse(text).map_err(anyhow::Error::msg).with_context(|| format!("size {text:?}"))?);
+    PARSED.with_borrow_mut(|p| p.insert(text.to_string(), e.clone()));
+    Ok(e)
+}
+
 fn sized(spec: &Spec, text: &str, max_context: Option<usize>, extra: &[(&str, usize)]) -> Result<usize> {
-    let e = kir::expr::Expr::parse(text).map_err(anyhow::Error::msg).with_context(|| format!("size {text:?}"))?;
+    let e = size_expr(text)?;
     let lookup = |n: &str| if n == "max_context" { max_context } else { extra.iter().find(|(k, _)| *k == n).map(|(_, v)| *v).or_else(|| symbol(spec, n)) };
     let env = |n: &str| lookup(n).map(|v| v as f64);
     match e.eval(&env) {

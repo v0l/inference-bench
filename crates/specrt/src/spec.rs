@@ -12,8 +12,12 @@ pub fn modelopt_verified() -> bool {
 }
 
 pub const EMBEDDED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded_specs.rs"));
+pub const EMBEDDED_TOML: &[&str] = include!(concat!(env!("OUT_DIR"), "/embedded_toml.rs"));
 
 pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>> {
+    if let Some(i) = EMBEDDED.iter().position(|(_, t)| *t == text) {
+        return Ok(EMBEDDED_TOML[i].into());
+    }
     kirlang::convert::normalize(text).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
