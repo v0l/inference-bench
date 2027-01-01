@@ -21,9 +21,9 @@ gpu "$(bin gpu)" --ignored --test-threads=1 real122b::real_122b_top1_and_kl_matc
 if [ ! -x /tmp/ab1136/old ]; then
     wt=$(mktemp -d /tmp/ab1136-base.XXXX)
     git worktree add -q --detach "$wt" "$base"
-    (cd "$wt" && CARGO_TARGET_DIR=/mnt/data/cargo-target/inference-bench-1136-base systemd-run --user --wait --collect -P -q -p MemoryMax=10G --working-directory="$wt" -E CARGO_TARGET_DIR -E PATH -E HOME nice -n 19 cargo test --release --no-run -p inference-bench-specrt --test real122b)
+    (cd "$wt" && CARGO_TARGET_DIR=/mnt/data/cargo-target/inference-bench-1136-base systemd-run --user --wait --collect -P -q -p MemoryMax=10G --working-directory="$wt" -E CARGO_TARGET_DIR -E PATH -E HOME nice -n 19 cargo test --release --no-run -p inference-bench-specrt --test gpu)
     mkdir -p /tmp/ab1136
-    cp "$(ls -t /mnt/data/cargo-target/inference-bench-1136-base/release/deps/real122b-* | grep -v '\.d$' | head -1)" /tmp/ab1136/old
+    cp "$(ls -t /mnt/data/cargo-target/inference-bench-1136-base/release/deps/gpu-* | grep -v '\.d$' | head -1)" /tmp/ab1136/old
     git worktree remove --force "$wt"
 fi
 new=$(bin real122b)
