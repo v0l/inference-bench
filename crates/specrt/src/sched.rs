@@ -608,6 +608,14 @@ impl Executor for PipelineExecutor {
         self.pipe.synchronize()
     }
 
+    fn set_masks(&mut self, rows: Vec<Option<Mask>>, first: Option<Mask>) {
+        self.pipe.set_masks(rows, first)
+    }
+
+    fn supports_grammar(&self) -> bool {
+        true
+    }
+
     fn supports_logprobs(&self) -> bool {
         true
     }
@@ -642,6 +650,7 @@ impl Executor for PipelineExecutor {
 }
 
 const LONG_PROMPT: usize = 2048;
+pub const NOT_ON_EXECUTOR: &str = "cannot be served by the executor this model is loaded on";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
@@ -1244,10 +1253,10 @@ impl<E: Executor> Scheduler<E> {
             bail!("a request of {need} KV blocks can never fit the pool of {}", self.pool.total());
         }
         if req.sampling.logprobs.is_some() && !self.exec.supports_logprobs() {
-            bail!("logprobs are not available on this executor");
+            bail!("logprobs {NOT_ON_EXECUTOR}");
         }
         if req.grammar.is_some() && !self.exec.supports_grammar() {
-            bail!("structured output is not available on this executor");
+            bail!("structured output {NOT_ON_EXECUTOR}");
         }
         Ok(())
     }
@@ -2635,7 +2644,8 @@ mod tests {
         let mut fake = Fake::new(4096, 2, 64, 64);
         fake.grammar = false;
         let mut s = Scheduler::new(fake, Config::default());
-        assert!(s.submit(Request { grammar: Some(json_grammar()), ..request(8, 8, 1) }).is_err());
+        let refused = s.submit(Request { grammar: Some(json_grammar()), ..request(8, 8, 1) }).unwrap_err().to_string();
+        assert!(refused.contains(NOT_ON_EXECUTOR), "{refused}");
         assert!(s.submit(request(8, 8, 1)).is_ok());
     }
 

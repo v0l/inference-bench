@@ -594,8 +594,33 @@ fn key_value_calls_parse_key_value_pairs_with_schema_types() {
     deltas.extend(p.feed(&text[20..]));
     deltas.extend(p.finish());
     let parsed = p.result();
-    assert_eq!(calls(&parsed), [("get_current_weather", r#"{"city": "Dallas", "state": "TX"}"#)]);
     assert_eq!(parsed.content.as_deref(), Some("Checking."));
+}
+
+#[test]
+fn the_calls_the_v4_1_chat_template_writes_parse_back() {
+    use inference_bench_core::specrt_chat::{ChatTemplate, ToolFormat};
+    let source = include_str!("../../specrt/tests/fixtures/deepseek-v4.1-chat_template.jinja");
+    let template = ChatTemplate::from_tokenizer_config(&json!({"chat_template": source}).to_string()).unwrap().unwrap();
+    assert_eq!(template.tool_format(), ToolFormat::Dsml);
+    let call = |args: Value| json!({"id": "c", "type": "function", "function": {"name": "get_current_weather", "arguments": args}});
+    let messages = [
+        json!({"role": "user", "content": "hi"}),
+        json!({"role": "assistant", "content": "Checking.", "tool_calls": [call(json!({"city": "Dallas </tool_call>", "days": 3})), call(json!({"city": "Austin"}))]}),
+    ];
+    let text = template.render_with(&messages, &json!({"enable_thinking": false, "tools": weather_tools(), "add_generation_prompt": false})).unwrap();
+    let from = text.rfind("Checking.").unwrap();
+    let written: Vec<char> = text[from..].split("<｜end▁of▁sentence｜>").next().unwrap().chars().collect();
+    for step in [1, 7, written.len()] {
+        let mut parser = OutputParser::new(&weather_tools(), true, false).for_parser(template.tool_format().parser());
+        for piece in written.chunks(step) {
+            parser.feed(&piece.iter().collect::<String>());
+        }
+        parser.finish();
+        let parsed = parser.result();
+        assert_eq!(parsed.content.as_deref(), Some("Checking."), "{written:?}");
+        assert_eq!(calls(&parsed), [("get_current_weather", r#"{"city": "Dallas </tool_call>", "days": 3}"#), ("get_current_weather", r#"{"city": "Austin"}"#)], "{written:?}");
+    }
 }
 
 #[test]

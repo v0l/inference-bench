@@ -1,8 +1,10 @@
 #![allow(clippy::type_complexity)]
+use specrt::grammar::{Grammar, TokenTable};
 use specrt::pipeline::{Hop, Pipeline};
 use specrt::runtime::{DecodeRow, Layout, Runtime, Sampling};
 use specrt::spec::Spec;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn fixture_dir(dir: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir)
@@ -169,18 +171,21 @@ fn scheduled_prompts(vocab: u32) -> Vec<Vec<u32>> {
     (0..12u32).map(|q| (0..lens[q as usize % lens.len()] as u32).map(|i| (i * 13 + q * 97 + 1) % vocab).collect()).collect()
 }
 
-fn scheduled_through_pipeline(spec: &Spec, micro_batch: usize) -> (Vec<Vec<u32>>, specrt::sched::ChainMetrics) {
-    use specrt::sched::{Config, Event, PipelineExecutor, Request, Scheduler};
-    let layout = Layout { max_ctx: 512, slots: 6, kv_blocks: 6 * 8, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: true };
-    let layers = spec.layers.count;
-    let mut pipe = Pipeline::load_ranges(spec, &[(0, 0, layers / 2), (0, layers / 2, layers)], layout, Hop::Direct).unwrap();
-    pipe.set_micro_batch(micro_batch);
+fn scheduled_layout() -> Layout {
+    Layout { max_ctx: 512, slots: 6, kv_blocks: 6 * 8, prefill_chunk: 128, kv_planes: 1, kv_headroom: 0, state_on_demand: true }
+}
+
+fn scheduled<E: specrt::sched::Executor>(exec: E, vocab: u32, grammar: Option<Arc<Grammar>>) -> (Vec<Vec<u32>>, specrt::sched::Scheduler<E>) {
+    use specrt::sched::{Config, Event, Request, Scheduler};
     let cfg = Config { max_num_seqs: 6, max_batched_tokens: 256, reserve_blocks: Some(1), ..Config::default() };
-    let mut sched = Scheduler::new(PipelineExecutor::new(pipe), cfg);
-    let prompts = scheduled_prompts(spec.dims.vocab as u32);
-    let ids: Vec<u64> = prompts
+    let mut sched = Scheduler::new(exec, cfg);
+    let ids: Vec<u64> = scheduled_prompts(vocab)
         .iter()
-        .map(|p| sched.submit(Request { prompt: p.clone(), max_tokens: 16, sampling: Sampling::GREEDY, stop: vec![], salt: String::new(), media: Vec::new(), grammar: None }).unwrap())
+        .enumerate()
+        .map(|(i, p)| {
+            let grammar = grammar.clone().filter(|_| i % 3 != 2);
+            sched.submit(Request { prompt: p.clone(), max_tokens: 16, sampling: Sampling::GREEDY, stop: vec![], salt: String::new(), media: Vec::new(), grammar }).unwrap()
+        })
         .collect();
     let mut got: std::collections::HashMap<u64, Vec<u32>> = Default::default();
     while !sched.idle() {
@@ -192,7 +197,44 @@ fn scheduled_through_pipeline(spec: &Spec, micro_batch: usize) -> (Vec<Vec<u32>>
             }
         }
     }
-    (ids.iter().map(|id| got[id].clone()).collect(), sched.chain_metrics().unwrap())
+    (ids.iter().map(|id| got[id].clone()).collect(), sched)
+}
+
+fn two_stages(spec: &Spec, micro_batch: usize) -> specrt::sched::PipelineExecutor {
+    let layout = scheduled_layout();
+    let layers = spec.layers.count;
+    let mut pipe = Pipeline::load_ranges(spec, &[(0, 0, layers / 2), (0, layers / 2, layers)], layout, Hop::Direct).unwrap();
+    pipe.set_micro_batch(micro_batch);
+    specrt::sched::PipelineExecutor::new(pipe)
+}
+
+fn scheduled_through_pipeline(spec: &Spec, micro_batch: usize) -> (Vec<Vec<u32>>, specrt::sched::ChainMetrics) {
+    let (got, sched) = scheduled(two_stages(spec, micro_batch), spec.dims.vocab as u32, None);
+    (got, sched.chain_metrics().unwrap())
+}
+
+fn byte_json_grammar(vocab: usize) -> Arc<Grammar> {
+    let mut tokens = vec![Vec::new()];
+    tokens.extend((0u8..=255).map(|b| vec![b]));
+    tokens.resize(vocab, Vec::new());
+    Grammar::json_object(Arc::new(TokenTable::new(tokens)), vocab, vec![0])
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn a_grammar_constrained_request_through_a_pipeline_matches_one_card() {
+    let spec = tiny("tiny-qwen3.5");
+    let vocab = spec.dims.vocab as u32;
+    let grammar = byte_json_grammar(spec.dims.vocab);
+    let one = specrt::sched::GpuExecutor::new(Runtime::load_layout(&spec, scheduled_layout()).unwrap()).unwrap();
+    let (want, sched) = scheduled(one, vocab, Some(grammar.clone()));
+    drop(sched);
+    let opening = b"{ \t\n\r".map(|b| u32::from(b) + 1);
+    assert!(want.iter().enumerate().all(|(i, t)| i % 3 == 2 || t.iter().all(|id| (1..=256).contains(id))), "{want:?}");
+    assert!(want.iter().enumerate().all(|(i, t)| i % 3 == 2 || opening.contains(&t[0])), "{want:?}");
+    for micro_batch in [0, 32] {
+        assert_eq!(scheduled(two_stages(&spec, micro_batch), vocab, Some(grammar.clone())).0, want, "micro batch {micro_batch}");
+    }
 }
 
 #[test]

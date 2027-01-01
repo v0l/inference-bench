@@ -1,5 +1,5 @@
 use crate::placement::Placement;
-use crate::runtime::{DecodeRow, Layout, Runtime, Sampling, StageRange, Stepper};
+use crate::runtime::{DecodeRow, Layout, Mask, Runtime, Sampling, StageRange, Stepper};
 use crate::spec::Spec;
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
@@ -240,6 +240,12 @@ impl Pipeline {
             hop_secs: self.stats.time.as_secs_f64(),
             hops: self.stats.hops,
             hop_bytes: self.stats.bytes,
+        }
+    }
+
+    pub fn set_masks(&mut self, rows: Vec<Option<Mask>>, first: Option<Mask>) {
+        if let Some(st) = self.steppers.last_mut() {
+            st.set_masks(rows, first);
         }
     }
 

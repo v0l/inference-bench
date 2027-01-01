@@ -2,6 +2,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+mod dsml;
 mod harmony;
 
 static REPAIRS: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
@@ -86,6 +87,7 @@ pub struct OutputParser {
     tool_parsing: bool,
     json_calls: bool,
     kv_calls: bool,
+    dsml: bool,
     raw: Option<(RawFormat, RawPhase)>,
     harmony: Option<harmony::Harmony>,
     state: State,
@@ -142,6 +144,7 @@ impl OutputParser {
             tool_parsing,
             json_calls: false,
             kv_calls: false,
+            dsml: false,
             raw: None,
             harmony: None,
             state: if reasoning { State::Reasoning } else { State::Content },
@@ -175,6 +178,7 @@ impl OutputParser {
         match name {
             Some("hermes") => self.hermes(),
             Some("xml_kv") => self.key_value(),
+            Some("dsml") => self.dsml(),
             Some("harmony") => self.harmony(),
             Some(n) => match RawFormat::from_parser(n) {
                 Some(f) if self.tool_parsing => self.raw_json(f),
@@ -300,6 +304,7 @@ impl OutputParser {
             return None;
         }
         let close = self.state == State::Name;
+        let terms: &[(&str, Term)] = if self.dsml { &dsml::TERMS } else { &TERMS };
         for (i, c) in self.buffer.char_indices() {
             if c != '<' && !(close && c == '>') {
                 continue;
@@ -312,11 +317,11 @@ impl OutputParser {
                 self.buffer.drain(..1);
                 return Some(Lex::Term(Term::Close, ">"));
             }
-            if let Some((lit, t)) = TERMS.iter().find(|(lit, _)| self.buffer.starts_with(lit)) {
+            if let Some((lit, t)) = terms.iter().find(|(lit, _)| self.buffer.starts_with(lit)) {
                 self.buffer.drain(..lit.len());
                 return Some(Lex::Term(*t, lit));
             }
-            if !last && TERMS.iter().any(|(lit, _)| lit.starts_with(self.buffer.as_str())) {
+            if !last && terms.iter().any(|(lit, _)| lit.starts_with(self.buffer.as_str())) {
                 return None;
             }
             let n = c.len_utf8();
@@ -493,7 +498,7 @@ impl OutputParser {
         if self.kv_calls {
             return self.end_kv_call(index, &text, closer, out);
         }
-        let mut calls = self.json_calls_in(&text);
+        let mut calls = if self.dsml { self.dsml_calls_in(&text) } else { self.json_calls_in(&text) };
         if calls.is_empty() && self.raw.is_some_and(|(f, _)| f == RawFormat::BareJson) && text.contains(';') {
             let parts: Vec<Vec<(String, String)>> = text.split(';').map(|p| self.json_calls_in(p.trim())).collect();
             if parts.iter().all(|p| !p.is_empty()) {
