@@ -25,11 +25,8 @@ fn nvfp4_weight_quant_spells_the_old_script_token_for_token() {
 }
 
 #[test]
-fn bandwidth_probe_spells_the_old_script_token_for_token() {
+fn bandwidth_probe_fits_a_cuda_target_and_refuses_others() {
     let b = kir::bandwidth::Bandwidth::probe(&Target::sm_120()).unwrap();
-    let src = kir::cuda::emit_bandwidth(&b);
-    let old = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/bandwidth/old_kernels.cu")).unwrap();
-    assert_eq!(tokens(&src), tokens(&old));
     assert_eq!(b.grid(), 188 * 8);
     assert!(kir::bandwidth::Bandwidth::probe(&Target::wgpu_baseline()).is_err());
 }

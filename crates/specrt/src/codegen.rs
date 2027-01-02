@@ -867,35 +867,17 @@ pub fn linear_kernel_shape(la: &crate::spec::LinearAttention, state: crate::spec
 }
 
 pub fn linear_kernels(spec: &Spec, target: &kir::Target) -> Result<Vec<kir::linear::LinearKernel>> {
-    let Some(la) = spec.linear_attention.as_ref() else {
-        if spec.speculative().is_none() {
-            return Ok(Vec::new());
-        }
-        let unused = kir::linear::LinearShape {
-            key_heads: 1,
-            value_heads: 1,
-            head_dim: 16,
-            conv_kernel: 2,
-            tiled_value_heads: false,
-            gate_sigmoid: false,
-            chunk_single_bf16: kir::linear::ChunkProducts::NONE,
-            state: kir::linear::StateDtype::F32,
-        };
-        return Ok(vec![kir::linear::LinearKernel::new(target, kir::linear::Family::Draft, unused).map_err(anyhow::Error::msg)?]);
-    };
+    let Some(la) = spec.linear_attention.as_ref() else { return Ok(Vec::new()) };
     let shape = linear_kernel_shape(la, spec.runtime.ssm_dtype);
     let mut out = Vec::new();
     for f in kir::linear::Family::ALL {
         let needed = match f {
-            kir::linear::Family::Verify | kir::linear::Family::Draft => spec.speculative().is_some(),
+            kir::linear::Family::Verify => spec.speculative().is_some(),
             _ => true,
         };
         if needed {
             out.push(kir::linear::LinearKernel::new(target, f, shape.clone()).map_err(anyhow::Error::msg)?);
         }
-    }
-    if spec.streamed_mtp() && spec.speculative().is_some() {
-        out.push(kir::linear::LinearKernel::new(target, kir::linear::Family::DraftStreams, shape).map_err(anyhow::Error::msg)?);
     }
     Ok(out)
 }
@@ -1242,12 +1224,18 @@ impl Module {
                 smem.insert(f.out, f.out_smem);
             }
         }
-        if la.is_some() || !linear.is_empty() {
+        if !linear.is_empty() {
             source.append("\n", &linear_source);
             for k in &linear {
                 kernels.extend_from_slice(k.family.kernels());
             }
         }
+        let drafting = crate::flow_kernels::drafting(spec, target)?;
+        if !drafting.is_empty() {
+            source.append("\n", &crate::flow_kernels::source(&drafting)?);
+            kernels.extend(drafting.iter().map(|k| k.name));
+        }
+        let kir_hash = if drafting.is_empty() { kir_hash } else { kir::fold_hashes([kir_hash, kir::module_hash(&drafting)]) };
         if la.is_some() {
             kernels.extend_from_slice(GDN_KERNELS);
             smem.insert("lin_ba_rows", 0);
@@ -1265,10 +1253,10 @@ impl Module {
         let kir_hash = kir::fold_hashes([kir_hash, kir::moe::moe_hash(&moe)]);
         let kir_hash = match &spec.duplex {
             Some(d) => {
-                let shape = kir::duplex::DuplexShape { hidden: spec.dims.hidden, vocab: spec.dims.vocab, latent: d.latent_dim };
-                source.append("\n", &kir::cuda::emit_duplex(&shape).map_err(anyhow::Error::msg)?);
-                kernels.extend_from_slice(kir::duplex::KERNELS);
-                kir::fold_hashes([kir_hash, shape.hash()])
+                let duplex = crate::flow_kernels::duplex(spec, d.latent_dim, target)?;
+                source.append("\n", &crate::flow_kernels::source(&duplex)?);
+                kernels.extend(duplex.iter().map(|k| k.name));
+                kir::fold_hashes([kir_hash, kir::module_hash(&duplex)])
             }
             None => kir_hash,
         };

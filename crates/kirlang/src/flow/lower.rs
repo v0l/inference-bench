@@ -140,7 +140,7 @@ impl Lower<'_> {
             Expr::Call(n, args) => {
                 if self.routines.iter().any(|r| r.name == n.text) {
                     let t = self.flow.temp("f");
-                    self.call(&[t.clone()], n, args)?;
+                    self.call(std::slice::from_ref(&t), n, args)?;
                     return Ok(Ex::Name(t));
                 }
                 let mut out = Vec::new();

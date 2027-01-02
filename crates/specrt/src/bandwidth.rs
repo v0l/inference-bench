@@ -13,7 +13,8 @@ pub struct Wall {
 pub fn probe(ctx: &std::sync::Arc<CudaContext>) -> Result<Wall> {
     let target = crate::codegen::cuda_target(ctx)?;
     let b = kir::bandwidth::Bandwidth::probe(&target).map_err(|e| anyhow!(e))?;
-    let module = crate::jit::load_uncached(ctx, &kir::cuda::emit_bandwidth(&b)).map_err(|e| anyhow!("bandwidth probe: {e:#}"))?;
+    let kernels = [crate::flow_kernels::probe(kir::bandwidth::READ, &target)?, crate::flow_kernels::probe(kir::bandwidth::COPY, &target)?];
+    let module = crate::jit::load_uncached(ctx, &crate::flow_kernels::source(&kernels)?).map_err(|e| anyhow!("bandwidth probe: {e:#}"))?;
     let read = module.load_function(kir::bandwidth::READ)?;
     let copy = module.load_function(kir::bandwidth::COPY)?;
     ctx.bind_to_thread()?;

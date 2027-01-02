@@ -5,10 +5,8 @@ pub mod compose;
 pub mod conv;
 #[cfg(feature = "cuda")]
 pub mod cuda;
-pub mod debug;
 pub mod dequant;
 pub mod desc;
-pub mod duplex;
 pub mod expr;
 pub mod gemm;
 pub mod gemv;

@@ -1,6 +1,7 @@
 mod block;
 mod cli;
 mod convert;
+mod flow;
 mod golden;
 mod lang;
 mod link;

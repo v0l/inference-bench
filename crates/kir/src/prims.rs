@@ -288,14 +288,8 @@ fn cuda_scan(vocab: usize, sample: Option<&str>) -> String {
     )
 }
 
-const CUDA_TREE_SLOTS: &str = "TREE_SLOTS";
-
 pub fn cuda_tree_smem() -> String {
     format!("    __shared__ float best_v[{ARGMAX_THREADS}];\n    __shared__ int best_i[{ARGMAX_THREADS}];\n")
-}
-
-pub fn with_tree_slots(src: &str) -> String {
-    src.replace(CUDA_TREE_SLOTS, &ARGMAX_THREADS.to_string())
 }
 
 fn cuda_threshold(args: &str) -> String {

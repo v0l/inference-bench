@@ -1,11 +1,8 @@
 mod affine;
 mod allreduce;
 mod attention;
-mod bandwidth;
 mod conv;
-mod debug;
 mod dequant;
-mod duplex;
 mod gemm;
 mod ggml;
 mod head;
@@ -22,8 +19,6 @@ mod vision;
 mod weight_quant;
 
 pub use affine::{decoder as affine_decoder, dequant_kernel as affine_dequant_kernel, half_helper as affine_half_helper};
-pub use bandwidth::emit_bandwidth;
-pub use debug::emit_spin_forever;
 pub use dequant::emit_block_dequant;
 pub use weight_quant::{emit_scale_search, emit_weight_quant};
 
@@ -31,13 +26,12 @@ pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
 pub(crate) use attention::scan_tile::{TileScan, decode as scan_tile_decode, prefill as scan_tile_prefill};
 pub use attention::{emit_attention, emit_attention_library};
 pub use conv::{emit_line, emit_vae};
-pub use duplex::emit_duplex;
 pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_features};
 pub use ggml::emit_ggml;
 pub use linear::emit_linear;
 pub use mel::emit_mel;
 pub use moe::emit_moe;
-pub use ops::{emit_ops, emit_silu_sweep};
+pub use ops::emit_ops;
 pub use trellis::{INNER_KERNEL as TRELLIS_INNER_KERNEL, emit_trellis_linear};
 pub use vision::{emit_vision, emit_vision_step};
 

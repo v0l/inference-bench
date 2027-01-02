@@ -43,6 +43,7 @@ pub mod host;
 pub mod hostcpu;
 pub mod hostpool;
 pub mod jit;
+pub mod flow_kernels;
 pub mod kir_ab;
 pub mod kir_build;
 pub mod kir_kernel;

@@ -197,27 +197,6 @@ if (ks == 0) {dst} = norm_w[v] * (o * inv) * {gate}({z});
     o
 }
 
-pub fn block_argmax_tree(n: usize) -> String {
-    at(
-        n,
-        "best_v[threadIdx.x] = bv;
-best_i[threadIdx.x] = bi;
-__syncthreads();
-for (int w = blockDim.x / 2; w > 0; w >>= 1) {
-    if (threadIdx.x < w) {
-        float ov = best_v[threadIdx.x + w];
-        int oi = best_i[threadIdx.x + w];
-        if (ov > best_v[threadIdx.x] || (ov == best_v[threadIdx.x] && oi < best_i[threadIdx.x])) {
-            best_v[threadIdx.x] = ov;
-            best_i[threadIdx.x] = oi;
-        }
-    }
-    __syncthreads();
-}
-",
-    )
-}
-
 pub const FRAG: [&str; 3] = ["int j = 0; j < DPW; j++", "int n = 0; n < NT; n++", "int e = 0; e < 4; e++"];
 pub const FRAG_NE: [&str; 2] = ["int n = 0; n < NT; n++", "int e = 0; e < 4; e++"];
 

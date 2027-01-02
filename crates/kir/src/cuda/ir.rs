@@ -553,7 +553,7 @@ impl<'a> Printer<'a> {
                 }
                 if let [(n, ty)] = dst.as_slice() {
                     let n = self.declare(n, *ty);
-                    self.line(format!("{} {n} = {f}({});", ty.c(), given.join(", ")));
+                    self.line(format!("{} {n} = f_{f}({});", ty.c(), given.join(", ")));
                     return Ok(());
                 }
                 for (n, ty) in dst {
@@ -561,7 +561,7 @@ impl<'a> Printer<'a> {
                     self.line(format!("{} {n};", ty.c()));
                     given.push(n);
                 }
-                self.line(format!("{f}({});", given.join(", ")));
+                self.line(format!("f_{f}({});", given.join(", ")));
             }
             Stage::Return { values } if values.len() == 1 => {
                 let v = self.ex(&values[0])?;
@@ -658,7 +658,7 @@ fn function(k: &Kernel, f: &Function) -> Result<String, String> {
     let arrays = p.arrays(&f.shared.iter().collect::<Vec<_>>(), &f.body)?;
     p.block(&f.body)?;
     let inline = if f.whole_block { "" } else { "__forceinline__ " };
-    Ok(p.finish(format!("__device__ {inline}{gives} {}({})", f.name, sig.join(", ")), arrays))
+    Ok(p.finish(format!("__device__ {inline}{gives} f_{}({})", f.name, sig.join(", ")), arrays))
 }
 
 pub fn emit(k: &Kernel, writes: &dyn Fn(&str) -> bool) -> Result<String, String> {

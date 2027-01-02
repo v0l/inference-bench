@@ -1008,7 +1008,7 @@ pub fn unroll(stages: Vec<Stage>) -> Vec<Stage> {
                     then.extend(copy.split_off(ahead));
                     first.extend(copy);
                 }
-                let rest = format!("0{var}");
+                let rest = format!("0r{}_{var}", out.len());
                 first.extend(then);
                 first.push(Stage::Set { var: rest.clone(), value: bin(Bop::Add, name(&var), times(n)) });
                 let wide = bin(Bop::Sub, (*end).clone(), times(n - 1));
