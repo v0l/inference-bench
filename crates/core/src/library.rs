@@ -797,7 +797,12 @@ fn tzf_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>) 
             root: root.to_path_buf(),
             format: Format::Tzf,
             size_bytes: size,
-            support: vec![specrt_support(&config), Support::no("specrt (wgpu)", "transducer packs run on the CPU"), Support::no("llama.cpp", "needs a safetensors conversion"), Support::no("vllm", "not a text generation model")],
+            support: vec![
+                specrt_support(&config),
+                Support::no("specrt (wgpu)", "transducer packs run on the CPU"),
+                Support::no("llama.cpp", "needs a safetensors conversion"),
+                Support::no("vllm", "not a text generation model"),
+            ],
             architecture: "zipformer".into(),
             quant: "INT4".into(),
             context_length: None,
@@ -1337,7 +1342,8 @@ mod tests {
             strv(&mut bytes, v.as_str().unwrap());
         }
         u32v(&mut bytes, 0);
-        let pieces: Vec<String> = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/tiny-zipformer/tokens.json")).unwrap()).unwrap();
+        let pieces: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/tiny-zipformer/tokens.json")).unwrap()).unwrap();
         u32v(&mut bytes, pieces.len() as u32);
         for piece in &pieces {
             strv(&mut bytes, piece);

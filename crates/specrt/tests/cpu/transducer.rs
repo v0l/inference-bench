@@ -189,7 +189,13 @@ fn a_language_never_writes_the_letters_another_one_owns() {
 
 #[test]
 fn a_checkpoint_without_its_speech_detector_says_what_is_missing() {
-    let e = Recognizer::open(&TINY).err().unwrap();
+    let dir = std::env::temp_dir().join(format!("specrt-tiny-zipformer-missing-vad-{}", std::process::id())).join("a").join("b").join("c").join("d").join("nested");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["model.safetensors", "config.json", "tokens.json"] {
+        std::fs::copy(TINY.join(f), dir.join(f)).unwrap();
+    }
+    let e = Recognizer::open(&dir).err().expect("a checkpoint without a detector must refuse");
     assert!(format!("{e:#}").contains("silero_vad.onnx"), "{e:#}");
 }
 
@@ -236,7 +242,7 @@ fn a_downloaded_tzf_pack_loads_and_serves_the_clip() {
     let m = Transducer::open(&pack).unwrap();
     assert_eq!(m.plan.languages.len(), 3);
     let features = m.features(&speech()).unwrap();
-    assert!(features.v.len() > 0);
+    assert!(!features.v.is_empty());
     let recognizer = Recognizer::open(&pack).unwrap();
     let words: Vec<Word> = recognizer.transcribe(&speech(), 0).unwrap().into_iter().flat_map(|p| p.words).collect();
     let want: Vec<Word> = std::fs::read_to_string(fixture("zipformer-en-ru-uk").join("reference.json")).unwrap().lines().flat_map(|l| serde_json::from_str::<Vec<Word>>(l).unwrap()).collect();

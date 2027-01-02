@@ -42,7 +42,8 @@ pub struct Vad {
 
 pub fn find(dir: &Path, file: &str) -> Result<PathBuf> {
     let names = [file.to_string(), format!("{file}.gz")];
-    let folders = std::iter::once(dir.to_path_buf()).chain(dir.ancestors().take(4).map(|d| d.join("models")));
+    let ancestors: Vec<PathBuf> = dir.ancestors().skip(1).take(3).map(|d| d.join("models")).collect();
+    let folders = std::iter::once(dir.to_path_buf()).chain(ancestors);
     folders
         .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|p| p.is_file())

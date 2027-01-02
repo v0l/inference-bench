@@ -19,7 +19,7 @@ const ALLOWED: &[Entry] = &[
     Entry { path: "cli/src/main.rs", lines: 1, kind: Kind::Permanent, note: "help text names other engines" },
     Entry {
         path: "core/src/library.rs",
-        lines: 45,
+        lines: 46,
         kind: Kind::Permanent,
         note: "the llama.cpp and vLLM backend names and their published architecture registries, used to report whether those other backends could run a model; no branching on a model name for specrt",
     },

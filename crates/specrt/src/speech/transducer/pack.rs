@@ -190,12 +190,16 @@ pub fn materialize(pack: &Path) -> Result<PathBuf> {
     let source_ok = marker.is_file() && std::fs::read(&marker).is_ok_and(|b| b == std::fs::read(pack).unwrap_or_default());
     if !source_ok || !dir.join("model.safetensors").is_file() || !dir.join("config.json").is_file() || !dir.join("tokens.json").is_file() {
         std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
-        let mut views: Vec<(&str, TensorView)> = loaded.tensors.iter().map(|(name, shape, values)| TensorView::new(Dtype::F32, shape.clone(), bytemuck_bytes(values)).map(|v| (name.as_str(), v)).context("the pack holds a tensor that does not fit its shape")).collect::<Result<_>>()?;
+        let mut views: Vec<(&str, TensorView)> = loaded
+            .tensors
+            .iter()
+            .map(|(name, shape, values)| TensorView::new(Dtype::F32, shape.clone(), bytemuck_bytes(values)).map(|v| (name.as_str(), v)).context("the pack holds a tensor that does not fit its shape"))
+            .collect::<Result<_>>()?;
         views.sort_by_key(|(name, _)| *name);
         ensure!(!views.is_empty(), "the pack held no tensors");
-        safetensors::serialize_to_file(views.into_iter(), None, &dir.join("model.safetensors")).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        std::fs::write(&dir.join("config.json"), serde_json::to_string_pretty(&loaded.config).unwrap()).with_context(|| dir.join("config.json").display().to_string())?;
-        std::fs::write(&dir.join("tokens.json"), serde_json::to_string(&loaded.pieces).unwrap()).with_context(|| dir.join("tokens.json").display().to_string())?;
+        safetensors::serialize_to_file(views, None, &dir.join("model.safetensors")).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        std::fs::write(dir.join("config.json"), serde_json::to_string_pretty(&loaded.config).unwrap()).with_context(|| dir.join("config.json").display().to_string())?;
+        std::fs::write(dir.join("tokens.json"), serde_json::to_string(&loaded.pieces).unwrap()).with_context(|| dir.join("tokens.json").display().to_string())?;
         std::fs::write(&marker, std::fs::read(pack)?).with_context(|| marker.display().to_string())?;
     }
     Ok(dir)

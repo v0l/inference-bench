@@ -629,10 +629,10 @@ pub fn plan_on(info: &RepoInfo, gpus: &[u64], seqs: usize, wgpu: bool) -> RepoPl
                 Ok(())
             } else {
                 match (&info.shape, quant_ok) {
-                (Err(e), _) => Err(e.clone()),
-                (Ok(_), false) if wgpu && v.label.to_uppercase().contains("IQ") => Err("IQ quant types need the CUDA engine".to_string()),
-                (Ok(_), false) => Err(format!("{} weights are not supported by specrt", v.label)),
-                (Ok(_), true) => Ok(()),
+                    (Err(e), _) => Err(e.clone()),
+                    (Ok(_), false) if wgpu && v.label.to_uppercase().contains("IQ") => Err("IQ quant types need the CUDA engine".to_string()),
+                    (Ok(_), false) => Err(format!("{} weights are not supported by specrt", v.label)),
+                    (Ok(_), true) => Ok(()),
                 }
             };
             let (fit, bits) = match &info.shape {
@@ -646,7 +646,12 @@ pub fn plan_on(info: &RepoInfo, gpus: &[u64], seqs: usize, wgpu: bool) -> RepoPl
         })
         .collect();
     ranked.sort_by_key(|s| s.key());
-    RepoPlan { repo: info.repo.clone(), draft: info.draft.clone(), unsupported: info.shape.as_ref().err().cloned().filter(|_| info.draft.is_none() && !info.grouped.variants.iter().any(|v| v.format == Format::Tzf)), ranked }
+    RepoPlan {
+        repo: info.repo.clone(),
+        draft: info.draft.clone(),
+        unsupported: info.shape.as_ref().err().cloned().filter(|_| info.draft.is_none() && !info.grouped.variants.iter().any(|v| v.format == Format::Tzf)),
+        ranked,
+    }
 }
 
 pub fn rank_repos(mut plans: Vec<RepoPlan>) -> Vec<RepoPlan> {
