@@ -47,6 +47,10 @@ fn host_speech_pool_uses_every_cpu() {
             if let Some(i) = rayon::current_thread_index() {
                 seen.lock().unwrap().insert(i);
             }
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while seen.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
         });
     });
     assert!(seen.lock().unwrap().len() > 1, "the pool ran on a single thread");
