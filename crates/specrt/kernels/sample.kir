@@ -1,0 +1,58 @@
+import "sampling.kir";
+
+kernel sample_rows per block (s) threads argmax_threads {
+    param logits: f32[_, vocab] activation read;
+    param tokens: i32[_] activation write;
+    param params: i32[_, sample_params] activation read;
+    symbol vocab: i32;
+    symbol sample_params: i32;
+    symbol argmax_threads: i32;
+    view row = logits[s];
+    view p = params[s];
+    let inv_temp = from_bits(u32(p[0]));
+    let seed = u32(p[1]);
+    let step = u32(p[2]);
+    if inv_temp > 0.0 {
+        let thr = sample_threshold(row, inv_temp, p[3], from_bits(u32(p[4])), from_bits(u32(p[5])));
+        let (best, tok) = argmax(i < vocab per thread: {
+            let v = row[i] * inv_temp;
+            give v + gumbel(seed, step, u32(i)) when v >= thr;
+        });
+        tokens[s] = tok;
+    } else {
+        let (best, tok) = argmax(i < vocab per thread: row[i]);
+        tokens[s] = tok;
+    }
+}
+
+kernel argmax_advance per block threads argmax_threads {
+    param logits: f32[_] activation read;
+    param token: i32[_] activation write;
+    param pos: i32[_] activation write;
+    param history: i32[_] activation write;
+    param count: i32[_] activation write;
+    param inv_temp: f32 value read;
+    param seed: u32 value read;
+    param top_k: i32 value read;
+    param top_p: f32 value read;
+    param min_p: f32 value read;
+    symbol vocab: i32;
+    symbol argmax_threads: i32;
+    let n = count[0];
+    var chosen = 0;
+    if inv_temp > 0.0 {
+        let thr = sample_threshold(logits, inv_temp, top_k, top_p, min_p);
+        let (best, tok) = argmax(i < vocab per thread: {
+            let v = logits[i] * inv_temp;
+            give v + gumbel(seed, u32(n), u32(i)) when v >= thr;
+        });
+        chosen = tok;
+    } else {
+        let (best, tok) = argmax(i < vocab per thread: logits[i]);
+        chosen = tok;
+    }
+    token[0] = chosen;
+    history[n] = chosen;
+    count[0] = n + 1;
+    pos[0] += 1;
+}

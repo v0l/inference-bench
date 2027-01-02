@@ -72,7 +72,15 @@ fn kir_ab_arguments_and_random_inputs() {
     assert_eq!(kir_ab::parse_arg("inout:i32:4:16").unwrap(), Arg::Buffer { ty: Type::I32, len: 4, random: Some(16), compare: true });
     assert_eq!(kir_ab::parse_arg("out:f32:2").unwrap(), Arg::Buffer { ty: Type::F32, len: 2, random: None, compare: true });
     assert_eq!(kir_ab::parse_arg("val:u32:7").unwrap(), Arg::U32(7));
-    for bad in ["out:f32:2:3", "in:f32:0", "in:f64:1", "val:bf16:1", "in:f32", "in:u8:4:0", "x:f32:1"] {
+    assert_eq!(kir_ab::parse_arg("val:u64:9").unwrap(), Arg::U64(9));
+    let file = std::env::temp_dir().join(format!("kir-ab-arg-{}", std::process::id()));
+    std::fs::write(&file, [1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    let of = |ty: &str| kir_ab::parse_arg(&format!("file:{ty}:{}", file.display()));
+    assert_eq!(of("i32").unwrap(), Arg::File { bytes: vec![1, 2, 3, 4, 5, 6, 7, 8] });
+    std::fs::write(&file, [1u8, 2, 3]).unwrap();
+    assert!(of("i32").unwrap_err().to_string().contains("not whole i32 values"));
+    std::fs::remove_file(&file).unwrap();
+    for bad in ["out:f32:2:3", "in:f32:0", "in:f8:1", "val:bf16:1", "in:f32", "in:u8:4:0", "x:f32:1"] {
         assert!(kir_ab::parse_arg(bad).is_err(), "{bad}");
     }
     let a = kir_ab::random_bytes(Type::F32, 64, 256, 7);

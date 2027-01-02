@@ -77,9 +77,10 @@ pub struct CudaRowPlans {
 
 impl CudaRowPlans {
     pub fn load(stream: &Arc<CudaStream>, jit: &Jit, spec: &crate::spec::Spec) -> Result<CudaRowPlans> {
-        let shape = kir::duplex::DuplexShape { hidden: spec.dims.hidden, vocab: spec.dims.vocab, latent: 1 };
-        let source = kir::cuda::emit_duplex(&shape).map_err(anyhow::Error::msg)?;
-        let loaded = jit.load(&Module { source, kernels: kir::duplex::KERNELS.to_vec(), smem: BTreeMap::new(), arch_features: false, kir_hash: kir::fnv_hash(&shape.hash()) })?;
+        let target = crate::codegen::cuda_target(stream.context())?;
+        let duplex = crate::flow_kernels::duplex(spec, 1, &target)?;
+        let source = crate::flow_kernels::source(&duplex)?;
+        let loaded = jit.load(&Module { source, kernels: duplex.iter().map(|k| k.name).collect(), smem: BTreeMap::new(), arch_features: false, kir_hash: kir::module_hash(&duplex) })?;
         Ok(CudaRowPlans { stream: stream.clone(), edit: loaded.function("duplex_edit_logits")?, allow: loaded.function("duplex_allow")?, vocab: spec.dims.vocab })
     }
 

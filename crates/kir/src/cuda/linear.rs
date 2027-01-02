@@ -4,8 +4,6 @@ mod chunk_prep;
 mod chunk_scan;
 mod common;
 mod conv;
-mod draft;
-mod draft_streams;
 mod prim;
 mod ssd;
 mod step;
@@ -27,10 +25,10 @@ pub(crate) fn chunked_scans(kernels: &[crate::Kernel]) -> Result<String, String>
 }
 
 pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearError> {
-    let Some(first) = kernels.iter().find(|k| k.family.uses_shape()).or(kernels.first()) else { return Ok(crate::KirSource::default()) };
+    let Some(first) = kernels.first() else { return Ok(crate::KirSource::default()) };
     for k in kernels {
         k.validate()?;
-        if k.family.uses_shape() && (k.shape != first.shape || k.tuning != first.tuning) {
+        if k.shape != first.shape || k.tuning != first.tuning {
             return Err(LinearError(format!("{}: kernels of one module must share a shape", k.family.block())));
         }
     }
@@ -42,13 +40,11 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
         }
         out.push_str(s);
     };
-    if kernels.iter().any(|k| k.family.uses_shape()) {
-        push(&constants(&first.shape, &first.tuning));
-        push(&common());
-    }
+    push(&constants(&first.shape, &first.tuning));
+    push(&common());
     let gate = if first.shape.gate_sigmoid { "la_sigmoid" } else { "silu" };
     let st = prim::St(first.shape.state);
-    if kernels.iter().any(|k| k.family.uses_shape()) && !st.helpers().is_empty() {
+    if !st.helpers().is_empty() {
         push(st.helpers());
     }
     if first.shape.gate_sigmoid {
@@ -65,12 +61,6 @@ pub fn emit_linear(kernels: &[LinearKernel]) -> Result<crate::KirSource, LinearE
     }
     if has(Family::Verify) {
         push(&verify::body(gate, st, first.shape.head_dim.is_multiple_of(32)));
-    }
-    if has(Family::Draft) {
-        push(&draft::body());
-    }
-    if has(Family::DraftStreams) {
-        push(&draft_streams::body());
     }
     Ok(crate::KirSource::emitted(out))
 }

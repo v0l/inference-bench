@@ -101,7 +101,7 @@ fn every_nest_has_a_cuda_kernel_with_bounds_on_each_read() {
     for case in NESTS {
         let k = build(&source(case));
         let text = kir::cuda::emit_kernel(&k).unwrap();
-        assert!(text.contains("void k("), "{}", case.2);
+        assert!(text.contains("void __launch_bounds__(256) k("), "{}", case.2);
         assert_eq!(text.matches("? b").count(), text.matches(": 0.0f;").count(), "{}", case.2);
         let n = nest(&k);
         let (ints, floats) = n.launch_values(&k.params, &n.bind(&w).unwrap()).unwrap();

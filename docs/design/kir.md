@@ -27,7 +27,7 @@ Each builder takes the target and a shape, picks threads, tiles, stages and spli
 
 ## Emitters and the cache key
 
-`kir::cuda::emit_module`, `emit_gemms`, `emit_attention`, `emit_weight_quant` and `emit_bandwidth` return a `kir::KirSource`; `kir::hip::emit_module` returns HIP text for the description bodies; `kir::wgsl::emit_kernel`, `emit_gemm` and `emit_op` return WGSL. Only kir can build a `KirSource`, and `Jit::load`, `compile_cubin` and `compile_ptx` take nothing else, so every kernel the engine compiles comes from a kir emitter. Tests that patch text use `KirSource::test_text`, behind kir's `test-text` feature, which only specrt's dev dependency enables. NVRTC is called only in `crates/specrt/src/jit.rs`.
+`kir::cuda::emit_module`, `emit_gemms`, `emit_attention` and `emit_weight_quant` return a `kir::KirSource`; `kir::hip::emit_module` returns HIP text for the description bodies; `kir::wgsl::emit_kernel`, `emit_gemm` and `emit_op` return WGSL. Only kir can build a `KirSource`, and `Jit::load`, `compile_cubin` and `compile_ptx` take nothing else, so every kernel the engine compiles comes from a kir emitter. Tests that patch text use `KirSource::test_text`, behind kir's `test-text` feature, which only specrt's dev dependency enables. NVRTC is called only in `crates/specrt/src/jit.rs`.
 
 `Kernel::hash()` is FNV-1a over `describe()`, target included; `kir::module_hash` folds a module's kernels in order. specrt keeps it as `Module::kir_hash`, and the JIT cache key includes it.
 

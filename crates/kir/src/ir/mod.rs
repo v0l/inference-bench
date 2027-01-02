@@ -1,13 +1,16 @@
 use crate::expr::Expr;
 use crate::layout::{Layout, Nest};
+use crate::stmt::{Ex, Ty};
 use std::fmt;
 
+pub mod flow;
 pub mod fuse;
 pub mod gemm;
 pub mod gemv;
 pub mod interp;
 pub mod lift;
 pub mod pass;
+pub mod value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ix {
@@ -19,6 +22,7 @@ pub enum Ix {
     Mod(Box<Ix>, i64),
     Quot(Box<Ix>, Box<Ix>),
     Min(Box<Ix>, Box<Ix>),
+    Value(Box<Ex>),
 }
 
 impl Ix {
@@ -28,6 +32,10 @@ impl Ix {
 
     pub fn lit(v: i64) -> Ix {
         Ix::Lit(v)
+    }
+
+    pub fn value(e: Ex) -> Ix {
+        Ix::Value(Box::new(e))
     }
 
     pub fn plus(self, other: Ix) -> Ix {
@@ -88,6 +96,11 @@ impl Ix {
         match self {
             Ix::Var(n) => n == name,
             Ix::Lit(_) => false,
+            Ix::Value(e) => {
+                let mut names = Vec::new();
+                value::names(e, &mut names);
+                names.iter().any(|n| n == name)
+            }
             Ix::Add(a, b) | Ix::Quot(a, b) | Ix::Min(a, b) => a.uses(name) || b.uses(name),
             Ix::Mul(a, _) | Ix::Div(a, _) | Ix::Mod(a, _) => a.uses(name),
         }
@@ -97,6 +110,12 @@ impl Ix {
         match self {
             Ix::Var(n) if n == name => with.clone(),
             Ix::Var(_) | Ix::Lit(_) => self.clone(),
+            Ix::Value(e) => match with {
+                Ix::Var(v) => Ix::value(value::subst(e, name, &Ex::Name(v.clone()))),
+                Ix::Lit(v) => Ix::value(value::subst(e, name, &Ex::Int(*v))),
+                Ix::Value(w) => Ix::value(value::subst(e, name, w)),
+                _ => self.clone(),
+            },
             Ix::Add(a, b) => a.subst(name, with).plus(b.subst(name, with)),
             Ix::Quot(a, b) => a.subst(name, with).quot(b.subst(name, with)),
             Ix::Min(a, b) => a.subst(name, with).min(b.subst(name, with)),
@@ -111,7 +130,7 @@ impl Ix {
             return to.clone();
         }
         match self {
-            Ix::Var(_) | Ix::Lit(_) => self.clone(),
+            Ix::Var(_) | Ix::Lit(_) | Ix::Value(_) => self.clone(),
             Ix::Add(a, b) => a.replace(from, to).plus(b.replace(from, to)),
             Ix::Quot(a, b) => a.replace(from, to).quot(b.replace(from, to)),
             Ix::Min(a, b) => a.replace(from, to).min(b.replace(from, to)),
@@ -175,6 +194,7 @@ impl Ix {
                 a.eval(env)?.div_euclid(d)
             }
             Ix::Min(a, b) => a.eval(env)?.min(b.eval(env)?),
+            Ix::Value(e) => return Err(format!("index {e} is a typed value, it needs the registers")),
         })
     }
 
@@ -183,6 +203,7 @@ impl Ix {
             Ix::Add(..) => 1,
             Ix::Mul(..) | Ix::Div(..) | Ix::Mod(..) | Ix::Quot(..) => 2,
             Ix::Var(_) | Ix::Lit(_) | Ix::Min(..) => 3,
+            Ix::Value(_) => 0,
         }
     }
 }
@@ -204,6 +225,7 @@ impl fmt::Display for Ix {
             Ix::Mod(a, c) => write!(f, "{} % {c}", wrap(a)),
             Ix::Quot(a, d) => write!(f, "{} / {}", wrap(a), if d.prec() < 3 { format!("({d})") } else { d.to_string() }),
             Ix::Min(a, b) => write!(f, "min({a}, {b})"),
+            Ix::Value(e) => write!(f, "{e}"),
         }
     }
 }
@@ -236,17 +258,23 @@ pub enum Form {
     Planes { split: bool },
     F16,
     Mbarrier,
+    I8,
+    U8,
+    I32,
+    U32,
+    U64,
+    F64,
 }
 
 impl Form {
     pub fn bits(self) -> u64 {
         match self {
-            Form::F32 => 32,
+            Form::F32 | Form::I32 | Form::U32 => 32,
             Form::Bf16 | Form::Planes { .. } | Form::F16 => 16,
             Form::Fp4 { .. } => 4,
-            Form::Mbarrier => 64,
+            Form::Mbarrier | Form::U64 | Form::F64 => 64,
             Form::Affine(a) => a.bits as u64,
-            Form::Q8 { .. } | Form::Fp8 { .. } | Form::Mxfp8 { .. } | Form::E8m0 | Form::Ggml => 8,
+            Form::Q8 { .. } | Form::Fp8 { .. } | Form::Mxfp8 { .. } | Form::E8m0 | Form::Ggml | Form::I8 | Form::U8 => 8,
         }
     }
 }
@@ -267,6 +295,12 @@ impl fmt::Display for Form {
             Form::Planes { split: false } => f.write_str("planes hi"),
             Form::F16 => f.write_str("f16"),
             Form::Mbarrier => f.write_str("mbarrier"),
+            Form::I8 => f.write_str("i8"),
+            Form::U8 => f.write_str("u8"),
+            Form::I32 => f.write_str("i32"),
+            Form::U32 => f.write_str("u32"),
+            Form::U64 => f.write_str("u64"),
+            Form::F64 => f.write_str("f64"),
         }
     }
 }
@@ -376,6 +410,7 @@ pub enum Scope {
 pub enum ReduceOp {
     Sum,
     Max,
+    Min,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,6 +425,8 @@ pub enum Atom {
 pub enum By {
     All,
     Lane0,
+    Warp0,
+    Thread0,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -406,6 +443,17 @@ impl Access {
 
     pub fn wide(buf: &str, map: Vec<Ix>, width: u32) -> Access {
         Access { buf: buf.to_string(), map, width }
+    }
+
+    pub fn at(buf: &str, index: Ex) -> Access {
+        Access::new(buf, vec![Ix::value(index)])
+    }
+
+    pub fn index(&self) -> Option<&Ex> {
+        match self.map.as_slice() {
+            [Ix::Value(e)] => Some(e),
+            _ => None,
+        }
     }
 
     pub fn map_ix(self, f: &dyn Fn(&Ix) -> Ix) -> Access {
@@ -443,6 +491,17 @@ pub enum Stage {
     Barrier { scope: Scope },
     When { lhs: Ix, rhs: Ix, body: Vec<Stage> },
     Let { var: String, value: Ix },
+    Bind { var: String, ty: Ty, value: Ex },
+    Set { var: String, value: Ex },
+    View { name: String, at: Ex },
+    If { cond: Ex, then: Vec<Stage>, other: Vec<Stage> },
+    While { cond: Ex, body: Vec<Stage> },
+    Atomic { old: Option<String>, dst: Access, value: Ex, op: ReduceOp, by: By },
+    Arg { value: String, index: String, scope: Scope, op: ReduceOp },
+    Scan { var: String, total: String, scope: Scope, op: ReduceOp },
+    Pack { dst: String, parts: Vec<Ex> },
+    Call { dst: Vec<(String, Ty)>, f: String, args: Vec<Ex> },
+    Return { values: Vec<Ex> },
 }
 
 pub fn reg(name: &str) -> Access {
@@ -460,20 +519,42 @@ fn via_note(via: &Via) -> String {
     }
 }
 
+fn listed(list: &[Ex]) -> String {
+    list.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+fn by_note(by: &By) -> &'static str {
+    match by {
+        By::All => "",
+        By::Lane0 => ", lane 0",
+        By::Warp0 => ", warp 0",
+        By::Thread0 => ", thread 0",
+    }
+}
+
 impl Stage {
+    fn map_bodies(self, f: &mut dyn FnMut(Vec<Stage>) -> Vec<Stage>) -> Stage {
+        match self {
+            Stage::Loop { var, axis, start, end, step, schedule, owner, body } => Stage::Loop { var, axis, start, end, step, schedule, owner, body: f(body) },
+            Stage::When { lhs, rhs, body } => Stage::When { lhs, rhs, body: f(body) },
+            Stage::While { cond, body } => Stage::While { cond, body: f(body) },
+            Stage::If { cond, then, other } => Stage::If { cond, then: f(then), other: f(other) },
+            s => s,
+        }
+    }
+
     pub fn rename_buf(stages: Vec<Stage>, from: &str, to: &str) -> Vec<Stage> {
         let a = |x: Access| if x.buf == from { Access { buf: to.to_string(), ..x } } else { x };
         stages
             .into_iter()
             .map(|s| match s {
-                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => Stage::Loop { var, axis, start, end, step, schedule, owner, body: Stage::rename_buf(body, from, to) },
-                Stage::When { lhs, rhs, body } => Stage::When { lhs, rhs, body: Stage::rename_buf(body, from, to) },
                 Stage::Load { dst, src, via } => Stage::Load { dst, src: a(src), via },
                 Stage::Decode { dst, src, scales, format, via } => Stage::Decode { dst, src: a(src), scales: scales.into_iter().map(a).collect(), format, via },
                 Stage::Dot { acc, a: v, b, atom } => Stage::Dot { acc: a(acc), a: v, b: a(b), atom },
                 Stage::Reduce { dst, value, scope, op } => Stage::Reduce { dst: a(dst), value: a(value), scope, op },
                 Stage::Store { dst, value, form, by } => Stage::Store { dst: a(dst), value, form, by },
-                s => s,
+                Stage::Atomic { old, dst, value, op, by } => Stage::Atomic { old, dst: a(dst), value, op, by },
+                s => s.map_bodies(&mut |b| Stage::rename_buf(b, from, to)),
             })
             .collect()
     }
@@ -482,14 +563,13 @@ impl Stage {
         stages
             .into_iter()
             .map(|s| match s {
-                Stage::Loop { var, axis, start, end, step, schedule, owner, body } => Stage::Loop { var, axis, start, end, step, schedule, owner, body: Stage::map_access(body, f) },
-                Stage::When { lhs, rhs, body } => Stage::When { lhs, rhs, body: Stage::map_access(body, f) },
                 Stage::Load { dst, src, via } => Stage::Load { dst, src: f(src), via },
                 Stage::Decode { dst, src, scales, format, via } => Stage::Decode { dst, src: f(src), scales: scales.into_iter().map(f).collect(), format, via },
                 Stage::Dot { acc, a, b, atom } => Stage::Dot { acc: f(acc), a, b: f(b), atom },
                 Stage::Reduce { dst, value, scope, op } => Stage::Reduce { dst: f(dst), value: f(value), scope, op },
                 Stage::Store { dst, value, form, by } => Stage::Store { dst: f(dst), value, form, by },
-                s => s,
+                Stage::Atomic { old, dst, value, op, by } => Stage::Atomic { old, dst: f(dst), value, op, by },
+                s => s.map_bodies(&mut |b| Stage::map_access(b, f)),
             })
             .collect()
     }
@@ -507,7 +587,7 @@ impl Stage {
                 }
                 Stage::When { lhs, rhs, body } => Stage::When { lhs: f(&lhs), rhs: f(&rhs), body: Stage::map_ix_bounds(body, f) },
                 Stage::Let { var, value } => Stage::Let { var, value: f(&value) },
-                s => s,
+                s => s.map_bodies(&mut |b| Stage::map_ix_bounds(b, f)),
             })
             .collect()
     }
@@ -515,32 +595,76 @@ impl Stage {
     pub fn walk<'a>(stages: &'a [Stage], f: &mut dyn FnMut(&'a Stage)) {
         for s in stages {
             f(s);
-            if let Some(body) = s.body() {
-                Stage::walk(body, f);
-            }
+            s.bodies().into_iter().for_each(|b| Stage::walk(b, f));
         }
     }
 
-    pub fn body(&self) -> Option<&Vec<Stage>> {
+    pub fn exprs(&self) -> Vec<&Ex> {
+        fn of(a: &Access) -> Vec<&Ex> {
+            a.index().into_iter().collect()
+        }
+        fn ix(i: &Ix) -> Option<&Ex> {
+            if let Ix::Value(e) = i { Some(e) } else { None }
+        }
         match self {
-            Stage::Loop { body, .. } | Stage::When { body, .. } => Some(body),
+            Stage::Bind { value, .. } | Stage::Set { value, .. } | Stage::View { at: value, .. } => vec![value],
+            Stage::If { cond, .. } | Stage::While { cond, .. } => vec![cond],
+            Stage::Pack { parts, .. } => parts.iter().collect(),
+            Stage::Call { args, .. } => args.iter().collect(),
+            Stage::Return { values } => values.iter().collect(),
+            Stage::Atomic { dst, value, .. } => of(dst).into_iter().chain([value]).collect(),
+            Stage::Store { dst, .. } | Stage::Reduce { dst, .. } => of(dst),
+            Stage::Load { src, .. } => of(src),
+            Stage::Loop { start, end, step, .. } => [start, end, step].into_iter().filter_map(ix).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn defines(&self) -> Option<&String> {
+        match self {
+            Stage::Bind { var, .. } | Stage::Set { var, .. } | Stage::Let { var, .. } => Some(var),
+            Stage::View { name, .. } => Some(name),
+            Stage::Load { dst, .. } | Stage::Pack { dst, .. } | Stage::Map { dst, .. } => Some(dst),
+            Stage::Reduce { dst, .. } if dst.map.is_empty() => Some(&dst.buf),
             _ => None,
         }
     }
 
-    pub fn body_mut(&mut self) -> Option<&mut Vec<Stage>> {
+    pub fn map_ex(stages: Vec<Stage>, f: &dyn Fn(&Ex) -> Ex) -> Vec<Stage> {
+        let ix = |i: &Ix| if let Ix::Value(e) = i { Ix::value(f(e)) } else { i.clone() };
+        Stage::map_values(Stage::map_ix(stages, &ix), f)
+    }
+
+    fn map_values(stages: Vec<Stage>, f: &dyn Fn(&Ex) -> Ex) -> Vec<Stage> {
+        stages
+            .into_iter()
+            .map(|s| match s {
+                Stage::Bind { var, ty, value } => Stage::Bind { var, ty, value: f(&value) },
+                Stage::Set { var, value } => Stage::Set { var, value: f(&value) },
+                Stage::View { name, at } => Stage::View { name, at: f(&at) },
+                Stage::Pack { dst, parts } => Stage::Pack { dst, parts: parts.iter().map(f).collect() },
+                Stage::Call { dst, f: name, args } => Stage::Call { dst, f: name, args: args.iter().map(f).collect() },
+                Stage::Return { values } => Stage::Return { values: values.iter().map(f).collect() },
+                Stage::Atomic { old, dst, value, op, by } => Stage::Atomic { old, dst, value: f(&value), op, by },
+                Stage::If { cond, then, other } => Stage::If { cond: f(&cond), then: Stage::map_values(then, f), other: Stage::map_values(other, f) },
+                Stage::While { cond, body } => Stage::While { cond: f(&cond), body: Stage::map_values(body, f) },
+                s => s.map_bodies(&mut |b| Stage::map_values(b, f)),
+            })
+            .collect()
+    }
+
+    pub fn bodies(&self) -> Vec<&Vec<Stage>> {
         match self {
-            Stage::Loop { body, .. } | Stage::When { body, .. } => Some(body),
-            _ => None,
+            Stage::Loop { body, .. } | Stage::When { body, .. } | Stage::While { body, .. } => vec![body],
+            Stage::If { then, other, .. } => vec![then, other],
+            _ => Vec::new(),
         }
     }
 
     pub fn map(stages: Vec<Stage>, f: &mut dyn FnMut(Stage) -> Vec<Stage>) -> Vec<Stage> {
         let mut out = Vec::new();
-        for mut s in stages {
-            if let Some(body) = s.body_mut() {
-                *body = Stage::map(std::mem::take(body), f);
-            }
+        for s in stages {
+            let s = s.map_bodies(&mut |b| Stage::map(b, f));
             out.extend(f(s));
         }
         out
@@ -572,12 +696,22 @@ impl Stage {
             Stage::Reduce { dst, value, scope, op } => format!("reduce {dst} = {}({value})  scope {}", lower(op), lower(scope)),
             Stage::Map { dst, expr } => format!("map {dst} = {expr}"),
             Stage::Store { dst, value, form, by } => {
-                let by = match by {
-                    By::All => String::new(),
-                    By::Lane0 => ", lane 0".to_string(),
-                };
-                format!("store {dst} = {value}  {form}{by}")
+                format!("store {dst} = {value}  {form}{}", by_note(by))
             }
+            Stage::Bind { var, ty, value } => format!("bind {var}: {} = {value}", ty.word()),
+            Stage::Set { var, value } => format!("set {var} = {value}"),
+            Stage::View { name, at } => format!("view {name} = {at}"),
+            Stage::If { cond, .. } => format!("if {cond}"),
+            Stage::While { cond, .. } => format!("while {cond}"),
+            Stage::Atomic { old, dst, value, op, by } => {
+                let old = old.as_ref().map(|o| format!("{o} = ")).unwrap_or_default();
+                format!("atomic {old}{} {dst}, {value}{}", lower(op), by_note(by))
+            }
+            Stage::Arg { value, index, scope, op } => format!("arg {value}, {index} = {}  scope {}", lower(op), lower(scope)),
+            Stage::Scan { var, total, scope, op } => format!("scan {var}, {total} = {}  scope {}", lower(op), lower(scope)),
+            Stage::Pack { dst, parts } => format!("pack {dst} = {}", listed(parts)),
+            Stage::Call { dst, f, args } => format!("call {} = {f}({})", dst.iter().map(|(n, t)| format!("{n}: {}", t.word())).collect::<Vec<_>>().join(", "), listed(args)),
+            Stage::Return { values } => format!("return {}", listed(values)),
             Stage::Gather { dst, src, index } => format!("gather {dst} = {src}[{index}]"),
             Stage::Lookup { dst, src, index } => format!("lookup {dst} = {src}[{index}]"),
             Stage::Scatter { dst, value, index } => format!("scatter {dst}[{index}] = {value}"),
@@ -590,7 +724,10 @@ impl Stage {
     fn describe(stages: &[Stage], depth: usize, out: &mut String) {
         for s in stages {
             out.push_str(&format!("{}{}\n", "  ".repeat(depth), s.line()));
-            if let Some(body) = s.body() {
+            for (i, body) in s.bodies().into_iter().enumerate() {
+                if i > 0 && !body.is_empty() {
+                    out.push_str(&format!("{}else\n", "  ".repeat(depth)));
+                }
                 Stage::describe(body, depth + 1, out);
             }
         }
@@ -660,6 +797,16 @@ pub struct Hints {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec<(Buffer, bool)>,
+    pub returns: Vec<Ty>,
+    pub shared: Vec<Buffer>,
+    pub whole_block: bool,
+    pub body: Vec<Stage>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Kernel {
     pub name: String,
     pub axes: Vec<Axis>,
@@ -670,6 +817,7 @@ pub struct Kernel {
     pub align: u64,
     pub regions: Vec<Region>,
     pub hints: Option<Hints>,
+    pub functions: Vec<Function>,
 }
 
 impl Kernel {
@@ -720,7 +868,7 @@ impl Kernel {
     }
 
     pub fn writes(&self, buf: &str) -> bool {
-        Stage::any(&self.body, &|s| matches!(s, Stage::Store { dst, .. } if dst.buf == buf) || matches!(s, Stage::Scatter { dst, .. } if dst == buf))
+        Stage::any(&self.body, &|s| matches!(s, Stage::Store { dst, .. } | Stage::Atomic { dst, .. } if dst.buf == buf) || matches!(s, Stage::Scatter { dst, .. } if dst == buf))
     }
 
     pub fn reads(&self, buf: &str) -> bool {
@@ -756,6 +904,19 @@ impl Kernel {
             out.push_str(&format!("  align {}\n", self.align));
         }
         Stage::describe(&self.body, 1, &mut out);
+        for f in &self.functions {
+            let line = |b: &Buffer| format!("{} {} {} {:?}", b.name, format!("{:?}", b.space).to_lowercase(), b.form, b.dims);
+            let params: Vec<String> = f.params.iter().map(|(b, write)| format!("{}{}", line(b), if *write { " write" } else { "" })).collect();
+            out.push_str(&format!(
+                "function {}({}) -> {}  {}\n",
+                f.name,
+                params.join(", "),
+                f.returns.iter().map(|t| t.word()).collect::<Vec<_>>().join(", "),
+                if f.whole_block { "block" } else { "thread" }
+            ));
+            f.shared.iter().for_each(|b| out.push_str(&format!("  buffer {}\n", line(b))));
+            Stage::describe(&f.body, 1, &mut out);
+        }
         out
     }
 }

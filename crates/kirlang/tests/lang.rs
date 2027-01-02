@@ -328,12 +328,18 @@ fn the_crate_names_no_gpu_or_model_architecture() {
         "ampere",
         "rdna",
     ];
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for e in std::fs::read_dir(src).unwrap() {
-        let p = e.unwrap().path();
-        let text = std::fs::read_to_string(&p).unwrap().to_lowercase();
-        for n in names {
-            assert!(!text.contains(n), "{} names {n}", p.display());
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap().to_lowercase();
+            for n in names {
+                assert!(!text.contains(n), "{} names {n}", p.display());
+            }
         }
     }
 }

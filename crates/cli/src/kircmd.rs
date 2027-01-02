@@ -45,7 +45,7 @@ pub struct AbArgs {
     #[arg(
         long = "arg",
         required = true,
-        help = "One per kernel parameter, in order: in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD] or val:TYPE:NUMBER. Integer inputs are random below MOD (256)"
+        help = "One per kernel parameter, in order: in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD], file:TYPE:PATH (raw little endian values) or val:TYPE:NUMBER. Integer inputs are random below MOD (256)"
     )]
     args: Vec<String>,
     #[arg(long, value_delimiter = ',', default_value = "1", help = "Blocks, X[,Y[,Z]]")]

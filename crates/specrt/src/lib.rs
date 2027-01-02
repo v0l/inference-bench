@@ -31,6 +31,7 @@ pub mod executor;
 pub mod family;
 pub mod flow_head;
 pub mod flow_head_cuda;
+pub mod flow_kernels;
 pub mod fusion;
 pub mod gemm;
 pub mod generate;

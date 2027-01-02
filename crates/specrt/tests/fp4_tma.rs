@@ -53,14 +53,19 @@ fn tma_fp4_prefill_speed_against_the_cp_async_tile() {
 #[ignore = "needs an sm_120 GPU"]
 fn the_reciprocal_silu_matches_the_ieee_divide_for_every_float() {
     let ctx = CudaContext::new(0).unwrap();
-    let f = specrt::jit::load_uncached(&ctx, &kir::cuda::emit_silu_sweep()).unwrap().load_function("silu_sweep").unwrap();
+    let target = specrt::codegen::cuda_target(&ctx).unwrap();
+    let sweep = specrt::flow_kernels::kernels(specrt::flow_kernels::SILU_SWEEP, &target, &kir::desc::Shape::new()).unwrap();
+    let source = kir::KirSource::join([&kir::cuda::emit_ops(&specrt::codegen::ops_shape(&spec())).unwrap(), &specrt::flow_kernels::source(&sweep).unwrap()], "\n");
+    let f = specrt::jit::load_uncached(&ctx, &source).unwrap().load_function("silu_sweep").unwrap();
     let stream = ctx.default_stream();
     let bad: CudaSlice<u64> = stream.alloc_zeros(1).unwrap();
     let first: CudaSlice<u32> = stream.alloc_zeros(1).unwrap();
+    let seen: CudaSlice<u64> = stream.alloc_zeros(1).unwrap();
     let mut b = Launch::new(&stream, &f, false, 0);
-    b.arg(&bad).arg(&first);
+    b.arg(&bad).arg(&first).arg(&seen);
     unsafe { b.launch(LaunchConfig { grid_dim: (4096, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     let (bad, first) = (stream.clone_dtoh(&bad).unwrap()[0], stream.clone_dtoh(&first).unwrap()[0]);
+    assert_eq!(stream.clone_dtoh(&seen).unwrap()[0], 1 << 32, "the sweep visits every float");
     assert_eq!(bad, 0, "{bad} inputs differ, first {:e}", f32::from_bits(first));
 }
 

@@ -23,7 +23,7 @@ fn linear_related(b: &str) -> bool {
 }
 
 #[test]
-fn kir_linear_kernels_equal_the_pre_kir_template_text_for_the_27b_fixture() {
+fn linear_and_drafting_kernel_text_is_unchanged_for_the_27b_fixture() {
     let mut spec = Spec::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b.toml")).unwrap();
     spec.runtime.swap_rows = Some(true);
     let module = Module::generate_kv(&spec, 4096, 1, &kir::Target::sm_120()).unwrap();

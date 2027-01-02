@@ -2,7 +2,7 @@
 
 A `.kir` file is to kir what a `.cu` file is to nvcc: the source of a kernel's compute. Anything a kernel does (loops, loads and stores, shared memory, sync, reductions, tiling) belongs in `.kir`, and Rust holds only the compiler: parsing, checks, passes and the spelling of single instructions for a target. When the language cannot say what a kernel needs, the language and the kir IR grow a general form; the kernel does not move to Rust.
 
-The language does not cover all of that yet. Kernels written `per row`, `per element` and `per group` carry their own code, except for the named forms (`rope`, `rms_norm`, `layer_norm`, `block_pool`, `conv`), whose loops are in `crates/kir/src`. `per scan` and `per head` kernels state the score, mask and bindings, and the attention loop is in `crates/kir/src/scan.rs` and `crates/kir/src/cuda/attention/`. A `kir-kernel` block with a `family` and no `stage` list only names a Rust body. GEMM, MoE, convolution, vision, drafting and allreduce kernels have no `.kir` source. #4723 holds the inventory and the ordered issues that move them.
+The language does not cover all of that yet. Kernels written `per row`, `per element` and `per group` carry their own code, except for the named forms (`rope`, `rms_norm`, `layer_norm`, `block_pool`, `conv`), whose loops are in `crates/kir/src`. `per scan` and `per head` kernels state the score, mask and bindings, and the attention loop is in `crates/kir/src/scan.rs` and `crates/kir/src/cuda/attention/`. A `kir-kernel` block with a `family` and no `stage` list only names a Rust body. A `per block` kernel holds all of its own compute. GEMM, MoE, convolution, vision and allreduce kernels have no `.kir` source. #4723 holds the inventory and the ordered issues that move them.
 
 `crates/kirlang` (package `inference-bench-kirlang`) is a text front end for kir. A `.kir` file holds one or more kernels; `kirlang::parse` reads it into a typed AST and checks names, types and index maps, and `kirlang::lower` turns each kernel into a `kir::desc::Description`, the same value a `kind = "kir-kernel"` TOML file parses to, then builds it with `Description::build`. From there every emitter (CUDA, WGSL, HIP) and the fusion engine see an ordinary kir kernel. There is one compiler: kirlang is its language and kir its IR, passes and emitters, so a form the language gains is a form of kir, never a second IR or emitter beside it.
 
@@ -19,7 +19,7 @@ Goals:
 Non goals:
 
 - A second IR, optimiser or emitter beside kir's. New forms extend `kir::ir`; fusion, vectorise and the other passes stay in kir.
-- Naming a GPU: no `blockIdx`, `threadIdx`, warp or lane, no arch or target names. The `Target` decides.
+- Naming a GPU: no `blockIdx` or `threadIdx`, no arch or target names. A `per block` kernel says how an axis is spread (`per block, warp, lane, thread`); which registers and syncs that takes is the compiler's.
 - Naming a model architecture.
 - Editor support, a formatter beyond the round trip printer, a package system.
 
@@ -203,7 +203,7 @@ Every diagnostic carries a line and column (1 based) and prints as `LINE:COL: me
 
 ## What is refused, and why
 
-- GPU names (`blockIdx`, `threadIdx`, `blockDim`, `gridDim`, `warp`, `lane`, `subgroup`) and target names: the target picks the launch.
+- GPU names (`blockIdx`, `threadIdx`, `blockDim`, `gridDim`, `warp`, `lane`, `subgroup`) and target names: the target picks the launch. `warp` and `lane` are words only after `per`, in a `per block` kernel.
 - `reduce` in a `per element` kernel, `reduce max` in a `per row` kernel: compose has only the block sum.
 - `keep` in a `per group` kernel: group_map holds an element in a register when the block covers the row and inlines it otherwise; there is no per stage switch.
 - A read of a `write` param or a store to a `read` param, outside the norm form.

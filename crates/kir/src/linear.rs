@@ -112,12 +112,10 @@ pub enum Family {
     Step,
     Chunk,
     Verify,
-    Draft,
-    DraftStreams,
 }
 
 impl Family {
-    pub const ALL: [Family; 5] = [Family::Conv, Family::Step, Family::Chunk, Family::Verify, Family::Draft];
+    pub const ALL: [Family; 4] = [Family::Conv, Family::Step, Family::Chunk, Family::Verify];
 
     pub fn block(self) -> &'static str {
         match self {
@@ -125,8 +123,6 @@ impl Family {
             Family::Step => "GdnStep",
             Family::Chunk => "GdnChunk",
             Family::Verify => "GdnVerify",
-            Family::Draft => "MtpDraft",
-            Family::DraftStreams => "MtpDraftStreams",
         }
     }
 
@@ -136,8 +132,6 @@ impl Family {
             Family::Step => &["gdn_step"],
             Family::Chunk => &["gdn_chunk_prep", "gdn_chunk_scan"],
             Family::Verify => &["gdn_conv_verify", "gdn_conv_commit", "gdn_verify", "gdn_commit", "gdn_defer"],
-            Family::Draft => &["mtp_fc_in", "mtp_draft", "mtp_fill", "mtp_copy", "mtp_pick_rows", "mtp_round_in", "mtp_chain_rows", "spec_accept"],
-            Family::DraftStreams => &["mtp_streams_in", "mtp_copy_w", "mtp_state_save", "mtp_state_load", "mtp_replay_rows", "mtp_replay_seqs"],
         }
     }
 
@@ -146,10 +140,6 @@ impl Family {
             Family::Chunk => &[Feature::WarpShuffle, Feature::Mma16816],
             _ => &[Feature::WarpShuffle],
         }
-    }
-
-    pub fn uses_shape(self) -> bool {
-        !matches!(self, Family::Draft | Family::DraftStreams)
     }
 }
 
@@ -183,7 +173,7 @@ impl LinearKernel {
                 let floats = tuning.chunk * (shape.head_dim + 1) + tuning.chunk * (tuning.chunk + 1) + 2 * tuning.chunk;
                 (256.max(tuning.chunk_threads()), (floats * 4) as u32)
             }
-            Family::Conv | Family::Draft | Family::DraftStreams => (256, 0),
+            Family::Conv => (256, 0),
         };
         let k = LinearKernel { family, target: *t, shape, tuning, threads, smem_bytes };
         k.validate()?;
@@ -212,21 +202,19 @@ impl LinearKernel {
         if self.smem_bytes > t.smem_limit {
             return bad(format!("needs {} bytes of shared memory, the target allows {}", self.smem_bytes, t.smem_limit));
         }
-        if self.family.uses_shape() {
-            let s = &self.shape;
-            let u = &self.tuning;
-            if s.key_heads == 0 || s.value_heads == 0 || !s.value_heads.is_multiple_of(s.key_heads) {
-                return bad("value heads must be a multiple of key heads".into());
-            }
-            if s.head_dim == 0 || s.head_dim > 128 || !s.head_dim.is_multiple_of(u.cols) {
-                return bad(format!("head_dim {} must be a multiple of {} and at most 128", s.head_dim, u.cols));
-            }
-            if u.ksplit == 0 || !s.head_dim.is_multiple_of(u.ksplit) {
-                return bad(format!("head_dim {} must divide by ksplit {}", s.head_dim, u.ksplit));
-            }
-            if s.conv_kernel < 2 {
-                return bad("conv kernel must be at least 2".into());
-            }
+        let s = &self.shape;
+        let u = &self.tuning;
+        if s.key_heads == 0 || s.value_heads == 0 || !s.value_heads.is_multiple_of(s.key_heads) {
+            return bad("value heads must be a multiple of key heads".into());
+        }
+        if s.head_dim == 0 || s.head_dim > 128 || !s.head_dim.is_multiple_of(u.cols) {
+            return bad(format!("head_dim {} must be a multiple of {} and at most 128", s.head_dim, u.cols));
+        }
+        if u.ksplit == 0 || !s.head_dim.is_multiple_of(u.ksplit) {
+            return bad(format!("head_dim {} must divide by ksplit {}", s.head_dim, u.ksplit));
+        }
+        if s.conv_kernel < 2 {
+            return bad("conv kernel must be at least 2".into());
         }
         Ok(())
     }

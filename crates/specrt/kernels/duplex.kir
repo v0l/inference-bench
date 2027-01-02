@@ -1,0 +1,94 @@
+kernel duplex_join per block threads 256 {
+    param hi: bf16[_] activation read;
+    param lo: bf16[_] activation read;
+    param out: f32[_] activation write;
+    param n: i32 value read;
+    for i < n per block, thread {
+        out[i] = hi[i] + lo[i];
+    }
+}
+
+kernel duplex_exact_logits per block (row, e) threads 256 {
+    param hi: bf16[_, hidden] activation read;
+    param lo: bf16[_, hidden] activation read;
+    param table: bf16[_, hidden] weight read;
+    param ids: i32[_] activation read;
+    param logits: f32[_, vocab] activation write;
+    symbol hidden: i32;
+    symbol vocab: i32;
+    let id = ids[e];
+    view h = hi[row];
+    view l = lo[row];
+    view w = table[id];
+    logits[row, id] = sum(i < hidden per thread: (h[i] + l[i]) * w[i]);
+}
+
+kernel duplex_edit_logits per block (row) threads 64 {
+    param logits: f32[_, vocab] activation write;
+    param tok: i32[_] activation read;
+    param add: f32[_] activation read;
+    param count: i32[_] activation read;
+    param stride: i32 value read;
+    symbol vocab: i32;
+    view to = logits[row];
+    for e < count[row] per thread {
+        let t = tok[row * stride + e];
+        let a = add[row * stride + e];
+        to[t] = select(isinf(a) && a < 0.0, a, to[t] + a);
+    }
+}
+
+kernel duplex_allow per block (row) threads 256 {
+    param logits: f32[_, vocab] activation write;
+    param allow: i32[_, stride] activation read;
+    param count: i32[_] activation read;
+    param stride: i32 value read;
+    symbol vocab: i32;
+    let n = count[row];
+    view to = logits[row];
+    view list = allow[row];
+    if n != 0 {
+        for i < vocab per block, thread {
+            if max(j < n: select(list[j] == i, 1, 0)) != 1 {
+                to[i] = -inf;
+            }
+        }
+    }
+}
+
+kernel duplex_user_latent per block threads 256 {
+    param mean: f32[_] activation read;
+    param noise: f32[_] activation read;
+    param scale: f32[_] activation read;
+    param out: f32[_] activation write;
+    param rows: i32 value read;
+    param k: f32 value read;
+    symbol latent: i32;
+    for i < rows * latent per block, thread {
+        out[i] = mean[i] + scale[i / latent] * k * noise[i];
+    }
+}
+
+kernel duplex_state_move per block (seg, row) threads 256 {
+    param pool: f32[_] activation write;
+    param batch: f32[_] activation write;
+    param slots: i32[_] activation read;
+    param seg_off: i32[_] activation read;
+    param seg_len: i32[_] activation read;
+    param total: i32 value read;
+    param rows: i32 value read;
+    param to_batch: i32 value read;
+    let off = seg_off[seg];
+    let len = seg_len[seg];
+    view b = batch[i64(rows) * off + i64(row) * len];
+    view p = pool[i64(slots[row]) * total + off];
+    if to_batch != 0 {
+        for j < len per thread {
+            b[j] = p[j];
+        }
+    } else {
+        for j < len per thread {
+            p[j] = b[j];
+        }
+    }
+}

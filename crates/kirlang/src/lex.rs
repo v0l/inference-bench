@@ -17,8 +17,8 @@ impl std::fmt::Display for Tok {
     }
 }
 
-const TWO: [&str; 7] = ["->", "<=", ">=", "==", "!=", "&&", "||"];
-const ONE: [&str; 17] = [".", "{", "}", "(", ")", "[", "]", ";", ":", ",", "=", "+", "-", "*", "/", "<", ">"];
+const TWO: [&str; 11] = ["->", "<=", ">=", "==", "!=", "&&", "||", "<<", ">>", "+=", ".."];
+const ONE: [&str; 21] = [".", "{", "}", "(", ")", "[", "]", ";", ":", ",", "=", "+", "-", "*", "/", "<", ">", "&", "|", "^", "%"];
 
 pub fn tokens(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
     let chars: Vec<char> = src.chars().collect();
@@ -54,12 +54,18 @@ pub fn tokens(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
             }
             out.push((Tok::Ident(chars[i..i + n].iter().collect()), span));
             advance(&mut i, &mut line, &mut col, n);
+        } else if c == '0' && chars.get(i + 1) == Some(&'x') {
+            let n = chars[i + 2..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
+            let digits: String = chars[i + 2..i + 2 + n].iter().collect();
+            let v = u64::from_str_radix(&digits, 16).map_err(|_| Diagnostic::new(span, format!("0x{digits} is not a number")))?;
+            out.push((Tok::Number(v.to_string()), span));
+            advance(&mut i, &mut line, &mut col, n + 2);
         } else if c.is_ascii_digit() {
             let mut n = 0;
             while i + n < chars.len() && chars[i + n].is_ascii_digit() {
                 n += 1;
             }
-            if chars.get(i + n) == Some(&'.') {
+            if chars.get(i + n) == Some(&'.') && chars.get(i + n + 1) != Some(&'.') {
                 n += 1;
                 while i + n < chars.len() && chars[i + n].is_ascii_digit() {
                     n += 1;

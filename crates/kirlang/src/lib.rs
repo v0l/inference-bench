@@ -3,6 +3,7 @@ pub mod block;
 mod check;
 pub mod cli;
 pub mod convert;
+pub mod flow;
 mod gather;
 mod index;
 mod lex;
@@ -60,7 +61,15 @@ impl From<Diagnostic> for Diagnostics {
 fn text(k: &ast::Kernel) -> Result<String, Diagnostics> {
     match k.shape {
         ast::Shape::Nest => nest::toml(k).map_err(Diagnostics),
+        ast::Shape::Flow => Err(Diagnostic::new(k.span, format!("kernel {:?} is made of statements, it has no table form", k.name.text)).into()),
         _ => lower::toml(k).map_err(Diagnostics::from),
+    }
+}
+
+fn checked(k: &ast::Kernel) -> Result<(), Diagnostics> {
+    match k.shape {
+        ast::Shape::Flow => flow::program(k).map(|_| ()).map_err(Diagnostics::from),
+        _ => text(k).map(|_| ()),
     }
 }
 
@@ -73,7 +82,7 @@ pub fn parse(src: &str) -> Result<Module, Diagnostics> {
     errors.extend(module.imports.iter().map(|(path, span)| Diagnostic::new(*span, format!("this text has no file, so it cannot import {path}"))));
     if errors.is_empty() {
         for k in &module.kernels {
-            if let Err(e) = text(k) {
+            if let Err(e) = checked(k) {
                 errors.extend(e.0);
             }
         }
@@ -86,23 +95,23 @@ pub fn toml(module: &Module) -> Result<Vec<String>, Diagnostics> {
     module.kernels.iter().map(text).collect()
 }
 
+fn described(k: &ast::Kernel) -> Result<Description, Diagnostics> {
+    Description::parse(&text(k)?).map_err(|e| Diagnostics::from(Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text))))
+}
+
 pub fn describe(module: &Module) -> Result<Vec<Description>, Diagnostics> {
-    module
-        .kernels
-        .iter()
-        .map(|k| {
-            let text = text(k)?;
-            Description::parse(&text).map_err(|e| Diagnostics::from(Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text))))
-        })
-        .collect()
+    module.kernels.iter().map(described).collect()
 }
 
 pub fn lower(module: &Module, target: &kir::Target, shape: &Shape) -> Result<Vec<kir::Kernel>, Diagnostics> {
-    let descs = describe(module)?;
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    for (k, d) in module.kernels.iter().zip(descs) {
-        match d.build(target, shape) {
+    for k in &module.kernels {
+        let built = match k.shape {
+            ast::Shape::Flow => flow::program(k)?.build(target, shape),
+            _ => described(k)?.build(target, shape),
+        };
+        match built {
             Ok(built) => out.push(built),
             Err(e) => errors.push(Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text))),
         }

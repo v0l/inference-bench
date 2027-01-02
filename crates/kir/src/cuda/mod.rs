@@ -1,18 +1,15 @@
 mod affine;
 mod allreduce;
 mod attention;
-mod bandwidth;
 mod conv;
-mod debug;
 mod dequant;
-mod duplex;
 mod gemm;
 mod ggml;
 mod head;
+mod ir;
 mod linear;
 mod mel;
 mod moe;
-mod nest;
 mod ops;
 pub(crate) mod paged;
 mod quant;
@@ -22,8 +19,6 @@ mod vision;
 mod weight_quant;
 
 pub use affine::{decoder as affine_decoder, dequant_kernel as affine_dequant_kernel, half_helper as affine_half_helper};
-pub use bandwidth::emit_bandwidth;
-pub use debug::emit_spin_forever;
 pub use dequant::emit_block_dequant;
 pub use weight_quant::{emit_scale_search, emit_weight_quant};
 
@@ -31,13 +26,12 @@ pub use allreduce::{PROBE_STORE, PROBE_WAIT, emit_allreduce, emit_peer_probe};
 pub(crate) use attention::scan_tile::{TileScan, decode as scan_tile_decode, prefill as scan_tile_prefill};
 pub use attention::{emit_attention, emit_attention_library};
 pub use conv::{emit_line, emit_vae};
-pub use duplex::emit_duplex;
 pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_features};
 pub use ggml::emit_ggml;
 pub use linear::emit_linear;
 pub use mel::emit_mel;
 pub use moe::emit_moe;
-pub use ops::{emit_ops, emit_silu_sweep};
+pub use ops::emit_ops;
 pub use trellis::{INNER_KERNEL as TRELLIS_INNER_KERNEL, emit_trellis_linear};
 pub use vision::{emit_vision, emit_vision_step};
 
@@ -77,7 +71,9 @@ const BLOCK_MAX: &str = "__device__ float kir_block_max(float v, float* scratch)
     return r;
 }
 
-__device__ __forceinline__ float kir_e4m3_round(float v) {
+";
+
+const E4M3_ROUND: &str = "__device__ __forceinline__ float kir_e4m3_round(float v) {
     unsigned short two;
     asm(\"cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\" : \"=h\"(two) : \"f\"(0.0f), \"f\"(v));
     return __uint_as_float((((unsigned)two & 0x80u) << 24) | (((unsigned)two & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);
@@ -134,6 +130,10 @@ __device__ __forceinline__ float kir_f16(f16_t b) {
 
 ";
 
+pub fn reserved(name: &str) -> bool {
+    name.starts_with("kir_") || ir::SHARED_HELPERS.contains(&name)
+}
+
 fn check(k: &Kernel) -> Result<(), String> {
     k.validate()?;
     if k.target.language != Language::Cuda {
@@ -182,15 +182,27 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::Recurrence(c) => c.emit_cuda(k)?,
         Body::Seq(c) => c.emit_cuda(k)?,
         Body::Head(h) => h.emit_cuda(k.name, &k.params)?,
-        Body::Nest(n) => n.emit_cuda(k)?,
+        Body::Nest(n) => ir::emit(&n.lower(k)?, &|b| b == "out")?,
+        Body::Ir(i) => ir::emit(i, &|b| k.params.iter().any(|p| p.name == b && p.access == crate::Access::Write)).map_err(|e| format!("{}: {e}", k.name))?,
         Body::RmsNorm { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } | Body::GatedActivation { .. } => {
             return Err(format!("{}: this body lowers to a compose kernel", k.name));
         }
     })
 }
 
+pub fn emit_typed(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
+    let lowered: Vec<&crate::ir::Kernel> = kernels.iter().filter_map(|k| if let Body::Ir(i) = &k.body { Some(i) } else { None }).collect();
+    let mut body = ir::emit_functions(&lowered)?;
+    for k in kernels {
+        body.push_str(&emit_kernel(k)?);
+    }
+    Ok(crate::KirSource::emitted(ir::helpers(&body) + &body))
+}
+
 pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
-    let mut out = String::new();
+    let (typed, kernels): (Vec<Kernel>, Vec<Kernel>) = kernels.iter().cloned().partition(|k| matches!(k.body, Body::Ir(_)));
+    let kernels = kernels.as_slice();
+    let mut out = emit_typed(&typed)?.into_string();
     if kernels.iter().any(|k| {
         matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. })
             || matches!(&k.body, Body::Compose(c) if c.has_sum())
@@ -224,9 +236,12 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.scale_kind.iter().any(|(_, kind)| *kind == crate::group::GroupScale::Q6k))) {
         out.push_str(&ggml::q6k_element());
     }
+    let mut text = String::new();
     for k in kernels {
-        out.push_str(&emit_kernel(k)?);
+        text.push_str(&emit_kernel(k)?);
     }
+    out.push_str(&ir::e4m3_round(&text));
+    out.push_str(&text);
     out.push_str(&linear::chunked_scans(kernels)?);
     Ok(crate::KirSource::emitted(out))
 }

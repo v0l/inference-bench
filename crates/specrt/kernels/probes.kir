@@ -1,0 +1,32 @@
+kernel read_sum per block threads 512 {
+    param src: u32[_, 4] activation read;
+    param n: u64 value read;
+    param out: u32[1] activation write;
+    var acc = u32(0);
+    for i < n per block, thread {
+        let v = stream src[i, 0 .. +4];
+        acc = acc ^ v[0] ^ v[1] ^ v[2] ^ v[3];
+    }
+    if acc == 0x12345678 {
+        out[0] = acc;
+    }
+}
+
+kernel copy per block threads 512 {
+    param src: u32[_, 4] activation read;
+    param dst: u32[_, 4] activation write;
+    param n: u64 value read;
+    for i < n per block, thread {
+        let v = src[i, 0 .. +4];
+        dst[i, 0 .. +4] = v;
+    }
+}
+
+kernel spin_forever per block threads (t) {
+    param flag: i32[1] activation read;
+    shared hold: i32[];
+    hold[t] = 0;
+    while fresh(flag[0]) == 0 {
+        hold[t] = hold[t] + 1;
+    }
+}

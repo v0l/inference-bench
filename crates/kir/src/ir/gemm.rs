@@ -591,7 +591,7 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
     ];
     let consts = vec![(TOKENS.to_string(), r.tokens as f64), (SPLITS.to_string(), 1.0)];
     let hints = super::Hints { want: r.depth.want, floor: r.depth.floor, tma: r.copy == Copy::Tma, decode_in_load: r.decode_in_load, staged_form: r.staged_form, streamed: r.feed == Feed::Streamed };
-    Ok(Kernel { name: name.clone(), axes, consts, buffers, grid, body, align: 0, regions, hints: Some(hints) })
+    Ok(Kernel { name: name.clone(), axes, consts, buffers, grid, body, align: 0, regions, hints: Some(hints), functions: Vec::new() })
 }
 
 fn act_regions(r: &Rule, rows: u64, bk: u64) -> Vec<Region> {

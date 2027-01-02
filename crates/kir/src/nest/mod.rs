@@ -1,4 +1,7 @@
 mod cpu;
+mod lower;
+
+pub use lower::inputs;
 
 use crate::expr::Expr;
 use crate::stmt::{Bop, Ex};
@@ -248,6 +251,11 @@ fn apply(op: Bop, a: i64, b: i64) -> i64 {
         Bop::Ne => i64::from(a != b),
         Bop::And => i64::from(a != 0 && b != 0),
         Bop::Or => i64::from(a != 0 || b != 0),
+        Bop::BitAnd => a & b,
+        Bop::BitOr => a | b,
+        Bop::BitXor => a ^ b,
+        Bop::Shl => a << b,
+        Bop::Shr => a >> b,
     }
 }
 

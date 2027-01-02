@@ -32,6 +32,7 @@ mod discovery;
 mod envelope;
 mod exl3_model;
 mod families;
+mod flow_forms;
 mod fp4_tma;
 mod fp8_pb_wo;
 mod gemma3;
