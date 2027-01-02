@@ -1184,10 +1184,13 @@ impl Module {
         let store_names: Vec<&'static str> = stores.iter().map(|k| crate::gemm::intern(&k.name)).collect();
         gemvs.extend(stores);
         let kir_hash = kir::fold_hashes([kir_hash, ggml.hash(), kir::prims::prims_hash(&prims), kir::gemv::gemv_hash(&gemvs)]);
+        let sampling = crate::flow_kernels::sampling(d.vocab, target)?;
+        let kir_hash = kir::fold_hashes([kir_hash, kir::module_hash(&sampling)]);
         let mut source = kir::KirSource::join(
             [
                 &kir::cuda::emit_ops(&ops).map_err(anyhow::Error::msg)?,
                 &kir::prims::emit_cuda(&prims).map_err(anyhow::Error::msg)?,
+                &crate::flow_kernels::source(&sampling)?,
                 &ggml.emit_cuda().map_err(anyhow::Error::msg)?,
                 &attn_source,
                 &gemm_source,

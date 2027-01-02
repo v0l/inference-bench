@@ -30,8 +30,6 @@ pub enum Prim {
     Bump,
     RmsSplit { width: usize, eps: f64 },
     ArgmaxRows { vocab: usize },
-    SampleRows { vocab: usize },
-    ArgmaxAdvance { vocab: usize },
     ApplyMask { vocab: usize },
     Sample { vocab: usize },
     AddBias,
@@ -48,7 +46,7 @@ impl Prim {
     }
 
     fn tree(&self) -> bool {
-        matches!(self, Prim::ArgmaxRows { .. } | Prim::SampleRows { .. } | Prim::ArgmaxAdvance { .. } | Prim::Sample { .. })
+        matches!(self, Prim::ArgmaxRows { .. } | Prim::Sample { .. })
     }
 }
 
@@ -93,7 +91,7 @@ impl PrimKernel {
             Prim::RmsSplit { width, eps } if width == 0 || !width.is_multiple_of(4) || !eps.is_finite() || eps < 0.0 => {
                 Err(format!("{}: rms_split needs a width that is a multiple of 4 and a finite eps", self.name))
             }
-            Prim::ArgmaxRows { vocab } | Prim::SampleRows { vocab } | Prim::ArgmaxAdvance { vocab } | Prim::ApplyMask { vocab } | Prim::Sample { vocab } if vocab == 0 => {
+            Prim::ArgmaxRows { vocab } | Prim::ApplyMask { vocab } | Prim::Sample { vocab } if vocab == 0 => {
                 Err(format!("{}: vocab must be positive", self.name))
             }
             _ => Ok(()),
@@ -101,12 +99,7 @@ impl PrimKernel {
     }
 
     pub fn smem_bytes(&self) -> u32 {
-        let tree = if self.prim.tree() { self.threads * 8 } else { 0 };
-        let sample = match self.prim {
-            Prim::SampleRows { .. } | Prim::ArgmaxAdvance { .. } => (TOPK_BINS * 4 + 64 * 4 + 32 * 4 + 8 + TOPP_CANDIDATES * 4 + 4) as u32,
-            _ => 0,
-        };
-        tree + sample
+        if self.prim.tree() { self.threads * 8 } else { 0 }
     }
 
     pub fn describe(&self) -> String {
@@ -132,8 +125,6 @@ impl PrimKernel {
             (Dialect::Cuda, Prim::AddRows { width }) => cuda_add_rows(self.name, width),
             (Dialect::Cuda, Prim::ArgmaxRows { vocab }) => cuda_argmax_rows(self.name, vocab),
             (Dialect::Cuda, Prim::ApplyMask { vocab }) => cuda_apply_mask(self.name, vocab),
-            (Dialect::Cuda, Prim::SampleRows { vocab }) => cuda_sample_rows(self.name, vocab),
-            (Dialect::Cuda, Prim::ArgmaxAdvance { vocab }) => cuda_argmax_advance(self.name, vocab),
             (Dialect::Cuda, Prim::Bump) => format!("extern \"C\" __global__ void {}(int* pos, int* count) {{\n    pos[threadIdx.x] += 1;\n    if (threadIdx.x == 0) count[0] += 1;\n}}\n\n", self.name),
             (Dialect::Cuda, Prim::CopyRows) => format!("extern \"C\" __global__ void {}(const float* src, float* dst, int n) {{\n    {} dst[i] = src[i];\n}}\n\n", self.name, grid_stride("n", 1)),
             (Dialect::Cuda, Prim::SplitRows) => format!(
@@ -162,8 +153,6 @@ pub fn cuda_prims(t: &Target, hidden: usize, vocab: usize, eps: f64, embed_scale
         ("add_rows", Prim::AddRows { width: hidden }),
         ("argmax_rows", Prim::ArgmaxRows { vocab }),
         ("apply_mask", Prim::ApplyMask { vocab }),
-        ("sample_rows", Prim::SampleRows { vocab }),
-        ("argmax_advance", Prim::ArgmaxAdvance { vocab }),
         ("bump", Prim::Bump),
         ("copy_rows", Prim::CopyRows),
         ("split_rows", Prim::SplitRows),
@@ -175,22 +164,9 @@ pub fn cuda_prims(t: &Target, hidden: usize, vocab: usize, eps: f64, embed_scale
 
 pub fn emit_cuda(kernels: &[PrimKernel]) -> Result<crate::KirSource, String> {
     let mut out = String::new();
-    let vocab = kernels.iter().find_map(|k| match k.prim {
-        Prim::SampleRows { vocab } | Prim::ArgmaxAdvance { vocab } => Some(vocab),
-        _ => None,
-    });
-    let mut library = false;
     for k in kernels {
         if k.target.language != Language::Cuda {
             return Err(format!("{}: not a CUDA kernel", k.name));
-        }
-        if !library && matches!(k.prim, Prim::ArgmaxRows { .. } | Prim::SampleRows { .. } | Prim::ArgmaxAdvance { .. }) {
-            out.push_str(&gumbel(Dialect::Cuda));
-            out.push('\n');
-            if let Some(v) = vocab {
-                out.push_str(&cuda_sample_threshold(v));
-            }
-            library = true;
         }
         out.push_str(&k.emit()?);
     }
@@ -208,14 +184,7 @@ pub fn gumbel(d: Dialect) -> String {
     let [a, b, c] = HASH_SEED;
     let mut s = String::new();
     match d {
-        Dialect::Cuda => {
-            let _ = writeln!(s, "__device__ float gumbel(unsigned seed, unsigned step, unsigned i) {{");
-            let _ = writeln!(s, "    unsigned x = seed * {a}u + step * {b}u + i * {c}u + 1u;");
-            let mix: Vec<String> = HASH_MIX.iter().map(|&(mul, v)| if mul { format!("x *= {v}u;") } else { format!("x ^= x >> {v};") }).collect();
-            let _ = writeln!(s, "    {}", mix.join(" "));
-            let _ = writeln!(s, "    float u = ((float)(x >> 8) + 0.5f) / 16777216.0f;");
-            let _ = writeln!(s, "    return -logf(-logf(u));\n}}");
-        }
+        Dialect::Cuda => unreachable!("CUDA sampling is a .kir file"),
         Dialect::Wgsl => {
             let _ = writeln!(s, "fn gumbel(seed: u32, step: u32, i: u32) -> f32 {{");
             let _ = writeln!(s, "    var x = seed * {a}u + step * {b}u + i * {c}u + 1u;");
@@ -262,24 +231,13 @@ pub(crate) fn argmax_tree(d: Dialect, half: &str) -> String {
     )
 }
 
-fn cuda_scan(vocab: usize, sample: Option<&str>) -> String {
-    let body = match sample {
-        None => String::new(),
-        Some(step) => format!(
-            "        if (inv_temp > 0.0f) {{
-            v *= inv_temp;
-            if (v < thr) continue;
-            v += gumbel(seed, {step}, (unsigned)i);
-        }}
-"
-        ),
-    };
+fn cuda_scan(vocab: usize) -> String {
     format!(
         "    float bv = NEG_INF;
     int bi = 0;
     for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
         float v = logits[i];
-{body}        if (v > bv) {{
+        if (v > bv) {{
             bv = v;
             bi = i;
         }}
@@ -290,17 +248,6 @@ fn cuda_scan(vocab: usize, sample: Option<&str>) -> String {
 
 pub fn cuda_tree_smem() -> String {
     format!("    __shared__ float best_v[{ARGMAX_THREADS}];\n    __shared__ int best_i[{ARGMAX_THREADS}];\n")
-}
-
-fn cuda_threshold(args: &str) -> String {
-    format!(
-        "    float thr = NEG_INF;
-    if (inv_temp > 0.0f) {{
-        float m;
-        thr = sample_threshold({args}, &m);
-    }}
-"
-    )
 }
 
 fn cuda_argmax_rows(name: &str, vocab: usize) -> String {
@@ -314,45 +261,7 @@ fn cuda_argmax_rows(name: &str, vocab: usize) -> String {
 }}
 
 ",
-        scan = cuda_scan(vocab, None),
-        tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
-        tree_smem = cuda_tree_smem(),
-    )
-}
-
-fn cuda_sample_rows(name: &str, vocab: usize) -> String {
-    format!(
-        "extern \"C\" __global__ void {name}(const float* logits, int* tokens, const int* params) {{
-{tree_smem}    logits += (size_t)blockIdx.x * {vocab};
-    const int* p = params + {SAMPLE_PARAMS} * blockIdx.x;
-    float inv_temp = __int_as_float(p[0]);
-    unsigned seed = (unsigned)p[1];
-    unsigned step = (unsigned)p[2];
-{thr}{scan}{tree}    if (threadIdx.x == 0) tokens[blockIdx.x] = best_i[0];
-}}
-
-",
-        thr = cuda_threshold("logits, inv_temp, p[3], __int_as_float(p[4]), __int_as_float(p[5])"),
-        scan = cuda_scan(vocab, Some("step")),
-        tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
-        tree_smem = cuda_tree_smem(),
-    )
-}
-
-fn cuda_argmax_advance(name: &str, vocab: usize) -> String {
-    format!(
-        "extern \"C\" __global__ void {name}(const float* logits, int* token, int* pos, int* history, int* count, float inv_temp, unsigned seed, int top_k, float top_p, float min_p) {{
-{tree_smem}{thr}{scan}{tree}    if (threadIdx.x == 0) {{
-        token[0] = best_i[0];
-        history[count[0]] = best_i[0];
-        count[0] += 1;
-        pos[0] += 1;
-    }}
-}}
-
-",
-        thr = cuda_threshold("logits, inv_temp, top_k, top_p, min_p"),
-        scan = cuda_scan(vocab, Some("(unsigned)count[0]")),
+        scan = cuda_scan(vocab),
         tree = argmax_tree(Dialect::Cuda, "blockDim.x / 2"),
         tree_smem = cuda_tree_smem(),
     )
@@ -442,143 +351,6 @@ fn cuda_add_rows(name: &str, width: usize) -> String {
 
 ",
         loop = grid_stride(&width.to_string(), 1),
-    )
-}
-
-fn cuda_sample_threshold(vocab: usize) -> String {
-    let bins = TOPK_BINS;
-    let chunks = TOPK_BINS / TOPK_CHUNK;
-    let cand = TOPP_CANDIDATES;
-    let steps = TOPP_STEPS;
-    format!(
-        "
-__device__ __forceinline__ unsigned order_key(float v) {{
-    unsigned b = __float_as_uint(v);
-    return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
-}}
-
-__device__ __forceinline__ float order_value(unsigned k) {{
-    return __uint_as_float((k & 0x80000000u) ? (k & 0x7fffffffu) : ~k);
-}}
-
-__device__ float sample_threshold(const float* row, float inv_temp, int top_k, float top_p, float min_p, float* row_max) {{
-    __shared__ unsigned hist[{bins}];
-    __shared__ unsigned chunk[{chunks}];
-    __shared__ float scratch[32];
-    __shared__ unsigned sh_prefix;
-    __shared__ int sh_need;
-    float m = NEG_INF;
-    for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) m = fmaxf(m, row[i] * inv_temp);
-    m = block_reduce<true>(m, scratch);
-    *row_max = m;
-    bool use_k = top_k > 0 && top_k < {vocab};
-    bool use_p = top_p < 1.0f;
-    float thr = NEG_INF;
-    if (use_k) {{
-        unsigned prefix = 0, mask = 0;
-        int need = top_k;
-        for (int pass = 0; pass < 3; pass++) {{
-            int shift = pass == 0 ? 21 : (pass == 1 ? 10 : 0);
-            unsigned width_mask = pass == 2 ? 1023u : 2047u;
-            for (int i = threadIdx.x; i < {bins}; i += blockDim.x) hist[i] = 0;
-            __syncthreads();
-            for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
-                unsigned key = order_key(row[i] * inv_temp);
-                if ((key & mask) == prefix) atomicAdd(&hist[(key >> shift) & width_mask], 1u);
-            }}
-            __syncthreads();
-            if (threadIdx.x < {chunks}) {{
-                unsigned c = 0;
-                for (int j = 0; j < {per}; j++) c += hist[threadIdx.x * {per} + j];
-                chunk[threadIdx.x] = c;
-            }}
-            __syncthreads();
-            if (threadIdx.x == 0) {{
-                int c = need;
-                int ch = {last_chunk};
-                for (; ch > 0; ch--) {{
-                    if ((int)chunk[ch] >= c) break;
-                    c -= (int)chunk[ch];
-                }}
-                int b = ch * {per} + {last_in_chunk};
-                for (; b > ch * {per}; b--) {{
-                    if ((int)hist[b] >= c) break;
-                    c -= (int)hist[b];
-                }}
-                sh_need = c;
-                sh_prefix = prefix | ((unsigned)b << shift);
-            }}
-            __syncthreads();
-            need = sh_need;
-            prefix = sh_prefix;
-            mask |= width_mask << shift;
-        }}
-        thr = order_value(prefix);
-    }}
-    if (use_p) {{
-        __shared__ float cand[{cand}];
-        __shared__ int ncand;
-        if (threadIdx.x == 0) ncand = 0;
-        __syncthreads();
-        if (use_k) {{
-            for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
-                float v = row[i] * inv_temp;
-                if (v >= thr) {{
-                    int at = atomicAdd(&ncand, 1);
-                    if (at < {cand}) cand[at] = v;
-                }}
-            }}
-            __syncthreads();
-        }}
-        bool cached = use_k && ncand <= {cand};
-        int count = cached ? ncand : 0;
-        float z = 0.0f;
-        if (cached) {{
-            for (int i = threadIdx.x; i < count; i += blockDim.x) z += expf(cand[i] - m);
-        }} else {{
-            for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
-                float v = row[i] * inv_temp;
-                if (v >= thr) z += expf(v - m);
-            }}
-        }}
-        z = block_reduce<false>(z, scratch);
-        float target = fmaxf(top_p, 1e-9f) * z;
-        float lo = use_k ? thr : m - 88.0f;
-        float hi = nextafterf(m, -NEG_INF);
-        for (int it = 0; it < {steps}; it++) {{
-            float mid = 0.5f * (lo + hi);
-            if (mid <= lo || mid >= hi) break;
-            float mass = 0.0f;
-            if (cached) {{
-                for (int i = threadIdx.x; i < count; i += blockDim.x) if (cand[i] >= mid) mass += expf(cand[i] - m);
-            }} else {{
-                for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
-                    float v = row[i] * inv_temp;
-                    if (v >= mid) mass += expf(v - m);
-                }}
-            }}
-            mass = block_reduce<false>(mass, scratch);
-            if (mass >= target) lo = mid; else hi = mid;
-        }}
-        float low = NEG_INF;
-        if (cached) {{
-            for (int i = threadIdx.x; i < count; i += blockDim.x) if (cand[i] >= lo) low = fmaxf(low, -cand[i]);
-        }} else {{
-            for (int i = threadIdx.x; i < {vocab}; i += blockDim.x) {{
-                float v = row[i] * inv_temp;
-                if (v >= lo) low = fmaxf(low, -v);
-            }}
-        }}
-        thr = fmaxf(thr, -block_reduce<true>(low, scratch));
-    }}
-    if (min_p > 0.0f) thr = fmaxf(thr, m + logf(min_p));
-    return thr;
-}}
-
-",
-        per = TOPK_CHUNK,
-        last_chunk = chunks - 1,
-        last_in_chunk = TOPK_CHUNK - 1,
     )
 }
 

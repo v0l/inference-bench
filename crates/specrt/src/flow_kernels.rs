@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use kir::desc::Shape;
 
+pub const SAMPLE: &str = "kernels/sample.kir";
 pub const DRAFT: &str = "kernels/draft.kir";
 pub const DRAFT_STREAMS: &str = "kernels/draft_streams.kir";
 pub const DUPLEX: &str = "kernels/duplex.kir";
@@ -23,14 +24,14 @@ pub fn probe(name: &str, target: &kir::Target) -> Result<kir::Kernel> {
     kernels(PROBES, target, &Shape::new())?.into_iter().find(|k| k.name == name).ok_or_else(|| anyhow!("{PROBES} has no kernel {name}"))
 }
 
-pub fn drafting(spec: &crate::spec::Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
-    if spec.speculative().is_none() {
-        return Ok(Vec::new());
-    }
+pub fn sampling(vocab: usize, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    kernels(SAMPLE, target, &sampling_shape(vocab))
+}
+
+fn sampling_shape(vocab: usize) -> Shape {
     use kir::prims;
-    let shape = [
-        ("hidden", spec.dims.hidden),
-        ("vocab", spec.dims.vocab),
+    [
+        ("vocab", vocab),
         ("argmax_threads", prims::ARGMAX_THREADS as usize),
         ("sample_params", prims::SAMPLE_PARAMS),
         ("topk_bins", prims::TOPK_BINS),
@@ -39,7 +40,14 @@ pub fn drafting(spec: &crate::spec::Spec, target: &kir::Target) -> Result<Vec<ki
         ("topp_steps", prims::TOPP_STEPS),
     ]
     .into_iter()
-    .fold(Shape::new().num("norm_eps", spec.norm.eps), |s, (n, v)| s.num(n, v as f64));
+    .fold(Shape::new(), |s, (n, v)| s.num(n, v as f64))
+}
+
+pub fn drafting(spec: &crate::spec::Spec, target: &kir::Target) -> Result<Vec<kir::Kernel>> {
+    if spec.speculative().is_none() {
+        return Ok(Vec::new());
+    }
+    let shape = sampling_shape(spec.dims.vocab).num("hidden", spec.dims.hidden as f64).num("norm_eps", spec.norm.eps);
     let mut out = kernels(DRAFT, target, &shape)?;
     if spec.linear_attention.is_some() && spec.streamed_mtp() {
         out.extend(kernels(DRAFT_STREAMS, target, &shape)?);

@@ -308,6 +308,10 @@ impl<'a> Printer<'a> {
         self.line(format!("for (int o = {half}; o > 0; o >>= 1) {v} = {j};"));
     }
 
+    fn first_lane(&self) -> String {
+        self.only(By::Lane0).trim_end().to_string()
+    }
+
     fn reduce(&mut self, dst: &Access, value: &str, scope: Scope, op: ReduceOp) -> Result<(), String> {
         let (ty, v) = self.reg(value)?;
         let start = self.ex(&op.start(ty))?;
@@ -321,7 +325,7 @@ impl<'a> Printer<'a> {
             if many {
                 let s = self.scratch("part", ty);
                 self.settle();
-                self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {v};"));
+                self.line(format!("{} {s}[{warp}] = {v};", self.first_lane()));
                 self.line("__syncthreads();");
                 self.begin(format!("if (threadIdx.x < {})", self.k.grid.lanes));
                 self.line(format!("{v} = (int)threadIdx.x < {warps} ? {s}[threadIdx.x] : {start};"));
@@ -340,7 +344,7 @@ impl<'a> Printer<'a> {
         }
         let s = self.scratch("part", ty);
         self.settle();
-        self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {v};"));
+        self.line(format!("{} {s}[{warp}] = {v};", self.first_lane()));
         self.line("__syncthreads();");
         self.line(format!("{} {r} = {start};", ty.c()));
         self.line(format!("for (int w = 0; w < {warps}; w++) {r} = {};", Self::join(op, ty, &r, &format!("{s}[w]"))));
@@ -360,7 +364,7 @@ impl<'a> Printer<'a> {
         if scope == Scope::Block && self.k.grid.warps > 1 {
             let (sv, si) = (self.scratch("part", ty), self.scratch("index", ity));
             self.settle();
-            self.line(format!("if ((threadIdx.x & {top}) == 0) {{ {sv}[{warp}] = {v}; {si}[{warp}] = {i}; }}"));
+            self.line(format!("{} {{ {sv}[{warp}] = {v}; {si}[{warp}] = {i}; }}", self.first_lane()));
             self.line("__syncthreads();");
             self.begin(format!("for (int w = 0; w < {warps}; w++)"));
             self.line(format!("{} ov = {sv}[w];", ty.c()));
@@ -384,7 +388,7 @@ impl<'a> Printer<'a> {
         if scope == Scope::Block && self.k.grid.warps > 1 {
             let s = self.scratch("part", ty);
             self.settle();
-            self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {t};"));
+            self.line(format!("{} {s}[{warp}] = {t};", self.first_lane()));
             self.line("__syncthreads();");
             self.line(format!("{t} = {start};"));
             self.begin(format!("for (int w = 0; w < {warps}; w++)"));
