@@ -1263,7 +1263,11 @@ impl Binding<'_> {
                     b.inside = Some("launch".into());
                     return Ok(b);
                 }
-                let count = sizes.iter().try_fold(1u64, |all, s| all.checked_mul(self.size(s)?).filter(|n| *n <= u64::from(t.smem_limit)).ok_or_else(|| format!("{}: shared {n} is larger than the {} bytes the target holds", self.name, t.smem_limit)));
+                let count = sizes.iter().try_fold(1u64, |all, s| {
+                    all.checked_mul(self.size(s)?)
+                        .filter(|n| *n <= u64::from(t.smem_limit))
+                        .ok_or_else(|| format!("{}: shared {n} is larger than the {} bytes the target holds", self.name, t.smem_limit))
+                });
                 Buffer::flat(n, Space::Staged, &[count?], *form)
             })
             .collect()

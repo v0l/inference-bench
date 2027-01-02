@@ -91,9 +91,7 @@ impl PrimKernel {
             Prim::RmsSplit { width, eps } if width == 0 || !width.is_multiple_of(4) || !eps.is_finite() || eps < 0.0 => {
                 Err(format!("{}: rms_split needs a width that is a multiple of 4 and a finite eps", self.name))
             }
-            Prim::ArgmaxRows { vocab } | Prim::ApplyMask { vocab } | Prim::Sample { vocab } if vocab == 0 => {
-                Err(format!("{}: vocab must be positive", self.name))
-            }
+            Prim::ArgmaxRows { vocab } | Prim::ApplyMask { vocab } | Prim::Sample { vocab } if vocab == 0 => Err(format!("{}: vocab must be positive", self.name)),
             _ => Ok(()),
         }
     }
