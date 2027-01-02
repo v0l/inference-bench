@@ -103,10 +103,12 @@ impl OutputParser {
 
     pub(super) fn channel_finish(&mut self, out: &mut Vec<Delta>) {
         self.channel_feed(true, out);
-        if let Some((spec, Channel::Body { recipient: Some(r), text, .. })) = self.channel.clone() {
-            if !spec.reasoning.iter().any(|x| x == &r) && !spec.content.iter().any(|x| x == &r) && !spec.dropped.iter().any(|x| x == &r) {
-                self.channel_call(spec, &r, &text, out);
-            }
+        if let Some((spec, Channel::Body { recipient: Some(r), text, .. })) = self.channel.clone()
+            && !spec.reasoning.iter().any(|x| x == &r)
+            && !spec.content.iter().any(|x| x == &r)
+            && !spec.dropped.iter().any(|x| x == &r)
+        {
+            self.channel_call(spec, &r, &text, out);
         }
         if let Some((spec, _)) = self.channel.clone() {
             self.channel = Some((spec, Channel::Header));
@@ -139,9 +141,15 @@ fn atem_arguments(body: &str, props: Option<&Map<String, Value>>) -> String {
     while let Some(open) = rest.find("<atem:parameter") {
         let tag_end = rest[open..].find('>').unwrap_or(0);
         let after = &rest[open..open + tag_end];
-        let Some(name_end) = after.find("name=\"") else { rest = &rest[open + 1..]; continue };
+        let Some(name_end) = after.find("name=\"") else {
+            rest = &rest[open + 1..];
+            continue;
+        };
         let after_name = &after[name_end + 6..];
-        let Some(quote) = after_name.find('"') else { rest = &rest[open + 1..]; continue };
+        let Some(quote) = after_name.find('"') else {
+            rest = &rest[open + 1..];
+            continue;
+        };
         let key = &after_name[..quote];
         let value_start = open + tag_end + 1;
         let Some(close) = rest[value_start..].find("</atem:parameter") else { break };

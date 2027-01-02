@@ -722,7 +722,8 @@ fn channel_tem_reasoning_and_tool_call() {
 }
 
 fn atem_turn() -> String {
-    let mut s = String::from("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather for Dallas.<\u{7c}eom\u{7c}><\u{7c}start\u{7c}>assistant to=get_current_weather<\u{7c}message\u{7c}>");
+    let mut s =
+        String::from("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather for Dallas.<\u{7c}eom\u{7c}><\u{7c}start\u{7c}>assistant to=get_current_weather<\u{7c}message\u{7c}>");
     s.push_str("<atem:function_calls>\n");
     s.push_str("<atem:invoke name=\"get_current_weather\">\n");
     s.push_str("<atem:parameter name=\"city\">Dallas");

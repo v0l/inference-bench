@@ -133,10 +133,7 @@ fn the_glimmer_template_renders_reasoning_strength_and_atem_tool_calls() {
     let t = ChatTemplate::from_files("{}", Some(&source)).unwrap().unwrap();
     let tool = serde_json::json!({"type": "function", "function": {"name": "get_current_weather", "description": "d", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}}});
     let call = serde_json::json!({"id": "call_1", "type": "function", "function": {"name": "get_current_weather", "arguments": {"city": "Dallas", "days": 3}}});
-    let messages = [
-        serde_json::json!({"role": "user", "content": "weather?"}),
-        serde_json::json!({"role": "assistant", "content": "", "reasoning_content": "Need weather.", "tool_calls": [call]}),
-    ];
+    let messages = [serde_json::json!({"role": "user", "content": "weather?"}), serde_json::json!({"role": "assistant", "content": "", "reasoning_content": "Need weather.", "tool_calls": [call]})];
     let text = t.render_with(&messages, &serde_json::json!({"tools": [tool], "reasoning_strength": "high"})).unwrap();
     assert!(text.contains("Reasoning strength: high."), "{text}");
     assert!(text.contains("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather.<\u{7c}eom\u{7c}>"), "{text}");

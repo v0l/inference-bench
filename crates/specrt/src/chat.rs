@@ -85,10 +85,7 @@ impl ChannelSpec {
         ChannelSpec {
             header_marker: "<\u{7c}channel\u{7c}>".to_string(),
             body_marker: "<\u{7c}message\u{7c}>".to_string(),
-            ends: ["<\u{7c}end\u{7c}>", "<\u{7c}call\u{7c}>", "<\u{7c}return\u{7c}>"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            ends: ["<\u{7c}end\u{7c}>", "<\u{7c}call\u{7c}>", "<\u{7c}return\u{7c}>"].into_iter().map(String::from).collect(),
             reasoning: ["analysis"].into_iter().map(String::from).collect(),
             content: ["final", "commentary"].into_iter().map(String::from).collect(),
             dropped: Vec::new(),
@@ -101,10 +98,7 @@ impl ChannelSpec {
         ChannelSpec {
             header_marker: "to=".to_string(),
             body_marker: "<\u{7c}message\u{7c}>".to_string(),
-            ends: ["<\u{7c}eom\u{7c}>", "<\u{7c}eot\u{7c}>"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            ends: ["<\u{7c}eom\u{7c}>", "<\u{7c}eot\u{7c}>"].into_iter().map(String::from).collect(),
             reasoning: ["self"].into_iter().map(String::from).collect(),
             content: ["user"].into_iter().map(String::from).collect(),
             dropped: ["developer"].into_iter().map(String::from).collect(),
