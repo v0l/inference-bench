@@ -31,7 +31,14 @@ fn cases() -> Vec<Case> {
     let (x, ids) = (noise(200, 1), ints(200, 2, 200));
     let given = |out: usize| vec![("x", x.clone()), ("ids", ids.clone()), ("y", vec![0.0; out])];
     let whole = |v: f64| v as f32 as f64;
-    let prefix = |v: &[f64]| v.iter().scan(0.0, |a, v| { *a += v; Some(*a) }).collect::<Vec<f64>>();
+    let prefix = |v: &[f64]| {
+        v.iter()
+            .scan(0.0, |a, v| {
+                *a += v;
+                Some(*a)
+            })
+            .collect::<Vec<f64>>()
+    };
     let best = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let at = x.iter().position(|v| *v == best).unwrap() as f64;
     let mut out = vec![
@@ -47,10 +54,25 @@ fn cases() -> Vec<Case> {
             src: "for i in 1 to 200 step 3 per block, thread { var v = 0.0; var n = ids[i]; while n > 0 { n = n / 2; v += 1.0; } if x[i] < 0.0 { y[i] = v; } else if x[i] < 2.0 { y[i] = 50.0; } else { y[i] = -v; } }",
             args: given(200),
             grid: [2, 1, 1],
-            want: vec![("y", (0..200).map(|i| if i % 3 != 1 { 0.0 } else {
-                let bits = (64 - (ids[i] as u64).leading_zeros()) as f64;
-                if x[i] < 0.0 { bits } else if x[i] < 2.0 { 50.0 } else { -bits }
-            }).collect())],
+            want: vec![(
+                "y",
+                (0..200)
+                    .map(|i| {
+                        if i % 3 != 1 {
+                            0.0
+                        } else {
+                            let bits = (64 - (ids[i] as u64).leading_zeros()) as f64;
+                            if x[i] < 0.0 {
+                                bits
+                            } else if x[i] < 2.0 {
+                                50.0
+                            } else {
+                                -bits
+                            }
+                        }
+                    })
+                    .collect(),
+            )],
         },
         Case {
             name: "sum, max and min in the block",
@@ -87,13 +109,7 @@ fn cases() -> Vec<Case> {
             grid: [1, 1, 1],
             want: vec![("y", vec![x.iter().map(|v| v * 2.0).filter(|v| *v > 1.0).sum(), x[..197].iter().cloned().fold(f64::NEG_INFINITY, f64::max)])],
         },
-        Case {
-            name: "a prefix sum over the block",
-            src: "scan sum(i < 200 per thread: x[i]) -> y[i];",
-            args: given(200),
-            grid: [1, 1, 1],
-            want: vec![("y", prefix(&x))],
-        },
+        Case { name: "a prefix sum over the block", src: "scan sum(i < 200 per thread: x[i]) -> y[i];", args: given(200), grid: [1, 1, 1], want: vec![("y", prefix(&x))] },
         Case {
             name: "a prefix sum in each warp",
             src: "for r < 4 per warp { scan sum(i < 50 per lane: x[r * 50 + i]) -> y[r * 50 + i]; }",
@@ -115,13 +131,7 @@ fn cases() -> Vec<Case> {
             grid: [1, 1, 1],
             want: vec![("y", (0..8).map(|b| ids.iter().filter(|i| **i as usize % 8 == b).count() as f64).collect())],
         },
-        Case {
-            name: "a sum over the grid ends in an atomic",
-            src: "atomic add y[0], sum(i < 200 per block, thread: x[i]);",
-            args: given(1),
-            grid: [2, 1, 1],
-            want: vec![("y", vec![x.iter().sum()])],
-        },
+        Case { name: "a sum over the grid ends in an atomic", src: "atomic add y[0], sum(i < 200 per block, thread: x[i]);", args: given(1), grid: [2, 1, 1], want: vec![("y", vec![x.iter().sum()])] },
         Case {
             name: "views pick a row",
             src: "view row = select(ids[0] > 400, x[100], x[50]); for i < 50 per block, thread { y[i] = row[i]; }",
@@ -296,17 +306,58 @@ fn real() -> (Vec<Kernel>, Vec<Real>) {
     }
     let small = |v: f64| vec![v];
     let runs: Vec<Real> = vec![
-        ("mtp_fc_in", vec![
-            ("table", bf(noise(8 * hidden, 1))), ("tokens", ints(4, 1, 8)), ("xsrc", noise(4 * hidden, 2)), ("psrc", noise(4 * hidden, 3)), ("hidx", vec![0.0, -1.0, 3.0, -4.0]),
-            ("pre", noise(hidden, 4)), ("ne", noise(hidden, 5)), ("nh", noise(hidden, 6)), ("hi", vec![0.0; 8 * hidden]), ("lo", vec![0.0; 8 * hidden]),
-        ], [4, 1, 1], None),
-        ("mtp_draft", vec![("logits", noise(4 * vocab, 7)), ("drafts", vec![0.0; 8]), ("col", small(1.0)), ("k", small(2.0)), ("ctok", vec![0.0; 4]), ("dslots", vec![2.0, 0.0, 3.0, 1.0])], [4, 1, 1], None),
-        ("spec_accept", vec![
-            ("logits", logits), ("vtok", vtok), ("params", params.collect()), ("max_accept", vec![2.0; seqs]), ("k", small(k as f64)), ("out", vec![0.0; seqs * (k + 1)]), ("accepted", vec![0.0; seqs]),
-        ], [seqs as i64, 1, 1], None),
-        ("mtp_round_in", vec![
-            ("rin", ints(12, 8, 4)), ("drafts", ints(8, 9, 99)), ("n", small(4.0)), ("k", small(2.0)), ("stride", small(2.0)), ("vtok", vec![0.0; 12]), ("vpos", vec![0.0; 12]), ("vslots", vec![0.0; 12]),
-        ], [4, 1, 1], Some(3)),
+        (
+            "mtp_fc_in",
+            vec![
+                ("table", bf(noise(8 * hidden, 1))),
+                ("tokens", ints(4, 1, 8)),
+                ("xsrc", noise(4 * hidden, 2)),
+                ("psrc", noise(4 * hidden, 3)),
+                ("hidx", vec![0.0, -1.0, 3.0, -4.0]),
+                ("pre", noise(hidden, 4)),
+                ("ne", noise(hidden, 5)),
+                ("nh", noise(hidden, 6)),
+                ("hi", vec![0.0; 8 * hidden]),
+                ("lo", vec![0.0; 8 * hidden]),
+            ],
+            [4, 1, 1],
+            None,
+        ),
+        (
+            "mtp_draft",
+            vec![("logits", noise(4 * vocab, 7)), ("drafts", vec![0.0; 8]), ("col", small(1.0)), ("k", small(2.0)), ("ctok", vec![0.0; 4]), ("dslots", vec![2.0, 0.0, 3.0, 1.0])],
+            [4, 1, 1],
+            None,
+        ),
+        (
+            "spec_accept",
+            vec![
+                ("logits", logits),
+                ("vtok", vtok),
+                ("params", params.collect()),
+                ("max_accept", vec![2.0; seqs]),
+                ("k", small(k as f64)),
+                ("out", vec![0.0; seqs * (k + 1)]),
+                ("accepted", vec![0.0; seqs]),
+            ],
+            [seqs as i64, 1, 1],
+            None,
+        ),
+        (
+            "mtp_round_in",
+            vec![
+                ("rin", ints(12, 8, 4)),
+                ("drafts", ints(8, 9, 99)),
+                ("n", small(4.0)),
+                ("k", small(2.0)),
+                ("stride", small(2.0)),
+                ("vtok", vec![0.0; 12]),
+                ("vpos", vec![0.0; 12]),
+                ("vslots", vec![0.0; 12]),
+            ],
+            [4, 1, 1],
+            Some(3),
+        ),
     ];
     (kernels(DRAFT, &Target::sm_120(), &shape).unwrap(), runs)
 }

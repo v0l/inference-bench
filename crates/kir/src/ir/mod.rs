@@ -908,7 +908,13 @@ impl Kernel {
         for f in &self.functions {
             let line = |b: &Buffer| format!("{} {} {} {:?}", b.name, format!("{:?}", b.space).to_lowercase(), b.form, b.dims);
             let params: Vec<String> = f.params.iter().map(|(b, write)| format!("{}{}", line(b), if *write { " write" } else { "" })).collect();
-            out.push_str(&format!("function {}({}) -> {}  {}\n", f.name, params.join(", "), f.returns.iter().map(|t| t.word()).collect::<Vec<_>>().join(", "), if f.whole_block { "block" } else { "thread" }));
+            out.push_str(&format!(
+                "function {}({}) -> {}  {}\n",
+                f.name,
+                params.join(", "),
+                f.returns.iter().map(|t| t.word()).collect::<Vec<_>>().join(", "),
+                if f.whole_block { "block" } else { "thread" }
+            ));
             f.shared.iter().for_each(|b| out.push_str(&format!("  buffer {}\n", line(b))));
             Stage::describe(&f.body, 1, &mut out);
         }

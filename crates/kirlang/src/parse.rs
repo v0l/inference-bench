@@ -153,7 +153,19 @@ impl Parser {
             (self.nest, self.flow) = (true, true);
             let flow = Some(self.flow_kernel()?);
             self.flow = false;
-            return Ok(Kernel { name, extent: Size::Int(0), shape: Shape::Flow, threads: Size::Int(0), axes: Vec::new(), functions: Vec::new(), act: None, items: Vec::new(), flow, routines: Vec::new(), span });
+            return Ok(Kernel {
+                name,
+                extent: Size::Int(0),
+                shape: Shape::Flow,
+                threads: Size::Int(0),
+                axes: Vec::new(),
+                functions: Vec::new(),
+                act: None,
+                items: Vec::new(),
+                flow,
+                routines: Vec::new(),
+                span,
+            });
         }
         self.need_keyword("over")?;
         self.nest = matches!(self.toks.get(self.at + 1), Some((Tok::Sym("<"), _)));

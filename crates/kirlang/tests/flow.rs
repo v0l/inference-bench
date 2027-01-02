@@ -2,7 +2,9 @@ use kir::{Body, Target};
 use kirlang::{Shape, parse};
 
 fn err(body: &str) -> String {
-    let src = format!("kernel k per block (row) threads 64 {{\n    param x: f32[_, 8] activation read;\n    param n: i32[_] activation read;\n    param y: f32[_] activation write;\n    param h: u32[_] activation write;\n{body}\n}}\n");
+    let src = format!(
+        "kernel k per block (row) threads 64 {{\n    param x: f32[_, 8] activation read;\n    param n: i32[_] activation read;\n    param y: f32[_] activation write;\n    param h: u32[_] activation write;\n{body}\n}}\n"
+    );
     parse(&src).expect_err(&src).to_string()
 }
 

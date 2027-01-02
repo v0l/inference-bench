@@ -1014,7 +1014,16 @@ pub fn unroll(stages: Vec<Stage>) -> Vec<Stage> {
                 let wide = bin(Bop::Sub, (*end).clone(), times(n - 1));
                 let ty = if matches!(&*end, Ex::Call(f, _) if f == "i64") || matches!(&*start, Ex::Call(f, _) if f == "i64") { Ty::I64 } else { Ty::I32 };
                 out.push(Stage::Bind { var: rest.clone(), ty, value: (*start).clone() });
-                out.push(Stage::Loop { var: var.clone(), axis: axis.clone(), start: Ix::Value(start), end: Ix::value(wide), step: Ix::value(times(n)), schedule: Schedule::Thread, owner, body: first });
+                out.push(Stage::Loop {
+                    var: var.clone(),
+                    axis: axis.clone(),
+                    start: Ix::Value(start),
+                    end: Ix::value(wide),
+                    step: Ix::value(times(n)),
+                    schedule: Schedule::Thread,
+                    owner,
+                    body: first,
+                });
                 out.push(Stage::Loop { var, axis, start: Ix::value(name(&rest)), end: Ix::Value(end), step: Ix::Value(step), schedule: Schedule::Thread, owner, body });
             }
             s => out.push(s),

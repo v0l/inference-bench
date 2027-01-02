@@ -2,7 +2,7 @@
 
 A `.kir` file is to kir what a `.cu` file is to nvcc: the source of a kernel's compute. Anything a kernel does (loops, loads and stores, shared memory, sync, reductions, tiling) belongs in `.kir`, and Rust holds only the compiler: parsing, checks, passes and the spelling of single instructions for a target. When the language cannot say what a kernel needs, the language and the kir IR grow a general form; the kernel does not move to Rust.
 
-The language does not cover all of that yet. Kernels written `per row`, `per element` and `per group` carry their own code, except for the named forms (`rope`, `rms_norm`, `layer_norm`, `block_pool`, `conv`), whose loops are in `crates/kir/src`. `per scan` and `per head` kernels state the score, mask and bindings, and the attention loop is in `crates/kir/src/scan.rs` and `crates/kir/src/cuda/attention/`. A `kir-kernel` block with a `family` and no `stage` list only names a Rust body. A `per block` kernel holds all of its own compute. GEMM, MoE, convolution, vision and allreduce kernels have no `.kir` source. #4723 holds the inventory and the ordered issues that move them.
+The language does not cover all of that yet. Kernels written `per row`, `per element` and `per group` carry their own code, except for the named forms (`rope`, `rms_norm`, `layer_norm`, `block_pool`, `conv`), whose loops are in `crates/kir/src`. `per scan` and `per head` kernels state the score, mask and bindings, and the attention loop is in `crates/kir/src/scan.rs` and `crates/kir/src/cuda/attention/`. A `kir-kernel` block with a `family` and no `stage` list only names a Rust body. A `per block` kernel holds all of its own compute ([kirlang-statements.md](kirlang-statements.md)). GEMM, MoE, convolution, vision and allreduce kernels have no `.kir` source. #4723 holds the inventory and the ordered issues that move them.
 
 `crates/kirlang` (package `inference-bench-kirlang`) is a text front end for kir. A `.kir` file holds one or more kernels; `kirlang::parse` reads it into a typed AST and checks names, types and index maps, and `kirlang::lower` turns each kernel into a `kir::desc::Description`, the same value a `kind = "kir-kernel"` TOML file parses to, then builds it with `Description::build`. From there every emitter (CUDA, WGSL, HIP) and the fusion engine see an ordinary kir kernel. There is one compiler: kirlang is its language and kir its IR, passes and emitters, so a form the language gains is a form of kir, never a second IR or emitter beside it.
 
@@ -178,32 +178,6 @@ In a compose kernel every access to one param must agree on its row term and off
 ### What the launch shape does not say
 
 The language never names `blockIdx`, `threadIdx`, `blockDim`, `gridDim`, a warp, a lane or a subgroup; those identifiers are errors. Which thread computes which `i`, whether a row fits one pass of the block, the block sum strategy (warp shuffle on CUDA and HIP, subgroup or shared tree on WGSL) and vector widths come from the `Target` through the existing kir builders and passes.
-
-## Kernels made of statements
-
-`kernel k per block (row) threads N { ... }` is a kernel that carries all of its compute. It lowers straight to `kir::ir` stages (`crates/kirlang/src/flow/`, `crates/kir/src/ir/flow.rs`), with no description in between; `crates/kir/src/cuda/ir.rs` prints them and `crates/kir/src/ir/typed.rs` runs them on the CPU. `crates/specrt/kernels/draft.kir` and `sampling.kir` are the largest examples.
-
-| Form | Meaning |
-|---|---|
-| `per block (row, e: 8)` | names for up to three grid axes; `e` counts in steps of 8, `_` skips an axis that a `per block` loop takes |
-| `threads N`, `threads launch`, `threads (t)` | a fixed count, the launch's count, or the launch's count with every thread named `t`; a reduction needs a fixed count |
-| `param x: f32[_, n] activation read;` | a buffer with its sizes, outermost first, `_` for the open one; types `f32 f64 bf16 f16 i32 u32 u64 i8 u8` |
-| `let`, `var v = ..;`, `v = ..;`, `v += ..;` | a value, a value that changes, its change |
-| `view row = x[i];` | the rest of the buffer from there; `select(c, x[i], y[j])` picks one |
-| `for i < n per thread { }`, `for i in a to b step s { }` | `per` spreads the axis over `block`, `warp`, `lane`, `thread` or a list of them; without it every thread runs the whole loop |
-| `if c { } else { }`, `while c { }` | conditions and loops |
-| `sum(i < n per thread: E)`, `max`, `min` | a fold over one axis; kir takes the scope of the join from `per`. `{ let v = ..; give E when C; }` folds only what `C` lets through |
-| `let (best, at) = argmax(i < n per thread: E);` | the value and its index, the first of equal values; `argmin` too |
-| `let s = reduce sum(v);` | joins a value the threads already hold |
-| `scan sum(i < n per thread: E) -> y[i];` | prefix sum |
-| `unroll 4` after the extent | four steps per pass, loads first; for bodies that only load and compute |
-| `shared s: f32[n];`, `barrier;` | an array the block shares, and the wait before others read it |
-| `atomic add h[i], v;`, `let old = atomic add ..` | `add`, `max`, `min` |
-| `let v = x[i .. +4];`, `y[i .. +2] = a, b;`, `stream x[..]` | one wide access; `v[0]` picks a value |
-| `& \| ^ << >> %` | whole numbers only; types never mix without a cast such as `i64(x)` |
-| `fn f(v: f32, row: f32[_]) -> (f32, i32) { ... return a, b; }` | a function of statements, `per block` after the types when the whole block runs it together |
-
-The compiler tracks which values differ by thread. A store outside a spread loop is done by one thread, and storing a value that differs there is an error, as is a barrier or reduction that only some threads reach.
 
 ## Lowering
 
