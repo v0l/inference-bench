@@ -29,6 +29,10 @@ fn named(text: String, span: Span) -> Expr {
     Expr::Name(Name { text, span })
 }
 
+pub(crate) fn inline_calls(e: &Expr, k: &Kernel) -> Result<Expr, Diagnostic> {
+    inline(e, &[], k, 0, None)
+}
+
 fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize, call: Option<Span>) -> Result<Expr, Diagnostic> {
     if depth > 32 {
         return Err(Diagnostic::new(e.span(), "this function calls itself"));
@@ -45,6 +49,14 @@ fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize, call: Opt
         Expr::Fold(op, axes, body, s) => {
             let axes = axes.iter().map(|(n, e)| Ok((moved(n), of(e)?))).collect::<Result<Axes, Diagnostic>>()?;
             Expr::Fold(*op, axes, Box::new(of(body)?), on(s))
+        }
+        Expr::Spread(f) => {
+            let mut failed = None;
+            let out = f.map(&mut |e| match of(e) {
+                Ok(x) => *e = x,
+                Err(d) => failed = failed.take().or(Some(d)),
+            });
+            failed.map_or(Ok(Expr::Spread(Box::new(out))), Err)?
         }
         Expr::Call(name, args) => {
             let name = &moved(name);
@@ -158,6 +170,7 @@ impl Nester {
             Expr::Call(n, args) if matches!((n.text.as_str(), args.len()), ("min" | "max", 2) | ("select", 3)) => Expr::Call(n.clone(), args.iter().map(|a| self.index(a, inner)).collect()),
             Expr::Call(n, _) => self.bad(n.span, format!("{} does not give an index; min, max and select do", n.text)),
             Expr::Fold(_, _, _, s) => self.bad(*s, "an index holds no sum or max over axes".into()),
+            Expr::Spread(f) => self.bad(f.span, "an index holds no fold".into()),
         }
     }
 
@@ -196,6 +209,7 @@ impl Nester {
                 Expr::Call(n.clone(), args.iter().map(|a| self.value(a, under)).collect())
             }
             Expr::Fold(_, _, _, s) if under.is_some() => self.bad(*s, "a sum or max over axes inside another one".into()),
+            Expr::Spread(f) => self.bad(f.span, "a nest spreads its own axes".into()),
             Expr::Fold(op, axes, body, s) => {
                 let axes = self.axes(axes, false);
                 let body = self.value(body, Some(&axes)).to_string();

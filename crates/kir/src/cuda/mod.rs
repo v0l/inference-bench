@@ -9,10 +9,10 @@ mod duplex;
 mod gemm;
 mod ggml;
 mod head;
+mod ir;
 mod linear;
 mod mel;
 mod moe;
-mod nest;
 mod ops;
 pub(crate) mod paged;
 mod quant;
@@ -182,15 +182,27 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::Recurrence(c) => c.emit_cuda(k)?,
         Body::Seq(c) => c.emit_cuda(k)?,
         Body::Head(h) => h.emit_cuda(k.name, &k.params)?,
-        Body::Nest(n) => n.emit_cuda(k)?,
+        Body::Nest(n) => ir::emit(&n.lower(k)?, &|b| b == "out")?,
+        Body::Ir(i) => ir::emit(i, &|b| k.params.iter().any(|p| p.name == b && p.access == crate::Access::Write)).map_err(|e| format!("{}: {e}", k.name))?,
         Body::RmsNorm { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } | Body::GatedActivation { .. } => {
             return Err(format!("{}: this body lowers to a compose kernel", k.name));
         }
     })
 }
 
+pub fn emit_typed(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
+    let lowered: Vec<&crate::ir::Kernel> = kernels.iter().filter_map(|k| if let Body::Ir(i) = &k.body { Some(i) } else { None }).collect();
+    let mut body = ir::emit_functions(&lowered)?;
+    for k in kernels {
+        body.push_str(&emit_kernel(k)?);
+    }
+    Ok(crate::KirSource::emitted(ir::helpers(&body) + &body))
+}
+
 pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
-    let mut out = String::new();
+    let (typed, kernels): (Vec<Kernel>, Vec<Kernel>) = kernels.iter().cloned().partition(|k| matches!(k.body, Body::Ir(_)));
+    let kernels = kernels.as_slice();
+    let mut out = emit_typed(&typed)?.into_string();
     if kernels.iter().any(|k| {
         matches!(k.body, Body::RmsNorm { .. } | Body::RmsNormSegment { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. })
             || matches!(&k.body, Body::Compose(c) if c.has_sum())

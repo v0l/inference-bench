@@ -58,6 +58,7 @@ pub enum Shape {
     Scan,
     Head,
     Nest,
+    Flow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,9 @@ pub enum Type {
     U32,
     U8,
     F16,
+    I8,
+    U64,
+    F64,
     Stored(String),
     Scale(String),
 }
@@ -147,6 +151,12 @@ pub enum BinOp {
     Ne,
     And,
     Or,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -164,6 +174,12 @@ impl BinOp {
             BinOp::Ne => "!=",
             BinOp::And => "&&",
             BinOp::Or => "||",
+            BinOp::Rem => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
     }
 
@@ -172,8 +188,12 @@ impl BinOp {
             BinOp::Or => 1,
             BinOp::And => 2,
             BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne => 3,
-            BinOp::Add | BinOp::Sub => 4,
-            BinOp::Mul | BinOp::Div => 5,
+            BinOp::BitOr => 4,
+            BinOp::BitXor => 5,
+            BinOp::BitAnd => 6,
+            BinOp::Shl | BinOp::Shr => 7,
+            BinOp::Add | BinOp::Sub => 8,
+            BinOp::Mul | BinOp::Div | BinOp::Rem => 9,
         }
     }
 }
@@ -201,6 +221,7 @@ pub enum Expr {
     Call(Name, Vec<Expr>),
     Index(Box<Access>),
     Fold(Reduce, Vec<(Name, Expr)>, Box<Expr>, Span),
+    Spread(Box<crate::flow::Fold>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +255,8 @@ pub struct Kernel {
     pub functions: Vec<Function>,
     pub act: Option<Name>,
     pub items: Vec<Item>,
+    pub flow: Option<crate::flow::Flow>,
+    pub routines: Vec<crate::flow::Routine>,
     pub span: Span,
 }
 
@@ -242,6 +265,7 @@ pub struct Module {
     pub blocks: Vec<crate::block::Block>,
     pub imports: Vec<(String, Span)>,
     pub functions: Vec<Function>,
+    pub routines: Vec<crate::flow::Routine>,
     pub kernels: Vec<Kernel>,
 }
 
@@ -250,6 +274,7 @@ impl Expr {
         match self {
             Expr::Num(_, s) | Expr::Neg(_, s) | Expr::Bin(_, _, _, s) | Expr::Fold(_, _, _, s) => *s,
             Expr::Name(n) | Expr::Call(n, _) => n.span,
+            Expr::Spread(f) => f.span,
             Expr::Index(a) => a.buf.span,
         }
     }
@@ -257,8 +282,8 @@ impl Expr {
     fn prec(&self) -> u8 {
         match self {
             Expr::Bin(op, ..) => op.prec(),
-            Expr::Neg(..) => 6,
-            _ => 7,
+            Expr::Neg(..) => 10,
+            _ => 11,
         }
     }
 
@@ -277,6 +302,7 @@ impl Expr {
                 body.walk(f);
             }
             Expr::Num(..) | Expr::Name(_) => {}
+            Expr::Spread(s) => s.walk(f),
         }
     }
 
@@ -288,7 +314,7 @@ impl Expr {
         match self {
             Expr::Num(t, _) => t.clone(),
             Expr::Name(n) => n.text.clone(),
-            Expr::Neg(e, _) => format!("-{}", child(e, e.prec() < 6)),
+            Expr::Neg(e, _) => format!("-{}", child(e, e.prec() < 10)),
             Expr::Bin(op, a, b, _) => {
                 let chain = op.prec() == 3;
                 format!("{} {} {}", child(a, a.prec() < op.prec() || (chain && a.prec() == 3)), op.text(), child(b, b.prec() <= op.prec()))
@@ -296,11 +322,13 @@ impl Expr {
             Expr::Call(n, args) => format!("{}({})", call(&n.text), args.iter().map(|a| a.render(call)).collect::<Vec<_>>().join(", ")),
             Expr::Fold(op, axes, body, _) => format!("{}({}: {})", if *op == Reduce::Sum { "sum" } else { "max" }, axes_text(axes, call), body.render(call)),
             Expr::Index(a) => format!("{}[{}]", a.buf.text, a.at_text(call)),
+            Expr::Spread(s) => s.to_string(),
         }
     }
 
-    fn erase(&mut self) {
+    pub(crate) fn erase(&mut self) {
         match self {
+            Expr::Spread(f) => f.erase(),
             Expr::Num(_, s) => *s = Span::default(),
             Expr::Name(n) => n.span = Span::default(),
             Expr::Neg(e, s) => {
@@ -337,7 +365,10 @@ impl Access {
 impl Module {
     pub fn erase_spans(&mut self) {
         self.functions.iter_mut().for_each(Function::erase);
+        self.routines.iter_mut().for_each(crate::flow::Routine::erase);
         for k in &mut self.kernels {
+            k.routines.iter_mut().for_each(crate::flow::Routine::erase);
+            k.flow.iter_mut().for_each(crate::flow::Flow::erase);
             erase_axes(&mut k.axes);
             k.functions.iter_mut().for_each(Function::erase);
             k.span = Span::default();
@@ -405,6 +436,9 @@ impl fmt::Display for Type {
             Type::U32 => write!(f, "u32"),
             Type::U8 => write!(f, "u8"),
             Type::F16 => write!(f, "f16"),
+            Type::I8 => write!(f, "i8"),
+            Type::U64 => write!(f, "u64"),
+            Type::F64 => write!(f, "f64"),
             Type::Stored(p) => write!(f, "stored({p})"),
             Type::Scale(p) => write!(f, "scale({p})"),
         }
@@ -420,6 +454,7 @@ impl Shape {
             Shape::Scan => "scan",
             Shape::Head => "head",
             Shape::Nest => "nest",
+            Shape::Flow => "block",
         }
     }
 }
@@ -518,9 +553,16 @@ impl fmt::Display for Module {
         for d in &self.functions {
             writeln!(f, "fn {}({}) = {};", d.name.text, d.args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(", "), d.body)?;
         }
+        for r in &self.routines {
+            write!(f, "\n{r}")?;
+        }
         for (n, k) in self.kernels.iter().enumerate() {
-            if n > 0 || !self.functions.is_empty() {
+            if n > 0 || !self.functions.is_empty() || !self.routines.is_empty() {
                 writeln!(f)?;
+            }
+            if let Some(flow) = &k.flow {
+                write!(f, "{}", flow.text(&k.name.text))?;
+                continue;
             }
             let extent = if k.shape == Shape::Nest { axes_text(&k.axes, &|n| n.to_string()) } else { k.extent.to_string() };
             writeln!(f, "kernel {} over {} per {} threads {} {{", k.name.text, extent, k.shape.word(), k.threads)?;

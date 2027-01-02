@@ -221,6 +221,7 @@ fn number(e: &Expr, env: &dyn Fn(&str) -> Option<f64>, dim: &dyn Fn(&str, usize)
                 Ne => truth(a != b),
                 And => truth(a != 0.0 && b != 0.0),
                 Or => truth(a != 0.0 || b != 0.0),
+                Rem | BitAnd | BitOr | BitXor | Shl | Shr => return bad(format!("{} is not used here", op.text())),
             }
         }
         Expr::Call(n, args) if n.text == "dim" => match args.as_slice() {

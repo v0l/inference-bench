@@ -555,6 +555,7 @@ pub fn reduce(mut k: Kernel, _t: &Target) -> Result<Lowered, String> {
         align: 0,
         regions: Vec::new(),
         hints: None,
+        functions: Vec::new(),
     };
     Ok(Lowered { main: k, reduce: Some(red) })
 }

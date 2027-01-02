@@ -1,0 +1,103 @@
+kernel mtp_streams_in per block (r) threads 256 {
+    param table: bf16[_, hidden] weight read;
+    param tokens: i32[_] activation read;
+    param xsrc: f32[_, width] activation read;
+    param psrc: f32[_, width] activation read;
+    param hidx: i32[_] activation read;
+    param ne: f32[_] weight read;
+    param nh: f32[_] weight read;
+    param ehi: bf16[_, hidden] activation write;
+    param elo: bf16[_, hidden] activation write;
+    param hhi: bf16[_, width] activation write;
+    param hlo: bf16[_, width] activation write;
+    param width: i32 value read;
+    symbol hidden: i32;
+    symbol norm_eps: f32;
+    view e = table[tokens[r]];
+    let at = hidx[r];
+    view h = select(at >= 0, xsrc[at], psrc[-1 - at]);
+    let se = sum(i < hidden per thread: e[i] * e[i]);
+    let sx = sum(i < width per thread: h[i] * h[i]);
+    let ie = rsqrt(se / f32(hidden) + norm_eps);
+    let ix = rsqrt(sx / f32(width) + norm_eps);
+    for i in 0 to hidden step 2 per thread {
+        let a = ne[i] * (e[i] * ie);
+        let b = ne[i + 1] * (e[i + 1] * ie);
+        ehi[r, i .. +2] = bf16(a), bf16(b);
+        elo[r, i .. +2] = a - bf16(a), b - bf16(b);
+    }
+    for i in 0 to width step 2 per thread {
+        let a = nh[i] * (h[i] * ix);
+        let b = nh[i + 1] * (h[i + 1] * ix);
+        hhi[r, i .. +2] = bf16(a), bf16(b);
+        hlo[r, i .. +2] = a - bf16(a), b - bf16(b);
+    }
+}
+
+kernel mtp_copy_w per block (_, s) threads 256 {
+    param src: f32[_, width] activation read;
+    param sidx: i32[_] activation read;
+    param dst: f32[_, width] activation write;
+    param didx: i32[_] activation read;
+    param width: i32 value read;
+    view a = src[sidx[s]];
+    view b = dst[didx[s]];
+    for i < width per block, thread {
+        b[i] = a[i];
+    }
+}
+
+kernel mtp_state_save per block (_, s) threads 256 {
+    param state: f32[_, width] activation read;
+    param saved: f32[_, width] activation write;
+    param vslots: i32[_, k1] activation read;
+    param k1: i32 value read;
+    param width: i32 value read;
+    view a = state[vslots[s, 0]];
+    view b = saved[s];
+    for i < width per block, thread {
+        b[i] = a[i];
+    }
+}
+
+kernel mtp_state_load per block (_, s) threads 256 {
+    param state: f32[_, width] activation write;
+    param saved: f32[_, width] activation read;
+    param vslots: i32[_, k1] activation read;
+    param k1: i32 value read;
+    param width: i32 value read;
+    view a = state[vslots[s, 0]];
+    view b = saved[s];
+    for i < width per block, thread {
+        a[i] = b[i];
+    }
+}
+
+kernel mtp_replay_rows per block (_, s) threads 256 {
+    param src: f32[_, k1, width] activation read;
+    param dst: f32[_, width] activation write;
+    param k1: i32 value read;
+    param j: i32 value read;
+    param width: i32 value read;
+    view a = src[s, j];
+    view b = dst[s];
+    for i < width per block, thread {
+        b[i] = a[i];
+    }
+}
+
+kernel mtp_replay_seqs per block threads 128 {
+    param vtok: i32[_, k1] activation read;
+    param vslots: i32[_, k1] activation read;
+    param accepted: i32[_] activation read;
+    param k1: i32 value read;
+    param j: i32 value read;
+    param pad: i32 value read;
+    param n: i32 value read;
+    param tokens: i32[_] activation write;
+    param slots: i32[_] activation write;
+    for s < n per block, thread {
+        tokens[s] = vtok[s, j];
+        slots[s] = select(j <= accepted[s], vslots[s, 0], pad);
+    }
+}

@@ -14,6 +14,9 @@ pub enum Type {
     U8,
     I32,
     U32,
+    I8,
+    U64,
+    F64,
 }
 
 impl Type {
@@ -25,15 +28,19 @@ impl Type {
             "u8" => Type::U8,
             "i32" => Type::I32,
             "u32" => Type::U32,
-            _ => bail!("unknown type {s}: f32, bf16, f16, u8, i32 or u32"),
+            "i8" => Type::I8,
+            "u64" => Type::U64,
+            "f64" => Type::F64,
+            _ => bail!("unknown type {s}: f32, bf16, f16, f64, u8, i8, i32, u32 or u64"),
         })
     }
 
     pub fn bytes(self) -> usize {
         match self {
-            Type::U8 => 1,
+            Type::U8 | Type::I8 => 1,
             Type::Bf16 | Type::F16 => 2,
             Type::F32 | Type::I32 | Type::U32 => 4,
+            Type::U64 | Type::F64 => 8,
         }
     }
 }
@@ -41,13 +48,23 @@ impl Type {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
     Buffer { ty: Type, len: usize, random: Option<u32>, compare: bool },
+    File { bytes: Vec<u8> },
     F32(f32),
     I32(i32),
     U32(u32),
+    U64(u64),
 }
 
 pub fn parse_arg(s: &str) -> Result<Arg> {
-    let usage = || anyhow!("--arg {s:?} is not in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD] or val:TYPE:NUMBER");
+    let usage = || anyhow!("--arg {s:?} is not in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD], file:TYPE:PATH or val:TYPE:NUMBER");
+    if let Some((ty, path)) = s.strip_prefix("file:").and_then(|r| r.split_once(':')) {
+        let bytes = std::fs::read(path).with_context(|| path.to_string())?;
+        let each = Type::parse(ty)?.bytes();
+        if bytes.is_empty() || !bytes.len().is_multiple_of(each) {
+            bail!("--arg {s:?}: {} bytes are not whole {ty} values", bytes.len());
+        }
+        return Ok(Arg::File { bytes });
+    }
     let parts: Vec<&str> = s.split(':').collect();
     let (kind, ty) = (parts.first().ok_or_else(usage)?, Type::parse(parts.get(1).ok_or_else(usage)?)?);
     let third = parts.get(2).ok_or_else(usage)?;
@@ -56,7 +73,8 @@ pub fn parse_arg(s: &str) -> Result<Arg> {
             Type::F32 => Arg::F32(third.parse()?),
             Type::I32 => Arg::I32(third.parse()?),
             Type::U32 => Arg::U32(third.parse()?),
-            _ => bail!("--arg {s:?}: a value is f32, i32 or u32"),
+            Type::U64 => Arg::U64(third.parse()?),
+            _ => bail!("--arg {s:?}: a value is f32, i32, u32 or u64"),
         };
         return if parts.len() == 3 { Ok(value) } else { Err(usage()) };
     }
@@ -95,8 +113,10 @@ pub fn random_bytes(ty: Type, len: usize, bound: u32, seed: u64) -> Vec<u8> {
             Type::F32 => out.extend(unit.to_le_bytes()),
             Type::Bf16 => out.extend(bf16::from_f32(unit).to_le_bytes()),
             Type::F16 => out.extend(f16::from_f32(unit).to_le_bytes()),
-            Type::U8 => out.push(int as u8),
+            Type::U8 | Type::I8 => out.push(int as u8),
             Type::I32 | Type::U32 => out.extend(int.to_le_bytes()),
+            Type::U64 => out.extend(u64::from(int).to_le_bytes()),
+            Type::F64 => out.extend(f64::from(unit).to_le_bytes()),
         }
     }
     out
@@ -261,21 +281,23 @@ pub fn run(request: &Request) -> Result<Report> {
         .map(|(i, a)| match a {
             Arg::Buffer { ty, len, random: Some(bound), .. } => random_bytes(*ty, *len, *bound, request.seed.wrapping_add(i as u64)),
             Arg::Buffer { ty, len, .. } => vec![0u8; ty.bytes() * len],
-            Arg::F32(_) | Arg::I32(_) | Arg::U32(_) => Vec::new(),
+            Arg::File { bytes } => bytes.clone(),
+            Arg::F32(_) | Arg::I32(_) | Arg::U32(_) | Arg::U64(_) => Vec::new(),
         })
         .collect();
     let mut buffers: Vec<Option<CudaSlice<u8>>> =
-        request.args.iter().zip(&inputs).map(|(a, bytes)| matches!(a, Arg::Buffer { .. }).then(|| stream.clone_htod(bytes)).transpose()).collect::<Result<_, _>>()?;
+        request.args.iter().zip(&inputs).map(|(a, bytes)| matches!(a, Arg::Buffer { .. } | Arg::File { .. }).then(|| stream.clone_htod(bytes)).transpose()).collect::<Result<_, _>>()?;
     let config = LaunchConfig { grid_dim: (request.grid[0], request.grid[1], request.grid[2]), block_dim: (block[0], block[1], block[2]), shared_mem_bytes: smem };
     let launch = |f: &CudaFunction, buffers: &[Option<CudaSlice<u8>>]| -> Result<()> {
         let mut builder = stream.launch_builder(f);
         for (arg, buffer) in request.args.iter().zip(buffers) {
             match (arg, buffer) {
-                (Arg::Buffer { .. }, Some(slice)) => _ = builder.arg(slice),
+                (Arg::Buffer { .. } | Arg::File { .. }, Some(slice)) => _ = builder.arg(slice),
                 (Arg::F32(v), _) => _ = builder.arg(v),
                 (Arg::I32(v), _) => _ = builder.arg(v),
                 (Arg::U32(v), _) => _ = builder.arg(v),
-                (Arg::Buffer { .. }, None) => bail!("a buffer argument has no buffer"),
+                (Arg::U64(v), _) => _ = builder.arg(v),
+                (Arg::Buffer { .. } | Arg::File { .. }, None) => bail!("a buffer argument has no buffer"),
             }
         }
         unsafe { builder.launch(config) }?;

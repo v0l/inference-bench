@@ -1,0 +1,159 @@
+import "sampling.kir";
+
+kernel mtp_fc_in per block (r) threads 256 {
+    param table: bf16[_, hidden] weight read;
+    param tokens: i32[_] activation read;
+    param xsrc: f32[_, hidden] activation read;
+    param psrc: f32[_, hidden] activation read;
+    param hidx: i32[_] activation read;
+    param pre: f32[_] weight read;
+    param ne: f32[_] weight read;
+    param nh: f32[_] weight read;
+    param hi: bf16[_, 2, hidden] activation write;
+    param lo: bf16[_, 2, hidden] activation write;
+    symbol hidden: i32;
+    symbol norm_eps: f32;
+    view e = table[tokens[r]];
+    let at = hidx[r];
+    view h = select(at >= 0, xsrc[at], psrc[-1 - at]);
+    let se = sum(i < hidden per thread: e[i] * e[i]);
+    let sx = sum(i < hidden per thread: h[i] * h[i]);
+    let ie = rsqrt(se / f32(hidden) + norm_eps);
+    let ix = rsqrt(sx / f32(hidden) + norm_eps);
+    let sh = sum(i < hidden per thread: {
+        let g = pre[i] * (h[i] * ix);
+        give g * g;
+    });
+    let ih = rsqrt(sh / f32(hidden) + norm_eps);
+    for i in 0 to hidden step 2 per thread {
+        let a = ne[i] * (e[i] * ie);
+        let b = ne[i + 1] * (e[i + 1] * ie);
+        let c = nh[i] * (pre[i] * (h[i] * ix) * ih);
+        let d = nh[i + 1] * (pre[i + 1] * (h[i + 1] * ix) * ih);
+        hi[r, 0, i .. +2] = bf16(a), bf16(b);
+        lo[r, 0, i .. +2] = a - bf16(a), b - bf16(b);
+        hi[r, 1, i .. +2] = bf16(c), bf16(d);
+        lo[r, 1, i .. +2] = c - bf16(c), d - bf16(d);
+    }
+}
+
+kernel mtp_draft per block (s) threads argmax_threads {
+    param logits: f32[_, vocab] activation read;
+    param drafts: i32[_, k] activation write;
+    param col: i32 value read;
+    param k: i32 value read;
+    param ctok: i32[_] activation write;
+    param dslots: i32[_] activation read;
+    symbol vocab: i32;
+    symbol argmax_threads: i32;
+    view row = logits[s];
+    let (best, tok) = argmax(i < vocab per thread: row[i]);
+    drafts[dslots[s], col] = tok;
+    ctok[s] = tok;
+}
+
+kernel spec_accept per block (s) threads argmax_threads {
+    param logits: f32[_, vocab] activation read;
+    param vtok: i32[_, k + 1] activation read;
+    param params: i32[_, sample_params] activation read;
+    param max_accept: i32[_] activation read;
+    param k: i32 value read;
+    param out: i32[_, k + 1] activation write;
+    param accepted: i32[_] activation write;
+    symbol vocab: i32;
+    symbol sample_params: i32;
+    symbol argmax_threads: i32;
+    view p = params[s];
+    let inv_temp = from_bits(u32(p[0]));
+    let seed = u32(p[1]);
+    let step = u32(p[2]);
+    let sampled = inv_temp > 0.0;
+    var j = 0;
+    var open = true;
+    while open {
+        view row = logits[s * (k + 1) + j];
+        var thr = -inf;
+        if sampled {
+            thr = sample_threshold(row, inv_temp, p[3], from_bits(u32(p[4])), from_bits(u32(p[5])));
+        }
+        var tok = 0;
+        if sampled {
+            let (best, at) = argmax(i < vocab per thread: {
+                let v = row[i] * inv_temp;
+                give v + gumbel(seed, step + u32(j), u32(i)) when v >= thr;
+            });
+            tok = at;
+        } else {
+            let (best, at) = argmax(i < vocab per thread: row[i]);
+            tok = at;
+        }
+        out[s, j] = tok;
+        open = j < k && j < max_accept[s] && tok == vtok[s, 1 + j];
+        if open {
+            j += 1;
+        }
+    }
+    accepted[s] = j;
+    for rest in j + 1 to k + 1 {
+        out[s, rest] = 0;
+    }
+}
+
+kernel mtp_fill per block (s) threads launch {
+    param drafts: i32[_, k] activation read;
+    param vtok: i32[_, k + 1] activation write;
+    param k: i32 value read;
+    for j < k per thread {
+        vtok[s, 1 + j] = drafts[s, j];
+    }
+}
+
+kernel mtp_round_in per block (s) threads launch {
+    param rin: i32[_, n] activation read;
+    param drafts: i32[_, stride] activation read;
+    param n: i32 value read;
+    param k: i32 value read;
+    param stride: i32 value read;
+    param vtok: i32[_, k + 1] activation write;
+    param vpos: i32[_, k + 1] activation write;
+    param vslots: i32[_, k + 1] activation write;
+    let slot = rin[2, s];
+    for j < k + 1 per thread {
+        vtok[s, j] = select(j == 0, rin[0, s], drafts[slot, j - 1]);
+        vpos[s, j] = rin[1, s] + j;
+        vslots[s, j] = slot;
+    }
+}
+
+kernel mtp_chain_rows per block threads launch {
+    param rin: i32[_, n] activation read;
+    param n: i32 value read;
+    param accepted: i32[_] activation read;
+    param step: i32 value read;
+    param vpos: i32[_] activation write;
+    param vslots: i32[_] activation write;
+    for s < n per thread {
+        vpos[s] = rin[1, s] + accepted[s] + step;
+        vslots[s] = rin[2, s];
+    }
+}
+
+kernel mtp_pick_rows per block threads (s) {
+    param accepted: i32[_] activation read;
+    param k: i32 value read;
+    param sidx: i32[_] activation write;
+    sidx[s] = s * (k + 1) + accepted[s];
+}
+
+kernel mtp_copy per block (_, s) threads 256 {
+    param src: f32[_, hidden] activation read;
+    param sidx: i32[_] activation read;
+    param dst: f32[_, hidden] activation write;
+    param didx: i32[_] activation read;
+    symbol hidden: i32;
+    view a = src[sidx[s]];
+    view b = dst[didx[s]];
+    for i < hidden per block, thread {
+        b[i] = a[i];
+    }
+}

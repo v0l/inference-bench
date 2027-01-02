@@ -1,0 +1,16 @@
+kernel silu_sweep per block threads 256 {
+    param bad: u64[1] activation write;
+    param first: u32[1] activation write;
+    for i < 0x100000000 per block, thread {
+        let g = from_bits(u32(i));
+        if not(isnan(g)) {
+            let d = 1.0 + exp(-g);
+            if bits(mapped(g)) != bits(g / d) {
+                let before = atomic add bad[0], 1;
+                if before == 0 {
+                    first[0] = u32(i);
+                }
+            }
+        }
+    }
+}

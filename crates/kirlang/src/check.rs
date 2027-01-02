@@ -54,7 +54,7 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
             errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
         }
         let expanded = match k.shape {
-            Shape::Nest => None,
+            Shape::Nest | Shape::Flow => None,
             _ => match crate::nest::expand(k) {
                 Ok(k) => Some(k),
                 Err(e) => {
@@ -188,7 +188,7 @@ impl Scope<'_> {
             self.scan_kernel();
             return;
         }
-        if k.shape == Shape::Nest {
+        if matches!(k.shape, Shape::Nest | Shape::Flow) {
             return;
         }
         if k.shape == Shape::Head {

@@ -150,14 +150,9 @@ impl Lower<'_> {
                     out.line("\n[[param]]");
                     out.line(format!("name = {:?}", name.text));
                     match ty {
-                        Type::F32 => out.line("type = \"f32\""),
-                        Type::Bf16 => out.line("type = \"bf16\""),
-                        Type::I32 => out.line("type = \"i32\""),
-                        Type::U32 => out.line("type = \"u32\""),
-                        Type::U8 => out.line("type = \"u8\""),
-                        Type::F16 => out.line("type = \"f16\""),
                         Type::Stored(p) => out.line(format!("stored = {p:?}")),
                         Type::Scale(w) => out.line(format!("scale_of = {w:?}")),
+                        t => out.line(format!("type = \"{t}\"")),
                     }
                     out.line(format!("role = {:?}", role.word()));
                     out.line(format!("access = {:?}", mode.word()));
@@ -562,7 +557,7 @@ impl Lower<'_> {
                     None => self.group(&mut out)?,
                 },
             },
-            Shape::Nest => return Err(Diagnostic::new(self.k.span, "a nest kernel lowers through its named axes")),
+            Shape::Nest | Shape::Flow => return Err(Diagnostic::new(self.k.span, "a kernel with named axes or statements has its own lowering")),
             Shape::Row | Shape::Element | Shape::Scan | Shape::Head => {
                 if let Some(done) = self.segment_norm(&mut out) {
                     done?;

@@ -7,16 +7,17 @@ pub struct Parser {
     at: usize,
     end: Span,
     nest: bool,
+    flow: bool,
 }
 
-type R<T> = Result<T, Diagnostic>;
+pub(crate) type R<T> = Result<T, Diagnostic>;
 
 impl Parser {
     pub fn new(toks: Vec<(Tok, Span)>, end: Span) -> Parser {
-        Parser { toks, at: 0, end, nest: false }
+        Parser { toks, at: 0, end, nest: false, flow: false }
     }
 
-    fn span(&self) -> Span {
+    pub(crate) fn span(&self) -> Span {
         self.toks.get(self.at).map_or(self.end, |(_, s)| *s)
     }
 
@@ -124,13 +125,21 @@ impl Parser {
             } else if self.peek_ident() == Some("block") {
                 m.blocks.push(self.block()?);
             } else if self.peek_ident() == Some("fn") {
-                m.functions.push(self.function()?);
+                let name = self.named_function()?;
+                if matches!((self.toks.get(self.at), self.toks.get(self.at + 1)), (Some((Tok::Sym(")"), _)), _) | (_, Some((Tok::Sym(":"), _)))) {
+                    (self.nest, self.flow) = (true, true);
+                    m.routines.push(self.routine(name)?);
+                    self.flow = false;
+                } else {
+                    m.functions.push(self.function(name)?);
+                }
             } else {
                 m.kernels.push(self.kernel()?);
             }
         }
         for k in &mut m.kernels {
             k.functions = m.functions.clone();
+            k.routines = m.routines.clone();
         }
         Ok(m)
     }
@@ -139,6 +148,13 @@ impl Parser {
         let span = self.span();
         self.need_keyword("kernel")?;
         let name = self.ident()?;
+        if self.peek_ident() == Some("per") {
+            self.at += 1;
+            (self.nest, self.flow) = (true, true);
+            let flow = Some(self.flow_kernel()?);
+            self.flow = false;
+            return Ok(Kernel { name, extent: Size::Int(0), shape: Shape::Flow, threads: Size::Int(0), axes: Vec::new(), functions: Vec::new(), act: None, items: Vec::new(), flow, routines: Vec::new(), span });
+        }
         self.need_keyword("over")?;
         self.nest = matches!(self.toks.get(self.at + 1), Some((Tok::Sym("<"), _)));
         let (extent, axes) = if self.nest { (Size::Int(0), self.axes()?) } else { (self.size()?, Vec::new()) };
@@ -178,7 +194,7 @@ impl Parser {
             }
             items.push(self.item()?);
         }
-        Ok(Kernel { name, extent, shape, threads, axes, functions: Vec::new(), act, items, span })
+        Ok(Kernel { name, extent, shape, threads, axes, functions: Vec::new(), act, items, flow: None, routines: Vec::new(), span })
     }
 
     pub(crate) fn mark(&self) -> usize {
@@ -205,10 +221,14 @@ impl Parser {
         }
     }
 
-    fn function(&mut self) -> R<Function> {
+    fn named_function(&mut self) -> R<Name> {
         self.need_keyword("fn")?;
         let name = self.ident()?;
         self.need("(")?;
+        Ok(name)
+    }
+
+    fn function(&mut self, name: Name) -> R<Function> {
         let mut args = vec![self.ident()?];
         while self.sym(",") {
             args.push(self.ident()?);
@@ -222,6 +242,9 @@ impl Parser {
     }
 
     fn fold(&mut self) -> R<Option<Expr>> {
+        if self.flow {
+            return self.flow_fold();
+        }
         let op = match self.peek_ident() {
             Some("sum") if self.nest => Reduce::Sum,
             Some("max") if self.nest => Reduce::Max,
@@ -243,7 +266,7 @@ impl Parser {
         Ok(None)
     }
 
-    fn access(&mut self, buf: Name) -> R<Access> {
+    pub(crate) fn access(&mut self, buf: Name) -> R<Access> {
         let index = self.expr()?;
         let mut more = Vec::new();
         while self.nest && self.sym(",") {
@@ -437,7 +460,7 @@ impl Parser {
         Ok(item)
     }
 
-    fn ty(&mut self) -> R<Type> {
+    pub(crate) fn ty(&mut self) -> R<Type> {
         let t = self.ident().or_else(|_| self.expected("a type"))?;
         Ok(match t.text.as_str() {
             "f32" => Type::F32,
@@ -446,6 +469,9 @@ impl Parser {
             "u32" => Type::U32,
             "u8" => Type::U8,
             "f16" => Type::F16,
+            "i8" if self.flow => Type::I8,
+            "u64" if self.flow => Type::U64,
+            "f64" if self.flow => Type::F64,
             w @ ("stored" | "scale") => {
                 self.need("(")?;
                 let p = self.ident()?.text;
@@ -454,7 +480,7 @@ impl Parser {
             }
             _ => {
                 self.at -= 1;
-                return self.expected("f32, bf16, f16, i32, u32, u8, stored(...) or scale(...)");
+                return self.expected(if self.flow { "f32, bf16, f16, f64, i32, u32, u64, i8 or u8" } else { "f32, bf16, f16, i32, u32, u8, stored(...) or scale(...)" });
             }
         })
     }
@@ -482,15 +508,31 @@ impl Parser {
     }
 
     fn cmp(&mut self) -> R<Expr> {
-        let l = self.sum()?;
+        let l = self.bits()?;
         let span = self.span();
         for (s, op) in [("<=", BinOp::Le), (">=", BinOp::Ge), ("==", BinOp::Eq), ("!=", BinOp::Ne), ("<", BinOp::Lt), (">", BinOp::Gt)] {
             if self.sym(s) {
-                let r = self.sum()?;
+                let r = self.bits()?;
                 return Ok(Expr::Bin(op, Box::new(l), Box::new(r), span));
             }
         }
         Ok(l)
+    }
+
+    pub(crate) fn bits(&mut self) -> R<Expr> {
+        if self.flow { self.bit_level(0) } else { self.sum() }
+    }
+
+    fn bit_level(&mut self, level: usize) -> R<Expr> {
+        const LEVELS: [&[(&str, BinOp)]; 4] = [&[("|", BinOp::BitOr)], &[("^", BinOp::BitXor)], &[("&", BinOp::BitAnd)], &[("<<", BinOp::Shl), (">>", BinOp::Shr)]];
+        let Some(ops) = LEVELS.get(level) else { return self.sum() };
+        let mut l = self.bit_level(level + 1)?;
+        loop {
+            let span = self.span();
+            let Some((_, op)) = ops.iter().find(|o| self.sym(o.0)) else { return Ok(l) };
+            let r = self.bit_level(level + 1)?;
+            l = Expr::Bin(*op, Box::new(l), Box::new(r), span);
+        }
     }
 
     pub(crate) fn sum(&mut self) -> R<Expr> {
@@ -517,6 +559,8 @@ impl Parser {
                 BinOp::Mul
             } else if self.sym("/") {
                 BinOp::Div
+            } else if self.flow && self.sym("%") {
+                BinOp::Rem
             } else {
                 return Ok(l);
             };

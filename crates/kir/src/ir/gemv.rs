@@ -53,7 +53,7 @@ pub fn atom(format: Form) -> (u64, u32) {
         Form::Ggml => (8, 4),
         Form::Affine(_) => (32, 1),
         Form::Fp4 { .. } => (16, 4),
-        Form::F32 | Form::Planes { .. } | Form::F16 | Form::Mbarrier | Form::E8m0 => (4, 1),
+        _ => (4, 1),
     }
 }
 
@@ -262,5 +262,5 @@ pub fn lower(r: &Rule) -> Result<Kernel, String> {
     body.push(Stage::Loop { var: "row".into(), axis: "n".into(), start, end: Ix::var("n"), step, schedule: Schedule::Serial, owner: Owner::Warp, body: vec![rows_loop, epi_loop] });
     buffers.extend(epilogue_buffers(&r.epilogue, domain, group.filter(|_| pair > 1))?);
     let axes = vec![axis("n", r.n), axis("k", r.k), axis("out", domain)];
-    Ok(Kernel { name: name.clone(), axes, consts: Vec::new(), buffers, grid: Grid::new("n", per_block, r.warps, 32), body, align: 0, regions: Vec::new(), hints: None })
+    Ok(Kernel { name: name.clone(), axes, consts: Vec::new(), buffers, grid: Grid::new("n", per_block, r.warps, 32), body, align: 0, regions: Vec::new(), hints: None, functions: Vec::new() })
 }

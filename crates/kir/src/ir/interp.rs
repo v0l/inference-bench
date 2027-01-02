@@ -253,12 +253,14 @@ impl Block<'_> {
                         let mut acc = match op {
                             ReduceOp::Sum => 0.0,
                             ReduceOp::Max => f64::NEG_INFINITY,
+                            ReduceOp::Min => f64::INFINITY,
                         };
                         for &t in g {
                             let v = self.read(t, value)?[0];
                             acc = match op {
                                 ReduceOp::Sum => acc + v,
                                 ReduceOp::Max => acc.max(v),
+                                ReduceOp::Min => acc.min(v),
                             };
                         }
                         if dst.map.is_empty() {
@@ -307,6 +309,7 @@ impl Block<'_> {
                         self.threads[t].vars.insert(var.clone(), v);
                     }
                 }
+                s => return Err(format!("kernel {}: {s:?} is a typed stage, ir::typed::run takes it", self.k.name)),
             }
         }
         Ok(())

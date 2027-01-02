@@ -8,6 +8,10 @@ pub enum Ty {
     Size,
     F32,
     Bool,
+    U32,
+    I64,
+    U64,
+    F64,
 }
 
 impl Ty {
@@ -17,6 +21,10 @@ impl Ty {
             Ty::Size => "size_t",
             Ty::F32 => "float",
             Ty::Bool => "bool",
+            Ty::U32 => "unsigned",
+            Ty::I64 => "long long",
+            Ty::U64 => "unsigned long long",
+            Ty::F64 => "double",
         }
     }
 }
@@ -36,11 +44,17 @@ pub enum Bop {
     Ne,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl Bop {
     pub(crate) fn prec(self) -> u8 {
         match self {
+            Bop::BitAnd | Bop::BitOr | Bop::BitXor | Bop::Shl | Bop::Shr => 0,
             Bop::Or => 1,
             Bop::And => 2,
             Bop::Lt | Bop::Gt | Bop::Le | Bop::Ge | Bop::Eq | Bop::Ne => 3,
@@ -64,15 +78,24 @@ impl Bop {
             Bop::Ne => "!=",
             Bop::And => "&&",
             Bop::Or => "||",
+            Bop::BitAnd => "&",
+            Bop::BitOr => "|",
+            Bop::BitXor => "^",
+            Bop::Shl => "<<",
+            Bop::Shr => ">>",
         }
     }
 
-    fn compares(self) -> bool {
+    pub fn shifts(self) -> bool {
+        matches!(self, Bop::Shl | Bop::Shr)
+    }
+
+    pub(crate) fn compares(self) -> bool {
         matches!(self, Bop::Lt | Bop::Gt | Bop::Le | Bop::Ge | Bop::Eq | Bop::Ne | Bop::And | Bop::Or)
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ex {
     Int(i64),
     Float(String),
@@ -735,7 +758,7 @@ impl Run<'_> {
                         Bop::Sub => V::F(l - r),
                         Bop::Mul => V::F(l * r),
                         Bop::Div => V::F(l / r),
-                        Bop::Rem => return Err("% needs integers".into()),
+                        Bop::Rem | Bop::BitAnd | Bop::BitOr | Bop::BitXor | Bop::Shl | Bop::Shr => return Err(format!("{} needs integers", op.text())),
                         Bop::Lt => V::B(l < r),
                         Bop::Gt => V::B(l > r),
                         Bop::Le => V::B(l <= r),
@@ -752,6 +775,11 @@ impl Run<'_> {
                         Bop::Mul => V::I(l * r),
                         Bop::Div => V::I(l.checked_div(r).ok_or("division by zero")?),
                         Bop::Rem => V::I(l.checked_rem(r).ok_or("division by zero")?),
+                        Bop::BitAnd => V::I(l & r),
+                        Bop::BitOr => V::I(l | r),
+                        Bop::BitXor => V::I(l ^ r),
+                        Bop::Shl => V::I(l << r),
+                        Bop::Shr => V::I(l >> r),
                         Bop::Lt => V::B(l < r),
                         Bop::Gt => V::B(l > r),
                         Bop::Le => V::B(l <= r),
@@ -819,7 +847,8 @@ impl Run<'_> {
         Ok(match env.ty(e)? {
             Ty::F32 => V::F(0.0),
             Ty::Bool => V::B(false),
-            Ty::I32 | Ty::Size => V::I(0),
+            Ty::I32 | Ty::Size | Ty::U32 | Ty::I64 | Ty::U64 => V::I(0),
+            Ty::F64 => return Err("a head kernel holds no f64".into()),
         })
     }
 

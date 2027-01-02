@@ -1,4 +1,5 @@
 use crate::ast::{Function, Module};
+use crate::flow::Routine;
 use crate::{Diagnostic, Span, check, lex, parse};
 use std::collections::BTreeMap;
 
@@ -51,7 +52,7 @@ pub fn beside(from: &str, path: &str) -> String {
 struct Linker<'a> {
     lookup: Lookup<'a>,
     open: Vec<String>,
-    visible: BTreeMap<String, Vec<Function>>,
+    visible: BTreeMap<String, (Vec<Function>, Vec<Routine>)>,
     owner: BTreeMap<String, String>,
     out: Linked,
 }
@@ -74,7 +75,7 @@ impl Linker<'_> {
         let lines = text.split('\n').count() as u32;
         let end = Span { line: lines, col: text.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32 + 1 };
         let mut m = lex::tokens(text).and_then(|t| parse::Parser::new(t, end).module()).map_err(|d| format!("{path}:{d}"))?;
-        let mut visible: Vec<Function> = Vec::new();
+        let (mut visible, mut routines): (Vec<Function>, Vec<Routine>) = Default::default();
         for (name, span) in std::mem::take(&mut m.imports) {
             let next = beside(path, &name);
             if name.starts_with('/') || next == ".." || next.starts_with("../") {
@@ -87,23 +88,33 @@ impl Linker<'_> {
                 let text = (self.lookup)(&next).ok_or_else(|| at(path, span, format!("there is no file {next} to import")))?;
                 self.file(&next, &text)?;
             }
-            for f in &self.visible[&next] {
+            for f in &self.visible[&next].0 {
                 if !visible.iter().any(|v| v.name.text == f.name.text) {
                     visible.push(f.clone());
+                }
+            }
+            for r in &self.visible[&next].1 {
+                if !routines.iter().any(|v| v.name.text == r.name.text) {
+                    routines.push(r.clone());
                 }
             }
         }
         for f in &m.functions {
             self.claim(path, &f.name)?;
         }
+        for r in &m.routines {
+            self.claim(path, &r.name)?;
+        }
+        routines.extend(m.routines.iter().cloned());
         visible.extend(m.functions.iter().cloned());
         for k in &mut m.kernels {
             self.claim(path, &k.name)?;
+            k.routines = routines.clone();
             k.functions = visible.clone();
         }
         let mut errors = check::check(&m);
         if errors.is_empty() {
-            errors.extend(m.kernels.iter().filter_map(|k| crate::text(k).err()).flat_map(|d| d.0));
+            errors.extend(m.kernels.iter().filter_map(|k| crate::checked(k).err()).flat_map(|d| d.0));
         }
         errors.sort_by_key(|d| d.span);
         if !errors.is_empty() {
@@ -111,6 +122,7 @@ impl Linker<'_> {
         }
         self.out.own = m.kernels.iter().map(|k| k.name.text.clone()).collect();
         self.out.module.functions.append(&mut m.functions);
+        self.out.module.routines.append(&mut m.routines);
         self.out.module.kernels.append(&mut m.kernels);
         for b in &m.blocks {
             self.claim(path, &b.name)?;
@@ -122,7 +134,7 @@ impl Linker<'_> {
         }
         self.out.module.blocks = blocks;
         self.out.sources.push((path.to_string(), text.to_string()));
-        self.visible.insert(path.to_string(), visible);
+        self.visible.insert(path.to_string(), (visible, routines));
         self.open.pop();
         Ok(())
     }

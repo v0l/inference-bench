@@ -82,6 +82,14 @@ const UNARY: [(&str, &str, &str, &str); 13] = [
     ("abs", "fabsf", "abs", "metal::abs"),
 ];
 
+pub(crate) fn cuda_unary(name: &str) -> Option<&'static str> {
+    UNARY.iter().find(|(n, ..)| *n == name).map(|(_, cu, ..)| *cu)
+}
+
+pub(crate) fn cuda_module(name: &str) -> Option<&'static str> {
+    MODULE.iter().find(|(n, ..)| *n == name).map(|(.., cu)| *cu)
+}
+
 const MACROS: [(&str, &str); 6] = [
     ("gelu", "0.5 * x * (1.0 + erf(x * 0.7071067811865476))"),
     ("sigmoid", "1.0 / (1.0 + exp(-x))"),

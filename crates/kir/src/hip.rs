@@ -67,6 +67,7 @@ fn body_name(b: &Body) -> &'static str {
         Body::Seq(_) => "seq",
         Body::Head(_) => "head",
         Body::Nest(_) => "nest",
+        Body::Ir(_) => "ir",
     }
 }
 

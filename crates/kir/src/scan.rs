@@ -547,14 +547,7 @@ impl Scan {
             .params
             .iter()
             .map(|p| {
-                let ty = match p.ty {
-                    Scalar::F32 => "float",
-                    Scalar::U32 => "unsigned",
-                    Scalar::Bf16 => "bf16_t",
-                    Scalar::I32 => "int",
-                    Scalar::U8 => "unsigned char",
-                    Scalar::F16 => "f16_t",
-                };
+                let ty = p.ty.c();
                 match (p.role, p.access) {
                     (Role::Value, _) => format!("{ty} {}", p.name),
                     (_, Access::Read) => format!("const {ty}* {}", p.name),
@@ -828,14 +821,7 @@ impl Scan {
             .params
             .iter()
             .map(|p| {
-                let ty = match p.ty {
-                    Scalar::F32 => "float",
-                    Scalar::U32 => "unsigned",
-                    Scalar::Bf16 => "bf16_t",
-                    Scalar::I32 => "int",
-                    Scalar::U8 => "unsigned char",
-                    Scalar::F16 => "f16_t",
-                };
+                let ty = p.ty.c();
                 match (p.role, p.access) {
                     (Role::Value, _) => format!("{ty} {}", p.name),
                     (_, Access::Read) => format!("const {ty}* {}", p.name),

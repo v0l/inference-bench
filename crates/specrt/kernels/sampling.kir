@@ -1,0 +1,153 @@
+fn gumbel(seed: u32, step: u32, i: u32) -> f32 {
+    var x = seed * 747796405 + step * 2891336453 + i * 2246822519 + 1;
+    x = x ^ (x >> 16);
+    x = x * 2246822507;
+    x = x ^ (x >> 13);
+    x = x * 3266489909;
+    x = x ^ (x >> 16);
+    let u = (f32(x >> 8) + 0.5) / 16777216.0;
+    return -log(-log(u));
+}
+
+fn order_key(v: f32) -> u32 {
+    let b = bits(v);
+    return select((b & 0x80000000) != 0, b ^ 0xffffffff, b | 0x80000000);
+}
+
+fn order_value(k: u32) -> f32 {
+    return from_bits(select((k & 0x80000000) != 0, k & 0x7fffffff, k ^ 0xffffffff));
+}
+
+fn sample_threshold(row: f32[_], inv_temp: f32, top_k: i32, top_p: f32, min_p: f32) -> f32 per block {
+    symbol vocab: i32;
+    symbol topk_bins: i32;
+    symbol topk_chunk: i32;
+    symbol topp_candidates: i32;
+    symbol topp_steps: i32;
+    shared hist: u32[topk_bins];
+    shared chunk: u32[topk_bins / topk_chunk];
+    shared next_prefix: u32[1];
+    shared next_need: i32[1];
+    shared cand: f32[topp_candidates];
+    shared found: i32[1];
+    let peak = max(i < vocab unroll 4 per thread: row[i] * inv_temp);
+    let use_k = top_k > 0 && top_k < vocab;
+    var thr = -inf;
+    if use_k {
+        var prefix = u32(0);
+        var mask = u32(0);
+        var need = top_k;
+        for pass in 0 to 3 {
+            let shift = select(pass == 0, 21, select(pass == 1, 10, 0));
+            let digit = select(pass == 2, u32(1023), u32(2047));
+            for i < topk_bins per thread {
+                hist[i] = 0;
+            }
+            barrier;
+            for i < vocab per thread {
+                let key = order_key(row[i] * inv_temp);
+                if (key & mask) == prefix {
+                    atomic add hist[(key >> shift) & digit], 1;
+                }
+            }
+            barrier;
+            for c < topk_bins / topk_chunk per thread {
+                chunk[c] = sum(j < topk_chunk: hist[c * topk_chunk + j]);
+            }
+            barrier;
+            for one < 1 per thread {
+                var left = need;
+                var c = topk_bins / topk_chunk - 1;
+                while c > 0 && i32(chunk[c]) < left {
+                    left = left - i32(chunk[c]);
+                    c = c - 1;
+                }
+                var b = c * topk_chunk + topk_chunk - 1;
+                while b > c * topk_chunk && i32(hist[b]) < left {
+                    left = left - i32(hist[b]);
+                    b = b - 1;
+                }
+                next_need[0] = left;
+                next_prefix[0] = prefix | (u32(b) << shift);
+            }
+            barrier;
+            need = next_need[0];
+            prefix = next_prefix[0];
+            mask = mask | (digit << shift);
+        }
+        thr = order_value(prefix);
+    }
+    if top_p < 1.0 {
+        found[0] = 0;
+        barrier;
+        if use_k {
+            for i < vocab per thread {
+                let v = row[i] * inv_temp;
+                if v >= thr {
+                    let at = atomic add found[0], 1;
+                    if at < topp_candidates {
+                        cand[at] = v;
+                    }
+                }
+            }
+            barrier;
+        }
+        let cached = use_k && found[0] <= topp_candidates;
+        let count = select(cached, found[0], 0);
+        var total = 0.0;
+        if cached {
+            total = sum(i < count per thread: exp(cand[i] - peak));
+        } else {
+            total = sum(i < vocab unroll 4 per thread: {
+                let v = row[i] * inv_temp;
+                give exp(v - peak) when v >= thr;
+            });
+        }
+        let target = max(top_p, 1e-9) * total;
+        var lo = select(use_k, thr, peak - 88.0);
+        var hi = nextafter(peak, inf);
+        var tries = 0;
+        var open = true;
+        while open {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                open = false;
+            } else {
+                var mass = 0.0;
+                if cached {
+                    mass = sum(i < count per thread: {
+                        give exp(cand[i] - peak) when cand[i] >= mid;
+                    });
+                } else {
+                    mass = sum(i < vocab unroll 4 per thread: {
+                        let v = row[i] * inv_temp;
+                        give exp(v - peak) when v >= mid;
+                    });
+                }
+                if mass >= target {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+                tries += 1;
+                open = tries < topp_steps;
+            }
+        }
+        var low = inf;
+        if cached {
+            low = min(i < count per thread: {
+                give cand[i] when cand[i] >= lo;
+            });
+        } else {
+            low = min(i < vocab unroll 4 per thread: {
+                let v = row[i] * inv_temp;
+                give v when v >= lo;
+            });
+        }
+        thr = max(thr, low);
+    }
+    if min_p > 0.0 {
+        thr = max(thr, peak + log(min_p));
+    }
+    return thr;
+}
