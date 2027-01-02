@@ -234,35 +234,35 @@ pub fn stem(pack: &Path) -> &str {
     name.strip_suffix(".tzf.gz").or_else(|| name.strip_suffix(".tzf")).unwrap_or(name)
 }
 
-fn pack_stem(pack: &Path) -> &str {
-    let name = pack.file_name().and_then(|n| n.to_str()).unwrap_or("pack");
-    name.strip_suffix(".tzf.gz").or_else(|| name.strip_suffix(".tzf")).unwrap_or(name)
-}
-
 fn cache_root() -> PathBuf {
     crate::jit::default_cache_dir().join("transducer-packs")
 }
 
-fn pack_dir(pack: &Path) -> PathBuf {
+fn pack_cache_key(pack: &Path) -> Result<(u64, String)> {
+    let meta = std::fs::metadata(pack).with_context(|| format!("{}: {}", pack.display(), "the pack cannot be read"))?;
     let mut hasher = Sha256::new();
-    if let Ok(mut file) = std::fs::File::open(pack) {
-        let mut chunk = [0u8; 64 * 1024];
-        loop {
-            match file.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => hasher.update(&chunk[..read]),
-                Err(_) => break,
-            }
+    let mut file = std::fs::File::open(pack).with_context(|| format!("{}: {}", pack.display(), "the pack cannot be read"))?;
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&chunk[..read]),
+            Err(e) => return Err(e).context("the pack cannot be read"),
         }
     }
-    let digest = format!("{:x}", hasher.finalize());
-    cache_root().join(format!("{}-{digest}", pack_stem(pack)))
+    Ok((meta.len(), format!("{:x}", hasher.finalize())))
+}
+
+fn pack_dir(pack: &Path) -> Result<PathBuf> {
+    let (size, digest) = pack_cache_key(pack)?;
+    Ok(cache_root().join(format!("{}-{}-{digest}", stem(pack), size)))
 }
 
 pub fn materialize(pack: &Path) -> Result<PathBuf> {
-    let dir = pack_dir(pack);
+    let (size, digest) = pack_cache_key(pack)?;
+    let dir = pack_dir(pack)?;
     let marker = dir.join(".pack-source");
-    let current = dir.join("model.safetensors").is_file() && dir.join("config.json").is_file() && dir.join("tokens.json").is_file() && marker.is_file();
+    let current = dir.join("model.safetensors").is_file() && dir.join("config.json").is_file() && dir.join("tokens.json").is_file() && marker.is_file() && std::fs::read_to_string(&marker).is_ok_and(|stored| stored.trim() == format!("{}:{}", size, digest));
     if !current {
         let loaded = load(pack)?;
         let mut views: Vec<(&str, TensorView)> = loaded
@@ -278,7 +278,7 @@ pub fn materialize(pack: &Path) -> Result<PathBuf> {
         safetensors::serialize_to_file(views, None, &tmp.join("model.safetensors")).map_err(|e| anyhow::anyhow!("{e:?}"))?;
         std::fs::write(tmp.join("config.json"), serde_json::to_string_pretty(&loaded.config).unwrap()).with_context(|| tmp.join("config.json").display().to_string())?;
         std::fs::write(tmp.join("tokens.json"), serde_json::to_string(&loaded.pieces).unwrap()).with_context(|| tmp.join("tokens.json").display().to_string())?;
-        std::fs::write(tmp.join(".pack-source"), "materialized").with_context(|| tmp.join(".pack-source").display().to_string())?;
+        std::fs::write(tmp.join(".pack-source"), format!("{}:{}", size, digest)).with_context(|| tmp.join(".pack-source").display().to_string())?;
         let old = dir.with_file_name(format!(".{}-old-{}-{}", dir.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), TEMP_ID.fetch_add(1, Ordering::Relaxed)));
         let had_old = dir.exists();
         if had_old {

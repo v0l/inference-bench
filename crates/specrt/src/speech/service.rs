@@ -22,32 +22,35 @@ pub fn is_speech_config(config: &str) -> bool {
 }
 
 pub fn resolve_dir(model: &str) -> Option<PathBuf> {
-    if let Some(pack) = pack_source(model) {
+    if let Some(pack) = pack_source(model).ok() {
         return Some(pack);
     }
     let config = crate::weights::find_in_snapshot(model, "config.json").ok()?;
     is_speech_config(&std::fs::read_to_string(&config).ok()?).then(|| config.parent().map(Path::to_path_buf)).flatten()
 }
 
-pub fn pack_source(model: &str) -> Option<PathBuf> {
+pub fn pack_source(model: &str) -> Result<PathBuf> {
     let local = Path::new(model);
     if super::transducer::pack::is_pack(local) && local.is_file() {
-        return Some(local.to_path_buf());
+        return Ok(local.to_path_buf());
     }
-    let (repo, variant) = model.rsplit_once('/')?;
+    let (repo, variant) = model.rsplit_once('/').ok_or_else(|| anyhow::anyhow!("no language pack variant is named in {model}"))?;
     let snapshots = crate::weights::hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(&snapshots).ok()?.flatten() {
-        crate::weights::collect_pack_files(&entry.path(), &mut found).ok()?;
+    for entry in std::fs::read_dir(&snapshots).map_err(|e| anyhow::anyhow!("no hub snapshots for {repo}: {e}"))?.flatten() {
+        crate::weights::collect_pack_files(&entry.path(), &mut found)?;
     }
     found.sort();
     if let Some(pack) = found.iter().find(|p| super::transducer::pack::stem(p) == variant) {
-        return Some(pack.clone());
+        return Ok(pack.clone());
     }
     if found.len() == 1 {
-        return found.into_iter().next();
+        return Ok(found.into_iter().next().unwrap());
     }
-    None
+    if found.is_empty() {
+        return Err(anyhow::anyhow!("no language pack in {repo}"));
+    }
+    Err(anyhow::anyhow!("pick a language pack variant for {repo}: {}", found.iter().map(|p| super::transducer::pack::stem(p).to_string()).collect::<Vec<_>>().join(", ")))
 }
 
 pub fn resample(pcm: &[f32], from: u32, to: u32) -> Vec<f32> {
@@ -533,8 +536,9 @@ mod tests {
         std::fs::create_dir_all(&models).unwrap();
         std::fs::write(models.join("en-ru-uk.tzf.gz"), b"TZF3").unwrap();
         std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
-        assert_eq!(pack_source("test/two-packs/en-ru-uk"), Some(models.join("en-ru-uk.tzf.gz")));
-        assert!(pack_source("test/two-packs").is_none());
+        assert_eq!(pack_source("test/two-packs/en-ru-uk").unwrap(), models.join("en-ru-uk.tzf.gz"));
+        let err = pack_source("test/two-packs/en").unwrap_err();
+        assert!(format!("{err:#}").contains("en-ru-uk") && format!("{err:#}").contains("ja"), "{err:#}");
         let _ = std::fs::remove_dir_all(hub.join("models--test--two-packs"));
     }
 
