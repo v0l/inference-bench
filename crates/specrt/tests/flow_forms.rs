@@ -347,10 +347,27 @@ fn the_cpu_interpreter_and_cuda_agree_on_every_form_and_on_the_drafting_kernels(
 }
 
 #[test]
+#[ignore = "needs a CUDA GPU"]
+fn every_drafting_kernel_fits_its_thread_count_at_any_vocabulary() {
+    use cudarc::driver::sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK as MOST;
+    let ctx = CudaContext::new(0).unwrap();
+    for vocab in [64usize, 512, 4096, 151936] {
+        let sizes = [("hidden", 64), ("vocab", vocab), ("argmax_threads", 1024), ("sample_params", 6), ("topk_bins", 2048), ("topk_chunk", 32), ("topp_candidates", 1024), ("topp_steps", 48)];
+        let shape = sizes.iter().fold(kir::desc::Shape::new().num("norm_eps", 1e-6), |s, (n, v)| s.num(n, *v as f64));
+        let ks = kernels(DRAFT, &Target::sm_120(), &shape).unwrap();
+        let module = specrt::jit::load_uncached(&ctx, &specrt::flow_kernels::source(&ks).unwrap()).unwrap();
+        for k in &ks {
+            let most = module.load_function(k.name).unwrap().get_attribute(MOST).unwrap();
+            assert!(most >= k.threads as i32, "{} holds {most} threads of {} at vocab {vocab}", k.name, k.threads);
+        }
+    }
+}
+
+#[test]
 fn moved_kernels_keep_their_names_in_the_engine_module() {
     let target = Target::sm_120();
     for name in [kir::bandwidth::READ, kir::bandwidth::COPY, specrt::flow_kernels::SPIN_FOREVER] {
-        assert!(specrt::flow_kernels::source(&[specrt::flow_kernels::probe(name, &target).unwrap()]).unwrap().contains(&format!("void {name}(")));
+        assert!(specrt::flow_kernels::source(&[specrt::flow_kernels::probe(name, &target).unwrap()]).unwrap().contains(&format!(") {name}(")));
     }
     let spin = specrt::flow_kernels::probe(specrt::flow_kernels::SPIN_FOREVER, &target).unwrap();
     assert_eq!(spin.threads, target.max_threads);

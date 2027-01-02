@@ -671,7 +671,7 @@ pub fn emit(k: &Kernel, writes: &dyn Fn(&str) -> bool) -> Result<String, String>
     }
     let arrays = p.arrays(&shared, &k.body)?;
     p.block(&k.body)?;
-    Ok(p.finish(format!("extern \"C\" __global__ void {}({})", k.name, sig.join(", ")), arrays))
+    Ok(p.finish(format!("extern \"C\" __global__ void __launch_bounds__({}) {}({})", k.grid.threads(), k.name, sig.join(", ")), arrays))
 }
 
 pub fn emit_functions(kernels: &[&Kernel]) -> Result<String, String> {
