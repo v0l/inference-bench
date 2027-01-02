@@ -131,9 +131,11 @@ impl Axis {
     fn text(&self) -> String {
         let per = if self.per.is_empty() { String::new() } else { format!(" per {}", self.per.iter().map(|p| p.word()).collect::<Vec<_>>().join(", ")) };
         let step = self.step.as_ref().map(|s| format!(" step {s}")).unwrap_or_default();
-        let start = self.start.as_ref().map_or("0".to_string(), |s| s.to_string());
         let unroll = if self.unroll > 1 { format!(" unroll {}", self.unroll) } else { String::new() };
-        format!("{} in {start} to {}{step}{unroll}{per}", self.var.text, self.end)
+        match &self.start {
+            None => format!("{} < {}{unroll}{per}", self.var.text, self.end),
+            Some(start) => format!("{} in {start} to {}{step}{unroll}{per}", self.var.text, self.end),
+        }
     }
 }
 

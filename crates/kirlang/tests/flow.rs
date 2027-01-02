@@ -11,7 +11,6 @@ fn mistakes_name_their_line_and_column() {
     for (body, want) in [
         ("    y[0] = f32(threadIdx);", "6:16: threadIdx names the GPU"),
         ("    let lane = 1;", "6:9: lane names the GPU"),
-        ("    for i < 8 per thread { y[0] = x[0, i]; }", ""),
         ("    for i < 8 per thread { let v = x[0, i]; barrier; }", "6:45: a barrier needs every thread"),
         ("    for i < 8 per thread { let s = sum(j < 8 per lane: x[i, j]); }", "j is spread over threads that already hold one part each"),
         ("    let v = 1.0;\n    v = 2.0;", "7:5: v is not a var"),
@@ -33,9 +32,6 @@ fn mistakes_name_their_line_and_column() {
         ("    return 1.0;", "a kernel returns nothing"),
         ("    var v = 0.0;\n    for i < 8 per thread { v = x[0, i]; }\n    y[0] = v;", "differs by thread and this runs once"),
     ] {
-        if want.is_empty() {
-            continue;
-        }
         let got = err(body);
         assert!(got.contains(want), "{body}\n{got}\nwants {want}");
     }
