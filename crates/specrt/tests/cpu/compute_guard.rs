@@ -20,7 +20,7 @@ const COMPUTE_LINES: &[(&str, usize)] = &[
     ("kir/src/cuda/conv.rs", 596),
     ("kir/src/cuda/dequant.rs", 22),
     ("kir/src/cuda/gemm.rs", 52),
-    ("kir/src/cuda/gemm/core.rs", 191),
+    ("kir/src/cuda/gemm/core.rs", 190),
     ("kir/src/cuda/gemm/fp4.rs", 148),
     ("kir/src/cuda/gemm/fp4_act.rs", 372),
     ("kir/src/cuda/gemm/fp4_batch.rs", 85),
