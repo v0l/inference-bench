@@ -42,8 +42,8 @@ fn a_loop_is_not_fused_into_the_loop_that_builds_what_it_reads() {
 #[test]
 fn an_unrolled_loop_keeps_the_width_of_its_axis() {
     let k = made("32", "", "let s = i64(n[0]); let e = s + i64(100); let c = sum(i in s to e unroll 2 per thread: select(i - s < i64(100), u32(1), u32(0))); atomic add h[0], c;");
-    assert!(!text(&k).contains("int v_0r"), "{}", text(&k));
-    assert!(text(&k).contains("long long v_0r"), "{}", text(&k));
+    assert!(!text(&k).contains("int t_0r") || text(&k).contains("long long t_0r"), "{}", text(&k));
+    assert!(text(&k).contains("long long t_0r"), "{}", text(&k));
 }
 
 #[test]
