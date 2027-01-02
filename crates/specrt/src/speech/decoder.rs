@@ -13,6 +13,7 @@ pub struct HostDecoder {
     linear: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
     inputs: Vec<kir::Kernel>,
     pub bf16: bool,
+    act_expr: Option<(kir::expr::Expr, std::collections::BTreeMap<String, f64>)>,
 }
 
 #[derive(Clone, Default)]
@@ -20,6 +21,8 @@ pub struct Sequence {
     pub keys: Vec<Vec<f32>>,
     pub values: Vec<Vec<f32>>,
     pub cross_kv: Vec<Vec<f32>>,
+    pub cross_keys: Vec<Vec<f32>>,
+    pub cross_values: Vec<Vec<f32>>,
     pub len: usize,
 }
 
@@ -33,6 +36,30 @@ struct Rows<'a> {
     seqs: Vec<&'a mut Sequence>,
     tokens: Vec<Vec<u32>>,
     streams: BTreeMap<String, Vec<f32>>,
+}
+
+fn linear_into(w: &[f32], bias: &[f32], n: usize, k: usize, x: &[f32], rows: usize, y: &mut [f32]) -> Result<()> {
+    ensure!(x.len() == rows * k, "{} inputs for {rows} rows of {k}", w.len());
+    ensure!(y.len() == rows * n, "{rows} rows of {n} outputs expected");
+    if rows == 1 && rayon::current_thread_index().is_some() {
+        y.par_iter_mut().enumerate().for_each(|(o, v)| {
+            let mut acc = 0.0f32;
+            for (xi, wi) in x.iter().zip(&w[o * k..(o + 1) * k]) {
+                acc = xi.mul_add(*wi, acc);
+            }
+            *v = acc + bias.get(o).copied().unwrap_or(0.0);
+        });
+        return Ok(());
+    }
+    crate::hostcpu::gemm_t(x, rows, k, w, n, y);
+    if !bias.is_empty() {
+        for row in y.chunks_mut(n) {
+            for (v, b) in row.iter_mut().zip(bias) {
+                *v += b;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bf16_round(v: f32) -> f32 {
@@ -84,7 +111,8 @@ impl HostDecoder {
             weights.insert(n, v);
         }
         let inputs = crate::codegen::input_kernels(&spec, &kir::Target::sm_120())?;
-        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16 })
+        let act_expr = spec.mlp.mapped.as_ref().map(|m| kir::expr::Expr::parse(&m.expr).map_err(anyhow::Error::msg).map(|e| (e, m.params.clone()))).transpose()?;
+        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16, act_expr })
     }
 
     fn w(&self, name: &str) -> Result<&[f32]> {
@@ -105,7 +133,7 @@ impl HostDecoder {
 
     pub fn new_sequence(&self) -> Sequence {
         let n = self.spec.layers.count;
-        Sequence { keys: vec![Vec::new(); n], values: vec![Vec::new(); n], cross_kv: vec![Vec::new(); n], len: 0 }
+        Sequence { keys: vec![Vec::new(); n], values: vec![Vec::new(); n], cross_kv: vec![Vec::new(); n], cross_keys: vec![Vec::new(); n], cross_values: vec![Vec::new(); n], len: 0 }
     }
 
     pub fn window(&self, seq: &mut Sequence, states: &[f32]) -> Result<()> {
@@ -122,7 +150,20 @@ impl HostDecoder {
                 other => bail!("{} is not a window op", other.label()),
             }
         }
-        *seq = Sequence { keys: vec![Vec::new(); self.spec.layers.count], values: vec![Vec::new(); self.spec.layers.count], cross_kv: std::mem::take(&mut seq.cross_kv), len: 0 };
+        let qd = self.spec.q_dim();
+        for i in 0..self.spec.layers.count {
+            let kv = &seq.cross_kv[i];
+            seq.cross_keys[i] = kv.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
+            seq.cross_values[i] = kv.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
+        }
+        *seq = Sequence {
+            keys: vec![Vec::new(); self.spec.layers.count],
+            values: vec![Vec::new(); self.spec.layers.count],
+            cross_kv: std::mem::take(&mut seq.cross_kv),
+            cross_keys: std::mem::take(&mut seq.cross_keys),
+            cross_values: std::mem::take(&mut seq.cross_values),
+            len: 0,
+        };
         Ok(())
     }
 
@@ -197,6 +238,16 @@ impl HostDecoder {
         Ok(built)
     }
 
+    fn linear_into(&self, weight: Weight, layer: Option<usize>, x: &[f32], rows: usize, y: &mut [f32]) -> Result<()> {
+        let guard = self.linear.lock().unwrap();
+        if let Some(v) = guard.get(&(weight.name(), layer)) {
+            return linear_into(&v.0, &v.1, v.2, v.3, x, rows, y);
+        }
+        drop(guard);
+        let (w, bias, n, k) = self.linear_weights(weight, layer)?;
+        linear_into(&w, &bias, n, k, x, rows, y)
+    }
+
     fn build_linear(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
         let s = crate::gemm::linear_shape(&self.spec, weight.name());
         let names = weight.tensors(&self.spec);
@@ -228,16 +279,22 @@ impl HostDecoder {
     }
 
     fn linear(&self, weight: Weight, layer: Option<usize>, x: &[f32], rows: usize) -> Result<Vec<f32>> {
-        let (w, bias, n, k) = self.linear_weights(weight, layer)?;
-        ensure!(x.len() == rows * k, "{}: {} inputs for {rows} rows of {k}", weight.name(), x.len());
-        Ok(crate::speech::host::matmul(x, rows, k, &w, n, Some(&bias)))
+        let mut y = vec![0f32; 0];
+        let (n, _k) = self.linear_shape(weight)?;
+        y.resize(rows * n, 0.0);
+        self.linear_into(weight, layer, x, rows, &mut y)?;
+        Ok(y)
+    }
+
+    fn linear_shape(&self, weight: Weight) -> Result<(usize, usize)> {
+        let s = crate::gemm::linear_shape(&self.spec, weight.name());
+        Ok((s.n, s.k))
     }
 
     fn act(&self, v: &mut [f32]) -> Result<()> {
-        let m = self.spec.mlp.mapped.as_ref().context("the host decoder runs a mapped (non gated) mlp")?;
-        let e = kir::expr::Expr::parse(&m.expr).map_err(anyhow::Error::msg)?;
+        let (e, params) = self.act_expr.as_ref().context("the host decoder runs a mapped (non gated) mlp")?;
         for x in v.iter_mut() {
-            let env = |n: &str| if n == "x" { Some(f64::from(*x)) } else { m.params.get(n).copied() };
+            let env = |n: &str| if n == "x" { Some(f64::from(*x)) } else { params.get(n).copied() };
             *x = e.eval(&env).context("the mapped activation does not evaluate on the host")? as f32;
         }
         Ok(())
@@ -247,10 +304,10 @@ impl HostDecoder {
         let c = self.spec.cross.as_ref().context("no [cross] section")?;
         let qd = self.spec.q_dim();
         let kv = &seq.cross_kv[layer];
-        ensure!(kv.len() == c.rows * 2 * qd, "layer {layer}: the sequence has no {} state; run the window first", c.state);
-        let keys: Vec<f32> = kv.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
-        let values: Vec<f32> = kv.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
-        Ok(self.attend(q, &keys, &values, c.rows, None))
+        ensure!(!kv.is_empty() && kv.len().is_multiple_of(2 * qd), "layer {layer}: the sequence has no {} state; run the window first", c.state);
+        let rows = kv.len() / (2 * qd);
+        ensure!(seq.cross_keys[layer].len() == rows * qd && seq.cross_values[layer].len() == rows * qd, "layer {layer}: cross keys and values are not split for {rows} rows");
+        Ok(self.attend(q, &seq.cross_keys[layer], &seq.cross_values[layer], rows, None))
     }
 
     fn attend(&self, q: &[f32], keys: &[f32], values: &[f32], n_keys: usize, causal_from: Option<usize>) -> Vec<f32> {
@@ -260,24 +317,45 @@ impl HostDecoder {
         let scale = a.query_scalar.map_or(1.0 / (hd as f32).sqrt(), |s| (1.0 / s.sqrt()) as f32);
         let rows = q.len() / width;
         let mut out = vec![0f32; q.len()];
-        let attend_row = |r: usize, row: &mut [f32]| {
-            let visible = causal_from.map_or(n_keys, |start| start + r + 1);
-            for hh in 0..heads {
-                let qv = &q[r * width + hh * hd..r * width + (hh + 1) * hd];
-                let scores: Vec<f32> = (0..visible).map(|k| (0..hd).map(|i| qv[i] * keys[k * width + hh * hd + i]).sum::<f32>() * scale).collect();
-                let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
-                let z: f32 = e.iter().sum();
-                for i in 0..hd {
-                    row[hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
-                }
+        let mut scores = vec![0f32; rows * heads * n_keys];
+        let head_scores = |hh: usize, dst: &mut [f32]| {
+            let mut kt = vec![0f32; n_keys * hd];
+            for k in 0..n_keys {
+                kt[k * hd..(k + 1) * hd].copy_from_slice(&keys[k * width + hh * hd..k * width + (hh + 1) * hd]);
+            }
+            let mut qt = vec![0f32; rows * hd];
+            for r in 0..rows {
+                qt[r * hd..(r + 1) * hd].copy_from_slice(&q[r * width + hh * hd..r * width + (hh + 1) * hd]);
+            }
+            unsafe {
+                matrixmultiply::sgemm(rows, hd, n_keys, scale, qt.as_ptr(), hd as isize, 1, kt.as_ptr(), 1, hd as isize, 0.0, dst.as_mut_ptr(), n_keys as isize, 1);
             }
         };
         if rayon::current_thread_index().is_some() {
-            out.par_chunks_mut(width).enumerate().for_each(|(r, row)| attend_row(r, row));
+            scores.par_chunks_mut(rows * n_keys).enumerate().for_each(|(hh, dst)| head_scores(hh, dst));
         } else {
-            for r in 0..rows {
-                attend_row(r, &mut out[r * width..(r + 1) * width]);
+            for hh in 0..heads {
+                head_scores(hh, &mut scores[hh * rows * n_keys..(hh + 1) * rows * n_keys]);
+            }
+        }
+        for r in 0..rows {
+            let visible = causal_from.map_or(n_keys, |start| start + r + 1);
+            for hh in 0..heads {
+                let srow = &scores[hh * rows * n_keys + r * n_keys..hh * rows * n_keys + r * n_keys + visible];
+                let m = srow.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut e = vec![0f32; visible];
+                let mut z = 0.0f32;
+                for (k, v) in e.iter_mut().enumerate() {
+                    *v = (srow[k] - m).exp();
+                    z += *v;
+                }
+                for i in 0..hd {
+                    let mut acc = 0.0f32;
+                    for k in 0..visible {
+                        acc += e[k] * values[k * width + hh * hd + i];
+                    }
+                    out[r * width + hh * hd + i] = acc / z;
+                }
             }
         }
         out
