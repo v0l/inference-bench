@@ -307,7 +307,7 @@ impl<'a> Printer<'a> {
     fn reduce(&mut self, dst: &Access, value: &str, scope: Scope, op: ReduceOp) -> Result<(), String> {
         let (ty, v) = self.reg(value)?;
         let start = self.ex(&op.start(ty))?;
-        let (warp, warps) = (self.builtin("warp").expect("known"), self.builtin("warps").expect("known"));
+        let (warp, warps) = (self.builtin("warp").expect("known"), self.k.grid.warps);
         self.warp_join(op, ty, &v);
         if scope == Scope::Grid {
             return Err("a grid reduction ends in an atomic".into());
@@ -345,7 +345,7 @@ impl<'a> Printer<'a> {
 
     fn arg(&mut self, value: &str, index: &str, scope: Scope, op: ReduceOp) -> Result<(), String> {
         let ((ty, v), (ity, i)) = (self.reg(value)?, self.reg(index)?);
-        let (warp, warps) = (self.builtin("warp").expect("known"), self.builtin("warps").expect("known"));
+        let (warp, warps) = (self.builtin("warp").expect("known"), self.k.grid.warps);
         let better = if op == ReduceOp::Min { "<" } else { ">" };
         let take = format!("if (ov {better} {v} || (ov == {v} && oi < {i})) {{ {v} = ov; {i} = oi; }}");
         self.begin(format!("for (int o = {}; o > 0; o >>= 1)", self.k.grid.lanes / 2));
@@ -370,7 +370,7 @@ impl<'a> Printer<'a> {
     fn scan(&mut self, var: &str, total: &str, scope: Scope, op: ReduceOp) -> Result<(), String> {
         let (ty, v) = self.reg(var)?;
         let (lanes, start) = (self.k.grid.lanes, self.ex(&op.start(ty))?);
-        let (warp, warps) = (self.builtin("warp").expect("known"), self.builtin("warps").expect("known"));
+        let (warp, warps) = (self.builtin("warp").expect("known"), self.k.grid.warps);
         self.begin(format!("for (int o = 1; o < {lanes}; o <<= 1)"));
         self.line(format!("{} below = __shfl_up_sync(0xffffffff, {v}, o);", ty.c()));
         self.line(format!("if ((int)(threadIdx.x & 31) >= o) {v} = {};", Self::join(op, ty, "below", &v)));
