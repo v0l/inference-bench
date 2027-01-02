@@ -20,6 +20,8 @@ pub struct Sequence {
     pub keys: Vec<Vec<f32>>,
     pub values: Vec<Vec<f32>>,
     pub cross_kv: Vec<Vec<f32>>,
+    pub cross_keys: Vec<Vec<f32>>,
+    pub cross_values: Vec<Vec<f32>>,
     pub len: usize,
 }
 
@@ -105,7 +107,7 @@ impl HostDecoder {
 
     pub fn new_sequence(&self) -> Sequence {
         let n = self.spec.layers.count;
-        Sequence { keys: vec![Vec::new(); n], values: vec![Vec::new(); n], cross_kv: vec![Vec::new(); n], len: 0 }
+        Sequence { keys: vec![Vec::new(); n], values: vec![Vec::new(); n], cross_kv: vec![Vec::new(); n], cross_keys: vec![Vec::new(); n], cross_values: vec![Vec::new(); n], len: 0 }
     }
 
     pub fn window(&self, seq: &mut Sequence, states: &[f32]) -> Result<()> {
@@ -122,7 +124,13 @@ impl HostDecoder {
                 other => bail!("{} is not a window op", other.label()),
             }
         }
-        *seq = Sequence { keys: vec![Vec::new(); self.spec.layers.count], values: vec![Vec::new(); self.spec.layers.count], cross_kv: std::mem::take(&mut seq.cross_kv), len: 0 };
+        let qd = self.spec.q_dim();
+        for i in 0..self.spec.layers.count {
+            let kv = &seq.cross_kv[i];
+            seq.cross_keys[i] = kv.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
+            seq.cross_values[i] = kv.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
+        }
+        *seq = Sequence { keys: vec![Vec::new(); self.spec.layers.count], values: vec![Vec::new(); self.spec.layers.count], cross_kv: std::mem::take(&mut seq.cross_kv), cross_keys: std::mem::take(&mut seq.cross_keys), cross_values: std::mem::take(&mut seq.cross_values), len: 0 };
         Ok(())
     }
 
@@ -248,9 +256,7 @@ impl HostDecoder {
         let qd = self.spec.q_dim();
         let kv = &seq.cross_kv[layer];
         ensure!(kv.len() == c.rows * 2 * qd, "layer {layer}: the sequence has no {} state; run the window first", c.state);
-        let keys: Vec<f32> = kv.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
-        let values: Vec<f32> = kv.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
-        Ok(self.attend(q, &keys, &values, c.rows, None))
+        Ok(self.attend(q, &seq.cross_keys[layer], &seq.cross_values[layer], c.rows, None))
     }
 
     fn attend(&self, q: &[f32], keys: &[f32], values: &[f32], n_keys: usize, causal_from: Option<usize>) -> Vec<f32> {
@@ -260,24 +266,45 @@ impl HostDecoder {
         let scale = a.query_scalar.map_or(1.0 / (hd as f32).sqrt(), |s| (1.0 / s.sqrt()) as f32);
         let rows = q.len() / width;
         let mut out = vec![0f32; q.len()];
-        let attend_row = |r: usize, row: &mut [f32]| {
-            let visible = causal_from.map_or(n_keys, |start| start + r + 1);
-            for hh in 0..heads {
-                let qv = &q[r * width + hh * hd..r * width + (hh + 1) * hd];
-                let scores: Vec<f32> = (0..visible).map(|k| (0..hd).map(|i| qv[i] * keys[k * width + hh * hd + i]).sum::<f32>() * scale).collect();
-                let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
-                let z: f32 = e.iter().sum();
-                for i in 0..hd {
-                    row[hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
-                }
+        let mut scores = vec![0f32; rows * heads * n_keys];
+        let head_scores = |hh: usize, dst: &mut [f32]| {
+            let mut kt = vec![0f32; n_keys * hd];
+            for k in 0..n_keys {
+                kt[k * hd..(k + 1) * hd].copy_from_slice(&keys[k * width + hh * hd..k * width + (hh + 1) * hd]);
+            }
+            let mut qt = vec![0f32; rows * hd];
+            for r in 0..rows {
+                qt[r * hd..(r + 1) * hd].copy_from_slice(&q[r * width + hh * hd..r * width + (hh + 1) * hd]);
+            }
+            unsafe {
+                matrixmultiply::sgemm(rows, hd, n_keys, scale, qt.as_ptr(), hd as isize, 1, kt.as_ptr(), 1, hd as isize, 0.0, dst.as_mut_ptr(), n_keys as isize, 1);
             }
         };
         if rayon::current_thread_index().is_some() {
-            out.par_chunks_mut(width).enumerate().for_each(|(r, row)| attend_row(r, row));
+            scores.par_chunks_mut(rows * n_keys).enumerate().for_each(|(hh, dst)| head_scores(hh, dst));
         } else {
-            for r in 0..rows {
-                attend_row(r, &mut out[r * width..(r + 1) * width]);
+            for hh in 0..heads {
+                head_scores(hh, &mut scores[hh * rows * n_keys..(hh + 1) * rows * n_keys]);
+            }
+        }
+        for r in 0..rows {
+            let visible = causal_from.map_or(n_keys, |start| start + r + 1);
+            for hh in 0..heads {
+                let srow = &scores[hh * rows * n_keys + r * n_keys..hh * rows * n_keys + r * n_keys + visible];
+                let m = srow.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut e = vec![0f32; visible];
+                let mut z = 0.0f32;
+                for (k, v) in e.iter_mut().enumerate() {
+                    *v = (srow[k] - m).exp();
+                    z += *v;
+                }
+                for i in 0..hd {
+                    let mut acc = 0.0f32;
+                    for k in 0..visible {
+                        acc += e[k] * values[k * width + hh * hd + i];
+                    }
+                    out[r * width + hh * hd + i] = acc / z;
+                }
             }
         }
         out
