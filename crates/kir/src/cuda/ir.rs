@@ -3,39 +3,10 @@ use crate::ir::{Access, Buffer, By, Form, Function, Ix, Kernel, ReduceOp, Schedu
 use crate::stmt::{Ex, Ty};
 use std::collections::BTreeMap;
 
-const TO_BF16: &str = "__device__ __forceinline__ unsigned kir_to_bf16(float v) {
-    unsigned u = __float_as_uint(v);
-    return (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
-}
-";
-
-const FROM_F16: &str = "__device__ __forceinline__ float kir_from_f16(unsigned short b) {
-    float f;
-    asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(f) : \"h\"(b));
-    return f;
-}
-";
-
-const TO_F16: &str = "__device__ __forceinline__ unsigned kir_to_f16(float v) {
-    unsigned short h;
-    asm(\"cvt.rn.f16.f32 %0, %1;\" : \"=h\"(h) : \"f\"(v));
-    return h;
-}
-";
-
-const STREAM: &str = "__device__ __forceinline__ uint4 kir_stream(const void* p) {
-    uint4 r;
-    asm volatile(\"ld.global.nc.L1::no_allocate.v4.u32 {%0,%1,%2,%3}, [%4];\" : \"=r\"(r.x), \"=r\"(r.y), \"=r\"(r.z), \"=r\"(r.w) : \"l\"(p));
-    return r;
-}
-";
-
-const HELPERS: [(&str, &str); 4] = [("kir_to_bf16", TO_BF16), ("kir_from_f16", FROM_F16), ("kir_to_f16", TO_F16), ("kir_stream", STREAM)];
-
 fn stored(form: Form) -> Result<&'static str, String> {
     Ok(match form {
         Form::F32 => "float",
-        Form::Bf16 | Form::F16 => "unsigned short",
+        Form::Bf16 => "unsigned short",
         Form::I32 => "int",
         Form::U32 => "unsigned",
         Form::U8 => "unsigned char",
@@ -167,7 +138,6 @@ impl<'a> Printer<'a> {
     fn element(&self, form: Form, raw: String) -> String {
         match form {
             Form::Bf16 => format!("__uint_as_float((unsigned){raw} << 16)"),
-            Form::F16 => format!("kir_from_f16({raw})"),
             Form::U8 | Form::I8 => format!("(int){raw}"),
             _ => raw,
         }
@@ -175,8 +145,7 @@ impl<'a> Printer<'a> {
 
     fn encoded(&self, form: Form, v: String) -> Result<String, String> {
         Ok(match form {
-            Form::Bf16 => format!("(unsigned short)kir_to_bf16({v})"),
-            Form::F16 => format!("(unsigned short)kir_to_f16({v})"),
+            Form::Bf16 => format!("(unsigned short)bf16_bits_rn({v})"),
             Form::U8 | Form::I8 => format!("({}){}", stored(form)?, wrap(v)),
             _ => v,
         })
@@ -214,7 +183,7 @@ impl<'a> Printer<'a> {
                     Sig::FromBits => format!("__uint_as_float({})", a[0]),
                     Sig::Test => format!("{f}({})", a[0]),
                     Sig::Not => format!("!{}", wrap(a[0].clone())),
-                    Sig::Bf16 => format!("__uint_as_float(kir_to_bf16({}) << 16)", a[0]),
+                    Sig::Bf16 => format!("__uint_as_float(bf16_bits_rn({}) << 16)", a[0]),
                     Sig::Number(_) => {
                         let real = value::ty(&args[0], self)?;
                         let (head, tail) = if real.real() { ("f", if wide { "" } else { "f" }) } else { ("", "") };
@@ -416,7 +385,7 @@ impl<'a> Printer<'a> {
         let w = format!("w{}", self.fresh);
         let at = format!("({} + {})", p.text, wrap(i));
         let read = match via {
-            Via::Stream => format!("kir_stream{at}"),
+            Via::Stream => format!("load_stream{at}"),
             _ => format!("*(const {ty}*){at}"),
         };
         self.line(format!("{ty} {w} = {read};"));
@@ -449,8 +418,7 @@ impl<'a> Printer<'a> {
                 let v = format!("{}_{}", local(value), w * per + j);
                 let raw = match p.form {
                     Form::F32 => format!("__float_as_uint({v})"),
-                    Form::Bf16 => format!("kir_to_bf16({v})"),
-                    Form::F16 => format!("kir_to_f16({v})"),
+                    Form::Bf16 => format!("bf16_bits_rn({v})"),
                     _ if bits == 32 => format!("(unsigned){v}"),
                     _ => format!("((unsigned){v} & 0xffu)"),
                 };
@@ -698,6 +666,18 @@ pub fn emit_functions(kernels: &[&Kernel]) -> Result<String, String> {
     Ok(seen.iter().map(|(n, t)| once(n, t)).collect())
 }
 
+const SHARED_HELPERS: [&str; 2] = ["bf16_bits_rn", "load_stream"];
+
+fn from_prelude(name: &str) -> &'static str {
+    let all = super::ops::PRELUDE;
+    let found = all.find(&format!(" {name}(")).and_then(|at| Some(&all[all[..at].rfind("__device__")?..at + all[at..].find("\n}\n")? + 3]));
+    found.expect("the prelude holds this helper")
+}
+
+pub(super) fn given() -> String {
+    SHARED_HELPERS.map(|n| format!("#define KIR_HAS_{n}\n")).concat()
+}
+
 pub fn helpers(text: &str) -> String {
-    HELPERS.iter().filter(|(n, _)| text.contains(&format!("{n}("))).map(|(n, t)| once(n, t)).collect()
+    SHARED_HELPERS.iter().filter(|n| text.contains(&format!("{n}("))).map(|n| once(n, from_prelude(n))).collect()
 }

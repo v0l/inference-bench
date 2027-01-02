@@ -1,6 +1,6 @@
 use crate::ops::{OpsShape, f32_literal};
 
-const PRELUDE: &str = include_str!("prelude.cu");
+pub(super) const PRELUDE: &str = include_str!("prelude.cu");
 
 pub fn emit_ops(s: &OpsShape) -> Result<crate::KirSource, String> {
     let gated = match &s.gated {
@@ -42,7 +42,7 @@ constexpr int MXFP8_GROUP = {mxfp8_group};
 #define GATED_BODY(g, u) ({gated})
 #define EXPERT_GATED_BODY(g, u) ({expert})
 #define MAPPED_BODY(x) ({mapped})
-{e8m0}{PRELUDE}",
+{e8m0}{PRELUDE}{given}",
         hidden = s.hidden,
         inter = s.inter,
         vocab = s.vocab,
@@ -55,6 +55,7 @@ constexpr int MXFP8_GROUP = {mxfp8_group};
         embed_scale = f32_literal(s.embed_scale),
         q8_group = s.q8_group,
         mxfp8_group = crate::gemm::MXFP8_GROUP,
+        given = super::ir::given(),
         e8m0 = super::dequant::scale_f32("e8m0_to_f32", crate::dequant::Scale::E8m0),
         fp8_block = s.fp8_block,
     )))

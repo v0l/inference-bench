@@ -125,6 +125,13 @@ fn a_nest_can_still_pack_e4m3() {
 }
 
 #[test]
+fn f16_buffers_are_refused_by_name() {
+    let src = "kernel k per block threads 32 { param x: f16[_] activation read; param y: f32[_] activation write; y[0] = x[0]; }";
+    let got = build(src).unwrap_err();
+    assert!(got.contains("no f16 buffers yet"), "{got}");
+}
+
+#[test]
 fn an_oversized_shared_array_is_an_error() {
     refused("32", "", "shared s: f32[2000000000, 2000000000, 2000000000]; y[0] = 1.0;", "shared");
 }

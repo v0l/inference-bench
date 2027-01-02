@@ -180,11 +180,11 @@ fn grid_stride(n: &str, step: usize) -> String {
     }
 }
 
-pub fn gumbel(d: Dialect) -> String {
+pub fn gumbel(d: Dialect) -> Option<String> {
     let [a, b, c] = HASH_SEED;
     let mut s = String::new();
     match d {
-        Dialect::Cuda => unreachable!("CUDA sampling is a .kir file"),
+        Dialect::Cuda => return None,
         Dialect::Wgsl => {
             let _ = writeln!(s, "fn gumbel(seed: u32, step: u32, i: u32) -> f32 {{");
             let _ = writeln!(s, "    var x = seed * {a}u + step * {b}u + i * {c}u + 1u;");
@@ -203,7 +203,7 @@ pub fn gumbel(d: Dialect) -> String {
             let _ = writeln!(s, "    return -metal::log(-metal::log(u));\n}}");
         }
     }
-    s
+    Some(s)
 }
 
 pub(crate) fn argmax_tree(d: Dialect, half: &str) -> String {
@@ -454,7 +454,7 @@ fn main(@builtin(local_invocation_index) li: u32) {{
 }}
 ",
         wgsl_bindings(&[("logits", "read", "f32"), ("tokens", "read_write", "u32")]),
-        gumbel(Dialect::Wgsl),
+        gumbel(Dialect::Wgsl).expect("WGSL has a gumbel"),
         argmax_tree(Dialect::Wgsl, &format!("{}u", threads / 2)),
     )
 }

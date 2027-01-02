@@ -191,7 +191,7 @@ impl Flow {
     }
 
     pub fn param(&mut self, p: &Param) -> Result<(), String> {
-        let form = form_of(p.ty);
+        let form = loadable(p.name, form_of(p.ty))?;
         if p.role == Role::Value {
             let ty = value::elem(form)?;
             return self.define(p.name, Def { ty, bits: 0, kind: Kind::Let });
@@ -201,6 +201,7 @@ impl Flow {
     }
 
     pub fn arg(&mut self, a: &Arg, whole_block: bool) -> Result<(), String> {
+        loadable(&a.name, a.form)?;
         let ty = value::elem(a.form)?;
         let bits = if whole_block { 0 } else { BLOCK };
         let Some(sizes) = &a.sizes else { return self.define(&a.name, Def { ty, bits, kind: Kind::Let }) };
@@ -327,6 +328,7 @@ impl Flow {
             return Err(format!("shared {n} needs sizes known when the kernel is built, {u} is not a symbol"));
         }
         let dims = if sizes.is_empty() { vec![name(ANY)] } else { sizes.clone() };
+        loadable(n, form)?;
         self.define(n, Def { ty: value::elem(form)?, bits: 0, kind: Kind::Buffer { form, dims: vec![name(ANY)], write: true, shared: true } })?;
         self.dims(n, dims)?;
         self.shared.push((n.to_string(), form, sizes));
@@ -994,6 +996,13 @@ fn constant_fits(e: &Ex, from: Ty, t: Ty) -> bool {
         Ty::U64 | Ty::Size => v >= 0,
         Ty::I64 | Ty::F32 | Ty::F64 => true,
     }
+}
+
+fn loadable(n: &str, form: Form) -> Result<Form, String> {
+    if form == Form::F16 {
+        return Err(format!("{n}: a kernel of statements has no f16 buffers yet; use bf16 or f32"));
+    }
+    Ok(form)
 }
 
 fn wide_fits(form: Form, width: u32) -> Result<(), String> {

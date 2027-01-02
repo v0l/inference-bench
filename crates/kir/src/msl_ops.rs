@@ -56,7 +56,7 @@ pub fn prim_module(k: &PrimKernel) -> Result<String, String> {
         s.push('\n');
     }
     if matches!(k.prim, Prim::Sample { .. }) {
-        s.push_str(&gumbel(Dialect::Msl));
+        s.push_str(&gumbel(Dialect::Msl).expect("MSL has a gumbel"));
         s.push('\n');
     }
     s.push_str(&prim(k)?);

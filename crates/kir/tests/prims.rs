@@ -83,11 +83,13 @@ fn rope_frequency_is_one_builder_for_both_dialects() {
 }
 
 #[test]
-fn gumbel_is_one_hash_for_both_dialects() {
-    let cuda = kir::prims::gumbel(kir::Dialect::Cuda);
-    let wgsl = kir::prims::gumbel(kir::Dialect::Wgsl);
-    for c in ["747796405u", "2891336453u", "2246822519u", "2246822507u", "3266489909u", "16777216.0"] {
-        assert!(cuda.contains(c) && wgsl.contains(c), "{c}");
+fn gumbel_is_one_hash_in_kir_wgsl_and_msl() {
+    assert!(kir::prims::gumbel(kir::Dialect::Cuda).is_none());
+    let kir = include_str!("../../specrt/kernels/sampling.kir");
+    let wgsl = kir::prims::gumbel(kir::Dialect::Wgsl).unwrap();
+    let msl = kir::prims::gumbel(kir::Dialect::Msl).unwrap();
+    for c in ["747796405", "2891336453", "2246822519", "2246822507", "3266489909", "16777216.0"] {
+        assert!(kir.contains(c) && wgsl.contains(c) && msl.contains(c), "{c}");
     }
 }
 
