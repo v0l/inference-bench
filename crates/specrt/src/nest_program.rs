@@ -21,8 +21,7 @@ pub fn tensor(dims: &[usize], v: Vec<f32>) -> Result<Arc<Tensor>> {
 }
 
 fn embedded(path: &str) -> Option<String> {
-    let spec = path.strip_prefix("specs/").and_then(|name| crate::spec::EMBEDDED.iter().find(|(n, _)| *n == name));
-    spec.or_else(|| KERNEL_FILES.iter().find(|(n, _)| *n == path)).map(|(_, t)| t.to_string())
+    crate::spec::embedded_source(path)
 }
 
 impl Program {

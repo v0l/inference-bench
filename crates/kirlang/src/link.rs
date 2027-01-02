@@ -1,4 +1,4 @@
-use crate::ast::{Function, Module, Shape};
+use crate::ast::{Function, Module};
 use crate::{Diagnostic, Span, check, lex, parse};
 use std::collections::BTreeMap;
 
@@ -8,6 +8,7 @@ pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub struct Linked {
     pub module: Module,
     pub sources: Vec<(String, String)>,
+    pub own: Vec<String>,
 }
 
 impl Linked {
@@ -76,6 +77,9 @@ impl Linker<'_> {
         let mut visible: Vec<Function> = Vec::new();
         for (name, span) in std::mem::take(&mut m.imports) {
             let next = beside(path, &name);
+            if name.starts_with('/') || next == ".." || next.starts_with("../") {
+                return Err(at(path, span, format!("{name} leaves the spec root")));
+            }
             if self.open.contains(&next) {
                 return Err(at(path, span, format!("import cycle: {} -> {next}", self.open.join(" -> "))));
             }
@@ -95,9 +99,7 @@ impl Linker<'_> {
         visible.extend(m.functions.iter().cloned());
         for k in &mut m.kernels {
             self.claim(path, &k.name)?;
-            if k.shape == Shape::Nest {
-                k.functions = visible.clone();
-            }
+            k.functions = visible.clone();
         }
         let mut errors = check::check(&m);
         if errors.is_empty() {
@@ -107,6 +109,7 @@ impl Linker<'_> {
         if !errors.is_empty() {
             return Err(errors.iter().map(|d| format!("{path}:{d}")).collect::<Vec<_>>().join("\n"));
         }
+        self.out.own = m.kernels.iter().map(|k| k.name.text.clone()).collect();
         self.out.module.functions.append(&mut m.functions);
         self.out.module.kernels.append(&mut m.kernels);
         for b in &m.blocks {
@@ -123,6 +126,13 @@ impl Linker<'_> {
         self.open.pop();
         Ok(())
     }
+}
+
+pub fn file(path: &std::path::Path) -> Result<Linked, String> {
+    let full = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = full.parent().and_then(|dir| dir.parent()).unwrap_or(std::path::Path::new("/"));
+    let name = full.strip_prefix(root).ok().and_then(|p| p.to_str()).ok_or_else(|| format!("{}: not a readable file name", path.display()))?;
+    link(name, &|p| std::fs::read_to_string(root.join(p)).ok()).map_err(|e| e.replace(name, &path.display().to_string()))
 }
 
 pub fn link(path: &str, lookup: Lookup) -> Result<Linked, String> {

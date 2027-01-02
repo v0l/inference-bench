@@ -264,7 +264,7 @@ fn put(dir: &Path, file: &str, text: &str) {
 }
 
 fn kernel_text(name: &str) -> String {
-    EMBEDDED.iter().find(|(n, _)| *n == "attention_split.kir").unwrap().1.replace("kir-kernel attention_split {", &format!("kir-kernel {name} {{"))
+    EMBEDDED.iter().find(|(n, _)| *n == "qk_norm_rope.kir").unwrap().1.replace("kernel qk_norm_rope ", &format!("kernel {name} "))
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
     let r = rig();
     let data = temp("kerneldesc");
     let store = SpecStore::new(&data);
-    r.publish(&[file("attention_split.kir", &kernel_text("attention_split")), file("my_split.kir", &kernel_text("my_split"))], "v1", "c1");
+    r.publish(&[file("qk_norm_rope.kir", &kernel_text("qk_norm_rope")), file("my_split.kir", &kernel_text("my_split"))], "v1", "c1");
     assert!(matches!(store.update(&r.cfg).unwrap(), Outcome::Updated(_)));
     let all = list(&layers(&store, &[], &[]));
     assert!(all.iter().any(|l| l.name == "my_split" && l.loadable()), "kernel description listed: {:?}", all.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
@@ -280,8 +280,8 @@ fn a_downloaded_kernel_description_installs_and_is_listed() {
     assert!(texts.iter().any(|t| t.contains("my_split")));
     let registry = specrt::kir_kernel::Registry::from_texts(texts.iter().map(String::as_str)).unwrap();
     assert!(registry.get("my_split").is_some());
-    assert_eq!(registry.get("attention_split").unwrap().name, "attention_split");
-    assert!(registry.descriptions().count() >= 9);
+    assert_eq!(registry.get("qk_norm_rope").unwrap().name, "qk_norm_rope");
+    assert!(registry.descriptions().count() >= 2);
     install_families(&layers(&store, &[], &[]));
     assert!(specrt::kir_kernel::Registry::active().get("my_split").is_some());
 }

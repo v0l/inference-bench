@@ -401,7 +401,7 @@ fn symbols(toml: &str) -> Vec<String> {
     out
 }
 
-const GROUP_MAP_STATEMENTS: [&str; 28] = [
+const GROUP_MAP_STATEMENTS: [&str; 27] = [
     "delta_gated_norm",
     "delta_qk_norm",
     "engram_gate",
@@ -420,7 +420,6 @@ const GROUP_MAP_STATEMENTS: [&str; 28] = [
     "hy4_out_gate",
     "ihc_coef_post",
     "ihc_coef_pre",
-    "ihc_head_coef",
     "latent_proj_in",
     "latent_proj_norm",
     "latent_proj_out",
@@ -668,7 +667,7 @@ fn matvec_shape(syms: &[String]) -> Shape {
 #[test]
 fn head_matvec_statements_lower_byte_identical_to_their_toml() {
     let names = head_matvec_names();
-    assert_eq!(names.len(), 43);
+    assert_eq!(names.len(), 42);
     for name in names {
         let toml = std::fs::read_to_string(dir().join("../reference").join(format!("{name}.toml"))).unwrap();
         let src = std::fs::read_to_string(kir_path(&name)).unwrap();

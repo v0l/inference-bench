@@ -90,6 +90,7 @@ struct Lower<'a> {
 }
 
 pub fn toml(k: &Kernel) -> R<String> {
+    let k = &crate::nest::expand(k)?;
     let width = k.extent.text();
     Lower { k, width }.run()
 }

@@ -65,7 +65,7 @@ number   = digit { digit } [ "." { digit } ] [ ( "e" | "E" ) [ "+" | "-" ] digit
 
 Whitespace separates tokens; `//` starts a comment to the end of the line. Keywords: `kernel over per threads row element group param const word let keep reduce sum max stored scale activation weight value read write`. The names `i`, `row`, `grp` and `width` are the axes and the extent; they cannot be redefined.
 
-A `per nest` kernel names its own axes, reads buffers with one index per axis (a read outside a buffer is zero), folds with `sum(i < n: ...)` or `max(...)`, and stores once. `act f;` names an activation the caller may give with `act`; without one it is left out. A block declares buffers and calls kernels and blocks by name. An import path is relative to the importing file; a missing file, a cycle and a name defined twice are errors.
+A `per nest` kernel names its own axes, reads buffers with one index per axis (a read outside a buffer is zero), folds with `sum(i < n: ...)` or `max(...)`, and stores once. `act f;` names an activation the caller may give with `act`; without one it is left out. A block declares buffers and calls kernels and blocks by name. An import path is relative to the importing file and may not leave the spec root; a missing file, a cycle and a name defined twice are errors. Kernels of every shape may call imported functions. A spec file read from disk takes an import from beside it first, then from the embedded set.
 
 ## Types
 

@@ -780,7 +780,7 @@
       },
       {
         "op": "kernel",
-        "kernel": "v41_engram_gather_int4",
+        "kernel": "v41_engram_gather",
         "grid": [
           "engram_heads",
           "rows"
@@ -805,7 +805,7 @@
       },
       {
         "op": "kernel",
-        "kernel": "v41_engram_key",
+        "kernel": "engram_key_proj",
         "grid": [
           "streams",
           "rows",

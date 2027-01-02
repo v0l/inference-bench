@@ -129,7 +129,7 @@ impl Parser {
                 m.kernels.push(self.kernel()?);
             }
         }
-        for k in m.kernels.iter_mut().filter(|k| k.shape == Shape::Nest) {
+        for k in &mut m.kernels {
             k.functions = m.functions.clone();
         }
         Ok(m)

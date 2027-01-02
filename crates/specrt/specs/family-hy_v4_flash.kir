@@ -153,7 +153,7 @@ family hy_v4_flash {
             { bind = { g = { buffer = "x" }, w = { len = "hidden", weight = "post_proj_norm.weight" }, x = { buffer = "x" }, y = { buffer = "x" } }, grid = ["1", "rows"], kernel = "ihc_norm", op = "post" },
             { bind = { a = { buffer = "x" }, c = { buffer = "hc_post" }, x = { buffer = "streams" } }, grid = ["hc_blocks", "rows"], kernel = "ihc_add", op = "post" },
             { bind = { w = { len = "hc_streams * hc_width", weight = "hc_fn" }, x = { buffer = "streams" }, y = { buffer = "hc_raw" } }, grid = ["1", "rows", "floor((hc_streams + warps - 1) / warps)"], kernel = "ihc_head_mix", op = "collapse" },
-            { bind = { base = { len = "hc_streams", weight = "hc_base" }, coef = { buffer = "hc_pre" }, raw = { buffer = "hc_raw" }, scale = { len = "1", weight = "hc_scale" }, streams = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "ihc_head_coef", op = "collapse" },
+            { bind = { base = { len = "hc_streams", weight = "hc_base" }, coef = { buffer = "hc_pre" }, raw = { buffer = "hc_raw" }, scale = { len = "1", weight = "hc_scale" }, streams = { buffer = "streams" } }, grid = ["hc_streams", "rows"], kernel = "ihc_coef_pre", op = "collapse" },
             { bind = { a = { buffer = "streams" }, c = { buffer = "hc_pre" }, y = { buffer = "x" } }, grid = ["hc_blocks", "rows"], kernel = "ihc_collapse", op = "collapse" },
         ];
         params {

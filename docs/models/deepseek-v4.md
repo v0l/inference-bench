@@ -57,7 +57,7 @@ Notation: token position `p`, layer `l`, `r = compress_ratios[l]`, `rms(v, w) = 
 | Candidate blocks | `v41_topk` (`index_topk` with `candidates`, `block`) writes the `cand` scratch on the candidate source (`cand_mode` 1) and masks later index sources to it (`cand_mode` 2) |
 | Attention | `v41_attn` (`scan_attention` over the window plus `[blocks]` with `slot`) on compressed layers, `v4_swa_attn` on sliding layers |
 | mHC | `[hyper] carry = true`, `head = ""` |
-| Engram | `[prelude]` on `engram_layer_ids`: `v41_engram_hash` (`token_hash` with the map from `[prelude.token_map]`, orders 2 to 4), `v41_engram_gather`, `v41_engram_key`, `v41_engram_value`, `v41_engram_gate` |
+| Engram | `[prelude]` on `engram_layer_ids`: `v41_engram_hash` (`token_hash` with the map from `[prelude.token_map]`, orders 2 to 4), `v41_engram_gather`, `engram_key_proj`, `v41_engram_value`, `v41_engram_gate` |
 | Names | `[tensors]` maps the raw DeepSeek names (`layers.N.attn.wq_a`, `ffn.experts.E.w1`) to the V4 ones |
 
 Test: `crates/specrt/tests/v41_model.rs` on `tests/fixtures/tiny-deepseek-v41` (6 layers: ratios 0, 2, 2, 2, 1, 1; kv sources 1 and 4; index sources 1, 3, 4; candidate source 1 with 3 blocks of 4; Engram on layers 2 and 4 with orders 2 to 4; 2 streams). The reference is `scripts/tiny_deepseek_v41.py`, a plain torch port of the vLLM modules run on the CPU, which also writes the fixture and its word level tokenizer. `scripts/check_v41_reference.py` runs vLLM's own kernels (`fused_save_compress_norm` for ratios 1 and 2, `select_candidate_blocks` and `apply_candidate_mask`, `_hash_ids_kernel`, `_fused_engram_post_wkv_kernel`) on GPU1 against the port: compressor 1e-2 (bf16 latent), the rest equal or 4.8e-7. CPU: the nested config, layer kinds and values, slots of shared state, the stage cut rule, the plan, the module and the token map. GPU1: prefill max abs 3.9e-5 and 32 equal greedy decode steps, and four red checks (no Engram, no candidate blocks, no carried pre mix, the wrong kv source) that each miss by more than 1.3.
@@ -95,7 +95,7 @@ Compute per token, measured. The stage busy time contains the router sync wait (
 | Kernel | Stage 0 ms | Stage 1 ms | Launches per token (per stage) |
 |---|---|---|---|
 | `v4_o_group` (grouped o projection) | 39.5 | 40.9 | 20 |
-| `v41_engram_key` | 29.6 | 0 | 2 |
+| `engram_key_proj` | 29.6 | 0 | 2 |
 | `v41_engram_value` | 28.4 | 0 | 2 |
 | `v4_q_matvec` | 8.4 | 8.5 | 20 |
 | `hyper_carry_pre` | 5.3 | 5.2 | 40 |

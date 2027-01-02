@@ -88,7 +88,7 @@ fn the_plan_validates_and_the_module_builds() {
         specrt::signature::validate_plan(&plan, &spec).unwrap_or_else(|e| panic!("{phase:?}: {e:#}"));
     }
     let module = specrt::codegen::Module::generate_kv(&spec, 256, 1, &kir::Target::sm_120()).unwrap_or_else(|e| panic!("{e:#}"));
-    for k in ["ihc_mix", "ihc_coef_pre", "ihc_coef_post", "ihc_collapse", "ihc_add", "ihc_head_coef", "hy4_swa_attention", "hy4_dsa_attention", "hy4_index_topk", "hy4_ik_pool", "hy4_out_gate"] {
+    for k in ["ihc_mix", "ihc_coef_pre", "ihc_coef_post", "ihc_collapse", "ihc_add", "hy4_swa_attention", "hy4_dsa_attention", "hy4_index_topk", "hy4_ik_pool", "hy4_out_gate"] {
         assert!(module.kernels.contains(&k) && module.source.contains(&format!("{k}(")), "{k}");
     }
     assert!(module.source.contains("#define EXPERT_GATED_BODY(g, u) (") && module.source.contains("fminf(g, 1.5e0f)"), "the clamp reaches the routed experts");

@@ -13,7 +13,8 @@ fn main() {
         let path = dir.join(name);
         println!("cargo:rerun-if-changed={}", path.display());
         let src = std::fs::read_to_string(&path).unwrap();
-        let text = kirlang::convert::to_toml(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let sibling = |p: &str| std::fs::read_to_string(dir.with_file_name("").join(p)).ok();
+        let text = kirlang::convert::to_toml_at(&format!("specs/{name}"), &src, &sibling).unwrap_or_else(|e| panic!("{name}: {e}"));
         converted.push_str(&format!("    {text:?},\n"));
         table.push_str(&format!("    ({name:?}, include_str!({:?})),\n", path.display().to_string()));
     }

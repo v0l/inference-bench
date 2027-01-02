@@ -65,6 +65,42 @@ fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize, call: Opt
     })
 }
 
+pub fn expand(k: &Kernel) -> Result<Kernel, Diagnostic> {
+    let mut calls = k.clone();
+    calls.functions.retain(|f| k.act.as_ref().is_none_or(|a| a.text != f.name.text));
+    calls.act = None;
+    let mut out = k.clone();
+    for item in &mut out.items {
+        expand_item(item, &calls)?;
+    }
+    Ok(out)
+}
+
+fn expand_item(item: &mut Item, k: &Kernel) -> Result<(), Diagnostic> {
+    let of = |e: &mut Expr| -> Result<(), Diagnostic> {
+        *e = inline(e, &[], k, 0, None)?;
+        Ok(())
+    };
+    match item {
+        Item::Let { rhs: Rhs::Expr(e) | Rhs::Series(_, e, _) | Rhs::Reduce(_, e, _), .. } => of(e),
+        Item::Store { dst, value } => {
+            of(&mut dst.index)?;
+            dst.more.iter_mut().try_for_each(of)?;
+            of(value)
+        }
+        Item::Scan { first, args, .. } => {
+            first.iter_mut().try_for_each(of)?;
+            args.iter_mut().try_for_each(|a| of(&mut a.1))
+        }
+        Item::Guard { when, item } => {
+            of(when)?;
+            expand_item(item, k)
+        }
+        Item::Require { cond } => of(cond),
+        _ => Ok(()),
+    }
+}
+
 impl Nester {
     fn bad(&mut self, span: Span, text: String) -> Expr {
         let d = Diagnostic::new(span, text);

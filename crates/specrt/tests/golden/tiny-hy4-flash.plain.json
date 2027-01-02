@@ -894,7 +894,7 @@
       },
       {
         "op": "collapse",
-        "kernel": "ihc_head_coef",
+        "kernel": "ihc_coef_pre",
         "grid": [
           "hc_streams",
           "rows"

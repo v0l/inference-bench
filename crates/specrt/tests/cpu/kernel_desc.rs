@@ -41,14 +41,13 @@ fn specs() -> Vec<Spec> {
 
 #[test]
 fn every_attention_kernel_equals_its_description_per_target() {
-    let registry = Registry::embedded();
     for spec in specs() {
         let shape = attention_shape(&spec, 1, 8192);
         for t in targets() {
             for (family, names) in families() {
                 for name in names {
                     let rust = kir::attention::AttentionKernel::new(&t, family, shape.clone()).unwrap();
-                    let d = registry.get(name).unwrap_or_else(|| panic!("no description {name}"));
+                    let d = kir::desc::Description::attention(name).unwrap();
                     let data = d.build_attention(&t, &specrt::codegen::attention_symbols(&spec, 1, 8192)).unwrap();
                     assert_eq!(data, rust, "{name} {}", spec.name);
                     assert_eq!(data.hash(), rust.hash(), "{name} {}", spec.name);
@@ -102,12 +101,15 @@ fn turing_target_selects_the_scalar_attention_path() {
 #[test]
 fn embedded_kernel_descriptions_parse_and_are_delivered() {
     let registry = Registry::embedded();
-    assert!(registry.descriptions().count() >= 8);
-    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "flash_attention", "flash_mma", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
+    assert!(registry.descriptions().count() >= 2);
+    for name in ["qk_norm_rope", "kv_norm_rope"] {
         assert!(registry.get(name).is_some(), "{name}");
     }
+    for (name, _) in kir::desc::ATTENTION {
+        assert!(kir::desc::Description::attention(name).is_ok(), "{name}");
+    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    for name in ["qk_norm_rope", "kv_norm_rope", "attention_split", "attention_reduce", "batch_decode_attention", "batch_decode_combine", "decode_step_combine"] {
+    for name in ["qk_norm_rope", "kv_norm_rope"] {
         let text = std::fs::read_to_string(dir.join(format!("{name}.kir"))).unwrap();
         assert!(matches!(check(&text), Ok(Checked::Kernel(_))), "{name}");
     }
@@ -115,16 +117,46 @@ fn embedded_kernel_descriptions_parse_and_are_delivered() {
 
 #[test]
 fn a_kernel_description_is_never_a_model_spec() {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/attention_split.kir")).unwrap();
-    assert!(Spec::parse(&text).is_err());
-    assert!(matches!(check(&text), Ok(Checked::Kernel(_))));
+    let text = kir::desc::ATTENTION[0].1;
+    assert!(Spec::parse(text).is_err());
+    assert!(matches!(check(text), Ok(Checked::Kernel(_))));
 }
 
 #[test]
 fn a_downloaded_kernel_description_installs_into_the_registry() {
-    let extra = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/batch_decode_combine.kir")).unwrap();
+    let extra = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/qk_norm_rope.kir")).unwrap();
     let registry = Registry::from_texts([extra.as_str()]).unwrap();
     assert_eq!(registry.descriptions().count(), 1);
-    assert!(registry.get("batch_decode_combine").is_some());
-    assert!(registry.get("attention_split").is_none());
+    assert!(registry.get("qk_norm_rope").is_some());
+    assert!(registry.get("kv_norm_rope").is_none());
+}
+
+#[test]
+fn an_edit_to_an_imported_file_changes_the_jit_key() {
+    let kernel =
+        "import \"../kernels/act.kir\";\nkernel k over t < dim(x, 0) per nest threads 256 {\n    param x: f32 activation read;\n    param y: f32 activation write;\n    y[t] = swoosh(x[t]);\n}\n";
+    let key = |act: &str| {
+        let lookup = |p: &str| match p {
+            "specs/k.kir" => Some(kernel.to_string()),
+            "kernels/act.kir" => Some(act.to_string()),
+            _ => None,
+        };
+        specrt::nest_cuda::module(&specrt::nest_program::Program::link("specs/k.kir", &lookup).unwrap()).unwrap().kir_hash
+    };
+    assert_eq!(key("fn swoosh(v) = max(v, 1);\n"), key("fn swoosh(v) = max(v, 1);\n"));
+    assert_ne!(key("fn swoosh(v) = max(v, 1);\n"), key("fn swoosh(v) = max(v, 2);\n"));
+}
+
+#[test]
+fn a_spec_file_on_disk_resolves_the_imports_beside_it() {
+    let dir = std::env::temp_dir().join(format!("specrt-import-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("specs")).unwrap();
+    std::fs::create_dir_all(dir.join("kernels")).unwrap();
+    std::fs::write(dir.join("kernels/act.kir"), "fn swoosh(v) = max(v, 0);\n").unwrap();
+    let file = dir.join("specs/mine.kir");
+    std::fs::write(&file, "import \"../kernels/act.kir\";\nkernel mine over width per group threads 32 {\n    param x: f32 activation read;\n    param y: f32 activation write;\n    let v = x[row * width + i];\n    y[row * width + i] = swoosh(v);\n}\n").unwrap();
+    let text = specrt::spec::read(&file).unwrap();
+    assert!(matches!(check(&text), Ok(Checked::Kernel(name)) if name == "mine"));
+    assert!(Registry::from_texts([text.as_str()]).unwrap().get("mine").is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

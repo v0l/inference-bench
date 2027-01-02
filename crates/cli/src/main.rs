@@ -504,11 +504,10 @@ fn kirlang_command(cmd: &KirlangCmd) -> Result<()> {
         KirlangCmd::Convert { file, write } => return kirlang_convert(file, *write),
         KirlangCmd::Check { file } | KirlangCmd::Emit { file, .. } => file,
     };
-    let src = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
     let path = file.display().to_string();
     let out = match cmd {
-        KirlangCmd::Check { .. } => kirlang::cli::check(&path, &src),
-        KirlangCmd::Emit { target, sets, .. } => kirlang::cli::emit_file(&path, &src, target, sets),
+        KirlangCmd::Check { .. } => kirlang::cli::check(&path),
+        KirlangCmd::Emit { target, sets, .. } => kirlang::cli::emit_file(&path, target, sets),
         KirlangCmd::Convert { .. } => unreachable!(),
     };
     match out {

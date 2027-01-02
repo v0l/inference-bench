@@ -1,4 +1,4 @@
-use crate::{Shape, emit, lower, parse};
+use crate::{Shape, emit, link, lower};
 
 pub fn target(name: &str) -> Result<kir::Target, String> {
     match name {
@@ -20,16 +20,18 @@ pub fn shape(sets: &[String]) -> Result<Shape, String> {
     Ok(s)
 }
 
-pub fn check(path: &str, src: &str) -> Result<String, String> {
-    let m = parse(src).map_err(|e| prefixed(path, &e.to_string()))?;
-    let names: Vec<&str> = m.kernels.iter().map(|k| k.name.text.as_str()).collect();
+pub fn check(path: &str) -> Result<String, String> {
+    let linked = link::file(path.as_ref())?;
+    let names: Vec<&str> = linked.own.iter().map(String::as_str).collect();
     Ok(format!("{path}: {} kernel(s) ok: {}\n", names.len(), names.join(", ")))
 }
 
-pub fn emit_file(path: &str, src: &str, target_name: &str, sets: &[String]) -> Result<String, String> {
+pub fn emit_file(path: &str, target_name: &str, sets: &[String]) -> Result<String, String> {
     let t = target(target_name)?;
     let s = shape(sets)?;
-    let m = parse(src).map_err(|e| prefixed(path, &e.to_string()))?;
+    let linked = link::file(path.as_ref())?;
+    let mut m = linked.module;
+    m.kernels.retain(|k| linked.own.contains(&k.name.text));
     let kernels = lower(&m, &t, &s).map_err(|e| prefixed(path, &e.to_string()))?;
     emit(&kernels).map_err(|e| format!("{path}: {e}"))
 }

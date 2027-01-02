@@ -219,8 +219,12 @@ pub fn table_of(text: &str) -> Option<toml::Table> {
     toml::from_str(&specrt::spec::normalize(text).ok()?).ok()
 }
 
+fn read_spec(path: &Path) -> Option<String> {
+    specrt::spec::read(path).inspect_err(|e| tracing::warn!(file = %path.display(), error = %format!("{e:#}"), "skipping a spec file")).ok()
+}
+
 fn read_listed(path: &Path, dir: &SpecDir) -> Option<Listed> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = read_spec(path)?;
     let table = table_of(&text)?;
     let name = table.get("name").and_then(|v| v.as_str())?.to_string();
     let problem = match check(&text) {
@@ -284,7 +288,7 @@ fn files_where(layers: &[SpecDir], keep: impl Fn(&toml::Table) -> bool) -> Vec<(
     let mut out = Vec::new();
     for layer in layers {
         for path in toml_files(&layer.path) {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Some(text) = read_spec(&path) else { continue };
             if table_of(&text).is_some_and(|t| keep(&t)) {
                 out.push((path, text, layer.origin.clone()));
             }
@@ -715,6 +719,8 @@ impl SpecStore {
             }
             Ok(())
         };
+        let downloaded: BTreeMap<String, String> = extracted.files.iter().filter_map(|(file, bytes)| Some((file.clone(), String::from_utf8(bytes.clone()).ok()?))).collect();
+        let beside = |p: &str| downloaded.get(p.strip_prefix("specs/")?).cloned();
         for (file, bytes) in extracted.files {
             let text = match String::from_utf8(bytes) {
                 Ok(t) => t,
@@ -723,7 +729,7 @@ impl SpecStore {
                     continue;
                 }
             };
-            if let Err(e) = check(&text) {
+            if let Err(e) = specrt::spec::resolve(&file, text.clone(), &beside).and_then(|t| check(&t)) {
                 keep_old(&file, format!("{e:#}"), &mut changes, &mut written)?;
                 continue;
             }

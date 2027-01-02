@@ -18,13 +18,46 @@ pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>> {
     if let Some(i) = EMBEDDED.iter().position(|(_, t)| *t == text) {
         return Ok(EMBEDDED_TOML[i].into());
     }
+    if kirlang::convert::imports(text) {
+        return kirlang::convert::to_toml_at("specs/this.kir", text, &embedded_source).map(Into::into).map_err(|e| anyhow::anyhow!("{e}"));
+    }
     kirlang::convert::normalize(text).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+pub fn embedded_source(path: &str) -> Option<String> {
+    let spec = path.strip_prefix("specs/").and_then(|name| EMBEDDED.iter().find(|(n, _)| *n == name));
+    spec.or_else(|| crate::nest_program::KERNEL_FILES.iter().find(|(n, _)| *n == path)).map(|(_, t)| t.to_string())
+}
+
+const RESOLVED: &str = "# imports resolved\n";
+
+pub fn resolve(name: &str, text: String, beside: &dyn Fn(&str) -> Option<String>) -> Result<String> {
+    let path = format!("specs/{name}");
+    let lookup = |p: &str| if p == path { Some(text.clone()) } else { beside(p).or_else(|| embedded_source(p)) };
+    if kirlang::convert::split(&text).is_some() {
+        kirlang::link::link(&path, &lookup).map_err(|e| anyhow::anyhow!("{e}"))?;
+    } else if kirlang::convert::imports(&text) {
+        return kirlang::convert::to_toml_at(&path, &text, &lookup).map(|t| format!("{RESOLVED}{t}")).map_err(|e| anyhow::anyhow!("{e}"));
+    }
+    Ok(text)
+}
+
+pub fn read(path: &std::path::Path) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Ok(text) };
+    resolve(name, text, &|p| {
+        std::fs::read_to_string(match p.strip_prefix("specs/") {
+            Some(file) => dir.join(file),
+            None => dir.join("..").join(p),
+        })
+        .ok()
+    })
 }
 
 pub const TOML_SPECS_ACCEPTED: bool = true;
 
 pub fn is_kir_text(text: &str) -> bool {
-    kirlang::convert::split(text).is_some() || kir::module::is_module(text) || kir::module::is_native_kernel(text)
+    kirlang::convert::is_kir(text)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +85,7 @@ fn rename_old_ids(value: &toml::Table) -> Option<toml::Table> {
 }
 
 pub fn check(text: &str) -> Result<Checked> {
-    if !is_kir_text(text) {
+    if !is_kir_text(text) && !text.starts_with(RESOLVED) {
         if !TOML_SPECS_ACCEPTED {
             bail!("TOML specs are no longer read: convert this file with `inference-bench kirlang convert --write FILE.toml` and use the .kir file");
         }
@@ -2669,7 +2702,7 @@ fn parse_rope_scaling(rope: &crate::family::FamilyRope, value: Option<&serde_jso
 
 impl Spec {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let text = read(path)?;
         let mut spec = Self::parse(&text).with_context(|| path.display().to_string())?;
         let beside = path.with_extension("hotlist");
         if spec.runtime.offload.hotlist.is_none() && beside.exists() {

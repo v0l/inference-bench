@@ -53,6 +53,17 @@ pub fn check(m: &Module) -> Vec<Diagnostic> {
         if m.kernels[..n].iter().any(|o| o.name.text == k.name.text) {
             errors.push(Diagnostic::new(k.name.span, format!("kernel {:?} is defined twice", k.name.text)));
         }
+        let expanded = match k.shape {
+            Shape::Nest => None,
+            _ => match crate::nest::expand(k) {
+                Ok(k) => Some(k),
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            },
+        };
+        let k = expanded.as_ref().unwrap_or(k);
         let mut s = Scope {
             kernel: k,
             defs: Vec::new(),

@@ -46,6 +46,43 @@ fn the_hash_changes_with_an_imported_file() {
 }
 
 #[test]
+fn an_import_may_not_leave_the_spec_root() {
+    for path in ["../../x.kir", "../..", "/etc/x.kir"] {
+        let text = format!("import \"{path}\";\n");
+        let e = with(&[("specs/m.kir", &text), ("../x.kir", ACT), ("/etc/x.kir", ACT)]).unwrap_err();
+        assert!(e.starts_with(&format!("specs/m.kir:1:8: {path} leaves the spec root")), "{e}");
+    }
+}
+
+#[test]
+fn kernels_of_every_shape_call_imported_functions() {
+    let own = "kernel gather over width per group threads 32 {\n    param x: f32 activation read;\n    param y: f32 activation write;\n    let v = x[row * width + i];\n    y[row * width + i] = swoosh(v);\n}\n";
+    let imported = format!("import \"../kernels/act.kir\";\n{own}");
+    let written = own.replace("swoosh(v)", "max(v, 0)");
+    let files = |p: &str| (p == "kernels/act.kir").then(|| ACT.to_string());
+    let toml = kirlang::convert::to_toml_at("specs/g.kir", &imported, &files).unwrap();
+    assert_eq!(toml, kirlang::convert::to_toml(&written).unwrap());
+    let other = |p: &str| (p == "kernels/act.kir").then(|| "fn swoosh(v) = max(v, 1);\n".to_string());
+    assert_ne!(toml, kirlang::convert::to_toml_at("specs/g.kir", &imported, &other).unwrap());
+}
+
+#[test]
+fn check_and_emit_read_imports_from_disk() {
+    let dir = std::env::temp_dir().join(format!("kirlang-import-{}", std::process::id()));
+    for (file, text) in [("kernels/act.kir", ACT), ("kernels/linear.kir", LINEAR), ("specs/m.kir", MODEL)] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let path = dir.join("specs/m.kir").display().to_string();
+    assert_eq!(kirlang::cli::check(&path).unwrap(), format!("{path}: 1 kernel(s) ok: mine\n"));
+    assert!(kirlang::cli::emit_file(&path, "sm_120", &[]).unwrap().contains("mine("));
+    std::fs::remove_file(dir.join("kernels/act.kir")).unwrap();
+    let e = kirlang::cli::check(&path).unwrap_err();
+    assert!(e.contains("there is no file kernels/act.kir"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_text_without_a_file_cannot_import() {
     let e = kirlang::parse("import \"a.kir\";\n").unwrap_err().to_string();
     assert!(e.contains("1:8: this text has no file, so it cannot import a.kir"), "{e}");
