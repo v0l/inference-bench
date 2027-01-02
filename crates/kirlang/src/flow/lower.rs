@@ -89,6 +89,9 @@ impl Lower<'_> {
             if !self.flow.is_defined(&n.text) {
                 return Err(Diagnostic::new(n.span, format!("{} is not defined; a model value needs `symbol {}: i32;`", n.text, n.text)));
             }
+            if let Some(k) = self.flow.holds(&n.text) {
+                return Err(Diagnostic::new(n.span, format!("{0} holds {k} values, pick one with {0}[0]", n.text)));
+            }
             if self.flow.is_buffer(&n.text) {
                 return Err(Diagnostic::new(n.span, format!("{} is a buffer, index it", n.text)));
             }
@@ -209,7 +212,9 @@ impl Lower<'_> {
 
     fn fold(&mut self, f: &Fold, grid: bool) -> R<Vec<Ex>> {
         let mut out = Vec::new();
+        let taken = self.blocks;
         self.settle(&mut |l| {
+            l.blocks = taken;
             let s = l.open(&f.axis)?;
             l.stmts(&f.body)?;
             let when = match &f.when {
@@ -224,6 +229,7 @@ impl Lower<'_> {
             out = at(f.span, l.flow.end_fold(s, fold, when, v, grid))?;
             Ok(())
         })?;
+        self.blocks = taken;
         Ok(out)
     }
 
@@ -323,8 +329,11 @@ impl Lower<'_> {
                 Ok(())
             }),
             Stmt::For { axis, body } => self.settle(&mut |l| {
+                let taken = l.blocks;
                 let s = l.open(axis)?;
+                l.blocks += usize::from(axis.per.contains(&Place::Block));
                 l.stmts(body)?;
+                l.blocks = taken;
                 at(axis.var.span, l.flow.end_loop(s))
             }),
             Stmt::Atomic { old, word, dst, value } => {

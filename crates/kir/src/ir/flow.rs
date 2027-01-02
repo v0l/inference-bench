@@ -91,6 +91,7 @@ pub struct Spread {
     per: Vec<Per>,
     unroll: u32,
     outer: u8,
+    first: Ex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,7 @@ pub struct Routine {
     pub args: Vec<Arg>,
     pub returns: Vec<Ty>,
     pub whole_block: bool,
+    writes: bool,
     symbols: Vec<Symbol>,
     shared: Vec<Shared>,
     body: Vec<Stage>,
@@ -127,6 +129,7 @@ pub struct Flow {
     shared: Vec<Shared>,
     ctx: u8,
     fresh: usize,
+    wrote: bool,
 }
 
 impl value::Types for Flow {
@@ -164,7 +167,7 @@ fn simple(e: &Ex) -> bool {
 
 impl Default for Flow {
     fn default() -> Flow {
-        Flow { defs: BTreeMap::new(), frames: vec![Frame { stages: Vec::new(), names: Vec::new() }], shared: Vec::new(), ctx: 0, fresh: 0 }
+        Flow { defs: BTreeMap::new(), frames: vec![Frame { stages: Vec::new(), names: Vec::new() }], shared: Vec::new(), ctx: 0, fresh: 0, wrote: false }
     }
 }
 
@@ -237,6 +240,13 @@ impl Flow {
                 return Err(format!("{} works as one block, so its arguments are the same on every thread", f.name));
             }
         }
+        if f.writes && !f.whole_block {
+            if self.ctx != BLOCK {
+                return Err(format!("{} writes a buffer once per thread that calls it: call it in a loop spread per thread, or make it per block", f.name));
+            }
+            bits = BLOCK;
+        }
+        self.wrote |= f.writes;
         for (n, t) in names.iter().zip(&f.returns) {
             self.define(n, Def { ty: *t, bits, kind: Kind::Let })?;
         }
@@ -258,7 +268,8 @@ impl Flow {
 
     pub fn routine(mut self, name: &str, args: Vec<Arg>, returns: Vec<Ty>, whole_block: bool, symbols: Vec<Symbol>) -> Routine {
         let body = unroll(fuse_folds(self.close()));
-        Routine { name: name.to_string(), args, returns, whole_block, symbols, shared: self.shared, body }
+        let writes = self.wrote || Stage::any(&body, &|s| matches!(s, Stage::Store { .. } | Stage::Atomic { .. }));
+        Routine { writes, name: name.to_string(), args, returns, whole_block, symbols, shared: self.shared, body }
     }
 
     pub fn rank(&self, n: &str) -> Option<usize> {
@@ -320,6 +331,13 @@ impl Flow {
         self.dims(n, dims)?;
         self.shared.push((n.to_string(), form, sizes));
         Ok(())
+    }
+
+    pub fn holds(&self, n: &str) -> Option<u32> {
+        match self.defs.get(n)?.kind {
+            Kind::Wide(k) => Some(k),
+            _ => None,
+        }
     }
 
     pub fn is_buffer(&self, n: &str) -> bool {
@@ -400,7 +418,7 @@ impl Flow {
     }
 
     pub fn call(&self, f: &str, mut args: Vec<Ex>) -> Result<Ex, String> {
-        let s = value::sig(f).ok_or_else(|| format!("unknown function {f}"))?;
+        let s = value::sig(f).filter(|s| *s != value::Sig::Part).ok_or_else(|| format!("unknown function {f}"))?;
         if args.len() != s.arity() {
             return Err(format!("{f} takes {} arguments, not {}", s.arity(), args.len()));
         }
@@ -470,7 +488,9 @@ impl Flow {
     }
 
     pub fn held(&mut self, tag: &str, e: Ex) -> Result<Ex, String> {
-        if simple(&e) {
+        let mut read = Vec::new();
+        value::names(&e, &mut read);
+        if simple(&e) && !read.iter().any(|n| self.defs.get(n).is_some_and(|d| d.kind == Kind::Var)) {
             return Ok(e);
         }
         let n = self.temp(tag);
@@ -563,7 +583,7 @@ impl Flow {
         let by = self.by();
         let width = values.len() as u32;
         let held = match values.as_slice() {
-            [Ex::Name(n)] if !builtin(n) && n != "true" && n != "false" => n.clone(),
+            [Ex::Name(n)] if self.defs.get(n).is_some_and(|d| matches!(d.kind, Kind::Let | Kind::Var)) => n.clone(),
             [one] => {
                 let n = self.temp("s");
                 self.bind(&n, one.clone(), false)?;
@@ -709,6 +729,9 @@ impl Flow {
             return Err(format!("{var} runs over whole numbers, not {}", t.word()));
         }
         let end = self.held("e", end)?;
+        let start = self.held("o", start)?;
+        let step = self.held("d", step)?;
+        let first = start.clone();
         let (mut at, mut count) = (None, None);
         for p in per {
             let (i, n) = p.place();
@@ -730,7 +753,7 @@ impl Flow {
         self.open();
         self.define(var, Def { ty: t, bits: loose | bits, kind: Kind::Let })?;
         self.ctx |= bits | loose;
-        Ok(Spread { var: var.to_string(), start: Ix::value(from), end: Ix::value(end), step: Ix::value(by), ty: t, per: per.to_vec(), unroll: 1, outer })
+        Ok(Spread { var: var.to_string(), start: Ix::value(from), end: Ix::value(end), step: Ix::value(by), ty: t, per: per.to_vec(), unroll: 1, outer, first })
     }
 
     pub fn unroll(&self, s: &mut Spread, n: u32) -> Result<(), String> {
@@ -754,7 +777,11 @@ impl Flow {
             1 => Schedule::Thread,
             n => Schedule::Unroll(n),
         };
-        Stage::Loop { var: s.var.clone(), axis: s.var.clone(), start: s.start.clone(), end: s.end.clone(), step: s.step.clone(), schedule, owner, body }
+        let start = match (&s.start, s.unroll > 1 && s.ty == Ty::I64) {
+            (Ix::Value(e), true) => Ix::value(cast(Ty::I64, (**e).clone())),
+            (start, _) => start.clone(),
+        };
+        Stage::Loop { var: s.var.clone(), axis: s.var.clone(), start, end: s.end.clone(), step: s.step.clone(), schedule, owner, body }
     }
 
     pub fn end_loop(&mut self, s: Spread) -> Result<(), String> {
@@ -809,7 +836,7 @@ impl Flow {
         self.ctx = s.outer;
         self.bind(&acc, op.start(t), true)?;
         if arg {
-            self.bind(&at, Ex::Int(0), true)?;
+            self.bind(&at, s.first.clone(), true)?;
         }
         let l = self.looped(&s, body);
         self.push(l);
@@ -1002,7 +1029,9 @@ pub fn unroll(stages: Vec<Stage>) -> Vec<Stage> {
     for s in stages {
         match s.map_bodies(&mut unroll) {
             Stage::Loop { var, axis, start: Ix::Value(start), end: Ix::Value(end), step: Ix::Value(step), schedule: Schedule::Unroll(n), owner, body } if pure_body(&body) => {
-                let times = |k: u32| if k == 1 { (*step).clone() } else { bin(Bop::Mul, (*step).clone(), Ex::Int(i64::from(k))) };
+                let ty = if matches!(&*start, Ex::Call(f, _) if f == "i64") { Ty::I64 } else { Ty::I32 };
+                let count = |k: u32| if ty == Ty::I64 { cast(ty, Ex::Int(i64::from(k))) } else { Ex::Int(i64::from(k)) };
+                let times = |k: u32| if k == 1 { (*step).clone() } else { bin(Bop::Mul, (*step).clone(), count(k)) };
                 let (bound, mut outer) = (defined_in(&body, false), defined_in(&body, true));
                 outer.retain(|n| !bound.contains(n));
                 let ahead = body
@@ -1024,7 +1053,6 @@ pub fn unroll(stages: Vec<Stage>) -> Vec<Stage> {
                 first.extend(then);
                 first.push(Stage::Set { var: rest.clone(), value: bin(Bop::Add, name(&var), times(n)) });
                 let wide = bin(Bop::Sub, (*end).clone(), times(n - 1));
-                let ty = if matches!(&*end, Ex::Call(f, _) if f == "i64") || matches!(&*start, Ex::Call(f, _) if f == "i64") { Ty::I64 } else { Ty::I32 };
                 out.push(Stage::Bind { var: rest.clone(), ty, value: (*start).clone() });
                 out.push(Stage::Loop {
                     var: var.clone(),
@@ -1069,7 +1097,9 @@ pub fn fuse_folds(stages: Vec<Stage>) -> Vec<Stage> {
                 let (own, kept): (Vec<Stage>, Vec<Stage>) = between.iter().cloned().partition(|s| matches!(s, Stage::Bind { var, value, .. } if set.contains(var) && simple_start(value)));
                 let Stage::Loop { body: first, .. } = &out[p] else { return None };
                 let (taken, later) = (defined_in(first, false), reads_of(&kept));
+                let changed = defined_in(first, true);
                 let free = own.len() == set.len()
+                    && !reads.iter().any(|r| changed.contains(r))
                     && !kept.iter().any(|s| s.defines().is_some_and(|n| reads.contains(n)))
                     && !set.iter().any(|n| later.contains(n))
                     && !bound.iter().any(|n| taken.contains(n));
@@ -1224,10 +1254,22 @@ impl Binding<'_> {
                     b.inside = Some("launch".into());
                     return Ok(b);
                 }
-                Buffer::flat(n, Space::Staged, &[sizes.iter().map(|s| self.size(s)).product::<Result<u64, _>>()?], *form)
+                let count = sizes.iter().try_fold(1u64, |all, s| all.checked_mul(self.size(s)?).filter(|n| *n <= u64::from(t.smem_limit)).ok_or_else(|| format!("{}: shared {n} is larger than the {} bytes the target holds", self.name, t.smem_limit)));
+                Buffer::flat(n, Space::Staged, &[count?], *form)
             })
             .collect()
     }
+}
+
+fn lanewise(body: &[Stage]) -> bool {
+    let mut found = false;
+    Stage::walk(body, &mut |s| {
+        found |= matches!(s, Stage::Store { by: By::Lane0 | By::Warp0, .. } | Stage::Atomic { by: By::Lane0 | By::Warp0, .. });
+        let mut read = Vec::new();
+        s.exprs().into_iter().for_each(|e| value::names(e, &mut read));
+        found |= read.iter().any(|n| ["warp", "warps", "lane", "lanes"].contains(&n.as_str()));
+    });
+    found
 }
 
 fn joins(body: &[Stage]) -> bool {
@@ -1251,8 +1293,12 @@ impl Program {
             Threads::Launch => t.max_threads,
         };
         let lanes = t.warp_size.max(1);
-        if joins && !threads.is_multiple_of(lanes) {
-            return Err(format!("{}: {threads} threads do not fill warps of {lanes}, a reduction needs whole warps", self.name));
+        let lanewise = lanewise(&self.body) || self.routines.iter().any(|r| lanewise(&r.body));
+        if lanewise && matches!(self.threads, Threads::Launch) {
+            return Err(format!("{}: warps and lanes need a fixed thread count", self.name));
+        }
+        if (joins || lanewise) && !threads.is_multiple_of(lanes) {
+            return Err(format!("{}: {threads} threads do not fill warps of {lanes}, a reduction, warp or lane needs whole warps", self.name));
         }
         let mut buffers: Vec<Buffer> =
             self.params.iter().map(|p| Buffer::flat(p.name, if p.role == Role::Value { Space::Scalar } else { Space::Global }, &[1], form_of(p.ty))).collect::<Result<_, _>>()?;

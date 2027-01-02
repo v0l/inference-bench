@@ -157,7 +157,11 @@ impl<'a> Printer<'a> {
     }
 
     fn spot(p: &Pointer, i: &str) -> String {
-        if p.cells { format!("{}_{i}", p.text) } else { format!("{}[{i}]", p.text) }
+        if p.cells { Self::cell(&p.text, i) } else { format!("{}[{i}]", p.text) }
+    }
+
+    fn cell(array: &str, i: &str) -> String {
+        format!("kir_{i}_{array}")
     }
 
     fn element(&self, form: Form, raw: String) -> String {
@@ -231,7 +235,7 @@ impl<'a> Printer<'a> {
                             None => format!("{f}f"),
                         };
                         let single = crate::expr::cuda_module(f).is_none() && wide;
-                        format!("{}({})", if single { spelt.trim_end_matches('f') } else { &spelt }, a.join(", "))
+                        format!("{}({})", if single { spelt.strip_suffix('f').unwrap_or(&spelt) } else { &spelt }, a.join(", "))
                     }
                 }
             }
@@ -597,7 +601,7 @@ impl<'a> Printer<'a> {
             if b.inside.is_some() {
                 out += &format!("    extern __shared__ {ty} {n}[];\n");
             } else if cells {
-                (0..b.dims[0]).for_each(|k| out += &format!("    __shared__ {ty} {n}_{k};\n"));
+                (0..b.dims[0]).for_each(|k| out += &format!("    __shared__ {ty} {};\n", Self::cell(&n, &k.to_string())));
             } else {
                 out += &format!("    __shared__ {ty} {n}[{}];\n", b.dims[0]);
             }

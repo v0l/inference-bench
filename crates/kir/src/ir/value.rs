@@ -50,7 +50,7 @@ pub fn sig(f: &str) -> Option<Sig> {
     Some(match f {
         "pow" | "nextafter" => Sig::Float(2),
         "fma" => Sig::Float(3),
-        "mapped" => Sig::Single(1),
+        "mapped" | "e4m3" => Sig::Single(1),
         "gated" => Sig::Single(2),
         "min" | "max" => Sig::Number(2),
         "select" => Sig::Select,
@@ -474,6 +474,7 @@ pub fn eval(e: &Ex, env: &dyn Values) -> Result<V, String> {
                     (Sig::Not, [V::Bool(b)]) => V::Bool(!b),
                     (Sig::Bf16, [V::F32(x)]) => V::F32(bf16_round(*x)),
                     (Sig::Fresh, [x]) => *x,
+                    (Sig::Single(_), [V::F32(x)]) if f == "e4m3" => V::F32(crate::expr::e4m3_round(*x as f64) as f32),
                     (Sig::Float(_), v) if !v.is_empty() => real(f, v)?,
                     (Sig::Single(_), _) => return Err(format!("{f} is a function of the engine's module, it has no CPU value")),
                     _ => return Err(format!("{f} does not take {v:?}")),
