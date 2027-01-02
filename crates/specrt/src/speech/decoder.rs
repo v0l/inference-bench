@@ -43,11 +43,11 @@ fn linear_into(w: &[f32], bias: &[f32], n: usize, k: usize, x: &[f32], rows: usi
     ensure!(y.len() == rows * n, "{rows} rows of {n} outputs expected");
     if rows == 1 && rayon::current_thread_index().is_some() {
         y.par_iter_mut().enumerate().for_each(|(o, v)| {
-            let mut acc = bias.get(o).copied().unwrap_or(0.0);
+            let mut acc = 0.0f32;
             for (xi, wi) in x.iter().zip(&w[o * k..(o + 1) * k]) {
-                acc += xi * wi;
+                acc = xi.mul_add(*wi, acc);
             }
-            *v = acc;
+            *v = acc + bias.get(o).copied().unwrap_or(0.0);
         });
         return Ok(());
     }
