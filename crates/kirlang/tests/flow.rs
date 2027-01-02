@@ -43,6 +43,24 @@ fn mistakes_name_their_line_and_column() {
 }
 
 #[test]
+fn a_constant_never_narrows_to_a_type_it_does_not_fit() {
+    let text = |body: &str| {
+        let src = format!("kernel k per block threads 64 {{ param n: i32[_] activation read; param y: u32[_] activation write; {body} }}");
+        let k = kirlang::lower(&parse(&src).unwrap_or_else(|e| panic!("{e}")), &Target::sm_120(), &Shape::new()).unwrap().remove(0);
+        kirlang::emit(&[k]).unwrap()
+    };
+    let wide = text("for i < 0x100000000 per block, thread { y[i] = u32(i); }");
+    assert!(wide.contains("for (long long v_i") && !wide.contains("(int)4294967296"), "{wide}");
+    let swapped = text("for i in 0x100000000 to 0x100000040 per thread { y[i] = u32(i); }");
+    assert!(swapped.contains("for (long long v_i"), "{swapped}");
+    assert!(text("y[0] = 4294967295;").contains("(unsigned)4294967295"));
+    for (body, want) in [("    var v = 1;\n    v = 0x100000000;", "4294967296 is i64, this needs i32"), ("    h[0] = 0x100000000;", "4294967296 is i64, this needs u32")] {
+        let got = err(body);
+        assert!(got.contains(want), "{got}");
+    }
+}
+
+#[test]
 fn kernels_of_statements_round_trip_through_the_printer() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/kernels");
     let mut seen = 0;

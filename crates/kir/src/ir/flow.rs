@@ -365,7 +365,8 @@ impl Flow {
             return Ok(e);
         }
         let literal = matches!(&e, Ex::Float(_)) || matches!(&e, Ex::Neg(a) if matches!(**a, Ex::Float(_)));
-        if (from.whole() && t != Ty::Bool && self.constant(&e)) || (from == Ty::I32 && t == Ty::I64) || (t == Ty::F64 && literal) {
+        let fits = from.whole() && self.constant(&e) && constant_fits(&e, from, t);
+        if fits || (from == Ty::I32 && t == Ty::I64) || (t == Ty::F64 && literal) {
             return Ok(cast(t, e));
         }
         Err(format!("{e} is {}, this needs {}; write {}(...)", from.word(), t.word(), t.word()))
@@ -954,6 +955,17 @@ fn rounds(form: Form, e: Ex) -> Ex {
     match e {
         Ex::Call(f, mut args) if f == "bf16" && form == Form::Bf16 => args.remove(0),
         e => e,
+    }
+}
+
+fn constant_fits(e: &Ex, from: Ty, t: Ty) -> bool {
+    let Ok(v) = value::eval(e, &Known).and_then(V::whole) else { return from == Ty::I32 && t != Ty::Bool };
+    match t {
+        Ty::Bool => false,
+        Ty::I32 => i32::try_from(v).is_ok(),
+        Ty::U32 => u32::try_from(v).is_ok(),
+        Ty::U64 | Ty::Size => v >= 0,
+        Ty::I64 | Ty::F32 | Ty::F64 => true,
     }
 }
 

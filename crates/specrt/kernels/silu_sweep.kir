@@ -1,7 +1,10 @@
 kernel silu_sweep per block threads 256 {
     param bad: u64[1] activation write;
     param first: u32[1] activation write;
+    param seen: u64[1] activation write;
+    var count = u64(0);
     for i < 0x100000000 per block, thread {
+        count += 1;
         let g = from_bits(u32(i));
         if not(isnan(g)) {
             let d = 1.0 + exp(-g);
@@ -13,4 +16,6 @@ kernel silu_sweep per block threads 256 {
             }
         }
     }
+    let all = reduce sum(count);
+    atomic add seen[0], all;
 }

@@ -60,10 +60,12 @@ fn the_reciprocal_silu_matches_the_ieee_divide_for_every_float() {
     let stream = ctx.default_stream();
     let bad: CudaSlice<u64> = stream.alloc_zeros(1).unwrap();
     let first: CudaSlice<u32> = stream.alloc_zeros(1).unwrap();
+    let seen: CudaSlice<u64> = stream.alloc_zeros(1).unwrap();
     let mut b = Launch::new(&stream, &f, false, 0);
-    b.arg(&bad).arg(&first);
+    b.arg(&bad).arg(&first).arg(&seen);
     unsafe { b.launch(LaunchConfig { grid_dim: (4096, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 }) }.unwrap();
     let (bad, first) = (stream.clone_dtoh(&bad).unwrap()[0], stream.clone_dtoh(&first).unwrap()[0]);
+    assert_eq!(stream.clone_dtoh(&seen).unwrap()[0], 1 << 32, "the sweep visits every float");
     assert_eq!(bad, 0, "{bad} inputs differ, first {:e}", f32::from_bits(first));
 }
 
