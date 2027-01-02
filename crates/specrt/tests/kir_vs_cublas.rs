@@ -7,7 +7,6 @@ use kir::ops::OpsShape;
 use specrt::codegen::Module;
 use specrt::jit::Jit;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 fn ops() -> OpsShape {
@@ -68,7 +67,7 @@ fn bf16_gemm_matches_cublas_and_reports_ratio() {
     let tuning = Tuning::default();
     let tile = tuning.tile(Variant::Big);
     let cases: [(&str, usize, usize); 3] = [("qkv", 14336, 5120), ("gate_up", 34816, 5120), ("down", 5120, 17408)];
-    let cache = PathBuf::from(std::env::temp_dir()).join(format!("kir-vs-cublas-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("kir-vs-cublas-{}", std::process::id()));
     let jit = Jit::new(ctx.clone(), cache).unwrap();
     let blas = CudaBlas::new(stream.clone()).unwrap();
     unsafe { cudarc::cublas::sys::cublasSetMathMode(*blas.handle(), cudarc::cublas::sys::cublasMath_t::CUBLAS_TENSOR_OP_MATH) };
