@@ -102,12 +102,12 @@ impl Default for VadState {
 }
 
 pub fn find(dir: &Path, file: &str) -> Result<PathBuf> {
-    let packed = format!("{file}.gz");
-    dir.ancestors()
-        .take(4)
-        .flat_map(|d| [d.join(file), d.join(&packed), d.join("models").join(file), d.join("models").join(&packed)])
+    let names = [file.to_string(), format!("{file}.gz")];
+    let folders = std::iter::once(dir.to_path_buf()).chain(dir.ancestors().take(4).map(|d| d.join("models")));
+    folders
+        .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|p| p.is_file())
-        .with_context(|| format!("the speech detector {file} (or {packed}) is not in {} or the models folder of its repository", dir.display()))
+        .with_context(|| format!("the speech detector {file} (or {file}.gz) is not in {} or the models folder of its repository", dir.display()))
 }
 
 impl Vad {
