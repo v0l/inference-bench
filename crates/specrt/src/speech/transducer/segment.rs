@@ -2,7 +2,7 @@ use super::graph::{Language, SegmentRules, TextRules};
 use super::search::{Token, Transducer};
 use super::vad::{self, Vad};
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Word {
@@ -160,21 +160,11 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn open(source: &Path) -> Result<Recognizer> {
         let model = Transducer::open(source)?;
-        let detector = vad::find(source, &model.plan.spec.vad.file).or_else(|_| {
-            let candidates: Vec<PathBuf> = if super::pack::is_pack(source) {
-                vec![source.parent().unwrap_or(source).to_path_buf()]
-            } else {
-                vec![]
-            };
-            let mut last = None;
-            for candidate in candidates {
-                match vad::find(&candidate, &model.plan.spec.vad.file) {
-                    Ok(found) => return Ok(found),
-                    Err(e) => last = Some(e),
-                }
-            }
-            Err(last.unwrap_or_else(|| anyhow::anyhow!("the speech detector {} is not in {} or its parent folder", model.plan.spec.vad.file, source.display())))
-        })?;
+        let detector = if super::pack::is_pack(source) {
+            vad::find(source.parent().unwrap_or(source), &model.plan.spec.vad.file)
+        } else {
+            vad::find(source, &model.plan.spec.vad.file)
+        }?;
         tracing::info!(model = %source.display(), detector = %detector.display(), languages = model.plan.languages.len(), "speech transducer loaded");
         Ok(Recognizer { vad: Vad::open(&detector, &model)?, model })
     }

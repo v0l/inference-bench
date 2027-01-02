@@ -304,6 +304,4 @@ pub fn materialize(pack: &Path) -> Result<PathBuf> {
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-pub fn pack_for(_dir: &Path) -> Option<PathBuf> {
-    None
-}
+

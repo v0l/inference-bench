@@ -34,15 +34,23 @@ pub fn pack_source(model: &str) -> Result<PathBuf> {
     if super::transducer::pack::is_pack(local) && local.is_file() {
         return Ok(local.to_path_buf());
     }
-    let (repo, variant) = model.rsplit_once('/').ok_or_else(|| anyhow::anyhow!("no language pack variant is named in {model}"))?;
+    let parts: Vec<&str> = model.split('/').collect();
+    let (repo, variant) = match parts.len() {
+        2 => (model.to_string(), None),
+        3 => (parts[..2].join("/"), Some(parts[2])),
+        _ => return Err(anyhow::anyhow!("a language pack is named org/name or org/name/variant, got {model}")),
+    };
     let snapshots = crate::weights::hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
     let mut found = Vec::new();
     for entry in std::fs::read_dir(&snapshots).map_err(|e| anyhow::anyhow!("no hub snapshots for {repo}: {e}"))?.flatten() {
         crate::weights::collect_pack_files(&entry.path(), &mut found)?;
     }
     found.sort();
-    if let Some(pack) = found.iter().find(|p| super::transducer::pack::stem(p) == variant) {
-        return Ok(pack.clone());
+    if let Some(want) = variant {
+        if let Some(pack) = found.iter().find(|p| super::transducer::pack::stem(p) == want) {
+            return Ok(pack.clone());
+        }
+        return Err(anyhow::anyhow!("no language pack {want} in {repo}: {}", found.iter().map(|p| super::transducer::pack::stem(p).to_string()).collect::<Vec<_>>().join(", ")));
     }
     if found.len() == 1 {
         return Ok(found.into_iter().next().unwrap());
@@ -377,10 +385,10 @@ impl Transcribe for TransducerService {
 }
 
 fn open_transducer(dir: &Path) -> Result<Option<Box<dyn Transcribe>>> {
-    let source = if super::transducer::pack::is_pack(dir) { Some(dir.to_path_buf()) } else { super::transducer::pack::pack_for(dir) };
-    let text = match &source {
-        Some(pack) => super::transducer::pack::config_of(pack)?.to_string(),
-        None => std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?,
+    let text = if super::transducer::pack::is_pack(dir) {
+        super::transducer::pack::config_of(dir)?.to_string()
+    } else {
+        std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?
     };
     if transducer_plan(&text).is_none() {
         return Ok(None);
@@ -537,9 +545,22 @@ mod tests {
         std::fs::write(models.join("en-ru-uk.tzf.gz"), b"TZF3").unwrap();
         std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
         assert_eq!(pack_source("test/two-packs/en-ru-uk").unwrap(), models.join("en-ru-uk.tzf.gz"));
-        let err = pack_source("test/two-packs/en").unwrap_err();
+        let err = pack_source("test/two-packs").unwrap_err();
         assert!(format!("{err:#}").contains("en-ru-uk") && format!("{err:#}").contains("ja"), "{err:#}");
         let _ = std::fs::remove_dir_all(hub.join("models--test--two-packs"));
+    }
+
+    #[test]
+    fn a_repo_with_one_pack_loads_from_the_bare_repo_name() {
+        let hub = crate::weights::hub_dir();
+        let repo = hub.join("models--test--one-pack/snapshots/test");
+        let _ = std::fs::remove_dir_all(&repo);
+        let models = repo.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
+        assert_eq!(pack_source("test/one-pack").unwrap(), models.join("ja.tzf.gz"));
+        assert_eq!(pack_source("test/one-pack/ja").unwrap(), models.join("ja.tzf.gz"));
+        let _ = std::fs::remove_dir_all(hub.join("models--test--one-pack"));
     }
 
     #[test]
