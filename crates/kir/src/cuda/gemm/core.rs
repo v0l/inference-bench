@@ -11,6 +11,12 @@ template <int N, int BM, int BN, int WM, int WN, int EPI, bool BIAS, bool MFAST 
 __device__ __forceinline__ void gemm_epilogue(float (&acc)[BM / WM / 16][BN / WN / 8][4], const float* bias, float* out,
                                               bf16_t* out_hi, bf16_t* out_lo, int tokens);
 
+template <int N, int BM, int BN, int WM, int WN, int EPI, bool BIAS>
+__device__ __forceinline__ void gemm_epilogue_at(float (&acc)[BM / WM / 16][BN / WN / 8][4], const float* bias, float* out,
+                                                 bf16_t* out_hi, bf16_t* out_lo, int tokens, int m0, int n0);
+
+__device__ __forceinline__ int2 token_fast_tile();
+
 template <int N, int K, int BM, int BN, int WM, int WN, int BK, int STAGES, int EPI, bool BIAS, typename D, bool SPLIT, bool MFAST = false, int GK = BK>
 __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const float* bias, const bf16_t* x_hi,
                                         const bf16_t* x_lo, float* out, bf16_t* out_hi, bf16_t* out_lo, int tokens) {
@@ -43,8 +49,9 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
 "##
         .to_string(),
         prim::thread_ids(true),
-        r##"    int m0 = (MFAST ? blockIdx.x : blockIdx.y) * BM;
-    int n0 = (MFAST ? blockIdx.y : blockIdx.x) * BN;
+        r##"    int2 tile = MFAST ? make_int2(blockIdx.x, blockIdx.y) : token_fast_tile();
+    int m0 = tile.x * BM;
+    int n0 = tile.y * BN;
     float acc[MI][NJ][4];
 "##
         .to_string(),
@@ -166,7 +173,7 @@ __device__ __forceinline__ void gemm_tc(const void* w, const void* scales, const
     }
     cp_async_wait<0>();
     D::finish(acc, scales);
-    gemm_epilogue<N, BM, BN, WM, WN, EPI, BIAS, MFAST>(acc, bias, out, out_hi, out_lo, tokens);
+    gemm_epilogue_at<N, BM, BN, WM, WN, EPI, BIAS>(acc, bias, out, out_hi, out_lo, tokens, m0, n0);
 }
 
 template <int N, int BM, int BN, int WM, int WN, int EPI, bool BIAS>
@@ -183,6 +190,12 @@ __device__ __forceinline__ void gemm_epilogue(float (&acc)[BM / WM / 16][BN / WN
 
 constexpr int RASTER_GROUP = 32;
 constexpr int RASTER_MIN_COLS = 256;
+
+__device__ __forceinline__ int2 token_fast_tile() {
+    int num_m = gridDim.y;
+    int pid = blockIdx.y * gridDim.x + blockIdx.x;
+    return make_int2(pid % num_m, pid / num_m);
+}
 
 template <int N, int BN>
 __device__ __forceinline__ int2 grouped_tile() {
