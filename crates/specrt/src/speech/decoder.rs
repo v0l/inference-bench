@@ -2,6 +2,7 @@ use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::spec::Spec;
 use crate::weights::Checkpoint;
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 pub struct HostDecoder {
@@ -259,7 +260,7 @@ impl HostDecoder {
         let scale = a.query_scalar.map_or(1.0 / (hd as f32).sqrt(), |s| (1.0 / s.sqrt()) as f32);
         let rows = q.len() / width;
         let mut out = vec![0f32; q.len()];
-        for r in 0..rows {
+        let attend_row = |r: usize, row: &mut [f32]| {
             let visible = causal_from.map_or(n_keys, |start| start + r + 1);
             for hh in 0..heads {
                 let qv = &q[r * width + hh * hd..r * width + (hh + 1) * hd];
@@ -268,8 +269,15 @@ impl HostDecoder {
                 let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
                 let z: f32 = e.iter().sum();
                 for i in 0..hd {
-                    out[r * width + hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
+                    row[hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
                 }
+            }
+        };
+        if rayon::current_thread_index().is_some() {
+            out.par_chunks_mut(width).enumerate().for_each(|(r, row)| attend_row(r, row));
+        } else {
+            for r in 0..rows {
+                attend_row(r, &mut out[r * width..(r + 1) * width]);
             }
         }
         out
