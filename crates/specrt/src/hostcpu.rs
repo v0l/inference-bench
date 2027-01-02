@@ -11,7 +11,20 @@ pub fn running_tasks() -> Option<usize> {
 }
 
 pub fn pool() -> Result<rayon::ThreadPool> {
-    pool_with(std::thread::available_parallelism().context("how many CPUs this process may use")?.get())
+    let cpus = physical_cores().unwrap_or_else(|_| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    tracing::info!(cpus, "host kernel threads");
+    pool_with(cpus)
+}
+
+pub fn physical_cores() -> Result<usize> {
+    let stat = std::fs::read_to_string("/proc/cpuinfo").context("reading /proc/cpuinfo")?;
+    let cores = stat.lines().filter_map(|l| l.strip_prefix("cpu cores").map(|v| v.trim().trim_start_matches(':').trim())).filter_map(|v| v.parse::<usize>().ok()).next();
+    let sockets = stat.lines().filter_map(|l| l.strip_prefix("physical id").map(|v| v.trim().trim_start_matches(':').trim())).filter_map(|v| v.parse::<usize>().ok()).map(|id| id + 1).max();
+    match (cores, sockets) {
+        (Some(c), Some(s)) => Ok(c * s),
+        (Some(c), None) => Ok(c),
+        _ => Ok(std::thread::available_parallelism().context("how many CPUs this process may use")?.get()),
+    }
 }
 
 pub fn pool_with(cpus: usize) -> Result<rayon::ThreadPool> {

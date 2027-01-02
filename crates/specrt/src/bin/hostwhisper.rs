@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     let t = specrt::speech::transcribe::HostTranscriber::open(&dir, false)?;
     eprintln!("loaded in {:.2}s", start.elapsed().as_secs_f64());
     let plan = t.plan.clone();
-    let pool = specrt::hostcpu::pool_with(48)?;
+    let pool = specrt::hostcpu::pool()?;
     let (_mel, _wall, token_count) = pool.install(|| -> Result<(Vec<f32>, f64, usize)> {
         let mel_start = Instant::now();
         let mel = specrt::speech::host::log_mel_with(&t.engine.speech.dft, &t.engine.speech.bank, &plan, &pcm)?;
