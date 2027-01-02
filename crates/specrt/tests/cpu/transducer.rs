@@ -231,6 +231,93 @@ fn same_words(name: &str, got: &[Word], want: &[Word]) {
 }
 
 #[test]
+fn a_config_read_of_a_pack_stops_before_the_tensor_payload() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TZF3");
+    fn u16v(bytes: &mut Vec<u8>, v: u16) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32v(bytes: &mut Vec<u8>, v: u32) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn strv(bytes: &mut Vec<u8>, s: &str) {
+        u16v(bytes, s.len() as u16);
+        bytes.extend_from_slice(s.as_bytes());
+    }
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "shared");
+    bytes.extend_from_slice(&32i32.to_le_bytes());
+    strv(&mut bytes, "vocab");
+    bytes.extend_from_slice(&4i32.to_le_bytes());
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "lang.0");
+    strv(&mut bytes, "en");
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "bias");
+    bytes.push(0);
+    bytes.push(1);
+    u32v(&mut bytes, 2);
+    bytes.extend_from_slice(&[0u8; 3]);
+    bytes.extend_from_slice(&[0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    bytes.truncate(bytes.len());
+    let dir = std::env::temp_dir().join(format!("specrt-pack-header-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack = dir.join("en.tzf");
+    std::fs::write(&pack, &bytes).unwrap();
+    let config = specrt::speech::transducer::pack::config_of(&pack).unwrap();
+    assert_eq!(config["runtime_config"]["vocab"], 4);
+    assert_eq!(config["text_config"]["lang.0"], "en");
+    assert_eq!(config["format"], "TZF3");
+}
+
+#[test]
+fn a_second_materialize_of_a_current_cache_does_not_decode_the_pack() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TZF3");
+    fn u16v(bytes: &mut Vec<u8>, v: u16) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32v(bytes: &mut Vec<u8>, v: u32) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn strv(bytes: &mut Vec<u8>, s: &str) {
+        u16v(bytes, s.len() as u16);
+        bytes.extend_from_slice(s.as_bytes());
+    }
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "shared");
+    bytes.extend_from_slice(&32i32.to_le_bytes());
+    strv(&mut bytes, "vocab");
+    bytes.extend_from_slice(&4i32.to_le_bytes());
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "lang.0");
+    strv(&mut bytes, "en");
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "bias");
+    bytes.push(0);
+    bytes.push(1);
+    u32v(&mut bytes, 2);
+    bytes.extend_from_slice(&[0u8; 1]);
+    bytes.extend_from_slice(&[0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    u32v(&mut bytes, 4);
+    strv(&mut bytes, "<blk>");
+    strv(&mut bytes, "<unk>");
+    strv(&mut bytes, "▁");
+    strv(&mut bytes, "hello");
+    let dir = std::env::temp_dir().join(format!("specrt-pack-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack = dir.join("en.tzf");
+    std::fs::write(&pack, &bytes).unwrap();
+    let first = specrt::speech::transducer::pack::materialize(&pack).unwrap();
+    assert!(first.join("model.safetensors").is_file());
+    let second = specrt::speech::transducer::pack::materialize(&pack).unwrap();
+    assert_eq!(first, second);
+    assert!(second.join("model.safetensors").is_file());
+}
+
+#[test]
 #[ignore = "needs TINYASR_PACK (models/en-ru-uk.tzf.gz of TelegramMessenger/TinyASR, with silero_vad.onnx.gz beside it)"]
 fn a_downloaded_tzf_pack_loads_and_serves_the_clip() {
     let pack = PathBuf::from(std::env::var("TINYASR_PACK").expect("TINYASR_PACK: models/en-ru-uk.tzf.gz"));

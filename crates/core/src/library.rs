@@ -1348,7 +1348,7 @@ mod tests {
         for piece in &pieces {
             strv(&mut bytes, piece);
         }
-        let pack = dir.join("en-ru-uk.tzf.gz");
+        let pack = dir.join("en-ru-uk.tzf");
         std::fs::write(&pack, bytes).unwrap();
         let model = local_model_at(&pack).expect("a pack is a model");
         assert_eq!(model.format, Format::Tzf);

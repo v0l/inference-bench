@@ -23,7 +23,7 @@ pub fn is_speech_config(config: &str) -> bool {
 
 pub fn resolve_dir(model: &str) -> Option<PathBuf> {
     if let Some(pack) = pack_source(model) {
-        return super::transducer::pack::materialize(&pack).ok();
+        return Some(pack);
     }
     let config = crate::weights::find_in_snapshot(model, "config.json").ok()?;
     is_speech_config(&std::fs::read_to_string(&config).ok()?).then(|| config.parent().map(Path::to_path_buf)).flatten()
@@ -34,13 +34,18 @@ pub fn pack_source(model: &str) -> Option<PathBuf> {
     if super::transducer::pack::is_pack(local) && local.is_file() {
         return Some(local.to_path_buf());
     }
-    let snapshots = crate::weights::hub_dir().join(format!("models--{}", model.replace('/', "--"))).join("snapshots");
+    let (repo, variant) = model.rsplit_once('/')?;
+    let snapshots = crate::weights::hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(&snapshots).ok()?.flatten() {
-        let mut found = Vec::new();
-        let _ = crate::weights::collect_pack_files(&entry.path(), &mut found);
-        if let Some(pack) = found.into_iter().next() {
-            return Some(pack);
-        }
+        crate::weights::collect_pack_files(&entry.path(), &mut found).ok()?;
+    }
+    found.sort();
+    if let Some(pack) = found.iter().find(|p| super::transducer::pack::stem(p) == variant) {
+        return Some(pack.clone());
+    }
+    if found.len() == 1 {
+        return found.into_iter().next();
     }
     None
 }
@@ -467,13 +472,13 @@ impl Service {
     }
 
     pub fn load(dir: &Path, device: usize) -> Result<std::sync::Arc<Service>> {
-        let dir = if super::transducer::pack::is_pack(dir) { super::transducer::pack::materialize(dir)? } else { dir.to_path_buf() };
+        let dir = dir.to_path_buf();
         let sink = crate::progress::current();
         Service::spawn(move || crate::progress::with_sink(sink, || open(&dir, device)))
     }
 
     pub fn load_on_host(dir: &Path) -> Result<std::sync::Arc<Service>> {
-        let dir = if super::transducer::pack::is_pack(dir) { super::transducer::pack::materialize(dir)? } else { dir.to_path_buf() };
+        let dir = dir.to_path_buf();
         Service::spawn(move || open_host(&dir))
     }
 
@@ -517,6 +522,20 @@ mod tests {
         fn transcribe(&mut self, _: &[f32], _: &Request) -> Result<Heard> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn a_repo_with_two_packs_picks_the_requested_variant_and_refuses_the_bare_repo() {
+        let hub = crate::weights::hub_dir();
+        let repo = hub.join("models--test--two-packs/snapshots/test");
+        let _ = std::fs::remove_dir_all(&repo);
+        let models = repo.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("en-ru-uk.tzf.gz"), b"TZF3").unwrap();
+        std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
+        assert_eq!(pack_source("test/two-packs/en-ru-uk"), Some(models.join("en-ru-uk.tzf.gz")));
+        assert!(pack_source("test/two-packs").is_none());
+        let _ = std::fs::remove_dir_all(hub.join("models--test--two-packs"));
     }
 
     #[test]
