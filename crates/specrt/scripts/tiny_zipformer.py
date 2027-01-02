@@ -1,11 +1,9 @@
 import json
 import math
-import random
 import struct
 import sys
 
 out = sys.argv[1]
-rng = random.Random(4676)
 stacks = {
     "num_encoder_layers": [1, 1, 1],
     "downsampling_factor": [1, 2, 4],
@@ -23,13 +21,28 @@ rc = {"shared": shared, "lang_size": block, "n_langs": len(langs), "vocab": voca
 for k, v in stacks.items():
     rc.update({f"{k}.{i}": x for i, x in enumerate(v)})
 tensors = {}
+MASK = (1 << 64) - 1
+
+
+def values(name, n, low, high):
+    seed = 0xCBF29CE484222325
+    for b in name.encode():
+        seed = ((seed ^ b) * 0x100000001B3) & MASK
+    for i in range(1, n + 1):
+        z = (seed + i * 0x9E3779B97F4A7C15) & MASK
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+        yield low + (high - low) * (((z ^ (z >> 31)) >> 40) / (1 << 24))
+
+
+def spread(name, shape, low, high):
+    tensors[name] = (list(shape), low, high)
 
 
 def put(name, *shape, gain=1.0):
-    n = math.prod(shape)
-    fan = n // shape[0] if len(shape) > 1 else 1
-    std = gain / math.sqrt(fan) if len(shape) > 1 else 0.1 * gain
-    tensors[name] = (list(shape), [rng.gauss(0, std) for _ in range(n)])
+    fan = math.prod(shape[1:]) if len(shape) > 1 else 300
+    top = round(gain * math.sqrt(3 / fan), 4)
+    spread(name, shape, -top, top)
 
 
 def linear(name, cin, cout, bias=True):
@@ -44,7 +57,7 @@ def norm(name, d):
 
 
 def scale(name, d):
-    tensors[name] = ([d], [rng.uniform(0.2, 0.9) for _ in range(d)])
+    spread(name, (d,), 0.2, 0.9)
 
 
 for i, cin, cout in [(0, 1, 8), (4, 8, 32), (7, 32, 128)]:
@@ -94,20 +107,21 @@ for part, cin in (("ih", dec), ("hh", hidden)):
     put(f"decoder.lstm.weight_{part}_l0", 4 * hidden, cin)
     put(f"decoder.lstm.bias_{part}_l0", 4 * hidden)
 put("decoder.lstm_proj.weight", dec, hidden, gain=2.0)
-tensors["decoder.lstm_gate_m.g"] = ([], [0.8])
+spread("decoder.lstm_gate_m.g", (), 0.8, 0.8)
 linear("joiner.encoder_proj", max(stacks["encoder_dim"]), join)
 linear("joiner.decoder_proj", dec, join)
 linear("joiner.output_linear", join, vocab)
 linear("joiner.duration_linear", join, 5)
 
 head, body = {}, bytearray()
-for name, (shape, v) in tensors.items():
+for name, (shape, low, high) in tensors.items():
     at = len(body)
-    body += struct.pack(f"<{len(v)}f", *v)
+    body += struct.pack(f"<{math.prod(shape)}f", *values(name, math.prod(shape), low, high))
     head[name] = {"dtype": "F32", "shape": shape, "data_offsets": [at, len(body)]}
 h = json.dumps(head).encode()
 h += b" " * (-len(h) % 8)
 open(f"{out}/model.safetensors", "wb").write(struct.pack("<Q", len(h)) + h + body)
+json.dump([[k, *v] for k, v in tensors.items()], open(f"{out}/weights.json", "w"), separators=(",", ":"))
 pieces = ["<blk>", "<sos/eos>", "<unk>", "▁", ",", ".", "?", "ґ"]
 for l, letters in zip(langs, ["abcdefghijkl", "абвгдежзийкл", "іїєґабвгдежз"]):
     pieces += [("▁" if i % 3 == 0 else "") + c for i, c in enumerate(letters)]
