@@ -295,7 +295,7 @@ fn a_vocabulary_wide_bf16_head_takes_the_wide_tile_and_keeps_the_32_column_fold(
     assert_eq!((wide.bk, wide.stages, wide.fold_k()), (64, 3, 32));
     assert!(wide.smem_bytes() <= t.smem_limit);
     let narrow = MmaShape::new(&t, Tile::NARROW, 34816, WeightFormat::Bf16, true);
-    assert_eq!((narrow.bk, narrow.stages, narrow.fold_k()), (32, 2, 32));
+    assert_eq!((narrow.bk, narrow.stages, narrow.fold_k()), (64, 3, 64));
     let small_smem = Target { smem_limit: 48 * 1024, ..t };
     let fallback = MmaShape::new(&small_smem, Tile::NARROW_WIDE, head.k, WeightFormat::Bf16, true);
     assert_eq!((fallback.bk, fallback.stages), (32, 2));

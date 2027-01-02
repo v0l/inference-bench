@@ -164,7 +164,6 @@ pub fn tile_rule(name: &str, t: &Target, n: u64, k: u64, wf: WeightFormat, tile:
     let wide = wf == WeightFormat::Bf16
         && bk == crate::gemm::BF16_FOLD_K as u64
         && tile.bm > Tile::TINY.bm
-        && tile.bn > tile.bm
         && k.is_multiple_of(wide_bk)
         && 2 * stage_bytes(&rule(wide_bk, 1, bk), t)? <= t.smem_limit as u64;
     Ok(match wf {

@@ -392,7 +392,7 @@ fn the_passes_produce_the_hand_mainloop_shapes() {
     let big = Tile::FP4_BIG;
     let tile = rule::tile_rule("gate_up_mma", &t, 34816, 5120, WeightFormat::Bf16, Tile::SMALL, true, false, &rule::bare(34816)).unwrap();
     let k = pass::run(rule::lower(&tile).unwrap(), &t).unwrap().main;
-    assert_eq!(pass::depth(&k), 2);
+    assert_eq!(pass::depth(&k), 3);
     assert!(k.buffer("xh_s").unwrap().swizzle.is_some() && k.buffer("w_s").unwrap().swizzle.is_some(), "bf16 operands are swizzled for ldmatrix");
     assert!(!find(&k, &|s| matches!(s, Stage::Load { via: Via::CpAsync { bytes: 16 }, .. })).is_empty());
     assert!(find(&k, &|s| matches!(s, Stage::Dot { .. })).iter().all(|s| matches!(s, Stage::Dot { atom: Atom::Mma16816, .. })));
