@@ -624,6 +624,32 @@ fn the_calls_the_v4_1_chat_template_writes_parse_back() {
 }
 
 #[test]
+fn the_calls_the_glimmer_chat_template_writes_parse_back() {
+    use inference_bench_core::specrt_chat::{ChannelSpec, ChatTemplate, ToolFormat};
+    let source = include_str!("../../specrt/tests/fixtures/popular/meta-models__Muse-Glimmer-30B/chat_template.jinja");
+    let template = ChatTemplate::from_tokenizer_config(&json!({"chat_template": source}).to_string()).unwrap().unwrap();
+    assert_eq!(template.tool_format(), ToolFormat::Channel(ChannelSpec::atem()));
+    let call = |args: Value| json!({"id": "c", "type": "function", "function": {"name": "get_current_weather", "arguments": args}});
+    let messages = [
+        json!({"role": "user", "content": "hi"}),
+        json!({"role": "assistant", "content": "", "reasoning_content": "Need weather.", "tool_calls": [call(json!({"city": "Dallas", "days": 3})), call(json!({"city": "Austin"}))]}),
+    ];
+    let text = template.render_with(&messages, &json!({"tools": weather_tools(), "reasoning_strength": "high", "add_generation_prompt": false})).unwrap();
+    let from = text.rfind("<\u{7c}start\u{7c}>assistant to=self").unwrap();
+    let written: Vec<char> = text[from..].chars().collect();
+    for step in [1, 7, written.len()] {
+        let mut parser = OutputParser::new(&weather_tools(), true, false).channel(ChannelSpec::atem());
+        for piece in written.chunks(step) {
+            parser.feed(&piece.iter().collect::<String>());
+        }
+        parser.finish();
+        let parsed = parser.result();
+        assert_eq!(parsed.reasoning.as_deref(), Some("Need weather."), "{written:?}");
+        assert_eq!(calls(&parsed), [("get_current_weather", r#"{"city": "Dallas", "days": 3}"#), ("get_current_weather", r#"{"city": "Austin"}"#)], "{written:?}");
+    }
+}
+
+#[test]
 fn raw_parsers_are_chosen_by_name() {
     let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("bare_json"));
     p.feed("{\"name\": \"calculate_area\", \"parameters\": {}}");
@@ -631,8 +657,12 @@ fn raw_parsers_are_chosen_by_name() {
     assert_eq!(calls(&p.result()), [("calculate_area", "{}")]);
 }
 
-fn harmony_parse(tools: &[Value], text: &str, chunk: usize) -> (Vec<Delta>, Parsed) {
-    let mut p = OutputParser::new(tools, true, false).harmony();
+fn channel_parse(tools: &[Value], text: &str, chunk: usize) -> (Vec<Delta>, Parsed) {
+    channel_parse_with(tools, text, chunk, inference_bench_core::specrt_chat::ChannelSpec::harmony())
+}
+
+fn channel_parse_with(tools: &[Value], text: &str, chunk: usize, spec: inference_bench_core::specrt_chat::ChannelSpec) -> (Vec<Delta>, Parsed) {
+    let mut p = OutputParser::new(tools, true, false).channel(spec);
     let mut deltas = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     for c in chars.chunks(chunk) {
@@ -648,7 +678,7 @@ const HARMONY_CALL: &str = "<|channel|>analysis<|message|>Need weather.<|end|><|
 #[test]
 fn harmony_channels_split_into_reasoning_and_content() {
     for chunk in [1, 3, 1000] {
-        let (_, p) = harmony_parse(&[], HARMONY_FINAL, chunk);
+        let (_, p) = channel_parse(&[], HARMONY_FINAL, chunk);
         assert_eq!(p.reasoning.as_deref(), Some("User wants hi."), "chunk {chunk}");
         assert_eq!(p.content.as_deref(), Some("Hello there"), "chunk {chunk}");
         assert!(p.tool_calls.is_empty());
@@ -658,7 +688,7 @@ fn harmony_channels_split_into_reasoning_and_content() {
 #[test]
 fn harmony_commentary_recipient_is_a_tool_call() {
     for chunk in [1, 5, 1000] {
-        let (deltas, p) = harmony_parse(&weather_tools(), HARMONY_CALL, chunk);
+        let (deltas, p) = channel_parse(&weather_tools(), HARMONY_CALL, chunk);
         assert_eq!(calls(&p), [("get_current_weather", r#"{"city":"Dallas","state":"TX"}"#)], "chunk {chunk}");
         assert_eq!(p.reasoning.as_deref(), Some("Need weather."));
         assert_eq!(p.content, None);
@@ -669,13 +699,92 @@ fn harmony_commentary_recipient_is_a_tool_call() {
 #[test]
 fn harmony_commentary_preamble_stays_content() {
     let text = "<|channel|>commentary<|message|>Checking.<|end|><|start|>assistant<|channel|>commentary to=functions.calculate_area<|message|>{}<|call|>";
-    let (_, p) = harmony_parse(&weather_tools(), text, 4);
+    let (_, p) = channel_parse(&weather_tools(), text, 4);
     assert_eq!(p.content.as_deref(), Some("Checking."));
     assert_eq!(calls(&p), [("calculate_area", "{}")]);
 }
 
 #[test]
-fn harmony_unterminated_final_message_is_kept() {
-    let (_, p) = harmony_parse(&[], "<|channel|>final<|message|>partial", 2);
+fn channel_unterminated_final_message_is_kept() {
+    let (_, p) = channel_parse(&[], "<|channel|>final<|message|>partial", 2);
     assert_eq!(p.content.as_deref(), Some("partial"));
+}
+
+#[test]
+fn channel_tem_reasoning_and_tool_call() {
+    let text = atem_turn();
+    for chunk in [1, 7, 1000] {
+        let (_, p) = channel_parse_with(&weather_tools(), &text, chunk, inference_bench_core::specrt_chat::ChannelSpec::atem());
+        assert_eq!(p.reasoning.as_deref(), Some("Need weather for Dallas."), "chunk {chunk}");
+        assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas"}"#)], "chunk {chunk}");
+        assert_eq!(p.content, None);
+    }
+}
+
+fn atem_turn() -> String {
+    let mut s = String::from("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather for Dallas.<\u{7c}eom\u{7c}><\u{7c}start\u{7c}>assistant to=get_current_weather<\u{7c}message\u{7c}>");
+    s.push_str("<atem:function_calls>\n");
+    s.push_str("<atem:invoke name=\"get_current_weather\">\n");
+    s.push_str("<atem:parameter name=\"city\">Dallas");
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        s.push(c);
+    }
+    s.push('\n');
+    s.push_str("<\u{7c}eom\u{7c}>");
+    s
+}
+
+#[test]
+fn channel_tem_reasoning_echo_is_not_a_tool_call() {
+    let mut text = String::from("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>I might call <atem:invoke name=\"get_current_weather\"> here.<\u{7c}eom\u{7c}>");
+    text.push_str("<\u{7c}start\u{7c}>assistant to=user<\u{7c}message\u{7c}>Hello<\u{7c}eot\u{7c}>");
+    let (_, p) = channel_parse_with(&weather_tools(), &text, 1000, inference_bench_core::specrt_chat::ChannelSpec::atem());
+    assert_eq!(p.reasoning.as_deref(), Some("I might call <atem:invoke name=\"get_current_weather\"> here."));
+    assert_eq!(p.content.as_deref(), Some("Hello"));
+    assert!(p.tool_calls.is_empty());
+}
+
+#[test]
+fn channel_tem_truncated_reasoning_stays_reasoning() {
+    let text = "<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Still thinking";
+    let (_, p) = channel_parse_with(&[], text, 1000, inference_bench_core::specrt_chat::ChannelSpec::atem());
+    assert_eq!(p.reasoning.as_deref(), Some("Still thinking"));
+    assert_eq!(p.content, None);
+    assert!(p.tool_calls.is_empty());
+}
+
+#[test]
+fn channel_tem_user_content_and_reasoning() {
+    let text = "<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Plan it.<\u{7c}eom\u{7c}><\u{7c}start\u{7c}>assistant to=user<\u{7c}message\u{7c}>Hello there<\u{7c}eot\u{7c}>";
+    let (_, p) = channel_parse_with(&[], text, 3, inference_bench_core::specrt_chat::ChannelSpec::atem());
+    assert_eq!(p.reasoning.as_deref(), Some("Plan it."));
+    assert_eq!(p.content.as_deref(), Some("Hello there"));
+    assert!(p.tool_calls.is_empty());
+}
+
+#[test]
+fn channel_tem_parameters_are_typed_by_the_schema() {
+    let text = atem_typed_turn();
+    let (_, p) = channel_parse_with(&weather_tools(), &text, 1000, inference_bench_core::specrt_chat::ChannelSpec::atem());
+    assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas", "days": 3, "unit": "fahrenheit"}"#)]);
+}
+
+fn atem_typed_turn() -> String {
+    let mut s = String::from("<\u{7c}start\u{7c}>assistant to=get_current_weather<\u{7c}message\u{7c}>");
+    s.push_str("<atem:function_calls>\n");
+    s.push_str("<atem:invoke name=\"get_current_weather\">\n");
+    s.push_str("<atem:parameter name=\"city\">Dallas");
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        s.push(c);
+    }
+    s.push_str("<atem:parameter name=\"days\">3");
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        s.push(c);
+    }
+    s.push_str("<atem:parameter name=\"unit\">fahrenheit");
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        s.push(c);
+    }
+    s.push_str("<\u{7c}eom\u{7c}>");
+    s
 }

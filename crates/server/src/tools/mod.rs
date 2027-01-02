@@ -2,8 +2,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+mod channel;
 mod dsml;
-mod harmony;
 
 static REPAIRS: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
 
@@ -89,7 +89,7 @@ pub struct OutputParser {
     kv_calls: bool,
     dsml: bool,
     raw: Option<(RawFormat, RawPhase)>,
-    harmony: Option<harmony::Harmony>,
+    channel: Option<(inference_bench_core::specrt_chat::ChannelSpec, channel::Channel)>,
     state: State,
     buffer: String,
     slots: Vec<Slot>,
@@ -146,7 +146,7 @@ impl OutputParser {
             kv_calls: false,
             dsml: false,
             raw: None,
-            harmony: None,
+            channel: None,
             state: if reasoning { State::Reasoning } else { State::Content },
             buffer: String::new(),
             slots: Vec::new(),
@@ -179,7 +179,7 @@ impl OutputParser {
             Some("hermes") => self.hermes(),
             Some("xml_kv") => self.key_value(),
             Some("dsml") => self.dsml(),
-            Some("harmony") => self.harmony(),
+            Some("channel") => self.channel(inference_bench_core::specrt_chat::ChannelSpec::harmony()),
             Some(n) => match RawFormat::from_parser(n) {
                 Some(f) if self.tool_parsing => self.raw_json(f),
                 _ => self,
@@ -191,8 +191,8 @@ impl OutputParser {
     pub fn feed(&mut self, text: &str) -> Vec<Delta> {
         self.buffer.push_str(text);
         let mut out = Vec::new();
-        if self.harmony.is_some() {
-            self.harmony_feed(false, &mut out);
+        if self.channel.is_some() {
+            self.channel_feed(false, &mut out);
             return out;
         }
         if self.raw.is_some() {
@@ -251,8 +251,8 @@ impl OutputParser {
 
     pub fn finish(&mut self) -> Vec<Delta> {
         let mut out = Vec::new();
-        if self.harmony.is_some() {
-            self.harmony_finish(&mut out);
+        if self.channel.is_some() {
+            self.channel_finish(&mut out);
             return out;
         }
         if self.raw.is_some() {

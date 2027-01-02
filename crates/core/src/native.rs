@@ -417,7 +417,7 @@ impl Target for Native {
             memory: true,
             vision: self.vision,
             thinking: self.thinking,
-            tools: self.tools,
+            tools: self.tools.clone(),
             kind: self.media.as_ref().map(|m| m.kind).unwrap_or_default(),
             ..Capabilities::default()
         }

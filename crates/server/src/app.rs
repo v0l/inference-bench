@@ -675,7 +675,7 @@ pub(crate) struct OutputMode {
 
 impl OutputMode {
     pub(crate) fn parses(&self) -> bool {
-        self.tool_parsing || self.reasoning || self.think_tags || self.parser.as_deref() == Some("harmony")
+        self.tool_parsing || self.reasoning || self.think_tags || self.parser.as_deref() == Some("channel")
     }
 
     pub(crate) fn parser(&self) -> OutputParser {
@@ -790,6 +790,7 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     let effort = body["reasoning_effort"].as_str().or_else(|| body["reasoning"]["effort"].as_str()).map(normalize_effort);
     if let Some(effort) = effort {
         vars["reasoning_effort"] = json!(effort);
+        vars["reasoning_strength"] = json!(effort);
         if !user.contains_key("enable_thinking") {
             vars["enable_thinking"] = json!(effort != "none");
         }
@@ -816,11 +817,12 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     if !tools.is_empty() {
         vars["tools"] = Value::Array(tools.clone());
     }
-    let tool_parser = state.config.tool_parser_for(state.manager.tool_format(model));
+    let tool_parser = state.config.tool_parser_for(&state.manager.tool_format(model));
+    let channel = matches!(tool_parser.as_deref(), Some("channel"));
     let output = OutputMode {
         tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
-        reasoning: state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false),
-        think_tags: state.config.reasoning_parser.is_some(),
+        reasoning: (state.config.reasoning_parser.is_some() || channel) && vars["enable_thinking"] != json!(false),
+        think_tags: state.config.reasoning_parser.as_deref() == Some("think_tags"),
         parser: tool_parser,
         tools,
     };
@@ -834,7 +836,7 @@ fn forced_tool_schema(state: &AppState, body: &Value, model: &str, output: &Outp
         return Ok(None);
     }
     let id = state.manager.resolve(model)?.id;
-    let xml = match state.config.tool_parser_for(state.manager.tool_format(&id)).as_deref() {
+    let xml = match state.config.tool_parser_for(&state.manager.tool_format(&id)).as_deref() {
         Some("xml_function") => true,
         Some("hermes") => false,
         _ => return Err(ApiError::bad_request("tool_choice required or named needs a model whose chat template has a known tool call format")),
