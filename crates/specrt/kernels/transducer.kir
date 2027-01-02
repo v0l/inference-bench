@@ -1,0 +1,58 @@
+kernel nonlin_gate over t < dim(z, 0), c < dim(z, 1) / 3 per nest threads 256 {
+    param z: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = z[t, dim(z, 1) / 3 + c] * tanh(z[t, c]);
+}
+
+kernel nonlin_scale over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param z: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = x[t, c] * z[t, 2 * dim(x, 1) + c];
+}
+
+kernel glu over t < dim(z, 0), c < dim(z, 1) / 2 per nest threads 256 {
+    param z: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = z[t, c] * sigmoid(z[t, dim(z, 1) / 2 + c]);
+}
+
+kernel chunk_edges over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param edge: f32 weight read;
+    param past: f32 activation read;
+    param y: f32 activation write;
+    act f;
+    y[t, c] = f(x[t, c] * (1 + edge[0, c, t] + edge[1, c, t + dim(edge, 2) - dim(x, 0)]) + past[t, c]);
+}
+
+kernel stateless_context over o < dim(w, 0) per nest threads 256 {
+    param table: f32 weight read;
+    param tokens: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    y[o] = max(sum(k < dim(w, 2), i < dim(w, 1): table[tokens[k], o / dim(w, 1) * dim(w, 1) + i] * w[o, i, k]), 0);
+}
+
+kernel join over o < dim(said, 0) per nest threads 256 {
+    param sound: f32 activation read;
+    param said: f32 activation read;
+    param y: f32 activation write;
+    symbol at: i32;
+    y[o] = tanh(sound[at, o] + said[o]);
+}
+
+kernel allowed_moves over i < dim(v, 0) per nest threads 256 {
+    param v: f32 activation read;
+    param id: f32 activation read;
+    param y: f32 activation write;
+    symbol blank: i32;
+    y[i] = select(i < 1 && id[0] == blank, -1e9, v[i]);
+}
+
+kernel blank_move over i < 1 per nest threads 256 {
+    param id: f32 activation read;
+    param y: f32 activation write;
+    symbol blank: i32;
+    y[i] = select(id[0] == blank, 1, 0);
+}

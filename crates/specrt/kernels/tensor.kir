@@ -1,0 +1,157 @@
+kernel zeros over i < n per nest threads 256 {
+    param y: f32 activation write;
+    symbol n: i32;
+    y[i] = 0;
+}
+
+kernel zeros_like over t < dim(x, 0), c < wide per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    symbol wide: i32;
+    y[t, c] = 0;
+}
+
+kernel fit over t < dim(x, 0), c < wide per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    symbol wide: i32;
+    y[t, c] = x[t, c];
+}
+
+kernel overlay over t < dim(base, 0), c < dim(base, 1) per nest threads 256 {
+    param base: f32 activation read;
+    param x: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = select(c < dim(x, 1), x[t, c], base[t, c]);
+}
+
+kernel add_row over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param table: f32 weight read;
+    param y: f32 activation write;
+    symbol row: i32;
+    y[t, c] = x[t, c] + table[row, c];
+}
+
+kernel gather_rows over i < dim(ids, 0), c < dim(table, 1) per nest threads 256 {
+    param table: f32 weight read;
+    param ids: f32 activation read;
+    param y: f32 activation write;
+    y[i, c] = table[ids[i], c];
+}
+
+kernel gather over i < dim(ids, 0) per nest threads 256 {
+    param table: f32 weight read;
+    param ids: f32 activation read;
+    param y: f32 activation write;
+    y[i] = table[ids[i]];
+}
+
+kernel softmax_weights over k < dim(w, 0) per nest threads 256 {
+    param w: f32 weight read;
+    param y: f32 activation write;
+    y[k] = exp(w[k]) / sum(j < dim(w, 0): exp(w[j]));
+}
+
+kernel downsample_mix over t < (dim(x, 0) + dim(mix, 0) - 1) / dim(mix, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param mix: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = sum(k < dim(mix, 0): x[min(t * dim(mix, 0) + k, dim(x, 0) - 1), c] * mix[k]);
+}
+
+kernel upsample_bypass over t < dim(orig, 0), c < dim(orig, 1) per nest threads 256 {
+    param orig: f32 activation read;
+    param x: f32 activation read;
+    param scale: f32 weight read;
+    param y: f32 activation write;
+    symbol factor: i32;
+    y[t, c] = orig[t, c] + (x[t / factor, c] - orig[t, c]) * scale[c];
+}
+
+kernel bypass over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param orig: f32 activation read;
+    param x: f32 activation read;
+    param scale: f32 weight read;
+    param y: f32 activation write;
+    y[t, c] = orig[t, c] + (x[t, c] - orig[t, c]) * scale[c];
+}
+
+kernel bias_size over t < dim(x, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param bias: f32 weight read;
+    param log_scale: f32 weight read;
+    param y: f32 activation write;
+    y[t] = exp(log_scale[0]) * rsqrt(sum(i < dim(x, 1): (x[t, i] - bias[i]) * (x[t, i] - bias[i])) / dim(x, 1));
+}
+
+kernel scale_rows over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param by: f32 activation read;
+    param y: f32 activation write;
+    y[t, c] = x[t, c] * by[t];
+}
+
+block bias_norm(x: f32[t, c], m: weights) {
+    buffer size: f32[t];
+    bias_size(x, m.bias, m.log_scale) -> size;
+    scale_rows(x, size) -> x;
+}
+
+block downsample(x: f32[t, c], w: weights, y: f32[s, d]) {
+    buffer mix: f32[dim(w.bias, 0)];
+    softmax_weights(w.bias) -> mix;
+    downsample_mix(x, mix) -> y;
+}
+
+kernel take_row over c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    symbol row: i32;
+    y[c] = x[row, c];
+}
+
+kernel peak over i < 1 per nest threads 256 {
+    param v: f32 activation read;
+    param y: f32 activation write;
+    y[i] = max(j < dim(v, 0): v[j]);
+}
+
+kernel peak_at over i < 1 per nest threads 256 {
+    param v: f32 activation read;
+    param top: f32 activation read;
+    param y: f32 activation write;
+    y[i] = -max(j < dim(v, 0): select(v[j] < top[0], -1e9, -j));
+}
+
+kernel peak_log_probability over i < 1 per nest threads 256 {
+    param v: f32 activation read;
+    param top: f32 activation read;
+    param y: f32 activation write;
+    y[i] = -log(sum(j < dim(v, 0): exp(v[j] - top[0])));
+}
+
+kernel lstm_gates over o < dim(hh, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param h: f32 activation read;
+    param ih: f32 weight read;
+    param hh: f32 weight read;
+    param bih: f32 weight read;
+    param bhh: f32 weight read;
+    param y: f32 activation write;
+    y[o] = sum(i < dim(ih, 1): ih[o, i] * x[i]) + bih[o] + sum(j < dim(hh, 1): hh[o, j] * h[j]) + bhh[o];
+}
+
+kernel lstm_cell over i < dim(c, 0) per nest threads 256 {
+    param gates: f32 activation read;
+    param c: f32 activation read;
+    param y: f32 activation write;
+    y[i] = sigmoid(gates[dim(c, 0) + i]) * c[i] + sigmoid(gates[i]) * tanh(gates[2 * dim(c, 0) + i]);
+}
+
+kernel lstm_hidden over i < dim(c, 0) per nest threads 256 {
+    param gates: f32 activation read;
+    param c: f32 activation read;
+    param y: f32 activation write;
+    y[i] = sigmoid(gates[3 * dim(c, 0) + i]) * tanh(c[i]);
+}

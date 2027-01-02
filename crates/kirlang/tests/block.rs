@@ -93,7 +93,7 @@ fn run(src: &str) -> Result<(Tensor, Vec<String>), String> {
     let kernels = l.kernels()?.into_iter().map(build).collect::<Result<_, _>>()?;
     let mut m = Cpu { weights, kernels, ran: Vec::new() };
     let given = BTreeMap::from([("x".to_string(), t(&[1, 2], &[-2.0, 3.0]))]);
-    let out = Runner { linked: &l, machine: &mut m }.run("main", &given, &Ints::from([("layers".to_string(), 2.0)]))?;
+    let out = Runner { linked: &l, machine: &mut m }.run("main", &given, &Ints::from([("layers".to_string(), 2.0)]), &BTreeMap::new())?;
     Ok((out["x"].clone(), m.ran))
 }
 

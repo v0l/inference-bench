@@ -1,0 +1,85 @@
+import "activation.kir";
+
+kernel conv2d over t < (dim(x, 0) - dim(w, 2)) / stride_t + 1, f < (dim(x, 1) + 2 * pad - dim(w, 3)) / stride_f + 1, o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    symbol stride_t: i32;
+    symbol stride_f: i32;
+    symbol pad: i32;
+    act g;
+    y[t, f, o] = g(sum(a < dim(w, 2), e < dim(w, 3), i < dim(w, 1): x[t * stride_t + a, f * stride_f + e - pad, i] * w[o, i, a, e]) + b[o]);
+}
+
+kernel image over t < dim(x, 0), f < dim(x, 1), c < 1 per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    y[t, f, c] = x[t, f];
+}
+
+kernel depthwise_taps over a < dim(w, 2), e < dim(w, 3), c < dim(w, 0) per nest threads 256 {
+    param w: f32 weight read;
+    param y: f32 activation write;
+    y[a, e, c] = w[c, 0, a, e];
+}
+
+kernel depthwise2d over t < dim(x, 0), f < dim(x, 1), c < dim(x, 2) per nest threads 256 {
+    param x: f32 activation read;
+    param taps: f32 activation read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    y[t, f, c] = sum(a < dim(taps, 0), e < dim(taps, 1): x[t + a - dim(taps, 0) / 2, f + e - dim(taps, 1) / 2, c] * taps[a, e, c]) + b[c];
+}
+
+kernel pointwise2d over t < dim(x, 0), f < dim(x, 1), o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    act g;
+    y[t, f, o] = g(sum(i < dim(w, 1): x[t, f, i] * w[o, i, 0, 0]) + b[o]);
+}
+
+kernel pointwise2d_add over t < dim(x, 0), f < dim(x, 1), o < dim(w, 0) per nest threads 256 {
+    param base: f32 activation read;
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    y[t, f, o] = base[t, f, o] + sum(i < dim(w, 1): x[t, f, i] * w[o, i, 0, 0]) + b[o];
+}
+
+kernel flatten_linear over t < dim(x, 0), o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    y[t, o] = sum(i < dim(x, 2), f < dim(x, 1): x[t, f, i] * w[o, i * dim(x, 1) + f]) + b[o];
+}
+
+kernel line_taps over u < dim(w, 2), c < dim(w, 0) per nest threads 256 {
+    param w: f32 weight read;
+    param y: f32 activation write;
+    y[u, c] = w[c, 0, u];
+}
+
+kernel depthwise_line over t < dim(x, 0), c < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param taps: f32 activation read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    symbol before: i32;
+    y[t, c] = sum(u < dim(taps, 0): x[t + u - before, c] * taps[u, c]) + b[c];
+}
+
+kernel conv_line over t < (dim(x, 0) + 2 * pad - dim(w, 2)) / stride + 1, o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    symbol stride: i32;
+    symbol pad: i32;
+    act g;
+    y[t, o] = g(sum(a < dim(w, 2), i < dim(w, 1): x[t * stride + a - pad, i] * w[o, i, a]) + b[o]);
+}

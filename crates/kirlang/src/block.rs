@@ -10,6 +10,7 @@ type R<T> = Result<T, Diagnostic>;
 pub enum Kind {
     Buffer(Vec<Name>),
     Weights,
+    Table,
     Int,
     Float,
 }
@@ -67,6 +68,7 @@ impl Parser {
             self.need(":")?;
             let kind = match self.ident()?.text.as_str() {
                 "weights" => Kind::Weights,
+                "table" => Kind::Table,
                 "i32" => Kind::Int,
                 "f32" if self.sym("[") => {
                     let mut dims = vec![self.ident()?];
@@ -77,7 +79,7 @@ impl Parser {
                     Kind::Buffer(dims)
                 }
                 "f32" => Kind::Float,
-                _ => return self.expected("weights, i32, f32 or f32[axes] before this"),
+                _ => return self.expected("weights, table, i32, f32 or f32[axes] before this"),
             };
             params.push((name, kind));
         }
@@ -181,6 +183,7 @@ pub trait Machine {
 enum Value<B> {
     Buffer(Option<B>, Option<Vec<usize>>),
     Weights(String),
+    Table(Vec<f64>),
     Number(f64),
 }
 
@@ -260,6 +263,10 @@ impl<M: Machine> Runner<'_, M> {
         if p.parts.is_empty() {
             return Ok(root.clone());
         }
+        if let (Value::Table(t), [Part::At(e)]) = (root, p.parts.as_slice()) {
+            let i = self.number(e, f)?;
+            return t.get(i as usize).map(|v| Value::Number(*v)).ok_or_else(|| Diagnostic::new(p.root.span, format!("{} has {} entries, not {i}", p.root.text, t.len())));
+        }
         let Value::Weights(prefix) = root else { return Err(Diagnostic::new(p.root.span, format!("{} is not weights, it has no fields", p.root.text))) };
         let mut name = prefix.clone();
         for part in &p.parts {
@@ -277,17 +284,18 @@ impl<M: Machine> Runner<'_, M> {
             Value::Buffer(Some(b), _) => Ok(b),
             Value::Buffer(None, _) => Err(Diagnostic::new(span, "this buffer is read before it is written")),
             Value::Weights(n) => self.machine.weight(&n).ok_or_else(|| Diagnostic::new(span, format!("the checkpoint has no {n}"))),
-            Value::Number(_) => Err(Diagnostic::new(span, "this is a number, not a buffer")),
+            Value::Number(_) | Value::Table(_) => Err(Diagnostic::new(span, "this is a number, not a buffer")),
         }
     }
 
-    pub fn run(&mut self, block: &str, given: &BTreeMap<String, M::Buffer>, numbers: &Ints) -> Result<BTreeMap<String, M::Buffer>, String> {
+    pub fn run(&mut self, block: &str, given: &BTreeMap<String, M::Buffer>, numbers: &Ints, tables: &BTreeMap<String, Vec<f64>>) -> Result<BTreeMap<String, M::Buffer>, String> {
         let b = self.linked.module.blocks.iter().find(|b| b.name.text == block).ok_or_else(|| format!("there is no block {block}"))?;
         let mut f = Frame::new();
         for (name, kind) in &b.params {
             let n = &name.text;
             let v = match kind {
                 Kind::Weights => Some(Value::Weights(String::new())),
+                Kind::Table => tables.get(n).map(|t| Value::Table(t.clone())),
                 Kind::Buffer(_) => given.get(n).map(|b| Value::Buffer(Some(b.clone()), None)),
                 Kind::Int | Kind::Float => numbers.get(n).map(|v| Value::Number(*v)),
             };
