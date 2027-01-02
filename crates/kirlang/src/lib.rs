@@ -5,6 +5,7 @@ pub mod convert;
 mod gather;
 mod index;
 mod lex;
+pub mod link;
 mod lower;
 mod nest;
 mod parse;
@@ -68,6 +69,7 @@ pub fn parse(src: &str) -> Result<Module, Diagnostics> {
     let last = src.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32;
     let module = parse::Parser::new(toks, Span { line: lines, col: last + 1 }).module()?;
     let mut errors = check::check(&module);
+    errors.extend(module.imports.iter().map(|(path, span)| Diagnostic::new(*span, format!("this text has no file, so it cannot import {path}"))));
     if errors.is_empty() {
         for k in &module.kernels {
             if let Err(e) = text(k) {

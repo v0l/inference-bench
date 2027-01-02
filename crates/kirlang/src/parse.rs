@@ -115,7 +115,13 @@ impl Parser {
     pub fn module(&mut self) -> R<Module> {
         let mut m = Module::default();
         while self.at < self.toks.len() {
-            if self.peek_ident() == Some("fn") {
+            if self.peek_ident() == Some("import") {
+                self.at += 1;
+                let Some((Tok::Text(path), span)) = self.toks.get(self.at).cloned() else { return self.expected("a file path in quotes") };
+                self.at += 1;
+                self.need(";")?;
+                m.imports.push((path, span));
+            } else if self.peek_ident() == Some("fn") {
                 m.functions.push(self.function()?);
             } else {
                 m.kernels.push(self.kernel()?);

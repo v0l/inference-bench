@@ -238,6 +238,7 @@ pub struct Kernel {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
+    pub imports: Vec<(String, Span)>,
     pub functions: Vec<Function>,
     pub kernels: Vec<Kernel>,
 }
@@ -509,6 +510,9 @@ impl Access {
 
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (path, _) in &self.imports {
+            writeln!(f, "import {path:?};")?;
+        }
         for d in &self.functions {
             writeln!(f, "fn {}({}) = {};", d.name.text, d.args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(", "), d.body)?;
         }

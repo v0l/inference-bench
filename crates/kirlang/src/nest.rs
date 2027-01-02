@@ -26,30 +26,33 @@ fn named(text: String, span: Span) -> Expr {
     Expr::Name(Name { text, span })
 }
 
-fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize) -> Result<Expr, Diagnostic> {
+fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize, call: Option<Span>) -> Result<Expr, Diagnostic> {
     if depth > 32 {
         return Err(Diagnostic::new(e.span(), "this function calls itself"));
     }
-    let of = |e: &Expr| inline(e, lets, k, depth);
+    let of = |e: &Expr| inline(e, lets, k, depth, call);
+    let on = |s: &Span| call.unwrap_or(*s);
+    let moved = |n: &Name| Name { text: n.text.clone(), span: on(&n.span) };
     Ok(match e {
-        Expr::Num(..) => e.clone(),
-        Expr::Name(n) => lets.iter().rev().find(|l| l.0 == n.text).map_or_else(|| e.clone(), |l| l.1.clone()),
-        Expr::Neg(a, s) => Expr::Neg(Box::new(of(a)?), *s),
-        Expr::Bin(op, a, b, s) => Expr::Bin(*op, Box::new(of(a)?), Box::new(of(b)?), *s),
-        Expr::Index(a) => Expr::Index(Box::new(Access { buf: a.buf.clone(), index: of(&a.index)?, more: a.more.iter().map(of).collect::<Result<_, _>>()? })),
+        Expr::Num(t, s) => Expr::Num(t.clone(), on(s)),
+        Expr::Name(n) => lets.iter().rev().find(|l| l.0 == n.text).map_or_else(|| Expr::Name(moved(n)), |l| l.1.clone()),
+        Expr::Neg(a, s) => Expr::Neg(Box::new(of(a)?), on(s)),
+        Expr::Bin(op, a, b, s) => Expr::Bin(*op, Box::new(of(a)?), Box::new(of(b)?), on(s)),
+        Expr::Index(a) => Expr::Index(Box::new(Access { buf: moved(&a.buf), index: of(&a.index)?, more: a.more.iter().map(of).collect::<Result<_, _>>()? })),
         Expr::Fold(op, axes, body, s) => {
-            let axes = axes.iter().map(|(n, e)| Ok((n.clone(), of(e)?))).collect::<Result<Axes, Diagnostic>>()?;
-            Expr::Fold(*op, axes, Box::new(of(body)?), *s)
+            let axes = axes.iter().map(|(n, e)| Ok((moved(n), of(e)?))).collect::<Result<Axes, Diagnostic>>()?;
+            Expr::Fold(*op, axes, Box::new(of(body)?), on(s))
         }
         Expr::Call(name, args) => {
+            let name = &moved(name);
             let args: Vec<Expr> = args.iter().map(of).collect::<Result<_, _>>()?;
             let Some(f) = k.functions.iter().find(|f| f.name.text == name.text) else { return Ok(Expr::Call(name.clone(), args)) };
             if f.args.len() != args.len() {
                 return Err(Diagnostic::new(name.span, format!("{} takes {} arguments, not {}", name.text, f.args.len(), args.len())));
             }
             let bound: Vec<(String, Expr)> = f.args.iter().map(|a| a.text.clone()).zip(args).collect();
-            let body = inline(&f.body, &[], k, depth + 1)?;
-            inline(&body, &bound, k, depth + 1)?
+            let body = inline(&f.body, &[], k, depth + 1, Some(name.span))?;
+            inline(&body, &bound, k, depth + 1, None)?
         }
     })
 }
@@ -197,7 +200,7 @@ pub fn toml(k: &Kernel) -> Result<String, Vec<Diagnostic>> {
     let mut made = None;
     for item in &k.items {
         let whole = |n: &mut Nester, e: &Expr, lets: &[(String, Expr)]| {
-            inline(e, lets, k, 0).unwrap_or_else(|d| {
+            inline(e, lets, k, 0, None).unwrap_or_else(|d| {
                 n.errors.push(d);
                 Expr::Num("0".into(), e.span())
             })

@@ -1,0 +1,106 @@
+use crate::ast::{Function, Module, Shape};
+use crate::{Diagnostic, Span, check, lex, parse};
+use std::collections::BTreeMap;
+
+pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Linked {
+    pub module: Module,
+    pub sources: Vec<(String, String)>,
+}
+
+impl Linked {
+    pub fn hash(&self) -> String {
+        let text: String = self.sources.iter().map(|(path, text)| format!("{path}\u{0}{text}\u{0}")).collect();
+        kir::fnv_hash(&text)
+    }
+}
+
+pub fn beside(from: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for p in path.split('/') {
+        match p {
+            "." | "" => {}
+            ".." if parts.last().is_some_and(|l| *l != "..") => _ = parts.pop(),
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+struct Linker<'a> {
+    lookup: Lookup<'a>,
+    open: Vec<String>,
+    visible: BTreeMap<String, Vec<Function>>,
+    owner: BTreeMap<String, String>,
+    out: Linked,
+}
+
+fn at(path: &str, span: Span, text: impl std::fmt::Display) -> String {
+    format!("{path}:{}", Diagnostic::new(span, text.to_string()))
+}
+
+impl Linker<'_> {
+    fn claim(&mut self, path: &str, name: &crate::ast::Name) -> Result<(), String> {
+        match self.owner.insert(name.text.clone(), path.to_string()) {
+            Some(first) => Err(at(path, name.span, format!("{} is already defined in {first}", name.text))),
+            None => Ok(()),
+        }
+    }
+
+    fn file(&mut self, path: &str, text: &str) -> Result<(), String> {
+        self.open.push(path.to_string());
+        let lines = text.split('\n').count() as u32;
+        let end = Span { line: lines, col: text.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32 + 1 };
+        let mut m = lex::tokens(text).and_then(|t| parse::Parser::new(t, end).module()).map_err(|d| format!("{path}:{d}"))?;
+        let mut visible: Vec<Function> = Vec::new();
+        for (name, span) in std::mem::take(&mut m.imports) {
+            let next = beside(path, &name);
+            if self.open.contains(&next) {
+                return Err(at(path, span, format!("import cycle: {} -> {next}", self.open.join(" -> "))));
+            }
+            if !self.visible.contains_key(&next) {
+                let text = (self.lookup)(&next).ok_or_else(|| at(path, span, format!("there is no file {next} to import")))?;
+                self.file(&next, &text)?;
+            }
+            for f in &self.visible[&next] {
+                if !visible.iter().any(|v| v.name.text == f.name.text) {
+                    visible.push(f.clone());
+                }
+            }
+        }
+        for f in &m.functions {
+            self.claim(path, &f.name)?;
+        }
+        visible.extend(m.functions.iter().cloned());
+        for k in &mut m.kernels {
+            self.claim(path, &k.name)?;
+            if k.shape == Shape::Nest {
+                k.functions = visible.clone();
+            }
+        }
+        let mut errors = check::check(&m);
+        if errors.is_empty() {
+            errors.extend(m.kernels.iter().filter_map(|k| crate::text(k).err()).flat_map(|d| d.0));
+        }
+        errors.sort_by_key(|d| d.span);
+        if !errors.is_empty() {
+            return Err(errors.iter().map(|d| format!("{path}:{d}")).collect::<Vec<_>>().join("\n"));
+        }
+        self.out.module.functions.append(&mut m.functions);
+        self.out.module.kernels.append(&mut m.kernels);
+        self.out.sources.push((path.to_string(), text.to_string()));
+        self.visible.insert(path.to_string(), visible);
+        self.open.pop();
+        Ok(())
+    }
+}
+
+pub fn link(path: &str, lookup: Lookup) -> Result<Linked, String> {
+    let text = lookup(path).ok_or_else(|| format!("there is no file {path}"))?;
+    let mut l = Linker { lookup, open: Vec::new(), visible: BTreeMap::new(), owner: BTreeMap::new(), out: Linked::default() };
+    l.file(path, &text)?;
+    Ok(l.out)
+}

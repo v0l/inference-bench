@@ -4,13 +4,14 @@ use crate::{Diagnostic, Span};
 pub enum Tok {
     Ident(String),
     Number(String),
+    Text(String),
     Sym(&'static str),
 }
 
 impl std::fmt::Display for Tok {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Tok::Ident(s) | Tok::Number(s) => write!(f, "{s:?}"),
+            Tok::Ident(s) | Tok::Number(s) | Tok::Text(s) => write!(f, "{s:?}"),
             Tok::Sym(s) => write!(f, "'{s}'"),
         }
     }
@@ -78,6 +79,12 @@ pub fn tokens(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
             }
             out.push((Tok::Number(chars[i..i + n].iter().collect()), span));
             advance(&mut i, &mut line, &mut col, n);
+        } else if c == '"' {
+            let Some(n) = chars[i + 1..].iter().position(|c| matches!(c, '"' | '\n')).filter(|n| chars[i + 1 + n] == '"') else {
+                return Err(Diagnostic::new(span, "this quote is not closed on its line"));
+            };
+            out.push((Tok::Text(chars[i + 1..i + 1 + n].iter().collect()), span));
+            advance(&mut i, &mut line, &mut col, n + 2);
         } else if let Some(s) = TWO.iter().find(|s| chars[i..].starts_with(&s.chars().collect::<Vec<_>>())) {
             out.push((Tok::Sym(s), span));
             advance(&mut i, &mut line, &mut col, 2);
