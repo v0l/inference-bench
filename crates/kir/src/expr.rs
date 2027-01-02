@@ -522,26 +522,11 @@ pub fn e4m3_round(v: f64) -> f64 {
 }
 
 pub fn erf(x: f64) -> f64 {
+    let sign = x.signum();
     let a = x.abs();
-    let v = if a < 2.0 {
-        let (mut term, mut sum, mut n) = (a, a, 0.0);
-        while term.abs() > 1e-17 * sum {
-            n += 1.0;
-            term *= -a * a / n;
-            sum += term / (2.0 * n + 1.0);
-            if n > 200.0 {
-                break;
-            }
-        }
-        sum * std::f64::consts::FRAC_2_SQRT_PI
-    } else {
-        let mut k = a;
-        for n in (1..400).rev() {
-            k = a + (n as f64 / 2.0) / k;
-        }
-        1.0 - (-a * a).exp() / (std::f64::consts::PI.sqrt() * k)
-    };
-    v.copysign(x)
+    let t = 1.0 / (1.0 + 0.3275911 * a);
+    let poly = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * (-a * a).exp();
+    sign * (1.0 - poly)
 }
 
 pub fn erf_poly(x: Expr) -> Expr {

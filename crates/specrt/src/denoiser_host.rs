@@ -2,6 +2,7 @@ use crate::denoiser::{DenoiserGraph, DenoiserSpec, Signer, weight_names};
 use crate::plan::{DitOp, Op, Plan, Stream};
 use crate::weights::Checkpoint;
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 pub struct Inputs<'a> {
@@ -16,11 +17,12 @@ pub struct Inputs<'a> {
     pub frames: usize,
 }
 
-pub struct HostDenoiser<'a> {
-    pub graph: &'a DenoiserGraph,
-    pub spec: &'a DenoiserSpec,
-    pub plan: &'a Plan,
+pub struct HostDenoiser {
+    pub graph: DenoiserGraph,
+    pub spec: DenoiserSpec,
+    pub plan: Plan,
     weights: BTreeMap<String, Vec<f32>>,
+    linears: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
     pub bf16: bool,
 }
 
@@ -33,8 +35,8 @@ fn silu(v: f32) -> f32 {
     v / (1.0 + (-v).exp())
 }
 
-impl<'a> HostDenoiser<'a> {
-    pub fn load(graph: &'a DenoiserGraph, spec: &'a DenoiserSpec, plan: &'a Plan, ck: &Checkpoint, bf16: bool) -> Result<Self> {
+impl HostDenoiser {
+    pub fn load(graph: DenoiserGraph, spec: DenoiserSpec, plan: Plan, ck: &Checkpoint, bf16: bool) -> Result<Self> {
         let mut weights = BTreeMap::new();
         let mut names: Vec<String> = Vec::new();
         let mut collect = |ops: &[Op], blocks: Option<usize>| {
@@ -76,7 +78,7 @@ impl<'a> HostDenoiser<'a> {
             }
             weights.insert(n, v);
         }
-        Ok(HostDenoiser { graph, spec, plan, weights, bf16 })
+        Ok(HostDenoiser { graph, spec, plan, weights, linears: std::sync::Mutex::new(BTreeMap::new()), bf16 })
     }
 
     fn weight(&self, name: &str) -> Result<&[f32]> {
@@ -85,6 +87,43 @@ impl<'a> HostDenoiser<'a> {
 
     fn block_weight(&self, name: &str, block: Option<usize>) -> Result<&[f32]> {
         self.weight(&name.replace("{i}", &block.unwrap_or(0).to_string()))
+    }
+
+    fn linear(&self, weight: &'static str, input: &'static str, output: &'static str, block: Option<usize>, bias: bool) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
+        if let Some(v) = self.linears.lock().unwrap().get(&(weight, block)) {
+            return Ok((v.0.clone(), v.1.clone(), v.2, v.3));
+        }
+        let signer = Signer { graph: &self.graph, spec: &self.spec };
+        let (n, k) = signer.linear_shape(weight, input, output)?;
+        let parts = weight_names(weight, block);
+        let mut w = Vec::with_capacity(n * k);
+        let mut bv: Vec<f32> = Vec::new();
+        for ((name, range), biased) in parts.iter().zip(crate::denoiser::biased_parts(weight)) {
+            let full = self.weight(name)?;
+            let part_rows = match range {
+                Some(_) => n,
+                None => full.len() / k,
+            };
+            if bias && biased {
+                bv.extend_from_slice(self.weight(&format!("{}.bias", name.strip_suffix(".weight").unwrap_or(name)))?);
+            } else if bias {
+                bv.extend(std::iter::repeat_n(0.0, part_rows));
+            }
+            match range {
+                Some((a, b)) => {
+                    let (a, b) = (self.spec.size(a)?, self.spec.size(b)?);
+                    let stride = full.len() / n;
+                    for r in 0..n {
+                        w.extend_from_slice(&full[r * stride + a..r * stride + b]);
+                    }
+                }
+                None => w.extend_from_slice(full),
+            }
+        }
+        ensure!(w.len() == n * k, "{weight}: {} values, expected {n} x {k}", w.len());
+        ensure!(!bias || bv.len() == n, "{weight}: {} bias values, expected {n}", bv.len());
+        self.linears.lock().unwrap().insert((weight, block), (w.clone(), bv.clone(), n, k));
+        Ok((w, bv, n, k))
     }
 
     fn rows_in(&self, rows: Stream, x: &Inputs) -> usize {
@@ -206,54 +245,27 @@ impl<'a> HostDenoiser<'a> {
                 bufs.insert(into, timestep_embedding(t, freq).into_iter().map(act_round).collect());
             }
             DitOp::Linear { weight, input, output, rows, add, bias, act } => {
-                let signer = Signer { graph: self.graph, spec: self.spec };
-                let (n, k) = signer.linear_shape(weight, input, output)?;
-                let parts = weight_names(weight, block);
-                let mut w = Vec::with_capacity(n * k);
-                let mut bv: Vec<f32> = Vec::new();
-                for ((name, range), biased) in parts.iter().zip(crate::denoiser::biased_parts(weight)) {
-                    let full = self.weight(name)?;
-                    let part_rows = match range {
-                        Some(_) => n,
-                        None => full.len() / k,
-                    };
-                    if bias && biased {
-                        bv.extend_from_slice(self.weight(&format!("{}.bias", name.strip_suffix(".weight").unwrap_or(name)))?);
-                    } else if bias {
-                        bv.extend(std::iter::repeat_n(0.0, part_rows));
-                    }
-                    match range {
-                        Some((a, b)) => {
-                            let (a, b) = (self.spec.size(a)?, self.spec.size(b)?);
-                            let stride = full.len() / n;
-                            for r in 0..n {
-                                w.extend_from_slice(&full[r * stride + a..r * stride + b]);
-                            }
-                        }
-                        None => w.extend_from_slice(full),
-                    }
-                }
-                ensure!(w.len() == n * k, "{weight}: {} values, expected {n} x {k}", w.len());
-                ensure!(!bias || bv.len() == n, "{weight}: {} bias values, expected {n}", bv.len());
+                let (w, bv, _n, k) = self.linear(weight, input, output, block, bias)?;
                 let iw = width(input)?;
                 let ow = width(output)?;
                 let (ia, ib) = self.local_span(input, rows, x);
                 let (oa, _) = self.local_span(output, rows, x);
                 let src = bufs[input].clone();
                 let dst = bufs.get_mut(output).unwrap();
-                for r in 0..ib - ia {
-                    for o in 0..n {
-                        let mut acc = 0f32;
-                        for c in 0..k {
-                            acc += src[(ia + r) * iw + c] * w[o * k + c];
-                        }
-                        if bias {
-                            acc += bv[o];
-                        }
-                        acc = activate(acc, act);
-                        let at = (oa + r) * ow + o;
-                        dst[at] = if add { dst[at] + acc } else { acc };
+                let mut y = vec![0f32; (ib - ia) * ow];
+                crate::hostcpu::gemm_t(&src[ia * iw..ib * iw], ib - ia, k, &w, ow, &mut y);
+                if bias {
+                    y.chunks_mut(ow).for_each(|row| row.iter_mut().enumerate().for_each(|(o, v)| *v += bv[o]));
+                }
+                if act != 0 {
+                    y.iter_mut().for_each(|v| *v = activate(*v, act));
+                }
+                if add {
+                    for (r, row) in y.chunks(ow).enumerate() {
+                        dst[(oa + r) * ow..(oa + r + 1) * ow].iter_mut().zip(row).for_each(|(d, v)| *d += *v);
                     }
+                } else {
+                    dst[oa * ow..(oa + (ib - ia)) * ow].copy_from_slice(&y);
                 }
             }
             DitOp::Modulate { rms: true, .. } | DitOp::Map { .. } | DitOp::RmsNorm { .. } => bail!("{} runs in the flow head runner (flow_head), not the DiT host", d.label()),
@@ -421,8 +433,9 @@ impl<'a> HostDenoiser<'a> {
                 let (oa, _) = self.local_span(into, rows, x);
                 let scale = 1.0 / (hd as f32).sqrt();
                 let dst = bufs.get_mut(into).unwrap();
-                for hh in 0..h / hd {
-                    for q in 0..total {
+                let heads = h / hd;
+                let attend_row = |q: usize, row: &mut [f32]| {
+                    for hh in 0..heads {
                         let qv = &planes[q * h + hh * hd..q * h + (hh + 1) * hd];
                         let scores: Vec<f32> = (0..total).map(|k| (0..hd).map(|i| qv[i] * planes[(total + k) * h + hh * hd + i]).sum::<f32>() * scale).collect();
                         let m = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -430,8 +443,15 @@ impl<'a> HostDenoiser<'a> {
                         let z: f32 = e.iter().sum();
                         for i in 0..hd {
                             let v: f32 = (0..total).map(|k| e[k] * planes[(2 * total + k) * h + hh * hd + i]).sum();
-                            dst[(oa + q) * h + hh * hd + i] = act_round(v / z);
+                            row[hh * hd + i] = act_round(v / z);
                         }
+                    }
+                };
+                if rayon::current_thread_index().is_some() {
+                    dst[oa * h..(oa + total) * h].par_chunks_mut(h).enumerate().for_each(|(q, row)| attend_row(q, row));
+                } else {
+                    for q in 0..total {
+                        attend_row(q, &mut dst[(oa + q) * h..(oa + q + 1) * h]);
                     }
                 }
             }

@@ -40,6 +40,7 @@ memmap2 = "0.9"
 libc = "0.2"
 rten-onnx = "0.28"
 rayon = "1"
+matrixmultiply = { version = "0.3", features = ["threading"] }
 safetensors = "0.7"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
