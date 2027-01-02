@@ -63,6 +63,8 @@ impl Pool {
     }
 }
 
+type LineFn<'a> = &'a mut dyn FnMut(&mut [i64], i64, usize, usize);
+
 struct Line<'a> {
     axis: Option<usize>,
     n: usize,
@@ -310,7 +312,7 @@ impl Bound<'_> {
         });
     }
 
-    fn lines(&self, axis: Option<usize>, rows: &Range<i64>, f: &mut dyn FnMut(&mut [i64], i64, usize, usize)) {
+    fn lines(&self, axis: Option<usize>, rows: &Range<i64>, f: LineFn) {
         let mut vars = vec![0i64; self.names.len()];
         if self.outer == 0 {
             return f(&mut vars, 0, 0, 1);
