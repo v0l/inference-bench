@@ -222,11 +222,39 @@ family zipformer {
         }
     }
     transducer {
-        greedy { max_symbols = 3; max_zero_run = 5; }
+        greedy {
+            max_symbols = 3;
+            max_zero_run = 5;
+        }
         name = "zipformer";
         rate = 16000;
-        segment { cap = 500; context_pause = 100; context_sentence = 25; frame = 640; lag = 0.32; lead = 25; lead_min = 8; min_features = 16; pause_keep = 20; pause_max = 40; quiet = 75; tail = 12800; touch = 3; }
-        text { ends = ".?!…។؟"; silent = [12]; trim = ",;:—–-،؛"; vocab = "tokens.json"; }
-        vad { chunk = 512; file = "silero_vad.onnx"; off = 0.35; on = 0.5; prefixes = ["16k/", "If_0_then_branch__Inline_0__"]; }
+        segment {
+            cap = 500;
+            context_pause = 100;
+            context_sentence = 25;
+            frame = 640;
+            lag = 0.32;
+            lead = 25;
+            lead_min = 8;
+            min_features = 16;
+            pause_keep = 20;
+            pause_max = 40;
+            quiet = 75;
+            tail = 12800;
+            touch = 3;
+        }
+        text {
+            ends = ".?!…។؟";
+            silent = [12];
+            trim = ",;:—–-،؛";
+            vocab = "tokens.json";
+        }
+        vad {
+            chunk = 512;
+            file = "silero_vad.onnx";
+            off = 0.35;
+            on = 0.5;
+            prefixes = ["16k/", "If_0_then_branch__Inline_0__"];
+        }
     }
 }
