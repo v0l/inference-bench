@@ -71,9 +71,9 @@ fn bf16_gemm_matches_cublas_and_reports_ratio() {
     let jit = Jit::new(ctx.clone(), cache).unwrap();
     let blas = CudaBlas::new(stream.clone()).unwrap();
     unsafe { cudarc::cublas::sys::cublasSetMathMode(*blas.handle(), cudarc::cublas::sys::cublasMath_t::CUBLAS_TENSOR_OP_MATH) };
-    for (name, n, k) in cases {
+    for (split, (name, n, k)) in [true, false].into_iter().flat_map(|s| cases.map(|c| (s, c))) {
         let shape = GemmShape::new(n, k, Epilogue::Store, true);
-        let kernel = KernelInstance::gemm(&target, "bench_bf16", shape, WeightFormat::Bf16, tile, true, false).unwrap();
+        let kernel = KernelInstance::gemm(&target, "bench_bf16", shape, WeightFormat::Bf16, tile, split, false).unwrap();
         let source = KirSource::join([&kir::cuda::emit_ops(&ops()).unwrap(), &kir::cuda::emit_gemms(std::slice::from_ref(&kernel)).unwrap()], "\n");
         let module = Module { source, kernels: vec!["bench_bf16"], smem: BTreeMap::new(), arch_features: false, kir_hash: kir::gemm::instances_hash(std::slice::from_ref(&kernel)) };
         let loaded = jit.load(&module).unwrap();
@@ -164,7 +164,7 @@ fn bf16_gemm_matches_cublas_and_reports_ratio() {
             let flops = 2.0 * tokens as f64 * n as f64 * k as f64;
             let bytes = 2.0 * (n as f64 * k as f64 + tokens as f64 * k as f64 + tokens as f64 * n as f64);
             eprintln!(
-                "{name} tokens={tokens} kir {kir_ms:.3} ms ({:.0} TFLOP/s, {:.1} GB/s) cublas {cublas_ms:.3} ms ({:.0} TFLOP/s, {:.1} GB/s) ratio kir/cublas {:.2}x",
+                "{name} split={split} tokens={tokens} kir {kir_ms:.3} ms ({:.0} TFLOP/s, {:.1} GB/s) cublas {cublas_ms:.3} ms ({:.0} TFLOP/s, {:.1} GB/s) ratio kir/cublas {:.2}x",
                 flops / kir_ms as f64 / 1e9,
                 bytes / kir_ms as f64 / 1e6,
                 flops / cublas_ms as f64 / 1e9,
