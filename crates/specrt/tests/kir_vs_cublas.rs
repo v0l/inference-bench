@@ -1,9 +1,9 @@
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
 use half::bf16;
+use kir::KirSource;
 use kir::gemm::{Epilogue, GemmShape, KernelInstance, Tuning, Variant, WeightFormat};
 use kir::ops::OpsShape;
-use kir::KirSource;
 use specrt::codegen::Module;
 use specrt::jit::Jit;
 use std::collections::BTreeMap;
@@ -67,11 +67,7 @@ fn bf16_gemm_matches_cublas_and_reports_ratio() {
     let target = specrt::codegen::cuda_target(&ctx).unwrap();
     let tuning = Tuning::default();
     let tile = tuning.tile(Variant::Big);
-    let cases: [(&str, usize, usize); 3] = [
-        ("qkv", 14336, 5120),
-        ("gate_up", 34816, 5120),
-        ("down", 5120, 17408),
-    ];
+    let cases: [(&str, usize, usize); 3] = [("qkv", 14336, 5120), ("gate_up", 34816, 5120), ("down", 5120, 17408)];
     let cache = PathBuf::from(std::env::temp_dir()).join(format!("kir-vs-cublas-{}", std::process::id()));
     let jit = Jit::new(ctx.clone(), cache).unwrap();
     let blas = CudaBlas::new(stream.clone()).unwrap();
@@ -89,7 +85,7 @@ fn bf16_gemm_matches_cublas_and_reports_ratio() {
         let w = stream.clone_htod(&wdata).unwrap();
         let bias = stream.alloc_zeros::<f32>(n).unwrap();
         let dummy = stream.clone_htod(&vec![0.0f32; n * k]).unwrap();
-                let reps = 10usize;
+        let reps = 10usize;
         for tokens in [256usize, 1024, 4096] {
             let xdata = bf16_data(3, tokens * k);
             let x = stream.clone_htod(&xdata).unwrap();
