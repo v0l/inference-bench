@@ -108,21 +108,20 @@ kernel mtp_fill per block (s) threads launch {
     }
 }
 
-kernel mtp_round_in per block (s) threads launch {
-    param rin: i32[_, n] activation read;
-    param drafts: i32[_, stride] activation read;
+kernel mtp_round_in per block (s) threads (j) {
+    param rin: i32[_] activation read;
+    param drafts: i32[_] activation read;
     param n: i32 value read;
     param k: i32 value read;
     param stride: i32 value read;
-    param vtok: i32[_, k + 1] activation write;
-    param vpos: i32[_, k + 1] activation write;
-    param vslots: i32[_, k + 1] activation write;
-    let slot = rin[2, s];
-    for j < k + 1 per thread {
-        vtok[s, j] = select(j == 0, rin[0, s], drafts[slot, j - 1]);
-        vpos[s, j] = rin[1, s] + j;
-        vslots[s, j] = slot;
-    }
+    param vtok: i32[_] activation write;
+    param vpos: i32[_] activation write;
+    param vslots: i32[_] activation write;
+    let slot = rin[2 * n + s];
+    let at = s * (k + 1) + j;
+    vtok[at] = select(j == 0, rin[s], drafts[slot * stride + j - 1]);
+    vpos[at] = rin[n + s] + j;
+    vslots[at] = slot;
 }
 
 kernel mtp_chain_rows per block threads launch {

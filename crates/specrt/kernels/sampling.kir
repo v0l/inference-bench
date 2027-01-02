@@ -119,7 +119,7 @@ fn sample_threshold(row: f32[_], inv_temp: f32, top_k: i32, top_p: f32, min_p: f
                         give exp(cand[i] - peak) when cand[i] >= mid;
                     });
                 } else {
-                    mass = sum(i < vocab unroll 4 per thread: {
+                    mass = sum(i < vocab unroll 8 per thread: {
                         let v = row[i] * inv_temp;
                         give exp(v - peak) when v >= mid;
                     });

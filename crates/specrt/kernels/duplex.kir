@@ -25,15 +25,15 @@ kernel duplex_exact_logits per block (row, e) threads 256 {
 
 kernel duplex_edit_logits per block (row) threads 64 {
     param logits: f32[_, vocab] activation write;
-    param tok: i32[_, stride] activation read;
-    param add: f32[_, stride] activation read;
+    param tok: i32[_] activation read;
+    param add: f32[_] activation read;
     param count: i32[_] activation read;
     param stride: i32 value read;
     symbol vocab: i32;
     view to = logits[row];
     for e < count[row] per thread {
-        let t = tok[row, e];
-        let a = add[row, e];
+        let t = tok[row * stride + e];
+        let a = add[row * stride + e];
         to[t] = select(isinf(a) && a < 0.0, a, to[t] + a);
     }
 }

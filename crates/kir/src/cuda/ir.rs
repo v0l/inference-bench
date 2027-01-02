@@ -1,5 +1,5 @@
 use crate::ir::value::{self, Sig, Types};
-use crate::ir::{Access, Buffer, By, Form, Function, Ix, Kernel, ReduceOp, Scope, Space, Stage, Via};
+use crate::ir::{Access, Buffer, By, Form, Function, Ix, Kernel, ReduceOp, Schedule, Scope, Space, Stage, Via};
 use crate::stmt::{Ex, Ty};
 use std::collections::BTreeMap;
 
@@ -479,10 +479,11 @@ impl<'a> Printer<'a> {
                 self.line(format!("{}{}* {n} = {};", if p.write { "" } else { "const " }, stored(p.form)?, p.text));
                 self.bufs.insert(name.clone(), Pointer { text: n, ..p });
             }
-            Stage::Loop { var, start, end, step, body, .. } => {
+            Stage::Loop { var, start, end, step, body, schedule, .. } => {
                 let Ix::Value(from) = start else { return Err(format!("loop {var} has no typed start")) };
                 let ty = value::ty(from, self)?;
                 let (a, b, c) = (self.ix(start)?, self.ix(end)?, self.ix(step)?);
+                let c = if ty == Ty::I32 && *schedule != Schedule::Serial { format!("(unsigned){}", wrap(c)) } else { c };
                 let held = self.regs.clone();
                 let n = self.declare(var, ty);
                 self.begin(format!("for ({} {n} = {a}; {n} < {b}; {n} += {c})", ty.c()));
