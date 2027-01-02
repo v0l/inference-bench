@@ -59,11 +59,8 @@ impl CudaProgram {
             drop(bound);
             let out = s.alloc_zeros::<f32>(dims.iter().product::<usize>().max(1))?;
             let (qi, gf) = (s.clone_htod(&ints)?, s.clone_htod(&floats)?);
-            let buffers: Vec<u64> = source
-                .buffers
-                .iter()
-                .map(|b| live.get(b).or_else(|| self.weights.get(b)).map(|d| d.device_ptr(s).0).with_context(|| format!("{b} is not on the device")))
-                .collect::<Result<_>>()?;
+            let buffers: Vec<u64> =
+                source.buffers.iter().map(|b| live.get(b).or_else(|| self.weights.get(b)).map(|d| d.device_ptr(s).0).with_context(|| format!("{b} is not on the device"))).collect::<Result<_>>()?;
             let (op, qp, gp) = (out.device_ptr(s).0, qi.device_ptr(s).0, gf.device_ptr(s).0);
             let mut b = s.launch_builder(f);
             buffers.iter().for_each(|p| {

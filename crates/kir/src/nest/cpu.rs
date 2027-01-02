@@ -416,9 +416,7 @@ impl Bound<'_> {
             let (x, y) = (rows * (r as i64 - 1), cols * (c as i64 - 1));
             from + x.min(0) + y.min(0) >= 0 && from + x.max(0) + y.max(0) < i64::MAX
         };
-        let fits = |from: i64, rows: i64, cols: i64, r: usize, c: usize, len: usize| {
-            far(from, rows, cols, r, c) && from + (rows * (r as i64 - 1)).max(0) + (cols * (c as i64 - 1)).max(0) < len as i64
-        };
+        let fits = |from: i64, rows: i64, cols: i64, r: usize, c: usize, len: usize| far(from, rows, cols, r, c) && from + (rows * (r as i64 - 1)).max(0) + (cols * (c as i64 - 1)).max(0) < len as i64;
         assert!(fits(start(p.a), am, ak, m, k, a.data.len()) && fits(start(p.b), bk, bn, k, n, b.data.len()) && fits(out, cm, cn, m, n, acc.len()));
         unsafe {
             matrixmultiply::sgemm(

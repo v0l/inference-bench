@@ -36,7 +36,8 @@ fn world() -> World {
     }
 }
 
-const NESTS: [&str; 16] = [
+const NESTS: [&str; 17] = [
+    "for t < 9, o < 4: y[t,o] = sqrt(abs(sum(i < 12: x[t*2+i,3] * w[o,i]) * sum(i < 12: x[t*2+i,3] * w[4+o,i]))) + sum(i < 7: x[t*2+i,3])",
     "for t < dim(x,0), o < 8: y[t,o] = sum(i < 12: x[t,i] * w[o,i]) + b[o]",
     "for o < 8: y[o] = tanh(sum(i < 12: w[o,i] * x[3,i]))",
     "for t < 18, f < (9 + 2 - 3) / 2 + 1, o < 6: y[t,f,o] = sum(a < 3, c < 3, i < 4: img[t+a,f*2+c-1,i] * k.weight[o,i,a,c])",
@@ -73,7 +74,7 @@ fn reads_outside_a_buffer_are_zero_and_a_matrix_product_is_the_hand_sum() {
     let w = world();
     let y = Nest::parse("for t < 72, c < 13: y[t,c] = x[t-1,c]").unwrap().run(&w).unwrap();
     assert!(y.v[..13].iter().all(|v| *v == 0.0) && y.v[13 + 12] == 0.0 && y.v[13] == w.tensors["x"].v[0]);
-    let y = Nest::parse(NESTS[0]).unwrap().run(&w).unwrap();
+    let y = Nest::parse(NESTS[1]).unwrap().run(&w).unwrap();
     let hand: f32 = (0..12).map(|i| w.tensors["x"].v[5 * 12 + i] * w.tensors["w"].v[3 * 12 + i]).sum::<f32>() + w.tensors["b"].v[3];
     assert!((y.v[5 * 8 + 3] - hand).abs() < 1e-5);
 }

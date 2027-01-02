@@ -30,6 +30,7 @@ pub struct Axis {
 pub struct Read {
     pub buf: String,
     pub at: Vec<Ex>,
+    pub under: Vec<Axis>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +121,7 @@ struct Parser {
     reduces: Vec<Reduce>,
     dims: Vec<(String, usize)>,
     folding: bool,
+    under: Vec<Axis>,
 }
 
 fn named<T: PartialEq>(list: &mut Vec<T>, item: T) -> usize {
@@ -146,7 +148,7 @@ impl Parser {
     }
 
     fn read(&mut self, buf: &str, inside: &str) -> Result<Read, String> {
-        Ok(Read { buf: buf.to_string(), at: split(inside, ',').into_iter().map(|i| self.index(i)).collect::<Result<_, _>>()? })
+        Ok(Read { buf: buf.to_string(), at: split(inside, ',').into_iter().map(|i| self.index(i)).collect::<Result<_, _>>()?, under: self.under.clone() })
     }
 
     fn scan(&mut self, text: &str, value: bool) -> Result<String, String> {
@@ -187,7 +189,9 @@ impl Parser {
                     if std::mem::replace(&mut self.folding, true) {
                         return Err(format!("a reduction inside a reduction in {text:?}"));
                     }
+                    self.under = axes.clone();
                     let inner = self.scan(parts[1], true)?;
+                    self.under.clear();
                     self.folding = false;
                     let made = Reduce { fold: if name == "sum" { Fold::Sum } else { Fold::Max }, axes, value: Expr::parse(&inner)? };
                     out.push_str(&reduce_name(named(&mut self.reduces, made)));
@@ -460,24 +464,28 @@ impl<'a> Bound<'a> {
         for a in &nest.axes {
             b.axis(a)?;
         }
-        let mut owner = vec![None; nest.reads.len()];
-        for (f, r) in nest.reduces.iter().enumerate() {
-            let from = b.names.len();
-            for a in &r.axes {
-                b.axis(a)?;
-            }
-            b.folds.push(Fused { fold: r.fold, axes: from..b.names.len(), value: &r.value });
-            let mut used = Vec::new();
-            r.value.names(&mut used);
-            (0..owner.len()).filter(|i| used.contains(&read_name(*i))).for_each(|i| owner[i] = Some(f));
+        let mut ranges: Vec<(&[Axis], std::ops::Range<usize>)> = vec![(&[], b.outer..b.outer)];
+        for r in &nest.reduces {
+            let axes = match ranges.iter().find(|(a, _)| *a == r.axes.as_slice()) {
+                Some((_, range)) => range.clone(),
+                None => {
+                    let from = b.names.len();
+                    for a in &r.axes {
+                        b.axis(a)?;
+                    }
+                    ranges.push((&r.axes, from..b.names.len()));
+                    from..b.names.len()
+                }
+            };
+            b.folds.push(Fused { fold: r.fold, axes, value: &r.value });
         }
-        for (r, f) in nest.reads.iter().zip(owner) {
+        for r in &nest.reads {
             let t = scope.tensor(&r.buf).ok_or_else(|| format!("nothing wrote {}", r.buf))?;
             if t.dims.len() != r.at.len() {
                 return Err(format!("{} is {:?}, it is read with {} indices", r.buf, t.dims, r.at.len()));
             }
             let sizes: Vec<i64> = t.dims.iter().map(|d| *d as i64).collect();
-            let inner = f.map_or(b.outer..b.outer, |f: usize| b.folds[f].axes.clone());
+            let inner = ranges.iter().find(|(a, _)| *a == r.under.as_slice()).map_or(0..0, |(_, range)| range.clone());
             let at = r.at.iter().map(|e| b.index(e, &inner)).collect::<Result<_, _>>()?;
             b.reads.push(Place { data: &t.v, strides: strides(&sizes), sizes, at });
         }

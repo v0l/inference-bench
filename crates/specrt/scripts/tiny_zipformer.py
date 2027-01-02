@@ -65,8 +65,9 @@ for i, cin, cout in [(0, 1, 8), (4, 8, 32), (7, 32, 128)]:
     put(f"encoder_embed.conv.{i}.bias", cout)
 put("encoder_embed.convnext.depthwise_conv.weight", 128, 1, 7, 7)
 put("encoder_embed.convnext.depthwise_conv.bias", 128)
-linear("encoder_embed.convnext.pointwise_conv1", 128, 16)
-linear("encoder_embed.convnext.pointwise_conv2", 16, 128)
+for i, cin, cout in [(1, 128, 16), (2, 16, 128)]:
+    put(f"encoder_embed.convnext.pointwise_conv{i}.weight", cout, cin, 1, 1)
+    put(f"encoder_embed.convnext.pointwise_conv{i}.bias", cout)
 linear("encoder_embed.out", 128 * 19, stacks["encoder_dim"][0])
 norm("encoder_embed.out_norm", stacks["encoder_dim"][0])
 put("lang_embed.weight", 4, stacks["encoder_dim"][0])
