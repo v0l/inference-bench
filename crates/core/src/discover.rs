@@ -104,6 +104,7 @@ pub fn group(files: &[RepoFile], config: Option<&str>) -> Grouped {
     let mut out = Grouped { companions: hf::companion_files(files).into_iter().cloned().collect(), ..Grouped::default() };
     let mut gguf: BTreeMap<(String, String), Vec<(usize, usize, RepoFile)>> = BTreeMap::new();
     let mut safetensors = Vec::new();
+    let mut packs = Vec::new();
     for f in files {
         let name = f.path.rsplit('/').next().unwrap_or(&f.path);
         if name.ends_with(".gguf") {
@@ -119,6 +120,8 @@ pub fn group(files: &[RepoFile], config: Option<&str>) -> Grouped {
             gguf.entry((dir, library::shard_key(name).0)).or_default().push((n, m, f.clone()));
         } else if name.ends_with(".safetensors") {
             safetensors.push(f.clone());
+        } else if hf::is_tzf_pack(&f.path) {
+            packs.push(f.clone());
         }
     }
     for ((_, stem), mut parts) in gguf {
@@ -127,6 +130,10 @@ pub fn group(files: &[RepoFile], config: Option<&str>) -> Grouped {
         let label = quant_of_name(&stem);
         let files: Vec<RepoFile> = parts.into_iter().map(|p| p.2).collect();
         out.variants.push(Variant { size: files.iter().map(|f| f.size).sum(), bits: quant_bits(&label), label, format: Format::Gguf, files, expected_parts: expected });
+    }
+    for pack in packs {
+        let stem = pack.path.rsplit('/').next().unwrap_or(&pack.path).trim_end_matches(".tzf.gz").trim_end_matches(".tzf");
+        out.variants.push(Variant { label: stem.to_string(), format: library::Format::Tzf, files: vec![pack.clone()], expected_parts: 1, size: pack.size, bits: 4.0 });
     }
     if out.variants.is_empty() && !safetensors.is_empty() {
         let expected = safetensors.len();
@@ -460,8 +467,11 @@ fn info_from(repo: &str, s: &StoredInfo, gguf_err: Option<String>) -> Result<Rep
         };
         return Ok(RepoInfo { repo: repo.to_string(), grouped, shape, draft: None });
     }
+    if s.files.iter().any(|f| hf::is_tzf_pack(&f.path)) {
+        return Ok(RepoInfo { repo: repo.to_string(), grouped: group(&s.files, None), shape: Err("transducer pack: runs on the CPU, no GPU fit to plan".into()), draft: None });
+    }
     if !s.files.iter().any(|f| f.path.ends_with(".safetensors")) {
-        return Err("no GGUF or safetensors files".into());
+        return Err("no GGUF, safetensors or transducer pack files".into());
     }
     let (shape, draft) = match &s.config {
         Some(text) => config_shape_of(repo, text),
@@ -615,11 +625,15 @@ pub fn plan_on(info: &RepoInfo, gpus: &[u64], seqs: usize, wgpu: bool) -> RepoPl
         .iter()
         .map(|v| {
             let quant_ok = v.format != Format::Gguf || specrt::gguf::quant_label_supported_on(&v.label, wgpu);
-            let runnable = match (&info.shape, quant_ok) {
+            let runnable = if v.format == Format::Tzf {
+                Ok(())
+            } else {
+                match (&info.shape, quant_ok) {
                 (Err(e), _) => Err(e.clone()),
                 (Ok(_), false) if wgpu && v.label.to_uppercase().contains("IQ") => Err("IQ quant types need the CUDA engine".to_string()),
                 (Ok(_), false) => Err(format!("{} weights are not supported by specrt", v.label)),
                 (Ok(_), true) => Ok(()),
+                }
             };
             let (fit, bits) = match &info.shape {
                 Ok(s) => {
@@ -632,7 +646,7 @@ pub fn plan_on(info: &RepoInfo, gpus: &[u64], seqs: usize, wgpu: bool) -> RepoPl
         })
         .collect();
     ranked.sort_by_key(|s| s.key());
-    RepoPlan { repo: info.repo.clone(), draft: info.draft.clone(), unsupported: info.shape.as_ref().err().cloned().filter(|_| info.draft.is_none()), ranked }
+    RepoPlan { repo: info.repo.clone(), draft: info.draft.clone(), unsupported: info.shape.as_ref().err().cloned().filter(|_| info.draft.is_none() && !info.grouped.variants.iter().any(|v| v.format == Format::Tzf)), ranked }
 }
 
 pub fn rank_repos(mut plans: Vec<RepoPlan>) -> Vec<RepoPlan> {
@@ -763,6 +777,19 @@ mod tests {
         assert_eq!((g.variants[0].label.as_str(), g.variants[0].size, g.variants[0].format), ("FP8", 15, Format::Safetensors));
         let plain = group(&files, Some(r#"{"torch_dtype":"bfloat16"}"#));
         assert_eq!(plain.variants[0].label, "BF16");
+    }
+
+    #[test]
+    fn tinyasr_packs_are_transcription_variants_with_the_detector_as_companion() {
+        let files = vec![RepoFile::new("models/en-ru-uk.tzf.gz", 33_400_000), RepoFile::new("models/silero_vad.onnx.gz", 1_936_861), RepoFile::new("models.json", 5960)];
+        let g = group(&files, None);
+        assert_eq!(g.variants.len(), 1);
+        assert_eq!((g.variants[0].label.as_str(), g.variants[0].format, g.variants[0].expected_parts), ("en-ru-uk", Format::Tzf, 1));
+        assert_eq!(g.companions.len(), 1);
+        assert!(g.companions[0].path.ends_with("silero_vad.onnx.gz"));
+        let list = download_list(&g, &g.variants[0]);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|f| f.path.ends_with("silero_vad.onnx.gz")));
     }
 
     #[test]
