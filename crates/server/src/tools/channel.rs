@@ -34,7 +34,9 @@ fn safe_len(spec: &ChannelSpec, buffer: &str) -> usize {
 
 impl OutputParser {
     pub fn channel(mut self, spec: ChannelSpec) -> Self {
-        self.channel = Some((spec, Channel::Header));
+        if self.tool_parsing {
+            self.channel = Some((spec, Channel::Header));
+        }
         self.state = State::Content;
         self
     }

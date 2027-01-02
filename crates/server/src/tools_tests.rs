@@ -589,7 +589,7 @@ fn functools_list_parse() {
 #[test]
 fn key_value_calls_parse_key_value_pairs_with_schema_types() {
     let text = "Checking.<tool_call>get_current_weather\n<arg_key>city</arg_key>\n<arg_value>Dallas</arg_value>\n<arg_key>state</arg_key>\n<arg_value>TX</arg_value>\n</tool_call>";
-    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("xml_kv"));
+    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("xml_kv"), None);
     let mut deltas = p.feed(&text[..20]);
     deltas.extend(p.feed(&text[20..]));
     deltas.extend(p.finish());
@@ -612,7 +612,7 @@ fn the_calls_the_v4_1_chat_template_writes_parse_back() {
     let from = text.rfind("Checking.").unwrap();
     let written: Vec<char> = text[from..].split("<｜end▁of▁sentence｜>").next().unwrap().chars().collect();
     for step in [1, 7, written.len()] {
-        let mut parser = OutputParser::new(&weather_tools(), true, false).for_parser(template.tool_format().parser());
+        let mut parser = OutputParser::new(&weather_tools(), true, false).for_parser(template.tool_format().parser(), None);
         for piece in written.chunks(step) {
             parser.feed(&piece.iter().collect::<String>());
         }
@@ -651,7 +651,7 @@ fn the_calls_the_glimmer_chat_template_writes_parse_back() {
 
 #[test]
 fn raw_parsers_are_chosen_by_name() {
-    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("bare_json"));
+    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("bare_json"), None);
     p.feed("{\"name\": \"calculate_area\", \"parameters\": {}}");
     p.finish();
     assert_eq!(calls(&p.result()), [("calculate_area", "{}")]);
@@ -719,6 +719,32 @@ fn channel_tem_reasoning_and_tool_call() {
         assert_eq!(calls(&p), [("get_current_weather", r#"{"city": "Dallas"}"#)], "chunk {chunk}");
         assert_eq!(p.content, None);
     }
+}
+
+#[test]
+fn channel_named_parser_ids_select_the_right_spec() {
+    let text = atem_turn();
+    for name in ["muse", "muse_glimmer"] {
+        let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some(name), None);
+        p.feed(&text);
+        p.finish();
+        assert_eq!(calls(&p.result()), [("get_current_weather", r#"{"city": "Dallas"}"#)], "{name}");
+    }
+    let mut p = OutputParser::new(&weather_tools(), true, false).for_parser(Some("harmony"), None);
+    p.feed(HARMONY_CALL);
+    p.finish();
+    assert_eq!(calls(&p.result()), [("get_current_weather", r#"{"city":"Dallas","state":"TX"}"#)]);
+}
+
+#[test]
+fn channel_parser_with_tools_off_keeps_the_text() {
+    let text = atem_turn();
+    let mut p = OutputParser::new(&weather_tools(), false, false).for_parser(Some("muse_glimmer"), Some(&inference_bench_core::specrt_chat::ChannelSpec::atem()));
+    p.feed(&text);
+    p.finish();
+    let parsed = p.result();
+    assert!(parsed.tool_calls.is_empty());
+    assert!(parsed.content.as_deref().is_some_and(|c| c.contains("Need weather for Dallas.")), "{:?}", parsed);
 }
 
 fn atem_turn() -> String {

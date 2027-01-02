@@ -33,6 +33,7 @@ pub struct Fake {
     pub pieces: Vec<String>,
     pub vision: bool,
     pub batched: bool,
+    pub tools: inference_bench_core::specrt_chat::ToolFormat,
     pub stats: Arc<Stats>,
 }
 
@@ -42,7 +43,7 @@ impl Target for Fake {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { vision: self.vision, logprobs: self.batched, batched: self.batched, ..Capabilities::default() }
+        Capabilities { vision: self.vision, logprobs: self.batched, batched: self.batched, tools: self.tools.clone(), ..Capabilities::default() }
     }
 
     fn load(&mut self, model: &str) -> Result<(), BackendError> {
@@ -71,6 +72,7 @@ impl Target for Fake {
             pieces: self.pieces.clone(),
             vision: self.vision,
             batched: self.batched,
+            tools: self.tools.clone(),
             stats: self.stats.clone(),
         }))
     }
@@ -174,11 +176,12 @@ pub struct Shape {
     pub pieces: Vec<String>,
     pub vision: bool,
     pub batched: bool,
+    pub tools: inference_bench_core::specrt_chat::ToolFormat,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { tokens: 4, first_delay_ms: 0, token_delay_ms: 1, pieces: Vec::new(), vision: false, batched: false }
+        Self { tokens: 4, first_delay_ms: 0, token_delay_ms: 1, pieces: Vec::new(), vision: false, batched: false, tools: Default::default() }
     }
 }
 
@@ -202,6 +205,7 @@ pub fn start(config: ServerConfig, shape: Shape) -> Rig {
             pieces: shape.pieces.clone(),
             vision: shape.vision,
             batched: shape.batched,
+            tools: shape.tools.clone(),
             stats: s.clone(),
         }))
     };
@@ -219,6 +223,7 @@ pub fn start_probed(config: ServerConfig, shape: Shape, free_mib: Arc<std::sync:
             pieces: shape.pieces.clone(),
             vision: shape.vision,
             batched: shape.batched,
+            tools: shape.tools.clone(),
             stats: s.clone(),
         }))
     };

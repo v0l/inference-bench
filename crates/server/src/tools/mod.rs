@@ -174,12 +174,13 @@ impl OutputParser {
         self
     }
 
-    pub fn for_parser(self, name: Option<&str>) -> Self {
+    pub fn for_parser(self, name: Option<&str>, channel: Option<&inference_bench_core::specrt_chat::ChannelSpec>) -> Self {
         match name {
             Some("hermes") => self.hermes(),
             Some("xml_kv") => self.key_value(),
             Some("dsml") => self.dsml(),
-            Some("channel") => self.channel(inference_bench_core::specrt_chat::ChannelSpec::harmony()),
+            Some("channel" | "harmony") => self.channel(channel.cloned().unwrap_or_else(inference_bench_core::specrt_chat::ChannelSpec::harmony)),
+            Some("muse" | "muse_glimmer") => self.channel(channel.cloned().unwrap_or_else(inference_bench_core::specrt_chat::ChannelSpec::atem)),
             Some(n) => match RawFormat::from_parser(n) {
                 Some(f) if self.tool_parsing => self.raw_json(f),
                 _ => self,

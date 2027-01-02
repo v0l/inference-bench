@@ -7,6 +7,18 @@ fn pieces(text: &[&str]) -> Shape {
     Shape { pieces: text.iter().map(|s| s.to_string()).collect(), token_delay_ms: 0, ..Shape::default() }
 }
 
+fn glimmer_shape() -> Shape {
+    let mut s = String::from("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather for Dallas.<\u{7c}eom\u{7c}><\u{7c}start\u{7c}>assistant to=get_weather<\u{7c}message\u{7c}>");
+    s.push_str("<atem:function_calls>\n");
+    s.push_str("<atem:invoke name=\"get_weather\">\n");
+    s.push_str("<atem:parameter name=\"city\">Dallas");
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        s.push(c);
+    }
+    s.push_str("<\u{7c}eom\u{7c}>");
+    Shape { pieces: vec![s], token_delay_ms: 0, ..Shape::default() }
+}
+
 fn weather() -> Value {
     json!([{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}}}])
 }
@@ -187,6 +199,32 @@ fn unsupported_fields_are_rejected_naming_the_field() {
     body["logprobs"] = json!(false);
     let (status, text, _) = rig.post("/v1/chat/completions", None, body);
     assert_eq!(status, 200, "{text}");
+    rig.stop();
+}
+
+#[test]
+fn glimmer_tool_call_and_reasoning_over_http() {
+    let mut shape = glimmer_shape();
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::atem());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let v = ask(&rig, json!({"tools": weather()}));
+    let m = &v["choices"][0]["message"];
+    assert_eq!(m["reasoning_content"].as_str(), Some("Need weather for Dallas."));
+    assert_eq!(m["tool_calls"][0]["function"]["name"].as_str(), Some("get_weather"));
+    assert_eq!(m["tool_calls"][0]["function"]["arguments"].as_str(), Some(r#"{"city": "Dallas"}"#));
+    assert!(m["content"].is_null());
+    rig.stop();
+}
+
+#[test]
+fn glimmer_tool_call_streams_over_http() {
+    let mut shape = glimmer_shape();
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::atem());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let (_, body, _) = rig.post("/v1/chat/completions", None, json!({"model": "m", "stream": true, "messages": [{"role": "user", "content": "hi"}], "tools": weather()}));
+    assert!(body.contains("Need weather for Dallas."), "{body}");
+    assert!(body.contains("get_weather"), "{body}");
+    assert!(body.contains("Dallas"), "{body}");
     rig.stop();
 }
 

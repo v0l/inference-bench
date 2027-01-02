@@ -671,15 +671,16 @@ pub(crate) struct OutputMode {
     reasoning: bool,
     think_tags: bool,
     parser: Option<String>,
+    channel: Option<inference_bench_core::specrt_chat::ChannelSpec>,
 }
 
 impl OutputMode {
     pub(crate) fn parses(&self) -> bool {
-        self.tool_parsing || self.reasoning || self.think_tags || self.parser.as_deref() == Some("channel")
+        self.tool_parsing || self.reasoning || self.think_tags || matches!(self.parser.as_deref(), Some("channel" | "harmony" | "muse" | "muse_glimmer"))
     }
 
     pub(crate) fn parser(&self) -> OutputParser {
-        OutputParser::new(&self.tools, self.tool_parsing, self.reasoning).for_parser(self.parser.as_deref())
+        OutputParser::new(&self.tools, self.tool_parsing, self.reasoning).for_parser(self.parser.as_deref(), self.channel.as_ref())
     }
 }
 
@@ -817,13 +818,18 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     if !tools.is_empty() {
         vars["tools"] = Value::Array(tools.clone());
     }
-    let tool_parser = state.config.tool_parser_for(&state.manager.tool_format(model));
-    let channel = matches!(tool_parser.as_deref(), Some("channel"));
+    let tool_format = state.manager.tool_format(model);
+    let tool_parser = state.config.tool_parser_for(&tool_format);
+    let channel = match &tool_format {
+        inference_bench_core::specrt_chat::ToolFormat::Channel(spec) if matches!(tool_parser.as_deref(), Some("channel" | "harmony" | "muse" | "muse_glimmer")) => Some(spec.clone()),
+        _ => None,
+    };
     let output = OutputMode {
         tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
-        reasoning: (state.config.reasoning_parser.is_some() || channel) && vars["enable_thinking"] != json!(false),
+        reasoning: (state.config.reasoning_parser.is_some() || channel.is_some()) && vars["enable_thinking"] != json!(false),
         think_tags: state.config.reasoning_parser.as_deref() == Some("think_tags"),
         parser: tool_parser,
+        channel,
         tools,
     };
     Ok((vars, output))
