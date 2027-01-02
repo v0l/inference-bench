@@ -245,7 +245,7 @@ impl HostDenoiser {
                 bufs.insert(into, timestep_embedding(t, freq).into_iter().map(act_round).collect());
             }
             DitOp::Linear { weight, input, output, rows, add, bias, act } => {
-                let (w, bv, n, k) = self.linear(weight, input, output, block, bias)?;
+                let (w, bv, _n, k) = self.linear(weight, input, output, block, bias)?;
                 let iw = width(input)?;
                 let ow = width(output)?;
                 let (ia, ib) = self.local_span(input, rows, x);
