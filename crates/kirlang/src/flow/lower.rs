@@ -69,7 +69,7 @@ struct Lower<'a> {
     routines: &'a [build::Routine],
     used: Vec<String>,
     returns: Option<(Vec<Ty>, bool)>,
-    blocks: usize,
+    grid_free: Vec<usize>,
 }
 
 impl Lower<'_> {
@@ -172,12 +172,12 @@ impl Lower<'_> {
         at(n.span, self.flow.run(names, r, given))
     }
 
-    fn per(&self, axis: &Axis) -> R<Vec<Per>> {
+    fn per(&mut self, axis: &Axis) -> R<Vec<Per>> {
         let mut out = Vec::new();
         for p in &axis.per {
             out.push(match p {
-                Place::Block if self.blocks > 2 => return Err(Diagnostic::new(axis.var.span, "every grid axis is taken")),
-                Place::Block => Per::Block(self.blocks),
+                Place::Block if self.grid_free.is_empty() => return Err(Diagnostic::new(axis.var.span, "every grid axis is taken")),
+                Place::Block => Per::Block(self.grid_free.remove(0)),
                 Place::Warp => Per::Warp,
                 Place::Lane => Per::Lane,
                 Place::Thread => Per::Thread,
@@ -200,10 +200,13 @@ impl Lower<'_> {
     }
 
     fn settle(&mut self, run: &mut dyn FnMut(&mut Self) -> R<()>) -> R<()> {
+        let free = self.grid_free.clone();
         loop {
             let before = self.flow.clone();
+            self.grid_free.clone_from(&free);
             run(self)?;
             if !self.flow.grown(&before) {
+                self.grid_free = free;
                 return Ok(());
             }
             self.flow.rewind(&before);
@@ -212,9 +215,7 @@ impl Lower<'_> {
 
     fn fold(&mut self, f: &Fold, grid: bool) -> R<Vec<Ex>> {
         let mut out = Vec::new();
-        let taken = self.blocks;
         self.settle(&mut |l| {
-            l.blocks = taken;
             let s = l.open(&f.axis)?;
             l.stmts(&f.body)?;
             let when = match &f.when {
@@ -229,7 +230,6 @@ impl Lower<'_> {
             out = at(f.span, l.flow.end_fold(s, fold, when, v, grid))?;
             Ok(())
         })?;
-        self.blocks = taken;
         Ok(out)
     }
 
@@ -329,11 +329,8 @@ impl Lower<'_> {
                 Ok(())
             }),
             Stmt::For { axis, body } => self.settle(&mut |l| {
-                let taken = l.blocks;
                 let s = l.open(axis)?;
-                l.blocks += usize::from(axis.per.contains(&Place::Block));
                 l.stmts(body)?;
-                l.blocks = taken;
                 at(axis.var.span, l.flow.end_loop(s))
             }),
             Stmt::Atomic { old, word, dst, value } => {
@@ -463,7 +460,7 @@ fn routine(k: &Kernel, r: &Routine, before: &[build::Routine]) -> R<(build::Rout
     for t in &r.returns {
         returns.push(at(r.name.span, kir::ir::value::elem(build::form_of(known(&r.name, t)?)))?);
     }
-    let mut l = Lower { flow: build::Flow::default(), kernel: k, routines: before, used: Vec::new(), returns: Some((returns.clone(), r.whole_block)), blocks: 3 };
+    let mut l = Lower { flow: build::Flow::default(), kernel: k, routines: before, used: Vec::new(), returns: Some((returns.clone(), r.whole_block)), grid_free: Vec::new() };
     let symbols = l.symbols(&r.symbols)?;
     let mut args = Vec::new();
     for p in r.args.iter().filter(|p| p.sizes.is_none()).chain(r.args.iter().filter(|p| p.sizes.is_some())) {
@@ -483,6 +480,9 @@ fn routine(k: &Kernel, r: &Routine, before: &[build::Routine]) -> R<(build::Rout
 
 pub fn program(k: &Kernel) -> R<build::Program> {
     let f: &Flow = k.flow.as_ref().ok_or_else(|| Diagnostic::new(k.span, "this kernel has no statements"))?;
+    if kir::cuda::reserved(&k.name.text) {
+        return Err(Diagnostic::new(k.name.span, format!("{} names what the compiler makes: kir_ and its shared helpers are taken", k.name.text)));
+    }
     let mut routines: Vec<build::Routine> = Vec::new();
     let mut calls: Vec<(String, Vec<String>)> = Vec::new();
     for r in &k.routines {
@@ -490,7 +490,8 @@ pub fn program(k: &Kernel) -> R<build::Program> {
         calls.push((made.name.clone(), used));
         routines.push(made);
     }
-    let mut l = Lower { flow: build::Flow::default(), kernel: k, routines: &routines, used: Vec::new(), returns: None, blocks: f.axes.iter().position(|a| a.0.text == "_").unwrap_or(f.axes.len()) };
+    let grid_free = (0..3).filter(|d| f.axes.get(*d).is_none_or(|a| a.0.text == "_")).collect();
+    let mut l = Lower { flow: build::Flow::default(), kernel: k, routines: &routines, used: Vec::new(), returns: None, grid_free };
     let symbols = l.symbols(&f.symbols)?;
     let mut params = Vec::new();
     for p in &f.params {

@@ -21,6 +21,14 @@ fn local(n: &str) -> String {
     format!("{}_{n}", if n.starts_with(|c: char| c.is_ascii_digit()) { "t" } else { "v" })
 }
 
+fn part(n: &str, k: impl std::fmt::Display) -> String {
+    format!("kir_at{k}_{}", local(n))
+}
+
+fn routine(f: &str) -> String {
+    format!("kir_fn_{f}")
+}
+
 fn plain(text: &str) -> bool {
     text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') || (text.starts_with('(') && closes_last(text))
 }
@@ -191,7 +199,7 @@ impl<'a> Printer<'a> {
                     }
                     Sig::Part => {
                         let (Ex::Name(r), Ex::Int(k)) = (&args[0], &args[1]) else { return Err("part takes a wide value and a number".into()) };
-                        format!("{}_{k}", local(r))
+                        part(r, k)
                     }
                     Sig::Fresh => {
                         let Ex::Index(b, i) = &args[0] else { return Err("fresh takes a buffer element".into()) };
@@ -400,7 +408,7 @@ impl<'a> Printer<'a> {
                 _ if bits == 32 => format!("({}){raw}", stored(p.form)?),
                 f => self.element(f, format!("({}){raw}", stored(f)?)),
             };
-            self.line(format!("{} {}_{k} = {text};", elem.c(), local(dst)));
+            self.line(format!("{} {} = {text};", elem.c(), part(dst, k)));
         }
         self.regs.insert(dst.to_string(), (elem, String::new()));
         Ok(())
@@ -415,7 +423,7 @@ impl<'a> Printer<'a> {
         for w in 0..parts.len() {
             let mut terms = Vec::new();
             for j in 0..per {
-                let v = format!("{}_{}", local(value), w * per + j);
+                let v = part(value, w * per + j);
                 let raw = match p.form {
                     Form::F32 => format!("__float_as_uint({v})"),
                     Form::Bf16 => format!("bf16_bits_rn({v})"),
@@ -491,7 +499,7 @@ impl<'a> Printer<'a> {
                 let mut ty = Ty::F32;
                 for (k, p) in parts.iter().enumerate() {
                     ty = value::ty(p, self)?;
-                    self.line(format!("{} {}_{k} = {};", ty.c(), local(dst), self.ex(p)?));
+                    self.line(format!("{} {} = {};", ty.c(), part(dst, k), self.ex(p)?));
                 }
                 self.regs.insert(dst.clone(), (ty, String::new()));
             }
@@ -530,7 +538,7 @@ impl<'a> Printer<'a> {
                 }
                 if let [(n, ty)] = dst.as_slice() {
                     let n = self.declare(n, *ty);
-                    self.line(format!("{} {n} = f_{f}({});", ty.c(), given.join(", ")));
+                    self.line(format!("{} {n} = {}({});", ty.c(), routine(f), given.join(", ")));
                     return Ok(());
                 }
                 for (n, ty) in dst {
@@ -538,7 +546,7 @@ impl<'a> Printer<'a> {
                     self.line(format!("{} {n};", ty.c()));
                     given.push(n);
                 }
-                self.line(format!("f_{f}({});", given.join(", ")));
+                self.line(format!("{}({});", routine(f), given.join(", ")));
             }
             Stage::Return { values } if values.len() == 1 => {
                 let v = self.ex(&values[0])?;
@@ -635,7 +643,7 @@ fn function(k: &Kernel, f: &Function) -> Result<String, String> {
     let arrays = p.arrays(&f.shared.iter().collect::<Vec<_>>(), &f.body)?;
     p.block(&f.body)?;
     let inline = if f.whole_block { "" } else { "__forceinline__ " };
-    Ok(p.finish(format!("__device__ {inline}{gives} f_{}({})", f.name, sig.join(", ")), arrays))
+    Ok(p.finish(format!("__device__ {inline}{gives} {}({})", routine(&f.name), sig.join(", ")), arrays))
 }
 
 pub fn emit(k: &Kernel, writes: &dyn Fn(&str) -> bool) -> Result<String, String> {
@@ -663,10 +671,14 @@ pub fn emit_functions(kernels: &[&Kernel]) -> Result<String, String> {
             }
         }
     }
-    Ok(seen.iter().map(|(n, t)| once(n, t)).collect())
+    Ok(seen.iter().map(|(n, t)| once(&routine(n), t)).collect())
 }
 
-const SHARED_HELPERS: [&str; 2] = ["bf16_bits_rn", "load_stream"];
+pub(super) const SHARED_HELPERS: [&str; 2] = ["bf16_bits_rn", "load_stream"];
+
+pub(super) fn e4m3_round(text: &str) -> String {
+    if text.contains("kir_e4m3_round(") { once("kir_e4m3_round", super::E4M3_ROUND) } else { String::new() }
+}
 
 fn from_prelude(name: &str) -> &'static str {
     let all = super::ops::PRELUDE;
@@ -679,5 +691,6 @@ pub(super) fn given() -> String {
 }
 
 pub fn helpers(text: &str) -> String {
-    SHARED_HELPERS.iter().filter(|n| text.contains(&format!("{n}("))).map(|n| once(n, from_prelude(n))).collect()
+    let shared: String = SHARED_HELPERS.iter().filter(|n| text.contains(&format!("{n}("))).map(|n| once(n, from_prelude(n))).collect();
+    shared + &e4m3_round(text)
 }

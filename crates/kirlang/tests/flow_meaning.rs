@@ -73,6 +73,41 @@ fn nested_block_loops_take_their_own_grid_axes() {
     refused("32", "", "for i < 2 per block { for j < 2 per block { for m < 2 per block { for q < 2 per block { y[q] = 1.0; } } } }", "every grid axis is taken");
 }
 
+fn spread_over(src: &str, grid: [i64; 3]) -> (Memory, String) {
+    let k = build(src).unwrap_or_else(|e| panic!("{src}\n{e}"));
+    let Body::Ir(ir) = &k.body else { panic!("{k}") };
+    let mut mem: Memory = [("y", vec![0.0; 256]), ("h", vec![0.0; 8])].into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+    run_typed(ir, &mut mem, Launch { grid, threads: None }).unwrap_or_else(|e| panic!("{e}"));
+    (mem, text(&k))
+}
+
+fn over(axes: &str, body: &str) -> String {
+    format!("kernel k per block {axes} threads 32 {{ param y: f32[_] activation write; param h: u32[_] activation write; {body} }}")
+}
+
+#[test]
+fn a_loop_inside_a_grid_fold_takes_its_own_grid_axis() {
+    let body = "atomic add h[0], sum(i < 2 per block: { for j < 3 per block { atomic add h[1], 1; } give u32(1); });";
+    let (mem, t) = spread_over(&over("", body), [2, 3, 1]);
+    assert_eq!((mem["h"][0], mem["h"][1]), (6.0, 6.0), "{t}");
+    assert!(t.contains("blockIdx.y"), "{t}");
+    let deep = "atomic add h[0], sum(i < 2 per block: { for j < 2 per block { for m < 2 per block { for q < 2 per block { atomic add h[1], 1; } } } give u32(1); });";
+    let got = build(&over("", deep)).unwrap_err();
+    assert!(got.contains("every grid axis is taken"), "{got}");
+}
+
+#[test]
+fn loops_take_only_the_grid_axes_the_header_leaves_open() {
+    let body = "for i < 2 per block { for j < 2 per block { atomic add h[0], 1; y[(r * 2 + i) * 2 + j] = 1.0; } }";
+    for (axes, grid) in [("(_, r)", [2, 3, 2]), ("(r, _)", [3, 2, 2]), ("(_, r, _)", [2, 3, 2])] {
+        let (mem, t) = spread_over(&over(axes, body), grid);
+        assert_eq!((mem["h"][0], mem["y"].iter().sum::<f64>()), (12.0, 12.0), "{axes}\n{t}");
+        let third = "for i < 2 per block { for j < 2 per block { for q < 2 per block { y[r + q] = 1.0; } } }";
+        let got = build(&over(axes, third)).unwrap_err();
+        assert!(got.contains("every grid axis is taken"), "{axes}\n{got}");
+    }
+}
+
 #[test]
 fn a_function_that_writes_acts_once_per_call() {
     let bump = "fn bump(h: u32[_] write) -> u32 { let was = atomic add h[0], 1; return was; }";
@@ -121,9 +156,12 @@ fn a_symbol_can_be_stored() {
 }
 
 #[test]
-fn a_nest_can_still_pack_e4m3() {
-    let src = "kernel k over i < dim(x, 0) per nest threads 256 {\n param x: f32 activation read;\n param y: f32 activation write;\n y[i] = e4m3(x[i]);\n}";
-    assert!(text(&build(src).unwrap()).contains("kir_e4m3_round("));
+fn a_kernel_never_takes_a_name_the_emitter_makes() {
+    for name in ["kir_fn_two", "load_stream", "bf16_bits_rn"] {
+        let src = format!("kernel {name} per block threads 32 {{ param y: f32[_] activation write; y[0] = 1.0; }}");
+        let got = build(&src).err().unwrap_or_else(|| panic!("{src}\nwas accepted"));
+        assert!(got.contains("names what the compiler makes"), "{got}");
+    }
 }
 
 #[test]

@@ -46,25 +46,39 @@ pub fn cast_name(t: Ty) -> Option<&'static str> {
     CASTS.iter().find(|c| c.1 == t).map(|c| c.0)
 }
 
+const NAMED: [(&str, Sig); 16] = [
+    ("pow", Sig::Float(2)),
+    ("nextafter", Sig::Float(2)),
+    ("fma", Sig::Float(3)),
+    ("mapped", Sig::Single(1)),
+    ("e4m3", Sig::Single(1)),
+    ("gated", Sig::Single(2)),
+    ("min", Sig::Number(2)),
+    ("max", Sig::Number(2)),
+    ("select", Sig::Select),
+    ("bits", Sig::Bits),
+    ("from_bits", Sig::FromBits),
+    ("isnan", Sig::Test),
+    ("isinf", Sig::Test),
+    ("not", Sig::Not),
+    ("bf16", Sig::Bf16),
+    ("fresh", Sig::Fresh),
+];
+
+pub fn functions() -> impl Iterator<Item = &'static str> {
+    NAMED.iter().map(|n| n.0).chain(CASTS.iter().map(|c| c.0)).chain(crate::expr::unary_names())
+}
+
 pub fn sig(f: &str) -> Option<Sig> {
-    Some(match f {
-        "pow" | "nextafter" => Sig::Float(2),
-        "fma" => Sig::Float(3),
-        "mapped" | "e4m3" => Sig::Single(1),
-        "gated" => Sig::Single(2),
-        "min" | "max" => Sig::Number(2),
-        "select" => Sig::Select,
-        "bits" => Sig::Bits,
-        "from_bits" => Sig::FromBits,
-        "isnan" | "isinf" => Sig::Test,
-        "not" => Sig::Not,
-        "bf16" => Sig::Bf16,
-        "fresh" => Sig::Fresh,
-        "part" => Sig::Part,
-        _ => match CASTS.iter().find(|c| c.0 == f) {
-            Some(c) => Sig::Cast(c.1),
-            None => crate::expr::cuda_unary(f).map(|_| Sig::Float(1))?,
-        },
+    if f == "part" {
+        return Some(Sig::Part);
+    }
+    if let Some(n) = NAMED.iter().find(|n| n.0 == f) {
+        return Some(n.1);
+    }
+    Some(match CASTS.iter().find(|c| c.0 == f) {
+        Some(c) => Sig::Cast(c.1),
+        None => crate::expr::cuda_unary(f).map(|_| Sig::Float(1))?,
     })
 }
 

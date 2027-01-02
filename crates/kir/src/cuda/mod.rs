@@ -71,7 +71,9 @@ const BLOCK_MAX: &str = "__device__ float kir_block_max(float v, float* scratch)
     return r;
 }
 
-__device__ __forceinline__ float kir_e4m3_round(float v) {
+";
+
+const E4M3_ROUND: &str = "__device__ __forceinline__ float kir_e4m3_round(float v) {
     unsigned short two;
     asm(\"cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\" : \"=h\"(two) : \"f\"(0.0f), \"f\"(v));
     return __uint_as_float((((unsigned)two & 0x80u) << 24) | (((unsigned)two & 0x7fu) << 20)) * __uint_as_float(0x7b800000u);
@@ -127,6 +129,10 @@ __device__ __forceinline__ float kir_f16(f16_t b) {
 }
 
 ";
+
+pub fn reserved(name: &str) -> bool {
+    name.starts_with("kir_") || ir::SHARED_HELPERS.contains(&name)
+}
 
 fn check(k: &Kernel) -> Result<(), String> {
     k.validate()?;
@@ -230,9 +236,12 @@ pub fn emit_module(kernels: &[Kernel]) -> Result<crate::KirSource, String> {
     if kernels.iter().any(|k| matches!(&k.body, Body::Seq(crate::recur::SeqBody::GroupMap(g)) if g.scale_kind.iter().any(|(_, kind)| *kind == crate::group::GroupScale::Q6k))) {
         out.push_str(&ggml::q6k_element());
     }
+    let mut text = String::new();
     for k in kernels {
-        out.push_str(&emit_kernel(k)?);
+        text.push_str(&emit_kernel(k)?);
     }
+    out.push_str(&ir::e4m3_round(&text));
+    out.push_str(&text);
     out.push_str(&linear::chunked_scans(kernels)?);
     Ok(crate::KirSource::emitted(out))
 }

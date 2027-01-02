@@ -27,6 +27,29 @@ fn u64s(v: &[u64]) -> Vec<f64> {
 
 const HEAD: &str = "param x: f32[_] activation read; param ids: i32[_] activation read;";
 
+const EVERY_NAME: &str = "shared s: f32[2]; s[0] = 1.0; s[1] = 2.0; barrier; var q = 0.0; for i < 8 unroll 2 per thread { let e = x[i]; q += e; } let v = x[0 .. +4]; y[4 .. +4] = v; y[8 .. +4] = x[0], x[1], x[2], x[3]; let all = reduce sum(q); let (c, d) = two(all); let t = sum(i < 200 per thread: x[i]); let (m, at) = argmax(i < 200 per thread: x[i]); scan sum(i < 64 per thread: x[i]) -> y[i + 16]; y[0] = v[1] + v[2]; y[1] = s[0] + s[1]; y[2] = t + c + d; y[3] = m + f32(at);";
+
+fn naming(held: &[String]) -> String {
+    let lets: String = held.iter().enumerate().map(|(i, n)| format!("let {n} = {}.0; ", 1000 + i)).collect();
+    let sum: String = held.iter().map(|n| format!(" + {n}")).collect();
+    format!("fn two(a: f32) -> (f32, f32) {{ return a * 2.0, a; }}\nkernel k per block threads 128 {{ {HEAD} param y: f32[_] activation write; {lets}{EVERY_NAME} y[12] = 0.0{sum}; }}")
+}
+
+fn names_the_emitter_could_take() -> Vec<String> {
+    let mut out: Vec<String> = vec!["v_0".into(), "v_1".into()];
+    let text = emitted(&naming(&[]));
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic())) {
+        for name in [Some(word), word.split_once('_').map(|w| w.1)].into_iter().flatten() {
+            let free = name.starts_with(|c: char| c.is_ascii_alphabetic()) && !out.iter().any(|o| o == name);
+            if free && kirlang::parse(&naming(&[name.to_string()])).ok().is_some_and(|m| kirlang::lower(&m, &Target::sm_120(), &kirlang::Shape::new()).is_ok()) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    assert!(out.len() > 20, "the emitted text gave only {out:?}");
+    out
+}
+
 fn cases() -> Vec<Case> {
     let (x, ids) = (noise(200, 1), ints(200, 2, 200));
     let given = |out: usize| vec![("x", x.clone()), ("ids", ids.clone()), ("y", vec![0.0; out])];
@@ -141,9 +164,17 @@ fn cases() -> Vec<Case> {
             want: vec![("y", x[50..100].to_vec())],
         },
     ];
+    out.push(Case {
+        name: "a wide part and a local spelt like it",
+        src: "let v_0 = 500.0; if ids[0] >= 0 { let v = x[0 .. +4]; y[0] = v_0 + v[1]; }",
+        args: given(1),
+        grid: [1, 1, 1],
+        want: vec![("y", vec![500.0 + x[1]])],
+    });
     for c in &mut out {
         c.src = Box::leak(format!("kernel k per block threads 128 {{ {HEAD} param y: f32[_] activation write; {} }}", c.src).into_boxed_str());
     }
+    out.push(Case { name: "locals spelt like every generated name", src: Box::leak(naming(&names_the_emitter_could_take()).into_boxed_str()), args: given(80), grid: [1, 1, 1], want: Vec::new() });
     let (a, b) = (ints(96, 3, 1 << 20), ints(96, 4, 31));
     let bits = |f: &dyn Fn(u32, u32) -> u32| a.iter().zip(&b).map(|(a, b)| f(*a as u32, *b as u32) as f64).collect::<Vec<f64>>();
     out.push(Case {
@@ -220,6 +251,76 @@ fn same(name: &str, buf: &str, got: &[f64], want: &[f64], off: f64) {
     assert_eq!(got.len(), want.len(), "{name}: {buf}");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         assert!(g.to_bits() == w.to_bits() || (g - w).abs() <= off * w.abs().max(1.0), "{name}: {buf}[{i}] is {g}, not {w}");
+    }
+}
+
+fn compiles(name: &str, source: &str) {
+    use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+    let opts = CompileOptions { arch: Some("compute_120a"), options: vec!["--std=c++17".to_string()], ..Default::default() };
+    compile_ptx_with_opts(source, opts).unwrap_or_else(|e| panic!("{name}: {e:?}\n{source}"));
+}
+
+fn emitted(src: &str) -> String {
+    kirlang::emit(&[build(src)]).unwrap_or_else(|e| panic!("{src}\n{e}"))
+}
+
+fn calling(f: &str) -> String {
+    use kir::ir::value::{Sig, cast_name, sig};
+    let value = match sig(f).unwrap() {
+        Sig::Float(n) | Sig::Single(n) | Sig::Number(n) => format!("{f}({})", vec!["x[0]"; n].join(", ")),
+        Sig::Select => "select(x[0] > 0.0, x[0], x[1])".into(),
+        Sig::Cast(t) => format!("f32({}(x[0]))", cast_name(t).unwrap()),
+        Sig::Bits => "f32(bits(x[0]))".into(),
+        Sig::FromBits => "from_bits(u32(ids[0]))".into(),
+        Sig::Test => format!("select({f}(x[0]), 1.0, 0.0)"),
+        Sig::Not => "select(not(x[0] > 0.0), 1.0, 0.0)".into(),
+        Sig::Bf16 | Sig::Fresh => format!("{f}(x[0])"),
+        Sig::Part => unreachable!("a part is spelt v[k]"),
+    };
+    format!("kernel k per block threads 32 {{ {HEAD} param y: f32[_] activation write; y[0] = {value}; }}")
+}
+
+#[test]
+fn every_function_a_statement_kernel_may_call_compiles() {
+    if specrt::hardware::skip_without_nvrtc() {
+        return;
+    }
+    let spec = specrt::spec::Spec::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen3.8-27b-nvfp4.toml")).unwrap();
+    let ops = kir::cuda::emit_ops(&specrt::codegen::ops_shape(&spec)).unwrap();
+    let broken: Vec<&str> = kir::ir::value::functions()
+        .filter(|f| {
+            let mut source = emitted(&calling(f));
+            if ["gated", "mapped"].contains(f) {
+                source = format!("{}\n{source}", ops.as_str());
+            }
+            std::panic::catch_unwind(|| compiles(f, &source)).is_err()
+        })
+        .collect();
+    assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn a_nest_that_packs_e4m3_compiles() {
+    if specrt::hardware::skip_without_nvrtc() {
+        return;
+    }
+    compiles("nest", &emitted("kernel k over i < dim(x, 0) per nest threads 256 {\n param x: f32 activation read;\n param y: f32 activation write;\n y[i] = e4m3(x[i]);\n}"));
+}
+
+#[test]
+fn every_form_compiles() {
+    if specrt::hardware::skip_without_nvrtc() {
+        return;
+    }
+    for c in cases() {
+        compiles(c.name, &emitted(c.src));
+    }
+    compiles("a kernel named like its function", &emitted("fn two(a: f32) -> f32 { return a * 2.0; }\nkernel f_two per block threads 32 { param y: f32[_] activation write; y[0] = two(1.0); }"));
+    for helper in ["load_stream", "bf16_bits_rn"] {
+        let src = format!(
+            "fn {helper}(a: f32) -> f32 {{ return a; }}\nkernel k per block threads 32 {{ param x: f32[_] activation read; param y: bf16[_] activation write; let v = stream x[0 .. +4]; y[0] = {helper}(v[0]); }}"
+        );
+        compiles(helper, &emitted(&src));
     }
 }
 

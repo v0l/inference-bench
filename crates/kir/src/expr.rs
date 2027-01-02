@@ -82,6 +82,10 @@ const UNARY: [(&str, &str, &str, &str); 13] = [
     ("abs", "fabsf", "abs", "metal::abs"),
 ];
 
+pub(crate) fn unary_names() -> impl Iterator<Item = &'static str> {
+    UNARY.iter().map(|u| u.0)
+}
+
 pub(crate) fn cuda_unary(name: &str) -> Option<&'static str> {
     UNARY.iter().find(|(n, ..)| *n == name).map(|(_, cu, ..)| *cu)
 }
