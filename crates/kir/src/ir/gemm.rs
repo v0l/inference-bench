@@ -161,11 +161,8 @@ pub fn tile_rule(name: &str, t: &Target, n: u64, k: u64, wf: WeightFormat, tile:
         epilogue: epilogue.to_vec(),
     };
     let wide_bk = crate::gemm::WIDE_BK as u64;
-    let wide = wf == WeightFormat::Bf16
-        && bk == crate::gemm::BF16_FOLD_K as u64
-        && tile.bm > Tile::TINY.bm
-        && k.is_multiple_of(wide_bk)
-        && 2 * stage_bytes(&rule(wide_bk, 1, bk), t)? <= t.smem_limit as u64;
+    let wide =
+        wf == WeightFormat::Bf16 && bk == crate::gemm::BF16_FOLD_K as u64 && tile.bm > Tile::TINY.bm && k.is_multiple_of(wide_bk) && 2 * stage_bytes(&rule(wide_bk, 1, bk), t)? <= t.smem_limit as u64;
     Ok(match wf {
         WeightFormat::Fp4 => rule(bk, crate::gemm::FP4_STAGES as u32, bk),
         _ if wide => rule(wide_bk, crate::gemm::WIDE_STAGES as u32, bk),
