@@ -4,8 +4,8 @@ use safetensors::Dtype;
 use safetensors::tensor::TensorView;
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct Pack {
     pub config: serde_json::Value,
@@ -220,11 +220,7 @@ pub fn load(path: &Path) -> Result<Pack> {
 
 pub fn config_of(path: &Path) -> Result<serde_json::Value> {
     let file = std::fs::File::open(path).with_context(|| format!("{}: {}", path.display(), "the pack cannot be read"))?;
-    let reader: Box<dyn Read> = if path.extension().is_some_and(|e| e == "gz") {
-        Box::new(GzDecoder::new(file))
-    } else {
-        Box::new(file)
-    };
+    let reader: Box<dyn Read> = if path.extension().is_some_and(|e| e == "gz") { Box::new(GzDecoder::new(file)) } else { Box::new(file) };
     let mut r = Cursor::stream(reader);
     header(&mut r)
 }
@@ -262,7 +258,11 @@ pub fn materialize(pack: &Path) -> Result<PathBuf> {
     let (size, digest) = pack_cache_key(pack)?;
     let dir = pack_dir(pack)?;
     let marker = dir.join(".pack-source");
-    let current = dir.join("model.safetensors").is_file() && dir.join("config.json").is_file() && dir.join("tokens.json").is_file() && marker.is_file() && std::fs::read_to_string(&marker).is_ok_and(|stored| stored.trim() == format!("{}:{}", size, digest));
+    let current = dir.join("model.safetensors").is_file()
+        && dir.join("config.json").is_file()
+        && dir.join("tokens.json").is_file()
+        && marker.is_file()
+        && std::fs::read_to_string(&marker).is_ok_and(|stored| stored.trim() == format!("{}:{}", size, digest));
     if !current {
         let loaded = load(pack)?;
         let mut views: Vec<(&str, TensorView)> = loaded
@@ -303,5 +303,3 @@ pub fn materialize(pack: &Path) -> Result<PathBuf> {
 }
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
-
-

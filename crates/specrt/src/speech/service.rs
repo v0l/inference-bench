@@ -22,7 +22,7 @@ pub fn is_speech_config(config: &str) -> bool {
 }
 
 pub fn resolve_dir(model: &str) -> Option<PathBuf> {
-    if let Some(pack) = pack_source(model).ok() {
+    if let Ok(pack) = pack_source(model) {
         return Some(pack);
     }
     let config = crate::weights::find_in_snapshot(model, "config.json").ok()?;

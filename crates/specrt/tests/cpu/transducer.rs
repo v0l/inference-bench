@@ -313,10 +313,10 @@ fn a_second_materialize_of_a_current_cache_does_not_decode_the_pack() {
     let first = specrt::speech::transducer::pack::materialize(&pack).unwrap();
     assert!(first.join("model.safetensors").is_file());
     assert!(first.starts_with(specrt::jit::default_cache_dir()));
-    let before = std::fs::metadata(&first.join("model.safetensors")).unwrap().modified().unwrap();
+    let before = std::fs::metadata(first.join("model.safetensors")).unwrap().modified().unwrap();
     let second = specrt::speech::transducer::pack::materialize(&pack).unwrap();
     assert_eq!(first, second);
-    assert_eq!(before, std::fs::metadata(&second.join("model.safetensors")).unwrap().modified().unwrap());
+    assert_eq!(before, std::fs::metadata(second.join("model.safetensors")).unwrap().modified().unwrap());
     assert!(second.join("model.safetensors").is_file());
 }
 
