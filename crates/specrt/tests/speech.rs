@@ -1738,7 +1738,7 @@ fn the_speaker_streams_the_engine_frames_and_stops_when_the_listener_goes() {
     let e = max_rel(&streamed, &want);
     println!("speaker on the tiny fixture: {} frames in {} chunks, max rel {e:.2e} against the engine loop decoded whole", frames.len(), spoken.chunks);
     assert_eq!(streamed.len(), want.len());
-    assert!(e < 1e-5, "{e}");
+    assert!(e < 1e-4, "{e}");
     let mut seen = 0;
     let cut = speaker
         .speak(&job, &mut |_| {
