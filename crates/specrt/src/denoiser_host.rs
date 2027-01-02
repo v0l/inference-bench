@@ -23,8 +23,6 @@ pub struct HostDenoiser {
     pub plan: Plan,
     weights: BTreeMap<String, Vec<f32>>,
     linears: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
-    weight_cache: std::sync::Mutex<BTreeMap<String, Vec<f32>>>,
-    linear_built: std::sync::Mutex<Vec<String>>,
     pub bf16: bool,
 }
 
@@ -80,7 +78,7 @@ impl HostDenoiser {
             }
             weights.insert(n, v);
         }
-        Ok(HostDenoiser { graph, spec, plan, weights, linears: std::sync::Mutex::new(BTreeMap::new()), weight_cache: std::sync::Mutex::new(BTreeMap::new()), linear_built: std::sync::Mutex::new(Vec::new()), bf16 })
+        Ok(HostDenoiser { graph, spec, plan, weights, linears: std::sync::Mutex::new(BTreeMap::new()), bf16 })
     }
 
     fn weight(&self, name: &str) -> Result<&[f32]> {
@@ -125,8 +123,6 @@ impl HostDenoiser {
         ensure!(w.len() == n * k, "{weight}: {} values, expected {n} x {k}", w.len());
         ensure!(!bias || bv.len() == n, "{weight}: {} bias values, expected {n}", bv.len());
         self.linears.lock().unwrap().insert((weight, block), (w.clone(), bv.clone(), n, k));
-        self.weight_cache.lock().unwrap().insert(format!("{weight}|{block:?}"), w.clone());
-        self.linear_built.lock().unwrap().push(format!("{weight}|{block:?}"));
         Ok((w, bv, n, k))
     }
 
@@ -211,19 +207,6 @@ impl HostDenoiser {
     }
 
     fn op(&self, d: &DitOp, block: Option<usize>, x: &Inputs, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut [f32]) -> Result<()> {
-        let profile = std::env::var_os("HOST_PROFILE").is_some();
-        let start = profile.then(std::time::Instant::now);
-        let out = self.op_inner(d, block, x, bufs, planes);
-        if let Some(start) = start {
-            if start.elapsed().as_secs_f64() > 0.05 {
-                eprintln!("op {:?} block={block:?} {:.2}s", d.label(), start.elapsed().as_secs_f64());
-            }
-        }
-        out
-    }
-
-    fn op_inner(&self, d: &DitOp, block: Option<usize>, x: &Inputs, bufs: &mut BTreeMap<&str, Vec<f32>>, planes: &mut [f32]) -> Result<()> {
-        let profile = std::env::var_os("HOST_PROFILE").is_some();
         let h = self.spec.hidden();
         let width = |name: &str| -> Result<usize> { self.spec.size(&self.graph.decl(name).with_context(|| format!("no buffer {name}"))?.cols) };
         let eps = self.spec.get("norm_eps")? as f32;
@@ -262,11 +245,7 @@ impl HostDenoiser {
                 bufs.insert(into, timestep_embedding(t, freq).into_iter().map(act_round).collect());
             }
             DitOp::Linear { weight, input, output, rows, add, bias, act } => {
-                let lin_start = profile.then(std::time::Instant::now);
                 let (w, bv, n, k) = self.linear(weight, input, output, block, bias)?;
-                if let Some(s) = lin_start {
-                    eprintln!("linear {weight} block={block:?} cache={} {:.2}s", self.linear_built.lock().unwrap().iter().filter(|k| k.as_str() == format!("{weight}|{block:?}")).count(), s.elapsed().as_secs_f64());
-                }
                 let iw = width(input)?;
                 let ow = width(output)?;
                 let (ia, ib) = self.local_span(input, rows, x);
@@ -274,15 +253,7 @@ impl HostDenoiser {
                 let src = bufs[input].clone();
                 let dst = bufs.get_mut(output).unwrap();
                 let mut y = vec![0f32; (ib - ia) * ow];
-                let gemm_start = profile.then(std::time::Instant::now);
-                let lin_start = profile.then(std::time::Instant::now);
                 crate::hostcpu::gemm_t(&src[ia * iw..ib * iw], ib - ia, k, &w, ow, &mut y);
-                if let Some(s) = gemm_start {
-                    eprintln!("gemm {weight} rows={} k={k} n={n} iw={iw} ow={ow} {:.2}s", ib - ia, s.elapsed().as_secs_f64());
-                }
-                if let Some(s) = lin_start {
-                    eprintln!("linear {weight} bias={bias} act={act} {:.2}s", s.elapsed().as_secs_f64());
-                }
                 if bias {
                     y.chunks_mut(ow).for_each(|row| row.iter_mut().enumerate().for_each(|(o, v)| *v += bv[o]));
                 }
