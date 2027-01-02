@@ -118,6 +118,13 @@ fn cases() -> Vec<Case> {
             want: vec![("y", x.chunks(50).flat_map(prefix).collect())],
         },
         Case {
+            name: "a prefix sum of values that round",
+            src: "scan sum(i < 200 per thread: x[i] / 3.0 + 1000000.0 * f32(i % 2)) -> y[i];",
+            args: given(200),
+            grid: [1, 1, 1],
+            want: Vec::new(),
+        },
+        Case {
             name: "shared arrays, a barrier and a neighbour read",
             src: "shared s: f32[2, 64]; for t < 128 per thread { s[t / 64, t % 64] = x[t]; } barrier; for t < 128 per thread { y[t] = s[1 - t / 64, 63 - t % 64]; }",
             args: given(128),
@@ -387,7 +394,9 @@ fn the_cpu_interpreter_and_cuda_agree_on_every_form_and_on_the_drafting_kernels(
     for c in cases() {
         let k = build(c.src);
         let (cpu, gpu) = (on_cpu(&k, &c.args, c.grid, None), on_gpu(&ctx, &k, &c.args, c.grid, None));
-        c.want.iter().for_each(|(buf, _)| same(c.name, buf, &gpu[*buf], &cpu[*buf], 0.0));
+        for buf in c.want.iter().map(|w| w.0).chain(["y"].into_iter().filter(|_| c.want.is_empty())) {
+            same(c.name, buf, &gpu[buf], &cpu[buf], 0.0);
+        }
     }
     let (ks, runs) = real();
     for (name, args, grid, threads) in &runs {

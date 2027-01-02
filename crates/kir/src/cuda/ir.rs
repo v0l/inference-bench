@@ -321,9 +321,9 @@ impl<'a> Printer<'a> {
             if many {
                 let s = self.scratch("part", ty);
                 self.settle();
-                self.line(format!("if ((threadIdx.x & 31) == 0) {s}[{warp}] = {v};"));
+                self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {v};"));
                 self.line("__syncthreads();");
-                self.begin("if (threadIdx.x < 32)".into());
+                self.begin(format!("if (threadIdx.x < {})", self.k.grid.lanes));
                 self.line(format!("{v} = (int)threadIdx.x < {warps} ? {s}[threadIdx.x] : {start};"));
                 self.warp_join(op, ty, &v);
                 self.end();
@@ -340,7 +340,7 @@ impl<'a> Printer<'a> {
         }
         let s = self.scratch("part", ty);
         self.settle();
-        self.line(format!("if ((threadIdx.x & 31) == 0) {s}[{warp}] = {v};"));
+        self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {v};"));
         self.line("__syncthreads();");
         self.line(format!("{} {r} = {start};", ty.c()));
         self.line(format!("for (int w = 0; w < {warps}; w++) {r} = {};", Self::join(op, ty, &r, &format!("{s}[w]"))));
@@ -360,7 +360,7 @@ impl<'a> Printer<'a> {
         if scope == Scope::Block && self.k.grid.warps > 1 {
             let (sv, si) = (self.scratch("part", ty), self.scratch("index", ity));
             self.settle();
-            self.line(format!("if ((threadIdx.x & 31) == 0) {{ {sv}[{warp}] = {v}; {si}[{warp}] = {i}; }}"));
+            self.line(format!("if ((threadIdx.x & {top}) == 0) {{ {sv}[{warp}] = {v}; {si}[{warp}] = {i}; }}"));
             self.line("__syncthreads();");
             self.begin(format!("for (int w = 0; w < {warps}; w++)"));
             self.line(format!("{} ov = {sv}[w];", ty.c()));
@@ -377,14 +377,14 @@ impl<'a> Printer<'a> {
         let (warp, warps) = (self.builtin("warp").expect("known"), self.k.grid.warps);
         self.begin(format!("for (int o = 1; o < {lanes}; o <<= 1)"));
         self.line(format!("{} below = __shfl_up_sync(0xffffffff, {v}, o);", ty.c()));
-        self.line(format!("if ((int)(threadIdx.x & 31) >= o) {v} = {};", Self::join(op, ty, "below", &v)));
+        self.line(format!("if ((int)(threadIdx.x & {}) >= o) {v} = {};", lanes - 1, Self::join(op, ty, "below", &v)));
         self.end();
         let t = self.declare(total, ty);
         self.line(format!("{} {t} = __shfl_sync(0xffffffff, {v}, {});", ty.c(), lanes - 1));
         if scope == Scope::Block && self.k.grid.warps > 1 {
             let s = self.scratch("part", ty);
             self.settle();
-            self.line(format!("if ((threadIdx.x & 31) == 0) {s}[{warp}] = {t};"));
+            self.line(format!("if ((threadIdx.x & {top}) == 0) {s}[{warp}] = {t};"));
             self.line("__syncthreads();");
             self.line(format!("{t} = {start};"));
             self.begin(format!("for (int w = 0; w < {warps}; w++)"));

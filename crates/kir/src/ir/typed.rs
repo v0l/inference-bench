@@ -195,14 +195,22 @@ impl Block<'_> {
     fn scan(&mut self, active: &[usize], var: &str, total: &str, scope: Scope, op: ReduceOp) -> Result<(), String> {
         let group = if scope == Scope::Warp { self.lanes } else { self.threads.len() };
         for g in active.chunk_by(|a, b| a / group == b / group) {
-            let mut acc: Option<V> = None;
-            for t in g {
-                let v = self.get(*t, var)?[0];
-                let next = acc.map_or(Ok(v), |a| op.join(a, v))?;
-                self.put(*t, var, vec![next]);
-                acc = Some(next);
+            let mut before: Option<V> = None;
+            for warp in g.chunks(self.lanes) {
+                let mut v: Vec<V> = warp.iter().map(|t| Ok(self.get(*t, var)?[0])).collect::<Result<_, String>>()?;
+                let mut o = 1;
+                while o < v.len() {
+                    v = (0..v.len()).map(|i| if i >= o { op.join(v[i - o], v[i]) } else { Ok(v[i]) }).collect::<Result<_, _>>()?;
+                    o *= 2;
+                }
+                let sum = *v.last().ok_or("a scan over no threads")?;
+                for (t, x) in warp.iter().zip(v) {
+                    let x = before.map_or(Ok(x), |b| op.join(b, x))?;
+                    self.put(*t, var, vec![x]);
+                }
+                before = Some(before.map_or(Ok(sum), |b| op.join(b, sum))?);
             }
-            let acc = acc.ok_or("a scan over no threads")?;
+            let acc = before.ok_or("a scan over no threads")?;
             g.iter().for_each(|t| self.put(*t, total, vec![acc]));
         }
         Ok(())
