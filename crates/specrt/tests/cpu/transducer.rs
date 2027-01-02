@@ -86,12 +86,12 @@ fn a_config_the_transducer_cannot_run_says_which_part() {
 #[test]
 fn the_tiny_zipformer_matches_tinyasr_at_every_stage() {
     let m = Transducer::open(&TINY).unwrap();
-    let features = m.features(&speech());
-    let some: Vec<f32> = features.chunks(80).step_by(8).flatten().copied().collect();
+    let features = m.features(&speech()).unwrap();
+    let some: Vec<f32> = features.v.chunks(80).step_by(8).flatten().copied().collect();
     close("fbank", &some, &floats("fbank.f32"), 2e-3);
     for (language, code) in [(0, "en"), (2, "uk")] {
-        let encoded = m.encode(&features, language);
-        close(code, &encoded, &floats(&format!("{code}.encoder.f32")), 1e-3);
+        let encoded = m.encoded(features.clone(), language).unwrap();
+        close(code, &encoded["encoded"].v, &floats(&format!("{code}.encoder.f32")), 1e-3);
         let listed = std::fs::read_to_string(fixture("tiny-zipformer").join(format!("{code}.tokens.txt"))).unwrap();
         let want: Vec<(u32, usize, f32)> = listed
             .lines()
@@ -102,7 +102,7 @@ fn the_tiny_zipformer_matches_tinyasr_at_every_stage() {
                 (next().parse().unwrap(), next().parse().unwrap(), next().parse().unwrap())
             })
             .collect();
-        let got = m.recognize(&speech(), language);
+        let got = m.recognize(&speech(), language).unwrap();
         assert!(want.len() > 10);
         assert_eq!(got.iter().map(|t| (t.id, t.frame)).collect::<Vec<_>>(), want.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(), "{code}");
         close("log probabilities", &got.iter().map(|t| t.logprob).collect::<Vec<_>>(), &want.iter().map(|t| t.2).collect::<Vec<_>>(), 2e-3);
@@ -113,7 +113,7 @@ fn the_tiny_zipformer_matches_tinyasr_at_every_stage() {
 fn a_language_never_writes_the_letters_another_one_owns() {
     let m = Transducer::open(&TINY).unwrap();
     for (language, may) in [(0, false), (1, false), (2, true)] {
-        let wrote = m.recognize(&speech(), language).iter().any(|t| m.pieces[t.id as usize].contains('ґ'));
+        let wrote = m.recognize(&speech(), language).unwrap().iter().any(|t| m.pieces[t.id as usize].contains('ґ'));
         assert_eq!(wrote, may, "language {language}");
     }
 }
@@ -122,6 +122,25 @@ fn a_language_never_writes_the_letters_another_one_owns() {
 fn a_checkpoint_without_its_speech_detector_says_what_is_missing() {
     let e = Recognizer::open(&TINY).err().unwrap();
     assert!(format!("{e:#}").contains("silero_vad.onnx"), "{e:#}");
+}
+
+#[test]
+#[ignore = "needs a CUDA GPU"]
+fn the_gpu_runs_the_zipformer_programs_to_the_same_numbers() {
+    let m = Transducer::open(&TINY).unwrap();
+    let ctx = cudarc::driver::CudaContext::new(0).unwrap();
+    let jit = specrt::jit::Jit::new(ctx.clone(), std::env::temp_dir().join("specrt-nest-jit")).unwrap();
+    let none = specrt::nest_program::Symbols::new();
+    let load = |p| specrt::nest_cuda::CudaProgram::load(&ctx.default_stream(), &jit, p, &m.weights).unwrap();
+    let pcm = kir::nest::Tensor::new(&[speech().len()], speech()).unwrap();
+    let features = load(&m.fbank).run(&[("pcm".to_string(), pcm)].into(), &none, "fbank").unwrap();
+    close("gpu fbank", &features.v, &m.features(&speech()).unwrap().v, 2e-3);
+    let encode = load(&m.encode);
+    for language in [0, 2] {
+        let (inputs, symbols) = m.encoder_inputs(features.clone(), language).unwrap();
+        let got = encode.run(&inputs, &symbols, "encoded").unwrap();
+        close("gpu encoder", &got.v, &m.encoded(features.clone(), language).unwrap()["encoded"].v, 1e-3);
+    }
 }
 
 fn real() -> PathBuf {
@@ -150,7 +169,7 @@ fn the_real_zipformer_writes_the_words_and_times_of_tinyasr() {
         let want: Vec<Word> = std::fs::read_to_string(reference).unwrap().lines().flat_map(|l| serde_json::from_str::<Vec<Word>>(l).unwrap()).collect();
         let pcm = clip(wav);
         seconds += pcm.len() as f64 / 16_000.0;
-        let got: Vec<Word> = r.transcribe(&pcm, 0).into_iter().flat_map(|p| p.words).collect();
+        let got: Vec<Word> = r.transcribe(&pcm, 0).unwrap().into_iter().flat_map(|p| p.words).collect();
         same_words(&wav.display().to_string(), &got, &want);
     }
     println!("{} clips match, {seconds:.1} s of audio in {:.1} s", cases.len(), started.elapsed().as_secs_f64());

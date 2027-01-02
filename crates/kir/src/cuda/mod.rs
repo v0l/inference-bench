@@ -11,6 +11,7 @@ mod ggml;
 mod head;
 mod linear;
 mod mel;
+mod nest;
 mod moe;
 mod ops;
 pub(crate) mod paged;
@@ -35,6 +36,7 @@ pub use gemm::{emit_gemm, emit_gemms, fp4_act_source, gemm_library, needs_arch_f
 pub use ggml::emit_ggml;
 pub use linear::emit_linear;
 pub use mel::emit_mel;
+pub use nest::{NestSource, THREADS as NEST_THREADS, emit_nest};
 pub use moe::emit_moe;
 pub use ops::{emit_ops, emit_silu_sweep};
 pub use trellis::{INNER_KERNEL as TRELLIS_INNER_KERNEL, emit_trellis_linear};

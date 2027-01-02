@@ -1,9 +1,8 @@
-pub mod fbank;
 pub mod graph;
-pub mod host;
+pub mod search;
 pub mod segment;
 pub mod vad;
 
-pub use graph::{TransducerPlan, claims, plan};
-pub use host::{Token, Transducer};
+pub use graph::{TransducerPlan, TransducerSpec, claims, plan};
+pub use search::{Token, Transducer};
 pub use segment::{Recognizer, Word};

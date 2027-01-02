@@ -1,5 +1,5 @@
 use super::graph::{Language, SegmentRules, TextRules};
-use super::host::{Token, Transducer};
+use super::search::{Token, Transducer};
 use super::vad::{self, Vad};
 use anyhow::Result;
 use std::path::Path;
@@ -160,27 +160,26 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn open(dir: &Path) -> Result<Recognizer> {
         let model = Transducer::open(dir)?;
-        let detector = vad::find(dir, &model.plan.graph.vad.file)?;
+        let detector = vad::find(dir, &model.plan.spec.vad.file)?;
         tracing::info!(model = %dir.display(), detector = %detector.display(), languages = model.plan.languages.len(), "speech transducer loaded");
-        Ok(Recognizer { model, vad: Vad::open(&detector)? })
+        Ok(Recognizer { vad: Vad::open(&detector, &model.plan)?, model })
     }
 
-    pub fn voiced(&self, pcm: &[f32]) -> Vec<bool> {
-        let g = &self.model.plan.graph;
-        self.vad.flags(pcm, g.segment.frame, g.vad.on, g.vad.off)
+    pub fn voiced(&self, pcm: &[f32]) -> Result<Vec<bool>> {
+        self.vad.flags(pcm, self.model.plan.spec.segment.frame)
     }
 
-    pub fn transcribe(&self, pcm: &[f32], language: usize) -> Vec<Piece> {
-        let r = &self.model.plan.graph.segment;
+    pub fn transcribe(&self, pcm: &[f32], language: usize) -> Result<Vec<Piece>> {
+        let r = &self.model.plan.spec.segment;
         let mut pcm = pcm.to_vec();
         pcm.resize(pcm.len().next_multiple_of(r.frame), 0.0);
-        let voiced = self.voiced(&pcm);
+        let voiced = self.voiced(&pcm)?;
         pieces(&self.model, &pcm, &voiced, language, |x| self.model.recognize(x, language))
     }
 }
 
-fn pieces(model: &Transducer, pcm: &[f32], voiced: &[bool], language: usize, recognize: impl Fn(&[f32]) -> Vec<Token>) -> Vec<Piece> {
-    let (r, text) = (&model.plan.graph.segment, &model.plan.graph.text);
+fn pieces(model: &Transducer, pcm: &[f32], voiced: &[bool], language: usize, recognize: impl Fn(&[f32]) -> Result<Vec<Token>>) -> Result<Vec<Piece>> {
+    let (r, text) = (&model.plan.spec.segment, &model.plan.spec.text);
     let (seconds, lang) = (model.plan.frame_seconds(), &model.plan.languages[language]);
     let lag = (r.lag / seconds).round() as i64;
     let n = voiced.len();
@@ -196,7 +195,7 @@ fn pieces(model: &Transducer, pcm: &[f32], voiced: &[bool], language: usize, rec
         let cut_short = !finished && to < n;
         let from = open.saturating_sub(context);
         let (x, map) = compress(&pcm[from * r.frame..to * r.frame], &voiced[from..to], from, r);
-        let tokens: Vec<Token> = recognize(&x).into_iter().map(|t| Token { frame: map[t.frame.min(map.len() - 1)], ..t }).collect();
+        let tokens: Vec<Token> = recognize(&x)?.into_iter().map(|t| Token { frame: map[t.frame.min(map.len() - 1)], ..t }).collect();
         let mut words = drafts(&model.pieces, &tokens, &text.silent);
         words.retain(|w| w.first >= open);
         let (keep, next, left) = if !cut_short || words.len() < 2 {
@@ -225,7 +224,7 @@ fn pieces(model: &Transducer, pcm: &[f32], voiced: &[bool], language: usize, rec
         let words = words.iter().zip(times).map(|(w, (a, b))| Word { text: shown(&w.text, lang), start: a as f64 * seconds, end: b as f64 * seconds }).collect();
         out.push(Piece { words, tokens });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -259,7 +258,7 @@ mod tests {
 
     fn rules() -> SegmentRules {
         let config = include_str!("../../../tests/fixtures/speech/zipformer-en-ru-uk/config.json");
-        super::super::plan(&serde_json::from_str(config).unwrap()).unwrap().graph.segment
+        super::super::plan(&serde_json::from_str(config).unwrap()).unwrap().spec.segment
     }
 
     #[test]

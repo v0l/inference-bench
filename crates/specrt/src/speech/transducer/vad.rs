@@ -1,7 +1,9 @@
-use super::host::{Linear, Lstm, sigmoid};
-use anyhow::{Context, Result, ensure};
+use super::graph::{TransducerPlan, VadRules};
+use super::search::tensor;
+use crate::nest_program::{Program, Symbols, Tensors};
+use anyhow::{Context, Result};
+use kir::nest::Tensor;
 use prost::Message;
-use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -51,54 +53,38 @@ struct OnnxTensor {
 
 const ONNX_FLOAT: i32 = 1;
 
-fn collect(graph: OnnxGraph, out: &mut BTreeMap<String, Vec<f32>>) {
-    let mut keep = |name: String, t: OnnxTensor| {
-        if t.data_type == ONNX_FLOAT {
-            let v = if t.raw_data.is_empty() { t.float_data } else { t.raw_data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
-            out.insert(name, v);
-        }
-    };
-    graph.initializer.into_iter().for_each(|t| keep(t.name.clone(), t));
-    let mut inner = Vec::new();
-    for node in graph.node {
-        let name = node.output.into_iter().next().unwrap_or_default();
-        for a in node.attribute {
-            if let Some(t) = a.t {
-                keep(name.clone(), t);
-            }
-            inner.extend(a.g);
-        }
+impl OnnxTensor {
+    fn floats(self) -> Result<Tensor> {
+        let dims: Vec<usize> = self.dims.iter().map(|d| *d as usize).collect();
+        let v = if self.raw_data.is_empty() { self.float_data } else { self.raw_data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
+        tensor(&dims, v)
     }
-    inner.into_iter().for_each(|g| collect(g, out));
 }
 
-pub const CHUNK: usize = 512;
-const CONTEXT: usize = 64;
-const WINDOW: usize = 256;
-const HOP: usize = 128;
-const BINS: usize = 129;
-const HIDDEN: usize = 128;
-const CONVS: [(usize, usize, usize); 4] = [(BINS, 128, 1), (128, 64, 2), (64, 64, 2), (64, HIDDEN, 1)];
-const PREFIXES: [&str; 2] = ["16k/", "If_0_then_branch__Inline_0__"];
+fn collect(graph: OnnxGraph, prefixes: &[String], out: &mut Tensors) -> Result<()> {
+    let constants = graph.node.into_iter().flat_map(|n| {
+        let name = n.output.into_iter().next().unwrap_or_default();
+        n.attribute.into_iter().map(move |a| (name.clone(), a))
+    });
+    let mut found: Vec<(String, OnnxTensor)> = graph.initializer.into_iter().map(|t| (t.name.clone(), t)).collect();
+    let mut inner = Vec::new();
+    for (name, a) in constants {
+        found.extend(a.t.map(|t| (name, t)));
+        inner.extend(a.g);
+    }
+    for (name, t) in found.into_iter().filter(|(_, t)| t.data_type == ONNX_FLOAT) {
+        if let Some(short) = prefixes.iter().find_map(|p| name.strip_prefix(p.as_str())) {
+            out.insert(short.to_string(), t.floats().with_context(|| name.clone())?);
+        }
+    }
+    inner.into_iter().try_for_each(|g| collect(g, prefixes, out))
+}
 
 pub struct Vad {
-    basis: Linear,
-    convs: Vec<(Linear, usize)>,
-    lstm: Lstm,
-    out: Linear,
-}
-
-#[derive(Clone)]
-pub struct VadState {
-    h: Vec<f32>,
-    c: Vec<f32>,
-    context: Vec<f32>,
-}
-
-impl Default for VadState {
-    fn default() -> VadState {
-        VadState { h: vec![0.0; HIDDEN], c: vec![0.0; HIDDEN], context: vec![0.0; CONTEXT] }
-    }
+    rules: VadRules,
+    weights: Tensors,
+    start: Program,
+    step: Program,
 }
 
 pub fn find(dir: &Path, file: &str) -> Result<PathBuf> {
@@ -111,80 +97,39 @@ pub fn find(dir: &Path, file: &str) -> Result<PathBuf> {
 }
 
 impl Vad {
-    pub fn open(path: &Path) -> Result<Vad> {
+    pub fn open(path: &Path, plan: &TransducerPlan) -> Result<Vad> {
         let mut bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
         if path.extension().is_some_and(|e| e == "gz") {
             let mut plain = Vec::new();
             flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut plain).with_context(|| path.display().to_string())?;
             bytes = plain;
         }
-        Vad::from_onnx(&bytes).with_context(|| path.display().to_string())
-    }
-
-    pub fn from_onnx(bytes: &[u8]) -> Result<Vad> {
-        let mut tensors = BTreeMap::new();
-        collect(OnnxModel::decode(bytes)?.graph.context("the file holds no ONNX graph")?, &mut tensors);
-        let prefix = PREFIXES.iter().find(|p| tensors.contains_key(&format!("{p}stft.forward_basis_buffer"))).context("not a Silero VAD v5 or v6 model")?;
-        let get = |name: &str, n: usize| -> Result<Vec<f32>> {
-            let v = tensors.get(&format!("{prefix}{name}")).with_context(|| format!("the speech detector has no {name}"))?;
-            ensure!(v.len() == n, "{name} has {} values, not {n}", v.len());
-            Ok(v.clone())
+        let rules = plan.spec.vad.clone();
+        let mut weights = Tensors::new();
+        collect(OnnxModel::decode(&bytes[..])?.graph.context("the file holds no ONNX graph")?, &rules.prefixes, &mut weights).with_context(|| path.display().to_string())?;
+        let program = |block: &str, inputs: &[&str]| -> Result<Program> {
+            let p = plan.program(block, &|n| weights.contains_key(n))?;
+            p.check(&|b| weights.contains_key(b) || inputs.contains(&b)).with_context(|| path.display().to_string())?;
+            Ok(p)
         };
-        let mut convs = Vec::new();
-        for (i, (cin, cout, stride)) in CONVS.into_iter().enumerate() {
-            let w = get(&format!("encoder.{i}.reparam_conv.weight"), cout * cin * 3)?;
-            convs.push((Linear::new(w, get(&format!("encoder.{i}.reparam_conv.bias"), cout)?, cin * 3), stride));
-        }
-        Ok(Vad {
-            basis: Linear::new(get("stft.forward_basis_buffer", 2 * BINS * WINDOW)?, Vec::new(), WINDOW),
-            convs,
-            lstm: Lstm {
-                input: Linear::new(get("decoder.rnn.weight_ih", 4 * HIDDEN * HIDDEN)?, get("decoder.rnn.bias_ih", 4 * HIDDEN)?, HIDDEN),
-                hidden: Linear::new(get("decoder.rnn.weight_hh", 4 * HIDDEN * HIDDEN)?, get("decoder.rnn.bias_hh", 4 * HIDDEN)?, HIDDEN),
-            },
-            out: Linear::new(get("decoder.decoder.2.weight", HIDDEN)?, get("decoder.decoder.2.bias", 1)?, HIDDEN),
-        })
+        let (start, step) = (program("vad_start", &[])?, program("vad", &["chunk", "before", "h", "c"])?);
+        Ok(Vad { rules, weights, start, step })
     }
 
-    pub fn probability(&self, state: &mut VadState, chunk: &[f32]) -> f32 {
-        let mut x = [state.context.as_slice(), chunk].concat();
-        let n = x.len();
-        x.extend((0..CONTEXT).map(|i| chunk[n - CONTEXT - 2 - i]));
-        state.context.copy_from_slice(&chunk[chunk.len() - CONTEXT..]);
-        let mut frames = (x.len() - WINDOW) / HOP + 1;
-        let windows: Vec<f32> = (0..frames).flat_map(|i| x[i * HOP..i * HOP + WINDOW].iter().copied()).collect();
-        let spectrum = self.basis.apply(&windows);
-        let mut h: Vec<f32> = spectrum.chunks_exact(2 * BINS).flat_map(|r| (0..BINS).map(|k| r[k].hypot(r[BINS + k]))).collect();
-        for (conv, stride) in &self.convs {
-            let cin = conv.cin / 3;
-            let t_out = (frames - 1) / stride + 1;
-            let mut columns = vec![0f32; t_out * conv.cin];
-            for (t, row) in columns.chunks_exact_mut(conv.cin).enumerate() {
-                for tap in 0..3 {
-                    if let Some(from) = (t * stride + tap).checked_sub(1).filter(|f| *f < frames) {
-                        (0..cin).for_each(|c| row[c * 3 + tap] = h[from * cin + c]);
-                    }
-                }
-            }
-            h = conv.apply(&columns);
-            h.iter_mut().for_each(|v| *v = v.max(0.0));
-            frames = t_out;
-        }
-        self.lstm.step(&h[..HIDDEN], &mut state.h, &mut state.c);
-        let last: Vec<f32> = state.h.iter().map(|v| v.max(0.0)).collect();
-        sigmoid(self.out.apply(&last)[0])
-    }
-
-    pub fn flags(&self, pcm: &[f32], frame: usize, on: f32, off: f32) -> Vec<bool> {
-        let (mut state, mut speaking, mut done) = (VadState::default(), false, 0);
+    pub fn flags(&self, pcm: &[f32], frame: usize) -> Result<Vec<bool>> {
+        let (none, chunk, on, off) = (Symbols::new(), self.rules.chunk, self.rules.on, self.rules.off);
+        let (mut state, mut speaking, mut done) = (Tensors::new(), false, 0);
+        self.start.run(&self.weights, &mut state, &none)?;
         (1..=pcm.len() / frame)
             .map(|f| {
-                while done + CHUNK <= f * frame {
-                    let p = self.probability(&mut state, &pcm[done..done + CHUNK]);
+                while done + chunk <= f * frame {
+                    state.insert("chunk".into(), tensor(&[chunk], pcm[done..done + chunk].to_vec())?);
+                    self.step.run(&self.weights, &mut state, &none)?;
+                    let p = state.get("speech").context("the vad block writes no speech")?.v[0];
                     speaking = p > on || (speaking && p > off);
-                    done += CHUNK;
+                    done += chunk;
                 }
-                speaking
+                Ok(speaking)
             })
             .collect()
     }

@@ -1,118 +1,40 @@
+use crate::nest_program::{Blocks, Program, bind};
 use crate::vae::expr::{self, Env, Value};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const GRAPH: &str = include_str!("../../../graphs/transducer.kir");
-
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GraphFile {
-    name: String,
-    kind: String,
-    transducer: Vec<TransducerGraph>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TransducerGraph {
+pub struct TransducerSpec {
     pub name: String,
-    pub architecture: String,
-    pub formats: Vec<String>,
-    pub front: Front,
-    pub embed: Vec<Node>,
-    pub language: String,
-    pub stack: StackGraph,
-    pub layer: Vec<Node>,
-    pub output_down: String,
-    pub decoder: DecoderGraph,
-    pub joiner: JoinerGraph,
-    pub vad: VadGraph,
+    pub rate: usize,
+    pub symbols: Vec<(String, String)>,
+    pub greedy: GreedyRules,
+    pub vad: VadRules,
     pub segment: SegmentRules,
     pub text: TextRules,
+    pub blocks: Blocks,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Front {
-    pub rate: usize,
-    pub length: usize,
-    pub hop: usize,
-    pub n_fft: usize,
-    pub bins: usize,
-    pub fmin: f64,
-    pub fmax: f64,
-    pub preemphasis: f32,
-    pub window_power: f64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Node {
-    pub op: String,
-    #[serde(rename = "in")]
-    pub input: Option<String>,
-    pub out: Option<String>,
-    pub with: Option<String>,
-    pub weight: Option<String>,
-    pub act: Option<String>,
-    pub add: bool,
-    pub parts: Option<usize>,
-    pub by: usize,
-    pub of: usize,
-    pub heads: Option<String>,
-    pub query_head: Option<String>,
-    pub pos_head: Option<String>,
-    pub pos_dim: Option<String>,
-    pub kernel: Option<String>,
-    pub stride_time: Option<usize>,
-    pub stride_freq: Option<usize>,
-    pub pad_freq: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StackGraph {
-    count: String,
-    width: String,
-    layers: String,
-    factor: String,
-    layer: String,
-    layer_down: String,
-    down: String,
-    combine: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DecoderGraph {
-    pub embedding: String,
-    pub conv: String,
-    pub lstm: String,
-    pub project: String,
-    pub gate: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct JoinerGraph {
-    pub encoder: String,
-    pub decoder: String,
-    pub output: String,
-    pub duration: String,
+pub struct GreedyRules {
     pub max_symbols: usize,
     pub max_zero_run: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VadGraph {
+pub struct VadRules {
     pub file: String,
+    pub prefixes: Vec<String>,
+    pub chunk: usize,
     pub on: f32,
     pub off: f32,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SegmentRules {
     pub frame: usize,
@@ -130,7 +52,7 @@ pub struct SegmentRules {
     pub touch: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextRules {
     pub vocab: String,
@@ -148,18 +70,9 @@ pub struct Language {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct StackPlan {
-    pub width: usize,
-    pub factor: usize,
-    pub layers: Vec<Env>,
-    pub down: String,
-    pub combine: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct TransducerPlan {
-    pub graph: TransducerGraph,
-    pub stacks: Vec<StackPlan>,
+    pub spec: TransducerSpec,
+    pub env: Env,
     pub languages: Vec<Language>,
     pub vocab: usize,
     pub shared: usize,
@@ -176,18 +89,16 @@ impl TransducerPlan {
     }
 
     pub fn window_seconds(&self) -> f64 {
-        (self.graph.segment.cap * self.graph.segment.frame) as f64 / self.graph.front.rate as f64
+        self.spec.segment.cap as f64 * self.frame_seconds()
     }
 
     pub fn frame_seconds(&self) -> f64 {
-        self.graph.segment.frame as f64 / self.graph.front.rate as f64
+        self.spec.segment.frame as f64 / self.spec.rate as f64
     }
-}
 
-fn graphs() -> Result<Vec<TransducerGraph>> {
-    let g: GraphFile = toml::from_str(&crate::spec::normalize(GRAPH)?).context("graphs/transducer.kir")?;
-    ensure!(g.kind == "graph" && g.name == "transducer", "graphs/transducer.kir is not the transducer graph");
-    Ok(g.transducer)
+    pub fn program(&self, block: &str, has: &dyn Fn(&str) -> bool) -> Result<Program> {
+        self.spec.blocks.program(block, &self.env, has)
+    }
 }
 
 pub fn claims(config: &serde_json::Value) -> bool {
@@ -234,36 +145,18 @@ fn languages(config: &serde_json::Value, count: usize) -> Result<Vec<Language>> 
 
 pub fn plan(config: &serde_json::Value) -> Result<TransducerPlan> {
     ensure!(claims(config), "the config names no transducer format and architecture");
-    let (format, architecture) = (config["format"].as_str().unwrap_or(""), config["architecture"].as_str().unwrap_or(""));
-    let graph = graphs()?
-        .into_iter()
-        .find(|g| g.architecture == architecture && g.formats.iter().any(|f| f == format))
-        .with_context(|| format!("speech transducer {architecture} in format {format} is not supported"))?;
-    let env = runtime_env(config)?;
+    let registry = crate::family::active();
+    let spec = registry
+        .for_values(config)
+        .and_then(|f| f.transducer.clone())
+        .with_context(|| format!("speech transducer {} in format {} is not supported", config["architecture"].as_str().unwrap_or(""), config["format"].as_str().unwrap_or("")))?;
+    let env = bind(&spec.symbols, &runtime_env(config)?)?;
     let count = |k: &str| expr::count(k, &env);
-    let mut stacks = Vec::new();
-    for s in 0..count(&graph.stack.count)? {
-        let mut env = env.clone();
-        env.insert("s".into(), Value::Num(s as f64));
-        let factor = expr::count(&graph.stack.factor, &env)?;
-        let width = expr::count(&graph.stack.width, &env)?;
-        ensure!(factor > 0 && width > 0, "encoder stack {s} has width {width} and downsampling {factor}");
-        let mut layers = Vec::new();
-        for l in 0..expr::count(&graph.stack.layers, &env)? {
-            let mut env = env.clone();
-            env.insert("l".into(), Value::Num(l as f64));
-            let name = expr::interpolate(if factor == 1 { &graph.stack.layer } else { &graph.stack.layer_down }, &env)?;
-            env.insert("layer".into(), Value::Text(name));
-            layers.push(env);
-        }
-        stacks.push(StackPlan { width, factor, layers, down: expr::interpolate(&graph.stack.down, &env)?, combine: expr::interpolate(&graph.stack.combine, &env)? });
-    }
-    ensure!(!stacks.is_empty(), "the encoder has no stacks");
     let languages = languages(config, count("n_langs")?)?;
     ensure!(!languages.is_empty(), "the config names no languages");
     let (shared, block, vocab) = (count("shared")?, count("lang_size")?, count("vocab")?);
     ensure!(shared + languages.len() * block <= vocab, "{} languages of {block} tokens after {shared} shared ones do not fit a vocab of {vocab}", languages.len());
     let context = count("context")?;
     ensure!(context > 0, "the decoder reads no tokens");
-    Ok(TransducerPlan { stacks, languages, vocab, shared, block, context, blank: count("blank")? as u32, graph })
+    Ok(TransducerPlan { languages, vocab, shared, block, context, blank: count("blank")? as u32, env, spec })
 }

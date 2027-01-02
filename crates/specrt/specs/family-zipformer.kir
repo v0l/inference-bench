@@ -1,0 +1,205 @@
+family zipformer {
+    match {
+        config {
+            architecture = ["zipformer"];
+            format = ["TZF3"];
+        }
+    }
+    transducer {
+        blocks {
+            block {
+                add_linear = [
+                    { run = "for t < dim({from},0), o < dim({w}.weight,0): x[t,o] = x[t,o] + sum(i < dim({w}.weight,1): {from}[t,i] * {w}.weight[o,i]) + {w}.bias[o]" },
+                ];
+                attention = [
+                    { call = "linear", let = [["w", "'{layer}.self_attn_weights.in_proj'"], ["from", "'x'"], ["to", "'p'"], ["act", "'same'"]] },
+                    { run = "for n < dim(pe,0), o < heads * pos: pq[n,o] = sum(i < pos_dim: pe[n,i] * {layer}.self_attn_weights.linear_pos.weight[o,i])" },
+                    { run = "for h < heads, i < dim(x,0), j < dim(x,0): w[h,i,j] = sum(d < query: p[i,h*query+d] * p[j,(heads+h)*query+d]) + sum(d < pos: p[i,2*heads*query+h*pos+d] * pq[dim(x,0)-1-i+j,h*pos+d])" },
+                    { run = "for h < heads, i < dim(w,1): top[h,i] = max(j < dim(w,2): w[h,i,j])" },
+                    { run = "for h < heads, i < dim(w,1), j < dim(w,2): w[h,i,j] = exp(w[h,i,j] - top[h,i])" },
+                    { run = "for h < heads, i < dim(w,1): top[h,i] = sum(j < dim(w,2): w[h,i,j])" },
+                    { run = "for h < heads, i < dim(w,1), j < dim(w,2): w[h,i,j] = w[h,i,j] / top[h,i]" },
+                ];
+                bias_norm = [
+                    { run = "for t < dim(x,0): size[t] = exp({w}.log_scale[0]) * rsqrt(sum(c < dim({w}.bias,0): (x[t,c] - {w}.bias[c]) * (x[t,c] - {w}.bias[c])) / dim({w}.bias,0))" },
+                    { run = "for t < dim(x,0), c < dim(x,1): x[t,c] = x[t,c] * size[t]" },
+                ];
+                bypass = [
+                    { run = "for t < dim(x,0), c < dim(x,1): x[t,c] = orig[t,c] + (x[t,c] - orig[t,c]) * {w}[c]" },
+                ];
+                convolution = [
+                    { call = "linear", let = [["w", "'{m}.in_proj'"], ["from", "'x'"], ["to", "'z'"], ["act", "'same'"]] },
+                    { run = "for t < dim(z,0), c < dim(x,1): z[t,c] = z[t,c] * sigmoid(z[t,dim(x,1)+c])" },
+                    { run = "for u < kernel / 2 + 1, c < dim(x,1): past[u,c] = {m}.depthwise_conv.causal_conv.weight[c,0,u]" },
+                    { run = "for u < kernel, c < dim(x,1): near[u,c] = {m}.depthwise_conv.chunkwise_conv.weight[c,0,u]" },
+                    { run = "for t < dim(z,0), c < dim(x,1): y[t,c] = sum(u < kernel: z[t+u-kernel/2,c] * near[u,c]) + {m}.depthwise_conv.chunkwise_conv.bias[c]" },
+                    { run = "for t < dim(z,0), c < dim(x,1): y[t,c] = y[t,c] * (1 + {m}.depthwise_conv.chunkwise_conv_scale[0,c,t] + {m}.depthwise_conv.chunkwise_conv_scale[1,c,t+kernel-dim(z,0)])" },
+                    { run = "for t < dim(z,0), c < dim(x,1): y[t,c] = swoosh_r(y[t,c] + sum(u < kernel / 2 + 1: z[t+u-kernel/2,c] * past[u,c]) + {m}.depthwise_conv.causal_conv.bias[c])" },
+                    { call = "add_linear", let = [["w", "'{m}.out_proj'"], ["from", "'y'"]] },
+                ];
+                decode = [
+                    { run = "for o < dim(decoder.conv.weight,0): said[o] = max(sum(k < context, i < dim(decoder.conv.weight,1): decoder.embedding.weight[tokens[k],o/dim(decoder.conv.weight,1)*dim(decoder.conv.weight,1)+i] * decoder.conv.weight[o,i,k]), 0)" },
+                    { call = "lstm", let = [["ih", "'decoder.lstm.weight_ih_l0'"], ["hh", "'decoder.lstm.weight_hh_l0'"], ["bih", "'decoder.lstm.bias_ih_l0'"], ["bhh", "'decoder.lstm.bias_hh_l0'"], ["from", "'decoder.embedding.weight[tokens[context-1],i]'"]], needs = "decoder.lstm_proj.weight" },
+                    { needs = "decoder.lstm_proj.weight", run = "for o < dim(said,0): said[o] = said[o] + decoder.lstm_gate_m.g[0] * sum(i < dim(h,0): h[i] * decoder.lstm_proj.weight[o,i])" },
+                    { run = "for o < dim(joiner.decoder_proj.weight,0): joined[o] = sum(i < dim(said,0): said[i] * joiner.decoder_proj.weight[o,i]) + joiner.decoder_proj.bias[o]" },
+                ];
+                decode_start = [
+                    { needs = "decoder.lstm_proj.weight", run = "for i < dim(decoder.lstm_proj.weight,1): h[i] = 0" },
+                    { needs = "decoder.lstm_proj.weight", run = "for i < dim(decoder.lstm_proj.weight,1): c[i] = 0" },
+                ];
+                downsample = [
+                    { run = "for k < {n}: mix[k] = exp({w}[k]) / sum(j < {n}: exp({w}[j]))" },
+                    { run = "for t < (dim({from},0) + {n} - 1) / {n}, c < dim({from},1): {to}[t,c] = sum(k < {n}: {from}[min(t*{n}+k,dim({from},0)-1),c] * mix[k])" },
+                ];
+                embed = [
+                    { let = [["w", "'encoder_embed.conv.0'"]], run = "for t < dim(fbank,0) - 2, f < dim(fbank,1), o < dim({w}.weight,0): img[t,f,o] = swoosh_r(sum(a < 3, b < 3: fbank[t+a,f+b-1] * {w}.weight[o,0,a,b]) + {w}.bias[o])" },
+                    { let = [["w", "'encoder_embed.conv.4'"]], run = "for t < (dim(img,0) - 3) / 2 + 1, f < (dim(img,1) - 3) / 2 + 1, o < dim({w}.weight,0): img[t,f,o] = swoosh_r(sum(a < 3, b < 3, i < dim(img,2): img[t*2+a,f*2+b,i] * {w}.weight[o,i,a,b]) + {w}.bias[o])" },
+                    { let = [["w", "'encoder_embed.conv.7'"]], run = "for t < dim(img,0) - 2, f < (dim(img,1) - 3) / 2 + 1, o < dim({w}.weight,0): img[t,f,o] = swoosh_r(sum(a < 3, b < 3, i < dim(img,2): img[t+a,f*2+b,i] * {w}.weight[o,i,a,b]) + {w}.bias[o])" },
+                    { let = [["w", "'encoder_embed.convnext.depthwise_conv'"]], run = "for a < dim({w}.weight,2), b < dim({w}.weight,3), c < dim({w}.weight,0): taps[a,b,c] = {w}.weight[c,0,a,b]" },
+                    { let = [["w", "'encoder_embed.convnext.depthwise_conv'"]], run = "for t < dim(img,0), f < dim(img,1), c < dim(img,2): y[t,f,c] = sum(a < dim(taps,0), b < dim(taps,1): img[t+a-dim(taps,0)/2,f+b-dim(taps,1)/2,c] * taps[a,b,c]) + {w}.bias[c]" },
+                    { let = [["w", "'encoder_embed.convnext.pointwise_conv1'"]], run = "for t < dim(y,0), f < dim(y,1), o < dim({w}.weight,0): y[t,f,o] = swoosh_l(sum(i < dim({w}.weight,1): y[t,f,i] * {w}.weight[o,i]) + {w}.bias[o])" },
+                    { let = [["w", "'encoder_embed.convnext.pointwise_conv2'"]], run = "for t < dim(y,0), f < dim(y,1), o < dim({w}.weight,0): img[t,f,o] = img[t,f,o] + sum(i < dim({w}.weight,1): y[t,f,i] * {w}.weight[o,i]) + {w}.bias[o]" },
+                    { let = [["w", "'encoder_embed.out'"]], run = "for t < dim(img,0), o < dim({w}.weight,0): x[t,o] = sum(i < dim(img,2), f < dim(img,1): img[t,f,i] * {w}.weight[o,i*dim(img,1)+f]) + {w}.bias[o]" },
+                    { call = "bias_norm", let = [["w", "'encoder_embed.out_norm'"]] },
+                    { run = "for t < dim(x,0), c < dim(x,1): x[t,c] = x[t,c] + lang_embed.weight[language,c]" },
+                ];
+                encode = [
+                    { call = "embed" },
+                    { run = "for t < dim(x,0), c < dim(joiner.encoder_proj.weight,1): full[t,c] = 0" },
+                    { call = "stack", let = [["wide", "encoder_dim[s]"], ["factor", "downsampling_factor[s]"], ["heads", "num_heads[s]"], ["query", "query_head_dim[s]"], ["pos", "pos_head_dim[s]"], ["kernel", "cnn_module_kernel[s]"]], repeat = "n_stacks", var = "s" },
+                    { call = "downsample", let = [["w", "'encoder.downsample_output.bias'"], ["from", "'full'"], ["to", "'encoded'"], ["n", "'dim(encoder.downsample_output.bias,0)'"]] },
+                    { call = "linear", let = [["w", "'joiner.encoder_proj'"], ["from", "'encoded'"], ["to", "'sound'"], ["act", "'same'"]] },
+                    { run = "for i < dim(ids,0), o < dim(joiner.output_linear.weight,1): rows[i,o] = joiner.output_linear.weight[ids[i],o]" },
+                    { run = "for i < dim(ids,0): base[i] = joiner.output_linear.bias[ids[i]]" },
+                ];
+                fbank = [
+                    { run = "for i < (dim(pcm,0) + hop / 2) / hop, j < length: frame[i,j] = pcm[mirror(i * hop + hop / 2 - length / 2 + j)]" },
+                    { run = "for i < dim(frame,0): mean[i] = sum(j < length: frame[i,j]) / length" },
+                    { run = "for i < dim(frame,0), j < length: frame[i,j] = frame[i,j] - mean[i]" },
+                    { run = "for j < length: window[j] = exp(power * log(max(0.5 - 0.5 * cos(6.283185307179586 * j / (length - 1)), 0.0000000000000000000000000000001)))" },
+                    { run = "for i < dim(frame,0), j < length: frame[i,j] = (frame[i,j] - emphasis * frame[i,max(j - 1, 0)]) * window[j]" },
+                    { run = "for k < n_fft / 2, j < length: cosine[k,j] = cos(turn(k * j))" },
+                    { run = "for k < n_fft / 2, j < length: sine[k,j] = sin(turn(k * j))" },
+                    { run = "for i < dim(frame,0), k < n_fft / 2: re[i,k] = sum(j < length: frame[i,j] * cosine[k,j])" },
+                    { run = "for i < dim(frame,0), k < n_fft / 2: im[i,k] = sum(j < length: frame[i,j] * sine[k,j])" },
+                    { run = "for i < dim(frame,0), k < n_fft / 2: re[i,k] = re[i,k] * re[i,k] + im[i,k] * im[i,k]" },
+                    { run = "for b < bins + 2: edge[b] = mel(fmin) + b * (mel(fmax) - mel(fmin)) / (bins + 1)" },
+                    { run = "for b < bins, k < n_fft / 2: bank[b,k] = max(0, min((mel(k * rate / n_fft) - edge[b]) / (edge[b+1] - edge[b]), (edge[b+2] - mel(k * rate / n_fft)) / (edge[b+2] - edge[b+1])))" },
+                    { run = "for i < dim(frame,0), b < bins: fbank[i,b] = log(max(sum(k < n_fft / 2: re[i,k] * bank[b,k]), 0.00000011920929))" },
+                ];
+                feed_forward = [
+                    { call = "linear", let = [["w", "'{m}.in_proj'"], ["from", "'x'"], ["to", "'y'"], ["act", "'swoosh_l'"]] },
+                    { call = "add_linear", let = [["w", "'{m}.out_proj'"], ["from", "'y'"]] },
+                ];
+                join = [
+                    { run = "for o < dim(joined,0): both[o] = tanh(sound[at,o] + joined[o])" },
+                    { run = "for i < dim(rows,0): logits[i] = sum(o < dim(rows,1): both[o] * rows[i,o]) + base[i]" },
+                    { needs = "joiner.duration_linear.weight", run = "for i < dim(joiner.duration_linear.weight,0): durations[i] = sum(o < dim(both,0): both[o] * joiner.duration_linear.weight[i,o]) + joiner.duration_linear.bias[i]" },
+                ];
+                layer = [
+                    { run = "for t < dim(x,0), c < dim(x,1): orig[t,c] = x[t,c]" },
+                    { call = "attention" },
+                    { call = "feed_forward", let = [["m", "'{layer}.feed_forward1'"]] },
+                    { call = "nonlin_attention", let = [["m", "'{layer}.nonlin_attention'"]] },
+                    { call = "self_attention", let = [["m", "'{layer}.self_attn1'"]] },
+                    { call = "convolution", let = [["m", "'{layer}.conv_module1'"]] },
+                    { call = "feed_forward", let = [["m", "'{layer}.feed_forward2'"]] },
+                    { call = "bypass", let = [["w", "'{layer}.bypass_mid.bypass_scale'"]] },
+                    { call = "self_attention", let = [["m", "'{layer}.self_attn2'"]] },
+                    { call = "convolution", let = [["m", "'{layer}.conv_module2'"]] },
+                    { call = "feed_forward", let = [["m", "'{layer}.feed_forward3'"]] },
+                    { call = "bias_norm", let = [["w", "'{layer}.norm'"]] },
+                    { call = "bypass", let = [["w", "'{layer}.bypass.bypass_scale'"]] },
+                ];
+                linear = [
+                    { run = "for t < dim({from},0), o < dim({w}.weight,0): {to}[t,o] = {act}(sum(i < dim({w}.weight,1): {from}[t,i] * {w}.weight[o,i]) + {w}.bias[o])" },
+                ];
+                lstm = [
+                    { run = "for o < dim({hh},0): g[o] = sum(i < dim({ih},1): {ih}[o,i] * {from}) + {bih}[o] + sum(j < dim({hh},1): {hh}[o,j] * h[j]) + {bhh}[o]" },
+                    { run = "for i < dim(h,0): c[i] = sigmoid(g[dim(h,0)+i]) * c[i] + sigmoid(g[i]) * tanh(g[2*dim(h,0)+i])" },
+                    { run = "for i < dim(h,0): h[i] = sigmoid(g[3*dim(h,0)+i]) * tanh(c[i])" },
+                ];
+                nonlin_attention = [
+                    { call = "linear", let = [["w", "'{m}.in_proj'"], ["from", "'x'"], ["to", "'z'"], ["act", "'same'"]] },
+                    { run = "for t < dim(z,0), c < dim(z,1) / 3: y[t,c] = z[t,dim(z,1)/3+c] * tanh(z[t,c])" },
+                    { run = "for t < dim(y,0), c < dim(y,1): y[t,c] = sum(j < dim(y,0): w[0,t,j] * y[j,c])" },
+                    { run = "for t < dim(y,0), c < dim(y,1): y[t,c] = y[t,c] * z[t,2*dim(y,1)+c]" },
+                    { call = "add_linear", let = [["w", "'{m}.out_proj'"], ["from", "'y'"]] },
+                ];
+                self_attention = [
+                    { call = "linear", let = [["w", "'{m}.in_proj'"], ["from", "'x'"], ["to", "'y'"], ["act", "'same'"]] },
+                    { run = "for t < dim(y,0), h < heads, c < dim(y,1) / heads: y[t,h*(dim(y,1)/heads)+c] = sum(j < dim(y,0): w[h,t,j] * y[j,h*(dim(y,1)/heads)+c])" },
+                    { call = "add_linear", let = [["w", "'{m}.out_proj'"], ["from", "'y'"]] },
+                ];
+                stack = [
+                    { run = "for t < dim(x,0), c < wide: x[t,c] = x[t,c]" },
+                    { run = "for t < dim(x,0), c < wide: keep[t,c] = x[t,c]", when = "factor > 1" },
+                    { call = "downsample", let = [["w", "'encoder.encoders.{s}.downsample.bias'"], ["from", "'keep'"], ["to", "'x'"], ["n", "'dim(encoder.encoders.{s}.downsample.bias,0)'"]], when = "factor > 1" },
+                    { run = "for n < 2 * dim(x,0) - 1: far[n] = n - (dim(x,0) - 1)" },
+                    { run = "for n < dim(far,0): far[n] = atan(6.283185307179586 / pos_dim * sqrt(pos_dim) * select(far[n] < 0, -1, select(far[n] > 0, 1, 0)) * log((abs(far[n]) + sqrt(pos_dim)) / sqrt(pos_dim)))" },
+                    { run = "for n < dim(far,0), i < pos_dim: pe[n,i] = select(i == pos_dim - 1, 1, select(i - 2 * floor(i / 2) == 0, cos(far[n] * floor(i / 2 + 1)), sin(far[n] * floor(i / 2 + 1))))" },
+                    { call = "layer", let = [["layer", "'encoder.encoders.{s}.layers.{l}'"]], repeat = "num_encoder_layers[s]", var = "l", when = "factor == 1" },
+                    { call = "layer", let = [["layer", "'encoder.encoders.{s}.encoder.layers.{l}'"]], repeat = "num_encoder_layers[s]", var = "l", when = "factor > 1" },
+                    { run = "for t < dim(keep,0), c < wide: x[t,c] = keep[t,c] + (x[t/factor,c] - keep[t,c]) * encoder.encoders.{s}.out_combiner.bypass_scale[c]", when = "factor > 1" },
+                    { run = "for t < dim(x,0), c < dim(full,1): full[t,c] = select(c < wide, x[t,c], full[t,c])" },
+                ];
+                vad = [
+                    { run = "for i < 640: wave[i] = select(i < 64, before[i], select(i < 576, chunk[i-64], chunk[1086-i]))" },
+                    { run = "for i < 64: before[i] = chunk[dim(chunk,0)-64+i]" },
+                    { run = "for t < 4, k < 129: m[t,k] = sqrt(sum(i < 256: wave[t*128+i] * stft.forward_basis_buffer[k,0,i]) * sum(i < 256: wave[t*128+i] * stft.forward_basis_buffer[k,0,i]) + sum(i < 256: wave[t*128+i] * stft.forward_basis_buffer[129+k,0,i]) * sum(i < 256: wave[t*128+i] * stft.forward_basis_buffer[129+k,0,i]))" },
+                    { let = [["w", "'encoder.{n}.reparam_conv'"], ["stride", "select(n == 1 || n == 2, 2, 1)"]], repeat = "4", run = "for t < (dim(m,0) - 1) / stride + 1, o < dim({w}.weight,0): m[t,o] = max(sum(a < 3, i < dim(m,1): m[t*stride+a-1,i] * {w}.weight[o,i,a]) + {w}.bias[o], 0)", var = "n" },
+                    { call = "lstm", let = [["ih", "'decoder.rnn.weight_ih'"], ["hh", "'decoder.rnn.weight_hh'"], ["bih", "'decoder.rnn.bias_ih'"], ["bhh", "'decoder.rnn.bias_hh'"], ["from", "'m[0,i]'"]] },
+                    { run = "for o < 1: speech[o] = sigmoid(sum(i < dim(h,0): max(h[i], 0) * decoder.decoder.2.weight[0,i,0]) + decoder.decoder.2.bias[0])" },
+                ];
+                vad_start = [
+                    { run = "for i < 64: before[i] = 0" },
+                    { run = "for i < dim(decoder.rnn.weight_hh,1): h[i] = 0" },
+                    { run = "for i < dim(decoder.rnn.weight_hh,1): c[i] = 0" },
+                ];
+            }
+            functions {
+                mel = "1127 * log(1 + (x) / 700)";
+                mirror = "select(x < 0, -x - 1, min(x, 2 * dim(pcm,0) - 1 - x))";
+                same = "x";
+                swoosh_l = "max(x - 4, 0) + log1p(exp(-abs(x - 4))) - 0.08 * x - 0.035";
+                swoosh_r = "max(x - 1, 0) + log1p(exp(-abs(x - 1))) - 0.08 * x - 0.3132617";
+                turn = "6.283185307179586 * (x - n_fft * floor(x / n_fft)) / n_fft";
+            }
+        }
+        greedy {
+            max_symbols = 3;
+            max_zero_run = 5;
+        }
+        name = "zipformer";
+        rate = 16000;
+        segment {
+            cap = 500;
+            context_pause = 100;
+            context_sentence = 25;
+            frame = 640;
+            lag = 0.32;
+            lead = 25;
+            lead_min = 8;
+            min_features = 16;
+            pause_keep = 20;
+            pause_max = 40;
+            quiet = 75;
+            tail = 12800;
+            touch = 3;
+        }
+        symbols = [["hop", "160"], ["length", "400"], ["n_fft", "512"], ["bins", "80"], ["fmin", "20"], ["fmax", "7600"], ["emphasis", "0.97"], ["rate", "16000"], ["power", "0.85"]];
+        text {
+            ends = ".?!…។؟";
+            silent = [12];
+            trim = ",;:—–-،؛";
+            vocab = "tokens.json";
+        }
+        vad {
+            chunk = 512;
+            file = "silero_vad.onnx";
+            off = 0.35;
+            on = 0.5;
+            prefixes = ["16k/", "If_0_then_branch__Inline_0__"];
+        }
+    }
+}

@@ -23,6 +23,7 @@ pub mod ir;
 pub mod layout;
 pub mod linear;
 pub mod mel;
+pub mod nest;
 pub mod module;
 pub mod moe;
 #[cfg(feature = "msl")]

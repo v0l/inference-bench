@@ -148,6 +148,8 @@ pub struct Match {
     pub pipelines: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_key: Option<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub config: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1483,6 +1485,8 @@ pub struct Family {
     pub cross: FamilyCross,
     #[serde(default)]
     pub speech: FamilySpeech,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transducer: Option<crate::speech::transducer::TransducerSpec>,
     #[serde(default)]
     pub tts: FamilyTts,
 }
@@ -1819,6 +1823,11 @@ impl Registry {
             .iter()
             .find(|f| f.matches.config_key.as_deref().is_some_and(|k| dotted(config, k).is_some_and(|v| !v.is_null())) && f.matches.model_types.iter().any(|m| m == model_type))
             .or_else(|| self.for_model_type(model_type))
+    }
+
+    pub fn for_values(&self, config: &serde_json::Value) -> Option<&Family> {
+        let holds = |(key, allowed): (&String, &Vec<String>)| dotted(config, key).and_then(|v| v.as_str()).is_some_and(|v| allowed.iter().any(|a| a == v));
+        self.families.iter().find(|f| !f.matches.config.is_empty() && f.matches.config.iter().all(holds))
     }
 
     pub fn for_gguf(&self, arch: &str) -> Option<&Family> {

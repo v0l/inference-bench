@@ -11,7 +11,7 @@ fn transducer_plan(config: &str) -> Option<Result<super::transducer::TransducerP
 }
 
 pub fn transducer_support(config: &str) -> Option<Result<String>> {
-    transducer_plan(config).map(|p| p.map(|p| p.graph.name))
+    transducer_plan(config).map(|p| p.map(|p| p.spec.name))
 }
 
 pub fn is_speech_config(config: &str) -> bool {
@@ -103,11 +103,11 @@ pub fn facts(dir: &Path) -> Result<Facts> {
     if let Some(plan) = transducer_plan(&text) {
         let plan = plan?;
         return Ok(Facts {
-            name: plan.graph.name.clone(),
+            name: plan.spec.name.clone(),
             multilingual: plan.languages.len() > 1,
             languages: plan.languages.iter().map(|l| l.code.clone()).collect(),
             tasks: Vec::new(),
-            sample_rate: plan.graph.front.rate as u32,
+            sample_rate: plan.spec.rate as u32,
             window_seconds: plan.window_seconds(),
         });
     }
@@ -305,17 +305,17 @@ struct TransducerService {
 impl Transcribe for TransducerService {
     fn info(&self) -> ServiceInfo {
         let plan = &self.recognizer.model.plan;
-        ServiceInfo { name: plan.graph.name.clone(), sample_rate: plan.graph.front.rate as u32, window_seconds: plan.window_seconds(), device: "CPU".into(), multilingual: plan.languages.len() > 1 }
+        ServiceInfo { name: plan.spec.name.clone(), sample_rate: plan.spec.rate as u32, window_seconds: plan.window_seconds(), device: "CPU".into(), multilingual: plan.languages.len() > 1 }
     }
 
     fn transcribe(&mut self, pcm: &[f32], request: &Request) -> Result<Heard> {
         let plan = &self.recognizer.model.plan;
-        anyhow::ensure!(request.prompt.trim().is_empty(), "the {} model takes no prompt", plan.graph.name);
-        anyhow::ensure!(request.task.as_deref().is_none_or(|t| t == "transcribe"), "the {} model only transcribes", plan.graph.name);
+        anyhow::ensure!(request.prompt.trim().is_empty(), "the {} model takes no prompt", plan.spec.name);
+        anyhow::ensure!(request.task.as_deref().is_none_or(|t| t == "transcribe"), "the {} model only transcribes", plan.spec.name);
         let language = plan.language(request.language.as_deref())?;
-        let (frame, rate) = (plan.graph.segment.frame, plan.graph.front.rate as f64);
+        let rate = plan.spec.rate as f64;
         let started = std::time::Instant::now();
-        let pieces = self.pool.install(|| self.recognizer.transcribe(pcm, language));
+        let pieces = self.pool.install(|| self.recognizer.transcribe(pcm, language))?;
         let duration = pcm.len() as f64 / rate;
         tracing::info!(seconds = duration, took = started.elapsed().as_secs_f64(), pieces = pieces.len(), "speech transcribed");
         let segments: Vec<Segment> = pieces
@@ -325,7 +325,7 @@ impl Transcribe for TransducerService {
                 let (first, last) = (p.words.first()?, p.words.last()?);
                 Some(Segment {
                     id,
-                    seek: p.tokens.first().map_or(0, |t| t.frame * frame / plan.graph.front.hop),
+                    seek: p.tokens.first().map_or(0, |t| (t.frame as f64 * plan.frame_seconds() * 100.0).round() as usize),
                     start: first.start,
                     end: last.end,
                     text: p.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
