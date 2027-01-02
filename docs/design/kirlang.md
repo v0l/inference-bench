@@ -22,7 +22,17 @@ Non goals:
 ## Grammar
 
 ```ebnf
-module   = { kernel } ;
+module   = { import | function | kernel | nest | block } ;
+import   = "import" string ";" ;
+function = "fn" ident "(" ident { "," ident } ")" "=" expr ";" ;
+nest     = "kernel" ident "over" axes "per" "nest" "threads" ( int | ident ) "{" { item | "act" ident ";" } "}" ;
+axes     = ident "<" sum { "," ident "<" sum } ;
+block    = "block" ident "(" [ arg { "," arg } ] ")" body ;
+arg      = ident ":" ( "weights" | "table" | "i32" | "f32" [ "[" ident { "," ident } "]" ] ) ;
+body     = "{" { "buffer" ident ":" "f32" "[" sum { "," sum } "]" ";" | call | "for" ident "<" sum body
+         | "if" ( "has" "(" path ")" | expr ) body [ "else" body ] } "}" ;
+call     = ident "(" [ ( path | sum ) { "," ( path | sum ) } ] ")" [ "->" ident ] [ "act" ident ] ";" ;
+path     = ident { "." ident | "[" sum "]" } ;
 kernel   = "kernel" ident "over" size "per" shape "threads" ( int | ident ) "{" { item } "}" ;
 shape    = "row" | "element" | "group" ;
 item     = param | const | word | stmt ;
@@ -35,20 +45,23 @@ word     = "word" ident "=" ident ";" ;
 stmt     = ( "let" | "keep" ) ident "=" rhs ";"
          | access "=" expr ";" ;
 rhs      = "reduce" ( "sum" | "max" ) "(" expr ")" | expr ;
-access   = ident "[" expr "]" ;
+access   = ident "[" expr { "," expr } "]" ;
 expr     = and { "||" and } ;
 and      = cmp { "&&" cmp } ;
 cmp      = sum [ ( "<" | ">" | "<=" | ">=" | "==" | "!=" ) sum ] ;
 sum      = prod { ( "+" | "-" ) prod } ;
 prod     = unary { ( "*" | "/" ) unary } ;
 unary    = "-" unary | atom ;
-atom     = number | ident | ident "(" [ expr { "," expr } ] ")" | access | "(" expr ")" ;
+atom     = number | ident | ident "(" [ expr { "," expr } ] ")" | access | "(" expr ")"
+         | ( "sum" | "max" ) "(" axes ":" expr ")" ;
 size     = int | ident ;
 ident    = letter { letter | digit | "_" } ;
 number   = digit { digit } [ "." { digit } ] [ ( "e" | "E" ) [ "+" | "-" ] digit { digit } ] ;
 ```
 
 Whitespace separates tokens; `//` starts a comment to the end of the line. Keywords: `kernel over per threads row element group param const word let keep reduce sum max stored scale activation weight value read write`. The names `i`, `row`, `grp` and `width` are the axes and the extent; they cannot be redefined.
+
+A `per nest` kernel names its own axes, reads buffers with one index per axis (a read outside a buffer is zero), folds with `sum(i < n: ...)` or `max(...)`, and stores once. `act f;` names an activation the caller may give with `act`; without one it is left out. A block declares buffers and calls kernels and blocks by name. An import path is relative to the importing file; a missing file, a cycle and a name defined twice are errors.
 
 ## Types
 

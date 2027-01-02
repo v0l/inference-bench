@@ -2,12 +2,15 @@ use crate::Diagnostic;
 use crate::ast::{Access, Expr, Item, Kernel, Mode, Name, Reduce, Rhs, Span, SymTy, Type};
 
 type Axes = Vec<(Name, Expr)>;
+type AxisText = Vec<(String, String)>;
+type ReadText = (String, Vec<String>, AxisText);
+type FoldText = (Reduce, AxisText, String);
 
 #[derive(Default)]
 struct Nester {
     errors: Vec<Diagnostic>,
-    reads: Vec<(String, Vec<String>, Vec<(String, String)>)>,
-    folds: Vec<(Reduce, Vec<(String, String)>, String)>,
+    reads: Vec<ReadText>,
+    folds: Vec<FoldText>,
     dims: Vec<(String, usize)>,
     inputs: Vec<(String, Option<usize>)>,
     output: String,

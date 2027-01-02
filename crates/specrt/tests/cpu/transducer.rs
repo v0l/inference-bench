@@ -59,6 +59,21 @@ static TINY: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 #[test]
+fn an_imported_kernel_file_is_part_of_the_cache_key() {
+    use specrt::nest_program::{KERNEL_FILES, Program};
+    let key = |edit: &str| {
+        let read = |p: &str| match p.strip_prefix("specs/") {
+            Some(name) => specrt::spec::EMBEDDED.iter().find(|f| f.0 == name).map(|f| f.1.to_string()),
+            None => KERNEL_FILES.iter().find(|f| f.0 == p).map(|f| if p == "kernels/linear.kir" { format!("{}{edit}", f.1) } else { f.1.to_string() }),
+        };
+        let m = specrt::nest_cuda::module(&Program::link("specs/family-zipformer.kir", &read).unwrap()).unwrap();
+        specrt::jit::prebuilt_key(&m.source, "sm_120", &m.kir_hash)
+    };
+    assert_eq!(key(""), key(""));
+    assert_ne!(key(""), key("\n// changed\n"));
+}
+
+#[test]
 fn a_zipformer_config_is_a_speech_model_without_a_model_type() {
     for name in ["tiny-zipformer", "zipformer-en-ru-uk"] {
         assert!(is_speech_config(&config(name).to_string()), "{name}");
