@@ -254,7 +254,7 @@ fn the_hybrid_gguf_module_compiles_with_nvrtc_without_a_device() {
     for file in ["tiny-mtp-Q4_K_M.gguf", "tiny-mtp-Q8_0.gguf"] {
         let spec = gguf_spec(file);
         let module = specrt::codegen::Module::generate(&spec, 256).unwrap();
-        let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string()], ..Default::default() };
+        let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string(), "--Ofast-compile=max".to_string()], ..Default::default() };
         let ptx = compile_ptx_with_opts(&module.source, opts).unwrap_or_else(|e| panic!("{file}: {e:?}")).to_src();
         assert!(ptx.contains("lin_in_norm"), "{file}");
         assert!(ptx.contains("gdn_step"), "{file}");
