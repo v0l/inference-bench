@@ -14,6 +14,7 @@ mod basalt;
 mod duplex;
 #[cfg(unix)]
 mod hostcmd;
+mod kircmd;
 mod launch;
 
 use std::io::Write;
@@ -373,6 +374,11 @@ enum Cmd {
     },
     #[command(about = "Print the sections, expert formats and tensors of a .basalt model file (CPU only, loads no weights)")]
     Basalt(basalt::BasaltArgs),
+    #[command(about = "Compile a .kir file to source, PTX or cubin as the engine does, or time two builds of a kernel")]
+    Kir {
+        #[command(subcommand)]
+        cmd: kircmd::KirCmd,
+    },
     #[command(about = "Check a .kir kernel file, or print the source it emits for a target (CPU only)")]
     Kirlang {
         #[command(subcommand)]
@@ -1158,6 +1164,7 @@ fn main() -> Result<()> {
         Cmd::Host(args) => hostcmd::run(args, &data)?,
         Cmd::Specs { cmd } => specs_command(&data, cmd)?,
         Cmd::Basalt(args) => basalt::run(args)?,
+        Cmd::Kir { cmd } => kircmd::run(cmd)?,
         Cmd::Kirlang { cmd } => kirlang_command(cmd)?,
         Cmd::Doctor { model, json } => {
             let model = model.as_deref().map(|m| resolve_spec_names(&data, m));

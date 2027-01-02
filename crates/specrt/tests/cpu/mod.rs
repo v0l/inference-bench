@@ -6,6 +6,7 @@ mod chat;
 mod codegen;
 mod compile_plan;
 mod denoiser;
+mod kir_build;
 mod diffusion;
 mod direct_fallback;
 mod draft_block;

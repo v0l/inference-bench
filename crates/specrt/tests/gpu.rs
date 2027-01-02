@@ -53,6 +53,7 @@ mod haru_real_gpu;
 mod head_quant;
 mod hip;
 mod host_pinned_gemv;
+mod kir_ab;
 mod kir_speed;
 mod kir_vs_cublas;
 mod legacy_attention;

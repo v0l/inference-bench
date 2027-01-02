@@ -26,14 +26,46 @@ pub fn check(path: &str) -> Result<String, String> {
     Ok(format!("{path}: {} kernel(s) ok: {}\n", names.len(), names.join(", ")))
 }
 
-pub fn emit_file(path: &str, target_name: &str, sets: &[String]) -> Result<String, String> {
+#[derive(Debug)]
+pub struct Lowered {
+    pub kernels: Vec<kir::Kernel>,
+    pub at: Vec<crate::Span>,
+}
+
+impl Lowered {
+    pub fn locate(&self, path: &str, error: &str) -> String {
+        let failing = self.kernels.iter().position(|k| error.starts_with(&format!("{}:", k.name))).unwrap_or(0);
+        let at = self.at.get(failing).copied().unwrap_or(crate::Span { line: 1, col: 1 });
+        format!("{path}:{}:{}: {error}", at.line, at.col)
+    }
+}
+
+pub fn kernels(path: &str, target_name: &str, sets: &[String]) -> Result<Lowered, String> {
     let t = target(target_name)?;
     let s = shape(sets)?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}:1:1: {e}"))?;
+    if kir::module::is_module(&text) {
+        return described(path, &text, &t, &s);
+    }
     let linked = link::file(path.as_ref())?;
     let mut m = linked.module;
     m.kernels.retain(|k| linked.own.contains(&k.name.text));
     let kernels = lower(&m, &t, &s).map_err(|e| prefixed(path, &e.to_string()))?;
-    emit(&kernels).map_err(|e| format!("{path}: {e}"))
+    if kernels.is_empty() {
+        return Err(format!("{path}:1:1: this file defines no kernel of its own"));
+    }
+    Ok(Lowered { at: m.kernels.iter().map(|k| k.span).collect(), kernels })
+}
+
+fn described(path: &str, text: &str, t: &kir::Target, s: &Shape) -> Result<Lowered, String> {
+    kir::module::to_table(text).map_err(|e| prefixed(path, &e))?;
+    let kernel = kir::desc::Description::parse(text).and_then(|d| d.build(t, s)).map_err(|e| format!("{path}:1:1: {e}"))?;
+    Ok(Lowered { kernels: vec![kernel], at: vec![crate::Span { line: 1, col: 1 }] })
+}
+
+pub fn emit_file(path: &str, target_name: &str, sets: &[String]) -> Result<String, String> {
+    let lowered = kernels(path, target_name, sets)?;
+    emit(&lowered.kernels).map_err(|e| lowered.locate(path, &e))
 }
 
 fn prefixed(path: &str, text: &str) -> String {

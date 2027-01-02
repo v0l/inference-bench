@@ -161,8 +161,17 @@ fn compile_cubin(source: &kir::KirSource, sm: &str, options: &[String], jobs: us
     }
 }
 
+pub fn engine_options() -> Vec<String> {
+    vec!["--std=c++17".to_string()]
+}
+
 pub fn cubin_for(source: &kir::KirSource, sm: &str, jobs: usize) -> Result<Vec<u8>> {
-    compile_cubin(source, sm, &["--std=c++17".to_string()], jobs)
+    compile_cubin(source, sm, &engine_options(), jobs)
+}
+
+pub fn ptx_for(source: &kir::KirSource, sm: &str) -> Result<String> {
+    let arch: &'static str = Box::leak(sm.replacen("sm_", "compute_", 1).into_boxed_str());
+    ptx_of(source, arch, engine_options())
 }
 
 pub fn nvrtc_version() -> Result<(i32, i32)> {
@@ -192,7 +201,7 @@ fn ptx_of(source: &kir::KirSource, arch: &'static str, options: Vec<String>) -> 
 pub fn load_uncached(ctx: &Arc<CudaContext>, source: &kir::KirSource) -> Result<Arc<CudaModule>> {
     let (major, minor) = ctx.compute_capability()?;
     let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    Ok(ctx.load_module(Ptx::from_src(ptx_of(source, arch, vec!["--std=c++17".to_string()])?))?)
+    Ok(ctx.load_module(Ptx::from_src(ptx_of(source, arch, engine_options())?))?)
 }
 
 impl Jit {
@@ -200,7 +209,7 @@ impl Jit {
         let (major, minor) = ctx.compute_capability()?;
         let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
         std::fs::create_dir_all(&dir)?;
-        Ok(Jit { ctx, dir, cc: (major as u32, minor as u32), arch, options: vec!["--std=c++17".to_string()], max_bytes: DEFAULT_CACHE_MAX_BYTES, jobs: default_compile_jobs() })
+        Ok(Jit { ctx, dir, cc: (major as u32, minor as u32), arch, options: engine_options(), max_bytes: DEFAULT_CACHE_MAX_BYTES, jobs: default_compile_jobs() })
     }
 
     pub fn with_limits(mut self, max_bytes: u64, jobs: usize) -> Self {
