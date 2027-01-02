@@ -25,8 +25,8 @@ pub fn rows(loaded: &Loaded) -> Vec<(String, String)> {
 
 pub fn parser_rows(loaded: &Loaded) -> Vec<(String, String)> {
     use inference_bench_core::specrt_chat::ToolFormat;
-    let config = inference_bench_server::config::ServerConfig::default().with_thinking(loaded.thinking).with_tools(loaded.tools);
-    let tools = match (&config.tool_parser, loaded.tools) {
+    let config = inference_bench_server::config::ServerConfig::default().with_thinking(loaded.thinking).with_tools(loaded.tools.clone());
+    let tools = match (&config.tool_parser, loaded.tools.clone()) {
         (Some(p), _) => p.clone(),
         (None, ToolFormat::Unparsed) => "not parsed: the template uses a tool format this server cannot read".to_string(),
         (None, _) => "off: the template has no tools".to_string(),

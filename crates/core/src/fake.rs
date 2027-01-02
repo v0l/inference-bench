@@ -199,7 +199,7 @@ impl ScriptedModel {
             if !script.models.iter().any(|m| m == model) {
                 anyhow::bail!("no config.json for {model} under the fake hub");
             }
-            Ok(Box::new(ScriptedModel { script: script.clone(), vision: script.vision, thinking, tools, templates: seen.clone() }) as Box<dyn crate::native::Model>)
+            Ok(Box::new(ScriptedModel { script: script.clone(), vision: script.vision, thinking, tools: tools.clone(), templates: seen.clone() }) as Box<dyn crate::native::Model>)
         });
         (factory, templates)
     }
@@ -265,7 +265,7 @@ impl crate::native::Model for ScriptedModel {
     }
 
     fn tool_format(&self) -> specrt::chat::ToolFormat {
-        self.tools
+        self.tools.clone()
     }
 
     fn chat_media(
