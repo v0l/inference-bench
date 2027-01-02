@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod block;
 mod check;
 pub mod cli;
 pub mod convert;

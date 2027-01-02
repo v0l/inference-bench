@@ -11,6 +11,23 @@ pub struct Linked {
 }
 
 impl Linked {
+    pub fn kernels(&self) -> Result<Vec<crate::Description>, String> {
+        let mut out = Vec::new();
+        for (name, act) in crate::block::variants(self) {
+            let mut k = self.module.kernels.iter().find(|k| k.name.text == name).cloned().ok_or_else(|| format!("there is no kernel {name}"))?;
+            if let Some(act) = &act
+                && let Some(own) = k.act.take()
+            {
+                let f = self.module.functions.iter().find(|f| f.name.text == *act).ok_or_else(|| format!("there is no function {act}"))?;
+                k.functions.push(Function { name: own, ..f.clone() });
+            }
+            k.name.text = crate::block::variant(&name, act.as_deref());
+            let module = Module { kernels: vec![k], ..Module::default() };
+            out.extend(crate::describe(&module).map_err(|e| format!("{name}: {e}"))?);
+        }
+        Ok(out)
+    }
+
     pub fn hash(&self) -> String {
         let text: String = self.sources.iter().map(|(path, text)| format!("{path}\u{0}{text}\u{0}")).collect();
         kir::fnv_hash(&text)
@@ -91,6 +108,15 @@ impl Linker<'_> {
         }
         self.out.module.functions.append(&mut m.functions);
         self.out.module.kernels.append(&mut m.kernels);
+        for b in &m.blocks {
+            self.claim(path, &b.name)?;
+        }
+        let blocks: Vec<_> = self.out.module.blocks.iter().chain(&m.blocks).cloned().collect();
+        let errors: Vec<String> = m.blocks.iter().flat_map(|b| crate::block::check(b, &self.out.module.kernels, &blocks, &visible)).map(|d| format!("{path}:{d}")).collect();
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        self.out.module.blocks = blocks;
         self.out.sources.push((path.to_string(), text.to_string()));
         self.visible.insert(path.to_string(), visible);
         self.open.pop();

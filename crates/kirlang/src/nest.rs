@@ -46,6 +46,11 @@ fn inline(e: &Expr, lets: &[(String, Expr)], k: &Kernel, depth: usize, call: Opt
         Expr::Call(name, args) => {
             let name = &moved(name);
             let args: Vec<Expr> = args.iter().map(of).collect::<Result<_, _>>()?;
+            if k.act.as_ref().is_some_and(|a| a.text == name.text)
+                && let [one] = args.as_slice()
+            {
+                return Ok(one.clone());
+            }
             let Some(f) = k.functions.iter().find(|f| f.name.text == name.text) else { return Ok(Expr::Call(name.clone(), args)) };
             if f.args.len() != args.len() {
                 return Err(Diagnostic::new(name.span, format!("{} takes {} arguments, not {}", name.text, f.args.len(), args.len())));

@@ -17,8 +17,8 @@ impl std::fmt::Display for Tok {
     }
 }
 
-const TWO: [&str; 6] = ["<=", ">=", "==", "!=", "&&", "||"];
-const ONE: [&str; 16] = ["{", "}", "(", ")", "[", "]", ";", ":", ",", "=", "+", "-", "*", "/", "<", ">"];
+const TWO: [&str; 7] = ["->", "<=", ">=", "==", "!=", "&&", "||"];
+const ONE: [&str; 17] = [".", "{", "}", "(", ")", "[", "]", ";", ":", ",", "=", "+", "-", "*", "/", "<", ">"];
 
 pub fn tokens(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
     let chars: Vec<char> = src.chars().collect();

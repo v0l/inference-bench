@@ -24,11 +24,11 @@ impl Parser {
         self.toks.get(self.at).map_or("the end of the file".to_string(), |(t, _)| t.to_string())
     }
 
-    fn expected<T>(&self, what: &str) -> R<T> {
+    pub(crate) fn expected<T>(&self, what: &str) -> R<T> {
         Err(Diagnostic::new(self.span(), format!("expected {what}, found {}", self.found())))
     }
 
-    fn sym(&mut self, s: &str) -> bool {
+    pub(crate) fn sym(&mut self, s: &str) -> bool {
         if matches!(self.toks.get(self.at), Some((Tok::Sym(x), _)) if *x == s) {
             self.at += 1;
             true
@@ -37,11 +37,11 @@ impl Parser {
         }
     }
 
-    fn need(&mut self, s: &str) -> R<()> {
+    pub(crate) fn need(&mut self, s: &str) -> R<()> {
         if self.sym(s) { Ok(()) } else { self.expected(&format!("'{s}'")) }
     }
 
-    fn keyword(&mut self, k: &str) -> bool {
+    pub(crate) fn keyword(&mut self, k: &str) -> bool {
         if matches!(self.toks.get(self.at), Some((Tok::Ident(x), _)) if x == k) {
             self.at += 1;
             true
@@ -50,11 +50,11 @@ impl Parser {
         }
     }
 
-    fn need_keyword(&mut self, k: &str) -> R<()> {
+    pub(crate) fn need_keyword(&mut self, k: &str) -> R<()> {
         if self.keyword(k) { Ok(()) } else { self.expected(&format!("{k:?}")) }
     }
 
-    fn ident(&mut self) -> R<Name> {
+    pub(crate) fn ident(&mut self) -> R<Name> {
         match self.toks.get(self.at).cloned() {
             Some((Tok::Ident(text), span)) => {
                 self.at += 1;
@@ -121,6 +121,8 @@ impl Parser {
                 self.at += 1;
                 self.need(";")?;
                 m.imports.push((path, span));
+            } else if self.peek_ident() == Some("block") {
+                m.blocks.push(self.block()?);
             } else if self.peek_ident() == Some("fn") {
                 m.functions.push(self.function()?);
             } else {
@@ -163,13 +165,32 @@ impl Parser {
         let threads = self.size()?;
         self.need("{")?;
         let mut items = Vec::new();
+        let mut act = None;
         while !self.sym("}") {
             if self.at >= self.toks.len() {
                 return self.expected("'}'");
             }
+            if self.nest && self.peek_ident() == Some("act") && matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) {
+                self.at += 1;
+                act = Some(self.ident()?);
+                self.need(";")?;
+                continue;
+            }
             items.push(self.item()?);
         }
-        Ok(Kernel { name, extent, shape, threads, axes, functions: Vec::new(), items, span })
+        Ok(Kernel { name, extent, shape, threads, axes, functions: Vec::new(), act, items, span })
+    }
+
+    pub(crate) fn mark(&self) -> usize {
+        self.at
+    }
+
+    pub(crate) fn back(&mut self, to: usize) {
+        self.at = to;
+    }
+
+    pub(crate) fn token(&self) -> Option<&Tok> {
+        self.toks.get(self.at).map(|t| &t.0)
     }
 
     fn axes(&mut self) -> R<Vec<(Name, Expr)>> {
@@ -472,7 +493,7 @@ impl Parser {
         Ok(l)
     }
 
-    fn sum(&mut self) -> R<Expr> {
+    pub(crate) fn sum(&mut self) -> R<Expr> {
         let mut l = self.prod()?;
         loop {
             let span = self.span();
@@ -528,7 +549,11 @@ impl Parser {
                 Ok(e)
             }
             Some((Tok::Ident(_), _)) => {
-                let name = self.ident()?;
+                let mut name = self.ident()?;
+                while matches!(self.toks.get(self.at), Some((Tok::Sym("."), _))) {
+                    self.at += 1;
+                    name.text = format!("{}.{}", name.text, self.ident()?.text);
+                }
                 if self.sym("(") {
                     let mut args = Vec::new();
                     if !self.sym(")") {

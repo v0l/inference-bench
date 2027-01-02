@@ -232,12 +232,14 @@ pub struct Kernel {
     pub threads: Size,
     pub axes: Vec<(Name, Expr)>,
     pub functions: Vec<Function>,
+    pub act: Option<Name>,
     pub items: Vec<Item>,
     pub span: Span,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
+    pub blocks: Vec<crate::block::Block>,
     pub imports: Vec<(String, Span)>,
     pub functions: Vec<Function>,
     pub kernels: Vec<Kernel>,
