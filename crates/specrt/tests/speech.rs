@@ -769,13 +769,15 @@ fn cross_attention_at_whisper_base_shape_matches_scalar_and_is_fast() {
 
     let q: Vec<f32> = (0..qd).map(|i| ((i * 53 % 89) as f32 - 44.0) * 0.01).collect();
     let scale = 1.0 / (hd as f32).sqrt();
-    let want: Vec<f32> = (0..heads).flat_map(|hh| {
-        let scores: Vec<f32> = (0..rows).map(|k| (0..hd).map(|i| q[hh * hd + i] * seq.cross_keys[0][k * qd + hh * hd + i]).sum::<f32>() * scale).collect();
-        let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
-        let z: f32 = e.iter().sum();
-        (0..hd).map(|i| (0..rows).map(|k| e[k] * seq.cross_values[0][k * qd + hh * hd + i]).sum::<f32>() / z).collect::<Vec<_>>()
-    }).collect();
+    let want: Vec<f32> = (0..heads)
+        .flat_map(|hh| {
+            let scores: Vec<f32> = (0..rows).map(|k| (0..hd).map(|i| q[hh * hd + i] * seq.cross_keys[0][k * qd + hh * hd + i]).sum::<f32>() * scale).collect();
+            let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
+            let z: f32 = e.iter().sum();
+            (0..hd).map(|i| (0..rows).map(|k| e[k] * seq.cross_values[0][k * qd + hh * hd + i]).sum::<f32>() / z).collect::<Vec<_>>()
+        })
+        .collect();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(24).build().unwrap();
     let got = pool.install(|| dec.attend_cross(&seq, 0, &q).unwrap());
     let err = max_abs(&got, &want);

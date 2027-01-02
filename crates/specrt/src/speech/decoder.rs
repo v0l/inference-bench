@@ -130,7 +130,14 @@ impl HostDecoder {
             seq.cross_keys[i] = kv.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
             seq.cross_values[i] = kv.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
         }
-        *seq = Sequence { keys: vec![Vec::new(); self.spec.layers.count], values: vec![Vec::new(); self.spec.layers.count], cross_kv: std::mem::take(&mut seq.cross_kv), cross_keys: std::mem::take(&mut seq.cross_keys), cross_values: std::mem::take(&mut seq.cross_values), len: 0 };
+        *seq = Sequence {
+            keys: vec![Vec::new(); self.spec.layers.count],
+            values: vec![Vec::new(); self.spec.layers.count],
+            cross_kv: std::mem::take(&mut seq.cross_kv),
+            cross_keys: std::mem::take(&mut seq.cross_keys),
+            cross_values: std::mem::take(&mut seq.cross_values),
+            len: 0,
+        };
         Ok(())
     }
 
