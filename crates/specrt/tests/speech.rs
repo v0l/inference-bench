@@ -754,6 +754,47 @@ fn the_cross_kv_state_is_declared_in_the_spec_and_needs_its_window() {
 }
 
 #[test]
+#[ignore = "release microbench: cross attention at whisper-base shape against a scalar reference"]
+fn cross_attention_at_whisper_base_shape_matches_scalar_and_is_fast() {
+    let dec = specrt::speech::decoder::HostDecoder::open(&tiny(), false).unwrap();
+    let qd = dec.spec.q_dim();
+    let (heads, hd) = (dec.spec.attention.heads, dec.spec.attention.head_dim);
+    assert_eq!(heads * hd, qd, "test only drives a square head layout");
+    let rows = 1500usize;
+    let mut seq = dec.new_sequence();
+    let head_rows: Vec<f32> = (0..rows * 2 * qd).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.01).collect();
+    seq.cross_keys[0] = head_rows.chunks(2 * qd).flat_map(|r| r[..qd].to_vec()).collect();
+    seq.cross_values[0] = head_rows.chunks(2 * qd).flat_map(|r| r[qd..].to_vec()).collect();
+    seq.cross_kv[0] = head_rows;
+
+    let q: Vec<f32> = (0..qd).map(|i| ((i * 53 % 89) as f32 - 44.0) * 0.01).collect();
+    let scale = 1.0 / (hd as f32).sqrt();
+    let want: Vec<f32> = (0..heads).flat_map(|hh| {
+        let scores: Vec<f32> = (0..rows).map(|k| (0..hd).map(|i| q[hh * hd + i] * seq.cross_keys[0][k * qd + hh * hd + i]).sum::<f32>() * scale).collect();
+        let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
+        let z: f32 = e.iter().sum();
+        (0..hd).map(|i| (0..rows).map(|k| e[k] * seq.cross_values[0][k * qd + hh * hd + i]).sum::<f32>() / z).collect::<Vec<_>>()
+    }).collect();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(24).build().unwrap();
+    let got = pool.install(|| dec.attend_cross(&seq, 0, &q).unwrap());
+    let err = max_abs(&got, &want);
+    assert!(err < 1e-4, "cross attention at {rows} rows differs from the scalar reference by {err}");
+    let reps = 200;
+    let t = std::time::Instant::now();
+    let sum = pool.install(|| {
+        let mut s = 0.0f32;
+        for _ in 0..reps {
+            s += dec.attend_cross(&seq, 0, &q).unwrap()[0];
+        }
+        s
+    });
+    assert!(sum.is_finite());
+    let per = t.elapsed().as_secs_f64() / reps as f64;
+    println!("cross attend at {rows} rows x {heads} heads: {per:.6} s per call");
+}
+
+#[test]
 fn the_host_encoder_graph_matches_transformers() {
     let host = specrt::speech::HostSpeech::open(&tiny()).unwrap();
     let config = json(&tiny().join("config.json"));

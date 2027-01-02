@@ -255,8 +255,10 @@ impl HostDecoder {
         let c = self.spec.cross.as_ref().context("no [cross] section")?;
         let qd = self.spec.q_dim();
         let kv = &seq.cross_kv[layer];
-        ensure!(kv.len() == c.rows * 2 * qd, "layer {layer}: the sequence has no {} state; run the window first", c.state);
-        Ok(self.attend(q, &seq.cross_keys[layer], &seq.cross_values[layer], c.rows, None))
+        ensure!(!kv.is_empty() && kv.len() % (2 * qd) == 0, "layer {layer}: the sequence has no {} state; run the window first", c.state);
+        let rows = kv.len() / (2 * qd);
+        ensure!(seq.cross_keys[layer].len() == rows * qd && seq.cross_values[layer].len() == rows * qd, "layer {layer}: cross keys and values are not split for {rows} rows");
+        Ok(self.attend(q, &seq.cross_keys[layer], &seq.cross_values[layer], rows, None))
     }
 
     fn attend(&self, q: &[f32], keys: &[f32], values: &[f32], n_keys: usize, causal_from: Option<usize>) -> Vec<f32> {
