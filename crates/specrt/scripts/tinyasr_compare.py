@@ -48,29 +48,41 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("manifest")
     p.add_argument("--server", default="http://127.0.0.1:8080")
-    p.add_argument("--tinyasr", default="en-ru-uk")
+    p.add_argument("--tinyasr", default="en-ru-uk", help="TinyASR model id, or language=model pairs joined by commas")
     p.add_argument("--whisper", default="whisper-1")
     a = p.parse_args()
     rows = [json.loads(line) for line in Path(a.manifest).read_text().splitlines() if line.strip()]
-    runs = {"tinyasr": a.tinyasr, "whisper": a.whisper}
+    tinyasr = {}
+    for pair in a.tinyasr.split(","):
+        lang, _, model = pair.partition("=")
+        tinyasr[lang.strip()] = model.strip() or lang.strip()
+    def pick(mapping, language, fallback):
+        return mapping.get(language, fallback)
+    def model_for(name, language):
+        return pick(tinyasr, language, a.tinyasr) if name == "tinyasr" else a.whisper
+    runs = ["tinyasr", "whisper"]
     totals = {name: {"errs": 0, "words": 0, "audio": 0.0, "wall": 0.0, "clips": 0} for name in runs}
+    per_lang = {name: {} for name in runs}
     table = []
     for row in rows:
         rate, pcm = read_wav(row["wav"])
         wav_bytes = Path(row["wav"]).read_bytes()
         entry = {"id": row["id"], "language": row["language"], "audio_s": round(len(pcm) / 2 / rate, 2)}
-        for name, model in runs.items():
+        for name in runs:
             started = time.time()
-            hyp = transcribe(a.server, wav_bytes, model, row["language"])
+            hyp = transcribe(a.server, wav_bytes, model_for(name, row["language"]), row["language"])
             wall = time.time() - started
-            t = totals[name]
-            t["errs"] += edits(normalise(row["text"]), normalise(hyp))
-            t["words"] += len(normalise(row["text"]))
-            t["audio"] += len(pcm) / 2 / rate
-            t["wall"] += wall
-            t["clips"] += 1
+            for pool in (totals[name], per_lang[name].setdefault(row["language"], {"errs": 0, "words": 0, "audio": 0.0, "wall": 0.0, "clips": 0})):
+                pool["errs"] += edits(normalise(row["text"]), normalise(hyp))
+                pool["words"] += len(normalise(row["text"]))
+                pool["audio"] += len(pcm) / 2 / rate
+                pool["wall"] += wall
+                pool["clips"] += 1
             entry[name] = {"text": hyp, "wall_s": round(wall, 3)}
         table.append(entry)
+    for name in runs:
+        for language, t in sorted(per_lang[name].items()):
+            print(f"{name} {language}: wer {100 * t['errs'] / max(1, t['words']):.2f}% ({t['errs']} word edits / {t['words']} words) rtf {t['wall'] / max(t['audio'], 1e-9):.3f} wall {t['wall']:.1f}s audio {t['audio']:.1f}s clips {t['clips']}")
     for name, t in totals.items():
         print(f"{name}: wer {100 * t['errs'] / max(1, t['words']):.2f}% ({t['errs']} word edits / {t['words']} words) rtf {t['wall'] / max(t['audio'], 1e-9):.3f} wall {t['wall']:.1f}s audio {t['audio']:.1f}s clips {t['clips']}")
     print(json.dumps(table, ensure_ascii=False, indent=2))
