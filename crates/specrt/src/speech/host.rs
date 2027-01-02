@@ -22,7 +22,7 @@ pub fn frames(plan: &SpeechPlan, pcm: &[f32]) -> Vec<f32> {
 
 pub fn matmul(x: &[f32], rows: usize, cin: usize, w: &[f32], cout: usize, bias: Option<&[f32]>) -> Vec<f32> {
     let mut y = vec![0f32; rows * cout];
-    crate::hostcpu::gemm(x, rows, cin, w, cout, &mut y);
+    crate::hostcpu::gemm_t(x, rows, cin, w, cout, &mut y);
     if let Some(b) = bias {
         y.chunks_mut(cout).for_each(|row| row.iter_mut().enumerate().for_each(|(n, v)| *v += b[n]));
     }

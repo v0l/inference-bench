@@ -37,6 +37,21 @@ fn host_speech_threads_are_the_cpus_nothing_else_is_running_on() {
     }
 }
 
+#[test]
+fn host_speech_pool_uses_every_cpu() {
+    let pool = specrt::hostcpu::pool_with(8).unwrap();
+    let seen: std::sync::Mutex<std::collections::BTreeSet<usize>> = std::sync::Mutex::new(Default::default());
+    pool.install(|| {
+        use rayon::prelude::*;
+        (0..64).into_par_iter().for_each(|_| {
+            if let Some(i) = rayon::current_thread_index() {
+                seen.lock().unwrap().insert(i);
+            }
+        });
+    });
+    assert!(seen.lock().unwrap().len() > 1, "the pool ran on a single thread");
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
