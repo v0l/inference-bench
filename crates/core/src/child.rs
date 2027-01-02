@@ -901,7 +901,7 @@ impl Target for ChildTarget {
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.shared().state.lock().unwrap().caps
+        self.shared().state.lock().unwrap().caps.clone()
     }
 
     fn set_progress(&mut self, sink: Option<Sink>) {

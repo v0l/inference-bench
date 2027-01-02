@@ -98,7 +98,7 @@ impl Target for EngineBackend {
             streaming: true,
             vision: loaded.as_ref().is_some_and(|l| l.vision),
             thinking: loaded.as_ref().map(|l| l.thinking).unwrap_or_default(),
-            tools: loaded.as_ref().map(|l| l.tools).unwrap_or_default(),
+            tools: loaded.as_ref().map(|l| l.tools.clone()).unwrap_or_default(),
             logprobs: batched,
             batched,
             kind: loaded.as_ref().map(|l| l.kind).unwrap_or_default(),

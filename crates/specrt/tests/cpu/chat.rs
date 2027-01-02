@@ -1,4 +1,4 @@
-use specrt::chat::{ChatTemplate, ToolFormat};
+use specrt::chat::{ChannelSpec, ChatTemplate, ToolFormat};
 use std::path::Path;
 
 fn template(file: &str) -> ChatTemplate {
@@ -89,7 +89,7 @@ fn every_family_template_gets_its_tool_parser_or_an_explicit_none() {
         ("qwen3.5-moe", ToolFormat::XmlFunction),
         ("qwen3.8", ToolFormat::XmlFunction),
         ("glm4.5", ToolFormat::KeyValueXml),
-        ("gpt-oss", ToolFormat::Harmony),
+        ("gpt-oss", ToolFormat::Channel(ChannelSpec::harmony())),
     ];
     for (family, want) in table {
         let got = family_template(family).tool_format();
@@ -113,6 +113,42 @@ fn the_tool_format_comes_from_the_template_text() {
 }
 
 #[test]
+fn channel_templates_get_a_channel_format_from_their_markers() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let gpt = std::fs::read_to_string(fixtures.join("templates/gpt-oss.jinja")).unwrap();
+    let t = ChatTemplate::from_files("{}", Some(&gpt)).unwrap().unwrap();
+    assert_eq!(t.tool_format(), ToolFormat::Channel(ChannelSpec::harmony()));
+    assert_eq!(t.tool_format().parser(), Some("channel"));
+    let glimmer = std::fs::read_to_string(fixtures.join("popular/meta-models__Muse-Glimmer-30B/chat_template.jinja")).unwrap();
+    let t = ChatTemplate::from_files("{}", Some(&glimmer)).unwrap().unwrap();
+    assert_eq!(t.tool_format(), ToolFormat::Channel(ChannelSpec::atem()));
+    assert_eq!(t.tool_format().parser(), Some("channel"));
+    assert!(!t.skips_special_tokens());
+}
+
+#[test]
+fn the_glimmer_template_renders_reasoning_strength_and_atem_tool_calls() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let source = std::fs::read_to_string(fixtures.join("popular/meta-models__Muse-Glimmer-30B/chat_template.jinja")).unwrap();
+    let t = ChatTemplate::from_files("{}", Some(&source)).unwrap().unwrap();
+    let tool = serde_json::json!({"type": "function", "function": {"name": "get_current_weather", "description": "d", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}}});
+    let call = serde_json::json!({"id": "call_1", "type": "function", "function": {"name": "get_current_weather", "arguments": {"city": "Dallas", "days": 3}}});
+    let messages = [serde_json::json!({"role": "user", "content": "weather?"}), serde_json::json!({"role": "assistant", "content": "", "reasoning_content": "Need weather.", "tool_calls": [call]})];
+    let text = t.render_with(&messages, &serde_json::json!({"tools": [tool], "reasoning_strength": "high"})).unwrap();
+    assert!(text.contains("Reasoning strength: high."), "{text}");
+    assert!(text.contains("<\u{7c}start\u{7c}>assistant to=self<\u{7c}message\u{7c}>Need weather.<\u{7c}eom\u{7c}>"), "{text}");
+    assert!(text.contains("<\u{7c}start\u{7c}>assistant to=get_current_weather<\u{7c}message\u{7c}>"), "{text}");
+    assert!(text.contains("<atem:invoke name=\"get_current_weather\">"), "{text}");
+    let mut close = String::new();
+    for c in ['<', '/', 'a', 't', 'e', 'm', ':', 'p', 'a', 'r', 'a', 'm', 'e', 't', 'e', 'r', '>'] {
+        close.push(c);
+    }
+    assert!(text.contains(&format!("<atem:parameter name=\"city\">Dallas{close}")), "{text}");
+    assert!(text.contains(&format!("<atem:parameter name=\"days\">3{close}")), "{text}");
+    assert!(text.contains("<\u{7c}eot\u{7c}>"), "{text}");
+}
+
+#[test]
 fn the_glm_template_renders_tools_and_a_tool_call_in_the_key_value_xml_the_parser_reads() {
     let t = family_template("glm4.5");
     assert_eq!(t.tool_format().parser(), Some("xml_kv"));
@@ -129,7 +165,7 @@ fn the_glm_template_renders_tools_and_a_tool_call_in_the_key_value_xml_the_parse
     assert!(text.contains("<tool_call>get_weather\n<arg_key>city</arg_key>\n<arg_value>Dublin</arg_value>"), "{text}");
     assert!(text.contains("<arg_key>days</arg_key>\n<arg_value>3</arg_value>\n</tool_call>"), "{text}");
     assert!(text.contains("<tool_response>\nrain\n</tool_response>"), "{text}");
-    assert!(text.ends_with("<|assistant|>\n<think>") || text.ends_with("<|assistant|>"), "{text}");
+    assert!(text.ends_with("<\u{7c}assistant\u{7c}>\n<think>") || text.ends_with("<\u{7c}assistant\u{7c}>"), "{text}");
 }
 
 #[test]
@@ -139,7 +175,7 @@ fn the_gpt_oss_template_renders_with_tools_and_a_date() {
     let messages = [serde_json::json!({"role": "user", "content": "hi"})];
     let text = t.render_with(&messages, &serde_json::json!({"tools": [tool]})).unwrap();
     assert!(text.contains("Current date: 20") && text.contains("functions.get_weather") || text.contains("get_weather"), "{text}");
-    assert!(text.ends_with("<|start|>assistant"), "{text}");
+    assert!(text.ends_with("<\u{7c}start\u{7c}>assistant"), "{text}");
 }
 
 const HUB_FIXTURE_DATE: i64 = 1795521600;

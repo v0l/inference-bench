@@ -10,7 +10,7 @@ pub enum Thinking {
     OpensInPrompt,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ToolFormat {
     #[default]
     None,
@@ -19,27 +19,29 @@ pub enum ToolFormat {
     ToolCallList,
     BareJson,
     FunctionsList,
-    Harmony,
+    Channel(ChannelSpec),
     Unparsed,
     KeyValueXml,
     Dsml,
 }
 
 impl ToolFormat {
-    pub const ALL: [ToolFormat; 10] = [
-        ToolFormat::None,
-        ToolFormat::XmlFunction,
-        ToolFormat::Hermes,
-        ToolFormat::ToolCallList,
-        ToolFormat::BareJson,
-        ToolFormat::FunctionsList,
-        ToolFormat::Harmony,
-        ToolFormat::Unparsed,
-        ToolFormat::KeyValueXml,
-        ToolFormat::Dsml,
-    ];
+    pub fn all() -> Vec<ToolFormat> {
+        vec![
+            ToolFormat::None,
+            ToolFormat::XmlFunction,
+            ToolFormat::Hermes,
+            ToolFormat::ToolCallList,
+            ToolFormat::BareJson,
+            ToolFormat::FunctionsList,
+            ToolFormat::Channel(ChannelSpec::harmony()),
+            ToolFormat::Unparsed,
+            ToolFormat::KeyValueXml,
+            ToolFormat::Dsml,
+        ]
+    }
 
-    pub fn parser(self) -> Option<&'static str> {
+    pub fn parser(&self) -> Option<&'static str> {
         match self {
             ToolFormat::XmlFunction => Some("xml_function"),
             ToolFormat::KeyValueXml => Some("xml_kv"),
@@ -47,10 +49,72 @@ impl ToolFormat {
             ToolFormat::ToolCallList => Some("tool_call_list"),
             ToolFormat::BareJson => Some("bare_json"),
             ToolFormat::FunctionsList => Some("functools_list"),
-            ToolFormat::Harmony => Some("harmony"),
+            ToolFormat::Channel(_) => Some("channel"),
             ToolFormat::Dsml => Some("dsml"),
             ToolFormat::None | ToolFormat::Unparsed => None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ToolBody {
+    Json,
+    Atem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelSpec {
+    pub header_marker: String,
+    pub body_marker: String,
+    pub ends: Vec<String>,
+    pub reasoning: Vec<String>,
+    pub content: Vec<String>,
+    pub dropped: Vec<String>,
+    pub tool_prefix: Option<String>,
+    pub body: ToolBody,
+}
+
+impl Default for ChannelSpec {
+    fn default() -> Self {
+        Self::harmony()
+    }
+}
+
+impl ChannelSpec {
+    pub fn harmony() -> ChannelSpec {
+        ChannelSpec {
+            header_marker: "<\u{7c}channel\u{7c}>".to_string(),
+            body_marker: "<\u{7c}message\u{7c}>".to_string(),
+            ends: ["<\u{7c}end\u{7c}>", "<\u{7c}call\u{7c}>", "<\u{7c}return\u{7c}>"].into_iter().map(String::from).collect(),
+            reasoning: ["analysis"].into_iter().map(String::from).collect(),
+            content: ["final", "commentary"].into_iter().map(String::from).collect(),
+            dropped: Vec::new(),
+            tool_prefix: Some("functions.".to_string()),
+            body: ToolBody::Json,
+        }
+    }
+
+    pub fn atem() -> ChannelSpec {
+        ChannelSpec {
+            header_marker: "to=".to_string(),
+            body_marker: "<\u{7c}message\u{7c}>".to_string(),
+            ends: ["<\u{7c}eom\u{7c}>", "<\u{7c}eot\u{7c}>"].into_iter().map(String::from).collect(),
+            reasoning: ["self"].into_iter().map(String::from).collect(),
+            content: ["user"].into_iter().map(String::from).collect(),
+            dropped: ["developer"].into_iter().map(String::from).collect(),
+            tool_prefix: None,
+            body: ToolBody::Atem,
+        }
+    }
+
+    pub fn from_template(source: &str) -> Option<ChannelSpec> {
+        if source.contains("<\u{7c}channel\u{7c}>") && source.contains("<\u{7c}start\u{7c}>") && source.contains("<\u{7c}message\u{7c}>") {
+            return Some(Self::harmony());
+        }
+        if source.contains("<\u{7c}start\u{7c}>") && source.contains("to=self") && source.contains("<atem:invoke") {
+            return Some(Self::atem());
+        }
+        None
     }
 }
 
@@ -97,7 +161,7 @@ impl ChatTemplate {
     }
 
     pub fn skips_special_tokens(&self) -> bool {
-        self.tool_format() != ToolFormat::Harmony
+        !matches!(self.tool_format(), ToolFormat::Channel(_))
     }
 
     pub fn source(&self) -> &str {
@@ -154,8 +218,11 @@ impl ChatTemplate {
 
     pub fn tool_format(&self) -> ToolFormat {
         let s = &self.source;
+        if let Some(spec) = ChannelSpec::from_template(s) {
+            return ToolFormat::Channel(spec);
+        }
         if s.contains("<|channel|>") && s.contains("<|start|>") {
-            ToolFormat::Harmony
+            ToolFormat::Channel(ChannelSpec::harmony())
         } else if s.contains("DSML") && s.contains(" invoke name=") {
             ToolFormat::Dsml
         } else if s.contains("<function=") && s.contains("<parameter=") {

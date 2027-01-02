@@ -22,8 +22,43 @@ pub fn is_speech_config(config: &str) -> bool {
 }
 
 pub fn resolve_dir(model: &str) -> Option<PathBuf> {
+    if let Ok(pack) = pack_source(model) {
+        return Some(pack);
+    }
     let config = crate::weights::find_in_snapshot(model, "config.json").ok()?;
     is_speech_config(&std::fs::read_to_string(&config).ok()?).then(|| config.parent().map(Path::to_path_buf)).flatten()
+}
+
+pub fn pack_source(model: &str) -> Result<PathBuf> {
+    let local = Path::new(model);
+    if super::transducer::pack::is_pack(local) && local.is_file() {
+        return Ok(local.to_path_buf());
+    }
+    let parts: Vec<&str> = model.split('/').collect();
+    let (repo, variant) = match parts.len() {
+        2 => (model.to_string(), None),
+        3 => (parts[..2].join("/"), Some(parts[2])),
+        _ => return Err(anyhow::anyhow!("a language pack is named org/name or org/name/variant, got {model}")),
+    };
+    let snapshots = crate::weights::hub_dir().join(format!("models--{}", repo.replace('/', "--"))).join("snapshots");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&snapshots).map_err(|e| anyhow::anyhow!("no hub snapshots for {repo}: {e}"))?.flatten() {
+        crate::weights::collect_pack_files(&entry.path(), &mut found)?;
+    }
+    found.sort();
+    if let Some(want) = variant {
+        if let Some(pack) = found.iter().find(|p| super::transducer::pack::stem(p) == want) {
+            return Ok(pack.clone());
+        }
+        return Err(anyhow::anyhow!("no language pack {want} in {repo}: {}", found.iter().map(|p| super::transducer::pack::stem(p).to_string()).collect::<Vec<_>>().join(", ")));
+    }
+    if found.len() == 1 {
+        return Ok(found.into_iter().next().unwrap());
+    }
+    if found.is_empty() {
+        return Err(anyhow::anyhow!("no language pack in {repo}"));
+    }
+    Err(anyhow::anyhow!("pick a language pack variant for {repo}: {}", found.iter().map(|p| super::transducer::pack::stem(p).to_string()).collect::<Vec<_>>().join(", ")))
 }
 
 pub fn resample(pcm: &[f32], from: u32, to: u32) -> Vec<f32> {
@@ -98,7 +133,8 @@ pub struct Facts {
     pub window_seconds: f64,
 }
 
-pub fn facts(dir: &Path) -> Result<Facts> {
+pub fn facts(source: &Path) -> Result<Facts> {
+    let dir = if super::transducer::pack::is_pack(source) { super::transducer::pack::materialize(source)? } else { source.to_path_buf() };
     let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
     if let Some(plan) = transducer_plan(&text) {
         let plan = plan?;
@@ -113,8 +149,8 @@ pub fn facts(dir: &Path) -> Result<Facts> {
     }
     let spec = crate::spec::Spec::from_hf_config_speech(&text)?;
     let decode = spec.speech_decode.clone().with_context(|| format!("the {} family declares no [speech.decode] section", spec.name))?;
-    let rules = super::decode::Rules::open(dir, &decode)?;
-    let plan = super::graph::plan_dir(dir)?;
+    let rules = super::decode::Rules::open(&dir, &decode)?;
+    let plan = super::graph::plan_dir(&dir)?;
     let mut languages: Vec<String> = rules.languages.keys().map(|k| k.trim_start_matches("<|").trim_end_matches("|>").to_string()).collect();
     languages.sort();
     let tasks = match rules.multilingual {
@@ -349,7 +385,11 @@ impl Transcribe for TransducerService {
 }
 
 fn open_transducer(dir: &Path) -> Result<Option<Box<dyn Transcribe>>> {
-    let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    let text = if super::transducer::pack::is_pack(dir) {
+        super::transducer::pack::config_of(dir)?.to_string()
+    } else {
+        std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?
+    };
     if transducer_plan(&text).is_none() {
         return Ok(None);
     }
@@ -493,6 +533,34 @@ mod tests {
         fn transcribe(&mut self, _: &[f32], _: &Request) -> Result<Heard> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn a_repo_with_two_packs_picks_the_requested_variant_and_refuses_the_bare_repo() {
+        let hub = crate::weights::hub_dir();
+        let repo = hub.join("models--test--two-packs/snapshots/test");
+        let _ = std::fs::remove_dir_all(&repo);
+        let models = repo.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("en-ru-uk.tzf.gz"), b"TZF3").unwrap();
+        std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
+        assert_eq!(pack_source("test/two-packs/en-ru-uk").unwrap(), models.join("en-ru-uk.tzf.gz"));
+        let err = pack_source("test/two-packs").unwrap_err();
+        assert!(format!("{err:#}").contains("en-ru-uk") && format!("{err:#}").contains("ja"), "{err:#}");
+        let _ = std::fs::remove_dir_all(hub.join("models--test--two-packs"));
+    }
+
+    #[test]
+    fn a_repo_with_one_pack_loads_from_the_bare_repo_name() {
+        let hub = crate::weights::hub_dir();
+        let repo = hub.join("models--test--one-pack/snapshots/test");
+        let _ = std::fs::remove_dir_all(&repo);
+        let models = repo.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("ja.tzf.gz"), b"TZF3").unwrap();
+        assert_eq!(pack_source("test/one-pack").unwrap(), models.join("ja.tzf.gz"));
+        assert_eq!(pack_source("test/one-pack/ja").unwrap(), models.join("ja.tzf.gz"));
+        let _ = std::fs::remove_dir_all(hub.join("models--test--one-pack"));
     }
 
     #[test]

@@ -319,7 +319,7 @@ impl ServerConfig {
         self
     }
 
-    pub fn tool_parser_for(&self, tools: inference_bench_core::specrt_chat::ToolFormat) -> Option<String> {
+    pub fn tool_parser_for(&self, tools: &inference_bench_core::specrt_chat::ToolFormat) -> Option<String> {
         self.tool_parser.clone().or_else(|| tools.parser().map(String::from))
     }
 
@@ -403,11 +403,11 @@ impl ServerConfig {
         anyhow::ensure!(self.kv_cache_gb.is_none_or(|g| g > 0.0), "kv_cache_gb must be positive");
         anyhow::ensure!(self.max_loaded_models >= 1, "max_loaded_models must be at least 1");
         if let Some(p) = &self.tool_parser {
-            let known: Vec<&str> = inference_bench_core::specrt_chat::ToolFormat::ALL.iter().filter_map(|f| f.parser()).collect();
+            let known: Vec<&str> = inference_bench_core::specrt_chat::ToolFormat::all().iter().filter_map(|f| f.parser()).collect();
             anyhow::ensure!(known.contains(&p.as_str()) || p == "qwen3_xml", "tool_parser {p} is not supported: use one of {}", known.join(", "));
         }
         if let Some(p) = &self.reasoning_parser {
-            anyhow::ensure!(p == "think_tags", "reasoning_parser {p} is not supported: use think_tags");
+            anyhow::ensure!(p == "think_tags" || p == "channel", "reasoning_parser {p} is not supported: use think_tags or channel");
         }
         let mut seen = std::collections::HashSet::new();
         for m in &self.models {
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn every_parser_a_template_can_infer_is_accepted_in_the_config() {
-        for parser in inference_bench_core::specrt_chat::ToolFormat::ALL.iter().filter_map(|f| f.parser()) {
+        for parser in inference_bench_core::specrt_chat::ToolFormat::all().iter().filter_map(|f| f.parser()) {
             assert!(ServerConfig::parse(&format!("tool_parser = \"{parser}\"")).is_ok(), "{parser}");
         }
     }

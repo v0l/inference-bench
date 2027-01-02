@@ -4,6 +4,12 @@ qwen3_xml = "xml_function"
 granite = "tool_call_list"
 llama3_json = "bare_json"
 phi4_mini_json = "functools_list"
+harmony = "harmony"
+muse = "muse"
+muse_glimmer = "muse_glimmer"
 
 [reasoning_parser]
 qwen3 = "think_tags"
+harmony = "harmony"
+muse = "muse"
+muse_glimmer = "muse_glimmer"

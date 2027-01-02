@@ -437,7 +437,7 @@ impl Manager {
         if let Some(source) = &self.source {
             return source.tool_format(id);
         }
-        self.loaded.lock().unwrap().get(id).map(|m| m.tools).unwrap_or_default()
+        self.loaded.lock().unwrap().get(id).map(|m| m.tools.clone()).unwrap_or_default()
     }
 
     pub fn serving_stats(&self, id: &str) -> Option<inference_bench_core::specrt_serve::Stats> {
@@ -818,12 +818,12 @@ impl Manager {
         };
         let vram = if measured > 0 { measured } else { cfg.vram_bytes.unwrap_or(0) };
         let backend_label = backends.first().map(|b| b.name().to_string()).unwrap_or_default();
-        let tools = backends.first().map(|b| b.capabilities().tools).unwrap_or_default();
+        let tools = backends.first().map(|b| b.capabilities().tools.clone()).unwrap_or_default();
         let kind = backends.first().map(|b| b.capabilities().kind).unwrap_or_default();
         let duplex = backends.first().and_then(|b| b.duplex());
         let transcriber = backends.first().and_then(|b| b.transcriber());
         let speaker = backends.first().and_then(|b| b.speaker());
-        match (tools, &self.config.tool_parser) {
+        match (&tools, &self.config.tool_parser) {
             (inference_bench_core::specrt_chat::ToolFormat::Unparsed, None) => {
                 tracing::warn!(model = %cfg.id, "the chat template has a tool format this server cannot parse: tool calls will come back as raw text")
             }

@@ -671,15 +671,16 @@ pub(crate) struct OutputMode {
     reasoning: bool,
     think_tags: bool,
     parser: Option<String>,
+    channel: Option<inference_bench_core::specrt_chat::ChannelSpec>,
 }
 
 impl OutputMode {
     pub(crate) fn parses(&self) -> bool {
-        self.tool_parsing || self.reasoning || self.think_tags || self.parser.as_deref() == Some("harmony")
+        self.tool_parsing || self.reasoning || self.think_tags || matches!(self.parser.as_deref(), Some("channel" | "harmony" | "muse" | "muse_glimmer"))
     }
 
     pub(crate) fn parser(&self) -> OutputParser {
-        OutputParser::new(&self.tools, self.tool_parsing, self.reasoning).for_parser(self.parser.as_deref())
+        OutputParser::new(&self.tools, self.tool_parsing, self.reasoning).for_parser(self.parser.as_deref(), self.channel.as_ref())
     }
 }
 
@@ -790,6 +791,7 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     let effort = body["reasoning_effort"].as_str().or_else(|| body["reasoning"]["effort"].as_str()).map(normalize_effort);
     if let Some(effort) = effort {
         vars["reasoning_effort"] = json!(effort);
+        vars["reasoning_strength"] = json!(effort);
         if !user.contains_key("enable_thinking") {
             vars["enable_thinking"] = json!(effort != "none");
         }
@@ -816,12 +818,18 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     if !tools.is_empty() {
         vars["tools"] = Value::Array(tools.clone());
     }
-    let tool_parser = state.config.tool_parser_for(state.manager.tool_format(model));
+    let tool_format = state.manager.tool_format(model);
+    let tool_parser = state.config.tool_parser_for(&tool_format);
+    let channel = match &tool_format {
+        inference_bench_core::specrt_chat::ToolFormat::Channel(spec) if matches!(tool_parser.as_deref(), Some("channel" | "harmony" | "muse" | "muse_glimmer")) => Some(spec.clone()),
+        _ => None,
+    };
     let output = OutputMode {
         tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
-        reasoning: state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false),
-        think_tags: state.config.reasoning_parser.is_some(),
+        reasoning: channel.is_some() || (state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false)),
+        think_tags: state.config.reasoning_parser.as_deref() == Some("think_tags"),
         parser: tool_parser,
+        channel,
         tools,
     };
     Ok((vars, output))
@@ -834,7 +842,7 @@ fn forced_tool_schema(state: &AppState, body: &Value, model: &str, output: &Outp
         return Ok(None);
     }
     let id = state.manager.resolve(model)?.id;
-    let xml = match state.config.tool_parser_for(state.manager.tool_format(&id)).as_deref() {
+    let xml = match state.config.tool_parser_for(&state.manager.tool_format(&id)).as_deref() {
         Some("xml_function") => true,
         Some("hermes") => false,
         _ => return Err(ApiError::bad_request("tool_choice required or named needs a model whose chat template has a known tool call format")),
@@ -1214,7 +1222,7 @@ pub fn cache_salt(headers: &HeaderMap, body_salt: &str, shared: bool) -> String 
 }
 
 pub(crate) async fn prepare(state: Arc<AppState>, body: Value, chat: bool, salt: String) -> Result<Prepared, ApiError> {
-    if chat && body["tools"].as_array().is_some_and(|t| !t.is_empty()) {
+    if chat {
         let cfg = state.manager.resolve(&state.manager.requested_model(body["model"].as_str())?)?;
         if !state.manager.is_loaded(&cfg.id) {
             state.manager.preload(&cfg).await?;
