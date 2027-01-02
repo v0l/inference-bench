@@ -220,7 +220,14 @@ pub fn table_of(text: &str) -> Option<toml::Table> {
 }
 
 fn read_spec(path: &Path) -> Option<String> {
-    specrt::spec::read(path).inspect_err(|e| tracing::warn!(file = %path.display(), error = %format!("{e:#}"), "skipping a spec file")).ok()
+    specrt::spec::read(path)
+        .inspect_err(|e| {
+            let error = format!("{e:#}");
+            if specrt::notes::first("skipping a spec file", &format!("{}: {error}", path.display())) {
+                tracing::warn!(file = %path.display(), %error, "skipping a spec file");
+            }
+        })
+        .ok()
 }
 
 fn read_listed(path: &Path, dir: &SpecDir) -> Option<Listed> {
